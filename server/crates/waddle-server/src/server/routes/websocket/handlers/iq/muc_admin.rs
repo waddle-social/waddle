@@ -2468,6 +2468,15 @@ mod tests {
             .expect("test room JID")
     }
 
+    /// The tenant of [`test_room`], whose store the fixture's channels are in.
+    fn test_tenant(state: &WebSocketState) -> waddle_broker_core::identity::TenantId {
+        state
+            .deps
+            .app_state
+            .authz_tenant_for(&test_room())
+            .expect("the fixture's room has a tenant")
+    }
+
     fn test_secret() -> OccupantIdSecret {
         OccupantIdSecret::try_new(b"occupant-id-secret-at-least-32-bytes".to_vec())
             .expect("test secret meets minimum length")
@@ -3911,6 +3920,7 @@ mod tests {
 
         let current = explicit_channel_affiliations_for_jids(
             &state.deps.app_state,
+            &test_tenant(&state),
             channel_id,
             [target, moved],
         )
@@ -3993,10 +4003,14 @@ mod tests {
             &updates[..=2],
         )
         .await;
-        let current =
-            explicit_channel_affiliations_for_jids(&state.deps.app_state, channel_id, targets)
-                .await
-                .expect("current tuples");
+        let current = explicit_channel_affiliations_for_jids(
+            &state.deps.app_state,
+            &test_tenant(&state),
+            channel_id,
+            targets,
+        )
+        .await
+        .expect("current tuples");
         assert_eq!(current.into_iter().map(|(_, affiliation)| affiliation).collect::<Vec<_>>(),
             vec![Affiliation::Member, Affiliation::Admin, Affiliation::Member, Affiliation::Admin],
             "restore our applied prefix, including the ambiguous failed write, without touching newer values or unattempted targets");
@@ -4053,10 +4067,14 @@ mod tests {
         // Treat a successful commit as a lost reply in the ambiguous case.
         rollback_admin_affiliations(&state, &test_room(), Some(channel_id), &previous, &writes)
             .await;
-        let current =
-            explicit_channel_affiliations_for_jids(&state.deps.app_state, channel_id, [jid])
-                .await
-                .expect("current affiliation");
+        let current = explicit_channel_affiliations_for_jids(
+            &state.deps.app_state,
+            &test_tenant(&state),
+            channel_id,
+            [jid],
+        )
+        .await
+        .expect("current affiliation");
         assert_eq!(
             current[0].1,
             Affiliation::Member,
@@ -4122,10 +4140,14 @@ mod tests {
         )
         .await;
 
-        let current =
-            explicit_channel_affiliations_for_jids(&state.deps.app_state, channel_id, [target])
-                .await
-                .expect("current tuples");
+        let current = explicit_channel_affiliations_for_jids(
+            &state.deps.app_state,
+            &test_tenant(&state),
+            channel_id,
+            [target],
+        )
+        .await
+        .expect("current tuples");
         assert_eq!(
             current
                 .iter()

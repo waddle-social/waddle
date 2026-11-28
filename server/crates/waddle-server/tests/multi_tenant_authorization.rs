@@ -149,9 +149,7 @@ async fn an_owner_of_another_tenant_holds_no_standing_in_this_tenants_rooms() {
     let affiliation = |room: BareJid, account: &'static str| {
         let state = Arc::clone(&state);
         async move {
-            managed_channel_join_affiliation(&state, &room, "general", &jid(account), false)
-                .await
-                .expect("the join is decided")
+            managed_channel_join_affiliation(&state, &room, "general", &jid(account), false).await
         }
     };
 

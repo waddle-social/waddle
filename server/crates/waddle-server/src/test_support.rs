@@ -624,11 +624,10 @@ pub async fn make_deployment_owner(state: &WebSocketState, localpart: &str) {
 /// The affiliation a join of `account`, a session of this server with no
 /// stream, enters the managed channel `channel_id` of the room `room_jid`
 /// with, as the join admission decides it without repairing the
-/// permission graph: `Ok(None)` when it holds none, `Err` when the decision
-/// fails closed.
+/// permission graph: `None` when it holds none.
 ///
-/// # Errors
-/// Returns `Err(())` when the decision cannot be made.
+/// # Panics
+/// Panics when the decision fails closed.
 #[cfg(feature = "test-support")]
 pub async fn managed_channel_join_affiliation(
     state: &WebSocketState,
@@ -636,7 +635,7 @@ pub async fn managed_channel_join_affiliation(
     channel_id: &str,
     account: &jid::BareJid,
     members_only: bool,
-) -> Result<Option<waddle_xmpp::Affiliation>, ()> {
+) -> Option<waddle_xmpp::Affiliation> {
     crate::server::routes::websocket::handlers::presence::resolve_managed_channel_admission(
         state,
         account,
@@ -648,6 +647,7 @@ pub async fn managed_channel_join_affiliation(
     )
     .await
     .map(|(decision, _)| decision.affiliation)
+    .unwrap_or_else(|()| panic!("the join admission failed closed"))
 }
 
 /// Seed the owners of a Space node `creator` just created on the Spaces
