@@ -16,6 +16,9 @@ import Observation
     /// `isSelfMuteAdvertised` while a send is on its way or has failed.
     public private(set) var confirmedSelfMute = false
     @ObservationIgnored let groupControl: GroupCallControl
+    /// Rooms whose own deployment advertises no call mixer this session:
+    /// their call cannot be started or joined from here.
+    public internal(set) var roomsWithoutCallService: Set<BareJID> = []
 
     /// The one call slot; terminal states remain until dismissed or replaced.
     public private(set) var state: CallState = .idle {
@@ -84,7 +87,6 @@ import Observation
         newSid: @escaping () -> String = { "c" + UUID().uuidString.replacingOccurrences(of: "-", with: "").prefix(16).lowercased() }
     ) {
         self.groupControl = GroupCallControl(
-            mixer: BareJID(localpart: nil, domain: "calls." + ownBareJID.domain),
             echoTimeout: groupPreparingEchoTimeout, peersTimeout: groupOtherPreparingTimeout, acceptTimeout: groupAcceptTimeout)
         self.ringTimeout = ringTimeout
         self.sessionTimeout = sessionTimeout
@@ -271,6 +273,7 @@ import Observation
         acceptInFlight = nil
         generation += 1
         groupControl.clear()
+        roomsWithoutCallService.removeAll()
         groupPresence.clear()
         elsewhere.clear()
         reactions.clear()

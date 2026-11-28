@@ -1,11 +1,18 @@
 import Foundation
 import WaddleKit
 
-/// XEP-0357 push, with credentials registered at `push.<domain>` over
-/// XEP-0050.
+/// XEP-0357 push, with credentials registered over XEP-0050 at the push
+/// service the account's own domain lists.
 extension FFIXmppPort {
-    var pushServiceJID: BareJID? {
-        account.flatMap { BareJID(localpart: nil, domain: "push.\($0.domain)") }
+    /// Discovered once per session by the Rust client; `nil` when the
+    /// account's server lists no push service or the lookup failed.
+    func pushServiceJID() async -> String? {
+        do {
+            return try await client.accountServices().push
+        } catch {
+            BridgeLog.debug("account services lookup failed: \(error)")
+            return nil
+        }
     }
 
     /// Registers the APNs token, then enables XEP-0357 for the assigned
@@ -13,7 +20,7 @@ extension FFIXmppPort {
     /// node may already be enabled by a sibling device, and a caller
     /// holding no registration could never disable it.
     func registerPush(deviceToken: String, environment: PushEnvironment, appID: String) async -> PushRegistration? {
-        guard let service = pushServiceJID?.description else { return nil }
+        guard let service = await pushServiceJID() else { return nil }
         let registered = await client.registerPushDevice(
             pushServiceJid: service,
             appId: appID,
