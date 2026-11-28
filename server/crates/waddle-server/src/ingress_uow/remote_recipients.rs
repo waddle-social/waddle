@@ -27,8 +27,10 @@ impl RemoteRecipientRepository {
     /// the `served` account domains, that has not been retired.
     ///
     /// The account is looked up by the keys every existence check reads
-    /// (`auth::directory::account_lookup_keys`): its localpart against the
-    /// account rows' lookup key, its bare JID against the native rows'. The
+    /// (`auth::directory::account_lookup_keys`): its tenant and localpart
+    /// against the account rows' tenant and lookup key, so an account of
+    /// another tenant with the same localpart is not this one, and its bare
+    /// JID against the native rows'. The
     /// account side's check before the acceptance reads the same keys, so
     /// the two agree on every row; a row without a lookup key, which only a
     /// case-variant twin of a keyed row is after the startup pass, is no
@@ -50,7 +52,7 @@ impl RemoteRecipientRepository {
         if served.home_of(recipient) != SubjectHome::Served {
             return Ok(RecipientAssertion::Unknown);
         }
-        let Some((localpart, jid_key)) =
+        let Some(keys) =
             crate::auth::directory::account_lookup_keys(recipient, recipient.domain().as_str())
         else {
             return Ok(RecipientAssertion::Unknown);
@@ -60,12 +62,12 @@ impl RemoteRecipientRepository {
         };
         let account = dialect_sql(
             tx,
-            "SELECT 1 FROM users WHERE localpart_key = ? FOR KEY SHARE",
-            "SELECT 1 FROM users WHERE localpart_key = ?",
+            "SELECT 1 FROM users WHERE tenant_id = ? AND localpart_key = ? FOR KEY SHARE",
+            "SELECT 1 FROM users WHERE tenant_id = ? AND localpart_key = ?",
         );
         let mut rows = tx
             .transaction_mut()
-            .query(account, crate::db_params![localpart])
+            .query(account, crate::db_params![keys.tenant, keys.localpart])
             .await?;
         let held = rows.next().await?.is_some();
         drop(rows);
@@ -77,7 +79,7 @@ impl RemoteRecipientRepository {
             );
             let mut rows = tx
                 .transaction_mut()
-                .query(native, crate::db_params![jid_key])
+                .query(native, crate::db_params![keys.jid])
                 .await?;
             let native_held = rows.next().await?.is_some();
             drop(rows);
@@ -110,5 +112,69 @@ fn dialect_sql(
     match tx.transaction_mut().driver() {
         DatabaseDriver::Postgres => postgres,
         DatabaseDriver::Sqlite => sqlite,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use waddle_xmpp::identity::CanonicalDomain;
+
+    use super::*;
+    use crate::ingress::test_support::IngressFixture;
+
+    /// The fixture's account is `romeo@example.com`. A remote sender's
+    /// message to `romeo@other.test`, a second tenant of the same server,
+    /// is to nobody: the same localpart at another tenant is another
+    /// account, which `other.test` has not registered.
+    async fn recipient_is_asserted_in_its_own_tenant_only(f: IngressFixture) {
+        let served = ServedAccountDomains::new([
+            CanonicalDomain::parse_canonical("example.com").expect("domain"),
+            CanonicalDomain::parse_canonical("other.test").expect("domain"),
+        ]);
+        let own: BareJid = "romeo@example.com".parse().expect("jid");
+        let other: BareJid = "romeo@other.test".parse().expect("jid");
+        let mut tx = f.uow.begin().await.expect("begin");
+        assert_eq!(
+            RemoteRecipientRepository::assert_recipient(&mut tx, &own, &served)
+                .await
+                .expect("assert own"),
+            RecipientAssertion::Asserted
+        );
+        assert_eq!(
+            RemoteRecipientRepository::assert_recipient(&mut tx, &other, &served)
+                .await
+                .expect("assert other"),
+            RecipientAssertion::Unknown,
+            "romeo@example.com must not answer for romeo@other.test"
+        );
+        tx.commit().await.expect("read-only commit");
+
+        f.execute(
+            "INSERT INTO users (jid, username, xmpp_localpart, localpart_key, tenant_id, created_at, updated_at) \
+             VALUES ('romeo@other.test', 'romeo', 'romeo', 'romeo', 'other.test', 'now', 'now')",
+            (),
+        )
+        .await;
+        let mut tx = f.uow.begin().await.expect("begin");
+        assert_eq!(
+            RemoteRecipientRepository::assert_recipient(&mut tx, &other, &served)
+                .await
+                .expect("assert other"),
+            RecipientAssertion::Asserted
+        );
+        tx.commit().await.expect("read-only commit");
+        f.close().await;
+    }
+
+    #[tokio::test]
+    async fn recipient_is_asserted_in_its_own_tenant_only_sqlite() {
+        recipient_is_asserted_in_its_own_tenant_only(IngressFixture::sqlite().await).await;
+    }
+
+    #[tokio::test]
+    async fn recipient_is_asserted_in_its_own_tenant_only_postgres() {
+        if let Some(f) = IngressFixture::postgres("recipient_tenant").await {
+            recipient_is_asserted_in_its_own_tenant_only(f).await;
+        }
     }
 }

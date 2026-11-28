@@ -51,13 +51,14 @@ async fn execute(actor: &ActorRef<DbActor>, sql: &str, params: Vec<Value>) {
 async fn seed_oidc(actor: &ActorRef<DbActor>, jid: &str, localpart: &str, key: Option<&str>) {
     execute(
         actor,
-        "INSERT INTO users (jid, username, xmpp_localpart, localpart_key, created_at, updated_at) \
-         VALUES (?, ?, ?, ?, '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z')",
+        "INSERT INTO users (jid, username, xmpp_localpart, localpart_key, tenant_id, created_at, updated_at) \
+         VALUES (?, ?, ?, ?, ?, '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z')",
         vec![
             jid.into(),
             localpart.into(),
             localpart.into(),
             key.map_or(Value::NullText, Value::from),
+            DOMAIN.into(),
         ],
     )
     .await;

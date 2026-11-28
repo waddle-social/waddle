@@ -442,13 +442,18 @@ impl ExtensionHostAdapter {
             .db_pool
             .global_actor()
             .ask(DbQueryOne {
-                // `localpart` is canonical, the form account keys are stored in.
-                sql: "SELECT jid, username, xmpp_localpart FROM users WHERE localpart_key = ? LIMIT 1"
+                // `localpart` is canonical, the form account keys are stored
+                // in; the tenant keeps a same-named account of another
+                // tenant from answering for the requester.
+                sql: "SELECT jid, username, xmpp_localpart FROM users \
+                      WHERE tenant_id = ? AND localpart_key = ? LIMIT 1"
                     .to_string(),
-                params: vec![localpart.as_str().into()],
+                params: vec![domain.as_str().into(), localpart.as_str().into()],
             })
             .await
-            .map_err(|error| host_tool_error(ExtensionHostAdapterError::Storage(format!("{error:?}"))))?;
+            .map_err(|error| {
+                host_tool_error(ExtensionHostAdapterError::Storage(format!("{error:?}")))
+            })?;
         let Some(row) = row else {
             return self.native_requester_session(localpart, domain).await;
         };

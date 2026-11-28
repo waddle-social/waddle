@@ -1552,12 +1552,7 @@ async fn create_websocket_state(
     // [`crate::admin::is_community_owner`] for ACL; the registry has
     // no opinion on authorization, so refusing non-owners is the
     // handler's job.
-    crate::admin::users_list::register(
-        &websocket_command_registry,
-        Arc::clone(&state),
-        xmpp_domain.clone(),
-    )
-    .await;
+    crate::admin::users_list::register(&websocket_command_registry, Arc::clone(&state)).await;
     // Admin V2 ad-hoc commands. The spaces handlers delegate to the
     // typed dependencies on `AppState` (`spaces_metadata_store`,
     // `pubsub_storage`, `room_registry`) wired up via #682/#683.

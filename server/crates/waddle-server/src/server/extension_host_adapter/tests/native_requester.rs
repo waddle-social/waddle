@@ -207,3 +207,51 @@ async fn extension_native_requester_missing_denied_postgres() {
         missing_requester_denied(f).await;
     }
 }
+
+/// The requester `romeo@example.com` has no account; `romeo` of another
+/// tenant does. A tool call never binds to that other tenant's account.
+async fn other_tenant_account_is_not_the_requester(f: IngressFixture) {
+    let adapter = direct_ingress::adapter(&f).await;
+    f.execute("DELETE FROM users WHERE jid = 'romeo@example.com'", ())
+        .await;
+    f.execute(
+        "INSERT INTO users (jid, username, xmpp_localpart, localpart_key, tenant_id, created_at, updated_at) \
+         VALUES ('romeo@other.test', 'romeo', 'romeo', 'romeo', 'other.test', 'now', 'now')",
+        (),
+    )
+    .await;
+    let error = host::ExtensionHostTools::send_message(
+        &adapter,
+        &context(None),
+        request(host::MessageTarget::Direct(
+            "juliet@example.com".parse().expect("recipient"),
+        )),
+    )
+    .await
+    .expect_err("another tenant's romeo must not act for romeo@example.com");
+    assert_eq!(error.code, host::HostToolErrorCode::Denied);
+    assert_eq!(f.count("ingress_messages").await, 0);
+    assert!(
+        adapter
+            .state
+            .deps
+            .protocol
+            .ingress
+            .drain_and_join(std::time::Duration::from_secs(10))
+            .await
+    );
+    drop(adapter);
+    f.close().await;
+}
+
+#[tokio::test]
+async fn extension_requester_ignores_other_tenant_account_sqlite() {
+    other_tenant_account_is_not_the_requester(IngressFixture::sqlite().await).await;
+}
+
+#[tokio::test]
+async fn extension_requester_ignores_other_tenant_account_postgres() {
+    if let Some(f) = IngressFixture::postgres("requester_tenant").await {
+        other_tenant_account_is_not_the_requester(f).await;
+    }
+}

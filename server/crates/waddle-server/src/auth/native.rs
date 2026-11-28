@@ -103,16 +103,18 @@ impl NativeUserStore {
             .ask(DbQuery {
                 // The account is created only where the ledger of retired
                 // JIDs does not hold its JID: the condition is part of the
-                // statement that creates the row (`auth::retirement`).
+                // statement that creates the row (`auth::retirement`). Its
+                // tenant is its canonical domain.
                 sql: format!(
-                    "INSERT INTO native_users (username, domain, jid_key, password_hash, salt, \
-                     iterations, stored_key, server_key, email) \
-                     SELECT ?, ?, ?, ?, ?, ?, ?, ?, ? WHERE {JID_NOT_RETIRED_SQL} RETURNING id"
+                    "INSERT INTO native_users (username, domain, jid_key, tenant_id, password_hash, \
+                     salt, iterations, stored_key, server_key, email) \
+                     SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ? WHERE {JID_NOT_RETIRED_SQL} RETURNING id"
                 ),
                 params: vec![
                     request.username.as_str().into(),
                     request.domain.as_str().into(),
                     jid.as_str().into(),
+                    jid.domain().as_str().into(),
                     password_hash.into(),
                     scram_salt_b64.into(),
                     i64::from(DEFAULT_SCRAM_ITERATIONS).into(),

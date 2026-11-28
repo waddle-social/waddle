@@ -542,13 +542,13 @@ pub async fn seed_local_account(state: &WebSocketState, localpart: &str) {
     let sql = match state.deps.app_state.db_pool.global().driver() {
         DatabaseDriver::Sqlite => {
             "INSERT OR IGNORE INTO users \
-             (jid, username, xmpp_localpart, localpart_key, display_name, avatar_url, primary_email, created_at, updated_at) \
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)"
+             (jid, username, xmpp_localpart, localpart_key, display_name, avatar_url, primary_email, tenant_id, created_at, updated_at) \
+             VALUES (?, ?, ?, ?, ?, ?, ?, 'example.com', ?, ?)"
         }
         DatabaseDriver::Postgres => {
             "INSERT INTO users \
-             (jid, username, xmpp_localpart, localpart_key, display_name, avatar_url, primary_email, created_at, updated_at) \
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT DO NOTHING"
+             (jid, username, xmpp_localpart, localpart_key, display_name, avatar_url, primary_email, tenant_id, created_at, updated_at) \
+             VALUES (?, ?, ?, ?, ?, ?, ?, 'example.com', ?, ?) ON CONFLICT DO NOTHING"
         }
     };
     state
