@@ -32,6 +32,10 @@ pub(crate) struct MucJoinPresence<'a> {
     /// for occupants advertising no in-call state — an empty state emits
     /// no `<in-call>` element.
     pub(crate) in_call: waddle_xmpp::xep::InCallPresenceState,
+    /// XEP-0172 `<nick/>` the server stamps for the announced occupant:
+    /// the identity-provider display name of a local account. `None` for
+    /// an account without one and for a remote occupant.
+    pub(crate) display_name: Option<&'a str>,
 }
 
 pub(crate) fn build_muc_join_presence_xml(params: MucJoinPresence<'_>) -> String {
@@ -68,6 +72,9 @@ pub(super) fn build_muc_join_presence_stanza(
             hats: params.server_hats,
         },
     );
+    if let Some(display_name) = params.display_name {
+        waddle_xmpp::xep::set_presence_nickname(&mut presence, display_name);
+    }
     if let Some(muji) = params.muji {
         // The presence stanza already carries the server-authoritative
         // `<x xmlns='muc#user'>` + XEP-0421 occupant-id payloads from

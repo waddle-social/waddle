@@ -91,7 +91,9 @@ pub use super::xep0118::{
 
 pub use super::xep0172::{
     build_nick_element, extract_nickname_from_message, extract_nickname_from_presence, has_nick,
-    is_nick_element, set_nickname, strip_nickname, Nickname, NicknameCarrier, NS_NICK,
+    is_nick_element, replace_nickname, replace_presence_nickname, set_nickname,
+    set_presence_nickname, strip_nickname, strip_presence_nickname, Nickname, NicknameCarrier,
+    NS_NICK,
 };
 
 pub use super::xep0202::{

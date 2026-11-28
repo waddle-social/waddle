@@ -80,6 +80,9 @@ pub struct AppState {
     pub occupant_id_secret: OccupantIdSecret,
     /// Server-assigned XEP-0317 hats, shared with the room registry.
     pub server_hats: waddle_xmpp::xep::xep0317::ServerHats,
+    /// Local accounts' identity-provider display names, which the server
+    /// stamps as XEP-0172 `<nick/>` on their messages and room presence.
+    pub account_display_names: Arc<crate::profile::AccountDisplayNames>,
     /// Shared permission actor handle.
     pub permission_actor: ActorRef<PermissionActor>,
     /// Bare JIDs of server owners (resolved from
@@ -282,6 +285,9 @@ impl AppState {
         } = deps;
         let host_grants =
             crate::permissions::host_grant::HostGrantGate::new(db_pool.global().clone());
+        let account_display_names = Arc::new(crate::profile::AccountDisplayNames::new(
+            db_pool.global_actor().clone(),
+        ));
         let fallback_domain = muc_domain
             .as_str()
             .strip_prefix("muc.")
@@ -326,6 +332,7 @@ impl AppState {
             muc_domain,
             occupant_id_secret,
             server_hats,
+            account_display_names,
             permission_actor,
             server_owner_jids,
             host_grants,

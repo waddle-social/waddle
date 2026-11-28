@@ -80,7 +80,7 @@ use super::handlers::muc_voice::{decide_voice_form, VoiceDecision, VoiceSender};
 use super::handlers::presence::{
     get_managed_channel_for_room, handle_muc_join_with_ordered_relay, handle_muc_leave,
     host_grant_read_still_admitted_as, principal_witness, resolve_muc_room_archive_access_as,
-    try_handle_muc_presence_update, MucJoinRequest, RoomArchiveAccess,
+    try_handle_muc_presence_update, MucJoinRequest, PresenceNickAuthority, RoomArchiveAccess,
 };
 use super::interpret_loop::build_interpret_deps;
 use super::WebSocketState;
@@ -1069,6 +1069,7 @@ impl Asked<'_> {
                 &nick,
                 seat.session,
                 presence,
+                PresenceNickAuthority::Remote,
             )
             .await;
             if let Some(frames) = updated {

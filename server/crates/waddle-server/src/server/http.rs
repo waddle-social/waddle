@@ -2284,7 +2284,7 @@ fn install_profile_publish_hook(
     websocket_state: Arc<routes::websocket::WebSocketState>,
 ) {
     use crate::profile::{
-        ensure_pep_profile_published, FetchPolicy, ProfilePublishDeps, ProfileSource,
+        ensure_pep_profile_published, FetchPolicy, NameIntent, ProfilePublishDeps, ProfileSource,
     };
 
     let db_actor = websocket_state
@@ -2301,6 +2301,15 @@ fn install_profile_publish_hook(
         .clone();
     let hook: super::routes::auth::ProfilePublishHook =
         std::sync::Arc::new(move |jid: jid::BareJid, source: ProfileSource| {
+            // The sign-in just wrote `users.display_name`: stamp the new name
+            // from the account's next stanza, not once the cached one ages.
+            let ProfileSource::Oidc { name, .. } = &source;
+            let display_names = &websocket_state.deps.app_state.account_display_names;
+            match name {
+                NameIntent::Set(name) => display_names.record(&jid, Some(name)),
+                NameIntent::Remove => display_names.record(&jid, None),
+                NameIntent::Skip => display_names.forget(&jid),
+            }
             let websocket_state = Arc::clone(&websocket_state);
             let db_actor = db_actor.clone();
             // Carry the JID into the spawned task's tracing span so a

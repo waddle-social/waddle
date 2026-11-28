@@ -30,6 +30,7 @@
 
 use minidom::Element;
 use xmpp_parsers::message::Message;
+use xmpp_parsers::presence::Presence;
 
 /// Namespace for XEP-0172 User Nickname.
 pub const NS_NICK: &str = "http://jabber.org/protocol/nick";
@@ -115,9 +116,7 @@ pub fn extract_nickname_from_message(msg: &Message) -> Option<Nickname> {
 }
 
 /// Extract the nickname from a presence stanza's payloads.
-pub fn extract_nickname_from_presence(
-    presence: &xmpp_parsers::presence::Presence,
-) -> Option<Nickname> {
+pub fn extract_nickname_from_presence(presence: &Presence) -> Option<Nickname> {
     presence
         .payloads
         .iter()
@@ -147,6 +146,43 @@ pub fn set_nickname(msg: &mut Message, nickname: &str) {
 /// Remove the nickname from a message.
 pub fn strip_nickname(msg: &mut Message) {
     msg.payloads.retain(|e| e.ns() != NS_NICK);
+}
+
+/// Make `nickname` the only nickname a message carries, or carry none.
+///
+/// A server that vouches for the sender's name uses this to replace a
+/// client-supplied `<nick/>`: with `None` the client's value is removed and
+/// nothing takes its place.
+pub fn replace_nickname(msg: &mut Message, nickname: Option<&str>) {
+    match nickname {
+        Some(nickname) => set_nickname(msg, nickname),
+        None => strip_nickname(msg),
+    }
+}
+
+/// Add or replace the nickname on a presence stanza.
+pub fn set_presence_nickname(presence: &mut Presence, nickname: &str) {
+    presence.payloads.retain(|e| e.ns() != NS_NICK);
+    presence.payloads.push(build_nick_element(nickname));
+}
+
+/// Remove the nickname from a presence stanza.
+pub fn strip_presence_nickname(presence: &mut Presence) {
+    presence.payloads.retain(|e| e.ns() != NS_NICK);
+}
+
+/// Make `nickname` the only nickname a presence carries, or carry none.
+///
+/// The presence counterpart of [`replace_nickname`]. A MUC room reflecting
+/// an occupant's presence stamps the account's server-known name; the
+/// "MUST NOT be included in presence broadcasts" rule of XEP-0172 §4.2
+/// concerns the roster broadcast of a user's own presence, which this is
+/// not.
+pub fn replace_presence_nickname(presence: &mut Presence, nickname: Option<&str>) {
+    match nickname {
+        Some(nickname) => set_presence_nickname(presence, nickname),
+        None => strip_presence_nickname(presence),
+    }
 }
 
 // ── Conversion ───────────────────────────────────────────────────────
@@ -300,12 +336,63 @@ mod tests {
     }
 
     #[test]
+    fn test_replace_nickname_overrides_or_removes_client_value() {
+        let xml = "<message xmlns='jabber:client' type='chat'>\
+                    <body>Hi</body>\
+                    <nick xmlns='http://jabber.org/protocol/nick'>Forged</nick>\
+                    <nick xmlns='http://jabber.org/protocol/nick'>Second</nick>\
+                    </message>";
+        let mut msg =
+            Message::try_from(xml.parse::<Element>().expect("valid xml")).expect("valid message");
+
+        replace_nickname(&mut msg, Some("Romeo Montague"));
+        assert_eq!(
+            msg.payloads.iter().filter(|e| is_nick_element(e)).count(),
+            1
+        );
+        assert_eq!(
+            extract_nickname_from_message(&msg),
+            Some(Nickname::new("Romeo Montague"))
+        );
+
+        replace_nickname(&mut msg, None);
+        assert!(!has_nick(&msg));
+        assert!(!msg.bodies.is_empty());
+    }
+
+    #[test]
+    fn test_replace_presence_nickname() {
+        let xml = "<presence xmlns='jabber:client'>\
+                    <nick xmlns='http://jabber.org/protocol/nick'>Forged</nick>\
+                    </presence>";
+        let mut presence =
+            Presence::try_from(xml.parse::<Element>().expect("valid xml")).expect("valid presence");
+
+        replace_presence_nickname(&mut presence, Some("Juliet Capulet"));
+        assert_eq!(
+            presence
+                .payloads
+                .iter()
+                .filter(|e| is_nick_element(e))
+                .count(),
+            1
+        );
+        assert_eq!(
+            extract_nickname_from_presence(&presence),
+            Some(Nickname::new("Juliet Capulet"))
+        );
+
+        replace_presence_nickname(&mut presence, None);
+        assert!(extract_nickname_from_presence(&presence).is_none());
+    }
+
+    #[test]
     fn test_extract_from_presence() {
         let xml = "<presence xmlns='jabber:client'>\
                     <nick xmlns='http://jabber.org/protocol/nick'>Romeo</nick>\
                     </presence>";
         let elem: Element = xml.parse().expect("valid xml");
-        let presence = xmpp_parsers::presence::Presence::try_from(elem).expect("valid presence");
+        let presence = Presence::try_from(elem).expect("valid presence");
 
         let nick = extract_nickname_from_presence(&presence).expect("has nick");
         assert_eq!(nick.as_str(), "Romeo");
