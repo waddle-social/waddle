@@ -56,6 +56,7 @@ import social.waddle.android.client.store.TimelineItem
 import social.waddle.android.feature.search.MessageSearchSheet
 import social.waddle.android.feature.search.MessageSearchTarget
 import social.waddle.android.feature.search.MessageSearchViewModel
+import social.waddle.android.jid.LocalDisplayNames
 import social.waddle.android.theme.Waddle
 import social.waddle.android.ui.WaddleTopBar
 import social.waddle.client.ffi.WaddleNotifyMode
@@ -362,13 +363,19 @@ private fun ConversationScaffold(
             }
             // Social (web "Newest at top"): the composer and who is typing
             // lead, the newest posts follow. Chat: they close the column.
+            // Typists are keyed by nick (room) or localpart (DM); they read
+            // as their display name.
+            val names = LocalDisplayNames.current
+            val typingLabelOf: (String) -> String = { key ->
+                names.labelOf(viewModel.typingAuthorJid(key), fallback = key)
+            }
             if (state.newestFirst) {
                 composer()
-                TypingIndicator(names = typing, avatarJidOf = viewModel::typingAuthorJid)
+                TypingIndicator(names = typing, avatarJidOf = viewModel::typingAuthorJid, labelOf = typingLabelOf)
                 timeline()
             } else {
                 timeline()
-                TypingIndicator(names = typing, avatarJidOf = viewModel::typingAuthorJid)
+                TypingIndicator(names = typing, avatarJidOf = viewModel::typingAuthorJid, labelOf = typingLabelOf)
                 composer()
             }
         }

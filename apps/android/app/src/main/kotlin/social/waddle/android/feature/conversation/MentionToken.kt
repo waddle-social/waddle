@@ -28,8 +28,9 @@ fun activeMentionToken(text: String, cursor: Int): MentionToken? {
 
 /**
  * Candidate filter for the popover (web `mentionResults` parity):
- * case-insensitive contains, with a diacritics-folded fallback, capped
- * at [MENTION_RESULT_LIMIT] rows.
+ * case-insensitive contains over the display name OR the handle (room
+ * nick / username, the localpart on Waddle), with a diacritics-folded
+ * fallback, capped at [MENTION_RESULT_LIMIT] rows.
  */
 fun filterMentionCandidates(
     candidates: List<MentionCandidate>,
@@ -40,8 +41,9 @@ fun filterMentionCandidates(
     val folded = foldDiacritics(query)
     return candidates
         .filter { candidate ->
-            candidate.display.lowercase().contains(lower) ||
-                foldDiacritics(candidate.display).contains(folded)
+            listOfNotNull(candidate.display, candidate.handle).any { label ->
+                label.lowercase().contains(lower) || foldDiacritics(label).contains(folded)
+            }
         }
         .take(MENTION_RESULT_LIMIT)
 }

@@ -49,7 +49,8 @@ import social.waddle.android.client.AuthorBadgeKind
 import social.waddle.android.client.messageAuthorBadgeOf
 import social.waddle.android.client.richBlocksOf
 import social.waddle.android.client.store.TimelineItem
-import social.waddle.android.jid.localpartOf
+import social.waddle.android.client.withMentionLabels
+import social.waddle.android.jid.LocalDisplayNames
 import social.waddle.android.jid.resourcepartOf
 import social.waddle.android.theme.Waddle
 import social.waddle.android.theme.WaddleTokens
@@ -243,7 +244,9 @@ private fun StoredMessageRow(
 ) {
     val author = authorNameOf(item)
     val groupchat = isGroupchatRow(item)
-    val profileAuthor = MessageAuthor(name = author, jid = entry.authorJid, nick = author.takeIf { groupchat })
+    // The room nick, kept apart from the label: it keys the occupant's presence.
+    val nick = item.from?.takeIf { groupchat }?.let(::resourcepartOf)
+    val profileAuthor = MessageAuthor(name = author, jid = entry.authorJid, nick = nick)
     val openProfile = actions.onOpenProfile?.let { open -> { open(profileAuthor) } }
     val openThread = actions.onOpenThread?.takeIf { entry.replyCount > 0 }?.let { open -> { open(item) } }
     val marks = MetaMarks(
@@ -272,7 +275,9 @@ private fun StoredMessageRow(
                 author = author,
                 onAuthorClick = openProfile,
                 badge = if (groupchat) {
-                    messageAuthorBadgeOf(item.authorJid, context.declaredBotJids) { context.authorPresence[author] }
+                    messageAuthorBadgeOf(item.authorJid, context.declaredBotJids) {
+                        nick?.let(context.authorPresence::get)
+                    }
                 } else {
                     null
                 },
@@ -335,7 +340,8 @@ private fun PendingMessageRow(
 ) {
     // The name the server echo will carry, so the row does not change
     // name when it is confirmed.
-    val author = context.selfBareJid?.let(::localpartOf) ?: stringResource(R.string.message_author_me)
+    val names = LocalDisplayNames.current
+    val author = context.selfBareJid?.let(names::labelOf) ?: stringResource(R.string.message_author_me)
     val profileAuthor = MessageAuthor(name = author, jid = entry.authorJid, nick = null)
     val openProfile = actions.onOpenProfile?.let { open -> { open(profileAuthor) } }
     val marks = MetaMarks(
@@ -460,7 +466,7 @@ private fun MessageContent(item: TimelineItem, context: MessageRowContext) {
         stickerFile != null ||
         inlineImageUrl != null ||
         item.sharedFiles.any { it.url == item.body.trim() }
-    val blocks = remember(item) {
+    val parsed = remember(item) {
         if (bodyHidden) {
             emptyList()
         } else {
@@ -474,17 +480,21 @@ private fun MessageContent(item: TimelineItem, context: MessageRowContext) {
             )
         }
     }
+    // A received mention reads as WHO it references (#2917), not as typed.
+    val names = LocalDisplayNames.current
+    val blocks = remember(parsed, names) { parsed.withMentionLabels(names::nameOfMentionUri) }
     if (blocks.isNotEmpty()) RichMessageBody(blocks)
     MessageAttachments(item, stickerFile, inlineImageUrl)
     item.linkPreviews.forEach { preview -> LinkPreviewCard(preview, context.trustedMediaOrigin) }
 }
 
-/** Display name: the occupant nick in a MUC, the localpart in 1:1. */
+/**
+ * How a row's author is shown: their display name, else the message's
+ * XEP-0172 stamp, else the occupant nick (room) or localpart (1:1).
+ */
 @Composable
-internal fun authorNameOf(item: TimelineItem): String {
-    val from = item.from ?: return stringResource(R.string.message_unknown_sender)
-    return if (isGroupchatRow(item)) resourcepartOf(from) ?: localpartOf(from) else localpartOf(from)
-}
+internal fun authorNameOf(item: TimelineItem): String =
+    authorNameOf(item, LocalDisplayNames.current) ?: stringResource(R.string.message_unknown_sender)
 
 /** Author line name: body 13/600 (web `.chat-author`). */
 internal val AuthorStyle: TextStyle

@@ -108,4 +108,26 @@ class MentionTokenizerTest {
         uri = "xmpp:${display.lowercase()}@waddle.test",
         isBroadcast = false,
     )
+
+    @Test
+    fun `filtering matches the display name or the handle`() {
+        val alice = MentionCandidate(
+            display = "Alice Liddell",
+            uri = "xmpp:alice@waddle.test",
+            isBroadcast = false,
+            jid = "alice@waddle.test",
+            handle = "ally",
+        )
+        val bob = MentionCandidate(
+            display = "Bob Builder",
+            uri = "xmpp:bob@waddle.test",
+            isBroadcast = false,
+            jid = "bob@waddle.test",
+            handle = "bob",
+        )
+
+        assertEquals(listOf(alice), filterMentionCandidates(listOf(alice, bob), "lidd"))
+        assertEquals(listOf(alice), filterMentionCandidates(listOf(alice, bob), "ALLY"))
+        assertEquals(listOf(bob), filterMentionCandidates(listOf(alice, bob), "bob"))
+    }
 }

@@ -1,6 +1,7 @@
 package social.waddle.android.feature.conversation
 
 import androidx.compose.runtime.Immutable
+import social.waddle.android.client.DisplayNames
 import social.waddle.android.client.isImageUrl
 import social.waddle.android.client.store.TimelineItem
 import social.waddle.android.client.store.authorBareJidOf
@@ -53,17 +54,21 @@ sealed interface ReplySnippet {
  * `<thread/>` id, matched to roots by identity like [replyCountsOf]).
  * Repliers dedupe by real bare JID when known, else by display name.
  */
-fun threadActivityOf(items: List<TimelineItem>, selfBareJid: String?): Map<String, ThreadActivity> {
+fun threadActivityOf(
+    items: List<TimelineItem>,
+    selfBareJid: String?,
+    names: DisplayNames = DisplayNames.EMPTY,
+): Map<String, ThreadActivity> {
     val replies = LinkedHashMap<String, MutableList<TimelineItem>>()
     items.forEach { item ->
         val thread = item.threadId ?: return@forEach
         if (item.hasCallThread || thread in item.identityIds) return@forEach
         replies.getOrPut(thread) { mutableListOf() } += item
     }
-    return replies.mapValues { (_, members) -> activityOf(members, selfBareJid) }
+    return replies.mapValues { (_, members) -> activityOf(members, selfBareJid, names) }
 }
 
-private fun activityOf(members: List<TimelineItem>, selfBareJid: String?): ThreadActivity {
+private fun activityOf(members: List<TimelineItem>, selfBareJid: String?, names: DisplayNames): ThreadActivity {
     // By wire time, so an older archive page landing late sorts in place;
     // the sort is stable, so equal times keep arrival order.
     val bySentAt = members.sortedBy(::sentAtOf)
@@ -71,7 +76,9 @@ private fun activityOf(members: List<TimelineItem>, selfBareJid: String?): Threa
     // Newest first, so the most recent repliers lead the stack.
     bySentAt.asReversed().forEach { reply ->
         val jid = authorBareJidOf(reply, selfBareJid)
-        replierNameOf(reply)?.let { name -> people.putIfAbsent(jid ?: "name:$name", ThreadParticipant(name, jid)) }
+        authorNameOf(reply, names)?.let { name ->
+            people.putIfAbsent(jid ?: "name:$name", ThreadParticipant(name, jid))
+        }
     }
     val faces = people.values.take(MAX_THREAD_FACES)
     val newest = bySentAt.lastOrNull()
@@ -80,15 +87,13 @@ private fun activityOf(members: List<TimelineItem>, selfBareJid: String?): Threa
         participants = faces,
         moreParticipants = people.size - faces.size,
         lastReplyAt = newest?.let(::sentAtOf),
-        latestReply = newest?.let(::latestReplyOf),
+        latestReply = newest?.let { latestReplyOf(it, names) },
     )
 }
 
-private fun replierNameOf(reply: TimelineItem): String? = authorNameOf(reply, isGroupchatRow(reply))
-
 /** The newest reply as the card quotes it; `null` when there is no author or nothing to quote. */
-private fun latestReplyOf(reply: TimelineItem): LatestReply? {
-    val author = replierNameOf(reply)
+private fun latestReplyOf(reply: TimelineItem, names: DisplayNames): LatestReply? {
+    val author = authorNameOf(reply, names)
     val snippet = replySnippetOf(reply)
     if (author == null || snippet == null) return null
     return LatestReply(author = author, snippet = snippet, sentAt = sentAtOf(reply))

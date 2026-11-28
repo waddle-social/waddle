@@ -463,14 +463,14 @@ private fun AccountRow(
             // No image yet: initials, like every other person surface.
             else -> PeerAvatar(
                 jid = null,
-                displayName = state.username ?: state.jid?.substringBefore('@').orEmpty(),
+                displayName = state.displayName ?: state.username ?: state.jid?.substringBefore('@').orEmpty(),
                 size = AvatarSize.LG.dp,
                 modifier = Modifier.semantics { contentDescription = avatarLabel },
             )
         }
         Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(Waddle.space.xxs)) {
             Text(
-                text = state.username ?: stringResource(R.string.settings_account),
+                text = state.displayName ?: state.username ?: stringResource(R.string.settings_account),
                 style = MaterialTheme.typography.titleMedium,
                 color = colors.fg,
                 maxLines = 1,

@@ -52,8 +52,8 @@ import social.waddle.android.client.calls.CallEndReason
 import social.waddle.android.client.calls.CallKind
 import social.waddle.android.client.calls.CallState
 import social.waddle.android.client.prefs.ThemeMode
+import social.waddle.android.jid.LocalDisplayNames
 import social.waddle.android.jid.bareJidOf
-import social.waddle.android.jid.localpartOf
 import social.waddle.android.theme.Waddle
 import social.waddle.android.theme.WaddleTheme
 import social.waddle.android.ui.huddle.LiveDot
@@ -107,7 +107,7 @@ fun CallOverlayHost(
                     val seconds by viewModel.durationSeconds.collectAsStateWithLifecycle()
                     val connection by viewModel.media.connection.collectAsStateWithLifecycle()
                     OngoingCallBanner(
-                        title = localpartOf(bareJidOf(callPeerOf(call).orEmpty())),
+                        title = LocalDisplayNames.current.labelOf(bareJidOf(callPeerOf(call).orEmpty())),
                         group = isGroupCall(call),
                         phase = callPhaseOf(call, seconds, connection) ?: CallPhase.Connecting,
                         onExpand = { viewModel.setMinimized(false) },

@@ -47,9 +47,9 @@ fun roomActivityFlow(
         rooms,
         counts,
         sessionManager.inboxStore.muc,
-        sessionManager.notifySettingsStore.entries,
+        combine(sessionManager.notifySettingsStore.entries, sessionManager.displayNames, ::Pair),
         calls,
-    ) { lists, (mentions, unread, threadUnread), inbox, notify, callInputs ->
+    ) { lists, (mentions, unread, threadUnread), inbox, (notify, names), callInputs ->
         roomActivitiesOf(
             RoomInputs(
                 channels = lists.channels,
@@ -63,6 +63,7 @@ fun roomActivityFlow(
                 calls = callInputs,
                 accountDomain = accountDomain,
                 homeServices = lists.homeServices,
+                names = names,
             ),
         )
     }

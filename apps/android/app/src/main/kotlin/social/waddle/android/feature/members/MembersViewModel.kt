@@ -17,6 +17,7 @@ import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import social.waddle.android.AppGraph
+import social.waddle.android.client.DisplayNames
 import social.waddle.android.client.RoomAdminResult
 import social.waddle.android.client.XmppEvent
 import social.waddle.android.client.XmppSessionManager
@@ -112,8 +113,8 @@ class MembersViewModel(
         sessionManager.callStore.mucCallPresence.participants
             .map { huddles -> huddles[normalizedRoomJid].orEmpty() }
             .distinctUntilChanged(),
-        sessionManager.peopleDirectory,
-    ) { members, roomOccupants, searchState, huddleNicks, directory ->
+        combine(sessionManager.peopleDirectory, sessionManager.displayNames, ::Pair),
+    ) { members, roomOccupants, searchState, huddleNicks, (directory, names) ->
         MembersUiState(
             status = members.status,
             rows = memberRowsOf(
@@ -121,8 +122,9 @@ class MembersViewModel(
                 occupants = roomOccupants,
                 huddleNicks = huddleNicks,
                 knownShows = directory.people.associate { it.bareJid to it.show },
+                names = names,
             ),
-            bots = botRowsOf(members.bots),
+            bots = botRowsOf(members.bots, names),
             canManage = canManageMembersOf(roomOccupants),
             searchQuery = searchState.query,
             searchResults = searchState.results,
@@ -279,6 +281,7 @@ internal fun memberRowsOf(
     occupants: Map<String, WaddlePresence>,
     huddleNicks: Set<String> = emptySet(),
     knownShows: Map<String, PresenceShow> = emptyMap(),
+    names: DisplayNames = DisplayNames.EMPTY,
 ): List<MemberRow> {
     // A member can sit in the room under several nicks (phone and web):
     // one row, most-available presence, in the huddle if any nick is.
@@ -293,7 +296,8 @@ internal fun memberRowsOf(
         val representative = seats.firstOrNull()
         MemberRow(
             jid = entry.jid,
-            displayName = entry.nick ?: localpartOf(entry.jid),
+            // Display name, else the member-list nick, else the localpart.
+            displayName = names.labelOf(entry.jid, fallback = entry.nick ?: localpartOf(entry.jid)),
             affiliation = entry.affiliation,
             nick = representative?.first,
             presentNow = seats.isNotEmpty(),
@@ -312,7 +316,7 @@ internal fun memberRowsOf(
         .map { (nick, presence) ->
             MemberRow(
                 jid = presence.mucJid?.let(::bareJidOf),
-                displayName = nick,
+                displayName = names.labelOf(presence.mucJid, fallback = nick, stamped = presence.displayName),
                 affiliation = presence.mucAffiliation ?: WaddleMucAffiliation.NONE,
                 nick = nick,
                 presentNow = true,
@@ -327,7 +331,7 @@ internal fun memberRowsOf(
     )
 }
 
-/** The room's declared bots by name (the service's name, else the JID localpart). */
-internal fun botRowsOf(bots: List<WaddleRoomBot>): List<BotRow> =
-    bots.map { BotRow(jid = it.jid, displayName = it.name?.takeIf(String::isNotBlank) ?: localpartOf(it.jid)) }
+/** The room's declared bots by name (the service's name, else a learned display name, else the localpart). */
+internal fun botRowsOf(bots: List<WaddleRoomBot>, names: DisplayNames = DisplayNames.EMPTY): List<BotRow> =
+    bots.map { BotRow(jid = it.jid, displayName = it.name?.takeIf(String::isNotBlank) ?: names.labelOf(it.jid)) }
         .sortedBy { it.displayName.lowercase() }

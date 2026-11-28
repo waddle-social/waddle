@@ -127,10 +127,15 @@ class MessageSearchViewModel(
     private fun hitOf(message: WaddleArchivedMessage): MessageSearchHit? {
         if (message.isRetracted) return null
         val body = message.body?.takeIf { it.isNotBlank() } ?: return null
-        // MessageRow parity: a MUC occupant JID's display name is its
-        // resource (nick); a DM author's is their localpart.
+        // MessageRow parity: the author's display name, else the match's
+        // own stamp, else the room nick or DM localpart.
         val author = message.from?.let { from ->
-            if (target.isGroupchat) resourcepartOf(from) ?: localpartOf(from) else localpartOf(from)
+            val handle = if (target.isGroupchat) resourcepartOf(from) ?: localpartOf(from) else localpartOf(from)
+            sessionManager.displayNames.value.labelOf(
+                jid = authorJidOf(message),
+                fallback = handle,
+                stamped = message.senderDisplayName,
+            )
         }
         return MessageSearchHit(
             key = message.mamId,

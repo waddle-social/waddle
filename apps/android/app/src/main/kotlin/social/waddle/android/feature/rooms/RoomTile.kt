@@ -37,6 +37,7 @@ import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import social.waddle.android.R
 import social.waddle.android.client.normalizedBareJid
+import social.waddle.android.jid.LocalDisplayNames
 import social.waddle.android.theme.Waddle
 import social.waddle.android.ui.huddle.AvatarSize
 import social.waddle.android.ui.huddle.CountBadge
@@ -239,6 +240,7 @@ fun HuddleStack(
 ) {
     val speakers = speaking.mapTo(HashSet(), ::normalizedBareJid)
     val shown = participants.take(max)
+    val names = LocalDisplayNames.current
     // Negative spacing overlaps the circles; later ones draw on top.
     Row(
         modifier = modifier.clearAndSetSemantics { },
@@ -252,7 +254,7 @@ fun HuddleStack(
             ) {
                 HuddleAvatar(
                     jid = person.jid,
-                    name = person.nick,
+                    name = names.labelOf(person.jid, fallback = person.nick),
                     size = AvatarSize.XS,
                     speaking = person.jid?.let(::normalizedBareJid) in speakers,
                     ground = ground,
