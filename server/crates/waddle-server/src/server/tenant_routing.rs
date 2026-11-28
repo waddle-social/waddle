@@ -482,12 +482,13 @@ impl TenantHostResolver {
 
             let mut cors_origins: Vec<Origin> = Vec::new();
             for entry in &spec.cors_origins {
-                let origin = crate::auth::redirect::parse_trusted_origin(entry.trim()).map_err(
-                    |err| TenantRoutingError::InvalidCorsOrigin {
-                        tenant_id: spec.tenant_id.clone(),
-                        reason: err.to_string(),
-                    },
-                )?;
+                let origin =
+                    crate::auth::redirect::parse_trusted_origin(entry.trim()).map_err(|err| {
+                        TenantRoutingError::InvalidCorsOrigin {
+                            tenant_id: spec.tenant_id.clone(),
+                            reason: err.to_string(),
+                        }
+                    })?;
                 if !cors_origins.contains(&origin) {
                     cors_origins.push(origin);
                 }

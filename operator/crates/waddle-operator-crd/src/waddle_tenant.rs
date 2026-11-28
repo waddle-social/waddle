@@ -597,7 +597,11 @@ pub fn validate_tenant_spec(spec: &WaddleTenantSpec) -> Result<XmppDomain, Tenan
         }
     }
 
-    if spec.cors_origins.iter().any(|origin| !is_bare_http_origin(origin)) {
+    if spec
+        .cors_origins
+        .iter()
+        .any(|origin| !is_bare_http_origin(origin))
+    {
         violations.push(TenantValidationViolation::InvalidCorsOrigin);
     }
 
@@ -919,7 +923,10 @@ mod tests {
         for good in ["https://rawkode.chat", "http://localhost:4321"] {
             let mut spec = sample_tenant_spec();
             spec.cors_origins = vec![good.to_owned()];
-            assert!(validate_tenant_spec(&spec).is_ok(), "{good} must be accepted");
+            assert!(
+                validate_tenant_spec(&spec).is_ok(),
+                "{good} must be accepted"
+            );
             assert!(
                 WaddleTenant::new("cors-ok", spec).validate_cel().is_ok(),
                 "{good} must pass CEL"
