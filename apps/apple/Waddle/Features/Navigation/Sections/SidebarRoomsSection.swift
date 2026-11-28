@@ -31,11 +31,7 @@ struct SidebarRoomsSection: View {
         if !session.directory.hasLoadedTopology && groups.isEmpty {
             NavigationLoadingRow(title: "Loading rooms…")
         } else if groups.isEmpty {
-            Text("No rooms yet.")
-                .huddleText(Theme.Typography.caption)
-                .foregroundStyle(Theme.Colors.fgMuted)
-                .padding(.leading, Theme.Spacing.m)
-                .navigationListRow()
+            SidebarEmptyRoomsRow(leadingIndent: Theme.Spacing.m)
         }
         ForEach(groups) { group in
             SidebarSpaceSection(

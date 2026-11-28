@@ -13,11 +13,7 @@ struct SidebarSpaceSection: View {
         header
         if isExpanded {
             if group.rooms.isEmpty {
-                Text("No rooms yet.")
-                    .huddleText(Theme.Typography.caption)
-                    .foregroundStyle(Theme.Colors.fgMuted)
-                    .padding(.leading, Theme.Spacing.l)
-                    .navigationListRow()
+                SidebarEmptyRoomsRow(leadingIndent: Theme.Spacing.l)
             }
             ForEach(group.rooms) { room in
                 ChannelNavigationRow(

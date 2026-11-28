@@ -131,7 +131,7 @@ struct BrowseRoomsView: View {
                 title: "No rooms yet",
                 message: session.canCreateRooms
                     ? "Create the first one to get people talking."
-                    : "They show up here once a server owner creates one.",
+                    : "They show up here once a community owner creates one.",
                 symbol: "number"
             )
             if session.canCreateRooms { newRoomButton }

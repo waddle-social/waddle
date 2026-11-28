@@ -158,7 +158,7 @@ struct LiveCallsHost: View {
             LiveCalls.Room(
                 room: room,
                 title: ConversationHeaderText.make(for: .room(room), session: session).title,
-                people: GroupCallRoster.rows(presence: participants, live: [], speaking: [], own: session.account.jid),
+                people: GroupCallRoster.presenceRows(participants, own: session.account.jid),
                 hasVideo: presence.media[room]?.video ?? false,
                 canJoin: session.canJoinGroupCall(in: room)
             )

@@ -89,6 +89,21 @@ final class RoomManagementSnapshotTests: XCTestCase {
         }
     }
 
+    // MARK: - New room
+
+    func testNewStandaloneRoomHuddleForm() async throws {
+        let sample = SampleSession()
+        sample.coordinator.isCommunityOwner = true
+        try await assertScreenSnapshot(of: sample.host(NewChannelSheet()), size: Self.sheet, asSheet: true)
+    }
+
+    func testNewRoomInASpaceHuddleForm() async throws {
+        let sample = SampleSession()
+        sample.coordinator.isCommunityOwner = true
+        let space = Space(id: "hq", serviceJID: BareJID(parsing: "spaces.waddle.test"), name: "Waddle HQ", summary: nil)
+        try await assertScreenSnapshot(of: sample.host(NewChannelSheet(space: space)), size: Self.sheet, asSheet: true)
+    }
+
     // MARK: - Edit room
 
     private static let settings = RoomSettings(

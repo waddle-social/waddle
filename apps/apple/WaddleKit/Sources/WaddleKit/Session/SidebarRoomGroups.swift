@@ -105,7 +105,7 @@ public struct SidebarRoomGroups: Sendable {
             let group = Self.groupID(for: channel, hasSpace: spaceIDs.contains)
             let people =
                 participants[channel.roomJID].map {
-                    GroupCallRoster.rows(presence: $0, live: [], speaking: [], own: session.account.jid).count
+                    GroupCallRoster.presenceRows($0, own: session.account.jid).count
                 } ?? 0
             let threads = (inboxThreads[channel.roomJID] ?? []).compactMap { entry -> Thread? in
                 guard let thread = entry.thread else { return nil }

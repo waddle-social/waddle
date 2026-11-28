@@ -75,7 +75,7 @@ public struct BrowseRooms: Sendable {
         let joined = !channel.hasLeft && session.presence.joinedRooms.contains(room)
         let call = session.calls.groupPresence
         let participants = channel.hasLeft ? [] : call.participants[room] ?? []
-        let people = GroupCallRoster.rows(presence: participants, live: [], speaking: [], own: session.account.jid)
+        let people = GroupCallRoster.presenceRows(participants, own: session.account.jid)
         let unread = channel.hasLeft ? 0 : session.unread.count(for: channel.conversation)
         let mentions = channel.hasLeft ? 0 : session.unread.mentionCount(for: channel.conversation)
         let hasActivity = !channel.hasLeft && session.unread.hasRoomActivity(in: channel.conversation)

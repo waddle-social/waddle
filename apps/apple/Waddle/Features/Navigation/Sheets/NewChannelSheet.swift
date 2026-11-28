@@ -12,15 +12,16 @@ struct NewChannelSheet: View {
     @State private var errorMessage: String?
     @FocusState private var isNameFocused: Bool
 
-    let space: Space?
+    private let destination: RoomCreationDestination
 
     init(space: Space? = nil) {
-        self.space = space
+        destination = space.map(RoomCreationDestination.space) ?? .standalone
     }
 
     var body: some View {
         NavigationStack {
-            styledForm
+            form
+                .huddleForm()
                 .disabled(isCreating)
                 .navigationTitle("New room")
                 .toolbar { sheetToolbar }
@@ -30,33 +31,18 @@ struct NewChannelSheet: View {
         .newChannelSheetFrame()
     }
 
-    @ViewBuilder
-    private var styledForm: some View {
-        if space == nil {
-            form.formStyle(.grouped)
-        } else {
-            form.huddleForm()
-        }
-    }
-
     private var form: some View {
         Form {
             Section {
-                styledField(
-                    TextField("Name", text: $name, prompt: Text("e.g. design reviews"))
-                        .focused($isNameFocused)
-                        .onSubmit { create() }
-                )
-                styledField(
-                    TextField("Description", text: $summary, prompt: Text("What is it about? (optional)"), axis: .vertical)
-                        .lineLimit(2...4)
-                )
+                TextField("Name", text: $name, prompt: Text("e.g. design reviews"))
+                    .focused($isNameFocused)
+                    .onSubmit { create() }
+                    .huddleField()
+                TextField("Description", text: $summary, prompt: Text("What is it about? (optional)"), axis: .vertical)
+                    .lineLimit(2...4)
+                    .huddleField()
             } footer: {
-                if let space {
-                    FormSectionFooter("This room will appear in \(space.name).")
-                } else {
-                    ChannelAddressPreview(name: name)
-                }
+                destinationFooter
             }
             if let errorMessage {
                 Section {
@@ -68,11 +54,12 @@ struct NewChannelSheet: View {
     }
 
     @ViewBuilder
-    private func styledField(_ field: some View) -> some View {
-        if space != nil {
-            field.huddleField()
-        } else {
-            field
+    private var destinationFooter: some View {
+        switch destination {
+        case .standalone:
+            ChannelAddressPreview(name: name)
+        case let .space(space):
+            FormSectionFooter("This room will appear in \(space.name).")
         }
     }
 
@@ -94,12 +81,7 @@ struct NewChannelSheet: View {
     }
 
     private var canCreate: Bool {
-        guard session.canCreateRooms else { return false }
-        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
-        if space != nil {
-            return !trimmed.isEmpty && !AdminName.isTooLong(trimmed)
-        }
-        return RoomLocalpart.make(from: trimmed) != nil
+        session.canCreateRooms && destination.acceptsName(name)
     }
 
     private func create() {
@@ -111,12 +93,7 @@ struct NewChannelSheet: View {
         Task {
             do {
                 let description = trimmedSummary.isEmpty ? nil : trimmedSummary
-                let conversation: ConversationID
-                if let space {
-                    conversation = try await session.createChannel(name: channelName, summary: description, in: space)
-                } else {
-                    conversation = try await session.createChannel(name: channelName, summary: description)
-                }
+                let conversation = try await destination.create(name: channelName, summary: description, using: session)
                 navigation.open(conversation)
                 dismiss()
             } catch {
@@ -128,22 +105,24 @@ struct NewChannelSheet: View {
 }
 
 /// "#slug" preview of the address a channel name produces.
-struct ChannelAddressPreview: View {
+private struct ChannelAddressPreview: View {
     let name: String
 
     var body: some View {
-        if let slug = RoomLocalpart.make(from: name.trimmingCharacters(in: .whitespacesAndNewlines)) {
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let slug = RoomLocalpart.make(from: trimmed) {
             HStack(spacing: Theme.Spacing.xs) {
-                Text("Address")
+                FormSectionFooter("Address")
                 Text("#\(slug)")
                     .font(.footnote.monospaced())
                     .foregroundStyle(Theme.Colors.fg)
             }
             .accessibilityElement(children: .combine)
-        } else if name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            Text("The name becomes the room's address, like #design-reviews.")
+        } else if trimmed.isEmpty {
+            FormSectionFooter("The name becomes the room's address, like #design-reviews.")
         } else {
             Text("Use at least one letter or number.")
+                .huddleText(Theme.Typography.caption)
                 .foregroundStyle(Theme.Colors.dangerText)
         }
     }

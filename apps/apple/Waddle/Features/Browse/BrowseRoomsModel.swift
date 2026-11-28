@@ -5,12 +5,12 @@ import WaddleKit
 @MainActor
 @Observable
 final class BrowseRoomsModel {
-    private(set) var joining: BareJID?
+    private let opening = BrowseRoomOpening()
+    var joining: BareJID? { opening.joining }
     private(set) var failure: String?
-    @ObservationIgnored private var shouldOpenAfterJoin = false
 
     func pageDidDisappear() {
-        shouldOpenAfterJoin = false
+        opening.pageDidDisappear()
     }
 
     func joinCall(in room: BareJID, using session: SessionCoordinator) async {
@@ -21,26 +21,16 @@ final class BrowseRoomsModel {
     }
 
     func open(_ room: BareJID, using session: SessionCoordinator, navigation: NavigationModel) async {
-        guard joining == nil, let channel = session.directory.channel(for: room), !channel.isGroupDM else { return }
-        if !channel.hasLeft {
-            // The conversation screen joins discovered rooms on demand.
-            navigation.open(channel.conversation, returningTo: .browseRooms)
-            return
-        }
-
-        joining = room
-        failure = nil
-        shouldOpenAfterJoin = true
-        defer { joining = nil }
         do {
-            try await session.rejoinRoom(room)
-            // If the user moved on during the join, leave their new screen alone.
-            guard shouldOpenAfterJoin, navigation.sheet == nil,
-                navigation.tab == .home, navigation.homePath.last == .browseRooms,
-                navigation.splitSection == .browseRooms, navigation.selection == nil,
-                let rejoined = session.directory.channel(for: room), !rejoined.hasLeft
-            else { return }
-            navigation.open(rejoined.conversation, returningTo: .browseRooms)
+            let destination = try await opening.open(room, using: session, isStillBrowsing: {
+                navigation.sheet == nil && navigation.tab == .home && navigation.homePath.last == .browseRooms
+                    && navigation.splitSection == .browseRooms && navigation.selection == nil
+            }, willRejoin: {
+                failure = nil
+            })
+            if let destination {
+                navigation.open(destination, returningTo: .browseRooms)
+            }
         } catch RoomRejoinError.roomIsGone {
             failure = "That room no longer exists."
         } catch {
