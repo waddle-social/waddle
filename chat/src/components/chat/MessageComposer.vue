@@ -22,7 +22,7 @@ import { tiptapToRichMessage } from "@/lib/rich-message";
 import { planComposerPaste } from "@/lib/composer-paste/plan-composer-paste";
 import { resolveComposerPaste } from "@/lib/composer-paste/resolve-composer-paste";
 import type { MentionCandidate } from "@/lib/mentions";
-import { jidLocalpart, resourceOf } from "@/lib/xmpp/jid";
+import { addressLabel } from "@/lib/display-names";
 import type { SlashInvocation } from "@/lib/slash-dispatch";
 import type { DiscoveredExtensionCommand } from "@/lib/xmpp/extension-commands";
 import { useComposerLinkPreview } from "@/lib/use-composer-link-preview";
@@ -85,11 +85,7 @@ const emit = defineEmits<{
   openExtensions: [];
 }>();
 
-const replyAuthorName = computed(() => {
-  const author = props.replyingTo?.author;
-  if (!author) return "";
-  return author.includes("/") ? resourceOf(author) || author : jidLocalpart(author);
-});
+const replyAuthorName = computed(() => addressLabel(props.replyingTo?.author));
 
 const showGifPicker = ref(false);
 const gifPickerQuery = ref("");

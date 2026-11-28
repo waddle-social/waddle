@@ -1,5 +1,6 @@
 import { isImageFile, isImageUrl, type TimelineMessage } from "@/lib/chat-ui";
 import { formatMePreview } from "@/lib/me-command";
+import { timelineAuthorLabel } from "@/lib/display-names";
 import type { MessageThreadEntry } from "@/channels/threads";
 
 // The attached reply card under a post with replies: a summary line
@@ -42,7 +43,7 @@ export function threadReplySnippet(message: TimelineMessage): string {
     || (files.length === 0 && bodyIsMedia);
   // A sticker's body is alt text and a media URL body is the media itself.
   const bodyIsText = !bodyIsMedia && !(message.isSticker && hasImage);
-  const text = bodyIsText ? formatMePreview(rawBody, message.author).replace(/\s+/g, " ").trim() : "";
+  const text = bodyIsText ? formatMePreview(rawBody, timelineAuthorLabel(message)).replace(/\s+/g, " ").trim() : "";
   if (text) {
     return text.length > SNIPPET_MAX_LENGTH ? `${text.slice(0, SNIPPET_MAX_LENGTH - 1).trimEnd()}…` : text;
   }
@@ -60,7 +61,7 @@ export function latestThreadReply(entry: MessageThreadEntry | null | undefined):
   const latest = entry?.allDescendants.at(-1);
   if (!latest) return null;
   return {
-    author: latest.author,
+    author: timelineAuthorLabel(latest),
     snippet: threadReplySnippet(latest),
     createdAt: latest.createdAt,
   };

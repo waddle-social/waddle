@@ -24,6 +24,8 @@ export function fromLiveDmMessage(
   const tm: TimelineMessage = {
     id: msg.id,
     author: msg.nick,
+    // A MUC private message's sender is an occupant, not the stamping account.
+    ...(msg.senderDisplayName && !msg.mucPm ? { authorName: msg.senderDisplayName } : {}),
     authorJid: msg.fromJid,
     body: msg.body,
     createdAt: msg.createdAt,

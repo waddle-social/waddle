@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { dmPeerLabel, personLabel } from "@/lib/display-names";
 import { computed } from "vue";
 import { useStore } from "@nanostores/vue";
 import { ArrowRight, MessageCircle, MessagesSquare, Phone, PhoneCall, PhoneIncoming, PhoneOff, PhoneOutgoing, Plus, UserPlus, Video } from "lucide-vue-next";
@@ -29,7 +30,7 @@ import {
 } from "@/lib/calls/dm-call-activity";
 import type { DmCallActivity } from "@/lib/calls/dm-call-activity";
 import type { CallMedia } from "@/lib/calls/types";
-import { barePeerJid, jidLocalpart } from "@/lib/xmpp/jid";
+import { barePeerJid } from "@/lib/xmpp/jid";
 import { useInCallOverlays } from "@/presence/in-call-overlay-store";
 import type { GroupDmSummary } from "@/lib/chat-types";
 import type { DmConversation, OccupantPresence } from "@/lib/xmpp-client";
@@ -185,7 +186,7 @@ function callActivityTitle(activity: DmCallActivity): string {
   const existing = props.conversations.find((conversation) =>
     normalizedPeerJid(conversation.peerJid) === peerJid
   );
-  return existing?.peerUsername || jidLocalpart(peerJid) || peerJid;
+  return existing ? dmPeerLabel(existing) : personLabel(peerJid) || peerJid;
 }
 
 type CallActivityVisualTone = "primary" | "success" | "warning";
@@ -392,7 +393,7 @@ function groupDmRowLabel(group: GroupDmSummary): string {
 
 function conversationRowLabel(conversation: DmConversation): string {
   const parts = [
-    conversation.peerUsername,
+    dmPeerLabel(conversation),
     isActiveConversation(conversation.peerJid) ? "selected" : "not selected",
   ];
   const activity = callActivity(conversation.peerJid);
@@ -412,7 +413,7 @@ function conversationRowLabel(conversation: DmConversation): string {
 }
 
 function addPeopleLabel(conversation: DmConversation): string {
-  return `Add people to ${conversation.peerUsername || normalizedPeerJid(conversation.peerJid)}`;
+  return `Add people to ${dmPeerLabel(conversation) || normalizedPeerJid(conversation.peerJid)}`;
 }
 
 function threadEntryTitle(entry: MessageThreadEntry): string {
@@ -699,7 +700,7 @@ const cls = {
               @click.stop="emit('selectDm', conversation.peerJid)"
             >
               <UserAvatar
-                :name="conversation.peerUsername"
+                :name="dmPeerLabel(conversation)"
                 :jid="conversationPeerAvatarJid(conversation.peerJid)"
                 :presence="presenceOf(conversation.presenceShow)"
                 size="sm"
@@ -707,7 +708,7 @@ const cls = {
               />
               <span :class="cls.lines">
                 <span :class="cls.line">
-                  <span :class="cls.name">{{ conversation.peerUsername }}</span>
+                  <span :class="cls.name">{{ dmPeerLabel(conversation) }}</span>
                   <span v-if="conversation.lastMessageAt" :class="cls.time">
                     {{ formatTimelineStamp(conversation.lastMessageAt) }}
                   </span>

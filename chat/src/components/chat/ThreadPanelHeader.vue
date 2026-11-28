@@ -158,10 +158,10 @@ const overflowParticipants = computed(() => overflowThreadParticipantCount(props
             v-for="participant in visibleParticipants"
             :key="`thread-participant:${participant.key}`"
             class="chat-thread-header__avatar-wrap"
-            :title="`${participant.nick}`"
+            :title="participant.name"
           >
             <UserAvatar
-              :name="participant.nick"
+              :name="participant.name"
               :jid="participant.jid"
               :presence="participant.presence"
               size="xs"

@@ -2,7 +2,7 @@
 import { css } from "styled-system/css";
 import { composerPopover } from "./composer-classes";
 import { Megaphone, Radio } from "lucide-vue-next";
-import type { MentionCandidate } from "@/lib/mentions";
+import { mentionCandidateLabel, type MentionCandidate } from "@/lib/mentions";
 import { useAvatarUrls } from "@/lib/avatars/use-avatar-url";
 
 const props = defineProps<{
@@ -17,6 +17,7 @@ const emit = defineEmits<{
 
 const mutedGlyph = css({ bg: "surface.2", color: "fg.muted" });
 const nameClass = css({ fontWeight: 700 });
+const handleClass = css({ textStyle: "caption", color: "fg.muted" });
 
 const avatarUrlFor = useAvatarUrls(() => props.results.map((candidate) => candidate.jid));
 </script>
@@ -58,7 +59,7 @@ const avatarUrlFor = useAvatarUrls(() => props.results.map((candidate) => candid
         <img
           v-else-if="avatarUrlFor(candidate.jid)"
           :src="avatarUrlFor(candidate.jid) ?? undefined"
-          :alt="candidate.username"
+          :alt="mentionCandidateLabel(candidate)"
           :class="composerPopover.glyph"
           loading="lazy"
         />
@@ -66,7 +67,11 @@ const avatarUrlFor = useAvatarUrls(() => props.results.map((candidate) => candid
           v-else
           :class="[composerPopover.glyph, mutedGlyph]"
         >@</span>
-        <span :class="nameClass">{{ candidate.username }}</span>
+        <span :class="nameClass">{{ mentionCandidateLabel(candidate) }}</span>
+        <span
+          v-if="candidate.kind !== 'broadcast' && mentionCandidateLabel(candidate) !== candidate.username"
+          :class="handleClass"
+        >{{ candidate.username }}</span>
       </button>
   </div>
 </template>

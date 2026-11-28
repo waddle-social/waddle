@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { personLabel } from "@/lib/display-names";
 import { nextTick, ref, watch } from "vue";
 import { Search, SearchX, X } from "lucide-vue-next";
 import { css } from "styled-system/css";
@@ -130,14 +131,14 @@ const cls = {
         @click="emit('openResult', result)"
       >
         <UserAvatar
-          :name="result.nick"
+          :name="personLabel(avatarJidFor(result), result.nick)"
           :jid="avatarJidFor(result)"
           :presence="roomPresence[result.nick] ?? 'offline'"
           size="sm"
         />
         <div :class="cls.stack">
           <div :class="cls.meta">
-            <span :class="cls.nick">{{ result.nick }}</span>
+            <span :class="cls.nick">{{ personLabel(avatarJidFor(result), result.nick) }}</span>
             <span :class="cls.time">{{ formatTimelineStamp(result.createdAt) }}</span>
           </div>
           <p :class="cls.body">{{ result.body }}</p>

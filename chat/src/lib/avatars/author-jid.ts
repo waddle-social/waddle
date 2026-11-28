@@ -178,6 +178,25 @@ export function authorAvatarJid(author: AuthorRef, selfJid?: string | null): str
   return resolveAuthorJid(author, occupantJidDirectory, selfJid);
 }
 
+/**
+ * Whether a room occupant is our own account, decided by real JID: the
+ * archive's disclosed JID when the row carries one, else the room's
+ * current disclosure for the nick, else our actual occupant nick (XEP-0045
+ * self-presence). A nick that merely equals our username is never us.
+ */
+export function isOwnRoomOccupant(
+  roomJid: string,
+  nick: string,
+  selfJid: string | null | undefined,
+  authorRealJid?: string | null,
+): boolean {
+  const self = bare(selfJid);
+  if (!self) return false;
+  const real = bare(authorRealJid) ?? occupantJidDirectory.lookup(roomJid, nick);
+  if (real) return real === self;
+  return occupantJidDirectory.ownNick(roomJid) === nick;
+}
+
 /** Real JID currently behind `nick` in `roomJid` (live occupant surfaces). */
 export function roomOccupantAvatarJid(roomJid: string | null | undefined, nick: string): string | null {
   return occupantJidDirectory.lookup(roomJid, nick);

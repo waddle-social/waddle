@@ -9,7 +9,13 @@ import { formatReactors, isReactor, reactionAriaLabel } from "./message-reaction
 const props = defineProps<{
   reactions: Record<string, readonly string[]>;
   currentUser?: string;
+  /** Display label for a reactor handle (nick or localpart); defaults to the handle. */
+  reactorLabel?: (nick: string) => string;
 }>();
+
+function labels(nicks: readonly string[]): string[] {
+  return nicks.map((nick) => props.reactorLabel?.(nick) ?? nick);
+}
 
 const emit = defineEmits<{
   react: [emoji: string];
@@ -131,7 +137,7 @@ onBeforeUnmount(() => {
       :key="emoji"
       type="button"
       :class="chipClass"
-      :aria-label="reactionAriaLabel(emoji, nicks)"
+      :aria-label="reactionAriaLabel(emoji, labels(nicks))"
       :aria-pressed="userIsReactor(nicks)"
       @click="emit('react', emoji)"
       @pointerenter="(event) => showReactionFromPointer(emoji, nicks, event)"
@@ -155,7 +161,7 @@ onBeforeUnmount(() => {
       :style="reactionTooltipStyle"
     >
       <span aria-hidden="true">{{ hoveredReaction.emoji }}</span>
-      <span>{{ formatReactors(hoveredReaction.nicks) }}</span>
+      <span>{{ formatReactors(labels(hoveredReaction.nicks)) }}</span>
     </div>
   </Teleport>
 </template>

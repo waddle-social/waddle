@@ -150,6 +150,8 @@ export type ClientEvents = {
   /** Every joined room's occupant shows, keyed by disclosed real bare JID. */
   occupantPresence: [byJid: Record<string, OccupantPresence[]>];
   ownProfilePublished: [ownBareJid: string];
+  /** XEP-0172 display name the server stamped for `bareJid` (display only). */
+  displayName: [bareJid: string, name: string];
   /** Our actual occupant nick in a room (from self-presence), or null after leaving. */
   ownOccupantNick: [roomJid: string, nick: string | null];
   /** Our own occupancy of a room ended; `statusCodes` are the room's XEP-0045 status codes. */

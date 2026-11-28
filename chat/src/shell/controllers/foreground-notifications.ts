@@ -2,6 +2,7 @@ import { shouldShowChannelForegroundNotification } from "@/shell/notifications";
 import { barePeerJid, type LiveDmMessage, type RoomActivityEvent } from "@/lib/xmpp-client";
 import type { NotifySettingsStore } from "@/lib/notify-settings";
 import { mentionMatchesBareJid } from "@/lib/mentions";
+import { addressLabel, displayNameFor, personLabel } from "@/lib/display-names";
 
 export interface ChannelActivityNotificationDeps {
   notifySettings: Pick<NotifySettingsStore, "getMode">;
@@ -59,6 +60,12 @@ export interface DmActivityNotificationDeps {
   onNavigate: (peerJid: string) => void;
 }
 
+/** The sender of a room message by display name: the stamp, else the occupant's known name, else the nick. */
+function roomActivitySenderLabel(event: RoomActivityEvent): string {
+  if (event.authorRealJid) return displayNameFor(event.authorRealJid) ?? event.senderName ?? event.nick;
+  return event.senderName ?? addressLabel(`${barePeerJid(event.roomJid)}/${event.nick}`);
+}
+
 export function showForegroundNotificationForChannelActivity(
   event: RoomActivityEvent,
   deps: ChannelActivityNotificationDeps,
@@ -79,9 +86,10 @@ export function showForegroundNotificationForChannelActivity(
     void deps.messageSound?.play(messageSoundKey(event.roomJid, event.stanzaId));
   }
 
+  const senderNick = roomActivitySenderLabel(event);
   if (isMention) {
     deps.notifications.showMentionNotification({
-      senderNick: event.nick,
+      senderNick,
       channelName,
       body: event.body,
       roomJid: event.roomJid,
@@ -93,7 +101,7 @@ export function showForegroundNotificationForChannelActivity(
   }
 
   deps.notifications.showChannelMessageNotification({
-    senderNick: event.nick,
+    senderNick,
     channelName,
     body: event.body,
     roomJid: event.roomJid,
@@ -132,7 +140,10 @@ export function showForegroundNotificationForDmActivity(
   }
 
   deps.notifications.showDmNotification({
-    senderUsername: message.nick,
+    // A MUC private message's sender is an occupant: keep its nick.
+    senderUsername: message.mucPm
+      ? message.nick
+      : displayNameFor(message.fromJid) ?? message.senderDisplayName ?? personLabel(message.fromJid, message.nick),
     peerJid: message.peerJid,
     body: message.body,
     stanzaId: message.stanzaId,

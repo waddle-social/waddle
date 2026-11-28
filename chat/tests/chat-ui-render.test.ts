@@ -449,3 +449,49 @@ describe("renderStyledBody", () => {
     expect(extensionPresentation(annotation).primaryUrl).toBe("HTTPS://github.com/waddle-social/waddle/actions/runs/2");
   });
 });
+
+describe("received mentions (XEP-0372 references)", () => {
+  const names: Record<string, string> = { "bob@example.com": "Bob Builder" };
+  const mentionLabel = (jid: string) => names[jid] ?? null;
+
+  test("renders a mention from its reference range, labelled with the target's display name", () => {
+    const body = "hi @bob, ship it";
+    const html = renderStyledBody(body, undefined, [
+      { type: "mention", uri: "xmpp:bob@example.com", begin: 3, end: 7 },
+    ], { mentionLabel });
+    expect(html).toBe('<p>hi <span class="rich-mention" data-mention-jid="bob@example.com">@Bob Builder</span>, ship it</p>');
+  });
+
+  test("keeps the sender's text when the target's name is unknown", () => {
+    const html = renderStyledBody("ping @Carol Danvers now", undefined, [
+      { type: "mention", uri: "xmpp:carol@example.com", begin: 5, end: 19 },
+    ], { mentionLabel });
+    expect(html).toContain('<span class="rich-mention" data-mention-jid="carol@example.com">@Carol Danvers</span> now');
+  });
+
+  test("renders a mention split by markup once", () => {
+    const html = renderStyledBody("@bob hi", [
+      { type: "span", start: 0, end: 2, styles: ["strong"] },
+    ], [
+      { type: "mention", uri: "xmpp:bob@example.com", begin: 0, end: 4 },
+    ], { mentionLabel });
+    expect(html.match(/rich-mention/g)).toHaveLength(1);
+    expect(html).toContain("@Bob Builder</span> hi");
+  });
+
+  test("never highlights a bare @word, nor a mention of something other than an account", () => {
+    expect(renderStyledBody("hello @nobody and @bob")).toBe("<p>hello @nobody and @bob</p>");
+    const html = renderStyledBody("see @room", undefined, [
+      { type: "mention", uri: "xmpp:room@muc.example.com/nick", begin: 4, end: 9 },
+    ], { mentionLabel });
+    expect(html).not.toContain("rich-mention");
+  });
+
+  test("highlights @everyone / @here only when the message carries a broadcast mention", () => {
+    expect(renderStyledBody("@everyone look")).not.toContain("rich-mention");
+    expect(renderStyledBody("@everyone look", undefined, undefined, { broadcastMention: "everyone" }))
+      .toBe('<p><span class="rich-mention">@everyone</span> look</p>');
+    expect(renderStyledBody("mail@everyone.example", undefined, undefined, { broadcastMention: "everyone" }))
+      .not.toContain("rich-mention");
+  });
+});

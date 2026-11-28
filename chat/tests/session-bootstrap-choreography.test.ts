@@ -76,6 +76,8 @@ function makeHarness(options: {
     addOccupantPresenceHandler: () => () => {},
     addOwnProfilePublishedHandler: () => () => {},
     addOwnOccupantNickHandler: () => () => {},
+    addDisplayNameHandler: () => () => {},
+    displayName: () => undefined,
     fetchUserAvatar: async () => null,
     forgetUserAvatar: () => {},
     setMemberJidHandler: () => {},

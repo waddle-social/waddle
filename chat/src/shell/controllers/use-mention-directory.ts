@@ -73,7 +73,11 @@ export function useMentionDirectory(deps: MentionDirectoryDeps) {
         if (requestGeneration !== generation || deps.activeRoomId.value !== roomAtRequest) return;
         cache.value = {
           ...cache.value,
-          [query]: users.map((user) => ({ username: user.username, jid: user.jid })),
+          [query]: users.map((user) => ({
+            username: user.username,
+            jid: user.jid,
+            ...(user.display_name ? { displayName: user.display_name } : {}),
+          })),
         };
       } catch {
         // Silent fallback: the room's own candidates stay available.

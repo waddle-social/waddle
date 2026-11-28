@@ -1,14 +1,20 @@
-import { describe, expect, test } from "bun:test";
+import { afterEach, describe, expect, test } from "bun:test";
 import {
   messageMentionsBareJid,
   mentionAutocompleteCandidates,
   mentionAutocompleteNames,
+  mentionCandidateLabel,
+  mentionCandidateMatches,
+  mentionInsertionLabel,
   mentionMatchesBareJid,
   mentionMatchesUsername,
   mergeMentionMembers,
-  resolveMentionUri,
   withDirectoryMentionJids,
+  type MentionCandidate,
 } from "../src/lib/mentions";
+import { displayNameDirectory } from "../src/lib/display-names";
+
+afterEach(() => displayNameDirectory.clear());
 
 describe("mention helpers", () => {
   test("matches mentions against usernames case-insensitively", () => {
@@ -41,12 +47,6 @@ describe("mention helpers", () => {
       { broadcastMention: "everyone" },
       null,
     )).toBe(true);
-  });
-
-  test("resolves room nick mentions through known member bare JIDs", () => {
-    expect(resolveMentionUri("Bob", { bob: "bob@localhost" })).toBe("xmpp:bob@localhost");
-    expect(resolveMentionUri("rawkode", { Rawkode: "Rawkode@waddle.social" })).toBe("xmpp:rawkode@waddle.social");
-    expect(resolveMentionUri("icepuma")).toBe("xmpp:icepuma");
   });
 
   test("keeps broadcast mentions ahead of merged member candidates", () => {
@@ -140,7 +140,7 @@ describe("mention helpers", () => {
       jid: "alice@example.com",
       kind: "member",
     });
-    expect(resolveMentionUri("bob", merged.authorJidByNick)).toBe("xmpp:bob@example.com");
+    expect(merged.authorJidByNick.bob).toBe("bob@example.com");
   });
 
   test("autocomplete candidates exclude non-participating affiliations and broadcast collisions", () => {
@@ -154,27 +154,33 @@ describe("mention helpers", () => {
     expect(candidates.map((candidate) => candidate.username)).toEqual(["everyone", "here", "alice"]);
   });
 
-  test("resolveMentionUri resolves merged presence occupants via their bare JIDs", () => {
+  test("merged presence occupants map their nick to their bare JID", () => {
     const merged = mergeMentionMembers({
       members: [],
       roomPresence: { bob: "online" },
       memberJidsByNick: { Bob: "bob@example.com" },
     });
-
-    // bob was added via presence merge; his nick should resolve to his bare JID
-    expect(resolveMentionUri("bob", merged.authorJidByNick)).toBe("xmpp:bob@example.com");
+    expect(merged.authorJidByNick.bob).toBe("bob@example.com");
   });
 
-  test("resolveMentionUri falls back to nick-as-JID when merged occupant has no bare JID", () => {
-    // anonymous room: memberJidsByNick is empty, so merged.authorJidByNick has no entry
+  test("an occupant without a disclosed JID is not mentionable", () => {
     const merged = mergeMentionMembers({
       members: [],
       roomPresence: { carol: "online" },
       memberJidsByNick: {},
     });
+    expect(merged.authorJidByNick.carol).toBeUndefined();
+  });
 
-    // carol has no bare JID; URI falls back to the nick itself
-    expect(resolveMentionUri("carol", merged.authorJidByNick)).toBe("xmpp:carol");
+  test("lists one person once by bare JID, whatever nick they hold", () => {
+    const merged = mergeMentionMembers({
+      members: [{ jid: "alice@example.com", username: "alice", affiliation: "owner", joined_at: "" }],
+      roomPresence: { "alice-laptop": "online", bob: "online", "bob-phone": "online" },
+      memberJidsByNick: { "alice-laptop": "Alice@example.com", bob: "bob@example.com", "bob-phone": "bob@example.com" },
+    });
+    expect(merged.members.map((member) => member.jid)).toEqual(["alice@example.com", "bob@example.com"]);
+    // Every nick still resolves to its holder for typed mentions.
+    expect(merged.authorJidByNick["bob-phone"]).toBe("bob@example.com");
   });
 
   test("surfaces anonymous-room diagnostics when live occupants have no bare JIDs", () => {
@@ -224,8 +230,44 @@ describe("mention helpers", () => {
       ],
     );
     expect(map).toEqual({ Alice: "alice@example.com", dave: "dave@example.com" });
-    // A selected directory candidate resolves exactly like an occupant would.
-    expect(resolveMentionUri("dave", map)).toBe("xmpp:dave@example.com");
-    expect(resolveMentionUri("alice", map)).toBe("xmpp:alice@example.com");
+  });
+
+  test("directory candidates keep the display name the search returned", () => {
+    const candidates = mentionAutocompleteCandidates(
+      [],
+      [{ username: "dave", jid: "dave@example.com", displayName: "Dave Lister" }],
+    );
+    expect(candidates.at(-1)).toEqual({ username: "dave", jid: "dave@example.com", kind: "directory", displayName: "Dave Lister" });
+    expect(mentionCandidateLabel(candidates.at(-1)!)).toBe("Dave Lister");
+  });
+});
+
+describe("mention candidates by display name", () => {
+  const alice: MentionCandidate = { username: "alice", jid: "alice@example.com", kind: "member" };
+  const bob: MentionCandidate = { username: "bob", jid: "bob@example.com", kind: "member" };
+  const everyone: MentionCandidate = { username: "everyone", jid: null, kind: "broadcast" };
+
+  test("a person is shown by display name, else username; a broadcast by its word", () => {
+    expect(mentionCandidateLabel(alice)).toBe("alice");
+    displayNameDirectory.record("alice@example.com/web", "Alice Liddell");
+    expect(mentionCandidateLabel(alice)).toBe("Alice Liddell");
+    expect(mentionCandidateLabel(everyone)).toBe("everyone");
+  });
+
+  test("filters by display name and by username, ignoring case and diacritics", () => {
+    displayNameDirectory.record("alice@example.com", "Älice Liddell");
+    expect(mentionCandidateMatches(alice, "lidd")).toBe(true);
+    expect(mentionCandidateMatches(alice, "alice")).toBe(true);
+    expect(mentionCandidateMatches(alice, "ALI")).toBe(true);
+    expect(mentionCandidateMatches(bob, "lidd")).toBe(false);
+  });
+
+  test("inserts the display name, or the username when another candidate shares it", () => {
+    displayNameDirectory.record("alice@example.com", "Alice Liddell");
+    expect(mentionInsertionLabel(alice, [everyone, alice, bob])).toBe("Alice Liddell");
+    displayNameDirectory.record("bob@example.com", "alice liddell");
+    // Ambiguous on the wire (it would resolve to nobody): the unique username goes in.
+    expect(mentionInsertionLabel(alice, [everyone, alice, bob])).toBe("alice");
+    expect(mentionInsertionLabel(everyone, [everyone, alice])).toBe("everyone");
   });
 });
