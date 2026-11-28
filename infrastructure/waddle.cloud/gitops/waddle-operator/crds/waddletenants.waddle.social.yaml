@@ -200,6 +200,16 @@ spec:
                     maxItems: 64
                     type: array
                 type: object
+              gifProxyOrigin:
+                description: |-
+                  Origin (`https://host[:port]`) of the web app whose `/api/giphy`
+                  proxy serves this tenant's GIF search, advertised to clients in the
+                  session. Unset, clients use the tenant's own server.
+                maxLength: 262
+                nullable: true
+                type: string
+                x-kubernetes-validations:
+                - rule: self.matches('^https?://[^/?#@]+$')
               ingress:
                 description: Optional per-tenant domain routing and Gateway API / TLS ingress configuration.
                 nullable: true

@@ -77,6 +77,9 @@ pub struct TenantProjectionSpec {
     /// Extra browser origins trusted for this tenant (CORS and sign-in return).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub cors_origins: Vec<String>,
+    /// Web app origin whose `/api/giphy` proxy serves this tenant's GIF search.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gif_proxy_origin: Option<String>,
     /// Federation with other tenants of the same server.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub federation: Option<TenantFederationSpec>,
@@ -455,6 +458,7 @@ pub async fn reconcile_tenant(
             .map(|auth| auth.providers.clone())
             .unwrap_or_default(),
         cors_origins: wt.spec.cors_origins.clone(),
+        gif_proxy_origin: wt.spec.gif_proxy_origin.clone(),
         federation: wt.spec.federation.clone(),
         quotas: wt.spec.quotas.clone(),
         extensions: wt.spec.extensions.clone(),
