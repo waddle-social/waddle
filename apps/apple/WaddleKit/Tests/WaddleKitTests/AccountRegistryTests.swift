@@ -63,7 +63,8 @@ struct AccountRegistryTests {
     @Test func selectingAnUnknownKeyChangesNothing() {
         var registry = AccountRegistry()
         let only = registry.upsertAndSelect(account(waddle, "rawkode@waddle.social"))
-        #expect(!registry.select(AccountKey(origin: rawkodeChat, jid: bare("rawkode@rawkode.chat"))))
+        let selected = registry.select(AccountKey(origin: rawkodeChat, jid: bare("rawkode@rawkode.chat")))
+        #expect(!selected)
         #expect(registry.activeKey == only.key)
     }
 
@@ -72,9 +73,11 @@ struct AccountRegistryTests {
         let a = registry.upsertAndSelect(account(waddle, "a@waddle.social"))
         let b = registry.upsertAndSelect(account(rawkodeChat, "b@rawkode.chat"))
         let c = registry.upsertAndSelect(account(waddle, "c@waddle.social"))
-        #expect(registry.remove(c.key)?.key == c.key)
+        let removed = registry.remove(c.key)
+        #expect(removed?.key == c.key)
         #expect(registry.activeKey == a.key)
-        #expect(registry.remove(c.key) == nil)
+        let removedAgain = registry.remove(c.key)
+        #expect(removedAgain == nil)
         registry.select(b.key)
         registry.remove(a.key)
         #expect(registry.activeKey == b.key)
