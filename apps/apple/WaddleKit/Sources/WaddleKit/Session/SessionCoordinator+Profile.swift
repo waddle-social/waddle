@@ -26,16 +26,6 @@ extension SessionCoordinator {
         item.authorJID
     }
 
-    public func publishAvatar(_ image: AvatarImage) async throws {
-        let id = try await port.publishAvatar(image)
-        avatars.set(account.jid, image: image, id: id)
-    }
-
-    public func removeAvatar() async throws {
-        try await port.removeAvatar()
-        avatars.set(account.jid, image: nil, id: nil)
-    }
-
     /// XEP-0107 mood; nil retracts it.
     public func setMood(_ mood: UserMood?) async throws {
         if let mood {
@@ -142,10 +132,13 @@ extension SessionCoordinator {
         return details
     }
 
+    /// Publishes the details a person may edit. The name and picture are
+    /// left out, so the server keeps the sign-in provider's; what is shown
+    /// keeps the ones loaded.
     public func saveDetails(_ details: ProfileDetails) async throws {
         let details = details.cleaned
         guard details.hasUsableLink else { throw PortError.invalidRequest }
-        try await port.publishProfileDetails(details)
+        try await port.publishProfileDetails(details.userEditable)
         status.details = details
         profileEdits.details += 1
     }

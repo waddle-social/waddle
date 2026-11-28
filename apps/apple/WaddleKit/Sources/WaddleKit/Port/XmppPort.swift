@@ -180,12 +180,10 @@ public protocol DirectoryPort: AnyObject, Sendable {
 }
 
 /// The signed-in user's published profile and other users' avatars.
+/// Avatars are only read: the sign-in provider owns them.
 public protocol ProfilePort: AnyObject, Sendable {
     /// `knownID` is the id of the avatar already held, if any.
     func fetchAvatar(of jid: BareJID, knownID: String?) async -> AvatarFetch
-    /// Returns the XEP-0084 item id the avatar was published under.
-    func publishAvatar(_ image: AvatarImage) async throws -> String
-    func removeAvatar() async throws
     /// The mood, activity and tune `jid` shares; a part that is not shared
     /// is nil.
     func fetchSharedStatus(of jid: BareJID) async throws -> SharedStatus
@@ -203,6 +201,8 @@ public protocol ProfilePort: AnyObject, Sendable {
     func fetchOwnProfileDetails() async throws -> ProfileDetails?
     /// nil when `jid` has published no details, or they could not be read.
     func fetchProfileDetails(of jid: BareJID) async throws -> ProfileDetails?
+    /// Publishes the details without the name and picture, which the
+    /// server keeps from the sign-in provider.
     func publishProfileDetails(_ details: ProfileDetails) async throws
     /// The account's stored presence mode; automatic when none is stored.
     func fetchPresenceMode() async throws -> PresenceMode

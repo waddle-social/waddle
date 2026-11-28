@@ -47,7 +47,7 @@ public final class AvatarStore {
     @ObservationIgnored private var queueHead = 0
     @ObservationIgnored private var queued: Set<BareJID> = []
     @ObservationIgnored private var inFlight: [BareJID: Ticket] = [:]
-    /// Bumped per JID by events and local writes that supersede a lookup.
+    /// Bumped per JID by events that supersede a lookup.
     @ObservationIgnored private var changes: [BareJID: Int] = [:]
     @ObservationIgnored private var session = 0
     @ObservationIgnored private let now: () -> Date
@@ -100,21 +100,6 @@ public final class AvatarStore {
         generation += 1
         for jid in entries.keys {
             entries[jid]?.isStale = true
-        }
-    }
-
-    /// Records an avatar known locally (our own, just published or removed).
-    /// `id` is its XEP-0084 item id, so revalidation transfers no data
-    /// while it is unchanged.
-    public func set(_ jid: BareJID, image: AvatarImage?, id: String?) {
-        changes[jid, default: 0] += 1
-        removeFromQueue(jid)
-        if let image {
-            remember(image, id: id, for: jid)
-        } else {
-            images[jid] = nil
-            useOrder.removeAll { $0 == jid }
-            entries[jid] = Entry(id: nil, dueAt: now().addingTimeInterval(Self.retryAfter))
         }
     }
 
