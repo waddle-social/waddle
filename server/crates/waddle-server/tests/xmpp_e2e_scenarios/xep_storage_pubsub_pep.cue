@@ -165,18 +165,40 @@ scenario: #Scenario & {
 				]
 			}
 		},
-		#ExpectIq & {target: adminPhone, id: "cue-vcard-set", type: "result"},
+		// The display name and picture belong to the identity provider, so a
+		// client cannot set them.
+		#ExpectIq & {
+			target:   adminPhone
+			id:       "cue-vcard-set"
+			type:     "error"
+			contains: ["not-allowed", "sign-in provider"]
+		},
 		#SendIq & {
 			actor: adminPhone
-			type:  "get"
-			id:    "cue-vcard-get"
+			type:  "set"
+			id:    "cue-vcard-set-editable"
+			payload: #XmlElement & {
+				name: "vCard"
+				ns:   "vcard-temp"
+				children: [
+					#XmlElement & {name: "NICKNAME", ns: "vcard-temp", text: "cue-admin"},
+					#XmlElement & {name: "DESC", ns: "vcard-temp", text: "CUE profile note"},
+				]
+			}
+		},
+		#ExpectIq & {target: adminPhone, id: "cue-vcard-set-editable", type: "result"},
+		#SendIq & {
+			actor:   adminPhone
+			type:    "get"
+			id:      "cue-vcard-get"
 			payload: #XmlElement & {name: "vCard", ns: "vcard-temp"}
 		},
 		#ExpectIq & {
 			target:   adminPhone
 			id:       "cue-vcard-get"
 			type:     "result"
-			contains: ["vcard-temp", "CUE Admin", "Q1VF"]
+			contains: ["vcard-temp", "cue-admin", "CUE profile note"]
+			absent:   ["CUE Admin", "Q1VF"]
 		},
 		#SendPresence & {
 			actor: adminPhone
@@ -196,9 +218,9 @@ scenario: #Scenario & {
 			elements: [#XmlElement & {name: "photo", ns: "vcard-temp:x:update", text: avatarHash}]
 		},
 		#SendIq & {
-			actor: adminPhone
-			type:  "get"
-			id:    "cue-block-get-empty"
+			actor:   adminPhone
+			type:    "get"
+			id:      "cue-block-get-empty"
 			payload: #XmlElement & {name: "blocklist", ns: "urn:xmpp:blocking"}
 		},
 		#ExpectIq & {
@@ -217,8 +239,8 @@ scenario: #Scenario & {
 				ns:   "urn:xmpp:blocking"
 				children: [
 					#XmlElement & {
-						name:  "item"
-						ns:    "urn:xmpp:blocking"
+						name: "item"
+						ns:   "urn:xmpp:blocking"
 						attrs: jid: "spammer@\(scenario.domain)"
 					},
 				]
@@ -231,9 +253,9 @@ scenario: #Scenario & {
 			contains: ["urn:xmpp:blocking", "spammer@localhost"]
 		},
 		#SendIq & {
-			actor: adminPhone
-			type:  "get"
-			id:    "cue-block-get"
+			actor:   adminPhone
+			type:    "get"
+			id:      "cue-block-get"
 			payload: #XmlElement & {name: "blocklist", ns: "urn:xmpp:blocking"}
 		},
 		#ExpectIq & {
@@ -252,13 +274,13 @@ scenario: #Scenario & {
 				ns:   "http://jabber.org/protocol/pubsub"
 				children: [
 					#XmlElement & {
-						name:  "publish"
-						ns:    "http://jabber.org/protocol/pubsub"
+						name: "publish"
+						ns:   "http://jabber.org/protocol/pubsub"
 						attrs: node: "urn:xmpp:bookmarks:1"
 						children: [
 							#XmlElement & {
-								name:  "item"
-								ns:    "http://jabber.org/protocol/pubsub"
+								name: "item"
+								ns:   "http://jabber.org/protocol/pubsub"
 								attrs: id: roomJid
 								children: [
 									#XmlElement & {
@@ -305,8 +327,8 @@ scenario: #Scenario & {
 				ns:   "http://jabber.org/protocol/pubsub"
 				children: [
 					#XmlElement & {
-						name:  "items"
-						ns:    "http://jabber.org/protocol/pubsub"
+						name: "items"
+						ns:   "http://jabber.org/protocol/pubsub"
 						attrs: node: "urn:xmpp:bookmarks:1"
 					},
 				]
@@ -327,16 +349,16 @@ scenario: #Scenario & {
 				name: "pubsub"
 				ns:   "http://jabber.org/protocol/pubsub"
 				children: [#XmlElement & {
-					name:  "publish"
-					ns:    "http://jabber.org/protocol/pubsub"
+					name: "publish"
+					ns:   "http://jabber.org/protocol/pubsub"
 					attrs: node: "http://jabber.org/protocol/mood"
 					children: [#XmlElement & {
-						name:  "item"
-						ns:    "http://jabber.org/protocol/pubsub"
+						name: "item"
+						ns:   "http://jabber.org/protocol/pubsub"
 						attrs: id: "current"
 						children: [#XmlElement & {
-							name: "mood"
-							ns:   "http://jabber.org/protocol/mood"
+							name:     "mood"
+							ns:       "http://jabber.org/protocol/mood"
 							children: [#XmlElement & {name: "happy", ns: "http://jabber.org/protocol/mood"}]
 						}]
 					}]
@@ -353,8 +375,8 @@ scenario: #Scenario & {
 				name: "pubsub"
 				ns:   "http://jabber.org/protocol/pubsub"
 				children: [#XmlElement & {
-					name:  "items"
-					ns:    "http://jabber.org/protocol/pubsub"
+					name: "items"
+					ns:   "http://jabber.org/protocol/pubsub"
 					attrs: node: "http://jabber.org/protocol/mood"
 				}]
 			}
@@ -367,16 +389,16 @@ scenario: #Scenario & {
 				name: "pubsub"
 				ns:   "http://jabber.org/protocol/pubsub"
 				children: [#XmlElement & {
-					name:  "items"
-					ns:    "http://jabber.org/protocol/pubsub"
+					name: "items"
+					ns:   "http://jabber.org/protocol/pubsub"
 					attrs: node: "http://jabber.org/protocol/mood"
 					children: [#XmlElement & {
-						name:  "item"
-						ns:    "http://jabber.org/protocol/pubsub"
+						name: "item"
+						ns:   "http://jabber.org/protocol/pubsub"
 						attrs: id: "current"
 						children: [#XmlElement & {
-							name: "mood"
-							ns:   "http://jabber.org/protocol/mood"
+							name:     "mood"
+							ns:       "http://jabber.org/protocol/mood"
 							children: [#XmlElement & {name: "happy", ns: "http://jabber.org/protocol/mood"}]
 						}]
 					}]
@@ -392,16 +414,16 @@ scenario: #Scenario & {
 				name: "pubsub"
 				ns:   "http://jabber.org/protocol/pubsub"
 				children: [#XmlElement & {
-					name:  "publish"
-					ns:    "http://jabber.org/protocol/pubsub"
+					name: "publish"
+					ns:   "http://jabber.org/protocol/pubsub"
 					attrs: node: "http://jabber.org/protocol/activity"
 					children: [#XmlElement & {
-						name:  "item"
-						ns:    "http://jabber.org/protocol/pubsub"
+						name: "item"
+						ns:   "http://jabber.org/protocol/pubsub"
 						attrs: id: "current"
 						children: [#XmlElement & {
-							name: "activity"
-							ns:   "http://jabber.org/protocol/activity"
+							name:     "activity"
+							ns:       "http://jabber.org/protocol/activity"
 							children: [#XmlElement & {name: "working", ns: "http://jabber.org/protocol/activity"}]
 						}]
 					}]
@@ -418,8 +440,8 @@ scenario: #Scenario & {
 				name: "pubsub"
 				ns:   "http://jabber.org/protocol/pubsub"
 				children: [#XmlElement & {
-					name:  "items"
-					ns:    "http://jabber.org/protocol/pubsub"
+					name: "items"
+					ns:   "http://jabber.org/protocol/pubsub"
 					attrs: node: "http://jabber.org/protocol/activity"
 				}]
 			}
@@ -432,16 +454,16 @@ scenario: #Scenario & {
 				name: "pubsub"
 				ns:   "http://jabber.org/protocol/pubsub"
 				children: [#XmlElement & {
-					name:  "items"
-					ns:    "http://jabber.org/protocol/pubsub"
+					name: "items"
+					ns:   "http://jabber.org/protocol/pubsub"
 					attrs: node: "http://jabber.org/protocol/activity"
 					children: [#XmlElement & {
-						name:  "item"
-						ns:    "http://jabber.org/protocol/pubsub"
+						name: "item"
+						ns:   "http://jabber.org/protocol/pubsub"
 						attrs: id: "current"
 						children: [#XmlElement & {
-							name: "activity"
-							ns:   "http://jabber.org/protocol/activity"
+							name:     "activity"
+							ns:       "http://jabber.org/protocol/activity"
 							children: [#XmlElement & {name: "working", ns: "http://jabber.org/protocol/activity"}]
 						}]
 					}]
@@ -457,16 +479,16 @@ scenario: #Scenario & {
 				name: "pubsub"
 				ns:   "http://jabber.org/protocol/pubsub"
 				children: [#XmlElement & {
-					name:  "publish"
-					ns:    "http://jabber.org/protocol/pubsub"
+					name: "publish"
+					ns:   "http://jabber.org/protocol/pubsub"
 					attrs: node: "http://jabber.org/protocol/tune"
 					children: [#XmlElement & {
-						name:  "item"
-						ns:    "http://jabber.org/protocol/pubsub"
+						name: "item"
+						ns:   "http://jabber.org/protocol/pubsub"
 						attrs: id: "current"
 						children: [#XmlElement & {
-							name: "tune"
-							ns:   "http://jabber.org/protocol/tune"
+							name:     "tune"
+							ns:       "http://jabber.org/protocol/tune"
 							children: [#XmlElement & {name: "title", ns: "http://jabber.org/protocol/tune", text: "CUE Song"}]
 						}]
 					}]
@@ -483,8 +505,8 @@ scenario: #Scenario & {
 				name: "pubsub"
 				ns:   "http://jabber.org/protocol/pubsub"
 				children: [#XmlElement & {
-					name:  "items"
-					ns:    "http://jabber.org/protocol/pubsub"
+					name: "items"
+					ns:   "http://jabber.org/protocol/pubsub"
 					attrs: node: "http://jabber.org/protocol/tune"
 				}]
 			}
@@ -497,16 +519,16 @@ scenario: #Scenario & {
 				name: "pubsub"
 				ns:   "http://jabber.org/protocol/pubsub"
 				children: [#XmlElement & {
-					name:  "items"
-					ns:    "http://jabber.org/protocol/pubsub"
+					name: "items"
+					ns:   "http://jabber.org/protocol/pubsub"
 					attrs: node: "http://jabber.org/protocol/tune"
 					children: [#XmlElement & {
-						name:  "item"
-						ns:    "http://jabber.org/protocol/pubsub"
+						name: "item"
+						ns:   "http://jabber.org/protocol/pubsub"
 						attrs: id: "current"
 						children: [#XmlElement & {
-							name: "tune"
-							ns:   "http://jabber.org/protocol/tune"
+							name:     "tune"
+							ns:       "http://jabber.org/protocol/tune"
 							children: [#XmlElement & {name: "title", ns: "http://jabber.org/protocol/tune", text: "CUE Song"}]
 						}]
 					}]
@@ -522,19 +544,26 @@ scenario: #Scenario & {
 				name: "pubsub"
 				ns:   "http://jabber.org/protocol/pubsub"
 				children: [#XmlElement & {
-					name:  "publish"
-					ns:    "http://jabber.org/protocol/pubsub"
+					name: "publish"
+					ns:   "http://jabber.org/protocol/pubsub"
 					attrs: node: "urn:xmpp:avatar:data"
 					children: [#XmlElement & {
-						name:  "item"
-						ns:    "http://jabber.org/protocol/pubsub"
+						name: "item"
+						ns:   "http://jabber.org/protocol/pubsub"
 						attrs: id: avatarHash
 						children: [#XmlElement & {name: "data", ns: "urn:xmpp:avatar:data", text: "Q1VF"}]
 					}]
 				}]
 			}
 		},
-		#ExpectIq & {target: adminPhone, id: "cue-pep-avatar-data", type: "result"},
+		// Profile pictures come from the identity provider; clients cannot
+		// publish their own XEP-0084 avatar.
+		#ExpectIq & {
+			target:   adminPhone
+			id:       "cue-pep-avatar-data"
+			type:     "error"
+			contains: ["not-allowed", "sign-in provider"]
+		},
 		#SendIq & {
 			actor: adminPhone
 			type:  "set"
@@ -544,12 +573,12 @@ scenario: #Scenario & {
 				name: "pubsub"
 				ns:   "http://jabber.org/protocol/pubsub"
 				children: [#XmlElement & {
-					name:  "publish"
-					ns:    "http://jabber.org/protocol/pubsub"
+					name: "publish"
+					ns:   "http://jabber.org/protocol/pubsub"
 					attrs: node: "urn:xmpp:avatar:metadata"
 					children: [#XmlElement & {
-						name:  "item"
-						ns:    "http://jabber.org/protocol/pubsub"
+						name: "item"
+						ns:   "http://jabber.org/protocol/pubsub"
 						attrs: id: avatarHash
 						children: [#XmlElement & {
 							name: "metadata"
@@ -568,7 +597,12 @@ scenario: #Scenario & {
 				}]
 			}
 		},
-		#ExpectIq & {target: adminPhone, id: "cue-pep-avatar-metadata", type: "result"},
+		#ExpectIq & {
+			target:   adminPhone
+			id:       "cue-pep-avatar-metadata"
+			type:     "error"
+			contains: ["not-allowed", "sign-in provider"]
+		},
 		#SendIq & {
 			actor: adminPhone
 			type:  "get"
@@ -583,7 +617,7 @@ scenario: #Scenario & {
 			target: adminPhone
 			id:     "cue-pep-avatar-disco-items"
 			type:   "result"
-			elements: [
+			absentElements: [
 				#XmlElement & {
 					name: "item"
 					ns:   "http://jabber.org/protocol/disco#items"
@@ -611,17 +645,16 @@ scenario: #Scenario & {
 				name: "pubsub"
 				ns:   "http://jabber.org/protocol/pubsub"
 				children: [#XmlElement & {
-					name:  "items"
-					ns:    "http://jabber.org/protocol/pubsub"
+					name: "items"
+					ns:   "http://jabber.org/protocol/pubsub"
 					attrs: node: "urn:xmpp:avatar:metadata"
 				}]
 			}
 		},
 		#ExpectIq & {
-			target:   adminPhone
-			id:       "cue-pep-avatar-items"
-			type:     "result"
-			contains: ["urn:xmpp:avatar:metadata", avatarHash, "image/png"]
+			target: adminPhone
+			id:     "cue-pep-avatar-items"
+			absent: [avatarHash]
 		},
 	]
 }
