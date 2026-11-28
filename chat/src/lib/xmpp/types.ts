@@ -222,6 +222,8 @@ export interface LiveRoomMessage {
   fromJid?: string;
   roomJid: string;
   nick: string;
+  /** XEP-0172 display name the server stamped for the sender (display only). */
+  senderDisplayName?: string;
   body: string;
   createdAt: string;
   /** Provenance of `createdAt` (see `TimestampSource`). */
@@ -328,6 +330,8 @@ export interface LiveDmMessage {
   peerJid: string;
   fromJid: string;
   nick: string;
+  /** XEP-0172 display name the server stamped for the sender (display only). */
+  senderDisplayName?: string;
   body: string;
   createdAt: string;
   /** Provenance of `createdAt` (see `TimestampSource`). */
@@ -665,6 +669,10 @@ export interface DiscoveredTopology {
 export interface RoomActivityEvent {
   roomJid: string;
   nick: string;
+  /** Sender's real JID from the archive (muc#user item@jid), when disclosed. */
+  authorRealJid?: string;
+  /** XEP-0172 display name the server stamped for the sender (display only). */
+  senderName?: string;
   body: string;
   /** XEP-0359 stanza id of the originating message, if the server stamped one.
    * Used by the foreground→service-worker dedup signal so a SW push that

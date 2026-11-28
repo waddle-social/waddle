@@ -409,3 +409,32 @@ describe("PresenceManager room destruction", () => {
     expect(nicks).toEqual([]);
   });
 });
+
+describe("PresenceManager XEP-0172 display names", () => {
+  test("a room occupant's stamped name is keyed by its real JID, never the occupant JID", () => {
+    const { manager, events } = createManager();
+    const names: Array<[string, string]> = [];
+    events.on("displayName", (jid, name) => names.push([jid, name]));
+
+    manager.handle(directPresence({
+      from: `${ROOM}/bob`,
+      muc_jid: "bob@example.com/phone",
+      muc_affiliation: "member",
+      muc_role: "participant",
+      display_name: "Bob Builder",
+    }));
+    // Without a disclosed real JID the name cannot be attributed to an account.
+    manager.handle(directPresence({
+      from: `${ROOM}/anon`,
+      muc_affiliation: "none",
+      muc_role: "participant",
+      display_name: "Anonymous",
+    }));
+    manager.handle(directPresence({ from: "carol@example.com/web", display_name: "Carol Danvers" }));
+
+    expect(names).toEqual([
+      ["bob@example.com", "Bob Builder"],
+      ["carol@example.com", "Carol Danvers"],
+    ]);
+  });
+});

@@ -100,6 +100,10 @@ function mergeMissingThreadMetadata(
           }
         : {}),
       authorOccupantJid: canonicalRoomMessage.authorOccupantJid,
+      // Like the real JID, the stamped name follows only a room-vouched match.
+      ...(canonicalRoomMessage.authorName && realJidVouched
+        ? { authorName: canonicalRoomMessage.authorName }
+        : {}),
       ...(canonicalRoomMessage.displayedMarkerRequested
         ? { displayedMarkerRequested: true }
         : {}),

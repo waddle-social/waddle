@@ -72,3 +72,15 @@ describe("renderMeActionHtml", () => {
     expect(renderMeActionHtml({ body: "/me ", actor: "Atlas" })).toBe('<p><span class="font-semibold">* Atlas</span></p>');
   });
 });
+
+describe("/me with mentions", () => {
+  test("renders a mention reference inside the action by display name", () => {
+    const html = renderMeActionHtml({
+      body: "/me waves at @bob",
+      actor: "Alice Liddell",
+      references: [{ type: "mention", uri: "xmpp:bob@example.com", begin: 13, end: 17 }],
+      mentionLabel: (jid) => (jid === "bob@example.com" ? "Bob Builder" : null),
+    });
+    expect(html).toBe('<p><span class="font-semibold">* Alice Liddell</span> waves at <span class="rich-mention" data-mention-jid="bob@example.com">@Bob Builder</span></p>');
+  });
+});

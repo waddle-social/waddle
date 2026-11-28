@@ -2,7 +2,7 @@ import type { JSONContent } from "@tiptap/core";
 import { ME_COMMAND_PREFIX_LENGTH } from "./me-command";
 import { dropLeadingDocText } from "./rich-message/leading-text";
 import { richMessageToTiptap } from "./rich-message/parse";
-import { ME_ACTOR_NODE_TYPE, renderRichDocHtml } from "./rich-message/render";
+import { ME_ACTOR_NODE_TYPE, renderRichDocHtml, type RichRenderOptions } from "./rich-message/render";
 import type { MarkupSpan, MessageReference } from "./rich-message/types";
 
 function withActor(doc: JSONContent, actor: string): JSONContent {
@@ -27,9 +27,8 @@ export function renderMeActionHtml(input: {
   markup?: readonly MarkupSpan[];
   references?: readonly MessageReference[];
   actor: string;
-  roomHref?: (roomJid: string) => string | null,
-}): string {
-  const parsed = richMessageToTiptap({ body: input.body, markup: input.markup, references: input.references });
+} & RichRenderOptions): string {
+  const parsed = richMessageToTiptap({ body: input.body, markup: input.markup, references: input.references, mentions: true });
   const action = dropLeadingDocText(parsed, ME_COMMAND_PREFIX_LENGTH);
-  return renderRichDocHtml(withActor(action, input.actor), input.roomHref);
+  return renderRichDocHtml(withActor(action, input.actor), input);
 }

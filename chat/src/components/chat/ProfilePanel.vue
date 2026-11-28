@@ -7,6 +7,7 @@ import { Bell, BellOff, LogOut, Settings, SlidersHorizontal, Volume2, VolumeX } 
 import { css, cx } from "styled-system/css";
 import { iconbtn } from "styled-system/recipes";
 import UserAvatar from "@/components/ui/UserAvatar.vue";
+import { personLabel } from "@/lib/display-names";
 import AppTooltip from "@/components/ui/AppTooltip.vue";
 import PresencePicker from "@/components/chat/PresencePicker.vue";
 import ThemeSwitcher from "@/components/chat/ThemeSwitcher.vue";
@@ -52,7 +53,9 @@ const bellOff = computed(() =>
   props.notificationPermission === "denied" || (props.notificationPermission === "granted" && !props.notificationsEnabled),
 );
 
-const accountMenuLabel = computed(() => `${props.session.username} — Account menu`);
+/** Our own display name (learned from the server's stamps), else the username. */
+const selfName = computed(() => personLabel(props.session.jid, props.session.username));
+const accountMenuLabel = computed(() => `${selfName.value} — Account menu`);
 
 // The footer trigger reads the own status as others see it, auto-away
 // included, so it matches the own avatar's dot (Sidebar board: "Available").
@@ -174,12 +177,12 @@ const bellButton = cx(iconButton, css({ _disabled: { opacity: 0.4, cursor: "not-
       <AppTooltip :label="compact ? accountMenuLabel : ''" placement="bottom" :trigger-id="triggerId">
         <Popover.Trigger as-child>
           <button v-if="compact" :class="iconButton" type="button" :aria-label="accountMenuLabel">
-            <UserAvatar :name="session.username" :jid="session.jid" :fallback-src="session.avatar_url" size="sm" />
+            <UserAvatar :name="selfName" :jid="session.jid" :fallback-src="session.avatar_url" size="sm" />
           </button>
           <button v-else :class="footerButton" type="button" :aria-label="accountMenuLabel">
-            <UserAvatar :name="session.username" :jid="session.jid" :fallback-src="session.avatar_url" :presence="status.presence" />
+            <UserAvatar :name="selfName" :jid="session.jid" :fallback-src="session.avatar_url" :presence="status.presence" />
             <span :class="footerText">
-              <b>{{ session.username }}</b>
+              <b>{{ selfName }}</b>
               <span :class="caption">{{ status.label }}</span>
             </span>
           </button>
@@ -187,12 +190,12 @@ const bellButton = cx(iconButton, css({ _disabled: { opacity: 0.4, cursor: "not-
       </AppTooltip>
       <Teleport to="body">
         <Popover.Positioner>
-          <Popover.Content :class="content" :aria-label="`${session.username} account menu`">
+          <Popover.Content :class="content" :aria-label="`${selfName} account menu`">
             <div :class="header">
-              <UserAvatar :name="session.username" :jid="session.jid" :fallback-src="session.avatar_url" :presence="status.presence" size="lg" />
+              <UserAvatar :name="selfName" :jid="session.jid" :fallback-src="session.avatar_url" :presence="status.presence" size="lg" />
               <div :class="headerText">
                 <Popover.Title as-child>
-                  <b :class="headerName">{{ session.username }}</b>
+                  <b :class="headerName">{{ selfName }}</b>
                 </Popover.Title>
                 <span :class="caption">{{ session.jid }}</span>
               </div>

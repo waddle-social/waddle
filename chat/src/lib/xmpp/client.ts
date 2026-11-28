@@ -182,6 +182,7 @@ import {
   encodeBodyForSend,
   inboxEntryFromWasm,
   roomMessageFromArchived,
+  directMentionDirectory,
   roomMentionDirectory,
 } from "./wasm-message-codecs";
 import type {
@@ -2371,6 +2372,7 @@ export class BrowserXmppClient {
   private async compatSendDirectMessage(xmpp: XmppClientInstance, peerJid: string, body: string, opts: SendDirectMessageOptions): Promise<string | null> {
     const { effectiveBody, replyFallbackLength, rebasedMarkup, rebasedReferences } = encodeBodyForSend(body, opts.replyTo, opts.markup, opts.references);
     const wasmOpts = buildWasmSendOptions({ ...opts, markup: rebasedMarkup, references: rebasedReferences, requestDisplayedMarker: opts.requestDisplayedMarker ?? true }, replyFallbackLength);
+    wasmOpts.mention_directory = directMentionDirectory(peerJid, opts.mentionJidsByNick);
     if (xmpp.send_chat_message) {
       return compatWasmSendResult(await xmpp.send_chat_message(peerJid, effectiveBody, wasmOpts) as string | WasmSendMessageOutcome);
     }
@@ -2414,7 +2416,9 @@ export class BrowserXmppClient {
   private async compatSendCorrection(xmpp: XmppClientInstance, to: string, type: "chat" | "groupchat", body: string, replacesId: string, opts?: SendGroupMessageOptions | SendDirectMessageOptions): Promise<string | null> {
     const { effectiveBody, replyFallbackLength, rebasedMarkup, rebasedReferences } = encodeBodyForSend(body, opts?.replyTo, opts?.markup, opts?.references);
     const wasmOpts = buildWasmSendOptions({ ...(opts ?? {}), markup: rebasedMarkup, references: rebasedReferences }, replyFallbackLength);
-    if (type === "groupchat") wasmOpts.mention_directory = roomMentionDirectory((opts as SendGroupMessageOptions | undefined)?.mentionJidsByNick);
+    wasmOpts.mention_directory = type === "groupchat"
+      ? roomMentionDirectory((opts as SendGroupMessageOptions | undefined)?.mentionJidsByNick)
+      : directMentionDirectory(to, opts?.mentionJidsByNick);
     if (xmpp.send_correction) return await xmpp.send_correction(to, type, effectiveBody, replacesId, wasmOpts) as string;
     throw new Error("XMPP session is not ready");
   }
@@ -2465,7 +2469,7 @@ export class BrowserXmppClient {
     const roomJid = this.roomJidForChannel(channelId);
     if (this.roomIsReady(roomJid) && this.xmpp) {
       const outboundId = opts.id ?? crypto.randomUUID();
-      const sendOpts = { ...opts, id: outboundId, mentionJidsByNick: { ...(opts.mentionJidsByNick ?? {}), ...this.memberJidsFor(roomJid) } };
+      const sendOpts = { ...opts, id: outboundId, mentionJidsByNick: { ...this.memberJidsFor(roomJid), ...(opts.mentionJidsByNick ?? {}) } };
       this.outboundQueue.persistPendingRoomSend(roomJid, body, sendOpts);
       // Claim before the compat host call. A host may synchronously deliver
       // the matching XEP-0198 ack, in which case marking afterwards would
@@ -2625,7 +2629,7 @@ export class BrowserXmppClient {
   // all the wire-level conformance needs.
   async sendCorrection(spaceId: string, channelId: string, body: string, replacesId: string, markup?: SendGroupMessageOptions["markup"], references?: SendGroupMessageOptions["references"], thread?: { id: string; parent?: string }, extras?: Pick<SendGroupMessageOptions, "linkPreviewToken" | "linkPreviewExpiresAt" | "mentionJidsByNick">): Promise<string | null> {
     const { xmpp, roomJid } = await this.requireJoinedRoom(spaceId, channelId);
-    const opts: SendGroupMessageOptions = { markup, references, ...extras, mentionJidsByNick: { ...extras?.mentionJidsByNick, ...this.memberJidsFor(roomJid) } };
+    const opts: SendGroupMessageOptions = { markup, references, ...extras, mentionJidsByNick: { ...this.memberJidsFor(roomJid), ...extras?.mentionJidsByNick } };
     if (thread?.id) opts.threadId = thread.id;
     if (thread?.parent) opts.parentThreadId = thread.parent;
     return await this.compatSendCorrection(xmpp, roomJid, "groupchat", body, replacesId, opts);
@@ -2723,6 +2727,20 @@ export class BrowserXmppClient {
    */
   addOccupantRealJidHandler(handler: (roomJid: string, nick: string, bareJid: string | null, isBot?: boolean) => void): () => void {
     return this.events.on("occupantRealJid", handler);
+  }
+
+  /** A display name was learned for a bare JID (XEP-0172 stamp on presence or a 1:1 message). */
+  addDisplayNameHandler(handler: (bareJid: string, name: string) => void): () => void {
+    return this.events.on("displayName", handler);
+  }
+
+  /** The WASM client's display name for `jid`, learned from any XEP-0172 stamp, search result or vCard. */
+  displayName(jid: string): string | undefined {
+    try {
+      return this.xmpp?.display_name?.(jid) ?? undefined;
+    } catch {
+      return undefined;
+    }
   }
 
   /** Occupant shows across every joined room, keyed by disclosed real bare JID. */
@@ -3548,6 +3566,9 @@ export class BrowserXmppClient {
     if (!query.trim()) return [];
     const xmpp = await this.requireConnectedXmpp();
     const users = await xmpp.search_users?.(query) as WasmUserSearchResult[];
+    for (const user of users ?? []) {
+      if (user.display_name) this.events.emitSafe("displayName", barePeerJid(user.jid), user.display_name);
+    }
     return (users ?? []).map((user) => ({
       id: user.jid,
       jid: user.jid,
@@ -4349,6 +4370,11 @@ export class BrowserXmppClient {
         if (barePeerJid(message.from ?? "") !== selfBare) converted.nick = occupant.nick;
       }
       if (message.restampOnly) converted.timestampRefreshOnly = true;
+      // The server stamps its account's display name on a 1:1 message; a
+      // MUC private message's sender is an occupant, not that account.
+      if (!converted.mucPm && message.sender_display_name) {
+        this.events.emitSafe("displayName", barePeerJid(message.from ?? ""), message.sender_display_name);
+      }
       // XEP-0359: the DM authorities mirror the decode path
       // (`assignedStanzaIdBy`): account bare + server domain. Seen-ids
       // and row wireIds must never diverge (see dmStanzaIdAuthorities).

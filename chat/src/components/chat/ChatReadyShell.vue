@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { dmPeerLabel } from "@/lib/display-names";
 import { knownChannelIdForRoomJid } from "@/lib/channel-room";
 import { roomLinkCandidates, roomLinksKey } from "@/lib/room-links";
 import { channelRoute } from "@/router/routes/channel";
@@ -1120,7 +1121,7 @@ async function recoverSupersededFromShell() {
               @click="closeThreadPanel"
             >
               <span :class="accordionLabelClass">
-                {{ threadPanelIsDm ? (activeDmPeer?.peerUsername ?? 'Direct message') : (waddles.currentChannel.value?.name ?? 'Channel') }}
+                {{ threadPanelIsDm ? (activeDmPeer ? dmPeerLabel(activeDmPeer) : 'Direct message') : (waddles.currentChannel.value?.name ?? 'Channel') }}
               </span>
             </button>
             <!-- Ancestor thread bars: levels older than the parent (skip last 2 = parent + active) -->
@@ -1190,7 +1191,7 @@ async function recoverSupersededFromShell() {
               :is-loading-older-replies="(threadPanelIsDm ? dmMessaging.loadingOlderThreadIds.value : messaging.loadingOlderThreadIds.value).has(activeThreadStack[activeThreadStack.length - 2] ?? '')"
               :has-older-replies="(threadPanelIsDm ? dmMessaging.threadHasOlder.value : messaging.threadHasOlder.value)[activeThreadStack[activeThreadStack.length - 2] ?? ''] ?? false"
               :upload-progress="{ uploading: false, progress: 0, filename: '' }"
-              :channel-name="threadPanelIsDm ? (activeDmPeer?.peerUsername ?? '') : (waddles.currentChannel.value?.name ?? '')"
+              :channel-name="threadPanelIsDm ? (activeDmPeer ? dmPeerLabel(activeDmPeer) : '') : (waddles.currentChannel.value?.name ?? '')"
               :channel-id="threadPanelIsDm ? null : (waddles.currentChannel.value?.id ?? null)"
               :room-jid="threadPanelIsDm ? null : activeChannelRoomJid"
               :hide-composer="true"
@@ -1234,7 +1235,7 @@ async function recoverSupersededFromShell() {
               :is-loading-older-replies="(threadPanelIsDm ? dmMessaging.loadingOlderThreadIds.value : messaging.loadingOlderThreadIds.value).has(activeThreadStack[activeThreadStack.length - 1] ?? '')"
               :has-older-replies="(threadPanelIsDm ? dmMessaging.threadHasOlder.value : messaging.threadHasOlder.value)[activeThreadStack[activeThreadStack.length - 1] ?? ''] ?? false"
               :upload-progress="activeUploadProgress"
-              :channel-name="threadPanelIsDm ? (activeDmPeer?.peerUsername ?? '') : (waddles.currentChannel.value?.name ?? '')"
+              :channel-name="threadPanelIsDm ? (activeDmPeer ? dmPeerLabel(activeDmPeer) : '') : (waddles.currentChannel.value?.name ?? '')"
               :channel-id="threadPanelIsDm ? null : (waddles.currentChannel.value?.id ?? null)"
               :room-jid="threadPanelIsDm ? null : activeChannelRoomJid"
               :reaction-mode="reactionModeTarget === 'thread' ? reactionModeState : null"
@@ -1268,7 +1269,7 @@ async function recoverSupersededFromShell() {
           >
             <PinnedPanel
               :room-jid="threadPanelIsDm ? activeDmPeer?.peerJid ?? '' : activeChannelRoomJid ?? ''"
-              :channel-name="threadPanelIsDm ? activeDmPeer?.peerUsername ?? 'Direct message' : waddles.currentChannel.value?.name ?? ''"
+              :channel-name="threadPanelIsDm ? (activeDmPeer ? dmPeerLabel(activeDmPeer) : 'Direct message') : waddles.currentChannel.value?.name ?? ''"
               :timeline-messages="activeMessages"
               @close="closePinnedPanel"
               @jump-to-message="(stanzaId: string) => jumpToPinnedMessage(stanzaId)"

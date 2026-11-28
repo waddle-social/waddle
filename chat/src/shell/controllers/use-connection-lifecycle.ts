@@ -21,6 +21,7 @@ import type { BrowserXmppClient } from "@/lib/xmpp-client";
 import { occupantJidDirectory } from "@/lib/avatars/author-jid";
 import { avatarStore } from "@/lib/avatars/avatar-store";
 import { createAvatarBinding } from "@/lib/avatars/bind-client";
+import { createDisplayNameBinding } from "@/lib/display-names";
 import { setOccupantPresence } from "@/presence/live-presence";
 import type { WaddleSession } from "@/lib/server-auth";
 import { barePeerJid } from "@/lib/xmpp-client";
@@ -162,13 +163,16 @@ export function useConnectionLifecycle(deps: ConnectionLifecycleDeps) {
   }
 
   const avatars = createAvatarBinding();
+  const displayNames = createDisplayNameBinding();
   watch(xmppClient, (client) => {
     avatars.unbind();
+    displayNames.unbind();
     if (!client || !session.value) {
       presence.onClientCleared();
       return;
     }
     avatars.bind(client);
+    displayNames.bind(client);
     client.addOccupantRealJidHandler((roomJid, _nick, jid, isBot) => {
       if (isBot && jid) waddles.reloadRoomBotsIfUnlisted(roomJid, jid);
     });
@@ -430,6 +434,7 @@ export function useConnectionLifecycle(deps: ConnectionLifecycleDeps) {
   async function handleLogout() {
     clearPendingChannelRoomJidSelection();
     avatars.logout();
+    displayNames.logout();
     ui.activePage.value = "dashboard";
     messaging.disconnect();
     dmMessaging.disconnect();

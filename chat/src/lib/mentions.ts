@@ -1,6 +1,7 @@
 import type { MemberSummary } from "@/lib/chat-types";
 import { BOT_HAT_URI, type RoomHats } from "@/lib/xmpp/types";
 import type { TimelineMessage } from "@/lib/chat-ui";
+import { displayNameFor } from "@/lib/display-names";
 
 const BROADCAST_MENTION_SET = new Set(["everyone", "here"]);
 const MENTIONABLE_MEMBER_AFFILIATIONS = new Set<MemberSummary["affiliation"]>(["owner", "admin", "member"]);
@@ -9,15 +10,60 @@ const MENTIONABLE_MEMBER_AFFILIATIONS = new Set<MemberSummary["affiliation"]>(["
 const BROADCAST_MENTIONS = ["everyone", "here"] as const;
 
 export interface MentionCandidate {
+  /** Typed label: the broadcast word, or the member's nick / username. */
   username: string;
   jid: string | null;
   kind: "broadcast" | "member" | "directory";
+  /** Display name the directory search returned (members resolve theirs by JID). */
+  displayName?: string;
 }
 
 /** A XEP-0055 user-directory hit offered as a mention target. */
 export interface MentionDirectoryUser {
   username: string;
   jid: string;
+  displayName?: string;
+}
+
+/**
+ * Reactive: what a candidate is shown and inserted as. A person is shown by
+ * display name (else their username); a broadcast by its word.
+ */
+export function mentionCandidateLabel(candidate: MentionCandidate): string {
+  if (candidate.kind === "broadcast" || !candidate.jid) return candidate.username;
+  return displayNameFor(candidate.jid) ?? (candidate.displayName?.trim() || candidate.username);
+}
+
+/** Case- and diacritic-insensitive comparison form of a typed label. */
+function foldLabel(value: string): string {
+  return value.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase();
+}
+
+/** A candidate matches the typed `@query` by display name or username. */
+export function mentionCandidateMatches(candidate: MentionCandidate, query: string): boolean {
+  const needle = foldLabel(query);
+  if (!needle) return true;
+  return foldLabel(mentionCandidateLabel(candidate)).includes(needle)
+    || foldLabel(candidate.username).includes(needle);
+}
+
+/**
+ * The text a picked candidate inserts after `@`. A person goes in as their
+ * display name, which the send path resolves to their bare JID; when the
+ * name is shared with another candidate (and so would resolve to nobody)
+ * the unique username goes in instead.
+ */
+export function mentionInsertionLabel(candidate: MentionCandidate, candidates: readonly MentionCandidate[]): string {
+  const label = mentionCandidateLabel(candidate);
+  if (label === candidate.username) return label;
+  const folded = canonicalMentionIdentifier(label);
+  const shared = candidates.some((other) =>
+    other !== candidate
+    && (other.jid ?? "").toLowerCase() !== (candidate.jid ?? "").toLowerCase()
+    && (canonicalMentionIdentifier(mentionCandidateLabel(other)) === folded
+      || canonicalMentionIdentifier(other.username) === folded)
+  );
+  return shared ? candidate.username : label;
 }
 
 function canonicalMentionIdentifier(value: string): string {
@@ -103,7 +149,12 @@ export function mentionAutocompleteCandidates(
     const canonical = canonicalMentionIdentifier(user.username);
     const jidKey = bareJidKey(user.jid);
     if (!canonical || !jidKey || seen.has(canonical) || listedJids.has(jidKey)) continue;
-    candidates.push({ username: user.username, jid: jidKey, kind: "directory" });
+    candidates.push({
+      username: user.username,
+      jid: jidKey,
+      kind: "directory",
+      ...(user.displayName ? { displayName: user.displayName } : {}),
+    });
     seen.add(canonical);
     listedJids.add(jidKey);
   }
@@ -131,20 +182,6 @@ export function withDirectoryMentionJids(
     taken.add(canonical);
   }
   return result;
-}
-
-export function resolveMentionUri(
-  mention: string,
-  mentionJidsByNick?: Readonly<Record<string, string>>,
-): string {
-  const canonicalMention = canonicalMentionIdentifier(mention);
-  const mappedBareJid = mentionJidsByNick
-    ? Object.entries(mentionJidsByNick).find(([nick]) =>
-        canonicalMentionIdentifier(nick) === canonicalMention
-      )?.[1]
-    : undefined;
-
-  return `xmpp:${canonicalMentionIdentifier(mappedBareJid ?? canonicalMention)}`;
 }
 
 interface MergeMentionMembersParams {
@@ -207,7 +244,8 @@ export function mergeMentionMembers({
     }
   }
 
-  const existingNicks = new Set(members.map((m) => canonicalMentionIdentifier(m.username)));
+  // One person is listed once, however many labels (nicks) they hold.
+  const listedJids = new Set(members.map((m) => bareJidKey(m.jid)));
   const anonymousNicks: string[] = [];
 
   for (const [nick, status] of Object.entries(roomPresence)) {
@@ -219,14 +257,15 @@ export function mergeMentionMembers({
     if (jidFromPresence) {
       authorJidByNick[nick] = jidFromPresence;
       const isBot = (roomHats[nick] ?? []).some((hat) => hat.uri === BOT_HAT_URI);
-      if (!isBot && !existingNicks.has(canonicalNick)) {
+      const jidKey = bareJidKey(jidFromPresence);
+      if (!isBot && jidKey && !listedJids.has(jidKey)) {
         mergedMembers.push({
           jid: jidFromPresence,
           username: nick,
           affiliation: "member",
           joined_at: "",
         });
-        existingNicks.add(canonicalNick);
+        listedJids.add(jidKey);
       }
     } else {
       const jidFromMembers = jidByMemberUsername[canonicalNick];

@@ -2,7 +2,7 @@ import { computed, onScopeDispose, ref, watch } from "vue";
 import { searchEmoji } from "@/lib/emoji";
 import { getComposerAutocompleteAction } from "@/lib/reply-ux";
 import { searchRoomLinks, type RoomLinkCandidate } from "@/lib/room-links";
-import type { MentionCandidate } from "@/lib/mentions";
+import { mentionCandidateMatches, mentionInsertionLabel, type MentionCandidate } from "@/lib/mentions";
 import { parseSlashTrigger } from "@/lib/slash-trigger";
 import {
   listSlashCandidates,
@@ -63,20 +63,13 @@ export function useComposerAutocomplete(input: {
   // Track the ProseMirror position range for the active autocomplete trigger
   const triggerRange = ref<{ from: number; to: number } | null>(null);
 
-  function stripDiacritics(s: string): string {
-    return s.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase();
-  }
-
   const mentionResults = computed(() => {
-    const q = mentionQuery.value.toLowerCase();
-    const qNorm = stripDiacritics(mentionQuery.value);
+    const q = mentionQuery.value;
     if (!q) return input.mentionCandidates().slice(0, 8);
-    return input.mentionCandidates().filter((candidate) => {
+    return input.mentionCandidates().filter((candidate) =>
       // Directory hits are already matched server-side for this query.
-      if (candidate.kind === "directory") return true;
-      const lower = candidate.username.toLowerCase();
-      return lower.includes(q) || stripDiacritics(candidate.username).includes(qNorm);
-    }).slice(0, 8);
+      candidate.kind === "directory" || mentionCandidateMatches(candidate, q)
+    ).slice(0, 8);
   });
 
   const roomResults = computed(() => roomQuery.value === null
@@ -242,7 +235,8 @@ export function useComposerAutocomplete(input: {
     const tiptapEditor = input.getTiptapEditor();
     if (!tiptapEditor || !triggerRange.value) return;
 
-    const replacement = `@${candidate.username} `;
+    // `@Display Name`: the send path resolves it to the candidate's bare JID.
+    const replacement = `@${mentionInsertionLabel(candidate, input.mentionCandidates())} `;
     tiptapEditor.chain()
       .focus()
       .insertContentAt(triggerRange.value, replacement)
