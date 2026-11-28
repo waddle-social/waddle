@@ -14,6 +14,10 @@ import spot from "@waddle/design/assets/spot-conversation.svg?url";
 // time via the router's module-level `currentMatch`; no need for the
 // page to thread an SSR-computed initial match through.
 const serverBaseUrl = env.SERVER_BASE_URL;
+// Per-deployment Faro RUM settings; unset means telemetry off.
+const faroUrl = env.FARO_URL ?? "";
+const faroAppName = env.FARO_APP_NAME ?? "";
+const faroEnvironment = env.FARO_ENVIRONMENT ?? "";
 
 // Static fallback until AppShell hydrates: the same landing as
 // LandingState ("Checking session." with the waddle spinner).
@@ -51,23 +55,29 @@ const srOnly = css({ srOnly: true });
          origin plus the homeserver the page is signed in to, which
          XmppProvider adds at runtime (`allowTraceHeadersTo`). -->
     <meta name="waddle:server-base-url" content={serverBaseUrl} />
+    <!-- Faro collector settings, likewise per deployment: the published
+         build is deployed for more than one tenant, so none of this may
+         be baked in at build time. -->
+    <meta name="waddle:faro-url" content={faroUrl} />
+    <meta name="waddle:faro-app-name" content={faroAppName} />
+    <meta name="waddle:faro-environment" content={faroEnvironment} />
     <ThemeRestore />
     <title>Waddle</title>
     <script>
-      // Faro RUM bootstrap. Vite inlines `import.meta.env.PUBLIC_*` at
-      // build time, while the configured server origin arrives via the
-      // `waddle:server-base-url` meta tag.
+      // Faro RUM bootstrap. The collector and the server origin arrive
+      // through the meta tags above, from the Worker's runtime env; only
+      // the build's own version and commit are inlined at build time.
       import { consumeRedirectSession } from "@/auth/redirect-session";
       import { initTelemetry } from "@/lib/telemetry";
       void consumeRedirectSession().catch(() => {});
-      const serverBaseUrl = document
-        .querySelector('meta[name="waddle:server-base-url"]')
-        ?.getAttribute("content") ?? "";
+      const meta = (name: string) =>
+        document.querySelector(`meta[name="${name}"]`)?.getAttribute("content") ?? "";
+      const serverBaseUrl = meta("waddle:server-base-url");
       initTelemetry({
-        url: import.meta.env.PUBLIC_FARO_URL,
-        appName: import.meta.env.PUBLIC_FARO_APP_NAME,
+        url: meta("waddle:faro-url"),
+        appName: meta("waddle:faro-app-name"),
         appVersion: import.meta.env.PUBLIC_FARO_APP_VERSION,
-        environment: import.meta.env.PUBLIC_FARO_ENVIRONMENT,
+        environment: meta("waddle:faro-environment"),
         release: import.meta.env.PUBLIC_COMMIT_SHA,
         propagateTraceHeadersTo: serverBaseUrl ? [serverBaseUrl] : [],
       });

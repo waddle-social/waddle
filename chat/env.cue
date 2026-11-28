@@ -310,9 +310,13 @@ schema.#Project & {
 			]
 		}
 
+		// The Faro collector is waddle.chat's runtime config, not part of the
+		// published build (wrangler.jsonc vars land in dist/server/wrangler.json,
+		// which other deployments such as rawkode.chat reuse), so it is passed
+		// here. Unset values deploy telemetry off.
 		deploy: schema.#Task & {
-			command: "bun"
-			args: ["x", "wrangler", "deploy"]
+			command: "bash"
+			args: ["-c", "bun x wrangler deploy --var \"FARO_URL:${FARO_URL:-}\" --var \"FARO_APP_NAME:${FARO_APP_NAME:-}\" --var \"FARO_ENVIRONMENT:${FARO_ENVIRONMENT:-}\""]
 			dependsOn: [stripSourcemaps]
 			inputs: [
 				schema.#ModuleFiles & {paths: ["env.cue"]},

@@ -84,15 +84,11 @@ describe("resolvePushServiceJid", () => {
   });
 
   test("uses the push service the account's domain lists, not push.<domain>", async () => {
-    expect(await resolvePushServiceJid(listing("notify.rawkode.chat"), "")).toBe("notify.rawkode.chat");
-  });
-
-  test("a configured override wins without a lookup", async () => {
-    expect(await resolvePushServiceJid({ accountServices: async () => { throw new Error("unused"); } }, "push.override.test")).toBe("push.override.test");
+    expect(await resolvePushServiceJid(listing("notify.rawkode.chat"))).toBe("notify.rawkode.chat");
   });
 
   test("tells a deployment without push apart from an unreadable listing", async () => {
-    expect(await resolvePushServiceJid(listing(), "")).toBe("");
-    expect(await resolvePushServiceJid({ accountServices: async () => null }, "")).toBeNull();
+    expect(await resolvePushServiceJid(listing())).toBe("");
+    expect(await resolvePushServiceJid({ accountServices: async () => null })).toBeNull();
   });
 });
