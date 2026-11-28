@@ -37,4 +37,7 @@ pub struct IqConnState<'a> {
     /// Optional per-connection tracker for decoupled streaming inference
     /// sessions spawned by `CommandBoundary::Extensions` commands.
     pub active_inference_sessions: Option<&'a mut Vec<StreamingInferenceSession>>,
+    /// The tenant of the connection: requests are answered with its domains
+    /// and services.
+    pub tenant: &'a crate::server::routes::websocket::tenancy::TenantContext,
 }

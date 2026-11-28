@@ -38,51 +38,32 @@ use crate::destination::{
     UnservedDestination, REMOTE_ROUTE_OFFER_TIMEOUT,
 };
 
-/// The unserved destination of a client stanza addressed to `to`, or `None`
-/// when this deployment serves it (or the home domain is unusable, which
-/// startup refuses).
+/// The unserved destination of a client stanza a session of the tenant
+/// whose account domain is `domain` addressed to `to`, or `None` when that
+/// tenant serves it (or the home domain is unusable, which startup refuses).
+///
+/// A session is served by its own tenant's domains alone. A domain of
+/// another tenant of this process is never the remote route's: it is
+/// [`crate::destination::InvalidDestination::OtherTenant`], refused as a
+/// domain with no route, unless the in-process path for the other tenant's
+/// rooms (`co_hosted_rooms`) took the stanza first.
 ///
 /// Every message and presence a client sends with a `to` passes here, so a
-/// domain spelled exactly as a configured one is recognised as served
-/// without preparing the configured domains; any other spelling is
-/// classified in full.
+/// domain spelled exactly as one of the tenant's is recognised as served
+/// without preparing it; any other spelling is classified in full.
 pub(crate) fn unserved_destination(
     to: Option<&Jid>,
     domain: &str,
     state: &WebSocketState,
 ) -> Option<UnservedDestination> {
     let to = to?;
-    // A session of another tenant than the deployment's own is served by
-    // that tenant's services alone, as its IQs are classified: the default
-    // tenant's MUC or Spaces service is another tenant's to it.
-    let tenant_services;
-    let services = if domain == state.deps.auth_state.xmpp_domain {
-        &state.deps.service_domains
-    } else {
-        tenant_services = super::super::XmppServiceDomains::new(
-            domain,
-            &format!("muc.{domain}"),
-            &format!("spaces.{domain}"),
-        );
-        &tenant_services
-    };
-    let written = to.domain().as_str();
-    let configured = [
-        domain,
-        services.muc.as_str(),
-        services.spaces.as_str(),
-        services.upload.as_str(),
-        services.extensions.as_str(),
-        services.push.as_str(),
-        services.community.as_str(),
-    ];
-    if configured.contains(&written) {
+    let tenant = state
+        .tenant_for_domain(domain)
+        .unwrap_or_else(|| state.default_tenant());
+    if tenant.serves_domain(to.domain()) {
         return None;
     }
-    services
-        .served_domains(domain)?
-        .classify(Some(to))
-        .unserved()
+    state.classify_destination(&tenant, Some(to))?.unserved()
 }
 
 /// Route a bound client's message to an unserved domain, and copy it to

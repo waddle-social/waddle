@@ -143,9 +143,12 @@ pub(crate) async fn record_host_grant_affiliation(
             "The room is not available.",
         )));
     };
-    let issuance = issuance_policy(state, attachment.principals()).ok_or_else(|| {
-        RecordRefusal::refused(service_unavailable_iq_error("The room is not available."))
-    })?;
+    // An enrolled host-grant scope is the default tenant's: the canonical
+    // grant store is attached for its account domain alone.
+    let issuance =
+        issuance_policy(&state.default_tenant(), attachment.principals()).ok_or_else(|| {
+            RecordRefusal::refused(service_unavailable_iq_error("The room is not available."))
+        })?;
     let initiator = GrantSubject::new(initiator.clone())
         .map_err(|_| RecordRefusal::refused(forbidden_iq_error("Operation not permitted.")))?;
     let subject = GrantSubject::new(target.clone()).map_err(|_| {
@@ -268,16 +271,14 @@ impl RecordRefusal {
     }
 }
 
-/// The issuance policy of this replica (see
+/// The issuance policy of this replica for the room or Spaces service
+/// `scope`, with its own tenant's services (see
 /// `XmppServiceDomains::host_grant_issuance_policy`).
 fn issuance_policy(
-    state: &WebSocketState,
+    tenant: &crate::server::routes::websocket::tenancy::TenantContext,
     principals: &crate::permissions::host_grant::PrincipalPolicy,
 ) -> Option<IssuancePolicy> {
-    state
-        .deps
-        .service_domains
-        .host_grant_issuance_policy(principals)
+    tenant.services().host_grant_issuance_policy(principals)
 }
 
 /// Delays before each further reconciliation pass of a recorded change whose
@@ -601,8 +602,10 @@ pub(super) fn privilege_honoured_for_named(
     account: &BareJid,
 ) -> bool {
     // The trusted-home rule is about principals of other servers; what the
-    // room's own checks give an address of this deployment is unchanged.
-    if state.serves(account) {
+    // room's own checks give an account of the room's own tenant is
+    // unchanged. An account of another tenant of this process is a remote
+    // principal to the room.
+    if state.tenant_of(room_jid).serves(account) {
         return true;
     }
     state
@@ -637,7 +640,7 @@ pub(crate) fn seats_honour_privilege(
     room_jid: &BareJid,
     account: &BareJid,
 ) -> bool {
-    if state.serves(account) {
+    if state.tenant_of(room_jid).serves(account) {
         return true;
     }
     state
@@ -666,7 +669,7 @@ pub(crate) async fn seats_honour_privilege_anywhere(
     room_jid: &BareJid,
     account: &BareJid,
 ) -> Option<bool> {
-    if state.serves(account) {
+    if state.tenant_of(room_jid).serves(account) {
         return Some(true);
     }
     let seats = crate::s2s::route::SqlSeatStore::new(global.clone())
@@ -689,18 +692,23 @@ pub(crate) async fn seats_honour_privilege_anywhere(
 /// a served domain, or of a home on the trusted-home list of the S2S
 /// snapshot this replica runs. Fails closed when the issuance policy cannot
 /// be built.
-pub(crate) fn privileged_standing_may_be_issued(state: &WebSocketState, account: &BareJid) -> bool {
+pub(crate) fn privileged_standing_may_be_issued(
+    state: &WebSocketState,
+    scope: &BareJid,
+    account: &BareJid,
+) -> bool {
     // The trusted-home rule is about principals of other servers; what the
-    // room's own checks give an address of this deployment is unchanged.
-    if state.serves(account) {
+    // scope's own checks give an account of the scope's own tenant (the
+    // tenant of the room or Spaces service `scope`) is unchanged.
+    let tenant = state.tenant_of(scope);
+    if tenant.serves(account) {
         return true;
     }
-    let Ok(domain) = waddle_xmpp::identity::CanonicalDomain::parse_canonical(
-        state.deps.auth_state.xmpp_domain.as_str(),
-    ) else {
+    let Ok(domain) = waddle_xmpp::identity::CanonicalDomain::parse_canonical(tenant.domain())
+    else {
         return false;
     };
     let principals = state.deps.app_state.grant_principals(domain);
-    issuance_policy(state, &principals)
+    issuance_policy(&tenant, &principals)
         .is_some_and(|policy| policy.admits_privileged_subject(account))
 }

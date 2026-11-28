@@ -259,7 +259,7 @@ async fn reconciliation_reports_accounts_outside_the_profile() {
     // A recorded key that is not the stored name's key.
     seed_native(&actor, "dave", DOMAIN, Some("eve@localhost")).await;
 
-    let report = reconcile_identity_profile(&actor, &domain)
+    let report = reconcile_identity_profile(&actor, std::slice::from_ref(&domain))
         .await
         .expect("reconciliation");
     assert_eq!(report.accounts, 11);
@@ -325,7 +325,7 @@ async fn reconciliation_reports_accounts_outside_the_profile() {
 
     // The report is read only: running it again finds the same.
     assert_eq!(
-        reconcile_identity_profile(&actor, &domain)
+        reconcile_identity_profile(&actor, std::slice::from_ref(&domain))
             .await
             .expect("second reconciliation"),
         report

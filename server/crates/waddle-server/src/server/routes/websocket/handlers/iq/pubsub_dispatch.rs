@@ -374,8 +374,11 @@ pub(super) async fn handle_pubsub_iq(
                         // (a bridge error MUST NOT fail the user's
                         // PEP publish).
                         if is_pep && target_jid == user_jid {
-                            if let Ok(community_jid) =
-                                state.deps.service_domains.community.parse::<BareJid>()
+                            if let Ok(community_jid) = state
+                                .tenant_of(&user_jid)
+                                .services()
+                                .community
+                                .parse::<BareJid>()
                             {
                                 let _ = state
                                     .deps
@@ -871,7 +874,7 @@ fn extension_bot_pep_item(
         return None;
     }
     let bot = crate::server::extension_bot::installed_bot(
-        &state.deps.service_domains,
+        &state.deps.default_services,
         &state.deps.protocol.extension_manager,
         target,
     )?;

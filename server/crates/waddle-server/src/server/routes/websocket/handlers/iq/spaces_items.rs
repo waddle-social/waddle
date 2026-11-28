@@ -215,7 +215,7 @@ async fn backfill_missing_space_bookmarks(
                 name: config.name,
                 channel_type,
             },
-            &state.deps.service_domains.muc,
+            &state.tenant_of(spaces_jid).services().muc,
         ) {
             Ok(item) => item,
             Err(error) => {

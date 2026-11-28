@@ -353,7 +353,7 @@ async fn reset_resume_attempt(
     // (an `Unauthenticated` machine drops peer stanzas with a WARN,
     // matching the old `None` guard) while keeping the keepalive
     // clock chain unbroken.
-    let domain = state.deps.auth_state.xmpp_domain.clone();
+    let domain = conn.tenant_context(state).domain().to_owned();
     let keepalive = conn.keepalive_config;
     conn.init_prebind_state_machine(&domain, &state.deps.protocol.dispatcher, keepalive);
     conn.sm_ingress_fence = None;

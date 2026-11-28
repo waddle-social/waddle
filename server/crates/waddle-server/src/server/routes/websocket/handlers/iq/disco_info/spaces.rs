@@ -20,7 +20,8 @@ pub(in crate::server::routes::websocket::handlers::iq) async fn local_protected_
     requester: Option<&FullJid>,
     session: Option<&super::Session>,
 ) -> Option<ResponseFrame> {
-    let service = state.deps.service_domains.spaces.as_str();
+    let tenant = state.session_tenant(requester);
+    let service = tenant.services().spaces.as_str();
     if iq.to()?.as_str() != service {
         return None;
     }
@@ -80,7 +81,8 @@ pub(in crate::server::routes::websocket::handlers::iq) fn guard_unmanaged_space_
     requester: Option<&FullJid>,
     mut replies: Vec<String>,
 ) -> crate::server::routes::websocket::frame::ResponseBatch {
-    let service = state.deps.service_domains.spaces.as_str();
+    let tenant = state.session_tenant(requester);
+    let service = tenant.services().spaces.as_str();
     let Iq::Get { payload, .. } = iq else {
         return replies.into();
     };

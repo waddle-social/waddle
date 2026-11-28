@@ -209,7 +209,7 @@ async fn check_legacy_admin_items(
 ) -> Result<(), Box<xmpp_parsers::stanza_error::StanzaError>> {
     let privileged_refused = affiliation_updates.iter().any(|(jid, affiliation)| {
         matches!(affiliation, Affiliation::Owner | Affiliation::Admin)
-            && !super::muc_admin_host_grant::privileged_standing_may_be_issued(state, jid)
+            && !super::muc_admin_host_grant::privileged_standing_may_be_issued(state, room_jid, jid)
     });
     if privileged_refused {
         return Err(Box::new(not_allowed_iq_error(

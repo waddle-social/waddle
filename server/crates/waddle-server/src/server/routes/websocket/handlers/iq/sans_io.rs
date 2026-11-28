@@ -462,7 +462,7 @@ async fn handle_sans_io_iq_with_relay_override(
             web_socket_state: Some(state),
             authenticated_principal: authenticated_session
                 .map(ResolvedPrincipal::from_authenticated_session),
-            local_domain: state.deps.auth_state.xmpp_domain.as_str(),
+            local_domain: conn_state.tenant.domain(),
             blocking_storage: Some(&state.deps.protocol.blocking_storage),
             message_dispatcher: Some(&state.deps.protocol.dispatcher),
             pending_delivery_storage: Some(&state.deps.protocol.pending_delivery_storage),
@@ -871,17 +871,14 @@ async fn relay_muji_to_room_owner(
     // (or hostile) one reach the relay at all.
     // Same for a room outside this server's MUC domain: it can have no
     // local claim, so relaying it only buys a claim-store lookup.
+    // The sender's own tenant's call mixer and MUC service.
+    let tenant = state.tenant_of(&full_jid.to_bare());
     let addressed_to_mixer = iq.to().is_some_and(|to| {
         to.resource().is_none()
             && to.to_bare()
-                == waddle_xmpp::protocol::handlers::jingle::calls_mixer_jid(
-                    state.deps.auth_state.xmpp_domain.as_str(),
-                )
+                == waddle_xmpp::protocol::handlers::jingle::calls_mixer_jid(tenant.domain())
     });
-    let room_is_local = waddle_xmpp::protocol::handlers::jingle::room_is_on_local_muc_service(
-        room_jid,
-        state.deps.auth_state.xmpp_domain.as_str(),
-    );
+    let room_is_local = tenant.is_muc(room_jid.domain());
     // Any exit that performs no relay work refunds the terminate charge
     // (token-keyed): the budget only bounds actual relay round-trips
     // (#1612 review round 10).
@@ -1627,6 +1624,7 @@ mod tests {
             state_machine: None,
             ordered_relay_origin: None,
             active_inference_sessions: None,
+            tenant: &state.default_tenant(),
         };
 
         let frames = super::handle_sans_io_iq_with_relay_override(
@@ -1841,6 +1839,7 @@ mod tests {
             state_machine: None,
             ordered_relay_origin: None,
             active_inference_sessions: None,
+            tenant: &state.default_tenant(),
         };
 
         // An INITIATE (not a terminate — those fall back silently) for
@@ -1901,6 +1900,7 @@ mod tests {
             state_machine: None,
             ordered_relay_origin: None,
             active_inference_sessions: None,
+            tenant: &state.default_tenant(),
         };
 
         let outcome = super::relay_muji_to_room_owner(
