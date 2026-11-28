@@ -173,6 +173,14 @@ export class WaddleClient {
      */
     discover_upload_service(): Promise<any>;
     /**
+     * The display name learned for the bare JID `jid` (XEP-0172 `<nick/>` on
+     * messages, room presence and history, directory search results,
+     * fetched vCards), or `undefined` when the account was never seen named
+     * or `jid` is not a bare JID: show the localpart instead. Display only;
+     * identify people by JID.
+     */
+    display_name(jid: string): string | undefined;
+    /**
      * XEP-0357 §5 `<enable/>` IQ. No provider credentials — those
      * flow through `register_push_device` (XEP-0050) against the
      * Push Service component.

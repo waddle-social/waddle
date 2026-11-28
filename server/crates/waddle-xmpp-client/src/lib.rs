@@ -17,6 +17,7 @@ pub mod client;
 pub mod command;
 pub mod config;
 pub mod discovery;
+pub mod display_names;
 pub mod error;
 pub mod event;
 pub mod extension_commands;
@@ -77,6 +78,7 @@ pub use discovery::{
     UserSearchItem, UserSearchQuery, UserSearchResult, WaddleInboxMarkRead, MUC_ADMIN_NS,
     USER_SEARCH_NS, WADDLE_INBOX_NS,
 };
+pub use display_names::DisplayNameDirectory;
 pub use error::{ClientError, ClientResult, StanzaError, StanzaErrorType};
 pub use event::{
     ClientEvent, ConnectionEvent, LifecycleEvent, MessageDeliveryEvent, SmAckRequestReason,

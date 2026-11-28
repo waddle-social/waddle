@@ -1296,6 +1296,7 @@ fn build_outbound_message_resolves_typed_mentions_to_references_and_channel_ment
             targets: vec![MentionTarget {
                 label: "rawkode".to_string(),
                 jid: "rawkode@waddle.social".parse().unwrap(),
+                display_name: None,
             }],
             broadcasts: true,
         }),
@@ -1458,6 +1459,7 @@ fn build_outbound_message_keeps_explicit_mentions_and_skips_their_range() {
             targets: vec![MentionTarget {
                 label: "bob".to_string(),
                 jid: "bob@example.com".parse().unwrap(),
+                display_name: None,
             }],
             broadcasts: false,
         }),

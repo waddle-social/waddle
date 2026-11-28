@@ -224,6 +224,7 @@ pub(crate) fn inbound_to_js(message: InboundMessage) -> WaddleMessage {
 
     WaddleMessage {
         id: message.id,
+        sender_display_name: message.sender_display_name,
         from: message.from,
         to: message.to,
         body: message.body,
@@ -370,6 +371,7 @@ pub(crate) fn inbox_push_to_js(
 ) -> WaddleMessage {
     WaddleMessage {
         id: None,
+        sender_display_name: None,
         from: None,
         to: None,
         body: None,
@@ -489,6 +491,7 @@ pub(crate) fn archived_to_js(archived: ArchivedMessage) -> Option<WaddleArchived
     });
 
     Some(WaddleArchivedMessage {
+        sender_display_name: parsed.and_then(|message| message.sender_display_name.clone()),
         mam_id: archived.mam_id,
         query_id: archived.query_id,
         id: archived.id.map(|id| id.to_string()),
@@ -797,6 +800,7 @@ pub(crate) fn call_event_to_js(event: InboundCallEvent) -> WaddleCallEvent {
 
 pub(crate) fn presence_to_js(presence: InboundPresence) -> WaddlePresence {
     WaddlePresence {
+        display_name: presence.display_name,
         from: presence.from,
         to: presence.to,
         presence_type: presence
@@ -1107,6 +1111,7 @@ mod inbound_to_js_tests {
             status: None,
             show: None,
             hats: vec![],
+            display_name: None,
             muc_affiliation: None,
             muc_role: None,
             muc_jid: None,
@@ -1726,6 +1731,63 @@ mod inbound_to_js_tests {
         assert_eq!(js.references[0].ref_type, "mention");
         assert_eq!(js.references[0].uri, "xmpp:bob@example.com");
         assert!(js.references[0].anchor.is_none());
+    }
+
+    #[test]
+    fn inbound_and_archived_messages_serialize_the_sender_display_name() {
+        let inbound = parse_message_element(
+            "<message xmlns='jabber:client' type='groupchat' id='m-nick' \
+                from='lobby@muc.example.com/alice'>\
+               <body>hi</body>\
+               <nick xmlns='http://jabber.org/protocol/nick'>Alice Liddell</nick>\
+             </message>",
+        );
+        let js = inbound_to_js(inbound);
+        assert_eq!(js.sender_display_name.as_deref(), Some("Alice Liddell"));
+        let json = serde_json::to_value(&js).expect("serializes");
+        assert_eq!(json["sender_display_name"], "Alice Liddell");
+
+        let unnamed = inbound_to_js(parse_message_element(
+            "<message xmlns='jabber:client' type='chat' id='m-plain'><body>hi</body></message>",
+        ));
+        let json = serde_json::to_value(&unnamed).expect("serializes");
+        assert!(json.get("sender_display_name").is_none());
+
+        let archived = parse_mam_archived(
+            "<message xmlns='jabber:client' from='lobby@muc.example.com'>\
+               <result xmlns='urn:xmpp:mam:2' queryid='q1' id='m1'>\
+                 <forwarded xmlns='urn:xmpp:forward:0'>\
+                   <delay xmlns='urn:xmpp:delay' stamp='2026-01-01T00:00:00Z'/>\
+                   <message xmlns='jabber:client' type='groupchat' \
+                      from='lobby@muc.example.com/alice'>\
+                     <body>from history</body>\
+                     <nick xmlns='http://jabber.org/protocol/nick'>Alice Liddell</nick>\
+                   </message>\
+                 </forwarded>\
+               </result></message>",
+        );
+        let js = archived_to_js(archived).expect("archived message");
+        assert_eq!(js.sender_display_name.as_deref(), Some("Alice Liddell"));
+    }
+
+    #[test]
+    fn presence_to_js_serializes_the_occupant_display_name() {
+        let stanza: Element = "<presence xmlns='jabber:client' from='lobby@muc.example.com/alice'>\
+               <x xmlns='http://jabber.org/protocol/muc#user'>\
+                 <item affiliation='member' role='participant' jid='alice@example.com/phone'/>\
+               </x>\
+               <nick xmlns='http://jabber.org/protocol/nick'>Alice Liddell</nick>\
+             </presence>"
+            .parse()
+            .expect("presence parses");
+        let Some(waddle_xmpp_client::MessagingEvent::Presence(presence)) =
+            messaging::parse(&stanza)
+        else {
+            panic!("expected presence");
+        };
+        let json = serde_json::to_value(presence_to_js(*presence)).expect("serializes");
+        assert_eq!(json["display_name"], "Alice Liddell");
+        assert_eq!(json["muc_jid"], "alice@example.com/phone");
     }
 
     #[test]

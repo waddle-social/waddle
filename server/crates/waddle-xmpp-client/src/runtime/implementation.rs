@@ -29,6 +29,7 @@ use super::{StreamClose, StreamOpen, TransportEvent, TransportMessage, Transport
 use crate::bootstrap::{
     Sasl2InlineRequests, Sasl2Success, SaslChallenge, SmInlineResume, SmStreamId,
 };
+use crate::display_names::DisplayNameDirectory;
 use crate::state::StreamId;
 use crate::stream_management::SmFailureCondition;
 use jid::FullJid;
@@ -74,6 +75,8 @@ pub struct XmppRuntime {
     pub(in crate::runtime) pending_fallback_retries: VecDeque<Element>,
     pub(in crate::runtime) fallback_resume_state: Option<SmResumeState>,
     pub(in crate::runtime) fallback_retry_writes_in_flight: VecDeque<Element>,
+    /// Display names learned from routed stanzas; shared with every clone.
+    pub(in crate::runtime) display_names: DisplayNameDirectory,
 }
 
 /// Client-side XEP-0198 negotiation ownership for the current stream.
@@ -168,7 +171,23 @@ impl XmppRuntime {
             pending_fallback_retries,
             fallback_resume_state,
             fallback_retry_writes_in_flight: VecDeque::new(),
+            display_names: DisplayNameDirectory::new(),
         })
+    }
+
+    /// Record display names into `display_names` instead of a fresh
+    /// directory, so names a host already learned survive a new runtime
+    /// (a reconnect).
+    #[must_use]
+    pub fn with_display_names(mut self, display_names: DisplayNameDirectory) -> Self {
+        self.display_names = display_names;
+        self
+    }
+
+    /// The display names this runtime has learned, keyed by real bare JID.
+    #[must_use]
+    pub fn display_names(&self) -> &DisplayNameDirectory {
+        &self.display_names
     }
 
     /// Borrow the validated configuration used by this client or runtime.

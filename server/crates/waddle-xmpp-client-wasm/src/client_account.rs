@@ -803,10 +803,17 @@ impl WaddleClient {
         future_to_promise(async move {
             let request_id = uuid::Uuid::new_v4().to_string();
             let iq = build_fetch_vcard4_iq(&jid, &request_id);
-            let vcard = match send_iq_command(inner, iq).await {
+            let vcard = match send_iq_command(inner.clone(), iq).await {
                 Ok(result) => parse_pep_vcard4(&result),
                 Err(_) => None,
             };
+            if let (Some(vcard), Ok(owner)) = (vcard.as_ref(), jid.parse::<jid::Jid>()) {
+                // The account's own FN is the identity provider's name.
+                inner
+                    .borrow()
+                    .display_names
+                    .observe_vcard(&owner.to_bare(), vcard);
+            }
             match vcard {
                 Some(vcard) => to_js_value(&WaddleVCard4 {
                     full_name: vcard.full_name,

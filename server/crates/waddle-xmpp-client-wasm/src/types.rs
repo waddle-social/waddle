@@ -117,6 +117,11 @@ pub enum WaddleInCallSignal {
 pub struct WaddleMessage {
     /// Message stanza ID supplied by the sender, if present.
     pub id: Option<String>,
+    /// XEP-0172 display name of the sender, stamped by the sender's server
+    /// (for Waddle accounts, the identity provider's name). Display only:
+    /// identify the sender by JID. Absent: show the localpart.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sender_display_name: Option<String>,
     /// Sender JID, when present on the stanza.
     pub from: Option<String>,
     /// Recipient JID, when present on the stanza.
@@ -507,6 +512,11 @@ pub struct WaddlePinPreview {
 pub struct WaddleArchivedMessage {
     /// Archive-assigned identifier of this result.
     pub mam_id: String,
+    /// XEP-0172 display name of the archived message's sender, as stamped
+    /// when it was archived. Display only:
+    /// identify the sender by JID. Absent: show the localpart.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sender_display_name: Option<String>,
     /// MAM query identifier used to correlate this archived result.
     pub query_id: Option<String>,
     /// Original message stanza ID supplied by the sender, if present.
@@ -737,6 +747,11 @@ pub struct WaddleCallEvent {
 pub struct WaddlePresence {
     /// Contact JID or full room occupant JID that sent the presence.
     pub from: Option<String>,
+    /// XEP-0172 display name the room stamps on an occupant's presence (for
+    /// Waddle accounts, the identity provider's name). Display only:
+    /// identify the occupant by `muc_jid`. Absent: show the localpart.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub display_name: Option<String>,
     /// Recipient JID addressed by the presence, when supplied.
     pub to: Option<String>,
     /// XMPP presence type serialized as its wire token.
@@ -1533,6 +1548,10 @@ pub struct WaddleMentionTarget {
     pub label: String,
     /// Bare JID addressed when this mention label is resolved.
     pub jid: String,
+    /// The account's display name, also matched when typed after `@`
+    /// (`@Alice Liddell`). Absent: the name the client learned for `jid`.
+    #[serde(default)]
+    pub display_name: Option<String>,
 }
 
 /// XEP-style payload for one entry in a urn:waddle:threads:0 response,
