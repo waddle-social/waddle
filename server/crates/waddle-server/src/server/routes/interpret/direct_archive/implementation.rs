@@ -610,6 +610,7 @@ pub(in crate::server::routes::interpret::direct_archive) async fn update_direct_
         return;
     }
     let global_db_actor = state.deps.app_state.db_pool.global_actor();
+    let trusted_media_base_url = state.tenant_public_base_url(sender.domain().as_str());
     let correction_target_message_id = if let Some(correction) =
         waddle_xmpp::xep::extract_correction_from_message(message)
     {
@@ -641,6 +642,7 @@ pub(in crate::server::routes::interpret::direct_archive) async fn update_direct_
                 &message_id,
                 &archive_id,
                 message,
+                &trusted_media_base_url,
             )
             .await;
         }
@@ -648,7 +650,7 @@ pub(in crate::server::routes::interpret::direct_archive) async fn update_direct_
     }
     for intent in crate::server::routes::websocket::link_preview_refs::record_current_message_preview_refs_with_effects(
         global_db_actor,
-        state.deps.auth_state.base_url.as_str(),
+        &trusted_media_base_url,
         archive_jid,
         message_id,
         archive_id,

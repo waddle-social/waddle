@@ -225,7 +225,12 @@ pub async fn start_with_config_and_owner_outbox(
     {
         Some(dir) => {
             match super::tenancy_bootstrap::load_tenant_manifests_with_digest(dir).await? {
-                Some((digest, specs)) => (Some(digest), specs),
+                Some(load) => {
+                    // A manifest file that cannot be read or parsed disables only
+                    // its own tenant; boot continues with the others.
+                    super::tenancy_bootstrap::report_rejected_manifest_files(&load.rejected_files);
+                    (Some(load.digest), load.manifests)
+                }
                 None => {
                     info!(path = %dir.display(), "WADDLE_TENANTS_DIR does not exist yet; skipping manifest scan");
                     (None, Vec::new())
@@ -234,12 +239,55 @@ pub async fn start_with_config_and_owner_outbox(
         }
         None => (None, Vec::new()),
     };
-    let extra_openfga_stores =
-        super::tenancy_bootstrap::extract_openfga_store_refs(&tenant_manifests)?;
     let default_tenant = server_config
         .tenancy
         .resolved_default_tenant_id(&xmpp_config.domain)
         .map_err(|err| anyhow::anyhow!("{err}"))?;
+    // Owner entries outside the identity profile fail configuration load
+    // here, before any membership is provisioned from them.
+    let owner_config = bootstrap_membership::BootstrapMembershipConfig::try_from_env()
+        .map_err(|error| anyhow::anyhow!("{error}"))?;
+    let fallback_xmpp_domain: jid::DomainPart = xmpp_config.domain.parse().map_err(|err| {
+        anyhow::anyhow!("invalid WADDLE_XMPP_DOMAIN {:?}: {err}", xmpp_config.domain)
+    })?;
+    let fallback_tenant = super::tenant_routing::ResolvedTenant::from_static_defaults(
+        default_tenant.clone(),
+        &server_config.base_url,
+        &xmpp_config.public_websocket_url,
+        fallback_xmpp_domain,
+        xmpp_config.muc_domain.clone(),
+        xmpp_config.spaces_jid.clone(),
+        owner_config.owner_localparts().to_vec(),
+    )?
+    .with_native_accounts(
+        xmpp_config.native_auth_enabled,
+        xmpp_config.registration_enabled,
+    );
+    // In multi-tenant mode each manifest is validated on its own: an invalid
+    // one, or one claiming another tenant's hostname, disables only its own
+    // tenant, and the server boots with the rest.
+    let tenant_resolver = if server_config.tenancy.tenants_dir.is_some() {
+        Arc::new(super::tenant_routing::TenantHostResolver::multi_tenant(
+            fallback_tenant,
+            &tenant_manifests,
+        ))
+    } else {
+        Arc::new(super::tenant_routing::TenantHostResolver::single_tenant(
+            fallback_tenant,
+        ))
+    };
+    let accepted_manifests: Vec<super::tenancy_bootstrap::TenantManifestSpec> = {
+        let table = tenant_resolver
+            .snapshot()
+            .map_err(|err| anyhow::anyhow!("tenant routing table unavailable: {err}"))?;
+        tenant_manifests
+            .iter()
+            .filter(|spec| table.serves_manifest(spec))
+            .cloned()
+            .collect()
+    };
+    let extra_openfga_stores =
+        super::tenancy_bootstrap::extract_openfga_store_refs(&accepted_manifests)?;
     let (permission_actor_impl, broker_permission_backend) =
         if server_config.resolved_authz_backend().is_none() && fixed_test_account_enabled() {
             (PermissionActor::new_for_tests(Arc::clone(&global_db)), None)
@@ -253,16 +301,39 @@ pub async fn start_with_config_and_owner_outbox(
         };
     let tenant_registry = match server_config.turso.as_ref() {
         Some(turso_cfg) => Some(
+            // Only the default tenant is provisioned here, and failing to
+            // provision it fails boot; every manifest tenant is provisioned
+            // on its own below.
             super::tenancy_bootstrap::bootstrap_turso_tenant_registry(
                 turso_cfg,
                 &default_tenant,
-                &tenant_manifests,
+                &[],
                 broker_permission_backend.clone(),
             )
             .await?,
         ),
         None => None,
     };
+    if tenant_resolver.is_multi_tenant() {
+        let table = tenant_resolver
+            .build_provisioned_table(&tenant_manifests, |tenant_id, store_ref| {
+                super::tenant_routing::provision_tenant(
+                    tenant_registry.as_deref(),
+                    broker_permission_backend.as_ref(),
+                    tenant_id,
+                    store_ref,
+                )
+            })
+            .await;
+        table.report_rejected_tenants();
+        info!(
+            tenant_count = table.tenant_ids().len(),
+            host_count = table.host_count(),
+            rejected_count = table.rejected_tenants().len(),
+            "Built tenant routing table from WADDLE_TENANTS_DIR"
+        );
+        tenant_resolver.replace_table(table);
+    }
     // PostgreSQL holds the canonical grants of enrolled host-grant scopes.
     // Legacy tuple writes to their objects are refused from that store, so
     // the refusal survives a restart; SQLite holds no such scope. Legacy
@@ -470,10 +541,6 @@ pub async fn start_with_config_and_owner_outbox(
     // Create HTTP state (shares db_pool via Arc)
     let blob_storage = crate::storage::build_blob_storage()
         .map_err(|e| anyhow::anyhow!("Failed to initialize blob storage: {}", e))?;
-    // Owner entries outside the identity profile fail configuration load
-    // here, before any membership is provisioned from them.
-    let owner_config = bootstrap_membership::BootstrapMembershipConfig::try_from_env()
-        .map_err(|error| anyhow::anyhow!("{error}"))?;
     let server_owner_jids = resolve_server_owner_jids(&owner_config, &xmpp_config.domain);
     let mut state = AppState::new_with_deps(AppStateDeps {
         db_pool: Arc::clone(&db_pool),
@@ -495,31 +562,6 @@ pub async fn start_with_config_and_owner_outbox(
         lineage_config: lineage_config.clone(),
         clustering_enabled: server_config.clustering.enabled,
     });
-    let fallback_xmpp_domain: jid::DomainPart = xmpp_config.domain.parse().map_err(|err| {
-        anyhow::anyhow!("invalid WADDLE_XMPP_DOMAIN {:?}: {err}", xmpp_config.domain)
-    })?;
-    let fallback_tenant = super::tenant_routing::ResolvedTenant::from_static_defaults(
-        default_tenant.clone(),
-        &server_config.base_url,
-        &xmpp_config.public_websocket_url,
-        fallback_xmpp_domain,
-        xmpp_config.muc_domain.clone(),
-        xmpp_config.spaces_jid.clone(),
-        owner_config.owner_localparts().to_vec(),
-    )?;
-    let tenant_resolver = if server_config.tenancy.tenants_dir.is_some() {
-        Arc::new(
-            super::tenant_routing::TenantHostResolver::multi_tenant(
-                fallback_tenant,
-                &tenant_manifests,
-            )
-            .map_err(|err| anyhow::anyhow!("failed to build tenant routing table: {err}"))?,
-        )
-    } else {
-        Arc::new(super::tenant_routing::TenantHostResolver::single_tenant(
-            fallback_tenant,
-        ))
-    };
     state.host_grants = host_grants;
     state.broker_permission_backend = broker_permission_backend.clone();
     state.tenant_registry = tenant_registry.clone();

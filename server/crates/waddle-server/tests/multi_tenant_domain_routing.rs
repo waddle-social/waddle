@@ -66,14 +66,9 @@ fn default_fallback_tenant() -> ResolvedTenant {
 fn manifest(tenant_id: &str, hostnames: &[&str], owners: &[&str]) -> TenantManifestSpec {
     TenantManifestSpec {
         tenant_id: tenant_id.to_owned(),
-        openfga_store_id: None,
-        openfga_model_id: None,
         owners: owners.iter().map(|s| (*s).to_owned()).collect(),
-        placement_mode: None,
         hostnames: hostnames.iter().map(|s| (*s).to_owned()).collect(),
-        auth_providers: Vec::new(),
-        cors_origins: Vec::new(),
-        federation: Default::default(),
+        ..TenantManifestSpec::default()
     }
 }
 
@@ -125,21 +120,18 @@ fn make_openfga_server_config(
 
 #[tokio::test]
 async fn strict_host_routing_splits_operational_and_tenant_routes_and_derives_per_host_urls() {
-    let resolver = Arc::new(
-        TenantHostResolver::multi_tenant(
-            default_fallback_tenant(),
-            &[
-                manifest(
-                    "waddle.social",
-                    &["waddle.social", "next.apps.waddle.chat"],
-                    &["admin"],
-                ),
-                manifest("example.waddle.social", &[], &["alice"]),
-                manifest("waddle.rawkode.chat", &["waddle.rawkode.chat"], &["bob"]),
-            ],
-        )
-        .expect("multi-tenant resolver"),
-    );
+    let resolver = Arc::new(TenantHostResolver::multi_tenant(
+        default_fallback_tenant(),
+        &[
+            manifest(
+                "waddle.social",
+                &["waddle.social", "next.apps.waddle.chat"],
+                &["admin"],
+            ),
+            manifest("example.waddle.social", &[], &["alice"]),
+            manifest("waddle.rawkode.chat", &["waddle.rawkode.chat"], &["bob"]),
+        ],
+    ));
 
     // Mount operational endpoints outside the host-routing middleware, and
     // application routes behind `resolve_tenant_host` (matching `http.rs`).
@@ -308,11 +300,31 @@ async fn strict_host_routing_splits_operational_and_tenant_routes_and_derives_pe
         assert_eq!(info["owns_bob_byo"].as_bool(), Some(owns_bob));
     }
 
-    // 5. Dynamic CORS origin validation and domain->base_url resolution.
-    assert!(resolver.is_allowed_origin_str("https://example.waddle.social"));
-    assert!(resolver.is_allowed_origin_str("https://waddle.rawkode.chat"));
-    assert!(resolver.is_allowed_origin_str("https://next.apps.waddle.chat"));
-    assert!(!resolver.is_allowed_origin_str("https://evil.example.com"));
+    // 5. Per-tenant CORS origin validation and domain->base_url resolution.
+    let trusts = |host: &str, origin: &str| {
+        let mut headers = axum::http::HeaderMap::new();
+        headers.insert(header::HOST, host.parse().expect("host"));
+        resolver.request_trusts_origin(
+            &headers,
+            &axum::http::Uri::from_static("/"),
+            &origin.parse().expect("origin"),
+        )
+    };
+    assert!(trusts(
+        "example.waddle.social",
+        "https://example.waddle.social"
+    ));
+    assert!(trusts("waddle.rawkode.chat", "https://waddle.rawkode.chat"));
+    assert!(trusts(
+        "next.apps.waddle.chat",
+        "https://next.apps.waddle.chat"
+    ));
+    assert!(trusts("waddle.social", "https://next.apps.waddle.chat"));
+    assert!(!trusts(
+        "waddle.rawkode.chat",
+        "https://example.waddle.social"
+    ));
+    assert!(!trusts("example.waddle.social", "https://evil.example.com"));
     assert_eq!(
         resolver
             .base_url_for_domain("example.waddle.social")
@@ -326,14 +338,17 @@ async fn strict_host_routing_splits_operational_and_tenant_routes_and_derives_pe
         Some("https://waddle.rawkode.chat")
     );
 
-    // 6. Per-tenant TrustedWebOrigins extends return-URL allowlist cleanly.
-    let base_trusted =
-        TrustedWebOrigins::try_new("https://next.apps.waddle.chat", None).expect("trusted");
-    let example_trusted = base_trusted
-        .with_tenant_base(&Url::parse("https://example.waddle.social").expect("example base url"));
+    // 6. A tenant's return-URL allowlist holds only that tenant's origins.
+    let example_trusted = TrustedWebOrigins::tenant_only(
+        &Url::parse("https://example.waddle.social").expect("example base url"),
+        &[],
+    );
     assert!(example_trusted
         .resolve_return_url(Some("https://example.waddle.social/chat"))
         .is_ok());
+    assert!(example_trusted
+        .resolve_return_url(Some("https://next.apps.waddle.chat/chat"))
+        .is_err());
     assert!(example_trusted
         .resolve_return_url(Some("https://evil.example.com/steal"))
         .is_err());
@@ -348,13 +363,7 @@ fn tenant_cors_origins_are_allowed_and_trusted_only_for_that_tenant() {
     let resolver = TenantHostResolver::multi_tenant(
         default_fallback_tenant(),
         &[rawkode, manifest("example.waddle.social", &[], &[])],
-    )
-    .expect("resolver");
-
-    // CORS: the web client origin is allowed alongside the tenant hostnames.
-    assert!(resolver.is_allowed_origin_str("https://rawkode.chat"));
-    assert!(resolver.is_allowed_origin_str("https://waddle.rawkode.chat"));
-    assert!(!resolver.is_allowed_origin_str("https://evil.example.com"));
+    );
 
     let table = resolver.snapshot().expect("table");
     let rawkode_tenant = table
@@ -365,19 +374,25 @@ fn tenant_cors_origins_are_allowed_and_trusted_only_for_that_tenant() {
         .get_by_host("example.waddle.social")
         .expect("example host");
 
+    // CORS: the web client origin is trusted alongside the tenant's own
+    // hostnames, by that tenant only.
+    let origin = |raw: &str| Url::parse(raw).expect("origin").origin();
+    assert!(rawkode_tenant.trusts_origin(&origin("https://rawkode.chat")));
+    assert!(rawkode_tenant.trusts_origin(&origin("https://waddle.rawkode.chat")));
+    assert!(!rawkode_tenant.trusts_origin(&origin("https://evil.example.com")));
+    assert!(!example_tenant.trusts_origin(&origin("https://rawkode.chat")));
+
     // Sign-in return URLs: trusted for the declaring tenant only.
-    let base_trusted =
-        TrustedWebOrigins::try_new("https://next.apps.waddle.chat", None).expect("trusted");
-    let rawkode_trusted = base_trusted.with_tenant(
+    let rawkode_trusted = TrustedWebOrigins::tenant_only(
         &rawkode_tenant.public_base_url,
-        &rawkode_tenant.cors_origins,
+        &rawkode_tenant.trusted_origins,
     );
     assert!(rawkode_trusted
         .resolve_return_url(Some("https://rawkode.chat/rooms"))
         .is_ok());
-    let example_trusted = base_trusted.with_tenant(
+    let example_trusted = TrustedWebOrigins::tenant_only(
         &example_tenant.public_base_url,
-        &example_tenant.cors_origins,
+        &example_tenant.trusted_origins,
     );
     assert!(example_trusted
         .resolve_return_url(Some("https://rawkode.chat/rooms"))
@@ -395,10 +410,14 @@ fn tenant_cors_origins_reject_non_origin_entries() {
             cors_origins: vec![bad.to_owned()],
             ..manifest("rawkode.chat", &["waddle.rawkode.chat"], &[])
         };
+        let resolver = TenantHostResolver::multi_tenant(default_fallback_tenant(), &[spec]);
+        let table = resolver.snapshot().expect("table");
         assert!(
-            TenantHostResolver::multi_tenant(default_fallback_tenant(), &[spec]).is_err(),
-            "{bad} must be rejected"
+            table.get_by_host("waddle.rawkode.chat").is_none(),
+            "{bad} must disable the tenant"
         );
+        assert_eq!(table.rejected_tenants().len(), 1, "{bad}");
+        assert_eq!(table.rejected_tenants()[0].tenant_id, "rawkode.chat");
     }
 }
 
@@ -525,11 +544,12 @@ async fn tenants_dir_hot_reload_provisions_before_swap_rejects_conflicts_and_evi
     )
     .expect("write initial manifest");
 
-    let (initial_digest, initial_manifests) = load_tenant_manifests_with_digest(&tenants_dir)
+    let initial = load_tenant_manifests_with_digest(&tenants_dir)
         .await
         .expect("load initial manifests")
         .expect("manifests present");
-    let mut last_digest = Some(initial_digest);
+    let initial_manifests = initial.manifests;
+    let mut last_digest = Some(initial.digest);
     let default_tid = TenantId::parse("waddle.social").expect("default tid");
     let registry = bootstrap_turso_tenant_registry(
         &TursoRuntimeConfig {
@@ -543,10 +563,10 @@ async fn tenants_dir_hot_reload_provisions_before_swap_rejects_conflicts_and_evi
     )
     .await
     .expect("bootstrap turso registry");
-    let resolver = Arc::new(
-        TenantHostResolver::multi_tenant(default_fallback_tenant(), &initial_manifests)
-            .expect("resolver"),
-    );
+    let resolver = Arc::new(TenantHostResolver::multi_tenant(
+        default_fallback_tenant(),
+        &initial_manifests,
+    ));
 
     // Initially, example.waddle.social is unknown.
     assert!(resolver
@@ -633,7 +653,8 @@ async fn tenants_dir_hot_reload_provisions_before_swap_rejects_conflicts_and_evi
     .expect("reconcile noop");
     assert_eq!(unchanged, TenantsReloadOutcome::Unchanged);
 
-    // Duplicate hostname conflict fails safe and retains the previous table!
+    // A tenant claiming another tenant's hostname is disabled on its own; the
+    // owner of the hostname keeps serving it.
     std::fs::write(
         tenants_dir.join("conflict.waddle.social.json"),
         json!({
@@ -643,24 +664,36 @@ async fn tenants_dir_hot_reload_provisions_before_swap_rejects_conflicts_and_evi
         .to_string(),
     )
     .expect("write conflicting manifest");
-    let conflict_err = reconcile_tenants_dir_once(
+    let conflict = reconcile_tenants_dir_once(
         &tenants_dir,
         &mut last_digest,
         &resolver,
         Some(&registry),
         Some(&broker_backend),
     )
-    .await;
+    .await
+    .expect("reconcile conflict");
     assert!(
-        conflict_err.is_err(),
-        "duplicate hostname across tenants must fail safe"
+        matches!(
+            conflict,
+            TenantsReloadOutcome::Reloaded {
+                rejected_count: 1,
+                ..
+            }
+        ),
+        "only the conflicting tenant is rejected, got {conflict:?}"
     );
+    assert!(!resolver
+        .snapshot()
+        .expect("snapshot")
+        .tenant_ids()
+        .contains(&TenantId::parse("conflict.waddle.social").expect("tid")));
     assert_eq!(
         resolver
             .snapshot()
             .expect("snapshot")
             .get_by_host("example.waddle.social")
-            .expect("prior table retained")
+            .expect("owner keeps its hostname")
             .tenant_id
             .as_str(),
         "example.waddle.social"
@@ -815,17 +848,14 @@ async fn permission_actor_with_tenant_resolver_routes_bare_ops_admits_tenant_pri
         .await
         .expect("provision byo store");
 
-    let resolver = Arc::new(
-        TenantHostResolver::multi_tenant(
-            default_fallback_tenant(),
-            &[
-                manifest("waddle.social", &["next.apps.waddle.chat"], &["admin"]),
-                manifest("example.waddle.social", &[], &["alice"]),
-                manifest("waddle.rawkode.chat", &["waddle.rawkode.chat"], &["bob"]),
-            ],
-        )
-        .expect("resolver"),
-    );
+    let resolver = Arc::new(TenantHostResolver::multi_tenant(
+        default_fallback_tenant(),
+        &[
+            manifest("waddle.social", &["next.apps.waddle.chat"], &["admin"]),
+            manifest("example.waddle.social", &[], &["alice"]),
+            manifest("waddle.rawkode.chat", &["waddle.rawkode.chat"], &["bob"]),
+        ],
+    ));
 
     // Build privileged issuance restricted to the default domain (`waddle.social`),
     // mirroring `lifecycle.rs::replica_privileged_issuance`.

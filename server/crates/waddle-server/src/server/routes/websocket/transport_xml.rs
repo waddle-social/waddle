@@ -270,7 +270,7 @@ pub(super) fn build_not_authorized_stream_error() -> String {
 }
 
 pub(super) fn build_stream_features_element(authenticated: bool) -> Element {
-    build_stream_features_element_with_sasl2(authenticated, None)
+    build_stream_features_element_with_sasl2(authenticated, true, None)
 }
 
 /// What a server offers inside its SASL2 `<authentication/>` feature besides
@@ -282,8 +282,11 @@ pub(super) struct Sasl2Offer {
     pub(super) inline: Option<waddle_xmpp_core::xep0388_inline::Sasl2InlineOffer>,
 }
 
+/// `native_auth` is whether the stream's tenant lets its accounts sign in
+/// with a password: SCRAM-SHA-256 is offered only then.
 pub(super) fn build_stream_features_element_with_sasl2(
     authenticated: bool,
+    native_auth: bool,
     sasl2: Option<Sasl2Offer>,
 ) -> Element {
     let mut features = Element::builder("features", waddle_xmpp::ns::STREAM);
@@ -296,27 +299,29 @@ pub(super) fn build_stream_features_element_with_sasl2(
         // after bind or <resume/> a detached session.
         features = features.append(Element::builder("sm", SM_NS).build());
     } else {
-        features = features.append(
-            Element::builder("mechanisms", waddle_xmpp::ns::SASL)
-                .append(
-                    Element::builder("mechanism", waddle_xmpp::ns::SASL)
-                        .append("SCRAM-SHA-256")
-                        .build(),
-                )
-                .append(
-                    Element::builder("mechanism", waddle_xmpp::ns::SASL)
-                        .append("OAUTHBEARER")
-                        .build(),
-                )
+        let mut mechanisms = Element::builder("mechanisms", waddle_xmpp::ns::SASL);
+        if native_auth {
+            mechanisms = mechanisms.append(
+                Element::builder("mechanism", waddle_xmpp::ns::SASL)
+                    .append("SCRAM-SHA-256")
+                    .build(),
+            );
+        }
+        mechanisms = mechanisms.append(
+            Element::builder("mechanism", waddle_xmpp::ns::SASL)
+                .append("OAUTHBEARER")
                 .build(),
         );
+        features = features.append(mechanisms.build());
         if let Some(offer) = sasl2 {
+            let mut sasl2_mechanisms = Vec::with_capacity(2);
+            if native_auth {
+                sasl2_mechanisms.push(waddle_xmpp_core::xep0388::Sasl2Mechanism::ScramSha256);
+            }
+            sasl2_mechanisms.push(waddle_xmpp_core::xep0388::Sasl2Mechanism::OAuthBearer);
             features = features.append(
                 waddle_xmpp_core::xep0388::Sasl2Feature {
-                    mechanisms: vec![
-                        waddle_xmpp_core::xep0388::Sasl2Mechanism::ScramSha256,
-                        waddle_xmpp_core::xep0388::Sasl2Mechanism::OAuthBearer,
-                    ],
+                    mechanisms: sasl2_mechanisms,
                     inline: offer.inline.as_ref().map(
                         waddle_xmpp_core::xep0388_inline::Sasl2InlineOffer::to_inline_features,
                     ),
@@ -337,9 +342,10 @@ pub(super) fn build_stream_features_xml(authenticated: bool) -> String {
 
 pub(super) fn build_stream_features_for_phase_element(
     phase: &ConnectionPhase,
+    native_auth: bool,
     sasl2: Option<Sasl2Offer>,
 ) -> Element {
-    build_stream_features_element_with_sasl2(phase.is_authenticated(), sasl2)
+    build_stream_features_element_with_sasl2(phase.is_authenticated(), native_auth, sasl2)
 }
 
 pub(super) fn sasl2_failure_element(

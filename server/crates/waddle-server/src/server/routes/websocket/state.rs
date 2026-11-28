@@ -1514,6 +1514,22 @@ pub struct WebSocketState {
 }
 
 impl WebSocketState {
+    /// The public HTTP base URL (no trailing slash) of the tenant `domain`
+    /// belongs to (an account domain, or its MUC or another service of it),
+    /// for links the server generates and later recognizes, such as cached
+    /// link preview media. Single-tenant mode, or a domain no active tenant
+    /// serves: `WADDLE_BASE_URL`.
+    pub(crate) fn tenant_public_base_url(&self, domain: &str) -> String {
+        let resolver = &self.deps.app_state.tenant_resolver;
+        if !resolver.is_multi_tenant() {
+            return self.deps.auth_state.base_url.clone();
+        }
+        resolver
+            .tenant_account_domain(domain)
+            .and_then(|account_domain| resolver.public_base_url_for_domain(&account_domain))
+            .unwrap_or_else(|| self.deps.auth_state.base_url.clone())
+    }
+
     pub(crate) fn sasl2_negotiation_enabled(&self) -> bool {
         #[cfg(feature = "test-support")]
         {

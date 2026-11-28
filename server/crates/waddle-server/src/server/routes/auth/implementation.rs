@@ -381,9 +381,7 @@ pub async fn start_handler(
     Query(query): Query<super::StartQuery>,
 ) -> impl IntoResponse {
     let tenant = state.tenant_or_fallback(tenant);
-    let trusted_origins = state
-        .trusted_web_origins
-        .with_tenant(&tenant.public_base_url, &tenant.cors_origins);
+    let trusted_origins = state.trusted_web_origins_for(&tenant);
     let providers = state.providers_for(&tenant);
     let provider = match providers.get(&query.provider) {
         Some(p) => p,

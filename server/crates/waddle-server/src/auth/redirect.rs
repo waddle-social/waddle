@@ -6,9 +6,13 @@
 //! code in the query. A redirect target the server does not control hands
 //! that credential to whoever owns it, so every target is checked here:
 //!
-//! - Browser flow: the return URL must be on the server's own origin or on
-//!   an origin listed in `WADDLE_CORS_ORIGINS` (the web apps already trusted
-//!   to call this server).
+//! - Browser flow, multi-tenant: the return URL must be on an origin the
+//!   request's tenant trusts — one of its own hosts or its manifest
+//!   `corsOrigins`. Another tenant's origins and `WADDLE_CORS_ORIGINS` are
+//!   never trusted ([`TrustedWebOrigins::tenant_only`]).
+//! - Browser flow, single-tenant: the return URL must be on the server's own
+//!   origin or on an origin listed in `WADDLE_CORS_ORIGINS` (the web apps
+//!   already trusted to call this server).
 //! - XEP-0493 flow: Waddle does not implement RFC 7591 client registration,
 //!   so there is no registered redirect URI to compare against. Only
 //!   redirect URIs that a remote attacker cannot receive are accepted:
@@ -30,9 +34,7 @@ pub enum RedirectError {
     InvalidTrustedOrigin { entry: String },
     #[error("sign-in return URL is not a valid URL")]
     UnparseableReturnUrl,
-    #[error(
-        "sign-in return URL must be on this server or on an origin listed in WADDLE_CORS_ORIGINS"
-    )]
+    #[error("sign-in return URL must be on this server or on a web origin it trusts")]
     UntrustedReturnUrl,
     #[error("redirect_uri is not a valid absolute URI without a fragment")]
     UnparseableRedirectUri,
@@ -100,16 +102,27 @@ impl TrustedWebOrigins {
         Ok(Self { base_url, origins })
     }
 
-    /// Return a tenant-scoped copy whose own origin is `tenant_base_url` while
-    /// retaining configured `WADDLE_CORS_ORIGINS`.
-    pub fn with_tenant_base(&self, tenant_base_url: &Url) -> Self {
-        self.with_tenant(tenant_base_url, &[])
+    /// The origins one tenant of a multi-tenant server trusts: its own
+    /// origin `tenant_base_url` and `tenant_origins` (the tenant's hosts and
+    /// manifest `corsOrigins`), and nothing configured server-wide.
+    pub fn tenant_only(tenant_base_url: &Url, tenant_origins: &[Origin]) -> Self {
+        let mut origins = vec![tenant_base_url.origin()];
+        for origin in tenant_origins {
+            if !origins.contains(origin) {
+                origins.push(origin.clone());
+            }
+        }
+        Self {
+            base_url: tenant_base_url.clone(),
+            origins,
+        }
     }
 
     /// Return a tenant-scoped copy whose own origin is `tenant_base_url`,
     /// additionally trusting the tenant's own `corsOrigins` (the web apps
     /// deployed for that tenant), while retaining configured
-    /// `WADDLE_CORS_ORIGINS`.
+    /// `WADDLE_CORS_ORIGINS`. Single-tenant mode only; a multi-tenant server
+    /// uses [`Self::tenant_only`].
     pub fn with_tenant(&self, tenant_base_url: &Url, tenant_origins: &[Origin]) -> Self {
         let mut origins = self.origins.clone();
         for origin in
@@ -376,6 +389,28 @@ mod tests {
             origins.resolve_return_url(Some("https://waddle.chat/")),
             Err(RedirectError::UntrustedReturnUrl)
         );
+    }
+
+    #[test]
+    fn tenant_only_origins_ignore_server_wide_entries() {
+        let tenant_base = Url::parse("https://waddle.rawkode.chat").unwrap();
+        let web = Url::parse("https://rawkode.chat").unwrap().origin();
+        let origins = TrustedWebOrigins::tenant_only(&tenant_base, &[web]);
+        assert!(origins.resolve_return_url(Some("/rooms")).is_ok());
+        assert!(origins
+            .resolve_return_url(Some("https://rawkode.chat/rooms"))
+            .is_ok());
+        for other in [
+            "https://waddle.chat/",
+            "https://next.apps.waddle.chat/",
+            "http://localhost:4321/",
+        ] {
+            assert_eq!(
+                origins.resolve_return_url(Some(other)),
+                Err(RedirectError::UntrustedReturnUrl),
+                "{other}"
+            );
+        }
     }
 
     #[test]

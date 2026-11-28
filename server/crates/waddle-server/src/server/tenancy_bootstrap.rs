@@ -2,11 +2,12 @@
 //! `WADDLE_TURSO_*`, `WADDLE_DEFAULT_TENANT_ID`).
 
 use std::collections::HashSet;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
+use thiserror::Error;
 use tracing::{info, warn};
 use waddle_broker_core::identity::TenantId;
 use waddle_broker_core::permission::{PermissionBackend, TenantAuthzStoreRef};
@@ -19,7 +20,10 @@ use crate::db::turso_tenant_store::ServerTursoTenantStore;
 
 /// Per-tenant manifest JSON written into `WADDLE_TENANTS_DIR` (`<tenant_id>.json`)
 /// by the `WaddleTenant` Kubernetes operator.
-#[derive(Debug, Clone, Deserialize)]
+///
+/// Unknown fields are ignored, so the operator can add fields before the
+/// server reads them.
+#[derive(Debug, Clone, Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TenantManifestSpec {
     #[serde(alias = "tenant_id")]
@@ -47,6 +51,16 @@ pub struct TenantManifestSpec {
     /// Federation between this tenant and other tenants of the same server.
     #[serde(default)]
     pub federation: TenantFederationSpec,
+    /// Whether this tenant's accounts may sign in with a password (SASL
+    /// SCRAM-SHA-256). Absent: the default tenant follows the server's
+    /// `WADDLE_NATIVE_AUTH_ENABLED`; every other tenant has it off.
+    #[serde(default, alias = "native_auth_enabled")]
+    pub native_auth_enabled: Option<bool>,
+    /// Whether this tenant accepts XEP-0077 in-band registration. Absent: the
+    /// default tenant follows the server's `WADDLE_REGISTRATION_ENABLED`;
+    /// every other tenant has it off.
+    #[serde(default, alias = "registration_enabled")]
+    pub registration_enabled: Option<bool>,
 }
 
 /// Federation of one tenant with the other tenants hosted by the same server
@@ -66,16 +80,99 @@ pub struct TenantFederationSpec {
     pub peers: Vec<String>,
 }
 
+/// The manifests read from `WADDLE_TENANTS_DIR` in one pass.
+#[derive(Debug, Clone)]
+pub struct TenantManifestLoad {
+    /// Digest of every `*.json` file, readable or not (see [`hash_tenants_dir`]).
+    pub digest: [u8; 32],
+    /// The manifests that parsed.
+    pub manifests: Vec<TenantManifestSpec>,
+    /// Files that could not be read or parsed. Each disables only the tenant
+    /// it would have declared; the other manifests still load.
+    pub rejected_files: Vec<RejectedManifestFile>,
+}
+
+/// A manifest file that could not be read or parsed.
+#[derive(Debug, Clone)]
+pub struct RejectedManifestFile {
+    pub path: PathBuf,
+    pub error: ManifestFileError,
+}
+
+/// Why a manifest file could not be used.
+#[derive(Debug, Clone, Error)]
+pub enum ManifestFileError {
+    #[error("unreadable tenant manifest: {0}")]
+    Unreadable(String),
+    #[error("malformed tenant manifest: {0}")]
+    Malformed(String),
+}
+
+impl ManifestFileError {
+    fn rejection(&self) -> waddle_xmpp::telemetry::attributes::TenantManifestRejection {
+        use waddle_xmpp::telemetry::attributes::TenantManifestRejection;
+        match self {
+            Self::Unreadable(_) => TenantManifestRejection::Unreadable,
+            Self::Malformed(_) => TenantManifestRejection::Malformed,
+        }
+    }
+}
+
+/// Log and count manifest files that could not be used.
+pub fn report_rejected_manifest_files(rejected: &[RejectedManifestFile]) {
+    for file in rejected {
+        warn!(
+            path = %file.path.display(),
+            error = %file.error,
+            "ignoring tenant manifest; the other tenants are served without it"
+        );
+        waddle_xmpp::telemetry::reliability::add_tenant_manifest_rejected(file.error.rejection());
+    }
+}
+
 /// Computes a deterministic SHA-256 digest over all sorted `*.json` files in
-/// `dir` and returns the parsed manifests alongside that digest.
+/// `dir` and parses each one on its own: a file that cannot be read or parsed
+/// is returned in [`TenantManifestLoad::rejected_files`] and never stops the
+/// others from loading. Tenant-level validation (ids, hostnames, providers,
+/// origins) happens when the routing table is built.
 ///
-/// Returns `Ok(None)` when `dir` does not exist yet.
+/// Returns `Ok(None)` when `dir` does not exist yet, and an error only when
+/// the directory itself cannot be listed.
 pub async fn load_tenant_manifests_with_digest(
     dir: &Path,
-) -> anyhow::Result<Option<([u8; 32], Vec<TenantManifestSpec>)>> {
+) -> anyhow::Result<Option<TenantManifestLoad>> {
     if !tokio::fs::try_exists(dir).await.unwrap_or(false) {
         return Ok(None);
     }
+    let (digest, files) = read_manifest_files(dir).await?;
+    let mut manifests = Vec::with_capacity(files.len());
+    let mut rejected_files = Vec::new();
+    for (path, raw) in files {
+        let error = match raw {
+            Ok(raw) => match serde_json::from_slice::<TenantManifestSpec>(&raw) {
+                Ok(spec) => {
+                    manifests.push(spec);
+                    continue;
+                }
+                Err(err) => ManifestFileError::Malformed(err.to_string()),
+            },
+            Err(err) => ManifestFileError::Unreadable(err.to_string()),
+        };
+        rejected_files.push(RejectedManifestFile { path, error });
+    }
+    Ok(Some(TenantManifestLoad {
+        digest,
+        manifests,
+        rejected_files,
+    }))
+}
+
+type ManifestFile = (PathBuf, std::io::Result<Vec<u8>>);
+
+/// Reads every `*.json` file in `dir` in name order and digests them. An
+/// unreadable file contributes a marker instead of its bytes, so the digest
+/// still changes once it becomes readable.
+async fn read_manifest_files(dir: &Path) -> anyhow::Result<([u8; 32], Vec<ManifestFile>)> {
     let mut entries = tokio::fs::read_dir(dir).await.map_err(|err| {
         anyhow::anyhow!("failed to read WADDLE_TENANTS_DIR {}: {err}", dir.display())
     })?;
@@ -94,78 +191,35 @@ pub async fn load_tenant_manifests_with_digest(
     paths.sort();
 
     let mut hasher = Sha256::new();
-    let mut raw_files = Vec::with_capacity(paths.len());
+    let mut files = Vec::with_capacity(paths.len());
     for path in paths {
-        let raw = tokio::fs::read(&path).await.map_err(|err| {
-            anyhow::anyhow!("failed to read tenant manifest {}: {err}", path.display())
-        })?;
+        let raw = tokio::fs::read(&path).await;
         let file_name = path
             .file_name()
             .and_then(|name| name.to_str())
             .unwrap_or_default();
         hasher.update((file_name.len() as u64).to_be_bytes());
         hasher.update(file_name.as_bytes());
-        hasher.update((raw.len() as u64).to_be_bytes());
-        hasher.update(&raw);
-        raw_files.push((path, raw));
+        match &raw {
+            Ok(bytes) => {
+                hasher.update((bytes.len() as u64).to_be_bytes());
+                hasher.update(bytes);
+            }
+            Err(_) => hasher.update(u64::MAX.to_be_bytes()),
+        }
+        files.push((path, raw));
     }
-    let digest: [u8; 32] = hasher.finalize().into();
-
-    let mut specs = Vec::with_capacity(raw_files.len());
-    for (path, raw) in raw_files {
-        let spec: TenantManifestSpec = serde_json::from_slice(&raw).map_err(|err| {
-            anyhow::anyhow!("failed to parse tenant manifest {}: {err}", path.display())
-        })?;
-        let _ = TenantId::parse(&spec.tenant_id).map_err(|err| {
-            anyhow::anyhow!(
-                "invalid tenant_id '{}' in {}: {err}",
-                spec.tenant_id,
-                path.display()
-            )
-        })?;
-        specs.push(spec);
-    }
-    Ok(Some((digest, specs)))
+    Ok((hasher.finalize().into(), files))
 }
 
-/// Computes the sorted `(filename, raw_bytes)` SHA-256 digest of `*.json`
-/// files in `dir` without parsing JSON, for cheap polling change detection.
+/// Computes the same digest as [`load_tenant_manifests_with_digest`] without
+/// parsing JSON, for cheap polling change detection.
 pub async fn hash_tenants_dir(dir: &Path) -> anyhow::Result<Option<[u8; 32]>> {
     if !tokio::fs::try_exists(dir).await.unwrap_or(false) {
         return Ok(None);
     }
-    let mut entries = tokio::fs::read_dir(dir).await.map_err(|err| {
-        anyhow::anyhow!("failed to read WADDLE_TENANTS_DIR {}: {err}", dir.display())
-    })?;
-    let mut paths = Vec::new();
-    while let Some(entry) = entries.next_entry().await.map_err(|err| {
-        anyhow::anyhow!(
-            "failed to iterate WADDLE_TENANTS_DIR {}: {err}",
-            dir.display()
-        )
-    })? {
-        let path = entry.path();
-        if path.extension().and_then(|ext| ext.to_str()) == Some("json") {
-            paths.push(path);
-        }
-    }
-    paths.sort();
-
-    let mut hasher = Sha256::new();
-    for path in paths {
-        let raw = tokio::fs::read(&path).await.map_err(|err| {
-            anyhow::anyhow!("failed to read tenant manifest {}: {err}", path.display())
-        })?;
-        let file_name = path
-            .file_name()
-            .and_then(|name| name.to_str())
-            .unwrap_or_default();
-        hasher.update((file_name.len() as u64).to_be_bytes());
-        hasher.update(file_name.as_bytes());
-        hasher.update((raw.len() as u64).to_be_bytes());
-        hasher.update(&raw);
-    }
-    Ok(Some(hasher.finalize().into()))
+    let (digest, _) = read_manifest_files(dir).await?;
+    Ok(Some(digest))
 }
 
 /// Loads all `*.json` tenant manifest specs from `dir`.
@@ -212,6 +266,26 @@ pub async fn load_tenant_manifests(dir: &Path) -> anyhow::Result<Vec<TenantManif
         specs.push(spec);
     }
     Ok(specs)
+}
+
+/// The pre-provisioned OpenFGA store `spec` names, if it names one and its
+/// tenant id is valid.
+pub fn openfga_store_ref(spec: &TenantManifestSpec) -> Option<TenantAuthzStoreRef> {
+    let store_id = spec
+        .openfga_store_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|v| !v.is_empty())?;
+    let model_id = spec
+        .openfga_model_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|v| !v.is_empty())?;
+    Some(TenantAuthzStoreRef {
+        tenant_id: TenantId::parse(&spec.tenant_id).ok()?,
+        store_id: store_id.to_owned(),
+        model_version: model_id.to_owned(),
+    })
 }
 
 /// Extracts pre-provisioned OpenFGA `(tenant_id, store_id, model_id)` entries

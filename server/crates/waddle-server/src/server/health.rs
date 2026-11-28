@@ -21,19 +21,30 @@ const LINEAGE_PROBE_TIMEOUT: std::time::Duration = std::time::Duration::from_mil
 /// hitting the outer deadline.
 const LINEAGE_PER_PROBE_TIMEOUT: std::time::Duration = std::time::Duration::from_millis(1200);
 
-/// Configure CORS layer.
+/// Configure the CORS layer.
 ///
-/// If `WADDLE_CORS_ORIGINS` is set (comma-separated list of origins),
-/// only those origins are allowed. Otherwise, falls back to permissive
-/// CORS (suitable for development).
-/// Configure CORS layer with dynamic tenant-origin support.
+/// Multi-tenant mode (`WADDLE_TENANTS_DIR`): a cross-origin request is allowed
+/// only when the tenant its `Host` resolves to trusts the request's `Origin`
+/// — the tenant's own hosts and its manifest `corsOrigins`
+/// ([`crate::server::tenant_routing::ResolvedTenant::trusted_origins`]). One
+/// tenant's web origins are never trusted on another tenant's hosts,
+/// `WADDLE_CORS_ORIGINS` is ignored, and CORS is never permissive.
 ///
-/// When `WADDLE_CORS_ORIGINS` is set, allows both the static configured origins
-/// and any origin matching an active tenant hostname in `tenant_resolver`.
-/// When `WADDLE_CORS_ORIGINS` is unset, preserves permissive CORS behavior.
+/// Single-tenant mode: the origins in `WADDLE_CORS_ORIGINS` (comma-separated)
+/// and the server's own origin are allowed; with `WADDLE_CORS_ORIGINS` unset
+/// CORS is permissive (development).
 pub(crate) fn configure_cors_with_resolver(tenant_resolver: Arc<TenantHostResolver>) -> CorsLayer {
     let origins = std::env::var("WADDLE_CORS_ORIGINS").ok();
-    build_cors_with_resolver(origins.as_deref(), Some(tenant_resolver))
+    cors_layer(origins.as_deref(), tenant_resolver)
+}
+
+/// [`configure_cors_with_resolver`] with an explicit `WADDLE_CORS_ORIGINS`
+/// value.
+pub(crate) fn cors_layer(
+    origins: Option<&str>,
+    tenant_resolver: Arc<TenantHostResolver>,
+) -> CorsLayer {
+    build_cors_with_resolver(origins, Some(tenant_resolver))
 }
 
 #[cfg(test)]
@@ -48,60 +59,77 @@ fn build_cors_with_resolver(
     use axum::http::HeaderValue;
     use tower_http::cors::AllowOrigin;
 
-    match origins {
-        Some(origins) if !origins.is_empty() => {
-            let allowed: Vec<HeaderValue> = origins
-                .split(',')
-                .filter_map(|o| o.trim().parse().ok())
-                .collect();
-            if allowed.is_empty() && tenant_resolver.is_none() {
-                warn!(
-                    "WADDLE_CORS_ORIGINS set but no valid origins parsed, falling back to permissive CORS"
-                );
-                CorsLayer::permissive()
-            } else {
-                info!(origins = ?allowed, "Configured CORS with explicit allowed origins");
-                let allow_origin = if let Some(resolver) = tenant_resolver {
-                    let allowed = Arc::new(allowed);
-                    AllowOrigin::predicate(move |origin: &HeaderValue, _parts| {
-                        allowed.iter().any(|entry| entry == origin)
-                            || origin
-                                .to_str()
-                                .ok()
-                                .is_some_and(|raw| resolver.is_allowed_origin_str(raw))
-                    })
-                } else {
-                    AllowOrigin::list(allowed)
-                };
-                CorsLayer::new()
-                    .allow_origin(allow_origin)
-                    .allow_methods([
-                        Method::GET,
-                        Method::POST,
-                        Method::PUT,
-                        Method::PATCH,
-                        Method::DELETE,
-                        Method::OPTIONS,
-                    ])
-                    .allow_headers([
-                        header::ACCEPT,
-                        header::AUTHORIZATION,
-                        header::CONTENT_TYPE,
-                        header::ORIGIN,
-                        // W3C Trace Context — browsers won't send these
-                        // cross-origin unless explicitly allowed, which
-                        // would silently break end-to-end traces from
-                        // the chat frontend into the server.
-                        HeaderName::from_static("traceparent"),
-                        HeaderName::from_static("tracestate"),
-                        HeaderName::from_static("baggage"),
-                        HeaderName::from_static("x-waddle-session-id"),
-                    ])
-                    .allow_credentials(true)
-            }
+    let origins = origins.filter(|origins| !origins.trim().is_empty());
+    if let Some(resolver) = tenant_resolver
+        .as_ref()
+        .filter(|resolver| resolver.is_multi_tenant())
+    {
+        if origins.is_some() {
+            warn!(
+                "WADDLE_CORS_ORIGINS is ignored in multi-tenant mode; list each tenant's web origins in its manifest corsOrigins"
+            );
         }
-        _ => CorsLayer::permissive(),
+        info!("Configured per-tenant CORS from tenant manifests");
+        let resolver = Arc::clone(resolver);
+        return strict_cors(AllowOrigin::predicate(
+            move |origin: &HeaderValue, parts| {
+                resolver.request_trusts_origin(&parts.headers, &parts.uri, origin)
+            },
+        ));
     }
+
+    let Some(origins) = origins else {
+        return CorsLayer::permissive();
+    };
+    let allowed: Vec<HeaderValue> = origins
+        .split(',')
+        .filter_map(|o| o.trim().parse().ok())
+        .collect();
+    if allowed.is_empty() && tenant_resolver.is_none() {
+        warn!(
+            "WADDLE_CORS_ORIGINS set but no valid origins parsed, falling back to permissive CORS"
+        );
+        return CorsLayer::permissive();
+    }
+    info!(origins = ?allowed, "Configured CORS with explicit allowed origins");
+    let allow_origin = if let Some(resolver) = tenant_resolver {
+        let allowed = Arc::new(allowed);
+        AllowOrigin::predicate(move |origin: &HeaderValue, parts| {
+            allowed.iter().any(|entry| entry == origin)
+                || resolver.request_trusts_origin(&parts.headers, &parts.uri, origin)
+        })
+    } else {
+        AllowOrigin::list(allowed)
+    };
+    strict_cors(allow_origin)
+}
+
+fn strict_cors(allow_origin: tower_http::cors::AllowOrigin) -> CorsLayer {
+    CorsLayer::new()
+        .allow_origin(allow_origin)
+        .allow_methods([
+            Method::GET,
+            Method::POST,
+            Method::PUT,
+            Method::PATCH,
+            Method::DELETE,
+            Method::OPTIONS,
+        ])
+        .allow_headers([
+            header::ACCEPT,
+            header::AUTHORIZATION,
+            header::CONTENT_TYPE,
+            header::ORIGIN,
+            // W3C Trace Context — browsers won't send these
+            // cross-origin unless explicitly allowed, which
+            // would silently break end-to-end traces from
+            // the chat frontend into the server.
+            HeaderName::from_static("traceparent"),
+            HeaderName::from_static("tracestate"),
+            HeaderName::from_static("baggage"),
+            HeaderName::from_static("x-waddle-session-id"),
+        ])
+        .allow_credentials(true)
 }
 
 /// Response for detailed health check

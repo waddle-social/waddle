@@ -70,6 +70,9 @@ fn tenant(tenant_id: &str, host: &str, peers: &[&str]) -> TenantManifestSpec {
         federation: TenantFederationSpec {
             peers: peers.iter().map(|peer| (*peer).to_owned()).collect(),
         },
+        // The clients below sign in with a password.
+        native_auth_enabled: Some(true),
+        registration_enabled: None,
     }
 }
 
@@ -725,12 +728,11 @@ async fn a_guest_still_leaves_after_federation_is_withdrawn() {
     let (mut guest, _) = guest_in_room(&server, &mut alice).await;
     // The manifests reload without the peers while the guest is seated.
     let resolver = &server.state.deps.app_state.tenant_resolver;
-    let withdrawn = resolver
-        .build_table(&[
-            tenant("example.com", "example.com", &[]),
-            tenant("rawkode.chat", "waddle.rawkode.chat", &["example.com"]),
-        ])
-        .expect("routing table");
+    let withdrawn = resolver.build_table(&[
+        tenant("example.com", "example.com", &[]),
+        tenant("rawkode.chat", "waddle.rawkode.chat", &["example.com"]),
+    ]);
+    assert!(withdrawn.rejected_tenants().is_empty());
     resolver.replace_table(withdrawn);
     // A message is no longer routed to the room.
     guest.groupchat(ROOM, "after", "still there?").await;
@@ -852,8 +854,7 @@ fn federation_needs_both_tenants_and_canonical_distinct_peers() {
             tenant("rawkode.chat", "waddle.rawkode.chat", &["example.com"]),
             tenant("stranger.test", "stranger.test", &[]),
         ],
-    )
-    .expect("resolver");
+    );
     assert!(resolver.co_hosted_federation(&id("rawkode.chat"), &id("example.com")));
     assert!(resolver.co_hosted_federation(&id("example.com"), &id("rawkode.chat")));
     assert!(!resolver.co_hosted_federation(&id("example.com"), &id("stranger.test")));
@@ -870,12 +871,13 @@ fn federation_needs_both_tenants_and_canonical_distinct_peers() {
         Some("rawkode.chat".to_owned())
     );
     for peers in [&["example.com"][..], &["Rawkode.Chat"][..]] {
-        assert!(
-            TenantHostResolver::multi_tenant(
-                fallback.clone(),
-                &[tenant("example.com", "example.com", peers)],
-            )
-            .is_err(),
+        let refused = TenantHostResolver::multi_tenant(
+            fallback.clone(),
+            &[tenant("example.com", "example.com", peers)],
+        );
+        assert_eq!(
+            refused.snapshot().expect("table").rejected_tenants().len(),
+            1,
             "{peers:?} must be refused"
         );
     }

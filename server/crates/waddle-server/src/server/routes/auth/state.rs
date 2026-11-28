@@ -153,6 +153,31 @@ impl AuthState {
             .unwrap_or_default()
     }
 
+    /// Where a browser sign-in on `tenant` may return to. In multi-tenant
+    /// mode only the tenant's own hosts and manifest `corsOrigins`; in
+    /// single-tenant mode the server's origin and `WADDLE_CORS_ORIGINS`.
+    pub fn trusted_web_origins_for(&self, tenant: &ResolvedTenant) -> TrustedWebOrigins {
+        if self.tenant_resolver.is_multi_tenant() {
+            TrustedWebOrigins::tenant_only(&tenant.public_base_url, &tenant.trusted_origins)
+        } else {
+            self.trusted_web_origins
+                .with_tenant(&tenant.public_base_url, &tenant.trusted_origins)
+        }
+    }
+
+    /// The deployment membership a sign-in on `tenant` provisions. In
+    /// multi-tenant mode owners come only from the tenant's manifest (none
+    /// listed means no owners); in single-tenant mode from
+    /// `WADDLE_SERVER_OWNER_LOCALPARTS`.
+    pub fn membership_for(&self, tenant: &ResolvedTenant) -> BootstrapMembershipConfig {
+        let config = if self.tenant_resolver.is_multi_tenant() || !tenant.owners.is_empty() {
+            BootstrapMembershipConfig::with_owners(tenant.owners.clone())
+        } else {
+            self.bootstrap_membership.clone()
+        };
+        config.serving(tenant.xmpp_domain.as_str())
+    }
+
     /// Returns `true` when `user_jid` belongs to `tenant` in multi-tenant mode
     /// (enforcing strict cross-tenant credential isolation), or unconditionally
     /// in single-tenant mode where only one deployment exists.

@@ -159,6 +159,10 @@ pub struct XmppConfig {
     /// Whether native JID authentication is enabled (default: true)
     /// When enabled, users can authenticate with SCRAM-SHA-256 using native credentials.
     pub native_auth_enabled: bool,
+    /// Whether XEP-0077 in-band registration is enabled
+    /// (`WADDLE_REGISTRATION_ENABLED`, default: false). In multi-tenant mode
+    /// only the default tenant inherits it.
+    pub registration_enabled: bool,
     /// ACME configuration for managed TLS certificates.
     pub acme: XmppAcmeConfig,
 }
@@ -199,6 +203,7 @@ impl Default for XmppConfig {
             public_websocket_url: Url::parse("ws://localhost:3000/ws")
                 .expect("default public XMPP WebSocket URL is valid"),
             native_auth_enabled: true,
+            registration_enabled: false,
             acme: XmppAcmeConfig {
                 enabled: false,
                 email: None,
@@ -306,6 +311,9 @@ impl XmppConfig {
         let native_auth_enabled = std::env::var("WADDLE_NATIVE_AUTH_ENABLED")
             .map(|v| v.to_lowercase() != "false" && v != "0")
             .unwrap_or(true);
+        let registration_enabled = std::env::var("WADDLE_REGISTRATION_ENABLED")
+            .map(|v| v.to_lowercase() == "true" || v == "1")
+            .unwrap_or(false);
 
         let acme_enabled = std::env::var("WADDLE_XMPP_ACME_ENABLED")
             .map(|v| v.to_lowercase() == "true" || v == "1")
@@ -337,6 +345,7 @@ impl XmppConfig {
             pubsub_database_url,
             public_websocket_url,
             native_auth_enabled,
+            registration_enabled,
             acme: XmppAcmeConfig {
                 enabled: acme_enabled,
                 email: acme_email,

@@ -69,6 +69,8 @@ pub use routes::websocket::{spawn_decoupled_streaming_inference, StreamingInfere
 pub mod xmpp_state;
 
 pub use config::{MamOwnerClaimHandoff, ResolvedXmppDatabaseUrl, XmppAcmeConfig, XmppConfig};
+#[cfg(feature = "test-support")]
+pub(crate) use health::cors_layer;
 pub use routes::webhook_delivery::WebhookDeliveryAttachError;
 pub use state::{resolve_server_owner_jids, AppState, AppStateDeps};
 

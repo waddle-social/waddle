@@ -44,10 +44,7 @@ pub async fn oauth_discovery_handler(
     State(state): State<Arc<AuthState>>,
     resolved: Option<Extension<ResolvedTenant>>,
 ) -> impl IntoResponse {
-    let base_url = resolved
-        .as_ref()
-        .map(|Extension(tenant)| tenant.base_url_str())
-        .unwrap_or_else(|| state.base_url.clone());
+    let base_url = state.tenant_or_fallback(resolved).base_url_str();
     let metadata = OAuthServerMetadata {
         issuer: base_url.clone(),
         authorization_endpoint: format!("{base_url}/api/auth/xmpp/authorize"),

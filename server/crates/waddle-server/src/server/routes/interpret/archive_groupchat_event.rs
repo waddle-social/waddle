@@ -123,6 +123,7 @@ async fn update_groupchat_link_preview_refs(
     let Some(state) = deps.web_socket_state else {
         return;
     };
+    let trusted_media_base_url = state.tenant_public_base_url(room.domain().as_str());
 
     let correction_target_message_id =
         if let Some(correction) = waddle_xmpp::xep::extract_correction_from_message(message) {
@@ -144,6 +145,7 @@ async fn update_groupchat_link_preview_refs(
             &message_id,
             &waddle_xmpp_core::xep0359::StanzaId::new(archive_id, Jid::from(room.clone())),
             message,
+            &trusted_media_base_url,
         )
         .await;
         return;
@@ -151,7 +153,7 @@ async fn update_groupchat_link_preview_refs(
     let global_db_actor = state.deps.app_state.db_pool.global_actor();
     for intent in crate::server::routes::websocket::link_preview_refs::record_current_message_preview_refs_with_effects(
         global_db_actor,
-        state.deps.auth_state.base_url.as_str(),
+        &trusted_media_base_url,
         room,
         message_id,
         archive_id,

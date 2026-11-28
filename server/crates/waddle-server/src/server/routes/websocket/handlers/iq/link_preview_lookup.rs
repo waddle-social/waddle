@@ -108,7 +108,7 @@ async fn handle_link_preview_lookup_iq_with_policy(
             &state.deps.link_preview,
             Some(LinkPreviewMediaCache::new(
                 state.deps.app_state.blob_storage.clone(),
-                state.deps.auth_state.base_url.as_str(),
+                state.tenant_public_base_url(sender_jid.domain().as_str()),
                 state.deps.app_state.db_pool.global_actor().clone(),
                 sender_jid.to_bare(),
             )),

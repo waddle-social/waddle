@@ -718,6 +718,18 @@ async fn handle_xmpp_frame_impl(
         .as_ref()
         .map(|t| t.muc_domain.as_str().to_owned())
         .unwrap_or_else(|| state.deps.service_domains.muc.clone());
+    // Password sign-in (SCRAM-SHA-256) is a per-tenant setting; a stream
+    // without a pinned tenant follows the default tenant.
+    let native_auth = conn.tenant.as_ref().map_or_else(
+        || {
+            state
+                .deps
+                .app_state
+                .tenant_resolver
+                .default_native_auth_enabled()
+        },
+        |tenant| tenant.native_auth_enabled,
+    );
 
     let stream_open_committed = conn.stream_open_handled;
     let WsConnState {
@@ -947,8 +959,11 @@ async fn handle_xmpp_frame_impl(
             }
             let open_element = websocket_stream_open_element(domain, from.as_ref());
             *stream_open_from = from;
-            let features_element =
-                build_stream_features_for_phase_element(phase, super::sasl::sasl2_offer(state));
+            let features_element = build_stream_features_for_phase_element(
+                phase,
+                native_auth,
+                super::sasl::sasl2_offer(state),
+            );
             conn.begin_server_stream_open_response();
             vec![open_element, features_element].into()
         }
@@ -978,6 +993,11 @@ async fn handle_xmpp_frame_impl(
             }
             let responses = match await_control_stage(admission, async {
                 match mechanism.as_str() {
+                    "SCRAM-SHA-256" if !native_auth => {
+                        warn!("SCRAM-SHA-256 requested on a tenant without password sign-in");
+                        record_scram_failure(AuthFailure::ScramOther, None);
+                        vec![sasl_failure_element("invalid-mechanism")]
+                    }
                     "SCRAM-SHA-256" => {
                         handle_sasl_scram_client_first(&data, domain, state, phase, false).await
                     }
@@ -1085,10 +1105,12 @@ async fn handle_xmpp_frame_impl(
             if !phase.allows_sasl_auth() {
                 return vec![sasl2_failure_element(Sasl2FailureCondition::NotAuthorized)].into();
             }
-            if !matches!(
-                &request.mechanism,
-                Sasl2Mechanism::OAuthBearer | Sasl2Mechanism::ScramSha256
-            ) {
+            let offered = match &request.mechanism {
+                Sasl2Mechanism::OAuthBearer => true,
+                Sasl2Mechanism::ScramSha256 => native_auth,
+                _ => false,
+            };
+            if !offered {
                 return vec![sasl2_failure_element(
                     Sasl2FailureCondition::InvalidMechanism,
                 )]

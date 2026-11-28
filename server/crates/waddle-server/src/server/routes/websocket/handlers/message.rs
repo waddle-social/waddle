@@ -148,7 +148,7 @@ async fn dispatch_early_handlers(
             bound_jid,
             state.deps.occupant_id_secret.key(),
             chrono::Utc::now().timestamp(),
-            state.deps.auth_state.base_url.as_str(),
+            &state.tenant_public_base_url(bound_jid.domain().as_str()),
             &state.deps.link_preview,
         );
         // Nothing on the extensions domain accepts messages: bots are not DM

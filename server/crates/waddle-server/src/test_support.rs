@@ -675,6 +675,23 @@ pub async fn websocket_state_with_federation(
     .await
 }
 
+/// The public base URL `state` uses for links it generates and recognizes
+/// (cached link preview media) on behalf of `domain`'s tenant.
+#[cfg(feature = "test-support")]
+pub fn tenant_public_base_url(state: &WebSocketState, domain: &str) -> String {
+    state.tenant_public_base_url(domain)
+}
+
+/// The CORS layer the HTTP router mounts, for `resolver` and a
+/// `WADDLE_CORS_ORIGINS` value of `server_wide_origins`.
+#[cfg(feature = "test-support")]
+pub fn cors_layer(
+    resolver: Arc<crate::server::tenant_routing::TenantHostResolver>,
+    server_wide_origins: Option<&str>,
+) -> tower_http::cors::CorsLayer {
+    crate::server::cors_layer(server_wide_origins, resolver)
+}
+
 /// The default in-memory WebSocket state of a multi-tenant server: its
 /// default tenant is the fixture's `example.com` (MUC service
 /// `muc.example.com`), and `manifests` are the tenant manifests it loaded
@@ -702,10 +719,18 @@ pub async fn websocket_state_with_tenants(
         Vec::new(),
     )
     .expect("fallback tenant");
-    app_state.tenant_resolver = Arc::new(
-        crate::server::tenant_routing::TenantHostResolver::multi_tenant(fallback, manifests)
-            .expect("tenant manifests"),
+    let resolver =
+        crate::server::tenant_routing::TenantHostResolver::multi_tenant(fallback, manifests);
+    let rejected = resolver
+        .snapshot()
+        .expect("tenant routing table")
+        .rejected_tenants()
+        .to_vec();
+    assert!(
+        rejected.is_empty(),
+        "invalid tenant manifests: {rejected:?}"
     );
+    app_state.tenant_resolver = Arc::new(resolver);
     create_test_websocket_state_with_ingress_factory(
         empty_extension_manager().await,
         TestStateOverrides {

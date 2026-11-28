@@ -19,20 +19,23 @@ use super::Deps;
 use crate::db::actor::DbQuery;
 use crate::db::{row_value, Value, ValueExt};
 
+/// `trusted_media_base_url` is the public base URL of the tenant whose
+/// cached preview media `message` may reference.
 pub(super) async fn update(
     deps: &Deps<'_>,
     archive: &BareJid,
     message_id: &RichMessageId,
     archive_id: &StanzaId,
     message: &Message,
+    trusted_media_base_url: &str,
 ) {
-    let Some(state) = deps.web_socket_state else {
+    if deps.web_socket_state.is_none() {
         return;
-    };
+    }
     let mut mutations = current_references(deps, archive, message_id).await;
     for slot in crate::server::routes::websocket::link_preview_refs::cached_preview_upload_slot_ids(
         message,
-        state.deps.auth_state.base_url.as_str(),
+        trusted_media_base_url,
     ) {
         let Ok(upload_slot_id) = Uuid::parse_str(&slot) else {
             continue;
@@ -399,6 +402,7 @@ mod tests {
                 &message_id,
                 &StanzaId::new("correction", archive.clone().into()),
                 &submission.plan.sanitized_message,
+                &state.tenant_public_base_url(archive.domain().as_str()),
             )
             .await;
         } else {

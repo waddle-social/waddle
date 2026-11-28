@@ -31,6 +31,9 @@ use crate::server::AppState;
 const RKA: &str = "rka.example";
 const COLONY: &str = "colony.example";
 const SILENT: &str = "silent.example";
+/// A `WADDLE_CORS_ORIGINS` entry, which no tenant of a multi-tenant server
+/// trusts.
+const SERVER_WIDE_WEB: &str = "https://server-wide-web.example";
 
 fn provider(id: &str, issuer: &str) -> TenantAuthProviderSpec {
     TenantAuthProviderSpec {
@@ -55,24 +58,28 @@ fn provider(id: &str, issuer: &str) -> TenantAuthProviderSpec {
 fn manifest(tenant_id: &str, providers: Vec<TenantAuthProviderSpec>) -> TenantManifestSpec {
     TenantManifestSpec {
         tenant_id: tenant_id.to_owned(),
-        openfga_store_id: None,
-        openfga_model_id: None,
-        owners: Vec::new(),
-        placement_mode: None,
         hostnames: vec![tenant_id.to_owned()],
         auth_providers: providers,
-        cors_origins: Vec::new(),
-        federation: Default::default(),
+        ..TenantManifestSpec::default()
     }
 }
 
+/// The web client `COLONY` serves from another host than its own.
+const COLONY_WEB: &str = "https://web.colony.example";
+
 fn manifests() -> Vec<TenantManifestSpec> {
     vec![
-        manifest(RKA, vec![provider("rka", "https://id.rka.example")]),
-        manifest(
-            COLONY,
-            vec![provider("colony", "https://colony.example.test")],
-        ),
+        TenantManifestSpec {
+            owners: vec!["rkaowner".to_owned()],
+            ..manifest(RKA, vec![provider("rka", "https://id.rka.example")])
+        },
+        TenantManifestSpec {
+            cors_origins: vec![COLONY_WEB.to_owned()],
+            ..manifest(
+                COLONY,
+                vec![provider("colony", "https://colony.example.test")],
+            )
+        },
         manifest(SILENT, Vec::new()),
     ]
 }
@@ -98,15 +105,22 @@ async fn multi_tenant_app() -> (Router, Arc<AuthState>, Arc<TenantHostResolver>)
         .run(db_pool.global())
         .await
         .expect("migrations");
-    let resolver = Arc::new(
-        TenantHostResolver::multi_tenant(fallback_tenant(), &manifests()).expect("resolver"),
-    );
+    let resolver = Arc::new(TenantHostResolver::multi_tenant(
+        fallback_tenant(),
+        &manifests(),
+    ));
     let mut app_state = AppState::new(Arc::new(db_pool));
     app_state.tenant_resolver = Arc::clone(&resolver);
 
     let mut server_config = ServerConfig::test_homeserver();
     // A server-wide provider must never leak into a multi-tenant tenant.
     server_config.auth.providers = vec![provider("server-wide", "https://global.example").into()];
+    // Nor may a server-wide trusted web origin (`WADDLE_CORS_ORIGINS`).
+    server_config.trusted_web_origins = crate::auth::redirect::TrustedWebOrigins::try_new(
+        "https://rka.example",
+        Some(SERVER_WIDE_WEB),
+    )
+    .expect("trusted origins");
     let auth_state = Arc::new(AuthState::new(
         Arc::new(app_state),
         &server_config,
@@ -294,30 +308,102 @@ async fn device_code_cannot_be_verified_on_another_tenant() {
 }
 
 #[test]
-fn invalid_manifest_providers_are_rejected_by_the_routing_table() {
-    let resolver =
-        TenantHostResolver::multi_tenant(fallback_tenant(), &manifests()).expect("resolver");
-    let mut broken = provider("rka", "https://id.rka.example");
+fn invalid_manifest_providers_disable_only_their_tenant() {
+    let resolver = TenantHostResolver::multi_tenant(fallback_tenant(), &manifests());
+    let mut broken = provider("colony", "https://colony.example.test");
     broken.scopes = vec!["profile".to_owned()];
     let mut updated = manifests();
-    updated[0].auth_providers = vec![broken];
+    updated[1].auth_providers = vec![broken];
 
-    let err = resolver
-        .build_table(&updated)
-        .expect_err("an OIDC provider without the openid scope is invalid");
+    let next = resolver.build_table(&updated);
+    let [rejected] = next.rejected_tenants() else {
+        panic!("one manifest is rejected: {:?}", next.rejected_tenants());
+    };
     assert!(
-        matches!(err, TenantRoutingError::InvalidAuthProviders { ref tenant_id, .. } if tenant_id == RKA),
-        "{err}"
+        matches!(rejected.error, TenantRoutingError::InvalidAuthProviders { ref tenant_id, .. } if tenant_id == COLONY),
+        "{}",
+        rejected.error
     );
-    let table = resolver.snapshot().expect("snapshot");
+    assert!(
+        next.get_by_host(COLONY).is_none(),
+        "the invalid tenant is disabled"
+    );
     assert_eq!(
-        table
-            .auth_providers(&tenant(RKA))
-            .expect("previous providers kept")
+        next.auth_providers(&tenant(RKA))
+            .expect("the other tenants keep their providers")
             .list()
             .len(),
         1
     );
+    assert!(next.get_by_host(SILENT).is_some());
+    // Building never changes the active table.
+    let table = resolver.snapshot().expect("snapshot");
+    assert!(table.auth_providers(&tenant(COLONY)).is_some());
+}
+
+#[tokio::test]
+async fn browser_sign_in_returns_only_to_origins_of_the_request_tenant() {
+    let (app, auth_state, resolver) = multi_tenant_app().await;
+    for next in [
+        // Another tenant's web client and host.
+        COLONY_WEB,
+        "https://colony.example/",
+        // A server-wide `WADDLE_CORS_ORIGINS` entry.
+        SERVER_WIDE_WEB,
+    ] {
+        let uri = format!(
+            "/api/auth/start?provider=rka&flow=browser&next={}",
+            url::form_urlencoded::byte_serialize(next.as_bytes()).collect::<String>()
+        );
+        let (status, body) = send(&app, get(RKA, &uri)).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{next}: {body}");
+        assert!(
+            body.to_string().contains("return URL"),
+            "{next} is refused as a return URL: {body}"
+        );
+    }
+
+    let table = resolver.snapshot().expect("snapshot");
+    let colony = table.get_by_host(COLONY).expect("colony tenant");
+    let colony_origins = auth_state.trusted_web_origins_for(colony);
+    assert!(colony_origins
+        .resolve_return_url(Some("https://web.colony.example/rooms"))
+        .is_ok());
+    assert!(colony_origins.resolve_return_url(Some("/rooms")).is_ok());
+    let rka = table.get_by_host(RKA).expect("rka tenant");
+    assert!(auth_state
+        .trusted_web_origins_for(rka)
+        .resolve_return_url(Some("https://web.colony.example/rooms"))
+        .is_err());
+}
+
+#[tokio::test]
+async fn tenant_owners_come_only_from_its_manifest() {
+    let (_, auth_state, resolver) = multi_tenant_app().await;
+    let mut auth_state = Arc::into_inner(auth_state).expect("sole auth state");
+    // As if `WADDLE_SERVER_OWNER_LOCALPARTS=mallory` were configured.
+    auth_state.bootstrap_membership =
+        crate::server::bootstrap_membership::BootstrapMembershipConfig::with_owners(vec![
+            "mallory".to_owned(),
+        ]);
+    let table = resolver.snapshot().expect("snapshot");
+
+    let rka = auth_state.membership_for(table.get_by_host(RKA).expect("rka tenant"));
+    assert!(rka.is_owner("rkaowner"));
+    assert!(!rka.is_owner("mallory"));
+    let silent = auth_state.membership_for(table.get_by_host(SILENT).expect("silent tenant"));
+    assert!(
+        silent.owner_localparts().is_empty(),
+        "a tenant without manifest owners has none"
+    );
+
+    // A single-tenant server keeps the server-wide owners.
+    let single = ResolvedTenant {
+        owners: Vec::new(),
+        ..fallback_tenant()
+    };
+    auth_state.tenant_resolver = Arc::new(TenantHostResolver::single_tenant(single.clone()));
+    assert!(auth_state.membership_for(&single).is_owner("mallory"));
 }
 
 #[test]

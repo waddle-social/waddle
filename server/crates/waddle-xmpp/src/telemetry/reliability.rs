@@ -147,6 +147,24 @@ macro_rules! reliability_counters {
     };
 }
 
+fn add_tenant_manifest_rejected_inner(
+    count: u64,
+    reason: super::attributes::TenantManifestRejection,
+) {
+    crate::counter_add!(
+        "xmpp.tenancy.manifest.rejected",
+        "{manifest}",
+        "Tenant manifests left out of a routing-table build, by reason; each disables only its own tenant.",
+        count,
+        reason,
+    );
+}
+
+/// Count one tenant manifest left out of a routing-table build.
+pub fn add_tenant_manifest_rejected(reason: super::attributes::TenantManifestRejection) {
+    add_tenant_manifest_rejected_inner(1, reason);
+}
+
 fn add_sm_unacked_evicted(count: u64, path: SmEvictionPath) {
     crate::counter_add!(
         "xmpp.sm.unacked_evicted",
@@ -376,6 +394,9 @@ pub fn register_reliability_counters() {
     super::remote_owner::add_mirror_attempt(0, super::attributes::RemoteOwnerMirrorOutcome::Failed);
     for path in SmEvictionPath::ALL {
         add_sm_unacked_evicted(0, path);
+    }
+    for reason in super::attributes::TenantManifestRejection::ALL {
+        add_tenant_manifest_rejected_inner(0, reason);
     }
     for outcome in SmResumeOutcome::ALL {
         add_sm_resume_results(0, outcome);

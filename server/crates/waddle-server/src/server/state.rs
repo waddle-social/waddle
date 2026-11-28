@@ -310,13 +310,15 @@ impl AppState {
                 crate::server::tenant_routing::ResolvedTenant {
                     tenant_id: fallback_tenant_id,
                     canonical_host: fallback_domain.as_str().to_owned(),
-                    public_base_url: fallback_base,
+                    public_base_url: fallback_base.clone(),
                     public_ws_url: fallback_ws,
                     xmpp_domain: fallback_domain,
                     muc_domain: muc_domain.clone(),
                     spaces_jid: spaces_jid.clone(),
                     owners: Vec::new(),
-                    cors_origins: Vec::new(),
+                    trusted_origins: vec![fallback_base.origin()],
+                    native_auth_enabled: true,
+                    registration_enabled: false,
                 },
             ),
         );
