@@ -140,7 +140,8 @@ struct AdminRoomSheet: View {
             }
         }
 
-        func message(roomName: String, name: (AdminRoomOccupant) -> String) -> String {
+        /// `name` shows someone here: display name, else nick.
+        func message(roomName: String, name: (AdminRoomOccupant) -> String = { $0.nick }) -> String {
             switch self {
             case let .removeRole(member):
                 "\(member.jid.description) will have no role in \(roomName)."

@@ -56,10 +56,12 @@ public final class DisplayNameStore {
         occupant.displayName ?? occupant.realJID.flatMap(displayName(of:)) ?? occupant.nick
     }
 
-    /// How to show someone known by their real JID when there is one and
-    /// otherwise only by a room nick.
+    /// How to show someone in a room known by their real JID when there is
+    /// one: its display name, else their nick, else its localpart.
     public func name(of jid: BareJID?, nick: String) -> String {
-        jid.flatMap(displayName(of:)) ?? (nick.isEmpty ? jid.map(DisplayNames.fallback) ?? nick : nick)
+        if let jid, let name = displayName(of: jid) { return name }
+        if !nick.isEmpty { return nick }
+        return jid.map(DisplayNames.fallback) ?? ""
     }
 
     /// How to show a row's author: the name stamped on the message, else
