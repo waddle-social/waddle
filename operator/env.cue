@@ -93,6 +93,7 @@ schema.#Project & {
 				tasks.doctest,
 				tasks.ciCheckCrdDrift,
 				tasks.publishContainerImage,
+				tasks.publishGitops,
 			]
 		}
 		queueChecks: {
@@ -228,6 +229,80 @@ schema.#Project & {
 				tasks.doctest,
 				tasks.ciCheckCrdDrift,
 			]
+		}
+
+		// Publish the operator's GitOps directory with the Deployment pinned to
+		// the image digest just built, so Flux rolls the operator whenever main
+		// builds a new one. The CRDs travel in the same artifact and Flux
+		// applies them before the Deployment. The waddle-next server image
+		// waits for this artifact (server/scripts/operator_rollout_gate.py),
+		// which reads the full commit from the revision annotation.
+		publishGitops: schema.#Task & {
+			ci: github: permissions: packages: "write"
+			hermetic: false
+			command:  "bash"
+			env: {
+				CI_GITHUB_TOKEN:    schema.#EnvPassthrough & {name: "GITHUB_TOKEN"}
+				CI_GITHUB_ACTOR:    schema.#EnvPassthrough & {name: "GITHUB_ACTOR"}
+				CI_GITHUB_REF_TYPE: schema.#EnvPassthrough & {name: "GITHUB_REF_TYPE"}
+				CI_GITHUB_REF_NAME: schema.#EnvPassthrough & {name: "GITHUB_REF_NAME"}
+			}
+			args: ["-c", #"""
+					set -euo pipefail
+					placeholder_digest="sha256:0000000000000000000000000000000000000000000000000000000000000000"
+					GITHUB_TOKEN="${CI_GITHUB_TOKEN:?missing GITHUB_TOKEN}"
+					GITHUB_ACTOR="${CI_GITHUB_ACTOR:?missing GITHUB_ACTOR}"
+					GITHUB_REF_TYPE="${CI_GITHUB_REF_TYPE:?missing GITHUB_REF_TYPE}"
+					GITHUB_REF_NAME="${CI_GITHUB_REF_NAME:?missing GITHUB_REF_NAME}"
+					if [ "${GITHUB_REF_TYPE}" != "branch" ] || [ "${GITHUB_REF_NAME}" != "main" ]; then
+					  echo "Production follows main; not publishing GitOps from ${GITHUB_REF_TYPE} ${GITHUB_REF_NAME}."
+					  exit 0
+					fi
+					FULL_SHA="$(git rev-parse HEAD)"
+					SHORT_SHA="$(git rev-parse --short HEAD)"
+					echo "${GITHUB_TOKEN}" | oras login ghcr.io -u "${GITHUB_ACTOR}" --password-stdin
+
+					# publishContainerImage tagged this commit's image sha-<short>
+					# and main in one step.
+					digest="$(oras resolve "ghcr.io/waddle-social/waddle-operator:sha-${SHORT_SHA}")"
+					main_digest="$(oras resolve ghcr.io/waddle-social/waddle-operator:main)"
+					if ! [[ "${digest}" =~ ^sha256:[a-f0-9]{64}$ ]] || [ "${digest}" = "${placeholder_digest}" ]; then
+					  echo "Invalid operator image digest: ${digest}" >&2
+					  exit 1
+					fi
+					if [ "${digest}" != "${main_digest}" ]; then
+					  echo "waddle-operator:main is ${main_digest}, not this commit's ${digest}; a newer build owns the rollout." >&2
+					  exit 1
+					fi
+					image="ghcr.io/waddle-social/waddle-operator@${digest}"
+
+					stage="$(mktemp -d)"
+					cp -R ../infrastructure/waddle.cloud/gitops/waddle-operator/. "${stage}/"
+					IMAGE="${image}" yq -i '(.spec.template.spec.containers[] | select(.name == "waddle-operator")).image = strenv(IMAGE)' "${stage}/deployment.yaml"
+					render="$(mktemp)"
+					kubectl kustomize "${stage}" > "${render}"
+					rendered_image="$(yq -r 'select(.kind == "Deployment" and .metadata.name == "waddle-operator") | .spec.template.spec.containers[] | select(.name == "waddle-operator") | .image' "${render}")"
+					if [ "${rendered_image}" != "${image}" ]; then
+					  echo "GitOps render must pin ${image}, got: ${rendered_image:-<missing>}" >&2
+					  exit 1
+					fi
+					# A revision without the CRDs must never reach the cluster.
+					for crd in waddleservers.waddle.social waddletenants.waddle.social; do
+					  yq -e "select(.kind == \"CustomResourceDefinition\" and .metadata.name == \"${crd}\") | .metadata.annotations.\"kustomize.toolkit.fluxcd.io/prune\" == \"disabled\"" "${render}" > /dev/null
+					done
+
+					flux push artifact oci://ghcr.io/waddle-social/waddle/gitops-waddle-operator:latest \
+					  --path="${stage}" \
+					  --source="$(git config --get remote.origin.url)" \
+					  --revision="main@sha1:${FULL_SHA}"
+				"""#]
+			inputs: [
+				for input in _rustInputs {input},
+				schema.#ModuleFiles & {paths: [
+					"infrastructure/waddle.cloud/gitops/waddle-operator/**",
+				]},
+			]
+			dependsOn: [tasks.publishContainerImage]
 		}
 	}
 }

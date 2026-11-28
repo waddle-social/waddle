@@ -20,5 +20,8 @@ resources:
   - kustomization-infra-teleport-core.yaml
   - kustomization-infra-teleport-postinstall.yaml
   - kustomization-infra-waddle-server.yaml
+  - waddle-operator-source.yaml
   - kustomization-infra-waddle-operator.yaml
+  - waddle-next-server-image-source.yaml
+  - kustomization-infra-waddle-next-server-image.yaml
   - kustomization-infra-waddle-next.yaml

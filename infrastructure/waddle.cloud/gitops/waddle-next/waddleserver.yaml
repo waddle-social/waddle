@@ -11,8 +11,12 @@ spec:
   baseUrl: https://next.apps.waddle.chat
   image:
     repository: ghcr.io/waddle-social/waddle
+    # The digest of the image the server pipeline last built on main,
+    # substituted by infra-waddle-next from the waddle-next-server-image
+    # ConfigMap. It takes precedence over the tag.
     tag: main
-    pullPolicy: Always
+    digest: ${WADDLE_NEXT_SERVER_IMAGE_DIGEST}
+    pullPolicy: IfNotPresent
   xmpp:
     enabled: true
     domain: waddle.social

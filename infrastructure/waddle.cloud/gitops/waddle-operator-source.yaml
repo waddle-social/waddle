@@ -1,0 +1,14 @@
+# Published by the waddle-operator default pipeline (operator/env.cue
+# publishGitops): ./waddle-operator with the Deployment pinned to the
+# operator image digest built from the same commit, so the CRDs and the
+# operator that needs them ship as one revision.
+apiVersion: source.toolkit.fluxcd.io/v1
+kind: OCIRepository
+metadata:
+  name: waddle-operator
+  namespace: flux-system
+spec:
+  interval: 5m
+  url: oci://ghcr.io/waddle-social/waddle/gitops-waddle-operator
+  ref:
+    tag: latest

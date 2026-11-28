@@ -1,0 +1,19 @@
+# Template only: the waddle-server default pipeline fills both values with
+# the image digest and commit it built, then publishes this directory as
+# oci://ghcr.io/waddle-social/waddle/gitops-waddle-next-server-image. It
+# refuses to publish the all-zero placeholders, and the operator rejects an
+# all-zero spec.image.digest.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: waddle-next-server-image
+  namespace: flux-system
+  labels:
+    app.kubernetes.io/part-of: waddle-next
+    # infra-waddle-next reads this through postBuild.substituteFrom; the
+    # label makes kustomize-controller reconcile it when the digest changes
+    # instead of waiting for its interval.
+    reconcile.fluxcd.io/watch: Enabled
+data:
+  WADDLE_NEXT_SERVER_IMAGE_DIGEST: sha256:0000000000000000000000000000000000000000000000000000000000000000
+  WADDLE_NEXT_SERVER_GIT_SHA: "0000000000000000000000000000000000000000"
