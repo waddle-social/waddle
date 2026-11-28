@@ -693,15 +693,9 @@ class XmppSessionManager(
     /** Load the account's vCard4 + PEP status + avatar into [profileStore]. */
     suspend fun loadSelfProfile(): VerbResult = profile.loadSelfProfile()
 
-    /** XEP-0292: optimistic vCard4 publish with rollback on failure. */
+    /** XEP-0292: optimistic vCard4 publish with rollback on failure.
+     *  Never sends `fn`/`photo`: name and avatar are provider-owned. */
     suspend fun publishProfile(vcard: WaddleVCard4): VerbResult = profile.publishProfile(vcard)
-
-    /** XEP-0084 §3: publish the account's avatar (cached on success). */
-    suspend fun publishAvatar(data: ByteArray, mimeType: String, width: UInt, height: UInt): VerbResult =
-        profile.publishAvatar(data, mimeType, width, height)
-
-    /** XEP-0084 §4.3: publish the "no avatar" item and drop the local one. */
-    suspend fun disableAvatar(): VerbResult = profile.disableAvatar()
 
     /** XEP-0084 avatar fetch for any JID, honoring the §4.2 item-id cache. */
     suspend fun fetchAvatar(jid: String, knownId: String? = null): WaddleAvatar? =

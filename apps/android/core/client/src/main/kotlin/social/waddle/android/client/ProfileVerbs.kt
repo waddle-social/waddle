@@ -9,18 +9,18 @@ import social.waddle.client.ffi.WaddleClientInterface
 import social.waddle.client.ffi.WaddleMood
 import social.waddle.client.ffi.WaddleTune
 import social.waddle.client.ffi.WaddleVCard4
-import java.security.MessageDigest
 import java.util.Locale
 
-/** XEP-0084 §3.2: the mandated pubsub item id — SHA-1 hex of the raw
- *  image bytes (mirrors the FFI's `compute_avatar_item_id`). */
-internal fun avatarItemId(data: ByteArray): String =
-    MessageDigest.getInstance("SHA-1").digest(data)
-        .joinToString(separator = "") { byte -> "%02x".format(byte) }
+/** The vCard4 as Waddle may publish it: `fn` and `photo` omitted, so
+ *  the server keeps the identity provider's values. */
+internal fun WaddleVCard4.withoutProviderOwnedFields(): WaddleVCard4 = copy(fullName = null, photoUri = null)
 
 /**
- * Profile-publishing passthroughs (XEP-0292 vCard4, XEP-0084 avatar,
- * XEP-0107/0108/0118 status signals). Same shape rules as
+ * Profile-publishing passthroughs (XEP-0292 vCard4, XEP-0107/0108/0118
+ * status signals) plus XEP-0084 avatar fetching. The display name and
+ * avatar are owned by the identity provider: the server refuses client
+ * writes to them, so this layer never publishes an avatar and never
+ * sends a vCard `fn` or `photo`. Same shape rules as
  * [ConversationVerbs]: never throws past the seam — every call
  * collapses to a typed [VerbResult] or `null`, and the profile store
  * stays consistent with what the server accepted.
@@ -173,10 +173,11 @@ internal class ProfileVerbs(
     }
 
     /**
-     * XEP-0292: publish the account's vCard4, applied optimistically —
-     * the store shows the new value immediately and rolls back to the
-     * previous one when the publish fails (web `VCardEditor` parity).
-     * Lease-gated like every other write: a rollback racing a logout or
+     * XEP-0292: publish the account's user-editable vCard4 fields,
+     * applied optimistically — the store shows the new value immediately
+     * and rolls back to the previous one when the publish fails (web
+     * `VCardEditor` parity). `fn` and `photo` are never sent: the server
+     * keeps the identity provider's values. Lease-gated like every other write: a rollback racing a logout or
      * relogin must not park pre-logout state into the next session.
      */
     suspend fun publishProfile(vcard: WaddleVCard4): VerbResult {
@@ -199,15 +200,18 @@ internal class ProfileVerbs(
         // let the rollback resurrect the OLD account's vCard into the
         // freshly seeded stores.
         if (!hasLiveClient(lease)) return VerbResult.NotConnected
+        val wire = vcard.withoutProviderOwnedFields()
         var previous: WaddleVCard4? = null
         if (!activeSession.applyIfCurrent(lease) {
-                previous = stores.profileStore.selfVcard.value
-                stores.profileStore.setSelfVcard(vcard)
+                val prior = stores.profileStore.selfVcard.value
+                previous = prior
+                // The provider-owned name and photo stay as last loaded.
+                stores.profileStore.setSelfVcard(wire.copy(fullName = prior?.fullName, photoUri = prior?.photoUri))
             }
         ) {
             return VerbResult.NotConnected
         }
-        val result = unitVerb(lease) { it.publishVcard4(vcard) }
+        val result = unitVerb(lease) { it.publishVcard4(wire) }
         if (result == VerbResult.Ok) {
             // A completed old call must not be reported as committed after
             // its account attempt has been retired.
@@ -216,45 +220,6 @@ internal class ProfileVerbs(
         // The optimistic value belongs only to this exact attempt.  A
         // stale rollback must not overwrite a successor's profile.
         activeSession.applyIfCurrent(lease) { stores.profileStore.setSelfVcard(previous) }
-        return result
-    }
-
-    /** XEP-0084 §3: publish the account's avatar (data then metadata,
-     *  ordered inside the FFI); on success the bytes are cached at
-     *  their SHA-1 item id and become the account's current avatar. */
-    suspend fun publishAvatar(data: ByteArray, mimeType: String, width: UInt, height: UInt): VerbResult {
-        val lease = activeSession.captureOwnerLease() ?: return VerbResult.NotReady
-        // The FFI returns the item id it published under; caching the
-        // bytes at exactly that id makes our own revalidation send it as
-        // known (XEP-0084 §4.2) instead of re-downloading our upload.
-        var publishedId = avatarItemId(data)
-        val result = unitVerb(lease) { publishedId = it.publishAvatar(data, mimeType, width, height) }
-        if (result == VerbResult.Ok && !activeSession.applyIfCurrent(lease) {
-            stores.profileStore.onAvatar(
-                WaddleAvatar(
-                    jid = lease.ownerBareJid,
-                    id = publishedId,
-                    mimeType = mimeType,
-                    data = data,
-                ),
-            )
-        }
-        ) {
-            return VerbResult.NotConnected
-        }
-        return result
-    }
-
-    /** XEP-0084 §4.3: publish the empty metadata "no avatar" item. */
-    suspend fun disableAvatar(): VerbResult {
-        val lease = activeSession.captureOwnerLease() ?: return VerbResult.NotReady
-        val result = unitVerb(lease) { it.disableAvatar() }
-        if (result == VerbResult.Ok && !activeSession.applyIfCurrent(lease) {
-                stores.profileStore.clearAvatar(lease.ownerBareJid)
-            }
-        ) {
-            return VerbResult.NotConnected
-        }
         return result
     }
 

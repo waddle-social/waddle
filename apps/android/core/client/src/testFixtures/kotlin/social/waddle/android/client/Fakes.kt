@@ -288,23 +288,12 @@ sealed interface RecordedCallVerb {
 }
 
 /**
- * One recorded profile-publishing wire verb (XEP-0292/0084/0107/0108/
- * 0118), in send order, mirroring [RecordedCallVerb] for the call
+ * One recorded profile-publishing wire verb (XEP-0292/0107/0108/0118),
+ * in send order, mirroring [RecordedCallVerb] for the call
  * family.
  */
 sealed interface RecordedProfileVerb {
     data class PublishVcard4(val vcard: WaddleVCard4) : RecordedProfileVerb
-
-    /** Bytes are recorded by count (array equality is referential);
-     *  the raw payload lands in `FakeWaddleClient.publishedAvatarBytes`. */
-    data class PublishAvatar(
-        val byteCount: Int,
-        val mimeType: String,
-        val width: UInt,
-        val height: UInt,
-    ) : RecordedProfileVerb
-
-    data object DisableAvatar : RecordedProfileVerb
 
     data class PublishMood(val kind: String, val text: String?) : RecordedProfileVerb
 
@@ -1326,10 +1315,6 @@ class FakeWaddleClient : FakeRoomAndAdminClient() {
     /** Recorded (jid, knownIds) avatar fetches. */
     val requestAvatarCalls = CopyOnWriteArrayList<Pair<String, List<String>>>()
 
-    /** Raw payload of the most recent [publishAvatar] call. */
-    @Volatile
-    var publishedAvatarBytes: ByteArray? = null
-
     /** Thrown by [requestAvatar]: the FFI's failed-lookup signal (not "no avatar"). */
     @Volatile
     var requestAvatarFailure: Throwable? = null
@@ -1390,23 +1375,12 @@ class FakeWaddleClient : FakeRoomAndAdminClient() {
         profileVerbFailure?.let { throw it }
     }
 
-    /** Item id [publishAvatar] reports; `null` = the core's id for the bytes (FFI parity). */
-    @Volatile
-    var publishedAvatarId: String? = null
+    // The avatar is provider-owned: the app never publishes or disables it.
+    override suspend fun publishAvatar(data: ByteArray, mimeType: String, width: UInt, height: UInt): String =
+        throw UnsupportedOperationException("the app must not publish avatars")
 
-    override suspend fun publishAvatar(data: ByteArray, mimeType: String, width: UInt, height: UInt): String {
-        profileVerbStall()
-        publishedAvatarBytes = data
-        profileVerbs += RecordedProfileVerb.PublishAvatar(data.size, mimeType, width, height)
-        profileVerbFailure?.let { throw it }
-        return publishedAvatarId ?: avatarItemId(data)
-    }
-
-    override suspend fun disableAvatar() {
-        profileVerbStall()
-        profileVerbs += RecordedProfileVerb.DisableAvatar
-        profileVerbFailure?.let { throw it }
-    }
+    override suspend fun disableAvatar(): Unit =
+        throw UnsupportedOperationException("the app must not disable avatars")
 
     override suspend fun publishMood(kind: String, text: String?) {
         profileVerbStall()
