@@ -1732,6 +1732,10 @@ pub struct ServerConfig {
     /// Origins a browser sign-in may return to: the origin of `base_url`
     /// plus every origin in `WADDLE_CORS_ORIGINS`.
     pub trusted_web_origins: TrustedWebOrigins,
+    /// Origin of the web app whose `/api/giphy` proxy serves the default
+    /// tenant's GIF search (`WADDLE_GIF_PROXY_ORIGIN`). Other tenants name
+    /// theirs in their manifest (`gifProxyOrigin`).
+    pub gif_proxy_origin: Option<url::Origin>,
     /// The declared host-grant restore epoch
     /// ([`HOST_GRANT_RESTORE_EPOCH_ENV`]). A replica serves only a canonical
     /// grant store established under this epoch.
@@ -2277,6 +2281,7 @@ impl Default for ServerConfig {
             apns: None,
             fcm: None,
             trusted_web_origins: test_trusted_web_origins(),
+            gif_proxy_origin: None,
             host_grant_restore_epoch: crate::permissions::host_grant::RestoreEpoch::INITIAL,
         }
     }
@@ -2335,6 +2340,15 @@ impl ServerConfig {
             std::env::var("WADDLE_CORS_ORIGINS").ok().as_deref(),
         )
         .map_err(|error| error.to_string())?;
+        let gif_proxy_origin = std::env::var("WADDLE_GIF_PROXY_ORIGIN")
+            .ok()
+            .map(|raw| raw.trim().to_owned())
+            .filter(|raw| !raw.is_empty())
+            .map(|raw| {
+                crate::auth::redirect::parse_trusted_origin(&raw)
+                    .map_err(|error| format!("WADDLE_GIF_PROXY_ORIGIN: {error}"))
+            })
+            .transpose()?;
         let host_grant_restore_epoch = host_grant_restore_epoch_from_env()?;
 
         Ok(Self {
@@ -2358,6 +2372,7 @@ impl ServerConfig {
             apns,
             fcm,
             trusted_web_origins,
+            gif_proxy_origin,
             host_grant_restore_epoch,
         })
     }
@@ -2424,6 +2439,7 @@ impl ServerConfig {
             apns: None,
             fcm: None,
             trusted_web_origins: test_trusted_web_origins(),
+            gif_proxy_origin: None,
             host_grant_restore_epoch: crate::permissions::host_grant::RestoreEpoch::INITIAL,
         }
     }
@@ -2451,6 +2467,7 @@ impl ServerConfig {
             apns: None,
             fcm: None,
             trusted_web_origins: test_trusted_web_origins(),
+            gif_proxy_origin: None,
             host_grant_restore_epoch: crate::permissions::host_grant::RestoreEpoch::INITIAL,
         }
     }

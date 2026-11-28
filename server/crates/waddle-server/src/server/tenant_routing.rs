@@ -62,6 +62,10 @@ pub struct ResolvedTenant {
     pub owners: Vec<String>,
     /// Extra browser origins trusted for this tenant (manifest `corsOrigins`).
     pub cors_origins: Vec<Origin>,
+    /// Origin of the web app whose `/api/giphy` proxy serves this tenant's
+    /// GIF search (manifest `gifProxyOrigin`, or `WADDLE_GIF_PROXY_ORIGIN`
+    /// for the default tenant). Advertised in `/api/auth/session`.
+    pub gif_proxy_origin: Option<Origin>,
 }
 
 impl ResolvedTenant {
@@ -92,7 +96,15 @@ impl ResolvedTenant {
             spaces_jid,
             owners,
             cors_origins: Vec::new(),
+            gif_proxy_origin: None,
         })
+    }
+
+    /// The same tenant with its GIF search proxy set.
+    #[must_use]
+    pub fn with_gif_proxy_origin(mut self, gif_proxy_origin: Option<Origin>) -> Self {
+        self.gif_proxy_origin = gif_proxy_origin;
+        self
     }
 
     /// Derive XMPP service component domains (`muc`, `spaces`, `upload`, etc.)
@@ -202,6 +214,8 @@ pub enum TenantRoutingError {
     InvalidAuthProviders { tenant_id: String, reason: String },
     #[error("invalid cors origin for tenant '{tenant_id}': {reason}")]
     InvalidCorsOrigin { tenant_id: String, reason: String },
+    #[error("invalid gif proxy origin for tenant '{tenant_id}': {reason}")]
+    InvalidGifProxyOrigin { tenant_id: String, reason: String },
     #[error("invalid federation peer '{peer}' for tenant '{tenant_id}': {reason}")]
     InvalidFederationPeer {
         tenant_id: String,
@@ -508,6 +522,19 @@ impl TenantHostResolver {
             }
             allowed_origins.extend(cors_origins.iter().cloned());
 
+            let gif_proxy_origin = spec
+                .gif_proxy_origin
+                .as_deref()
+                .map(|entry| {
+                    crate::auth::redirect::parse_trusted_origin(entry.trim()).map_err(|err| {
+                        TenantRoutingError::InvalidGifProxyOrigin {
+                            tenant_id: spec.tenant_id.clone(),
+                            reason: err.to_string(),
+                        }
+                    })
+                })
+                .transpose()?;
+
             if !spec.auth_providers.is_empty() {
                 let registry = ProviderRegistry::try_from_tenant_specs(spec.auth_providers.clone())
                     .map_err(|err| TenantRoutingError::InvalidAuthProviders {
@@ -556,6 +583,7 @@ impl TenantHostResolver {
                         spaces_jid: spaces_jid.clone(),
                         owners: spec.owners.clone(),
                         cors_origins: cors_origins.clone(),
+                        gif_proxy_origin: gif_proxy_origin.clone(),
                     },
                 );
             }

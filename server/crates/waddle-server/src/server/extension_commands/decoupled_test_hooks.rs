@@ -109,6 +109,7 @@ fn build_fixture_server_config() -> ServerConfig {
         apns: None,
         fcm: None,
         trusted_web_origins,
+        gif_proxy_origin: None,
         host_grant_restore_epoch: RestoreEpoch::INITIAL,
     }
 }

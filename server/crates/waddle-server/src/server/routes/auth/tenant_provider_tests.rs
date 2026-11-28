@@ -62,6 +62,7 @@ fn manifest(tenant_id: &str, providers: Vec<TenantAuthProviderSpec>) -> TenantMa
         hostnames: vec![tenant_id.to_owned()],
         auth_providers: providers,
         cors_origins: Vec::new(),
+        gif_proxy_origin: None,
         federation: Default::default(),
     }
 }
