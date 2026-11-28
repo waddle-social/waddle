@@ -2,6 +2,7 @@
 import { ref, computed, watch, onBeforeUnmount } from "vue";
 import { ChevronDown, ChevronUp } from "lucide-vue-next";
 import type { AuthProvider } from "@/lib/server-auth";
+import { homeServerDisplay } from "@/auth/tenant-domain";
 import { css, cx } from "styled-system/css";
 import { btn, input, kicker } from "styled-system/recipes";
 import spot from "@waddle/design/assets/spot-conversation.svg?url";
@@ -78,13 +79,7 @@ function normalizeServerUrl(value: string) {
   return value.trim().replace(/\/$/, "");
 }
 
-const displayDefault = computed(() => {
-  try {
-    return new URL(props.defaultServerUrl).hostname;
-  } catch {
-    return props.defaultServerUrl;
-  }
-});
+const displayDefault = computed(() => homeServerDisplay(props.defaultServerUrl));
 
 watch(
   () => props.activeServerUrl,
@@ -102,13 +97,7 @@ const activeServerUrl = computed(() =>
 );
 
 const activeServerDisplay = computed(() => {
-  if (useCustom.value && customUrl.value.trim()) {
-    try {
-      return new URL(customUrl.value.trim()).hostname;
-    } catch {
-      return customUrl.value.trim();
-    }
-  }
+  if (useCustom.value && customUrl.value.trim()) return homeServerDisplay(customUrl.value.trim());
   return displayDefault.value;
 });
 
