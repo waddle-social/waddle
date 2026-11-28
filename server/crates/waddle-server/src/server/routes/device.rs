@@ -484,7 +484,7 @@ pub async fn device_verify_submit_handler(
     };
 
     match state
-        .start_authorization_for_tenant(provider, PendingFlow::Device { device_code }, &tenant)
+        .start_authorization(provider, PendingFlow::Device { device_code }, &tenant)
         .await
     {
         Ok(url) => {

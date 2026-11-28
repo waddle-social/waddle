@@ -63,6 +63,12 @@ fn default_fallback_tenant() -> ResolvedTenant {
     .expect("fallback tenant")
 }
 
+fn allows_origin(resolver: &TenantHostResolver, host: &str, origin: &str) -> bool {
+    let mut headers = axum::http::HeaderMap::new();
+    headers.insert(header::HOST, host.parse().expect("host header"));
+    resolver.allows_request_origin(&headers, &"/".parse().expect("uri"), origin)
+}
+
 fn manifest(tenant_id: &str, hostnames: &[&str], owners: &[&str]) -> TenantManifestSpec {
     TenantManifestSpec {
         tenant_id: tenant_id.to_owned(),
@@ -308,11 +314,20 @@ async fn strict_host_routing_splits_operational_and_tenant_routes_and_derives_pe
         assert_eq!(info["owns_bob_byo"].as_bool(), Some(owns_bob));
     }
 
-    // 5. Dynamic CORS origin validation and domain->base_url resolution.
-    assert!(resolver.is_allowed_origin_str("https://example.waddle.social"));
-    assert!(resolver.is_allowed_origin_str("https://waddle.rawkode.chat"));
-    assert!(resolver.is_allowed_origin_str("https://next.apps.waddle.chat"));
-    assert!(!resolver.is_allowed_origin_str("https://evil.example.com"));
+    // 5. CORS: each host allows its own origin only, and domain->base_url resolution.
+    for host in [
+        "example.waddle.social",
+        "waddle.rawkode.chat",
+        "next.apps.waddle.chat",
+    ] {
+        assert!(allows_origin(&resolver, host, &format!("https://{host}")));
+        assert!(!allows_origin(&resolver, host, "https://evil.example.com"));
+    }
+    assert!(!allows_origin(
+        &resolver,
+        "example.waddle.social",
+        "https://waddle.rawkode.chat"
+    ));
     assert_eq!(
         resolver
             .base_url_for_domain("example.waddle.social")
@@ -329,8 +344,10 @@ async fn strict_host_routing_splits_operational_and_tenant_routes_and_derives_pe
     // 6. Per-tenant TrustedWebOrigins extends return-URL allowlist cleanly.
     let base_trusted =
         TrustedWebOrigins::try_new("https://next.apps.waddle.chat", None).expect("trusted");
-    let example_trusted = base_trusted
-        .with_tenant_base(&Url::parse("https://example.waddle.social").expect("example base url"));
+    let example_trusted = base_trusted.with_tenant(
+        &Url::parse("https://example.waddle.social").expect("example base url"),
+        &[],
+    );
     assert!(example_trusted
         .resolve_return_url(Some("https://example.waddle.social/chat"))
         .is_ok());
@@ -351,10 +368,26 @@ fn tenant_cors_origins_are_allowed_and_trusted_only_for_that_tenant() {
     )
     .expect("resolver");
 
-    // CORS: the web client origin is allowed alongside the tenant hostnames.
-    assert!(resolver.is_allowed_origin_str("https://rawkode.chat"));
-    assert!(resolver.is_allowed_origin_str("https://waddle.rawkode.chat"));
-    assert!(!resolver.is_allowed_origin_str("https://evil.example.com"));
+    // CORS: the web client origin is allowed for its own tenant only.
+    assert!(allows_origin(
+        &resolver,
+        "waddle.rawkode.chat",
+        "https://rawkode.chat"
+    ));
+    assert!(allows_origin(
+        &resolver,
+        "waddle.rawkode.chat",
+        "https://waddle.rawkode.chat"
+    ));
+    assert!(!allows_origin(
+        &resolver,
+        "waddle.rawkode.chat",
+        "https://evil.example.com"
+    ));
+    assert!(
+        !allows_origin(&resolver, "example.waddle.social", "https://rawkode.chat"),
+        "another tenant's web origin must not get credentialed CORS"
+    );
 
     let table = resolver.snapshot().expect("table");
     let rawkode_tenant = table

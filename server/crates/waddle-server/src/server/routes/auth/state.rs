@@ -256,16 +256,6 @@ impl AuthState {
         &self,
         provider: &AuthProviderConfig,
         flow: PendingFlow,
-    ) -> Result<String, AuthError> {
-        let tenant = self.tenant_resolver.fallback_tenant();
-        self.start_authorization_for_tenant(provider, flow, &tenant)
-            .await
-    }
-
-    pub async fn start_authorization_for_tenant(
-        &self,
-        provider: &AuthProviderConfig,
-        flow: PendingFlow,
         tenant: &ResolvedTenant,
     ) -> Result<String, AuthError> {
         let state = Self::random_state();

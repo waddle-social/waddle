@@ -26,11 +26,10 @@ const LINEAGE_PER_PROBE_TIMEOUT: std::time::Duration = std::time::Duration::from
 /// If `WADDLE_CORS_ORIGINS` is set (comma-separated list of origins),
 /// only those origins are allowed. Otherwise, falls back to permissive
 /// CORS (suitable for development).
-/// Configure CORS layer with dynamic tenant-origin support.
 ///
-/// When `WADDLE_CORS_ORIGINS` is set, allows both the static configured origins
-/// and any origin matching an active tenant hostname in `tenant_resolver`.
-/// When `WADDLE_CORS_ORIGINS` is unset, preserves permissive CORS behavior.
+/// With a tenant resolver, an origin is also allowed when it belongs to the
+/// tenant the request is addressed to (see
+/// [`TenantHostResolver::allows_request_origin`]).
 pub(crate) fn configure_cors_with_resolver(tenant_resolver: Arc<TenantHostResolver>) -> CorsLayer {
     let origins = std::env::var("WADDLE_CORS_ORIGINS").ok();
     build_cors_with_resolver(origins.as_deref(), Some(tenant_resolver))
@@ -63,12 +62,11 @@ fn build_cors_with_resolver(
                 info!(origins = ?allowed, "Configured CORS with explicit allowed origins");
                 let allow_origin = if let Some(resolver) = tenant_resolver {
                     let allowed = Arc::new(allowed);
-                    AllowOrigin::predicate(move |origin: &HeaderValue, _parts| {
+                    AllowOrigin::predicate(move |origin: &HeaderValue, parts| {
                         allowed.iter().any(|entry| entry == origin)
-                            || origin
-                                .to_str()
-                                .ok()
-                                .is_some_and(|raw| resolver.is_allowed_origin_str(raw))
+                            || origin.to_str().is_ok_and(|raw| {
+                                resolver.allows_request_origin(&parts.headers, &parts.uri, raw)
+                            })
                     })
                 } else {
                     AllowOrigin::list(allowed)
