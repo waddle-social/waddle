@@ -22,6 +22,7 @@ wasm = ["dep:futures", "dep:getrandom", "dep:js-sys", "dep:wasm-bindgen", "dep:w
 base64 = { workspace = true }
 chrono = { workspace = true }
 serde = { workspace = true }
+serde_json = { workspace = true }
 sha1 = { workspace = true }
 sha2 = { workspace = true }
 uuid = { workspace = true }
