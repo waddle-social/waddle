@@ -28,6 +28,7 @@ import { useScrollDirectionPreference } from "@/preferences/scroll-direction";
 import type { DiscoveredExtensionRoute } from "@/lib/xmpp/extension-commands";
 import { useActiveConversation } from "@/shell/controllers/use-active-conversation";
 import { useMemberDirectory } from "@/shell/controllers/use-member-directory";
+import { directorySearchRoomId } from "@/shell/controllers/use-mention-directory";
 import { usePresenceSync } from "@/shell/controllers/use-presence-sync";
 import { useExtensionRoutes, type ExtensionRouteKey } from "@/shell/controllers/use-extension-routes";
 import { useRoomSync } from "@/shell/controllers/use-room-sync";
@@ -203,10 +204,7 @@ export function useChatAppController() {
     memberJidByNick,
     mentionJidsByNickForSend,
     searchUsers: async (query) => xmppClient.value ? xmppClient.value.searchUsers(query) : [],
-    activeRoomId: computed(() => {
-      const channel = conversation.activeRoomChannel.value;
-      return channel && !channel.isGroupDm ? channel.id : null;
-    }),
+    activeRoomId: computed(() => directorySearchRoomId(conversation.activeRoomChannel.value)),
     selfJid: computed(() => session.value?.jid ?? null),
   });
 

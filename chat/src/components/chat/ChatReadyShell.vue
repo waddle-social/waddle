@@ -2,6 +2,7 @@
 import { knownChannelIdForRoomJid } from "@/lib/channel-room";
 import { roomLinkCandidates, roomLinksKey } from "@/lib/room-links";
 import { channelRoute } from "@/router/routes/channel";
+import { roomsRoute } from "@/router/routes/rooms";
 import { computed, onMounted, onUnmounted, provide, ref, watch } from "vue";
 import { mentionDirectoryKey } from "@/shell/controllers/use-mention-directory";
 import { remoteMediaPolicyKey, remoteMediaSource } from "@/lib/remote-media";
@@ -110,6 +111,7 @@ const {
   connectionStore,
   ui,
   waddles,
+  remoteCommunities,
   messaging,
   dmMessaging,
   dmConversations,
@@ -408,15 +410,24 @@ function linkedRoomId(roomJid: string) {
 }
 
 const linkableRooms = computed(() => roomLinkCandidates(waddles.channels.value).filter((room) => linkedRoomId(room.jid)));
+// A link to a room on another server that the room list does not hold
+// opens the communities dialog with that room looked up on its own server,
+// where the user can join it. Nothing is joined on the link's say-so.
 provide(roomLinksKey, {
   candidates: () => linkableRooms.value,
   href: (roomJid) => {
     const channelId = linkedRoomId(roomJid);
-    return channelId ? channelRoute.href({ params: { channelId } }) : null;
+    if (channelId) return channelRoute.href({ params: { channelId } });
+    return remoteCommunities.offersRoom(roomJid) ? roomsRoute.href() : null;
   },
   open: (roomJid) => {
     const channelId = linkedRoomId(roomJid);
-    if (!channelId) return;
+    if (!channelId) {
+      if (!remoteCommunities.offersRoom(roomJid)) return;
+      void remoteCommunities.lookUp(roomJid);
+      ui.showRemoteCommunities.value = true;
+      return;
+    }
     if (waddles.activeChannelId.value === channelId) {
       closeThreadPanel();
       closePinnedPanel();

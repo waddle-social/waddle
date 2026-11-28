@@ -222,6 +222,16 @@ export function useRemoteCommunities(deps: RemoteCommunitiesDeps) {
     return !!home && isRemoteRoomJid(roomJid, home);
   }
 
+  /**
+   * Whether a room address is one to look up and join here: a room on
+   * another server, while the home server federates. A link to such a room
+   * that the room list does not hold opens this lookup.
+   */
+  function offersRoom(roomJid: string): boolean {
+    const canonical = canonicalRoomJid(roomJid);
+    return !!canonical && deps.federation.value && isRemoteRoom(canonical);
+  }
+
   function clearRetry(key: string) {
     const handle = retryTimers.get(key);
     if (handle !== undefined) timer.clearTimeout(handle);
@@ -1275,6 +1285,7 @@ export function useRemoteCommunities(deps: RemoteCommunitiesDeps) {
     spaces: sortedSpaces,
     isLoading,
     loadFailure,
+    offersRoom,
     lookUp,
     clearLookup,
     load,
