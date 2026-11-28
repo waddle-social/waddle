@@ -47,6 +47,18 @@ private struct MessageRowContent: View {
     let showsThreadChip: Bool
     let openImage: (MediaGallery.Source) -> Void
 
+    // Spelled out: the private stored state above would make the synthesized
+    // memberwise initializer private, out of reach of `MessageRow`.
+    init(
+        entry: TimelineFeedEntry,
+        showsThreadChip: Bool,
+        openImage: @escaping (MediaGallery.Source) -> Void
+    ) {
+        self.entry = entry
+        self.showsThreadChip = showsThreadChip
+        self.openImage = openImage
+    }
+
     private var item: TimelineItem { entry.item }
     private var isCompact: Bool { app.preferences.compactMessages }
     private var avatarSize: CGFloat { isCompact ? Theme.Size.rowAvatar : Theme.Size.avatar }
