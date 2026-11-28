@@ -41,21 +41,10 @@ enum NotifyModeLabels {
 
 /// RFC 6121 availability copy.
 enum AvailabilityTitle {
-    static func title(_ availability: Availability) -> String {
-        switch availability {
-        case .available: return "Online"
-        case .chat: return "Free to chat"
-        case .away: return "Away"
-        case .extendedAway: return "Away for a while"
-        case .doNotDisturb: return "Do not disturb"
-        case .offline: return "Offline"
-        }
-    }
-
     /// How a row says it aloud: the availability, then that they are in a
     /// call when they are.
     static func spoken(_ availability: Availability, isInCall: Bool) -> [String] {
-        [title(availability)] + (isInCall ? ["In a call"] : [])
+        [PeerStatusText.availabilityTitle(availability)] + (isInCall ? [PeerStatusText.inACall] : [])
     }
 }
 

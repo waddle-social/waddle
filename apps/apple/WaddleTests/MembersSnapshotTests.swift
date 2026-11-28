@@ -46,6 +46,10 @@ final class MembersSnapshotTests: XCTestCase {
             jid: SampleSession.priya, activity: UserActivity(general: "talking", specific: "on_the_phone")
         ))
         let route = PeerProfileRoute(name: "Priya", jid: SampleSession.priya, room: nil, nick: nil)
+        let line = PeerProfilePresence.resolve(route, session: sample.coordinator).profileTitle
+        let expected = "In a call"
+        XCTAssertEqual(line, expected)
+        guard line == expected else { return }
         try await assertScreenSnapshot(of: sample.host(PeerProfileSheet(profile: route)), size: Self.sheet, asSheet: true)
     }
 

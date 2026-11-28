@@ -43,6 +43,14 @@ struct PeerSharedStatusTests {
         #expect(shared.shown(isOnline: true) == shared)
     }
 
+    @Test func aCallAlreadyInTheHeaderIsOmittedFromSharing() {
+        let shared = SharedStatus(mood: happy, activity: call, tune: song)
+        let working = SharedStatus(mood: happy, activity: coding, tune: song)
+
+        #expect(shared.shown(isOnline: true, showsCallInHeader: true) == SharedStatus(mood: happy, tune: song))
+        #expect(working.shown(isOnline: true, showsCallInHeader: true) == working)
+    }
+
     /// A device that goes away without ending its call leaves the call's
     /// mark on the account (ADR-010). Offline, nobody is in a call.
     @Test func someoneOfflineIsNotShownInACall() {

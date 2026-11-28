@@ -11,7 +11,7 @@ struct PeerSharingSection: View {
     var showsCallInHeader = false
 
     var body: some View {
-        if let shown = shownStatus, !shown.isEmpty {
+        if let shown = status?.shown(isOnline: isOnline, showsCallInHeader: showsCallInHeader), !shown.isEmpty {
             Section {
                 if let mood = shown.mood {
                     ProfileSharingLabel(
@@ -21,7 +21,7 @@ struct PeerSharingSection: View {
                 }
                 if let activity = shown.activity {
                     if activity.showsACall {
-                        ProfileSharingLabel(emoji: "📞", symbol: "phone", title: "In a call", detail: nil)
+                        ProfileSharingLabel(emoji: "📞", symbol: "phone", title: PeerStatusText.inACall, detail: nil)
                     } else {
                         ProfileSharingLabel(
                             emoji: ProfileActivityCatalog.emoji(for: activity.general), symbol: "figure.walk",
@@ -39,14 +39,6 @@ struct PeerSharingSection: View {
                 FormSectionHeader("Right now")
             }
         }
-    }
-
-    private var shownStatus: SharedStatus? {
-        guard var shown = status?.shown(isOnline: isOnline) else { return nil }
-        if showsCallInHeader, shown.activity?.showsACall == true {
-            shown.activity = nil
-        }
-        return shown
     }
 }
 

@@ -6,6 +6,7 @@ import WaddleKit
 /// into a More menu (see `ConversationToolbarLayout`).
 struct ConversationToolbar: ToolbarContent {
     let conversation: ConversationID
+    let subtitle: String?
     /// Details push onto a phone stack rather than open in the inspector.
     let isCompact: Bool
     /// No other call is in the slot and the session is online.
@@ -21,7 +22,7 @@ struct ConversationToolbar: ToolbarContent {
     var body: some ToolbarContent {
         #if os(iOS)
         ToolbarItem(placement: .principal) {
-            ConversationTitleView(conversation: conversation)
+            ConversationTitleView(conversation: conversation, subtitle: subtitle)
         }
         #endif
         let layout = ConversationToolbarLayout(isRoom: conversation.isRoom, isCompact: isCompact)
@@ -95,6 +96,7 @@ struct ConversationToolbar: ToolbarContent {
 struct ConversationTitleView: View {
     @Environment(SessionCoordinator.self) private var session
     let conversation: ConversationID
+    let subtitle: String?
 
     var body: some View {
         let header = ConversationHeaderText.make(for: conversation, session: session)
@@ -106,7 +108,7 @@ struct ConversationTitleView: View {
                     .foregroundStyle(Theme.Colors.fg)
                     .lineLimit(1)
             }
-            if let subtitle = ConversationHeaderText.subtitle(for: conversation, session: session) {
+            if let subtitle {
                 Text(subtitle)
                     .huddleText(Theme.Typography.caption.sized(WaddleTokens.FontSize.xxs))
                     .foregroundStyle(Theme.Colors.fgMuted)

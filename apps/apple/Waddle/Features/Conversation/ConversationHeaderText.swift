@@ -21,6 +21,11 @@ struct ConversationHeaderText: Hashable {
 
     var searchPrompt: String { "Search \(title)" }
 
+    struct Subtitle {
+        let text: String
+        var expiresAt: Date?
+    }
+
     @MainActor
     static func make(for conversation: ConversationID, session: SessionCoordinator) -> ConversationHeaderText {
         let isGroupDM = session.directory.channel(for: conversation.jid)?.isGroupDM == true
@@ -31,14 +36,24 @@ struct ConversationHeaderText: Hashable {
     }
 
     @MainActor
-    static func subtitle(for conversation: ConversationID, session: SessionCoordinator) -> String? {
+    static func subtitle(
+        for conversation: ConversationID, session: SessionCoordinator, now: Date = Date()
+    ) -> Subtitle? {
         if conversation.isRoom {
             return roomSubtitle(
                 occupantCount: session.presence.occupants[conversation.jid]?.values.filter { !$0.isBot }.count,
                 summary: session.directory.channel(for: conversation.jid)?.summary
-            )
+            ).map { Subtitle(text: $0) }
         }
-        return session.presence.directStatusLine(for: conversation.jid)
+        let peer = conversation.jid
+        let presence = session.presence.contacts[peer]
+        let status = PeerStatusText(
+            availability: presence?.availability ?? .offline,
+            status: presence?.status,
+            isInCall: session.presence.isInCall(peer)
+        )
+        let call = DirectCallStatus(peer: peer, state: session.calls.state, elsewhere: session.calls.elsewhere.calls, now: now)
+        return Subtitle(text: status.directLine(callWithPeer: call), expiresAt: call?.expiresAt)
     }
 
     /// Member count while joined, else the channel summary.

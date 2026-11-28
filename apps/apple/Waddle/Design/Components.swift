@@ -91,7 +91,7 @@ struct PresenceDot: View {
         mark
             .frame(width: size, height: size)
             .overlay(Circle().strokeBorder(ground, lineWidth: ringWidth))
-            .accessibilityLabel(Text(label))
+            .accessibilityLabel(Text(PeerStatusText.availabilityTitle(availability, chatAsOnline: true)))
     }
 
     private var ringWidth: CGFloat { size * 0.14 }
@@ -133,16 +133,6 @@ struct PresenceDot: View {
         case .offline: return Theme.Colors.presenceOffline
         }
     }
-
-    private var label: String {
-        switch availability {
-        case .available, .chat: return "Online"
-        case .away: return "Away"
-        case .extendedAway: return "Away for a while"
-        case .doNotDisturb: return "Do not disturb"
-        case .offline: return "Offline"
-        }
-    }
 }
 
 /// The web avatar's "in a call" badge: a phone on the live colour, ringed
@@ -162,7 +152,7 @@ struct CallBadge: View {
             .background(Circle().fill(Theme.Colors.live))
             .overlay(Circle().strokeBorder(ground, lineWidth: size * 0.14))
             .accessibilityElement()
-            .accessibilityLabel(Text("In a call"))
+            .accessibilityLabel(Text(PeerStatusText.inACall))
     }
 }
 

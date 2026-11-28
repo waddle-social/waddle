@@ -15,7 +15,10 @@ final class ConversationScreenSnapshotTests: XCTestCase {
             jid: SampleSession.theo, activity: UserActivity(general: "talking", specific: "on_video_phone")
         ))
         let direct = ConversationID.direct(SampleSession.theo)
-        XCTAssertEqual(ConversationHeaderText.subtitle(for: direct, session: sample.coordinator), "In a call")
+        let line = ConversationHeaderText.subtitle(for: direct, session: sample.coordinator)?.text
+        let expected = "In a call"
+        XCTAssertEqual(line, expected)
+        guard line == expected else { return }
         #if os(iOS)
         sample.navigation.tab = .directMessages
         sample.navigation.directPath = [.conversation(direct)]
