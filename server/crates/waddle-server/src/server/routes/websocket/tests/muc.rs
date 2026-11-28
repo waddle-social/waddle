@@ -4588,7 +4588,8 @@ async fn muc_owner_config_cannot_unmoderate_managed_announcement_channel() {
         .expect("persistent connection");
     conn.execute(
         "INSERT INTO channels (tenant_id, id, name, description, channel_type, position, is_default, members_only, public_room) VALUES (?, ?, ?, ?, 'announcement', 0, 0, 0, 1)",
-        crate::db_params!["localhost", 
+        crate::db_params![
+            "localhost",
             "ops-announcements",
             "Ops Announcements",
             "Owner-posted operational updates"
