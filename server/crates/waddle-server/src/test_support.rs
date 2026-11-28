@@ -706,7 +706,7 @@ pub async fn websocket_state_with_tenants(
         crate::server::tenant_routing::TenantHostResolver::multi_tenant(fallback, manifests)
             .expect("tenant manifests"),
     );
-    create_test_websocket_state_with_ingress_factory(
+    let state = create_test_websocket_state_with_ingress_factory(
         empty_extension_manager().await,
         TestStateOverrides {
             db_pool: Some(db_pool),
@@ -715,7 +715,9 @@ pub async fn websocket_state_with_tenants(
         },
         || std::future::ready(None),
     )
-    .await
+    .await;
+    crate::server::routes::websocket::co_hosted_rooms::CoHostedRooms::attach(&state);
+    state
 }
 
 /// [`websocket_state_with_federation`] whose PubSub service is the

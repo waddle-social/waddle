@@ -527,7 +527,9 @@ where
     // As `http.rs` does: the revocation fence drives the sweep of the rooms
     // this state hosts. The sweep holds the state's parts, not the state.
     crate::server::host_grant_revocation::install(&state);
-    super::co_hosted_rooms::CoHostedRooms::attach(&state);
+    // The co-hosted room host holds the state weakly, so it is attached only
+    // where a test hosts co-hosted tenants (`websocket_state_with_tenants`);
+    // here it would stop tests from taking the state exclusively to adjust it.
     state
 }
 
