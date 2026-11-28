@@ -15,10 +15,10 @@ struct NotificationSettingsSaveTests {
         }
 
         #expect(session.directory.notifyMode(for: roomConversation) == .onMention)
-        #expect(save.errorMessage == "This room's settings node was created by an older client. Ask a server admin to delete the node so Waddle can re-create it.")
+        #expect(save.errorMessage == "This room's notification settings were saved by an older version of Waddle. Ask a server admin to reset them.")
     }
 
-    @Test func directPreviewFailureUsesPersonalStorageCopyAndCanBeRetried() async {
+    @Test func directPreviewFailureUsesPersonalCopyAndCanBeRetried() async {
         let port = FakePort()
         port.notifySettingsWriteResults = [.failure(.notificationSettingsStorageMismatch), .success(())]
         let session = SessionCoordinator(account: me, port: port)
@@ -29,7 +29,7 @@ struct NotificationSettingsSaveTests {
             try await session.setShowsMessagesInPush(true, for: conversation)
         }
         #expect(!session.directory.showsMessagesInPush(for: conversation))
-        #expect(save.errorMessage == "Your direct-message notification settings couldn't be saved — their storage was created by an incompatible older client.")
+        #expect(save.errorMessage == "Your direct-message notification settings were saved by an older version of Waddle, so they couldn't be saved. Ask a server admin to reset them.")
 
         await save.perform(for: conversation) {
             #expect(save.errorMessage == nil)

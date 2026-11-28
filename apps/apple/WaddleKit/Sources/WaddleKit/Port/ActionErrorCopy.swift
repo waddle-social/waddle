@@ -15,9 +15,9 @@ public enum ActionErrorCopy {
         case .notificationSettingsStorageMismatch:
             switch kind {
             case .room:
-                return "This room's settings node was created by an older client. Ask a server admin to delete the node so Waddle can re-create it."
+                return "This room's notification settings were saved by an older version of Waddle. Ask a server admin to reset them."
             case .direct:
-                return "Your direct-message notification settings couldn't be saved — their storage was created by an incompatible older client."
+                return "Your direct-message notification settings were saved by an older version of Waddle, so they couldn't be saved. Ask a server admin to reset them."
             case nil:
                 return fallback
             }
