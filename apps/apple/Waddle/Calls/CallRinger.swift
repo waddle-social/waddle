@@ -14,7 +14,7 @@ final class CallRinger {
     /// An alert with what its notification shows.
     struct Request: Equatable {
         let alert: CallAlert
-        let account: BareJID
+        let account: Account
         let callerName: String
     }
 

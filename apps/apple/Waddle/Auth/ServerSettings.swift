@@ -1,14 +1,28 @@
 import Foundation
+import WaddleKit
 
-/// The server the app signs in to, and this install's XMPP resource.
+/// The server the sign-in screen offers, the accounts on this device, and
+/// this install's XMPP resource.
 enum ServerSettings {
     static let defaultServer = URL(string: "https://xmpp.waddle.social")!
 
     private static let serverKey = "waddle.apple.server"
     private static let resourceKey = "waddle.apple.resource"
+    private static let accountsKey = "waddle.apple.accounts"
 
+    /// The server the sign-in screen starts on: the last one signed in to
+    /// or picked there. Each account keeps its own server.
     static var current: URL {
         UserDefaults.standard.string(forKey: serverKey).flatMap(normalized(from:)) ?? defaultServer
+    }
+
+    /// Non-secret metadata; each account's credential is in the Keychain.
+    static var accounts: AccountRegistry {
+        AccountRegistry(data: UserDefaults.standard.data(forKey: accountsKey))
+    }
+
+    static func save(_ accounts: AccountRegistry) {
+        UserDefaults.standard.set(accounts.encoded(), forKey: accountsKey)
     }
 
     static func save(_ server: URL) {

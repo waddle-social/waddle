@@ -1,7 +1,10 @@
 import SwiftUI
+import WaddleKit
 
 /// First-run and signed-out screen (web `signin-many`): pick a provider,
-/// then approve the device code (RFC 8628) in the browser.
+/// then approve the device code (RFC 8628) in the browser. With other
+/// accounts on this device it also offers them, and Cancel while one more
+/// is being added.
 struct SignInView: View {
     @Environment(AppState.self) private var app
 
@@ -13,6 +16,54 @@ struct SignInView: View {
             stage: SignInScreen.Stage(app),
             errorMessage: app.errorMessage
         )
+        .safeAreaInset(edge: .bottom) {
+            if app.isAddingAccount || !otherAccounts.isEmpty {
+                SignInAccountsBar(accounts: otherAccounts, isAddingAccount: app.isAddingAccount)
+            }
+        }
+    }
+
+    /// Accounts this screen can switch to: every signed-in one while adding
+    /// another, else all but the one asked to sign in again.
+    private var otherAccounts: [Account] {
+        app.accounts.accounts.filter { account in
+            !account.needsSignIn && (app.isAddingAccount || account.key != app.accounts.activeKey)
+        }
+    }
+}
+
+/// Under the sign-in card: back to an account already on this device.
+private struct SignInAccountsBar: View {
+    @Environment(AppState.self) private var app
+    let accounts: [Account]
+    let isAddingAccount: Bool
+
+    var body: some View {
+        HStack(spacing: Theme.Spacing.s) {
+            if !accounts.isEmpty {
+                Menu {
+                    ForEach(accounts) { account in
+                        Button("\(account.jid.description) on \(account.serverName)") {
+                            Task { await app.switchAccount(to: account.key) }
+                        }
+                    }
+                } label: {
+                    Label("Use another account", systemImage: "person.2")
+                }
+                .menuStyle(.button)
+                .buttonStyle(.huddle(size: .large))
+                .fixedSize()
+            }
+            if isAddingAccount {
+                Button("Cancel", role: .cancel) {
+                    Task { await app.cancelAddAccount() }
+                }
+                .buttonStyle(.huddle(size: .large))
+            }
+        }
+        .frame(maxWidth: .infinity)
+        .padding(Theme.Spacing.l)
+        .background(Theme.Colors.bg)
     }
 }
 

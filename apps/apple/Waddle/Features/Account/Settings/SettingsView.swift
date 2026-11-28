@@ -18,7 +18,8 @@ struct SettingsView: View {
 }
 
 #if os(macOS)
-/// Mac Settings window: General, Notifications and Account tabs.
+/// Mac Settings window: General, Notifications and Account tabs; the
+/// Account tab also switches between and adds accounts.
 private struct SettingsTabs: View {
     let app: AppState
 
@@ -43,6 +44,9 @@ private struct SettingsTabs: View {
 
             SettingsTabForm {
                 SettingsAccountSection(app: app)
+                if !app.accounts.isEmpty {
+                    SettingsAccountsSection(app: app)
+                }
                 SettingsBlockedSection(app: app)
             }
             .tabItem { Label("Account", systemImage: "person.crop.circle") }
@@ -79,6 +83,9 @@ private struct SettingsForm: View {
             SettingsPrivacySection(preferences: app.preferences)
             SettingsBlockedSection(app: app)
             SettingsAccountSection(app: app)
+            if !app.accounts.isEmpty {
+                SettingsAccountsSection(app: app)
+            }
             SettingsAboutSection()
         }
         .huddleForm()
