@@ -68,17 +68,17 @@ public struct EventsWeek: Sendable {
             let midnight = day.start(in: timeZone)
             let entries = occurrences.sorted {
                 comesBefore($0, $1, on: midnight, locale: locale)
-            }.map { occurrence in
-                let label = timeLabel(for: occurrence, on: day, using: time)
-                let status = occurrence.status(at: now)
-                return Entry(
-                    occurrence: occurrence,
-                    timeLabel: status.map { "\($0.label) · \(label)" } ?? label,
-                    status: status
-                )
-            }
+            }.map { entry(for: $0, on: day, using: time) }
             return Section(day: day, heading: midnight.formatted(headingStyle), entries: entries)
         }
+    }
+
+    private func entry(for occurrence: EventOccurrence, on day: CalendarDay, using time: Date.FormatStyle) -> Entry {
+        let label = timeLabel(for: occurrence, on: day, using: time)
+        guard let status = occurrence.status(at: now) else {
+            return Entry(occurrence: occurrence, timeLabel: label, status: nil)
+        }
+        return Entry(occurrence: occurrence, timeLabel: "\(status.label) · \(label)", status: status)
     }
 
     private func comesBefore(_ lhs: EventOccurrence, _ rhs: EventOccurrence, on dayStart: Date, locale: Locale) -> Bool {
