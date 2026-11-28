@@ -27,6 +27,7 @@
 		0623B589E5C019AA1D8DA1E5 /* ConversationHeaderText.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1B0C820EA40536B55023B88C /* ConversationHeaderText.swift */; };
 		069F331022C7D27B64F21AD1 /* CallDockSnapshotTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = BD3974E28827CDAC990D9C3D /* CallDockSnapshotTests.swift */; };
 		070D4CD87291F62455E0AF03 /* SettingsAccountSection.swift in Sources */ = {isa = PBXBuildFile; fileRef = F0E6E5628B78C6A1CC7ABFA3 /* SettingsAccountSection.swift */; };
+		4549EC915D9B1E05BD7E1016 /* SettingsAccountsSection.swift in Sources */ = {isa = PBXBuildFile; fileRef = F9D3306FBBAE96F516ECD1A4 /* SettingsAccountsSection.swift */; };
 		076783567F9402F506BE8142 /* ServerSettings.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2C4C5589906A2053A7CA1626 /* ServerSettings.swift */; };
 		083B36A15E3200FFD2D6A476 /* NotificationController.swift in Sources */ = {isa = PBXBuildFile; fileRef = 93EB94A6DDD9F6A80D3D74C7 /* NotificationController.swift */; };
 		085881567F32CCC9DE039AA7 /* ConversationTypingIndicator.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7EF52A43F2E37C83825989DB /* ConversationTypingIndicator.swift */; };
@@ -72,6 +73,7 @@
 		14E51840376DE4DC5695CEF9 /* RoomMemberTiersTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 373EEFF1E0E590563534F2BB /* RoomMemberTiersTests.swift */; };
 		14EBC2CA62D6A2562542CA61 /* CallStageView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6DC9776C06EC9C735E95BE71 /* CallStageView.swift */; };
 		150013A0BA548F34390BB59C /* SettingsAccountSection.swift in Sources */ = {isa = PBXBuildFile; fileRef = F0E6E5628B78C6A1CC7ABFA3 /* SettingsAccountSection.swift */; };
+		EE8876FF86F1DCB018CC0920 /* SettingsAccountsSection.swift in Sources */ = {isa = PBXBuildFile; fileRef = F9D3306FBBAE96F516ECD1A4 /* SettingsAccountsSection.swift */; };
 		15BD6E9E3AA7AC85B17AE416 /* ThreadHeaderView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0F17DF0FE07E8A1BF34248A8 /* ThreadHeaderView.swift */; };
 		16783C49DC411BB9DE667B3D /* CurrentCallCard.swift in Sources */ = {isa = PBXBuildFile; fileRef = C6C585DB56C772E8827CBC07 /* CurrentCallCard.swift */; };
 		16C0F0284896F85A8930CB9E /* SampleSession+Conversation.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6009AA80D2B5C4F556B429E0 /* SampleSession+Conversation.swift */; };
@@ -1374,6 +1376,7 @@
 		EF18D292BC6FE20422116F2F /* CallFloatingViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CallFloatingViews.swift; sourceTree = "<group>"; };
 		F073219F757D50441A200008 /* ExtensionCommandFieldRow.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ExtensionCommandFieldRow.swift; sourceTree = "<group>"; };
 		F0E6E5628B78C6A1CC7ABFA3 /* SettingsAccountSection.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SettingsAccountSection.swift; sourceTree = "<group>"; };
+		F9D3306FBBAE96F516ECD1A4 /* SettingsAccountsSection.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SettingsAccountsSection.swift; sourceTree = "<group>"; };
 		F0F3BC43606C47023AC920E8 /* WaddleCommands.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WaddleCommands.swift; sourceTree = "<group>"; };
 		F196595EE7E003001AB22B89 /* InboxView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = InboxView.swift; sourceTree = "<group>"; };
 		F1E09CE720382EC54E3C6218 /* ComposerAttachmentStrip.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ComposerAttachmentStrip.swift; sourceTree = "<group>"; };
@@ -1731,6 +1734,7 @@
 			isa = PBXGroup;
 			children = (
 				F0E6E5628B78C6A1CC7ABFA3 /* SettingsAccountSection.swift */,
+				F9D3306FBBAE96F516ECD1A4 /* SettingsAccountsSection.swift */,
 				520AC6A7D5F8E34A0A5EF018 /* SettingsAppVersion.swift */,
 				402B9E2889E11F49E0801467 /* SettingsBlockedSection.swift */,
 				361CBD76B193AC38008E364F /* SettingsMessageOrderPicker.swift */,
@@ -3025,6 +3029,7 @@
 				D2598D94CA3CFB171C5C1D78 /* SelfMuteMarker.swift in Sources */,
 				076783567F9402F506BE8142 /* ServerSettings.swift in Sources */,
 				070D4CD87291F62455E0AF03 /* SettingsAccountSection.swift in Sources */,
+				4549EC915D9B1E05BD7E1016 /* SettingsAccountsSection.swift in Sources */,
 				CCF01AFB15AA3CFD545B666D /* SettingsAppVersion.swift in Sources */,
 				91738D0937D4E18F138306A8 /* SettingsBlockedSection.swift in Sources */,
 				9F3B012A4B596DF133BAA3A8 /* SettingsMessageOrderPicker.swift in Sources */,
@@ -3485,6 +3490,7 @@
 				5C012CBF3BE05F252AADA57A /* SelfMuteMarker.swift in Sources */,
 				FC6F1956D1AC2EA8B891F5AF /* ServerSettings.swift in Sources */,
 				150013A0BA548F34390BB59C /* SettingsAccountSection.swift in Sources */,
+				EE8876FF86F1DCB018CC0920 /* SettingsAccountsSection.swift in Sources */,
 				E2B059E77108F5B554615800 /* SettingsAppVersion.swift in Sources */,
 				479607FEFCDC631309572718 /* SettingsBlockedSection.swift in Sources */,
 				734C19E459C749D10F71A258 /* SettingsMessageOrderPicker.swift in Sources */,
