@@ -22,9 +22,18 @@ pub(super) async fn handle_community_retract(
     let Ok(community_jid) = community_domain.parse::<BareJid>() else {
         return vec![iq_to_xml(build_pubsub_error(iq, PubSubError::InvalidJid))];
     };
+    // The community service's tenant decides who may retract from it.
+    let tenant = match super::permissions::service_authz_tenant(state, community_domain) {
+        Ok(tenant) => tenant,
+        Err(error) => {
+            warn!(node, error = %error, "Refused a community retract no tenant decides");
+            return vec![iq_to_xml(build_pubsub_error(iq, PubSubError::Forbidden))];
+        }
+    };
     if node == waddle_xmpp_core::xep0472::PUBSUB_NODE_FEED {
         match spaces_node_mutation_allowed(
             state,
+            &tenant,
             session.map(ResolvedPrincipal::from_authenticated_session),
             node,
         )
@@ -64,6 +73,7 @@ pub(super) async fn handle_community_retract(
     } else {
         match spaces_node_mutation_allowed(
             state,
+            &tenant,
             session.map(ResolvedPrincipal::from_authenticated_session),
             node,
         )

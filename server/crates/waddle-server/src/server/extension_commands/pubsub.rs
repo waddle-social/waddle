@@ -1,4 +1,4 @@
-use crate::permissions::{CheckPermission, Object, ObjectType, Permission, Subject};
+use crate::permissions::{CheckPermission, ForTenant, Object, ObjectType, Permission, Subject};
 use crate::server::bootstrap_membership::DEPLOYMENT_SERVER_ID;
 use crate::server::extension_commands::forms::{
     extension_data_form_to_xmpp, extension_enrichment_result_form, extension_enrichment_texts,
@@ -9,6 +9,7 @@ use crate::server::managed_channel_policy::{
 };
 use crate::server::AppState;
 use std::sync::Arc;
+use waddle_broker_core::identity::TenantId;
 use waddle_extensions::{ExtensionEffect, ExtensionManager, PubSubPublish};
 use waddle_xmpp::pubsub::{NodeConfig, PubSubItem, PubSubStorage};
 
@@ -42,7 +43,13 @@ async fn authorize_extension_pubsub_publish(
         .extension_manager
         .room_for_plugin_pubsub_node(&context.plugin_id, node)
     else {
-        if deployment_owner_allowed(&context.app_state, user_id).await? {
+        // A node bound to no room is the extensions service's own: its
+        // tenant's deployment owner writes it.
+        let tenant = context
+            .app_state
+            .authz_tenant_for(&context.owner)
+            .map_err(|error| format!("no tenant decides the extensions service: {error}"))?;
+        if deployment_owner_allowed(&context.app_state, &tenant, user_id).await? {
             return Ok(());
         }
         return Err("requester cannot write extension-owned PubSub state".to_string());
@@ -56,6 +63,11 @@ async fn authorize_extension_pubsub_publish(
     let Some(channel_id) = waddle_xmpp::parse_managed_room_jid(&room_jid) else {
         return Err("PubSub node is not bound to a managed channel".to_string());
     };
+    // The room's tenant decides who writes the room's extension state.
+    let tenant = context
+        .app_state
+        .authz_tenant_for(&room_jid)
+        .map_err(|error| format!("no tenant decides the room: {error}"))?;
     // A room an enrolled host-grant scope manages serves no extension state:
     // its room-bound nodes are neither read nor subscribed to, so nothing is
     // published to them either. A room whose management cannot be told now
@@ -72,21 +84,20 @@ async fn authorize_extension_pubsub_publish(
     }
     let object = Object::new(ObjectType::Channel, channel_id.clone());
     let subject = Subject::user(user_id);
-    let outcast = context
-        .app_state
-        .permission_actor
-        .ask(CheckPermission {
-            subject: subject.clone(),
-            permission: Permission::Custom("outcast".into()),
-            object: object.clone(),
-        })
-        .await
-        .map_err(|error| format!("permission check failed: {error}"))?;
-    if outcast.allowed {
+    if check(
+        &context.app_state,
+        &tenant,
+        &subject,
+        Permission::Custom("outcast".into()),
+        object,
+    )
+    .await?
+    {
         return Err("requester is not allowed in this channel".to_string());
     }
     if managed_channel_permission_allowed(
         &context.app_state,
+        &tenant,
         &subject,
         channel_id.as_str(),
         Permission::SendMessage,
@@ -99,21 +110,51 @@ async fn authorize_extension_pubsub_publish(
     }
 }
 
-async fn deployment_owner_allowed(app_state: &AppState, user_id: &str) -> Result<bool, String> {
+/// Whether `subject` holds `permission` on `object` in `tenant`'s store.
+async fn check(
+    app_state: &AppState,
+    tenant: &TenantId,
+    subject: &Subject,
+    permission: Permission,
+    object: Object,
+) -> Result<bool, String> {
     app_state
         .permission_actor
-        .ask(CheckPermission {
-            subject: Subject::user(user_id),
-            permission: Permission::Owner,
-            object: Object::new(ObjectType::Server, DEPLOYMENT_SERVER_ID),
-        })
+        .ask(ForTenant::new(
+            tenant.clone(),
+            CheckPermission {
+                subject: subject.clone(),
+                permission,
+                object,
+            },
+        ))
         .await
         .map(|result| result.allowed)
         .map_err(|error| format!("permission check failed: {error}"))
 }
 
+async fn deployment_owner_allowed(
+    app_state: &AppState,
+    tenant: &TenantId,
+    user_id: &str,
+) -> Result<bool, String> {
+    check(
+        app_state,
+        tenant,
+        &Subject::user(user_id),
+        Permission::Owner,
+        Object::new(ObjectType::Server, DEPLOYMENT_SERVER_ID),
+    )
+    .await
+}
+
+/// Whether `subject` holds `permission` on the managed channel
+/// `channel_id`, decided in `tenant`'s store: the tenant of the channel's
+/// room, whose deployment object is the one the channel's server policy
+/// names.
 pub(crate) async fn managed_channel_permission_allowed(
     app_state: &AppState,
+    tenant: &TenantId,
     subject: &Subject,
     channel_id: &str,
     permission: Permission,
@@ -130,28 +171,25 @@ pub(crate) async fn managed_channel_permission_allowed(
     }
     let policy = server_policy_for_managed_channel(channel_id, &permission);
     if policy == ManagedChannelServerPolicy::DeploymentOwnerOnly {
-        let server_owner = app_state
-            .permission_actor
-            .ask(CheckPermission {
-                subject: subject.clone(),
-                permission: Permission::Owner,
-                object: Object::new(ObjectType::Server, DEPLOYMENT_SERVER_ID),
-            })
-            .await
-            .map_err(|error| format!("permission check failed: {error}"))?;
-        return Ok(server_owner.allowed);
+        return check(
+            app_state,
+            tenant,
+            subject,
+            Permission::Owner,
+            Object::new(ObjectType::Server, DEPLOYMENT_SERVER_ID),
+        )
+        .await;
     }
 
-    let allowed = app_state
-        .permission_actor
-        .ask(CheckPermission {
-            subject: subject.clone(),
-            permission: permission.clone(),
-            object: Object::new(ObjectType::Channel, channel_id),
-        })
-        .await
-        .map_err(|error| format!("permission check failed: {error}"))?;
-    if allowed.allowed {
+    if check(
+        app_state,
+        tenant,
+        subject,
+        permission.clone(),
+        Object::new(ObjectType::Channel, channel_id),
+    )
+    .await?
+    {
         return Ok(true);
     }
 
@@ -160,16 +198,15 @@ pub(crate) async fn managed_channel_permission_allowed(
         // schema makes `member` inherit owner/admin, but the SpiceDB schema uses
         // server relations directly for compatibility.
         for server_permission in DEPLOYMENT_MEMBERSHIP_PERMISSIONS {
-            let server_allowed = app_state
-                .permission_actor
-                .ask(CheckPermission {
-                    subject: subject.clone(),
-                    permission: server_permission,
-                    object: Object::new(ObjectType::Server, DEPLOYMENT_SERVER_ID),
-                })
-                .await
-                .map_err(|error| format!("permission check failed: {error}"))?;
-            if server_allowed.allowed {
+            if check(
+                app_state,
+                tenant,
+                subject,
+                server_permission,
+                Object::new(ObjectType::Server, DEPLOYMENT_SERVER_ID),
+            )
+            .await?
+            {
                 return Ok(true);
             }
         }

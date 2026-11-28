@@ -184,7 +184,11 @@ async fn classify_room_command_target(
             let Some(channel_id) = waddle_xmpp::parse_managed_room_jid(room_jid) else {
                 return RoomCommandTarget::Missing;
             };
-            if requester_has_group_dm_membership_tuple(state, &requester_bare, &channel_id)
+            // The room's tenant holds its membership.
+            let Ok(tenant) = state.deps.app_state.authz_tenant_for(room_jid) else {
+                return RoomCommandTarget::Failed;
+            };
+            if requester_has_group_dm_membership_tuple(state, &tenant, &requester_bare, &channel_id)
                 .await
                 .is_some_and(|allowed| allowed)
                 || requester_has_durable_group_dm_membership(state, &requester_bare, &channel_id)
@@ -196,11 +200,14 @@ async fn classify_room_command_target(
                     .deps
                     .app_state
                     .permission_actor
-                    .ask(CheckPermission {
-                        subject: Subject::user(requester_bare.to_string()),
-                        permission: Permission::Member,
-                        object: Object::new(ObjectType::Channel, channel_id),
-                    })
+                    .ask(crate::permissions::ForTenant::new(
+                        tenant.clone(),
+                        CheckPermission {
+                            subject: Subject::user(requester_bare.to_string()),
+                            permission: Permission::Member,
+                            object: Object::new(ObjectType::Channel, channel_id),
+                        },
+                    ))
                     .await
                 {
                     Err(kameo::error::SendError::HandlerError(error)) => {
@@ -239,6 +246,7 @@ async fn classify_room_command_target(
 
 async fn requester_has_group_dm_membership_tuple(
     state: &WebSocketState,
+    tenant: &waddle_broker_core::identity::TenantId,
     requester_bare: &BareJid,
     channel_id: &str,
 ) -> Option<bool> {
@@ -246,11 +254,14 @@ async fn requester_has_group_dm_membership_tuple(
         .deps
         .app_state
         .permission_actor
-        .ask(CheckPermission {
-            subject: Subject::user(requester_bare.to_string()),
-            permission: Permission::Member,
-            object: Object::new(ObjectType::Channel, channel_id),
-        })
+        .ask(crate::permissions::ForTenant::new(
+            tenant.clone(),
+            CheckPermission {
+                subject: Subject::user(requester_bare.to_string()),
+                permission: Permission::Member,
+                object: Object::new(ObjectType::Channel, channel_id),
+            },
+        ))
         .await
         .ok()
         .map(|response| response.allowed)

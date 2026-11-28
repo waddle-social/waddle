@@ -685,6 +685,7 @@ pub(crate) async fn execute_muc_membership(
                                 if let Err(error) =
                                     super::super::iq::persist_managed_channel_affiliation(
                                         state,
+                                        &room_jid,
                                         &channel_id,
                                         &invitee,
                                         affiliation,
@@ -722,6 +723,7 @@ pub(crate) async fn execute_muc_membership(
         if let Some(channel_id) = waddle_xmpp::parse_managed_room_jid(&room_jid) {
             if let Err(error) = super::super::iq::persist_managed_channel_affiliation(
                 state,
+                &room_jid,
                 &channel_id,
                 &invitee,
                 if granted_membership {
@@ -816,6 +818,7 @@ async fn rollback_invite_grant(
     if let Some(channel_id) = waddle_xmpp::parse_managed_room_jid(room_jid) {
         if let Err(error) = super::super::iq::persist_managed_channel_affiliation(
             state,
+            room_jid,
             &channel_id,
             invitee,
             previous_affiliation,

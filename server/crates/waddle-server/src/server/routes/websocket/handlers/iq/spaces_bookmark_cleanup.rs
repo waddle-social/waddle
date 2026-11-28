@@ -1,5 +1,6 @@
 use super::permissions::{
-    channel_parent_spaces, delete_channel_parent_tuple, write_channel_parent_tuple,
+    channel_parent_spaces, delete_channel_parent_tuple, service_authz_tenant,
+    write_channel_parent_tuple,
 };
 use super::{warn, BareJid, PubSubItem, WebSocketState};
 
@@ -18,6 +19,8 @@ pub(super) async fn cleanup_stale_space_bookmarks(
     item_id: &str,
     stale_nodes: &[String],
 ) -> Result<Vec<String>, String> {
+    // The Spaces service's tenant holds the channel's parents.
+    let tenant = service_authz_tenant(state, spaces_jid.domain().as_str())?;
     let mut retracted_from = Vec::new();
     let mut removed_stale: Vec<RemovedStaleSpaceBookmark> = Vec::new();
     for stale in stale_nodes.iter().filter(|name| name.as_str() != keep_node) {
@@ -44,14 +47,15 @@ pub(super) async fn cleanup_stale_space_bookmarks(
                 ));
             }
         };
-        let parent_tuple_deleted = match delete_channel_parent_tuple(state, channel_id, stale).await
-        {
-            Ok(deleted) => deleted,
-            Err(error) => {
-                restore_stale_space_bookmarks(state, spaces_jid, channel_id, &removed_stale).await;
-                return Err(error);
-            }
-        };
+        let parent_tuple_deleted =
+            match delete_channel_parent_tuple(state, &tenant, channel_id, stale).await {
+                Ok(deleted) => deleted,
+                Err(error) => {
+                    restore_stale_space_bookmarks(state, spaces_jid, channel_id, &removed_stale)
+                        .await;
+                    return Err(error);
+                }
+            };
         match state
             .deps
             .protocol
@@ -68,7 +72,7 @@ pub(super) async fn cleanup_stale_space_bookmarks(
                     item: previous_item,
                     parent_tuple_deleted,
                 });
-                match delete_channel_parent_tuple(state, channel_id, stale).await {
+                match delete_channel_parent_tuple(state, &tenant, channel_id, stale).await {
                     Ok(deleted) => {
                         if deleted {
                             if let Some(removed) = removed_stale.last_mut() {
@@ -90,7 +94,7 @@ pub(super) async fn cleanup_stale_space_bookmarks(
             }
             Err(error) => {
                 if parent_tuple_deleted {
-                    let _ = write_channel_parent_tuple(state, channel_id, stale).await;
+                    let _ = write_channel_parent_tuple(state, &tenant, channel_id, stale).await;
                 }
                 restore_stale_space_bookmarks(state, spaces_jid, channel_id, &removed_stale).await;
                 return Err(format!(
@@ -99,7 +103,7 @@ pub(super) async fn cleanup_stale_space_bookmarks(
             }
         }
     }
-    let parents = match channel_parent_spaces(state, channel_id).await {
+    let parents = match channel_parent_spaces(state, &tenant, channel_id).await {
         Ok(parents) => parents,
         Err(error) => {
             restore_stale_space_bookmarks(state, spaces_jid, channel_id, &removed_stale).await;
@@ -118,7 +122,7 @@ pub(super) async fn cleanup_stale_space_bookmarks(
             restore_stale_space_bookmarks(state, spaces_jid, channel_id, &removed_stale).await;
             return Err("could not authorize cleanup of a prior Space placement".to_owned());
         }
-        match delete_channel_parent_tuple(state, channel_id, parent).await {
+        match delete_channel_parent_tuple(state, &tenant, channel_id, parent).await {
             Ok(true) => removed_stale.push(RemovedStaleSpaceBookmark {
                 node: parent.clone(),
                 item: None,
@@ -146,6 +150,13 @@ async fn restore_stale_space_bookmarks(
     channel_id: &str,
     removed_stale: &[RemovedStaleSpaceBookmark],
 ) {
+    let tenant = match service_authz_tenant(state, spaces_jid.domain().as_str()) {
+        Ok(tenant) => tenant,
+        Err(error) => {
+            warn!(channel_id, error = %error, "Stale Space bookmark rollback has no tenant");
+            return;
+        }
+    };
     for removed in removed_stale.iter().rev() {
         if state
             .deps
@@ -160,7 +171,7 @@ async fn restore_stale_space_bookmarks(
         }
         let Some(item) = removed.item.as_ref() else {
             if removed.parent_tuple_deleted {
-                let _ = write_channel_parent_tuple(state, channel_id, &removed.node).await;
+                let _ = write_channel_parent_tuple(state, &tenant, channel_id, &removed.node).await;
             }
             continue;
         };
@@ -173,7 +184,8 @@ async fn restore_stale_space_bookmarks(
         {
             Ok(_) => {
                 if removed.parent_tuple_deleted {
-                    let _ = write_channel_parent_tuple(state, channel_id, &removed.node).await;
+                    let _ =
+                        write_channel_parent_tuple(state, &tenant, channel_id, &removed.node).await;
                 }
             }
             Err(error) => {

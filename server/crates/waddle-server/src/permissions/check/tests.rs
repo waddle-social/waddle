@@ -6,6 +6,11 @@ use crate::db::actor::DbActor;
 use crate::db::{Database, MigrationRunner};
 use crate::permissions::tuple::{Relation, Tuple};
 use kameo::actor::Spawn;
+use waddle_broker_core::identity::TenantId;
+
+fn tenant() -> TenantId {
+    TenantId::parse("example.com").expect("tenant")
+}
 
 async fn setup_test_db() -> (kameo::actor::ActorRef<DbActor>, TupleStore) {
     let db = Database::in_memory("test-check").await.unwrap();
@@ -14,14 +19,14 @@ async fn setup_test_db() -> (kameo::actor::ActorRef<DbActor>, TupleStore) {
     runner.run(&db).await.unwrap();
 
     let actor = DbActor::spawn(DbActor::new(db));
-    let store = TupleStore::new(actor.clone());
+    let store = TupleStore::new(actor.clone(), tenant());
     (actor, store)
 }
 
 #[tokio::test]
 async fn test_direct_permission_check() {
     let (actor, store) = setup_test_db().await;
-    let checker = PermissionChecker::new(actor.clone(), PermissionSchema::default());
+    let checker = PermissionChecker::new(actor.clone(), PermissionSchema::default(), tenant());
 
     // Create tuple: alice is owner of space:test
     let tuple = Tuple::new(
@@ -53,7 +58,7 @@ async fn test_direct_permission_check() {
 #[tokio::test]
 async fn test_computed_permission_union() {
     let (actor, store) = setup_test_db().await;
-    let checker = PermissionChecker::new(actor.clone(), PermissionSchema::default());
+    let checker = PermissionChecker::new(actor.clone(), PermissionSchema::default(), tenant());
 
     // Create tuple: alice is admin of space:test (not owner)
     let tuple = Tuple::new(
@@ -76,7 +81,7 @@ async fn test_computed_permission_union() {
 #[tokio::test]
 async fn test_arrow_permission() {
     let (actor, store) = setup_test_db().await;
-    let checker = PermissionChecker::new(actor.clone(), PermissionSchema::default());
+    let checker = PermissionChecker::new(actor.clone(), PermissionSchema::default(), tenant());
 
     // Setup:
     // 1. alice is admin of space:test
@@ -115,7 +120,7 @@ async fn test_arrow_permission() {
 #[tokio::test]
 async fn test_inherited_permission_via_membership() {
     let (actor, store) = setup_test_db().await;
-    let checker = PermissionChecker::new(actor.clone(), PermissionSchema::default());
+    let checker = PermissionChecker::new(actor.clone(), PermissionSchema::default(), tenant());
 
     // Setup:
     // 1. alice is a member of space:test
@@ -154,7 +159,7 @@ async fn test_inherited_permission_via_membership() {
 #[tokio::test]
 async fn test_userset_permission() {
     let (db, store) = setup_test_db().await;
-    let checker = PermissionChecker::new(db.clone(), PermissionSchema::default());
+    let checker = PermissionChecker::new(db.clone(), PermissionSchema::default(), tenant());
 
     // Setup:
     // 1. alice is a member of space:test
@@ -193,7 +198,7 @@ async fn test_userset_permission() {
 #[tokio::test]
 async fn test_cache() {
     let (db, store) = setup_test_db().await;
-    let checker = PermissionChecker::new(db.clone(), PermissionSchema::default());
+    let checker = PermissionChecker::new(db.clone(), PermissionSchema::default(), tenant());
 
     // Create tuple
     store
@@ -223,7 +228,7 @@ async fn test_cache() {
 #[tokio::test]
 async fn test_owner_has_delete() {
     let (db, store) = setup_test_db().await;
-    let checker = PermissionChecker::new(db.clone(), PermissionSchema::default());
+    let checker = PermissionChecker::new(db.clone(), PermissionSchema::default(), tenant());
 
     // Create owner tuple
     store

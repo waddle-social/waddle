@@ -791,7 +791,7 @@ async fn same_oidc_identity_can_sign_into_multiple_tenants_on_sqlite() {
 }
 
 #[tokio::test]
-async fn permission_actor_with_tenant_resolver_routes_bare_ops_admits_tenant_privileges_and_is_idempotent(
+async fn permission_actor_with_tenant_resolver_routes_tenant_ops_refuses_bare_ops_and_is_idempotent(
 ) {
     let openfga = InProcessOpenFgaServer::start()
         .await
@@ -849,34 +849,69 @@ async fn permission_actor_with_tenant_resolver_routes_bare_ops_admits_tenant_pri
         .await
         .expect("attach resolver");
 
-    // 1. Privileged Channel owner write for a non-default tenant succeeds via bare WriteTuple
-    //    AND routes automatically to example.waddle.social's OpenFGA store!
+    // 1. A privileged channel owner write for a non-default tenant's own
+    //    account succeeds in that tenant's OpenFGA store.
     let alice = Subject::user("alice@example.waddle.social");
     let channel = Object::new(ObjectType::Channel, "general@muc.example.waddle.social");
     let owner_tuple = Tuple::new(channel.clone(), Relation::new("owner"), alice.clone());
     perm_actor
-        .ask(WriteTuple {
-            tuple: owner_tuple.clone(),
-        })
+        .ask(ForTenant::new(
+            tenant_example.clone(),
+            WriteTuple {
+                tuple: owner_tuple.clone(),
+            },
+        ))
         .await
         .expect("first privileged write for non-default tenant");
 
-    // 2. Duplicate WriteTuple (repeat / second-device login) succeeds idempotently!
+    // 2. A duplicate write (repeat / second-device login) succeeds idempotently.
     perm_actor
-        .ask(WriteTuple { tuple: owner_tuple })
+        .ask(ForTenant::new(
+            tenant_example.clone(),
+            WriteTuple {
+                tuple: owner_tuple.clone(),
+            },
+        ))
         .await
         .expect("duplicate OpenFGA write must succeed idempotently");
 
-    // 3. Bare CheckPermission routes to example.waddle.social's store (allowed),
-    //    while explicit check on waddle.rawkode.chat is denied (isolated store!).
-    let allowed = perm_actor
+    // 3. A bare operation names no tenant: in multi-tenant mode it is
+    //    refused, neither inferred from its subject or object nor decided in
+    //    the default tenant's store.
+    let err = perm_actor
+        .ask(WriteTuple { tuple: owner_tuple })
+        .await
+        .expect_err("bare write must fail closed");
+    assert!(matches!(
+        err,
+        kameo::error::SendError::HandlerError(PermissionError::TenantRequired)
+    ));
+    let err = perm_actor
         .ask(CheckPermission {
             subject: alice.clone(),
             permission: Permission::Owner,
             object: channel.clone(),
         })
         .await
-        .expect("bare check");
+        .expect_err("bare check must fail closed");
+    assert!(matches!(
+        err,
+        kameo::error::SendError::HandlerError(PermissionError::TenantRequired)
+    ));
+
+    // 4. The tenant's own store holds the grant, and another tenant's store
+    //    does not.
+    let allowed = perm_actor
+        .ask(ForTenant::new(
+            tenant_example.clone(),
+            CheckPermission {
+                subject: alice.clone(),
+                permission: Permission::Owner,
+                object: channel.clone(),
+            },
+        ))
+        .await
+        .expect("example check");
     assert!(allowed.allowed);
 
     let byo_allowed = perm_actor
@@ -892,15 +927,18 @@ async fn permission_actor_with_tenant_resolver_routes_bare_ops_admits_tenant_pri
         .expect("byo check");
     assert!(
         !byo_allowed.allowed,
-        "tuple written via bare WriteTuple must land in example.waddle.social store, not waddle.rawkode.chat"
+        "a tuple written in example.waddle.social's store must not be in waddle.rawkode.chat's"
     );
 
-    // 4. Untrusted external domain is STILL rejected with UntrustedPrivilegedSubject!
+    // 5. An untrusted external domain is still refused a privileged relation.
     let mallory = Subject::user("mallory@evil.example");
     let err = perm_actor
-        .ask(WriteTuple {
-            tuple: Tuple::new(channel, Relation::new("owner"), mallory),
-        })
+        .ask(ForTenant::new(
+            tenant_example,
+            WriteTuple {
+                tuple: Tuple::new(channel, Relation::new("owner"), mallory),
+            },
+        ))
         .await
         .expect_err("untrusted domain must be refused");
     assert!(matches!(

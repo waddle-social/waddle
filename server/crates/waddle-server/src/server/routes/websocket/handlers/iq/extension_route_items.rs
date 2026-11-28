@@ -80,8 +80,12 @@ pub(crate) enum ExtensionRouteRoom {
     /// told now, a room of another service, or a room segment that is not
     /// the canonical text of a room.
     Denied,
-    /// The node is bound to the unmanaged room whose channel is this.
-    Room { channel_id: String },
+    /// The node is bound to the unmanaged room whose channel is this, of
+    /// the tenant whose store decides about it.
+    Room {
+        channel_id: String,
+        tenant: waddle_broker_core::identity::TenantId,
+    },
 }
 
 /// The room behind the node `node` of the extensions service `owner`.
@@ -104,8 +108,11 @@ pub(crate) async fn extension_route_room(
     let Some(channel_id) = waddle_xmpp::parse_managed_room_jid(&room_jid) else {
         return ExtensionRouteRoom::Denied;
     };
+    let Ok(tenant) = state.deps.app_state.authz_tenant_for(&room_jid) else {
+        return ExtensionRouteRoom::Denied;
+    };
     match host_grant_room_serves_extensions(state, &room_jid).await {
-        Ok(true) => ExtensionRouteRoom::Room { channel_id },
+        Ok(true) => ExtensionRouteRoom::Room { channel_id, tenant },
         Ok(false) | Err(()) => ExtensionRouteRoom::Denied,
     }
 }
@@ -140,21 +147,24 @@ pub(crate) async fn extension_route_account_access(
     account: &BareJid,
     permission: Permission,
 ) -> ExtensionRouteAccess {
-    let channel_id = match room {
+    let (channel_id, tenant) = match room {
         ExtensionRouteRoom::NotRoomBound => return ExtensionRouteAccess::NotRoomBound,
         ExtensionRouteRoom::Denied => return ExtensionRouteAccess::Denied,
-        ExtensionRouteRoom::Room { channel_id } => channel_id,
+        ExtensionRouteRoom::Room { channel_id, tenant } => (channel_id, tenant),
     };
     let subject = Subject::user(account.to_string());
     let outcast = state
         .deps
         .app_state
         .permission_actor
-        .ask(CheckPermission {
-            subject: subject.clone(),
-            permission: Permission::Custom("outcast".into()),
-            object: Object::new(ObjectType::Channel, channel_id.clone()),
-        })
+        .ask(crate::permissions::ForTenant::new(
+            tenant.clone(),
+            CheckPermission {
+                subject: subject.clone(),
+                permission: Permission::Custom("outcast".into()),
+                object: Object::new(ObjectType::Channel, channel_id.clone()),
+            },
+        ))
         .await;
     match outcast {
         Ok(response) if !response.allowed => {}
@@ -166,6 +176,7 @@ pub(crate) async fn extension_route_account_access(
     }
     match crate::server::extension_commands::pubsub::managed_channel_permission_allowed(
         &state.deps.app_state,
+        tenant,
         &subject,
         channel_id,
         permission,
@@ -229,6 +240,10 @@ pub(super) async fn handle_extension_route_items(
     let Some(channel_id) = waddle_xmpp::parse_managed_room_jid(&room_jid) else {
         return vec![iq_to_xml(build_pubsub_error(iq, PubSubError::InvalidJid))];
     };
+    // The room's tenant decides who reads the room's extension state.
+    let Ok(tenant) = state.deps.app_state.authz_tenant_for(&room_jid) else {
+        return vec![iq_to_xml(build_pubsub_error(iq, PubSubError::Forbidden))];
+    };
     // A room an enrolled host-grant scope manages serves no extension
     // state: the read below would hand the reader a PubSub affiliation the
     // canonical grants know nothing about.
@@ -240,6 +255,7 @@ pub(super) async fn handle_extension_route_items(
     }
     match permission_allowed(
         state,
+        &tenant,
         principal,
         Object::new(ObjectType::Channel, channel_id.clone()),
         Permission::Custom("outcast".into()),
@@ -253,7 +269,14 @@ pub(super) async fn handle_extension_route_items(
             return vec![iq_to_xml(build_pubsub_error(iq, PubSubError::Forbidden))];
         }
     }
-    match managed_channel_permission_allowed(state, principal, &channel_id, Permission::View).await
+    match managed_channel_permission_allowed(
+        state,
+        &tenant,
+        principal,
+        &channel_id,
+        Permission::View,
+    )
+    .await
     {
         Ok(true) => {}
         Ok(false) => return vec![iq_to_xml(build_pubsub_error(iq, PubSubError::Forbidden))],

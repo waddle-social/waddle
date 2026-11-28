@@ -440,6 +440,90 @@ impl AppState {
             .collect()
     }
 
+    /// The tenant whose authorization store decides about the resources of
+    /// the service at `domain`: a room of its MUC service, a Space of its
+    /// Spaces service, the deployment object of its account domain. Every
+    /// permission operation about such a resource names this tenant
+    /// ([`crate::permissions::ForTenant`]), whichever tenant the account
+    /// that asks belongs to. A single-tenant deployment decides every
+    /// resource in its one store; a multi-tenant deployment refuses a
+    /// resource no active tenant serves.
+    pub fn authz_tenant_for_domain(
+        &self,
+        domain: &str,
+    ) -> Result<waddle_broker_core::identity::TenantId, crate::permissions::PermissionError> {
+        self.tenant_resolver
+            .tenant_for_resource_domain(domain)
+            .map(|tenant| tenant.tenant_id)
+            .ok_or(crate::permissions::PermissionError::UnknownTenant)
+    }
+
+    /// [`Self::authz_tenant_for_domain`] of the resource at `address` (a room
+    /// JID, a Spaces service JID).
+    pub fn authz_tenant_for(
+        &self,
+        address: &BareJid,
+    ) -> Result<waddle_broker_core::identity::TenantId, crate::permissions::PermissionError> {
+        self.authz_tenant_for_domain(address.domain().as_str())
+    }
+
+    /// The account domain whose accounts are local principals of decisions
+    /// about resources at `domain`: on a multi-tenant deployment the account
+    /// domain of the tenant that serves `domain`, so that the account of
+    /// any other tenant is a remote principal there; on a single-tenant
+    /// deployment `single_tenant_domain`, the deployment's own. `None` for
+    /// a domain no tenant serves or a domain that is not canonical, which
+    /// decides nothing: callers fail closed.
+    pub fn resource_account_domain(
+        &self,
+        domain: &str,
+        single_tenant_domain: &str,
+    ) -> Option<CanonicalDomain> {
+        if !self.tenant_resolver.is_multi_tenant() {
+            return CanonicalDomain::parse_canonical(single_tenant_domain).ok();
+        }
+        let tenant = self.tenant_resolver.tenant_for_resource_domain(domain)?;
+        CanonicalDomain::parse_canonical(tenant.xmpp_domain.as_str()).ok()
+    }
+
+    /// The owners of the tenant that serves `domain`, as bare JIDs of its
+    /// account domain. A multi-tenant deployment reads them from the
+    /// tenant's manifest (`owners`) in the live routing table, so a manifest
+    /// change applies to the next decision; a tenant has no owner of another
+    /// tenant. A single-tenant deployment's owners are the configured
+    /// server owners ([`Self::server_owner_jids`]). Empty for a domain no
+    /// tenant serves.
+    pub fn tenant_owner_jids(&self, domain: &str) -> Vec<BareJid> {
+        if !self.tenant_resolver.is_multi_tenant() {
+            return self.server_owner_jids.to_vec();
+        }
+        let Some(tenant) = self.tenant_resolver.tenant_for_resource_domain(domain) else {
+            return Vec::new();
+        };
+        let Ok(account_domain) = CanonicalDomain::parse_canonical(tenant.xmpp_domain.as_str())
+        else {
+            return Vec::new();
+        };
+        tenant
+            .owners
+            .iter()
+            .filter_map(|localpart| {
+                match CanonicalBareJid::from_parts(localpart, &account_domain) {
+                    Ok(jid) => Some(jid.into_bare_jid()),
+                    Err(error) => {
+                        warn!(
+                            tenant = %tenant.tenant_id,
+                            localpart = %localpart,
+                            %error,
+                            "skipping an invalid tenant owner localpart",
+                        );
+                        None
+                    }
+                }
+            })
+            .collect()
+    }
+
     /// Whether a room created now starts with its `federated` setting on:
     /// the deployment default of the S2S snapshot this replica runs
     /// (`host_policy.federate_new_rooms`), and off while S2S is off.

@@ -1,15 +1,31 @@
 use super::{
     build_config_form, build_iq_error_xml_typed, build_iq_result_xml,
-    server_policy_for_managed_channel, Affiliation, Arc, BareJid, CheckPermission, Element,
-    FullJid, GetSnapshot, ManagedChannelServerPolicy, Object, ObjectType, Permission,
-    PermissionError, Relation, Session, SpaceAffiliation, StanzaErrorCondition, StanzaErrorType,
-    Subject, SubjectType, Tuple, WebSocketState, WriteTuple, XmppError,
-    DEPLOYMENT_MEMBERSHIP_PERMISSIONS, DEPLOYMENT_SERVER_ID,
+    server_policy_for_managed_channel, Affiliation, BareJid, CheckPermission, Element, FullJid,
+    GetSnapshot, ManagedChannelServerPolicy, Object, ObjectType, Permission, PermissionError,
+    Relation, Session, SpaceAffiliation, StanzaErrorCondition, StanzaErrorType, Subject,
+    SubjectType, Tuple, WebSocketState, WriteTuple, XmppError, DEPLOYMENT_MEMBERSHIP_PERMISSIONS,
+    DEPLOYMENT_SERVER_ID,
 };
-use crate::permissions::DeleteTuple;
+use crate::permissions::{DeleteTuple, ForTenant, ListSubjects};
 use crate::server::routes::websocket::cleanup::get_room_actor_result;
 use crate::server::routes::websocket::ResolvedPrincipal;
 use std::collections::BTreeMap;
+use waddle_broker_core::identity::TenantId;
+
+/// The tenant whose authorization store decides about the resources of
+/// the service at `domain` (a Spaces service, a MUC service): every
+/// permission helper below takes it, so each check, write and listing is
+/// decided in the store of the resource's tenant.
+pub(crate) fn service_authz_tenant(
+    state: &WebSocketState,
+    domain: &str,
+) -> Result<TenantId, String> {
+    state
+        .deps
+        .app_state
+        .authz_tenant_for_domain(domain)
+        .map_err(|error| format!("no tenant decides {domain}: {error}"))
+}
 
 pub(super) fn build_xmpp_error_response(
     request_iq: &xmpp_parsers::iq::Iq,
@@ -74,6 +90,7 @@ pub(super) fn stanza_error_from_parts(
 
 pub(super) async fn permission_allowed(
     state: &WebSocketState,
+    tenant: &TenantId,
     principal: Option<ResolvedPrincipal<'_>>,
     object: Object,
     permission: Permission,
@@ -85,11 +102,14 @@ pub(super) async fn permission_allowed(
         .deps
         .app_state
         .permission_actor
-        .ask(CheckPermission {
-            subject: Subject::user(&principal.user_jid),
-            permission,
-            object,
-        })
+        .ask(ForTenant::new(
+            tenant.clone(),
+            CheckPermission {
+                subject: Subject::user(&principal.user_jid),
+                permission,
+                object,
+            },
+        ))
         .await
         .map_err(|error| format!("permission check failed: {error}"))?;
     Ok(response.allowed)
@@ -97,11 +117,13 @@ pub(super) async fn permission_allowed(
 
 pub(super) async fn server_permission_allowed(
     state: &WebSocketState,
+    tenant: &TenantId,
     principal: Option<ResolvedPrincipal<'_>>,
     permission: Permission,
 ) -> Result<bool, String> {
     permission_allowed(
         state,
+        tenant,
         principal,
         Object::new(ObjectType::Server, DEPLOYMENT_SERVER_ID),
         permission,
@@ -111,6 +133,7 @@ pub(super) async fn server_permission_allowed(
 
 pub(crate) async fn managed_channel_permission_allowed(
     state: &WebSocketState,
+    tenant: &TenantId,
     principal: Option<ResolvedPrincipal<'_>>,
     channel_id: &str,
     permission: Permission,
@@ -130,11 +153,12 @@ pub(crate) async fn managed_channel_permission_allowed(
     }
     let policy = server_policy_for_managed_channel(channel_id, &permission);
     if policy == ManagedChannelServerPolicy::DeploymentOwnerOnly {
-        return server_permission_allowed(state, principal, Permission::Owner).await;
+        return server_permission_allowed(state, tenant, principal, Permission::Owner).await;
     }
 
     if permission_allowed(
         state,
+        tenant,
         principal,
         Object::new(ObjectType::Channel, channel_id),
         permission.clone(),
@@ -149,7 +173,7 @@ pub(crate) async fn managed_channel_permission_allowed(
         // schema makes `member` inherit owner/admin, but the SpiceDB schema uses
         // server relations directly for compatibility.
         for server_permission in DEPLOYMENT_MEMBERSHIP_PERMISSIONS {
-            if server_permission_allowed(state, principal, server_permission).await? {
+            if server_permission_allowed(state, tenant, principal, server_permission).await? {
                 return Ok(true);
             }
         }
@@ -188,11 +212,20 @@ pub(crate) async fn managed_channel_permission_allowed(
 /// [`is_community_owner`]: crate::admin::is_community_owner
 pub(super) async fn server_affiliation_for_requester(
     state: &WebSocketState,
+    server_domain: &str,
     principal: Option<ResolvedPrincipal<'_>>,
 ) -> Option<SpaceAffiliation> {
     let principal = principal?;
     let bare_jid = session_bare_jid(state, principal)?;
-    if crate::admin::is_community_owner(&state.deps.app_state, &bare_jid).await {
+    // An owner owns its own tenant's server only.
+    let app_state = &state.deps.app_state;
+    if app_state.tenant_resolver.is_multi_tenant()
+        && app_state.authz_tenant_for_domain(server_domain).ok()
+            != app_state.authz_tenant_for(&bare_jid).ok()
+    {
+        return None;
+    }
+    if crate::admin::is_community_owner(app_state, &bare_jid).await {
         Some(SpaceAffiliation::Owner)
     } else {
         None
@@ -214,10 +247,11 @@ fn session_bare_jid(state: &WebSocketState, principal: ResolvedPrincipal<'_>) ->
 
 pub(super) async fn space_affiliation_for_requester(
     state: &WebSocketState,
+    tenant: &TenantId,
     principal: Option<ResolvedPrincipal<'_>>,
     node: &str,
 ) -> Option<SpaceAffiliation> {
-    if server_permission_allowed(state, principal, Permission::Owner)
+    if server_permission_allowed(state, tenant, principal, Permission::Owner)
         .await
         .unwrap_or(false)
     {
@@ -225,6 +259,7 @@ pub(super) async fn space_affiliation_for_requester(
     }
     if permission_allowed(
         state,
+        tenant,
         principal,
         Object::new(ObjectType::Space, node),
         Permission::Owner,
@@ -236,6 +271,7 @@ pub(super) async fn space_affiliation_for_requester(
     }
     if permission_allowed(
         state,
+        tenant,
         principal,
         Object::new(ObjectType::Space, node),
         Permission::Admin,
@@ -247,6 +283,7 @@ pub(super) async fn space_affiliation_for_requester(
     }
     if permission_allowed(
         state,
+        tenant,
         principal,
         Object::new(ObjectType::Space, node),
         Permission::Member,
@@ -261,13 +298,14 @@ pub(super) async fn space_affiliation_for_requester(
 
 async fn write_tuple_if_absent_status(
     state: &WebSocketState,
+    tenant: &TenantId,
     tuple: Tuple,
 ) -> Result<bool, String> {
     match state
         .deps
         .app_state
         .permission_actor
-        .ask(WriteTuple { tuple })
+        .ask(ForTenant::new(tenant.clone(), WriteTuple { tuple }))
         .await
     {
         Ok(()) => Ok(true),
@@ -280,21 +318,26 @@ async fn write_tuple_if_absent_status(
 
 pub(super) async fn write_tuple_if_absent(
     state: &WebSocketState,
+    tenant: &TenantId,
     tuple: Tuple,
 ) -> Result<(), String> {
-    write_tuple_if_absent_status(state, tuple).await.map(|_| ())
+    write_tuple_if_absent_status(state, tenant, tuple)
+        .await
+        .map(|_| ())
 }
 
 pub(super) async fn spaces_node_mutation_allowed(
     state: &WebSocketState,
+    tenant: &TenantId,
     principal: Option<ResolvedPrincipal<'_>>,
     node: &str,
 ) -> Result<bool, String> {
-    if server_permission_allowed(state, principal, Permission::CreateSpace).await? {
+    if server_permission_allowed(state, tenant, principal, Permission::CreateSpace).await? {
         return Ok(true);
     }
     permission_allowed(
         state,
+        tenant,
         principal,
         Object::new(ObjectType::Space, node),
         Permission::Owner,
@@ -304,6 +347,7 @@ pub(super) async fn spaces_node_mutation_allowed(
 
 pub(super) async fn write_space_owner_tuple(
     state: &WebSocketState,
+    tenant: &TenantId,
     node: &str,
     session: Option<&Session>,
 ) -> Result<(), String> {
@@ -312,6 +356,7 @@ pub(super) async fn write_space_owner_tuple(
     };
     write_tuple_if_absent(
         state,
+        tenant,
         Tuple::new(
             Object::new(ObjectType::Space, node),
             Relation::new("owner"),
@@ -322,29 +367,47 @@ pub(super) async fn write_space_owner_tuple(
 }
 
 /// Seed `Affiliation::Owner` rows on a freshly-created Spaces PubSub node
-/// for the creator and every configured server owner. Failures are logged
-/// but non-fatal — `<create>` still succeeds. The next reconcile pass at
-/// startup repairs any missed seeds.
-pub(super) async fn seed_spaces_node_owners(
+/// for the creator and every owner of the tenant whose Spaces service
+/// `spaces_jid` is. Failures are logged but non-fatal — `<create>` still
+/// succeeds. The next reconcile pass at startup repairs any missed seeds.
+///
+/// The owners and the issuance policy are the Space's tenant's: on a
+/// multi-tenant deployment its manifest owners at its account domain, and
+/// an owner seed names an account of that domain or of a trusted home, so
+/// the creator, an account of that tenant, is seeded and no other tenant's
+/// owner is.
+pub(crate) async fn seed_spaces_node_owners(
     state: &WebSocketState,
     spaces_jid: &BareJid,
     node: &str,
     creator: &BareJid,
 ) {
-    let server_owner_jids = Arc::clone(&state.deps.app_state.server_owner_jids);
-    let mut owners: Vec<BareJid> = server_owner_jids.iter().cloned().collect();
+    let mut owners = state
+        .deps
+        .app_state
+        .tenant_owner_jids(spaces_jid.domain().as_str());
     if !owners.iter().any(|jid| jid == creator) {
         owners.push(creator.clone());
     }
     if owners.is_empty() {
         return;
     }
-    // A privileged seed names an account of this deployment's account
+    // A privileged seed names an account of the Space's tenant's account
     // domain or of a trusted home of the S2S snapshot it runs (ADR-0020
     // D8). An account domain that yields no issuance policy seeds nothing.
+    let Some(account_domain) = state.deps.app_state.resource_account_domain(
+        spaces_jid.domain().as_str(),
+        &state.deps.auth_state.xmpp_domain,
+    ) else {
+        tracing::warn!(
+            kind = "issuance_policy_invalid",
+            "Refused to seed Spaces node owners: no tenant serves the Spaces service"
+        );
+        return;
+    };
     let Some(issuance) = crate::spaces_pubsub_seed::replica_seed_issuance(
         &state.deps.app_state,
-        &state.deps.auth_state.xmpp_domain,
+        account_domain.as_str(),
     ) else {
         tracing::warn!(
             kind = "issuance_policy_invalid",
@@ -371,21 +434,24 @@ pub(super) async fn seed_spaces_node_owners(
 /// that Space; this tuple propagates Space membership into channel access checks.
 pub(super) async fn write_channel_parent_tuple(
     state: &WebSocketState,
+    tenant: &TenantId,
     channel_id: &str,
     space_node: &str,
 ) -> Result<(), String> {
-    write_channel_parent_tuple_if_absent(state, channel_id, space_node)
+    write_channel_parent_tuple_if_absent(state, tenant, channel_id, space_node)
         .await
         .map(|_| ())
 }
 
 pub(super) async fn write_channel_parent_tuple_if_absent(
     state: &WebSocketState,
+    tenant: &TenantId,
     channel_id: &str,
     space_node: &str,
 ) -> Result<bool, String> {
     write_tuple_if_absent_status(
         state,
+        tenant,
         Tuple::new(
             Object::new(ObjectType::Channel, channel_id),
             Relation::new("parent"),
@@ -398,16 +464,20 @@ pub(super) async fn write_channel_parent_tuple_if_absent(
 /// The Space nodes the channel's parent relationships name.
 pub(super) async fn channel_parent_spaces(
     state: &WebSocketState,
+    tenant: &TenantId,
     channel_id: &str,
 ) -> Result<Vec<String>, String> {
     state
         .deps
         .app_state
         .permission_actor
-        .ask(crate::permissions::ListSubjects {
-            object: Object::new(ObjectType::Channel, channel_id),
-            relation: Relation::new("parent"),
-        })
+        .ask(ForTenant::new(
+            tenant.clone(),
+            ListSubjects {
+                object: Object::new(ObjectType::Channel, channel_id),
+                relation: Relation::new("parent"),
+            },
+        ))
         .await
         .map(|parents| {
             parents
@@ -421,6 +491,7 @@ pub(super) async fn channel_parent_spaces(
 
 pub(super) async fn delete_channel_parent_tuple(
     state: &WebSocketState,
+    tenant: &TenantId,
     channel_id: &str,
     space_node: &str,
 ) -> Result<bool, String> {
@@ -433,7 +504,7 @@ pub(super) async fn delete_channel_parent_tuple(
         .deps
         .app_state
         .permission_actor
-        .ask(DeleteTuple { tuple })
+        .ask(ForTenant::new(tenant.clone(), DeleteTuple { tuple }))
         .await
     {
         Ok(()) => Ok(true),
@@ -503,6 +574,7 @@ async fn muc_owner_authorized(
     let honoured =
         crate::server::routes::websocket::handlers::presence::honoured_legacy_affiliation(
             state,
+            room_jid,
             &account,
             evidence,
             Some(snapshot.room.affiliation(&account)),

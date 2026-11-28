@@ -27,6 +27,18 @@ fn service_domains_use_authoritative_muc_and_spaces_and_derive_the_rest() {
     assert_eq!(domains.community, "community.waddle.social");
 }
 
+/// The tenant of the fixture's MUC service, whose store decides its
+/// channels.
+fn muc_tenant(
+    state: &crate::server::routes::websocket::WebSocketState,
+) -> waddle_broker_core::identity::TenantId {
+    state
+        .deps
+        .app_state
+        .authz_tenant_for_domain(state.deps.service_domains.muc.as_str())
+        .expect("the fixture's MUC service has a tenant")
+}
+
 #[tokio::test]
 async fn extension_route_channel_permission_allows_bootstrap_chat_member() {
     let state = create_test_websocket_state().await;
@@ -35,6 +47,7 @@ async fn extension_route_channel_permission_allows_bootstrap_chat_member() {
     assert!(
         !managed_channel_permission_allowed(
             state.as_ref(),
+            &muc_tenant(state.as_ref()),
             Some(resolved(&session)),
             "chat",
             Permission::View,
@@ -76,6 +89,7 @@ async fn extension_route_channel_permission_allows_bootstrap_chat_member() {
     assert!(
         managed_channel_permission_allowed(
             state.as_ref(),
+            &muc_tenant(state.as_ref()),
             Some(resolved(&session)),
             "chat",
             Permission::View,
@@ -87,6 +101,7 @@ async fn extension_route_channel_permission_allows_bootstrap_chat_member() {
     assert!(
         managed_channel_permission_allowed(
             state.as_ref(),
+            &muc_tenant(state.as_ref()),
             Some(resolved(&session)),
             "announcements",
             Permission::View,
@@ -98,6 +113,7 @@ async fn extension_route_channel_permission_allows_bootstrap_chat_member() {
     assert!(
         managed_channel_permission_allowed(
             state.as_ref(),
+            &muc_tenant(state.as_ref()),
             Some(resolved(&owner_session)),
             "chat",
             Permission::View,
@@ -109,6 +125,7 @@ async fn extension_route_channel_permission_allows_bootstrap_chat_member() {
     assert!(
         managed_channel_permission_allowed(
             state.as_ref(),
+            &muc_tenant(state.as_ref()),
             Some(resolved(&owner_session)),
             "announcements",
             Permission::SendMessage,
@@ -120,6 +137,7 @@ async fn extension_route_channel_permission_allows_bootstrap_chat_member() {
     assert!(
         !managed_channel_permission_allowed(
             state.as_ref(),
+            &muc_tenant(state.as_ref()),
             Some(resolved(&session)),
             "announcements",
             Permission::SendMessage,
@@ -144,6 +162,7 @@ async fn extension_route_channel_permission_allows_bootstrap_chat_member() {
     assert!(
         !managed_channel_permission_allowed(
             state.as_ref(),
+            &muc_tenant(state.as_ref()),
             Some(resolved(&session)),
             "announcements",
             Permission::SendMessage,
@@ -155,6 +174,7 @@ async fn extension_route_channel_permission_allows_bootstrap_chat_member() {
     assert!(
         !managed_channel_permission_allowed(
             state.as_ref(),
+            &muc_tenant(state.as_ref()),
             Some(resolved(&session)),
             "random",
             Permission::View,

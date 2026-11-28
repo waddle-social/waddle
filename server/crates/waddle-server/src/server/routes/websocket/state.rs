@@ -1536,6 +1536,22 @@ impl WebSocketState {
             None => address.domain().as_str() == local,
         }
     }
+
+    /// Whether `account` is an account of the tenant that serves
+    /// `resource` (a room, a Spaces service): a local principal of
+    /// decisions about it. On a multi-tenant deployment only the accounts
+    /// of the resource's own tenant are; the account of another tenant is
+    /// a remote principal there. A single-tenant deployment decides as
+    /// [`Self::serves`].
+    pub(crate) fn resource_serves(&self, resource: &jid::BareJid, account: &jid::BareJid) -> bool {
+        if !self.deps.app_state.tenant_resolver.is_multi_tenant() {
+            return self.serves(account);
+        }
+        self.deps
+            .app_state
+            .resource_account_domain(resource.domain().as_str(), "")
+            .is_some_and(|domain| account.domain().as_str() == domain.as_str())
+    }
 }
 
 pub struct WebSocketDeps {

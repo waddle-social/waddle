@@ -607,6 +607,31 @@ impl TenantHostResolver {
         tenants
     }
 
+    /// The tenant whose authorization store decides about resources at
+    /// `domain`: the active tenant whose account domain or service domain
+    /// (`muc`, `spaces`, `upload`, `extensions`, `push`, `community`) it is.
+    /// A single-tenant resolver has one store, its fallback tenant's, which
+    /// decides every resource. `None` on a multi-tenant resolver for a
+    /// domain no active tenant serves: such a resource is decided nowhere.
+    pub fn tenant_for_resource_domain(&self, domain: &str) -> Option<ResolvedTenant> {
+        if !self.multi_tenant {
+            return Some(self.fallback.clone());
+        }
+        self.co_hosted_tenants().into_iter().find(|tenant| {
+            let services = tenant.service_domains();
+            tenant.xmpp_domain.as_str() == domain
+                || [
+                    services.muc.as_str(),
+                    services.spaces.as_str(),
+                    services.upload.as_str(),
+                    services.extensions.as_str(),
+                    services.push.as_str(),
+                    services.community.as_str(),
+                ]
+                .contains(&domain)
+        })
+    }
+
     /// The active tenant whose accounts live at `domain`, on a multi-tenant
     /// server.
     pub fn co_hosted_tenant_for_domain(&self, domain: &str) -> Option<ResolvedTenant> {

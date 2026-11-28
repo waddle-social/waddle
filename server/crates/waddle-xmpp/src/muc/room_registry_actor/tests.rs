@@ -1290,6 +1290,7 @@ impl StaticMembershipSource {
 impl DurableMembershipSource for StaticMembershipSource {
     fn list_durable_member_jids(
         &self,
+        _room_jid: &jid::BareJid,
         waddle_id: &str,
         channel_id: &str,
     ) -> DurableMembershipFuture<'_> {

@@ -574,7 +574,7 @@ pub(super) async fn dispatch_to_room(
     //    `managed_room_forbidden` without an async permission call.
     let managed_room_forbidden =
         if parse_managed_room_jid(&room_jid).as_deref() == Some("announcements") {
-            !session_is_server_owner(state, deps.authenticated_principal).await
+            !session_is_server_owner(state, &room_jid, deps.authenticated_principal).await
         } else {
             false
         };
@@ -1096,26 +1096,34 @@ pub(super) fn normalize_thread_create_source(message: &mut Message) -> Option<St
 }
 
 /// Resolve the managed-room owner override against the deployment
-/// permission actor. Mirrors the legacy
+/// permission actor: whether the session owns the deployment of the room's
+/// tenant, read from that tenant's store. Mirrors the legacy
 /// `session_is_server_owner` helper that lived on the legacy MUC
 /// bridge — kept here so the room handler chain can stay synchronous
 /// and the async permission-actor call lands in the interpreter.
 async fn session_is_server_owner(
     state: &WebSocketState,
+    room_jid: &jid::BareJid,
     principal: Option<ResolvedPrincipal<'_>>,
 ) -> bool {
     let Some(principal) = principal else {
+        return false;
+    };
+    let Ok(tenant) = state.deps.app_state.authz_tenant_for(room_jid) else {
         return false;
     };
     state
         .deps
         .app_state
         .permission_actor
-        .ask(CheckPermission {
-            object: Object::new(ObjectType::Server, DEPLOYMENT_SERVER_ID),
-            subject: Subject::user(&principal.user_jid),
-            permission: Permission::Owner,
-        })
+        .ask(crate::permissions::ForTenant::new(
+            tenant,
+            CheckPermission {
+                object: Object::new(ObjectType::Server, DEPLOYMENT_SERVER_ID),
+                subject: Subject::user(&principal.user_jid),
+                permission: Permission::Owner,
+            },
+        ))
         .await
         .is_ok_and(|response| response.allowed)
 }

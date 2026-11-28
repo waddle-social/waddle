@@ -14,7 +14,7 @@ mod tuple;
 
 pub use actor::{
     AttachTenantResolver, CheckPermission, ClearHostGrantWitnesses, DeleteTuple,
-    EnsureAuthzCodecIncarnation, EnsureSchema, ExclusiveRelationSwap, ForTenant,
+    EnsureAuthzCodecIncarnation, EnsureSchema, ExclusiveRelationSwap, ForResource, ForTenant,
     ListHostGrantWitnesses, ListRelations, ListSubjects, LookupResources, LookupSubjects,
     ObserveHostGrantProjection, Permission, PermissionActor, ReadHostGrantWitness,
     RecordAuthzSchemaVersion, ReplaceExclusiveRelation, ReplaceHostGrantWitnesses,
@@ -143,6 +143,25 @@ pub enum PermissionError {
          trusted home"
     )]
     UntrustedPrivilegedSubject,
+
+    /// A permission operation named no tenant on a multi-tenant deployment.
+    /// Every tenant decides in its own store, so an operation that does not
+    /// say whose store decides it is refused rather than decided in one.
+    #[error("the permission operation names no tenant on a multi-tenant deployment")]
+    TenantRequired,
+
+    /// A permission operation named a tenant this deployment does not
+    /// serve, or a resource that belongs to no served tenant.
+    #[error("the permission operation names a tenant this deployment does not serve")]
+    UnknownTenant,
+
+    /// Multi-tenant mode was requested with a backend that keeps one store
+    /// for the whole deployment.
+    #[error(
+        "the '{0}' permission backend keeps one store for the deployment and serves a single \
+         tenant only; a multi-tenant deployment requires OpenFGA or the local backend"
+    )]
+    SingleTenantBackend(&'static str),
 }
 
 impl From<DatabaseError> for PermissionError {

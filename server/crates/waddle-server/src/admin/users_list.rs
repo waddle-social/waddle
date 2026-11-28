@@ -129,7 +129,7 @@ async fn handle(
 
     let page = match run_users_list_query(
         app_state.db_pool.global_actor(),
-        &app_state.server_owner_jids,
+        &app_state.tenant_owner_jids(&xmpp_domain),
         &xmpp_domain,
         &args,
     )

@@ -1153,7 +1153,7 @@ impl Asked<'_> {
     /// room's actor cannot be reached or its configuration read. A room
     /// that cannot say is asked nothing.
     async fn may_ask_subject_change(&self, room: &BareJid) -> Option<bool> {
-        if principal_witness(self.state, &self.account, &self.evidence)
+        if principal_witness(self.state, room, &self.account, &self.evidence)
             .is_some_and(|witness| witness.privilege_honoured())
         {
             return Some(true);
@@ -1490,7 +1490,7 @@ impl LocalRooms for WebSocketLocalRooms {
         // The D1 decision where the effect happens: a domain the snapshot
         // this replica runs does not admit, or a stream below host policy's
         // strength, is refused whatever the room holds for the account.
-        let admitted = principal_witness(&state, &asked.account, &asked.evidence)
+        let admitted = principal_witness(&state, &to.to_bare(), &asked.account, &asked.evidence)
             .is_some_and(|witness| witness.grants_honoured());
         if !admitted {
             return RoomReplies {

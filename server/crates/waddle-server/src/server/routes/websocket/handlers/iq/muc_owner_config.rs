@@ -800,11 +800,18 @@ async fn apply_muc_owner_config_form(
     if host_grant_managed {
         config.members_only = true;
     }
+    // The room's tenant holds the channel's owner and affiliations.
+    let tenant = state
+        .deps
+        .app_state
+        .authz_tenant_for(room_jid)
+        .map_err(|error| format!("no tenant decides the room: {error}"))?;
     if let (Some(channel_id), Some(session), false) =
         (channel_id.as_deref(), session, host_grant_managed)
     {
         write_tuple_if_absent(
             state,
+            &tenant,
             Tuple::new(
                 Object::new(ObjectType::Channel, channel_id),
                 Relation::new("owner"),
@@ -819,6 +826,7 @@ async fn apply_muc_owner_config_form(
             Some(
                 explicit_channel_affiliations_for_jids(
                     &state.deps.app_state,
+                    &tenant,
                     channel_id,
                     occupant_jids,
                 )

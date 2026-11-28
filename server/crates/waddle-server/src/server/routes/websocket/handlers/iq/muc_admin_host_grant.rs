@@ -601,8 +601,8 @@ pub(super) fn privilege_honoured_for_named(
     account: &BareJid,
 ) -> bool {
     // The trusted-home rule is about principals of other servers; what the
-    // room's own checks give an address of this deployment is unchanged.
-    if state.serves(account) {
+    // room's own checks give an account of the room's tenant is unchanged.
+    if state.resource_serves(room_jid, account) {
         return true;
     }
     state
@@ -613,7 +613,7 @@ pub(super) fn privilege_honoured_for_named(
         .iter()
         .all(|evidence| {
             crate::server::routes::websocket::handlers::presence::principal_witness(
-                state, account, evidence,
+                state, room_jid, account, evidence,
             )
             .is_some_and(|witness| witness.privilege_honoured())
         })
@@ -637,7 +637,7 @@ pub(crate) fn seats_honour_privilege(
     room_jid: &BareJid,
     account: &BareJid,
 ) -> bool {
-    if state.serves(account) {
+    if state.resource_serves(room_jid, account) {
         return true;
     }
     state
@@ -649,6 +649,7 @@ pub(crate) fn seats_honour_privilege(
         .all(|evidence| {
             crate::server::routes::websocket::handlers::presence::principal_witness(
                 state,
+                room_jid,
                 account,
                 &crate::permissions::host_grant::PrincipalEvidence::Stream(evidence),
             )
@@ -666,7 +667,7 @@ pub(crate) async fn seats_honour_privilege_anywhere(
     room_jid: &BareJid,
     account: &BareJid,
 ) -> Option<bool> {
-    if state.serves(account) {
+    if state.resource_serves(room_jid, account) {
         return Some(true);
     }
     let seats = crate::s2s::route::SqlSeatStore::new(global.clone())
@@ -676,6 +677,7 @@ pub(crate) async fn seats_honour_privilege_anywhere(
     let recorded = seats.into_iter().all(|seat| {
         crate::server::routes::websocket::handlers::presence::principal_witness(
             state,
+            room_jid,
             account,
             &crate::permissions::host_grant::PrincipalEvidence::Stream(seat.evidence),
         )
@@ -684,18 +686,34 @@ pub(crate) async fn seats_honour_privilege_anywhere(
     Some(recorded && seats_honour_privilege(state, room_jid, account))
 }
 
-/// Whether an owner or admin standing may be written for `account` in a
-/// room no enrolled scope manages (ADR-0020 D8 at issuance): an account of
-/// a served domain, or of a home on the trusted-home list of the S2S
-/// snapshot this replica runs. Fails closed when the issuance policy cannot
-/// be built.
-pub(crate) fn privileged_standing_may_be_issued(state: &WebSocketState, account: &BareJid) -> bool {
+/// Whether an owner or admin standing may be written for `account` on
+/// `resource` (a room no enrolled scope manages, or a Spaces service)
+/// (ADR-0020 D8 at issuance): an account of the resource's tenant, or of a
+/// home on the trusted-home list of the S2S snapshot this replica runs.
+/// The account of another tenant of this deployment is neither. Fails
+/// closed when the issuance policy cannot be built.
+pub(crate) fn privileged_standing_may_be_issued(
+    state: &WebSocketState,
+    resource: &BareJid,
+    account: &BareJid,
+) -> bool {
     // The trusted-home rule is about principals of other servers; what the
-    // room's own checks give an address of this deployment is unchanged.
-    if state.serves(account) {
+    // room's own checks give an account of the resource's tenant is
+    // unchanged.
+    if state.resource_serves(resource, account) {
         return true;
     }
-    let Ok(domain) = waddle_xmpp::identity::CanonicalDomain::parse_canonical(
+    if state
+        .deps
+        .app_state
+        .tenant_resolver
+        .contains_tenant_domain(account.domain().as_str())
+        && state.deps.app_state.tenant_resolver.is_multi_tenant()
+    {
+        return false;
+    }
+    let Some(domain) = state.deps.app_state.resource_account_domain(
+        resource.domain().as_str(),
         state.deps.auth_state.xmpp_domain.as_str(),
     ) else {
         return false;

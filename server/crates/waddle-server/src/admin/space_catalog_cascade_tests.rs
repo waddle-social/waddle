@@ -64,7 +64,7 @@ async fn link(state: &AppState, channel_jid: &BareJid, space: &SpaceRef) {
         })
         .await
         .expect("link");
-    write_channel_parent_tuple(state, "dormant", &space.space_node)
+    write_channel_parent_tuple(state, &state.spaces_jid, "dormant", &space.space_node)
         .await
         .unwrap_or_else(|_| panic!("parent tuple"));
 }

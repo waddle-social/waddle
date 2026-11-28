@@ -326,7 +326,11 @@ pub(super) async fn callback_handler(
         }
     }
 
-    let membership_config = if !tenant.owners.is_empty() {
+    // A tenant's owners are its manifest's on a multi-tenant deployment,
+    // even when it lists none: the configured server owners own the
+    // deployment of a single tenant only.
+    let membership_config = if !tenant.owners.is_empty() || state.tenant_resolver.is_multi_tenant()
+    {
         BootstrapMembershipConfig::with_owners(tenant.owners.clone())
             .serving(tenant.xmpp_domain.as_str())
     } else {

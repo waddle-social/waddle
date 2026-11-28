@@ -95,10 +95,11 @@ pub(crate) async fn bootstrap_fresh_xmpp_topology(
     )
     .await?;
 
+    // The owners of the tenant whose Spaces service this is.
     seed_spaces_admin_affiliations(
         &pubsub_storage,
         &spaces_jid,
-        &state.server_owner_jids,
+        &state.tenant_owner_jids(spaces_jid.domain().as_str()),
         seed_policy,
     )
     .await;
@@ -229,7 +230,7 @@ async fn seed_initial_xmpp_topology(
     // Server owners get Owner affiliation on the community nodes so
     // the existing publisher gates accept their publishes. Mirrors
     // the spaces seed below but scoped to the community service.
-    for owner in state.server_owner_jids.iter() {
+    for owner in &state.tenant_owner_jids(community_jid.domain().as_str()) {
         crate::spaces_pubsub_seed::seed_owner_on_all_nodes(
             pubsub_storage,
             &community_jid,
@@ -356,7 +357,7 @@ async fn seed_initial_xmpp_topology(
                 .map_err(|error| {
                     anyhow::anyhow!("failed to publish {} bookmark: {error}", channel.name)
                 })?;
-            write_channel_parent_tuple(state, channel.id, "general").await?;
+            write_channel_parent_tuple(state, spaces_jid, channel.id, "general").await?;
         }
     }
 
@@ -368,17 +369,30 @@ async fn seed_initial_xmpp_topology(
     Ok(())
 }
 
+/// Place the channel in the Space `space_node` of the Spaces service
+/// `spaces_jid`, in the store of that service's tenant.
 async fn write_channel_parent_tuple(
     state: &Arc<AppState>,
+    spaces_jid: &BareJid,
     channel_id: &str,
     space_node: &str,
 ) -> Result<()> {
+    let tenant = state
+        .authz_tenant_for(spaces_jid)
+        .map_err(|error| anyhow::anyhow!("no tenant decides {spaces_jid}: {error}"))?;
     let tuple = Tuple::new(
         Object::new(ObjectType::Channel, channel_id),
         Relation::new("parent"),
         Subject::userset(SubjectType::Space, space_node, ""),
     );
-    match state.permission_actor.ask(WriteTuple { tuple }).await {
+    match state
+        .permission_actor
+        .ask(crate::permissions::ForTenant::new(
+            tenant,
+            WriteTuple { tuple },
+        ))
+        .await
+    {
         Ok(())
         | Err(kameo::error::SendError::HandlerError(PermissionError::TupleAlreadyExists)) => Ok(()),
         Err(error) => Err(anyhow::anyhow!(

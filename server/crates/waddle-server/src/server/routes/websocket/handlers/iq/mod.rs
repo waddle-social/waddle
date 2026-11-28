@@ -184,6 +184,8 @@ use muc_owner_moderation::handle_muc_owner_and_moderation_iq;
 use muc_self_ping::handle_muc_self_ping_iq;
 use pep_addressing::is_pep_self_or_to;
 pub(crate) use permissions::managed_channel_permission_allowed;
+#[cfg(feature = "test-support")]
+pub(crate) use permissions::seed_spaces_node_owners;
 use permissions::{
     build_muc_owner_config_response, build_xmpp_error_response, room_action_authorized,
     server_affiliation_for_requester, space_affiliation_for_requester,

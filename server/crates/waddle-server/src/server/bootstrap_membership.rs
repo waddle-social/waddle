@@ -6,8 +6,8 @@ use waddle_xmpp::identity::{parse_localpart, IdentityError};
 use crate::db::actor::{DbActor, DbQuery};
 use crate::db::{row_value, ValueExt};
 use crate::permissions::{
-    AuthzIdError, AuthzUserJid, CheckPermission, ForTenant, Object, ObjectType, Permission,
-    PermissionActor, PermissionError, Relation, Subject, Tuple, WriteTuple,
+    AuthzIdError, AuthzUserJid, CheckPermission, ForResource, ForTenant, Object, ObjectType,
+    Permission, PermissionActor, PermissionError, Relation, Subject, Tuple, WriteTuple,
 };
 use waddle_broker_core::identity::TenantId;
 
@@ -188,6 +188,9 @@ pub async fn provision_user_membership_for_tenant(
     Ok(())
 }
 
+/// [`provision_user_membership_for_tenant`] in the store of the tenant
+/// whose accounts live at `user_jid`'s domain: an account's deployment
+/// membership is its own tenant's.
 pub async fn provision_user_membership(
     permission_actor: &ActorRef<PermissionActor>,
     config: &BootstrapMembershipConfig,
@@ -255,15 +258,19 @@ pub async fn reconcile_user_membership(
         return provision_user_membership(permission_actor, config, user_jid, xmpp_localpart).await;
     }
 
+    let home = account_home(user_jid)?;
     let subject = Subject::user(user_jid);
     let object = Object::new(ObjectType::Server, config.server_id.as_str());
     for permission in [Permission::Owner, Permission::Admin, Permission::Member] {
         let response = permission_actor
-            .ask(CheckPermission {
-                subject: subject.clone(),
-                permission,
-                object: object.clone(),
-            })
+            .ask(ForResource::new(
+                home.clone(),
+                CheckPermission {
+                    subject: subject.clone(),
+                    permission,
+                    object: object.clone(),
+                },
+            ))
             .await
             .map_err(|err| format!("failed checking membership: {err}"))?;
         if response.allowed {
@@ -293,6 +300,17 @@ fn map_write_tuple_result<M>(
     }
 }
 
+/// The account domain of `user_jid`, as the address of the tenant whose
+/// accounts live there.
+fn account_home(user_jid: &str) -> Result<jid::BareJid, String> {
+    let account = AuthzUserJid::parse_exact(user_jid)
+        .map_err(|error| format!("invalid membership subject: {error}"))?;
+    jid::BareJid::new(account.jid().domain().as_str())
+        .map_err(|error| format!("invalid account domain: {error}"))
+}
+
+/// Write `tuple` in `tenant_id`'s store, or, without one, in the store of
+/// the tenant whose accounts live at the subject's domain.
 async fn write_tuple_if_absent_for_tenant(
     permission_actor: &ActorRef<PermissionActor>,
     tenant_id: Option<&TenantId>,
@@ -304,7 +322,14 @@ async fn write_tuple_if_absent_for_tenant(
                 .ask(ForTenant::new(tenant_id.clone(), WriteTuple { tuple }))
                 .await,
         ),
-        None => map_write_tuple_result(permission_actor.ask(WriteTuple { tuple }).await),
+        None => {
+            let home = account_home(&tuple.subject.id)?;
+            map_write_tuple_result(
+                permission_actor
+                    .ask(ForResource::new(home, WriteTuple { tuple }))
+                    .await,
+            )
+        }
     }
 }
 
@@ -337,8 +362,16 @@ pub async fn reconcile_existing_accounts(
                 continue;
             }
         };
-        reconcile_user_membership(permission_actor, config, subject.jid().as_str(), &localpart)
-            .await?;
+        // An account's membership is its own tenant's; an account of a
+        // tenant this deployment no longer serves is skipped, and the
+        // remaining accounts are still reconciled.
+        if let Err(error) =
+            reconcile_user_membership(permission_actor, config, subject.jid().as_str(), &localpart)
+                .await
+        {
+            skipped += 1;
+            warn!(error = %error, "Skipping bootstrap membership for an account");
+        }
     }
 
     let native_users = db_actor
@@ -364,8 +397,16 @@ pub async fn reconcile_existing_accounts(
                 continue;
             }
         };
-        reconcile_user_membership(permission_actor, config, subject.jid().as_str(), &username)
-            .await?;
+        // An account's membership is its own tenant's; an account of a
+        // tenant this deployment no longer serves is skipped, and the
+        // remaining accounts are still reconciled.
+        if let Err(error) =
+            reconcile_user_membership(permission_actor, config, subject.jid().as_str(), &username)
+                .await
+        {
+            skipped += 1;
+            warn!(error = %error, "Skipping bootstrap membership for an account");
+        }
     }
 
     info!(

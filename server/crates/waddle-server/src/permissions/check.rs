@@ -13,6 +13,7 @@ use std::collections::HashSet;
 use std::sync::Arc;
 use tokio::sync::Mutex;
 use tracing::{debug, instrument};
+use waddle_broker_core::identity::TenantId;
 
 use super::schema::{ComputedPermission, PermissionSchema};
 use super::tuple::{Object, ObjectType, Subject, SubjectType, TupleStore};
@@ -70,7 +71,8 @@ impl CheckResponse {
     }
 }
 
-/// Permission checker with schema and optional caching
+/// Permission checker of one tenant's tuples, with schema and optional
+/// caching.
 pub struct PermissionChecker {
     tuple_store: TupleStore,
     schema: PermissionSchema,
@@ -78,10 +80,10 @@ pub struct PermissionChecker {
 }
 
 impl PermissionChecker {
-    /// Create a new permission checker
-    pub fn new(actor: ActorRef<DbActor>, schema: PermissionSchema) -> Self {
+    /// Create a permission checker over `tenant`'s tuples.
+    pub fn new(actor: ActorRef<DbActor>, schema: PermissionSchema, tenant: TenantId) -> Self {
         Self {
-            tuple_store: TupleStore::new(actor),
+            tuple_store: TupleStore::new(actor, tenant),
             schema,
             cache: Arc::new(Mutex::new(LruCache::new(
                 std::num::NonZeroUsize::new(DEFAULT_CACHE_SIZE).unwrap(),

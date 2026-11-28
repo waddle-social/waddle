@@ -103,14 +103,20 @@ fn host_grant_store_unavailable() -> Box<waddle_xmpp::commands::CommandResult> {
     ))
 }
 
-/// `true` iff `jid` is the community owner of this deployment.
+/// `true` iff `jid` is a community owner of its own tenant.
 ///
-/// Returns `true` if either:
+/// Every tenant has its own owners, so the decision is the tenant's whose
+/// accounts live at `jid`'s domain. Returns `true` if either:
 ///
-/// - `jid` is in the configured [`AppState::server_owner_jids`] bootstrap
-///   set, OR
+/// - `jid` is one of that tenant's owners ([`AppState::tenant_owner_jids`]:
+///   its manifest `owners` on a multi-tenant deployment, the configured
+///   [`AppState::server_owner_jids`] bootstrap set on a single-tenant one),
+///   OR
 /// - `jid` holds an [`Affiliation::Owner`] row on any PubSub node under
-///   [`AppState::spaces_jid`].
+///   that tenant's Spaces service.
+///
+/// An address that is no account of a tenant this deployment serves owns
+/// nothing.
 ///
 /// On a storage error from the dynamic lookup, returns `false` (closed by
 /// default) and logs at `warn!`. We never grant admin access because of an
@@ -120,15 +126,18 @@ fn host_grant_store_unavailable() -> Box<waddle_xmpp::commands::CommandResult> {
 /// commands MUST call this (or `caller_or_forbidden` in the per-handler
 /// modules, which wraps it) before performing any work.
 pub async fn is_community_owner(state: &AppState, jid: &BareJid) -> bool {
-    if is_owner_in(&state.server_owner_jids, jid) {
+    let Some(spaces_jid) = tenant_spaces_jid(state, jid) else {
+        return false;
+    };
+    if is_owner_in(&state.tenant_owner_jids(jid.domain().as_str()), jid) {
         return true;
     }
-    match dynamic_owner_signal(state, jid).await {
+    match dynamic_owner_signal(state, &spaces_jid, jid).await {
         Ok(is_owner) => is_owner,
         Err(error) => {
             warn!(
                 jid = %jid,
-                spaces_jid = %state.spaces_jid,
+                spaces_jid = %spaces_jid,
                 error = %error,
                 "dynamic community-owner lookup failed; denying admin access",
             );
@@ -144,19 +153,33 @@ pub fn is_owner_in(owners: &[BareJid], jid: &BareJid) -> bool {
     owners.iter().any(|owner| owner == jid)
 }
 
+/// The Spaces service of the tenant whose accounts live at `account`'s
+/// domain: [`AppState::spaces_jid`] on a single-tenant deployment, the
+/// tenant's own on a multi-tenant one. `None` for an address that is no
+/// account of a served tenant.
+fn tenant_spaces_jid(state: &AppState, account: &BareJid) -> Option<BareJid> {
+    if !state.tenant_resolver.is_multi_tenant() {
+        return Some(state.spaces_jid.clone());
+    }
+    let domain = account.domain().as_str();
+    let tenant = state.tenant_resolver.tenant_for_resource_domain(domain)?;
+    (tenant.xmpp_domain.as_str() == domain).then_some(tenant.spaces_jid)
+}
+
 /// Query the dynamic community-owner signal: does `jid` hold an explicit
-/// [`Affiliation::Owner`] row on any PubSub node under
-/// [`AppState::spaces_jid`]?
+/// [`Affiliation::Owner`] row on any PubSub node under `spaces_jid`, its
+/// tenant's Spaces service?
 ///
 /// Returns `Err` only when the underlying storage call fails. A successful
 /// "no Owner row found" returns `Ok(false)`.
 async fn dynamic_owner_signal(
     state: &AppState,
+    spaces_jid: &BareJid,
     jid: &BareJid,
 ) -> Result<bool, waddle_xmpp::XmppError> {
     let rows = state
         .pubsub_storage
-        .list_entity_affiliations(&state.spaces_jid, jid)
+        .list_entity_affiliations(spaces_jid, jid)
         .await?;
     Ok(rows
         .iter()

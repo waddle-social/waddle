@@ -19,7 +19,7 @@ use crate::permissions::host_grant::{
     Enrollment, HostGrantAction, HostGrantGate, RoomBinding, RoomGate,
 };
 use crate::permissions::{
-    ListSubjects, Object, ObjectType, PermissionActor, Relation, Subject, SubjectType,
+    ForResource, ListSubjects, Object, ObjectType, PermissionActor, Relation, Subject, SubjectType,
 };
 
 /// Membership-granting relations, mirroring
@@ -66,12 +66,22 @@ impl PermissionDurableMembershipSource {
         self
     }
 
-    async fn subjects(&self, object: Object, relation: &str) -> Result<Vec<Subject>, XmppError> {
+    /// The subjects holding `relation` on `object`, read from the store of
+    /// the tenant that serves `room_jid`.
+    async fn subjects(
+        &self,
+        room_jid: &BareJid,
+        object: Object,
+        relation: &str,
+    ) -> Result<Vec<Subject>, XmppError> {
         self.permission_actor
-            .ask(ListSubjects {
-                object,
-                relation: Relation::new(relation),
-            })
+            .ask(ForResource::new(
+                room_jid.clone(),
+                ListSubjects {
+                    object,
+                    relation: Relation::new(relation),
+                },
+            ))
             .reply_timeout(MEMBERSHIP_LOOKUP_REPLY_TIMEOUT)
             .await
             .map_err(|error| {
@@ -111,9 +121,11 @@ impl DurableMembershipSource for PermissionDurableMembershipSource {
 
     fn list_durable_member_jids(
         &self,
+        room_jid: &BareJid,
         waddle_id: &str,
         channel_id: &str,
     ) -> DurableMembershipFuture<'_> {
+        let room_jid = room_jid.clone();
         let waddle_id = waddle_id.to_string();
         let channel_id = channel_id.to_string();
         Box::pin(async move {
@@ -147,13 +159,17 @@ impl DurableMembershipSource for PermissionDurableMembershipSource {
                 Object::new(ObjectType::Channel, channel_id.clone()),
                 Object::new(ObjectType::Space, waddle_id),
             ];
+            let room = &room_jid;
             let member_queries = scopes.iter().flat_map(|scope| {
                 MEMBER_RELATIONS
                     .into_iter()
-                    .map(move |relation| self.subjects(scope.clone(), relation))
+                    .map(move |relation| self.subjects(room, scope.clone(), relation))
             });
-            let outcast_query =
-                self.subjects(Object::new(ObjectType::Channel, channel_id), "outcast");
+            let outcast_query = self.subjects(
+                room,
+                Object::new(ObjectType::Channel, channel_id),
+                "outcast",
+            );
             let (member_results, outcast_subjects) =
                 futures::try_join!(futures::future::try_join_all(member_queries), outcast_query,)?;
             let mut members: Vec<BareJid> = member_results

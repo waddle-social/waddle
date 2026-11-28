@@ -36,8 +36,15 @@ pub(super) async fn handle_pubsub_admin_request(
                 return vec![build_pubsub_error(iq, PubSubError::Forbidden)];
             }
             if target_jid.to_string() == spaces_domain {
+                // The Spaces service's tenant decides who creates a Space
+                // there and holds its owner.
+                let Ok(tenant) = super::permissions::service_authz_tenant(state, spaces_domain)
+                else {
+                    return vec![build_pubsub_error(iq, PubSubError::Forbidden)];
+                };
                 if server_permission_allowed(
                     state,
+                    &tenant,
                     authenticated_session.map(ResolvedPrincipal::from_authenticated_session),
                     Permission::CreateSpace,
                 )
@@ -73,8 +80,13 @@ pub(super) async fn handle_pubsub_admin_request(
                                 warn!(node = %node, error = %error, "Failed to configure Spaces node");
                                 return vec![build_pubsub_error(iq, PubSubError::Forbidden)];
                             }
-                            if let Err(error) =
-                                write_space_owner_tuple(state, &node, authenticated_session).await
+                            if let Err(error) = write_space_owner_tuple(
+                                state,
+                                &tenant,
+                                &node,
+                                authenticated_session,
+                            )
+                            .await
                             {
                                 warn!(node = %node, error = %error, "Failed to persist Space owner tuple");
                                 return vec![build_pubsub_error(iq, PubSubError::Forbidden)];
@@ -753,7 +765,7 @@ pub(super) async fn handle_pubsub_admin_request(
                 && changes.iter().any(|(entity, affiliation)| {
                     space_affiliation_is_privileged(*affiliation)
                         && !super::muc_admin_host_grant::privileged_standing_may_be_issued(
-                            state, entity,
+                            state, target_jid, entity,
                         )
                 })
             {

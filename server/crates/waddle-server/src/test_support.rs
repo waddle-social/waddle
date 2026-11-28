@@ -592,24 +592,78 @@ pub fn seed_active_dm_call(
 /// Panics if the relationship cannot be written.
 #[cfg(feature = "test-support")]
 pub async fn make_deployment_owner(state: &WebSocketState, localpart: &str) {
-    use crate::permissions::{Object, ObjectType, Relation, Subject, Tuple, WriteTuple};
-    let account = [localpart, "@", state.deps.auth_state.xmpp_domain.as_str()].concat();
+    use crate::permissions::{ForTenant, Object, ObjectType, Relation, Subject, Tuple, WriteTuple};
+    let domain = state.deps.auth_state.xmpp_domain.as_str();
+    let account = [localpart, "@", domain].concat();
+    let tenant = state
+        .deps
+        .app_state
+        .authz_tenant_for_domain(domain)
+        .expect("a tenant serves the fixture's account domain");
     state
         .deps
         .app_state
         .permission_actor
-        .ask(WriteTuple {
-            tuple: Tuple::new(
-                Object::new(
-                    ObjectType::Server,
-                    crate::server::bootstrap_membership::DEPLOYMENT_SERVER_ID,
+        .ask(ForTenant::new(
+            tenant,
+            WriteTuple {
+                tuple: Tuple::new(
+                    Object::new(
+                        ObjectType::Server,
+                        crate::server::bootstrap_membership::DEPLOYMENT_SERVER_ID,
+                    ),
+                    Relation::new("owner"),
+                    Subject::user(&account),
                 ),
-                Relation::new("owner"),
-                Subject::user(&account),
-            ),
-        })
+            },
+        ))
         .await
         .expect("deployment owner relationship");
+}
+
+/// The affiliation a join of `account`, a session of this server with no
+/// stream, enters the managed channel `channel_id` of the room `room_jid`
+/// with, as the join admission decides it without repairing the
+/// permission graph: `Ok(None)` when it holds none, `Err` when the decision
+/// fails closed.
+///
+/// # Errors
+/// Returns `Err(())` when the decision cannot be made.
+#[cfg(feature = "test-support")]
+pub async fn managed_channel_join_affiliation(
+    state: &WebSocketState,
+    room_jid: &jid::BareJid,
+    channel_id: &str,
+    account: &jid::BareJid,
+    members_only: bool,
+) -> Result<Option<waddle_xmpp::Affiliation>, ()> {
+    crate::server::routes::websocket::handlers::presence::resolve_managed_channel_admission(
+        state,
+        account,
+        &crate::permissions::host_grant::PrincipalEvidence::NoStream,
+        room_jid,
+        channel_id,
+        members_only,
+        false,
+    )
+    .await
+    .map(|(decision, _)| decision.affiliation)
+}
+
+/// Seed the owners of a Space node `creator` just created on the Spaces
+/// service `spaces_jid`, as a `<create/>` of it does: the owners of the
+/// service's tenant and the creator, under that tenant's issuance policy.
+#[cfg(feature = "test-support")]
+pub async fn seed_created_space_owners(
+    state: &WebSocketState,
+    spaces_jid: &jid::BareJid,
+    node: &str,
+    creator: &jid::BareJid,
+) {
+    crate::server::routes::websocket::handlers::iq::seed_spaces_node_owners(
+        state, spaces_jid, node, creator,
+    )
+    .await;
 }
 
 /// Run the startup reconciliation of local accounts against `state`'s
@@ -685,6 +739,20 @@ pub async fn websocket_state_with_federation(
 pub async fn websocket_state_with_tenants(
     manifests: &[crate::server::tenancy_bootstrap::TenantManifestSpec],
 ) -> Arc<WebSocketState> {
+    websocket_state_with_tenants_deciding_in(manifests, None).await
+}
+
+/// [`websocket_state_with_tenants`] whose permission actor is `permissions`
+/// (one over the in-process OpenFGA server, say) rather than the local
+/// backend over the fixture's database, when one is given.
+///
+/// # Panics
+/// Panics if a manifest is invalid or the fixture cannot be built.
+pub async fn websocket_state_with_tenants_deciding_in(
+    manifests: &[crate::server::tenancy_bootstrap::TenantManifestSpec],
+    permissions: Option<crate::permissions::PermissionActor>,
+) -> Arc<WebSocketState> {
+    use kameo::actor::Spawn;
     use std::str::FromStr;
     let db_pool = Arc::new(
         DatabasePool::try_new(crate::db::DatabaseConfig::default(), crate::db::PoolConfig)
@@ -692,6 +760,9 @@ pub async fn websocket_state_with_tenants(
             .expect("db pool"),
     );
     let mut app_state = crate::server::AppState::new(Arc::clone(&db_pool));
+    if let Some(permissions) = permissions {
+        app_state.permission_actor = crate::permissions::PermissionActor::spawn(permissions);
+    }
     let fallback = crate::server::tenant_routing::ResolvedTenant::from_static_defaults(
         waddle_broker_core::identity::TenantId::parse("example.com").expect("tenant id"),
         "http://example.com",
@@ -706,6 +777,15 @@ pub async fn websocket_state_with_tenants(
         crate::server::tenant_routing::TenantHostResolver::multi_tenant(fallback, manifests)
             .expect("tenant manifests"),
     );
+    // As startup does, the permission actor decides in multi-tenant mode
+    // under the same resolver: every operation names its tenant.
+    app_state
+        .permission_actor
+        .ask(crate::permissions::AttachTenantResolver(Arc::clone(
+            &app_state.tenant_resolver,
+        )))
+        .await
+        .expect("attach the tenant resolver to the permission actor");
     create_test_websocket_state_with_ingress_factory(
         empty_extension_manager().await,
         TestStateOverrides {

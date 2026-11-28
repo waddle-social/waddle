@@ -107,6 +107,15 @@ async fn backfill_missing_space_bookmarks(
     max_items: Option<u32>,
     item_ids: &[String],
 ) -> Option<Vec<waddle_xmpp::pubsub::StoredItem>> {
+    // The Spaces service's tenant holds the channels' parents.
+    let tenant = match super::permissions::service_authz_tenant(state, spaces_jid.domain().as_str())
+    {
+        Ok(tenant) => tenant,
+        Err(error) => {
+            warn!(node, error = %error, "No tenant decides the Spaces bookmark backfill");
+            return None;
+        }
+    };
     let space_node = SpaceNode::from(node);
     let links = match state
         .deps
@@ -170,7 +179,7 @@ async fn backfill_missing_space_bookmarks(
         // whose parent is another Space keeps it, and the link that
         // disagrees with it moves nothing; only a placement by an account
         // with authority over the channel does.
-        match channel_parent_spaces(state, &channel_id).await {
+        match channel_parent_spaces(state, &tenant, &channel_id).await {
             Ok(parents) if parents.iter().all(|parent| parent == node) => {}
             Ok(_) => continue,
             Err(error) => {
@@ -239,7 +248,9 @@ async fn backfill_missing_space_bookmarks(
                 continue;
             }
         };
-        if let Err(error) = write_channel_parent_tuple_if_absent(state, &channel_id, node).await {
+        if let Err(error) =
+            write_channel_parent_tuple_if_absent(state, &tenant, &channel_id, node).await
+        {
             let _ = state
                 .deps
                 .protocol

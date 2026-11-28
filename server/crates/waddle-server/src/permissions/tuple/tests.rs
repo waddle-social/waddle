@@ -2,6 +2,7 @@ use std::sync::Arc;
 
 use kameo::actor::Spawn;
 use uuid::Uuid;
+use waddle_broker_core::identity::TenantId;
 
 use super::{Object, ObjectType, Relation, Subject, SubjectType, Tuple, TupleStore};
 use crate::db::Database;
@@ -84,7 +85,7 @@ async fn test_tuple_store_write_and_exists() {
     runner.run(&db).await.unwrap();
 
     let actor = crate::db::actor::DbActor::spawn(crate::db::actor::DbActor::new((*db).clone()));
-    let store = TupleStore::new(actor);
+    let store = TupleStore::new(actor, TenantId::parse("example.com").expect("tenant"));
 
     let object = Object::new(ObjectType::Space, "test-space");
     let subject = Subject::user("user-alice");
@@ -108,7 +109,7 @@ async fn test_tuple_store_delete() {
     runner.run(&db).await.unwrap();
 
     let actor = crate::db::actor::DbActor::spawn(crate::db::actor::DbActor::new((*db).clone()));
-    let store = TupleStore::new(actor);
+    let store = TupleStore::new(actor, TenantId::parse("example.com").expect("tenant"));
 
     let object = Object::new(ObjectType::Space, "test-space");
     let subject = Subject::user("user-alice");
@@ -132,7 +133,7 @@ async fn test_tuple_store_list_subjects() {
     runner.run(&db).await.unwrap();
 
     let actor = crate::db::actor::DbActor::spawn(crate::db::actor::DbActor::new((*db).clone()));
-    let store = TupleStore::new(actor);
+    let store = TupleStore::new(actor, TenantId::parse("example.com").expect("tenant"));
 
     let object = Object::new(ObjectType::Space, "test-space");
 
@@ -175,7 +176,7 @@ async fn test_tuple_store_write_and_exists_file_backed() {
     runner.run(&db).await.unwrap();
 
     let actor = crate::db::actor::DbActor::spawn(crate::db::actor::DbActor::new((*db).clone()));
-    let store = TupleStore::new(actor);
+    let store = TupleStore::new(actor, TenantId::parse("example.com").expect("tenant"));
     let object = Object::new(ObjectType::Space, "test-space");
     let subject = Subject::user("user-alice");
     let tuple = Tuple::new(object.clone(), Relation::new("owner"), subject.clone());

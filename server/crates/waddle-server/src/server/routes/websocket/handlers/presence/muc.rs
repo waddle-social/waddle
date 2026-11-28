@@ -40,7 +40,11 @@ pub use access::{
 };
 pub(crate) use access::{honoured_legacy_affiliation, principal_witness};
 
-use access::{resolve_managed_channel_admission, server_permission_allowed};
+#[cfg(feature = "test-support")]
+pub(crate) use access::resolve_managed_channel_admission;
+#[cfg(not(feature = "test-support"))]
+use access::resolve_managed_channel_admission;
+use access::server_permission_allowed;
 use waddle_xmpp::muc::room_actor::GetSnapshot;
 use waddle_xmpp::muc::RoomRegistry;
 use xml::{

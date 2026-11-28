@@ -1747,7 +1747,11 @@ impl LocalSpaces for WebSocketLocalSpaces {
         // The D1 decision where the effect happens: a domain the snapshot
         // this replica runs does not admit, or a stream below host policy's
         // strength, is refused whatever a Space holds for the account.
-        let Some(witness) = principal_witness(&state, &account, &evidence)
+        let service = iq
+            .to()
+            .map(jid::Jid::to_bare)
+            .unwrap_or_else(|| state.deps.app_state.spaces_jid.clone());
+        let Some(witness) = principal_witness(&state, &service, &account, &evidence)
             .filter(PrincipalWitness::grants_honoured)
         else {
             telemetry::not_admitted();
@@ -2158,8 +2162,8 @@ async fn subscriber_reads(
     account: &BareJid,
     evidence: &PrincipalEvidence,
 ) -> bool {
-    let Some(witness) =
-        principal_witness(state, account, evidence).filter(PrincipalWitness::grants_honoured)
+    let Some(witness) = principal_witness(state, service, account, evidence)
+        .filter(PrincipalWitness::grants_honoured)
     else {
         return false;
     };

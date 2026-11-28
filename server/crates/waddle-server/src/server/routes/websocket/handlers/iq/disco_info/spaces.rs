@@ -210,7 +210,14 @@ pub(super) async fn handle_spaces_disco_info<'a>(
                 space.created_at = created_at.to_rfc3339();
             }
         }
-        let requester_affiliation = space_affiliation_for_requester(state, principal, node).await;
+        // The Space's tenant decides the requester's standing in it.
+        let requester_affiliation =
+            match super::super::permissions::service_authz_tenant(state, req.spaces_domain) {
+                Ok(tenant) => {
+                    space_affiliation_for_requester(state, &tenant, principal, node).await
+                }
+                Err(_) => None,
+            };
         let owner_jids = state
             .deps
             .protocol

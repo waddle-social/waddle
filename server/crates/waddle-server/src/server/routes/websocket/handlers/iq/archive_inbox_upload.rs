@@ -536,16 +536,23 @@ async fn group_dm_archive_visibility(
         return GroupDmArchiveVisibility::NotGroupDm;
     }
     let channel_id = channel.id.as_str();
+    // The room's tenant holds its membership.
+    let Ok(tenant) = state.deps.app_state.authz_tenant_for(room_jid) else {
+        return GroupDmArchiveVisibility::Denied;
+    };
 
     let allowed = state
         .deps
         .app_state
         .permission_actor
-        .ask(CheckPermission {
-            subject: Subject::user(sender_bare.to_string()),
-            permission: Permission::Member,
-            object: Object::new(ObjectType::Channel, channel_id),
-        })
+        .ask(crate::permissions::ForTenant::new(
+            tenant,
+            CheckPermission {
+                subject: Subject::user(sender_bare.to_string()),
+                permission: Permission::Member,
+                object: Object::new(ObjectType::Channel, channel_id),
+            },
+        ))
         .await
         .map(|response| response.allowed);
     match allowed {

@@ -2433,6 +2433,7 @@ impl FixedMembershipSource {
 impl crate::muc::affiliation::DurableMembershipSource for FixedMembershipSource {
     fn list_durable_member_jids(
         &self,
+        _room_jid: &jid::BareJid,
         _waddle_id: &str,
         _channel_id: &str,
     ) -> crate::muc::affiliation::DurableMembershipFuture<'_> {

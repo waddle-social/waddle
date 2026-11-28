@@ -6,6 +6,7 @@ mod support;
 use sqlx::PgPool;
 use waddle_server::db::{
     Database, DatabaseConfig, DatabaseDriver, MigrationRunner, INITIAL_SCHEMA_VERSION,
+    TENANT_PERMISSION_TUPLES_VERSION,
 };
 
 use support::{
@@ -45,7 +46,7 @@ async fn sqlite_fresh_database_supports_calls_and_missed_calls() {
     install_baseline_only(&db, "main").await;
     assert_eq!(
         MigrationRunner::single().latest_version(),
-        Some(INITIAL_SCHEMA_VERSION)
+        Some(TENANT_PERMISSION_TUPLES_VERSION)
     );
     seed_notification_rows(&db).await;
     assert_rows_preserved_and_insert_call(&db).await;
@@ -81,7 +82,7 @@ async fn postgres_fresh_database_supports_calls_and_missed_calls() {
             .run(&db)
             .await
             .expect("fresh migrations"),
-        vec![INITIAL_SCHEMA_VERSION]
+        vec![INITIAL_SCHEMA_VERSION, TENANT_PERMISSION_TUPLES_VERSION]
     );
     seed_notification_rows(&db).await;
     assert_rows_preserved_and_insert_call(&db).await;

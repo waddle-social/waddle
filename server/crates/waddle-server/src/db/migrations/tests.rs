@@ -1,7 +1,9 @@
 //! The migration runner over the deployment catalog: the initial v1 schema
-//! (version 1).
+//! (version 1) and the migrations after it.
 
-use super::{sql, Migration, MigrationRunner, INITIAL_SCHEMA_VERSION};
+use super::{
+    sql, Migration, MigrationRunner, INITIAL_SCHEMA_VERSION, TENANT_PERMISSION_TUPLES_VERSION,
+};
 use crate::db::{
     migration_checksum, Database, DatabaseConfig, DatabaseDriver, DatabaseError,
     MigrationLedgerError,
@@ -87,7 +89,10 @@ async fn replace_ledger(db: &Database, rows: &[(i64, String, String)]) {
 async fn a_fresh_sqlite_database_is_built_from_v1() {
     let db = Database::in_memory("v1-fresh").await.expect("sqlite");
     let applied = MigrationRunner::single().run(&db).await.expect("migrate");
-    assert_eq!(applied, vec![INITIAL_SCHEMA_VERSION]);
+    assert_eq!(
+        applied,
+        vec![INITIAL_SCHEMA_VERSION, TENANT_PERMISSION_TUPLES_VERSION]
+    );
     assert_eq!(applied, catalog_versions());
     assert_eq!(ledger(&db).await, catalog_rows(DatabaseDriver::Sqlite));
     assert_eq!(
@@ -251,7 +256,10 @@ async fn postgres_fresh_database_is_built_from_v1_in_any_schema() {
     let schema = unique_postgres_schema_name("v1_fresh");
     let (db, admin) = open_isolated_postgres_database(&database_url, &schema).await;
     let applied = MigrationRunner::single().run(&db).await.expect("migrate");
-    assert_eq!(applied, vec![INITIAL_SCHEMA_VERSION]);
+    assert_eq!(
+        applied,
+        vec![INITIAL_SCHEMA_VERSION, TENANT_PERMISSION_TUPLES_VERSION]
+    );
     assert_eq!(applied, catalog_versions());
     assert_eq!(ledger(&db).await, catalog_rows(DatabaseDriver::Postgres));
     assert_eq!(
@@ -1403,3 +1411,77 @@ const OBSERVER_TABLES: [&str; 6] = [
     "extension_room_observation_receipts",
     "extension_room_publications",
 ];
+
+/// Version 2 scopes every permission tuple by its tenant: a database at v1
+/// keeps its tuples, under the empty tenant that is no tenant's store, and
+/// afterwards two tenants may each hold the same tuple while one tenant
+/// holds it once.
+#[tokio::test]
+async fn permission_tuples_become_tenant_scoped_at_v2() {
+    let db = Database::in_memory("v2-tenant-tuples")
+        .await
+        .expect("sqlite");
+    let initial = MigrationRunner::single()
+        .migrations
+        .into_iter()
+        .find(|migration| migration.version == INITIAL_SCHEMA_VERSION)
+        .expect("the catalog starts with v1");
+    MigrationRunner::new(vec![initial])
+        .run(&db)
+        .await
+        .expect("migrate to v1");
+    let conn = db.guard().await.expect("guard");
+    conn.execute(
+        "INSERT INTO permission_tuples (id, object_type, object_id, relation, subject_type, \
+         subject_id, subject_relation) VALUES ('before', 'channel', 'general', 'member', 'user', \
+         'alice@example.com', NULL)",
+        (),
+    )
+    .await
+    .expect("a tuple written at v1");
+    drop(conn);
+
+    assert_eq!(
+        MigrationRunner::single().run(&db).await.expect("upgrade"),
+        vec![TENANT_PERMISSION_TUPLES_VERSION]
+    );
+    let conn = db.guard().await.expect("guard");
+    let mut rows = conn
+        .query(
+            "SELECT tenant_id FROM permission_tuples WHERE id = 'before'",
+            (),
+        )
+        .await
+        .expect("read the tuple written at v1");
+    let tenant: String = rows
+        .next()
+        .await
+        .expect("row")
+        .expect("the tuple is kept")
+        .get(0)
+        .expect("tenant");
+    assert_eq!(tenant, "");
+    drop(rows);
+
+    let insert = |id: &'static str, tenant: &'static str| {
+        let conn = &conn;
+        async move {
+            conn.execute(
+                "INSERT INTO permission_tuples (id, tenant_id, object_type, object_id, relation, \
+                 subject_type, subject_id, subject_relation) VALUES (?, ?, 'channel', 'general', \
+                 'member', 'user', 'alice@example.com', NULL)",
+                crate::db_params![id, tenant],
+            )
+            .await
+        }
+    };
+    insert("a", "example.com")
+        .await
+        .expect("example.com holds the tuple");
+    insert("b", "b.example")
+        .await
+        .expect("b.example holds the same tuple");
+    insert("a-again", "example.com")
+        .await
+        .expect_err("one tenant holds a tuple once");
+}

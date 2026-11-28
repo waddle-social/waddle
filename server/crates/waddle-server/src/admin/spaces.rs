@@ -34,6 +34,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use jid::BareJid;
+use waddle_broker_core::identity::TenantId;
 use waddle_xmpp::commands::{CommandContext, CommandResult};
 use waddle_xmpp::identity::CanonicalBareJid;
 use waddle_xmpp::muc::room_actor::GetConfig;
@@ -47,8 +48,8 @@ use crate::admin::channels::{forget_extension_bot_room, restore_channel_catalog_
 use crate::admin::is_community_owner;
 use crate::channel_space_links::ChannelSpaceLink;
 use crate::permissions::{
-    DeleteTuple, ListSubjects, Object, ObjectType, PermissionError, Relation, Subject, SubjectType,
-    Tuple, WriteTuple,
+    DeleteTuple, ForTenant, ListSubjects, Object, ObjectType, PermissionError, Relation, Subject,
+    SubjectType, Tuple, WriteTuple,
 };
 use crate::server::xmpp_state::{delete_xmpp_channel, get_xmpp_channel};
 use crate::server::AppState;
@@ -753,17 +754,31 @@ async fn counts_for_space(state: &AppState, node: &SpaceNode) -> Result<(u32, u3
     Ok((channel_count, member_count))
 }
 
+/// The tenant whose store holds the permissions of the Spaces service
+/// `spaces_jid`.
+fn spaces_tenant(state: &AppState, spaces_jid: &BareJid) -> Result<TenantId, AdminErr> {
+    state
+        .authz_tenant_for(spaces_jid)
+        .map_err(|error| internal_err(format!("no tenant decides {spaces_jid}: {error}")))
+}
+
 async fn delete_channel_parent_tuple(
     state: &AppState,
+    spaces_jid: &BareJid,
     channel_id: &str,
     space_node: &str,
 ) -> Result<bool, AdminErr> {
+    let tenant = spaces_tenant(state, spaces_jid)?;
     let tuple = Tuple::new(
         Object::new(ObjectType::Channel, channel_id),
         Relation::new("parent"),
         Subject::userset(SubjectType::Space, space_node, ""),
     );
-    match state.permission_actor.ask(DeleteTuple { tuple }).await {
+    match state
+        .permission_actor
+        .ask(ForTenant::new(tenant, DeleteTuple { tuple }))
+        .await
+    {
         Ok(()) => Ok(true),
         Err(kameo::error::SendError::HandlerError(PermissionError::TupleNotFound)) => Ok(false),
         Err(error) => Err(internal_err(format!(
@@ -774,15 +789,21 @@ async fn delete_channel_parent_tuple(
 
 async fn write_channel_parent_tuple(
     state: &AppState,
+    spaces_jid: &BareJid,
     channel_id: &str,
     space_node: &str,
 ) -> Result<(), AdminErr> {
+    let tenant = spaces_tenant(state, spaces_jid)?;
     let tuple = Tuple::new(
         Object::new(ObjectType::Channel, channel_id),
         Relation::new("parent"),
         Subject::userset(SubjectType::Space, space_node, ""),
     );
-    match state.permission_actor.ask(WriteTuple { tuple }).await {
+    match state
+        .permission_actor
+        .ask(ForTenant::new(tenant, WriteTuple { tuple }))
+        .await
+    {
         Ok(()) => Ok(()),
         Err(kameo::error::SendError::HandlerError(PermissionError::TupleAlreadyExists)) => Ok(()),
         Err(error) => Err(internal_err(format!(
@@ -837,7 +858,7 @@ async fn rollback_space_delete_cleanups(
         }
         if cleanup.parent_tuple_deleted && bookmark_available {
             if let Some(channel_id) = cleanup.channel_id.as_deref() {
-                if write_channel_parent_tuple(state, channel_id, space_node)
+                if write_channel_parent_tuple(state, service.spaces_jid, channel_id, space_node)
                     .await
                     .is_err()
                 {
@@ -1026,7 +1047,7 @@ async fn run_create(
         &state.pubsub_storage,
         &state.spaces_jid,
         &localpart,
-        &state.server_owner_jids,
+        &state.tenant_owner_jids(state.spaces_jid.domain().as_str()),
         crate::spaces_pubsub_seed::OwnerSeedPolicy {
             issuance: &issuance,
             host_grants: &state.host_grants,
@@ -1355,7 +1376,7 @@ pub(crate) async fn unlink_space_rooms(
         }
         for room_jid in &rooms {
             if let Some(channel_id) = waddle_xmpp::parse_managed_room_jid(room_jid) {
-                delete_channel_parent_tuple(state, &channel_id, node).await?;
+                delete_channel_parent_tuple(state, service.spaces_jid, &channel_id, node).await?;
             }
             let link = state
                 .channel_space_link_store
@@ -1384,15 +1405,23 @@ pub(crate) async fn unlink_space_rooms(
 /// Remove every relation whose object is the Space `node`: its owners,
 /// admins, moderators and members. A Space created again under the name
 /// starts with none of them.
-async fn delete_space_relations(state: &AppState, node: &str) -> Result<(), AdminErr> {
+async fn delete_space_relations(
+    state: &AppState,
+    spaces_jid: &BareJid,
+    node: &str,
+) -> Result<(), AdminErr> {
+    let tenant = spaces_tenant(state, spaces_jid)?;
     let object = Object::new(ObjectType::Space, node);
     for relation in ["owner", "admin", "moderator", "member"] {
         let subjects = state
             .permission_actor
-            .ask(ListSubjects {
-                object: object.clone(),
-                relation: Relation::new(relation),
-            })
+            .ask(ForTenant::new(
+                tenant.clone(),
+                ListSubjects {
+                    object: object.clone(),
+                    relation: Relation::new(relation),
+                },
+            ))
             .await
             .map_err(|error| {
                 internal_err(format!(
@@ -1401,7 +1430,11 @@ async fn delete_space_relations(state: &AppState, node: &str) -> Result<(), Admi
             })?;
         for subject in subjects {
             let tuple = Tuple::new(object.clone(), Relation::new(relation), subject);
-            match state.permission_actor.ask(DeleteTuple { tuple }).await {
+            match state
+                .permission_actor
+                .ask(ForTenant::new(tenant.clone(), DeleteTuple { tuple }))
+                .await
+            {
                 Ok(())
                 | Err(kameo::error::SendError::HandlerError(PermissionError::TupleNotFound)) => {}
                 Err(error) => {
@@ -1532,7 +1565,9 @@ async fn cascade_delete(
         };
         if let Some(channel_id) = waddle_xmpp::parse_managed_room_jid(room_jid) {
             cleanup.channel_id = Some(channel_id.clone());
-            match delete_channel_parent_tuple(state, &channel_id, &node_name).await {
+            match delete_channel_parent_tuple(state, service.spaces_jid, &channel_id, &node_name)
+                .await
+            {
                 Ok(true) => {
                     cleanup.parent_tuple_deleted = true;
                     if !cleanup.had_bookmark_item {
@@ -1540,8 +1575,13 @@ async fn cascade_delete(
                             rollback_channel_bookmark_item(state, service, room_jid, &channel_id)
                                 .await;
                         if cleanup.rollback_bookmark_item.is_none() {
-                            let _ =
-                                write_channel_parent_tuple(state, &channel_id, &node_name).await;
+                            let _ = write_channel_parent_tuple(
+                                state,
+                                service.spaces_jid,
+                                &channel_id,
+                                &node_name,
+                            )
+                            .await;
                             rollback_space_delete_cleanups(
                                 state,
                                 service,
@@ -1723,7 +1763,7 @@ async fn cascade_delete(
 
     // The Space's own relations go while its node still exists, so that a
     // failure here is completed by deleting the Space again.
-    delete_space_relations(state, &node_name).await?;
+    delete_space_relations(state, service.spaces_jid, &node_name).await?;
 
     service
         .storage

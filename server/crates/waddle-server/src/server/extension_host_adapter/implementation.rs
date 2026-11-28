@@ -281,7 +281,7 @@ impl ExtensionHostAdapter {
             return Err(ExtensionHostAdapterError::NotAuthorized);
         };
         if self
-            .channel_allowed(invocation, &channel_id, permission)
+            .channel_allowed(invocation, room, &channel_id, permission)
             .await?
         {
             Ok(())
@@ -291,7 +291,8 @@ impl ExtensionHostAdapter {
     }
 
     /// Whether the invoking account holds `permission` on the channel
-    /// `channel_id`.
+    /// `channel_id` of the room `room`, decided in the store of the room's
+    /// tenant.
     ///
     /// A room an enrolled host-grant scope manages is decided from its
     /// canonical grants alone (`host_grant_channel_permission`): a ban there
@@ -302,6 +303,7 @@ impl ExtensionHostAdapter {
     pub(in crate::server::extension_host_adapter) async fn channel_allowed(
         &self,
         invocation: &ExtensionInvocation,
+        room: &BareJid,
         channel_id: &str,
         permission: Permission,
     ) -> Result<bool, ExtensionHostAdapterError> {
@@ -320,11 +322,12 @@ impl ExtensionHostAdapter {
             Ok(None) => {}
             Err(error) => return Err(ExtensionHostAdapterError::Storage(error)),
         }
-        if self.channel_outcast(invocation, channel_id).await? {
+        if self.channel_outcast(invocation, room, channel_id).await? {
             return Ok(false);
         }
         self.allowed(
             invocation,
+            room,
             Object::new(ObjectType::Channel, channel_id),
             permission,
         )
@@ -337,12 +340,14 @@ impl ExtensionHostAdapter {
     async fn channel_outcast(
         &self,
         invocation: &ExtensionInvocation,
+        room: &BareJid,
         channel_id: &str,
     ) -> Result<bool, ExtensionHostAdapterError> {
         let Some(session) = invocation.session.as_ref() else {
             return Err(ExtensionHostAdapterError::NotAuthorized);
         };
         self.permission_allowed(
+            room,
             Subject::user(&session.user_jid),
             Object::new(ObjectType::Channel, channel_id),
             Permission::Custom("outcast".into()),
@@ -350,21 +355,34 @@ impl ExtensionHostAdapter {
         .await
     }
 
+    /// Whether `subject` holds `permission` on `object`, decided in the
+    /// store of the tenant that serves `resource` (the room or Spaces
+    /// service the object belongs to).
     pub(in crate::server::extension_host_adapter) async fn permission_allowed(
         &self,
+        resource: &BareJid,
         subject: Subject,
         object: Object,
         permission: Permission,
     ) -> Result<bool, ExtensionHostAdapterError> {
+        let tenant = self
+            .state
+            .deps
+            .app_state
+            .authz_tenant_for(resource)
+            .map_err(|_| ExtensionHostAdapterError::NotAuthorized)?;
         self.state
             .deps
             .app_state
             .permission_actor
-            .ask(CheckPermission {
-                subject,
-                permission,
-                object,
-            })
+            .ask(crate::permissions::ForTenant::new(
+                tenant,
+                CheckPermission {
+                    subject,
+                    permission,
+                    object,
+                },
+            ))
             .await
             .map(|response| response.allowed)
             .map_err(|error| ExtensionHostAdapterError::Protocol(format!("{error:?}")))
@@ -392,9 +410,13 @@ impl ExtensionHostAdapter {
         }
     }
 
+    /// Whether the invoking account holds `permission` on `object`, or
+    /// owns the deployment, in the store of the tenant that serves
+    /// `resource`.
     pub(in crate::server::extension_host_adapter) async fn allowed(
         &self,
         invocation: &ExtensionInvocation,
+        resource: &BareJid,
         object: Object,
         permission: Permission,
     ) -> Result<bool, ExtensionHostAdapterError> {
@@ -403,13 +425,14 @@ impl ExtensionHostAdapter {
         };
         let subject = Subject::user(&session.user_jid);
         if self
-            .permission_allowed(subject.clone(), object, permission)
+            .permission_allowed(resource, subject.clone(), object, permission)
             .await?
         {
             return Ok(true);
         }
 
         self.permission_allowed(
+            resource,
             subject,
             Object::new(ObjectType::Server, DEPLOYMENT_SERVER_ID),
             Permission::Owner,

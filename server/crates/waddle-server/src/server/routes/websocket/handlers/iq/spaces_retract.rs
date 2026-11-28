@@ -1,4 +1,6 @@
-use super::permissions::{delete_channel_parent_tuple, write_channel_parent_tuple};
+use super::permissions::{
+    delete_channel_parent_tuple, service_authz_tenant, write_channel_parent_tuple,
+};
 use super::{
     build_pubsub_error, build_pubsub_success, spaces_node_mutation_allowed,
     spaces_service_bare_jid, warn, BareJid, PubSubError, WebSocketState, XmppError,
@@ -6,6 +8,7 @@ use super::{
 use crate::channel_space_links::ChannelSpaceLink;
 use crate::server::routes::websocket::handlers::pubsub_fanout;
 use crate::server::routes::websocket::ResolvedPrincipal;
+use waddle_broker_core::identity::TenantId;
 use waddle_xmpp::identity::CanonicalBareJid;
 use waddle_xmpp::xep::xep0503::SpaceImage;
 
@@ -38,7 +41,16 @@ pub(super) async fn handle_spaces_retract(
         item_id,
         notify,
     } = retract;
-    match spaces_node_mutation_allowed(state, principal, node).await {
+    // The Space's tenant decides the retract and holds the parent grant it
+    // removes.
+    let tenant = match service_authz_tenant(state, spaces_domain) {
+        Ok(tenant) => tenant,
+        Err(error) => {
+            warn!(node, error = %error, "Refused a Spaces retract no tenant decides");
+            return vec![build_pubsub_error(iq, PubSubError::Forbidden)];
+        }
+    };
+    match spaces_node_mutation_allowed(state, &tenant, principal, node).await {
         Ok(true) => {}
         Ok(false) => return vec![build_pubsub_error(iq, PubSubError::Forbidden)],
         Err(error) => {
@@ -135,13 +147,15 @@ pub(super) async fn handle_spaces_retract(
         None => None,
     };
     let parent_tuple_deleted = match grant.as_ref() {
-        Some(grant) => match delete_channel_parent_tuple(state, &grant.channel_id, node).await {
-            Ok(deleted) => deleted,
-            Err(error) => {
-                warn!(item_id, node, error = %error, "Failed to clear channel parent tuple before Spaces retract");
-                return vec![build_pubsub_error(iq, PubSubError::InternalServerError)];
+        Some(grant) => {
+            match delete_channel_parent_tuple(state, &tenant, &grant.channel_id, node).await {
+                Ok(deleted) => deleted,
+                Err(error) => {
+                    warn!(item_id, node, error = %error, "Failed to clear channel parent tuple before Spaces retract");
+                    return vec![build_pubsub_error(iq, PubSubError::InternalServerError)];
+                }
             }
-        },
+        }
         None => false,
     };
     if let (Some(grant), Some(_)) = (grant.as_ref(), link_to_restore.as_ref()) {
@@ -153,7 +167,7 @@ pub(super) async fn handle_spaces_retract(
             .await
         {
             if parent_tuple_deleted {
-                let _ = write_channel_parent_tuple(state, &grant.channel_id, node).await;
+                let _ = write_channel_parent_tuple(state, &tenant, &grant.channel_id, node).await;
             }
             warn!(item_id, node, error = %error, "Failed to clear channel-space link before Spaces retract");
             return vec![build_pubsub_error(iq, PubSubError::InternalServerError)];
@@ -161,6 +175,7 @@ pub(super) async fn handle_spaces_retract(
     }
     let restore = SpacesRetractRestore {
         state,
+        tenant: &tenant,
         node,
         item_id,
         grant: grant.as_ref(),
@@ -195,7 +210,7 @@ pub(super) async fn handle_spaces_retract(
                 notified().await;
                 return vec![build_pubsub_success(iq)];
             };
-            match delete_channel_parent_tuple(state, &grant.channel_id, node).await {
+            match delete_channel_parent_tuple(state, &tenant, &grant.channel_id, node).await {
                 Ok(_) => {
                     notified().await;
                     vec![build_pubsub_success(iq)]
@@ -284,6 +299,7 @@ async fn folded_parent_grant(
 /// retract does not complete.
 struct SpacesRetractRestore<'a> {
     state: &'a WebSocketState,
+    tenant: &'a TenantId,
     node: &'a str,
     item_id: &'a str,
     grant: Option<&'a ParentGrant>,
@@ -296,7 +312,7 @@ impl SpacesRetractRestore<'_> {
         let (state, node, item_id) = (self.state, self.node, self.item_id);
         if let (Some(grant), true) = (self.grant, self.parent_tuple_deleted) {
             if let Err(restore_error) =
-                write_channel_parent_tuple(state, &grant.channel_id, node).await
+                write_channel_parent_tuple(state, self.tenant, &grant.channel_id, node).await
             {
                 warn!(
                     item_id,

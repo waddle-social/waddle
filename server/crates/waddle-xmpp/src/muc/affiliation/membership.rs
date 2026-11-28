@@ -33,9 +33,12 @@ pub type DurableMembershipFuture<'a> =
 /// inbox rows / notification candidates for groupchat messages even
 /// when they have not joined the current room-actor incarnation.
 pub trait DurableMembershipSource: Send + Sync {
-    /// List the bare JIDs durably affiliated at `Member`+ with the channel.
+    /// List the bare JIDs durably affiliated at `Member`+ with the channel
+    /// of the room `room_jid`. The room names the service, and so the
+    /// tenant, whose store holds the membership.
     fn list_durable_member_jids(
         &self,
+        room_jid: &BareJid,
         waddle_id: &str,
         channel_id: &str,
     ) -> DurableMembershipFuture<'_>;

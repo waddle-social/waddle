@@ -1,7 +1,8 @@
-use std::sync::{Arc, OnceLock};
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
-use kameo::actor::Spawn;
+use kameo::actor::{ActorRef, Spawn};
 use kameo::message::Context;
 use kameo::Actor;
 use tracing::warn;
@@ -34,9 +35,17 @@ use super::{
     CheckResponse, Object, ObjectType, PermissionError, Relation, Subject, SubjectType, Tuple,
 };
 
+/// The store a permission actor decides in. Every operation names the
+/// tenant whose store decides it; a backend that keeps a single store for
+/// the whole deployment ([`Self::isolates_tenants`] is false) serves a
+/// single-tenant deployment only, and the actor refuses multi-tenant mode
+/// with it ([`AttachTenantResolver`]).
 #[async_trait]
 trait ActorPermissionBackend: Send + Sync {
     fn backend_name(&self) -> &'static str;
+
+    /// Whether every tenant has a store of its own in this backend.
+    fn isolates_tenants(&self) -> bool;
 
     fn spicedb_backend(&self) -> Option<SpiceDbPermissionBackend> {
         None
@@ -46,135 +55,63 @@ trait ActorPermissionBackend: Send + Sync {
         None
     }
 
-    fn attach_tenant_resolver(&self, _resolver: Arc<TenantHostResolver>) {}
-
     async fn check(
         &self,
+        tenant_id: &TenantId,
         subject: &Subject,
         permission: &str,
         object: &Object,
     ) -> Result<CheckResponse, PermissionError>;
 
-    async fn check_for_tenant(
+    async fn write_tuple(&self, tenant_id: &TenantId, tuple: Tuple) -> Result<(), PermissionError>;
+
+    async fn delete_tuple(
         &self,
-        _tenant_id: &TenantId,
-        subject: &Subject,
-        permission: &str,
-        object: &Object,
-    ) -> Result<CheckResponse, PermissionError> {
-        self.check(subject, permission, object).await
-    }
-
-    async fn write_tuple(&self, tuple: Tuple) -> Result<(), PermissionError>;
-
-    async fn write_tuple_for_tenant(
-        &self,
-        _tenant_id: &TenantId,
-        tuple: Tuple,
-    ) -> Result<(), PermissionError> {
-        self.write_tuple(tuple).await
-    }
-
-    async fn delete_tuple(&self, tuple: &Tuple) -> Result<(), PermissionError>;
-
-    async fn delete_tuple_for_tenant(
-        &self,
-        _tenant_id: &TenantId,
+        tenant_id: &TenantId,
         tuple: &Tuple,
-    ) -> Result<(), PermissionError> {
-        self.delete_tuple(tuple).await
-    }
+    ) -> Result<(), PermissionError>;
 
     async fn replace_exclusive_relation(
         &self,
+        tenant_id: &TenantId,
         msg: ReplaceExclusiveRelation,
     ) -> Result<(), PermissionError>;
 
-    async fn replace_exclusive_relation_for_tenant(
-        &self,
-        _tenant_id: &TenantId,
-        msg: ReplaceExclusiveRelation,
-    ) -> Result<(), PermissionError> {
-        self.replace_exclusive_relation(msg).await
-    }
-
     async fn swap_exclusive_relation(
         &self,
+        tenant_id: &TenantId,
         msg: SwapExclusiveRelation,
     ) -> Result<ExclusiveRelationSwap, PermissionError>;
 
-    async fn swap_exclusive_relation_for_tenant(
-        &self,
-        _tenant_id: &TenantId,
-        msg: SwapExclusiveRelation,
-    ) -> Result<ExclusiveRelationSwap, PermissionError> {
-        self.swap_exclusive_relation(msg).await
-    }
-
     async fn list_relations(
         &self,
+        tenant_id: &TenantId,
         subject: &Subject,
         object: &Object,
     ) -> Result<Vec<String>, PermissionError>;
 
-    async fn list_relations_for_tenant(
-        &self,
-        _tenant_id: &TenantId,
-        subject: &Subject,
-        object: &Object,
-    ) -> Result<Vec<String>, PermissionError> {
-        self.list_relations(subject, object).await
-    }
-
     async fn list_subjects(
         &self,
+        tenant_id: &TenantId,
         object: &Object,
         relation: &str,
     ) -> Result<Vec<Subject>, PermissionError>;
 
-    async fn list_subjects_for_tenant(
-        &self,
-        _tenant_id: &TenantId,
-        object: &Object,
-        relation: &str,
-    ) -> Result<Vec<Subject>, PermissionError> {
-        self.list_subjects(object, relation).await
-    }
-
     async fn lookup_resources(
         &self,
+        tenant_id: &TenantId,
         subject: &Subject,
         permission: &str,
         object_type: ObjectType,
     ) -> Result<Vec<Object>, PermissionError>;
 
-    async fn lookup_resources_for_tenant(
-        &self,
-        _tenant_id: &TenantId,
-        subject: &Subject,
-        permission: &str,
-        object_type: ObjectType,
-    ) -> Result<Vec<Object>, PermissionError> {
-        self.lookup_resources(subject, permission, object_type)
-            .await
-    }
-
     async fn lookup_subjects(
         &self,
+        tenant_id: &TenantId,
         object: &Object,
         permission: &str,
         subject_type: SubjectType,
     ) -> Result<Vec<Subject>, PermissionError>;
-
-    async fn lookup_subjects_for_tenant(
-        &self,
-        _tenant_id: &TenantId,
-        object: &Object,
-        permission: &str,
-        subject_type: SubjectType,
-    ) -> Result<Vec<Subject>, PermissionError> {
-        self.lookup_subjects(object, permission, subject_type).await
-    }
 
     async fn clear_cache(&self) {}
 
@@ -191,10 +128,18 @@ trait ActorPermissionBackend: Send + Sync {
     }
 }
 
+/// The SpiceDB backend keeps one store for the deployment, with the
+/// deployment's `server:deployment` object and unscoped object IDs: it
+/// serves a single-tenant deployment only, and the tenant an operation
+/// names is that deployment's.
 #[async_trait]
 impl ActorPermissionBackend for SpiceDbPermissionBackend {
     fn backend_name(&self) -> &'static str {
         "spicedb"
+    }
+
+    fn isolates_tenants(&self) -> bool {
+        false
     }
 
     fn spicedb_backend(&self) -> Option<SpiceDbPermissionBackend> {
@@ -203,6 +148,7 @@ impl ActorPermissionBackend for SpiceDbPermissionBackend {
 
     async fn check(
         &self,
+        _tenant_id: &TenantId,
         subject: &Subject,
         permission: &str,
         object: &Object,
@@ -210,16 +156,25 @@ impl ActorPermissionBackend for SpiceDbPermissionBackend {
         SpiceDbPermissionBackend::check(self, subject, permission, object).await
     }
 
-    async fn write_tuple(&self, tuple: Tuple) -> Result<(), PermissionError> {
+    async fn write_tuple(
+        &self,
+        _tenant_id: &TenantId,
+        tuple: Tuple,
+    ) -> Result<(), PermissionError> {
         SpiceDbPermissionBackend::write_tuple(self, tuple).await
     }
 
-    async fn delete_tuple(&self, tuple: &Tuple) -> Result<(), PermissionError> {
+    async fn delete_tuple(
+        &self,
+        _tenant_id: &TenantId,
+        tuple: &Tuple,
+    ) -> Result<(), PermissionError> {
         SpiceDbPermissionBackend::delete_tuple(self, tuple).await
     }
 
     async fn replace_exclusive_relation(
         &self,
+        _tenant_id: &TenantId,
         msg: ReplaceExclusiveRelation,
     ) -> Result<(), PermissionError> {
         SpiceDbPermissionBackend::replace_exclusive_relation(self, msg).await
@@ -227,6 +182,7 @@ impl ActorPermissionBackend for SpiceDbPermissionBackend {
 
     async fn swap_exclusive_relation(
         &self,
+        _tenant_id: &TenantId,
         msg: SwapExclusiveRelation,
     ) -> Result<ExclusiveRelationSwap, PermissionError> {
         SpiceDbPermissionBackend::swap_exclusive_relation(self, msg).await
@@ -234,6 +190,7 @@ impl ActorPermissionBackend for SpiceDbPermissionBackend {
 
     async fn list_relations(
         &self,
+        _tenant_id: &TenantId,
         subject: &Subject,
         object: &Object,
     ) -> Result<Vec<String>, PermissionError> {
@@ -242,6 +199,7 @@ impl ActorPermissionBackend for SpiceDbPermissionBackend {
 
     async fn list_subjects(
         &self,
+        _tenant_id: &TenantId,
         object: &Object,
         relation: &str,
     ) -> Result<Vec<Subject>, PermissionError> {
@@ -250,6 +208,7 @@ impl ActorPermissionBackend for SpiceDbPermissionBackend {
 
     async fn lookup_resources(
         &self,
+        _tenant_id: &TenantId,
         subject: &Subject,
         permission: &str,
         object_type: ObjectType,
@@ -259,6 +218,7 @@ impl ActorPermissionBackend for SpiceDbPermissionBackend {
 
     async fn lookup_subjects(
         &self,
+        _tenant_id: &TenantId,
         object: &Object,
         permission: &str,
         subject_type: SubjectType,
@@ -279,9 +239,40 @@ impl ActorPermissionBackend for SpiceDbPermissionBackend {
     }
 }
 
+/// The local backend over `permission_tuples`: each tenant's tuples are the
+/// rows that name it, read and written through that tenant's
+/// [`TupleStore`] and checked by that tenant's [`PermissionChecker`].
 struct LocalActorBackend {
-    tuple_store: TupleStore,
-    checker: Box<PermissionChecker>,
+    db: ActorRef<DbActor>,
+    checkers: Mutex<HashMap<TenantId, Arc<PermissionChecker>>>,
+}
+
+impl LocalActorBackend {
+    fn new(db: ActorRef<DbActor>) -> Self {
+        Self {
+            db,
+            checkers: Mutex::new(HashMap::new()),
+        }
+    }
+
+    fn store(&self, tenant_id: &TenantId) -> TupleStore {
+        TupleStore::new(self.db.clone(), tenant_id.clone())
+    }
+
+    fn checker(&self, tenant_id: &TenantId) -> Result<Arc<PermissionChecker>, PermissionError> {
+        let mut checkers = self.checkers.lock().map_err(|_| {
+            PermissionError::DatabaseError("permission checker lock poisoned".into())
+        })?;
+        Ok(Arc::clone(
+            checkers.entry(tenant_id.clone()).or_insert_with(|| {
+                Arc::new(PermissionChecker::new(
+                    self.db.clone(),
+                    PermissionSchema::default(),
+                    tenant_id.clone(),
+                ))
+            }),
+        ))
+    }
 }
 
 #[async_trait]
@@ -290,13 +281,18 @@ impl ActorPermissionBackend for LocalActorBackend {
         "local"
     }
 
+    fn isolates_tenants(&self) -> bool {
+        true
+    }
+
     async fn check(
         &self,
+        tenant_id: &TenantId,
         subject: &Subject,
         permission: &str,
         object: &Object,
     ) -> Result<CheckResponse, PermissionError> {
-        self.checker
+        self.checker(tenant_id)?
             .check(CheckRequest {
                 subject: subject.clone(),
                 permission: permission.to_string(),
@@ -305,19 +301,24 @@ impl ActorPermissionBackend for LocalActorBackend {
             .await
     }
 
-    async fn write_tuple(&self, tuple: Tuple) -> Result<(), PermissionError> {
-        self.tuple_store.write(tuple).await
+    async fn write_tuple(&self, tenant_id: &TenantId, tuple: Tuple) -> Result<(), PermissionError> {
+        self.store(tenant_id).write(tuple).await
     }
 
-    async fn delete_tuple(&self, tuple: &Tuple) -> Result<(), PermissionError> {
-        self.tuple_store.delete(tuple).await
+    async fn delete_tuple(
+        &self,
+        tenant_id: &TenantId,
+        tuple: &Tuple,
+    ) -> Result<(), PermissionError> {
+        self.store(tenant_id).delete(tuple).await
     }
 
     async fn replace_exclusive_relation(
         &self,
+        tenant_id: &TenantId,
         msg: ReplaceExclusiveRelation,
     ) -> Result<(), PermissionError> {
-        self.tuple_store
+        self.store(tenant_id)
             .replace_exclusive_relation(
                 &msg.object,
                 &msg.subject,
@@ -329,10 +330,11 @@ impl ActorPermissionBackend for LocalActorBackend {
 
     async fn swap_exclusive_relation(
         &self,
+        tenant_id: &TenantId,
         msg: SwapExclusiveRelation,
     ) -> Result<ExclusiveRelationSwap, PermissionError> {
         let swapped = self
-            .tuple_store
+            .store(tenant_id)
             .swap_exclusive_relation(
                 &msg.object,
                 &msg.subject,
@@ -350,22 +352,25 @@ impl ActorPermissionBackend for LocalActorBackend {
 
     async fn list_relations(
         &self,
+        tenant_id: &TenantId,
         subject: &Subject,
         object: &Object,
     ) -> Result<Vec<String>, PermissionError> {
-        self.tuple_store.list_relations(subject, object).await
+        self.store(tenant_id).list_relations(subject, object).await
     }
 
     async fn list_subjects(
         &self,
+        tenant_id: &TenantId,
         object: &Object,
         relation: &str,
     ) -> Result<Vec<Subject>, PermissionError> {
-        self.tuple_store.list_subjects(object, relation).await
+        self.store(tenant_id).list_subjects(object, relation).await
     }
 
     async fn lookup_resources(
         &self,
+        _tenant_id: &TenantId,
         _subject: &Subject,
         _permission: &str,
         _object_type: ObjectType,
@@ -375,6 +380,7 @@ impl ActorPermissionBackend for LocalActorBackend {
 
     async fn lookup_subjects(
         &self,
+        _tenant_id: &TenantId,
         _object: &Object,
         _permission: &str,
         _subject_type: SubjectType,
@@ -383,35 +389,22 @@ impl ActorPermissionBackend for LocalActorBackend {
     }
 
     async fn clear_cache(&self) {
-        self.checker.clear_cache().await;
+        let checkers: Vec<Arc<PermissionChecker>> = match self.checkers.lock() {
+            Ok(checkers) => checkers.values().cloned().collect(),
+            Err(_) => return,
+        };
+        for checker in checkers {
+            checker.clear_cache().await;
+        }
     }
 }
 
+/// A broker [`PermissionBackend`] (OpenFGA or the broker's local backend):
+/// every tenant has a store of its own, and each operation is sent to the
+/// store of the tenant it names.
 struct TenantPermissionBackendAdapter {
     backend_name: &'static str,
-    tenant_id: TenantId,
     backend: Arc<dyn PermissionBackend>,
-    tenant_resolver: OnceLock<Arc<TenantHostResolver>>,
-}
-
-impl TenantPermissionBackendAdapter {
-    fn resolve_tenant(&self, subject: Option<&Subject>, object: Option<&Object>) -> TenantId {
-        if let Some(resolver) = self.tenant_resolver.get() {
-            if resolver.is_multi_tenant() {
-                if let Some(subj) = subject.filter(|s| s.subject_type == SubjectType::User) {
-                    if let Some(tid) = resolver.infer_tenant_id_from_jid(&subj.id) {
-                        return tid;
-                    }
-                }
-                if let Some(obj) = object {
-                    if let Some(tid) = resolver.infer_tenant_id_from_jid(&obj.id) {
-                        return tid;
-                    }
-                }
-            }
-        }
-        self.tenant_id.clone()
-    }
 }
 
 fn to_authz_object_type(object_type: ObjectType) -> AuthzObjectType {
@@ -510,26 +503,15 @@ impl ActorPermissionBackend for TenantPermissionBackendAdapter {
         self.backend_name
     }
 
+    fn isolates_tenants(&self) -> bool {
+        true
+    }
+
     fn permission_backend(&self) -> Option<&Arc<dyn PermissionBackend>> {
         Some(&self.backend)
     }
 
-    fn attach_tenant_resolver(&self, resolver: Arc<TenantHostResolver>) {
-        let _ = self.tenant_resolver.set(resolver);
-    }
-
     async fn check(
-        &self,
-        subject: &Subject,
-        permission: &str,
-        object: &Object,
-    ) -> Result<CheckResponse, PermissionError> {
-        let tenant = self.resolve_tenant(Some(subject), Some(object));
-        self.check_for_tenant(&tenant, subject, permission, object)
-            .await
-    }
-
-    async fn check_for_tenant(
         &self,
         tenant_id: &TenantId,
         subject: &Subject,
@@ -553,16 +535,7 @@ impl ActorPermissionBackend for TenantPermissionBackendAdapter {
         })
     }
 
-    async fn write_tuple(&self, tuple: Tuple) -> Result<(), PermissionError> {
-        let tenant = self.resolve_tenant(Some(&tuple.subject), Some(&tuple.object));
-        self.write_tuple_for_tenant(&tenant, tuple).await
-    }
-
-    async fn write_tuple_for_tenant(
-        &self,
-        tenant_id: &TenantId,
-        tuple: Tuple,
-    ) -> Result<(), PermissionError> {
+    async fn write_tuple(&self, tenant_id: &TenantId, tuple: Tuple) -> Result<(), PermissionError> {
         let authz_tuple = AuthzTuple {
             object: to_authz_object(&tuple.object),
             relation: AuthzRelation::new(tuple.relation.name),
@@ -574,12 +547,7 @@ impl ActorPermissionBackend for TenantPermissionBackendAdapter {
             .map_err(map_backend_error)
     }
 
-    async fn delete_tuple(&self, tuple: &Tuple) -> Result<(), PermissionError> {
-        let tenant = self.resolve_tenant(Some(&tuple.subject), Some(&tuple.object));
-        self.delete_tuple_for_tenant(&tenant, tuple).await
-    }
-
-    async fn delete_tuple_for_tenant(
+    async fn delete_tuple(
         &self,
         tenant_id: &TenantId,
         tuple: &Tuple,
@@ -596,15 +564,6 @@ impl ActorPermissionBackend for TenantPermissionBackendAdapter {
     }
 
     async fn replace_exclusive_relation(
-        &self,
-        msg: ReplaceExclusiveRelation,
-    ) -> Result<(), PermissionError> {
-        let tenant = self.resolve_tenant(Some(&msg.subject), Some(&msg.object));
-        self.replace_exclusive_relation_for_tenant(&tenant, msg)
-            .await
-    }
-
-    async fn replace_exclusive_relation_for_tenant(
         &self,
         tenant_id: &TenantId,
         msg: ReplaceExclusiveRelation,
@@ -642,14 +601,6 @@ impl ActorPermissionBackend for TenantPermissionBackendAdapter {
 
     async fn swap_exclusive_relation(
         &self,
-        msg: SwapExclusiveRelation,
-    ) -> Result<ExclusiveRelationSwap, PermissionError> {
-        let tenant = self.resolve_tenant(Some(&msg.subject), Some(&msg.object));
-        self.swap_exclusive_relation_for_tenant(&tenant, msg).await
-    }
-
-    async fn swap_exclusive_relation_for_tenant(
-        &self,
         tenant_id: &TenantId,
         msg: SwapExclusiveRelation,
     ) -> Result<ExclusiveRelationSwap, PermissionError> {
@@ -674,7 +625,7 @@ impl ActorPermissionBackend for TenantPermissionBackendAdapter {
         if !expected_match {
             return Ok(ExclusiveRelationSwap::Mismatch);
         }
-        self.replace_exclusive_relation_for_tenant(
+        self.replace_exclusive_relation(
             tenant_id,
             ReplaceExclusiveRelation {
                 object: msg.object,
@@ -688,16 +639,6 @@ impl ActorPermissionBackend for TenantPermissionBackendAdapter {
     }
 
     async fn list_relations(
-        &self,
-        subject: &Subject,
-        object: &Object,
-    ) -> Result<Vec<String>, PermissionError> {
-        let tenant = self.resolve_tenant(Some(subject), Some(object));
-        self.list_relations_for_tenant(&tenant, subject, object)
-            .await
-    }
-
-    async fn list_relations_for_tenant(
         &self,
         tenant_id: &TenantId,
         subject: &Subject,
@@ -719,16 +660,6 @@ impl ActorPermissionBackend for TenantPermissionBackendAdapter {
 
     async fn list_subjects(
         &self,
-        object: &Object,
-        relation: &str,
-    ) -> Result<Vec<Subject>, PermissionError> {
-        let tenant = self.resolve_tenant(None, Some(object));
-        self.list_subjects_for_tenant(&tenant, object, relation)
-            .await
-    }
-
-    async fn list_subjects_for_tenant(
-        &self,
         tenant_id: &TenantId,
         object: &Object,
         relation: &str,
@@ -747,17 +678,6 @@ impl ActorPermissionBackend for TenantPermissionBackendAdapter {
     }
 
     async fn lookup_resources(
-        &self,
-        subject: &Subject,
-        permission: &str,
-        object_type: ObjectType,
-    ) -> Result<Vec<Object>, PermissionError> {
-        let tenant = self.resolve_tenant(Some(subject), None);
-        self.lookup_resources_for_tenant(&tenant, subject, permission, object_type)
-            .await
-    }
-
-    async fn lookup_resources_for_tenant(
         &self,
         tenant_id: &TenantId,
         subject: &Subject,
@@ -778,17 +698,6 @@ impl ActorPermissionBackend for TenantPermissionBackendAdapter {
     }
 
     async fn lookup_subjects(
-        &self,
-        object: &Object,
-        permission: &str,
-        subject_type: SubjectType,
-    ) -> Result<Vec<Subject>, PermissionError> {
-        let tenant = self.resolve_tenant(None, Some(object));
-        self.lookup_subjects_for_tenant(&tenant, object, permission, subject_type)
-            .await
-    }
-
-    async fn lookup_subjects_for_tenant(
         &self,
         tenant_id: &TenantId,
         object: &Object,
@@ -889,10 +798,24 @@ pub struct PermissionActor {
     /// ([`Self::with_privileged_issuance`]); an actor without one, as the
     /// suites build, asks nothing.
     privileged_issuance: Option<IssuancePolicy>,
-    /// Active multi-tenant resolver shared with HTTP/WS routing so privileged
-    /// issuance and bare tuple operations dynamically recognize every served
-    /// tenant domain (including hot-reloaded `/etc/waddle/tenants` entries).
+    /// Active tenant resolver shared with HTTP/WS routing. On a multi-tenant
+    /// deployment every operation must name the tenant whose store decides
+    /// it ([`ForTenant`]), the tenant must be one the resolver serves, and a
+    /// privileged relation is issued only to that tenant's own accounts or
+    /// to a trusted home (hot-reloaded `/etc/waddle/tenants` entries
+    /// included).
     tenant_resolver: Option<Arc<TenantHostResolver>>,
+    /// The tenant of a single-tenant deployment: the store an operation
+    /// that names no tenant is decided in, while no multi-tenant resolver is
+    /// attached. Only tests send such operations.
+    default_tenant: TenantId,
+}
+
+/// The tenant a single-tenant actor built without configuration (the local
+/// test backend and the operator tool's SpiceDB client) serves: the
+/// fallback tenant of [`crate::server::AppState::new`].
+fn unconfigured_default_tenant() -> TenantId {
+    TenantId::parse("localhost").expect("'localhost' is a valid tenant id")
 }
 
 /// Whether `relation` on `object` is a privileged or room-moderation
@@ -929,6 +852,8 @@ static WRITE_UNREADABLE: super::host_grant::RateLimitedWarning =
     super::host_grant::RateLimitedWarning::new();
 
 impl PermissionActor {
+    /// An actor on the SpiceDB `backend`, which keeps one store for the
+    /// whole deployment and so serves a single tenant only.
     pub fn new(backend: SpiceDbPermissionBackend) -> Self {
         Self {
             backend: Arc::new(backend),
@@ -936,7 +861,16 @@ impl PermissionActor {
             enrolled: EnrolledScopes::default(),
             privileged_issuance: None,
             tenant_resolver: None,
+            default_tenant: unconfigured_default_tenant(),
         }
+    }
+
+    /// This actor, with `tenant` as the tenant of its single-tenant
+    /// deployment.
+    #[must_use]
+    pub fn with_default_tenant(mut self, tenant: TenantId) -> Self {
+        self.default_tenant = tenant;
+        self
     }
 
     /// Construct a `PermissionActor` backed by any `waddle_broker_core::permission::PermissionBackend`
@@ -958,14 +892,13 @@ impl PermissionActor {
         Self {
             backend: Arc::new(TenantPermissionBackendAdapter {
                 backend_name,
-                tenant_id,
                 backend,
-                tenant_resolver: OnceLock::new(),
             }),
             host_grants: None,
             enrolled: EnrolledScopes::default(),
             privileged_issuance: None,
             tenant_resolver: None,
+            default_tenant: tenant_id,
         }
     }
 
@@ -1095,7 +1028,16 @@ impl PermissionActor {
                     .spicedb
                     .as_ref()
                     .ok_or(PermissionError::SpiceDbConfigMissing)?;
-                Ok((Self::connect(spicedb).await?, None))
+                let default_tenant = config
+                    .tenancy
+                    .resolved_default_tenant_id(fallback_domain)
+                    .map_err(PermissionError::SpiceDbError)?;
+                Ok((
+                    Self::connect(spicedb)
+                        .await?
+                        .with_default_tenant(default_tenant),
+                    None,
+                ))
             }
             None => Err(PermissionError::SpiceDbConfigMissing),
         }
@@ -1109,31 +1051,80 @@ impl PermissionActor {
         Ok(Self::new(backend))
     }
 
+    /// An actor on the local backend over `permission_tuples` in `db`,
+    /// which keeps each tenant's tuples apart.
     pub fn new_for_tests(db: Arc<Database>) -> Self {
         let actor = DbActor::spawn(DbActor::new((*db).clone()));
-        let tuple_store = TupleStore::new(actor.clone());
-        let schema = PermissionSchema::default();
-        let checker = PermissionChecker::new(actor, schema);
-
         Self {
-            backend: Arc::new(LocalActorBackend {
-                tuple_store,
-                checker: Box::new(checker),
-            }),
+            backend: Arc::new(LocalActorBackend::new(actor)),
             host_grants: None,
             enrolled: EnrolledScopes::default(),
             privileged_issuance: None,
             tenant_resolver: None,
+            default_tenant: unconfigured_default_tenant(),
         }
     }
 
-    /// Attach the live multi-tenant [`TenantHostResolver`] so privileged
-    /// issuance admits accounts on every active tenant domain and bare tuple
-    /// operations route to each tenant's OpenFGA store.
-    pub fn with_tenant_resolver(mut self, resolver: Arc<TenantHostResolver>) -> Self {
-        self.backend.attach_tenant_resolver(Arc::clone(&resolver));
+    /// Attach the live [`TenantHostResolver`]. A multi-tenant resolver puts
+    /// the actor in multi-tenant mode: every operation must name an active
+    /// tenant, and a backend that keeps one store for the deployment is
+    /// refused.
+    fn attach_tenant_resolver(
+        &mut self,
+        resolver: Arc<TenantHostResolver>,
+    ) -> Result<(), PermissionError> {
+        if resolver.is_multi_tenant() && !self.backend.isolates_tenants() {
+            return Err(PermissionError::SingleTenantBackend(
+                self.backend.backend_name(),
+            ));
+        }
         self.tenant_resolver = Some(resolver);
-        self
+        Ok(())
+    }
+
+    /// The resolver, when it puts this actor in multi-tenant mode.
+    fn multi_tenant_resolver(&self) -> Option<&TenantHostResolver> {
+        self.tenant_resolver
+            .as_deref()
+            .filter(|resolver| resolver.is_multi_tenant())
+    }
+
+    /// The tenant an operation that names none is decided in: the
+    /// single-tenant deployment's own. In multi-tenant mode no such
+    /// operation is decided: it fails closed.
+    #[cfg(any(test, feature = "test-support"))]
+    fn untenanted(&self) -> Result<TenantId, PermissionError> {
+        if self.multi_tenant_resolver().is_some() {
+            return Err(PermissionError::TenantRequired);
+        }
+        Ok(match &self.tenant_resolver {
+            Some(resolver) => resolver.fallback().tenant_id,
+            None => self.default_tenant.clone(),
+        })
+    }
+
+    /// The tenant that serves the service of `resource`
+    /// ([`TenantHostResolver::tenant_for_resource_domain`]); the
+    /// single-tenant deployment's own while no resolver is attached.
+    fn resource_tenant(&self, resource: &jid::BareJid) -> Result<TenantId, PermissionError> {
+        match &self.tenant_resolver {
+            Some(resolver) => resolver
+                .tenant_for_resource_domain(resource.domain().as_str())
+                .map(|tenant| tenant.tenant_id)
+                .ok_or(PermissionError::UnknownTenant),
+            None => Ok(self.default_tenant.clone()),
+        }
+    }
+
+    /// Refuse an operation for a tenant this multi-tenant deployment does
+    /// not serve (an unknown or evicted tenant).
+    fn refuse_unserved_tenant(&self, tenant_id: &TenantId) -> Result<(), PermissionError> {
+        match self.multi_tenant_resolver() {
+            Some(resolver) if !resolver.contains_tenant_domain(tenant_id.as_str()) => {
+                Err(PermissionError::UnknownTenant)
+            }
+            _ => Ok(()),
+        }
     }
 
     /// Decide issuance of the privileged relations
@@ -1155,6 +1146,7 @@ impl PermissionActor {
     /// subject that names no account address is refused.
     fn refuse_untrusted_privilege(
         &self,
+        tenant_id: &TenantId,
         object: &Object,
         relation: Option<&Relation>,
         subject: &Subject,
@@ -1168,12 +1160,21 @@ impl PermissionActor {
         {
             return Ok(());
         }
+        // On a multi-tenant deployment the store of `tenant_id` issues a
+        // privileged relation to that tenant's own accounts, or to a trusted
+        // home that is no tenant of this deployment: the account of another
+        // tenant is a remote principal there, never an owner.
         let admitted = subject.id.parse::<jid::BareJid>().is_ok_and(|account| {
-            policy.admits_privileged_subject(&account)
-                || self
-                    .tenant_resolver
-                    .as_ref()
-                    .is_some_and(|r| r.contains_tenant_domain(account.domain().as_str()))
+            let domain = account.domain().as_str();
+            match self.multi_tenant_resolver() {
+                Some(resolver) => {
+                    account.node().is_some()
+                        && (domain == tenant_id.as_str()
+                            || (policy.admits_privileged_subject(&account)
+                                && !resolver.contains_tenant_domain(domain)))
+                }
+                None => policy.admits_privileged_subject(&account),
+            }
         });
         if admitted {
             Ok(())
@@ -1262,75 +1263,6 @@ impl PermissionActor {
         self.backend.backend_name()
     }
 
-    async fn check(
-        &self,
-        subject: &Subject,
-        permission: &str,
-        object: &Object,
-    ) -> Result<CheckResponse, PermissionError> {
-        self.backend.check(subject, permission, object).await
-    }
-
-    async fn write_tuple(&self, tuple: Tuple) -> Result<(), PermissionError> {
-        self.backend.write_tuple(tuple).await
-    }
-
-    async fn delete_tuple(&self, tuple: &Tuple) -> Result<(), PermissionError> {
-        self.backend.delete_tuple(tuple).await
-    }
-
-    async fn replace_exclusive_relation(
-        &self,
-        msg: ReplaceExclusiveRelation,
-    ) -> Result<(), PermissionError> {
-        self.backend.replace_exclusive_relation(msg).await
-    }
-
-    async fn swap_exclusive_relation(
-        &self,
-        msg: SwapExclusiveRelation,
-    ) -> Result<ExclusiveRelationSwap, PermissionError> {
-        self.backend.swap_exclusive_relation(msg).await
-    }
-
-    async fn list_relations(
-        &self,
-        subject: &Subject,
-        object: &Object,
-    ) -> Result<Vec<String>, PermissionError> {
-        self.backend.list_relations(subject, object).await
-    }
-
-    async fn list_subjects(
-        &self,
-        object: &Object,
-        relation: &str,
-    ) -> Result<Vec<Subject>, PermissionError> {
-        self.backend.list_subjects(object, relation).await
-    }
-
-    async fn lookup_resources(
-        &self,
-        subject: &Subject,
-        permission: &str,
-        object_type: ObjectType,
-    ) -> Result<Vec<Object>, PermissionError> {
-        self.backend
-            .lookup_resources(subject, permission, object_type)
-            .await
-    }
-
-    async fn lookup_subjects(
-        &self,
-        object: &Object,
-        permission: &str,
-        subject_type: SubjectType,
-    ) -> Result<Vec<Subject>, PermissionError> {
-        self.backend
-            .lookup_subjects(object, permission, subject_type)
-            .await
-    }
-
     async fn clear_cache(&self) {
         self.backend.clear_cache().await;
     }
@@ -1411,70 +1343,14 @@ pub struct CheckPermission {
     pub object: Object,
 }
 
-impl kameo::message::Message<CheckPermission> for PermissionActor {
-    type Reply = Result<CheckResponse, PermissionError>;
-
-    async fn handle(
-        &mut self,
-        msg: CheckPermission,
-        _ctx: &mut Context<Self, Self::Reply>,
-    ) -> Self::Reply {
-        if !self.legacy_read_answers(&msg.object).await? {
-            return Ok(CheckResponse {
-                allowed: false,
-                reason: None,
-            });
-        }
-        self.check(&msg.subject, msg.permission.as_str(), &msg.object)
-            .await
-    }
-}
-
 /// Write a permission tuple.
 pub struct WriteTuple {
     pub tuple: Tuple,
 }
 
-impl kameo::message::Message<WriteTuple> for PermissionActor {
-    type Reply = Result<(), PermissionError>;
-
-    async fn handle(
-        &mut self,
-        msg: WriteTuple,
-        _ctx: &mut Context<Self, Self::Reply>,
-    ) -> Self::Reply {
-        self.refuse_enrolled_scope(&msg.tuple.object, &msg.tuple.subject)
-            .await?;
-        self.refuse_untrusted_privilege(
-            &msg.tuple.object,
-            Some(&msg.tuple.relation),
-            &msg.tuple.subject,
-        )?;
-        self.write_tuple(msg.tuple).await?;
-        self.clear_cache().await;
-        Ok(())
-    }
-}
-
 /// Delete a permission tuple.
 pub struct DeleteTuple {
     pub tuple: Tuple,
-}
-
-impl kameo::message::Message<DeleteTuple> for PermissionActor {
-    type Reply = Result<(), PermissionError>;
-
-    async fn handle(
-        &mut self,
-        msg: DeleteTuple,
-        _ctx: &mut Context<Self, Self::Reply>,
-    ) -> Self::Reply {
-        self.refuse_enrolled_scope(&msg.tuple.object, &msg.tuple.subject)
-            .await?;
-        self.delete_tuple(&msg.tuple).await?;
-        self.clear_cache().await;
-        Ok(())
-    }
 }
 
 /// Atomically replace all relations in a mutually exclusive family. Normal
@@ -1484,23 +1360,6 @@ pub struct ReplaceExclusiveRelation {
     pub subject: Subject,
     pub family: Vec<Relation>,
     pub replacement: Option<Relation>,
-}
-
-impl kameo::message::Message<ReplaceExclusiveRelation> for PermissionActor {
-    type Reply = Result<(), PermissionError>;
-
-    async fn handle(
-        &mut self,
-        msg: ReplaceExclusiveRelation,
-        _ctx: &mut Context<Self, Self::Reply>,
-    ) -> Self::Reply {
-        self.refuse_enrolled_scope(&msg.object, &msg.subject)
-            .await?;
-        self.refuse_untrusted_privilege(&msg.object, msg.replacement.as_ref(), &msg.subject)?;
-        self.replace_exclusive_relation(msg).await?;
-        self.clear_cache().await;
-        Ok(())
-    }
 }
 
 /// Outcome of [`SwapExclusiveRelation`].
@@ -1524,23 +1383,6 @@ pub struct SwapExclusiveRelation {
     pub family: Vec<Relation>,
     pub expected: Option<Relation>,
     pub replacement: Option<Relation>,
-}
-
-impl kameo::message::Message<SwapExclusiveRelation> for PermissionActor {
-    type Reply = Result<ExclusiveRelationSwap, PermissionError>;
-
-    async fn handle(
-        &mut self,
-        msg: SwapExclusiveRelation,
-        _ctx: &mut Context<Self, Self::Reply>,
-    ) -> Self::Reply {
-        self.refuse_enrolled_scope(&msg.object, &msg.subject)
-            .await?;
-        self.refuse_untrusted_privilege(&msg.object, msg.replacement.as_ref(), &msg.subject)?;
-        let outcome = self.swap_exclusive_relation(msg).await?;
-        self.clear_cache().await;
-        Ok(outcome)
-    }
 }
 
 /// Read the SpiceDB projection of one enrolled host-grant scope: its marker
@@ -1779,41 +1621,10 @@ pub struct ListRelations {
     pub object: Object,
 }
 
-impl kameo::message::Message<ListRelations> for PermissionActor {
-    type Reply = Result<Vec<Relation>, PermissionError>;
-
-    async fn handle(
-        &mut self,
-        msg: ListRelations,
-        _ctx: &mut Context<Self, Self::Reply>,
-    ) -> Self::Reply {
-        if !self.legacy_read_answers(&msg.object).await? {
-            return Ok(Vec::new());
-        }
-        let relations = self.list_relations(&msg.subject, &msg.object).await?;
-        Ok(relations.into_iter().map(Relation::new).collect())
-    }
-}
-
 /// List subjects that have a relation on an object.
 pub struct ListSubjects {
     pub object: Object,
     pub relation: Relation,
-}
-
-impl kameo::message::Message<ListSubjects> for PermissionActor {
-    type Reply = Result<Vec<Subject>, PermissionError>;
-
-    async fn handle(
-        &mut self,
-        msg: ListSubjects,
-        _ctx: &mut Context<Self, Self::Reply>,
-    ) -> Self::Reply {
-        if !self.legacy_read_answers(&msg.object).await? {
-            return Ok(Vec::new());
-        }
-        self.list_subjects(&msg.object, &msg.relation.name).await
-    }
 }
 
 /// Lookup resources a subject may access for a permission.
@@ -1823,27 +1634,6 @@ pub struct LookupResources {
     pub object_type: ObjectType,
 }
 
-impl kameo::message::Message<LookupResources> for PermissionActor {
-    type Reply = Result<Vec<Object>, PermissionError>;
-
-    async fn handle(
-        &mut self,
-        msg: LookupResources,
-        _ctx: &mut Context<Self, Self::Reply>,
-    ) -> Self::Reply {
-        let resources = self
-            .lookup_resources(&msg.subject, msg.permission.as_str(), msg.object_type)
-            .await?;
-        let mut answered = Vec::with_capacity(resources.len());
-        for resource in resources {
-            if self.legacy_read_answers(&resource).await? {
-                answered.push(resource);
-            }
-        }
-        Ok(answered)
-    }
-}
-
 /// Lookup subjects that may access an object for a permission.
 pub struct LookupSubjects {
     pub object: Object,
@@ -1851,41 +1641,30 @@ pub struct LookupSubjects {
     pub subject_type: SubjectType,
 }
 
-impl kameo::message::Message<LookupSubjects> for PermissionActor {
-    type Reply = Result<Vec<Subject>, PermissionError>;
-
-    async fn handle(
-        &mut self,
-        msg: LookupSubjects,
-        _ctx: &mut Context<Self, Self::Reply>,
-    ) -> Self::Reply {
-        if !self.legacy_read_answers(&msg.object).await? {
-            return Ok(Vec::new());
-        }
-        self.lookup_subjects(&msg.object, msg.permission.as_str(), msg.subject_type)
-            .await
-    }
-}
-
-/// Attach the live multi-tenant [`TenantHostResolver`] to a running
-/// [`PermissionActor`] during startup bootstrap before HTTP/WS traffic begins.
+/// Attach the live [`TenantHostResolver`] to a running [`PermissionActor`]
+/// during startup bootstrap, before HTTP/WS traffic begins. A multi-tenant
+/// resolver is refused when the actor's backend keeps one store for the
+/// whole deployment.
 pub struct AttachTenantResolver(pub Arc<TenantHostResolver>);
 
 impl kameo::message::Message<AttachTenantResolver> for PermissionActor {
-    type Reply = ();
+    type Reply = Result<(), PermissionError>;
 
     async fn handle(
         &mut self,
         msg: AttachTenantResolver,
         _ctx: &mut Context<Self, Self::Reply>,
     ) -> Self::Reply {
-        self.backend.attach_tenant_resolver(Arc::clone(&msg.0));
-        self.tenant_resolver = Some(msg.0);
+        self.attach_tenant_resolver(msg.0)
     }
 }
 
-/// Route a permission actor message to a specific tenant's authorization store
-/// (e.g. a tenant's dedicated OpenFGA store in multi-tenant mode).
+/// A permission operation decided in the store of `tenant_id`: the tenant
+/// that owns the resource the operation is about (the tenant of a room's
+/// MUC service or of a Space's Spaces service), never the tenant of the
+/// account that asks. This is the only form in which production code sends
+/// an operation; on a multi-tenant deployment the tenant must be one the
+/// deployment serves.
 pub struct ForTenant<M> {
     pub tenant_id: TenantId,
     pub message: M,
@@ -1897,174 +1676,155 @@ impl<M> ForTenant<M> {
     }
 }
 
-impl kameo::message::Message<ForTenant<CheckPermission>> for PermissionActor {
-    type Reply = Result<CheckResponse, PermissionError>;
+/// A permission operation about the resource at `resource` (a room JID, a
+/// Spaces service JID), decided in the store of the tenant that serves the
+/// resource's service, as the actor's attached tenant resolver names it.
+/// For a caller that holds the permission actor but no tenant resolver of
+/// its own (a room's durable membership source); a multi-tenant deployment
+/// refuses a resource no active tenant serves.
+pub struct ForResource<M> {
+    pub resource: jid::BareJid,
+    pub message: M,
+}
 
-    async fn handle(
-        &mut self,
-        msg: ForTenant<CheckPermission>,
-        _ctx: &mut Context<Self, Self::Reply>,
-    ) -> Self::Reply {
-        if !self.legacy_read_answers(&msg.message.object).await? {
+impl<M> ForResource<M> {
+    pub fn new(resource: jid::BareJid, message: M) -> Self {
+        Self { resource, message }
+    }
+}
+
+/// How each operation is decided once the tenant whose store decides it is
+/// known.
+impl PermissionActor {
+    async fn decide_check(
+        &self,
+        tenant_id: &TenantId,
+        msg: CheckPermission,
+    ) -> Result<CheckResponse, PermissionError> {
+        if !self.legacy_read_answers(&msg.object).await? {
             return Ok(CheckResponse {
                 allowed: false,
                 reason: None,
             });
         }
         self.backend
-            .check_for_tenant(
-                &msg.tenant_id,
-                &msg.message.subject,
-                msg.message.permission.as_str(),
-                &msg.message.object,
+            .check(
+                tenant_id,
+                &msg.subject,
+                msg.permission.as_str(),
+                &msg.object,
             )
             .await
     }
-}
 
-impl kameo::message::Message<ForTenant<WriteTuple>> for PermissionActor {
-    type Reply = Result<(), PermissionError>;
-
-    async fn handle(
-        &mut self,
-        msg: ForTenant<WriteTuple>,
-        _ctx: &mut Context<Self, Self::Reply>,
-    ) -> Self::Reply {
-        self.refuse_enrolled_scope(&msg.message.tuple.object, &msg.message.tuple.subject)
+    async fn decide_write_tuple(
+        &self,
+        tenant_id: &TenantId,
+        msg: WriteTuple,
+    ) -> Result<(), PermissionError> {
+        self.refuse_enrolled_scope(&msg.tuple.object, &msg.tuple.subject)
             .await?;
         self.refuse_untrusted_privilege(
-            &msg.message.tuple.object,
-            Some(&msg.message.tuple.relation),
-            &msg.message.tuple.subject,
+            tenant_id,
+            &msg.tuple.object,
+            Some(&msg.tuple.relation),
+            &msg.tuple.subject,
+        )?;
+        self.backend.write_tuple(tenant_id, msg.tuple).await?;
+        self.clear_cache().await;
+        Ok(())
+    }
+
+    async fn decide_delete_tuple(
+        &self,
+        tenant_id: &TenantId,
+        msg: DeleteTuple,
+    ) -> Result<(), PermissionError> {
+        self.refuse_enrolled_scope(&msg.tuple.object, &msg.tuple.subject)
+            .await?;
+        self.backend.delete_tuple(tenant_id, &msg.tuple).await?;
+        self.clear_cache().await;
+        Ok(())
+    }
+
+    async fn decide_replace_exclusive_relation(
+        &self,
+        tenant_id: &TenantId,
+        msg: ReplaceExclusiveRelation,
+    ) -> Result<(), PermissionError> {
+        self.refuse_enrolled_scope(&msg.object, &msg.subject)
+            .await?;
+        self.refuse_untrusted_privilege(
+            tenant_id,
+            &msg.object,
+            msg.replacement.as_ref(),
+            &msg.subject,
         )?;
         self.backend
-            .write_tuple_for_tenant(&msg.tenant_id, msg.message.tuple)
+            .replace_exclusive_relation(tenant_id, msg)
             .await?;
         self.clear_cache().await;
         Ok(())
     }
-}
 
-impl kameo::message::Message<ForTenant<DeleteTuple>> for PermissionActor {
-    type Reply = Result<(), PermissionError>;
-
-    async fn handle(
-        &mut self,
-        msg: ForTenant<DeleteTuple>,
-        _ctx: &mut Context<Self, Self::Reply>,
-    ) -> Self::Reply {
-        self.refuse_enrolled_scope(&msg.message.tuple.object, &msg.message.tuple.subject)
-            .await?;
-        self.backend
-            .delete_tuple_for_tenant(&msg.tenant_id, &msg.message.tuple)
-            .await?;
-        self.clear_cache().await;
-        Ok(())
-    }
-}
-
-impl kameo::message::Message<ForTenant<ReplaceExclusiveRelation>> for PermissionActor {
-    type Reply = Result<(), PermissionError>;
-
-    async fn handle(
-        &mut self,
-        msg: ForTenant<ReplaceExclusiveRelation>,
-        _ctx: &mut Context<Self, Self::Reply>,
-    ) -> Self::Reply {
-        self.refuse_enrolled_scope(&msg.message.object, &msg.message.subject)
+    async fn decide_swap_exclusive_relation(
+        &self,
+        tenant_id: &TenantId,
+        msg: SwapExclusiveRelation,
+    ) -> Result<ExclusiveRelationSwap, PermissionError> {
+        self.refuse_enrolled_scope(&msg.object, &msg.subject)
             .await?;
         self.refuse_untrusted_privilege(
-            &msg.message.object,
-            msg.message.replacement.as_ref(),
-            &msg.message.subject,
+            tenant_id,
+            &msg.object,
+            msg.replacement.as_ref(),
+            &msg.subject,
         )?;
-        self.backend
-            .replace_exclusive_relation_for_tenant(&msg.tenant_id, msg.message)
-            .await?;
-        self.clear_cache().await;
-        Ok(())
-    }
-}
-
-impl kameo::message::Message<ForTenant<SwapExclusiveRelation>> for PermissionActor {
-    type Reply = Result<ExclusiveRelationSwap, PermissionError>;
-
-    async fn handle(
-        &mut self,
-        msg: ForTenant<SwapExclusiveRelation>,
-        _ctx: &mut Context<Self, Self::Reply>,
-    ) -> Self::Reply {
-        self.refuse_enrolled_scope(&msg.message.object, &msg.message.subject)
-            .await?;
-        self.refuse_untrusted_privilege(
-            &msg.message.object,
-            msg.message.replacement.as_ref(),
-            &msg.message.subject,
-        )?;
-        let outcome = self
-            .backend
-            .swap_exclusive_relation_for_tenant(&msg.tenant_id, msg.message)
-            .await?;
+        let outcome = self.backend.swap_exclusive_relation(tenant_id, msg).await?;
         self.clear_cache().await;
         Ok(outcome)
     }
-}
 
-impl kameo::message::Message<ForTenant<ListRelations>> for PermissionActor {
-    type Reply = Result<Vec<Relation>, PermissionError>;
-
-    async fn handle(
-        &mut self,
-        msg: ForTenant<ListRelations>,
-        _ctx: &mut Context<Self, Self::Reply>,
-    ) -> Self::Reply {
-        if !self.legacy_read_answers(&msg.message.object).await? {
+    async fn decide_list_relations(
+        &self,
+        tenant_id: &TenantId,
+        msg: ListRelations,
+    ) -> Result<Vec<Relation>, PermissionError> {
+        if !self.legacy_read_answers(&msg.object).await? {
             return Ok(Vec::new());
         }
         let relations = self
             .backend
-            .list_relations_for_tenant(&msg.tenant_id, &msg.message.subject, &msg.message.object)
+            .list_relations(tenant_id, &msg.subject, &msg.object)
             .await?;
         Ok(relations.into_iter().map(Relation::new).collect())
     }
-}
 
-impl kameo::message::Message<ForTenant<ListSubjects>> for PermissionActor {
-    type Reply = Result<Vec<Subject>, PermissionError>;
-
-    async fn handle(
-        &mut self,
-        msg: ForTenant<ListSubjects>,
-        _ctx: &mut Context<Self, Self::Reply>,
-    ) -> Self::Reply {
-        if !self.legacy_read_answers(&msg.message.object).await? {
+    async fn decide_list_subjects(
+        &self,
+        tenant_id: &TenantId,
+        msg: ListSubjects,
+    ) -> Result<Vec<Subject>, PermissionError> {
+        if !self.legacy_read_answers(&msg.object).await? {
             return Ok(Vec::new());
         }
         self.backend
-            .list_subjects_for_tenant(
-                &msg.tenant_id,
-                &msg.message.object,
-                &msg.message.relation.name,
-            )
+            .list_subjects(tenant_id, &msg.object, &msg.relation.name)
             .await
     }
-}
 
-impl kameo::message::Message<ForTenant<LookupResources>> for PermissionActor {
-    type Reply = Result<Vec<Object>, PermissionError>;
-
-    async fn handle(
-        &mut self,
-        msg: ForTenant<LookupResources>,
-        _ctx: &mut Context<Self, Self::Reply>,
-    ) -> Self::Reply {
+    async fn decide_lookup_resources(
+        &self,
+        tenant_id: &TenantId,
+        msg: LookupResources,
+    ) -> Result<Vec<Object>, PermissionError> {
         let resources = self
             .backend
-            .lookup_resources_for_tenant(
-                &msg.tenant_id,
-                &msg.message.subject,
-                msg.message.permission.as_str(),
-                msg.message.object_type,
+            .lookup_resources(
+                tenant_id,
+                &msg.subject,
+                msg.permission.as_str(),
+                msg.object_type,
             )
             .await?;
         let mut answered = Vec::with_capacity(resources.len());
@@ -2075,29 +1835,93 @@ impl kameo::message::Message<ForTenant<LookupResources>> for PermissionActor {
         }
         Ok(answered)
     }
-}
 
-impl kameo::message::Message<ForTenant<LookupSubjects>> for PermissionActor {
-    type Reply = Result<Vec<Subject>, PermissionError>;
-
-    async fn handle(
-        &mut self,
-        msg: ForTenant<LookupSubjects>,
-        _ctx: &mut Context<Self, Self::Reply>,
-    ) -> Self::Reply {
-        if !self.legacy_read_answers(&msg.message.object).await? {
+    async fn decide_lookup_subjects(
+        &self,
+        tenant_id: &TenantId,
+        msg: LookupSubjects,
+    ) -> Result<Vec<Subject>, PermissionError> {
+        if !self.legacy_read_answers(&msg.object).await? {
             return Ok(Vec::new());
         }
         self.backend
-            .lookup_subjects_for_tenant(
-                &msg.tenant_id,
-                &msg.message.object,
-                msg.message.permission.as_str(),
-                msg.message.subject_type,
+            .lookup_subjects(
+                tenant_id,
+                &msg.object,
+                msg.permission.as_str(),
+                msg.subject_type,
             )
             .await
     }
 }
+
+/// The handlers of one permission operation: [`ForTenant`] of it, decided
+/// in the named tenant's store; [`ForResource`] of it, decided in the store
+/// of the tenant that serves the named resource; and, for tests only, the operation alone,
+/// decided in the single-tenant deployment's store and refused in
+/// multi-tenant mode. Production code cannot send an operation without its
+/// tenant: the bare form does not exist outside test builds.
+macro_rules! tenant_routed_operation {
+    ($message:ty, $reply:ty, $decide:ident) => {
+        impl kameo::message::Message<ForTenant<$message>> for PermissionActor {
+            type Reply = Result<$reply, PermissionError>;
+
+            async fn handle(
+                &mut self,
+                msg: ForTenant<$message>,
+                _ctx: &mut Context<Self, Self::Reply>,
+            ) -> Self::Reply {
+                self.refuse_unserved_tenant(&msg.tenant_id)?;
+                self.$decide(&msg.tenant_id, msg.message).await
+            }
+        }
+
+        impl kameo::message::Message<ForResource<$message>> for PermissionActor {
+            type Reply = Result<$reply, PermissionError>;
+
+            async fn handle(
+                &mut self,
+                msg: ForResource<$message>,
+                _ctx: &mut Context<Self, Self::Reply>,
+            ) -> Self::Reply {
+                let tenant_id = self.resource_tenant(&msg.resource)?;
+                self.$decide(&tenant_id, msg.message).await
+            }
+        }
+
+        #[cfg(any(test, feature = "test-support"))]
+        impl kameo::message::Message<$message> for PermissionActor {
+            type Reply = Result<$reply, PermissionError>;
+
+            async fn handle(
+                &mut self,
+                msg: $message,
+                _ctx: &mut Context<Self, Self::Reply>,
+            ) -> Self::Reply {
+                let tenant_id = self.untenanted()?;
+                self.$decide(&tenant_id, msg).await
+            }
+        }
+    };
+}
+
+tenant_routed_operation!(CheckPermission, CheckResponse, decide_check);
+tenant_routed_operation!(WriteTuple, (), decide_write_tuple);
+tenant_routed_operation!(DeleteTuple, (), decide_delete_tuple);
+tenant_routed_operation!(
+    ReplaceExclusiveRelation,
+    (),
+    decide_replace_exclusive_relation
+);
+tenant_routed_operation!(
+    SwapExclusiveRelation,
+    ExclusiveRelationSwap,
+    decide_swap_exclusive_relation
+);
+tenant_routed_operation!(ListRelations, Vec<Relation>, decide_list_relations);
+tenant_routed_operation!(ListSubjects, Vec<Subject>, decide_list_subjects);
+tenant_routed_operation!(LookupResources, Vec<Object>, decide_lookup_resources);
+tenant_routed_operation!(LookupSubjects, Vec<Subject>, decide_lookup_subjects);
 
 #[cfg(test)]
 mod tests;

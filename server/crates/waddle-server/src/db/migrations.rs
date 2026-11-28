@@ -11,6 +11,7 @@ mod owner;
 mod postgres_ledger;
 mod runner;
 mod sql;
+mod tenant_permission_tuples;
 #[cfg(test)]
 mod tests;
 mod types;
@@ -48,4 +49,5 @@ pub(crate) use owner::{
 };
 pub use runner::MigrationRunner;
 pub(crate) use runner::MIGRATION_LEDGER_ADVISORY_LOCK_KEY;
+pub use tenant_permission_tuples::TENANT_PERMISSION_TUPLES_VERSION;
 pub use types::Migration;

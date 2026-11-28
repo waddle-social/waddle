@@ -98,6 +98,14 @@ async fn handle_community_non_bookmark_publish(
     let Ok(community_jid) = community_domain.parse::<BareJid>() else {
         return vec![iq_to_xml(build_pubsub_error(iq, PubSubError::InvalidJid))];
     };
+    // The community service's tenant decides who may publish to it.
+    let tenant = match super::permissions::service_authz_tenant(state, community_domain) {
+        Ok(tenant) => tenant,
+        Err(error) => {
+            warn!(node, error = %error, "Refused a community publish no tenant decides");
+            return vec![iq_to_xml(build_pubsub_error(iq, PubSubError::Forbidden))];
+        }
+    };
     // Resolve the node before authorizing or mutating it. Community nodes
     // are bootstrapped at startup; checking existence first keeps the
     // error semantics correct (NodeNotFound, not a misleading Forbidden)
@@ -135,6 +143,7 @@ async fn handle_community_non_bookmark_publish(
     } else {
         match spaces_node_mutation_allowed(
             state,
+            &tenant,
             session.map(ResolvedPrincipal::from_authenticated_session),
             node,
         )

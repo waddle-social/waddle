@@ -5,24 +5,29 @@ use super::{
 };
 use crate::permissions::host_grant::{PrincipalEvidence, PrincipalWitness, RoomAffiliation};
 use crate::permissions::{
-    DeleteTuple, ListRelations, ListSubjects, PermissionError, Relation, SubjectType, Tuple,
-    WriteTuple,
+    DeleteTuple, ForTenant, ListRelations, ListSubjects, PermissionError, Relation, SubjectType,
+    Tuple, WriteTuple,
 };
 use crate::server::routes::websocket::ResolvedPrincipal;
+use waddle_broker_core::identity::TenantId;
 
-/// What `account` is to a decision its request reaches with `evidence`,
-/// under the account domain this deployment serves and the S2S snapshot the
-/// replica runs (ADR-0020 D1 and D8). `None` when the deployment's account
-/// domain is not canonical, which decides nothing: callers fail closed.
+/// What `account` is to a decision about `resource` (a room) its request
+/// reaches with `evidence`, under the account domain of the tenant that
+/// serves the resource and the S2S snapshot the replica runs (ADR-0020 D1
+/// and D8). On a multi-tenant deployment the account of any other tenant is
+/// a remote principal of the room's tenant, never one of its own. `None`
+/// when that account domain is unknown or not canonical, which decides
+/// nothing: callers fail closed.
 pub(crate) fn principal_witness(
     state: &WebSocketState,
+    resource: &BareJid,
     account: &BareJid,
     evidence: &PrincipalEvidence,
 ) -> Option<PrincipalWitness> {
-    let domain = waddle_xmpp::identity::CanonicalDomain::parse_canonical(
+    let domain = state.deps.app_state.resource_account_domain(
+        resource.domain().as_str(),
         state.deps.auth_state.xmpp_domain.as_str(),
-    )
-    .ok()?;
+    )?;
     Some(
         state
             .deps
@@ -32,6 +37,23 @@ pub(crate) fn principal_witness(
     )
 }
 
+/// The tenant whose authorization store decides about the room `room_jid`:
+/// the tenant of its MUC service, whichever tenant the account that asks
+/// belongs to. `Err` for a room no tenant serves, which fails the caller
+/// closed.
+pub(crate) fn room_authz_tenant(
+    state: &WebSocketState,
+    room_jid: &BareJid,
+) -> Result<TenantId, ()> {
+    state
+        .deps
+        .app_state
+        .authz_tenant_for(room_jid)
+        .map_err(|error| {
+            warn!(room = %room_jid, error = %error, "No tenant decides the room's permissions");
+        })
+}
+
 /// The affiliation a room no enrolled scope manages gives `account`, as it
 /// is honoured for a request that reached the room with `evidence`: as
 /// stored for a session of this deployment, and for a remote principal as
@@ -39,14 +61,32 @@ pub(crate) fn principal_witness(
 /// always stands; an owner or admin standing counts only for a trusted home
 /// on a `pkix` stream and otherwise contributes nothing; nothing counts for
 /// a domain that is not admitted.
+///
+/// A session of this server reaches the room without a stream. On a
+/// multi-tenant deployment such a session may belong to another tenant than
+/// the room's: that account is a remote principal of the room's tenant, so
+/// an owner or admin standing counts as membership only, whatever the
+/// room's tenant holds for it.
 pub(crate) fn honoured_legacy_affiliation(
     state: &WebSocketState,
+    resource: &BareJid,
     account: &BareJid,
     evidence: &PrincipalEvidence,
     affiliation: Option<Affiliation>,
 ) -> Option<Affiliation> {
     if matches!(evidence, PrincipalEvidence::NoStream) {
-        return affiliation;
+        if !state.deps.app_state.tenant_resolver.is_multi_tenant()
+            || matches!(
+                principal_witness(state, resource, account, evidence),
+                Some(PrincipalWitness::Served)
+            )
+        {
+            return affiliation;
+        }
+        return affiliation.map(|affiliation| match affiliation {
+            Affiliation::Owner | Affiliation::Admin => Affiliation::Member,
+            other => other,
+        });
     }
     let stored = match affiliation? {
         Affiliation::Owner => RoomAffiliation::Owner,
@@ -55,7 +95,7 @@ pub(crate) fn honoured_legacy_affiliation(
         Affiliation::Outcast => RoomAffiliation::Outcast,
         Affiliation::None => RoomAffiliation::None,
     };
-    let honoured = principal_witness(state, account, evidence)
+    let honoured = principal_witness(state, resource, account, evidence)
         .map_or(RoomAffiliation::None, |witness| witness.honour(stored));
     match honoured {
         RoomAffiliation::Owner => Some(Affiliation::Owner),
@@ -130,7 +170,7 @@ pub(crate) async fn resolve_managed_channel_admission(
         allow_repairs && !remote,
     )
     .await?;
-    let affiliation = honoured_legacy_affiliation(state, user_jid, evidence, affiliation);
+    let affiliation = honoured_legacy_affiliation(state, room_jid, user_jid, evidence, affiliation);
     Ok((
         ManagedChannelAffiliation {
             affiliation,
@@ -209,32 +249,58 @@ async fn resolve_legacy_channel_affiliation(
     members_only: bool,
     allow_repairs: bool,
 ) -> Result<Option<Affiliation>, ()> {
+    // Every relation below, the deployment object's included, is read from
+    // the store of the room's tenant: an owner of another tenant holds
+    // nothing there.
+    let tenant = room_authz_tenant(state, room_jid)?;
     let object = Object::new(ObjectType::Channel, channel_id);
     let subject = Subject::user(user_jid.to_string());
     if let Some(affiliation) =
-        direct_channel_affiliation(state, object.clone(), subject.clone()).await?
+        direct_channel_affiliation(state, &tenant, object.clone(), subject.clone()).await?
     {
         return Ok(Some(affiliation));
     }
 
     if !members_only {
         let server = Object::new(ObjectType::Server, DEPLOYMENT_SERVER_ID);
-        if check_channel_permission(state, server.clone(), subject.clone(), Permission::Owner)
-            .await?
+        if check_channel_permission(
+            state,
+            &tenant,
+            server.clone(),
+            subject.clone(),
+            Permission::Owner,
+        )
+        .await?
         {
             return Ok(Some(Affiliation::Owner));
         }
-        if check_channel_permission(state, server.clone(), subject.clone(), Permission::Admin)
-            .await?
+        if check_channel_permission(
+            state,
+            &tenant,
+            server.clone(),
+            subject.clone(),
+            Permission::Admin,
+        )
+        .await?
         {
             return Ok(Some(Affiliation::Admin));
         }
-        if check_channel_permission(state, server, subject.clone(), Permission::Member).await? {
+        if check_channel_permission(state, &tenant, server, subject.clone(), Permission::Member)
+            .await?
+        {
             return Ok(Some(Affiliation::None));
         }
     }
 
-    if check_channel_permission(state, object.clone(), subject.clone(), Permission::Read).await? {
+    if check_channel_permission(
+        state,
+        &tenant,
+        object.clone(),
+        subject.clone(),
+        Permission::Read,
+    )
+    .await?
+    {
         return Ok(read_access_affiliation(members_only));
     }
 
@@ -247,8 +313,8 @@ async fn resolve_legacy_channel_affiliation(
     // next join repairs it; explicit channel affiliations (resolved by
     // `direct_channel_affiliation` above) are unaffected.
     if allow_repairs {
-        restore_space_parent_tuples_for_room(state, room_jid, channel_id).await?;
-        if check_channel_permission(state, object, subject, Permission::Read).await? {
+        restore_space_parent_tuples_for_room(state, &tenant, room_jid, channel_id).await?;
+        if check_channel_permission(state, &tenant, object, subject, Permission::Read).await? {
             return Ok(read_access_affiliation(members_only));
         }
     }
@@ -306,7 +372,7 @@ pub async fn resolve_muc_room_archive_access_as(
     };
     let remote = matches!(evidence, PrincipalEvidence::Stream(_));
     if remote
-        && !principal_witness(state, requester, evidence)
+        && !principal_witness(state, room_jid, requester, evidence)
             .is_some_and(|witness| witness.grants_honoured())
     {
         return RoomArchiveAccess::Denied;
@@ -369,7 +435,8 @@ pub async fn resolve_muc_room_archive_access_as(
     if remote {
         if let Some(snapshot) = &snapshot {
             let stored = snapshot.room.affiliation(requester);
-            if honoured_legacy_affiliation(state, requester, evidence, Some(stored)) != Some(stored)
+            if honoured_legacy_affiliation(state, room_jid, requester, evidence, Some(stored))
+                != Some(stored)
             {
                 return RoomArchiveAccess::Denied;
             }
@@ -512,6 +579,7 @@ fn host_grant_entry(affiliation: Option<Affiliation>) -> RoomArchiveAccess {
 
 async fn direct_channel_affiliation(
     state: &WebSocketState,
+    tenant: &TenantId,
     object: Object,
     subject: Subject,
 ) -> Result<Option<Affiliation>, ()> {
@@ -519,7 +587,10 @@ async fn direct_channel_affiliation(
         .deps
         .app_state
         .permission_actor
-        .ask(ListRelations { subject, object })
+        .ask(ForTenant::new(
+            tenant.clone(),
+            ListRelations { subject, object },
+        ))
         .await
         .map_err(|error| {
             warn!(error = ?error, "Failed to load direct managed MUC affiliation relations");
@@ -553,6 +624,7 @@ fn read_access_affiliation(members_only: bool) -> Option<Affiliation> {
 /// authority over the channel, and only a placement moves it.
 async fn restore_space_parent_tuples_for_room(
     state: &WebSocketState,
+    tenant: &TenantId,
     room_jid: &BareJid,
     channel_id: &str,
 ) -> Result<(), ()> {
@@ -560,10 +632,13 @@ async fn restore_space_parent_tuples_for_room(
         .deps
         .app_state
         .permission_actor
-        .ask(ListSubjects {
-            object: Object::new(ObjectType::Channel, channel_id),
-            relation: Relation::new("parent"),
-        })
+        .ask(ForTenant::new(
+            tenant.clone(),
+            ListSubjects {
+                object: Object::new(ObjectType::Channel, channel_id),
+                relation: Relation::new("parent"),
+            },
+        ))
         .await
         .map_err(|error| {
             warn!(
@@ -592,9 +667,12 @@ async fn restore_space_parent_tuples_for_room(
         .deps
         .app_state
         .permission_actor
-        .ask(WriteTuple {
-            tuple: tuple.clone(),
-        })
+        .ask(ForTenant::new(
+            tenant.clone(),
+            WriteTuple {
+                tuple: tuple.clone(),
+            },
+        ))
         .await
     {
         Ok(()) => {}
@@ -618,7 +696,7 @@ async fn restore_space_parent_tuples_for_room(
             .deps
             .app_state
             .permission_actor
-            .ask(DeleteTuple { tuple })
+            .ask(ForTenant::new(tenant.clone(), DeleteTuple { tuple }))
             .await
         {
             Ok(()) | Err(kameo::error::SendError::HandlerError(PermissionError::TupleNotFound)) => {
@@ -731,6 +809,7 @@ async fn linked_space_node(
 
 async fn check_channel_permission(
     state: &WebSocketState,
+    tenant: &TenantId,
     object: Object,
     subject: Subject,
     permission: Permission,
@@ -739,11 +818,14 @@ async fn check_channel_permission(
         .deps
         .app_state
         .permission_actor
-        .ask(CheckPermission {
-            subject,
-            permission,
-            object,
-        })
+        .ask(ForTenant::new(
+            tenant.clone(),
+            CheckPermission {
+                subject,
+                permission,
+                object,
+            },
+        ))
         .await
         .map_err(|error| {
             warn!(error = ?error, "Permission actor failed during managed MUC join");
@@ -751,23 +833,31 @@ async fn check_channel_permission(
     Ok(response.allowed)
 }
 
+/// Whether `principal` holds `permission` on the deployment object of the
+/// tenant that serves `room_jid` (creating a room there, say), read from
+/// that tenant's store.
 pub(super) async fn server_permission_allowed(
     state: &WebSocketState,
+    room_jid: &BareJid,
     principal: Option<ResolvedPrincipal<'_>>,
     permission: Permission,
 ) -> Result<bool, ()> {
     let Some(principal) = principal else {
         return Ok(false);
     };
+    let tenant = room_authz_tenant(state, room_jid)?;
     state
         .deps
         .app_state
         .permission_actor
-        .ask(CheckPermission {
-            subject: Subject::user(&principal.user_jid),
-            permission,
-            object: Object::new(ObjectType::Server, DEPLOYMENT_SERVER_ID),
-        })
+        .ask(ForTenant::new(
+            tenant,
+            CheckPermission {
+                subject: Subject::user(&principal.user_jid),
+                permission,
+                object: Object::new(ObjectType::Server, DEPLOYMENT_SERVER_ID),
+            },
+        ))
         .await
         .map(|response| response.allowed)
         .map_err(|error| {

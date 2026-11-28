@@ -966,6 +966,13 @@ pub(crate) async fn create_router(deps: RouterDeps) -> Result<Router> {
 /// interval.
 /// SQLite holds no canonical grant store and no enrolled scope, so there is
 /// nothing to attach.
+///
+/// The host-grant authority decides for one served account domain, and its
+/// projection is written to SpiceDB, which keeps one store for the whole
+/// deployment: it serves a single-tenant deployment only. A multi-tenant
+/// deployment attaches no authority, so every room an enrolled scope
+/// manages is refused there rather than decided for one tenant with
+/// another tenant's principals.
 async fn attach_host_grant_store(
     ingress: &Arc<IngressAuthority>,
     state: &AppState,
@@ -978,6 +985,14 @@ async fn attach_host_grant_store(
     let Ok(store) = HostGrantStore::open(state.db_pool.global().clone()) else {
         return;
     };
+    if state.tenant_resolver.is_multi_tenant() {
+        tracing::error!(
+            kind = "multi_tenant",
+            "The host-grant authority was not attached: it serves a single tenant only. Every \
+             room an enrolled scope manages is refused on this multi-tenant replica"
+        );
+        return;
+    }
     let gate = ingress.host_grant_gate();
     let _ = state.host_grant_gate.set(Arc::clone(&gate));
     // Every surface outside manifest acceptance decides managed rooms with

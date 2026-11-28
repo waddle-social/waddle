@@ -79,7 +79,7 @@ async fn hung_permission_actor_times_out_instead_of_hanging_hydration() {
     let source = PermissionDurableMembershipSource::new(actor);
     let result = tokio::time::timeout(
         Duration::from_secs(9),
-        source.list_durable_member_jids("w-1", "c-1"),
+        source.list_durable_member_jids(&"c-1@muc.localhost".parse().expect("room"), "w-1", "c-1"),
     )
     .await
     .expect("hydration must complete within roughly one reply timeout");
@@ -168,7 +168,7 @@ async fn lists_channel_and_space_member_tier_users_excluding_outcasts() {
 
     let source = PermissionDurableMembershipSource::new(actor);
     let members = source
-        .list_durable_member_jids("w-1", "c-1")
+        .list_durable_member_jids(&"c-1@muc.localhost".parse().expect("room"), "w-1", "c-1")
         .await
         .expect("list durable members");
 

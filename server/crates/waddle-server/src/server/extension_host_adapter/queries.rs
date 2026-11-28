@@ -36,7 +36,7 @@ impl ExtensionHostAdapter {
             // A channel the account may not view is left out, as is a
             // managed room whose grants cannot be read now.
             match self
-                .channel_allowed(invocation, &row.id, Permission::View)
+                .channel_allowed(invocation, &room, &row.id, Permission::View)
                 .await
             {
                 Ok(true) => {}
@@ -85,6 +85,7 @@ impl ExtensionHostAdapter {
             if !self
                 .allowed(
                     invocation,
+                    &spaces_jid,
                     Object::new(ObjectType::Space, &node),
                     Permission::View,
                 )

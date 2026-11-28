@@ -890,7 +890,7 @@ async fn durable_membership_of_an_enrolled_room_is_its_admitted_grants() {
         PermissionDurableMembershipSource::new(actor.clone()).with_host_grants(gate.clone());
     assert!(
         unattached
-            .list_durable_member_jids("space", &fixture.scope.channel_id)
+            .list_durable_member_jids(&fixture.scope.room, "space", &fixture.scope.channel_id)
             .await
             .is_err(),
         "an unattached replica named a managed room's members"
@@ -902,7 +902,7 @@ async fn durable_membership_of_an_enrolled_room_is_its_admitted_grants() {
     ));
     let source = PermissionDurableMembershipSource::new(actor).with_host_grants(gate);
     let members = source
-        .list_durable_member_jids("space", &fixture.scope.channel_id)
+        .list_durable_member_jids(&fixture.scope.room, "space", &fixture.scope.channel_id)
         .await
         .expect("durable members");
     assert_eq!(members, vec![bare(PEER), bare(OWNER), bare(SENDER)]);
@@ -912,7 +912,7 @@ async fn durable_membership_of_an_enrolled_room_is_its_admitted_grants() {
         .await
         .expect("ban");
     let members = source
-        .list_durable_member_jids("space", &fixture.scope.channel_id)
+        .list_durable_member_jids(&fixture.scope.room, "space", &fixture.scope.channel_id)
         .await
         .expect("durable members");
     assert_eq!(members, vec![bare(OWNER), bare(SENDER)]);

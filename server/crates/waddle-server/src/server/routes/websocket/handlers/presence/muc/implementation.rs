@@ -1235,7 +1235,7 @@ pub(in crate::server::routes::websocket::handlers::presence::muc) async fn handl
         crate::permissions::host_grant::PrincipalEvidence::Stream(_)
     );
     if remote
-        && !super::access::principal_witness(state, &sender_jid.to_bare(), &evidence)
+        && !super::access::principal_witness(state, room_jid, &sender_jid.to_bare(), &evidence)
             .is_some_and(|witness| witness.grants_honoured())
     {
         return deny_join_admission(
@@ -1592,6 +1592,7 @@ pub(in crate::server::routes::websocket::handlers::presence::muc) async fn handl
                 Some(stored)
                     if super::access::honoured_legacy_affiliation(
                         state,
+                        room_jid,
                         &sender_jid.to_bare(),
                         &evidence,
                         Some(stored),
@@ -1631,6 +1632,7 @@ pub(in crate::server::routes::websocket::handlers::presence::muc) async fn handl
                     && !room_preparation_pending
                     && !server_permission_allowed(
                         state,
+                        room_jid,
                         authenticated_session.map(ResolvedPrincipal::from_authenticated_session),
                         Permission::CreateMuc,
                     )
@@ -2253,7 +2255,7 @@ pub(in crate::server::routes::websocket::handlers::presence::muc) async fn handl
                 Affiliation::Owner | Affiliation::Admin
             ) || join_outcome.new_occupant_role == waddle_xmpp::Role::Moderator;
             let honoured =
-                super::access::principal_witness(state, &sender_jid.to_bare(), &evidence)
+                super::access::principal_witness(state, room_jid, &sender_jid.to_bare(), &evidence)
                     .is_some_and(|witness| witness.privilege_honoured());
             if privileged && !honoured {
                 crate::server::routes::websocket::cleanup::sweep_abandoned_room_occupancy(

@@ -35,6 +35,7 @@ use std::sync::{Arc, OnceLock};
 use jid::{BareJid, FullJid};
 use kameo::actor::ActorRef;
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
+use waddle_broker_core::identity::TenantId;
 use waddle_xmpp::commands::{CommandContext, CommandResult};
 use waddle_xmpp::muc::affiliation::FederatedAffiliationConfig;
 use waddle_xmpp::muc::room_actor::{
@@ -64,8 +65,8 @@ use crate::channel_space_links::{ChannelSpaceLink, ChannelSpaceLinkError};
 use crate::db::actor::{DbExecute, DbQuery};
 use crate::db::{row_value, ValueExt};
 use crate::permissions::{
-    AuthzUserJid, CheckPermission, DeleteTuple, Object, ObjectType, Permission, PermissionError,
-    Relation, Subject, SubjectType, Tuple, WriteTuple,
+    AuthzUserJid, CheckPermission, DeleteTuple, ForTenant, Object, ObjectType, Permission,
+    PermissionError, Relation, Subject, SubjectType, Tuple, WriteTuple,
 };
 use crate::server::routes::websocket::WebSocketState;
 use crate::server::xmpp_state::{
@@ -1599,17 +1600,31 @@ async fn write_channel_parent_tuple(
         .map(|_| ())
 }
 
+/// The tenant whose store holds the permissions of the channels these
+/// commands administer: the tenant of the MUC service they create and
+/// address rooms on ([`AppState::muc_domain`]).
+fn channels_tenant(state: &AppState) -> Result<TenantId, AdminErr> {
+    state
+        .authz_tenant_for_domain(state.muc_domain.as_str())
+        .map_err(|error| internal_err(format!("no tenant decides the MUC service: {error}")))
+}
+
 async fn write_channel_parent_tuple_if_absent(
     state: &AppState,
     channel_id: &str,
     space_node: &str,
 ) -> Result<bool, AdminErr> {
+    let tenant = channels_tenant(state)?;
     let tuple = Tuple::new(
         Object::new(ObjectType::Channel, channel_id),
         Relation::new("parent"),
         Subject::userset(SubjectType::Space, space_node, ""),
     );
-    match state.permission_actor.ask(WriteTuple { tuple }).await {
+    match state
+        .permission_actor
+        .ask(ForTenant::new(tenant, WriteTuple { tuple }))
+        .await
+    {
         Ok(()) => Ok(true),
         Err(kameo::error::SendError::HandlerError(PermissionError::TupleAlreadyExists)) => {
             Ok(false)
@@ -1625,12 +1640,17 @@ async fn delete_channel_parent_tuple(
     channel_id: &str,
     space_node: &str,
 ) -> Result<bool, AdminErr> {
+    let tenant = channels_tenant(state)?;
     let tuple = Tuple::new(
         Object::new(ObjectType::Channel, channel_id),
         Relation::new("parent"),
         Subject::userset(SubjectType::Space, space_node, ""),
     );
-    match state.permission_actor.ask(DeleteTuple { tuple }).await {
+    match state
+        .permission_actor
+        .ask(ForTenant::new(tenant, DeleteTuple { tuple }))
+        .await
+    {
         Ok(()) => Ok(true),
         Err(kameo::error::SendError::HandlerError(PermissionError::TupleNotFound)) => Ok(false),
         Err(error) => Err(internal_err(format!(
@@ -1657,6 +1677,7 @@ fn channel_affiliation_relation(affiliation: Affiliation) -> Option<&'static str
 /// are effective. Elsewhere it is read from the channel's relations.
 pub(crate) async fn explicit_channel_affiliations_for_jids(
     state: &AppState,
+    tenant: &TenantId,
     channel_id: &str,
     jids: impl IntoIterator<Item = BareJid>,
 ) -> Result<Vec<(BareJid, Affiliation)>, String> {
@@ -1706,6 +1727,7 @@ pub(crate) async fn explicit_channel_affiliations_for_jids(
         let subject = Subject::user(jid.to_string());
         let affiliation = if check_explicit_channel_permission(
             state,
+            tenant,
             object.clone(),
             subject.clone(),
             Permission::Custom("outcast".into()),
@@ -1715,6 +1737,7 @@ pub(crate) async fn explicit_channel_affiliations_for_jids(
             Affiliation::Outcast
         } else if check_explicit_channel_permission(
             state,
+            tenant,
             object.clone(),
             subject.clone(),
             Permission::Owner,
@@ -1724,6 +1747,7 @@ pub(crate) async fn explicit_channel_affiliations_for_jids(
             Affiliation::Owner
         } else if check_explicit_channel_permission(
             state,
+            tenant,
             object.clone(),
             subject.clone(),
             Permission::Admin,
@@ -1733,6 +1757,7 @@ pub(crate) async fn explicit_channel_affiliations_for_jids(
             Affiliation::Admin
         } else if check_explicit_channel_permission(
             state,
+            tenant,
             object.clone(),
             subject,
             Permission::Member,
@@ -1750,17 +1775,21 @@ pub(crate) async fn explicit_channel_affiliations_for_jids(
 
 async fn check_explicit_channel_permission(
     state: &AppState,
+    tenant: &TenantId,
     object: Object,
     subject: Subject,
     permission: Permission,
 ) -> Result<bool, String> {
     state
         .permission_actor
-        .ask(CheckPermission {
-            object,
-            subject,
-            permission,
-        })
+        .ask(ForTenant::new(
+            tenant.clone(),
+            CheckPermission {
+                object,
+                subject,
+                permission,
+            },
+        ))
         .await
         .map(|response| response.allowed)
         .map_err(|error| format!("permission actor failed checking channel affiliation: {error}"))
@@ -1772,12 +1801,17 @@ async fn persist_channel_affiliation(
     jid: &BareJid,
     affiliation: Affiliation,
 ) -> Result<(), AdminErr> {
+    let tenant = channels_tenant(state)?;
     let object = Object::new(ObjectType::Channel, channel_id);
     let subject = Subject::user(jid.to_string());
 
     for relation in ["owner", "admin", "member", "outcast"] {
         let tuple = Tuple::new(object.clone(), Relation::new(relation), subject.clone());
-        match state.permission_actor.ask(DeleteTuple { tuple }).await {
+        match state
+            .permission_actor
+            .ask(ForTenant::new(tenant.clone(), DeleteTuple { tuple }))
+            .await
+        {
             Ok(()) | Err(kameo::error::SendError::HandlerError(PermissionError::TupleNotFound)) => {
             }
             Err(error) => {
@@ -1792,7 +1826,11 @@ async fn persist_channel_affiliation(
         return Ok(());
     };
     let tuple = Tuple::new(object, Relation::new(relation), subject);
-    match state.permission_actor.ask(WriteTuple { tuple }).await {
+    match state
+        .permission_actor
+        .ask(ForTenant::new(tenant, WriteTuple { tuple }))
+        .await
+    {
         Ok(())
         | Err(kameo::error::SendError::HandlerError(PermissionError::TupleAlreadyExists)) => Ok(()),
         Err(error) => Err(internal_err(format!(
@@ -4047,7 +4085,13 @@ async fn persist_group_dm_member_actor_tuple(
         Relation::new("member"),
         Subject::user(member_jid.to_string()),
     );
-    match state.permission_actor.ask(WriteTuple { tuple }).await {
+    let tenant = channels_tenant(state)
+        .map_err(|_| XmppError::internal("no tenant decides the MUC service"))?;
+    match state
+        .permission_actor
+        .ask(ForTenant::new(tenant, WriteTuple { tuple }))
+        .await
+    {
         Ok(()) => {}
         Err(kameo::error::SendError::HandlerError(PermissionError::TupleAlreadyExists)) => {}
         Err(error) => {
@@ -4145,7 +4189,13 @@ async fn delete_group_dm_member_actor_tuple(
         Relation::new("member"),
         Subject::user(member_jid.to_string()),
     );
-    match state.permission_actor.ask(DeleteTuple { tuple }).await {
+    let tenant = channels_tenant(state)
+        .map_err(|_| XmppError::internal("no tenant decides the MUC service"))?;
+    match state
+        .permission_actor
+        .ask(ForTenant::new(tenant, DeleteTuple { tuple }))
+        .await
+    {
         Ok(()) => {}
         Err(kameo::error::SendError::HandlerError(PermissionError::TupleNotFound)) => {}
         Err(error) => {
@@ -4363,9 +4413,14 @@ async fn run_update(
                 .map(|occupant| occupant.real_jid.to_bare())
                 .collect();
             Some(
-                explicit_channel_affiliations_for_jids(state, &channel_id, occupant_jids)
-                    .await
-                    .map_err(internal_err)?,
+                explicit_channel_affiliations_for_jids(
+                    state,
+                    &channels_tenant(state)?,
+                    &channel_id,
+                    occupant_jids,
+                )
+                .await
+                .map_err(internal_err)?,
             )
         } else {
             None
@@ -5202,6 +5257,7 @@ async fn run_set_affiliation(
         && websocket_state.is_some_and(|websocket_state| {
             !crate::server::routes::websocket::handlers::iq::muc_admin_host_grant::privileged_standing_may_be_issued(
                 websocket_state,
+                &args.channel_jid,
                 &args.member_jid,
             )
         })
@@ -5260,14 +5316,18 @@ async fn run_set_affiliation(
             )))));
         }
     }
-    let durable_previous_affiliation =
-        explicit_channel_affiliations_for_jids(state, &channel_id, [args.member_jid.clone()])
-            .await
-            .map_err(internal_err)?
-            .into_iter()
-            .next()
-            .map(|(_, affiliation)| affiliation)
-            .unwrap_or(Affiliation::None);
+    let durable_previous_affiliation = explicit_channel_affiliations_for_jids(
+        state,
+        &channels_tenant(state)?,
+        &channel_id,
+        [args.member_jid.clone()],
+    )
+    .await
+    .map_err(internal_err)?
+    .into_iter()
+    .next()
+    .map(|(_, affiliation)| affiliation)
+    .unwrap_or(Affiliation::None);
     persist_channel_affiliation_or_restore(
         state,
         &channel_id,
@@ -5440,13 +5500,18 @@ async fn run_kick(
         .map_err(send_err("room actor GetConfig"))?;
     let caller_bare = caller_full.to_bare();
     let durable_previous_affiliation = if config.members_only {
-        explicit_channel_affiliations_for_jids(state, &channel_id, [args.occupant_jid.clone()])
-            .await
-            .map_err(internal_err)?
-            .into_iter()
-            .next()
-            .map(|(_, affiliation)| affiliation)
-            .unwrap_or(Affiliation::None)
+        explicit_channel_affiliations_for_jids(
+            state,
+            &channels_tenant(state)?,
+            &channel_id,
+            [args.occupant_jid.clone()],
+        )
+        .await
+        .map_err(internal_err)?
+        .into_iter()
+        .next()
+        .map(|(_, affiliation)| affiliation)
+        .unwrap_or(Affiliation::None)
     } else {
         Affiliation::None
     };

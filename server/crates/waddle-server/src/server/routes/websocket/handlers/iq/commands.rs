@@ -310,15 +310,22 @@ async fn room_command_available(
     if channel.channel_type != waddle_xmpp::admin::CHANNEL_TYPE_GROUP_DM {
         return false;
     }
+    // The room's tenant holds its membership.
+    let Ok(tenant) = state.deps.app_state.authz_tenant_for(room_jid) else {
+        return false;
+    };
     if state
         .deps
         .app_state
         .permission_actor
-        .ask(CheckPermission {
-            subject: Subject::user(requester_bare.to_string()),
-            permission: Permission::Member,
-            object: Object::new(ObjectType::Channel, &channel_id),
-        })
+        .ask(crate::permissions::ForTenant::new(
+            tenant,
+            CheckPermission {
+                subject: Subject::user(requester_bare.to_string()),
+                permission: Permission::Member,
+                object: Object::new(ObjectType::Channel, &channel_id),
+            },
+        ))
         .await
         .ok()
         .is_some_and(|response| response.allowed)

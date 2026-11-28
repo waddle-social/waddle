@@ -1,6 +1,6 @@
 use super::permissions::{
     channel_parent_spaces, delete_channel_parent_tuple, server_permission_allowed,
-    write_channel_parent_tuple, write_channel_parent_tuple_if_absent,
+    service_authz_tenant, write_channel_parent_tuple, write_channel_parent_tuple_if_absent,
 };
 use super::spaces_bookmark_cleanup::cleanup_stale_space_bookmarks;
 use super::{
@@ -9,11 +9,12 @@ use super::{
     Permission, PubSubError, PubSubItem, WebSocketState,
 };
 use crate::channel_space_links::ChannelSpaceLink;
-use crate::permissions::{ListRelations, Subject};
+use crate::permissions::{ForTenant, ListRelations, Subject};
 use crate::server::routes::websocket::handlers::pubsub_fanout;
 use crate::server::routes::websocket::ResolvedPrincipal;
 use crate::space_identity::{space_jid_for_node, SpaceNode};
 use minidom::Element;
+use waddle_broker_core::identity::TenantId;
 use waddle_xmpp::pubsub::NS_PUBSUB;
 use waddle_xmpp::xep::xep0503::{space_image_payload, SpaceImage, SpaceImageError};
 
@@ -26,7 +27,16 @@ pub(super) async fn handle_spaces_publish(
     item: PubSubItem,
     principal: Option<ResolvedPrincipal<'_>>,
 ) -> Vec<xmpp_parsers::iq::Iq> {
-    match spaces_node_mutation_allowed(state, principal, node).await {
+    // The Space's tenant decides the publish and holds the placement it
+    // makes.
+    let tenant = match service_authz_tenant(state, spaces_domain) {
+        Ok(tenant) => tenant,
+        Err(error) => {
+            warn!(node, error = %error, "Refused a Spaces publish no tenant decides");
+            return vec![build_pubsub_error(iq, PubSubError::Forbidden)];
+        }
+    };
+    match spaces_node_mutation_allowed(state, &tenant, principal, node).await {
         Ok(true) => {}
         Ok(false) => return vec![build_pubsub_error(iq, PubSubError::Forbidden)],
         Err(error) => {
@@ -74,6 +84,16 @@ pub(super) async fn handle_spaces_publish(
     let Some(channel_id) = waddle_xmpp::parse_managed_room_jid(&bookmark.jid) else {
         return vec![build_pubsub_error(iq, PubSubError::InvalidJid)];
     };
+    // A Space places only its own tenant's rooms: the channel's parent is
+    // held in, and read from, the one store of both.
+    if !state
+        .deps
+        .app_state
+        .authz_tenant_for(&bookmark.jid)
+        .is_ok_and(|room_tenant| room_tenant == tenant)
+    {
+        return vec![build_pubsub_error(iq, PubSubError::Forbidden)];
+    }
     let db_actor = state.deps.app_state.db_pool.global_actor().clone();
     match get_xmpp_channel(db_actor, &channel_id).await {
         Ok(Some(_)) => {}
@@ -85,6 +105,7 @@ pub(super) async fn handle_spaces_publish(
     }
     match channel_placement_allowed(
         state,
+        &tenant,
         principal,
         &spaces_jid,
         node,
@@ -184,6 +205,7 @@ pub(super) async fn handle_spaces_publish(
                     if let Err(rollback_error) = rollback_spaces_publish(
                         state,
                         SpacesPublishRollback {
+                            tenant: &tenant,
                             spaces_jid: &spaces_jid,
                             node,
                             item_id: &result.item_id,
@@ -228,6 +250,7 @@ pub(super) async fn handle_spaces_publish(
                     if let Err(rollback_error) = rollback_spaces_publish(
                         state,
                         SpacesPublishRollback {
+                            tenant: &tenant,
                             spaces_jid: &spaces_jid,
                             node,
                             item_id: &result.item_id,
@@ -251,7 +274,8 @@ pub(super) async fn handle_spaces_publish(
                 }
             }
             let parent_tuple_created =
-                match write_channel_parent_tuple_if_absent(state, &channel_id, node).await {
+                match write_channel_parent_tuple_if_absent(state, &tenant, &channel_id, node).await
+                {
                     Ok(created) => created,
                     Err(error) => {
                         warn!(
@@ -264,6 +288,7 @@ pub(super) async fn handle_spaces_publish(
                         if let Err(rollback_error) = rollback_spaces_publish(
                             state,
                             SpacesPublishRollback {
+                                tenant: &tenant,
                                 spaces_jid: &spaces_jid,
                                 node,
                                 item_id: &result.item_id,
@@ -310,6 +335,7 @@ pub(super) async fn handle_spaces_publish(
                     if let Err(rollback_error) = rollback_spaces_publish(
                         state,
                         SpacesPublishRollback {
+                            tenant: &tenant,
                             spaces_jid: &spaces_jid,
                             node,
                             item_id: &result.item_id,
@@ -476,6 +502,7 @@ fn published_item(iq: &xmpp_parsers::iq::Iq) -> Option<&Element> {
 /// topology only, never by a Spaces publish.
 async fn channel_placement_allowed(
     state: &WebSocketState,
+    tenant: &TenantId,
     principal: Option<ResolvedPrincipal<'_>>,
     spaces_jid: &BareJid,
     node: &str,
@@ -499,7 +526,7 @@ async fn channel_placement_allowed(
         .get(channel_jid)
         .await
         .map_err(|error| format!("channel-space link lookup failed: {error}"))?;
-    let parents = channel_parent_spaces(state, channel_id).await?;
+    let parents = channel_parent_spaces(state, tenant, channel_id).await?;
     let link_here = link.as_ref().is_some_and(|link| {
         link.space_node.as_str() == node && link.space_jid.domain() == spaces_jid.domain()
     });
@@ -509,10 +536,10 @@ async fn channel_placement_allowed(
     if (link_here || parent_here) && !link_elsewhere && !parent_elsewhere {
         return Ok(true);
     }
-    if channel_authority(state, principal, channel_id, &parents).await? {
+    if channel_authority(state, tenant, principal, channel_id, &parents).await? {
         return Ok(true);
     }
-    server_permission_allowed(state, principal, Permission::Owner).await
+    server_permission_allowed(state, tenant, principal, Permission::Owner).await
 }
 
 /// Whether the publisher holds explicit authority over the channel: an
@@ -520,6 +547,7 @@ async fn channel_placement_allowed(
 /// relationship on one of its current parent Spaces, and no ban in it.
 async fn channel_authority(
     state: &WebSocketState,
+    tenant: &TenantId,
     principal: Option<ResolvedPrincipal<'_>>,
     channel_id: &str,
     parents: &[String],
@@ -532,10 +560,13 @@ async fn channel_authority(
             .deps
             .app_state
             .permission_actor
-            .ask(ListRelations {
-                subject: Subject::user(&principal.user_jid),
-                object,
-            })
+            .ask(ForTenant::new(
+                tenant.clone(),
+                ListRelations {
+                    subject: Subject::user(&principal.user_jid),
+                    object,
+                },
+            ))
             .await
             .map(|relations| {
                 relations
@@ -593,6 +624,7 @@ async fn restore_channel_space_link_projection(
 }
 
 struct SpacesPublishRollback<'a> {
+    tenant: &'a TenantId,
     spaces_jid: &'a BareJid,
     node: &'a str,
     item_id: &'a str,
@@ -608,7 +640,7 @@ async fn rollback_spaces_publish(
     rollback: SpacesPublishRollback<'_>,
 ) -> Result<(), String> {
     if rollback.parent_tuple_created {
-        delete_channel_parent_tuple(state, rollback.channel_id, rollback.node)
+        delete_channel_parent_tuple(state, rollback.tenant, rollback.channel_id, rollback.node)
             .await
             .map_err(|error| format!("parent tuple rollback failed: {error}"))?;
     }
@@ -621,7 +653,13 @@ async fn rollback_spaces_publish(
             .await
         {
             if rollback.parent_tuple_created {
-                let _ = write_channel_parent_tuple(state, rollback.channel_id, rollback.node).await;
+                let _ = write_channel_parent_tuple(
+                    state,
+                    rollback.tenant,
+                    rollback.channel_id,
+                    rollback.node,
+                )
+                .await;
             }
             return Err(format!("pubsub restore Spaces item failed: {error}"));
         }
@@ -634,7 +672,13 @@ async fn rollback_spaces_publish(
             .await
         {
             if rollback.parent_tuple_created {
-                let _ = write_channel_parent_tuple(state, rollback.channel_id, rollback.node).await;
+                let _ = write_channel_parent_tuple(
+                    state,
+                    rollback.tenant,
+                    rollback.channel_id,
+                    rollback.node,
+                )
+                .await;
             }
             return Err(format!("pubsub rollback Spaces item failed: {error}"));
         }

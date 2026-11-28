@@ -46,6 +46,14 @@ async fn create_test_state() -> Arc<AppState> {
     Arc::new(AppState::new(Arc::new(db_pool)))
 }
 
+/// The tenant of the fixture's MUC service, whose store decides its
+/// channels.
+fn muc_tenant(state: &AppState) -> waddle_broker_core::identity::TenantId {
+    state
+        .authz_tenant_for_domain(state.muc_domain.as_str())
+        .expect("the fixture's MUC service has a tenant")
+}
+
 #[tokio::test]
 async fn extension_pubsub_permission_allows_bootstrap_chat_member() {
     let state = create_test_state().await;
@@ -54,6 +62,7 @@ async fn extension_pubsub_permission_allows_bootstrap_chat_member() {
     assert!(
         !extension_commands::pubsub::managed_channel_permission_allowed(
             &state,
+            &muc_tenant(&state),
             &subject,
             "chat",
             Permission::SendMessage,
@@ -112,6 +121,7 @@ async fn extension_pubsub_permission_allows_bootstrap_chat_member() {
     assert!(
         extension_commands::pubsub::managed_channel_permission_allowed(
             &state,
+            &muc_tenant(&state),
             &subject,
             "chat",
             Permission::SendMessage,
@@ -123,6 +133,7 @@ async fn extension_pubsub_permission_allows_bootstrap_chat_member() {
     assert!(
         extension_commands::pubsub::managed_channel_permission_allowed(
             &state,
+            &muc_tenant(&state),
             &subject,
             "github-actions",
             Permission::SendMessage,
@@ -134,6 +145,7 @@ async fn extension_pubsub_permission_allows_bootstrap_chat_member() {
     assert!(
         extension_commands::pubsub::managed_channel_permission_allowed(
             &state,
+            &muc_tenant(&state),
             &owner_subject,
             "github-actions",
             Permission::View,
@@ -145,6 +157,7 @@ async fn extension_pubsub_permission_allows_bootstrap_chat_member() {
     assert!(
         extension_commands::pubsub::managed_channel_permission_allowed(
             &state,
+            &muc_tenant(&state),
             &admin_subject,
             "github-actions",
             Permission::Read,
@@ -156,6 +169,7 @@ async fn extension_pubsub_permission_allows_bootstrap_chat_member() {
     assert!(
         extension_commands::pubsub::managed_channel_permission_allowed(
             &state,
+            &muc_tenant(&state),
             &subject,
             "announcements",
             Permission::View,
@@ -167,6 +181,7 @@ async fn extension_pubsub_permission_allows_bootstrap_chat_member() {
     assert!(
         extension_commands::pubsub::managed_channel_permission_allowed(
             &state,
+            &muc_tenant(&state),
             &owner_subject,
             "chat",
             Permission::View,
@@ -178,6 +193,7 @@ async fn extension_pubsub_permission_allows_bootstrap_chat_member() {
     assert!(
         extension_commands::pubsub::managed_channel_permission_allowed(
             &state,
+            &muc_tenant(&state),
             &owner_subject,
             "announcements",
             Permission::SendMessage,
@@ -189,6 +205,7 @@ async fn extension_pubsub_permission_allows_bootstrap_chat_member() {
     assert!(
         !extension_commands::pubsub::managed_channel_permission_allowed(
             &state,
+            &muc_tenant(&state),
             &subject,
             "announcements",
             Permission::SendMessage,
@@ -211,6 +228,7 @@ async fn extension_pubsub_permission_allows_bootstrap_chat_member() {
     assert!(
         !extension_commands::pubsub::managed_channel_permission_allowed(
             &state,
+            &muc_tenant(&state),
             &subject,
             "announcements",
             Permission::SendMessage,
@@ -222,6 +240,7 @@ async fn extension_pubsub_permission_allows_bootstrap_chat_member() {
     assert!(
         !extension_commands::pubsub::managed_channel_permission_allowed(
             &state,
+            &muc_tenant(&state),
             &subject,
             "random",
             Permission::SendMessage,
