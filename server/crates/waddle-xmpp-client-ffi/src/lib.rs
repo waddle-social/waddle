@@ -54,6 +54,8 @@ mod client_tests;
 #[cfg(test)]
 mod community_admin_tests;
 #[cfg(test)]
+mod display_names_tests;
+#[cfg(test)]
 mod extension_commands_tests;
 #[cfg(test)]
 mod group_dm_tests;
@@ -137,9 +139,11 @@ pub use stories::{
 pub use types::*;
 
 use convert::{dispatch_event, ends_session};
+use waddle_xmpp_client::messaging::SendMessageOptions;
 use waddle_xmpp_client::messaging::SessionId;
 use waddle_xmpp_client::{
-    AccessToken, ClientConfig, ClientHandle, ConnectionConfig, OAuthBearerConfig, WebSocketConfig,
+    AccessToken, ClientConfig, ClientHandle, ConnectionConfig, DisplayNameDirectory,
+    OAuthBearerConfig, WebSocketConfig,
 };
 use waddle_xmpp_client::{ClientResource, XmppClient};
 
@@ -157,6 +161,10 @@ pub struct WaddleClient {
     /// on a single in-flight query — the invariant the wasm driver
     /// enforces by deferring overlapping `SendInboxQuery` commands.
     inbox_query_gate: Mutex<()>,
+    /// Display names learned across this client's sessions, keyed by real
+    /// bare JID. Every session's runtime records into it, so names survive
+    /// a reconnect.
+    display_names: DisplayNameDirectory,
 }
 
 #[uniffi::export(async_runtime = "tokio")]
@@ -168,7 +176,18 @@ impl WaddleClient {
             listener: Arc::new(listener),
             handle: Mutex::new(None),
             inbox_query_gate: Mutex::new(()),
+            display_names: DisplayNameDirectory::new(),
         })
+    }
+
+    /// The display name learned for the bare JID `jid` (XEP-0172 `<nick/>`
+    /// on messages, room presence and history, directory search results,
+    /// fetched vCards). `None` when the account was never seen named or
+    /// `jid` is not a bare JID: show the localpart instead. Display only;
+    /// identify people by JID.
+    pub fn display_name(&self, jid: String) -> Option<String> {
+        let jid = jid.parse::<BareJid>().ok()?;
+        self.display_names.display_name(&jid)
     }
 
     pub async fn connect(&self) {
@@ -241,7 +260,7 @@ impl WaddleClient {
         };
 
         let driver = match xmpp_client.driver() {
-            Ok(d) => d,
+            Ok(d) => d.with_display_names(self.display_names.clone()),
             Err(e) => {
                 self.emit_error(format!("Failed to create driver: {e}"));
                 return;
@@ -366,6 +385,24 @@ impl WaddleClient {
                 false
             }
         }
+    }
+
+    /// Convert send options, letting a typed `@Display Name` resolve for
+    /// every mention target whose display name this client has learned.
+    pub(crate) fn resolve_send_options(
+        &self,
+        options: WaddleSendOptions,
+    ) -> Result<SendMessageOptions, String> {
+        let mut options = convert::send_options_from_ffi(options)?;
+        if let Some(directory) = options.mention_directory.as_mut() {
+            directory.fill_display_names(&self.display_names);
+        }
+        Ok(options)
+    }
+
+    /// The client's display-name directory.
+    pub(crate) fn display_names(&self) -> &DisplayNameDirectory {
+        &self.display_names
     }
 
     /// The account's bare JID, the item id and author this account

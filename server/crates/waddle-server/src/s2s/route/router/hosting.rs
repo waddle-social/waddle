@@ -41,6 +41,7 @@ use tokio::sync::Notify;
 use waddle_xmpp::identity::CanonicalDomain;
 use waddle_xmpp::muc::presence::{NS_MUC, NS_MUC_USER};
 use waddle_xmpp::xep::xep0085::NS_CHATSTATES;
+use waddle_xmpp::xep::xep0172::NS_NICK;
 use waddle_xmpp::xep::xep0333::NS_CHAT_MARKERS;
 use waddle_xmpp::xep::xep0334::NS_HINTS;
 use waddle_xmpp::xep::xep0421::NS_OCCUPANT_ID;
@@ -246,7 +247,8 @@ fn archive_id(stanza: &Stanza, room: &BareJid) -> Option<String> {
 /// Whether `message` carries a chat state (XEP-0085) or a marker that
 /// answers a message (XEP-0333) and nothing a recipient would miss: no
 /// text, no subject and no other payload than the identifiers a room
-/// stamps, the thread it belongs to and processing hints.
+/// stamps, the sender's XEP-0172 nickname this server stamps, the thread it
+/// belongs to and processing hints.
 fn signals_only(message: &Message) -> bool {
     if !message.bodies.is_empty() || !message.subjects.is_empty() {
         return false;
@@ -258,6 +260,7 @@ fn signals_only(message: &Message) -> bool {
             signal = true;
         } else if ns != NS_SID
             && ns != NS_OCCUPANT_ID
+            && ns != NS_NICK
             && ns != NS_HINTS
             && payload.name() != "thread"
         {

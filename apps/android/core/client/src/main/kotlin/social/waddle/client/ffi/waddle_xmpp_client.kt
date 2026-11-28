@@ -677,6 +677,8 @@ external fun uniffi_waddle_xmpp_client_ffi_checksum_method_waddleclient_connect(
 ): Int
 external fun uniffi_waddle_xmpp_client_ffi_checksum_method_waddleclient_disconnect(
 ): Int
+external fun uniffi_waddle_xmpp_client_ffi_checksum_method_waddleclient_display_name(
+): Int
 external fun uniffi_waddle_xmpp_client_ffi_checksum_method_waddleclient_block_jids(
 ): Int
 external fun uniffi_waddle_xmpp_client_ffi_checksum_method_waddleclient_fetch_block_list(
@@ -986,6 +988,8 @@ external fun uniffi_waddle_xmpp_client_ffi_fn_method_waddleclient_connect(`ptr`:
 ): Long
 external fun uniffi_waddle_xmpp_client_ffi_fn_method_waddleclient_disconnect(`ptr`: Long,
 ): Long
+external fun uniffi_waddle_xmpp_client_ffi_fn_method_waddleclient_display_name(`ptr`: Long,`jid`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus,
+): RustBuffer.ByValue
 external fun uniffi_waddle_xmpp_client_ffi_fn_method_waddleclient_block_jids(`ptr`: Long,`jids`: RustBuffer.ByValue,
 ): Long
 external fun uniffi_waddle_xmpp_client_ffi_fn_method_waddleclient_fetch_block_list(`ptr`: Long,
@@ -1402,6 +1406,9 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_waddle_xmpp_client_ffi_checksum_method_waddleclient_disconnect() != 16481) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_waddle_xmpp_client_ffi_checksum_method_waddleclient_display_name() != 46891) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_waddle_xmpp_client_ffi_checksum_method_waddleclient_block_jids() != 55748) {
@@ -2421,6 +2428,15 @@ public interface WaddleClientInterface {
     suspend fun `connect`()
 
     suspend fun `disconnect`()
+
+    /**
+     * The display name learned for the bare JID `jid` (XEP-0172 `<nick/>`
+     * on messages, room presence and history, directory search results,
+     * fetched vCards). `None` when the account was never seen named or
+     * `jid` is not a bare JID: show the localpart instead. Display only;
+     * identify people by JID.
+     */
+    fun `displayName`(`jid`: kotlin.String): kotlin.String?
 
     /**
      * Block one or more JIDs.
@@ -3535,6 +3551,26 @@ open class WaddleClient: Disposable, AutoCloseable, WaddleClientInterface
         UniffiNullRustCallStatusErrorHandler,
     )
     }
+
+
+    /**
+     * The display name learned for the bare JID `jid` (XEP-0172 `<nick/>`
+     * on messages, room presence and history, directory search results,
+     * fetched vCards). `None` when the account was never seen named or
+     * `jid` is not a bare JID: show the localpart instead. Display only;
+     * identify people by JID.
+     */override fun `displayName`(`jid`: kotlin.String): kotlin.String? {
+            return FfiConverterOptionalString.lift(
+    callWithHandle {
+    uniffiRustCall() { _status ->
+    UniffiLib.uniffi_waddle_xmpp_client_ffi_fn_method_waddleclient_display_name(
+        it,
+        FfiConverterString.lower(`jid`),_status)
+}
+    }
+    )
+    }
+
 
 
     /**
@@ -8597,6 +8633,12 @@ data class WaddleArchivedMessage (
     var `linkPreviews`: List<WaddleLinkPreview>
     ,
     var `callEvent`: WaddleCallEvent?
+    ,
+    /**
+     * XEP-0172 display name of the archived message's sender, as stamped
+     * when it was archived. `None`: show the localpart.
+     */
+    var `senderDisplayName`: kotlin.String? = null
 
 ){
 
@@ -8658,6 +8700,7 @@ public object FfiConverterTypeWaddleArchivedMessage: FfiConverterRustBuffer<Wadd
             FfiConverterSequenceTypeWaddleSharedFile.read(buf),
             FfiConverterSequenceTypeWaddleLinkPreview.read(buf),
             FfiConverterOptionalTypeWaddleCallEvent.read(buf),
+            FfiConverterOptionalString.read(buf),
         )
     }
 
@@ -8706,7 +8749,8 @@ public object FfiConverterTypeWaddleArchivedMessage: FfiConverterRustBuffer<Wadd
             FfiConverterOptionalTypeWaddleSafetyScoresFastening.allocationSize(value.`safetyScores`) +
             FfiConverterSequenceTypeWaddleSharedFile.allocationSize(value.`sharedFiles`) +
             FfiConverterSequenceTypeWaddleLinkPreview.allocationSize(value.`linkPreviews`) +
-            FfiConverterOptionalTypeWaddleCallEvent.allocationSize(value.`callEvent`)
+            FfiConverterOptionalTypeWaddleCallEvent.allocationSize(value.`callEvent`) +
+            FfiConverterOptionalString.allocationSize(value.`senderDisplayName`)
     )
 
     override fun write(value: WaddleArchivedMessage, buf: ByteBuffer) {
@@ -8755,6 +8799,7 @@ public object FfiConverterTypeWaddleArchivedMessage: FfiConverterRustBuffer<Wadd
             FfiConverterSequenceTypeWaddleSharedFile.write(value.`sharedFiles`, buf)
             FfiConverterSequenceTypeWaddleLinkPreview.write(value.`linkPreviews`, buf)
             FfiConverterOptionalTypeWaddleCallEvent.write(value.`callEvent`, buf)
+            FfiConverterOptionalString.write(value.`senderDisplayName`, buf)
     }
 }
 
@@ -11418,6 +11463,13 @@ data class WaddleMentionTarget (
     var `label`: kotlin.String
     ,
     var `jid`: kotlin.String
+    ,
+    /**
+     * The account's display name, also matched when typed after `@`
+     * (`@Alice Liddell`). `None` uses the name the client learned for
+     * `jid`, if any.
+     */
+    var `displayName`: kotlin.String? = null
 
 ){
 
@@ -11436,17 +11488,20 @@ public object FfiConverterTypeWaddleMentionTarget: FfiConverterRustBuffer<Waddle
         return WaddleMentionTarget(
             FfiConverterString.read(buf),
             FfiConverterString.read(buf),
+            FfiConverterOptionalString.read(buf),
         )
     }
 
     override fun allocationSize(value: WaddleMentionTarget) = (
             FfiConverterString.allocationSize(value.`label`) +
-            FfiConverterString.allocationSize(value.`jid`)
+            FfiConverterString.allocationSize(value.`jid`) +
+            FfiConverterOptionalString.allocationSize(value.`displayName`)
     )
 
     override fun write(value: WaddleMentionTarget, buf: ByteBuffer) {
             FfiConverterString.write(value.`label`, buf)
             FfiConverterString.write(value.`jid`, buf)
+            FfiConverterOptionalString.write(value.`displayName`, buf)
     }
 }
 
@@ -11685,6 +11740,13 @@ data class WaddleMessage (
      * A `urn:waddle:in-call:0` reaction, delivered live and never archived.
      */
     var `inCallReaction`: WaddleInCallReaction? = null
+    ,
+    /**
+     * XEP-0172 display name of the sender, stamped by the sender's server
+     * (for Waddle accounts, the identity provider's name). Display only:
+     * identify the sender by JID. `None`: show the localpart.
+     */
+    var `senderDisplayName`: kotlin.String? = null
 
 ){
 
@@ -11751,6 +11813,7 @@ public object FfiConverterTypeWaddleMessage: FfiConverterRustBuffer<WaddleMessag
             FfiConverterSequenceTypeWaddleSharedFile.read(buf),
             FfiConverterOptionalSequenceTypeWaddleMdsDisplayedEntry.read(buf),
             FfiConverterOptionalTypeWaddleInCallReaction.read(buf),
+            FfiConverterOptionalString.read(buf),
         )
     }
 
@@ -11804,7 +11867,8 @@ public object FfiConverterTypeWaddleMessage: FfiConverterRustBuffer<WaddleMessag
             FfiConverterOptionalTypeWaddleCallThreadAnchor.allocationSize(value.`callThread`) +
             FfiConverterSequenceTypeWaddleSharedFile.allocationSize(value.`sharedFiles`) +
             FfiConverterOptionalSequenceTypeWaddleMdsDisplayedEntry.allocationSize(value.`mdsDisplayed`) +
-            FfiConverterOptionalTypeWaddleInCallReaction.allocationSize(value.`inCallReaction`)
+            FfiConverterOptionalTypeWaddleInCallReaction.allocationSize(value.`inCallReaction`) +
+            FfiConverterOptionalString.allocationSize(value.`senderDisplayName`)
     )
 
     override fun write(value: WaddleMessage, buf: ByteBuffer) {
@@ -11858,6 +11922,7 @@ public object FfiConverterTypeWaddleMessage: FfiConverterRustBuffer<WaddleMessag
             FfiConverterSequenceTypeWaddleSharedFile.write(value.`sharedFiles`, buf)
             FfiConverterOptionalSequenceTypeWaddleMdsDisplayedEntry.write(value.`mdsDisplayed`, buf)
             FfiConverterOptionalTypeWaddleInCallReaction.write(value.`inCallReaction`, buf)
+            FfiConverterOptionalString.write(value.`senderDisplayName`, buf)
     }
 }
 
@@ -12564,6 +12629,13 @@ data class WaddlePresence (
      * "N in call" indicator and the per-tile call badge.
      */
     var `muji`: WaddleMujiPresence?
+    ,
+    /**
+     * XEP-0172 display name the room stamps on an occupant's presence
+     * (for Waddle accounts, the identity provider's name). Display only:
+     * identify the occupant by `muc_jid`. `None`: show the localpart.
+     */
+    var `displayName`: kotlin.String? = null
 
 ){
 
@@ -12599,6 +12671,7 @@ public object FfiConverterTypeWaddlePresence: FfiConverterRustBuffer<WaddlePrese
             FfiConverterBoolean.read(buf),
             FfiConverterBoolean.read(buf),
             FfiConverterOptionalTypeWaddleMujiPresence.read(buf),
+            FfiConverterOptionalString.read(buf),
         )
     }
 
@@ -12621,7 +12694,8 @@ public object FfiConverterTypeWaddlePresence: FfiConverterRustBuffer<WaddlePrese
             FfiConverterOptionalString.allocationSize(value.`errorText`) +
             FfiConverterBoolean.allocationSize(value.`handRaised`) +
             FfiConverterBoolean.allocationSize(value.`muted`) +
-            FfiConverterOptionalTypeWaddleMujiPresence.allocationSize(value.`muji`)
+            FfiConverterOptionalTypeWaddleMujiPresence.allocationSize(value.`muji`) +
+            FfiConverterOptionalString.allocationSize(value.`displayName`)
     )
 
     override fun write(value: WaddlePresence, buf: ByteBuffer) {
@@ -12644,6 +12718,7 @@ public object FfiConverterTypeWaddlePresence: FfiConverterRustBuffer<WaddlePrese
             FfiConverterBoolean.write(value.`handRaised`, buf)
             FfiConverterBoolean.write(value.`muted`, buf)
             FfiConverterOptionalTypeWaddleMujiPresence.write(value.`muji`, buf)
+            FfiConverterOptionalString.write(value.`displayName`, buf)
     }
 }
 

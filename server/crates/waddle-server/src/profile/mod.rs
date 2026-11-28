@@ -28,6 +28,7 @@
 
 pub mod avatar_source;
 pub mod backfill;
+mod display_names;
 mod fetch;
 mod publish;
 mod source;
@@ -38,6 +39,7 @@ pub use avatar_source::{
     AvatarLockGuard, AvatarLockMap, AvatarSource, AvatarSourceStorageError,
 };
 pub use backfill::{run_startup_backfill, BackfillError, BackfillReport};
+pub use display_names::{normalize_display_name, AccountDisplayNames};
 pub(crate) use fetch::MAX_IMAGE_DIMENSION;
 pub use fetch::{
     fetch_artifact_avatar_bytes, fetch_avatar_bytes, AvatarBytes, FetchError, FetchPolicy,

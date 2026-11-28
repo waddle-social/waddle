@@ -252,6 +252,7 @@ async fn send_iq_resolves_via_mock_driver() {
         commands: cmd_tx,
         events: evt_tx,
         state,
+        display_names: crate::display_names::DisplayNameDirectory::new(),
     };
 
     let iq = Element::builder("iq", crate::NS_CLIENT)

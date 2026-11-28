@@ -385,6 +385,20 @@ pub struct UserSearchItem {
     pub last: Option<String>,
 }
 
+impl UserSearchItem {
+    /// The account's display name: the directory's `first` field, else its
+    /// `last` field (Waddle's directory reports the identity provider's name
+    /// there). Blank values are absent.
+    #[must_use]
+    pub fn display_name(&self) -> Option<&str> {
+        [self.first.as_deref(), self.last.as_deref()]
+            .into_iter()
+            .flatten()
+            .map(str::trim)
+            .find(|name| !name.is_empty())
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 /// User matches returned by the XMPP search service.
 pub struct UserSearchResult {

@@ -8,6 +8,7 @@ use tokio::time::{self, Duration, Instant, MissedTickBehavior};
 
 use crate::command::XmppCommand;
 use crate::config::ClientConfig;
+use crate::display_names::DisplayNameDirectory;
 use crate::error::{parse_stanza_error, ClientError, ClientResult};
 use crate::event::{ClientEvent, ConnectionEvent, MessageDeliveryEvent, StreamManagementEvent};
 use crate::request::{ClientRequest, StanzaId};
@@ -29,9 +30,25 @@ pub struct ClientHandle {
     // The driver clones complete snapshots before publication and runs no
     // application callbacks under the watch lock.
     state: watch::Sender<SessionSnapshot>,
+    display_names: DisplayNameDirectory,
 }
 
 impl ClientHandle {
+    /// The display name last learned for `jid` from the stream (XEP-0172
+    /// `<nick/>` on messages, room presence and archived messages) or from a
+    /// directory search or vCard recorded into [`Self::display_names`].
+    /// `None` when the account was never seen named: show the localpart.
+    #[must_use]
+    pub fn display_name(&self, jid: &jid::BareJid) -> Option<String> {
+        self.display_names.display_name(jid)
+    }
+
+    /// The session's display-name directory, shared with the driver.
+    #[must_use]
+    pub fn display_names(&self) -> &DisplayNameDirectory {
+        &self.display_names
+    }
+
     /// Subscribe to the live event stream.
     #[must_use]
     pub fn events(&self) -> broadcast::Receiver<ClientEvent> {
@@ -128,6 +145,7 @@ impl ClientHandle {
             commands,
             events,
             state,
+            display_names: DisplayNameDirectory::new(),
         }
     }
 }
@@ -220,6 +238,14 @@ where
         self.runtime.config()
     }
 
+    /// Record learned display names into `display_names`, so a host that
+    /// reconnects keeps the names its earlier sessions learned.
+    #[must_use]
+    pub fn with_display_names(mut self, display_names: DisplayNameDirectory) -> Self {
+        self.runtime = self.runtime.with_display_names(display_names);
+        self
+    }
+
     /// Connect to the server and return an async control-plane handle.
     ///
     /// Consumes the driver, spawns a background task that owns the transport,
@@ -251,6 +277,7 @@ where
             commands: cmd_tx,
             events: evt_tx.clone(),
             state: state.clone(),
+            display_names: self.runtime.display_names().clone(),
         };
 
         let task = DriverTask {

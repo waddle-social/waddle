@@ -25,7 +25,18 @@ impl XmppRuntime {
     /// handlers in priority order: message errors, trusted carbons, inbox/MAM
     /// results, PEP events, calls, then general messaging. Unrecognised stanzas fall through to
     /// [`ClientEvent::UnhandledStanza`].
+    ///
+    /// Every routed message, presence and MAM result also feeds the
+    /// runtime's [`crate::display_names::DisplayNameDirectory`].
     pub fn handle_app_stanza(&mut self, element: &minidom::Element) -> Vec<ClientEvent> {
+        let events = self.route_app_stanza(element);
+        for event in &events {
+            self.display_names.observe_event(event);
+        }
+        events
+    }
+
+    fn route_app_stanza(&mut self, element: &minidom::Element) -> Vec<ClientEvent> {
         use crate::{caps, inbox, mam, messaging, pep};
 
         let type_attr = element.attr("type").unwrap_or("");

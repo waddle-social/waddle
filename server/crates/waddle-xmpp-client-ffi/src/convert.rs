@@ -460,8 +460,9 @@ pub(crate) fn mds_catchup_entry_to_ffi(entry: MdsCatchupEntry) -> WaddleMdsDispl
 /// Convert a parsed inbound presence into the UniFFI record. Typed
 /// values (MUC status codes, idle instant, stanza error) are
 /// stringified only here, at the FFI boundary.
-fn presence_to_ffi(pres: InboundPresence) -> WaddlePresence {
+pub(crate) fn presence_to_ffi(pres: InboundPresence) -> WaddlePresence {
     WaddlePresence {
+        display_name: pres.display_name,
         from: pres.from,
         to: pres.to,
         presence_type: pres
@@ -871,6 +872,7 @@ pub(crate) fn inbound_to_ffi(msg: InboundMessage) -> WaddleMessage {
     };
     WaddleMessage {
         id: msg.id,
+        sender_display_name: msg.sender_display_name,
         from: msg.from,
         to: msg.to,
         body: msg.body,
@@ -1023,6 +1025,7 @@ pub(crate) fn archived_to_ffi(
             .collect(),
         origin_id: archived.origin_id.map(|id| id.to_string()),
         timestamp: archived.timestamp.map(|t| t.to_rfc3339()),
+        sender_display_name: parsed.and_then(|m| m.sender_display_name.clone()),
         from: archived.from,
         to: archived.to,
         message_type: archived.message_type,
@@ -1108,6 +1111,7 @@ fn mention_directory_from_ffi(directory: WaddleMentionDirectory) -> messaging::M
                 Some(messaging::MentionTarget {
                     label: target.label,
                     jid,
+                    display_name: target.display_name,
                 })
             })
             .collect(),
@@ -2619,10 +2623,12 @@ mod tests {
                     crate::WaddleMentionTarget {
                         label: "rawkode".to_string(),
                         jid: "rawkode@waddle.test".to_string(),
+                        display_name: Some("Rawkode".to_string()),
                     },
                     crate::WaddleMentionTarget {
                         label: "ghost".to_string(),
                         jid: "not a jid@".to_string(),
+                        display_name: None,
                     },
                 ],
                 broadcasts: true,
@@ -2638,6 +2644,7 @@ mod tests {
                 targets: vec![messaging::MentionTarget {
                     label: "rawkode".to_string(),
                     jid: "rawkode@waddle.test".parse().expect("bare JID"),
+                    display_name: Some("Rawkode".to_string()),
                 }],
                 broadcasts: true,
             })

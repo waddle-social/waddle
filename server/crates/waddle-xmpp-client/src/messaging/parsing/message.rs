@@ -50,6 +50,7 @@ pub(in crate::messaging::parsing) fn parse_message(el: &Element) -> Option<Inbou
     let id = el.attr("id").map(String::from);
     let from = el.attr("from").map(String::from);
     let to = el.attr("to").map(String::from);
+    let sender_display_name = crate::xep::xep0172::parse_nick(el);
     let message_type = el.attr("type").unwrap_or("normal").to_string();
     let muc_user = el.get_child("x", NS_MUC_USER);
     let muc_pm = matches!(message_type.as_str(), "chat" | "normal") && muc_user.is_some();
@@ -267,6 +268,7 @@ pub(in crate::messaging::parsing) fn parse_message(el: &Element) -> Option<Inbou
     Some(InboundMessage {
         from,
         to,
+        sender_display_name,
         message_type,
         muc_pm,
         muc_status,

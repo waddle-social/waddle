@@ -264,6 +264,7 @@ pub(in crate::server::routes::websocket::handlers::presence) async fn handle_pre
             nick,
             *context.occupancy_session,
             &presence,
+            muc_update::PresenceNickAuthority::LocalAccount,
         )
         .await
         {

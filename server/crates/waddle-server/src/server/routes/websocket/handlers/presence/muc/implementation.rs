@@ -2323,6 +2323,30 @@ pub(in crate::server::routes::websocket::handlers::presence::muc) async fn handl
             .await;
         }
 
+        // XEP-0172: every occupant presence this join sends names the local
+        // account it announces by its identity-provider display name. A
+        // remote joiner is named by no one here; a remote occupant's address
+        // is no local account and resolves to no name.
+        let sender_bare = sender_jid.to_bare();
+        let named_accounts: Vec<BareJid> = join_outcome
+            .existing_occupants
+            .iter()
+            .map(|existing| existing.jid.to_bare())
+            .chain((!remote).then(|| sender_bare.clone()))
+            .collect();
+        let display_names = state
+            .deps
+            .app_state
+            .account_display_names
+            .resolve_many(&named_accounts)
+            .await;
+        let display_name_of = |jid: &FullJid| display_names.get(&jid.to_bare()).map(String::as_str);
+        let joiner_display_name = if remote {
+            None
+        } else {
+            display_names.get(&sender_bare).map(String::as_str)
+        };
+
         let mut responses = Vec::new();
 
         // Replay one base occupant presence per nick to the joiner, then
@@ -2363,6 +2387,7 @@ pub(in crate::server::routes::websocket::handlers::presence::muc) async fn handl
                 warn_nonanonymous_join: false,
                 muji: existing.muji.as_ref(),
                 in_call: existing.in_call,
+                display_name: display_name_of(&existing.jid),
             }));
 
             for extra in replay_occupants.iter().copied().filter(|candidate| {
@@ -2385,6 +2410,7 @@ pub(in crate::server::routes::websocket::handlers::presence::muc) async fn handl
                     warn_nonanonymous_join: false,
                     muji: extra.muji.as_ref(),
                     in_call: extra.in_call,
+                    display_name: display_name_of(&extra.jid),
                 }));
             }
         }
@@ -2416,6 +2442,7 @@ pub(in crate::server::routes::websocket::handlers::presence::muc) async fn handl
                         warn_nonanonymous_join: false,
                         muji: None,
                         in_call: waddle_xmpp::xep::InCallPresenceState::default(),
+                        display_name: joiner_display_name,
                     });
                     (
                         existing.jid.clone(),
@@ -2444,6 +2471,7 @@ pub(in crate::server::routes::websocket::handlers::presence::muc) async fn handl
             warn_nonanonymous_join: true,
             muji: self_muji,
             in_call: self_in_call,
+            display_name: joiner_display_name,
         });
         #[cfg(feature = "clustering")]
         if ordered_relay_origin.is_some()
@@ -2493,6 +2521,7 @@ pub(in crate::server::routes::websocket::handlers::presence::muc) async fn handl
                 warn_nonanonymous_join: false,
                 muji: existing.muji.as_ref(),
                 in_call: existing.in_call,
+                display_name: joiner_display_name,
             }));
         }
 

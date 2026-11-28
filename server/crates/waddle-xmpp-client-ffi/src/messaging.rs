@@ -9,7 +9,7 @@ use crate::boundary_convert::{
     empty_mam_page, empty_topology, jid_domain, mam_page_to_ffi, topology_to_ffi,
     upload_slot_to_ffi,
 };
-use crate::convert::send_options_from_ffi;
+
 use crate::error::client_error_to_waddle;
 use crate::send_outcome::send_failure_outcome;
 use crate::{
@@ -157,7 +157,10 @@ impl WaddleClient {
                 return WaddleSendMessageOutcome::InvalidRecipient;
             }
         };
-        let opts = match options.map(send_options_from_ffi).transpose() {
+        let opts = match options
+            .map(|options| self.resolve_send_options(options))
+            .transpose()
+        {
             Ok(o) => o.unwrap_or_default(),
             Err(e) => {
                 self.emit_error(format!("send_groupchat_message failed: {e}"));
@@ -195,7 +198,10 @@ impl WaddleClient {
                 return WaddleSendMessageOutcome::InvalidRecipient;
             }
         };
-        let opts = match options.map(send_options_from_ffi).transpose() {
+        let opts = match options
+            .map(|options| self.resolve_send_options(options))
+            .transpose()
+        {
             Ok(o) => o.unwrap_or_default(),
             Err(e) => {
                 self.emit_error(format!("send_chat_message failed: {e}"));

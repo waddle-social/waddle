@@ -632,6 +632,15 @@ public protocol WaddleClientProtocol: AnyObject, Sendable {
     func disconnect() async
 
     /**
+     * The display name learned for the bare JID `jid` (XEP-0172 `<nick/>`
+     * on messages, room presence and history, directory search results,
+     * fetched vCards). `None` when the account was never seen named or
+     * `jid` is not a bare JID: show the localpart instead. Display only;
+     * identify people by JID.
+     */
+    func displayName(jid: String)  -> String?
+
+    /**
      * Block one or more JIDs.
      */
     func blockJids(jids: [String]) async throws
@@ -1693,6 +1702,22 @@ open func disconnect()async   {
             errorHandler: nil
 
         )
+}
+
+    /**
+     * The display name learned for the bare JID `jid` (XEP-0172 `<nick/>`
+     * on messages, room presence and history, directory search results,
+     * fetched vCards). `None` when the account was never seen named or
+     * `jid` is not a bare JID: show the localpart instead. Display only;
+     * identify people by JID.
+     */
+open func displayName(jid: String) -> String?  {
+    return try!  FfiConverterOptionString.lift(try! rustCall() {
+    uniffi_waddle_xmpp_client_ffi_fn_method_waddleclient_display_name(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(jid),$0
+    )
+})
 }
 
     /**
@@ -6624,6 +6649,11 @@ public struct WaddleArchivedMessage: Equatable, Hashable {
      */
     public var linkPreviews: [WaddleLinkPreview]
     public var callEvent: WaddleCallEvent?
+    /**
+     * XEP-0172 display name of the archived message's sender, as stamped
+     * when it was archived. `None`: show the localpart.
+     */
+    public var senderDisplayName: String?
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
@@ -6708,7 +6738,11 @@ public struct WaddleArchivedMessage: Equatable, Hashable {
          */safetyScores: WaddleSafetyScoresFastening?, sharedFiles: [WaddleSharedFile],
         /**
          * XEP-0511 link previews of the inner message.
-         */linkPreviews: [WaddleLinkPreview], callEvent: WaddleCallEvent?) {
+         */linkPreviews: [WaddleLinkPreview], callEvent: WaddleCallEvent?,
+        /**
+         * XEP-0172 display name of the archived message's sender, as stamped
+         * when it was archived. `None`: show the localpart.
+         */senderDisplayName: String? = nil) {
         self.mamId = mamId
         self.queryId = queryId
         self.id = id
@@ -6754,6 +6788,7 @@ public struct WaddleArchivedMessage: Equatable, Hashable {
         self.sharedFiles = sharedFiles
         self.linkPreviews = linkPreviews
         self.callEvent = callEvent
+        self.senderDisplayName = senderDisplayName
     }
 
 
@@ -6816,7 +6851,8 @@ public struct FfiConverterTypeWaddleArchivedMessage: FfiConverterRustBuffer {
                 safetyScores: FfiConverterOptionTypeWaddleSafetyScoresFastening.read(from: &buf),
                 sharedFiles: FfiConverterSequenceTypeWaddleSharedFile.read(from: &buf),
                 linkPreviews: FfiConverterSequenceTypeWaddleLinkPreview.read(from: &buf),
-                callEvent: FfiConverterOptionTypeWaddleCallEvent.read(from: &buf)
+                callEvent: FfiConverterOptionTypeWaddleCallEvent.read(from: &buf),
+                senderDisplayName: FfiConverterOptionString.read(from: &buf)
         )
     }
 
@@ -6866,6 +6902,7 @@ public struct FfiConverterTypeWaddleArchivedMessage: FfiConverterRustBuffer {
         FfiConverterSequenceTypeWaddleSharedFile.write(value.sharedFiles, into: &buf)
         FfiConverterSequenceTypeWaddleLinkPreview.write(value.linkPreviews, into: &buf)
         FfiConverterOptionTypeWaddleCallEvent.write(value.callEvent, into: &buf)
+        FfiConverterOptionString.write(value.senderDisplayName, into: &buf)
     }
 }
 
@@ -10367,12 +10404,24 @@ public func FfiConverterTypeWaddleMentionDirectory_lower(_ value: WaddleMentionD
 public struct WaddleMentionTarget: Equatable, Hashable {
     public var label: String
     public var jid: String
+    /**
+     * The account's display name, also matched when typed after `@`
+     * (`@Alice Liddell`). `None` uses the name the client learned for
+     * `jid`, if any.
+     */
+    public var displayName: String?
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
-    public init(label: String, jid: String) {
+    public init(label: String, jid: String,
+        /**
+         * The account's display name, also matched when typed after `@`
+         * (`@Alice Liddell`). `None` uses the name the client learned for
+         * `jid`, if any.
+         */displayName: String? = nil) {
         self.label = label
         self.jid = jid
+        self.displayName = displayName
     }
 
 
@@ -10392,13 +10441,15 @@ public struct FfiConverterTypeWaddleMentionTarget: FfiConverterRustBuffer {
         return
             try WaddleMentionTarget(
                 label: FfiConverterString.read(from: &buf),
-                jid: FfiConverterString.read(from: &buf)
+                jid: FfiConverterString.read(from: &buf),
+                displayName: FfiConverterOptionString.read(from: &buf)
         )
     }
 
     public static func write(_ value: WaddleMentionTarget, into buf: inout [UInt8]) {
         FfiConverterString.write(value.label, into: &buf)
         FfiConverterString.write(value.jid, into: &buf)
+        FfiConverterOptionString.write(value.displayName, into: &buf)
     }
 }
 
@@ -10602,6 +10653,12 @@ public struct WaddleMessage: Equatable, Hashable {
      * A `urn:waddle:in-call:0` reaction, delivered live and never archived.
      */
     public var inCallReaction: WaddleInCallReaction?
+    /**
+     * XEP-0172 display name of the sender, stamped by the sender's server
+     * (for Waddle accounts, the identity provider's name). Display only:
+     * identify the sender by JID. `None`: show the localpart.
+     */
+    public var senderDisplayName: String?
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
@@ -10738,7 +10795,12 @@ public struct WaddleMessage: Equatable, Hashable {
          */mdsDisplayed: [WaddleMdsDisplayedEntry]?,
         /**
          * A `urn:waddle:in-call:0` reaction, delivered live and never archived.
-         */inCallReaction: WaddleInCallReaction? = nil) {
+         */inCallReaction: WaddleInCallReaction? = nil,
+        /**
+         * XEP-0172 display name of the sender, stamped by the sender's server
+         * (for Waddle accounts, the identity provider's name). Display only:
+         * identify the sender by JID. `None`: show the localpart.
+         */senderDisplayName: String? = nil) {
         self.id = id
         self.from = from
         self.to = to
@@ -10789,6 +10851,7 @@ public struct WaddleMessage: Equatable, Hashable {
         self.sharedFiles = sharedFiles
         self.mdsDisplayed = mdsDisplayed
         self.inCallReaction = inCallReaction
+        self.senderDisplayName = senderDisplayName
     }
 
 
@@ -10856,7 +10919,8 @@ public struct FfiConverterTypeWaddleMessage: FfiConverterRustBuffer {
                 callThread: FfiConverterOptionTypeWaddleCallThreadAnchor.read(from: &buf),
                 sharedFiles: FfiConverterSequenceTypeWaddleSharedFile.read(from: &buf),
                 mdsDisplayed: FfiConverterOptionSequenceTypeWaddleMdsDisplayedEntry.read(from: &buf),
-                inCallReaction: FfiConverterOptionTypeWaddleInCallReaction.read(from: &buf)
+                inCallReaction: FfiConverterOptionTypeWaddleInCallReaction.read(from: &buf),
+                senderDisplayName: FfiConverterOptionString.read(from: &buf)
         )
     }
 
@@ -10911,6 +10975,7 @@ public struct FfiConverterTypeWaddleMessage: FfiConverterRustBuffer {
         FfiConverterSequenceTypeWaddleSharedFile.write(value.sharedFiles, into: &buf)
         FfiConverterOptionSequenceTypeWaddleMdsDisplayedEntry.write(value.mdsDisplayed, into: &buf)
         FfiConverterOptionTypeWaddleInCallReaction.write(value.inCallReaction, into: &buf)
+        FfiConverterOptionString.write(value.senderDisplayName, into: &buf)
     }
 }
 
@@ -11785,6 +11850,12 @@ public struct WaddlePresence: Equatable, Hashable {
      * "N in call" indicator and the per-tile call badge.
      */
     public var muji: WaddleMujiPresence?
+    /**
+     * XEP-0172 display name the room stamps on an occupant's presence
+     * (for Waddle accounts, the identity provider's name). Display only:
+     * identify the occupant by `muc_jid`. `None`: show the localpart.
+     */
+    public var displayName: String?
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
@@ -11834,7 +11905,12 @@ public struct WaddlePresence: Equatable, Hashable {
          * presence carries no `<muji/>` child — per XEP-0272 §Leaving,
          * that absence IS the leave marker. Drives the chat-side
          * "N in call" indicator and the per-tile call badge.
-         */muji: WaddleMujiPresence?) {
+         */muji: WaddleMujiPresence?,
+        /**
+         * XEP-0172 display name the room stamps on an occupant's presence
+         * (for Waddle accounts, the identity provider's name). Display only:
+         * identify the occupant by `muc_jid`. `None`: show the localpart.
+         */displayName: String? = nil) {
         self.from = from
         self.to = to
         self.presenceType = presenceType
@@ -11854,6 +11930,7 @@ public struct WaddlePresence: Equatable, Hashable {
         self.handRaised = handRaised
         self.muted = muted
         self.muji = muji
+        self.displayName = displayName
     }
 
 
@@ -11890,7 +11967,8 @@ public struct FfiConverterTypeWaddlePresence: FfiConverterRustBuffer {
                 errorText: FfiConverterOptionString.read(from: &buf),
                 handRaised: FfiConverterBool.read(from: &buf),
                 muted: FfiConverterBool.read(from: &buf),
-                muji: FfiConverterOptionTypeWaddleMujiPresence.read(from: &buf)
+                muji: FfiConverterOptionTypeWaddleMujiPresence.read(from: &buf),
+                displayName: FfiConverterOptionString.read(from: &buf)
         )
     }
 
@@ -11914,6 +11992,7 @@ public struct FfiConverterTypeWaddlePresence: FfiConverterRustBuffer {
         FfiConverterBool.write(value.handRaised, into: &buf)
         FfiConverterBool.write(value.muted, into: &buf)
         FfiConverterOptionTypeWaddleMujiPresence.write(value.muji, into: &buf)
+        FfiConverterOptionString.write(value.displayName, into: &buf)
     }
 }
 
@@ -22918,6 +22997,9 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_waddle_xmpp_client_ffi_checksum_method_waddleclient_disconnect() != 16481) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_waddle_xmpp_client_ffi_checksum_method_waddleclient_display_name() != 46891) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_waddle_xmpp_client_ffi_checksum_method_waddleclient_block_jids() != 55748) {
