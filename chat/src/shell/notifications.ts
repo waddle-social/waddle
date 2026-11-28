@@ -25,7 +25,6 @@ const MESSAGE_SOUNDS_STORAGE_KEY = "waddle.chat.message-sounds-enabled";
 /// causing spurious rotation triggers when A reconnects and reads
 /// B's kid back as "different from advertised".
 const PUSH_KID_STORAGE_PREFIX = "waddle.chat.push-kid:";
-const PUSH_SERVICE_JID = (import.meta.env.PUBLIC_WADDLE_XMPP_PUSH_SERVICE_JID ?? "").trim();
 const NOTIFICATION_ICON_URL = "/android-chrome-192x192.png";
 
 /** Banner text: XEP-0245 `/me` bodies read "* Sender action"; capped at 100 chars. */
@@ -422,7 +421,7 @@ export function usePushNotifications() {
   ): Promise<boolean> {
     if (!notificationsEnabled.value || permissionState.value !== "granted") return false;
 
-    const serviceJid = await resolvePushServiceJid(xmppClient, PUSH_SERVICE_JID);
+    const serviceJid = await resolvePushServiceJid(xmppClient);
     if (!serviceJid) {
       console.warn("[notifications] No XMPP Push Service JID resolved; push disabled");
       return false;
@@ -542,7 +541,7 @@ export function usePushNotifications() {
       );
     }
 
-    const serviceJid = await resolvePushServiceJid(xmppClient, PUSH_SERVICE_JID);
+    const serviceJid = await resolvePushServiceJid(xmppClient);
     if (serviceJid === null) {
       // The account's services could not be read, so the server-side
       // registration (if any) cannot be addressed; report failure so a

@@ -10,14 +10,12 @@ import { noiseSuppressionAudioWorkletVitePlugin } from "@workadventure/noise-sup
 import { resolveCommitSha } from "./scripts/resolve-commit-sha.mjs";
 
 const COMMIT_SHA = resolveCommitSha();
-// Faro Web SDK config is baked at build time via Vite `define`. The
-// PUBLIC_FARO_* values are injected only for production deploys (see
-// env.environment.production in the repo-root env.cue); every other
-// build leaves them empty, which initTelemetry() treats as "off".
-const FARO_URL = process.env.PUBLIC_FARO_URL ?? "";
-const FARO_APP_NAME = process.env.PUBLIC_FARO_APP_NAME ?? "waddle-chat";
+// The Faro collector, app name and environment are per deployment: the
+// Worker reads them at runtime (FARO_* vars, see AppLayout.astro), so the
+// published build carries no collector. Only the build's own version and
+// the source-map upload below are configured at build time.
+const FARO_APP_NAME = process.env.FARO_SOURCEMAP_APP_NAME ?? "waddle-chat";
 const FARO_APP_VERSION = process.env.PUBLIC_FARO_APP_VERSION ?? "1.0.0";
-const FARO_ENVIRONMENT = process.env.PUBLIC_FARO_ENVIRONMENT ?? "";
 const FARO_SOURCEMAP_ENABLED = process.env.FARO_SOURCEMAP_ENABLED === "true";
 const FARO_BUNDLE_ID = process.env.FARO_BUNDLE_ID ?? `${FARO_APP_NAME}-${COMMIT_SHA}`;
 const FARO_SOURCEMAP_ENDPOINT = process.env.FARO_SOURCEMAP_ENDPOINT ?? "";
@@ -199,10 +197,7 @@ export default defineConfig({
     ],
     define: {
       "import.meta.env.PUBLIC_COMMIT_SHA": JSON.stringify(COMMIT_SHA),
-      "import.meta.env.PUBLIC_FARO_URL": JSON.stringify(FARO_URL),
-      "import.meta.env.PUBLIC_FARO_APP_NAME": JSON.stringify(FARO_APP_NAME),
       "import.meta.env.PUBLIC_FARO_APP_VERSION": JSON.stringify(FARO_APP_VERSION),
-      "import.meta.env.PUBLIC_FARO_ENVIRONMENT": JSON.stringify(FARO_ENVIRONMENT),
     },
     resolve: {
       alias: {

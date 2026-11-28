@@ -267,8 +267,9 @@ type FaroMeasurementPayload = {
  * no-op — the module guards on `faro` being non-null.
  *
  * Missing `url` silently skips init. That's the shape callers rely on:
- * `initTelemetry({ url: import.meta.env.PUBLIC_FARO_URL, ... })` can be
- * fired unconditionally and does nothing when env vars are unset.
+ * the layout passes the deployment's runtime `FARO_URL` unconditionally,
+ * and a deployment that sets none (rawkode.chat, previews, local) ships
+ * telemetry off.
  */
 export function initTelemetry(options: InitTelemetryOptions): void {
   if (faro) return;
@@ -735,9 +736,15 @@ function isStringRecord(value: unknown): value is Record<string, string> {
 
 function sanitizedPageMeta(page?: MetaPage): MetaPage {
   const route = sanitizePagePathForTelemetry();
+  const origin = currentPageOrigin();
   return {
     ...page,
-    attributes: sanitizeMetaAttributes(page?.attributes),
+    // One web build serves every tenant from its own origin (waddle.chat,
+    // rawkode.chat, ...): every item carries the origin it came from.
+    attributes: {
+      ...sanitizeMetaAttributes(page?.attributes),
+      ...(origin ? { page_origin: origin } : {}),
+    },
     id: route,
     url: `${currentPageOrigin()}${route}`,
   };
