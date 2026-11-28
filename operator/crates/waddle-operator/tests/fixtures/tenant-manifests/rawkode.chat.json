@@ -1,0 +1,58 @@
+{
+  "tenantId": "rawkode.chat",
+  "serverName": "waddle",
+  "placementMode": "SharedPool",
+  "owners": [
+    "rawkode"
+  ],
+  "openfgaStoreId": "01FIXTURESTORE",
+  "openfgaModelId": "01FIXTUREMODEL",
+  "authProviders": [
+    {
+      "id": "rawkode-academy",
+      "displayName": "Rawkode Academy",
+      "kind": "oidc",
+      "clientId": "waddle-rawkode-chat",
+      "scopes": [
+        "openid",
+        "profile",
+        "email"
+      ],
+      "issuer": "https://id.rawkode.academy",
+      "usernameClaim": "preferred_username",
+      "emailClaim": "email"
+    }
+  ],
+  "corsOrigins": [
+    "https://rawkode.chat"
+  ],
+  "federation": {
+    "peers": [
+      "waddle.social"
+    ]
+  },
+  "quotas": {
+    "maxConcurrentConnections": 2000,
+    "maxRooms": 1000,
+    "maxStorageBytes": 10737418240,
+    "maxInferenceSpendMicrocents": 100000000
+  },
+  "extensions": {
+    "enabledPlugins": [
+      "ai-chatbot",
+      "jev-judgments"
+    ],
+    "approvedProviders": [
+      "openrouter"
+    ],
+    "approvedModels": [
+      "anthropic/claude-sonnet-4",
+      "anthropic/claude-haiku-4.5",
+      "openai/gpt-4o-mini"
+    ],
+    "zdrRequired": true
+  },
+  "hostnames": [
+    "waddle.rawkode.chat"
+  ]
+}

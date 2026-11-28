@@ -37,6 +37,8 @@ http-body-util = "0.1"
 hyper = { version = "1", features = ["client", "http1"] }
 hyper-rustls = { version = "0.27", default-features = false, features = ["http1", "native-tokio", "ring", "tls12"] }
 hyper-util = { version = "0.1", features = ["client-legacy", "http1", "tokio"] }
+idna = "1.1"
+jid = { version = "0.12.2", default-features = false }
 k8s-openapi = { version = "0.29", features = ["v1_33", "schemars"] }
 kube = { version = "5.1", default-features = false }
 proptest = "1.5"
