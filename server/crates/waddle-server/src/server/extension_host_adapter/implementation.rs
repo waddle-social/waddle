@@ -104,7 +104,7 @@ impl ExtensionHostAdapter {
     ) -> Result<BareJid, ExtensionHostAdapterError> {
         self.state
             .deps
-            .service_domains
+            .default_services
             .spaces
             .parse()
             .map_err(|error: jid::Error| ExtensionHostAdapterError::Protocol(error.to_string()))
@@ -227,7 +227,11 @@ impl ExtensionHostAdapter {
         if archive == &invocation.actor_jid.to_bare() {
             return Ok(());
         }
-        if archive.domain().as_str() == self.state.deps.service_domains.muc {
+        if self
+            .state
+            .tenant_of(&invocation.actor_jid.to_bare())
+            .is_muc(archive.domain())
+        {
             return self
                 .authorize_room(invocation, archive, Permission::View)
                 .await;
@@ -247,7 +251,10 @@ impl ExtensionHostAdapter {
         archive: &BareJid,
     ) -> Result<(), ExtensionHostAdapterError> {
         if archive == &invocation.actor_jid.to_bare()
-            || archive.domain().as_str() != self.state.deps.service_domains.muc
+            || !self
+                .state
+                .tenant_of(&invocation.actor_jid.to_bare())
+                .is_muc(archive.domain())
         {
             return Ok(());
         }
@@ -443,7 +450,7 @@ impl ExtensionHostAdapter {
     ) -> Result<FullJid, ExtensionHostAdapterError> {
         self.state
             .deps
-            .service_domains
+            .default_services
             .extension_bot_jid(plugin_id)
             .map_err(|error| ExtensionHostAdapterError::Protocol(error.to_string()))
     }

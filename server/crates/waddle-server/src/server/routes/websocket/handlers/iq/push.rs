@@ -153,11 +153,11 @@ async fn enable_remote_service(
         )]
     };
     let service = Jid::from(enable.jid.clone());
+    // A Push Service of another tenant of this process is not a remote one.
+    let tenant = state.default_tenant();
     let remote = state
-        .deps
-        .service_domains
-        .served_domains(state.deps.auth_state.xmpp_domain.as_str())
-        .and_then(|served| served.classify(Some(&service)).unserved());
+        .classify_destination(&tenant, Some(&service))
+        .and_then(|destination| destination.unserved());
     if !matches!(remote, Some(UnservedDestination::Remote(_)))
         || !state.deps.remote_route.supports_client_federation()
     {
@@ -185,7 +185,7 @@ async fn enable_remote_service(
     };
     let held = existing
         .iter()
-        .filter(|held| held.service_jid != state.deps.service_domains.push.as_str())
+        .filter(|held| !state.serves_jid_str(&held.service_jid))
         .filter(|held| {
             !(held.service_jid == service_jid && held.node.as_deref() == Some(node.as_str()))
         })

@@ -282,8 +282,8 @@ pub(super) async fn handle_story_attachment_publish(
     item: PubSubItem,
     session: Option<&Session>,
 ) -> Vec<String> {
-    let user_domain = state.deps.auth_state.xmpp_domain.as_str();
-    let publisher = match validated_story_attachment_item(session, user_domain, &item) {
+    let user_domain = super::session_jid::session_domain(session, state);
+    let publisher = match validated_story_attachment_item(session, &user_domain, &item) {
         Ok(publisher) => publisher,
         Err(error) => return vec![iq_to_xml(build_pubsub_error(iq, error))],
     };
@@ -378,11 +378,11 @@ pub(super) async fn handle_story_attachment_retract(
     item_id: &str,
     session: Option<&Session>,
 ) -> Vec<String> {
-    let user_domain = state.deps.auth_state.xmpp_domain.as_str();
     let Some(session) = session else {
         return vec![iq_to_xml(build_pubsub_error(iq, PubSubError::Forbidden))];
     };
-    let publisher = match session_bare_jid(session, user_domain) {
+    let user_domain = super::session_jid::session_domain(Some(session), state);
+    let publisher = match session_bare_jid(session, &user_domain) {
         Ok(publisher) => publisher,
         Err(error) => return vec![iq_to_xml(build_pubsub_error(iq, error))],
     };

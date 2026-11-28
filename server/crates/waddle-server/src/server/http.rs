@@ -1566,34 +1566,54 @@ async fn create_websocket_state(
         // Account lookups match canonical keys only, so every account row
         // needs its key before the node serves; the roster prune that
         // follows uses them.
-        // Contacts at domains this deployment does not serve are remote
-        // contacts and stay, with S2S enabled or not (gate G18).
-        let served = service_domains.served_domains(&xmpp_domain);
-        crate::auth::directory::reconcile_local_accounts(
-            state.db_pool.global_actor(),
-            served.as_ref(),
-        )
-        .await
-        .map_err(|error| anyhow::anyhow!("failed to reconcile local accounts: {error}"))?;
+        // Every tenant this process hosts is local: an account of any of
+        // them stays a contact while it exists. Contacts at domains no
+        // tenant serves are remote contacts and stay, with S2S enabled or
+        // not (gate G18).
+        let tenants = crate::server::routes::websocket::tenancy::hosted_tenants(
+            &state,
+            &xmpp_domain,
+            &service_domains,
+        );
+        let hosted: Vec<crate::destination::ServedDomains> = tenants
+            .iter()
+            .filter_map(|tenant| tenant.served_domains().cloned())
+            .collect();
+        crate::auth::directory::reconcile_local_accounts(state.db_pool.global_actor(), &hosted)
+            .await
+            .map_err(|error| anyhow::anyhow!("failed to reconcile local accounts: {error}"))?;
         // Report, without identifiers, the accounts the identity profile
-        // treats differently from before; nothing is changed.
+        // treats differently from before; nothing is changed. Each account
+        // is read at its own tenant's domain.
+        let account_domains: Vec<waddle_xmpp::identity::CanonicalDomain> =
+            std::iter::once(account_domain.clone())
+                .chain(tenants.iter().skip(1).filter_map(|tenant| {
+                    waddle_xmpp::identity::CanonicalDomain::parse_canonical(tenant.domain()).ok()
+                }))
+                .collect();
         match crate::auth::identity_profile::reconcile_identity_profile(
             state.db_pool.global_actor(),
-            &account_domain,
+            &account_domains,
         )
         .await
         {
             Ok(report) => crate::auth::identity_profile::log_identity_profile_report(&report),
             Err(error) => warn!(%error, "identity profile reconciliation failed"),
         }
-        match crate::auth::identity_profile::reconcile_bookmark_item_ids(
-            &pubsub_database_storage.database(),
-            &state.spaces_jid,
-        )
-        .await
-        {
-            Ok(report) => crate::auth::identity_profile::log_bookmark_item_report(&report),
-            Err(error) => warn!(%error, "bookmark item id reconciliation failed"),
+        // Each tenant's Spaces service holds its own bookmarks.
+        for tenant in &tenants {
+            let Ok(spaces_jid) = tenant.services().spaces.parse::<jid::BareJid>() else {
+                continue;
+            };
+            match crate::auth::identity_profile::reconcile_bookmark_item_ids(
+                &pubsub_database_storage.database(),
+                &spaces_jid,
+            )
+            .await
+            {
+                Ok(report) => crate::auth::identity_profile::log_bookmark_item_report(&report),
+                Err(error) => warn!(%error, "bookmark item id reconciliation failed"),
+            }
         }
         // Catalog rows that name no tenant (written before the catalog was
         // tenant-scoped) are the default tenant's; they are assigned to it
@@ -1895,11 +1915,12 @@ async fn create_websocket_state(
         room_listings: Default::default(),
         muji_session_rooms: Default::default(),
         co_hosted_rooms: Default::default(),
+        tenants: Default::default(),
         local_space_publications: Arc::new(tokio::sync::Semaphore::new(8)),
         deps: WebSocketDeps {
             app_state: state.clone(),
             auth_state: auth_state.clone(),
-            service_domains,
+            default_services: service_domains,
             // With S2S enabled the router takes stanzas for remote
             // destinations; otherwise every one is refused with a local
             // stanza error.

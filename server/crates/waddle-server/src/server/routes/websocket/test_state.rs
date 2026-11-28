@@ -373,11 +373,12 @@ where
             room_listings: Default::default(),
             muji_session_rooms: Default::default(),
             co_hosted_rooms: Default::default(),
+        tenants: Default::default(),
         local_space_publications: Arc::new(tokio::sync::Semaphore::new(8)),
             deps: WebSocketDeps {
                 app_state: Arc::clone(&app_state),
                 auth_state,
-                service_domains,
+                default_services: service_domains,
                 remote_route: Arc::new(FederationDisabled),
                 protocol: ProtocolServices {
                     connection_registry: Arc::new(ConnectionRegistry::new()),

@@ -38,9 +38,14 @@ pub(crate) async fn muc_admin_for_remote(
     evidence: &PrincipalEvidence,
 ) -> ResponseBatch {
     let (to, from) = answered_between(iq);
+    // The room's own tenant answers for it.
+    let tenant = match iq.to() {
+        Some(room) => state.tenant_of(&room.to_bare()),
+        None => state.default_tenant(),
+    };
     handle_muc_admin_iq(
         iq,
-        state.deps.service_domains.muc.as_str(),
+        tenant.services().muc.as_str(),
         state,
         Some(requester),
         evidence,
@@ -70,14 +75,18 @@ pub(crate) async fn muc_owner_or_moderation_for_remote(
         ),
         Iq::Result { .. } | Iq::Error { .. } => return ResponseBatch::default(),
     };
-    let domains = &state.deps.service_domains;
+    let tenant = match iq.to() {
+        Some(room) => state.tenant_of(&room.to_bare()),
+        None => state.default_tenant(),
+    };
+    let domains = tenant.services();
     let context = IqHandlerContext {
         iq,
         id: iq.id(),
         payload_ns: payload_ns.as_str(),
         target_to: to.as_deref(),
         has_destroy,
-        domain: state.deps.auth_state.xmpp_domain.as_str(),
+        domain: tenant.domain(),
         muc_domain: domains.muc.as_str(),
         upload_domain: domains.upload.as_str(),
         spaces_domain: domains.spaces.as_str(),

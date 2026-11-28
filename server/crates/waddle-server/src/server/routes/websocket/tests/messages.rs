@@ -550,7 +550,7 @@ async fn project_direct_unread_for_notification(
 async fn drain_notification_candidates_for_test(state: &WebSocketState) -> usize {
     let push_service_jid: BareJid = state
         .deps
-        .service_domains
+        .default_services
         .push
         .parse()
         .expect("push service jid");
@@ -5238,6 +5238,7 @@ async fn inbox_query_requires_ready_phase() {
         state_machine: None,
         ordered_relay_origin: None,
         active_inference_sessions: None,
+        tenant: &state.default_tenant(),
     };
     let responses = handle_iq_with_conn_state(
         parse_iq_for_test(frame),

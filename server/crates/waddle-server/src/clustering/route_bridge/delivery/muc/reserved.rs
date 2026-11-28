@@ -147,11 +147,13 @@ pub(in super::super::super) async fn deliver_reserved_muc_join(
         .clone()
         .map(NotificationPresenceShow::from_xep0045);
     let synthetic_session = synthetic_session_for_full_jid(&sender_jid);
+    // The joining session's own tenant, as its connection would name it.
+    let sender_tenant = state.tenant_of(&sender_jid.to_bare());
     let frames = tokio::time::timeout(
         ORDERED_RECEIVER_DELIVERY_TIMEOUT,
         crate::server::routes::websocket::handlers::presence::handle_muc_join(
             state,
-            state.deps.auth_state.xmpp_domain.as_str(),
+            sender_tenant.domain(),
             room_jid,
             &sender_jid,
             nick,

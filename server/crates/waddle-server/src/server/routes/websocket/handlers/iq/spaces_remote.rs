@@ -40,7 +40,8 @@ pub(crate) async fn spaces_change_for_remote(
     account: &BareJid,
     request: PubSubRequest,
 ) -> Vec<Iq> {
-    let domains = &state.deps.service_domains;
+    // Accounts at other servers reach the default tenant's Spaces service.
+    let domains = &state.deps.default_services;
     let Ok(spaces_jid) = spaces_service_bare_jid(&domains.spaces) else {
         return vec![build_pubsub_error(iq, PubSubError::InternalServerError)];
     };

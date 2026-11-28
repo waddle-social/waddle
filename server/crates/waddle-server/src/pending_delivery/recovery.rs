@@ -107,16 +107,14 @@ impl RecoveryWork {
         // is still admitted (ADR-0020 D1; gate G18).
         crate::server::routes::websocket::s2s_accounts::forget_unadmitted_remote_messages(
             &self.state.deps.app_state,
-            self.state
-                .deps
-                .service_domains
-                .served_domains(self.state.deps.auth_state.xmpp_domain.as_str())
-                .as_ref(),
+            &self.state.hosted(),
             storage,
             &protocol.mam_storage,
             &self.recipient,
         )
         .await;
+        // The recipient's own tenant stamps what it is handed.
+        let recipient_tenant = self.state.tenant_of(&self.recipient);
         let resolver = MamArchiveResolver {
             mam_storage: protocol.mam_storage.clone(),
         };
@@ -126,7 +124,7 @@ impl RecoveryWork {
             &self.recipient,
             &self.target.resource,
             FlushContext {
-                server_domain: self.state.deps.auth_state.xmpp_domain.as_str(),
+                server_domain: recipient_tenant.domain(),
                 sm_session: self.target.session.as_ref(),
                 blocking_storage: Some(&protocol.blocking_storage),
                 owner: Some(&self.target.owner),

@@ -32,23 +32,14 @@ use crate::server::routes::websocket::s2s_accounts;
 /// address can be classified.
 pub(super) fn classify_iq_destination(
     iq: &Iq,
-    domain: &str,
+    tenant: &crate::server::routes::websocket::tenancy::TenantContext,
     state: &WebSocketState,
 ) -> Option<Destination> {
-    let served = if domain == state.deps.auth_state.xmpp_domain {
-        state.deps.service_domains.served_domains(domain)
-    } else {
-        crate::server::routes::websocket::XmppServiceDomains::new(
-            domain,
-            &format!("muc.{domain}"),
-            &format!("spaces.{domain}"),
-        )
-        .served_domains(domain)
-    };
-    if served.is_none() {
+    let destination = state.classify_destination(tenant, iq.to());
+    if destination.is_none() {
         warn!("home domain is not a valid domainpart; IQ destination unclassifiable");
     }
-    served.map(|served| served.classify(iq.to()))
+    destination
 }
 
 /// Answer for an IQ whose destination could not be classified: requests fail

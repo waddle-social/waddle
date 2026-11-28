@@ -548,7 +548,7 @@ pub(crate) async fn plan_extension_bot_groupchat(
                 sender_jid: bot_full.clone(),
                 nick: bot_nick.clone(),
                 affiliation_grant: JoinAffiliationGrant::HostOwned,
-                local_domain: state.deps.auth_state.xmpp_domain.clone(),
+                local_domain: state.tenant_of(&room_jid).domain().to_owned(),
                 admission_revision: initial_snapshot.admission_revision,
                 session,
             })

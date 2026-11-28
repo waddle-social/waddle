@@ -733,8 +733,12 @@ pub(super) fn bookmarked_room(
         return None;
     }
     let room = id.parse::<BareJid>().ok()?;
-    (room.node().is_some() && room.domain().as_str() == state.deps.service_domains.muc)
-        .then_some(room)
+    // A room of a MUC service of this process: the Space's own tenant's,
+    // since a Space bookmarks only rooms its tenant's sessions could name.
+    let at_muc = state
+        .tenant_for_address(&room)
+        .is_some_and(|tenant| tenant.is_muc(room.domain()));
+    (room.node().is_some() && at_muc).then_some(room)
 }
 
 /// Whether a Space item is one of the Space's images (XEP-0503 0.3.0,
@@ -1762,7 +1766,7 @@ impl LocalSpaces for WebSocketLocalSpaces {
             .to()
             .filter(|to| to.node().is_none() && to.resource().is_none())
             .map(Jid::to_bare)
-            .filter(|to| to.as_str() == state.deps.service_domains.spaces)
+            .filter(|to| to.as_str() == state.deps.default_services.spaces)
         else {
             return SpaceReply::Ordinary(refuse(iq, unavailable()));
         };

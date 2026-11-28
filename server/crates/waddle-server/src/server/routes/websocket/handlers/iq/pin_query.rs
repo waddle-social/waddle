@@ -72,7 +72,7 @@ pub(super) async fn handle_pin_query_iq(
             bad_request_iq_error("Pin query 'to' must be a bare room or peer JID."),
         )];
     }
-    if target.domain().as_str() != state.deps.service_domains.muc {
+    if !state.tenant_of(&sender.to_bare()).is_muc(target.domain()) {
         return handle_dm_pin_query_iq(
             iq,
             state,

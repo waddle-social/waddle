@@ -21,7 +21,10 @@ pub(super) fn vcard_room_target(
     state: &WebSocketState,
 ) -> Option<BareJid> {
     let to = iq.to()?;
-    if to.resource().is_some() || to.domain().as_str() != state.deps.service_domains.muc.as_str() {
+    let at_muc = state
+        .tenant_for_address(&to.to_bare())
+        .is_some_and(|tenant| tenant.is_muc(to.domain()));
+    if to.resource().is_some() || !at_muc {
         return None;
     }
     to.node()?;
