@@ -9,6 +9,8 @@ public struct GroupCallRosterRow: Hashable, Sendable, Identifiable {
     public var isSpeaking: Bool
     /// The row is our own account.
     public var isSelf: Bool
+    /// How the row is shown: the account's display name, else `nick`.
+    public var name: String
 
     /// Rows are unique by label and account: two people may share a nick.
     public struct ID: Hashable, Sendable {
@@ -20,9 +22,10 @@ public struct GroupCallRosterRow: Hashable, Sendable, Identifiable {
 
     public init(
         nick: String, jid: BareJID?, isHandRaised: Bool = false, isMuted: Bool = false,
-        isSpeaking: Bool = false, isSelf: Bool = false
+        isSpeaking: Bool = false, isSelf: Bool = false, name: String? = nil
     ) {
         self.nick = nick
+        self.name = DisplayNames.clean(name) ?? nick
         self.jid = jid
         self.isHandRaised = isHandRaised
         self.isMuted = isMuted
@@ -47,16 +50,21 @@ public enum GroupCallRoster {
     ///
     /// Then rows whose account is in `speaking` light up, and our own row
     /// moves to the front; everyone else keeps their order, so nobody jumps
-    /// around while they talk.
+    /// around while they talk. A row with an account is shown by the
+    /// display name `displayName` knows for it.
     ///
     /// - Parameter live: the SFU's participant identities, ours included,
     ///   while we are in the call; empty when we are not.
-    public static func rows(presence: [GroupCallParticipant], live: [JID], speaking: Set<BareJID>, own: BareJID) -> [GroupCallRosterRow] {
+    public static func rows(
+        presence: [GroupCallParticipant], live: [JID], speaking: Set<BareJID>, own: BareJID,
+        displayName: (BareJID) -> String? = { _ in nil }
+    ) -> [GroupCallRosterRow] {
         let roster = onePerAccount(live.isEmpty ? presence.map(row(for:)) : liveRows(live, presence: presence))
         let marked = roster.map { row in
             var row = row
             row.isSpeaking = row.jid.map(speaking.contains) ?? false
             row.isSelf = row.jid == own
+            row.name = row.jid.flatMap(displayName) ?? row.nick
             return row
         }
         return marked.filter(\.isSelf) + marked.filter { !$0.isSelf }

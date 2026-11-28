@@ -71,12 +71,14 @@ private struct MessageRowContent: View {
             item,
             occupant: occupant,
             authorJID: authorJID,
-            isBot: authorJID.map { session.roomBots.isDeclared($0, in: item.conversation.jid) } ?? false
+            isBot: authorJID.map { session.roomBots.isDeclared($0, in: item.conversation.jid) } ?? false,
+            name: session.names.authorName(of: item)
         )
         let available = MessageActions.available(for: item, in: actionContext)
         let presentation: MessageBodyPresentation? = if media.inlineBody == .text {
             bodyLayout.presentation(
-                item: item, account: session.account, channels: session.directory.channels, actor: author.name
+                item: item, account: session.account, channels: session.directory.channels, actor: author.name,
+                mentionNames: mentionNames
             )
         } else {
             nil
@@ -180,6 +182,15 @@ private struct MessageRowContent: View {
 
     private func perform(_ action: MessageAction) {
         actions.perform(action, on: item, session: session, openThread: openThread)
+    }
+
+    /// The display names of the people the body mentions, by bare JID.
+    private var mentionNames: [BareJID: String] {
+        var names: [BareJID: String] = [:]
+        for jid in RichTextLayout.mentionedAccounts(in: item) {
+            names[jid] = session.names.displayName(of: jid)
+        }
+        return names
     }
 
     private var occupant: Occupant? {
@@ -295,7 +306,7 @@ private struct MessageRowBody: View {
         // Inside a thread the quote only repeats the thread's own messages,
         // most often its first one, on every reply.
         if !actions.isThread, let target = item.message.reply {
-            MessageReplyPreview(target: target, parent: entry.replyParent, isRoom: item.conversation.isRoom) {
+            MessageReplyPreview(target: target, parent: entry.replyParent, isRoom: item.conversation.isRoom, names: session.names) {
                 if let parent = entry.replyParent {
                     actions.showMessage(parent.presentationID)
                 }

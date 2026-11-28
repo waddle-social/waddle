@@ -26,6 +26,13 @@ extension SessionCoordinator {
         item.authorJID
     }
 
+    /// How the signed-in account is shown: its display name once the core
+    /// has learned it or the profile's provider name has loaded, else the
+    /// username it signed in with.
+    public var ownName: String {
+        names.displayName(of: account.jid) ?? DisplayNames.clean(status.details?.fullName) ?? account.nick
+    }
+
     /// XEP-0107 mood; nil retracts it.
     public func setMood(_ mood: UserMood?) async throws {
         if let mood {

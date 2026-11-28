@@ -42,12 +42,16 @@ struct TypedMentionTests {
         ))
     }
 
-    @Test func directSendCarriesNoDirectory() async {
+    @Test func directSendCarriesThePeerByUsernameAndDisplayName() async {
         let port = FakePort()
+        port.displayNames[bob] = "Bob Builder"
         let coordinator = coordinator(port)
 
-        await coordinator.send(Draft(text: "@dave hi"), in: bobConversation)
+        await coordinator.send(Draft(text: "@Bob Builder hi"), in: bobConversation)
 
-        #expect(port.sent.last?.options.mentionDirectory == nil)
+        #expect(port.sent.last?.options.mentionDirectory == MentionDirectory(
+            targets: [MentionDirectory.Target(label: "bob", jid: bob, displayName: "Bob Builder")],
+            broadcasts: false
+        ))
     }
 }

@@ -1,6 +1,7 @@
 import Foundation
 
-/// Cuts scalar text into runs whose style set is constant.
+/// Cuts scalar text into runs whose style set is constant. A labelled
+/// mention shows its label once, in place of the text it covers.
 enum RichTextSegmenter {
     static func segments(_ scalars: [Unicode.Scalar], styles: [RichStyledRange]) -> [RichSegment] {
         guard !scalars.isEmpty else { return [] }
@@ -18,8 +19,16 @@ enum RichTextSegmenter {
         let bounds = cuts.sorted()
         var segments: [RichSegment] = []
         for (lower, upper) in zip(bounds, bounds.dropFirst()) {
-            let active = Set(clampedStyles.filter { $0.range.lowerBound <= lower && $0.range.upperBound >= upper }.map(\.style))
-            let text = string(scalars[lower..<upper])
+            let covering = clampedStyles.filter { $0.range.lowerBound <= lower && $0.range.upperBound >= upper }
+            let active = Set(covering.map(\.style))
+            let text: String
+            if let labelled = covering.first(where: { $0.style.mentionLabel != nil }),
+               let label = labelled.style.mentionLabel {
+                guard lower == labelled.range.lowerBound else { continue }
+                text = label
+            } else {
+                text = string(scalars[lower..<upper])
+            }
             if let last = segments.last, last.styles == active {
                 segments[segments.count - 1] = RichSegment(text: last.text + text, styles: active)
             } else {

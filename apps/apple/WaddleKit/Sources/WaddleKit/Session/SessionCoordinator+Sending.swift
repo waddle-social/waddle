@@ -42,7 +42,7 @@ extension SessionCoordinator {
         ))
         timelines.insertLocalEcho(localEcho(of: message), in: conversation)
         if conversation.kind == .direct {
-            let action = MeAction.presentation(ofBody: preview, actor: account.jid.localpart ?? account.jid.domain)
+            let action = MeAction.presentation(ofBody: preview, actor: names.name(of: account.jid))
             directory.touchDirect(conversation.jid, at: Date(), preview: action ?? preview)
         }
         stopTyping(in: conversation)
@@ -332,7 +332,10 @@ extension SessionCoordinator {
         guard !item.conversation.isRoom else { return true }
         let senderKey = item.conversation.isRoom ? from.description : from.bare.description
         timelines.applyLocalMutation(
-            .reaction(targetID: target, from: from, senderKey: senderKey, isMine: true, emojis: mine),
+            .reaction(
+                targetID: target, from: from, senderKey: senderKey, isMine: true, emojis: mine,
+                senderName: names.displayName(of: account.jid)
+            ),
             in: item.conversation
         )
         return true
@@ -379,17 +382,24 @@ extension SessionCoordinator {
         return true
     }
 
-    /// The room's mention directory for typed `@nick` tokens: occupants,
-    /// then directory users the room's `@` searches found; nil in 1:1.
+    /// The mention directory for typed `@name` tokens, each target with
+    /// its display name: in a room its occupants, in 1:1 the peer, then
+    /// the directory users the conversation's `@` searches found.
     func mentionDirectory(for conversation: ConversationID) -> MentionDirectory? {
-        guard conversation.isRoom else { return nil }
-        let room = conversation.jid
-        let occupants = presence.occupants[room].map { Array($0.values) } ?? []
+        let jid = conversation.jid
+        guard conversation.isRoom else {
+            return .direct(
+                peer: jid, directoryUsers: mentionSearches.seenUsers(in: jid), ownJID: account.jid,
+                displayName: { names.displayName(of: $0) }
+            )
+        }
+        let occupants = presence.occupants[jid].map { Array($0.values) } ?? []
         return .room(
             occupants: occupants,
-            ownNick: presence.selfNicks[room],
-            directoryUsers: mentionSearches.seenUsers(in: room),
-            ownJID: account.jid
+            ownNick: presence.selfNicks[jid],
+            directoryUsers: mentionSearches.seenUsers(in: jid),
+            ownJID: account.jid,
+            displayName: { names.displayName(of: $0) }
         )
     }
 
@@ -402,7 +412,7 @@ extension SessionCoordinator {
                 targetID: target.id,
                 author: author,
                 parentBody: parent?.body ?? "",
-                parentAuthorName: parent?.authorName ?? ""
+                parentAuthorName: parent.map { names.authorName(of: $0) } ?? ""
             )
         }
         return Draft(

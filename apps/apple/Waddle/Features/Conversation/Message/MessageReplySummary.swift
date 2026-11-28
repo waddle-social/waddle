@@ -3,15 +3,22 @@ import WaddleKit
 
 /// The one-line quote above a XEP-0461 reply.
 enum MessageReplySummary {
-    static func author(parent: TimelineItem?, target: WireMessage.ReplyTarget, isRoom: Bool) -> String {
-        if let parent, !parent.authorName.isEmpty {
-            return parent.authorName
+    /// The parent's author as `names` shows them; when the parent is not
+    /// loaded, the 1:1 peer's display name, else the room nick or
+    /// localpart the reply names.
+    @MainActor
+    static func author(
+        parent: TimelineItem?, target: WireMessage.ReplyTarget, isRoom: Bool, names: DisplayNameStore? = nil
+    ) -> String {
+        if let parent {
+            let name = names?.authorName(of: parent) ?? parent.authorName
+            if !name.isEmpty { return name }
         }
         guard let author = target.author else { return "Unknown" }
         if isRoom, let nick = author.resource {
             return nick
         }
-        return author.bare.localpart ?? author.bare.domain
+        return names?.name(of: author.bare) ?? DisplayNames.fallback(author.bare)
     }
 
     static func snippet(parent: TimelineItem?) -> String {

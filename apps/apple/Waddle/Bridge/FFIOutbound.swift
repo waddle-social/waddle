@@ -57,7 +57,9 @@ enum FFIOutbound {
 
     static func mentionDirectory(_ directory: MentionDirectory) -> WaddleMentionDirectory {
         WaddleMentionDirectory(
-            targets: directory.targets.map { WaddleMentionTarget(label: $0.label, jid: $0.jid.description) },
+            targets: directory.targets.map {
+                WaddleMentionTarget(label: $0.label, jid: $0.jid.description, displayName: $0.displayName)
+            },
             broadcasts: directory.broadcasts
         )
     }

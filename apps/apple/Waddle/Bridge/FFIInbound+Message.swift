@@ -43,6 +43,7 @@ protocol FFIMessageFields {
     var linkPreviews: [WaddleLinkPreview] { get }
     var callThread: WaddleCallThreadAnchor? { get }
     var callThreadEnded: WaddleCallThreadEnded? { get }
+    var senderDisplayName: String? { get }
 }
 
 extension WaddleMessage: FFIMessageFields {}
@@ -123,7 +124,8 @@ extension FFIInbound {
             stickerPack: fields.stickerPack.flatMap(stickerReference),
             sharedFiles: fields.sharedFiles.compactMap(sharedFile),
             linkPreviews: fields.linkPreviews.compactMap { linkPreview($0, mediaOrigin: mediaOrigin) },
-            isMucUser: fields.mucUser
+            isMucUser: fields.mucUser,
+            senderDisplayName: fields.senderDisplayName
         )
         wire.callThread = fields.callThread.flatMap(callThreadAnchor)
         wire.callThreadEnded = fields.callThreadEnded.map(callThreadEnded)

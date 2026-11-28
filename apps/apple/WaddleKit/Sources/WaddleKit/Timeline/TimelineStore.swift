@@ -33,6 +33,8 @@ public enum TimelineIngestResult: Equatable, Sendable {
 @MainActor
 public final class TimelineStore {
     public var account: AccountIdentity?
+    /// Names an author whose message carries no stamped display name.
+    var names: DisplayNameStore?
     /// Called after a live insert trimmed archived rows, with the MAM id of
     /// the oldest archived row still loaded, or nil when none is. (A live
     /// row's stanza-id is no cursor: live rows sort after all archived
@@ -103,6 +105,7 @@ public final class TimelineStore {
         // the list is read whole when the conversation opens. A room's
         // notice in its history stays a row, as on web.
         if message.pinEvent != nil, !conversation.isRoom { return .ignored }
+        let message = named(message, isMine: route.isMine, in: conversation)
         if let mutation = MessageMutation.of(message, isMine: route.isMine) {
             apply(mutation, in: conversation, timestamp: message.timestamp)
             return .mutation
@@ -131,6 +134,7 @@ public final class TimelineStore {
     /// `<origin-id/>`, so the reflection or archive copy supersedes it.
     public func insertLocalEcho(_ message: WireMessage, in conversation: ConversationID, receivedAt: Date = Date()) {
         guard let body = message.body, let id = message.identity.originID else { return }
+        let message = named(message, isMine: true, in: conversation)
         let item = TimelineItem(
             id: id,
             conversation: conversation,
@@ -141,6 +145,18 @@ public final class TimelineStore {
             receivedAt: receivedAt
         )
         _ = insert(item, tombstone: nil, isLocalEcho: true)
+    }
+
+    /// The message with its author's display name, when it carries none
+    /// and one is known for the author's real JID: ours, the peer in 1:1,
+    /// or the real JID a room vouched for.
+    private func named(_ message: WireMessage, isMine: Bool, in conversation: ConversationID) -> WireMessage {
+        guard message.senderDisplayName == nil, let names else { return message }
+        let author = isMine ? account?.jid : (conversation.isRoom ? message.authorRealJID : message.from?.bare)
+        guard let author, let name = names.displayName(of: author) else { return message }
+        var named = message
+        named.senderDisplayName = name
+        return named
     }
 
     /// Only the local row needs the provisional card after a live send.
@@ -633,7 +649,7 @@ private struct Entry: Hashable {
         var next = self
         let isGroupchat = conversation.isRoom
         switch ranked.mutation {
-        case let .reaction(_, from, senderKey, isMine, emojis):
+        case let .reaction(_, from, senderKey, isMine, emojis, senderName):
             if let existing = mutations.reactionsBySender[senderKey], existing.rank > ranked.rank {
                 return self
             }
@@ -646,7 +662,8 @@ private struct Entry: Hashable {
             next.mutations.reactionsBySender[senderKey] = SenderReactions(
                 emojis: unique,
                 isMine: isMine,
-                displayName: isGroupchat ? (from.resource ?? from.bare.description) : (from.bare.localpart ?? from.bare.domain),
+                displayName: senderName
+                    ?? (isGroupchat ? (from.resource ?? from.bare.description) : (from.bare.localpart ?? from.bare.domain)),
                 rank: ranked.rank
             )
         case let .correction(_, from, content):

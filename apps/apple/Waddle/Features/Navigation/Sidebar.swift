@@ -120,7 +120,8 @@ struct Sidebar: View {
             channels: directory.channels(in: SpaceScope.resolved(spaceID, in: directory.spaces)),
             groupDMs: directory.groupDMs,
             directs: directory.directConversations,
-            query: query
+            query: query,
+            name: { session.names.name(of: $0) }
         )
     }
 }

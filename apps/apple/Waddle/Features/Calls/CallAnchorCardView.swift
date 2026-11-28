@@ -172,10 +172,11 @@ struct CallAnchorRow: View {
         let isOurs = calls.state.isInGroupCall(in: room)
         guard isOurs || calls.groupPresence.hasCall(in: room) else { return nil }
         let rows = GroupCallRoster.rows(
-            presence: calls.groupPresence.participants[room] ?? [], live: [], speaking: [], own: session.account.jid
+            presence: calls.groupPresence.participants[room] ?? [], live: [], speaking: [], own: session.account.jid,
+            displayName: { session.names.displayName(of: $0) }
         )
         return CallAnchorCard.Live(
-            people: rows.isEmpty && isOurs ? ["You"] : rows.map { $0.isSelf ? "You" : $0.nick },
+            people: rows.isEmpty && isOurs ? ["You"] : rows.map { $0.isSelf ? "You" : $0.name },
             hasVideo: calls.groupPresence.media[room]?.video ?? anchor.hasVideo,
             isOurs: isOurs,
             isBusy: calls.state.isLive,

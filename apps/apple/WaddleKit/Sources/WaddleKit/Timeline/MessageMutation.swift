@@ -6,8 +6,9 @@ import Foundation
 /// safety scores only annotate.
 public enum MessageMutation: Hashable, Sendable {
     /// XEP-0444: `emojis` is the sender's complete current set and replaces
-    /// their previous one (empty clears).
-    case reaction(targetID: String, from: JID, senderKey: String, isMine: Bool, emojis: [String])
+    /// their previous one (empty clears). `senderName` is the display name
+    /// stamped on the reaction, if any.
+    case reaction(targetID: String, from: JID, senderKey: String, isMine: Bool, emojis: [String], senderName: String? = nil)
     /// XEP-0308: only the original author may correct. The correction
     /// replaces the text and the payloads tied to its offsets.
     case correction(targetID: String, from: JID, content: CorrectedContent)
@@ -24,7 +25,7 @@ public enum MessageMutation: Hashable, Sendable {
 
     public var targetID: String {
         switch self {
-        case let .reaction(targetID, _, _, _, _),
+        case let .reaction(targetID, _, _, _, _, _),
              let .correction(targetID, _, _),
              let .retraction(targetID, _),
              let .moderation(targetID, _, _, _),
@@ -36,7 +37,7 @@ public enum MessageMutation: Hashable, Sendable {
 
     public var from: JID {
         switch self {
-        case let .reaction(_, from, _, _, _),
+        case let .reaction(_, from, _, _, _, _),
              let .correction(_, from, _),
              let .retraction(_, from),
              let .moderation(_, from, _, _),
@@ -91,7 +92,8 @@ public enum MessageMutation: Hashable, Sendable {
                 from: from,
                 senderKey: isGroupchat ? from.description : from.bare.description,
                 isMine: isMine,
-                emojis: reaction.emojis
+                emojis: reaction.emojis,
+                senderName: message.senderDisplayName
             )
         }
         return nil

@@ -74,7 +74,8 @@ struct QuickSwitcher: View {
             directs: directory.directConversations,
             spaces: directory.spaces,
             unread: session.unread.counts,
-            mentions: session.unread.mentions
+            mentions: session.unread.mentions,
+            name: { session.names.name(of: $0) }
         )
         return QuickSwitcherRanking.ranked(all, query: query)
     }

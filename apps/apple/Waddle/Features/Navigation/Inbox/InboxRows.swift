@@ -100,13 +100,14 @@ struct InboxMessageRow: View {
     let onOpen: () -> Void
 
     var body: some View {
-        let author = MessageAuthor.resolve(item, occupant: nil, authorJID: session.authorJID(of: item))
+        let authorName = session.names.authorName(of: item)
+        let author = MessageAuthor.resolve(item, occupant: nil, authorJID: session.authorJID(of: item), name: authorName)
         Button(action: onOpen) {
             HStack(alignment: .top, spacing: Theme.Spacing.m) {
                 MessageAvatar(author: author, size: Theme.Size.rowAvatar)
                 VStack(alignment: .leading, spacing: Theme.Spacing.xxs) {
                     HStack(alignment: .firstTextBaseline, spacing: Theme.Spacing.s) {
-                        Text(item.authorName)
+                        Text(authorName)
                             .huddleText(Theme.Typography.author)
                             .foregroundStyle(Theme.Colors.fg)
                             .lineLimit(1)
