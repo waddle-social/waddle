@@ -36,7 +36,6 @@ import social.waddle.android.client.ConnectionState
 import social.waddle.android.client.ConnectivityNetworkSignal
 import social.waddle.android.client.EncryptedAttachmentDownloader
 import social.waddle.android.client.GifSearchGateway
-import social.waddle.android.client.GiphyProxyGateway
 import social.waddle.android.client.NetworkSignal
 import social.waddle.android.client.RustClientFactory
 import social.waddle.android.client.WaddleAppState
@@ -119,6 +118,7 @@ class AppGraph(
     userStore: DataStore<Preferences>? = null,
     networkSignal: NetworkSignal? = null,
     loginGatewayFactory: (() -> LoginAuthGateway)? = null,
+    /** Replaces every account's GIF search (tests); default each account's own proxy. */
     gifSearchGateway: GifSearchGateway? = null,
     /**
      * Media plane behind the call engine. Tests inject a fake so the
@@ -139,8 +139,6 @@ class AppGraph(
     val stayConnectedSupported: Boolean = Distribution.stayConnectedSupported,
     /** Seals the FCM envelope private key at rest. */
     keyWrapper: KeyWrapper = AndroidKeystoreWrapper(),
-    /** GIF proxy origin, independent of the XMPP/auth server (`-PwaddleGifProxyUrl`). */
-    gifProxyUrl: String = BuildConfig.WADDLE_GIF_PROXY_URL,
 ) {
     private val appContext: Context = context.applicationContext
 
@@ -174,12 +172,14 @@ class AppGraph(
     val loginGateway: () -> LoginAuthGateway =
         loginGatewayFactory ?: { WaddleLoginAuthGateway { authApiFor(serverSelection.current.value) } }
 
+    private val injectedGifSearchGateway: GifSearchGateway? = gifSearchGateway
+
     /**
-     * GIF search over the web client's `/api/giphy` proxy. The XMPP/auth
-     * service does not serve this route. The API key stays in the proxy.
+     * GIF search for the selected account, over its tenant's web client
+     * `/api/giphy` proxy ([AccountRuntime.gifSearchGateway]).
      */
-    val gifSearchGateway: GifSearchGateway =
-        gifSearchGateway ?: GiphyProxyGateway(gifProxyUrl, okHttpClient)
+    val gifSearchGateway: GifSearchGateway
+        get() = injectedGifSearchGateway ?: _activeRuntime.value.gifSearchGateway
 
     private val networkSignal: NetworkSignal = networkSignal
         ?: ConnectivityNetworkSignal(appContext.getSystemService(ConnectivityManager::class.java))

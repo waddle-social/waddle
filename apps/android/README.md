@@ -44,9 +44,10 @@ server (`host`, `host:port` or an `https://` URL). The address is probed
 (`/api/auth/providers`, then XEP-0156 host-meta delegation) before it is
 saved. Cleartext `http://` works only for `localhost`/`127.0.0.1`: reach a
 dev server on the host with `adb reverse tcp:<port> tcp:<port>`.
-GIF search uses the web proxy at `https://waddle.chat/api/giphy`, independently
-configured with `-PwaddleGifProxyUrl=https://your-web-origin`. The GIPHY API key
-stays on the web proxy; it is not shipped in the Android app.
+GIF search uses each account's web-client proxy (`/api/giphy`): the origin
+the account's session advertises as `gif_proxy_origin`, else the account's own
+server. The GIPHY API key stays on the web proxy; it is not shipped in the
+Android app.
 
 ## Install-in-place artifacts
 
