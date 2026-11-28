@@ -104,6 +104,29 @@ fn managed_affiliation_targets_are_accounts(
             .all(|(jid, _)| AuthzUserJid::new(jid.clone()).is_ok())
 }
 
+/// Whether every target of a managed room's affiliation change is an account
+/// of the room's own tenant or of another server. A channel affiliation is a
+/// tuple whose subject is the account, kept in the store of the account's
+/// tenant, so a change for an account of another local tenant would rewrite
+/// that tenant's grants on its own channel of the same id. Unmanaged rooms
+/// keep affiliations in room state only.
+fn managed_affiliation_targets_in_room_tenant(
+    resolver: &crate::server::tenant_routing::TenantHostResolver,
+    room_jid: &BareJid,
+    affiliation_updates: &[(BareJid, Affiliation)],
+) -> bool {
+    if waddle_xmpp::parse_managed_room_jid(room_jid).is_none() {
+        return true;
+    }
+    let room_tenant = resolver.tenant_key_for_muc_domain(room_jid.domain().as_str());
+    affiliation_updates.iter().all(|(jid, _)| {
+        match resolver.tenant_for_account_domain(jid.domain().as_str()) {
+            Some(tenant) => Some(resolver.tenant_key(&tenant)) == room_tenant,
+            None => true,
+        }
+    })
+}
+
 pub(in crate::server::routes::websocket::handlers) async fn persist_managed_channel_affiliation(
     state: &WebSocketState,
     channel_id: &str,
@@ -1621,6 +1644,19 @@ pub(in crate::server::routes::websocket::handlers) async fn handle_muc_admin_iq(
             response_from,
             response_to,
             jid_malformed_iq_error("Channel affiliations require a bare account JID."),
+        )]
+        .into();
+    }
+    if !managed_affiliation_targets_in_room_tenant(
+        &state.deps.app_state.tenant_resolver,
+        &room_jid,
+        &affiliation_updates,
+    ) {
+        return vec![build_iq_error_xml_typed(
+            iq.id(),
+            response_from,
+            response_to,
+            forbidden_iq_error("That account belongs to another community on this server."),
         )]
         .into();
     }
