@@ -118,7 +118,7 @@ describe("service worker push handling", () => {
       tag: "space_channel@conference.example.com",
       icon: "/android-chrome-192x192.png",
       data: {
-        url: "/r/space_channel",
+        url: "/r/space_channel%40conference.example.com",
         context: {
           conversation: "space_channel@conference.example.com",
           thread: undefined,
@@ -169,9 +169,9 @@ describe("service worker push handling", () => {
     );
   });
 
-  test("muc conversation routes to /r/{channelId}", async () => {
-    // Chat router URL is `/r/{channelId}` where channelId == JID
-    // localpart (see chat/src/lib/xmpp/jid.ts::parseManagedRoomBareJid).
+  test("muc conversation routes to /r/{roomJid}", async () => {
+    // A room is routed by its full bare JID; the router resolves the
+    // JID slug to the one known room (`resolveChannelBySlug`).
     const worker = loadServiceWorker();
     const event = makePushEvent({
       json: () => ({
@@ -187,8 +187,25 @@ describe("service worker push handling", () => {
 
     const [, options] = worker.showNotification.mock.calls[0] ?? [];
     expect((options as NotificationOptions & { data: { url: string } }).data.url).toBe(
-      "/r/general",
+      "/r/general%40muc.example.com",
     );
+  });
+
+  test("a room on another server routes by its own JID, not a home localpart", async () => {
+    const { options } = await showPush({ class: "channel_mention", conversation: "general@muc.waddle.social" });
+    expect(options.data.url).toBe("/r/general%40muc.waddle.social");
+  });
+
+  test("a room on a service without a muc./conference. prefix still routes as a room", async () => {
+    const { options } = await showPush({ class: "notify_all", conversation: "lobby@rooms.example.org" });
+    expect(options.data.url).toBe("/r/lobby%40rooms.example.org");
+  });
+
+  test("no class means no routable target, whatever the domain looks like", async () => {
+    for (const conversation of ["general@muc.example.com", "alice@example.com"]) {
+      const { options } = await showPush({ conversation });
+      expect(options.data.url).toBe("/");
+    }
   });
 
   test("class='dm' overrides @muc. domain prefix", async () => {
@@ -241,7 +258,7 @@ describe("service worker push handling", () => {
 
     const [, options] = worker.showNotification.mock.calls[0] ?? [];
     expect((options as NotificationOptions & { data: { url: string } }).data.url).toBe(
-      "/r/general",
+      "/r/general%40muc.example.com",
     );
   });
 
@@ -423,7 +440,7 @@ describe("service worker push handling", () => {
 
     const [, options] = worker.showNotification.mock.calls[0] ?? [];
     expect((options as NotificationOptions & { data: { url: string } }).data.url).toBe(
-      "/r/general?thread=thread-42",
+      "/r/general%40muc.example.com?thread=thread-42",
     );
   });
 
