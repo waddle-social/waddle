@@ -233,7 +233,11 @@ internal class OutboundMessenger(
         stanzaId: String,
         extras: MessageSendExtras? = null,
     ): ActiveSession.LeaseSendResult {
-        val mentionDirectory = if (isGroupchat) stores.roomMentionDirectory(conversationJid) else null
+        val mentionDirectory = if (isGroupchat) {
+            stores.roomMentionDirectory(conversationJid)
+        } else {
+            stores.dmMentionDirectory(conversationJid)
+        }
         val (finalBody, options) = preparedSend(stanzaId, body, extras, mentionDirectory)
         val attempt = activeSession.sendIfCurrent(lease) { client ->
             if (isGroupchat) {

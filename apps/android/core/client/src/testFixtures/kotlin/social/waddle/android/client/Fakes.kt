@@ -941,6 +941,11 @@ class FakeWaddleClient : FakeRoomAndAdminClient() {
     override suspend fun eventPlanningPublish(roomJid: String, item: WaddlePlanningItem): WaddlePlanningItem = item
     override suspend fun eventPlanningRetract(roomJid: String, id: String) = Unit
 
+    /** Names [displayName] serves, by bare JID (the shared client's learned directory). */
+    val learnedDisplayNames = java.util.concurrent.ConcurrentHashMap<String, String>()
+
+    override fun displayName(jid: String): String? = learnedDisplayNames[jid]
+
     @Volatile
     var connectCalls = 0
 

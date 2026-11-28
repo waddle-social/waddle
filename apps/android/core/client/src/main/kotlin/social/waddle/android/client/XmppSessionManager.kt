@@ -120,6 +120,12 @@ class XmppSessionManager(
     val occupantJidStore = stores.occupantJidStore
     val extensionCommandStore = stores.extensionCommandStore
 
+    /**
+     * Display names learned this session, by bare JID (#2917): label
+     * people with [DisplayNames.labelOf], identify them by JID.
+     */
+    val displayNames: StateFlow<DisplayNames> = stores.displayNameStore.names
+
     /** Unread mentions per conversation, live-only (see [MentionStore]). */
     val mentionStore: MentionStore = stores.unreadStore.mentions
 
@@ -171,6 +177,7 @@ class XmppSessionManager(
         roomBots = roomMembersStore.rooms,
         huddleNicks = callStore.mucCallPresence.participants,
         sampleMillis = PEOPLE_DIRECTORY_SAMPLE_MILLIS,
+        names = displayNames,
     )
         .flowOn(dispatcher)
         .stateIn(
@@ -680,11 +687,12 @@ class XmppSessionManager(
     suspend fun searchUsers(query: String): List<WaddleUserSearchEntry>? = roomAdmin.searchUsers(query)
 
     /**
-     * XEP-0055 search behind a room's `@` mention popover; hits become
-     * resolvable typed `@username` mentions in [roomJid] sends.
+     * XEP-0055 search behind a conversation's `@` mention popover (a room
+     * or a 1:1 DM); hits become resolvable typed `@username` /
+     * `@Display Name` mentions in [conversationJid] sends.
      */
-    suspend fun searchRoomMentionUsers(roomJid: String, query: String): List<WaddleUserSearchEntry>? =
-        roomAdmin.searchRoomMentionUsers(roomJid, query)
+    suspend fun searchMentionUsers(conversationJid: String, query: String): List<WaddleUserSearchEntry>? =
+        roomAdmin.searchMentionUsers(conversationJid, query)
 
     /** Best-effort community-owner probe gating the admin UI entry. */
     suspend fun isCommunityOwner(): Boolean = roomAdmin.isCommunityOwner()

@@ -113,7 +113,7 @@ class MentionsTest {
     }
 
     @Test
-    fun `directory candidates label by username and drop self and duplicates`() {
+    fun `directory candidates label by display name and drop self and duplicates`() {
         val candidates = directoryMentionCandidatesOf(
             listOf(
                 WaddleUserSearchEntry(jid = "Carol@Waddle.Test", username = "carol", displayName = "Carol"),
@@ -128,10 +128,11 @@ class MentionsTest {
         assertEquals(
             listOf(
                 MentionCandidate(
-                    display = "carol",
+                    display = "Carol",
                     uri = "xmpp:carol@waddle.test",
                     isBroadcast = false,
                     jid = "carol@waddle.test",
+                    handle = "carol",
                 ),
             ),
             candidates,
@@ -181,5 +182,89 @@ class MentionsTest {
             listOf("xmpp:alice@waddle.social", "xmpp:rawkode@rawkode.chat"),
             candidates.map { it.uri },
         )
+    }
+
+    @Test
+    fun `room candidates show display names, keep the nick as handle, one row per account`() {
+        val names = DisplayNames(mapOf("bob@waddle.test" to "Bob Builder"))
+        val candidates = mentionCandidatesOf(
+            mapOf(
+                "bob" to testPresence(from = "room@muc.waddle.test/bob", mucJid = "bob@waddle.test/phone"),
+                "bob-web" to testPresence(from = "room@muc.waddle.test/bob-web", mucJid = "bob@waddle.test/web"),
+                // No learned name: the room's stamp, else the nick.
+                "zed" to testPresence(
+                    from = "room@muc.waddle.test/zed",
+                    mucJid = "zed@waddle.test",
+                    displayName = "Alice Zed",
+                ),
+            ),
+            names,
+        ).filterNot { it.isBroadcast }
+
+        assertEquals(listOf("Alice Zed", "Bob Builder"), candidates.map { it.display })
+        assertEquals(listOf("zed", "bob"), candidates.map { it.handle })
+        assertEquals(listOf("xmpp:zed@waddle.test", "xmpp:bob@waddle.test"), candidates.map { it.uri })
+    }
+
+    @Test
+    fun `a display name reading as a broadcast is never offered`() {
+        val names = DisplayNames(mapOf("eve@waddle.test" to "Everyone"))
+        val candidates = mentionCandidatesOf(
+            mapOf("eve" to testPresence(from = "room@muc.waddle.test/eve", mucJid = "eve@waddle.test")),
+            names,
+        )
+        assertEquals(listOf("everyone", "here"), candidates.map { it.display })
+    }
+
+    @Test
+    fun `a dm offers its peer by display name`() {
+        val names = DisplayNames(mapOf("alice@waddle.test" to "Alice Liddell"))
+        assertEquals(
+            listOf(
+                MentionCandidate(
+                    display = "Alice Liddell",
+                    uri = "xmpp:alice@waddle.test",
+                    isBroadcast = false,
+                    jid = "alice@waddle.test",
+                    handle = "alice",
+                ),
+            ),
+            dmMentionCandidatesOf("Alice@Waddle.Test", names),
+        )
+        assertEquals("alice", dmMentionCandidatesOf("alice@waddle.test").single().display)
+        assertTrue(dmMentionCandidatesOf("waddle.test").isEmpty())
+    }
+
+    @Test
+    fun `send directories carry display names beside the typed handle`() {
+        val names = DisplayNames(mapOf("bob@waddle.test" to "Bob Builder"))
+        val room = roomMentionDirectoryOf(
+            occupants = mapOf(
+                "bob" to testPresence(from = "room@muc.waddle.test/bob", mucJid = "bob@waddle.test/phone"),
+            ),
+            names = names,
+        )
+        assertEquals(
+            listOf(WaddleMentionTarget(label = "bob", jid = "bob@waddle.test", displayName = "Bob Builder")),
+            room.targets,
+        )
+
+        val dm = dmMentionDirectoryOf(
+            peerJid = "bob@waddle.test",
+            directoryUsers = listOf(
+                WaddleUserSearchEntry(jid = "carol@waddle.test", username = "carol", displayName = "Carol Danvers"),
+                // The peer's own username is already a label.
+                WaddleUserSearchEntry(jid = "robert@waddle.test", username = "bob", displayName = null),
+            ),
+            names = names,
+        )
+        assertEquals(
+            listOf(
+                WaddleMentionTarget(label = "bob", jid = "bob@waddle.test", displayName = "Bob Builder"),
+                WaddleMentionTarget(label = "carol", jid = "carol@waddle.test", displayName = "Carol Danvers"),
+            ),
+            dm.targets,
+        )
+        assertFalse(dm.broadcasts)
     }
 }

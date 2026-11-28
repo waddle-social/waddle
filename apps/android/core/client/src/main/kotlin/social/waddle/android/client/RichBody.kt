@@ -89,6 +89,43 @@ fun richBlocksOf(
     return context.blocksFromRange(0L, context.totalCodePoints)
 }
 
+/**
+ * Received XEP-0372 member mentions labelled by WHO they reference, not
+ * by what the sender typed (#2917): the runs of one reference range read
+ * `@` + [nameOf] its URI, carrying the first run's marks. A mention whose
+ * target has no known name keeps the sender's text, and broadcast ranges
+ * (`everyone` / `here`) are never relabelled. Adjacent runs of one range
+ * are the pieces markup split it into; they collapse to one run.
+ */
+fun List<RichBlock>.withMentionLabels(nameOf: (mentionUri: String) -> String?): List<RichBlock> = map { block ->
+    when (block) {
+        is RichBlock.Paragraph -> block.withMentionLabels(nameOf)
+        is RichBlock.Blockquote -> block.copy(paragraphs = block.paragraphs.map { it.withMentionLabels(nameOf) })
+        is RichBlock.CodeBlock -> block
+    }
+}
+
+private fun RichBlock.Paragraph.withMentionLabels(nameOf: (String) -> String?): RichBlock.Paragraph {
+    if (runs.none { it.mentionUri != null }) return this
+    val out = ArrayList<RichInlineRun>(runs.size)
+    var index = 0
+    while (index < runs.size) {
+        val run = runs[index]
+        val uri = run.mentionUri
+        val name = uri?.takeIf { bareJidOfMentionUri(it) != null }?.let(nameOf)?.trim()?.takeIf { it.isNotEmpty() }
+        if (name == null) {
+            out += run
+            index++
+            continue
+        }
+        var next = index + 1
+        while (next < runs.size && runs[next].mentionUri == uri) next++
+        out += run.copy(text = "@$name")
+        index = next
+    }
+    return RichBlock.Paragraph(out)
+}
+
 // ── Parse context ────────────────────────────────────────────────────
 
 private data class RichAnnotations(
