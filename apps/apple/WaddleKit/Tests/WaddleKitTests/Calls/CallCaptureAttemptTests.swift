@@ -9,7 +9,7 @@ import Testing
         func check() async -> CallCaptureAttempt.Outcome {
             await CallCaptureAttempt.run(
                 isCurrent: { true }, requestAccess: { true }, deviceAvailability: { connected },
-                start: { starts += 1; return nil }
+                start: { starts += 1; return .started }
             )
         }
 
@@ -26,7 +26,7 @@ import Testing
         let outcome = await CallCaptureAttempt.run(
             isCurrent: { true }, requestAccess: { false },
             deviceAvailability: { Issue.record("A refused device doesn't need to be listed"); return false },
-            start: { Issue.record("A refused device can't start"); return nil }
+            start: { Issue.record("A refused device can't start"); return .started }
         )
         #expect(outcome == .failed(.denied))
     }
@@ -34,7 +34,7 @@ import Testing
     @Test(arguments: [CallMediaIssue.Reason.inUse, .failed])
     func anUnknownDeviceListStillLetsCaptureTry(failure: CallMediaIssue.Reason) async {
         let outcome = await CallCaptureAttempt.run(
-            isCurrent: { true }, requestAccess: { true }, deviceAvailability: { nil }, start: { failure }
+            isCurrent: { true }, requestAccess: { true }, deviceAvailability: { nil }, start: { .failed(failure) }
         )
         #expect(outcome == .failed(failure))
     }
@@ -44,7 +44,7 @@ import Testing
         let outcome = await CallCaptureAttempt.run(
             isCurrent: { current }, requestAccess: { current = false; return false },
             deviceAvailability: { Issue.record("The departed call can't look up devices"); return true },
-            start: { Issue.record("The departed call can't start capture"); return nil }
+            start: { Issue.record("The departed call can't start capture"); return .started }
         )
         #expect(outcome == .superseded)
     }
@@ -53,16 +53,25 @@ import Testing
         var current = true
         let outcome = await CallCaptureAttempt.run(
             isCurrent: { current }, requestAccess: { true }, deviceAvailability: { current = false; return true },
-            start: { Issue.record("The departed call can't start capture"); return nil }
+            start: { Issue.record("The departed call can't start capture"); return .started }
         )
         #expect(outcome == .superseded)
     }
 
-    @Test func aFailureAfterMutingOrHangingUpLeavesNoNotice() async {
+    @Test func aStartBlockedByBlurKeepsTheBackgroundFailure() async {
+        let outcome = await CallCaptureAttempt.run(
+            isCurrent: { true }, requestAccess: { true }, deviceAvailability: { true },
+            start: { .backgroundFailed }
+        )
+        #expect(outcome == .backgroundFailed)
+    }
+
+    @Test(arguments: [CallCaptureAttempt.Outcome.failed(.inUse), .backgroundFailed])
+    func aFailureAfterMutingOrHangingUpLeavesNoNotice(failure: CallCaptureAttempt.Outcome) async {
         var current = true
         let outcome = await CallCaptureAttempt.run(
             isCurrent: { current }, requestAccess: { true }, deviceAvailability: { true },
-            start: { current = false; return .inUse }
+            start: { current = false; return failure }
         )
         #expect(outcome == .superseded)
     }

@@ -23,6 +23,19 @@ struct CallDockCameraIdentities: Equatable {
     var remoteScreen: String?
 }
 
+enum CallCaptureDevice: Hashable {
+    case microphone, camera
+
+    var issueKind: CallMediaIssue.Kind {
+        switch self {
+        case .microphone: .microphone
+        case .camera: .camera
+        }
+    }
+}
+
+typealias CallCaptureIssues = [CallCaptureDevice: CallMediaIssue.Reason]
+
 /// What call views read from, and ask of, the media session.
 @MainActor
 protocol CallMediaControls: AnyObject, Observable {
@@ -36,7 +49,7 @@ protocol CallMediaControls: AnyObject, Observable {
     var isMicrophoneOn: Bool { get }
     var isCameraOn: Bool { get }
     /// Why the microphone or camera could not start in this call.
-    var captureIssues: [CallMediaIssue.Kind: CallMediaIssue.Reason] { get }
+    var captureIssues: CallCaptureIssues { get }
     /// Ours first, then join order. Empty until connected and during reconnects.
     var participants: [CallMediaParticipant] { get }
     /// For speaker promotion. Updates only when the active identities or their order change.
@@ -67,8 +80,8 @@ protocol CallMediaControls: AnyObject, Observable {
     /// The latest reading of each video stream we send or receive; empty unless measuring.
     /// A stream that appeared since the last reading is measured from this one on.
     func videoSamples() async -> [CallVideoSample]
-    /// How many times each of our devices has been tried and refused or failed in this call.
-    var mediaRefusals: [CallMediaIssue.Kind: Int] { get }
+    /// How many failures each kind of media has reported in this call.
+    var mediaFailureCounts: [CallMediaIssue.Kind: Int] { get }
     /// What stands behind us in our camera's picture.
     var background: CallBackground { get }
     /// Uses `background` for calls from now on, this one included.

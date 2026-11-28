@@ -4,6 +4,10 @@ import WaddleKit
 import XCTest
 @testable import Waddle
 
+private final class BlurWithoutFrames: NSObject, VideoProcessor {
+    func process(frame: VideoFrame) -> VideoFrame? { nil }
+}
+
 /// Our own camera and our own shared screen, through the controller, with
 /// capture that needs no hardware (`BufferCaptureSources`). They pin what
 /// the controller does today, ahead of its being taken apart (#2822), and
@@ -18,14 +22,19 @@ final class LiveKitCallCaptureTests: XCTestCase {
         let identity: String
     }
 
-    private func call(video: Bool = false, configure: (BufferCaptureSources) -> Void = { _ in }) async throws -> Call {
+    private func call(
+        video: Bool = false, background: CallBackground = .off,
+        makeBackgroundBlur: @escaping @Sendable () -> any VideoProcessor = { BackgroundBlurVideoProcessor() },
+        configure: (BufferCaptureSources) -> Void = { _ in }
+    ) async throws -> Call {
         let sfu = try TestSFU.fromEnvironment()
         let room = "waddle-test-\(UUID().uuidString)"
         let name = "LiveKitCallCaptureTests.\(UUID().uuidString)"
         let defaults = UserDefaults(suiteName: name) ?? .standard
         let capture = BufferCaptureSources()
         configure(capture)
-        let media = LiveKitCallMediaController(defaults: defaults, capture: capture)
+        let media = LiveKitCallMediaController(defaults: defaults, capture: capture, makeBackgroundBlur: makeBackgroundBlur)
+        media.setBackground(background)
         let peer = Room()
         let identity = "alice@waddle.test/mac"
         addTeardownBlock { @MainActor in
@@ -118,16 +127,16 @@ final class LiveKitCallCaptureTests: XCTestCase {
 
         await call.media.disconnect()
         XCTAssertTrue(call.media.captureIssues.isEmpty)
-        XCTAssertTrue(call.media.mediaRefusals.isEmpty)
+        XCTAssertTrue(call.media.mediaFailureCounts.isEmpty)
     }
 
     func testOnlyDeviceErrorsExplainWhyCaptureCouldNotStart() {
         let inUse = NSError(domain: AVFoundationErrorDomain, code: AVError.deviceInUseByAnotherApplication.rawValue)
-        XCTAssertEqual(CallDeviceStartError.reason(for: LiveKitError(.webRTC, internalError: inUse)), .inUse)
-        XCTAssertEqual(CallDeviceStartError.reason(for: LiveKitError(.deviceNotFound)), .missing)
-        XCTAssertEqual(CallDeviceStartError.reason(for: LiveKitError(.deviceAccessDenied)), .denied)
-        XCTAssertEqual(CallDeviceStartError.reason(for: LiveKitError(.timedOut)), .failed)
-        XCTAssertEqual(CallDeviceStartError.reason(for: LiveKitError(.insufficientPermissions)), .failed)
+        XCTAssertEqual(CallDeviceErrorMapper.reason(for: LiveKitError(.webRTC, internalError: inUse)), .inUse)
+        XCTAssertEqual(CallDeviceErrorMapper.reason(for: LiveKitError(.deviceNotFound)), .missing)
+        XCTAssertEqual(CallDeviceErrorMapper.reason(for: LiveKitError(.deviceAccessDenied)), .denied)
+        XCTAssertEqual(CallDeviceErrorMapper.reason(for: LiveKitError(.timedOut)), .failed)
+        XCTAssertEqual(CallDeviceErrorMapper.reason(for: LiveKitError(.insufficientPermissions)), .failed)
     }
 
     func testACallWithoutVideoAsksForNothingUntilTheCameraIsTurnedOn() async throws {
@@ -143,17 +152,71 @@ final class LiveKitCallCaptureTests: XCTestCase {
 
     /// The camera the call itself started, with no choice made by the person (#2823).
     func testCheckingAgainStartsACameraTheCallStartedAndTheBlurGaveNoPictureTo() async throws {
-        let call = try await call(video: true) {
-            $0.feedsCameras = false
+        let call = try await call(video: true, background: .blur, makeBackgroundBlur: { BlurWithoutFrames() }) {
+            // Keep the ongoing blur's warning threshold out of reach during startup.
+            $0.cameraFrameInterval = .milliseconds(250)
         }
-        call.media.setBackground(.blur)
-        // No frame, so the SDK gives up on the track and there is no camera.
-        try await until(timeout: .seconds(40)) { call.media.captureIssues[.camera] == .failed && call.media.isBackgroundFailing }
+        try await until(timeout: .seconds(40)) { call.media.isBackgroundFailing }
+        XCTAssertEqual(CallMediaIssues.shown(for: call.media.mediaReport).map(\.kind), [.background])
+        XCTAssertEqual(call.media.mediaFailureCounts, [.background: 1])
         XCTAssertFalse(call.media.isCameraOn)
 
-        call.capture.feedsCameras = true
         await call.media.restartBackground()
         XCTAssertEqual(call.capture.cameras.count, 2, "checking again starts the camera again")
+        XCTAssertEqual(call.media.mediaFailureCounts, [.background: 2])
+    }
+
+    func testAResumedCameraHeldBackByBlurReportsOnlyTheBackgroundFailure() async throws {
+        let call = try await call(video: true, makeBackgroundBlur: { BlurWithoutFrames() })
+        try await until { self.published(.camera, by: call).count == 1 }
+        await call.media.setCamera(false)
+        try await until { self.published(.camera, by: call).first?.isMuted == true }
+
+        call.media.setBackground(.blur)
+        await call.media.setCamera(true)
+
+        XCTAssertEqual(CallMediaIssues.shown(for: call.media.mediaReport).map(\.kind), [.background])
+        XCTAssertFalse(call.media.isCameraOn)
+        XCTAssertEqual(call.capture.cameras.count, 1, "resuming uses the same publication")
+
+        call.media.setBackground(.off)
+        await call.media.setCamera(true)
+        XCTAssertTrue(call.media.isCameraOn)
+        XCTAssertTrue(CallMediaIssues.shown(for: call.media.mediaReport).isEmpty)
+    }
+
+    func testAWarmingBlurCannotBeBlamedWhenTheCameraSendsNoFrames() async throws {
+        let call = try await call(background: .blur) { $0.feedsCameras = false }
+        await call.media.setCamera(true)
+
+        XCTAssertEqual(CallMediaIssues.shown(for: call.media.mediaReport), [.init(kind: .camera, reason: .failed)])
+    }
+
+    func testTheStageKeepsCheckingUntilTheCameraAttemptAlreadyInFlightEnds() async throws {
+        let sample = SampleSession(account: SampleSession.anaOnThisMac)
+        await sample.answerCall(from: SampleSession.priya, video: true)
+        let sid = try XCTUnwrap(sample.coordinator.calls.state.sid)
+        let call = try await call { $0.holdsAnswers = true }
+        let prompts = CallStagePrompts()
+        let commands = CallStageCommands(
+            sid: sid, session: sample.coordinator, media: call.media, stage: sample.callStage,
+            navigation: NavigationModel(), prompts: prompts, chat: nil
+        )
+        let first = Task { await call.media.setCamera(true) }
+        try await until { call.capture.asked == [.video] }
+
+        commands.perform(.retry(.camera))
+        XCTAssertEqual(prompts.checking, [.camera])
+        // Longer than the stage's minimum checking indicator duration.
+        try await Task.sleep(for: .milliseconds(750))
+        XCTAssertEqual(prompts.checking, [.camera])
+
+        call.capture.answerPrompts()
+        await first.value
+        try await until { prompts.checking.isEmpty }
+        XCTAssertTrue(call.media.isCameraOn)
+        XCTAssertEqual(call.capture.asked, [.video])
+        XCTAssertEqual(call.capture.cameras.count, 1)
     }
 
     func testAPromptAnsweredAfterTheCallEndedSaysNothingOfTheCamera() async throws {
@@ -169,7 +232,7 @@ final class LiveKitCallCaptureTests: XCTestCase {
         await turningOn.value
 
         XCTAssertNil(call.media.captureIssues[.camera], "the answer was for a call that is over")
-        XCTAssertTrue(call.media.mediaRefusals.isEmpty)
+        XCTAssertTrue(call.media.mediaFailureCounts.isEmpty)
     }
 
     // MARK: - Our screen

@@ -30,12 +30,12 @@ import Testing
     }
 
     @Test func aDifferentFailureBringsBackADismissedNotice() {
-        var report = Report(cameraIssue: .missing, refusals: [.camera: 1])
+        var report = Report(cameraIssue: .missing, failureCounts: [.camera: 1])
         var dismissed = CallMediaIssues.Dismissals()
         dismissed.dismiss(.camera, in: report)
         #expect(CallMediaIssues.shown(for: report, dismissed: dismissed).isEmpty)
         report.cameraIssue = .inUse
-        report.refusals[.camera] = 2
+        report.failureCounts[.camera] = 2
         #expect(CallMediaIssues.shown(for: report, dismissed: dismissed) == [CallMediaIssue(kind: .camera, reason: .inUse)])
     }
 
@@ -52,7 +52,7 @@ import Testing
     }
 
     @Test func aNoticePutAwayIsLeftOutAndTheOthersStay() {
-        let report = Report(microphoneIssue: .denied, cameraIssue: .denied, refusals: [.microphone: 1, .camera: 1])
+        let report = Report(microphoneIssue: .denied, cameraIssue: .denied, failureCounts: [.microphone: 1, .camera: 1])
         var dismissed = CallMediaIssues.Dismissals()
         dismissed.dismiss(.camera, in: report)
         #expect(CallMediaIssues.shown(for: report, dismissed: dismissed).map(\.kind) == [.microphone])
@@ -62,11 +62,11 @@ import Testing
 
     /// Whichever surface asked: the notice knows only that the device was refused once more.
     @Test func aDeviceRefusedAgainBringsItsNoticeBack() {
-        var report = Report(microphoneIssue: .denied, refusals: [.microphone: 1])
+        var report = Report(microphoneIssue: .denied, failureCounts: [.microphone: 1])
         var dismissed = CallMediaIssues.Dismissals()
         dismissed.dismiss(.microphone, in: report)
         #expect(CallMediaIssues.shown(for: report, dismissed: dismissed).isEmpty)
-        report.refusals[.microphone] = 2
+        report.failureCounts[.microphone] = 2
         #expect(CallMediaIssues.shown(for: report, dismissed: dismissed).map(\.kind) == [.microphone])
         // Put away again, it stays away until the next refusal.
         dismissed.dismiss(.microphone, in: report)
@@ -74,10 +74,10 @@ import Testing
     }
 
     @Test func aShareThatFailsAgainAfterItsNoticeWasPutAwayIsSaidAgain() {
-        var report = Report(didScreenShareFail: true, refusals: [.screen: 1])
+        var report = Report(didScreenShareFail: true, failureCounts: [.screen: 1])
         var dismissed = CallMediaIssues.Dismissals()
         dismissed.dismiss(.screen, in: report)
-        report.refusals[.screen] = 2
+        report.failureCounts[.screen] = 2
         #expect(CallMediaIssues.shown(for: report, dismissed: dismissed) == [CallMediaIssue(kind: .screen, reason: .failed)])
     }
 

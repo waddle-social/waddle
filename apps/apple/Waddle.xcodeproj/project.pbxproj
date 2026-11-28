@@ -392,7 +392,7 @@
 		6BCEFD523B63E8EE4535F701 /* ComposerModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = 17423AC98C25904805D06B23 /* ComposerModel.swift */; };
 		6C05CDEEC2CC3CD7341BEC21 /* EventEditorSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = B9EC4DD4A44AFCE3C7C39AD3 /* EventEditorSheet.swift */; };
 		6C6BE163BA5F7A1CE679F09B /* InCallMarkSnapshotTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = D7B2CA8E975141324E9ABB11 /* InCallMarkSnapshotTests.swift */; };
-		6CABED2B7E62F6B35EB1A70D /* CallDeviceStartError.swift in Sources */ = {isa = PBXBuildFile; fileRef = E52825A1089B5A29641949D4 /* CallDeviceStartError.swift */; };
+		6CABED2B7E62F6B35EB1A70D /* CallDeviceErrorMapper.swift in Sources */ = {isa = PBXBuildFile; fileRef = E52825A1089B5A29641949D4 /* CallDeviceErrorMapper.swift */; };
 		6D2C8FE6E22C4CD0086394AB /* CallDeviceCatalog.swift in Sources */ = {isa = PBXBuildFile; fileRef = CAAED2CF4299C7207E9A02F1 /* CallDeviceCatalog.swift */; };
 		6D6B5FAA197C4D4F5721D640 /* FFIXmppPort+Push.swift in Sources */ = {isa = PBXBuildFile; fileRef = A0C23BB845ABC3CBB05A9314 /* FFIXmppPort+Push.swift */; };
 		6D7FA77C3C6D0FCD91C0A013 /* FFIInbound+Directory.swift in Sources */ = {isa = PBXBuildFile; fileRef = E1E5B9CFF85D4D0A89A8E3DD /* FFIInbound+Directory.swift */; };
@@ -521,7 +521,7 @@
 		8C946A47D716A3049A308D0D /* AdminListNoticeTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7804D992CBAB9F6BA1094ED5 /* AdminListNoticeTests.swift */; };
 		8C9500416C6FB08A34147C29 /* ChannelListSection.swift in Sources */ = {isa = PBXBuildFile; fileRef = C263CBFD1C9D605E59E4AC17 /* ChannelListSection.swift */; };
 		8CC1DDAD38CF5F42168066FC /* LiveKit in Frameworks */ = {isa = PBXBuildFile; productRef = C4849BBFE057BDA8B8D24220 /* LiveKit */; };
-		8D0E220260A6213C0A9E7BB1 /* CallDeviceStartError.swift in Sources */ = {isa = PBXBuildFile; fileRef = E52825A1089B5A29641949D4 /* CallDeviceStartError.swift */; };
+		8D0E220260A6213C0A9E7BB1 /* CallDeviceErrorMapper.swift in Sources */ = {isa = PBXBuildFile; fileRef = E52825A1089B5A29641949D4 /* CallDeviceErrorMapper.swift */; };
 		8D3A3E505088B0C30793A1B8 /* OFL-atkinson-hyperlegible-mono.txt in Resources */ = {isa = PBXBuildFile; fileRef = AD72F7A7D24219C643093BB7 /* OFL-atkinson-hyperlegible-mono.txt */; };
 		8D479E5D6FF48C2845B5E610 /* AdminSpaceRow.swift in Sources */ = {isa = PBXBuildFile; fileRef = 06527FE40737212DA821400F /* AdminSpaceRow.swift */; };
 		8D5D20559D7A1D389AE06469 /* FFIXmppPort+Events.swift in Sources */ = {isa = PBXBuildFile; fileRef = E7ACA7D569146655E5BCC497 /* FFIXmppPort+Events.swift */; };
@@ -1369,7 +1369,7 @@
 		E46B5A0FEAF7B3651DDA5BC0 /* FFIXmppPort+Admin.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "FFIXmppPort+Admin.swift"; sourceTree = "<group>"; };
 		E471963434E9C86A9DCF154E /* SystemMicrophoneMode.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SystemMicrophoneMode.swift; sourceTree = "<group>"; };
 		E4FAD78B88531EBF7368AC3A /* PeopleList+Session.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "PeopleList+Session.swift"; sourceTree = "<group>"; };
-		E52825A1089B5A29641949D4 /* CallDeviceStartError.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CallDeviceStartError.swift; sourceTree = "<group>"; };
+		E52825A1089B5A29641949D4 /* CallDeviceErrorMapper.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CallDeviceErrorMapper.swift; sourceTree = "<group>"; };
 		E570A12B625BCB30023E6AB0 /* PeerDetailsSection.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PeerDetailsSection.swift; sourceTree = "<group>"; };
 		E59EE209E5B4695E1D06D233 /* CallShortcutKeysTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CallShortcutKeysTests.swift; sourceTree = "<group>"; };
 		E5E693082B761CBC48B8E7AE /* FFIInbound+Notify.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "FFIInbound+Notify.swift"; sourceTree = "<group>"; };
@@ -2201,7 +2201,7 @@
 				8A3FB691682084EF41562FBD /* CallCameraStartMonitor.swift */,
 				5D4E2B2F4248461219977A59 /* CallDeviceCapture.swift */,
 				CAAED2CF4299C7207E9A02F1 /* CallDeviceCatalog.swift */,
-				E52825A1089B5A29641949D4 /* CallDeviceStartError.swift */,
+				E52825A1089B5A29641949D4 /* CallDeviceErrorMapper.swift */,
 				3E65DBE7EC80564A03D00EF4 /* CallMicrophoneProcessing.swift */,
 				DEF529EEB2A17BA8463B2F37 /* CallMicrophoneUse.swift */,
 				AC4495B288A97476E32F59EB /* CallRemoteVolumes.swift */,
@@ -2775,7 +2775,7 @@
 				67F8AE9A32757F8FBEAE2B61 /* CallCover.swift in Sources */,
 				35FB057B466165E58C6A5580 /* CallDeviceCapture.swift in Sources */,
 				6D2C8FE6E22C4CD0086394AB /* CallDeviceCatalog.swift in Sources */,
-				8D0E220260A6213C0A9E7BB1 /* CallDeviceStartError.swift in Sources */,
+				8D0E220260A6213C0A9E7BB1 /* CallDeviceErrorMapper.swift in Sources */,
 				CF31EC6ECBD11B78A393FEBA /* CallDock.swift in Sources */,
 				60DC2C7678CF9A2E096BA1C9 /* CallDockParts.swift in Sources */,
 				0543CEC52C6F8072FE12E15E /* CallDockView.swift in Sources */,
@@ -3242,7 +3242,7 @@
 				F2EB937A429D0BF9E6ADD15C /* CallCover.swift in Sources */,
 				BEC6B2FBEEC9557C6CBA7298 /* CallDeviceCapture.swift in Sources */,
 				90EE1ACC01A0CEEA3760BC11 /* CallDeviceCatalog.swift in Sources */,
-				6CABED2B7E62F6B35EB1A70D /* CallDeviceStartError.swift in Sources */,
+				6CABED2B7E62F6B35EB1A70D /* CallDeviceErrorMapper.swift in Sources */,
 				0C36753DC620BCF8966005B4 /* CallDock.swift in Sources */,
 				A90E6A70FCCB051F88A621B1 /* CallDockParts.swift in Sources */,
 				BD3EDF103D50D6D1697A1218 /* CallDockView.swift in Sources */,

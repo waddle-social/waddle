@@ -23,9 +23,9 @@ final class LiveKitCallMediaController: CallMediaController, CallMediaControls {
     private(set) var mediaUpSince: Date?
     var isMicrophoneOn: Bool { picture.isMicrophoneOn }
     var isCameraOn: Bool { picture.isCameraOn }
-    var captureIssues: [CallMediaIssue.Kind: CallMediaIssue.Reason] { deviceCapture.issues }
+    var captureIssues: CallCaptureIssues { deviceCapture.issues }
     /// Counted so a notice someone put away comes back when the device fails again.
-    private(set) var mediaRefusals: [CallMediaIssue.Kind: Int] = [:]
+    private(set) var mediaFailureCounts: [CallMediaIssue.Kind: Int] = [:]
     var isScreenShareOn: Bool { picture.isScreenShareOn }
     var isScreenShareBlocked: Bool { screenShare.isScreenShareBlocked }
     var isScreenShareStarting: Bool { screenShare.isScreenShareStarting }
@@ -85,7 +85,10 @@ final class LiveKitCallMediaController: CallMediaController, CallMediaControls {
     @ObservationIgnored private let defaults: UserDefaults
     /// Consent, cameras and screens: all the controller has of the hardware.
     @ObservationIgnored private let capture: any CallCaptureSources
-    @ObservationIgnored private lazy var camera = CallCamera(roomAccess: roomAccess, capture: capture, defaults: defaults) { [weak self] in
+    @ObservationIgnored private let makeBackgroundBlur: @Sendable () -> any VideoProcessor
+    @ObservationIgnored private lazy var camera = CallCamera(
+        roomAccess: roomAccess, capture: capture, defaults: defaults, makeBackgroundBlur: makeBackgroundBlur
+    ) { [weak self] in
         self?.devices.cameras.chosen?.id
     }
     var background: CallBackground { camera.background }
@@ -96,16 +99,20 @@ final class LiveKitCallMediaController: CallMediaController, CallMediaControls {
         roomAccess: roomAccess, sources: capture, catalog: deviceCatalog, camera: camera, microphone: microphoneProcessing
     )
 
-    init(defaults: UserDefaults = .standard, capture: any CallCaptureSources = SystemCaptureSources()) {
+    init(
+        defaults: UserDefaults = .standard, capture: any CallCaptureSources = SystemCaptureSources(),
+        makeBackgroundBlur: @escaping @Sendable () -> any VideoProcessor = { BackgroundBlurVideoProcessor() }
+    ) {
         self.defaults = defaults
         self.capture = capture
+        self.makeBackgroundBlur = makeBackgroundBlur
         remoteVolumes = CallRemoteVolumes(roomAccess: roomAccess)
         microphoneProcessing = CallMicrophoneProcessing(roomAccess: roomAccess, defaults: defaults)
         videoMeter = CallVideoMeter(roomAccess: roomAccess)
         screenShare = CallScreenShare(roomAccess: roomAccess, capture: capture)
         _ = camera
         roomAccess.tracksChanged = { [weak self] in self?.refreshTracks() }
-        roomAccess.recordRefusal = { [weak self] kind in self?.mediaRefusals[kind, default: 0] += 1 }
+        roomAccess.recordFailure = { [weak self] kind in self?.mediaFailureCounts[kind, default: 0] += 1 }
         // Install the device observers as soon as the controller is created.
         _ = deviceCatalog
     }
@@ -271,8 +278,8 @@ final class LiveKitCallMediaController: CallMediaController, CallMediaControls {
         // What a call could not use was that call's: the next has not been
         // asked for a camera yet, and may be allowed one by now.
         deviceCapture.roomDidClose()
-        if !mediaRefusals.isEmpty { mediaRefusals = [:] }
-        screenShare.resetRefusals()
+        if !mediaFailureCounts.isEmpty { mediaFailureCounts = [:] }
+        screenShare.roomDidClose()
         connectionSettling?.cancel()
         connectionRating = CallConnectionRatingGate()
         microphoneProcessing.roomDidGoAway()

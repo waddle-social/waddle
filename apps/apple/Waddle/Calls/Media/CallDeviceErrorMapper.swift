@@ -3,7 +3,7 @@ import LiveKit
 import WaddleKit
 
 /// Translates typed system and SDK errors from a microphone or camera start.
-enum CallDeviceStartError {
+enum CallDeviceErrorMapper {
     static func reason(for error: Error) -> CallMediaIssue.Reason {
         if let liveKit = error as? LiveKitError {
             switch liveKit.type {

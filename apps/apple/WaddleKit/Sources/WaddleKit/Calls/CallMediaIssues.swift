@@ -56,7 +56,7 @@ public struct CallMediaIssue: Equatable, Identifiable, Sendable {
         case (.camera, .failed): "Couldn't start your camera — you joined without video."
         case (.screen, .denied):
             "Waddle cannot share the screen until you allow it under Screen & System Audio Recording in System Settings and reopen Waddle."
-        case (.screen, _): "That could not be shared. Try again."
+        case (.screen, .failed), (.screen, .missing), (.screen, .inUse): "That could not be shared. Try again."
         case (.background, _):
             "Your background could not be blurred, so your camera's picture is being held back. Check again, or turn the blur off in call settings."
         }
@@ -78,7 +78,7 @@ public struct CallMediaIssue: Equatable, Identifiable, Sendable {
         case (.microphone, .failed), (.camera, .failed): "Couldn't start your \(deviceName)."
         case (.camera, .denied): "Waddle is not allowed to use the camera. Change that in Settings."
         case (.screen, .denied): "Waddle is not allowed to record the screen. Change that in System Settings."
-        case (.screen, _): "That could not be shared. Try again."
+        case (.screen, .failed), (.screen, .missing), (.screen, .inUse): "That could not be shared. Try again."
         case (.background, _): "Your background could not be blurred, so your camera's picture is held back."
         }
     }
@@ -112,21 +112,20 @@ public enum CallMediaIssues {
         public var didScreenShareFail = false
         /// The blur is on and is not producing a picture, so nothing of the camera is sent.
         public var isBackgroundFailing = false
-        /// How many times each device has been tried and refused or failed
-        /// in this call, from whichever surface asked.
-        public var refusals: [CallMediaIssue.Kind: Int] = [:]
+        /// How many failures each kind of media has reported in this call.
+        public var failureCounts: [CallMediaIssue.Kind: Int] = [:]
 
         public init(
             microphoneIssue: CallMediaIssue.Reason? = nil, cameraIssue: CallMediaIssue.Reason? = nil, isScreenBlocked: Bool = false,
             didScreenShareFail: Bool = false, isBackgroundFailing: Bool = false,
-            refusals: [CallMediaIssue.Kind: Int] = [:]
+            failureCounts: [CallMediaIssue.Kind: Int] = [:]
         ) {
             self.microphoneIssue = microphoneIssue
             self.cameraIssue = cameraIssue
             self.isScreenBlocked = isScreenBlocked
             self.didScreenShareFail = didScreenShareFail
             self.isBackgroundFailing = isBackgroundFailing
-            self.refusals = refusals
+            self.failureCounts = failureCounts
         }
     }
 
@@ -134,16 +133,16 @@ public enum CallMediaIssues {
     /// had failed by then. One more failure, from the stage, the dock
     /// or the sidebar's card alike, is news, and the notice is back.
     public struct Dismissals: Equatable, Sendable {
-        private var refusalsWhenDismissed: [CallMediaIssue.Kind: Int] = [:]
+        private var failureCountsWhenDismissed: [CallMediaIssue.Kind: Int] = [:]
 
         public init() { /* Nothing put away. */ }
 
         public mutating func dismiss(_ kind: CallMediaIssue.Kind, in report: Report) {
-            refusalsWhenDismissed[kind] = report.refusals[kind] ?? 0
+            failureCountsWhenDismissed[kind] = report.failureCounts[kind] ?? 0
         }
 
         public func hides(_ kind: CallMediaIssue.Kind, in report: Report) -> Bool {
-            refusalsWhenDismissed[kind].map { $0 >= report.refusals[kind] ?? 0 } ?? false
+            failureCountsWhenDismissed[kind].map { $0 >= report.failureCounts[kind] ?? 0 } ?? false
         }
     }
 

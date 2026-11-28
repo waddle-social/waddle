@@ -161,6 +161,7 @@ struct CallStageCommands {
               calls.state.isEstablished else { return }
         // Before the task: two taps in a row are one check.
         let check = prompts.startChecking(kind)
+        let minimumCheckEnd = ContinuousClock.now + .milliseconds(600)
         Task {
             defer { prompts.finishChecking(kind, check: check) }
             // The call can end, and another begin, before this runs.
@@ -175,11 +176,11 @@ struct CallStageCommands {
             }
             // The system answers a refusal at once: the button would
             // flicker and look as if nothing had been asked.
-            try? await Task.sleep(for: .milliseconds(600))
+            try? await Task.sleep(until: minimumCheckEnd, clock: .continuous)
         }
     }
 
-    // Put away until its device is refused once more, whichever surface asks (`CallMediaIssues.Dismissals`).
+    // Put away until its device fails once more, whichever surface asks (`CallMediaIssues.Dismissals`).
     private func dismissIssue(_ kind: CallMediaIssue.Kind) {
         guard let report = media?.mediaReport else { return }
         stage.update(sid) { $0.dismissedMediaIssues.dismiss(kind, in: report) }

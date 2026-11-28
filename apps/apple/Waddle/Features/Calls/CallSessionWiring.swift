@@ -73,7 +73,7 @@ extension CallMediaControls {
         CallMediaIssues.Report(
             microphoneIssue: captureIssues[.microphone], cameraIssue: captureIssues[.camera],
             isScreenBlocked: isScreenShareBlocked, didScreenShareFail: didScreenShareFail,
-            isBackgroundFailing: isBackgroundFailing, refusals: mediaRefusals
+            isBackgroundFailing: isBackgroundFailing, failureCounts: mediaFailureCounts
         )
     }
 

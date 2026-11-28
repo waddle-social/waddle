@@ -24,7 +24,7 @@ final class FakeCallMedia: CallMediaControls {
     var mediaUpSince: Date?
     var isMicrophoneOn = false
     var isCameraOn = false
-    var captureIssues: [CallMediaIssue.Kind: CallMediaIssue.Reason] = [:]
+    var captureIssues: CallCaptureIssues = [:]
     var participants: [CallMediaParticipant] = []
     var activeSpeakersLoudestFirst: [String] = []
     var dockCameraIdentities = CallDockCameraIdentities()
@@ -33,7 +33,7 @@ final class FakeCallMedia: CallMediaControls {
     var devices = CallDevices()
     var connectionQuality: CallConnectionQuality = .unknown
     var samples: [CallVideoSample] = []
-    var mediaRefusals: [CallMediaIssue.Kind: Int] = [:]
+    var mediaFailureCounts: [CallMediaIssue.Kind: Int] = [:]
     var background: CallBackground = .off
     var isBackgroundFailing = false
     var audioProcessing = CallAudioProcessing()

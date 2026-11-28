@@ -179,19 +179,19 @@ final class CallStageCommandsTests: XCTestCase {
         XCTAssertEqual(prompts.screenPicker, sources)
     }
 
-    func testDismissIssueRecordsItsCurrentRefusal() async throws {
+    func testDismissIssueRecordsItsCurrentFailureCount() async throws {
         let sample = await activeSession()
         let sid = try XCTUnwrap(sample.coordinator.calls.state.sid)
         let media = FakeCallMedia()
         media.captureIssues[.microphone] = .denied
-        media.mediaRefusals = [.microphone: 1]
+        media.mediaFailureCounts = [.microphone: 1]
         let commands = makeCommands(sid: sid, in: sample, media: media, prompts: CallStagePrompts())
 
         commands.perform(.dismissIssue(.microphone))
 
         let dismissed = sample.callStage.stage(of: sid).dismissedMediaIssues
         XCTAssertTrue(dismissed.hides(.microphone, in: media.mediaReport))
-        media.mediaRefusals[.microphone] = 2
+        media.mediaFailureCounts[.microphone] = 2
         XCTAssertFalse(dismissed.hides(.microphone, in: media.mediaReport))
     }
 
