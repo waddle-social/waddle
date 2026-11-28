@@ -427,6 +427,10 @@ const TABLE_GRANTS: &[(&str, &str)] = &[
     ("blocking_list", READ_INSERT_DELETE),
     ("vcard_storage", READ_WRITE),
     ("private_xml_storage", READ_INSERT_UPDATE),
+    // Retired: avatars are identity-provider owned and nothing reads or
+    // writes this table any more. It stays in the v1 schema (and so here)
+    // because editing the single v1 migration changes its checksum and
+    // existing databases would refuse to start.
     ("user_avatar_source", READ_INSERT_UPDATE),
     ("user_avatar_fetch_state", READ_INSERT_UPDATE),
     ("upload_slots", READ_INSERT_UPDATE),

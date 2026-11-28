@@ -22,14 +22,14 @@ enum class ProfileFeedback {
     OFFLINE,
 }
 
-/** XEP-0292 vCard4 editor state (web `VCardEditor.vue` parity). */
+/** XEP-0292 vCard4 editor state (web `VCardEditor.vue` parity). The
+ *  name and photo are not here: the identity provider owns them. */
 data class VcardSectionState(
     val loading: Boolean = true,
     /** The initial fetch failed; publishing stays gated until a reload. */
     val loadFailed: Boolean = false,
     /** The saved profile arrived — publishing is allowed. */
     val loaded: Boolean = false,
-    val fullName: String = "",
     val nickname: String = "",
     val pronouns: String = "",
     val note: String = "",
@@ -58,15 +58,9 @@ data class TuneSectionState(
     val feedback: ProfileFeedback? = null,
 )
 
-data class AvatarSectionState(
-    val busy: Boolean = false,
-    val feedback: ProfileFeedback? = null,
-)
-
 data class ProfileUiState(
     val vcard: VcardSectionState = VcardSectionState(),
     val mood: MoodSectionState = MoodSectionState(),
     val activity: ActivitySectionState = ActivitySectionState(),
     val tune: TuneSectionState = TuneSectionState(),
-    val avatar: AvatarSectionState = AvatarSectionState(),
 )

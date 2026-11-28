@@ -95,15 +95,17 @@ public struct SharedStatus: Hashable, Sendable {
 }
 
 /// The XEP-0292 details of an account. An empty field is one that is not
-/// published.
+/// published. The name and picture are the sign-in provider's: they are
+/// read here, never written (see `userEditable`).
 public struct ProfileDetails: Hashable, Sendable {
+    /// Set by the sign-in provider; shown, never edited or published.
     public var fullName: String
     public var nickname: String
     public var pronouns: String
     public var bio: String
     public var link: String
-    /// Address of the account's picture, written by whoever set the
-    /// picture. Carried along so saving the text does not drop it.
+    /// Address of the account's picture, set by the sign-in provider;
+    /// shown, never edited or published.
     public var photoURI: String?
 
     public init(
@@ -127,6 +129,16 @@ public struct ProfileDetails: Hashable, Sendable {
             fullName: fullName.trimmed, nickname: nickname.trimmed, pronouns: pronouns.trimmed,
             bio: bio.trimmed, link: link, photoURI: photoURI
         )
+    }
+
+    /// What this device publishes: the details without the name and
+    /// picture. The sign-in provider owns those, and the server keeps its
+    /// own when a card arrives without them (and refuses one that differs).
+    public var userEditable: ProfileDetails {
+        var editable = self
+        editable.fullName = ""
+        editable.photoURI = nil
+        return editable
     }
 
     /// Nothing a person would read: a picture address alone does not count.

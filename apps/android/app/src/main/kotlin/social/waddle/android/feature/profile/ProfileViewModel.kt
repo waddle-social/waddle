@@ -24,7 +24,6 @@ import social.waddle.client.ffi.WaddleTune
 import social.waddle.client.ffi.WaddleVCard4
 
 /** Web `VCardEditor.vue` field limits, enforced at the draft setters. */
-private const val MAX_FULL_NAME = 160
 private const val MAX_NICKNAME = 80
 private const val MAX_PRONOUNS = 48
 private const val MAX_NOTE = 500
@@ -33,9 +32,10 @@ private const val MAX_STATUS_TEXT = 160
 
 /**
  * Profile screen state: the vCard4 editor with optimistic save +
- * rollback (web `VCardEditor.vue` parity), the mood/activity/tune
- * status sections (web `UserSettingsPage.vue` parity), and the
- * XEP-0084 avatar actions.
+ * rollback (web `VCardEditor.vue` parity) and the mood/activity/tune
+ * status sections (web `UserSettingsPage.vue` parity). The display
+ * name and avatar come from the identity provider and are shown
+ * read-only; nothing here edits or publishes them.
  *
  * Account identity is derived from [currentSession] as a flow (never
  * frozen at construction), and the screen additionally keys the VM by
@@ -106,8 +106,6 @@ class ProfileViewModel(
 
     // ── vCard4 ────────────────────────────────────────────────────────
 
-    fun setFullName(value: String) = updateVcard { it.copy(fullName = value.take(MAX_FULL_NAME)) }
-
     fun setNickname(value: String) = updateVcard { it.copy(nickname = value.take(MAX_NICKNAME)) }
 
     fun setPronouns(value: String) = updateVcard { it.copy(pronouns = value.take(MAX_PRONOUNS)) }
@@ -125,7 +123,7 @@ class ProfileViewModel(
         val state = _uiState.value.vcard
         if (!state.loaded || state.saving) return
         val next = vcardFromDraft(state)
-        if (next == persistedVcard()) {
+        if (next == editableFieldsOf(sessionManager.profileStore.selfVcard.value)) {
             _uiState.update { it.copy(vcard = it.vcard.copy(feedback = ProfileFeedback.UNCHANGED)) }
             return
         }
@@ -286,48 +284,6 @@ class ProfileViewModel(
         }
     }
 
-    // ── Avatar (XEP-0084) ─────────────────────────────────────────────
-
-    /**
-     * Run the whole pick pipeline — [load] (decode/process) and then
-     * the publish — inside the VM scope: the busy flag flips BEFORE
-     * processing starts, a second pick is refused while one is in
-     * flight, and navigating away no longer silently discards the
-     * pick mid-pipeline. [load] answers `null` when the image could
-     * not be read.
-     */
-    fun publishAvatar(load: suspend () -> ProcessedAvatar?) {
-        if (_uiState.value.avatar.busy) return
-        _uiState.update { it.copy(avatar = it.avatar.copy(busy = true, feedback = null)) }
-        viewModelScope.launch {
-            val processed = load()
-            if (processed == null) {
-                _uiState.update { it.copy(avatar = it.avatar.copy(busy = false, feedback = ProfileFeedback.FAILED)) }
-                return@launch
-            }
-            val result = sessionManager.publishAvatar(
-                processed.data,
-                processed.mimeType,
-                processed.width.toUInt(),
-                processed.height.toUInt(),
-            )
-            _uiState.update {
-                it.copy(avatar = it.avatar.copy(busy = false, feedback = feedbackFor(result)))
-            }
-        }
-    }
-
-    fun removeAvatar() {
-        if (_uiState.value.avatar.busy) return
-        _uiState.update { it.copy(avatar = it.avatar.copy(busy = true, feedback = null)) }
-        viewModelScope.launch {
-            val result = sessionManager.disableAvatar()
-            _uiState.update {
-                it.copy(avatar = it.avatar.copy(busy = false, feedback = clearFeedbackFor(result)))
-            }
-        }
-    }
-
     // ── Shared plumbing ───────────────────────────────────────────────
 
     private fun updateVcard(transform: (VcardSectionState) -> VcardSectionState) {
@@ -336,7 +292,6 @@ class ProfileViewModel(
 
     private fun applyVcardDraft(vcard: WaddleVCard4?) = updateVcard {
         it.copy(
-            fullName = vcard?.fullName.orEmpty(),
             nickname = vcard?.nickname.orEmpty(),
             pronouns = vcard?.pronouns.orEmpty(),
             note = vcard?.note.orEmpty(),
@@ -376,26 +331,26 @@ class ProfileViewModel(
         uri = tune?.uri.orEmpty(),
     )
 
+    /** The draft as a publishable card: `fn` and `photo` stay unset so
+     *  the server keeps the identity provider's values. */
     private fun vcardFromDraft(state: VcardSectionState): WaddleVCard4 = WaddleVCard4(
-        fullName = state.fullName.trim().ifEmpty { null },
+        fullName = null,
         nickname = state.nickname.trim().ifEmpty { null },
         pronouns = state.pronouns.trim().ifEmpty { null },
         note = state.note.trim().ifEmpty { null },
         url = state.url.trim().ifEmpty { null },
-        // Not edited here: the photo URI belongs to the avatar flow.
-        photoUri = sessionManager.profileStore.selfVcard.value?.photoUri,
+        photoUri = null,
     )
 
-    private fun persistedVcard(): WaddleVCard4 =
-        sessionManager.profileStore.selfVcard.value
-            ?: WaddleVCard4(
-                fullName = null,
-                nickname = null,
-                pronouns = null,
-                note = null,
-                url = null,
-                photoUri = null,
-            )
+    /** The persisted card reduced to what this editor can change. */
+    private fun editableFieldsOf(vcard: WaddleVCard4?): WaddleVCard4 = WaddleVCard4(
+        fullName = null,
+        nickname = vcard?.nickname,
+        pronouns = vcard?.pronouns,
+        note = vcard?.note,
+        url = vcard?.url,
+        photoUri = null,
+    )
 
     private fun feedbackFor(result: VerbResult): ProfileFeedback = when (result) {
         VerbResult.Ok -> ProfileFeedback.PUBLISHED

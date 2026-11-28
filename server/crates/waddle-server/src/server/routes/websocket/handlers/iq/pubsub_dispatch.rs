@@ -4,12 +4,21 @@ use super::{
     build_pubsub_publish_result, build_pubsub_success, debug, handle_community_items,
     handle_community_publish, handle_community_retract, handle_extension_route_items,
     handle_spaces_items, handle_spaces_publish, handle_spaces_retract, iq_to_xml,
-    is_pep_self_or_to, is_pubsub_iq, not_authorized_iq_error, parse_pubsub_iq, stanza_to_xml, warn,
-    BareJid, ConnectionPhase, Element, IqHandlerContext, Jid, PubSubError, PubSubItemsRead,
-    PubSubRequest, Session, Stanza, WebSocketState,
+    is_pep_self_or_to, is_pubsub_iq, not_allowed_iq_error, not_authorized_iq_error,
+    parse_pubsub_iq, stanza_to_xml, warn, BareJid, ConnectionPhase, Element, IqHandlerContext, Jid,
+    PubSubError, PubSubItemsRead, PubSubRequest, Session, Stanza, WebSocketState,
 };
+use crate::profile::owned_fields::reconcile_client_vcard4;
+use crate::profile::{acquire_profile_lock, ProviderOwnedField};
 use crate::server::routes::websocket::handlers::pubsub_fanout;
 use crate::server::routes::websocket::ResolvedPrincipal;
+use waddle_xmpp::xep::xep0084::{NODE_AVATAR_DATA, NODE_AVATAR_METADATA};
+use waddle_xmpp::xep::xep0292::{is_vcard4_element, PEP_NODE_VCARD4};
+
+/// `<text/>` for refusing a client's removal of its own vCard4 node or
+/// item, which carries the identity-provider-owned name and picture.
+const VCARD4_REMOVAL_REFUSAL: &str =
+    "Your profile card carries the name and picture from your sign-in provider and cannot be removed.";
 
 pub(super) async fn handle_pubsub_iq(
     ctx: IqHandlerContext<'_>,
@@ -107,6 +116,21 @@ pub(super) async fn handle_pubsub_iq(
                     _ => build_pubsub_error(iq, PubSubError::Forbidden),
                 };
                 return vec![iq_to_xml(response)];
+            }
+        }
+
+        // The identity provider owns the account's name and picture
+        // (`crate::profile::owned_fields`). The server's own OIDC
+        // sync writes the PEP nodes through storage, never through
+        // this handler, so the refusal only meets client stanzas.
+        if target_jid == user_jid {
+            if let Some(text) = provider_owned_node_refusal(&request) {
+                return vec![build_iq_error_xml_typed(
+                    id,
+                    response_from,
+                    response_to,
+                    not_allowed_iq_error(text),
+                )];
             }
         }
 
@@ -256,24 +280,28 @@ pub(super) async fn handle_pubsub_iq(
                     }
                 }
 
-                // RFC 363 user-managed avatar guard: when a user
-                // wire-publishes to their OWN avatar / vCard4 node we
-                // need the publish AND the provenance flip to be
-                // atomic vs the concurrent OIDC publish chain. Both
-                // sides take the same per-(BareJid) lock from
-                // `profile::avatar_source::acquire_per_jid_lock`.
-                // Acquired conditionally (the lock is meaningless for
-                // non-PEP-self publishes) so unrelated publishes
-                // aren't serialized.
-                let touches_avatar_provenance = is_pep
-                    && target_jid == user_jid
-                    && (node == waddle_xmpp::xep::xep0084::NODE_AVATAR_DATA
-                        || node == waddle_xmpp::xep::xep0084::NODE_AVATAR_METADATA
-                        || node == waddle_xmpp::xep::xep0292::PEP_NODE_VCARD4);
-                let _guard = if touches_avatar_provenance {
-                    Some(crate::profile::acquire_per_jid_lock(state, &user_jid).await)
+                // A publish to the account's own vCard4 node keeps the
+                // identity-provider-owned `fn` / `photo`: it is refused
+                // if it would change them, and the stored values are
+                // carried over if it omits them. The profile lock keeps
+                // the OIDC chain's read-modify-write of the same item
+                // from interleaving with this one.
+                let own_vcard4 = is_pep && target_jid == user_jid && node == PEP_NODE_VCARD4;
+                let _profile_guard = if own_vcard4 {
+                    Some(acquire_profile_lock(state, &user_jid).await)
                 } else {
                     None
+                };
+                let item = if own_vcard4 {
+                    let response_addr = (response_from, response_to);
+                    match reconcile_own_vcard4_publish(iq, response_addr, state, &user_jid, item)
+                        .await
+                    {
+                        Ok(item) => item,
+                        Err(response) => return vec![response],
+                    }
+                } else {
+                    item
                 };
 
                 if is_pep && node == waddle_xmpp::xep::xep0402::PEP_NODE {
@@ -361,22 +389,6 @@ pub(super) async fn handle_pubsub_iq(
                                         &item,
                                     )
                                     .await;
-                            }
-                        }
-                        // Provenance flip — runs while holding the
-                        // per-JID lock above so an OIDC reconcile
-                        // either sees the new `'user'` flag or hasn't
-                        // started yet (won't race in to wipe).
-                        if touches_avatar_provenance {
-                            let db_actor = state.deps.app_state.db_pool.global_actor();
-                            if is_user_avatar_retract(&node, &item) {
-                                // User explicitly retracted their
-                                // own avatar (XEP-0084 §4.3 empty
-                                // `<metadata/>`) — opt back into OIDC
-                                // management.
-                                crate::profile::record_oidc_managed(db_actor, &user_jid).await;
-                            } else {
-                                crate::profile::record_self_published(db_actor, &user_jid).await;
                             }
                         }
                         let response =
@@ -901,21 +913,89 @@ fn extension_bot_pep_item(
     }
 }
 
-/// Detect XEP-0084 §4.3's empty-`<metadata/>` "I have no avatar"
-/// publish: the metadata node, payload is a `<metadata>` element with
-/// no children. Used to flip `avatar_source='oidc'` so a user who
-/// retracts their own picture re-opts into OIDC management.
-fn is_user_avatar_retract(node: &str, item: &waddle_xmpp::pubsub::PubSubItem) -> bool {
-    if node != waddle_xmpp::xep::xep0084::NODE_AVATAR_METADATA {
-        return false;
-    }
-    let Some(payload) = item.payload.as_ref() else {
-        return false;
+/// The `<not-allowed/>` text for a request on the account's own PEP
+/// service that would change the identity-provider-owned picture or
+/// remove the vCard4 card carrying the name and picture.
+///
+/// XEP-0084 avatar data and metadata are entirely provider owned, so
+/// every publish, retract, purge and delete is refused. vCard4 also
+/// carries client-owned fields, so its publishes are reconciled by
+/// [`reconcile_own_vcard4_publish`] instead; only removals are
+/// refused here.
+fn provider_owned_node_refusal(request: &PubSubRequest) -> Option<&'static str> {
+    let (node, removes) = match request {
+        PubSubRequest::Publish { node, .. } => (node, false),
+        PubSubRequest::Retract { node, .. }
+        | PubSubRequest::PurgeNode { node }
+        | PubSubRequest::DeleteNode { node } => (node, true),
+        _ => return None,
     };
-    if payload.name() != "metadata" {
-        return false;
+    if node == NODE_AVATAR_DATA || node == NODE_AVATAR_METADATA {
+        return Some(ProviderOwnedField::Picture.refusal_text());
     }
-    payload.children().next().is_none()
+    if removes && node == PEP_NODE_VCARD4 {
+        return Some(VCARD4_REMOVAL_REFUSAL);
+    }
+    None
+}
+
+/// Reconcile a client's publish to its own vCard4 node against the
+/// stored item (`crate::profile::owned_fields`). Returns the item to
+/// store, or the serialized error response.
+async fn reconcile_own_vcard4_publish(
+    iq: &xmpp_parsers::iq::Iq,
+    (response_from, response_to): (Option<&str>, Option<&str>),
+    state: &WebSocketState,
+    owner: &BareJid,
+    mut item: waddle_xmpp::pubsub::PubSubItem,
+) -> Result<waddle_xmpp::pubsub::PubSubItem, String> {
+    let Some(payload) = item.payload.as_ref() else {
+        return Err(iq_to_xml(build_pubsub_error(
+            iq,
+            PubSubError::PayloadRequired,
+        )));
+    };
+    if !is_vcard4_element(payload) {
+        return Err(iq_to_xml(build_pubsub_error(
+            iq,
+            PubSubError::InvalidPayload,
+        )));
+    }
+    let stored = match state
+        .deps
+        .protocol
+        .pubsub_storage
+        .get_items(owner, PEP_NODE_VCARD4, Some(1), &[])
+        .await
+    {
+        Ok(items) => items,
+        Err(error) => {
+            warn!(%error, "Failed to read the stored vCard4 before a client publish");
+            return Err(iq_to_xml(build_pubsub_error(
+                iq,
+                PubSubError::InternalServerError,
+            )));
+        }
+    };
+    // An unparsable stored item holds no owned values, so a publish
+    // that carries a name or picture is refused rather than adopted.
+    let stored = stored
+        .into_iter()
+        .next()
+        .and_then(|item| item.payload_xml)
+        .and_then(|xml| xml.parse::<Element>().ok());
+    match reconcile_client_vcard4(stored.as_ref(), payload) {
+        Ok(card) => {
+            item.payload = Some(card);
+            Ok(item)
+        }
+        Err(field) => Err(build_iq_error_xml_typed(
+            iq.id(),
+            response_from,
+            response_to,
+            not_allowed_iq_error(field.refusal_text()),
+        )),
+    }
 }
 
 /// A stories item must be a story entry with one enclosure (XEP-0501

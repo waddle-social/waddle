@@ -142,7 +142,6 @@ final class FakePort: XmppPort {
     var probeConnectionResult = true
     var probeConnectionCount = 0
     var avatarLookups: [BareJID] = []
-    var publishedAvatarID = "own1"
     var avatarLookup: (BareJID, String?) -> AvatarFetch = { _, _ in .absent }
     var contacts: Result<[Contact], PortError> = .success([])
     var sharedStatus: Result<SharedStatus, PortError> = .success(SharedStatus())
@@ -451,10 +450,6 @@ final class FakePort: XmppPort {
         avatarLookups.append(jid)
         return avatarLookup(jid, knownID)
     }
-    func publishAvatar(_: AvatarImage) async throws -> String {
-        publishedAvatarID
-    }
-    func removeAvatar() async throws {}
     func fetchSharedStatus(of jid: BareJID) async throws -> SharedStatus {
         sharedStatusLookups.append(jid)
         let answer = sharedStatus

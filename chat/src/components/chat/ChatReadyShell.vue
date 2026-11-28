@@ -79,7 +79,7 @@ import type { MemberCardModel } from "@/shell/controllers/use-people-rail";
 import type { ActivityPublication, MoodPublication, TunePublication } from "@/lib/xmpp/pep-types";
 import { setManualActivity } from "@/presence/self-activity";
 import { $ownNotificationsSuppressed } from "@/presence/presence-store";
-import type { VCard4Profile } from "@/lib/xmpp/vcard4-types";
+import type { VCard4Edit, VCard4Profile } from "@/lib/xmpp/vcard4-types";
 import { installMessageToolbarLifecycleSuppression } from "@/stores/message-toolbar";
 import {
   createBrowserIncomingCallNotifier,
@@ -512,7 +512,7 @@ async function fetchFeedProfile(): Promise<VCard4Profile | null> {
   return requireFeedPepClient().fetchVCard4(selfJid);
 }
 
-async function publishFeedProfile(input: VCard4Profile): Promise<void> {
+async function publishFeedProfile(input: VCard4Edit): Promise<void> {
   await requireFeedPepClient().publishVCard4(input);
   await refreshFeedAfterPepPublish();
 }

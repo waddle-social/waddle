@@ -255,7 +255,7 @@ async fn websocket_vcard_set_then_get_roundtrips() {
 
     client
         .send(
-            r#"<iq xmlns="jabber:client" type="set" id="ws-vcard-set"><vCard xmlns="vcard-temp"><FN>Ada Lovelace</FN><NICKNAME>ada</NICKNAME></vCard></iq>"#,
+            r#"<iq xmlns="jabber:client" type="set" id="ws-vcard-set"><vCard xmlns="vcard-temp"><NICKNAME>ada</NICKNAME><DESC>Ada Lovelace</DESC></vCard></iq>"#,
         )
         .await
         .expect("send vcard set");
@@ -281,6 +281,60 @@ async fn websocket_vcard_set_then_get_roundtrips() {
     assert!(
         get_response.contains("Ada Lovelace"),
         "expected stored vCard, got: {get_response}"
+    );
+
+    let _ = client.close().await;
+}
+
+/// The display name and photo come from the identity provider: a
+/// vcard-temp set that would change `FN` or `PHOTO` is refused with
+/// `<not-allowed/>` and stores nothing.
+#[tokio::test]
+async fn websocket_vcard_set_cannot_change_the_provider_owned_name_or_photo() {
+    let (_server, mut client) = setup().await;
+
+    for (id, card, text) in [
+        (
+            "ws-vcard-fn",
+            r#"<vCard xmlns="vcard-temp"><FN>Mallory</FN><NICKNAME>m</NICKNAME></vCard>"#,
+            "Your display name comes from your sign-in provider",
+        ),
+        (
+            "ws-vcard-photo",
+            r#"<vCard xmlns="vcard-temp"><PHOTO><EXTVAL>https://example.com/me.png</EXTVAL></PHOTO></vCard>"#,
+            "Your profile picture comes from your sign-in provider",
+        ),
+    ] {
+        client
+            .send(&format!(
+                r#"<iq xmlns="jabber:client" type="set" id="{id}">{card}</iq>"#
+            ))
+            .await
+            .expect("send vcard set");
+        let response = client
+            .recv_matching(|frame| frame.contains(id))
+            .await
+            .expect("vcard set response");
+        assert!(
+            response.contains("type='error'") && response.contains("<not-allowed"),
+            "{id}: expected <not-allowed/>, got: {response}"
+        );
+        assert!(response.contains(text), "{id}: {response}");
+    }
+
+    client
+        .send(&format!(
+            r#"<iq xmlns="jabber:client" type="get" id="ws-vcard-after">{VCARD_GET}</iq>"#
+        ))
+        .await
+        .expect("send vcard get");
+    let after = client
+        .recv_matching(|frame| frame.contains("ws-vcard-after"))
+        .await
+        .expect("vcard get response");
+    assert!(
+        !after.contains("Mallory") && !after.contains("example.com/me.png"),
+        "a refused set MUST NOT be stored: {after}"
     );
 
     let _ = client.close().await;
@@ -1105,7 +1159,7 @@ async fn websocket_blocking_gates_server_answered_bare_jid_iqs() {
     // (XEP-0054), which the gate also uses, so give alice one.
     alice
         .send(
-            r#"<iq xmlns="jabber:client" type="set" id="gate-vcard-set"><vCard xmlns="vcard-temp"><FN>Alice</FN></vCard></iq>"#,
+            r#"<iq xmlns="jabber:client" type="set" id="gate-vcard-set"><vCard xmlns="vcard-temp"><NICKNAME>Alice</NICKNAME></vCard></iq>"#,
         )
         .await
         .expect("send vcard set");
@@ -1115,7 +1169,7 @@ async fn websocket_blocking_gates_server_answered_bare_jid_iqs() {
         .expect("vcard set result");
 
     bob.send(
-        r#"<iq xmlns="jabber:client" type="set" id="gate-vcard-set-bob"><vCard xmlns="vcard-temp"><FN>Bob</FN></vCard></iq>"#,
+        r#"<iq xmlns="jabber:client" type="set" id="gate-vcard-set-bob"><vCard xmlns="vcard-temp"><NICKNAME>Bob</NICKNAME></vCard></iq>"#,
     )
     .await
     .expect("send vcard set");

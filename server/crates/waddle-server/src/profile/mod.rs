@@ -1,9 +1,13 @@
 //! Typed profile/avatar publish chain.
 //!
-//! `ensure_pep_profile_published` is the single entry point the OIDC
-//! bridge calls to materialize a conformant PEP avatar + vCard set
-//! for a user. The chain follows
-//! XEP-0084 §4.1, XEP-0292, and XEP-0398 §3.
+//! The identity provider is the only source of a user's display name
+//! and picture. `ensure_pep_profile_published` is the single entry
+//! point the OIDC bridge calls to materialize a conformant PEP avatar
+//! and vCard set for a user, and it always overwrites what is there.
+//! Clients cannot write either field: the WebSocket handlers refuse
+//! XEP-0084 avatar writes on the account's own PEP service and
+//! reconcile vcard-temp / vCard4 writes through [`owned_fields`]. The
+//! chain follows XEP-0084 §4.1, XEP-0292, and XEP-0398 §3.
 //!
 //! Steps (a subset runs depending on which fields are set in
 //! `ProfileSource`; PHOTO and FN are independent):
@@ -26,23 +30,22 @@
 //! Legacy-only clients require server-side auto-stamping on every
 //! outbound presence — tracked as a follow-up.
 
-pub mod avatar_source;
 pub mod backfill;
 mod display_names;
 mod fetch;
+mod lock;
+pub mod owned_fields;
 mod publish;
 mod source;
 mod vcard_rmw;
 
-pub use avatar_source::{
-    acquire_per_jid_lock, read_avatar_source, record_oidc_managed, record_self_published,
-    AvatarLockGuard, AvatarLockMap, AvatarSource, AvatarSourceStorageError,
-};
 pub use backfill::{run_startup_backfill, BackfillError, BackfillReport};
 pub use display_names::{normalize_display_name, AccountDisplayNames};
 pub(crate) use fetch::MAX_IMAGE_DIMENSION;
 pub use fetch::{
     fetch_artifact_avatar_bytes, fetch_avatar_bytes, AvatarBytes, FetchError, FetchPolicy,
 };
+pub use lock::{acquire_profile_lock, ProfileLockGuard, ProfileLockMap};
+pub use owned_fields::ProviderOwnedField;
 pub use publish::{ensure_pep_profile_published, ProfilePublishDeps};
 pub use source::{NameIntent, PhotoIntent, ProfileSource, ProfileSyncError};

@@ -32,8 +32,8 @@ use crate::notification_outbox::NotificationOutboxStore;
 use crate::notification_settings_projection::NotificationSettingsProjectionStore;
 use crate::pending_delivery::DatabasePendingDeliveryStorage;
 use crate::pep_feed_bridge::PepFeedBridge;
-use crate::profile::AvatarLockMap;
 use crate::profile::FetchPolicy;
+use crate::profile::ProfileLockMap;
 use crate::profile::ProfilePublishDeps;
 use crate::pubsub::DatabasePubSubStorage;
 use crate::push_registrations::DatabasePushRegistrationStore;
@@ -1904,7 +1904,7 @@ async fn create_websocket_state(
                 link_preview_resolves:
                     crate::server::routes::websocket::default_link_preview_resolve_permits(),
                 caps_resolver,
-                avatar_source_locks: Arc::new(AvatarLockMap::new()),
+                profile_locks: Arc::new(ProfileLockMap::new()),
                 profile_publish_tracker: tokio_util::task::TaskTracker::new(),
                 pep_feed_bridge: Arc::new(PepFeedBridge::new()),
                 call_threads: Arc::new(dashmap::DashMap::new()),

@@ -5,6 +5,7 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTextClearance
@@ -12,6 +13,7 @@ import androidx.compose.ui.test.performTextInput
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
@@ -23,7 +25,8 @@ import social.waddle.android.client.testVcard4
 
 /**
  * Profile screen over the faked graph: the vCard editor loads the
- * seeded profile and a save publishes the edited vCard4 over the FFI.
+ * seeded profile and a save publishes the edited vCard4 over the FFI,
+ * without the provider-owned name and photo.
  */
 @RunWith(AndroidJUnit4::class)
 class ProfileScreenTest {
@@ -59,14 +62,21 @@ class ProfileScreenTest {
     }
 
     @Test
+    fun nameAndPictureAreProviderOwned() {
+        waitForProfileLoad()
+        composeRule.onNodeWithTag(ProfileScreenTestTags.IDENTITY_PROVIDER_NOTE).assertIsDisplayed()
+        composeRule.onNodeWithText("Name and picture come from your sign-in provider").assertIsDisplayed()
+    }
+
+    @Test
     fun savingTheVcardPublishesTheEditedProfile() {
         waitForProfileLoad()
-        composeRule.onNodeWithTag(ProfileScreenTestTags.VCARD_FULL_NAME)
+        composeRule.onNodeWithTag(ProfileScreenTestTags.VCARD_NICKNAME)
             .performScrollTo()
             .assertIsDisplayed()
-        composeRule.onNodeWithTag(ProfileScreenTestTags.VCARD_FULL_NAME).performTextClearance()
-        composeRule.onNodeWithTag(ProfileScreenTestTags.VCARD_FULL_NAME)
-            .performTextInput("Emperor Penguin")
+        composeRule.onNodeWithTag(ProfileScreenTestTags.VCARD_NICKNAME).performTextClearance()
+        composeRule.onNodeWithTag(ProfileScreenTestTags.VCARD_NICKNAME)
+            .performTextInput("emperor")
         composeRule.onNodeWithTag(ProfileScreenTestTags.VCARD_SAVE)
             .performScrollTo()
             .performClick()
@@ -79,7 +89,9 @@ class ProfileScreenTest {
         val published = harness.activeFakeClient().profileVerbs
             .filterIsInstance<RecordedProfileVerb.PublishVcard4>()
             .single()
-        assertEquals("Emperor Penguin", published.vcard.fullName)
-        assertEquals("ice", published.vcard.nickname)
+        assertEquals("emperor", published.vcard.nickname)
+        // The provider-owned name and photo are never sent.
+        assertNull(published.vcard.fullName)
+        assertNull(published.vcard.photoUri)
     }
 }

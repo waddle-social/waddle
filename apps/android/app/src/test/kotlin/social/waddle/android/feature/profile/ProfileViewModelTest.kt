@@ -1,6 +1,5 @@
 package social.waddle.android.feature.profile
 
-import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -92,7 +91,6 @@ class ProfileViewModelTest {
 
         val state = viewModel.uiState.value
         assertTrue(state.vcard.loaded)
-        assertEquals("Ice Puma", state.vcard.fullName)
         assertEquals("ice", state.vcard.nickname)
         assertEquals("hello", state.vcard.note)
         assertEquals("happy", state.mood.draft.kind)
@@ -107,16 +105,41 @@ class ProfileViewModelTest {
         val viewModel = harness.viewModel()
         runCurrent()
 
-        viewModel.setFullName("New Name")
+        viewModel.setNickname("ice")
         viewModel.saveVcard()
         runCurrent()
 
         val published = harness.client.profileVerbs
             .filterIsInstance<RecordedProfileVerb.PublishVcard4>()
             .single()
-        assertEquals("New Name", published.vcard.fullName)
+        assertEquals("ice", published.vcard.nickname)
         assertEquals(ProfileFeedback.PUBLISHED, viewModel.uiState.value.vcard.feedback)
-        assertEquals("New Name", harness.manager.profileStore.selfVcard.value?.fullName)
+        assertEquals("ice", harness.manager.profileStore.selfVcard.value?.nickname)
+        harness.manager.logout()
+    }
+
+    @Test
+    fun `saveVcard never sends the provider-owned name or photo`() = runTest {
+        val harness = Harness(this)
+        harness.loginReady(this)
+        harness.client.vcard4 = testVcard4(fullName = "Ice Puma", photoUri = "https://idp.test/ice.png")
+        val viewModel = harness.viewModel()
+        runCurrent()
+
+        viewModel.setPronouns("they/them")
+        viewModel.saveVcard()
+        runCurrent()
+
+        val published = harness.client.profileVerbs
+            .filterIsInstance<RecordedProfileVerb.PublishVcard4>()
+            .single()
+        assertNull(published.vcard.fullName)
+        assertNull(published.vcard.photoUri)
+        assertEquals("they/them", published.vcard.pronouns)
+        // The provider-owned values stay what the server reported.
+        val stored = harness.manager.profileStore.selfVcard.value
+        assertEquals("Ice Puma", stored?.fullName)
+        assertEquals("https://idp.test/ice.png", stored?.photoUri)
         harness.manager.logout()
     }
 
@@ -124,19 +147,19 @@ class ProfileViewModelTest {
     fun `a refused save rolls the draft back to the last persisted profile`() = runTest {
         val harness = Harness(this)
         harness.loginReady(this)
-        harness.client.vcard4 = testVcard4(fullName = "Old Name")
+        harness.client.vcard4 = testVcard4(nickname = "old")
         val viewModel = harness.viewModel()
         runCurrent()
         harness.client.profileVerbFailure = RuntimeException("rejected")
 
-        viewModel.setFullName("New Name")
+        viewModel.setNickname("new")
         viewModel.saveVcard()
         runCurrent()
 
         val state = viewModel.uiState.value.vcard
-        assertEquals("Old Name", state.fullName)
+        assertEquals("old", state.nickname)
         assertEquals(ProfileFeedback.FAILED, state.feedback)
-        assertEquals("Old Name", harness.manager.profileStore.selfVcard.value?.fullName)
+        assertEquals("old", harness.manager.profileStore.selfVcard.value?.nickname)
         harness.manager.logout()
     }
 
@@ -144,7 +167,9 @@ class ProfileViewModelTest {
     fun `an unchanged draft publishes nothing`() = runTest {
         val harness = Harness(this)
         harness.loginReady(this)
-        harness.client.vcard4 = testVcard4(fullName = "Same")
+        // A provider-owned name and photo are not part of the draft, so
+        // they must not make an untouched form look changed.
+        harness.client.vcard4 = testVcard4(fullName = "Same", nickname = "same", photoUri = "https://idp.test/s.png")
         val viewModel = harness.viewModel()
         runCurrent()
 
@@ -290,68 +315,6 @@ class ProfileViewModelTest {
     }
 
     @Test
-    fun `avatar publish and remove record their verbs`() = runTest {
-        val harness = Harness(this)
-        harness.loginReady(this)
-        val viewModel = harness.viewModel()
-        runCurrent()
-
-        viewModel.publishAvatar { null }
-        runCurrent()
-        assertEquals(ProfileFeedback.FAILED, viewModel.uiState.value.avatar.feedback)
-        assertTrue(harness.client.profileVerbs.isEmpty())
-
-        viewModel.publishAvatar {
-            ProcessedAvatar(data = byteArrayOf(1, 2, 3), mimeType = "image/png", width = 64, height = 64)
-        }
-        runCurrent()
-        assertEquals(
-            RecordedProfileVerb.PublishAvatar(3, "image/png", 64u, 64u),
-            harness.client.profileVerbs.single(),
-        )
-        assertEquals(ProfileFeedback.PUBLISHED, viewModel.uiState.value.avatar.feedback)
-
-        viewModel.removeAvatar()
-        runCurrent()
-        assertEquals(RecordedProfileVerb.DisableAvatar, harness.client.profileVerbs.last())
-        harness.manager.logout()
-    }
-
-    @Test
-    fun `avatar busy flips before processing and blocks a second pick`() = runTest {
-        val harness = Harness(this)
-        harness.loginReady(this)
-        val viewModel = harness.viewModel()
-        runCurrent()
-
-        // Park the pipeline mid-processing: busy must already be set.
-        val processing = CompletableDeferred<ProcessedAvatar?>()
-        viewModel.publishAvatar { processing.await() }
-        runCurrent()
-        assertTrue(viewModel.uiState.value.avatar.busy)
-
-        // A second pick while one is in flight is refused outright.
-        var secondRan = false
-        viewModel.publishAvatar {
-            secondRan = true
-            null
-        }
-        runCurrent()
-        assertFalse(secondRan)
-
-        processing.complete(
-            ProcessedAvatar(data = byteArrayOf(9), mimeType = "image/png", width = 8, height = 8),
-        )
-        runCurrent()
-        assertFalse(viewModel.uiState.value.avatar.busy)
-        assertEquals(
-            RecordedProfileVerb.PublishAvatar(1, "image/png", 8u, 8u),
-            harness.client.profileVerbs.single(),
-        )
-        harness.manager.logout()
-    }
-
-    @Test
     fun `a failed load exposes retry which reloads`() = runTest {
         val harness = Harness(this)
         harness.loginReady(this)
@@ -365,14 +328,14 @@ class ProfileViewModelTest {
         // The transient failure clears; Retry reloads without waiting
         // for a reconnect.
         harness.client.fetchVcard4Failure = null
-        harness.client.vcard4 = testVcard4(fullName = "Ice Puma")
+        harness.client.vcard4 = testVcard4(nickname = "ice")
         viewModel.retryLoad()
         runCurrent()
 
         val state = viewModel.uiState.value.vcard
         assertTrue(state.loaded)
         assertFalse(state.loadFailed)
-        assertEquals("Ice Puma", state.fullName)
+        assertEquals("ice", state.nickname)
         harness.manager.logout()
     }
 
