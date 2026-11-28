@@ -221,6 +221,7 @@ import type {
   WasmUserSearchResult,
 } from "./wasm-types";
 import type { VCard4Edit, VCard4Profile } from "./vcard4-types";
+import { loadWasmModule, type WasmModule } from "./wasm-module";
 // Type-only: the status-preference wire shape (`{ mode, status? }`). The
 // PresenceMode <-> wire mapping lives in the presence layer; this wrapper just
 // carries the wire shape across the wasm boundary.
@@ -391,7 +392,6 @@ function normalizeXmppStreamErrorPayload(payload: XmppStreamErrorPayload): {
   };
 }
 
-type WasmModule = typeof import("@waddle/xmpp-client-wasm");
 type WasmClient = import("@waddle/xmpp-client-wasm").WaddleClient & {
   fetch_personal_history_page?: (max: number, pageParam: MamPageParam) => Promise<WasmMamPage>;
   discover_extension_routes?: () => Promise<unknown>;
@@ -482,8 +482,6 @@ type XmppClientInstance = Partial<WasmClient> & CompatEmitter & {
   ) => Promise<import("./wasm-types").WasmMamPage | null>;
 };
 
-let wasmModulePromise: Promise<WasmModule> | null = null;
-
 function createXmppResource() {
   const randomId = globalThis.crypto?.randomUUID?.() ?? fallbackUuid();
   return `web-${randomId}`;
@@ -505,22 +503,6 @@ function fallbackUuid(randomBytes?: Uint8Array): string {
   bytes[8] = (bytes[8]! & 0x3f) | 0x80;
   const hex = Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0"));
   return `${hex.slice(0, 4).join("")}-${hex.slice(4, 6).join("")}-${hex.slice(6, 8).join("")}-${hex.slice(8, 10).join("")}-${hex.slice(10).join("")}`;
-}
-
-async function loadWasmModule(): Promise<WasmModule> {
-  if (!wasmModulePromise) {
-    wasmModulePromise = import("@waddle/xmpp-client-wasm").then(async (mod) => {
-      if (typeof mod.default === "function") {
-        await mod.default();
-      }
-      // Install the spec-conformant XEP-0392 colour (SHA-1 hue through
-      // HSLuv). Until this runs, chat-ui renders the static colour.
-      const { setConsistentColorBackend } = await import("@/lib/chat-ui");
-      setConsistentColorBackend(mod.xep0392_consistent_color);
-      return mod;
-    });
-  }
-  return wasmModulePromise;
 }
 
 

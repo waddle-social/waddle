@@ -1143,6 +1143,62 @@ export class WaddleConfig {
 }
 
 /**
+ * The server a lookup settled on.
+ */
+export class WaddleDiscoveredHomeServer {
+    private constructor();
+    free(): void;
+    [Symbol.dispose](): void;
+    /**
+     * Origin of the server's HTTP API, `https://host[:port]` with no
+     * trailing slash.
+     */
+    readonly origin: string;
+    /**
+     * `host_meta_json`, `host_meta_xrd` or `domain` (no usable host-meta).
+     */
+    readonly source: string;
+    /**
+     * The advertised WebSocket endpoint, when host-meta named one.
+     */
+    readonly websocketUrl: string | undefined;
+}
+
+/**
+ * A validated sign-in input: a domain, an address (JID) or a server URL.
+ */
+export class WaddleHomeServerLookup {
+    free(): void;
+    [Symbol.dispose](): void;
+    /**
+     * Validate what was typed on the sign-in screen.
+     *
+     * # Errors
+     *
+     * Throws an `Error` whose message is `empty`, `invalid` or
+     * `insecure_scheme` when the input names no usable server.
+     */
+    constructor(input: string);
+    /**
+     * Pick the server from the bodies of the host-meta documents that
+     * answered with a success status (`undefined` for the others).
+     */
+    resolve(host_meta_json?: string | null, host_meta_xrd?: string | null): WaddleDiscoveredHomeServer;
+    /**
+     * The domain whose host-meta is consulted.
+     */
+    readonly domain: string;
+    /**
+     * URL of `/.well-known/host-meta.json` on that domain.
+     */
+    readonly hostMetaJsonUrl: string;
+    /**
+     * URL of `/.well-known/host-meta` on that domain.
+     */
+    readonly hostMetaXrdUrl: string;
+}
+
+/**
  * Opaque cloneable stream-resumption snapshot for passing between client configurations.
  */
 export class WaddleResumeState {

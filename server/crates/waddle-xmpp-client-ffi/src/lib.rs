@@ -22,6 +22,7 @@ mod event_planning;
 mod extension_commands;
 mod federation;
 mod group_dm;
+mod home_server;
 mod inbox_verbs;
 mod jid_parts;
 mod messaging;
@@ -122,6 +123,10 @@ pub use event_planning::{
     WaddlePlanningStatus,
 };
 pub use group_dm::WaddleGroupDmHistoryAccess;
+pub use home_server::{
+    WaddleDiscoveredHomeServer, WaddleHomeServerInputError, WaddleHomeServerLookup,
+    WaddleHomeServerSource,
+};
 pub use inbox_verbs::{WaddleInboxMessageContent, WaddleInboxReadFilter};
 pub use messaging_verbs::WaddleMessageAudience;
 pub use notify_settings::{

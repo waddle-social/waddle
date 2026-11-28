@@ -1,7 +1,7 @@
 import { ref, type Ref } from "vue";
 import { createServerAuth, type WaddleSession, type AuthProvider } from "@/lib/server-auth";
 import type { AppState } from "@/lib/chat-ui";
-import { normalizeHomeServer } from "@/auth/home-server";
+import { discoverHomeServer, normalizeHomeServer } from "@/auth/home-server";
 import { rememberTenantDomain } from "@/auth/tenant-domain";
 import {
   beginLoginRedirect,
@@ -10,7 +10,14 @@ import {
   replaceSession,
 } from "@/auth/redirect-session";
 
-export function useSessionAuth(configuredServerUrl: string) {
+/**
+ * `discover` resolves what the person typed (a domain, an address or a URL)
+ * to a server origin; tests replace the WASM-backed XEP-0156 lookup.
+ */
+export function useSessionAuth(
+  configuredServerUrl: string,
+  discover: (input: string) => Promise<string> = (input) => discoverHomeServer(input),
+) {
   const defaultServerUrl = normalizeHomeServer(configuredServerUrl) ?? "";
   const activeServerUrl = ref(defaultServerUrl);
   const providers = ref<AuthProvider[]>([]);
@@ -21,21 +28,24 @@ export function useSessionAuth(configuredServerUrl: string) {
   let providerGeneration = 0;
   let sessionGeneration = 0;
   let providerServer = "";
+  // What was typed for `providerServer`, so login can match the field.
+  let providerInput = "";
   let authenticatedBinding: { serverUrl: string; sessionId: string } | null = null;
 
   function invalidateProviders() {
     providerGeneration += 1;
     providerServer = "";
+    providerInput = "";
     providers.value = [];
     appError.value = "";
   }
 
-  async function loadProviders(value: string) {
+  async function loadProviders(value: string, input = value) {
     invalidateProviders();
     const generation = providerGeneration;
     const serverUrl = normalizeHomeServer(value);
     if (!serverUrl) {
-      appError.value = "Enter a valid HTTPS homeserver URL.";
+      appError.value = "No valid homeserver is configured.";
       return;
     }
     activeServerUrl.value = serverUrl;
@@ -44,6 +54,7 @@ export function useSessionAuth(configuredServerUrl: string) {
       if (generation !== providerGeneration) return;
       providers.value = loaded;
       providerServer = serverUrl;
+      providerInput = input;
       appError.value = loaded.length === 0 ? "No auth providers available on this server." : "";
     } catch (error) {
       if (generation !== providerGeneration) return;
@@ -108,9 +119,11 @@ export function useSessionAuth(configuredServerUrl: string) {
   }
 
   async function login(value?: string, providerId?: string) {
-    const serverUrl = normalizeHomeServer(value ?? activeServerUrl.value);
+    const serverUrl = providerServer;
+    const requested = value?.trim();
+    const matchesField = requested === undefined || requested === providerInput || normalizeHomeServer(requested) === serverUrl;
     const pid = providerId ?? providers.value[0]?.id;
-    if (!serverUrl || providerServer !== serverUrl || !pid || !providers.value.some((provider) => provider.id === pid)) {
+    if (!serverUrl || !matchesField || !pid || !providers.value.some((provider) => provider.id === pid)) {
       appError.value = "Select a homeserver and wait for its sign-in methods to load.";
       return;
     }
@@ -129,8 +142,25 @@ export function useSessionAuth(configuredServerUrl: string) {
     window.location.href = createServerAuth(serverUrl).loginUrl(nextUrl.toString(), pid, { sessionTransport: "fragment" });
   }
 
-  async function fetchProviders(serverUrl: string) {
-    await loadProviders(serverUrl);
+  /** Resolve what was typed on the sign-in screen and load its providers. */
+  async function fetchProviders(value: string) {
+    invalidateProviders();
+    const generation = providerGeneration;
+    const input = value.trim();
+    // The configured server needs no lookup; anything typed goes through
+    // XEP-0156 discovery on its domain.
+    let serverUrl = defaultServerUrl && normalizeHomeServer(input) === defaultServerUrl ? defaultServerUrl : "";
+    if (!serverUrl) {
+      try {
+        serverUrl = await discover(input);
+      } catch (error) {
+        if (generation !== providerGeneration) return;
+        appError.value = error instanceof Error ? error.message : "Cannot find that server.";
+        return;
+      }
+    }
+    if (generation !== providerGeneration) return;
+    await loadProviders(serverUrl, input);
   }
 
   async function logout() {

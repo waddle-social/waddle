@@ -4951,6 +4951,201 @@ public func FfiConverterTypeWaddleClient_lower(_ value: WaddleClient) -> UInt64 
 
 
 
+
+
+/**
+ * A validated sign-in input: a domain, an address (JID) or a server URL.
+ */
+public protocol WaddleHomeServerLookupProtocol: AnyObject, Sendable {
+
+    /**
+     * The domain whose host-meta is consulted.
+     */
+    func domain()  -> String
+
+    /**
+     * URL of `/.well-known/host-meta.json` on that domain.
+     */
+    func hostMetaJsonUrl()  -> String
+
+    /**
+     * URL of `/.well-known/host-meta` on that domain.
+     */
+    func hostMetaXrdUrl()  -> String
+
+    /**
+     * Pick the server from the bodies of the host-meta documents that
+     * answered with a success status (`None` for the others).
+     */
+    func resolve(hostMetaJson: String?, hostMetaXrd: String?)  -> WaddleDiscoveredHomeServer
+
+}
+/**
+ * A validated sign-in input: a domain, an address (JID) or a server URL.
+ */
+open class WaddleHomeServerLookup: WaddleHomeServerLookupProtocol, @unchecked Sendable {
+    fileprivate let handle: UInt64
+
+    /// Used to instantiate a [FFIObject] without an actual handle, for fakes in tests, mostly.
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    public struct NoHandle {
+        public init() {}
+    }
+
+    // TODO: We'd like this to be `private` but for Swifty reasons,
+    // we can't implement `FfiConverter` without making this `required` and we can't
+    // make it `required` without making it `public`.
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    required public init(unsafeFromHandle handle: UInt64) {
+        self.handle = handle
+    }
+
+    // This constructor can be used to instantiate a fake object.
+    // - Parameter noHandle: Placeholder value so we can have a constructor separate from the default empty one that may be implemented for classes extending [FFIObject].
+    //
+    // - Warning:
+    //     Any object instantiated with this constructor cannot be passed to an actual Rust-backed object. Since there isn't a backing handle the FFI lower functions will crash.
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    public init(noHandle: NoHandle) {
+        self.handle = 0
+    }
+
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    public func uniffiCloneHandle() -> UInt64 {
+        return try! rustCall { uniffi_waddle_xmpp_client_ffi_fn_clone_waddlehomeserverlookup(self.handle, $0) }
+    }
+    /**
+     * Validate what was typed on the sign-in screen.
+     *
+     * # Errors
+     *
+     * [`WaddleHomeServerInputError`] when the input names no usable server.
+     */
+public convenience init(input: String)throws  {
+    let handle =
+        try rustCallWithError(FfiConverterTypeWaddleHomeServerInputError_lift) {
+    uniffi_waddle_xmpp_client_ffi_fn_constructor_waddlehomeserverlookup_new(
+        FfiConverterString.lower(input),$0
+    )
+}
+    self.init(unsafeFromHandle: handle)
+}
+
+    deinit {
+        if handle == 0 {
+            // Mock objects have handle=0 don't try to free them
+            return
+        }
+
+        try! rustCall { uniffi_waddle_xmpp_client_ffi_fn_free_waddlehomeserverlookup(handle, $0) }
+    }
+
+
+
+
+    /**
+     * The domain whose host-meta is consulted.
+     */
+open func domain() -> String  {
+    return try!  FfiConverterString.lift(try! rustCall() {
+    uniffi_waddle_xmpp_client_ffi_fn_method_waddlehomeserverlookup_domain(
+            self.uniffiCloneHandle(),$0
+    )
+})
+}
+
+    /**
+     * URL of `/.well-known/host-meta.json` on that domain.
+     */
+open func hostMetaJsonUrl() -> String  {
+    return try!  FfiConverterString.lift(try! rustCall() {
+    uniffi_waddle_xmpp_client_ffi_fn_method_waddlehomeserverlookup_host_meta_json_url(
+            self.uniffiCloneHandle(),$0
+    )
+})
+}
+
+    /**
+     * URL of `/.well-known/host-meta` on that domain.
+     */
+open func hostMetaXrdUrl() -> String  {
+    return try!  FfiConverterString.lift(try! rustCall() {
+    uniffi_waddle_xmpp_client_ffi_fn_method_waddlehomeserverlookup_host_meta_xrd_url(
+            self.uniffiCloneHandle(),$0
+    )
+})
+}
+
+    /**
+     * Pick the server from the bodies of the host-meta documents that
+     * answered with a success status (`None` for the others).
+     */
+open func resolve(hostMetaJson: String?, hostMetaXrd: String?) -> WaddleDiscoveredHomeServer  {
+    return try!  FfiConverterTypeWaddleDiscoveredHomeServer_lift(try! rustCall() {
+    uniffi_waddle_xmpp_client_ffi_fn_method_waddlehomeserverlookup_resolve(
+            self.uniffiCloneHandle(),
+        FfiConverterOptionString.lower(hostMetaJson),
+        FfiConverterOptionString.lower(hostMetaXrd),$0
+    )
+})
+}
+
+
+
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeWaddleHomeServerLookup: FfiConverter {
+    typealias FfiType = UInt64
+    typealias SwiftType = WaddleHomeServerLookup
+
+    public static func lift(_ handle: UInt64) throws -> WaddleHomeServerLookup {
+        return WaddleHomeServerLookup(unsafeFromHandle: handle)
+    }
+
+    public static func lower(_ value: WaddleHomeServerLookup) -> UInt64 {
+        return value.uniffiCloneHandle()
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> WaddleHomeServerLookup {
+        let handle: UInt64 = try readInt(&buf)
+        return try lift(handle)
+    }
+
+    public static func write(_ value: WaddleHomeServerLookup, into buf: inout [UInt8]) {
+        writeInt(&buf, lower(value))
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeWaddleHomeServerLookup_lift(_ handle: UInt64) throws -> WaddleHomeServerLookup {
+    return try FfiConverterTypeWaddleHomeServerLookup.lift(handle)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeWaddleHomeServerLookup_lower(_ value: WaddleHomeServerLookup) -> UInt64 {
+    return FfiConverterTypeWaddleHomeServerLookup.lower(value)
+}
+
+
+
+
 /**
  * The services the account's own domain lists. `push`, `community` and
  * `calls` are `None` when the deployment lists no such service; each is
@@ -8017,6 +8212,81 @@ public func FfiConverterTypeWaddleConfig_lift(_ buf: RustBuffer) throws -> Waddl
 #endif
 public func FfiConverterTypeWaddleConfig_lower(_ value: WaddleConfig) -> RustBuffer {
     return FfiConverterTypeWaddleConfig.lower(value)
+}
+
+
+/**
+ * The server a lookup settled on.
+ */
+public struct WaddleDiscoveredHomeServer: Equatable, Hashable {
+    /**
+     * Origin of the server's HTTP API, `https://host[:port]` with no
+     * trailing slash.
+     */
+    public var origin: String
+    /**
+     * The advertised WebSocket endpoint, when host-meta named one.
+     */
+    public var websocketUrl: String?
+    public var source: WaddleHomeServerSource
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(
+        /**
+         * Origin of the server's HTTP API, `https://host[:port]` with no
+         * trailing slash.
+         */origin: String,
+        /**
+         * The advertised WebSocket endpoint, when host-meta named one.
+         */websocketUrl: String?, source: WaddleHomeServerSource) {
+        self.origin = origin
+        self.websocketUrl = websocketUrl
+        self.source = source
+    }
+
+
+
+
+}
+
+#if compiler(>=6)
+extension WaddleDiscoveredHomeServer: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeWaddleDiscoveredHomeServer: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> WaddleDiscoveredHomeServer {
+        return
+            try WaddleDiscoveredHomeServer(
+                origin: FfiConverterString.read(from: &buf),
+                websocketUrl: FfiConverterOptionString.read(from: &buf),
+                source: FfiConverterTypeWaddleHomeServerSource.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: WaddleDiscoveredHomeServer, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.origin, into: &buf)
+        FfiConverterOptionString.write(value.websocketUrl, into: &buf)
+        FfiConverterTypeWaddleHomeServerSource.write(value.source, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeWaddleDiscoveredHomeServer_lift(_ buf: RustBuffer) throws -> WaddleDiscoveredHomeServer {
+    return try FfiConverterTypeWaddleDiscoveredHomeServer.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeWaddleDiscoveredHomeServer_lower(_ value: WaddleDiscoveredHomeServer) -> RustBuffer {
+    return FfiConverterTypeWaddleDiscoveredHomeServer.lower(value)
 }
 
 
@@ -17230,6 +17500,186 @@ public func FfiConverterTypeWaddleGroupDmHistoryAccess_lower(_ value: WaddleGrou
 }
 
 
+
+/**
+ * Why typed sign-in input names no server.
+ */
+public enum WaddleHomeServerInputError: Swift.Error, Equatable, Hashable, Foundation.LocalizedError {
+
+
+
+    /**
+     * Nothing was typed.
+     */
+    case Empty
+    /**
+     * Not a domain, address (JID) or http(s) URL.
+     */
+    case Invalid
+    /**
+     * `http` for a host that is not loopback.
+     */
+    case InsecureScheme
+
+
+
+
+
+
+    public var errorDescription: String? {
+        String(reflecting: self)
+    }
+
+}
+
+#if compiler(>=6)
+extension WaddleHomeServerInputError: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeWaddleHomeServerInputError: FfiConverterRustBuffer {
+    typealias SwiftType = WaddleHomeServerInputError
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> WaddleHomeServerInputError {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+
+
+
+
+        case 1: return .Empty
+        case 2: return .Invalid
+        case 3: return .InsecureScheme
+
+         default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: WaddleHomeServerInputError, into buf: inout [UInt8]) {
+        switch value {
+
+
+
+
+
+        case .Empty:
+            writeInt(&buf, Int32(1))
+
+
+        case .Invalid:
+            writeInt(&buf, Int32(2))
+
+
+        case .InsecureScheme:
+            writeInt(&buf, Int32(3))
+
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeWaddleHomeServerInputError_lift(_ buf: RustBuffer) throws -> WaddleHomeServerInputError {
+    return try FfiConverterTypeWaddleHomeServerInputError.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeWaddleHomeServerInputError_lower(_ value: WaddleHomeServerInputError) -> RustBuffer {
+    return FfiConverterTypeWaddleHomeServerInputError.lower(value)
+}
+
+// Note that we don't yet support `indirect` for enums.
+// See https://github.com/mozilla/uniffi-rs/issues/396 for further discussion.
+/**
+ * Which document named the server.
+ */
+
+public enum WaddleHomeServerSource: Equatable, Hashable {
+
+    /**
+     * `/.well-known/host-meta.json`.
+     */
+    case hostMetaJson
+    /**
+     * `/.well-known/host-meta` (XRD).
+     */
+    case hostMetaXrd
+    /**
+     * No usable host-meta: the typed domain itself.
+     */
+    case domain
+
+
+
+
+
+}
+
+#if compiler(>=6)
+extension WaddleHomeServerSource: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeWaddleHomeServerSource: FfiConverterRustBuffer {
+    typealias SwiftType = WaddleHomeServerSource
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> WaddleHomeServerSource {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+
+        case 1: return .hostMetaJson
+
+        case 2: return .hostMetaXrd
+
+        case 3: return .domain
+
+        default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: WaddleHomeServerSource, into buf: inout [UInt8]) {
+        switch value {
+
+
+        case .hostMetaJson:
+            writeInt(&buf, Int32(1))
+
+
+        case .hostMetaXrd:
+            writeInt(&buf, Int32(2))
+
+
+        case .domain:
+            writeInt(&buf, Int32(3))
+
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeWaddleHomeServerSource_lift(_ buf: RustBuffer) throws -> WaddleHomeServerSource {
+    return try FfiConverterTypeWaddleHomeServerSource.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeWaddleHomeServerSource_lower(_ value: WaddleHomeServerSource) -> RustBuffer {
+    return FfiConverterTypeWaddleHomeServerSource.lower(value)
+}
+
+
 // Note that we don't yet support `indirect` for enums.
 // See https://github.com/mozilla/uniffi-rs/issues/396 for further discussion.
 /**
@@ -23626,7 +24076,22 @@ private let initializationResult: InitializationResult = {
     if (uniffi_waddle_xmpp_client_ffi_checksum_method_waddleclient_set_story_reactions() != 4359) {
         return InitializationResult.apiChecksumMismatch
     }
+    if (uniffi_waddle_xmpp_client_ffi_checksum_method_waddlehomeserverlookup_domain() != 47527) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_waddle_xmpp_client_ffi_checksum_method_waddlehomeserverlookup_host_meta_json_url() != 38821) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_waddle_xmpp_client_ffi_checksum_method_waddlehomeserverlookup_host_meta_xrd_url() != 32377) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_waddle_xmpp_client_ffi_checksum_method_waddlehomeserverlookup_resolve() != 24225) {
+        return InitializationResult.apiChecksumMismatch
+    }
     if (uniffi_waddle_xmpp_client_ffi_checksum_constructor_waddleclient_new() != 16174) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_waddle_xmpp_client_ffi_checksum_constructor_waddlehomeserverlookup_new() != 35339) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_waddle_xmpp_client_ffi_checksum_method_waddleeventlistener_on_event() != 13709) {

@@ -665,17 +665,26 @@ final class AppState {
 
     // MARK: - Server
 
+    /// Signs in to another domain: a typed domain, address or server URL is
+    /// resolved through XEP-0156 discovery.
     func changeServer(to input: String) async {
-        guard let next = ServerSettings.normalized(from: input) else {
-            errorMessage = AuthClientError.invalidServerURL.localizedDescription
+        // Only the sign-in screen picks a server; a live account keeps its own.
+        guard session == nil else { return }
+        let next: URL
+        do {
+            next = try await HomeServerDiscovery.resolve(input)
+        } catch {
+            errorMessage = error.localizedDescription
             return
         }
-        // Only the sign-in screen picks a server; a live account keeps its own.
-        guard session == nil, next != server else { return }
+        ServerSettings.save(next)
+        guard next != server else {
+            await loadProviders()
+            return
+        }
         fenceSessionRestore()
         cancelSignIn()
         setServer(next)
-        ServerSettings.save(next)
         phase = .signedOut
         await loadProviders()
     }
@@ -692,7 +701,22 @@ final class AppState {
         if providersServer != server { await loadProviders() }
     }
 
+    /// Before any server is saved, the default domain is resolved to its
+    /// server and saved, so credentials and push wakes find it by the same
+    /// URL afterwards. A failure leaves the domain's own origin in place for
+    /// a later retry.
+    private func resolveDefaultServerIfNeeded() async {
+        guard ServerSettings.stored == nil,
+              let resolved = try? await HomeServerDiscovery.resolve(ServerSettings.defaultDomain),
+              ServerSettings.stored == nil
+        else { return }
+        ServerSettings.save(resolved)
+        guard session == nil else { return }
+        setServer(resolved)
+    }
+
     private func loadProviders() async {
+        await resolveDefaultServerIfNeeded()
         isLoadingProviders = true
         defer { isLoadingProviders = false }
         let server = server

@@ -34,11 +34,12 @@ android {
         versionName = (project.findProperty("versionName") as String?) ?: "0.1.0-dev"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 
-        // REST auth + session base URL; override per build with
-        // `-PwaddleServerUrl=https://…`.
-        val serverUrl = (project.findProperty("waddleServerUrl") as String?)
-            ?: "https://xmpp.waddle.social"
-        buildConfigField("String", "WADDLE_SERVER_URL", "\"$serverUrl\"")
+        // Default XMPP domain, resolved to its server through XEP-0156
+        // host-meta at sign-in; override per build with
+        // `-PwaddleServerDomain=example.com`.
+        val serverDomain = (project.findProperty("waddleServerDomain") as String?)
+            ?: "waddle.social"
+        buildConfigField("String", "WADDLE_SERVER_DOMAIN", "\"$serverDomain\"")
         // GIF search is served by the web client, independently of XMPP/auth.
         val gifProxyUrl = (project.findProperty("waddleGifProxyUrl") as String?)
             ?: "https://waddle.chat"

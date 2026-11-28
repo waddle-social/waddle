@@ -42,7 +42,7 @@ class AccountsGraphTest {
     private val graph = AppGraph(
         context = ApplicationProvider.getApplicationContext(),
         clientFactory = FakeClientFactory(),
-        defaultServerUrl = "https://a.example",
+        defaultServerDomain = "a.example",
         legacySessionStore = InMemoryPreferencesDataStore(),
         accountStores = stores,
         accountRegistryStore = InMemoryPreferencesDataStore(),

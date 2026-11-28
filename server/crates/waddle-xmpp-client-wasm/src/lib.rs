@@ -97,6 +97,7 @@ mod encrypted;
 mod events;
 mod extension_routes;
 mod helpers;
+mod home_server;
 mod options;
 mod rejection;
 mod state;
@@ -177,6 +178,7 @@ pub(crate) use rejection::JsMessageRejection;
 pub(crate) use state::*;
 
 pub use client_services::WaddleAccountServices;
+pub use home_server::{WaddleDiscoveredHomeServer, WaddleHomeServerLookup};
 pub use state::{WaddleClient, WaddleConfig};
 pub use types::*;
 
