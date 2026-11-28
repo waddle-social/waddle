@@ -11,6 +11,8 @@ public struct Occupant: Hashable, Sendable, Identifiable {
     public let role: RoomRole
     public let realJID: BareJID?
     public let hats: [Hat]
+    /// The display name the room stamped on the presence (XEP-0172).
+    public let displayName: String?
 
     public init(
         nick: String,
@@ -19,7 +21,8 @@ public struct Occupant: Hashable, Sendable, Identifiable {
         affiliation: RoomAffiliation,
         role: RoomRole,
         realJID: BareJID?,
-        hats: [Hat]
+        hats: [Hat],
+        displayName: String? = nil
     ) {
         self.nick = nick
         self.availability = availability
@@ -28,7 +31,13 @@ public struct Occupant: Hashable, Sendable, Identifiable {
         self.role = role
         self.realJID = realJID
         self.hats = hats
+        self.displayName = DisplayNames.clean(displayName)
     }
+
+    /// How the occupant is shown: its display name, else its nick. The
+    /// nick is the room's address for it, not a name to show when the
+    /// room said one.
+    public var name: String { displayName ?? nick }
 
     /// Extension bots wear the server-assigned bot hat; they refuse DMs.
     public var isBot: Bool {
@@ -198,7 +207,8 @@ public final class PresenceStore {
                 affiliation: presence.occupant?.affiliation ?? .none,
                 role: presence.occupant?.role ?? .participant,
                 realJID: presence.occupant?.realJID?.bare,
-                hats: presence.hats
+                hats: presence.hats,
+                displayName: presence.displayName
             )
             if occupants[room]?[nick] != occupant {
                 occupants[room, default: [:]][nick] = occupant

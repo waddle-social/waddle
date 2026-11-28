@@ -31,7 +31,8 @@ enum QuickSwitcherRanking {
         directs: [DirectConversation],
         spaces: [Space],
         unread: [ConversationID: Int],
-        mentions: Set<ConversationID>
+        mentions: Set<ConversationID>,
+        name: (BareJID) -> String = DisplayNames.fallback
     ) -> [QuickSwitcherEntry] {
         let spaceNames = Dictionary(spaces.map { ($0.id, $0.name) }, uniquingKeysWith: { first, _ in first })
         let showsSpace = spaces.count > 1
@@ -58,7 +59,7 @@ enum QuickSwitcherRanking {
         let directEntries = directs.map { direct in
             QuickSwitcherEntry(
                 conversation: direct.conversation,
-                title: direct.displayName,
+                title: name(direct.peer),
                 subtitle: direct.peer.description,
                 kind: .direct,
                 unread: unread[direct.conversation] ?? 0,

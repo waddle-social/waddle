@@ -96,10 +96,10 @@ schema.#Project & {
 			}
 			provider: github: permissions: {
 				"id-token":      "write"
-				packages:        "none"
+				packages:        "write"
 				"pull-requests": "none"
 			}
-			"tasks": [tasks.nativeTelemetryContract, tasks.deploy]
+			"tasks": [tasks.nativeTelemetryContract, tasks.deploy, tasks.publishDist]
 		}
 		queueChecks: {
 			when: manual: true
@@ -278,6 +278,26 @@ schema.#Project & {
 			]
 		}
 
+		// Publishes the build waddle.chat just deployed as the OCI artifact
+		// ghcr.io/waddle-social/waddle/chat-dist (sha-<short sha> and main), so
+		// other deployments of the client, such as rawkode.chat, deploy this
+		// exact build without building Waddle. It runs after deploy so that a
+		// failed publish never holds back waddle.chat and only deployed builds
+		// are published. Layout: scripts/publish-dist.sh.
+		publishDist: schema.#Task & {
+			ci: github: permissions: packages: "write"
+			// Runs in the live checkout: it reads the build that deploy also
+			// uses, and oras keeps its registry login under the host HOME.
+			hermetic: false
+			command:  "bash"
+			args: ["scripts/publish-dist.sh"]
+			env: {
+				CI_GITHUB_TOKEN: schema.#EnvPassthrough & {name: "GITHUB_TOKEN"}
+				CI_GITHUB_ACTOR: schema.#EnvPassthrough & {name: "GITHUB_ACTOR"}
+			}
+			dependsOn: [deploy]
+		}
+
 		preview: schema.#Task & {
 			command: "bun"
 			args: ["x", "wrangler", "versions", "upload"]
@@ -290,9 +310,13 @@ schema.#Project & {
 			]
 		}
 
+		// The Faro collector is waddle.chat's runtime config, not part of the
+		// published build (wrangler.jsonc vars land in dist/server/wrangler.json,
+		// which other deployments such as rawkode.chat reuse), so it is passed
+		// here. Unset values deploy telemetry off.
 		deploy: schema.#Task & {
-			command: "bun"
-			args: ["x", "wrangler", "deploy"]
+			command: "bash"
+			args: ["-c", "bun x wrangler deploy --var \"FARO_URL:${FARO_URL:-}\" --var \"FARO_APP_NAME:${FARO_APP_NAME:-}\" --var \"FARO_ENVIRONMENT:${FARO_ENVIRONMENT:-}\""]
 			dependsOn: [stripSourcemaps]
 			inputs: [
 				schema.#ModuleFiles & {paths: ["env.cue"]},

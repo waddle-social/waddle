@@ -95,6 +95,8 @@ function harness(initialPath = "/r/general", discoveredTopology = topology, supp
     addOccupantPresenceHandler: () => noop,
     addOwnProfilePublishedHandler: () => noop,
     addOwnOccupantNickHandler: () => noop,
+    addDisplayNameHandler: () => noop,
+    displayName: () => undefined,
     fetchUserAvatar: async () => null,
     forgetUserAvatar: noop,
     setMemberJidHandler: noop,

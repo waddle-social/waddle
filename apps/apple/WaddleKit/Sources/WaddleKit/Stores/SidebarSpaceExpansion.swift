@@ -17,13 +17,13 @@ public final class SidebarSpaceExpansion {
         collapsed = defaults.dictionary(forKey: Self.key) as? [String: [String]] ?? [:]
     }
 
-    public func isExpanded(_ group: SidebarRoomGroups.Group.ID, for account: BareJID) -> Bool {
-        collapsed[account.description]?.contains(key(for: group)) != true
+    public func isExpanded(_ group: SidebarRoomGroups.Group.ID, for account: AccountKey) -> Bool {
+        collapsed[account.rawValue]?.contains(key(for: group)) != true
     }
 
-    public func setExpanded(_ expanded: Bool, group: SidebarRoomGroups.Group.ID, for account: BareJID) {
+    public func setExpanded(_ expanded: Bool, group: SidebarRoomGroups.Group.ID, for account: AccountKey) {
         guard isExpanded(group, for: account) != expanded else { return }
-        let accountKey = account.description
+        let accountKey = account.rawValue
         var groups = Set(collapsed[accountKey] ?? [])
         if expanded {
             groups.remove(key(for: group))

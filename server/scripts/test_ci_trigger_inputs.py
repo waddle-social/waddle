@@ -126,9 +126,9 @@ def cue_task_inputs(path, task):
 
 def workflow_paths(path):
     text = (ROOT / path).read_text()
-    match = re.search(r"^    paths:\n((?:      - .*\n)+)", text, re.M)
+    match = re.search(r"^    paths:\n((?:    (?:  )?- .*\n)+)", text, re.M)
     assert match, path
-    return [line[8:].strip() for line in match.group(1).splitlines()]
+    return [line.split("- ", 1)[1].strip().strip("'\"") for line in match.group(1).splitlines()]
 
 
 # (cue file, how to read the list, frame the list is read in, replaced globs)
@@ -195,6 +195,21 @@ class QueueScopeTest(unittest.TestCase):
         files = covered(entries, FILES)
         self.assertTrue(files)
         self.assertEqual([], sorted(files - covered(scopes["waddle-server-queuechecks"], FILES)))
+
+
+class OperatorRolloutPathsTest(unittest.TestCase):
+    def test_every_path_the_gate_waits_on_triggers_an_operator_publish(self):
+        # publishWaddleNextServerImage waits for an operator artifact that
+        # contains the last change to these paths; a path that does not start
+        # the operator's default pipeline would make it wait forever.
+        paths = cue_list("server/env.cue", r"let _operatorRolloutPaths =")
+        self.assertTrue(paths)
+        triggers = covered(workflow_paths(".github/workflows/waddle-operator-default.yml"), FILES)
+        for path in paths:
+            with self.subTest(path=path):
+                files = covered([path], FILES)
+                self.assertTrue(files, "the path matches no tracked file")
+                self.assertEqual([], sorted(files - triggers), "files that do not trigger the operator publish")
 
 
 class CargoConfigTest(unittest.TestCase):

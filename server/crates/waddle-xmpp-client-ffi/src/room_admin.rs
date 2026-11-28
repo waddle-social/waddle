@@ -356,9 +356,11 @@ impl WaddleClient {
         let result = send_iq_with_timeout(&handle, iq)
             .await
             .map_err(|e| client_error_to_waddle(&e))?;
-        Ok(parse_user_search_result(&result)
-            .map(|results| user_search_entries_from_items(results.items))
-            .unwrap_or_default())
+        let Some(results) = parse_user_search_result(&result) else {
+            return Ok(Vec::new());
+        };
+        self.display_names().observe_user_search(&results);
+        Ok(user_search_entries_from_items(results.items))
     }
 
     /// XEP-0045 §10.2: fetch the owner configuration form and project

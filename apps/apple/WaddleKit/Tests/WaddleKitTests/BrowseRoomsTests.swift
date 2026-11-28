@@ -89,17 +89,42 @@ struct BrowseRoomsTests {
         #expect(whenLiveRoomIsOpen.first(where: { $0.id == remote.roomJID })?.metadata == "Room on muc.other.test · 1 mention")
     }
 
-    @Test func aLiveHuddleInAnOccupiedRoomOffersToJoinTheCall() {
+    @Test func aLiveHuddleInAnOccupiedRoomOffersToJoinAfterFindingItsMixer() async {
         let general = room("General", autojoin: false)
         let session = session(with: [general])
         session.status.connection = .online
         markJoined(general, session: session)
-        advertiseCall(in: general, nick: "Jo", video: true, session: session)
+        let realJID = JID(parsing: "jo@waddle.test/desktop")!
+        advertiseCall(in: general, nick: "Jo", video: true, session: session, realJID: realJID)
+        session.names.record("Jo Lind", for: realJID.bare)
+        #expect(BrowseRooms(session: session).rows.first?.action == .open)
+        await session.discoverGroupCallService(in: general.roomJID)
 
         let row = BrowseRooms(session: session).rows.first
         #expect(row?.action == .joinCall)
         #expect(row?.action.title == "Join")
         #expect(row?.action.accessibilityLabel(roomName: general.name) == "Join the huddle in General")
+        #expect(row?.people.first?.name == "Jo Lind")
+        let live = LiveCalls.list(LiveCalls.rooms(in: session, title: { _ in general.name }), state: session.calls.state)
+        #expect(live.first?.action == .join)
+        #expect(live.first?.people.first?.name == "Jo Lind")
+    }
+
+    @Test func aRoomWithoutAMixerOffersOpenAndHasNoHuddle() async {
+        let general = room("General")
+        let port = FakePort()
+        port.groupCallMixers[general.roomJID] = .some(nil)
+        let session = session(with: [general], port: port)
+        session.status.connection = .online
+        markJoined(general, session: session)
+        advertiseCall(in: general, nick: "Jo", session: session)
+        await session.discoverGroupCallService(in: general.roomJID)
+
+        let page = BrowseRooms(session: session)
+        #expect(page.rows.first?.action == .open)
+        #expect(page.liveCount == 0)
+        #expect(page.rows.first?.metadata == "Room · quiet")
+        #expect(LiveCalls.rooms(in: session, title: { $0.description }).isEmpty)
     }
 
     @Test func aLiveHuddleOffersOpenWhenWeHaveNotEnteredItsRoomOrAreOffline() {
@@ -164,9 +189,9 @@ struct BrowseRoomsTests {
         #expect(session.unread.count(for: general.conversation) == 0)
     }
 
-    private func session(with rooms: [Channel]) -> SessionCoordinator {
+    private func session(with rooms: [Channel], port: FakePort = FakePort()) -> SessionCoordinator {
         let account = AccountIdentity(jid: BareJID(parsing: "ana@waddle.test")!, nick: "Ana")
-        let session = SessionCoordinator(account: account, port: FakePort())
+        let session = SessionCoordinator(account: account, port: port)
         let standalone = Space(
             id: "standalone", serviceJID: BareJID(parsing: "rooms.waddle.test"), name: "Rooms", summary: nil
         )
@@ -196,10 +221,13 @@ struct BrowseRoomsTests {
             ))
     }
 
-    private func advertiseCall(in channel: Channel, nick: String, video: Bool = false, session: SessionCoordinator) {
+    private func advertiseCall(
+        in channel: Channel, nick: String, video: Bool = false, session: SessionCoordinator, realJID: JID? = nil
+    ) {
         session.calls.groupPresence.apply(
             WirePresence(
                 from: channel.roomJID.with(resource: nick)!, kind: .available,
+                occupant: realJID.map { .init(affiliation: .member, role: .participant, realJID: $0, statusCodes: []) },
                 groupCall: GroupCallMarker(isPreparing: false, media: CallMedia(audio: true, video: video))
             ))
     }

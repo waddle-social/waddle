@@ -12,6 +12,26 @@ extension SessionCoordinator {
     func canRequestGroupCall(in room: BareJID) -> Bool {
         connection == .online && !isStopped && !calls.state.isLive
             && !isFenced(room) && !directory.hasLeft(room)
+            && !calls.roomsWithoutCallService.contains(room)
+    }
+
+    /// A live list can offer Join once the room's own mixer is known.
+    func canRequestLiveRoomCall(in room: BareJID) -> Bool {
+        canRequestGroupCall(in: room) && calls.groupPresence.hasCall(in: room) && calls.hasGroupCallService(in: room)
+    }
+
+    func canJoinLiveRoomCall(in room: BareJID) -> Bool {
+        canRequestLiveRoomCall(in: room) && presence.joinedRooms.contains(room)
+    }
+
+    func updateRoomCallPresence(_ presence: WirePresence) {
+        calls.handleGroupPresence(presence)
+        let room = presence.from.bare
+        guard connection == .online, presence.kind == .available,
+            presence.occupant != nil || directory.isRoom(room),
+            presence.groupCall?.media != nil, calls.groupPresence.hasCall(in: room)
+        else { return }
+        calls.prefetchGroupCallMixer(for: room)
     }
 
     func stopCalls() async {
@@ -47,10 +67,19 @@ extension SessionCoordinator {
 
 public extension SessionCoordinator {
     /// A room's call is joined by announcing it in the room, so only an
-    /// occupant can: the room has let us in, we are online, and the one call
-    /// slot is free.
+    /// occupant can: the room has let us in, we are online, the one call
+    /// slot is free, and the room's own server has not said it has no call
+    /// service.
     func canJoinGroupCall(in room: BareJID) -> Bool {
         canRequestGroupCall(in: room) && presence.joinedRooms.contains(room)
+    }
+
+    /// Asks `room`'s own server for its call service, so a room without one
+    /// stops offering a call. Asked once per session; failures are retried
+    /// on the next ask.
+    func discoverGroupCallService(in room: BareJID) async {
+        guard connection == .online, !isStopped else { return }
+        _ = try? await calls.groupCallMixer(for: room)
     }
 
     /// Starts `room`'s call, or joins the one in progress, under the nick
@@ -67,12 +96,18 @@ public extension SessionCoordinator {
     @discardableResult
     func joinLiveRoomCall(in room: BareJID, waitingForOccupancy: Bool = false) async -> LiveRoomCallJoinResult {
         guard canRequestGroupCall(in: room), calls.groupPresence.hasCall(in: room) else { return .unavailable }
+        let epoch = connectionEpoch
         // Sidebar activation also opens the conversation. Its room entry may
         // still be in flight when a live marker arrives ahead of self-presence.
         if waitingForOccupancy, !presence.joinedRooms.contains(room) {
             guard await presence.waitForRoomJoin(room) else { return .unavailable }
         }
-        guard calls.groupPresence.hasCall(in: room), canJoinGroupCall(in: room) else { return .unavailable }
+        guard epoch == connectionEpoch, canJoinGroupCall(in: room), calls.groupPresence.hasCall(in: room) else {
+            return .unavailable
+        }
+        await discoverGroupCallService(in: room)
+        // Discovery can suspend while the last participant leaves the call.
+        guard epoch == connectionEpoch, !Task.isCancelled, canJoinLiveRoomCall(in: room) else { return .unavailable }
         return await joinGroupCall(in: room, video: false) ? .joined : .failed
     }
 }

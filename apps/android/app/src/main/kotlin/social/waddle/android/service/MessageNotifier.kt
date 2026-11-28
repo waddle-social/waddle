@@ -70,12 +70,17 @@ class MessageNotifier(
         { _, _ -> WaddleNotifyMode.ALWAYS },
     /** Persists the ids push posted, so another process still dedupes them. */
     pushedItems: PushedItemsStore,
+    /** Sender names and own-echo lookups (see [NotificationPolicy]). */
+    private val senders: NotificationSenders = NotificationSenders(),
+    /** A room conversation's title (its name, else its localpart). */
+    private val roomTitleOf: (roomJid: String) -> String = ::localpartOf,
 ) : PushSummarySink {
     private val policy = NotificationPolicy(
         userPrefs = userPrefs,
         currentSession = currentSession,
         isAppVisible = isAppVisible,
         notifyModeFor = notifyModeFor,
+        senders = senders,
     )
 
     private val historyLock = Any()
@@ -275,7 +280,7 @@ class MessageNotifier(
         if (!announced.claimLive(message, currentSession.value?.jid)) return
         val decision = policy.decide(message) ?: return
 
-        val person = Person.Builder().setName(decision.sender).setKey(decision.sender).build()
+        val person = Person.Builder().setName(decision.sender).setKey(decision.senderKey).build()
         val entry = NotificationCompat.MessagingStyle.Message(
             decision.body,
             timestampMillis(message.timestamp),
@@ -413,7 +418,7 @@ class MessageNotifier(
         val style = NotificationCompat.MessagingStyle(selfPerson())
             .setGroupConversation(isGroupchat)
         if (isGroupchat) {
-            style.setConversationTitle(localpartOf(conversationJid))
+            style.setConversationTitle(roomTitleOf(conversationJid))
         }
         messages.forEach(style::addMessage)
 
@@ -448,7 +453,7 @@ class MessageNotifier(
 
     private fun selfPerson(): Person = Person.Builder()
         .setName(
-            currentSession.value?.username
+            currentSession.value?.let { session -> senders.names().nameOf(session.jid) ?: session.username }
                 ?: context.getString(R.string.notification_self_fallback),
         )
         .setKey(SELF_PERSON_KEY)

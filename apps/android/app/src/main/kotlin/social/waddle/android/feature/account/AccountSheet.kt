@@ -27,7 +27,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -40,7 +39,6 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import kotlinx.coroutines.launch
 import social.waddle.android.AccountTile
 import social.waddle.android.LocalAppGraph
 import social.waddle.android.R
@@ -57,7 +55,6 @@ import social.waddle.android.theme.Waddle
 fun AccountSheet(onDismiss: () -> Unit) {
     val graph = LocalAppGraph.current
     val tiles by graph.accountTiles.collectAsStateWithLifecycle()
-    val scope = rememberCoroutineScope()
     var confirmSignOut by remember { mutableStateOf<AccountTile?>(null) }
     ModalBottomSheet(onDismissRequest = onDismiss, containerColor = Waddle.colors.surface) {
         Column(
@@ -76,7 +73,7 @@ fun AccountSheet(onDismiss: () -> Unit) {
                 AccountRow(
                     tile = tile,
                     onSelect = {
-                        scope.launch { graph.selectAccount(tile.key) }
+                        graph.requestSelectAccount(tile.key)
                         onDismiss()
                     },
                     onSignOut = { confirmSignOut = tile },
@@ -100,7 +97,7 @@ fun AccountSheet(onDismiss: () -> Unit) {
                     onClick = {
                         confirmSignOut = null
                         onDismiss()
-                        scope.launch { graph.signOut(tile.key) }
+                        graph.requestSignOut(tile.key)
                     },
                 ) { Text(stringResource(R.string.accounts_sign_out), color = Waddle.colors.dangerText) }
             },

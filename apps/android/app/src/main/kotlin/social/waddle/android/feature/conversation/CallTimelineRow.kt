@@ -24,8 +24,8 @@ import androidx.compose.ui.unit.dp
 import social.waddle.android.R
 import social.waddle.android.client.store.TimelineItem
 import social.waddle.android.feature.call.formatCallDuration
+import social.waddle.android.jid.LocalDisplayNames
 import social.waddle.android.jid.bareJidOf
-import social.waddle.android.jid.localpartOf
 import social.waddle.android.theme.Waddle
 import social.waddle.android.ui.huddle.AvatarSize
 import java.time.Duration
@@ -47,7 +47,7 @@ internal fun CallTimelineRow(item: TimelineItem, sentAt: Instant) {
     val (icon, text) = when {
         anchor != null -> {
             val video = "video" in anchor.media
-            val initiator = localpartOf(bareJidOf(anchor.initiator))
+            val initiator = LocalDisplayNames.current.labelOf(bareJidOf(anchor.initiator))
             val label = stringResource(
                 if (video) R.string.call_row_video_started else R.string.call_row_started,
                 initiator,

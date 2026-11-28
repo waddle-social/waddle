@@ -22,11 +22,14 @@ enum FFIOutbound {
         )
     }
 
+    /// The card never carries `fn` or `photo`: the sign-in provider owns
+    /// the name and picture, and the server keeps its own when they are
+    /// left out (it refuses a card that changes them).
     static func vcard(_ details: ProfileDetails) -> WaddleVCard4 {
         WaddleVCard4(
-            fullName: details.fullName.nilIfEmpty, nickname: details.nickname.nilIfEmpty,
+            fullName: nil, nickname: details.nickname.nilIfEmpty,
             pronouns: details.pronouns.nilIfEmpty, note: details.bio.nilIfEmpty,
-            url: details.link.nilIfEmpty, photoUri: details.photoURI
+            url: details.link.nilIfEmpty, photoUri: nil
         )
     }
 
@@ -54,7 +57,9 @@ enum FFIOutbound {
 
     static func mentionDirectory(_ directory: MentionDirectory) -> WaddleMentionDirectory {
         WaddleMentionDirectory(
-            targets: directory.targets.map { WaddleMentionTarget(label: $0.label, jid: $0.jid.description) },
+            targets: directory.targets.map {
+                WaddleMentionTarget(label: $0.label, jid: $0.jid.description, displayName: $0.displayName)
+            },
             broadcasts: directory.broadcasts
         )
     }

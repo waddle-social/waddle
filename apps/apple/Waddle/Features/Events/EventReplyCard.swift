@@ -100,7 +100,7 @@ struct EventReplyCard: View {
 
     private func names(_ attendees: [EventAttendee]) -> String {
         attendees
-            .map { $0.jid == session.account.jid ? "You" : CommunityCopy.name(of: $0.jid) }
+            .map { $0.jid == session.account.jid ? "You" : CommunityCopy.name(of: $0.jid, names: session.names) }
             .formatted(.list(type: .and).locale(locale))
     }
 

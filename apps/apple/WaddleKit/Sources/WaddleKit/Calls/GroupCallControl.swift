@@ -4,7 +4,7 @@
         let room: BareJID
         let waiter: GroupCallWaiter<CallJoin>
     }
-    let mixer: BareJID?
+    var mixerLookups: [BareJID: Task<BareJID?, Error>] = [:]
     let echoTimeout: Duration
     let peersTimeout: Duration
     let acceptTimeout: Duration
@@ -18,8 +18,7 @@
     private var abandonedOrder: [String] = []
     var presenceTail: Task<Void, Never>?
 
-    init(mixer: BareJID?, echoTimeout: Duration, peersTimeout: Duration, acceptTimeout: Duration) {
-        self.mixer = mixer
+    init(echoTimeout: Duration, peersTimeout: Duration, acceptTimeout: Duration) {
         self.echoTimeout = echoTimeout
         self.peersTimeout = peersTimeout
         self.acceptTimeout = acceptTimeout
@@ -30,6 +29,8 @@
         accepts.removeAll()
         abandonedAccepts.removeAll()
         abandonedOrder.removeAll()
+        for lookup in mixerLookups.values { lookup.cancel() }
+        mixerLookups.removeAll()
         for accept in pending { accept.waiter.cancel() }
         // Keep the tail: an already-written presence can still be in flight.
     }

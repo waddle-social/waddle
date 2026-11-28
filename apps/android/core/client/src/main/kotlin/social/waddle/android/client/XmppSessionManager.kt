@@ -44,6 +44,7 @@ import social.waddle.android.client.store.MentionStore
 import social.waddle.android.client.store.PeopleDirectorySnapshot
 import social.waddle.android.client.store.SessionStores
 import social.waddle.android.client.store.peopleDirectoryFlow
+import social.waddle.client.ffi.WaddleAccountServices
 import social.waddle.client.ffi.WaddleAdminUsersPage
 import social.waddle.client.ffi.WaddleAvatar
 import social.waddle.client.ffi.WaddleChatState
@@ -120,6 +121,12 @@ class XmppSessionManager(
     val occupantJidStore = stores.occupantJidStore
     val extensionCommandStore = stores.extensionCommandStore
 
+    /**
+     * Display names learned this session, by bare JID (#2917): label
+     * people with [DisplayNames.labelOf], identify them by JID.
+     */
+    val displayNames: StateFlow<DisplayNames> = stores.displayNameStore.names
+
     /** Unread mentions per conversation, live-only (see [MentionStore]). */
     val mentionStore: MentionStore = stores.unreadStore.mentions
 
@@ -171,6 +178,7 @@ class XmppSessionManager(
         roomBots = roomMembersStore.rooms,
         huddleNicks = callStore.mucCallPresence.participants,
         sampleMillis = PEOPLE_DIRECTORY_SAMPLE_MILLIS,
+        names = displayNames,
     )
         .flowOn(dispatcher)
         .stateIn(
@@ -207,6 +215,15 @@ class XmppSessionManager(
     private val verbs = ConversationVerbs(activeSession, stores, sessionPrefs, router::ingestArchivedPage)
 
     private val roomAdmin = RoomAdminVerbs(activeSession, stores)
+
+    private val remoteRooms = RemoteRoomVerbs(
+        activeSession,
+        stores,
+        sessionPrefs,
+        events = router.events,
+        ensureJoined = verbs::ensureJoined,
+        refreshTopology = { lease -> roomAdmin.refreshTopology(lease) },
+    )
 
     private val stickers = StickerVerbs(activeSession, stores)
     private val profile = ProfileVerbs(activeSession, stores)
@@ -258,6 +275,21 @@ class XmppSessionManager(
 
     /** Persisted push delivery state (any account; check [PushState.owner]). */
     val pushState: Flow<PushState?> = sessionPrefs.push.state
+
+    /**
+     * The services the account's own domain lists (push, community, call
+     * mixer, …), discovered once per session; `null` while offline or when
+     * the lookup failed.
+     */
+    suspend fun accountServices(): WaddleAccountServices? = activeSession.fetch { it.accountServices() }
+
+    /**
+     * The group-call mixer of [roomJid]'s own deployment, or `null` when it
+     * advertises none (or the lookup failed): the room's call UI is hidden
+     * then. Never the account's mixer for a room on another server.
+     */
+    suspend fun roomCallService(roomJid: String): String? =
+        activeSession.fetch { it.roomCallService(roomJid).orEmpty() }?.ifEmpty { null }
 
     /** Community calendar operations use the same account fence as all XMPP verbs. */
     suspend fun fetchCommunityEvents(communityJid: String): List<WaddleEvent>? =
@@ -454,6 +486,16 @@ class XmppSessionManager(
      * huddle presence (see [ConversationVerbs.ensureJoined]).
      */
     suspend fun ensureRoomJoined(roomJid: String, nick: String): VerbResult = verbs.ensureJoined(roomJid, nick)
+
+    /** Whether this account's server lets it into rooms on other servers (`urn:waddle:s2s:0`). */
+    suspend fun supportsRemoteRooms(): Boolean = remoteRooms.supportsRemoteRooms()
+
+    /**
+     * Join a room on another server (XEP-0045 over federation), wait for
+     * its answer, and keep it as an autojoin XEP-0402 bookmark so it is
+     * rejoined on reconnect and listed with the account's rooms.
+     */
+    suspend fun joinRemoteRoom(roomJid: String, nick: String): RemoteRoomJoinResult = remoteRooms.join(roomJid, nick)
 
     /** Fetch a MAM page for a room and fan it into [timelineStore]. */
     suspend fun fetchRoomHistory(roomJid: String, maxMessages: UInt, beforeId: String?): WaddleMamPage? =
@@ -661,11 +703,12 @@ class XmppSessionManager(
     suspend fun searchUsers(query: String): List<WaddleUserSearchEntry>? = roomAdmin.searchUsers(query)
 
     /**
-     * XEP-0055 search behind a room's `@` mention popover; hits become
-     * resolvable typed `@username` mentions in [roomJid] sends.
+     * XEP-0055 search behind a conversation's `@` mention popover (a room
+     * or a 1:1 DM); hits become resolvable typed `@username` /
+     * `@Display Name` mentions in [conversationJid] sends.
      */
-    suspend fun searchRoomMentionUsers(roomJid: String, query: String): List<WaddleUserSearchEntry>? =
-        roomAdmin.searchRoomMentionUsers(roomJid, query)
+    suspend fun searchMentionUsers(conversationJid: String, query: String): List<WaddleUserSearchEntry>? =
+        roomAdmin.searchMentionUsers(conversationJid, query)
 
     /** Best-effort community-owner probe gating the admin UI entry. */
     suspend fun isCommunityOwner(): Boolean = roomAdmin.isCommunityOwner()
@@ -693,15 +736,9 @@ class XmppSessionManager(
     /** Load the account's vCard4 + PEP status + avatar into [profileStore]. */
     suspend fun loadSelfProfile(): VerbResult = profile.loadSelfProfile()
 
-    /** XEP-0292: optimistic vCard4 publish with rollback on failure. */
+    /** XEP-0292: optimistic vCard4 publish with rollback on failure.
+     *  Never sends `fn`/`photo`: name and avatar are provider-owned. */
     suspend fun publishProfile(vcard: WaddleVCard4): VerbResult = profile.publishProfile(vcard)
-
-    /** XEP-0084 §3: publish the account's avatar (cached on success). */
-    suspend fun publishAvatar(data: ByteArray, mimeType: String, width: UInt, height: UInt): VerbResult =
-        profile.publishAvatar(data, mimeType, width, height)
-
-    /** XEP-0084 §4.3: publish the "no avatar" item and drop the local one. */
-    suspend fun disableAvatar(): VerbResult = profile.disableAvatar()
 
     /** XEP-0084 avatar fetch for any JID, honoring the §4.2 item-id cache. */
     suspend fun fetchAvatar(jid: String, knownId: String? = null): WaddleAvatar? =

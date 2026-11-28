@@ -27,6 +27,7 @@ final class BrowseRoomsSnapshotTests: XCTestCase {
             )
             session.calls.groupPresence.apply(presence)
         }
+        await session.discoverGroupCallService(in: SampleSession.general)
         for room in [SampleSession.general, SampleSession.designCritique] {
             _ = session.presence.apply(
                 WirePresence(

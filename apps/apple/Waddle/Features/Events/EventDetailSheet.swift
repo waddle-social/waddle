@@ -51,7 +51,7 @@ struct EventDetailSheet: View {
     private func content(_ event: CommunityEvent) -> some View {
         ScrollView {
             VStack(alignment: .leading, spacing: Theme.Spacing.l) {
-                EventFacts(event: event, occurrence: opened.occurrence)
+                EventFacts(event: event, occurrence: opened.occurrence, names: session.names)
                 if let details = opened.occurrence?.details ?? event.details {
                     Text(details)
                         .huddleText(Theme.Typography.message)
@@ -124,6 +124,7 @@ private struct EventFacts: View {
     @Environment(\.eventsCalendar) private var calendar
     let event: CommunityEvent
     let occurrence: EventOccurrence?
+    var names: DisplayNameStore?
 
     var body: some View {
         let copy = EventsCopy(calendar: calendar)
@@ -146,7 +147,7 @@ private struct EventFacts: View {
                     fact("mappin", location)
                 }
                 if let organizer = event.organizer {
-                    fact("person", "Organised by \(CommunityCopy.name(of: organizer))")
+                    fact("person", "Organised by \(CommunityCopy.name(of: organizer, names: names))")
                 }
             }
         }

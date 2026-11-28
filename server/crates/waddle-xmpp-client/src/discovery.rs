@@ -7,6 +7,7 @@ pub(crate) mod ids;
 mod iq;
 mod parsing;
 mod push_vapid;
+mod services;
 mod types;
 
 #[cfg(all(feature = "native", not(target_arch = "wasm32")))]
@@ -28,6 +29,13 @@ pub use iq::{
 pub use parsing::{
     parse_disco_info_result, parse_disco_items_result, parse_space_channels_result,
     parse_upload_slot, room_bots_from_disco_items, space_from_disco_item,
+};
+#[cfg(any(feature = "native", feature = "wasm"))]
+pub use services::{discover_component_services_with, discover_room_call_service_with};
+pub use services::{
+    is_call_service, is_community_service, is_muc_service, is_push_service, lists_room_service,
+    resolve_component_services, resolve_room_call_service, room_service_host, ListedService,
+    MUJI_NS, SOCIAL_FEED_NS,
 };
 pub use types::{
     DiscoDataField, DiscoDataForm, DiscoFeature, DiscoIdentity, DiscoInfoResult, DiscoItem,
@@ -80,6 +88,10 @@ pub const MUC_NS: &str = "http://jabber.org/protocol/muc";
 /// DM surface, not the channel list; topology discovery stamps
 /// [`DiscoveredChannel::is_group_dm`] from this feature.
 pub const WADDLE_GROUP_DM_FEATURE_NS: &str = "urn:waddle:group-dm:0";
+/// `urn:waddle:s2s:0` — the feature an account domain lists in its
+/// disco#info when the account can reach rooms on at least one other
+/// server (plain XEP-0045 over server-to-server federation).
+pub const WADDLE_S2S_FEATURE_NS: &str = "urn:waddle:s2s:0";
 /// Synthetic space id assigned to MUC rooms that are *not* bookmarked
 /// into any XEP-0503 space. Lets the UI place every joinable room
 /// under some space without requiring server-side bookmark

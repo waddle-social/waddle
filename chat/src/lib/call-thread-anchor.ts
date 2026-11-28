@@ -2,6 +2,8 @@ import { computed, type ComputedRef } from "vue";
 import { useStore } from "@nanostores/vue";
 import type { MessageThreadIndex } from "@/channels/threads";
 import type { TimelineMessage } from "@/lib/chat-ui";
+import type { AuthorRef } from "@/lib/avatars/author-jid";
+import { timelineAuthorLabel, type AuthorLabelSource } from "@/lib/display-names";
 import { $callState } from "@/lib/calls/call-store";
 import { isBusy } from "@/lib/calls/call-activity-dock";
 import { $dmCallActivities } from "@/lib/calls/dm-call-activity";
@@ -24,7 +26,7 @@ export interface CallAnchorCardState {
   ariaLabel: string;
 }
 
-export function callThreadAnchorLabel(message: Pick<TimelineMessage, "body" | "author" | "callThread">): string {
+export function callThreadAnchorLabel(message: Pick<TimelineMessage, "body" | "author" | "callThread"> & AuthorLabelSource & AuthorRef): string {
   switch (message.callThread?.outcome) {
     case "declined":
       return "Call declined";
@@ -41,7 +43,7 @@ export function callThreadAnchorLabel(message: Pick<TimelineMessage, "body" | "a
   if (message.callThread?.ended && message.callThread.duration) {
     return `Call ended · ${formatCallThreadDuration(message.callThread.duration)}`;
   }
-  return message.body || `${message.author} started a call`;
+  return message.body || `${timelineAuthorLabel(message)} started a call`;
 }
 
 export function callThreadAnchorThreadId(message: Pick<TimelineMessage, "threadId" | "callThread">): string | null {

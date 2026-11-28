@@ -107,6 +107,7 @@
     "infrastructure/waddle.cloud/*.cue",
     "infrastructure/waddle.cloud/dashboards/**",
     "infrastructure/waddle.cloud/env.cue",
+    "infrastructure/waddle.cloud/gitops/**",
     "infrastructure/waddle.cloud/rules/**",
     "infrastructure/waddle.cloud/scripts/validate-dashboards.sh"
   ],

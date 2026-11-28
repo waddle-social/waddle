@@ -4,7 +4,8 @@
 //!
 //! Waddle's divergence from vanilla XEP-0272 (sanctioned by its
 //! §"Relays and Mixers"): ONE Jingle session to the SFU mixer
-//! component `calls.<server-domain>` instead of a full mesh, with the
+//! component of the room's own deployment
+//! ([`WaddleClient::room_call_service`]) instead of a full mesh, with the
 //! custom `urn:waddle:transports:livekit:0` transport the server
 //! rewrites into LiveKit join credentials. The presence protocol
 //! (preparing → contents → bare-presence leave) stays XEP-conformant.
@@ -25,27 +26,19 @@ use waddle_xmpp_client::messaging::{
     SessionId, NS_CLIENT,
 };
 
-use crate::boundary_convert::jid_domain;
 use crate::error::client_error_to_waddle;
 use crate::messaging_verbs::send_iq_with_timeout;
 use crate::stanza::iq_set;
 use crate::{WaddleClient, WaddleError};
 
-/// Waddle SFU mixer component JID for the user's own server
-/// (wasm `calls_mixer_jid` parity).
-pub(crate) fn muji_mixer_jid(server_domain: &str) -> String {
-    format!("calls.{server_domain}")
-}
-
-/// Typed mixer target derived from the configured ACCOUNT JID: any
-/// resource is stripped BEFORE the domain split (a full JID would leak
-/// `domain/resource` into the mixer host), and a malformed result
-/// surfaces as [`WaddleError::InvalidJid`] instead of a panic.
-pub(crate) fn muji_mixer_target(account_jid: &str) -> Result<jid::Jid, WaddleError> {
-    let bare = account_jid.split('/').next().unwrap_or(account_jid);
-    muji_mixer_jid(jid_domain(bare))
-        .parse()
-        .map_err(|_| WaddleError::InvalidJid)
+/// The mixer a caller names for a room's call: a domain-only JID, as
+/// [`WaddleClient::room_call_service`] returns it.
+pub(crate) fn muji_mixer_target(mixer_jid: &str) -> Result<jid::Jid, WaddleError> {
+    let mixer: jid::BareJid = mixer_jid.parse().map_err(|_| WaddleError::InvalidJid)?;
+    if mixer.node().is_some() {
+        return Err(WaddleError::InvalidJid);
+    }
+    Ok(mixer.into())
 }
 
 /// `urn:waddle:in-call:0` presence flags carried ALONGSIDE `<muji/>`
@@ -133,7 +126,8 @@ pub(crate) fn muji_session_terminate_iq(
 #[uniffi::export(async_runtime = "tokio")]
 impl WaddleClient {
     /// XEP-0272 over Waddle's SFU: send the Muji-bearing Jingle
-    /// `session-initiate` to `calls.<own-domain>`. Resolves on the
+    /// `session-initiate` to `mixer_jid`, the room's call service from
+    /// [`Self::room_call_service`]. Resolves on the
     /// EMPTY IQ-result ack (XEP-0166 §6.3); the actual
     /// `session-accept` with the rewritten LiveKit transport arrives
     /// as a separate server-initiated IQ-set through
@@ -145,6 +139,7 @@ impl WaddleClient {
     pub async fn send_muji_session_initiate(
         &self,
         room_jid: String,
+        mixer_jid: String,
         initiator_full_jid: String,
         sid: String,
         video: bool,
@@ -154,7 +149,7 @@ impl WaddleClient {
             .map_err(|_| WaddleError::InvalidJid)?;
         let room = self.require_bare_jid(&room_jid)?;
         let sid = require_session_id(sid)?;
-        let mixer = muji_mixer_target(&self.config.jid)?;
+        let mixer = muji_mixer_target(&mixer_jid)?;
         let handle = self.clone_handle().await.ok_or(WaddleError::NotConnected)?;
         let iq = muji_session_initiate_iq(&mixer, &sid, &initiator, room.as_str(), video);
         send_iq_with_timeout(&handle, iq)
@@ -164,7 +159,8 @@ impl WaddleClient {
     }
 
     /// XEP-0272 leave, mixer half: `session-terminate` with
-    /// `<reason><success/></reason>` to `calls.<own-domain>`. The
+    /// `<reason><success/></reason>` to `mixer_jid`, the mixer the
+    /// session was initiated with. The
     /// server unregisters the participant and revokes every LiveKit
     /// token it minted for `(room, identity)`; the call is idempotent.
     /// Per XEP-0272 §Leaving, the bare MUC presence
@@ -173,11 +169,12 @@ impl WaddleClient {
     pub async fn send_muji_session_terminate(
         &self,
         room_jid: String,
+        mixer_jid: String,
         sid: String,
     ) -> Result<(), WaddleError> {
         let room = self.require_bare_jid(&room_jid)?;
         let sid = require_session_id(sid)?;
-        let mixer = muji_mixer_target(&self.config.jid)?;
+        let mixer = muji_mixer_target(&mixer_jid)?;
         let handle = self.clone_handle().await.ok_or(WaddleError::NotConnected)?;
         let iq = muji_session_terminate_iq(&mixer, room.as_str(), &sid);
         send_iq_with_timeout(&handle, iq)

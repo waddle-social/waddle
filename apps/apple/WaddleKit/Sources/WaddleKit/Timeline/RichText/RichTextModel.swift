@@ -15,13 +15,20 @@ public enum RichInlineStyle: Hashable, Sendable {
     case code
     case link(URL)
     case roomLink(BareJID)
-    case mention(RichMentionKind)
+    /// A XEP-0372 mention. `label` replaces the referenced text, as
+    /// `@Display Name` of the person it identifies, when one is known.
+    case mention(RichMentionKind, label: String? = nil)
 
     var isLink: Bool {
         switch self {
         case .link, .roomLink: true
         default: false
         }
+    }
+
+    var mentionLabel: String? {
+        if case let .mention(_, label) = self { return label }
+        return nil
     }
 }
 

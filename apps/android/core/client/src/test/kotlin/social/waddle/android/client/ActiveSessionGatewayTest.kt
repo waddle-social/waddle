@@ -289,6 +289,7 @@ class ActiveSessionGatewayTest {
         assertFalse(
             connection.mujiSessionInitiate(
                 "room@muc.waddle.test",
+                "calls.waddle.test",
                 "carol@waddle.test/device",
                 "parked-muji",
                 false,

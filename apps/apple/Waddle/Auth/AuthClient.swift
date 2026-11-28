@@ -2,13 +2,16 @@ import Foundation
 
 enum AuthClientError: LocalizedError {
     case invalidServerURL
+    case insecureServerURL
     case invalidResponse
     case server(statusCode: Int, message: String)
 
     var errorDescription: String? {
         switch self {
         case .invalidServerURL:
-            return "That server address isn't valid."
+            return "Enter a domain (example.com), an address (you@example.com) or an https:// URL."
+        case .insecureServerURL:
+            return "Servers must use https (http works only for localhost)."
         case .invalidResponse:
             return "The server sent an unexpected response."
         case let .server(statusCode, message):
@@ -92,7 +95,7 @@ struct AuthClient {
 
     /// The XMPP WebSocket the session id is presented to. It must be TLS
     /// (`wss`), except a plain `ws` endpoint for a plain-http server, which
-    /// `ServerSettings` only allows on loopback, so the bearer credential
+    /// `HomeServerDiscovery` only allows on loopback, so the bearer credential
     /// never crosses the network unencrypted.
     static func xmppWebSocketURL(_ raw: String, server: URL) -> URL? {
         guard let url = URL(string: raw), url.host?.isEmpty == false else { return nil }

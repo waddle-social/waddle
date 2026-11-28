@@ -158,10 +158,18 @@ extension FFIXmppPort {
         }
     }
 
-    func sendGroupCallSessionInitiate(in room: BareJID, initiator: JID, sid: String, video: Bool) async -> Bool {
+    func groupCallMixer(for room: BareJID) async throws -> BareJID? {
+        let mixer = try await mappingPortErrors { try await client.roomCallService(roomJid: room.description) }
+        guard let mixer else { return nil }
+        guard let parsed = FFIInbound.bareJID(mixer) else { throw PortError.failed }
+        return parsed
+    }
+
+    func sendGroupCallSessionInitiate(in room: BareJID, mixer: BareJID, initiator: JID, sid: String, video: Bool) async -> Bool {
         do {
             try await client.sendMujiSessionInitiate(
-                roomJid: room.description, initiatorFullJid: initiator.description, sid: sid, video: video)
+                roomJid: room.description, mixerJid: mixer.description, initiatorFullJid: initiator.description,
+                sid: sid, video: video)
             return true
         } catch {
             BridgeLog.debug("muji session initiate failed: \(error)")
@@ -169,9 +177,9 @@ extension FFIXmppPort {
         }
     }
 
-    func sendGroupCallSessionTerminate(in room: BareJID, sid: String) async -> Bool {
+    func sendGroupCallSessionTerminate(in room: BareJID, mixer: BareJID, sid: String) async -> Bool {
         do {
-            try await client.sendMujiSessionTerminate(roomJid: room.description, sid: sid)
+            try await client.sendMujiSessionTerminate(roomJid: room.description, mixerJid: mixer.description, sid: sid)
             return true
         } catch WaddleError.Stanza(condition: "item-not-found", text: _) {
             // XEP-0166 unknown-session: the mixer has already dropped the

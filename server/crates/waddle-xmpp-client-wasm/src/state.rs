@@ -408,6 +408,12 @@ pub(crate) struct WaddleClientInner {
     pub(crate) on_call: Option<Function>,
     pub(crate) on_stream_management: Option<Function>,
     pub(crate) resume_state: Option<waddle_xmpp_client::SmResumeState>,
+    /// Display names learned across this client's sessions, keyed by real
+    /// bare JID. Every session's runtime records into it, so names survive
+    /// a reconnect.
+    pub(crate) display_names: waddle_xmpp_client::DisplayNameDirectory,
+    /// This session's discovered services (`client_services`).
+    pub(crate) services: crate::client_services::ServiceCache,
 }
 
 /// State that is exclusively owned by the browser's active XMPP connection.

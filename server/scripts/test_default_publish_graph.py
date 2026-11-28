@@ -32,6 +32,9 @@ PROFILE_GATES = {
 }
 PUBLISH_GATES = BUILDER_JOBS | PROFILE_GATES
 PUBLISH = "publishContainerImage"
+# waddle-next follows the image publishContainerImage pushed. It waits for fmt
+# only so the runner selector gives it the normal profile.
+NEXT_PUBLISH = "publishWaddleNextServerImage"
 # The short gates that share the mainChecks job.
 BATCHED_CHECKS = [
     "checkCiDrift",
@@ -129,7 +132,7 @@ def validate(workflow, tasks, helper_script):
         return [task.get("command"), *task.get("args", [])]
 
     jobs = workflow.get("jobs", {})
-    require(set(jobs) == PUBLISH_GATES | {PUBLISH}, "unexpected job inventory")
+    require(set(jobs) == PUBLISH_GATES | {PUBLISH, NEXT_PUBLISH}, "unexpected job inventory")
     for name in BUILDER_JOBS:
         require(not needs(jobs[name]), f"builder job unexpectedly has dependencies: {name}")
     for name in PROFILE_GATES:
@@ -137,6 +140,10 @@ def validate(workflow, tasks, helper_script):
     require(
         needs(jobs[PUBLISH]) == PUBLISH_GATES,
         "publication must directly require every gate",
+    )
+    require(
+        needs(jobs[NEXT_PUBLISH]) == {"fmt", PUBLISH},
+        "waddle-next must follow the published image on the normal runner",
     )
     for name, job in jobs.items():
         require(job.get("runs-on") == RUNNER, f"unexpected runner selector: {name}")
@@ -168,9 +175,17 @@ def validate(workflow, tasks, helper_script):
             and not step.get("continue-on-error", False),
             f"task step can skip or tolerate failure: {name}",
         )
+    for name in (PUBLISH, NEXT_PUBLISH):
+        require(
+            jobs[name].get("permissions", {}).get("packages") == "write",
+            f"publication cannot push: {name}",
+        )
     require(
-        jobs[PUBLISH].get("permissions", {}).get("packages") == "write",
-        "publication cannot push the image",
+        any(
+            "python3 scripts/operator_rollout_gate.py" in argument
+            for argument in tasks.get(NEXT_PUBLISH, {}).get("args", [])
+        ),
+        "waddle-next publication no longer waits for the operator",
     )
 
     require(
@@ -263,6 +278,8 @@ class PublishGraphTests(unittest.TestCase):
             ("publishContainerImage", "mainChecks", False),
             ("publishContainerImage", "mainTest", False),
             ("publishContainerImage", "nixTestLocal", False),
+            ("publishWaddleNextServerImage", "publishContainerImage", False),
+            ("publishWaddleNextServerImage", "fmt", False),
             ("nixTestLocal", "fmt", True),
             ("mainChecks", "nixTestLocal", True),
         ):
@@ -288,7 +305,7 @@ class PublishGraphTests(unittest.TestCase):
             self.check(workflow=workflow)
 
     def test_permissive_conditions_and_error_tolerance_are_rejected(self):
-        for name in ("fmt", "mainChecks", "nixTestLocal", "publishContainerImage"):
+        for name in ("fmt", "mainChecks", "nixTestLocal", "publishContainerImage", "publishWaddleNextServerImage"):
             for field, value in (("if", "${{ always() }}"), ("continue-on-error", True)):
                 with self.subTest(name=name, field=field):
                     workflow = copy.deepcopy(self.workflow)
@@ -334,6 +351,15 @@ class PublishGraphTests(unittest.TestCase):
         tasks["mainChecks"]["args"][-1] = tasks["mainChecks"]["args"][-1].replace(
             '|| failed+=("${check}")', "|| exit 1"
         )
+        with self.assertRaises(ValueError):
+            self.check(tasks=tasks)
+
+    def test_waddle_next_publication_without_the_operator_gate_is_rejected(self):
+        tasks = copy.deepcopy(self.tasks)
+        tasks[NEXT_PUBLISH]["args"] = [
+            argument.replace("operator_rollout_gate.py", "other.py")
+            for argument in tasks[NEXT_PUBLISH]["args"]
+        ]
         with self.assertRaises(ValueError):
             self.check(tasks=tasks)
 

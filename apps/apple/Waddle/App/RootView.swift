@@ -75,6 +75,7 @@ private struct SignedInRoot: View {
         .environment(session.navigation)
         .environment(session.callStage)
         .environment(callLayout)
+        .environment(\.sidebarAccountKey, session.account.key)
         .environment(\.callMediaControls, session.callMedia)
         .advertisingSelfMute(
             calls: session.coordinator.calls, media: session.callMedia,

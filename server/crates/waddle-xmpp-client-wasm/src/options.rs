@@ -2,9 +2,9 @@
 
 use super::{
     encrypted_file_from_js, file_hashes_from_js, js_error, messaging, BareJid, FallbackRange, Jid,
-    JsValue, LinkPreviewToken, MarkupSpanData, MentionDirectory, MentionTarget, ReferenceData,
-    ReplyMarker, SendMessageOptions, SharedFileDisposition, StanzaId, ThreadRef,
-    WaddleMentionDirectory, WaddleSendOptions,
+    JsValue, LinkPreviewToken, MarkupSpanData, MentionDirectory, MentionTarget, Rc, RefCell,
+    ReferenceData, ReplyMarker, SendMessageOptions, SharedFileDisposition, StanzaId, ThreadRef,
+    WaddleClientInner, WaddleMentionDirectory, WaddleSendOptions,
 };
 
 /// Build an optional `ThreadRef` from a pair of `Option<String>` wasm
@@ -36,11 +36,25 @@ fn mention_directory_from_js(directory: WaddleMentionDirectory) -> MentionDirect
                 Some(MentionTarget {
                     label: target.label,
                     jid,
+                    display_name: target.display_name,
                 })
             })
             .collect(),
         broadcasts: directory.broadcasts,
     }
+}
+
+/// [`send_options_from_js`], letting a typed `@Display Name` resolve for
+/// every mention target whose display name this client has learned.
+pub(crate) fn send_options_for(
+    inner: &Rc<RefCell<WaddleClientInner>>,
+    options: JsValue,
+) -> Result<SendMessageOptions, JsValue> {
+    let mut options = send_options_from_js(options)?;
+    if let Some(directory) = options.mention_directory.as_mut() {
+        directory.fill_display_names(&inner.borrow().display_names);
+    }
+    Ok(options)
 }
 
 pub(crate) fn send_options_from_js(options: JsValue) -> Result<SendMessageOptions, JsValue> {
@@ -161,10 +175,12 @@ mod tests {
                 WaddleMentionTarget {
                     label: "alice".to_string(),
                     jid: "alice@example.com".to_string(),
+                    display_name: Some("Alice Liddell".to_string()),
                 },
                 WaddleMentionTarget {
                     label: "ghost".to_string(),
                     jid: "not a jid@".to_string(),
+                    display_name: None,
                 },
             ],
             broadcasts: true,
@@ -176,7 +192,16 @@ mod tests {
             vec![MentionTarget {
                 label: "alice".to_string(),
                 jid: "alice@example.com".parse().expect("bare JID"),
+                display_name: Some("Alice Liddell".to_string()),
             }]
         );
+    }
+
+    #[test]
+    fn mention_targets_deserialize_without_a_display_name() {
+        let target: WaddleMentionTarget =
+            serde_json::from_str(r#"{"label":"alice","jid":"alice@example.com"}"#)
+                .expect("target deserializes");
+        assert_eq!(target.display_name, None);
     }
 }

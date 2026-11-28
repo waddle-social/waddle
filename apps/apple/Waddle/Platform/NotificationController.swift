@@ -8,12 +8,12 @@ import WaddleKit
 @MainActor
 final class NotificationController: NSObject {
     /// Each callback names the account the notification was posted for.
-    var onOpenConversation: ((BareJID, ConversationID) -> Void)?
-    var onReply: ((BareJID, ConversationID, String) async -> Void)?
-    var onMarkRead: ((BareJID, ConversationID) async -> Void)?
+    var onOpenConversation: ((AccountTarget, ConversationID) -> Void)?
+    var onReply: ((AccountTarget, ConversationID, String) async -> Void)?
+    var onMarkRead: ((AccountTarget, ConversationID) async -> Void)?
     /// Accept or Decline on a call notification, with the call's session id.
-    var onAnswerCall: ((BareJID, String) async -> Void)?
-    var onDeclineCall: ((BareJID, String) async -> Void)?
+    var onAnswerCall: ((AccountTarget, String) async -> Void)?
+    var onDeclineCall: ((AccountTarget, String) async -> Void)?
     var showsPreviews = true
 
     /// Whether the app is frontmost. Set by the scene phase.
@@ -35,6 +35,8 @@ final class NotificationController: NSObject {
         static let conversationKey = "conversation"
         static let kindKey = "kind"
         static let accountKey = "account"
+        /// The account's `AccountKey`: its server as well as its JID.
+        static let accountIDKey = "accountKey"
         static let callCategory = "waddle.call"
         static let acceptCall = "waddle.call.accept"
         static let declineCall = "waddle.call.decline"
@@ -68,12 +70,16 @@ final class NotificationController: NSObject {
 
     /// Posts the ring for a call on a Mac, which plays its own ring. An
     /// iPhone or iPad rings through the system's call screen instead.
-    func postIncomingCall(sid: String, callerName: String, isVideo: Bool, for account: BareJID) {
+    func postIncomingCall(sid: String, callerName: String, isVideo: Bool, for account: Account) {
         let content = UNMutableNotificationContent()
         content.title = callerName
         content.body = isVideo ? "Incoming video call" : "Incoming voice call"
         content.categoryIdentifier = Identifier.callCategory
-        content.userInfo = [Identifier.accountKey: account.description, Identifier.callKey: sid]
+        content.userInfo = [
+            Identifier.accountKey: account.jid.description,
+            Identifier.accountIDKey: account.key.rawValue,
+            Identifier.callKey: sid,
+        ]
         content.interruptionLevel = .timeSensitive
         center.add(UNNotificationRequest(identifier: Self.callIdentifier(sid), content: content, trigger: nil))
     }
@@ -88,7 +94,7 @@ final class NotificationController: NSObject {
 
     /// A tap on the ring itself only brings Waddle forward, where the dock
     /// shows the call.
-    private func answerCall(_ action: String, sid: String, for account: BareJID) async {
+    private func answerCall(_ action: String, sid: String, for account: AccountTarget) async {
         switch action {
         case Identifier.acceptCall: await onAnswerCall?(account, sid)
         case Identifier.declineCall: await onDeclineCall?(account, sid)
@@ -120,7 +126,7 @@ final class NotificationController: NSObject {
     }
 
     /// Posts `alert` for `account` unless the user is already looking at it.
-    func post(_ alert: IncomingAlert, for account: BareJID, isVisible: Bool) {
+    func post(_ alert: IncomingAlert, for account: Account, isVisible: Bool) {
         guard !isVisible else { return }
         let content = UNMutableNotificationContent()
         if alert.conversation.isRoom {
@@ -136,7 +142,8 @@ final class NotificationController: NSObject {
         content.userInfo = [
             Identifier.conversationKey: alert.conversation.jid.description,
             Identifier.kindKey: alert.conversation.isRoom ? "room" : "direct",
-            Identifier.accountKey: account.description,
+            Identifier.accountKey: account.jid.description,
+            Identifier.accountIDKey: account.key.rawValue,
         ]
         if #available(iOS 15.0, macOS 12.0, *) {
             content.interruptionLevel = alert.mentionsMe ? .timeSensitive : .active
@@ -163,6 +170,18 @@ final class NotificationController: NSObject {
         [conversation.description, conversation.jid.description]
     }
 
+    /// Removes the delivered notifications of the account `belongs` picks:
+    /// its local alerts and rings, and the pushes its registrations own.
+    func clear(where belongs: @escaping (AccountTarget) -> Bool) async {
+        let delivered = await center.deliveredNotifications()
+        let identifiers = delivered.compactMap { notification -> String? in
+            let userInfo = notification.request.content.userInfo
+            guard let target = Self.accountTarget(from: userInfo), belongs(target) else { return nil }
+            return notification.request.identifier
+        }
+        center.removeDeliveredNotifications(withIdentifiers: identifiers)
+    }
+
     func clearAll() {
         center.removeAllDeliveredNotifications()
         setBadge(0)
@@ -180,16 +199,32 @@ final class NotificationController: NSObject {
         (userInfo[Identifier.accountKey] as? String).flatMap { BareJID(parsing: $0) }
     }
 
+    /// The account a local notification was posted for: by key when it
+    /// carries one, else (posted by an earlier build) by JID alone.
+    nonisolated private static func localAccount(from userInfo: [AnyHashable: Any]) -> AccountTarget? {
+        if let key = (userInfo[Identifier.accountIDKey] as? String).flatMap(AccountKey.init(rawValue:)) {
+            return .key(key)
+        }
+        return account(from: userInfo).map(AccountTarget.jid)
+    }
+
+    /// The account any delivered notification belongs to.
+    nonisolated static func accountTarget(from userInfo: [AnyHashable: Any]) -> AccountTarget? {
+        if let local = localAccount(from: userInfo) { return local }
+        return target(from: userInfo)?.route
+    }
+
     /// The account and conversation a tapped notification leads to: the
     /// keys a local alert carries, else the routing object of an APNs push.
-    nonisolated static func target(from userInfo: [AnyHashable: Any]) -> (account: BareJID, conversation: ConversationID, owner: PushRegistrationStore.Owner?)? {
-        if let account = account(from: userInfo), let conversation = conversation(from: userInfo) {
-            return (account, conversation, nil)
+    nonisolated static func target(from userInfo: [AnyHashable: Any]) -> (account: BareJID, conversation: ConversationID, owner: PushRegistrationStore.Owner?, route: AccountTarget)? {
+        if let account = account(from: userInfo), let route = localAccount(from: userInfo),
+           let conversation = conversation(from: userInfo) {
+            return (account, conversation, nil, route)
         }
         guard let route = pushRoute(from: userInfo),
               let owner = PushRegistrationStore.account(forNode: route.node)
         else { return nil }
-        return (owner.account, route.conversation, owner)
+        return (owner.account, route.conversation, owner, .origin(owner.server, owner.account))
     }
 
     nonisolated private static func pushRoute(from userInfo: [AnyHashable: Any]) -> PushRoute? {
@@ -237,14 +272,14 @@ extension NotificationController: UNUserNotificationCenterDelegate {
         // Parse before hopping: the userInfo dictionary is not Sendable.
         let userInfo = response.notification.request.content.userInfo
         if let sid = userInfo[Identifier.callKey] as? String {
-            guard let account = Self.account(from: userInfo) else { return }
+            guard let account = Self.localAccount(from: userInfo) else { return }
             // Awaited, so the system keeps the app running until a Decline
             // from the background has been sent.
             await answerCall(response.actionIdentifier, sid: sid, for: account)
             return
         }
         guard let target = Self.target(from: userInfo) else { return }
-        let (account, conversation, owner) = target
+        let (_, conversation, owner, account) = target
         let action = response.actionIdentifier
         let text = (response as? UNTextInputNotificationResponse)?.userText
         if let owner {

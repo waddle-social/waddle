@@ -28,6 +28,14 @@
 //!   honoured.
 //! - While S2S is off the replica runs no snapshot and admits no remote
 //!   domain, so no remote principal's grant contributes anything.
+//! - An account of another tenant this server process hosts, with which the
+//!   served tenant federates ([`PrincipalPolicy::with_co_hosted`]), is a
+//!   remote principal admitted whatever the S2S snapshot says: no stream
+//!   carries its requests, because this process authenticated the account
+//!   itself, and its evidence is [`StreamEvidence::co_hosted`]. Its home is
+//!   never a trusted home, so its member-level grants and its bans are
+//!   honoured and no privileged standing or room moderation is. A real S2S
+//!   stream that claims such an account is refused.
 //!
 //! A principal the decision names without its request (a recipient of a
 //! groupchat, a seated occupant, a listed subject) has no stream evidence
@@ -38,6 +46,7 @@
 //! a changed one when it restarts with it, and the witness names the
 //! snapshot it was decided under.
 
+use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use jid::BareJid;
@@ -108,13 +117,34 @@ impl FederationSnapshot {
 pub struct PrincipalPolicy {
     served: ServedAccountDomains,
     federation: Option<FederationSnapshot>,
+    /// The account domains of the tenants this server hosts beside the
+    /// served one that it federates with.
+    co_hosted: BTreeSet<CanonicalDomain>,
 }
 
 impl PrincipalPolicy {
     /// The policy of a replica that serves `served` and runs `federation`,
     /// or no S2S snapshot at all.
     pub fn new(served: ServedAccountDomains, federation: Option<FederationSnapshot>) -> Self {
-        Self { served, federation }
+        Self {
+            served,
+            federation,
+            co_hosted: BTreeSet::new(),
+        }
+    }
+
+    /// This policy, admitting the accounts of `homes`: the account domains
+    /// of tenants this server process hosts that federate with the served
+    /// tenant. A served domain among them stays served.
+    #[must_use]
+    pub fn with_co_hosted(mut self, homes: impl IntoIterator<Item = CanonicalDomain>) -> Self {
+        self.co_hosted = homes.into_iter().collect();
+        self
+    }
+
+    /// The account domains of the co-hosted tenants this policy admits.
+    pub fn co_hosted(&self) -> &BTreeSet<CanonicalDomain> {
+        &self.co_hosted
     }
 
     /// The policy of a replica that serves `served` with S2S off: every
@@ -177,6 +207,19 @@ impl PrincipalPolicy {
         // serves: such a principal is refused rather than decided as local.
         if served {
             witness.admission = Err(RemoteRefusal::ServedDomainOnStream);
+            return PrincipalWitness::Remote(witness);
+        }
+        // A federating tenant of this process: admitted by the tenants'
+        // federation, not by the S2S snapshot, and never carried by a real
+        // stream. Host policy's strength requirement is about streams, which
+        // its requests never travel on.
+        if CanonicalDomain::parse_canonical(subject.domain().as_str())
+            .is_ok_and(|home| self.co_hosted.contains(&home))
+        {
+            witness.pkix_required = false;
+            if stream.is_some_and(|stream| !stream.is_co_hosted()) {
+                witness.admission = Err(RemoteRefusal::CoHostedDomainOnStream);
+            }
             return PrincipalWitness::Remote(witness);
         }
         let Some(federation) = &self.federation else {
@@ -252,6 +295,26 @@ impl StreamEvidence {
             strength: principal.strength(),
             trust_profile: principal.trust_profile(),
         }
+    }
+
+    /// The evidence of a request of an account of another tenant this
+    /// server process hosts ([`RemotePrincipal::co_hosted`]): no stream
+    /// carried it, and this process authenticated the account itself.
+    ///
+    /// It reads as `pkix` strength without a trust profile, which no stream
+    /// has: SASL EXTERNAL always verifies a certificate under a profile. So
+    /// it never stands for a stream, and [`RemoteWitness::privilege_honoured`]
+    /// never holds for it.
+    pub fn co_hosted() -> Self {
+        Self {
+            strength: AuthenticationStrength::Pkix,
+            trust_profile: None,
+        }
+    }
+
+    /// Whether this is [`Self::co_hosted`] evidence.
+    pub fn is_co_hosted(&self) -> bool {
+        *self == Self::co_hosted()
     }
 
     /// The evidence a seat recorded when its join was admitted, or a
@@ -370,6 +433,9 @@ pub enum RemoteRefusal {
     NotCanonical,
     /// A stream claimed an account of a domain this deployment serves.
     ServedDomainOnStream,
+    /// An S2S stream claimed an account of a tenant this server process
+    /// hosts: such accounts never travel on a stream.
+    CoHostedDomainOnStream,
     /// The snapshot's admission policy refuses the domain (ADR-0020 D1),
     /// a denylisted parent domain included.
     Admission(AdmissionRefusal),

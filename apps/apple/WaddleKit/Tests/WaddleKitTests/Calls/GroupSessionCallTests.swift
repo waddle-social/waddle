@@ -101,6 +101,48 @@ import Testing
         #expect(coordinator.calls.state == .idle)
     }
 
+    @Test func aCallThatEndsDuringMixerDiscoveryDoesNotStartANewCall() async {
+        let (coordinator, port) = session(handlesCalls: true)
+        port.groupCallMixerRequests.isHolding = true
+        coordinator.status.connection = .online
+        coordinator.handle(
+            .presence(
+                WirePresence(
+                    from: JID(parsing: "room@muc.waddle.test/ali")!, kind: .available,
+                    occupant: .init(affiliation: nil, role: nil, realJID: callOwn, statusCodes: [110]))))
+        coordinator.handle(.presence(activePresence))
+        let joining = Task { await coordinator.joinLiveRoomCall(in: groupRoom) }
+        await eventually { port.groupCallMixerLookups == [groupRoom] }
+
+        coordinator.handle(.presence(WirePresence(from: activePresence.from, kind: .unavailable)))
+        port.groupCallMixerRequests.isHolding = false
+        port.groupCallMixerRequests.release()
+
+        #expect(await joining.value == .unavailable)
+        #expect(port.groupCallMixerLookups == [groupRoom])
+        #expect(port.callSends.isEmpty)
+        #expect(coordinator.calls.state == .idle)
+    }
+
+    @Test func anAdvertisedCallDiscoversItsMixerAndCannotBeJoinedIfItHasNone() async {
+        let (coordinator, port) = session(handlesCalls: true)
+        port.groupCallMixers[groupRoom] = .some(nil)
+        coordinator.status.connection = .online
+        coordinator.handle(
+            .presence(
+                WirePresence(
+                    from: JID(parsing: "room@muc.waddle.test/ali")!, kind: .available,
+                    occupant: .init(affiliation: nil, role: nil, realJID: callOwn, statusCodes: [110]))))
+        coordinator.handle(.presence(activePresence))
+        await eventually { coordinator.calls.roomsWithoutCallService.contains(groupRoom) }
+
+        #expect(port.groupCallMixerLookups == [groupRoom])
+        #expect(!coordinator.canJoinGroupCall(in: groupRoom))
+        #expect(await coordinator.joinLiveRoomCall(in: groupRoom) == .unavailable)
+        #expect(port.callSends.isEmpty)
+        #expect(coordinator.calls.state == .idle)
+    }
+
     @Test func aLiveRoomCallSetupFailureStillAppearsInTheCallDock() async {
         let (coordinator, port) = session(handlesCalls: true)
         coordinator.status.connection = .online

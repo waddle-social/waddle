@@ -34,6 +34,7 @@ pub(super) fn parse_presence(el: &Element) -> InboundPresence {
                 .collect()
         })
         .unwrap_or_default();
+    let display_name = crate::xep::xep0172::parse_nick(el);
     let muc_x = el.get_child("x", NS_MUC_USER);
     let muc_item = muc_x.and_then(|x| x.get_child("item", NS_MUC_USER));
     let muc_affiliation = muc_item
@@ -125,6 +126,7 @@ pub(super) fn parse_presence(el: &Element) -> InboundPresence {
         status,
         show,
         hats,
+        display_name,
         muc_affiliation,
         muc_role,
         muc_jid,

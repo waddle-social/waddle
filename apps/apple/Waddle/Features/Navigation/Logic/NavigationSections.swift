@@ -13,17 +13,19 @@ struct NavigationSections: Equatable {
     }
 
     /// `channels` are the space-scoped channels (`DirectoryStore.channels(in:)`);
-    /// `directs` arrive most recent first and keep that order.
+    /// `directs` arrive most recent first and keep that order. `name`
+    /// shows a DM's peer (`DisplayNameStore.name(of:)`).
     static func build(
         channels: [Channel],
         groupDMs: [Channel],
         directs: [DirectConversation],
-        query: String
+        query: String,
+        name: (BareJID) -> String = DisplayNames.fallback
     ) -> NavigationSections {
         NavigationSections(
             channels: sortedByPosition(channels).filter { matches($0, query: query) },
             groupDMs: groupDMs.filter { matches($0, query: query) },
-            directs: directs.filter { matches($0, query: query) }
+            directs: directs.filter { matches($0, name: name($0.peer), query: query) }
         )
     }
 
@@ -37,8 +39,8 @@ struct NavigationSections: Equatable {
         ConversationNameFilter.matches([channel.name, channel.roomJID.localpart ?? ""], query: query)
     }
 
-    private static func matches(_ direct: DirectConversation, query: String) -> Bool {
-        ConversationNameFilter.matches([direct.displayName, direct.peer.description], query: query)
+    private static func matches(_ direct: DirectConversation, name: String, query: String) -> Bool {
+        ConversationNameFilter.matches([name, direct.peer.description], query: query)
     }
 }
 

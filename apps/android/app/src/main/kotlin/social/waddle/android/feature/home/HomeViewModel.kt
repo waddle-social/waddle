@@ -23,6 +23,7 @@ import social.waddle.android.feature.call.MucCallLiveParticipantsStore
 import social.waddle.android.feature.rooms.RoomActivity
 import social.waddle.android.feature.rooms.roomActivityFlow
 import social.waddle.android.feature.rooms.topologySettledFlow
+import social.waddle.android.jid.domainOf
 import social.waddle.android.viewModelFactoryOf
 import social.waddle.client.ffi.WaddleChannel
 
@@ -51,6 +52,8 @@ class HomeViewModel(
     private val sessionManager: XmppSessionManager,
     private val nick: String,
     liveParticipants: MucCallLiveParticipantsStore = MucCallLiveParticipantsStore(),
+    /** The account's domain: rooms on other servers say which. */
+    accountDomain: String? = null,
 ) : ViewModel() {
     /** Failed-banner action: restart the parked loop with a fresh budget. */
     fun retryConnection() {
@@ -58,7 +61,7 @@ class HomeViewModel(
     }
 
     val uiState: StateFlow<HomeUiState> = combine(
-        roomActivityFlow(sessionManager, liveParticipants),
+        roomActivityFlow(sessionManager, liveParticipants, accountDomain),
         sessionManager.peopleDirectory,
         combine(
             sessionManager.dmStore.peers,
@@ -148,6 +151,7 @@ class HomeViewModel(
                 sessionManager = graph.sessionManager,
                 nick = graph.currentSession.value?.xmppLocalpart ?: DEFAULT_NICK,
                 liveParticipants = graph.mucCallLiveParticipants,
+                accountDomain = graph.currentSession.value?.jid?.let(::domainOf),
             )
         }
     }

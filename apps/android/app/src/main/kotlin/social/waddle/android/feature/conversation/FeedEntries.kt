@@ -1,6 +1,7 @@
 package social.waddle.android.feature.conversation
 
 import androidx.compose.runtime.Immutable
+import social.waddle.android.client.DisplayNames
 import social.waddle.android.client.messageMentionsBareJid
 import social.waddle.android.client.normalizedBareJid
 import social.waddle.android.client.replyFallbackQuoteOf
@@ -83,6 +84,8 @@ data class FeedContext(
      * (web `buildMessageDisplayMeta` over the flipped list).
      */
     val newestFirst: Boolean = false,
+    /** Labels for thread repliers ([authorNameOf]). */
+    val names: DisplayNames = DisplayNames.EMPTY,
 )
 
 /**
@@ -126,7 +129,11 @@ fun feedEntriesOf(
     val rows = visibleRows(items, pending, context.threadId)
     val derived = Derived(
         replyCounts = if (context.threadId == null) replyCountsOf(items) else emptyMap(),
-        threadActivity = if (context.threadId == null) threadActivityOf(items, context.selfBareJid) else emptyMap(),
+        threadActivity = if (context.threadId == null) {
+            threadActivityOf(items, context.selfBareJid, context.names)
+        } else {
+            emptyMap()
+        },
         // Every loaded row, not just the visible ones: a feed reply can
         // quote a message the feed hides (one inside a thread).
         byIdentity = quotedMessagesByIdentity(items.map(ConversationRow::Stored)),

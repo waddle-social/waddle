@@ -14,6 +14,7 @@ import social.waddle.android.client.NotifySettingsResult
 import social.waddle.android.client.SendResult
 import social.waddle.android.client.VerbResult
 import social.waddle.android.client.XmppSessionManager
+import social.waddle.android.client.dmMentionCandidatesOf
 import social.waddle.android.client.normalizedBareJid
 import social.waddle.android.client.prefs.TimelineDirection
 import social.waddle.android.client.store.ContactPresence
@@ -44,11 +45,16 @@ class DmViewModel(
     unreadStore = sessionManager.unreadStore,
     io = DmIo(sessionManager, peerJid),
     typingNames = sessionManager.chatStateStore.composingNames(peerJid),
+    // DM mentions carry XEP-0372 references too: the peer, plus anyone
+    // the directory finds (#2917).
+    mentionCandidates = sessionManager.displayNames.map { names -> dmMentionCandidatesOf(peerJid, names) },
+    mentionDirectorySearch = { query -> sessionManager.searchMentionUsers(peerJid, query) },
     notifyMode = sessionManager.notifySettingsStore.modeFlow(peerJid, ConversationKind.DIRECT_CHAT),
     timelineDirection = timelineDirection,
     uploader = uploader,
     onConversationRead = onConversationRead,
     selfBareJid = selfBareJid,
+    displayNames = sessionManager.displayNames,
 ) {
     private val peerBare = normalizedBareJid(peerJid)
 

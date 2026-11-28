@@ -30,8 +30,7 @@ public struct SidebarRoomGroups: Sendable {
 
         @MainActor
         public func selectionAction(selected: ConversationID?, in session: SessionCoordinator) -> SelectionAction {
-            guard selected != channel.conversation, session.calls.groupPresence.hasCall(in: id),
-                session.canRequestGroupCall(in: id)
+            guard selected != channel.conversation, session.canRequestLiveRoomCall(in: id)
             else { return .open }
             return .openAndJoin
         }
@@ -98,15 +97,13 @@ public struct SidebarRoomGroups: Sendable {
         let spaces = session.directory.spaces.filter { $0.id != Space.standaloneID }
         let spaceIDs = Set(spaces.map(\.id))
         let inboxThreads = session.inbox.roomThreadEntries()
-        let participants = session.calls.groupPresence.participants
         var rooms: [Group.ID: [Room]] = [:]
         var activity: [Group.ID: Activity] = [:]
         for channel in session.directory.channels {
             let group = Self.groupID(for: channel, hasSpace: spaceIDs.contains)
-            let people =
-                participants[channel.roomJID].map {
-                    GroupCallRoster.presenceRows($0, own: session.account.jid).count
-                } ?? 0
+            let people = GroupCallRoster.presenceRows(
+                session.calls.listedGroupCallParticipants(in: channel.roomJID), own: session.account.jid
+            ).count
             let threads = (inboxThreads[channel.roomJID] ?? []).compactMap { entry -> Thread? in
                 guard let thread = entry.thread else { return nil }
                 let key = ThreadKey(room: channel.roomJID, threadID: thread.id)

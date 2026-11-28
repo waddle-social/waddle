@@ -1,4 +1,10 @@
-import { $callState, beginMucCall, reportCallError, type RawIqSender } from "./call-store";
+import {
+  $callState,
+  beginMucCall,
+  reportCallError,
+  sendMujiSessionTerminate,
+  type RawIqSender,
+} from "./call-store";
 import { selfCallMuted } from "./call-mic-state";
 import { LIVEKIT_JOIN_EXPIRY_SKEW_MS, liveKitJoinTokenExpiresAt } from "./dm-call-activity";
 import { clearMucCallParticipant, normalizeMucCallRoomJid } from "./muc-call-presence";
@@ -23,7 +29,6 @@ type MucCallStartActionOptions = {
   getSender: () => RawIqSender | null;
   getSelfNick: () => string | undefined;
   getSelfFullJid?: () => string | null | undefined;
-  getExpectedMixerJid?: () => string | null | undefined;
   ensureJoined?: () => Promise<void>;
   /**
    * When true, attempt a direct LiveKit reconnect via
@@ -55,7 +60,6 @@ export async function startMucCallAction({
   getSender,
   getSelfNick,
   getSelfFullJid,
-  getExpectedMixerJid,
   ensureJoined,
   tryResumeFirst = false,
 }: MucCallStartActionOptions): Promise<boolean> {
@@ -83,7 +87,7 @@ export async function startMucCallAction({
       roomJid,
       media,
       getSelfNick(),
-      getExpectedMixerJid?.(),
+      undefined,
       getSelfFullJid?.(),
       lifecycleAttemptId,
     );
@@ -132,16 +136,7 @@ export async function leaveRetainedMucCallAction({
   }
   if (cachedSession) {
     try {
-      if (!sender.send_muji_session_terminate) {
-        throw new Error(
-          "wasm client does not expose send_muji_session_terminate; rebuild the wasm bundle",
-        );
-      }
-      await sender.send_muji_session_terminate(
-        cachedSession.roomJid,
-        cachedSession.sid,
-        crypto.randomUUID(),
-      );
+      await sendMujiSessionTerminate(sender, cachedSession.roomJid, cachedSession.sid);
       forgetMucCallSession({
         roomJid: cachedSession.roomJid,
         selfFullJid,

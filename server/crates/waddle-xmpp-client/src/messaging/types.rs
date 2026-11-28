@@ -318,6 +318,12 @@ pub struct InboundMessage {
     pub from: Option<String>,
     /// XMPP address of the recipient.
     pub to: Option<String>,
+    /// XEP-0172 display name of the sender, from the `<nick/>` the sender's
+    /// server stamps on the message (for Waddle accounts, the identity
+    /// provider's name). Display only: identify the sender by JID. `None`
+    /// when the message carries no non-blank nick; fall back to the
+    /// localpart.
+    pub sender_display_name: Option<String>,
     /// XMPP message type used to route this message.
     pub message_type: String,
     /// XEP-0045 §7.5 private-message marker. Its absence does not rule out a MUC PM.
@@ -1007,11 +1013,17 @@ pub struct InboundPresence {
     pub show: Option<String>,
     /// Role labels advertised for this room occupant.
     pub hats: Vec<PresenceHat>,
+    /// XEP-0172 display name of the presence's account, from the `<nick/>`
+    /// a room stamps on an occupant's presence (for Waddle accounts, the
+    /// identity provider's name). Display only: identify the occupant by
+    /// [`Self::muc_jid`]. `None` when the presence carries no non-blank nick.
+    pub display_name: Option<String>,
     /// Persistent affiliation assigned to the room occupant.
     pub muc_affiliation: Option<MucAffiliation>,
     /// Session role assigned to the room occupant.
     pub muc_role: Option<MucRole>,
-    /// Bare JID of the MUC service or room.
+    /// Real JID of the occupant from the `muc#user` `<item jid='…'/>`, when
+    /// the room discloses it.
     pub muc_jid: Option<String>,
     /// XEP-0045 `<status code='…'/>` markers from the `muc#user`
     /// payload. Empty when the presence carries none. `110`

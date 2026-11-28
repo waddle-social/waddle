@@ -1,6 +1,7 @@
 import { nextTick, ref } from "vue";
 import type { MarkupSpan, MessageReference, TimelineMessage } from "@/lib/chat-ui";
 import type { ComposerLinkPreviewSendPayload } from "@/lib/link-preview-composer";
+import { replyAuthorAddress } from "@/lib/display-names";
 
 export interface ThreadSendOverride {
   threadId: string;
@@ -60,7 +61,7 @@ export function useThreadComposer(input: {
     if (input.hideComposer()) return;
     replyingTo.value = {
       id: message.id,
-      author: message.author,
+      author: replyAuthorAddress(message),
       ...(message.body ? { body: message.body } : {}),
     };
     void nextTick(() => composerRef.value?.focus());
@@ -92,7 +93,7 @@ export function useThreadComposer(input: {
     const effectiveReply = pending
       ? { id: pending.id, author: pending.author, ...(pending.body ? { body: pending.body } : {}) }
       : root
-        ? { id: root.id, author: root.authorJid ?? root.author, ...(root.body ? { body: root.body } : {}) }
+        ? { id: root.id, author: replyAuthorAddress(root), ...(root.body ? { body: root.body } : {}) }
         : undefined;
     input.emitSend(body, markup, references, files, effectiveReply, override, linkPreview);
     replyingTo.value = null;

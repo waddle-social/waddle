@@ -87,8 +87,8 @@ describe("threadParticipantsFor", () => {
     });
     const participants = threadParticipantsFor(e, avatars, presence);
     expect(participants.map((p) => p.nick)).toEqual(["alice", "bob", "root-author"]);
-    expect(participants[0]).toEqual({ key: "jid:alice@example.com", nick: "alice", jid: "alice@example.com", presence: "online" });
-    expect(participants[1]).toEqual({ key: "unresolved:bob", nick: "bob", jid: null, presence: "offline" });
+    expect(participants[0]).toEqual({ key: "jid:alice@example.com", nick: "alice", name: "alice", jid: "alice@example.com", presence: "online" });
+    expect(participants[1]).toEqual({ key: "unresolved:bob", nick: "bob", name: "bob", jid: null, presence: "offline" });
   });
 
   test("does not duplicate a root author who also replied", () => {

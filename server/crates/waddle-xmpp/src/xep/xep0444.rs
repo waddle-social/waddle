@@ -111,8 +111,9 @@ pub fn is_reaction_message(msg: &Message) -> bool {
 
 /// Routing/transport metadata namespaces that never make a stanza
 /// actionable on their own: XEP-0359 stanza/origin ids, XEP-0334
-/// storage hints, XEP-0203 delayed-delivery stamps, and XEP-0421
-/// occupant ids. Everything OUTSIDE this list defeats the
+/// storage hints, XEP-0203 delayed-delivery stamps, XEP-0421
+/// occupant ids, and the XEP-0172 nickname the server stamps on every
+/// message of a local account. Everything OUTSIDE this list defeats the
 /// reaction-only predicate — the safe failure mode for a payload we
 /// don't recognize is to notify, never to suppress.
 const NON_ACTIONABLE_PAYLOAD_NAMESPACES: &[&str] = &[
@@ -120,6 +121,7 @@ const NON_ACTIONABLE_PAYLOAD_NAMESPACES: &[&str] = &[
     "urn:xmpp:hints",
     "urn:xmpp:delay",
     "urn:xmpp:occupant-id:0",
+    super::xep0172::NS_NICK,
 ];
 
 /// A reaction-ONLY message: carries `<reactions/>` and NOTHING else
@@ -281,6 +283,11 @@ mod tests {
             .payloads
             .push(build_reactions_element("msg-1", &["👍"]));
         assert!(is_reaction_only_message(&reaction_only));
+
+        // The sender's server-stamped XEP-0172 nickname is metadata.
+        let mut stamped = reaction_only.clone();
+        super::super::xep0172::set_nickname(&mut stamped, "Alice Liddell");
+        assert!(is_reaction_only_message(&stamped));
 
         // Whitespace-only body still counts as reaction-only.
         let mut whitespace_body = reaction_only.clone();

@@ -1,8 +1,8 @@
 use super::{
     bad_format_iq_error, bad_request_iq_error, build_iq_error_xml_typed, forbidden_iq_error,
     internal_server_error_iq_error, iq_to_xml, item_not_found_iq_error, not_acceptable_iq_error,
-    not_authorized_iq_error, row_value, service_unavailable_iq_error, warn, Arc, DbQueryOne,
-    FullJid, VCardStore, Value, ValueExt, WebSocketState,
+    not_allowed_iq_error, not_authorized_iq_error, row_value, service_unavailable_iq_error, warn,
+    Arc, DbQueryOne, FullJid, VCardStore, Value, ValueExt, WebSocketState,
 };
 use waddle_xmpp::xep::xep0049::{self, PrivateStorageError};
 
@@ -128,7 +128,39 @@ pub(super) async fn handle_vcard_iq(
         )];
     };
 
-    if let Err(error) = store.set(&sender_jid.to_bare(), vcard).await {
+    // The identity provider owns `FN` and `PHOTO`
+    // (`crate::profile::owned_fields`): a set that would change them
+    // is refused, and one that omits them keeps the stored values. The
+    // profile lock keeps the OIDC chain's read-modify-write of the
+    // same card from interleaving with this one.
+    let owner = sender_jid.to_bare();
+    let _profile_guard = crate::profile::acquire_profile_lock(state, &owner).await;
+    let stored = match store.get(&owner).await {
+        Ok(stored) => stored,
+        Err(error) => {
+            warn!(jid = %sender_jid, error = %error, "Failed to load vCard before a set");
+            return vec![build_iq_error_xml_typed(
+                iq.id(),
+                response_from,
+                response_to,
+                internal_server_error_iq_error("Internal server error."),
+            )];
+        }
+    };
+    let vcard =
+        match crate::profile::owned_fields::reconcile_client_vcard_temp(stored.as_ref(), vcard) {
+            Ok(vcard) => vcard,
+            Err(field) => {
+                return vec![build_iq_error_xml_typed(
+                    iq.id(),
+                    response_from,
+                    response_to,
+                    not_allowed_iq_error(field.refusal_text()),
+                )];
+            }
+        };
+
+    if let Err(error) = store.set(&owner, &vcard).await {
         warn!(jid = %sender_jid, error = %error, "Failed to store vCard");
         return vec![build_iq_error_xml_typed(
             iq.id(),

@@ -10,6 +10,7 @@ import androidx.lifecycle.DefaultLifecycleObserver
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.ProcessLifecycleOwner
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -57,6 +58,7 @@ import social.waddle.android.client.prefs.sessionPreferencesDataStore
 import social.waddle.android.client.prefs.userPreferencesDataStore
 import social.waddle.android.client.push.PushStatus
 import social.waddle.android.client.server.ServerDiscovery
+import social.waddle.android.client.server.ServerOrigin
 import social.waddle.android.client.server.ServerSelection
 import social.waddle.android.feature.call.CallMediaController
 import social.waddle.android.feature.call.CallSessionController
@@ -105,11 +107,12 @@ class AppGraph(
     context: Context,
     clientFactory: ClientFactory = RustClientFactory(),
     /**
-     * Default REST auth + session base URL (BuildConfig, `-PwaddleServerUrl`
-     * override). The person can pick another server on the login screen;
-     * see [serverSelection].
+     * Default XMPP domain (BuildConfig, `-PwaddleServerDomain` override),
+     * resolved to its server through XEP-0156 discovery on the login
+     * screen. The person can sign in to another domain there; see
+     * [serverSelection].
      */
-    defaultServerUrl: String = BuildConfig.WADDLE_SERVER_URL,
+    defaultServerDomain: String = BuildConfig.WADDLE_SERVER_DOMAIN,
     /** The pre-accounts single session file, moved into the first account once. */
     legacySessionStore: DataStore<Preferences>? = null,
     /** Where each account's session store lives; default one file per account. */
@@ -118,6 +121,8 @@ class AppGraph(
     userStore: DataStore<Preferences>? = null,
     networkSignal: NetworkSignal? = null,
     loginGatewayFactory: (() -> LoginAuthGateway)? = null,
+    /** Resolves a typed domain to its server; tests stand in for the network. */
+    discoverServer: (suspend (String) -> Result<String>)? = null,
     gifSearchGateway: GifSearchGateway? = null,
     /**
      * Media plane behind the call engine. Tests inject a fake so the
@@ -153,15 +158,15 @@ class AppGraph(
     private val accountStores: AccountStoreProvider =
         accountStores ?: AccountStores(File(appContext.filesDir, "datastore"))
     private val accountRegistry = AccountRegistry(accountRegistryStore ?: appContext.accountRegistryDataStore)
-    private val defaultOrigin: String = defaultServerUrl
 
     val userPrefs: UserPrefs = UserPrefs(userStore ?: appContext.userPreferencesDataStore)
 
-    /** The server in use: the build default until a custom one is chosen. */
-    val serverSelection: ServerSelection = ServerSelection(userPrefs, defaultServerUrl)
+    /** The server in use: the default domain's until another one is chosen. */
+    val serverSelection: ServerSelection = ServerSelection(userPrefs, defaultServerDomain)
 
-    /** Validates and resolves a typed server address (host-meta aware). */
-    val serverDiscovery: ServerDiscovery = ServerDiscovery(okHttpClient)
+    /** Resolves a typed domain, address or URL to its server (XEP-0156). */
+    val discoverServer: suspend (String) -> Result<String> =
+        discoverServer ?: ServerDiscovery(okHttpClient)::discover
 
     /**
      * REST auth client bound to one origin. Nothing holds a process-wide
@@ -253,7 +258,7 @@ class AppGraph(
     private fun tileFlow(account: Account, runtime: AccountRuntime?, activeKey: String?): Flow<AccountTile> {
         fun tile(connection: ConnectionState, unread: Int, paused: Boolean) = AccountTile(
             key = account.key,
-            label = account.label,
+            label = account.displayLabel,
             jid = account.bareJid,
             connection = connection,
             unread = unread,
@@ -291,7 +296,7 @@ class AppGraph(
      * resolve. Never signed in, never started: it holds no credentials.
      */
     private val idleRuntime: AccountRuntime = AccountRuntime(
-        account = Account(IDLE_KEY, defaultServerUrl, "", "", 0L),
+        account = Account(IDLE_KEY, ServerOrigin.of(defaultServerDomain), "", "", 0L),
         sessionPrefs = SessionPrefs(this.accountStores.storeFor(IDLE_KEY)),
         env = runtimeEnvironment,
         parentScope = applicationScope,
@@ -400,7 +405,11 @@ class AppGraph(
     val splashHold: StateFlow<Boolean> = combine(
         registryLoaded,
         _accounts,
-        _activeRuntime.flatMapLatest { it.bootstrap.splashHold },
+        // The signed-out stand-in is never restored, so its own hold never
+        // clears: only a real account's local read may hold the splash.
+        _activeRuntime.flatMapLatest { runtime ->
+            if (runtime === idleRuntime) flowOf(false) else runtime.bootstrap.splashHold
+        },
     ) { loaded, accounts, restoring -> !loaded || (accounts.isNotEmpty() && restoring) }
         .stateIn(applicationScope, SharingStarted.Eagerly, true)
 
@@ -490,15 +499,27 @@ class AppGraph(
     /** Load the registry (moving a pre-accounts session in first) and restore every account. */
     private suspend fun restoreAll() {
         try {
-            LegacySessionMigration.migrate(legacySessionStore, accountRegistry, accountStores, defaultOrigin)
+            // A failed migration leaves the pre-accounts session where it was;
+            // it must not keep the registry's accounts from starting.
+            runCatching {
+                LegacySessionMigration.migrate(legacySessionStore, accountRegistry, accountStores, LEGACY_SERVER_ORIGIN)
+            }
             val stored = accountRegistry.accounts.first()
             val storedActive = accountRegistry.activeKey.first()
             synchronized(accountsLock) {
                 _accounts.value = stored
-                stored.forEach(::attachRuntime)
-                _activeKey.value = storedActive
-                selectLocked(storedActive)
+                // One account that cannot be set up must not strand the others.
+                stored.forEach { account -> runCatching { attachRuntime(account) } }
+                // A selection naming no stored account (or none at all) falls
+                // back to the first account rather than the signed-out stand-in.
+                val active = storedActive?.takeIf { it in _runtimes.value } ?: stored.firstOrNull()?.key
+                _activeKey.value = active
+                selectLocked(active)
             }
+        } catch (cancellation: CancellationException) {
+            throw cancellation
+        } catch (_: Throwable) {
+            // Unreadable registry: start signed out rather than pin the splash.
         } finally {
             registryLoaded.value = true
         }
@@ -594,6 +615,20 @@ class AppGraph(
      * first: the server logout is best-effort and async, and never delays the
      * visible sign-out. The other accounts are untouched.
      */
+    /**
+     * Sign [key] out on the application scope: the caller (a sheet or dialog)
+     * is usually dismissed in the same gesture, and its own scope would cancel
+     * the sign-out at its first suspension, leaving the account in place.
+     */
+    fun requestSignOut(key: String) {
+        applicationScope.launch { signOut(key) }
+    }
+
+    /** [selectAccount] on the application scope, for the same reason as [requestSignOut]. */
+    fun requestSelectAccount(key: String) {
+        applicationScope.launch { selectAccount(key) }
+    }
+
     suspend fun signOut(key: String? = _activeKey.value) {
         val runtime = key?.let { _runtimes.value[it] } ?: return
         val sessionId = runtime.sessionPrefs.sessionId.first()
@@ -655,13 +690,19 @@ class AppGraph(
 
         /** Key of the signed-out stand-in runtime; never a real account key (those are 16 hex chars). */
         const val IDLE_KEY = "idle"
+
+        /**
+         * The fixed server every pre-accounts session was issued by, before
+         * the app resolved servers through discovery.
+         */
+        const val LEGACY_SERVER_ORIGIN = "https://xmpp.waddle.social"
     }
 }
 
 /** One account in the switcher. */
 data class AccountTile(
     val key: String,
-    /** The server's name (its host). */
+    /** The account's tenant (its JID's domain) unless the user renamed it. */
     val label: String,
     val jid: String,
     val connection: ConnectionState,

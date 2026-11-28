@@ -1,9 +1,6 @@
 package social.waddle.android.feature.profile
 
 import android.graphics.BitmapFactory
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.PickVisualMediaRequest
-import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -28,7 +25,6 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.Mood
-import androidx.compose.material.icons.outlined.PhotoCamera
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -54,7 +50,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
@@ -84,8 +79,9 @@ import social.waddle.client.ffi.WaddleAvatar
 
 /**
  * Own-profile publishing (web `UserSettingsPage` + `VCardEditor`
- * parity): XEP-0084 avatar, XEP-0292 vCard4 editor with optimistic
- * save, and the XEP-0107/0108/0118 status signal sections.
+ * parity): the provider-owned name and avatar shown read-only, the
+ * XEP-0292 vCard4 editor with optimistic save, and the
+ * XEP-0107/0108/0118 status signal sections.
  */
 @Composable
 fun ProfileScreen(onBack: () -> Unit) {
@@ -102,26 +98,11 @@ fun ProfileScreen(onBack: () -> Unit) {
     val avatar by viewModel.selfAvatar.collectAsStateWithLifecycle()
     val restAvatarUrl by viewModel.restAvatarUrl.collectAsStateWithLifecycle()
     val selfName by viewModel.selfName.collectAsStateWithLifecycle()
-    val context = LocalContext.current
-    val processor = remember { BitmapAvatarProcessor(context.contentResolver) }
-    val pickAvatar = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
-        if (uri != null) {
-            // The whole process→publish pipeline runs in the VM scope:
-            // busy flips before processing and navigating away no
-            // longer silently discards the pick.
-            viewModel.publishAvatar { processor.process(uri) }
-        }
-    }
     ProfileContent(
         state = state,
         identity = ProfileIdentity(name = selfName, avatar = avatar, restAvatarUrl = restAvatarUrl),
         actions = ProfileActions(
             onBack = onBack,
-            onPickAvatar = {
-                pickAvatar.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
-            },
-            onRemoveAvatar = viewModel::removeAvatar,
-            onFullName = viewModel::setFullName,
             onNickname = viewModel::setNickname,
             onPronouns = viewModel::setPronouns,
             onUrl = viewModel::setUrl,
@@ -155,9 +136,6 @@ internal data class ProfileIdentity(
 /** Everything the profile surface can ask for. */
 internal data class ProfileActions(
     val onBack: () -> Unit = {},
-    val onPickAvatar: () -> Unit = {},
-    val onRemoveAvatar: () -> Unit = {},
-    val onFullName: (String) -> Unit = {},
     val onNickname: (String) -> Unit = {},
     val onPronouns: (String) -> Unit = {},
     val onUrl: (String) -> Unit = {},
@@ -209,7 +187,7 @@ internal fun ProfileContent(state: ProfileUiState, identity: ProfileIdentity, ac
                 .padding(padding)
                 .padding(bottom = Waddle.space.xl),
         ) {
-            AvatarSection(state = state.avatar, identity = identity, actions = actions)
+            IdentitySection(identity = identity)
             ProfileCard(title = stringResource(R.string.huddle_profile_about)) {
                 VcardSection(state = state.vcard, actions = actions)
             }
@@ -224,11 +202,12 @@ internal fun ProfileContent(state: ProfileUiState, identity: ProfileIdentity, ac
     }
 }
 
-// ── Avatar (XEP-0084) ─────────────────────────────────────────────────
+// ── Identity (provider-owned) ─────────────────────────────────────────
 
 @Composable
-private fun AvatarSection(state: AvatarSectionState, identity: ProfileIdentity, actions: ProfileActions) {
-    // Identity first: the picture large and centred, its two actions under it.
+private fun IdentitySection(identity: ProfileIdentity) {
+    // Identity first: the picture large and centred. Name and picture
+    // come from the identity provider, so they are shown, not edited.
     Column(
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(Waddle.space.sm),
@@ -243,29 +222,12 @@ private fun AvatarSection(state: AvatarSectionState, identity: ProfileIdentity, 
             color = Waddle.colors.fg,
             modifier = Modifier.semantics { heading() },
         )
-        Row(
-            horizontalArrangement = Arrangement.spacedBy(Waddle.space.xs),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            PillButton(
-                text = stringResource(R.string.profile_avatar_change),
-                onClick = actions.onPickAvatar,
-                enabled = !state.busy,
-                tone = PillTone.QUIET,
-                icon = Icons.Outlined.PhotoCamera,
-                modifier = Modifier.testTag(ProfileScreenTestTags.AVATAR_CHANGE),
-            )
-            if (identity.avatar != null) {
-                TextButton(
-                    onClick = actions.onRemoveAvatar,
-                    enabled = !state.busy,
-                    modifier = Modifier.testTag(ProfileScreenTestTags.AVATAR_REMOVE),
-                ) {
-                    Text(text = stringResource(R.string.profile_avatar_remove), color = Waddle.colors.dangerText)
-                }
-            }
-        }
-        FeedbackText(feedback = state.feedback)
+        Text(
+            text = stringResource(R.string.profile_identity_provider_owned),
+            style = Waddle.type.control.copy(fontWeight = null),
+            color = Waddle.colors.fgMuted,
+            modifier = Modifier.testTag(ProfileScreenTestTags.IDENTITY_PROVIDER_NOTE),
+        )
     }
 }
 
@@ -321,13 +283,6 @@ private fun SelfAvatarImage(avatar: WaddleAvatar?, restAvatarUrl: String?, selfN
 @Composable
 private fun VcardSection(state: VcardSectionState, actions: ProfileActions) {
     val enabled = !state.loading && !state.saving
-    ProfileField(
-        value = state.fullName,
-        onValueChange = actions.onFullName,
-        labelRes = R.string.profile_full_name,
-        enabled = enabled,
-        testTag = ProfileScreenTestTags.VCARD_FULL_NAME,
-    )
     FieldPair {
         ProfileField(
             value = state.nickname,
@@ -778,10 +733,8 @@ private val PICKER_ROW = 48.dp
 
 /** Semantics tags shared with instrumented tests. */
 object ProfileScreenTestTags {
-    const val AVATAR_CHANGE = "profile-avatar-change"
-    const val AVATAR_REMOVE = "profile-avatar-remove"
     const val AVATAR_XMPP_IMAGE = "profile-avatar-xmpp-image"
-    const val VCARD_FULL_NAME = "profile-vcard-full-name"
+    const val IDENTITY_PROVIDER_NOTE = "profile-identity-provider-note"
     const val VCARD_NICKNAME = "profile-vcard-nickname"
     const val VCARD_PRONOUNS = "profile-vcard-pronouns"
     const val VCARD_URL = "profile-vcard-url"

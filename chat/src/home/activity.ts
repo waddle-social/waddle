@@ -1,3 +1,4 @@
+import { dmPeerLabel } from "@/lib/display-names";
 import type { ChannelSummary } from "@/lib/chat-types";
 import type { DmConversation } from "@/lib/xmpp-client";
 
@@ -155,8 +156,9 @@ export function dmHomeLabel(
   conversation: Pick<DmConversation, "peerUsername" | "peerJid" | "lastMessageBody" | "unreadCount" | "presenceShow">,
   recency?: string,
 ): string {
-  const label = conversation.peerUsername && conversation.peerUsername !== conversation.peerJid
-    ? `${conversation.peerUsername} (${conversation.peerJid})`
+  const name = conversation.peerUsername ? dmPeerLabel(conversation) : "";
+  const label = name && name !== conversation.peerJid
+    ? `${name} (${conversation.peerJid})`
     : conversation.peerJid;
   const activity = conversation.unreadCount > 0
     ? `${conversation.unreadCount} unread`

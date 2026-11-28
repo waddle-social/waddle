@@ -1,3 +1,4 @@
+import { messageAuthorLabel } from "@/lib/display-names";
 import { bareJidKey } from "@/lib/xmpp/jid";
 import { timelineRowKey } from "@/lib/timeline-row-key";
 import type { TimelineMessage } from "@/lib/chat-ui";
@@ -58,6 +59,8 @@ export interface ThreadChipParticipant {
   /** Dedupe identity (see `threadParticipantKey`); stable per participant. */
   key: string;
   nick: string;
+  /** Display label: the author's display name, else their nick. */
+  name: string;
   /** Real bare JID behind the author, for the avatar; `null` = initials. */
   jid: string | null;
   presence: OccupantPresence;
@@ -96,6 +99,7 @@ export function threadChipParticipants(
     ordered.push({
       key,
       nick: c.author,
+      name: messageAuthorLabel(c, jid),
       jid,
       presence: roomPresence[c.author] ?? "offline",
     });

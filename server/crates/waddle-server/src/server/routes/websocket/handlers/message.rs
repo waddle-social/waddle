@@ -23,12 +23,14 @@ use crate::server::routes::interpret::Deps;
 use crate::server::routes::websocket::ResolvedPrincipal;
 use waddle_xmpp::protocol::ConnectionPhase;
 
+mod display_name_stamp;
 pub mod dm_pin;
 pub mod group_dm_invite;
 mod link_preview_stamp;
 pub mod muc_direct;
 pub mod muc_invite;
 
+use display_name_stamp::stamp_sender_display_name;
 use dm_pin::{handle_dm_pin_message, handle_dm_pin_retraction_cascade};
 use group_dm_invite::handle_group_dm_mediated_invite;
 use link_preview_stamp::consume_link_preview_request;
@@ -117,6 +119,7 @@ pub(crate) async fn dispatch_early_message(
 ) -> Option<Vec<Stanza>> {
     deps.effects.observe_sender(bound_jid);
     strip_client_authored_delay(incoming);
+    stamp_sender_display_name(incoming, bound_jid, deps).await;
     deps.effects.observe_message(incoming);
     let frames = dispatch_early_handlers(incoming, bound_jid, deps).await?;
     for stanza in &frames {

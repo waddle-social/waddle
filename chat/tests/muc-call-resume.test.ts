@@ -405,6 +405,7 @@ describe("resumeMucCallActivity", () => {
       roomJid: ROOM_JID,
       getSender: () => ({
         update_muji_presence: async () => undefined,
+        room_call_service: async () => "calls.waddle.test",
         send_muji_session_terminate: async () => undefined,
       }),
       getSelfNick: () => SELF_NICK,
@@ -417,6 +418,7 @@ describe("resumeMucCallActivity", () => {
     await tearDownActiveCall(
       {
         update_muji_presence: async () => undefined,
+        room_call_service: async () => "calls.waddle.test",
         send_muji_session_terminate: async () => undefined,
       } as unknown as Parameters<typeof tearDownActiveCall>[0],
       "success",

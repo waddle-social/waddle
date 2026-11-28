@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { dmPeerLabel } from "@/lib/display-names";
 import { computed } from "vue";
 import {
   CalendarDays,
@@ -308,12 +309,12 @@ const dockClass = css({ flex: "none", padding: "{spacing.1.5} {spacing.2.5} 0", 
         @click="go(() => selectDm(entry.conversation.peerJid))"
       >
         <UserAvatar
-          :name="entry.conversation.peerUsername"
+          :name="dmPeerLabel(entry.conversation)"
           :jid="conversationPeerAvatarJid(entry.conversation.peerJid)"
           :presence="presenceOf(entry.conversation.presenceShow)"
           size="sm"
         />
-        <span class="wd-room__name">{{ entry.conversation.peerUsername }}</span>
+        <span class="wd-room__name">{{ dmPeerLabel(entry.conversation) }}</span>
         <span v-if="entry.conversation.unreadCount > 0" :class="badge()" :aria-label="`${entry.conversation.unreadCount} unread`">{{ entry.conversation.unreadCount }}</span>
       </button>
     </div>

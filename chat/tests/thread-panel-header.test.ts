@@ -66,6 +66,7 @@ describe("ThreadPanelHeader", () => {
     const participants: ThreadParticipant[] = ["a", "b", "c", "d", "e", "f"].map((nick) => ({
       key: `unresolved:${nick}`,
       nick,
+      name: nick,
       jid: null,
       presence: "offline",
     }));

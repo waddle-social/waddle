@@ -67,6 +67,8 @@ export function isRoomActivityMessage(message: LiveRoomMessage): boolean {
 export function roomActivityEventFromMessage(message: LiveRoomMessage): RoomActivityEvent {
   const activity: RoomActivityEvent = { roomJid: message.roomJid, nick: message.nick, body: message.body };
   if (message.stanzaId) activity.stanzaId = message.stanzaId;
+  if (message.authorRealJid) activity.authorRealJid = message.authorRealJid;
+  if (message.senderDisplayName) activity.senderName = message.senderDisplayName;
   if (message.mentions) activity.mentions = message.mentions;
   if (message.broadcastMention) activity.broadcastMention = message.broadcastMention;
   if (message.createdAtSource === "archive") activity.fromArchive = true;

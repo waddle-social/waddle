@@ -30,6 +30,7 @@ use waddle_broker_core::identity::TenantId;
 use waddle_broker_core::permission::PermissionBackend;
 use waddle_xmpp::identity::CanonicalDomain;
 
+use crate::auth::ProviderRegistry;
 use crate::db::tenant_registry::ServerTenantRegistry;
 use crate::server::routes::websocket::XmppServiceDomains;
 use crate::server::tenancy_bootstrap::{
@@ -59,6 +60,8 @@ pub struct ResolvedTenant {
     pub spaces_jid: BareJid,
     /// Configured owner localparts for this tenant.
     pub owners: Vec<String>,
+    /// Extra browser origins trusted for this tenant (manifest `corsOrigins`).
+    pub cors_origins: Vec<Origin>,
 }
 
 impl ResolvedTenant {
@@ -88,6 +91,7 @@ impl ResolvedTenant {
             muc_domain,
             spaces_jid,
             owners,
+            cors_origins: Vec::new(),
         })
     }
 
@@ -122,6 +126,12 @@ impl ResolvedTenant {
     /// Origin of `public_base_url`.
     pub fn origin(&self) -> Origin {
         self.public_base_url.origin()
+    }
+
+    /// Whether `origin` is this tenant's own origin or one of its
+    /// `corsOrigins`.
+    pub fn allows_origin(&self, origin: &Origin) -> bool {
+        *origin == self.origin() || self.cors_origins.contains(origin)
     }
 
     /// Returns `true` iff `jid`'s domain matches this tenant's `xmpp_domain`.
@@ -194,6 +204,16 @@ pub enum TenantRoutingError {
         hostname: String,
         reason: String,
     },
+    #[error("invalid auth providers for tenant '{tenant_id}': {reason}")]
+    InvalidAuthProviders { tenant_id: String, reason: String },
+    #[error("invalid cors origin for tenant '{tenant_id}': {reason}")]
+    InvalidCorsOrigin { tenant_id: String, reason: String },
+    #[error("invalid federation peer '{peer}' for tenant '{tenant_id}': {reason}")]
+    InvalidFederationPeer {
+        tenant_id: String,
+        peer: String,
+        reason: String,
+    },
     #[error(
         "duplicate hostname '{hostname}' claimed by both '{existing_tenant}' and '{conflicting_tenant}'"
     )]
@@ -209,16 +229,19 @@ pub enum TenantRoutingError {
 pub struct TenantRoutingTable {
     by_host: HashMap<String, ResolvedTenant>,
     tenants: HashSet<TenantId>,
-    allowed_origins: HashSet<Origin>,
+    /// Sign-in providers declared by each tenant manifest. Swapped together
+    /// with the host map so a request never sees hosts and providers from
+    /// different manifest generations.
+    auth_providers: HashMap<TenantId, Arc<ProviderRegistry>>,
+    /// The tenants each tenant's manifest lists as federation peers
+    /// (`federation.peers`). Two tenants federate only when each lists the
+    /// other; see [`TenantHostResolver::co_hosted_federation`].
+    federation_peers: HashMap<TenantId, HashSet<TenantId>>,
 }
 
 impl TenantRoutingTable {
     pub fn get_by_host(&self, normalized_host: &str) -> Option<&ResolvedTenant> {
         self.by_host.get(normalized_host)
-    }
-
-    pub fn is_allowed_origin(&self, origin: &Origin) -> bool {
-        self.allowed_origins.contains(origin)
     }
 
     pub fn tenant_ids(&self) -> &HashSet<TenantId> {
@@ -227,6 +250,18 @@ impl TenantRoutingTable {
 
     pub fn host_count(&self) -> usize {
         self.by_host.len()
+    }
+
+    /// Sign-in providers declared for `tenant_id`, or `None` when its
+    /// manifest declares none.
+    pub fn auth_providers(&self, tenant_id: &TenantId) -> Option<Arc<ProviderRegistry>> {
+        self.auth_providers.get(tenant_id).map(Arc::clone)
+    }
+
+    fn lists_federation_peer(&self, from: &TenantId, to: &TenantId) -> bool {
+        self.federation_peers
+            .get(from)
+            .is_some_and(|peers| peers.contains(to))
     }
 }
 
@@ -246,9 +281,7 @@ impl TenantHostResolver {
     pub fn single_tenant(fallback: ResolvedTenant) -> Self {
         let mut by_host = HashMap::new();
         let mut tenants = HashSet::new();
-        let mut allowed_origins = HashSet::new();
         tenants.insert(fallback.tenant_id.clone());
-        allowed_origins.insert(fallback.origin());
         by_host.insert(fallback.canonical_host.clone(), fallback.clone());
         Self {
             multi_tenant: false,
@@ -256,7 +289,8 @@ impl TenantHostResolver {
             table: RwLock::new(Arc::new(TenantRoutingTable {
                 by_host,
                 tenants,
-                allowed_origins,
+                auth_providers: HashMap::new(),
+                federation_peers: HashMap::new(),
             })),
         }
     }
@@ -273,7 +307,8 @@ impl TenantHostResolver {
             table: RwLock::new(Arc::new(TenantRoutingTable {
                 by_host: HashMap::new(),
                 tenants: HashSet::new(),
-                allowed_origins: HashSet::new(),
+                auth_providers: HashMap::new(),
+                federation_peers: HashMap::new(),
             })),
         };
         let table = resolver.build_table(manifests)?;
@@ -285,11 +320,6 @@ impl TenantHostResolver {
         self.multi_tenant
     }
 
-    pub fn fallback(&self) -> ResolvedTenant {
-        self.fallback.clone()
-    }
-
-    /// Alias for [`Self::fallback`].
     pub fn fallback_tenant(&self) -> ResolvedTenant {
         self.fallback.clone()
     }
@@ -311,19 +341,20 @@ impl TenantHostResolver {
         }
     }
 
-    /// Check whether `origin` matches any currently active tenant host origin.
-    pub fn is_allowed_origin(&self, origin: &Origin) -> bool {
-        self.snapshot()
-            .is_ok_and(|table| table.is_allowed_origin(origin))
-    }
-
-    /// Check whether an HTTP `Origin` header value matches any currently active
-    /// tenant host origin.
-    pub fn is_allowed_origin_str(&self, origin_header: &str) -> bool {
-        let Ok(url) = Url::parse(origin_header.trim()) else {
+    /// Whether a browser on `origin_header` may make credentialed requests
+    /// to the tenant this request is addressed to: that tenant's own origin
+    /// or one of its `corsOrigins`. Another tenant's web origins never count.
+    pub fn allows_request_origin(
+        &self,
+        headers: &HeaderMap,
+        uri: &Uri,
+        origin_header: &str,
+    ) -> bool {
+        let Ok(origin) = Url::parse(origin_header.trim()).map(|url| url.origin()) else {
             return false;
         };
-        self.is_allowed_origin(&url.origin())
+        self.resolve_request(headers, uri)
+            .is_ok_and(|tenant| tenant.allows_origin(&origin))
     }
 
     /// Return the primary public base URL (without trailing slash) for a
@@ -416,7 +447,8 @@ impl TenantHostResolver {
     ) -> Result<TenantRoutingTable, TenantRoutingError> {
         let mut by_host: HashMap<String, ResolvedTenant> = HashMap::new();
         let mut tenants: HashSet<TenantId> = HashSet::new();
-        let mut allowed_origins: HashSet<Origin> = HashSet::new();
+        let mut auth_providers: HashMap<TenantId, Arc<ProviderRegistry>> = HashMap::new();
+        let mut federation_peers: HashMap<TenantId, HashSet<TenantId>> = HashMap::new();
 
         for spec in manifests {
             let tenant_id = TenantId::parse(&spec.tenant_id).map_err(|err| {
@@ -459,6 +491,34 @@ impl TenantHostResolver {
 
             tenants.insert(tenant_id.clone());
 
+            let mut cors_origins: Vec<Origin> = Vec::new();
+            for entry in &spec.cors_origins {
+                let origin =
+                    crate::auth::redirect::parse_trusted_origin(entry.trim()).map_err(|err| {
+                        TenantRoutingError::InvalidCorsOrigin {
+                            tenant_id: spec.tenant_id.clone(),
+                            reason: err.to_string(),
+                        }
+                    })?;
+                if !cors_origins.contains(&origin) {
+                    cors_origins.push(origin);
+                }
+            }
+
+            if !spec.auth_providers.is_empty() {
+                let registry = ProviderRegistry::try_from_tenant_specs(spec.auth_providers.clone())
+                    .map_err(|err| TenantRoutingError::InvalidAuthProviders {
+                        tenant_id: spec.tenant_id.clone(),
+                        reason: err.to_string(),
+                    })?;
+                auth_providers.insert(tenant_id.clone(), Arc::new(registry));
+            }
+
+            let peers = federation_peers_of(spec, &tenant_id)?;
+            if !peers.is_empty() {
+                federation_peers.insert(tenant_id.clone(), peers);
+            }
+
             for raw_host in raw_hosts {
                 let canonical_host = normalize_manifest_hostname(raw_host).map_err(|reason| {
                     TenantRoutingError::InvalidHostname {
@@ -480,7 +540,6 @@ impl TenantHostResolver {
 
                 let (public_base_url, public_ws_url) =
                     build_tenant_urls(&canonical_host, &self.fallback);
-                allowed_origins.insert(public_base_url.origin());
                 by_host.insert(
                     canonical_host.clone(),
                     ResolvedTenant {
@@ -492,6 +551,7 @@ impl TenantHostResolver {
                         muc_domain: muc_domain.clone(),
                         spaces_jid: spaces_jid.clone(),
                         owners: spec.owners.clone(),
+                        cors_origins: cors_origins.clone(),
                     },
                 );
             }
@@ -501,16 +561,135 @@ impl TenantHostResolver {
         // `next.apps.waddle.chat`) routable if no other tenant claimed it.
         tenants.insert(self.fallback.tenant_id.clone());
         if !by_host.contains_key(&self.fallback.canonical_host) {
-            allowed_origins.insert(self.fallback.origin());
             by_host.insert(self.fallback.canonical_host.clone(), self.fallback.clone());
         }
 
         Ok(TenantRoutingTable {
             by_host,
             tenants,
-            allowed_origins,
+            auth_providers,
+            federation_peers,
         })
     }
+}
+
+/// Federation between the tenants this server hosts ("co-hosted" tenants).
+///
+/// A tenant's accounts reach another tenant of the same process only as
+/// remote principals of that tenant, never as its accounts: see
+/// `server::routes::websocket::co_hosted_rooms`.
+impl TenantHostResolver {
+    /// Every active tenant once, the default tenant as [`Self::fallback_tenant`]
+    /// describes it unless a manifest names its hosts. A single-tenant
+    /// server hosts no other tenant.
+    fn co_hosted_tenants(&self) -> Vec<ResolvedTenant> {
+        let Ok(table) = self.snapshot() else {
+            return Vec::new();
+        };
+        let mut seen = HashSet::new();
+        let mut tenants: Vec<ResolvedTenant> = table
+            .by_host
+            .values()
+            .filter(|tenant| seen.insert(tenant.tenant_id.clone()))
+            .cloned()
+            .collect();
+        if seen.insert(self.fallback.tenant_id.clone()) {
+            tenants.push(self.fallback.clone());
+        }
+        tenants.sort_by(|a, b| a.tenant_id.as_str().cmp(b.tenant_id.as_str()));
+        tenants
+    }
+
+    /// The active tenant whose accounts live at `domain`, on a multi-tenant
+    /// server.
+    pub fn co_hosted_tenant_for_domain(&self, domain: &str) -> Option<ResolvedTenant> {
+        if !self.multi_tenant {
+            return None;
+        }
+        self.co_hosted_tenants()
+            .into_iter()
+            .find(|tenant| tenant.xmpp_domain.as_str() == domain)
+    }
+
+    /// The active tenant whose MUC service is `muc_domain`, on a
+    /// multi-tenant server.
+    pub fn co_hosted_tenant_for_muc(&self, muc_domain: &str) -> Option<ResolvedTenant> {
+        if !self.multi_tenant {
+            return None;
+        }
+        self.co_hosted_tenants()
+            .into_iter()
+            .find(|tenant| tenant.muc_domain.as_str() == muc_domain)
+    }
+
+    /// Whether the tenants `a` and `b` federate: they are distinct active
+    /// tenants of this multi-tenant server and each lists the other in its
+    /// manifest's `federation.peers`.
+    pub fn co_hosted_federation(&self, a: &TenantId, b: &TenantId) -> bool {
+        if !self.multi_tenant || a == b {
+            return false;
+        }
+        let Ok(table) = self.snapshot() else {
+            return false;
+        };
+        table.tenants.contains(a)
+            && table.tenants.contains(b)
+            && table.lists_federation_peer(a, b)
+            && table.lists_federation_peer(b, a)
+    }
+
+    /// Whether either of the tenants `a` and `b` lists the other in its
+    /// manifest's `federation.peers`, whether or not the other lists it
+    /// back: a pair neither names stays outside co-hosted federation.
+    pub fn co_hosted_federation_listed(&self, a: &TenantId, b: &TenantId) -> bool {
+        if !self.multi_tenant || a == b {
+            return false;
+        }
+        let Ok(table) = self.snapshot() else {
+            return false;
+        };
+        table.lists_federation_peer(a, b) || table.lists_federation_peer(b, a)
+    }
+
+    /// The active tenants `tenant` federates with
+    /// ([`Self::co_hosted_federation`]).
+    pub fn co_hosted_peers(&self, tenant: &TenantId) -> Vec<ResolvedTenant> {
+        if !self.multi_tenant {
+            return Vec::new();
+        }
+        self.co_hosted_tenants()
+            .into_iter()
+            .filter(|peer| self.co_hosted_federation(tenant, &peer.tenant_id))
+            .collect()
+    }
+}
+
+/// The federation peers `spec` lists, each a canonical tenant id other than
+/// the tenant's own.
+fn federation_peers_of(
+    spec: &TenantManifestSpec,
+    tenant_id: &TenantId,
+) -> Result<HashSet<TenantId>, TenantRoutingError> {
+    let invalid = |peer: &str, reason: String| TenantRoutingError::InvalidFederationPeer {
+        tenant_id: spec.tenant_id.clone(),
+        peer: peer.to_owned(),
+        reason,
+    };
+    let mut peers = HashSet::new();
+    for raw in &spec.federation.peers {
+        let peer = TenantId::parse(raw).map_err(|err| invalid(raw, err.to_string()))?;
+        if peer.as_str() != raw {
+            return Err(invalid(raw, "not in canonical form".to_owned()));
+        }
+        if peer == *tenant_id {
+            return Err(invalid(
+                raw,
+                "a tenant does not federate with itself".to_owned(),
+            ));
+        }
+        peers.insert(peer);
+    }
+    Ok(peers)
 }
 
 fn build_tenant_urls(canonical_host: &str, fallback: &ResolvedTenant) -> (Url, Url) {
@@ -524,7 +703,7 @@ fn build_tenant_urls(canonical_host: &str, fallback: &ResolvedTenant) -> (Url, U
     } else {
         format!("{http_scheme}://{canonical_host}")
     };
-    let ws_str = if canonical_host == fallback.canonical_host && use_insecure {
+    let ws_str = if use_insecure {
         fallback.public_ws_url.as_str().to_owned()
     } else {
         format!("{ws_scheme}://{canonical_host}/ws")
@@ -719,7 +898,6 @@ pub async fn reconcile_tenants_dir_once(
         .build_table(&manifests)
         .map_err(|err| anyhow::anyhow!("rejected invalid tenant routing update: {err}"))?;
 
-    // Step 1: Register OpenFGA store refs before provisioning/swapping.
     let store_refs = extract_openfga_store_refs(&manifests)?;
     if let Some(backend) = permission_backend {
         for store_ref in store_refs {
@@ -731,8 +909,6 @@ pub async fn reconcile_tenants_dir_once(
         }
     }
 
-    // Step 2: Ensure Turso DB + OpenFGA binding for every declared tenant BEFORE
-    // publishing the new routing table.
     if let Some(registry) = tenant_registry {
         for tenant_id in next_table.tenant_ids() {
             registry.ensure_tenant(tenant_id).await.map_err(|err| {
@@ -751,15 +927,12 @@ pub async fn reconcile_tenants_dir_once(
     let host_count = next_table.host_count();
     let tenant_count = next_tenants.len();
 
-    // Step 3: Atomically swap active routing table.
     resolver.replace_table(next_table);
     *last_digest = Some(digest);
 
-    // Step 4: Evict (never purge) removed tenants.
     if let Some(registry) = tenant_registry {
-        let default_tenant = resolver.fallback().tenant_id;
         for removed in previous_tenants.difference(&next_tenants) {
-            if removed == &default_tenant {
+            if *removed == resolver.fallback.tenant_id {
                 continue;
             }
             if let Err(err) = registry.evict_tenant(removed).await {

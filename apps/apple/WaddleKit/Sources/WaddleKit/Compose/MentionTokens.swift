@@ -2,7 +2,7 @@ import Foundation
 
 /// A mention the user picked, re-located in the final text on send.
 public struct RecordedMention: Hashable, Sendable {
-    /// `@nick`, as inserted.
+    /// `@Display Name` (or `@username`), as inserted.
     public let token: String
     public let target: MentionTarget
 
@@ -15,19 +15,6 @@ public struct RecordedMention: Hashable, Sendable {
 /// Mention token handling over the raw draft, in Unicode scalar offsets
 /// (the unit XEP-0372 references count in).
 public enum MentionTokens {
-    /// Finds exact own-nick tokens for presentation fallback. Punctuation
-    /// only ends a nick when it is not immediately followed by more nick
-    /// text, so `@alice.bob` cannot highlight `@alice`. Ranges use Unicode
-    /// scalar offsets.
-    public static func ownNickRanges(_ nick: String, in text: String) -> [Range<Int>] {
-        let tokenScalars = Array(("@" + nick).unicodeScalars)
-        guard tokenScalars.count > 1 else { return [] }
-        let scalars = Array(text.unicodeScalars)
-        return occurrences(of: tokenScalars, in: scalars).filter {
-            ownNickBoundary(after: $0.upperBound, in: scalars)
-        }
-    }
-
     /// Finds every recorded token still present as a whole word and returns
     /// one mention per occurrence. Longer tokens claim first so `@ann`
     /// never matches inside `@anna`. Deleted or edited tokens drop out, and
@@ -85,18 +72,5 @@ public enum MentionTokens {
 
     private static func closesWord(_ scalar: Unicode.Scalar) -> Bool {
         isSpace(scalar) || ",.:;!?)]}\"'*~".unicodeScalars.contains(scalar)
-    }
-
-    private static func ownNickBoundary(after index: Int, in scalars: [Unicode.Scalar]) -> Bool {
-        guard index < scalars.count else { return true }
-        if isSpace(scalars[index]) { return true }
-        var boundaryEnd = index
-        while boundaryEnd < scalars.count,
-              closesWord(scalars[boundaryEnd]),
-              !isSpace(scalars[boundaryEnd]) {
-            boundaryEnd += 1
-        }
-        guard boundaryEnd < scalars.count else { return true }
-        return isSpace(scalars[boundaryEnd])
     }
 }

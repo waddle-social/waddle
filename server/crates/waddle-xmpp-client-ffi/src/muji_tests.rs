@@ -9,8 +9,8 @@ use jid::FullJid;
 use waddle_xmpp_client::messaging::SessionId;
 
 use crate::muji::{
-    muji_mixer_jid, muji_mixer_target, muji_presence_stanza, muji_session_initiate_iq,
-    muji_session_terminate_iq, WaddleInCallPresenceFlags,
+    muji_mixer_target, muji_presence_stanza, muji_session_initiate_iq, muji_session_terminate_iq,
+    WaddleInCallPresenceFlags,
 };
 use crate::{WaddleClient, WaddleClientEvent, WaddleConfig, WaddleError, WaddleEventListener};
 
@@ -60,36 +60,27 @@ fn test_client() -> Arc<WaddleClient> {
         listener: Arc::new(Box::new(NoopListener) as Box<dyn WaddleEventListener>),
         handle: tokio::sync::Mutex::new(None),
         inbox_query_gate: tokio::sync::Mutex::new(()),
+        display_names: waddle_xmpp_client::DisplayNameDirectory::new(),
+        services: tokio::sync::Mutex::default(),
     })
 }
 
+/// The mixer is the domain-only JID the caller discovered for the room.
 #[test]
-fn mixer_jid_is_calls_dot_domain() {
-    assert_eq!(muji_mixer_jid("waddle.test"), "calls.waddle.test");
+fn mixer_target_takes_the_named_service() {
+    let target = muji_mixer_target("calls.waddle.social").expect("mixer target parses");
+    assert_eq!(target.to_string(), "calls.waddle.social");
 }
 
-/// The mixer target derives from the BARE account JID: a stray
-/// resource must never leak into the mixer host.
+/// An account or room JID, or an unparseable host, is never a mixer.
 #[test]
-fn mixer_target_strips_the_resource_before_the_domain_split() {
-    let target = muji_mixer_target("alice@waddle.test/phone").expect("mixer target parses");
-    assert_eq!(target.to_string(), "calls.waddle.test");
-    assert_eq!(
-        muji_mixer_target("alice@waddle.test")
-            .expect("bare input parses")
-            .to_string(),
-        "calls.waddle.test",
-    );
-}
-
-/// A domain that cannot host the mixer JID surfaces the typed
-/// [`WaddleError::InvalidJid`] instead of a panic.
-#[test]
-fn mixer_target_rejects_an_unparseable_mixer_host() {
-    assert!(matches!(
-        muji_mixer_target("alice@[::1]"),
-        Err(WaddleError::InvalidJid)
-    ));
+fn mixer_target_rejects_anything_but_a_service_jid() {
+    for bad in ["alice@waddle.test", "room@muc.waddle.test", "[::1", ""] {
+        assert!(
+            matches!(muji_mixer_target(bad), Err(WaddleError::InvalidJid)),
+            "{bad:?} must be rejected"
+        );
+    }
 }
 
 /// XEP-0272 §Joining phase 1: the `<preparing/>` presence carries no
@@ -278,6 +269,7 @@ async fn send_muji_session_initiate_rejects_blank_sid() {
     let result = client
         .send_muji_session_initiate(
             "room@muc.waddle.test".into(),
+            "calls.waddle.test".into(),
             "alice@waddle.test/phone".into(),
             "   ".into(),
             false,
@@ -290,7 +282,11 @@ async fn send_muji_session_initiate_rejects_blank_sid() {
 async fn send_muji_session_terminate_rejects_blank_sid() {
     let client = test_client();
     let result = client
-        .send_muji_session_terminate("room@muc.waddle.test".into(), String::new())
+        .send_muji_session_terminate(
+            "room@muc.waddle.test".into(),
+            "calls.waddle.test".into(),
+            String::new(),
+        )
         .await;
     assert!(matches!(result, Err(WaddleError::InvalidSessionId)));
 }
@@ -317,10 +313,45 @@ async fn send_muji_session_initiate_rejects_a_malformed_initiator() {
     let result = client
         .send_muji_session_initiate(
             "room@muc.waddle.test".into(),
+            "calls.waddle.test".into(),
             "not a jid".into(),
             "attempt-1".into(),
             false,
         )
         .await;
     assert!(matches!(result, Err(WaddleError::InvalidJid)));
+}
+
+#[tokio::test]
+async fn send_muji_session_initiate_rejects_a_room_jid_as_mixer() {
+    let client = test_client();
+    let result = client
+        .send_muji_session_initiate(
+            "room@muc.waddle.test".into(),
+            "room@muc.waddle.test".into(),
+            "alice@waddle.test/phone".into(),
+            "attempt-1".into(),
+            false,
+        )
+        .await;
+    assert!(matches!(result, Err(WaddleError::InvalidJid)));
+}
+
+#[tokio::test]
+async fn room_call_service_needs_a_session() {
+    let client = test_client();
+    assert!(matches!(
+        client
+            .room_call_service("chat@muc.waddle.social".into())
+            .await,
+        Err(WaddleError::NotConnected)
+    ));
+    assert!(matches!(
+        client.room_call_service("not a jid".into()).await,
+        Err(WaddleError::InvalidJid)
+    ));
+    assert!(matches!(
+        client.account_services().await,
+        Err(WaddleError::NotConnected)
+    ));
 }

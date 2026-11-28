@@ -36,6 +36,7 @@ public struct ComposerSuggestionsModel: Sendable {
     }
 
     public struct DirectoryQuery: Hashable, Sendable {
+        /// The conversation searched for: a room, or the 1:1 peer.
         public let room: BareJID
         public let text: String
     }
@@ -68,11 +69,13 @@ public struct ComposerSuggestionsModel: Sendable {
     private let slashResolves: Bool
 
     /// Read each list's data only for the trigger that needs it.
+    /// `displayName` is the session's display-name lookup, for mentions.
     public static func present(
         draft: Draft, place: Place, occupants: @autoclosure () -> [Occupant],
         extensions: @autoclosure () -> [ExtensionCommand],
         directory: DirectoryResults?, navigation: ComposerSuggestionSelection.Navigation?,
-        rooms: @autoclosure () -> [Channel] = []
+        rooms: @autoclosure () -> [Channel] = [],
+        displayName: (BareJID) -> String? = { _ in nil }
     ) -> Self {
         var token = ComposerSuggestionTrigger.find(
             in: draft.text, selection: draft.selection, roomLinks: draft.roomLinks, includesRooms: !draft.isEditing
@@ -97,17 +100,21 @@ public struct ComposerSuggestionsModel: Sendable {
         var directoryQuery: DirectoryQuery?
         var slashResolves = false
         switch trigger.kind {
-        case .mention where place.conversation.isRoom:
+        case .mention:
+            // A room offers its occupants and broadcasts; a 1:1 its peer.
+            // Both add the directory's people for a typed query.
+            let isRoom = place.conversation.isRoom
             if !trigger.query.isEmpty {
                 directoryQuery = DirectoryQuery(room: place.conversation.jid, text: trigger.query)
             }
             items = MentionCandidates.matching(
-                trigger.query, occupants: occupants(), ownNick: place.account.nick,
+                trigger.query, occupants: isRoom ? occupants() : [], ownNick: place.account.nick,
                 directoryUsers: directory?.query == directoryQuery ? directory?.users ?? [] : [],
-                ownJID: place.account.jid
+                ownJID: place.account.jid,
+                peers: isRoom ? [] : [place.conversation.jid],
+                broadcasts: isRoom,
+                displayName: displayName
             ).map(ComposerSuggestion.mention)
-        case .mention:
-            items = []
         case .room:
             items = matchingRooms.map(ComposerSuggestion.room)
         case .emoji:

@@ -1,9 +1,10 @@
 import { computed, ref, watch } from "vue";
-import { barePeerJid, jidDomainOrEmpty, type BrowserXmppClient, type NotifyMode } from "@/lib/xmpp-client";
+import { barePeerJid, type BrowserXmppClient, type NotifyMode } from "@/lib/xmpp-client";
 import { retryRegisterPushDeviceAfterSessionExpired } from "@/lib/xmpp/push-register-result";
 import { getOrRegisterServiceWorker, registerServiceWorker as registerChatServiceWorker } from "@/lib/service-worker-registration";
 import { formatMePreview } from "@/lib/me-command";
 import { createPushFlowLock } from "./push-flow-lock";
+import { resolvePushServiceJid } from "./push-service-jid";
 import {
   clearDeviceId,
   clearPushNodeId,
@@ -24,7 +25,6 @@ const MESSAGE_SOUNDS_STORAGE_KEY = "waddle.chat.message-sounds-enabled";
 /// causing spurious rotation triggers when A reconnects and reads
 /// B's kid back as "different from advertised".
 const PUSH_KID_STORAGE_PREFIX = "waddle.chat.push-kid:";
-const PUSH_SERVICE_JID = (import.meta.env.PUBLIC_WADDLE_XMPP_PUSH_SERVICE_JID ?? "").trim();
 const NOTIFICATION_ICON_URL = "/android-chrome-192x192.png";
 
 /** Banner text: XEP-0245 `/me` bodies read "* Sender action"; capped at 100 chars. */
@@ -421,7 +421,7 @@ export function usePushNotifications() {
   ): Promise<boolean> {
     if (!notificationsEnabled.value || permissionState.value !== "granted") return false;
 
-    const serviceJid = resolvePushServiceJid(userJid);
+    const serviceJid = await resolvePushServiceJid(xmppClient);
     if (!serviceJid) {
       console.warn("[notifications] No XMPP Push Service JID resolved; push disabled");
       return false;
@@ -541,7 +541,14 @@ export function usePushNotifications() {
       );
     }
 
-    const serviceJid = resolvePushServiceJid(userJid);
+    const serviceJid = await resolvePushServiceJid(xmppClient);
+    if (serviceJid === null) {
+      // The account's services could not be read, so the server-side
+      // registration (if any) cannot be addressed; report failure so a
+      // retry can remove it.
+      console.warn("[notifications] Could not resolve the XMPP Push Service; disable-device not sent");
+      return false;
+    }
     if (!serviceJid) {
       // No Push Service JID means there was never an XMPP-side
       // registration to undo (`syncPushSubscriptionImpl` also bails
@@ -637,19 +644,6 @@ export function usePushNotifications() {
     syncPushSubscription,
     disablePushSubscription,
   };
-}
-
-function resolvePushServiceJid(userJid: string): string {
-  // Strip any `/resource` BEFORE extracting the domain — callers
-  // sometimes pass a full JID (e.g. `connectionStore.session.jid`
-  // which can carry the resource). Without the strip, the domain
-  // becomes `example.com/resource` and the push service JID
-  // becomes `push.example.com/resource` — an invalid component
-  // address that breaks both XEP-0050 push commands and the
-  // user-server XEP-0357 enable. Round-5 Copilot review on PR #760.
-  if (!userJid.includes("@")) return "";
-  const domain = jidDomainOrEmpty(userJid);
-  return PUSH_SERVICE_JID || (domain ? `push.${domain}` : "");
 }
 
 function loadEnabled(): boolean {

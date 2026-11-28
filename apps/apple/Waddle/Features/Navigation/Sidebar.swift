@@ -123,7 +123,8 @@ struct Sidebar: View {
             channels: directory.channels,
             groupDMs: directory.groupDMs,
             directs: directory.directConversations,
-            query: query
+            query: query,
+            name: { session.names.name(of: $0) }
         )
     }
 }

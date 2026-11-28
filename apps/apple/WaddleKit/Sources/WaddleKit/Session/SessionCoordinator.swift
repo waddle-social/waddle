@@ -36,6 +36,8 @@ public final class SessionCoordinator {
     public let pins: PinStore
     public let blockList = BlockListStore()
     public let avatars: AvatarStore
+    /// Who people are shown as: display names by bare JID.
+    public let names: DisplayNameStore
     var mediaAccess: SessionMediaAccess
     /// The account's contact list; nil until it has been loaded once, so
     /// "not known yet" is never shown as "no contacts".
@@ -237,7 +239,9 @@ public final class SessionCoordinator {
         self.outboxStore = outboxStore
         self.reconnectPolicy = reconnectPolicy
         self.connectBudget = connectBudget
-        let directory = DirectoryStore()
+        let names = DisplayNameStore(lookup: { [port] in port.displayName(of: $0) })
+        self.names = names
+        let directory = DirectoryStore(names: names)
         self.directory = directory
         self.timelines = TimelineStore(maxItemsPerConversation: timelineCapacity)
         self.presence = PresenceStore(isRoom: { directory.isRoom($0) })
@@ -259,6 +263,7 @@ public final class SessionCoordinator {
             await port.fetchAvatar(of: jid, knownID: knownID)
         }
         timelines.account = account
+        timelines.names = names
         timelines.onArchiveTrimmed = { [weak self] conversation, cursor in
             self?.archiveTrimmed(conversation, cursor: cursor)
         }
@@ -510,6 +515,7 @@ public final class SessionCoordinator {
         directoryMutations.removeAll()
         extensionCommands.removeAll()
         mentionSearches.clear()
+        names.clear()
     }
 
     // MARK: - Events
@@ -578,6 +584,7 @@ public final class SessionCoordinator {
         case let .message(message):
             route(message)
         case let .presence(wirePresence):
+            names.record(wirePresence.displayName, for: wirePresence.occupant?.realJID?.bare)
             let update = presence.apply(wirePresence)
             if case let .joined(room) = update, directory.hasLeft(room) {
                 // A join sent before the room was found left on another
@@ -591,9 +598,9 @@ public final class SessionCoordinator {
                     // Out of the room, so out of earshot of its call.
                     calls.groupPresence.clearRoom(room)
                 case .contact, .occupant, .ignored:
-                    calls.handleGroupPresence(wirePresence)
+                    updateRoomCallPresence(wirePresence)
                 case .joined(let room):
-                    calls.handleGroupPresence(wirePresence)
+                    updateRoomCallPresence(wirePresence)
                     // Back in the room of a call that went on without the
                     // stream: the room is told again that we are in it.
                     if calls.state.isInGroupCall(in: room) {
@@ -754,6 +761,7 @@ public final class SessionCoordinator {
             message.authorRealJID = presence.occupant(named: nick, in: room)?.realJID
                 ?? (presence.selfNicks[room] == nick ? account.jid : nil)
         }
+        recordName(of: message, route: route)
         let result = timelines.ingest(message, route: route)
         if route.isMine {
             // Our own copy back from the server confirms an unacked send,
@@ -768,9 +776,23 @@ public final class SessionCoordinator {
         recordActivity(item, message: message, route: route)
     }
 
+    /// The display name a message carries, kept for its author's real JID.
+    func recordName(of message: WireMessage, route: MessageRoute) {
+        guard let name = message.senderDisplayName else { return }
+        let author = route.isMine ? account.jid : (route.conversation.isRoom ? message.authorRealJID : message.from?.bare)
+        names.record(name, for: author)
+    }
+
     private func trackChatState(_ message: WireMessage, route: MessageRoute) {
         guard !route.isMine, let from = message.from else { return }
-        let name = route.conversation.isRoom ? (from.resource ?? "") : (from.bare.localpart ?? from.bare.domain)
+        let name: String
+        if route.conversation.isRoom {
+            let nick = from.resource ?? ""
+            let occupant = presence.occupant(named: nick, in: route.conversation.jid)
+            name = message.senderDisplayName ?? occupant.map(names.name(of:)) ?? nick
+        } else {
+            name = message.senderDisplayName ?? names.name(of: from.bare)
+        }
         guard !name.isEmpty else { return }
         if let state = message.chatState {
             typing.apply(state, from: name, in: route.conversation)
@@ -838,7 +860,7 @@ public final class SessionCoordinator {
         onAlert?(IncomingAlert(
             conversation: conversation,
             conversationTitle: directory.title(for: conversation),
-            senderName: item.authorName,
+            senderName: names.authorName(of: item),
             body: preview(of: item) ?? "",
             messageID: item.id,
             notificationID: item.identity.stanzaID(assignedBy: archive) ?? "\(conversation)#\(item.id)",
@@ -846,26 +868,24 @@ public final class SessionCoordinator {
         ))
     }
 
-    /// Whether `item` mentions the account: by address, by our nickname in
-    /// the room, or as a room-wide broadcast. Our own messages never do.
+    /// Whether `item` mentions the account: by address or as a room-wide
+    /// broadcast. Our own messages never do.
     public func mentionsMe(_ item: TimelineItem) -> Bool {
         !item.isMine && mentions(item.message, in: item.conversation)
     }
 
-    /// XEP-0372 mention of the account (bare JID, or our occupant JID in
-    /// the room), or a room-wide broadcast mention.
+    /// XEP-0372 mention of the account, or a room-wide broadcast mention.
+    /// A mention identifies a person by the bare JID of its URI, as the
+    /// server decides it: an occupant JID such as our nick in the room is
+    /// the room's address, not us.
     func mentions(_ message: WireMessage, in conversation: ConversationID) -> Bool {
         if message.broadcastMention != nil { return true }
-        for jid in message.mentionedJIDs {
-            if jid.bare == account.jid { return true }
-            if conversation.isRoom, jid.bare == conversation.jid, jid.resource == account.nick { return true }
-        }
-        return false
+        return message.mentionedJIDs.contains { $0.bare == account.jid }
     }
 
     func preview(of item: TimelineItem) -> String? {
         if item.tombstone != nil { return nil }
-        if let action = MeAction.presentation(ofBody: item.body, actor: item.authorName) { return action }
+        if let action = MeAction.presentation(ofBody: item.body, actor: names.authorName(of: item)) { return action }
         let text = item.body.trimmingCharacters(in: .whitespacesAndNewlines)
         if !text.isEmpty, !item.message.sharedFiles.contains(where: { $0.url.absoluteString == text }) {
             return text

@@ -33,6 +33,7 @@ import { formatFileSize, useMessageAttachments } from "@/channels/message-attach
 import { applyShikiToCodeBlocks } from "@/lib/shiki";
 import { parseMeAction } from "@/lib/me-command";
 import { renderMeActionHtml } from "@/lib/me-action-render";
+import { displayNameFor, timelineAuthorLabel } from "@/lib/display-names";
 import { isAllowedPlayerEmbedOrigin } from "@/lib/xmpp/player-embed-allowlist";
 import { useExtensionAnnotationActions } from "@/channels/extension-annotation-actions";
 import type { ExtensionCommandResult } from "@/lib/xmpp/extension-commands";
@@ -241,16 +242,23 @@ function onBodyClick(event: MouseEvent) {
   roomLinks.open(roomJid);
 }
 
+const renderOptions = computed(() => ({
+  roomHref: roomLinks?.href,
+  // Received mentions render from their XEP-0372 reference ranges,
+  // labelled with the mentioned account's current display name.
+  mentionLabel: displayNameFor,
+  ...(props.message.broadcastMention ? { broadcastMention: props.message.broadcastMention } : {}),
+}));
 const styledHtml = computed(() =>
   isMeAction.value
     ? renderMeActionHtml({
         body: displayBody.value,
         markup: props.message.markup,
         references: props.message.references,
-        roomHref: roomLinks?.href,
-        actor: props.message.author,
+        actor: timelineAuthorLabel(props.message),
+        ...renderOptions.value,
       })
-    : renderStyledBody(displayBody.value, props.message.markup, props.message.references, roomLinks?.href),
+    : renderStyledBody(displayBody.value, props.message.markup, props.message.references, renderOptions.value),
 );
 const shouldRenderTextBody = computed(() =>
   !!displayBody.value && !props.message.extensionBodyFallback,

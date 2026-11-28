@@ -73,7 +73,6 @@ struct PublishResp {
     removed_vcard_temp_fn: bool,
     removed_vcard4_photo: bool,
     removed_vcard4_fn: bool,
-    photo_axis_guarded_by_user_managed: bool,
 }
 
 /// Builder for the test-seam JSON request. The on-the-wire shape
@@ -99,7 +98,7 @@ impl PublishReq {
         self
     }
     fn remove_photo(mut self) -> Self {
-        self.photo = Some(json!({ "removeIfOidcOwned": null }));
+        self.photo = Some(json!({ "remove": null }));
         self
     }
     fn set_name(mut self, s: impl Into<String>) -> Self {
@@ -784,10 +783,6 @@ async fn avatar_removal_publishes_empty_metadata_and_strips_vcards() {
         "first removal must publish empty <metadata/>: {rm1:?}"
     );
     assert!(
-        !rm1.photo_axis_guarded_by_user_managed,
-        "no user self-publish so guard MUST NOT fire: {rm1:?}"
-    );
-    assert!(
         rm1.removed_vcard_temp_photo && rm1.removed_vcard4_photo,
         "PHOTO must be stripped from both vcard surfaces: {rm1:?}"
     );
@@ -1016,10 +1011,6 @@ async fn avatar_removal_no_op_when_no_prior_avatar() {
     assert!(
         !resp.published_avatar_removal,
         "no prior avatar => no removal publish: {resp:?}"
-    );
-    assert!(
-        !resp.photo_axis_guarded_by_user_managed,
-        "user-managed guard didn't fire — `Unknown` source falls through to the prior-item check: {resp:?}"
     );
 }
 
@@ -1275,7 +1266,13 @@ async fn avatar_metadata_publish_fans_to_roster_contact_with_notify_caps() {
         .await
         .expect("caps anchor ping result");
 
-    wire_publish_avatar(&mut alice, &alice_bare, "avatar-caps-1").await;
+    let (_mock, avatar_url) = serve_png(tiny_png()).await;
+    let resp = invoke_profile_publish(
+        &server,
+        &PublishReq::for_jid(&alice_bare).set_photo_url(avatar_url),
+    )
+    .await;
+    let sha1 = resp.photo_sha1_hex.expect("OIDC avatar published");
     let event = wait_for_event_message(&mut bob, NS_AVATAR_METADATA, Duration::from_secs(2))
         .await
         .expect("roster contact advertising avatar metadata +notify MUST receive the event");
@@ -1284,7 +1281,7 @@ async fn avatar_metadata_publish_fans_to_roster_contact_with_notify_caps() {
         "PEP event MUST come from the owner bare JID: {event}"
     );
     assert!(
-        event.contains(r#"id='avatar-caps-1'"#),
+        event.contains(&format!(r#"id='{sha1}'"#)),
         "avatar metadata event MUST carry the published item: {event}"
     );
 
@@ -1293,125 +1290,172 @@ async fn avatar_metadata_publish_fans_to_roster_contact_with_notify_caps() {
 }
 
 // ============================================================================
-// user_self_published_avatar_is_protected_from_oidc_removal
+// The identity provider owns the picture
 // ============================================================================
 //
-// The load-bearing claim of RFC 363's user-managed guard: when a
-// user has self-published via wire XEP-0084, the bridge marks
-// `users.avatar_source = 'user'`, and `RemoveIfOidcOwned`
-// suppresses the empty-metadata publish on the next OIDC reconcile.
+// Clients cannot write the XEP-0084 avatar nodes on their own PEP
+// service: every publish, retract, purge and delete is refused with
+// `<not-allowed/>`, and the OIDC sync stays the only writer.
 
-#[tokio::test]
-async fn user_self_published_avatar_is_protected_from_oidc_removal() {
-    let _serial = TEST_SERIAL.lock().await;
-    let server = TestServer::start();
-    let mut admin = admin_client(&server, "guard-1").await;
-    let admin_bare = format!("{ADMIN}@{DOMAIN}");
-
-    // Step 1: simulate the user self-publishing their own avatar via
-    // wire XEP-0084. The publish-time hook in pubsub_dispatch will
-    // flip `users.avatar_source = 'user'`.
-    let png = tiny_png();
-    use base64::engine::general_purpose::STANDARD as BASE64;
-    use base64::Engine as _;
-    let png_b64 = BASE64.encode(&png);
-    let user_set = iq_set_to(
-        &mut admin,
-        "user-pub-data",
-        &admin_bare,
-        &format!(
-            r#"<pubsub xmlns="{NS_PUBSUB}"><publish node="{NS_AVATAR_DATA}"><item id="user-self-1"><data xmlns="{NS_AVATAR_DATA}">{png_b64}</data></item></publish></pubsub>"#
-        ),
-    )
-    .await;
-    assert!(
-        user_set.contains(r#"type='result'"#),
-        "user self-publish must succeed: {user_set}"
-    );
-
-    // Also publish the metadata so `avatar_metadata_present` returns
-    // true (otherwise the guard never even has anything to evaluate
-    // against).
-    let user_meta = iq_set_to(
-        &mut admin,
-        "user-pub-meta",
-        &admin_bare,
-        &format!(
-            r#"<pubsub xmlns="{NS_PUBSUB}"><publish node="{NS_AVATAR_METADATA}"><item id="user-self-1"><metadata xmlns="{NS_AVATAR_METADATA}"><info id="user-self-1" type="image/png" bytes="{}"/></metadata></item></publish></pubsub>"#,
-            png.len()
-        ),
-    )
-    .await;
-    assert!(user_meta.contains(r#"type='result'"#));
-
-    // Step 2: OIDC reconcile asks to remove the avatar. Guard should
-    // fire — `published_avatar_removal=false`,
-    // `photo_axis_guarded_by_user_managed=true`.
-    let resp =
-        invoke_profile_publish(&server, &PublishReq::for_jid(&admin_bare).remove_photo()).await;
-    assert!(
-        !resp.published_avatar_removal,
-        "user-managed guard MUST suppress the empty-metadata publish: {resp:?}"
-    );
-    assert!(
-        resp.photo_axis_guarded_by_user_managed,
-        "guard flag MUST be set so telemetry can observe the suppression: {resp:?}"
-    );
-
-    // The user's metadata item is still there.
-    let metadata = iq_get_to(
-        &mut admin,
-        "guard-meta-1",
-        &admin_bare,
-        &format!(r#"<pubsub xmlns="{NS_PUBSUB}"><items node="{NS_AVATAR_METADATA}"/></pubsub>"#),
-    )
-    .await;
-    assert!(
-        metadata.contains(r#"id='user-self-1'"#),
-        "user-published metadata item MUST survive the suppressed removal: {metadata}"
-    );
-
-    let _ = admin.close().await;
+/// Serve `bytes` as `image/png` from a fresh mock server; returns
+/// the server (keep it alive) and the URL.
+async fn serve_png(bytes: Vec<u8>) -> (wiremock::MockServer, String) {
+    let mock = wiremock::MockServer::start().await;
+    wiremock::Mock::given(wiremock::matchers::method("GET"))
+        .respond_with(
+            wiremock::ResponseTemplate::new(200)
+                .insert_header("content-type", "image/png")
+                .set_body_bytes(bytes),
+        )
+        .mount(&mock)
+        .await;
+    let url = format!("{}/avatar.png", mock.uri());
+    (mock, url)
 }
 
-// ============================================================================
-// Wire-published avatars are readable by other users
-// ============================================================================
-//
-// A client-published XEP-0084 avatar auto-creates its PEP nodes. Those
-// nodes must be as readable as the OIDC-published ones (`open`), or
-// every peer's items-get answers `forbidden` and the avatar is
-// invisible to everyone but its owner.
+fn assert_not_allowed_picture(resp: &str, what: &str) {
+    assert!(
+        resp.contains(r#"type='error'"#) && resp.contains("<not-allowed"),
+        "{what} MUST be refused with <not-allowed/>: {resp}"
+    );
+    assert!(
+        resp.contains("Your profile picture comes from your sign-in provider"),
+        "{what} refusal MUST explain that the picture is provider owned: {resp}"
+    );
+}
 
-async fn wire_publish_avatar(client: &mut WsXmppClient, owner_bare: &str, item_id: &str) {
+#[tokio::test]
+async fn client_avatar_writes_on_own_pep_service_are_refused() {
+    let _serial = TEST_SERIAL.lock().await;
+    let server = TestServer::start();
+    let mut admin = admin_client(&server, "avatar-refused").await;
+    let admin_bare = format!("{ADMIN}@{DOMAIN}");
+
     use base64::engine::general_purpose::STANDARD as BASE64;
     use base64::Engine as _;
     let png = tiny_png();
     let png_b64 = BASE64.encode(&png);
     let data = iq_set_to(
-        client,
-        &format!("{item_id}-data"),
-        owner_bare,
+        &mut admin,
+        "refused-data",
+        &admin_bare,
         &format!(
-            r#"<pubsub xmlns="{NS_PUBSUB}"><publish node="{NS_AVATAR_DATA}"><item id="{item_id}"><data xmlns="{NS_AVATAR_DATA}">{png_b64}</data></item></publish></pubsub>"#
+            r#"<pubsub xmlns="{NS_PUBSUB}"><publish node="{NS_AVATAR_DATA}"><item id="self-1"><data xmlns="{NS_AVATAR_DATA}">{png_b64}</data></item></publish></pubsub>"#
         ),
     )
     .await;
-    assert!(data.contains(r#"type='result'"#), "data publish: {data}");
-    let meta = iq_set_to(
-        client,
-        &format!("{item_id}-meta"),
-        owner_bare,
-        &format!(
-            r#"<pubsub xmlns="{NS_PUBSUB}"><publish node="{NS_AVATAR_METADATA}"><item id="{item_id}"><metadata xmlns="{NS_AVATAR_METADATA}"><info id="{item_id}" type="image/png" bytes="{}"/></metadata></item></publish></pubsub>"#,
+    assert_not_allowed_picture(&data, "avatar data publish");
+
+    // The same publish without a `to` (implicit own PEP service).
+    admin
+        .send(&format!(
+            r#"<iq type="set" id="refused-meta"><pubsub xmlns="{NS_PUBSUB}"><publish node="{NS_AVATAR_METADATA}"><item id="self-1"><metadata xmlns="{NS_AVATAR_METADATA}"><info id="self-1" type="image/png" bytes="{}"/></metadata></item></publish></pubsub></iq>"#,
             png.len()
+        ))
+        .await
+        .expect("send metadata publish");
+    let meta = admin
+        .recv_matching(|frame| frame.contains("id='refused-meta'") && frame.contains("<iq"))
+        .await
+        .expect("metadata publish response");
+    assert_not_allowed_picture(&meta, "avatar metadata publish");
+
+    // The XEP-0084 §4.3 "disable" shape is refused too.
+    let disable = iq_set_to(
+        &mut admin,
+        "refused-disable",
+        &admin_bare,
+        &format!(
+            r#"<pubsub xmlns="{NS_PUBSUB}"><publish node="{NS_AVATAR_METADATA}"><item id="current"><metadata xmlns="{NS_AVATAR_METADATA}"/></item></publish></pubsub>"#
+        ),
+    )
+    .await;
+    assert_not_allowed_picture(&disable, "empty metadata publish");
+
+    // Removing the provider's picture is refused on every path.
+    let (_mock, avatar_url) = serve_png(png.clone()).await;
+    let resp = invoke_profile_publish(
+        &server,
+        &PublishReq::for_jid(&admin_bare).set_photo_url(avatar_url),
+    )
+    .await;
+    let sha1 = resp.photo_sha1_hex.expect("OIDC avatar published");
+    let retract = iq_set_to(
+        &mut admin,
+        "refused-retract",
+        &admin_bare,
+        &format!(
+            r#"<pubsub xmlns="{NS_PUBSUB}"><retract node="{NS_AVATAR_METADATA}"><item id="{sha1}"/></retract></pubsub>"#
+        ),
+    )
+    .await;
+    assert_not_allowed_picture(&retract, "avatar metadata retract");
+    for (verb, node) in [("purge", NS_AVATAR_DATA), ("delete", NS_AVATAR_METADATA)] {
+        let resp = iq_set_to(
+            &mut admin,
+            &format!("refused-{verb}"),
+            &admin_bare,
+            &format!(
+                r#"<pubsub xmlns="http://jabber.org/protocol/pubsub#owner"><{verb} node="{node}"/></pubsub>"#
+            ),
+        )
+        .await;
+        assert_not_allowed_picture(&resp, &format!("avatar node {verb}"));
+    }
+
+    // The provider's picture is untouched.
+    let metadata = iq_get_to(
+        &mut admin,
+        "refused-read",
+        &admin_bare,
+        &format!(r#"<pubsub xmlns="{NS_PUBSUB}"><items node="{NS_AVATAR_METADATA}"/></pubsub>"#),
+    )
+    .await;
+    assert!(
+        metadata.contains(&format!(r#"id='{sha1}'"#)) && !metadata.contains("self-1"),
+        "only the OIDC picture may be published: {metadata}"
+    );
+
+    let _ = admin.close().await;
+}
+
+// Another account cannot write someone's avatar nodes either; that was
+// already `forbidden` and stays so.
+#[tokio::test]
+async fn other_accounts_still_cannot_write_an_avatar_node() {
+    let _serial = TEST_SERIAL.lock().await;
+    let bob_password = format!("ws-test-bob-{}", uuid::Uuid::new_v4());
+    let server = TestServer::start_with_extra_accounts(&[("bob", bob_password.as_str())]);
+    let admin_bare = format!("{ADMIN}@{DOMAIN}");
+    let (_mock, avatar_url) = serve_png(tiny_png()).await;
+    invoke_profile_publish(
+        &server,
+        &PublishReq::for_jid(&admin_bare).set_photo_url(avatar_url),
+    )
+    .await;
+    let mut bob = WsXmppClient::connect_and_auth(
+        &server.ws_url(),
+        DOMAIN,
+        "bob",
+        &bob_password,
+        "foreign-avatar-bob",
+    )
+    .await
+    .expect("bob connect");
+    let resp = iq_set_to(
+        &mut bob,
+        "foreign-avatar",
+        &admin_bare,
+        &format!(
+            r#"<pubsub xmlns="{NS_PUBSUB}"><publish node="{NS_AVATAR_METADATA}"><item id="x"><metadata xmlns="{NS_AVATAR_METADATA}"/></item></publish></pubsub>"#
         ),
     )
     .await;
     assert!(
-        meta.contains(r#"type='result'"#),
-        "metadata publish: {meta}"
+        resp.contains(r#"type='error'"#) && resp.contains("<forbidden"),
+        "a foreign avatar publish stays forbidden: {resp}"
     );
+    let _ = bob.close().await;
 }
 
 async fn assert_peer_reads_avatar(peer: &mut WsXmppClient, owner_bare: &str, item_id: &str) {
@@ -1425,38 +1469,41 @@ async fn assert_peer_reads_avatar(peer: &mut WsXmppClient, owner_bare: &str, ite
         .await;
         assert!(
             resp.contains(r#"type='result'"#) && resp.contains(&format!(r#"id='{item_id}'"#)),
-            "peer MUST be able to read {node} of a wire-published avatar: {resp}"
+            "peer MUST be able to read {node} of the published avatar: {resp}"
         );
     }
 }
 
 #[tokio::test]
-async fn wire_published_avatar_is_readable_by_other_users() {
+async fn oidc_published_avatar_is_readable_by_other_users() {
     let _serial = TEST_SERIAL.lock().await;
     let bob_password = format!("ws-test-bob-{}", uuid::Uuid::new_v4());
     let server = TestServer::start_with_extra_accounts(&[("bob", bob_password.as_str())]);
-    let mut admin = admin_client(&server, "wire-avatar-admin").await;
     let admin_bare = format!("{ADMIN}@{DOMAIN}");
-
-    wire_publish_avatar(&mut admin, &admin_bare, "wire-avatar-1").await;
+    let (_mock, avatar_url) = serve_png(tiny_png()).await;
+    let resp = invoke_profile_publish(
+        &server,
+        &PublishReq::for_jid(&admin_bare).set_photo_url(avatar_url),
+    )
+    .await;
+    let sha1 = resp.photo_sha1_hex.expect("OIDC avatar published");
 
     let mut bob = WsXmppClient::connect_and_auth(
         &server.ws_url(),
         DOMAIN,
         "bob",
         &bob_password,
-        "wire-avatar-bob",
+        "oidc-avatar-bob",
     )
     .await
     .expect("bob connect");
-    assert_peer_reads_avatar(&mut bob, &admin_bare, "wire-avatar-1").await;
+    assert_peer_reads_avatar(&mut bob, &admin_bare, &sha1).await;
 
     let _ = bob.close().await;
-    let _ = admin.close().await;
 }
 
 // An owner's explicit configure (`presence` or `roster`) is a privacy
-// choice: the next avatar publish MUST NOT reopen it. Legacy Presence
+// choice: the next OIDC avatar publish MUST NOT reopen it. Legacy Presence
 // nodes are repaired once by the pubsub data fixup (storage tests).
 #[tokio::test]
 async fn republish_keeps_owner_configured_avatar_access_model() {
@@ -1475,8 +1522,13 @@ async fn republish_keeps_owner_configured_avatar_access_model() {
     .await
     .expect("bob connect");
 
+    let (_mock, avatar_url) = serve_png(tiny_png()).await;
     for access_model in ["presence", "roster"] {
-        wire_publish_avatar(&mut admin, &admin_bare, &format!("{access_model}-1")).await;
+        invoke_profile_publish(
+            &server,
+            &PublishReq::for_jid(&admin_bare).set_photo_url(avatar_url.clone()),
+        )
+        .await;
         for node in [NS_AVATAR_DATA, NS_AVATAR_METADATA] {
             let resp = iq_set_to(
                 &mut admin,
@@ -1492,7 +1544,11 @@ async fn republish_keeps_owner_configured_avatar_access_model() {
                 "configure {node}: {resp}"
             );
         }
-        wire_publish_avatar(&mut admin, &admin_bare, &format!("{access_model}-2")).await;
+        invoke_profile_publish(
+            &server,
+            &PublishReq::for_jid(&admin_bare).set_photo_url(avatar_url.clone()),
+        )
+        .await;
 
         for node in [NS_AVATAR_METADATA, NS_AVATAR_DATA] {
             let resp = iq_get_to(
@@ -1522,61 +1578,131 @@ async fn republish_keeps_owner_configured_avatar_access_model() {
     let _ = admin.close().await;
 }
 
-// A `'user'` avatar provenance row can outlive the avatar it protected
-// (e.g. a pubsub schema bump drops every pubsub table, but the provenance
-// table survives). With no user-published metadata left, the OIDC picture
-// MUST be published instead of being suppressed forever.
+// ============================================================================
+// Client vCard writes keep the provider's name and picture
+// ============================================================================
+//
+// vcard-temp sets and vCard4 publishes replace the whole card. One that
+// leaves out the name and picture keeps the ones the OIDC sync stored;
+// one that changes them is refused; and the next OIDC sync still
+// overwrites the name while keeping the client's own fields.
+
 #[tokio::test]
-async fn stale_user_provenance_without_an_avatar_does_not_block_the_oidc_picture() {
+async fn client_vcard_writes_keep_the_provider_name_and_picture() {
     let _serial = TEST_SERIAL.lock().await;
     let server = TestServer::start();
-    let mut admin = admin_client(&server, "stale-provenance").await;
+    let mut admin = admin_client(&server, "owned-vcards").await;
     let admin_bare = format!("{ADMIN}@{DOMAIN}");
 
-    // The user self-publishes (provenance flips to 'user') ...
-    wire_publish_avatar(&mut admin, &admin_bare, "self-1").await;
-    // ... then the avatar is lost while the provenance row survives.
-    for node in [NS_AVATAR_METADATA, NS_AVATAR_DATA] {
-        let resp = iq_set_to(
-            &mut admin,
-            &format!("stale-delete-{node}"),
-            &admin_bare,
-            &format!(r#"<pubsub xmlns="http://jabber.org/protocol/pubsub#owner"><delete node="{node}"/></pubsub>"#),
-        )
-        .await;
-        assert!(resp.contains(r#"type='result'"#), "delete {node}: {resp}");
-    }
-
-    let png = tiny_png();
-    let mock = wiremock::MockServer::start().await;
-    wiremock::Mock::given(wiremock::matchers::method("GET"))
-        .respond_with(
-            wiremock::ResponseTemplate::new(200)
-                .insert_header("content-type", "image/png")
-                .set_body_bytes(png.clone()),
-        )
-        .mount(&mock)
-        .await;
+    let (_mock, avatar_url) = serve_png(tiny_png()).await;
     let resp = invoke_profile_publish(
         &server,
-        &PublishReq::for_jid(&admin_bare).set_photo_url(format!("{}/oidc.png", mock.uri())),
+        &PublishReq::for_jid(&admin_bare)
+            .set_photo_url(avatar_url)
+            .set_name("Alice Provider"),
+    )
+    .await;
+    let sha1 = resp.photo_sha1_hex.expect("OIDC avatar published");
+
+    // vCard4 without fn / photo keeps the provider's.
+    let publish = iq_set_to(
+        &mut admin,
+        "owned-v4-ok",
+        &admin_bare,
+        &format!(
+            r#"<pubsub xmlns="{NS_PUBSUB}"><publish node="urn:xmpp:vcard4"><item id="current"><vcard xmlns="{NS_VCARD4}"><nickname><text>ali</text></nickname></vcard></item></publish></pubsub>"#
+        ),
+    )
+    .await;
+    assert!(publish.contains(r#"type='result'"#), "{publish}");
+    let vcard4 = iq_get_to(
+        &mut admin,
+        "owned-v4-read",
+        &admin_bare,
+        &format!(r#"<pubsub xmlns="{NS_PUBSUB}"><items node="urn:xmpp:vcard4"/></pubsub>"#),
     )
     .await;
     assert!(
-        resp.published_avatar_metadata,
-        "the OIDC picture must be published when no user avatar exists: {resp:?}"
+        vcard4.contains("Alice Provider")
+            && vcard4.contains("ali")
+            && vcard4.contains(&format!("item={sha1}")),
+        "the stored card MUST keep the provider name and photo next to the nickname: {vcard4}"
     );
 
-    let metadata = iq_get_to(
+    // Changing either is refused.
+    let refused = iq_set_to(
         &mut admin,
-        "stale-meta",
+        "owned-v4-fn",
         &admin_bare,
-        &format!(r#"<pubsub xmlns="{NS_PUBSUB}"><items node="{NS_AVATAR_METADATA}"/></pubsub>"#),
+        &format!(
+            r#"<pubsub xmlns="{NS_PUBSUB}"><publish node="urn:xmpp:vcard4"><item id="current"><vcard xmlns="{NS_VCARD4}"><fn><text>Mallory</text></fn></vcard></item></publish></pubsub>"#
+        ),
     )
     .await;
     assert!(
-        metadata.contains("<info"),
-        "OIDC avatar metadata must be readable: {metadata}"
+        refused.contains("<not-allowed")
+            && refused.contains("Your display name comes from your sign-in provider"),
+        "{refused}"
     );
+
+    // vcard-temp: the same rules.
+    let set = iq_set_to(
+        &mut admin,
+        "owned-temp-ok",
+        &admin_bare,
+        &format!(r#"<vCard xmlns="{NS_VCARD_TEMP}"><NICKNAME>ali</NICKNAME></vCard>"#),
+    )
+    .await;
+    assert!(set.contains(r#"type='result'"#), "{set}");
+    let temp = iq_get_to(
+        &mut admin,
+        "owned-temp-read",
+        &admin_bare,
+        &format!(r#"<vCard xmlns="{NS_VCARD_TEMP}"/>"#),
+    )
+    .await;
+    assert!(
+        temp.contains("Alice Provider") && temp.contains("<BINVAL") && temp.contains("ali"),
+        "vcard-temp MUST keep the provider FN and PHOTO: {temp}"
+    );
+    let refused = iq_set_to(
+        &mut admin,
+        "owned-temp-photo",
+        &admin_bare,
+        &format!(
+            r#"<vCard xmlns="{NS_VCARD_TEMP}"><PHOTO><EXTVAL>https://example.com/me.png</EXTVAL></PHOTO></vCard>"#
+        ),
+    )
+    .await;
+    assert!(
+        refused.contains("<not-allowed")
+            && refused.contains("Your profile picture comes from your sign-in provider"),
+        "{refused}"
+    );
+
+    // The next OIDC sync still owns the name, and keeps the nickname.
+    let resync = invoke_profile_publish(
+        &server,
+        &PublishReq::for_jid(&admin_bare).set_name("Alice Renamed"),
+    )
+    .await;
+    assert!(
+        resync.mirrored_vcard4 && resync.mirrored_vcard_temp,
+        "{resync:?}"
+    );
+    let vcard4 = iq_get_to(
+        &mut admin,
+        "owned-v4-resync",
+        &admin_bare,
+        &format!(r#"<pubsub xmlns="{NS_PUBSUB}"><items node="urn:xmpp:vcard4"/></pubsub>"#),
+    )
+    .await;
+    assert!(
+        vcard4.contains("Alice Renamed")
+            && !vcard4.contains("Alice Provider")
+            && vcard4.contains("ali"),
+        "{vcard4}"
+    );
+
     let _ = admin.close().await;
 }

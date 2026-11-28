@@ -73,7 +73,7 @@ schema.#Project & {
 				packages:   "write"
 				"id-token": "write"
 			}
-			tasks: [_t.helmPush, _t.gitopsPush, _t.deployAnnotation, _t.rulesLint, _t.rulesTest, _t.rulesSync, _t.dashboardsSync]
+			tasks: [_t.helmPush, _t.gitopsRender, _t.gitopsPush, _t.deployAnnotation, _t.rulesLint, _t.rulesTest, _t.rulesSync, _t.dashboardsSync]
 		}
 		pullRequest: {
 			derivePaths: true
@@ -85,7 +85,7 @@ schema.#Project & {
 				checks:          "write"
 				"pull-requests": "write"
 			}
-			tasks: [_t.rulesLint, _t.rulesTest, _t.dashboardsLint]
+			tasks: [_t.gitopsRender, _t.rulesLint, _t.rulesTest, _t.dashboardsLint]
 		}
 	}
 
@@ -121,7 +121,32 @@ schema.#Project & {
 				"""#]
 			inputs: ["charts/livekit-sfu/**", "env.cue"]
 		}
+		// Render the bootstrap bundle and the directories that the operator
+		// and server pipelines publish. waddle-next is rendered the way Flux
+		// applies it: substituted from the waddle-next-server-image ConfigMap,
+		// failing on any variable that ConfigMap does not provide.
+		gitopsRender: schema.#Task & {
+			command: "bash"
+			args: ["-c", #"""
+					set -euo pipefail
+					sample_digest="sha256:1111111111111111111111111111111111111111111111111111111111111111"
+					sample_git_sha="1111111111111111111111111111111111111111"
+					kubectl kustomize gitops > /dev/null
+					kubectl kustomize gitops/waddle-operator > /dev/null
+					image_config="$(mktemp)"
+					next_render="$(mktemp)"
+					kubectl kustomize gitops/waddle-next-server-image > "${image_config}"
+					yq -e 'select(.kind == "ConfigMap" and .metadata.name == "waddle-next-server-image" and .metadata.namespace == "flux-system") | (.data | keys | join(",")) == "WADDLE_NEXT_SERVER_GIT_SHA,WADDLE_NEXT_SERVER_IMAGE_DIGEST"' "${image_config}" > /dev/null
+					kubectl kustomize gitops/waddle-next \
+					  | env -i PATH="${PATH}" WADDLE_NEXT_SERVER_IMAGE_DIGEST="${sample_digest}" WADDLE_NEXT_SERVER_GIT_SHA="${sample_git_sha}" flux envsubst --strict \
+					  > "${next_render}"
+					yq -e "select(.kind == \"WaddleServer\" and .metadata.name == \"waddle\") | .spec.image.digest == \"${sample_digest}\"" "${next_render}" > /dev/null
+					echo "GitOps directories render."
+				"""#]
+			inputs: ["gitops/**", "env.cue"]
+		}
 		gitopsPush: schema.#Task & {
+			dependsOn: [gitopsRender]
 			ci: github: permissions: packages: "write"
 			command: "bash"
 			env: {

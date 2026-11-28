@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { dmPeerLabel, personLabel } from "@/lib/display-names";
 import { computed, ref } from "vue";
 import AppTooltip from "@/components/ui/AppTooltip.vue";
 import { css, cx } from "styled-system/css";
@@ -112,7 +113,7 @@ const panel = computed<CurrentCallPanelState | null>(() => {
   );
   return {
     kind: "dm",
-    title: conversation?.peerUsername ?? jidLocalpart(peerJid),
+    title: conversation ? dmPeerLabel(conversation) : personLabel(peerJid),
     targetJid: peerJid,
     channelId: null,
     media: current.media,

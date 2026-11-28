@@ -59,14 +59,18 @@ struct CallOnStage {
         case .direct(let peer):
             return Cast(
                 tiles: CallStageTiles.direct(
-                    live: live, own: own, peer: peer, peerName: title, isSelfMuted: isSelfMuted, speaking: speaking
+                    live: live, own: own, peer: peer, peerName: title, isSelfMuted: isSelfMuted, speaking: speaking,
+                    displayName: { session.names.displayName(of: $0) }
                 ),
                 subtitle: CallStageSubtitle.direct(media), isRosterAvailable: !live.isEmpty
             )
         case .room(let stage):
             let rows = session.callRoster(of: stage, media: controls, speaking: speaking)
             return Cast(
-                tiles: CallStageTiles.room(live: live, own: own, rows: rows, isSelfMuted: isSelfMuted),
+                tiles: CallStageTiles.room(
+                    live: live, own: own, rows: rows, isSelfMuted: isSelfMuted,
+                    displayName: { session.names.displayName(of: $0) }
+                ),
                 subtitle: CallStageSubtitle.room(others: rows.count { !$0.isSelf }), isRosterAvailable: !live.isEmpty
             )
         }

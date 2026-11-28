@@ -78,7 +78,7 @@ struct RoomBrowseRow: View {
     private var faces: some View {
         HStack(spacing: -WaddleTokens.Spacing.s1Half) {
             ForEach(row.people.prefix(4)) { person in
-                CallPersonAvatar(name: person.nick, jid: person.jid, size: Theme.Size.smallAvatar)
+                CallPersonAvatar(name: person.name, jid: person.jid, size: Theme.Size.smallAvatar)
                     .overlay { Circle().strokeBorder(Theme.Colors.liveSubtle, lineWidth: WaddleTokens.BorderWidth.strong) }
             }
         }

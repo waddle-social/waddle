@@ -6,7 +6,15 @@ import XCTest
 
 @MainActor
 final class MessageAttachmentPlayerSnapshotTests: XCTestCase {
-    func testIdleAudio() {
+    func testIdleAudio() throws {
+        #if os(macOS)
+        // The audio scrubber is an AppKit slider; macOS before the goldens'
+        // OS draws it as SwiftUI's unrenderable placeholder, not the control.
+        try XCTSkipUnless(
+            ProcessInfo.processInfo.operatingSystemVersion.majorVersion == screenGoldenOSVersion,
+            "The macOS audio scrubber golden is recorded on OS \(screenGoldenOSVersion)"
+        )
+        #endif
         assertCard(SampleSession().host(
             InlineMediaPlayer(file: Self.file("Practice notes.mp3"), medium: .audio)
         ))

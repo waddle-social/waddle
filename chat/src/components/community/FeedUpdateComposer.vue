@@ -38,6 +38,7 @@ import {
   profileFromDraft,
   profilesEqual,
   type VCard4Draft,
+  type VCard4Edit,
   type VCard4Profile,
 } from "@/lib/xmpp/vcard4-types";
 import type { FeedSurfaceComposerMode } from "@/shell/state";
@@ -55,7 +56,7 @@ interface FeedUpdateComposerProps {
   publishActivity?: (input: ActivityPublication) => Promise<void>;
   publishTune?: (input: TunePublication) => Promise<void>;
   fetchProfile?: () => Promise<VCard4Profile | null>;
-  publishProfile?: (input: VCard4Profile) => Promise<void>;
+  publishProfile?: (input: VCard4Edit) => Promise<void>;
 }
 
 const props = withDefaults(defineProps<FeedUpdateComposerProps>(), {
@@ -145,7 +146,7 @@ const tuneDraft = reactive<TuneStatusDraft>({
 const activityErrors = ref<ActivityValidationErrors>({});
 const tuneErrors = ref<TuneValidationErrors>({});
 const profileDraft = reactive<VCard4Draft>(draftFromProfile(null));
-const profilePersisted = ref<VCard4Profile>({});
+const profilePersisted = ref<VCard4Edit>({});
 const profileLoaded = ref(false);
 const profileLoading = ref(false);
 let profileLoadRequestId = 0;
@@ -190,12 +191,10 @@ function setComposerFeedback(mode: ComposerMode, tone: FeedbackTone, message: st
 
 function applyProfileDraft(profile: VCard4Profile) {
   const next = draftFromProfile(profile);
-  profileDraft.fullName = next.fullName;
   profileDraft.nickname = next.nickname;
   profileDraft.pronouns = next.pronouns;
   profileDraft.note = next.note;
   profileDraft.url = next.url;
-  profileDraft.photoUri = next.photoUri;
 }
 
 async function loadProfileDraft() {
@@ -211,7 +210,7 @@ async function loadProfileDraft() {
     const profile = await props.fetchProfile();
     if (requestId !== profileLoadRequestId || selfJid !== props.selfJid) return;
     const next = profile ?? {};
-    profilePersisted.value = next;
+    profilePersisted.value = profileFromDraft(draftFromProfile(next));
     applyProfileDraft(next);
     profileLoaded.value = true;
     setComposerFeedback("profile", "muted", profile ? "Profile loaded." : "No profile saved yet.");
@@ -596,17 +595,8 @@ async function publishProfile() {
     </form>
 
     <form v-else :class="ui.form" @submit.prevent="publishProfile">
+      <p :class="FEEDBACK_CLASS.muted">Name and picture come from your sign-in provider.</p>
       <div :class="ui.grid">
-        <label :class="fieldClass">
-          <span>Full name</span>
-          <input
-            v-model="profileDraft.fullName"
-            :class="inputClass"
-            :disabled="profileLoading || pepBusy === 'profile'"
-            maxlength="160"
-            type="text"
-          />
-        </label>
         <label :class="fieldClass">
           <span>Nickname</span>
           <input

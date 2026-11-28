@@ -306,24 +306,35 @@ internal class RoomAdminVerbs(
         return activeSession.applyIfCurrent(lease) { stores.roomStore.setTopology(topology) }
     }
 
-    /** XEP-0055 user search (`nick` column); `null` offline/failed. */
-    suspend fun searchUsers(query: String): List<WaddleUserSearchEntry>? =
-        activeSession.captureOwnerLease()?.let { lease ->
-            activeSession.fetchIfCurrent(lease) { it.searchUsers(query) }
-        }
-
     /**
-     * XEP-0055 search for a room's `@` mention popover: same query as
-     * [searchUsers], and every hit is remembered for [roomJid] so a typed
-     * `@username` resolves at send time ([roomMentionDirectory]). The
-     * write is generation-gated: an answer arriving after a relogin must
-     * not seed the successor's store. `null` offline/failed.
+     * XEP-0055 user search (`nick` column); `null` offline/failed. Each
+     * hit's display name is learned (generation-gated like every store
+     * write).
      */
-    suspend fun searchRoomMentionUsers(roomJid: String, query: String): List<WaddleUserSearchEntry>? {
+    suspend fun searchUsers(query: String): List<WaddleUserSearchEntry>? {
         val lease = activeSession.captureOwnerLease() ?: return null
         val results = activeSession.fetchIfCurrent(lease) { it.searchUsers(query) } ?: return null
-        if (!activeSession.applyIfCurrent(lease) { stores.mentionDirectoryStore.record(roomJid, results) }) return null
+        activeSession.applyIfCurrent(lease) { stores.recordSearchNames(results) }
         return results
+    }
+
+    /**
+     * XEP-0055 search for a conversation's `@` mention popover: same
+     * query as [searchUsers], and every hit is remembered for
+     * [conversationJid] (a room or a 1:1 peer) so a typed `@username` or
+     * `@Display Name` resolves at send time ([roomMentionDirectory],
+     * [dmMentionDirectory]). The write is generation-gated: an answer
+     * arriving after a relogin must not seed the successor's store.
+     * `null` offline/failed.
+     */
+    suspend fun searchMentionUsers(conversationJid: String, query: String): List<WaddleUserSearchEntry>? {
+        val lease = activeSession.captureOwnerLease() ?: return null
+        val results = activeSession.fetchIfCurrent(lease) { it.searchUsers(query) } ?: return null
+        val recorded = activeSession.applyIfCurrent(lease) {
+            stores.mentionDirectoryStore.record(conversationJid, results)
+            stores.recordSearchNames(results)
+        }
+        return results.takeIf { recorded }
     }
 
     /**
@@ -397,4 +408,9 @@ internal class RoomAdminVerbs(
         /** RFC 6120 conditions meaning "insufficient privileges". */
         val PERMISSION_CONDITIONS = setOf("forbidden", "not-allowed")
     }
+}
+
+/** Learn the display names of XEP-0055 search hits. */
+private fun SessionStores.recordSearchNames(results: List<WaddleUserSearchEntry>) {
+    displayNameStore.recordAll(results.map { it.jid to it.displayName })
 }

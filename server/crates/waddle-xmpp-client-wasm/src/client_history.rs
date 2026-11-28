@@ -183,9 +183,10 @@ impl WaddleClient {
                     ..UserSearchQuery::default()
                 },
             );
-            let result = send_iq_command(inner, iq).await?;
+            let result = send_iq_command(inner.clone(), iq).await?;
             let users = parse_user_search_result(&result)
                 .map(|results| {
+                    inner.borrow().display_names.observe_user_search(&results);
                     results
                         .items
                         .into_iter()

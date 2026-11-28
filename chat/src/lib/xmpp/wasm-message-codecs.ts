@@ -609,6 +609,7 @@ export function roomMessageFromArchived(
     fromJid,
     roomJid,
     nick,
+    ...(message.sender_display_name ? { senderDisplayName: message.sender_display_name } : {}),
     body: message.is_retracted ? "" : (message.body ?? message.subject ?? ""),
     createdAt,
     createdAtSource,
@@ -782,6 +783,7 @@ export function dmMessageFromArchived(
     peerJid,
     fromJid,
     nick,
+    ...(message.sender_display_name ? { senderDisplayName: message.sender_display_name } : {}),
     body: message.is_retracted ? "" : (message.body ?? message.subject ?? ""),
     createdAt,
     createdAtSource,
@@ -933,6 +935,27 @@ export function roomMentionDirectory(mentionJidsByNick?: Readonly<Record<string,
     targets: Object.entries(mentionJidsByNick ?? {}).map(([label, jid]) => ({ label, jid })),
     broadcasts: true,
   };
+}
+
+/**
+ * A 1:1 chat's mention directory: the peer account (typed as its localpart
+ * or, filled in by the Rust client, its display name) plus any labels the
+ * composer resolved. A MUC private-message peer (`room@service/nick`) is an
+ * occupant, not an account, so it is never a target. No broadcasts.
+ */
+export function directMentionDirectory(
+  peerJid: string,
+  mentionJidsByLabel?: Readonly<Record<string, string>>,
+): WasmMentionDirectory {
+  const targets: WasmMentionDirectory["targets"] = [];
+  const peer = barePeerJid(peerJid);
+  if (!resourceOf(peerJid) && peer.includes("@")) {
+    targets.push({ label: jidLocalpart(peer), jid: bareJidKey(peer) });
+  }
+  for (const [label, jid] of Object.entries(mentionJidsByLabel ?? {})) {
+    targets.push({ label, jid });
+  }
+  return { targets, broadcasts: false };
 }
 
 export function encodeBodyForSend(

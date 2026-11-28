@@ -42,8 +42,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import social.waddle.android.R
 import social.waddle.android.client.calls.CallState
+import social.waddle.android.jid.LocalDisplayNames
 import social.waddle.android.jid.bareJidOf
-import social.waddle.android.jid.localpartOf
 import social.waddle.android.theme.Waddle
 import social.waddle.android.theme.WaddleTokens
 import social.waddle.android.ui.huddle.Kicker
@@ -109,7 +109,7 @@ fun IncomingCallContent(
 ) {
     NightStage {
         val colors = Waddle.colors
-        val name = localpartOf(callerJid)
+        val name = LocalDisplayNames.current.labelOf(callerJid)
         Column(
             modifier = modifier
                 .fillMaxSize()

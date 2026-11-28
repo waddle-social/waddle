@@ -10,11 +10,9 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 
 use crate::error::OperatorError;
+use crate::openfga_model::same_authorization_model;
 
 const MAX_STORE_LIST_PAGES: usize = 20;
-
-/// OpenFGA Modular Models require schema version `1.2` (matches `waddle-broker`).
-pub const OPENFGA_SCHEMA_VERSION: &str = "1.2";
 
 /// HTTP client for idempotent OpenFGA tenant store and authorization-model provisioning.
 #[derive(Clone)]
@@ -46,12 +44,7 @@ struct CreateStoreResponse {
 #[derive(Debug, Deserialize)]
 struct ListModelsResponse {
     #[serde(default)]
-    authorization_models: Vec<AuthorizationModelSummary>,
-}
-
-#[derive(Debug, Deserialize)]
-struct AuthorizationModelSummary {
-    id: String,
+    authorization_models: Vec<Value>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -127,35 +120,40 @@ impl OpenFgaClient {
         Ok(created.id)
     }
 
-    /// Idempotently ensures an authorization model exists in `store_id`.
+    /// Ensures the latest authorization model in `store_id` is `desired`, returning its ID.
     ///
-    /// Checks `GET /stores/{store_id}/authorization-models` first so operator and server reuse
-    /// the same model ID when the server provisions first; otherwise writes the canonical
-    /// Waddle `schema 1.2` model via `POST /stores/{store_id}/authorization-models`.
+    /// Reuses the store's latest model when it defines the same types and relations as
+    /// `desired` (so the operator and the server converge on one model ID), and writes
+    /// `desired` as a new model otherwise. OpenFGA models are immutable: writing a new
+    /// one is how the model of an existing store is upgraded.
     ///
     /// # Errors
     /// Returns [`OperatorError::OpenFga`] on network, HTTP, or response decoding failures.
-    pub async fn ensure_waddle_authorization_model(
+    pub async fn ensure_authorization_model(
         &self,
         store_id: &str,
+        desired: &Value,
     ) -> Result<String, OperatorError> {
-        if let Some(existing_id) = self.find_latest_authorization_model(store_id).await? {
-            return Ok(existing_id);
+        if let Some((id, model)) = self.latest_authorization_model(store_id).await? {
+            if same_authorization_model(&model, desired) {
+                return Ok(id);
+            }
         }
-        self.write_waddle_authorization_model(store_id).await
+        self.write_authorization_model(store_id, desired).await
     }
 
-    /// Writes the canonical Waddle `schema 1.2` authorization model into `store_id` via
-    /// `POST /stores/{store_id}/authorization-models` and returns the immutable `authorization_model_id`.
+    /// Writes `model` into `store_id` via `POST /stores/{store_id}/authorization-models`
+    /// and returns the new immutable `authorization_model_id`.
     ///
     /// # Errors
     /// Returns [`OperatorError::OpenFga`] on network, HTTP, or response decoding failures.
-    pub async fn write_waddle_authorization_model(
+    pub async fn write_authorization_model(
         &self,
         store_id: &str,
+        model: &Value,
     ) -> Result<String, OperatorError> {
         let url = format!("{}/stores/{store_id}/authorization-models", self.base_url);
-        let body = serde_json::to_vec(&waddle_openfga_authorization_model_json())
+        let body = serde_json::to_vec(model)
             .map_err(|err| OperatorError::Serialization(err.to_string()))?;
         let resp_bytes = self
             .send_json(
@@ -179,11 +177,31 @@ impl OpenFgaClient {
         Ok(written.authorization_model_id)
     }
 
-    async fn find_latest_authorization_model(
+    /// Deletes the store `store_id` (`DELETE /stores/{store_id}`). A store that no longer
+    /// exists counts as deleted.
+    ///
+    /// # Errors
+    /// Returns [`OperatorError::OpenFga`] on network or unexpected HTTP failures.
+    pub async fn delete_store(&self, store_id: &str) -> Result<(), OperatorError> {
+        let url = format!("{}/stores/{store_id}", self.base_url);
+        let (status, body) = self
+            .send(Method::DELETE, &url, None, "delete OpenFGA store")
+            .await?;
+        if status.is_success() || status == StatusCode::NOT_FOUND {
+            return Ok(());
+        }
+        Err(http_error("delete OpenFGA store", status, &body))
+    }
+
+    /// The newest authorization model in `store_id` as `(id, model)`, if any.
+    async fn latest_authorization_model(
         &self,
         store_id: &str,
-    ) -> Result<Option<String>, OperatorError> {
-        let url = format!("{}/stores/{store_id}/authorization-models", self.base_url);
+    ) -> Result<Option<(String, Value)>, OperatorError> {
+        let url = format!(
+            "{}/stores/{store_id}/authorization-models?page_size=1",
+            self.base_url
+        );
         let resp_bytes = self
             .send_json(Method::GET, &url, None, "list OpenFGA authorization models")
             .await?;
@@ -192,11 +210,10 @@ impl OpenFgaClient {
                 context: "decode list authorization models response",
                 detail: err.to_string(),
             })?;
-        Ok(listed
-            .authorization_models
-            .into_iter()
-            .map(|m| m.id)
-            .find(|id| !id.trim().is_empty()))
+        Ok(listed.authorization_models.into_iter().find_map(|model| {
+            let id = model.get("id").and_then(Value::as_str)?.trim().to_owned();
+            (!id.is_empty()).then_some((id, model))
+        }))
     }
 
     async fn find_store_by_name(&self, store_name: &str) -> Result<Option<String>, OperatorError> {
@@ -232,6 +249,20 @@ impl OpenFgaClient {
         body: Option<Vec<u8>>,
         context: &'static str,
     ) -> Result<Bytes, OperatorError> {
+        let (status, collected) = self.send(method, url, body, context).await?;
+        if !matches!(status, StatusCode::OK | StatusCode::CREATED) {
+            return Err(http_error(context, status, &collected));
+        }
+        Ok(collected)
+    }
+
+    async fn send(
+        &self,
+        method: Method,
+        url: &str,
+        body: Option<Vec<u8>>,
+        context: &'static str,
+    ) -> Result<(StatusCode, Bytes), OperatorError> {
         let mut req_builder = Request::builder().method(method).uri(url);
         if body.is_some() {
             req_builder = req_builder.header(CONTENT_TYPE, "application/json");
@@ -265,307 +296,17 @@ impl OpenFgaClient {
                 detail: err.to_string(),
             })?
             .to_bytes();
-
-        if !matches!(status, StatusCode::OK | StatusCode::CREATED) {
-            let preview = String::from_utf8_lossy(&collected);
-            let truncated: String = preview.chars().take(256).collect();
-            return Err(OperatorError::OpenFga {
-                context,
-                detail: format!("HTTP {}: {truncated}", status.as_u16()),
-            });
-        }
-        Ok(collected)
+        Ok((status, collected))
     }
 }
 
-fn direct_meta(types: &[&str]) -> Value {
-    let entries: Vec<Value> = types.iter().map(|t| json!({ "type": t })).collect();
-    json!({ "directly_related_user_types": entries })
-}
-
-fn computed(rel: &str) -> Value {
-    json!({ "computedUserset": { "relation": rel } })
-}
-
-fn ttu(tupleset: &str, computed_rel: &str) -> Value {
-    json!({
-        "tupleToUserset": {
-            "tupleset": { "relation": tupleset },
-            "computedUserset": { "relation": computed_rel }
-        }
-    })
-}
-
-fn union(children: Vec<Value>) -> Value {
-    json!({ "union": { "child": children } })
-}
-
-fn diff(base: Value, subtract: Value) -> Value {
-    json!({ "difference": { "base": base, "subtract": subtract } })
-}
-
-/// Canonical OpenFGA `schema 1.2` JSON authorization model submitted during
-/// `POST /stores/{store_id}/authorization-models`.
-///
-/// Mirrors `waddle-broker::authz::openfga_model::openfga_authorization_model_json()` 1:1.
-#[must_use]
-pub fn waddle_openfga_authorization_model_json() -> Value {
-    let this = || json!({ "this": {} });
-    json!({
-        "schema_version": OPENFGA_SCHEMA_VERSION,
-        "type_definitions": [
-            { "type": "user", "metadata": { "module": "chat" } },
-            {
-                "type": "server",
-                "relations": {
-                    "owner": this(),
-                    "admin": union(vec![this(), computed("owner")]),
-                    "member": union(vec![this(), computed("admin")]),
-                    "create_space": computed("owner"),
-                    "create_muc": computed("owner")
-                },
-                "metadata": {
-                    "module": "chat",
-                    "relations": {
-                        "owner": direct_meta(&["user"]),
-                        "admin": direct_meta(&["user"]),
-                        "member": direct_meta(&["user"])
-                    }
-                }
-            },
-            {
-                "type": "space",
-                "relations": {
-                    "owner": this(),
-                    "admin": union(vec![this(), computed("owner")]),
-                    "moderator": union(vec![this(), computed("admin")]),
-                    "member": union(vec![this(), computed("moderator")]),
-                    "read": computed("member"),
-                    "view": computed("member"),
-                    "manage": computed("admin"),
-                    "delete": computed("owner"),
-                    "manage_settings": computed("admin"),
-                    "manage_roles": computed("admin"),
-                    "manage_members": computed("moderator"),
-                    "create_channel": computed("owner"),
-                    "update": computed("admin")
-                },
-                "metadata": {
-                    "module": "chat",
-                    "relations": {
-                        "owner": direct_meta(&["user"]),
-                        "admin": direct_meta(&["user"]),
-                        "moderator": direct_meta(&["user"]),
-                        "member": direct_meta(&["user"])
-                    }
-                }
-            },
-            {
-                "type": "channel",
-                "relations": {
-                    "space": this(),
-                    "parent": this(),
-                    "outcast": this(),
-                    "manager": this(),
-                    "moderator": this(),
-                    "writer": this(),
-                    "viewer": this(),
-                    "owner": diff(
-                        union(vec![this(), ttu("space", "owner"), ttu("parent", "owner")]),
-                        computed("outcast")
-                    ),
-                    "admin": diff(
-                        union(vec![this(), computed("owner"), ttu("space", "admin"), ttu("parent", "admin")]),
-                        computed("outcast")
-                    ),
-                    "member": diff(
-                        union(vec![this(), computed("admin"), ttu("space", "member"), ttu("parent", "member")]),
-                        computed("outcast")
-                    ),
-                    "delete": diff(
-                        union(vec![ttu("space", "admin"), ttu("parent", "admin")]),
-                        computed("outcast")
-                    ),
-                    "manage": diff(
-                        union(vec![computed("owner"), computed("admin"), computed("manager"), ttu("space", "admin"), ttu("parent", "admin")]),
-                        computed("outcast")
-                    ),
-                    "moderate": diff(
-                        union(vec![computed("owner"), computed("admin"), computed("moderator"), computed("manager"), ttu("space", "moderator"), ttu("parent", "moderator")]),
-                        computed("outcast")
-                    ),
-                    "send_message": diff(
-                        union(vec![computed("member"), computed("writer"), computed("moderator"), computed("manager")]),
-                        computed("outcast")
-                    ),
-                    "read": diff(
-                        union(vec![computed("member"), computed("viewer"), computed("writer"), computed("moderator"), computed("manager")]),
-                        computed("outcast")
-                    ),
-                    "view": computed("read")
-                },
-                "metadata": {
-                    "module": "chat",
-                    "relations": {
-                        "space": direct_meta(&["space"]),
-                        "parent": direct_meta(&["space"]),
-                        "outcast": direct_meta(&["user"]),
-                        "manager": direct_meta(&["user"]),
-                        "moderator": direct_meta(&["user"]),
-                        "writer": direct_meta(&["user"]),
-                        "viewer": direct_meta(&["user"]),
-                        "owner": direct_meta(&["user"]),
-                        "admin": direct_meta(&["user"]),
-                        "member": direct_meta(&["user"])
-                    }
-                }
-            },
-            {
-                "type": "message",
-                "relations": {
-                    "channel": this(),
-                    "author": this(),
-                    "read": ttu("channel", "read"),
-                    "react": ttu("channel", "read"),
-                    "edit": diff(computed("author"), ttu("channel", "outcast")),
-                    "delete": union(vec![
-                        diff(computed("author"), ttu("channel", "outcast")),
-                        ttu("channel", "moderate")
-                    ])
-                },
-                "metadata": {
-                    "module": "chat",
-                    "relations": {
-                        "channel": direct_meta(&["channel"]),
-                        "author": direct_meta(&["user"])
-                    }
-                }
-            },
-            {
-                "type": "direct_message",
-                "relations": {
-                    "participant": this(),
-                    "owner": this(),
-                    "read": computed("participant"),
-                    "send": computed("participant"),
-                    "leave": computed("participant"),
-                    "manage": computed("owner"),
-                    "add_participant": union(vec![computed("owner"), computed("participant")])
-                },
-                "metadata": {
-                    "module": "chat",
-                    "relations": {
-                        "participant": direct_meta(&["user"]),
-                        "owner": direct_meta(&["user"])
-                    }
-                }
-            },
-            {
-                "type": "role",
-                "relations": {
-                    "space": this(),
-                    "parent": this(),
-                    "assignee": this(),
-                    "member": this(),
-                    "manager": this(),
-                    "assign": union(vec![computed("manager"), ttu("space", "admin"), ttu("parent", "admin")]),
-                    "manage": union(vec![computed("manager"), ttu("space", "admin"), ttu("parent", "admin")]),
-                    "delete": union(vec![computed("manager"), ttu("space", "admin"), ttu("parent", "admin")]),
-                    "edit": union(vec![computed("manager"), ttu("space", "admin"), ttu("parent", "admin")])
-                },
-                "metadata": {
-                    "module": "chat",
-                    "relations": {
-                        "space": direct_meta(&["space"]),
-                        "parent": direct_meta(&["space"]),
-                        "assignee": direct_meta(&["user"]),
-                        "member": direct_meta(&["user"]),
-                        "manager": direct_meta(&["user"])
-                    }
-                }
-            },
-            { "type": "extension", "metadata": { "module": "inference" } },
-            {
-                "type": "tenant_credential",
-                "relations": {
-                    "tenant_admin": this(),
-                    "allowed_extension": this(),
-                    "revoked": this(),
-                    "use": diff(
-                        union(vec![computed("allowed_extension"), computed("tenant_admin")]),
-                        computed("revoked")
-                    ),
-                    "manage": computed("tenant_admin")
-                },
-                "metadata": {
-                    "module": "inference",
-                    "relations": {
-                        "tenant_admin": direct_meta(&["user"]),
-                        "allowed_extension": direct_meta(&["extension"]),
-                        "revoked": direct_meta(&["user"])
-                    }
-                }
-            },
-            {
-                "type": "user_credential",
-                "relations": {
-                    "owner": this(),
-                    "consented_extension": this(),
-                    "use": computed("owner"),
-                    "invoke_with_consent": union(vec![computed("owner"), computed("consented_extension")]),
-                    "manage": computed("owner")
-                },
-                "metadata": {
-                    "module": "inference",
-                    "relations": {
-                        "owner": direct_meta(&["user"]),
-                        "consented_extension": direct_meta(&["extension"])
-                    }
-                }
-            },
-            {
-                "type": "installed_extension",
-                "relations": {
-                    "space": this(),
-                    "installer": this(),
-                    "invoke": union(vec![computed("installer"), ttu("space", "member")])
-                },
-                "metadata": {
-                    "module": "inference",
-                    "relations": {
-                        "space": direct_meta(&["space"]),
-                        "installer": direct_meta(&["user"])
-                    }
-                }
-            },
-            {
-                "type": "room_inference_policy",
-                "relations": {
-                    "channel": this(),
-                    "tenant_funded_allowed": this(),
-                    "member_funded_allowed": this(),
-                    "disabled": this(),
-                    "allow_tenant_funded": diff(
-                        union(vec![computed("tenant_funded_allowed"), ttu("channel", "read")]),
-                        union(vec![computed("disabled"), ttu("channel", "outcast")])
-                    ),
-                    "allow_member_funded": diff(
-                        union(vec![computed("member_funded_allowed"), ttu("channel", "send_message")]),
-                        union(vec![computed("disabled"), ttu("channel", "outcast")])
-                    )
-                },
-                "metadata": {
-                    "module": "inference",
-                    "relations": {
-                        "channel": direct_meta(&["channel"]),
-                        "tenant_funded_allowed": direct_meta(&["user"]),
-                        "member_funded_allowed": direct_meta(&["user"]),
-                        "disabled": direct_meta(&["user"])
-                    }
-                }
-            }
-        ]
-    })
+fn http_error(context: &'static str, status: StatusCode, body: &[u8]) -> OperatorError {
+    let preview = String::from_utf8_lossy(body);
+    let truncated: String = preview.chars().take(256).collect();
+    OperatorError::OpenFga {
+        context,
+        detail: format!("HTTP {}: {truncated}", status.as_u16()),
+    }
 }
 
 #[cfg(test)]
@@ -575,11 +316,12 @@ mod tests {
 
     use axum::extract::{Path, State};
     use axum::http::HeaderMap;
-    use axum::routing::get;
+    use axum::routing::{delete, get};
     use axum::{Json, Router};
     use tokio::net::TcpListener;
 
     use super::*;
+    use crate::openfga_model::waddle_authorization_model;
 
     #[derive(Default)]
     struct MockOpenFgaState {
@@ -652,7 +394,12 @@ mod tests {
             .iter()
             .filter(|(sid, _, _)| sid == &store_id)
             .rev()
-            .map(|(_, mid, _)| json!({ "id": mid }))
+            .map(|(_, mid, body)| {
+                let mut stored = body.clone();
+                stored["id"] = json!(mid);
+                stored["conditions"] = json!({});
+                stored
+            })
             .collect();
         (
             StatusCode::OK,
@@ -674,6 +421,20 @@ mod tests {
         )
     }
 
+    async fn handle_delete_store(
+        State(state): State<Arc<Mutex<MockOpenFgaState>>>,
+        Path(store_id): Path<String>,
+    ) -> StatusCode {
+        let mut g = state.lock().expect("lock");
+        let before = g.stores.len();
+        g.stores.retain(|(id, _)| id != &store_id);
+        if g.stores.len() == before {
+            StatusCode::NOT_FOUND
+        } else {
+            StatusCode::NO_CONTENT
+        }
+    }
+
     #[tokio::test]
     async fn ensures_store_and_model_idempotently_with_full_schema_1_2() {
         let _ = rustls::crypto::ring::default_provider().install_default();
@@ -688,6 +449,7 @@ mod tests {
                 "/stores/{store_id}/authorization-models",
                 get(handle_list_models).post(handle_write_model),
             )
+            .route("/stores/{store_id}", delete(handle_delete_store))
             .with_state(Arc::clone(&state));
         let listener = TcpListener::bind(SocketAddr::from(([127, 0, 0, 1], 0)))
             .await
@@ -716,15 +478,16 @@ mod tests {
         assert_eq!(second_id, first_id);
         assert_eq!(state.lock().expect("lock").created_count, 1);
 
+        let desired = waddle_authorization_model().expect("embedded model");
         let model_id = client
-            .ensure_waddle_authorization_model(&first_id)
+            .ensure_authorization_model(&first_id, &desired)
             .await
             .expect("write model");
         assert_eq!(model_id, "01MODEL0001");
 
         // Second call must reuse the existing model via GET without posting a duplicate.
         let reused_model_id = client
-            .ensure_waddle_authorization_model(&first_id)
+            .ensure_authorization_model(&first_id, &desired)
             .await
             .expect("reuse model");
         assert_eq!(reused_model_id, model_id);
@@ -770,6 +533,34 @@ mod tests {
                 Some("inference")
             );
         }
+
+        // A changed canonical model is written as a new model and becomes the latest.
+        let mut upgraded = desired.clone();
+        upgraded["type_definitions"]
+            .as_array_mut()
+            .expect("type_definitions")
+            .push(json!({ "type": "audit_log", "metadata": { "module": "chat" } }));
+        let upgraded_id = client
+            .ensure_authorization_model(&first_id, &upgraded)
+            .await
+            .expect("upgrade model");
+        assert_eq!(upgraded_id, "01MODEL0002");
+        assert_eq!(
+            client
+                .ensure_authorization_model(&first_id, &upgraded)
+                .await
+                .expect("reuse upgraded model"),
+            upgraded_id
+        );
+        assert_eq!(state.lock().expect("lock").models_written.len(), 2);
+
+        // Deleting a store is idempotent.
+        client.delete_store(&first_id).await.expect("delete store");
+        client
+            .delete_store(&first_id)
+            .await
+            .expect("deleting a missing store succeeds");
+        assert!(state.lock().expect("lock").stores.is_empty());
 
         let bad_client = OpenFgaClient::new(format!("http://{addr}"), Some("wrong-key".to_owned()))
             .expect("client");

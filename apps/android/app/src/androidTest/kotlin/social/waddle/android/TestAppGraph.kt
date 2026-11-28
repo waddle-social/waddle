@@ -83,13 +83,14 @@ class TestAppGraph {
     val graph = AppGraph(
         context = ApplicationProvider.getApplicationContext(),
         clientFactory = clientFactory,
-        defaultServerUrl = "https://waddle.test",
+        defaultServerDomain = "waddle.test",
         legacySessionStore = InMemoryPreferencesDataStore(),
         accountStores = InMemoryAccountStores(),
         accountRegistryStore = InMemoryPreferencesDataStore(),
         userStore = InMemoryPreferencesDataStore(),
         networkSignal = networkSignal,
         loginGatewayFactory = { loginGateway },
+        discoverServer = { Result.success("https://waddle.test") },
         callMediaControllerFactory = { callMedia },
         // No process lifecycle drives these sessions: always connect.
         connectionWanted = MutableStateFlow(true),

@@ -11,6 +11,7 @@ import social.waddle.android.client.store.DirectoryPerson
 import social.waddle.android.client.store.presenceShowOf
 import social.waddle.android.feature.members.PeerProfile
 import social.waddle.android.feature.members.PeerProfileSheet
+import social.waddle.android.jid.LocalDisplayNames
 import social.waddle.client.ffi.WaddlePresence
 
 /** Who a message row's avatar and name stand for, as far as the row knows. */
@@ -77,8 +78,10 @@ internal fun MessageAuthorProfileSheet(
     val directory by sessionManager.peopleDirectory.collectAsStateWithLifecycle()
     val contacts by sessionManager.presenceStore.contacts.collectAsStateWithLifecycle()
     val bare = author.jid?.let(::normalizedBareJid)
+    // The name as known now, not as it was when the row was drawn.
+    val names = LocalDisplayNames.current
     val profile = authorProfileOf(
-        author = author,
+        author = author.copy(name = names.labelOf(author.jid, fallback = author.name)),
         occupant = occupant,
         person = bare?.let { jid -> directory.people.firstOrNull { it.bareJid == jid } },
         contact = bare?.let { contacts[it] },

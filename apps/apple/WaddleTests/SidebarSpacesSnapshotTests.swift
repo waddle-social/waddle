@@ -27,10 +27,10 @@ final class SidebarSpacesSnapshotTests: XCTestCase {
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
         let expansion = SidebarSpaceExpansion(defaults: defaults)
-        expansion.setExpanded(false, group: .space(planning.id), for: session.account.jid)
+        expansion.setExpanded(false, group: .space(planning.id), for: sample.sidebarAccountKey)
 
         try await assertScreenSnapshot(of: sample.host(Sidebar(spaceExpansion: expansion)), size: CGSize(width: 280, height: 840))
-        XCTAssertTrue(expansion.isExpanded(.space(planning.id), for: session.account.jid))
+        XCTAssertTrue(expansion.isExpanded(.space(planning.id), for: sample.sidebarAccountKey))
     }
 
     func testSidebarShowsReadDiscussionsReplyCountsAndCollapsedActivity() async throws {
@@ -61,8 +61,8 @@ final class SidebarSpacesSnapshotTests: XCTestCase {
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
         let expansion = SidebarSpaceExpansion(defaults: defaults)
-        expansion.setExpanded(true, group: .space(studio.id), for: session.account.jid)
-        expansion.setExpanded(false, group: .space(planning.id), for: session.account.jid)
+        expansion.setExpanded(true, group: .space(studio.id), for: sample.sidebarAccountKey)
+        expansion.setExpanded(false, group: .space(planning.id), for: sample.sidebarAccountKey)
 
         try await assertScreenSnapshot(of: sample.host(Sidebar(spaceExpansion: expansion)), size: CGSize(width: 280, height: 840))
     }
@@ -102,8 +102,8 @@ final class SidebarSpacesSnapshotTests: XCTestCase {
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
         let expansion = SidebarSpaceExpansion(defaults: defaults)
-        expansion.setExpanded(studioExpanded, group: .space(studio.id), for: session.account.jid)
-        expansion.setExpanded(false, group: .space(planning.id), for: session.account.jid)
+        expansion.setExpanded(studioExpanded, group: .space(studio.id), for: sample.sidebarAccountKey)
+        expansion.setExpanded(false, group: .space(planning.id), for: sample.sidebarAccountKey)
 
         try await assertScreenSnapshot(
             of: sample.host(Sidebar(spaceExpansion: expansion)),

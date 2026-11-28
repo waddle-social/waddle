@@ -780,7 +780,7 @@ async fn pep_retract_fans_to_roster_contacts_with_matching_caps_notify() {
 
     establish_bob_subscribes_to_alice(&mut alice, &mut bob, &alice_bare, &bob_bare).await;
 
-    let node = "urn:xmpp:avatar:metadata";
+    let node = "http://jabber.org/protocol/tune";
     let notify_var = format!("{node}+notify");
     let features = ["http://jabber.org/protocol/disco#info", notify_var.as_str()];
     let caps_node = "https://bob.example/caps";
@@ -851,11 +851,8 @@ async fn pep_retract_fans_to_roster_contacts_with_matching_caps_notify() {
                 .attr(minidom::rxml::xml_ncname!("node").to_owned(), node)
                 .append(
                     minidom::Element::builder("item", NS_PUBSUB)
-                        .attr(
-                            minidom::rxml::xml_ncname!("id").to_owned(),
-                            "avatar-metadata-1",
-                        )
-                        .append(minidom::Element::builder("metadata", node).build())
+                        .attr(minidom::rxml::xml_ncname!("id").to_owned(), "tune-1")
+                        .append(minidom::Element::builder("tune", node).build())
                         .build(),
                 )
                 .build(),
@@ -874,7 +871,7 @@ async fn pep_retract_fans_to_roster_contacts_with_matching_caps_notify() {
         "fan-out from MUST be alice's bare JID per XEP-0163 §4.3: {event}"
     );
     assert!(
-        event.contains(r#"id='avatar-metadata-1'"#),
+        event.contains(r#"id='tune-1'"#),
         "item id must round-trip: {event}"
     );
 
@@ -884,10 +881,7 @@ async fn pep_retract_fans_to_roster_contacts_with_matching_caps_notify() {
                 .attr(minidom::rxml::xml_ncname!("node").to_owned(), node)
                 .append(
                     minidom::Element::builder("item", NS_PUBSUB)
-                        .attr(
-                            minidom::rxml::xml_ncname!("id").to_owned(),
-                            "avatar-metadata-1",
-                        )
+                        .attr(minidom::rxml::xml_ncname!("id").to_owned(), "tune-1")
                         .build(),
                 )
                 .build(),
@@ -910,7 +904,7 @@ async fn pep_retract_fans_to_roster_contacts_with_matching_caps_notify() {
     let retracted = items
         .get_child("retract", NS_PUBSUB_EVENT)
         .expect("retract");
-    assert_eq!(retracted.attr("id"), Some("avatar-metadata-1"));
+    assert_eq!(retracted.attr("id"), Some("tune-1"));
     assert!(items.get_child("item", NS_PUBSUB_EVENT).is_none());
     assert!(
         wait_for_event_message(&mut bob, node, Duration::from_millis(250))
@@ -2434,7 +2428,7 @@ async fn pep_vcard4_node_on_presence_model_readable_by_presence_subscriber() {
         "vc-pub",
         &alice_bare,
         &format!(
-            r#"<pubsub xmlns="{NS_PUBSUB}"><publish node="{node}"><item id="current"><vcard xmlns="urn:ietf:params:xml:ns:vcard-4.0"><fn><text>Alice</text></fn></vcard></item></publish></pubsub>"#
+            r#"<pubsub xmlns="{NS_PUBSUB}"><publish node="{node}"><item id="current"><vcard xmlns="urn:ietf:params:xml:ns:vcard-4.0"><nickname><text>Alice</text></nickname></vcard></item></publish></pubsub>"#
         ),
     )
     .await;

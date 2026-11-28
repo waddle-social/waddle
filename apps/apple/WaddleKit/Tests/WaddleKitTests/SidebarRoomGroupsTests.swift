@@ -107,6 +107,8 @@ struct SidebarRoomGroupsTests {
             from: try #require(general.roomJID.with(resource: "Jo")), kind: .available,
             groupCall: GroupCallMarker(isPreparing: false, media: CallMedia(audio: true, video: true))
         ))
+        #expect(row.selectionAction(selected: nil, in: session) == .open)
+        await session.discoverGroupCallService(in: general.roomJID)
         #expect(row.selectionAction(selected: nil, in: session) == .openAndJoin)
         #expect(row.selectionAction(selected: general.conversation, in: session) == .open)
         session.presence.apply(WirePresence(
@@ -120,6 +122,26 @@ struct SidebarRoomGroupsTests {
         session.calls.clear()
         session.calls.groupPresence.clearRoom(general.roomJID)
         #expect(row.selectionAction(selected: nil, in: session) == .open)
+    }
+
+    @Test func aRoomWithoutAMixerDoesNotAddToItsSpacesHuddleCount() async throws {
+        let general = room("general", space: "studio")
+        let port = FakePort()
+        port.groupCallMixers[general.roomJID] = .some(nil)
+        let session = session(port: port)
+        session.status.connection = .online
+        session.calls.groupPresence.apply(
+            WirePresence(
+                from: try #require(general.roomJID.with(resource: "Jo")), kind: .available,
+                groupCall: GroupCallMarker(isPreparing: false, media: CallMedia(audio: true, video: false))
+            ))
+        await session.discoverGroupCallService(in: general.roomJID)
+
+        let studio = try #require(SidebarRoomGroups(session: session).groups.first)
+        let row = try #require(studio.rooms.first)
+        #expect(row.selectionAction(selected: nil, in: session) == .open)
+        #expect(row.huddleParticipantCount == 0)
+        #expect(studio.activity.huddleParticipantCount == 0)
     }
 
     @Test func showsAllInboxThreadsAndKeepsReplyCountsAfterReading() throws {
@@ -162,8 +184,8 @@ struct SidebarRoomGroupsTests {
         #expect(thread?.unread == 0)
     }
 
-    private func session() -> SessionCoordinator {
-        let session = SessionCoordinator(account: AccountIdentity(jid: jid("ana@waddle.test"), nick: "Ana"), port: FakePort())
+    private func session(port: FakePort = FakePort()) -> SessionCoordinator {
+        let session = SessionCoordinator(account: AccountIdentity(jid: jid("ana@waddle.test"), nick: "Ana"), port: port)
         session.directory.apply(
             Topology(
                 spaces: [

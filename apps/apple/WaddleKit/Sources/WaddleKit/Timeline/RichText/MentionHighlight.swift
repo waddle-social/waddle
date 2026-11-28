@@ -7,12 +7,8 @@ enum MentionHighlight {
     static func kind(of reference: Reference, account: AccountIdentity, in conversation: ConversationID) -> RichMentionKind? {
         guard reference.kind == .mention else { return nil }
         guard let jid = reference.mentionedJID else { return .someone }
-        if jid.bare == account.jid {
-            return .me
-        }
-        if conversation.isRoom, jid.bare == conversation.jid, jid.resource == account.nick {
-            return .me
-        }
-        return .someone
+        // A mention identifies a person by bare JID, as the server decides
+        // it; our nick in the room is the room's address, not us.
+        return jid.bare == account.jid ? .me : .someone
     }
 }

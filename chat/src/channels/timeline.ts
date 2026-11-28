@@ -14,6 +14,7 @@ export function mapLiveRoomMessageToTimeline(
     id: msg.id,
     rowKey: crypto.randomUUID(),
     author: msg.nick,
+    ...(msg.senderDisplayName ? { authorName: msg.senderDisplayName } : {}),
     authorJid: msg.authorRealJid ?? authorOccupantJid,
     authorOccupantJid,
     body: msg.body,

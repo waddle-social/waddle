@@ -3,7 +3,6 @@ use minidom::Element;
 
 use crate::messaging::{MucAffiliation, MucRole};
 
-use super::parsing::resolve_component_services;
 use super::{
     build_muc_admin_affiliation_list_iq, build_muc_admin_affiliation_set_iq,
     build_muc_admin_role_set_iq, build_roster_get_iq, build_user_search_form_iq,
@@ -17,6 +16,10 @@ use super::{
     MUC_ADMIN_NS, MUC_NS, NODE_WADDLE_ROOM_BOTS, PUBSUB_METADATA_FORM_TYPE, PUBSUB_NS, ROSTER_NS,
     SPACES_NS, STANDALONE_SPACE_ID, UPLOAD_NS, USER_SEARCH_NS, WADDLE_GROUP_DM_FEATURE_NS,
     WADDLE_INBOX_NS, WADDLE_ROOM_METADATA_FORM_TYPE,
+};
+use super::{
+    lists_room_service, resolve_component_services, resolve_room_call_service, room_service_host,
+    MUJI_NS, PUSH_NS, SOCIAL_FEED_NS,
 };
 
 #[test]
@@ -723,126 +726,460 @@ fn bare(jid: &str) -> BareJid {
     jid.parse().expect("test JID parses")
 }
 
-#[test]
-fn resolve_component_services_picks_explicitly_advertised_jids() {
-    // Standard waddle deployment: the bare server domain advertises
-    // both component children via disco#items + disco#info; resolver
-    // returns those, ignoring the fallback values.
-    let items = vec![
+fn listed(entries: &[(&str, Option<DiscoInfoResult>)]) -> Vec<(BareJid, Option<DiscoInfoResult>)> {
+    entries
+        .iter()
+        .map(|(jid, info)| (bare(jid), info.clone()))
+        .collect()
+}
+
+fn waddle_listing(domain: &str) -> Vec<(BareJid, Option<DiscoInfoResult>)> {
+    let muc = format!("muc.{domain}");
+    let spaces = format!("spaces.{domain}");
+    let push = format!("push.{domain}");
+    let community = format!("community.{domain}");
+    let extensions = format!("extensions.{domain}");
+    let calls = format!("calls.{domain}");
+    listed(&[
+        (&muc, Some(info(&muc, &[MUC_NS], &[("conference", "text")]))),
         (
-            bare("muc.waddle.test"),
-            Some(info("muc.waddle.test", &[MUC_NS], &[])),
+            &spaces,
+            Some(info(
+                &spaces,
+                &[SPACES_NS, PUBSUB_NS],
+                &[("pubsub", "service")],
+            )),
         ),
         (
-            bare("spaces.waddle.test"),
-            Some(info("spaces.waddle.test", &[SPACES_NS], &[])),
+            &community,
+            Some(info(
+                &community,
+                &[PUBSUB_NS, SOCIAL_FEED_NS],
+                &[("pubsub", "service")],
+            )),
         ),
-    ];
-    let resolved = resolve_component_services(
-        &items,
-        bare("muc-fallback.waddle.test"),
-        bare("spaces-fallback.waddle.test"),
-    );
-    assert_eq!(resolved.muc, bare("muc.waddle.test"));
-    assert_eq!(resolved.spaces, bare("spaces.waddle.test"));
+        (
+            &extensions,
+            Some(info(&extensions, &[PUBSUB_NS], &[("pubsub", "service")])),
+        ),
+        (
+            &push,
+            Some(info(&push, &[PUBSUB_NS, PUSH_NS], &[("pubsub", "push")])),
+        ),
+        (
+            &calls,
+            Some(info(&calls, &[MUJI_NS], &[("conference", "audio-video")])),
+        ),
+    ])
 }
 
 #[test]
-fn resolve_component_services_falls_back_for_unadvertised_components() {
-    // Minimally configured server that only advertises MUC. The
-    // resolver must still produce a Spaces fallback so
-    // discover_topology can attempt the pubsub query (and
-    // gracefully return zero spaces if the fallback JID doesn't
-    // exist either).
-    let items = vec![(
-        bare("muc.waddle.test"),
-        Some(info("muc.waddle.test", &[MUC_NS], &[])),
-    )];
-    let resolved = resolve_component_services(
-        &items,
-        bare("muc-fallback.waddle.test"),
-        bare("spaces.waddle.test"),
-    );
+fn resolve_component_services_picks_each_advertised_service() {
+    let items = waddle_listing("rawkode.chat");
+    let resolved = resolve_component_services("rawkode.chat", Some(&items)).expect("resolves");
+    assert_eq!(resolved.muc, bare("muc.rawkode.chat"));
+    assert_eq!(resolved.spaces, bare("spaces.rawkode.chat"));
+    assert_eq!(resolved.push, Some(bare("push.rawkode.chat")));
+    assert_eq!(resolved.community, Some(bare("community.rawkode.chat")));
+    assert_eq!(resolved.calls, Some(bare("calls.rawkode.chat")));
+}
+
+#[test]
+fn resolve_component_services_uses_listed_addresses_not_conventional_names() {
+    // A deployment that names its components differently is followed, not guessed.
+    let items = listed(&[
+        (
+            "rooms.example.org",
+            Some(info("rooms.example.org", &[MUC_NS], &[])),
+        ),
+        (
+            "notify.example.org",
+            Some(info(
+                "notify.example.org",
+                &[PUSH_NS],
+                &[("pubsub", "push")],
+            )),
+        ),
+        (
+            "feed.example.org",
+            Some(info("feed.example.org", &[SOCIAL_FEED_NS], &[])),
+        ),
+        (
+            "av.example.org",
+            Some(info(
+                "av.example.org",
+                &[MUJI_NS],
+                &[("conference", "audio-video")],
+            )),
+        ),
+    ]);
+    let resolved = resolve_component_services("example.org", Some(&items)).expect("resolves");
+    assert_eq!(resolved.muc, bare("rooms.example.org"));
+    assert_eq!(resolved.push, Some(bare("notify.example.org")));
+    assert_eq!(resolved.community, Some(bare("feed.example.org")));
+    assert_eq!(resolved.calls, Some(bare("av.example.org")));
+}
+
+#[test]
+fn resolve_component_services_falls_back_only_when_discovery_says_nothing() {
+    let resolved = resolve_component_services("waddle.test", None).expect("resolves");
     assert_eq!(resolved.muc, bare("muc.waddle.test"));
     assert_eq!(resolved.spaces, bare("spaces.waddle.test"));
+    assert_eq!(resolved.push, Some(bare("push.waddle.test")));
+    assert_eq!(resolved.community, Some(bare("community.waddle.test")));
+    assert_eq!(resolved.calls, Some(bare("calls.waddle.test")));
+}
+
+#[test]
+fn resolve_component_services_reports_services_the_listing_lacks() {
+    // Only MUC listed: MUC and Spaces keep their conventional fallback, but
+    // the deployment plainly has no push, community or call service.
+    let items = listed(&[(
+        "muc.waddle.test",
+        Some(info("muc.waddle.test", &[MUC_NS], &[])),
+    )]);
+    let resolved = resolve_component_services("waddle.test", Some(&items)).expect("resolves");
+    assert_eq!(resolved.muc, bare("muc.waddle.test"));
+    assert_eq!(resolved.spaces, bare("spaces.waddle.test"));
+    assert_eq!(resolved.push, None);
+    assert_eq!(resolved.community, None);
+    assert_eq!(resolved.calls, None);
+}
+
+#[test]
+fn resolve_component_services_keeps_a_listed_conventional_service_whose_info_failed() {
+    let items = listed(&[
+        (
+            "muc.waddle.test",
+            Some(info("muc.waddle.test", &[MUC_NS], &[])),
+        ),
+        ("calls.waddle.test", None),
+        ("other.waddle.test", None),
+    ]);
+    let resolved = resolve_component_services("waddle.test", Some(&items)).expect("resolves");
+    assert_eq!(resolved.calls, Some(bare("calls.waddle.test")));
+    // `push.waddle.test` was not listed, so an unrelated failure does not invent it.
+    assert_eq!(resolved.push, None);
 }
 
 #[test]
 fn resolve_component_services_accepts_conference_identity_as_muc_fallback() {
     // Legacy XEP-0045 deployments often advertise the MUC component
-    // only by identity category, not feature URI. The resolver
-    // honours either.
-    let items = vec![(
-        bare("rooms.legacy.test"),
+    // only by identity, not feature URI.
+    let items = listed(&[(
+        "rooms.legacy.test",
         Some(info("rooms.legacy.test", &[], &[("conference", "text")])),
-    )];
-    let resolved = resolve_component_services(
-        &items,
-        bare("muc-fallback.legacy.test"),
-        bare("spaces-fallback.legacy.test"),
-    );
+    )]);
+    let resolved = resolve_component_services("legacy.test", Some(&items)).expect("resolves");
     assert_eq!(resolved.muc, bare("rooms.legacy.test"));
 }
 
 #[test]
-fn resolve_component_services_does_not_pick_generic_pubsub_as_spaces() {
-    // Waddle's extensions component is also pubsub. Selecting it
-    // for "Spaces" would route every space query at the wrong
-    // service. Only the explicit XEP-0503 feature counts.
-    let items = vec![(
-        bare("pubsub.waddle.test"),
-        Some(info(
-            "pubsub.waddle.test",
-            &["http://jabber.org/protocol/pubsub"],
-            &[],
-        )),
-    )];
-    let resolved = resolve_component_services(
-        &items,
-        bare("muc-fallback.waddle.test"),
-        bare("spaces-fallback.waddle.test"),
-    );
-    // Spaces falls back — extensions component is not eligible.
-    assert_eq!(resolved.spaces, bare("spaces-fallback.waddle.test"));
+fn resolve_component_services_never_takes_the_call_mixer_for_the_muc_service() {
+    let items = listed(&[
+        (
+            "calls.waddle.test",
+            Some(info(
+                "calls.waddle.test",
+                &[MUC_NS, MUJI_NS],
+                &[("conference", "audio-video")],
+            )),
+        ),
+        (
+            "muc.waddle.test",
+            Some(info(
+                "muc.waddle.test",
+                &[MUC_NS],
+                &[("conference", "text")],
+            )),
+        ),
+    ]);
+    let resolved = resolve_component_services("waddle.test", Some(&items)).expect("resolves");
+    assert_eq!(resolved.muc, bare("muc.waddle.test"));
+    assert_eq!(resolved.calls, Some(bare("calls.waddle.test")));
 }
 
 #[test]
-fn resolve_component_services_skips_entries_without_info() {
-    // disco#info on the component can fail (timeout, error iq).
-    // Entries with `None` info are skipped so the fallback wins
-    // rather than the resolver mis-classifying an unknown
-    // component.
-    let items = vec![(bare("unknown.waddle.test"), None)];
-    let resolved = resolve_component_services(
-        &items,
-        bare("muc-fallback.waddle.test"),
-        bare("spaces-fallback.waddle.test"),
-    );
-    assert_eq!(resolved.muc, bare("muc-fallback.waddle.test"));
-    assert_eq!(resolved.spaces, bare("spaces-fallback.waddle.test"));
+fn resolve_component_services_does_not_pick_generic_pubsub_as_spaces_push_or_community() {
+    // Waddle's extensions component is also pubsub; only the explicit
+    // XEP-0503 feature, the XEP-0357 identity and the XEP-0472 feature count.
+    let items = listed(&[(
+        "pubsub.waddle.test",
+        Some(info(
+            "pubsub.waddle.test",
+            &[PUBSUB_NS],
+            &[("pubsub", "service")],
+        )),
+    )]);
+    let resolved = resolve_component_services("waddle.test", Some(&items)).expect("resolves");
+    assert_eq!(resolved.spaces, bare("spaces.waddle.test"));
+    assert_eq!(resolved.push, None);
+    assert_eq!(resolved.community, None);
 }
 
 #[test]
 fn resolve_component_services_first_match_wins() {
-    // Two MUC components — resolver picks the first encountered
-    // and ignores subsequent matches (server presents components
-    // in a stable order, so this is deterministic on the wire).
-    let items = vec![
+    let items = listed(&[
         (
-            bare("muc1.waddle.test"),
+            "muc1.waddle.test",
             Some(info("muc1.waddle.test", &[MUC_NS], &[])),
         ),
         (
-            bare("muc2.waddle.test"),
+            "muc2.waddle.test",
             Some(info("muc2.waddle.test", &[MUC_NS], &[])),
         ),
-    ];
-    let resolved = resolve_component_services(
-        &items,
-        bare("muc-fallback.waddle.test"),
-        bare("spaces-fallback.waddle.test"),
-    );
+    ]);
+    let resolved = resolve_component_services("waddle.test", Some(&items)).expect("resolves");
     assert_eq!(resolved.muc, bare("muc1.waddle.test"));
+}
+
+#[test]
+fn room_service_host_drops_the_service_label() {
+    assert_eq!(
+        room_service_host(&bare("chat@muc.waddle.social")).as_deref(),
+        Some("waddle.social")
+    );
+    assert_eq!(room_service_host(&bare("chat@localhost")), None);
+}
+
+#[test]
+fn lists_room_service_requires_the_room_domain_itself() {
+    let room = bare("chat@muc.waddle.social");
+    assert!(lists_room_service(
+        &[bare("spaces.waddle.social"), bare("muc.waddle.social")],
+        &room
+    ));
+    assert!(!lists_room_service(&[bare("muc.rawkode.chat")], &room));
+    assert!(!lists_room_service(
+        &[bare("other@muc.waddle.social")],
+        &room
+    ));
+}
+
+#[test]
+fn resolve_room_call_service_has_no_fallback() {
+    assert_eq!(
+        resolve_room_call_service(&waddle_listing("waddle.social")),
+        Some(bare("calls.waddle.social"))
+    );
+    let without_mixer = listed(&[
+        (
+            "muc.waddle.social",
+            Some(info("muc.waddle.social", &[MUC_NS], &[])),
+        ),
+        ("calls.waddle.social", None),
+    ]);
+    assert_eq!(resolve_room_call_service(&without_mixer), None);
+}
+
+#[cfg(feature = "native")]
+mod walks {
+    use std::cell::RefCell;
+    use std::collections::HashMap;
+
+    use super::*;
+    use crate::discovery::{discover_component_services_with, discover_room_call_service_with};
+
+    /// Answers disco#items / disco#info from a fixed table keyed by `to`,
+    /// recording every queried address.
+    struct FakeDisco {
+        items: HashMap<String, Vec<String>>,
+        infos: HashMap<String, DiscoInfoResult>,
+        queried: RefCell<Vec<(String, &'static str)>>,
+    }
+
+    impl FakeDisco {
+        fn deployment(domain: &str) -> Self {
+            let listing = waddle_listing(domain);
+            Self {
+                items: HashMap::from([(
+                    domain.to_string(),
+                    listing.iter().map(|(jid, _)| jid.to_string()).collect(),
+                )]),
+                infos: listing
+                    .into_iter()
+                    .filter_map(|(jid, info)| Some((jid.to_string(), info?)))
+                    .collect(),
+                queried: RefCell::new(Vec::new()),
+            }
+        }
+
+        fn with(mut self, other: FakeDisco) -> Self {
+            self.items.extend(other.items);
+            self.infos.extend(other.infos);
+            self
+        }
+
+        fn answer(&self, iq: Element) -> Result<Element, ()> {
+            let to = iq.attr("to").unwrap_or_default().to_string();
+            if iq.get_child("query", DISCO_ITEMS_NS).is_some() {
+                self.queried.borrow_mut().push((to.clone(), "items"));
+                let jids = self.items.get(&to).ok_or(())?;
+                let mut query = Element::builder("query", DISCO_ITEMS_NS);
+                for jid in jids {
+                    query = query.append(
+                        Element::builder("item", DISCO_ITEMS_NS)
+                            .attr(minidom::rxml::xml_ncname!("jid").to_owned(), jid.as_str())
+                            .build(),
+                    );
+                }
+                return Ok(Element::builder("iq", CLIENT_NS)
+                    .append(query.build())
+                    .build());
+            }
+            self.queried.borrow_mut().push((to.clone(), "info"));
+            let info = self.infos.get(&to).ok_or(())?;
+            let mut query = Element::builder("query", DISCO_INFO_NS);
+            for identity in &info.identities {
+                query = query.append(
+                    Element::builder("identity", DISCO_INFO_NS)
+                        .attr(
+                            minidom::rxml::xml_ncname!("category").to_owned(),
+                            identity.category.as_str(),
+                        )
+                        .attr(
+                            minidom::rxml::xml_ncname!("type").to_owned(),
+                            identity.identity_type.as_str(),
+                        )
+                        .build(),
+                );
+            }
+            for feature in &info.features {
+                query = query.append(
+                    Element::builder("feature", DISCO_INFO_NS)
+                        .attr(
+                            minidom::rxml::xml_ncname!("var").to_owned(),
+                            feature.as_str(),
+                        )
+                        .build(),
+                );
+            }
+            Ok(Element::builder("iq", CLIENT_NS)
+                .append(query.build())
+                .build())
+        }
+    }
+
+    fn block_on<F: std::future::Future>(future: F) -> F::Output {
+        futures::executor::block_on(future)
+    }
+
+    #[test]
+    fn account_walk_resolves_from_the_account_domain() {
+        let disco = FakeDisco::deployment("rawkode.chat");
+        let services = block_on(discover_component_services_with("rawkode.chat", |iq| {
+            let reply = disco.answer(iq);
+            async move { reply }
+        }))
+        .expect("resolves");
+        assert_eq!(services.push, Some(bare("push.rawkode.chat")));
+        assert_eq!(services.calls, Some(bare("calls.rawkode.chat")));
+        assert!(disco
+            .queried
+            .borrow()
+            .iter()
+            .all(|(to, _)| to.ends_with("rawkode.chat")));
+    }
+
+    #[test]
+    fn account_walk_falls_back_when_the_listing_fails() {
+        let disco = FakeDisco::deployment("other.test");
+        let services = block_on(discover_component_services_with("rawkode.chat", |iq| {
+            let reply = disco.answer(iq);
+            async move { reply }
+        }))
+        .expect("resolves");
+        assert_eq!(services.push, Some(bare("push.rawkode.chat")));
+        assert_eq!(services.community, Some(bare("community.rawkode.chat")));
+    }
+
+    #[test]
+    fn room_on_another_server_uses_that_servers_mixer() {
+        let disco =
+            FakeDisco::deployment("rawkode.chat").with(FakeDisco::deployment("waddle.social"));
+        let account =
+            resolve_component_services("rawkode.chat", Some(&waddle_listing("rawkode.chat")))
+                .expect("resolves");
+        let room = bare("chat@muc.waddle.social");
+        let mixer = block_on(discover_room_call_service_with(&room, &account, |iq| {
+            let reply = disco.answer(iq);
+            async move { reply }
+        }));
+        assert_eq!(mixer, Some(bare("calls.waddle.social")));
+        assert!(!disco
+            .queried
+            .borrow()
+            .iter()
+            .any(|(to, _)| to.ends_with("rawkode.chat")));
+    }
+
+    #[test]
+    fn room_on_the_home_service_uses_the_account_mixer_without_queries() {
+        let disco = FakeDisco::deployment("rawkode.chat");
+        let account =
+            resolve_component_services("rawkode.chat", Some(&waddle_listing("rawkode.chat")))
+                .expect("resolves");
+        let mixer = block_on(discover_room_call_service_with(
+            &bare("general@muc.rawkode.chat"),
+            &account,
+            |iq| {
+                let reply = disco.answer(iq);
+                async move { reply }
+            },
+        ));
+        assert_eq!(mixer, Some(bare("calls.rawkode.chat")));
+        assert!(disco.queried.borrow().is_empty());
+    }
+
+    #[test]
+    fn room_whose_host_cannot_be_confirmed_has_no_mixer() {
+        let account =
+            resolve_component_services("rawkode.chat", Some(&waddle_listing("rawkode.chat")))
+                .expect("resolves");
+        // The parent domain answers but does not list the room's service.
+        let disco = FakeDisco::deployment("waddle.social");
+        let mixer = block_on(discover_room_call_service_with(
+            &bare("chat@rooms.elsewhere.waddle.social"),
+            &account,
+            |iq| {
+                let reply = disco.answer(iq);
+                async move { reply }
+            },
+        ));
+        assert_eq!(mixer, None);
+        // An unreachable host has no mixer either.
+        let unreachable = FakeDisco::deployment("rawkode.chat");
+        let mixer = block_on(discover_room_call_service_with(
+            &bare("chat@muc.waddle.social"),
+            &account,
+            |iq| {
+                let reply = unreachable.answer(iq);
+                async move { reply }
+            },
+        ));
+        assert_eq!(mixer, None);
+    }
+
+    #[test]
+    fn room_host_without_a_mixer_has_no_call_service() {
+        let account =
+            resolve_component_services("rawkode.chat", Some(&waddle_listing("rawkode.chat")))
+                .expect("resolves");
+        let mut disco = FakeDisco::deployment("waddle.social");
+        disco.items.insert(
+            "waddle.social".to_string(),
+            vec!["muc.waddle.social".to_string()],
+        );
+        let mixer = block_on(discover_room_call_service_with(
+            &bare("chat@muc.waddle.social"),
+            &account,
+            |iq| {
+                let reply = disco.answer(iq);
+                async move { reply }
+            },
+        ));
+        assert_eq!(mixer, None);
+    }
 }
 
 // XEP-0068 form-type discrimination — these tests pin the disco#info

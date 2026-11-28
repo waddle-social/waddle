@@ -1,0 +1,53 @@
+{
+  "tenantId": "example.waddle.social",
+  "serverName": "waddle",
+  "placementMode": "SharedPool",
+  "owners": [
+    "rawkode",
+    "icepuma",
+    "randax"
+  ],
+  "openfgaStoreId": "01FIXTURESTORE",
+  "openfgaModelId": "01FIXTUREMODEL",
+  "authProviders": [
+    {
+      "id": "colony",
+      "displayName": "Colony",
+      "kind": "oidc",
+      "dynamicClientRegistration": true,
+      "requireDpop": true,
+      "scopes": [
+        "openid",
+        "profile",
+        "email"
+      ],
+      "issuer": "https://colony.waddle.social",
+      "usernameClaim": "preferred_username",
+      "emailClaim": "email"
+    }
+  ],
+  "quotas": {
+    "maxConcurrentConnections": 2000,
+    "maxRooms": 1000,
+    "maxStorageBytes": 10737418240,
+    "maxInferenceSpendMicrocents": 100000000
+  },
+  "extensions": {
+    "enabledPlugins": [
+      "ai-chatbot",
+      "jev-judgments"
+    ],
+    "approvedProviders": [
+      "openrouter"
+    ],
+    "approvedModels": [
+      "anthropic/claude-sonnet-4",
+      "anthropic/claude-haiku-4.5",
+      "openai/gpt-4o-mini"
+    ],
+    "zdrRequired": true
+  },
+  "hostnames": [
+    "example.waddle.social"
+  ]
+}

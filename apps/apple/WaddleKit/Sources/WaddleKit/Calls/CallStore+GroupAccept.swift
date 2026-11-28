@@ -3,13 +3,13 @@ extension CallStore {
     func fulfillGroupAccept(_ event: CallEvent) -> Bool {
         guard case .sessionAccept(let join, _) = event.kind else { return false }
         if let pending = groupControl.accepts[event.sid] {
-            guard event.from.bare == groupControl.mixer, JID(parsing: join.room)?.bare == pending.room else { return true }
+            guard event.from.bare == groupCallMixers[pending.room], JID(parsing: join.room)?.bare == pending.room else { return true }
             groupControl.accepts.removeValue(forKey: event.sid)
             pending.waiter.resolve(join)
             return true
         }
         guard let room = groupControl.abandonedAccepts[event.sid] else { return false }
-        guard event.from.bare == groupControl.mixer, JID(parsing: join.room)?.bare == room else { return true }
+        guard event.from.bare == groupCallMixers[room], JID(parsing: join.room)?.bare == room else { return true }
         groupControl.abandonedAccepts.removeValue(forKey: event.sid)
         let epoch = generation
         enqueue { [weak self] in

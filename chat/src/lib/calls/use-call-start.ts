@@ -1,6 +1,6 @@
-import { computed, ref, type ComputedRef } from "vue";
+import { computed, ref, watch, type ComputedRef, type Ref } from "vue";
 import { useStore } from "@nanostores/vue";
-import { $callState, type RawIqSender } from "./call-store";
+import { $callState, resolveRoomCallService, type RawIqSender } from "./call-store";
 import { startDmCallAction } from "./dm-call-actions";
 import { useDmCallActivity } from "./dm-call-activity";
 import { canResumeMucCallActivity, startMucCallAction } from "./muc-call-actions";
@@ -8,7 +8,6 @@ import type { CallWireSender } from "./outbound";
 import type { CallMedia } from "./types";
 import { useRoomHasActiveCall } from "./use-active-muc-call";
 import { connectionStore } from "@/lib/connection-store";
-import { jidDomain } from "@/lib/xmpp/jid";
 
 /**
  * Start-call wiring shared by the header call buttons and the compact
@@ -59,6 +58,28 @@ export function useDmCallStart(peerBareJid: () => string | undefined): {
   };
 }
 
+/**
+ * The mixer serving `roomJid`'s group calls, as the room's own
+ * deployment advertises it; `null` while unknown or when it offers none.
+ * Re-resolved when the room or the session's client changes.
+ */
+export function useRoomCallService(roomJid: () => string): Ref<string | null> {
+  const mixer = ref<string | null>(null);
+  let request = 0;
+  watch(
+    () => [roomJid(), connectionStore.client, connectionStore.selfFullJid] as const,
+    async ([room]) => {
+      const current = ++request;
+      mixer.value = null;
+      if (!room) return;
+      const resolved = await resolveRoomCallService(wasmClient<RawIqSender>(), room);
+      if (current === request) mixer.value = resolved;
+    },
+    { immediate: true },
+  );
+  return mixer;
+}
+
 export function useMucCallStart(
   roomJid: () => string,
   options: { hideWhenActiveCall?: () => boolean } = {},
@@ -73,12 +94,13 @@ export function useMucCallStart(
   const inCall = useInCall();
   const starting = ref(false);
   const roomCall = useRoomHasActiveCall(roomJid);
+  const callService = useRoomCallService(roomJid);
   const busy = computed(() => inCall.value || starting.value);
 
   async function start(media: CallMedia): Promise<void> {
     const room = roomJid();
     if (!room) return;
-    // Group call: the SFU mixer (`calls.<server-domain>`) mints the
+    // Group call: the room's own SFU mixer (`room_call_service`) mints the
     // room-scoped LiveKit token via a XEP-0272 Muji-bearing Jingle
     // session-initiate, publishes active Muji presence, then flips the
     // store to `active` so the overlay's LiveKit connect only starts
@@ -94,10 +116,6 @@ export function useMucCallStart(
       getSender: () => wasmClient<RawIqSender>(),
       getSelfNick: () => connectionStore.session?.username ?? undefined,
       getSelfFullJid: selfFullJid,
-      getExpectedMixerJid: () => {
-        const accountJid = connectionStore.session?.jid;
-        return accountJid ? `calls.${jidDomain(accountJid)}` : undefined;
-      },
       ensureJoined: async () => {
         const client = connectionStore.client as unknown as {
           ensureJoined?: (roomJid: string) => Promise<void>;
@@ -114,8 +132,11 @@ export function useMucCallStart(
   }
 
   return {
+    // No call UI in a room whose deployment offers no group calls.
     canStart: computed(() =>
-      !!roomJid() && !(options.hideWhenActiveCall?.() && roomCall.hasActiveCall.value),
+      !!roomJid() &&
+      !!callService.value &&
+      !(options.hideWhenActiveCall?.() && roomCall.hasActiveCall.value),
     ),
     busy,
     start,

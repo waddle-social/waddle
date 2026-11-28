@@ -52,6 +52,8 @@ export interface SendGroupMessageOptions {
 export interface SendDirectMessageOptions {
   markup?: MarkupSpan[];
   references?: MessageReference[];
+  /** Typed `@label` → bare JID, beyond the peer itself (see `directMentionDirectory`). */
+  mentionJidsByNick?: Readonly<Record<string, string>>;
   files?: OutboundFileAttachment[];
   linkPreviewToken?: string;
   linkPreviewExpiresAt?: string;

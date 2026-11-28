@@ -5,7 +5,7 @@
 
 use chrono::DateTime;
 use url::Url;
-use waddle_xmpp_client_ffi::{WaddleFeedEntry, WaddleFeedSource};
+use waddle_xmpp_client_ffi::{WaddleAccountServices, WaddleFeedEntry, WaddleFeedSource};
 
 use crate::profile;
 
@@ -14,10 +14,13 @@ pub const PAGE_SIZE: u32 = 50;
 /// Longer links are refused, as browsers and servers commonly do.
 pub const LINK_LIMIT: usize = 2048;
 
-/// The community service of an account's server (`community.<domain>`),
-/// where the feed and stories nodes live.
-pub fn community_service(domain: &str) -> String {
-    format!("community.{domain}")
+/// The community service the account's own server lists, where the feed
+/// and the calendar live; a server that lists none has neither.
+pub fn community_service(services: &WaddleAccountServices) -> Result<String, String> {
+    services
+        .community
+        .clone()
+        .ok_or_else(|| "This account's server has no community feed or calendar.".to_string())
 }
 
 /// What a post the server wrote for a member reports. Posts members wrote
@@ -254,9 +257,23 @@ mod tests {
         posts.iter().map(|post| post.id.as_str()).collect()
     }
 
+    fn services(community: Option<&str>) -> WaddleAccountServices {
+        WaddleAccountServices {
+            muc: "rooms.waddle.test".to_string(),
+            spaces: "spaces.waddle.test".to_string(),
+            push: None,
+            community: community.map(str::to_string),
+            calls: None,
+        }
+    }
+
     #[test]
-    fn the_community_service_is_a_subdomain() {
-        assert_eq!(community_service("waddle.test"), "community.waddle.test");
+    fn the_community_service_is_the_one_the_server_lists() {
+        assert_eq!(
+            community_service(&services(Some("feed.waddle.test"))),
+            Ok("feed.waddle.test".to_string())
+        );
+        assert!(community_service(&services(None)).is_err());
     }
 
     #[test]

@@ -68,7 +68,7 @@ Afterwards:
 | Path | With the retired JID |
 | --- | --- |
 | Native registration | Refused. |
-| Login through an identity provider whose derived name is the retired one | A new account under the next free name (`name1`, `name2`, …). The same provider subject returning is treated the same way: it gets a new JID, never the retired one. |
+| Login through an identity provider whose derived name is the retired one | Refused with `username_retired` (HTTP 409). No account is created, under the retired JID or any other name; the same provider subject returning is refused the same way. |
 | A login whose credentials were checked just before the retirement | No session and no account row is created. |
 | A stream that authenticated before the retirement | Its bind or resume ends the stream with `<not-authorized/>`. |
 | Fixed-account bootstrap of a test deployment | Fails at startup; configure another name. |

@@ -1,10 +1,15 @@
 import SwiftUI
 import WaddleKit
 
+extension EnvironmentValues {
+    @Entry var sidebarAccountKey: AccountKey?
+}
+
 /// The room directory link and the space groups in the split sidebar.
 struct SidebarRoomsSection: View {
     @Environment(SessionCoordinator.self) private var session
     @Environment(NavigationModel.self) private var navigation
+    @Environment(\.sidebarAccountKey) private var accountKey
     let expansion: SidebarSpaceExpansion
     let searchResults: [Channel]?
 
@@ -37,8 +42,10 @@ struct SidebarRoomsSection: View {
             SidebarSpaceSection(
                 group: group,
                 isExpanded: Binding(
-                    get: { expansion.isExpanded(group.id, for: session.account.jid) },
-                    set: { expansion.setExpanded($0, group: group.id, for: session.account.jid) }
+                    get: { accountKey.map { expansion.isExpanded(group.id, for: $0) } ?? true },
+                    set: { expanded in
+                        if let accountKey { expansion.setExpanded(expanded, group: group.id, for: accountKey) }
+                    }
                 ),
                 createRoom: creation(in: group)
             )
@@ -70,6 +77,7 @@ struct SidebarRoomsSection: View {
 struct RevealSidebarRoom: ViewModifier {
     @Environment(SessionCoordinator.self) private var session
     @Environment(NavigationModel.self) private var navigation
+    @Environment(\.sidebarAccountKey) private var accountKey
     let expansion: SidebarSpaceExpansion
 
     private struct Selection: Equatable {
@@ -86,8 +94,8 @@ struct RevealSidebarRoom: ViewModifier {
 
     func body(content: Content) -> some View {
         content.onChange(of: selection, initial: true) { _, selected in
-            guard let selected else { return }
-            expansion.setExpanded(true, group: selected.group, for: session.account.jid)
+            guard let selected, let accountKey else { return }
+            expansion.setExpanded(true, group: selected.group, for: accountKey)
         }
     }
 }

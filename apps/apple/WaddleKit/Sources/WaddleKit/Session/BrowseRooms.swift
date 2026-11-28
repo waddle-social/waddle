@@ -74,8 +74,10 @@ public struct BrowseRooms: Sendable {
         let room = channel.roomJID
         let joined = !channel.hasLeft && session.presence.joinedRooms.contains(room)
         let call = session.calls.groupPresence
-        let participants = channel.hasLeft ? [] : call.participants[room] ?? []
-        let people = GroupCallRoster.presenceRows(participants, own: session.account.jid)
+        let participants = channel.hasLeft ? [] : session.calls.listedGroupCallParticipants(in: room)
+        let people = GroupCallRoster.presenceRows(participants, own: session.account.jid) {
+            session.names.displayName(of: $0)
+        }
         let unread = channel.hasLeft ? 0 : session.unread.count(for: channel.conversation)
         let mentions = channel.hasLeft ? 0 : session.unread.mentionCount(for: channel.conversation)
         let hasActivity = !channel.hasLeft && session.unread.hasRoomActivity(in: channel.conversation)
@@ -96,11 +98,12 @@ public struct BrowseRooms: Sendable {
         } else {
             metadata = "\(place) · quiet"
         }
-        let action: Row.Action = if !people.isEmpty {
-            session.canJoinGroupCall(in: room) ? .joinCall : .open
-        } else {
-            !channel.hasLeft && (channel.autojoin || joined) ? .open : .joinRoom
-        }
+        let action: Row.Action =
+            if !people.isEmpty {
+                session.canJoinLiveRoomCall(in: room) ? .joinCall : .open
+            } else {
+                !channel.hasLeft && (channel.autojoin || joined) ? .open : .joinRoom
+            }
         return Row(
             channel: channel,
             action: action,

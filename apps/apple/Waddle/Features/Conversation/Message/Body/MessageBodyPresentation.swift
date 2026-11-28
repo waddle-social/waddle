@@ -5,10 +5,16 @@ struct MessageBodyPresentation {
     let blocks: [RichBlock]
     let roomLinks: MessageRoomLinks
 
-    init?(item: TimelineItem, account: AccountIdentity, channels: [Channel], actor: String) {
+    /// `mentionNames`: display names of the people the body mentions.
+    init?(
+        item: TimelineItem, account: AccountIdentity, channels: [Channel], actor: String,
+        mentionNames: [BareJID: String] = [:]
+    ) {
         guard item.tombstone == nil, MessageContent.visibleBody(of: item) != nil,
               MessageMedia.inlineImageURL(of: item) == nil else { return nil }
-        let rendered = RichTextLayout.blocks(for: item, account: account, detectLinks: MessageLinkDetector.links(in:))
+        let rendered = RichTextLayout.blocks(
+            for: item, account: account, mentionNames: mentionNames, detectLinks: MessageLinkDetector.links(in:)
+        )
         blocks = MeAction.hiddenScalarCount(ofBody: item.body) > 0
             ? MeActionLine.blocks(rendered, actor: actor)
             : rendered
@@ -25,18 +31,22 @@ final class MessageBodyPresentationMemo {
         let account: AccountIdentity
         let channels: [Channel]
         let actor: String
+        let mentionNames: [BareJID: String]
     }
 
     private var inputs: Inputs?
     private var presentation: MessageBodyPresentation?
 
     func presentation(
-        item: TimelineItem, account: AccountIdentity, channels: [Channel], actor: String
+        item: TimelineItem, account: AccountIdentity, channels: [Channel], actor: String,
+        mentionNames: [BareJID: String] = [:]
     ) -> MessageBodyPresentation? {
-        let inputs = Inputs(item: item, account: account, channels: channels, actor: actor)
+        let inputs = Inputs(item: item, account: account, channels: channels, actor: actor, mentionNames: mentionNames)
         if inputs != self.inputs {
             self.inputs = inputs
-            presentation = MessageBodyPresentation(item: item, account: account, channels: channels, actor: actor)
+            presentation = MessageBodyPresentation(
+                item: item, account: account, channels: channels, actor: actor, mentionNames: mentionNames
+            )
         }
         return presentation
     }

@@ -21,14 +21,33 @@ interface ParseContext {
   spans: Extract<MarkupSpan, { type: "span" }>[];
   blocks: Exclude<MarkupSpan, { type: "span" }>[];
   references: MessageReference[];
+  mentions: MentionRange[];
 }
+
+interface MentionRange {
+  jid: string;
+  begin: number;
+  end: number;
+}
+
+/**
+ * Display-only mark over the body range of an XEP-0372 mention reference.
+ * `attrs.jid` is the mentioned bare JID; `attrs.begin` identifies the
+ * reference, so a range split across text nodes renders as one mention.
+ * Produced only when parsing for display (`mentions: true`): the editor
+ * schema has no such mark.
+ */
+export const MENTION_MARK_TYPE = "mention";
 
 export function richMessageToTiptap(input: {
   body: string;
   markup?: readonly MarkupSpan[];
   references?: readonly MessageReference[];
+  /** Mark XEP-0372 mention references (display rendering only). */
+  mentions?: boolean;
 }): BlockNode {
   const context = createParseContext(input.body, input.markup ?? [], input.references ?? []);
+  if (!input.mentions) context.mentions = [];
   const content = blocksFromRange(context, 0, context.length);
   return {
     type: "doc",
@@ -54,9 +73,11 @@ function createParseContext(
     codeRangesFromMarkup(validMarkup),
   );
 
+  const mentions = references.flatMap((reference) => mentionRange(reference, length));
   return {
     body,
     length,
+    mentions,
     markup: validMarkup,
     spans: validMarkup.filter((span): span is Extract<MarkupSpan, { type: "span" }> => span.type === "span"),
     blocks: validMarkup.filter((span): span is Exclude<MarkupSpan, { type: "span" }> => BLOCK_TYPES.has(span.type)),
@@ -80,6 +101,16 @@ function isValidInboundReference(reference: MessageReference, length: number): b
   if (typeof reference.begin !== "number" || typeof reference.end !== "number") return false;
   if (reference.begin < 0 || reference.end <= reference.begin || reference.end > length) return false;
   return !!safeUri(reference.uri);
+}
+
+/** An XEP-0372 mention of an account (`xmpp:` bare JID) with a valid body range. */
+function mentionRange(reference: MessageReference, length: number): MentionRange[] {
+  if (reference.type !== "mention") return [];
+  if (typeof reference.begin !== "number" || typeof reference.end !== "number") return [];
+  if (reference.begin < 0 || reference.end <= reference.begin || reference.end > length) return [];
+  const match = /^xmpp:([^/?#\s]+@[^/?#\s]+)$/i.exec(reference.uri?.trim() ?? "");
+  if (!match?.[1]) return [];
+  return [{ jid: match[1], begin: reference.begin, end: reference.end }];
 }
 
 function blocksFromRange(context: ParseContext, start: number, end: number): BlockNode[] {
@@ -320,6 +351,8 @@ function inlineNodesForSegments(context: ParseContext, segments: TextSegment[]):
 
 function marksAtOffset(context: ParseContext, offset: number): TiptapMark[] {
   const marks: TiptapMark[] = [];
+  const mention = context.mentions.find((candidate) => candidate.begin <= offset && offset < candidate.end);
+  if (mention) return [{ type: MENTION_MARK_TYPE, attrs: { jid: mention.jid, begin: mention.begin } }];
   const span = context.spans.find((candidate) => candidate.start <= offset && offset < candidate.end);
   if (span) {
     for (const style of span.styles) {

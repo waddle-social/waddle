@@ -58,11 +58,20 @@ extension FakePort {
     func updateGroupCallPresence(_ presence: GroupCallPresenceUpdate, in room: BareJID, nick: String) async -> Bool {
         await recordCall(.groupPresence(room, nick, presence))
     }
-    func sendGroupCallSessionInitiate(in room: BareJID, initiator: JID, sid: String, video: Bool) async -> Bool {
-        await recordCall(.groupInitiate(room, initiator, sid, video))
+    func groupCallMixer(for room: BareJID) async throws -> BareJID? {
+        groupCallMixerLookups.append(room)
+        await groupCallMixerRequests.wait()
+        if groupCallMixerLookupFails { throw PortError.timeout }
+        if let named = groupCallMixers[room] { return named }
+        return defaultGroupCallMixer
     }
-    func sendGroupCallSessionTerminate(in room: BareJID, sid: String) async -> Bool {
-        await recordCall(.groupTerminate(room, sid))
+    func sendGroupCallSessionInitiate(in room: BareJID, mixer: BareJID, initiator: JID, sid: String, video: Bool) async -> Bool {
+        groupMixersAddressed.append(mixer)
+        return await recordCall(.groupInitiate(room, initiator, sid, video))
+    }
+    func sendGroupCallSessionTerminate(in room: BareJID, mixer: BareJID, sid: String) async -> Bool {
+        groupMixersAddressed.append(mixer)
+        return await recordCall(.groupTerminate(room, sid))
     }
 
     func fetchExternalServices() async -> [ExternalService] {

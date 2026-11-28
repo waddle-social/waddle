@@ -1,3 +1,4 @@
+import { messageAuthorLabel } from "@/lib/display-names";
 import type { MessageThreadEntry } from "@/channels/threads";
 import type { TimelineMessage } from "@/lib/chat-ui";
 import { threadParticipantKey } from "./timeline-display-meta";
@@ -28,6 +29,8 @@ export interface ThreadParticipant {
   /** Dedupe identity (see `threadParticipantKey`); stable per participant. */
   key: string;
   nick: string;
+  /** Display label: the author's display name, else their nick. */
+  name: string;
   /** Real bare JID behind the author, for the avatar; `null` = initials. */
   jid: string | null;
   presence: OccupantPresence;
@@ -59,6 +62,7 @@ export function threadParticipantsFor(
     ordered.push({
       key,
       nick: c.author,
+      name: messageAuthorLabel(c, jid),
       jid,
       presence: roomPresence[c.author] ?? "offline",
     });
@@ -71,6 +75,7 @@ export function threadParticipantsFor(
       ordered.push({
         key,
         nick: root.author,
+        name: messageAuthorLabel(root, jid),
         jid,
         presence: roomPresence[root.author] ?? "offline",
       });

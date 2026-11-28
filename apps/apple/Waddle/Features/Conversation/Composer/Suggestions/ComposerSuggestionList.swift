@@ -136,9 +136,9 @@ private struct SuggestionRowContent {
             leading = candidate.jid.map { .avatar($0, name: candidate.name) }
                 ?? .symbol(candidate.target == .here ? "dot.radiowaves.left.and.right" : "megaphone")
             title = candidate.name
-            detail = nil
+            detail = candidate.detail
             isBuiltin = false
-            accessibilityTitle = candidate.token
+            accessibilityTitle = candidate.detail.map { "\(candidate.token), \($0)" } ?? candidate.token
             listAccessibilityTitle = "Mention suggestions"
         case let .room(room):
             leading = .symbol("number")
