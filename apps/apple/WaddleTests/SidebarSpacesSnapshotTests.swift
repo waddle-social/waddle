@@ -14,6 +14,25 @@ final class SidebarSpacesSnapshotTests: XCTestCase {
         try await assertSidebar(studioExpanded: false)
     }
 
+    func testSidebarRevealsAnInitiallySelectedRoomInItsSpace() async throws {
+        let sample = SampleSession()
+        let session = sample.coordinator
+        let studio = Space(id: "studio", serviceJID: nil, name: "Design studio", summary: nil)
+        let planning = Space(id: "planning", serviceJID: nil, name: "Planning", summary: nil)
+        let room = Channel(roomJID: SampleSession.releaseTrain, name: "release-train", spaceID: planning.id)
+        session.directory.apply(Topology(spaces: [studio, planning], channels: [room]))
+        sample.navigation.open(room.conversation)
+
+        let suite = "SidebarSpacesSnapshotTests.\(UUID())"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let expansion = SidebarSpaceExpansion(defaults: defaults)
+        expansion.setExpanded(false, group: .space(planning.id), for: session.account.jid)
+
+        try await assertScreenSnapshot(of: sample.host(Sidebar(spaceExpansion: expansion)), size: CGSize(width: 280, height: 840))
+        XCTAssertTrue(expansion.isExpanded(.space(planning.id), for: session.account.jid))
+    }
+
     func testSidebarShowsReadDiscussionsReplyCountsAndCollapsedActivity() async throws {
         let sample = SampleSession()
         let session = sample.coordinator

@@ -21,7 +21,7 @@ struct Sidebar: View {
     var body: some View {
         let sections = currentSections
         VStack(spacing: 0) {
-            SidebarHeader(name: session.directory.spaces.first?.name ?? "Waddle")
+            SidebarHeader(name: SidebarRoomGroups.communityName(for: navigation.selection, in: session.directory))
             SidebarSearchField(text: $query)
                 .padding(.horizontal, Theme.Spacing.m)
                 .padding(.bottom, Theme.Spacing.s)

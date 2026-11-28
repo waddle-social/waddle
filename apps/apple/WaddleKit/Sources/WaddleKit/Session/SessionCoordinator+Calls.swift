@@ -1,3 +1,11 @@
+public enum LiveRoomCallJoinResult: Equatable, Sendable {
+    case joined
+    /// The request became unavailable before it reached the call store.
+    case unavailable
+    /// The call store owns feedback once it handles an attempt.
+    case failed
+}
+
 extension SessionCoordinator {
     /// Eligibility shared by the sidebar and room call controls. The actual
     /// call send also requires the room's self-presence.
@@ -56,14 +64,15 @@ public extension SessionCoordinator {
 
     /// Joins from a live call list, with the camera off as in the room banner.
     /// A stale row must not start a new call after the last participant leaves.
-    func joinLiveRoomCall(in room: BareJID, waitingForOccupancy: Bool = false) async {
-        guard canRequestGroupCall(in: room), calls.groupPresence.hasCall(in: room) else { return }
+    @discardableResult
+    func joinLiveRoomCall(in room: BareJID, waitingForOccupancy: Bool = false) async -> LiveRoomCallJoinResult {
+        guard canRequestGroupCall(in: room), calls.groupPresence.hasCall(in: room) else { return .unavailable }
         // Sidebar activation also opens the conversation. Its room entry may
         // still be in flight when a live marker arrives ahead of self-presence.
         if waitingForOccupancy, !presence.joinedRooms.contains(room) {
-            guard await presence.waitForRoomJoin(room) else { return }
+            guard await presence.waitForRoomJoin(room) else { return .unavailable }
         }
-        guard calls.groupPresence.hasCall(in: room) else { return }
-        await joinGroupCall(in: room, video: false)
+        guard calls.groupPresence.hasCall(in: room), canJoinGroupCall(in: room) else { return .unavailable }
+        return await joinGroupCall(in: room, video: false) ? .joined : .failed
     }
 }

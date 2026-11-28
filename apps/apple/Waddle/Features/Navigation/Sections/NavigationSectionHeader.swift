@@ -31,7 +31,7 @@ struct NavigationSectionHeader<Accessory: View>: View {
 }
 
 extension NavigationSectionHeader where Accessory == EmptyView {
-    init(title: String, addLabel: String, action: @escaping () -> Void) {
+    init(title: String, addLabel: String = "", action: (() -> Void)? = nil) {
         self.init(title: title, addLabel: addLabel, action: action) { EmptyView() }
     }
 }

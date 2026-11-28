@@ -1,7 +1,7 @@
 import Observation
 import WaddleKit
 
-/// Opens rooms from Browse rooms and handles membership changes for rooms the account left.
+/// Opens rooms and joins huddles from Browse rooms.
 @MainActor
 @Observable
 final class BrowseRoomsModel {
@@ -11,6 +11,13 @@ final class BrowseRoomsModel {
 
     func pageDidDisappear() {
         shouldOpenAfterJoin = false
+    }
+
+    func joinCall(in room: BareJID, using session: SessionCoordinator) async {
+        failure = nil
+        if await session.joinLiveRoomCall(in: room) == .unavailable {
+            failure = CallEndReason.error.summary
+        }
     }
 
     func open(_ room: BareJID, using session: SessionCoordinator, navigation: NavigationModel) async {

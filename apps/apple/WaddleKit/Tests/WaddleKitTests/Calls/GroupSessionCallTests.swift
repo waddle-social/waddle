@@ -85,7 +85,7 @@ import Testing
         _ = await joining.value
     }
 
-    @Test func joiningFromAStaleRowDoesNotStartANewCall() async {
+    @Test func joiningFromAStaleRowReportsUnavailabilityWithoutStartingANewCall() async {
         let (coordinator, port) = session(handlesCalls: true)
         coordinator.status.connection = .online
         coordinator.handle(.presence(WirePresence(from: JID(parsing: "room@muc.waddle.test/ali")!, kind: .available,
@@ -94,10 +94,24 @@ import Testing
         #expect(coordinator.calls.groupPresence.hasCall(in: groupRoom))
         coordinator.handle(.presence(WirePresence(from: activePresence.from, kind: .unavailable)))
 
-        await coordinator.joinLiveRoomCall(in: groupRoom)
+        let result = await coordinator.joinLiveRoomCall(in: groupRoom)
 
+        #expect(result == .unavailable)
         #expect(port.callSends.isEmpty)
         #expect(coordinator.calls.state == .idle)
+    }
+
+    @Test func aLiveRoomCallSetupFailureStillAppearsInTheCallDock() async {
+        let (coordinator, port) = session(handlesCalls: true)
+        coordinator.status.connection = .online
+        coordinator.handle(.presence(WirePresence(from: JID(parsing: "room@muc.waddle.test/ali")!, kind: .available,
+            occupant: .init(affiliation: nil, role: nil, realJID: callOwn, statusCodes: [110]))))
+        coordinator.handle(.presence(activePresence))
+        port.callResults["groupPresence"] = false
+
+        #expect(await coordinator.joinLiveRoomCall(in: groupRoom) == .failed)
+        #expect(CallStage(state: coordinator.calls.state, media: .idle) == .ended(.error))
+        coordinator.calls.clear()
     }
 
     @Test func joiningFromTheSidebarWaitsForTheRoomToAdmitUs() async {

@@ -68,6 +68,19 @@ public struct SidebarRoomGroups: Sendable {
 
     public let groups: [Group]
 
+    /// The sidebar's label follows the selected room's space when it has one.
+    @MainActor
+    public static func communityName(for conversation: ConversationID?, in directory: DirectoryStore) -> String {
+        let spaces = directory.spaces.filter { $0.id != Space.standaloneID }
+        if let conversation, case .space(let id)? = groupID(for: conversation, in: directory),
+            let space = spaces.first(where: { $0.id == id }) {
+            return space.name
+        }
+        return spaces.min {
+            $0.name.compare($1.name, options: [.caseInsensitive, .diacriticInsensitive], locale: .current) == .orderedAscending
+        }?.name ?? "Waddle"
+    }
+
     /// The group to reveal when a conversation outside the sidebar is selected.
     @MainActor
     public static func groupID(for conversation: ConversationID, in directory: DirectoryStore) -> Group.ID? {

@@ -1,30 +1,20 @@
 import SwiftUI
 import WaddleKit
 
-/// The "Rooms" section: loading, empty and populated states.
+/// The "Rooms" section on iPhone Home: loading, empty and populated states.
 struct ChannelListSection: View {
     @Environment(SessionCoordinator.self) private var session
     @Environment(NavigationModel.self) private var navigation
     let channels: [Channel]
-    let style: ConversationLinkStyle
     let isSearching: Bool
 
     var body: some View {
-        NavigationSectionHeader(
-            title: "Rooms",
-            addLabel: "New room",
-            action: createRoom,
-            accessory: {
-                if style == .sidebar && !isSearching {
-                    BrowseRoomsSidebarLink()
-                }
-            }
-        )
+        NavigationSectionHeader(title: "Rooms", addLabel: "New room", action: createRoom)
         if channels.isEmpty && !isSearching {
             emptyContent
         }
         ForEach(channels) { channel in
-            ChannelNavigationRow(channel: channel, style: style)
+            ChannelNavigationRow(channel: channel, style: .phone)
         }
         if !session.directory.leftRooms.isEmpty && !isSearching {
             NavigationEmptyAction(title: "Rooms you left", symbol: "arrow.uturn.backward") {
@@ -38,15 +28,8 @@ struct ChannelListSection: View {
         if !session.directory.hasLoadedTopology {
             NavigationLoadingRow(title: "Loading rooms…")
         } else {
-            switch style {
-            case .sidebar:
-                if let createRoom {
-                    NavigationEmptyAction(title: "New room", symbol: "plus", action: createRoom)
-                }
-            case .phone:
-                NoRoomsView(onCreate: createRoom)
-                    .navigationListRow()
-            }
+            NoRoomsView(onCreate: createRoom)
+                .navigationListRow()
         }
     }
 

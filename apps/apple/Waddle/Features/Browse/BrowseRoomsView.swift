@@ -24,11 +24,6 @@ struct BrowseRoomsView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: WaddleTokens.Spacing.s5) {
                 header(page)
-                if let failure = model.failure {
-                    Label(failure, systemImage: "exclamationmark.triangle")
-                        .huddleText(Theme.Typography.body)
-                        .foregroundStyle(Theme.Colors.dangerText)
-                }
                 if !page.rows.isEmpty {
                     roomList(page.rows)
                 } else if page.isLoading {
@@ -49,8 +44,23 @@ struct BrowseRoomsView: View {
             .frame(maxWidth: 1_000, alignment: .leading)
             .frame(maxWidth: .infinity, alignment: .leading)
         }
+        .safeAreaInset(edge: .top, spacing: 0) {
+            if let failure = model.failure {
+                Label(failure, systemImage: "exclamationmark.triangle")
+                    .huddleText(Theme.Typography.body)
+                    .foregroundStyle(Theme.Colors.dangerText)
+                    .padding(.horizontal, isCompact ? Theme.Spacing.m : WaddleTokens.Spacing.s10)
+                    .padding(.vertical, Theme.Spacing.s)
+                    .frame(maxWidth: 1_000, alignment: .leading)
+                    .frame(maxWidth: .infinity)
+                    .background(Theme.Colors.bg)
+            }
+        }
         .background(Theme.Colors.bg)
         .environment(\.huddleGround, Theme.Colors.bg)
+        .onChange(of: model.failure) { _, failure in
+            if let failure { AccessibilityNotification.Announcement(failure).post() }
+        }
         .onDisappear { model.pageDidDisappear() }
         #if os(iOS)
         .navigationBarTitleDisplayMode(.inline)
@@ -97,7 +107,7 @@ struct BrowseRoomsView: View {
                 RoomBrowseRow(
                     row: row, isJoining: model.joining == row.id, showsFaces: !isCompact,
                     openRoom: { Task { await model.open(row.id, using: session, navigation: navigation) } },
-                    joinCall: { Task { await session.joinLiveRoomCall(in: row.id) } }
+                    joinCall: { Task { await model.joinCall(in: row.id, using: session) } }
                 )
                 if row.id != rows.last?.id {
                     Rectangle()

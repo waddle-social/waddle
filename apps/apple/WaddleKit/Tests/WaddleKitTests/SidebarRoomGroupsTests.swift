@@ -22,6 +22,22 @@ struct SidebarRoomGroupsTests {
         #expect(SidebarRoomGroups.groupID(for: room("left").conversation, in: session.directory) == nil)
     }
 
+    @Test func sidebarTitleUsesTheSelectedRoomsSpaceOrTheFirstSpaceByName() {
+        let directory = session().directory
+        #expect(SidebarRoomGroups.communityName(for: room("general").conversation, in: directory) == "Studio")
+        #expect(SidebarRoomGroups.communityName(for: room("retreat").conversation, in: directory) == "Planning")
+        #expect(SidebarRoomGroups.communityName(for: nil, in: directory) == "Planning")
+    }
+
+    @Test func sidebarTitleFallsBackToWaddleWhenThereAreOnlyStandaloneRooms() {
+        let directory = DirectoryStore()
+        directory.apply(Topology(
+            spaces: [Space(id: "standalone", serviceJID: jid("rooms.waddle.test"), name: "Rooms", summary: nil)],
+            channels: [room("retreat", space: "standalone")]
+        ))
+        #expect(SidebarRoomGroups.communityName(for: room("retreat").conversation, in: directory) == "Waddle")
+    }
+
     @Test func rollsUpRoomCountsAndHuddleParticipantsWithoutCountingThreadRepliesTwice() throws {
         let session = session()
         let general = room("general", space: "studio")

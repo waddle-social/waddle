@@ -10,6 +10,7 @@ struct SidebarRoomsSection: View {
 
     var body: some View {
         if let searchResults {
+            NavigationSectionHeader(title: "Rooms")
             ForEach(searchResults) { channel in
                 ChannelNavigationRow(channel: channel, style: .sidebar)
             }
@@ -88,7 +89,7 @@ struct RevealSidebarRoom: ViewModifier {
     }
 
     func body(content: Content) -> some View {
-        content.onChange(of: selection) { _, selected in
+        content.onChange(of: selection, initial: true) { _, selected in
             guard let selected else { return }
             expansion.setExpanded(true, group: selected.group, for: session.account.jid)
         }
