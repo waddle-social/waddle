@@ -38,6 +38,16 @@ struct ServerManifest {
     auth_providers: Vec<ServerAuthProvider>,
     #[serde(default)]
     cors_origins: Vec<String>,
+    #[serde(default)]
+    federation: ServerFederation,
+}
+
+/// Mirror of the server's `TenantFederationSpec`, which denies unknown fields.
+#[derive(Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct ServerFederation {
+    #[serde(default)]
+    peers: Vec<String>,
 }
 
 /// Mirror of the server's `TenantAuthProviderSpec`, which denies unknown fields.
@@ -194,6 +204,12 @@ fn server_manifest_errors(raw: &str) -> Vec<String> {
             errors.push(format!("owner {owner}"));
         }
     }
+    // `federation_peers_of`: each peer a canonical tenant id other than the tenant's own.
+    for peer in &manifest.federation.peers {
+        if !server_tenant_id_ok(peer) || peer == &manifest.tenant_id {
+            errors.push(format!("federation peer {peer}"));
+        }
+    }
     let mut ids = HashSet::new();
     for provider in &manifest.auth_providers {
         for err in server_provider_errors(provider) {
@@ -268,6 +284,18 @@ fn projected_manifest(wt: &WaddleTenant) -> String {
 fn production_tenants_pass_admission_and_project_manifests_the_server_accepts() {
     let fixtures = load_tenant_fixtures();
     assert_eq!(fixtures.len(), 3, "one fixture per production tenant");
+    assert!(
+        fixtures
+            .iter()
+            .filter(|(_, wt)| wt
+                .spec
+                .federation
+                .as_ref()
+                .is_some_and(|f| !f.peers.is_empty()))
+            .count()
+            >= 2,
+        "the fixtures cover co-hosted federation peers"
+    );
     let update = std::env::var_os("UPDATE_TENANT_MANIFEST_FIXTURES").is_some();
     for (path, wt) in fixtures {
         wt.validate_cel()
@@ -357,6 +385,16 @@ fn values_the_server_rejects_never_pass_operator_validation() {
         }),
         ("owner that is not a canonical localpart", |wt| {
             wt.spec.owners = vec!["Rawkode".to_owned()];
+        }),
+        ("federation peer naming the tenant itself", |wt| {
+            if let Some(federation) = wt.spec.federation.as_mut() {
+                federation.peers = vec!["rawkode.chat".to_owned()];
+            }
+        }),
+        ("federation peer not in canonical form", |wt| {
+            if let Some(federation) = wt.spec.federation.as_mut() {
+                federation.peers = vec!["Waddle.Social".to_owned()];
+            }
         }),
     ];
     for (name, mutate) in cases {

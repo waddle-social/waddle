@@ -138,6 +138,8 @@ pub struct ServerTenantSnapshot {
     /// too: servers in one namespace may share an OpenFGA instance, where the store
     /// `waddle-tenant-<tenantId>` would be shared.
     pub other_servers: Vec<WaddleTenant>,
+    /// Current `<server>-tenants` data: what the server serves right now.
+    pub served: BTreeMap<String, String>,
 }
 
 impl ServerTenantSnapshot {
@@ -168,23 +170,51 @@ impl ServerTenantSnapshot {
                 source,
             })?
             .items;
+        let served = Api::<ConfigMap>::namespaced(client.clone(), ns)
+            .get_opt(&resources::tenants_config_map_name_for_server(server_name))
+            .await
+            .map_err(|source| OperatorError::Kube {
+                context: "get server aggregated tenants ConfigMap",
+                source,
+            })?
+            .and_then(|cm| cm.data)
+            .unwrap_or_default();
         Ok(Self {
             tenants,
             projections,
             other_servers,
+            served,
         })
     }
 
     /// The projection `wt` currently publishes (its own ConfigMap, owned by its UID).
+    ///
+    /// While the tenant has no projection ConfigMap at all (this operator version has not
+    /// reconciled it yet, or the ConfigMap was deleted out of band), the manifest the
+    /// server currently serves for its `tenantId` stands in for it, unless another tenant
+    /// owns a projection with that key. A projection ConfigMap without the manifest key
+    /// is an explicit withdrawal ([`withdraw_projection_config_map`]).
     #[must_use]
     pub fn projection_of(&self, wt: &WaddleTenant) -> Option<TenantProjectionSpec> {
+        self.manifest_of(wt)
+            .and_then(|raw| serde_json::from_str(&raw).ok())
+    }
+
+    /// The raw manifest `wt` currently publishes (see [`Self::projection_of`]).
+    fn manifest_of(&self, wt: &WaddleTenant) -> Option<String> {
         let uid = wt.metadata.uid.as_deref()?;
         let key = manifest_key(&wt.spec.tenant_id);
-        self.projections
+        if let Some(own) = self.projections.iter().find(|cm| owned_by(cm, uid)) {
+            return own.data.as_ref()?.get(&key).cloned();
+        }
+        let claimed_elsewhere = self
+            .projections
             .iter()
-            .filter(|cm| owned_by(cm, uid))
-            .find_map(|cm| cm.data.as_ref()?.get(&key))
-            .and_then(|raw| serde_json::from_str(raw).ok())
+            .any(|cm| !owned_by(cm, uid) && cm.data.as_ref().is_some_and(|d| d.contains_key(&key)));
+        if claimed_elsewhere {
+            return None;
+        }
+        self.served.get(&key).cloned()
     }
 }
 
@@ -320,6 +350,11 @@ pub fn find_claim_conflict(
 /// shares any name with one already taken is left out. Two reconciles admitting
 /// overlapping tenants at the same time can therefore never put two manifests with one
 /// hostname in front of the server, which would refuse the whole reload.
+///
+/// A live tenant is only removed by an explicit withdrawal: its projection ConfigMap
+/// exists without a manifest key ([`withdraw_projection_config_map`]). While a live
+/// tenant has no projection ConfigMap at all, the manifest the server serves for it
+/// (`snapshot.served`) is kept until its own reconcile writes a projection.
 #[must_use]
 pub fn desired_server_tenants_data(
     snapshot: &ServerTenantSnapshot,
@@ -340,22 +375,16 @@ pub fn desired_server_tenants_data(
     let mut data = BTreeMap::new();
     let mut taken: BTreeSet<String> = BTreeSet::new();
     for wt in live {
-        let Some(uid) = wt.metadata.uid.as_deref() else {
-            continue;
-        };
         let key = manifest_key(&wt.spec.tenant_id);
-        let manifest = snapshot
-            .projections
-            .iter()
-            .filter(|cm| owned_by(cm, uid))
-            .find_map(|cm| cm.data.as_ref()?.get(&key).cloned());
-        let Some(manifest) = manifest else {
+        let Some(manifest) = snapshot.manifest_of(wt) else {
             continue;
         };
-        let Ok(parsed) = serde_json::from_str::<TenantProjectionSpec>(&manifest) else {
-            continue;
-        };
-        let claims = parsed.claims();
+        // A manifest this operator cannot parse still claims at least its tenantId; it
+        // is kept rather than dropped, because dropping it takes the tenant offline.
+        let claims = serde_json::from_str::<TenantProjectionSpec>(&manifest).map_or_else(
+            |_| BTreeSet::from([wt.spec.tenant_id.clone()]),
+            |p| p.claims(),
+        );
         if claims.iter().any(|claim| taken.contains(claim)) || data.contains_key(&key) {
             continue;
         }
@@ -408,7 +437,12 @@ pub async fn sync_server_tenants_config_map(
                 context: "get server aggregated tenants ConfigMap",
                 source,
             })?;
-        let snapshot = ServerTenantSnapshot::load(client, ns, server_name).await?;
+        let mut snapshot = ServerTenantSnapshot::load(client, ns, server_name).await?;
+        // Judge against the exact version this write replaces.
+        snapshot.served = existing
+            .as_ref()
+            .and_then(|cm| cm.data.clone())
+            .unwrap_or_default();
         let tombstones = crate::tenant_tombstone::load_tombstones(client, ns).await?;
         let desired = desired_server_tenants_data(&snapshot, &tombstones, server_name);
 
@@ -480,21 +514,7 @@ pub fn is_namespace_terminating(status: &kube::core::Status) -> bool {
         && status.message.contains("terminat")
 }
 
-/// Server-side applies the tenant's projection ConfigMap `waddle-tenant-<cr-name>`.
-///
-/// # Errors
-/// Returns [`OperatorError`] on leadership loss, missing metadata, or API failures.
-pub async fn apply_projection_config_map(
-    client: &Client,
-    ns: &str,
-    wt: &WaddleTenant,
-    projection_json: &str,
-    leadership: &LeadershipFence,
-) -> Result<(), OperatorError> {
-    let cr_name = resources::tenant_name(wt)?;
-    let cm_name = resources::tenant_projection_config_map_name(cr_name);
-    let owner = resources::tenant_owner_reference(wt)?;
-
+fn projection_labels(wt: &WaddleTenant) -> BTreeMap<String, String> {
     let mut labels = BTreeMap::new();
     labels.insert(
         resources::MANAGED_BY_LABEL.to_owned(),
@@ -512,6 +532,25 @@ pub async fn apply_projection_config_map(
             wt.spec.tenant_id.clone(),
         );
     }
+    labels
+}
+
+/// Server-side applies the tenant's projection ConfigMap `waddle-tenant-<cr-name>`.
+///
+/// # Errors
+/// Returns [`OperatorError`] on leadership loss, missing metadata, or API failures.
+pub async fn apply_projection_config_map(
+    client: &Client,
+    ns: &str,
+    wt: &WaddleTenant,
+    projection_json: &str,
+    leadership: &LeadershipFence,
+) -> Result<(), OperatorError> {
+    let cr_name = resources::tenant_name(wt)?;
+    let cm_name = resources::tenant_projection_config_map_name(cr_name);
+    let owner = resources::tenant_owner_reference(wt)?;
+
+    let labels = projection_labels(wt);
     let mut annotations = BTreeMap::new();
     annotations.insert(
         resources::TENANT_LABEL.to_owned(),
@@ -546,8 +585,73 @@ pub async fn apply_projection_config_map(
     Ok(())
 }
 
-/// Deletes the tenant's projection ConfigMap when it owns it, withdrawing its manifest
-/// from the server at the next `<server>-tenants` rebuild.
+/// Withdraws the tenant from its server: its projection ConfigMap is kept (or created)
+/// without a manifest key, which tells every `<server>-tenants` rebuild to leave the
+/// tenant out. Only a ConfigMap the tenant owns is touched.
+///
+/// # Errors
+/// Returns [`OperatorError`] on leadership loss, missing metadata, or API failures.
+pub async fn withdraw_projection_config_map(
+    client: &Client,
+    ns: &str,
+    wt: &WaddleTenant,
+    leadership: &LeadershipFence,
+) -> Result<(), OperatorError> {
+    let cr_name = resources::tenant_name(wt)?;
+    let cm_name = resources::tenant_projection_config_map_name(cr_name);
+    let cm_api: Api<ConfigMap> = Api::namespaced(client.clone(), ns);
+    let existing = cm_api
+        .get_opt(&cm_name)
+        .await
+        .map_err(|source| OperatorError::Kube {
+            context: "get tenant projection ConfigMap for withdrawal",
+            source,
+        })?;
+    let result = match existing {
+        Some(mut cm) => {
+            let uid = wt.metadata.uid.as_deref().unwrap_or_default();
+            if !owned_by(&cm, uid) || cm.data.as_ref().is_none_or(BTreeMap::is_empty) {
+                return Ok(());
+            }
+            cm.data = Some(BTreeMap::new());
+            leadership.ensure_valid()?;
+            cm_api
+                .replace(&cm_name, &PostParams::default(), &cm)
+                .await
+                .map(|_| ())
+        }
+        None => {
+            let cm = ConfigMap {
+                metadata: ObjectMeta {
+                    name: Some(cm_name.clone()),
+                    labels: Some(projection_labels(wt)),
+                    owner_references: Some(vec![resources::tenant_owner_reference(wt)?]),
+                    ..ObjectMeta::default()
+                },
+                data: Some(BTreeMap::new()),
+                ..ConfigMap::default()
+            };
+            leadership.ensure_valid()?;
+            cm_api.create(&PostParams::default(), &cm).await.map(|_| ())
+        }
+    };
+    match result {
+        Ok(()) => Ok(()),
+        // A concurrent write re-runs the reconcile; the next pass withdraws again.
+        Err(kube::Error::Api(status)) if status.code == 409 => {
+            Err(OperatorError::InvalidClusterState(format!(
+                "ConfigMap {cm_name} changed during withdrawal; retrying"
+            )))
+        }
+        Err(source) => Err(OperatorError::Kube {
+            context: "withdraw tenant projection ConfigMap",
+            source,
+        }),
+    }
+}
+
+/// Deletes the tenant's projection ConfigMap when it owns it (used once the tenant is
+/// terminating; a terminating tenant is never projected).
 ///
 /// # Errors
 /// Returns [`OperatorError`] on leadership loss or Kubernetes API failures.
@@ -669,6 +773,7 @@ mod tests {
             tenants: vec![squatter.clone(), serving.clone()],
             projections: vec![projection(&serving)],
             other_servers: Vec::new(),
+            served: BTreeMap::new(),
         };
         assert_eq!(find_claim_conflict(&snapshot, &serving), None);
         let conflict = find_claim_conflict(&snapshot, &squatter).expect("squatter blocked");
@@ -695,6 +800,7 @@ mod tests {
             tenants: vec![first.clone(), second.clone()],
             projections: Vec::new(),
             other_servers: Vec::new(),
+            served: BTreeMap::new(),
         };
         assert_eq!(find_claim_conflict(&snapshot, &first), None);
         let conflict = find_claim_conflict(&snapshot, &second).expect("second blocked");
@@ -731,6 +837,7 @@ mod tests {
             tenants: vec![leaving.clone(), invalid.clone(), newcomer.clone()],
             projections: vec![projection(&leaving)],
             other_servers: Vec::new(),
+            served: BTreeMap::new(),
         };
         assert_eq!(
             find_claim_conflict(&snapshot, &newcomer).map(|c| c.holder),
@@ -741,6 +848,7 @@ mod tests {
             tenants: vec![invalid, newcomer.clone()],
             projections: Vec::new(),
             other_servers: Vec::new(),
+            served: BTreeMap::new(),
         };
         assert_eq!(find_claim_conflict(&snapshot, &newcomer), None);
     }
@@ -767,6 +875,7 @@ mod tests {
             tenants: vec![a_edited.clone(), b.clone()],
             projections: vec![projection(&a), projection(&b)],
             other_servers: Vec::new(),
+            served: BTreeMap::new(),
         };
         let conflict = find_claim_conflict(&snapshot, &a_edited).expect("edit refused");
         assert_eq!(conflict.holder, "b");
@@ -777,10 +886,34 @@ mod tests {
             tenants: vec![a_edited.clone(), b.clone()],
             projections: vec![projection(&a_edited), projection(&b)],
             other_servers: Vec::new(),
+            served: BTreeMap::new(),
         };
         let data = desired_server_tenants_data(&snapshot, &BTreeMap::new(), "waddle");
         let keys: Vec<&str> = data.keys().map(String::as_str).collect();
         assert_eq!(keys, vec!["waddle.social.json"]);
+    }
+
+    #[test]
+    fn federation_peers_are_not_claims() {
+        let mut waddle = spec("waddle.social", &[]);
+        waddle["federation"] = json!({ "peers": ["rawkode.chat"] });
+        let mut rawkode = spec("rawkode.chat", &["waddle.rawkode.chat"]);
+        rawkode["federation"] = json!({ "peers": ["waddle.social"] });
+        let a = tenant("waddle-social", "uid-a", "2026-01-01T00:00:00Z", waddle);
+        let b = tenant("rawkode-chat", "uid-b", "2026-02-01T00:00:00Z", rawkode);
+        let snapshot = ServerTenantSnapshot {
+            tenants: vec![a.clone(), b.clone()],
+            projections: vec![projection(&a), projection(&b)],
+            other_servers: Vec::new(),
+            served: BTreeMap::new(),
+        };
+        assert_eq!(find_claim_conflict(&snapshot, &a), None);
+        assert_eq!(find_claim_conflict(&snapshot, &b), None);
+        let data = desired_server_tenants_data(&snapshot, &BTreeMap::new(), "waddle");
+        assert_eq!(data.len(), 2);
+        let manifest: serde_json::Value =
+            serde_json::from_str(&data["rawkode.chat.json"]).expect("manifest");
+        assert_eq!(manifest["federation"]["peers"], json!(["waddle.social"]));
     }
 
     #[test]
@@ -802,6 +935,7 @@ mod tests {
             tenants: vec![elsewhere.clone()],
             projections: Vec::new(),
             other_servers: vec![first],
+            served: BTreeMap::new(),
         };
         let conflict = find_claim_conflict(&snapshot, &elsewhere).expect("reserved");
         assert_eq!(conflict.claim, "waddle.social");
@@ -834,6 +968,7 @@ mod tests {
             tenants: vec![live.clone(), leaving.clone()],
             projections: vec![projection(&live), projection(&leaving), projection(&orphan)],
             other_servers: Vec::new(),
+            served: BTreeMap::new(),
         };
         let mut tombstones = BTreeMap::new();
         tombstones.insert(
@@ -863,8 +998,66 @@ mod tests {
             },
         );
 
+        let mut snapshot = snapshot;
+        snapshot
+            .served
+            .insert("rawkode.chat.json".to_owned(), "{}".to_owned());
         let data = desired_server_tenants_data(&snapshot, &tombstones, "waddle");
         let keys: Vec<&str> = data.keys().map(String::as_str).collect();
-        assert_eq!(keys, vec!["purged.example.purge", "waddle.social.json"]);
+        assert_eq!(
+            keys,
+            vec!["purged.example.purge", "waddle.social.json"],
+            "the orphan's key goes: no live tenant owns rawkode.chat"
+        );
+    }
+
+    #[test]
+    fn a_live_tenant_keeps_its_key_and_names_until_it_is_withdrawn_explicitly() {
+        // `squatter` is older by name order and wants `serving`'s component domain.
+        let serving = tenant(
+            "serving",
+            "uid-a",
+            "2026-01-01T00:00:00Z",
+            spec("waddle.social", &[]),
+        );
+        let squatter = tenant(
+            "a-squatter",
+            "uid-b",
+            "2026-01-01T00:00:00Z",
+            spec("muc.waddle.social", &[]),
+        );
+        let manifest = projection(&serving)
+            .data
+            .and_then(|mut d| d.remove("waddle.social.json"))
+            .expect("manifest");
+        let served = BTreeMap::from([("waddle.social.json".to_owned(), manifest)]);
+
+        // `serving` has no projection ConfigMap (first rollout, or deleted out of band):
+        // what the server serves stands in for it, for the rebuild and for arbitration.
+        let snapshot = ServerTenantSnapshot {
+            tenants: vec![serving.clone(), squatter.clone()],
+            projections: Vec::new(),
+            other_servers: Vec::new(),
+            served: served.clone(),
+        };
+        let data = desired_server_tenants_data(&snapshot, &BTreeMap::new(), "waddle");
+        assert!(data.contains_key("waddle.social.json"));
+        assert_eq!(
+            find_claim_conflict(&snapshot, &squatter).map(|c| c.holder),
+            Some("serving".to_owned())
+        );
+        assert_eq!(find_claim_conflict(&snapshot, &serving), None);
+
+        // Withdrawn: the ConfigMap is there without a manifest key.
+        let mut withdrawn = projection(&serving);
+        withdrawn.data = Some(BTreeMap::new());
+        let snapshot = ServerTenantSnapshot {
+            tenants: vec![serving],
+            projections: vec![withdrawn],
+            other_servers: Vec::new(),
+            served,
+        };
+        let data = desired_server_tenants_data(&snapshot, &BTreeMap::new(), "waddle");
+        assert!(data.is_empty());
     }
 }

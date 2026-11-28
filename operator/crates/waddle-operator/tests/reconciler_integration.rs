@@ -2362,12 +2362,28 @@ async fn turso_openfga_broker_server_and_waddle_tenant_full_lifecycle() {
             }
         }),
     );
+    // The serving tenant's projection ConfigMap is momentarily missing (first rollout of
+    // this operator, or deleted out of band): another tenant's rebuild keeps its key.
+    cluster.delete(&proj_cm_path);
     reconcile_tenant(
         Arc::new(cluster.get_tenant(ns, "muc-squatter")),
         Arc::clone(&tenant_ctx),
     )
     .await
     .expect("squatter degraded");
+    assert!(
+        cluster.get(&agg_path).expect("agg")["data"]
+            .get("waddle.social.json")
+            .is_some(),
+        "a live tenant without a projection ConfigMap keeps its key"
+    );
+    reconcile_tenant(
+        Arc::new(cluster.get_tenant(ns, tenant_cr_name)),
+        Arc::clone(&tenant_ctx),
+    )
+    .await
+    .expect("serving tenant restores its projection");
+    assert!(cluster.get(&proj_cm_path).is_some());
     let squatter = cluster.get_tenant(ns, "muc-squatter").status.expect("st");
     assert_eq!(squatter.phase, WaddleTenantPhase::Degraded);
     assert!(squatter
@@ -2378,7 +2394,7 @@ async fn turso_openfga_broker_server_and_waddle_tenant_full_lifecycle() {
         .get(&format!(
             "/api/v1/namespaces/{ns}/configmaps/waddle-tenant-muc-squatter"
         ))
-        .is_none());
+        .is_none_or(|cm| cm["data"].get("muc.waddle.social.json").is_none()));
     assert!(cluster.get(&agg_path).expect("agg")["data"]
         .get("muc.waddle.social.json")
         .is_none());

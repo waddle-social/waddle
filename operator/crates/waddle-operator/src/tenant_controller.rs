@@ -27,7 +27,7 @@ use crate::tenant_ingress::{
 };
 use crate::tenant_projection::{
     apply_projection_config_map, delete_projection_config_map, find_claim_conflict,
-    sync_server_tenants_config_map, ServerTenantSnapshot,
+    sync_server_tenants_config_map, withdraw_projection_config_map, ServerTenantSnapshot,
 };
 use crate::tenant_tombstone::{
     load_tombstones, record_tombstone, remove_tombstone, TenantTombstone,
@@ -662,7 +662,7 @@ async fn withdraw_projection(
     wt: &WaddleTenant,
     ws: &WaddleServer,
 ) -> Result<(), OperatorError> {
-    delete_projection_config_map(&ctx.client, ns, wt, &ctx.leadership).await?;
+    withdraw_projection_config_map(&ctx.client, ns, wt, &ctx.leadership).await?;
     sync_server_tenants_config_map(
         &ctx.client,
         ns,

@@ -26,6 +26,11 @@
   "corsOrigins": [
     "https://rawkode.chat"
   ],
+  "federation": {
+    "peers": [
+      "waddle.social"
+    ]
+  },
   "quotas": {
     "maxConcurrentConnections": 2000,
     "maxRooms": 1000,

@@ -26,6 +26,11 @@
       "emailClaim": "email"
     }
   ],
+  "federation": {
+    "peers": [
+      "rawkode.chat"
+    ]
+  },
   "quotas": {
     "maxConcurrentConnections": 2000,
     "maxRooms": 1000,
