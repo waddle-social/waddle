@@ -84,6 +84,9 @@ const displayDefault = computed(() => homeServerDisplay(props.defaultServerUrl))
 watch(
   () => props.activeServerUrl,
   (serverUrl) => {
+    // A typed domain or address resolves to its server's origin; keep what
+    // was typed instead of replacing it with the discovered URL.
+    if (useCustom.value && customUrl.value.trim()) return;
     const normalizedActive = normalizeServerUrl(serverUrl);
     const normalizedDefault = normalizeServerUrl(props.defaultServerUrl);
     useCustom.value = normalizedActive !== normalizedDefault;
@@ -189,9 +192,13 @@ function handleLogin(providerId?: string) {
           <input
             v-if="useCustom"
             v-model="customUrl"
-            type="url"
-            placeholder="https://server.example.com"
-            aria-label="Custom homeserver URL"
+            type="text"
+            inputmode="url"
+            autocapitalize="none"
+            autocomplete="off"
+            spellcheck="false"
+            placeholder="example.com or you@example.com"
+            aria-label="Homeserver domain or your address"
             :class="urlInput"
             @focus="selectCustom"
           />
