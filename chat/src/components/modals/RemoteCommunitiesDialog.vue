@@ -8,7 +8,7 @@ import { formClasses as f } from "@/components/modals/form-classes";
 import { remoteCommunityClasses as r } from "@/components/modals/remote-communities-classes";
 import { dialogParts } from "@/ui/part-classes";
 import { describeRemoteFailure } from "@/lib/xmpp/remote-outcome";
-import { communityAddressDomain, spaceNodeIri } from "@/lib/xmpp/remote-address";
+import { communityAddressDomain, parseCommunityAddress, spaceNodeIri, type CommunityAddress } from "@/lib/xmpp/remote-address";
 import type { RemoteDirectoryEntry } from "@/lib/xmpp/remote-community";
 import type { RemoteRoomSuggestion } from "@/lib/xmpp/types";
 import { roomActions, spaceActions } from "@/lib/xmpp/remote-membership";
@@ -52,6 +52,21 @@ watch(open, (isOpen) => {
 onBeforeUnmount(() => {
   if (clock !== null) clearInterval(clock);
 });
+
+// A lookup started outside the field (a room link in a message) shows the
+// address it looked up, so the user can see and change it.
+watch(() => props.remote.lookup.value, (current) => {
+  if (!("address" in current)) return;
+  const typed = parseCommunityAddress(address.value);
+  const looked = addressText(current.address);
+  if (!typed.ok || addressText(typed.address) !== looked) address.value = looked;
+}, { immediate: true });
+
+function addressText(target: CommunityAddress): string {
+  if (target.kind === "room") return target.roomJid;
+  if (target.kind === "space") return spaceNodeIri(target.serviceJid, target.node);
+  return target.serviceJid;
+}
 
 function submitLookup() {
   void props.remote.lookUp(address.value);
@@ -120,6 +135,11 @@ const lookupFailure = computed(() => {
 
 const found = computed(() => (lookup.value.state === "found" ? lookup.value : null));
 const foundRoom = computed(() => (found.value?.description.kind === "room" ? found.value.description : null));
+/** How the join of the room just looked up went, shown with the room. */
+const foundRoomStatus = computed(() => {
+  const room = foundRoom.value ? knownRoom(foundRoom.value.roomJid) : undefined;
+  return room ? roomStatus(room) : null;
+});
 const foundSpace = computed(() => {
   const current = found.value;
   if (!current || current.description.kind !== "space") return null;
@@ -262,6 +282,27 @@ function directoryEntryTitle(entry: RemoteDirectoryEntry): string {
                 @click="joinFoundRoom"
               >
                 {{ knownRoom(foundRoom.roomJid)?.joined ? "Open" : "Join" }}
+              </button>
+            </div>
+            <div
+              v-if="foundRoomStatus"
+              :class="r.notice"
+              :data-tone="noticeTone(foundRoomStatus)"
+              role="status"
+            >
+              <p :class="r.noticeTitle">{{ foundRoomStatus.title }}</p>
+              <p v-if="foundRoomStatus.detail">{{ foundRoomStatus.detail }}</p>
+              <p v-if="foundRoomStatus.retryInSeconds !== null" :class="r.noticeMeta">
+                Trying again in {{ foundRoomStatus.retryInSeconds }} s.
+              </p>
+              <button
+                v-if="foundRoomStatus.canRetry"
+                :class="r.button"
+                type="button"
+                @click="props.remote.retryRoom(foundRoom.roomJid)"
+              >
+                <RefreshCw aria-hidden="true" />
+                Try again
               </button>
             </div>
           </article>
@@ -489,7 +530,7 @@ function directoryEntryTitle(entry: RemoteDirectoryEntry): string {
               </template>
             </div>
           </div>
-          <template v-if="roomStatus(room)">
+          <template v-if="roomStatus(room) && room.roomJid !== foundRoom?.roomJid">
             <div :class="r.notice" :data-tone="noticeTone(roomStatus(room)!)">
               <p :class="r.noticeTitle">{{ roomStatus(room)!.title }}</p>
               <p v-if="roomStatus(room)!.detail">{{ roomStatus(room)!.detail }}</p>

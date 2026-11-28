@@ -1,5 +1,5 @@
 import { computed, type InjectionKey, type Ref, ref, watch } from "vue";
-import type { UserSearchResult } from "@/lib/chat-types";
+import type { ChannelSummary, UserSearchResult } from "@/lib/chat-types";
 import type { MentionDirectoryUser } from "@/lib/mentions";
 
 const DEFAULT_DEBOUNCE_MS = 200;
@@ -19,6 +19,18 @@ export interface MentionDirectorySearch {
 }
 
 export const mentionDirectoryKey: InjectionKey<MentionDirectorySearch> = Symbol("mention-directory");
+
+/**
+ * The room whose composer may search the user directory, or null. The
+ * directory is the home deployment's: in a room on another server its
+ * people are not the room's, so mentions there resolve only to the room's
+ * own members and occupants, by their real bare JIDs.
+ */
+export function directorySearchRoomId(
+  channel: Pick<ChannelSummary, "id" | "isGroupDm" | "remoteHost"> | null | undefined,
+): string | null {
+  return channel && !channel.isGroupDm && !channel.remoteHost ? channel.id : null;
+}
 
 /**
  * Offline-mention support for room composers: debounced XEP-0055 directory
