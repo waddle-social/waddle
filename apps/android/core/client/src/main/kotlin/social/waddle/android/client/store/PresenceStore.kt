@@ -197,12 +197,15 @@ class PresenceStore {
         return best
     }
 
-    private fun isMucOccupant(presence: WaddlePresence): Boolean =
-        presence.mucRole != null ||
-            presence.mucAffiliation != null ||
-            presence.mucJid != null ||
-            presence.mucStatusCodes.isNotEmpty()
+    private fun isMucOccupant(presence: WaddlePresence): Boolean = isRoomPresence(presence)
 }
+
+/** XEP-0045: the presence is a room occupant's (it carries `muc#user` data). */
+internal fun isRoomPresence(presence: WaddlePresence): Boolean =
+    presence.mucRole != null ||
+        presence.mucAffiliation != null ||
+        presence.mucJid != null ||
+        presence.mucStatusCodes.isNotEmpty()
 
 private const val PRESENCE_AVAILABLE = "available"
 private const val PRESENCE_UNAVAILABLE = "unavailable"

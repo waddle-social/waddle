@@ -9,7 +9,9 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.test.runTest
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
@@ -30,13 +32,14 @@ class ServerSelectionTest {
         scope.cancel()
     }
 
-    private fun selection() = ServerSelection(prefs, "https://waddle.default")
+    private fun selection() = ServerSelection(prefs, "waddle.default")
 
     @Test
-    fun `starts on the default`() = runTest {
+    fun `starts on the default domain's own origin`() = runTest {
         val selection = selection()
         selection.load()
         assertEquals("https://waddle.default", selection.current.value)
+        assertFalse(selection.isCustom)
     }
 
     @Test
@@ -47,16 +50,22 @@ class ServerSelectionTest {
         restarted.load()
 
         assertEquals("https://chat.example", restarted.current.value)
+        assertTrue(restarted.isCustom)
     }
 
     @Test
-    fun `selecting the default clears the override`() = runTest {
+    fun `the resolved default clears the override`() = runTest {
         val selection = selection()
         selection.select("https://chat.example")
-        selection.reset()
+        selection.selectDefault("https://xmpp.waddle.default")
 
         assertNull(prefs.serverUrl.first())
-        assertEquals("https://waddle.default", selection.current.value)
+        assertEquals("https://xmpp.waddle.default", selection.current.value)
+        assertFalse(selection.isCustom)
+
+        selection.select("https://xmpp.waddle.default")
+        assertNull(prefs.serverUrl.first())
+        assertFalse(selection.isCustom)
     }
 
     @Test

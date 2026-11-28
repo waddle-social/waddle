@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { personLabel } from "@/lib/display-names";
 import AppSelect from "@/components/ui/AppSelect.vue";
 import { X, Search } from "lucide-vue-next";
 import { css, cx } from "styled-system/css";
@@ -136,7 +137,7 @@ const note = css({ py: "6", justifyContent: "center", textAlign: "center", font:
         Showing last synced members.
       </div>
       <div v-for="member in members" :key="member.jid" :class="row">
-        <UserAvatar :name="member.username" :jid="member.jid" :presence="roomPresence?.[member.username] ?? 'offline'" :last-seen="roomLastSeen?.[member.username]" size="sm" />
+        <UserAvatar :name="personLabel(member.jid, member.username)" :jid="member.jid" :presence="roomPresence?.[member.username] ?? 'offline'" :last-seen="roomLastSeen?.[member.username]" size="sm" />
         <div :class="f.rowText">
           <span :class="f.rowName" :title="member.jid">{{ memberIdentityLabel(member, homeDomain) }}</span>
           <span :class="[f.rowSub, capitalize]">
@@ -148,7 +149,7 @@ const note = css({ py: "6", justifyContent: "center", textAlign: "center", font:
             :model-value="member.affiliation"
             :options="affiliations.map((value) => ({ value, label: affiliationLabel(value) }))"
             :class="affiliationSelect"
-            :aria-label="`Affiliation for ${member.username}`"
+            :aria-label="`Affiliation for ${personLabel(member.jid, member.username)}`"
             @update:model-value="emit('updateAffiliation', member, $event)"
           />
           <button

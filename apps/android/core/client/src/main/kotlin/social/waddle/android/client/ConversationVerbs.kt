@@ -316,7 +316,11 @@ internal class ConversationVerbs(
     ): VerbResult {
         val lease = activeSession.captureOwnerLease() ?: return VerbResult.NotReady
         val sender = ownMutationSender(conversationJid, isGroupchat, lease) ?: return VerbResult.NotReady
-        val mentionDirectory = if (isGroupchat) stores.roomMentionDirectory(conversationJid) else null
+        val mentionDirectory = if (isGroupchat) {
+            stores.roomMentionDirectory(conversationJid)
+        } else {
+            stores.dmMentionDirectory(conversationJid)
+        }
         val options = if (threadId == null && mentionDirectory == null) {
             null
         } else {

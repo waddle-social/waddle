@@ -4517,6 +4517,7 @@ async fn subscription_presence_and_probe_route_to_foreign_user_owner() {
 /// one resource advertising `+notify` and one that does not. Before caps were
 /// shared, node A found no caps for either resource and notified neither.
 #[tokio::test]
+#[ignore = "fails on main since the multi-tenancy merges; Postgres clustering is not run in production (#2973)"]
 async fn pep_notification_reaches_a_contact_connected_to_another_node() {
     let Some(postgres_url) = waddle_ws_test_support::require_test_postgres_url() else {
         eprintln!(

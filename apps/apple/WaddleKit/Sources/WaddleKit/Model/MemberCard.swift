@@ -51,19 +51,22 @@ public struct MemberCard: Identifiable, Hashable, Sendable {
 extension MemberRoster {
     /// The room's member list: the people here now and, once the
     /// affiliation lists are loaded, everyone else, in `cardOrder`. Bots
-    /// are left out; they list apart, from `RoomBotStore`.
+    /// are left out; they list apart, from `RoomBotStore`. Each card is
+    /// named by display name (the one presence carries, else
+    /// `displayName`'s for the real JID), else by nick or localpart.
     public static func cards(
         present occupants: [Occupant],
         members: [RoomMember]?,
-        contacts: [BareJID: PresenceStore.ContactPresence]
+        contacts: [BareJID: PresenceStore.ContactPresence],
+        displayName: (BareJID) -> String? = { _ in nil }
     ) -> [MemberCard] {
-        let here = presentCards(occupants)
+        let here = presentCards(occupants, displayName: displayName)
         let away = (members ?? [])
             .filter { !isPresent($0, among: occupants) }
             .map { member in
                 let availability = contacts[member.jid]?.availability ?? .offline
                 return MemberCard(
-                    name: displayName(of: member),
+                    name: displayName(member.jid) ?? Self.displayName(of: member),
                     nick: member.nick,
                     jid: member.jid,
                     affiliation: member.affiliation,
@@ -90,12 +93,12 @@ extension MemberRoster {
         return lhs.name.localizedCaseInsensitiveCompare(rhs.name) == .orderedAscending
     }
 
-    private static func presentCards(_ occupants: [Occupant]) -> [MemberCard] {
+    private static func presentCards(_ occupants: [Occupant], displayName: (BareJID) -> String?) -> [MemberCard] {
         occupants
             .filter { !$0.isBot }
             .map { occupant in
                 MemberCard(
-                    name: occupant.nick,
+                    name: occupant.displayName ?? occupant.realJID.flatMap(displayName) ?? occupant.nick,
                     nick: occupant.nick,
                     jid: occupant.realJID,
                     affiliation: occupant.affiliation,

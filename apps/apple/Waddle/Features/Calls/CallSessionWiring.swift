@@ -106,7 +106,8 @@ extension SessionCoordinator {
     func callRoster(of stage: GroupCallStage, media: (any CallMediaControls)?, speaking: Set<BareJID>) -> [GroupCallRosterRow] {
         let live = stage.hasMedia ? (media?.participants ?? []).compactMap { JID(parsing: $0.identity) } : []
         return GroupCallRoster.rows(
-            presence: calls.groupPresence.participants[stage.room] ?? [], live: live, speaking: speaking, own: account.jid
+            presence: calls.groupPresence.participants[stage.room] ?? [], live: live, speaking: speaking, own: account.jid,
+            displayName: { self.names.displayName(of: $0) }
         )
     }
 }

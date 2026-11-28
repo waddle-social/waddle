@@ -24,14 +24,14 @@
 //! {
 //!   "jid": "alice@localhost",
 //!   "photo": { "setFromUrl": "https://..." }      // tuple variant
-//!         | { "removeIfOidcOwned": null },        // unit variant
+//!         | { "remove": null },                   // unit variant
 //!   "name":  { "set": "Alice" } | { "remove": null }
 //! }
 //! ```
 //!
 //! `photo` and `name` use Serde's default externally-tagged enum
 //! representation. Each field is independently optional; omit it
-//! for `Skip`. Unit variants (`removeIfOidcOwned`, `remove`) accept
+//! for `Skip`. Unit variants (`remove`) accept
 //! the JSON shape `{ "<variant>": null }` (matching the existing
 //! wire test fixtures); the equivalent bare-string form is also
 //! recognized by Serde but the object form is what the harness
@@ -105,9 +105,9 @@ pub struct ProfilePublishRequest {
 pub enum PhotoIntentDto {
     /// `{ "setFromUrl": "https://..." }` — fetch + publish.
     SetFromUrl(String),
-    /// `{ "removeIfOidcOwned": null }` — XEP-0084 §4.3 empty
-    /// `<metadata/>` if the user-managed avatar guard allows it.
-    RemoveIfOidcOwned,
+    /// `{ "remove": null }` — XEP-0084 §4.3 empty
+    /// `<metadata/>` when an avatar is published.
+    Remove,
 }
 
 #[derive(Debug, Deserialize)]
@@ -134,7 +134,6 @@ pub struct ProfilePublishResponse {
     pub removed_vcard_temp_fn: bool,
     pub removed_vcard4_photo: bool,
     pub removed_vcard4_fn: bool,
-    pub photo_axis_guarded_by_user_managed: bool,
 }
 
 pub fn router(websocket_state: Arc<WebSocketState>, auth: TestSeamAuth) -> Router {
@@ -184,7 +183,7 @@ async fn handler(
             Url::parse(&raw)
                 .map_err(|e| (StatusCode::BAD_REQUEST, format!("photo.setFromUrl: {e}")))?,
         ),
-        Some(PhotoIntentDto::RemoveIfOidcOwned) => PhotoIntent::RemoveIfOidcOwned,
+        Some(PhotoIntentDto::Remove) => PhotoIntent::Remove,
         None => PhotoIntent::Skip,
     };
     let name = match req.name {
@@ -248,7 +247,6 @@ async fn handler(
         removed_vcard_temp_fn: outcome.removed_vcard_temp_fn,
         removed_vcard4_photo: outcome.removed_vcard4_photo,
         removed_vcard4_fn: outcome.removed_vcard4_fn,
-        photo_axis_guarded_by_user_managed: outcome.photo_axis_guarded_by_user_managed,
     }))
 }
 
@@ -270,7 +268,6 @@ fn profile_sync_error_status(error: &ProfileSyncError) -> StatusCode {
         ProfileSyncError::Fetch(_) => StatusCode::BAD_GATEWAY,
         ProfileSyncError::PubSub(_)
         | ProfileSyncError::VCardTemp(_)
-        | ProfileSyncError::VCard4Malformed(_)
-        | ProfileSyncError::AvatarSource(_) => StatusCode::BAD_GATEWAY,
+        | ProfileSyncError::VCard4Malformed(_) => StatusCode::BAD_GATEWAY,
     }
 }

@@ -52,6 +52,7 @@ describe("channel activity", () => {
       onActivity?.({
         roomJid: "random@conference.example.com",
         nick: "alice",
+        authorRealJid: "alice@example.com",
         body: "self broadcast",
         broadcastMention: "everyone",
       });
@@ -59,6 +60,16 @@ describe("channel activity", () => {
       expect(messaging.activeChannels.value.has("random@conference.example.com")).toBe(true);
       expect(messaging.mentionedChannelCounts.value).toEqual({});
       expect(messaging.lastMentionActivity.value).toBeNull();
+
+      // Our own message under another nick is still ours: identity is the real JID.
+      onActivity?.({
+        roomJid: "random@conference.example.com",
+        nick: "alice-laptop",
+        authorRealJid: "alice@example.com",
+        body: "self broadcast from a renamed occupant",
+        broadcastMention: "everyone",
+      });
+      expect(messaging.mentionedChannelCounts.value).toEqual({});
 
       onActivity?.({
         roomJid: "random@conference.example.com",
@@ -85,6 +96,19 @@ describe("channel activity", () => {
       messaging.clearChannelActivity("random@conference.example.com/bob");
       expect(messaging.activeChannels.value.has("random@conference.example.com")).toBe(false);
       expect(messaging.mentionedChannelCounts.value).toEqual({});
+
+      // Someone else holding our username as their nick is not us.
+      onActivity?.({
+        roomJid: "random@conference.example.com",
+        nick: "alice",
+        authorRealJid: "mallory@example.com",
+        stanzaId: "nick-impostor",
+        body: "broadcast from another account",
+        broadcastMention: "everyone",
+      });
+      expect(messaging.mentionedChannelCounts.value).toEqual({
+        "random@conference.example.com": 1,
+      });
     } finally {
       scope.stop();
     }

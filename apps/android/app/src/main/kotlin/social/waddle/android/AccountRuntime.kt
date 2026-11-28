@@ -50,6 +50,7 @@ import social.waddle.android.push.needsStream
 import social.waddle.android.push.pushSummaryOf
 import social.waddle.android.service.CallNotifier
 import social.waddle.android.service.MessageNotifier
+import social.waddle.android.service.NotificationSenders
 import social.waddle.android.service.SessionPrefsPushedItems
 
 /** Process-wide plumbing every account's runtime builds on. */
@@ -148,7 +149,7 @@ class AccountRuntime(
     val messageNotifier: MessageNotifier = MessageNotifier(
         context = env.services.context,
         accountKey = account.key,
-        accountLabel = account.label,
+        accountLabel = account.displayLabel,
         events = sessionManager.events,
         userPrefs = env.userPrefs,
         currentSession = currentSession,
@@ -162,6 +163,12 @@ class AccountRuntime(
             )
         },
         pushedItems = SessionPrefsPushedItems(sessionPrefs),
+        senders = NotificationSenders(
+            names = { sessionManager.displayNames.value },
+            occupantJid = sessionManager.occupantJidStore::jidFor,
+            ownNickIn = sessionManager.occupantJidStore::ownNickIn,
+        ),
+        roomTitleOf = ::roomNameOf,
     )
 
     val attachmentUploader: AttachmentUploader = AttachmentUploader(
@@ -193,6 +200,7 @@ class AccountRuntime(
         context = env.services.context,
         accountKey = account.key,
         callState = sessionManager.callStore.state,
+        nameOf = { jid -> sessionManager.displayNames.value.labelOf(jid) },
     )
 
     val pushDistributor: PushDistributor = PushDistributor(
@@ -301,13 +309,19 @@ class AccountRuntime(
     /** Whether a call is live (not merely ringing) on this account. */
     fun inCall(): Boolean = sessionManager.callStore.state.value is CallState.Active
 
-    private fun conversationTitleOf(conversationJid: String, isGroupchat: Boolean): String {
-        if (!isGroupchat) return localpartOf(conversationJid)
-        val name = sessionManager.roomStore.topology.value.channels
-            .firstOrNull { it.roomJid == conversationJid }
+    /** A push summary's title: `#room`, or the DM peer by display name. */
+    private fun conversationTitleOf(conversationJid: String, isGroupchat: Boolean): String =
+        if (isGroupchat) {
+            "#" + roomNameOf(conversationJid)
+        } else {
+            sessionManager.displayNames.value.labelOf(conversationJid)
+        }
+
+    private fun roomNameOf(roomJid: String): String =
+        sessionManager.roomStore.topology.value.channels
+            .firstOrNull { it.roomJid == roomJid }
             ?.name
-        return "#" + (name ?: localpartOf(conversationJid))
-    }
+            ?: localpartOf(roomJid)
 
     /** The account is gone: stop everything it runs and drop its view models. */
     fun shutdown() {

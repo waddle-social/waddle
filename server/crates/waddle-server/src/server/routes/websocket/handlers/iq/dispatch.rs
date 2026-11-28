@@ -17,6 +17,7 @@ use super::is_muc_admin_iq;
 
 use super::handle_client_access_iq;
 use super::route_full_jid_iq;
+use super::stanza_to_xml;
 use super::warn;
 use super::ConnectionPhase;
 use super::IqConnState;
@@ -194,6 +195,35 @@ pub async fn handle_iq_with_conn_state(
     // answer for it. Results and errors are routed by address alone, so a
     // peer reply cannot be consumed by a handler or by a server-issued CAPS
     // query whose ID it happens to share.
+    // A request for a room service of another tenant of this process is
+    // that tenant's room host's to answer, as a remote occupant's; a result
+    // or error for it answers nothing this server asked and is dropped.
+    if let Some(sender) = phase.bound_jid() {
+        if let Some(target) = crate::server::routes::websocket::co_hosted_rooms::co_hosted_target(
+            state,
+            sender,
+            iq.to(),
+        ) {
+            if !matches!(
+                &iq,
+                xmpp_parsers::iq::Iq::Get { .. } | xmpp_parsers::iq::Iq::Set { .. }
+            ) {
+                return ResponseBatch::default();
+            }
+            return crate::server::routes::websocket::co_hosted_rooms::offer(
+                state,
+                sender,
+                *conn_state.occupancy_session,
+                target,
+                waddle_xmpp::Stanza::Iq(Box::new(iq)),
+            )
+            .await
+            .iter()
+            .map(stanza_to_xml)
+            .collect::<Vec<_>>()
+            .into();
+        }
+    }
     let Some(destination) = classify_iq_destination(&iq, domain, state) else {
         return unclassified_iq(&iq, response_from);
     };

@@ -99,6 +99,10 @@ public struct WireMessage: Hashable, Sendable {
     /// `urn:waddle:in-call:0`: an emoji for everyone in a call to see for a
     /// moment. Live only, and no part of any timeline.
     public var inCallReaction: InCallReaction?
+    /// XEP-0172 display name the sender's server stamped (the identity
+    /// provider's name for a Waddle account). Display only: the sender is
+    /// identified by `from` or `authorRealJID`. Nil: show the localpart.
+    public var senderDisplayName: String?
 
     public init(
         source: Source = .live,
@@ -134,7 +138,8 @@ public struct WireMessage: Hashable, Sendable {
         pinEvent: PinEvent? = nil,
         displayedCursors: [DisplayedCursor]? = nil,
         authorRealJID: BareJID? = nil,
-        isMucUser: Bool = false
+        isMucUser: Bool = false,
+        senderDisplayName: String? = nil
     ) {
         self.source = source
         self.type = type
@@ -170,6 +175,7 @@ public struct WireMessage: Hashable, Sendable {
         self.displayedCursors = displayedCursors
         self.authorRealJID = authorRealJID
         self.isMucUser = isMucUser
+        self.senderDisplayName = DisplayNames.clean(senderDisplayName)
     }
 
     public var isGroupchat: Bool { type == .groupchat }

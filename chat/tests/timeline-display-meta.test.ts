@@ -96,7 +96,7 @@ describe("threadChipParticipants", () => {
       { u7: "online" },
     );
     expect(participants.map((p) => p.nick)).toEqual(["u7", "u6", "u5", "u4", "u2"]);
-    expect(participants[0]).toEqual({ key: "jid:u7@example.com", nick: "u7", jid: "u7@example.com", presence: "online" });
+    expect(participants[0]).toEqual({ key: "jid:u7@example.com", nick: "u7", name: "u7", jid: "u7@example.com", presence: "online" });
     expect(participants[1]?.presence).toBe("offline");
   });
 

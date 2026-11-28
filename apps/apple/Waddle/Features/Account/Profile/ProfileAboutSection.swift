@@ -2,10 +2,11 @@ import SwiftUI
 import WaddleKit
 
 /// Your details (XEP-0292) edited in place, as Android `profile` ("About
-/// you") and web `settings` (Profile) have them: name, nickname,
-/// pronouns, link and bio, then Revert and Save profile. The fields show
-/// once the current details have loaded, so a save never overwrites
-/// details this device has not seen.
+/// you") and web `settings` (Profile) have them: nickname, pronouns, link
+/// and bio, then Revert and Save profile. The name and picture are the
+/// sign-in provider's and are not edited here. The fields show once the
+/// current details have loaded, so a save never overwrites details this
+/// device has not seen.
 struct ProfileAboutSection: View {
     @Environment(SessionCoordinator.self) private var session
     @State private var draft: ProfileDetails?
@@ -92,8 +93,6 @@ private struct ProfileDetailsFields: View {
 
     var body: some View {
         Group {
-            TextField("Full name", text: $details.fullName)
-                .textContentType(.name)
             TextField("Nickname", text: $details.nickname)
             TextField("Pronouns", text: $details.pronouns, prompt: Text("she/her, he/him, they/them…"))
                 .autocorrectionDisabled()

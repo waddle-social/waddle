@@ -101,6 +101,10 @@ final class AdminErrorTests: XCTestCase {
             AdminRoomSheet.PendingAction.removeMember(occupant).message(roomName: "Lounge"),
             "Lounge is for members only, so jo also stops being a member and can't come back until they're made one again."
         )
+        XCTAssertEqual(
+            AdminRoomSheet.PendingAction.removeMember(occupant).message(roomName: "Lounge", name: { _ in "Jo Bloggs" }),
+            "Lounge is for members only, so Jo Bloggs also stops being a member and can't come back until they're made one again."
+        )
     }
 
     /// A role change keeps every refusal `rejected` but the two the

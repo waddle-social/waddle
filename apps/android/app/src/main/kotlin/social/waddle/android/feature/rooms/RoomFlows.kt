@@ -5,16 +5,20 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.transformLatest
 import social.waddle.android.client.ConnectionState
 import social.waddle.android.client.XmppSessionManager
+import social.waddle.android.client.store.RoomHeadcount
 import social.waddle.android.feature.call.MucCallLiveParticipantsStore
+import social.waddle.client.ffi.WaddleChannel
 
 /** The live room projection behind Home and Rooms (see [roomActivitiesOf]). */
 fun roomActivityFlow(
     sessionManager: XmppSessionManager,
     liveParticipants: MucCallLiveParticipantsStore,
+    accountDomain: String? = null,
 ): Flow<List<RoomActivity>> {
     val muji = sessionManager.callStore.mucCallPresence
     val calls = combine(
@@ -35,28 +39,56 @@ fun roomActivityFlow(
         sessionManager.roomStore.channels,
         sessionManager.roomStore.joinedRooms,
         sessionManager.peopleDirectory.map { it.rooms }.distinctUntilChanged(),
-        ::Triple,
+        sessionManager.roomStore.topology.map { topology -> topology.spaces.mapTo(HashSet()) { it.serviceJid } }
+            .distinctUntilChanged(),
+        ::RoomLists,
     )
     return combine(
         rooms,
         counts,
         sessionManager.inboxStore.muc,
-        sessionManager.notifySettingsStore.entries,
+        combine(sessionManager.notifySettingsStore.entries, sessionManager.displayNames, ::Pair),
         calls,
-    ) { (channels, joined, headcounts), (mentions, unread, threadUnread), inbox, notify, callInputs ->
+    ) { lists, (mentions, unread, threadUnread), inbox, (notify, names), callInputs ->
         roomActivitiesOf(
             RoomInputs(
-                channels = channels,
-                joinedRooms = joined,
-                headcounts = headcounts,
+                channels = lists.channels,
+                joinedRooms = lists.joined,
+                headcounts = lists.headcounts,
                 mentions = mentions,
                 unread = unread,
                 threadUnread = threadUnread,
                 inbox = inbox,
                 notify = notify,
                 calls = callInputs,
+                accountDomain = accountDomain,
+                homeServices = lists.homeServices,
+                names = names,
             ),
         )
+    }
+}
+
+private data class RoomLists(
+    val channels: List<WaddleChannel>,
+    val joined: Set<String>,
+    val headcounts: Map<String, RoomHeadcount>,
+    val homeServices: Set<String>,
+)
+
+/**
+ * Whether the account's server advertises a feature, asked again on each
+ * `Ready` until it says yes (an early or failed probe must not stick
+ * `false`). Once advertised it stays offered for this account.
+ */
+fun advertisedOnReady(connectionState: Flow<ConnectionState>, probe: suspend () -> Boolean): Flow<Boolean> = flow {
+    var advertised = false
+    emit(false)
+    connectionState.collect { state ->
+        if (!advertised && state is ConnectionState.Ready && probe()) {
+            advertised = true
+            emit(true)
+        }
     }
 }
 

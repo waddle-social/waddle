@@ -443,6 +443,7 @@ mod tests {
             hand_raised: false,
             muted: false,
             muji: None,
+            display_name: None,
         };
         let (room, nick, occupant) = occupant_from(&presence).expect("an occupant");
         assert_eq!(nick, "Sam");

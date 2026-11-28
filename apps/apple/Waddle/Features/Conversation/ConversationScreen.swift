@@ -122,6 +122,12 @@ private struct ConversationContent: View {
                 guard !Task.isCancelled else { return }
                 await session.open(conversation, screen: screenID)
             }
+            .task(id: conversation) {
+                // A room's call goes to its own server's mixer; a server
+                // with none stops the room offering a call.
+                guard conversation.isRoom, !Task.isCancelled else { return }
+                await session.discoverGroupCallService(in: conversation.jid)
+            }
             .onChange(of: navigation.focusRequest, initial: true) { _, request in
                 guard let request, request.conversation == conversation else { return }
                 navigation.focusRequest = nil

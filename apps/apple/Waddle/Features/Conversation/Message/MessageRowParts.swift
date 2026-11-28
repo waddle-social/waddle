@@ -7,6 +7,8 @@ struct MessageReplyPreview: View {
     let target: WireMessage.ReplyTarget
     let parent: TimelineItem?
     let isRoom: Bool
+    /// Resolves the quoted author's display name, when a session is there.
+    var names: DisplayNameStore?
     let onTap: () -> Void
 
     var body: some View {
@@ -16,7 +18,7 @@ struct MessageReplyPreview: View {
                     .huddleText(Theme.Typography.badge)
                     .foregroundStyle(Theme.Colors.actionText)
                     .accessibilityHidden(true)
-                Text(MessageReplySummary.author(parent: parent, target: target, isRoom: isRoom))
+                Text(MessageReplySummary.author(parent: parent, target: target, isRoom: isRoom, names: names))
                     .huddleText(Theme.Typography.caption.weight(700))
                     .foregroundStyle(Theme.Colors.actionText)
                     .lineLimit(1)

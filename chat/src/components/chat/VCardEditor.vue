@@ -8,6 +8,7 @@ import {
   profileFromDraft,
   profilesEqual,
   type VCard4Draft,
+  type VCard4Edit,
   type VCard4Profile,
 } from "@/lib/xmpp/vcard4-types";
 
@@ -30,21 +31,19 @@ const loading = ref(false);
 const saving = ref(false);
 const profileLoaded = ref(false);
 /** Last value seen from the server — the rollback target on save failure. */
-const lastPersisted = ref<VCard4Profile>({});
+const lastPersisted = ref<VCard4Edit>({});
 let profileLoadRequestId = 0;
 const feedback = ref<VCardFeedback>({
   tone: "muted",
-  message: "Add your name, nickname, pronouns, bio, and a link — publish to share over XMPP.",
+  message: "Add a nickname, pronouns, bio, and a link — publish to share over XMPP.",
 });
 
 function applyDraft(profile: VCard4Profile) {
   const next = draftFromProfile(profile);
-  draft.fullName = next.fullName;
   draft.nickname = next.nickname;
   draft.pronouns = next.pronouns;
   draft.note = next.note;
   draft.url = next.url;
-  draft.photoUri = next.photoUri;
 }
 
 async function loadProfile() {
@@ -70,7 +69,7 @@ async function loadProfile() {
       return;
     }
     const next = profile ?? {};
-    lastPersisted.value = next;
+    lastPersisted.value = profileFromDraft(draftFromProfile(next));
     applyDraft(next);
     profileLoaded.value = true;
     feedback.value = profile
@@ -198,24 +197,12 @@ function revertDraft() {
       <div :class="[sc.cardHead, growClass]">
         <h2 id="vcard4-title" :class="sc.heading">Profile</h2>
         <p :class="sc.caption">Anyone who can see your profile sees this. Published to your vCard4 profile (XEP-0292).</p>
+        <p :class="sc.caption" data-testid="vcard4-provider-owned">Name and picture come from your sign-in provider.</p>
       </div>
     </div>
 
     <form :class="formClass" @submit.prevent="saveProfile">
       <div :class="sc.grid">
-        <label :class="sc.label">
-          Full name
-          <input
-            v-model="draft.fullName"
-            :class="sc.input"
-            :disabled="loading || saving"
-            data-testid="vcard4-fn"
-            maxlength="160"
-            placeholder="Romeo Montague"
-            type="text"
-          />
-        </label>
-
         <label :class="sc.label">
           Nickname
           <input

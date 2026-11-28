@@ -37,6 +37,7 @@ import {
   listQueuedRoomMessages,
 } from "@/lib/outbound-queue-store";
 import { mentionMatchesBareJid } from "@/lib/mentions";
+import { isOwnRoomOccupant } from "@/lib/avatars/author-jid";
 import { useScrollDirectionPreference } from "@/preferences/scroll-direction";
 import { roomJidForChannelSummary } from "@/lib/channel-room";
 import { withSpan } from "@/lib/telemetry";
@@ -213,6 +214,8 @@ export function useChannelMessages(
           recordRoomActivity({
             roomJid: msg.roomJid,
             nick: msg.nick,
+            ...(msg.authorRealJid ? { authorRealJid: msg.authorRealJid } : {}),
+            ...(msg.senderDisplayName ? { senderName: msg.senderDisplayName } : {}),
             body: msg.body,
             ...(msg.stanzaId ? { stanzaId: msg.stanzaId } : {}),
             ...(msg.mentions ? { mentions: msg.mentions } : {}),
@@ -242,10 +245,12 @@ export function useChannelMessages(
         const isMentioned =
           !!msg.broadcastMention ||
           msg.mentions?.some(isSessionMention);
-        if (msg.nick !== session.value?.username && isTabHidden()) {
+        if (!isOwnRoomOccupant(msg.roomJid, msg.nick, session.value?.jid, msg.authorRealJid) && isTabHidden()) {
           const activity: RoomActivityEvent = {
             roomJid: msg.roomJid,
             nick: msg.nick,
+            ...(msg.authorRealJid ? { authorRealJid: msg.authorRealJid } : {}),
+            ...(msg.senderDisplayName ? { senderName: msg.senderDisplayName } : {}),
             body: msg.body,
           };
           if (msg.stanzaId) activity.stanzaId = msg.stanzaId;
@@ -732,9 +737,14 @@ export function useChannelMessages(
   }
 
   function isOwnMentionActivity(event: RoomActivityEvent): boolean {
-    if (event.nick === session.value?.username) return false;
+    if (isOwnActivity(event)) return false;
     return !!event.broadcastMention
       || !!event.mentions?.some(isSessionMention);
+  }
+
+  /** Our own message, decided by real JID (never by nick equality). */
+  function isOwnActivity(event: RoomActivityEvent): boolean {
+    return isOwnRoomOccupant(event.roomJid, event.nick, session.value?.jid, event.authorRealJid);
   }
 
   function isSessionMention(mention: string): boolean {
@@ -755,7 +765,7 @@ export function useChannelMessages(
     // MAM catch-up re-emissions never notify: a replayed banner for a
     // message the user may already have seen is spam, and the push
     // pipeline covers the disconnected window.
-    if (!event.fromArchive && event.nick !== session.value?.username && isTabHidden()) {
+    if (!event.fromArchive && !isOwnActivity(event) && isTabHidden()) {
       enqueueNotificationActivity(event);
     }
     // Mentions DO record from catch-up — the server inbox tracks unread

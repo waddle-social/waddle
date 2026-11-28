@@ -17,6 +17,7 @@ pub mod client;
 pub mod command;
 pub mod config;
 pub mod discovery;
+pub mod display_names;
 pub mod error;
 pub mod event;
 pub mod extension_commands;
@@ -77,6 +78,7 @@ pub use discovery::{
     UserSearchItem, UserSearchQuery, UserSearchResult, WaddleInboxMarkRead, MUC_ADMIN_NS,
     USER_SEARCH_NS, WADDLE_INBOX_NS,
 };
+pub use display_names::DisplayNameDirectory;
 pub use error::{ClientError, ClientResult, StanzaError, StanzaErrorType};
 pub use event::{
     ClientEvent, ConnectionEvent, LifecycleEvent, MessageDeliveryEvent, SmAckRequestReason,
@@ -113,10 +115,10 @@ pub use pep::{
 };
 pub use pubsub::{
     build_pubsub_items_iq, build_pubsub_publish_iq, build_pubsub_retract_iq,
-    build_pubsub_subscribe_iq, build_pubsub_unsubscribe_iq, community_service_jid,
-    parse_pubsub_items_result, parse_pubsub_publish_result_item_id, parse_pubsub_subscribe_result,
-    PubsubAccessModel, PubsubPublishOptions, PubsubResultItem, PubsubSendLastPublishedItem,
-    PubsubSubscription, PubsubSubscriptionState, NS_PUBSUB_PUBLISH_OPTIONS,
+    build_pubsub_subscribe_iq, build_pubsub_unsubscribe_iq, parse_pubsub_items_result,
+    parse_pubsub_publish_result_item_id, parse_pubsub_subscribe_result, PubsubAccessModel,
+    PubsubPublishOptions, PubsubResultItem, PubsubSendLastPublishedItem, PubsubSubscription,
+    PubsubSubscriptionState, NS_PUBSUB_PUBLISH_OPTIONS,
 };
 pub use pubsub_event::{
     AttachmentSummaryEvent, PubsubAttachmentSummaryUpdate, PubsubEvent, PubsubEventItem,
@@ -146,6 +148,9 @@ pub use transport_wasm::{WasmTransportEvent, WasmWebSocket};
 pub use waddle_xmpp_core::mam::{FULLTEXT_MAM_FIELD, WADDLE_MAM_THREAD_FIELD};
 pub use waddle_xmpp_core::roster::{AskType, RosterItem, Subscription, ROSTER_NS};
 pub use waddle_xmpp_core::ConnectionConfig;
+pub use xep::xep0156::{
+    DiscoveredHomeServer, HomeServerInputError, HomeServerLookup, HomeServerSource,
+};
 pub use xep::xep0292::{
     build_fetch_vcard4_iq, build_publish_vcard4_iq, build_vcard4_element, parse_pep_vcard4,
     parse_vcard4_element, VCard4, NS_VCARD4, PEP_NODE_VCARD4,

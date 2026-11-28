@@ -13,7 +13,7 @@ struct SettingsAccountSection: View {
                 // The Mac Settings window is its own scene, outside the
                 // main window's environment, so the avatar gets the
                 // session here.
-                SettingsAccountRow(account: session.coordinator.account)
+                SettingsAccountRow(account: session.coordinator.account, name: session.coordinator.ownName)
                     .environment(session.coordinator)
                 server
                 AccountSignOutButton()
@@ -36,12 +36,14 @@ struct SettingsAccountSection: View {
 /// Avatar, name and address of the signed-in account.
 private struct SettingsAccountRow: View {
     let account: AccountIdentity
+    /// The account's display name, else its username.
+    let name: String
 
     var body: some View {
         HStack(spacing: Theme.Spacing.m) {
-            JIDAvatar(jid: account.jid, name: account.nick, size: Theme.Size.memberAvatar)
+            JIDAvatar(jid: account.jid, name: name, size: Theme.Size.memberAvatar)
             VStack(alignment: .leading, spacing: Theme.Spacing.xxs) {
-                Text(account.nick)
+                Text(name)
                     .huddleText(Theme.Typography.author)
                     .foregroundStyle(Theme.Colors.fg)
                 Text(account.jid.description)

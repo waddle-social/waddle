@@ -123,10 +123,16 @@ struct CallDock: View {
         // A shared screen is what the call is about while it is shared.
         if let sharer = cameras.remoteScreen, let screen = media.video(of: sharer, source: .screen) {
             return CallDockVideo(
-                remote: screen, preview: preview, screenSharer: JID(parsing: sharer)?.bare.localpart ?? sharer
+                remote: screen, preview: preview, screenSharer: sharerName(sharer)
             )
         }
         return CallDockVideo(remote: cameras.remote.flatMap { media.video(of: $0, source: .camera) }, preview: preview)
+    }
+
+    /// The account sharing its screen, by display name, else localpart.
+    private func sharerName(_ identity: String) -> String {
+        guard let account = JID(parsing: identity)?.bare else { return identity }
+        return session?.names.name(of: account) ?? account.localpart ?? identity
     }
 }
 

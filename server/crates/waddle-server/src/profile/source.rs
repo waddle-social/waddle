@@ -4,7 +4,6 @@ use thiserror::Error;
 use url::Url;
 use waddle_xmpp::XmppError;
 
-use super::avatar_source::AvatarSourceStorageError;
 use super::fetch::FetchError;
 use crate::vcard::VCardError;
 
@@ -17,11 +16,9 @@ pub enum PhotoIntent {
     Skip,
     /// Set PHOTO from the bytes fetched at this URL.
     SetFromUrl(Url),
-    /// Remove the OIDC-managed PHOTO if one exists. Honored only
-    /// when `users.avatar_source = 'oidc'`; a user who self-published
-    /// via wire XEP-0084 keeps their picture (the user-managed
-    /// avatar guard).
-    RemoveIfOidcOwned,
+    /// Remove the PHOTO if one exists: the identity provider has no
+    /// picture for the user.
+    Remove,
 }
 
 #[derive(Debug, Clone)]
@@ -30,9 +27,7 @@ pub enum NameIntent {
     Skip,
     /// Set FN to this string.
     Set(String),
-    /// Remove `<FN>` / `<fn>` from vcard-temp + vCard4. Name has no
-    /// user-managed guard analogous to PHOTO — name is always
-    /// OIDC-owned today.
+    /// Remove `<FN>` / `<fn>` from vcard-temp + vCard4.
     Remove,
 }
 
@@ -58,7 +53,7 @@ impl ProfileSource {
     }
 
     /// Build a `ProfileSource::Oidc` from raw OIDC claim values.
-    /// `avatar_url = Some` → set; `None` → remove-if-oidc-owned.
+    /// `avatar_url = Some` → set; `None` → remove.
     /// `display_name = Some` → set; `None` → remove.
     ///
     /// Callers are responsible for filtering empty/whitespace claim
@@ -69,7 +64,7 @@ impl ProfileSource {
     pub fn from_oidc_claims(avatar_url: Option<Url>, display_name: Option<String>) -> Self {
         let photo = match avatar_url {
             Some(url) => PhotoIntent::SetFromUrl(url),
-            None => PhotoIntent::RemoveIfOidcOwned,
+            None => PhotoIntent::Remove,
         };
         let name = match display_name {
             Some(s) => NameIntent::Set(s),
@@ -98,11 +93,4 @@ pub enum ProfileSyncError {
     /// it.
     #[error("vcard4 stored item is malformed: {0}")]
     VCard4Malformed(String),
-    /// Failure looking up the `user_avatar_source` provenance row —
-    /// the user-managed avatar guard cannot be evaluated and the
-    /// publish chain refuses to honor `RemoveIfOidcOwned`. Carries
-    /// the typed underlying storage error so callers can drill into
-    /// the actor / DB failure mode.
-    #[error("avatar_source storage error: {0}")]
-    AvatarSource(#[from] AvatarSourceStorageError),
 }

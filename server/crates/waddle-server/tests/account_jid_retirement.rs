@@ -2,8 +2,8 @@
 //!
 //! Retiring an account records its JID in a ledger and removes the account.
 //! No provisioning path issues that JID again: native registration refuses
-//! it, provisioning at an identity-provider login passes it over like a name
-//! another account holds (also when the same provider subject returns),
+//! it, provisioning at an identity-provider login refuses it and creates no
+//! account under any other name (also when the same provider subject returns),
 //! session creation creates neither an account row nor a session for it, and
 //! the fixed-account bootstrap does not seed it. Retirement and provisioning
 //! exclude each other, in both orders; a retirement that cannot lock the
@@ -272,25 +272,28 @@ async fn an_identity_provider_login_is_never_given_a_retired_jid() {
             "{engine}"
         );
 
-        // The same subject returns: it is provisioned as a new account
-        // under another JID, never the retired one.
+        // The same subject returns: sign-in is refused, and no account is
+        // created under the retired JID or under a numbered variant of it.
         let returned = identities
             .resolve_or_create_user(&provider, &claims("subject-1", "carol"), DOMAIN)
-            .await
-            .expect("login after retirement");
-        assert_ne!(returned.user.jid, "carol@example.com", "{engine}");
-        assert_eq!(returned.user.jid, "carol1@example.com", "{engine}");
-        // So does another subject that asks for the same name.
+            .await;
+        assert!(
+            matches!(returned, Err(AuthError::JidRetired)),
+            "{engine}: {returned:?}"
+        );
+        // So is another subject that asks for the same name.
         let other = identities
             .resolve_or_create_user(&provider, &claims("subject-2", "carol"), DOMAIN)
-            .await
-            .expect("another subject's login");
-        assert_eq!(other.user.jid, "carol2@example.com", "{engine}");
+            .await;
+        assert!(
+            matches!(other, Err(AuthError::JidRetired)),
+            "{engine}: {other:?}"
+        );
         assert_eq!(
             store
                 .count(
-                    "SELECT count(*) FROM users WHERE jid = ?",
-                    "carol@example.com"
+                    "SELECT count(*) FROM users WHERE jid LIKE ?",
+                    "carol%@example.com"
                 )
                 .await,
             0,
@@ -714,10 +717,13 @@ async fn the_ledger_is_never_updated_or_deleted_by_provisioning() {
         let native = store.native();
         let identities = IdentityService::new(store.actor.clone());
         let _ = native.register(register("kim")).await;
-        let _ = identities
+        let login = identities
             .resolve_or_create_user(&provider(), &claims("subject-9", "kim"), DOMAIN)
-            .await
-            .expect("login");
+            .await;
+        assert!(
+            matches!(login, Err(AuthError::JidRetired)),
+            "{engine}: {login:?}"
+        );
         let _ = SessionManager::new(store.actor.clone(), None)
             .create_session(&Session::new_native_resume("kim@example.com", "kim", "kim"))
             .await;

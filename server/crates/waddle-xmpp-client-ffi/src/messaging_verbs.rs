@@ -51,7 +51,6 @@ pub(crate) async fn send_iq_with_timeout(
 use crate::boundary_convert::jid_domain;
 use crate::convert::{
     link_preview_lookup_to_ffi, lookup_status_only, mds_catchup_entry_to_ffi, pin_entry_to_ffi,
-    send_options_from_ffi,
 };
 use crate::error::client_error_to_waddle;
 use crate::send_outcome::send_failure_outcome;
@@ -239,7 +238,10 @@ impl WaddleClient {
         let Some(to) = self.parse_verb_recipient(&peer_jid, audience, "send_correction") else {
             return WaddleSendMessageOutcome::InvalidRecipient;
         };
-        let opts = match options.map(send_options_from_ffi).transpose() {
+        let opts = match options
+            .map(|options| self.resolve_send_options(options))
+            .transpose()
+        {
             Ok(o) => o.unwrap_or_default(),
             Err(e) => {
                 self.emit_error(format!("send_correction failed: {e}"));

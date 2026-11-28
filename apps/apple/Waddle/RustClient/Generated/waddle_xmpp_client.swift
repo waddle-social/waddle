@@ -632,6 +632,15 @@ public protocol WaddleClientProtocol: AnyObject, Sendable {
     func disconnect() async
 
     /**
+     * The display name learned for the bare JID `jid` (XEP-0172 `<nick/>`
+     * on messages, room presence and history, directory search results,
+     * fetched vCards). `None` when the account was never seen named or
+     * `jid` is not a bare JID: show the localpart instead. Display only;
+     * identify people by JID.
+     */
+    func displayName(jid: String)  -> String?
+
+    /**
      * Block one or more JIDs.
      */
     func blockJids(jids: [String]) async throws
@@ -921,6 +930,15 @@ public protocol WaddleClientProtocol: AnyObject, Sendable {
     func submitExtensionCommandForm(serviceJid: String, node: String, sessionId: String?, fields: [WaddleExtensionFormField], action: WaddleAdhocAction, roomJid: String?) async throws  -> WaddleExtensionCommandResult
 
     /**
+     * Whether the account's own domain advertises `urn:waddle:s2s:0` on
+     * disco#info: this account can join rooms on at least one other
+     * server. `false` when not connected or when the lookup fails, so a
+     * host offers remote rooms only on the server's word and asks again
+     * on a later session.
+     */
+    func supportsRemoteRooms() async  -> Bool
+
+    /**
      * `urn:waddle:group-dm:create:0`: create a hidden members-only
      * group-DM room. `member_jids` must include the caller; the
      * server requires at least two distinct JIDs. Returns the bare
@@ -1160,7 +1178,8 @@ public protocol WaddleClientProtocol: AnyObject, Sendable {
 
     /**
      * XEP-0272 over Waddle's SFU: send the Muji-bearing Jingle
-     * `session-initiate` to `calls.<own-domain>`. Resolves on the
+     * `session-initiate` to `mixer_jid`, the room's call service from
+     * [`Self::room_call_service`]. Resolves on the
      * EMPTY IQ-result ack (XEP-0166 §6.3); the actual
      * `session-accept` with the rewritten LiveKit transport arrives
      * as a separate server-initiated IQ-set through
@@ -1170,18 +1189,19 @@ public protocol WaddleClientProtocol: AnyObject, Sendable {
      * `initiator_full_jid` MUST be the bound resource — the server
      * rejects a mismatch with the authenticated session.
      */
-    func sendMujiSessionInitiate(roomJid: String, initiatorFullJid: String, sid: String, video: Bool) async throws
+    func sendMujiSessionInitiate(roomJid: String, mixerJid: String, initiatorFullJid: String, sid: String, video: Bool) async throws
 
     /**
      * XEP-0272 leave, mixer half: `session-terminate` with
-     * `<reason><success/></reason>` to `calls.<own-domain>`. The
+     * `<reason><success/></reason>` to `mixer_jid`, the mixer the
+     * session was initiated with. The
      * server unregisters the participant and revokes every LiveKit
      * token it minted for `(room, identity)`; the call is idempotent.
      * Per XEP-0272 §Leaving, the bare MUC presence
      * ([`Self::update_muji_presence`] with neither flag) MUST go out
      * first.
      */
-    func sendMujiSessionTerminate(roomJid: String, sid: String) async throws
+    func sendMujiSessionTerminate(roomJid: String, mixerJid: String, sid: String) async throws
 
     /**
      * Publish this occupant's Muji call presence to the room
@@ -1478,6 +1498,22 @@ public protocol WaddleClientProtocol: AnyObject, Sendable {
     func fetchRosterContacts() async throws  -> [WaddleRosterContact]
 
     /**
+     * The services the account's own domain lists in `disco#items`,
+     * classified by their `disco#info`; discovered once per session.
+     */
+    func accountServices() async throws  -> WaddleAccountServices
+
+    /**
+     * The group-call mixer for `room_jid`, or `None` when the room's own
+     * deployment advertises none (hide or disable the call UI then).
+     * A room on the account's MUC service uses the account's mixer; a
+     * room on another server uses the `conference/audio-video` Muji
+     * mixer listed by the domain that lists the room's MUC service.
+     * Cached per room service for the session.
+     */
+    func roomCallService(roomJid: String) async throws  -> String?
+
+    /**
      * XEP-0472: fetch the newest entries of the community feed on
      * `community_jid` (the `community.<domain>` service), newest
      * first. `max_items: None` leaves the page size to the server.
@@ -1693,6 +1729,22 @@ open func disconnect()async   {
             errorHandler: nil
 
         )
+}
+
+    /**
+     * The display name learned for the bare JID `jid` (XEP-0172 `<nick/>`
+     * on messages, room presence and history, directory search results,
+     * fetched vCards). `None` when the account was never seen named or
+     * `jid` is not a bare JID: show the localpart instead. Display only;
+     * identify people by JID.
+     */
+open func displayName(jid: String) -> String?  {
+    return try!  FfiConverterOptionString.lift(try! rustCall() {
+    uniffi_waddle_xmpp_client_ffi_fn_method_waddleclient_display_name(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(jid),$0
+    )
+})
 }
 
     /**
@@ -2737,6 +2789,31 @@ open func submitExtensionCommandForm(serviceJid: String, node: String, sessionId
 }
 
     /**
+     * Whether the account's own domain advertises `urn:waddle:s2s:0` on
+     * disco#info: this account can join rooms on at least one other
+     * server. `false` when not connected or when the lookup fails, so a
+     * host offers remote rooms only on the server's word and asks again
+     * on a later session.
+     */
+open func supportsRemoteRooms()async  -> Bool  {
+    return
+        try!  await uniffiRustCallAsync(
+            rustFutureFunc: {
+                uniffi_waddle_xmpp_client_ffi_fn_method_waddleclient_supports_remote_rooms(
+                    self.uniffiCloneHandle()
+
+                )
+            },
+            pollFunc: ffi_waddle_xmpp_client_ffi_rust_future_poll_i8,
+            completeFunc: ffi_waddle_xmpp_client_ffi_rust_future_complete_i8,
+            freeFunc: ffi_waddle_xmpp_client_ffi_rust_future_free_i8,
+            liftFunc: FfiConverterBool.lift,
+            errorHandler: nil
+
+        )
+}
+
+    /**
      * `urn:waddle:group-dm:create:0`: create a hidden members-only
      * group-DM room. `member_jids` must include the caller; the
      * server requires at least two distinct JIDs. Returns the bare
@@ -3556,7 +3633,8 @@ open func unpinMessage(roomJid: String, targetStanzaId: String)async  -> Bool  {
 
     /**
      * XEP-0272 over Waddle's SFU: send the Muji-bearing Jingle
-     * `session-initiate` to `calls.<own-domain>`. Resolves on the
+     * `session-initiate` to `mixer_jid`, the room's call service from
+     * [`Self::room_call_service`]. Resolves on the
      * EMPTY IQ-result ack (XEP-0166 §6.3); the actual
      * `session-accept` with the rewritten LiveKit transport arrives
      * as a separate server-initiated IQ-set through
@@ -3566,13 +3644,13 @@ open func unpinMessage(roomJid: String, targetStanzaId: String)async  -> Bool  {
      * `initiator_full_jid` MUST be the bound resource — the server
      * rejects a mismatch with the authenticated session.
      */
-open func sendMujiSessionInitiate(roomJid: String, initiatorFullJid: String, sid: String, video: Bool)async throws   {
+open func sendMujiSessionInitiate(roomJid: String, mixerJid: String, initiatorFullJid: String, sid: String, video: Bool)async throws   {
     return
         try  await uniffiRustCallAsync(
             rustFutureFunc: {
                 uniffi_waddle_xmpp_client_ffi_fn_method_waddleclient_send_muji_session_initiate(
                     self.uniffiCloneHandle(),
-                    FfiConverterString.lower(roomJid),FfiConverterString.lower(initiatorFullJid),FfiConverterString.lower(sid),FfiConverterBool.lower(video)
+                    FfiConverterString.lower(roomJid),FfiConverterString.lower(mixerJid),FfiConverterString.lower(initiatorFullJid),FfiConverterString.lower(sid),FfiConverterBool.lower(video)
                 )
             },
             pollFunc: ffi_waddle_xmpp_client_ffi_rust_future_poll_void,
@@ -3585,20 +3663,21 @@ open func sendMujiSessionInitiate(roomJid: String, initiatorFullJid: String, sid
 
     /**
      * XEP-0272 leave, mixer half: `session-terminate` with
-     * `<reason><success/></reason>` to `calls.<own-domain>`. The
+     * `<reason><success/></reason>` to `mixer_jid`, the mixer the
+     * session was initiated with. The
      * server unregisters the participant and revokes every LiveKit
      * token it minted for `(room, identity)`; the call is idempotent.
      * Per XEP-0272 §Leaving, the bare MUC presence
      * ([`Self::update_muji_presence`] with neither flag) MUST go out
      * first.
      */
-open func sendMujiSessionTerminate(roomJid: String, sid: String)async throws   {
+open func sendMujiSessionTerminate(roomJid: String, mixerJid: String, sid: String)async throws   {
     return
         try  await uniffiRustCallAsync(
             rustFutureFunc: {
                 uniffi_waddle_xmpp_client_ffi_fn_method_waddleclient_send_muji_session_terminate(
                     self.uniffiCloneHandle(),
-                    FfiConverterString.lower(roomJid),FfiConverterString.lower(sid)
+                    FfiConverterString.lower(roomJid),FfiConverterString.lower(mixerJid),FfiConverterString.lower(sid)
                 )
             },
             pollFunc: ffi_waddle_xmpp_client_ffi_rust_future_poll_void,
@@ -4434,6 +4513,52 @@ open func fetchRosterContacts()async throws  -> [WaddleRosterContact]  {
 }
 
     /**
+     * The services the account's own domain lists in `disco#items`,
+     * classified by their `disco#info`; discovered once per session.
+     */
+open func accountServices()async throws  -> WaddleAccountServices  {
+    return
+        try  await uniffiRustCallAsync(
+            rustFutureFunc: {
+                uniffi_waddle_xmpp_client_ffi_fn_method_waddleclient_account_services(
+                    self.uniffiCloneHandle()
+
+                )
+            },
+            pollFunc: ffi_waddle_xmpp_client_ffi_rust_future_poll_rust_buffer,
+            completeFunc: ffi_waddle_xmpp_client_ffi_rust_future_complete_rust_buffer,
+            freeFunc: ffi_waddle_xmpp_client_ffi_rust_future_free_rust_buffer,
+            liftFunc: FfiConverterTypeWaddleAccountServices_lift,
+            errorHandler: FfiConverterTypeWaddleError_lift
+        )
+}
+
+    /**
+     * The group-call mixer for `room_jid`, or `None` when the room's own
+     * deployment advertises none (hide or disable the call UI then).
+     * A room on the account's MUC service uses the account's mixer; a
+     * room on another server uses the `conference/audio-video` Muji
+     * mixer listed by the domain that lists the room's MUC service.
+     * Cached per room service for the session.
+     */
+open func roomCallService(roomJid: String)async throws  -> String?  {
+    return
+        try  await uniffiRustCallAsync(
+            rustFutureFunc: {
+                uniffi_waddle_xmpp_client_ffi_fn_method_waddleclient_room_call_service(
+                    self.uniffiCloneHandle(),
+                    FfiConverterString.lower(roomJid)
+                )
+            },
+            pollFunc: ffi_waddle_xmpp_client_ffi_rust_future_poll_rust_buffer,
+            completeFunc: ffi_waddle_xmpp_client_ffi_rust_future_complete_rust_buffer,
+            freeFunc: ffi_waddle_xmpp_client_ffi_rust_future_free_rust_buffer,
+            liftFunc: FfiConverterOptionString.lift,
+            errorHandler: FfiConverterTypeWaddleError_lift
+        )
+}
+
+    /**
      * XEP-0472: fetch the newest entries of the community feed on
      * `community_jid` (the `community.<domain>` service), newest
      * first. `max_items: None` leaves the page size to the server.
@@ -4824,6 +4949,302 @@ public func FfiConverterTypeWaddleClient_lower(_ value: WaddleClient) -> UInt64 
 }
 
 
+
+
+
+
+/**
+ * A validated sign-in input: a domain, an address (JID) or a server URL.
+ */
+public protocol WaddleHomeServerLookupProtocol: AnyObject, Sendable {
+
+    /**
+     * The domain whose host-meta is consulted.
+     */
+    func domain()  -> String
+
+    /**
+     * URL of `/.well-known/host-meta.json` on that domain.
+     */
+    func hostMetaJsonUrl()  -> String
+
+    /**
+     * URL of `/.well-known/host-meta` on that domain.
+     */
+    func hostMetaXrdUrl()  -> String
+
+    /**
+     * Pick the server from the bodies of the host-meta documents that
+     * answered with a success status (`None` for the others).
+     */
+    func resolve(hostMetaJson: String?, hostMetaXrd: String?)  -> WaddleDiscoveredHomeServer
+
+}
+/**
+ * A validated sign-in input: a domain, an address (JID) or a server URL.
+ */
+open class WaddleHomeServerLookup: WaddleHomeServerLookupProtocol, @unchecked Sendable {
+    fileprivate let handle: UInt64
+
+    /// Used to instantiate a [FFIObject] without an actual handle, for fakes in tests, mostly.
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    public struct NoHandle {
+        public init() {}
+    }
+
+    // TODO: We'd like this to be `private` but for Swifty reasons,
+    // we can't implement `FfiConverter` without making this `required` and we can't
+    // make it `required` without making it `public`.
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    required public init(unsafeFromHandle handle: UInt64) {
+        self.handle = handle
+    }
+
+    // This constructor can be used to instantiate a fake object.
+    // - Parameter noHandle: Placeholder value so we can have a constructor separate from the default empty one that may be implemented for classes extending [FFIObject].
+    //
+    // - Warning:
+    //     Any object instantiated with this constructor cannot be passed to an actual Rust-backed object. Since there isn't a backing handle the FFI lower functions will crash.
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    public init(noHandle: NoHandle) {
+        self.handle = 0
+    }
+
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    public func uniffiCloneHandle() -> UInt64 {
+        return try! rustCall { uniffi_waddle_xmpp_client_ffi_fn_clone_waddlehomeserverlookup(self.handle, $0) }
+    }
+    /**
+     * Validate what was typed on the sign-in screen.
+     *
+     * # Errors
+     *
+     * [`WaddleHomeServerInputError`] when the input names no usable server.
+     */
+public convenience init(input: String)throws  {
+    let handle =
+        try rustCallWithError(FfiConverterTypeWaddleHomeServerInputError_lift) {
+    uniffi_waddle_xmpp_client_ffi_fn_constructor_waddlehomeserverlookup_new(
+        FfiConverterString.lower(input),$0
+    )
+}
+    self.init(unsafeFromHandle: handle)
+}
+
+    deinit {
+        if handle == 0 {
+            // Mock objects have handle=0 don't try to free them
+            return
+        }
+
+        try! rustCall { uniffi_waddle_xmpp_client_ffi_fn_free_waddlehomeserverlookup(handle, $0) }
+    }
+
+
+
+
+    /**
+     * The domain whose host-meta is consulted.
+     */
+open func domain() -> String  {
+    return try!  FfiConverterString.lift(try! rustCall() {
+    uniffi_waddle_xmpp_client_ffi_fn_method_waddlehomeserverlookup_domain(
+            self.uniffiCloneHandle(),$0
+    )
+})
+}
+
+    /**
+     * URL of `/.well-known/host-meta.json` on that domain.
+     */
+open func hostMetaJsonUrl() -> String  {
+    return try!  FfiConverterString.lift(try! rustCall() {
+    uniffi_waddle_xmpp_client_ffi_fn_method_waddlehomeserverlookup_host_meta_json_url(
+            self.uniffiCloneHandle(),$0
+    )
+})
+}
+
+    /**
+     * URL of `/.well-known/host-meta` on that domain.
+     */
+open func hostMetaXrdUrl() -> String  {
+    return try!  FfiConverterString.lift(try! rustCall() {
+    uniffi_waddle_xmpp_client_ffi_fn_method_waddlehomeserverlookup_host_meta_xrd_url(
+            self.uniffiCloneHandle(),$0
+    )
+})
+}
+
+    /**
+     * Pick the server from the bodies of the host-meta documents that
+     * answered with a success status (`None` for the others).
+     */
+open func resolve(hostMetaJson: String?, hostMetaXrd: String?) -> WaddleDiscoveredHomeServer  {
+    return try!  FfiConverterTypeWaddleDiscoveredHomeServer_lift(try! rustCall() {
+    uniffi_waddle_xmpp_client_ffi_fn_method_waddlehomeserverlookup_resolve(
+            self.uniffiCloneHandle(),
+        FfiConverterOptionString.lower(hostMetaJson),
+        FfiConverterOptionString.lower(hostMetaXrd),$0
+    )
+})
+}
+
+
+
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeWaddleHomeServerLookup: FfiConverter {
+    typealias FfiType = UInt64
+    typealias SwiftType = WaddleHomeServerLookup
+
+    public static func lift(_ handle: UInt64) throws -> WaddleHomeServerLookup {
+        return WaddleHomeServerLookup(unsafeFromHandle: handle)
+    }
+
+    public static func lower(_ value: WaddleHomeServerLookup) -> UInt64 {
+        return value.uniffiCloneHandle()
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> WaddleHomeServerLookup {
+        let handle: UInt64 = try readInt(&buf)
+        return try lift(handle)
+    }
+
+    public static func write(_ value: WaddleHomeServerLookup, into buf: inout [UInt8]) {
+        writeInt(&buf, lower(value))
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeWaddleHomeServerLookup_lift(_ handle: UInt64) throws -> WaddleHomeServerLookup {
+    return try FfiConverterTypeWaddleHomeServerLookup.lift(handle)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeWaddleHomeServerLookup_lower(_ value: WaddleHomeServerLookup) -> UInt64 {
+    return FfiConverterTypeWaddleHomeServerLookup.lower(value)
+}
+
+
+
+
+/**
+ * The services the account's own domain lists. `push`, `community` and
+ * `calls` are `None` when the deployment lists no such service; each is
+ * the conventional `<name>.<domain>` only when discovery could not say.
+ */
+public struct WaddleAccountServices: Equatable, Hashable {
+    /**
+     * XEP-0045 MUC service hosting the account's home rooms.
+     */
+    public var muc: String
+    /**
+     * XEP-0503 Spaces service.
+     */
+    public var spaces: String
+    /**
+     * XEP-0357 App Server that registers push devices.
+     */
+    public var push: String?
+    /**
+     * Community pubsub service hosting the XEP-0472 feed and events.
+     */
+    public var community: String?
+    /**
+     * XEP-0272 group-call mixer for rooms on the account's MUC service.
+     */
+    public var calls: String?
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(
+        /**
+         * XEP-0045 MUC service hosting the account's home rooms.
+         */muc: String,
+        /**
+         * XEP-0503 Spaces service.
+         */spaces: String,
+        /**
+         * XEP-0357 App Server that registers push devices.
+         */push: String?,
+        /**
+         * Community pubsub service hosting the XEP-0472 feed and events.
+         */community: String?,
+        /**
+         * XEP-0272 group-call mixer for rooms on the account's MUC service.
+         */calls: String?) {
+        self.muc = muc
+        self.spaces = spaces
+        self.push = push
+        self.community = community
+        self.calls = calls
+    }
+
+
+
+
+}
+
+#if compiler(>=6)
+extension WaddleAccountServices: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeWaddleAccountServices: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> WaddleAccountServices {
+        return
+            try WaddleAccountServices(
+                muc: FfiConverterString.read(from: &buf),
+                spaces: FfiConverterString.read(from: &buf),
+                push: FfiConverterOptionString.read(from: &buf),
+                community: FfiConverterOptionString.read(from: &buf),
+                calls: FfiConverterOptionString.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: WaddleAccountServices, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.muc, into: &buf)
+        FfiConverterString.write(value.spaces, into: &buf)
+        FfiConverterOptionString.write(value.push, into: &buf)
+        FfiConverterOptionString.write(value.community, into: &buf)
+        FfiConverterOptionString.write(value.calls, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeWaddleAccountServices_lift(_ buf: RustBuffer) throws -> WaddleAccountServices {
+    return try FfiConverterTypeWaddleAccountServices.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeWaddleAccountServices_lower(_ value: WaddleAccountServices) -> RustBuffer {
+    return FfiConverterTypeWaddleAccountServices.lower(value)
+}
 
 
 /**
@@ -6624,6 +7045,11 @@ public struct WaddleArchivedMessage: Equatable, Hashable {
      */
     public var linkPreviews: [WaddleLinkPreview]
     public var callEvent: WaddleCallEvent?
+    /**
+     * XEP-0172 display name of the archived message's sender, as stamped
+     * when it was archived. `None`: show the localpart.
+     */
+    public var senderDisplayName: String?
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
@@ -6708,7 +7134,11 @@ public struct WaddleArchivedMessage: Equatable, Hashable {
          */safetyScores: WaddleSafetyScoresFastening?, sharedFiles: [WaddleSharedFile],
         /**
          * XEP-0511 link previews of the inner message.
-         */linkPreviews: [WaddleLinkPreview], callEvent: WaddleCallEvent?) {
+         */linkPreviews: [WaddleLinkPreview], callEvent: WaddleCallEvent?,
+        /**
+         * XEP-0172 display name of the archived message's sender, as stamped
+         * when it was archived. `None`: show the localpart.
+         */senderDisplayName: String? = nil) {
         self.mamId = mamId
         self.queryId = queryId
         self.id = id
@@ -6754,6 +7184,7 @@ public struct WaddleArchivedMessage: Equatable, Hashable {
         self.sharedFiles = sharedFiles
         self.linkPreviews = linkPreviews
         self.callEvent = callEvent
+        self.senderDisplayName = senderDisplayName
     }
 
 
@@ -6816,7 +7247,8 @@ public struct FfiConverterTypeWaddleArchivedMessage: FfiConverterRustBuffer {
                 safetyScores: FfiConverterOptionTypeWaddleSafetyScoresFastening.read(from: &buf),
                 sharedFiles: FfiConverterSequenceTypeWaddleSharedFile.read(from: &buf),
                 linkPreviews: FfiConverterSequenceTypeWaddleLinkPreview.read(from: &buf),
-                callEvent: FfiConverterOptionTypeWaddleCallEvent.read(from: &buf)
+                callEvent: FfiConverterOptionTypeWaddleCallEvent.read(from: &buf),
+                senderDisplayName: FfiConverterOptionString.read(from: &buf)
         )
     }
 
@@ -6866,6 +7298,7 @@ public struct FfiConverterTypeWaddleArchivedMessage: FfiConverterRustBuffer {
         FfiConverterSequenceTypeWaddleSharedFile.write(value.sharedFiles, into: &buf)
         FfiConverterSequenceTypeWaddleLinkPreview.write(value.linkPreviews, into: &buf)
         FfiConverterOptionTypeWaddleCallEvent.write(value.callEvent, into: &buf)
+        FfiConverterOptionString.write(value.senderDisplayName, into: &buf)
     }
 }
 
@@ -7779,6 +8212,81 @@ public func FfiConverterTypeWaddleConfig_lift(_ buf: RustBuffer) throws -> Waddl
 #endif
 public func FfiConverterTypeWaddleConfig_lower(_ value: WaddleConfig) -> RustBuffer {
     return FfiConverterTypeWaddleConfig.lower(value)
+}
+
+
+/**
+ * The server a lookup settled on.
+ */
+public struct WaddleDiscoveredHomeServer: Equatable, Hashable {
+    /**
+     * Origin of the server's HTTP API, `https://host[:port]` with no
+     * trailing slash.
+     */
+    public var origin: String
+    /**
+     * The advertised WebSocket endpoint, when host-meta named one.
+     */
+    public var websocketUrl: String?
+    public var source: WaddleHomeServerSource
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(
+        /**
+         * Origin of the server's HTTP API, `https://host[:port]` with no
+         * trailing slash.
+         */origin: String,
+        /**
+         * The advertised WebSocket endpoint, when host-meta named one.
+         */websocketUrl: String?, source: WaddleHomeServerSource) {
+        self.origin = origin
+        self.websocketUrl = websocketUrl
+        self.source = source
+    }
+
+
+
+
+}
+
+#if compiler(>=6)
+extension WaddleDiscoveredHomeServer: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeWaddleDiscoveredHomeServer: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> WaddleDiscoveredHomeServer {
+        return
+            try WaddleDiscoveredHomeServer(
+                origin: FfiConverterString.read(from: &buf),
+                websocketUrl: FfiConverterOptionString.read(from: &buf),
+                source: FfiConverterTypeWaddleHomeServerSource.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: WaddleDiscoveredHomeServer, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.origin, into: &buf)
+        FfiConverterOptionString.write(value.websocketUrl, into: &buf)
+        FfiConverterTypeWaddleHomeServerSource.write(value.source, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeWaddleDiscoveredHomeServer_lift(_ buf: RustBuffer) throws -> WaddleDiscoveredHomeServer {
+    return try FfiConverterTypeWaddleDiscoveredHomeServer.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeWaddleDiscoveredHomeServer_lower(_ value: WaddleDiscoveredHomeServer) -> RustBuffer {
+    return FfiConverterTypeWaddleDiscoveredHomeServer.lower(value)
 }
 
 
@@ -10367,12 +10875,24 @@ public func FfiConverterTypeWaddleMentionDirectory_lower(_ value: WaddleMentionD
 public struct WaddleMentionTarget: Equatable, Hashable {
     public var label: String
     public var jid: String
+    /**
+     * The account's display name, also matched when typed after `@`
+     * (`@Alice Liddell`). `None` uses the name the client learned for
+     * `jid`, if any.
+     */
+    public var displayName: String?
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
-    public init(label: String, jid: String) {
+    public init(label: String, jid: String,
+        /**
+         * The account's display name, also matched when typed after `@`
+         * (`@Alice Liddell`). `None` uses the name the client learned for
+         * `jid`, if any.
+         */displayName: String? = nil) {
         self.label = label
         self.jid = jid
+        self.displayName = displayName
     }
 
 
@@ -10392,13 +10912,15 @@ public struct FfiConverterTypeWaddleMentionTarget: FfiConverterRustBuffer {
         return
             try WaddleMentionTarget(
                 label: FfiConverterString.read(from: &buf),
-                jid: FfiConverterString.read(from: &buf)
+                jid: FfiConverterString.read(from: &buf),
+                displayName: FfiConverterOptionString.read(from: &buf)
         )
     }
 
     public static func write(_ value: WaddleMentionTarget, into buf: inout [UInt8]) {
         FfiConverterString.write(value.label, into: &buf)
         FfiConverterString.write(value.jid, into: &buf)
+        FfiConverterOptionString.write(value.displayName, into: &buf)
     }
 }
 
@@ -10602,6 +11124,12 @@ public struct WaddleMessage: Equatable, Hashable {
      * A `urn:waddle:in-call:0` reaction, delivered live and never archived.
      */
     public var inCallReaction: WaddleInCallReaction?
+    /**
+     * XEP-0172 display name of the sender, stamped by the sender's server
+     * (for Waddle accounts, the identity provider's name). Display only:
+     * identify the sender by JID. `None`: show the localpart.
+     */
+    public var senderDisplayName: String?
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
@@ -10738,7 +11266,12 @@ public struct WaddleMessage: Equatable, Hashable {
          */mdsDisplayed: [WaddleMdsDisplayedEntry]?,
         /**
          * A `urn:waddle:in-call:0` reaction, delivered live and never archived.
-         */inCallReaction: WaddleInCallReaction? = nil) {
+         */inCallReaction: WaddleInCallReaction? = nil,
+        /**
+         * XEP-0172 display name of the sender, stamped by the sender's server
+         * (for Waddle accounts, the identity provider's name). Display only:
+         * identify the sender by JID. `None`: show the localpart.
+         */senderDisplayName: String? = nil) {
         self.id = id
         self.from = from
         self.to = to
@@ -10789,6 +11322,7 @@ public struct WaddleMessage: Equatable, Hashable {
         self.sharedFiles = sharedFiles
         self.mdsDisplayed = mdsDisplayed
         self.inCallReaction = inCallReaction
+        self.senderDisplayName = senderDisplayName
     }
 
 
@@ -10856,7 +11390,8 @@ public struct FfiConverterTypeWaddleMessage: FfiConverterRustBuffer {
                 callThread: FfiConverterOptionTypeWaddleCallThreadAnchor.read(from: &buf),
                 sharedFiles: FfiConverterSequenceTypeWaddleSharedFile.read(from: &buf),
                 mdsDisplayed: FfiConverterOptionSequenceTypeWaddleMdsDisplayedEntry.read(from: &buf),
-                inCallReaction: FfiConverterOptionTypeWaddleInCallReaction.read(from: &buf)
+                inCallReaction: FfiConverterOptionTypeWaddleInCallReaction.read(from: &buf),
+                senderDisplayName: FfiConverterOptionString.read(from: &buf)
         )
     }
 
@@ -10911,6 +11446,7 @@ public struct FfiConverterTypeWaddleMessage: FfiConverterRustBuffer {
         FfiConverterSequenceTypeWaddleSharedFile.write(value.sharedFiles, into: &buf)
         FfiConverterOptionSequenceTypeWaddleMdsDisplayedEntry.write(value.mdsDisplayed, into: &buf)
         FfiConverterOptionTypeWaddleInCallReaction.write(value.inCallReaction, into: &buf)
+        FfiConverterOptionString.write(value.senderDisplayName, into: &buf)
     }
 }
 
@@ -11785,6 +12321,12 @@ public struct WaddlePresence: Equatable, Hashable {
      * "N in call" indicator and the per-tile call badge.
      */
     public var muji: WaddleMujiPresence?
+    /**
+     * XEP-0172 display name the room stamps on an occupant's presence
+     * (for Waddle accounts, the identity provider's name). Display only:
+     * identify the occupant by `muc_jid`. `None`: show the localpart.
+     */
+    public var displayName: String?
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
@@ -11834,7 +12376,12 @@ public struct WaddlePresence: Equatable, Hashable {
          * presence carries no `<muji/>` child — per XEP-0272 §Leaving,
          * that absence IS the leave marker. Drives the chat-side
          * "N in call" indicator and the per-tile call badge.
-         */muji: WaddleMujiPresence?) {
+         */muji: WaddleMujiPresence?,
+        /**
+         * XEP-0172 display name the room stamps on an occupant's presence
+         * (for Waddle accounts, the identity provider's name). Display only:
+         * identify the occupant by `muc_jid`. `None`: show the localpart.
+         */displayName: String? = nil) {
         self.from = from
         self.to = to
         self.presenceType = presenceType
@@ -11854,6 +12401,7 @@ public struct WaddlePresence: Equatable, Hashable {
         self.handRaised = handRaised
         self.muted = muted
         self.muji = muji
+        self.displayName = displayName
     }
 
 
@@ -11890,7 +12438,8 @@ public struct FfiConverterTypeWaddlePresence: FfiConverterRustBuffer {
                 errorText: FfiConverterOptionString.read(from: &buf),
                 handRaised: FfiConverterBool.read(from: &buf),
                 muted: FfiConverterBool.read(from: &buf),
-                muji: FfiConverterOptionTypeWaddleMujiPresence.read(from: &buf)
+                muji: FfiConverterOptionTypeWaddleMujiPresence.read(from: &buf),
+                displayName: FfiConverterOptionString.read(from: &buf)
         )
     }
 
@@ -11914,6 +12463,7 @@ public struct FfiConverterTypeWaddlePresence: FfiConverterRustBuffer {
         FfiConverterBool.write(value.handRaised, into: &buf)
         FfiConverterBool.write(value.muted, into: &buf)
         FfiConverterOptionTypeWaddleMujiPresence.write(value.muji, into: &buf)
+        FfiConverterOptionString.write(value.displayName, into: &buf)
     }
 }
 
@@ -16947,6 +17497,186 @@ public func FfiConverterTypeWaddleGroupDmHistoryAccess_lift(_ buf: RustBuffer) t
 #endif
 public func FfiConverterTypeWaddleGroupDmHistoryAccess_lower(_ value: WaddleGroupDmHistoryAccess) -> RustBuffer {
     return FfiConverterTypeWaddleGroupDmHistoryAccess.lower(value)
+}
+
+
+
+/**
+ * Why typed sign-in input names no server.
+ */
+public enum WaddleHomeServerInputError: Swift.Error, Equatable, Hashable, Foundation.LocalizedError {
+
+
+
+    /**
+     * Nothing was typed.
+     */
+    case Empty
+    /**
+     * Not a domain, address (JID) or http(s) URL.
+     */
+    case Invalid
+    /**
+     * `http` for a host that is not loopback.
+     */
+    case InsecureScheme
+
+
+
+
+
+
+    public var errorDescription: String? {
+        String(reflecting: self)
+    }
+
+}
+
+#if compiler(>=6)
+extension WaddleHomeServerInputError: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeWaddleHomeServerInputError: FfiConverterRustBuffer {
+    typealias SwiftType = WaddleHomeServerInputError
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> WaddleHomeServerInputError {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+
+
+
+
+        case 1: return .Empty
+        case 2: return .Invalid
+        case 3: return .InsecureScheme
+
+         default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: WaddleHomeServerInputError, into buf: inout [UInt8]) {
+        switch value {
+
+
+
+
+
+        case .Empty:
+            writeInt(&buf, Int32(1))
+
+
+        case .Invalid:
+            writeInt(&buf, Int32(2))
+
+
+        case .InsecureScheme:
+            writeInt(&buf, Int32(3))
+
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeWaddleHomeServerInputError_lift(_ buf: RustBuffer) throws -> WaddleHomeServerInputError {
+    return try FfiConverterTypeWaddleHomeServerInputError.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeWaddleHomeServerInputError_lower(_ value: WaddleHomeServerInputError) -> RustBuffer {
+    return FfiConverterTypeWaddleHomeServerInputError.lower(value)
+}
+
+// Note that we don't yet support `indirect` for enums.
+// See https://github.com/mozilla/uniffi-rs/issues/396 for further discussion.
+/**
+ * Which document named the server.
+ */
+
+public enum WaddleHomeServerSource: Equatable, Hashable {
+
+    /**
+     * `/.well-known/host-meta.json`.
+     */
+    case hostMetaJson
+    /**
+     * `/.well-known/host-meta` (XRD).
+     */
+    case hostMetaXrd
+    /**
+     * No usable host-meta: the typed domain itself.
+     */
+    case domain
+
+
+
+
+
+}
+
+#if compiler(>=6)
+extension WaddleHomeServerSource: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeWaddleHomeServerSource: FfiConverterRustBuffer {
+    typealias SwiftType = WaddleHomeServerSource
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> WaddleHomeServerSource {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+
+        case 1: return .hostMetaJson
+
+        case 2: return .hostMetaXrd
+
+        case 3: return .domain
+
+        default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: WaddleHomeServerSource, into buf: inout [UInt8]) {
+        switch value {
+
+
+        case .hostMetaJson:
+            writeInt(&buf, Int32(1))
+
+
+        case .hostMetaXrd:
+            writeInt(&buf, Int32(2))
+
+
+        case .domain:
+            writeInt(&buf, Int32(3))
+
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeWaddleHomeServerSource_lift(_ buf: RustBuffer) throws -> WaddleHomeServerSource {
+    return try FfiConverterTypeWaddleHomeServerSource.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeWaddleHomeServerSource_lower(_ value: WaddleHomeServerSource) -> RustBuffer {
+    return FfiConverterTypeWaddleHomeServerSource.lower(value)
 }
 
 
@@ -22920,6 +23650,9 @@ private let initializationResult: InitializationResult = {
     if (uniffi_waddle_xmpp_client_ffi_checksum_method_waddleclient_disconnect() != 16481) {
         return InitializationResult.apiChecksumMismatch
     }
+    if (uniffi_waddle_xmpp_client_ffi_checksum_method_waddleclient_display_name() != 46891) {
+        return InitializationResult.apiChecksumMismatch
+    }
     if (uniffi_waddle_xmpp_client_ffi_checksum_method_waddleclient_block_jids() != 55748) {
         return InitializationResult.apiChecksumMismatch
     }
@@ -23067,6 +23800,9 @@ private let initializationResult: InitializationResult = {
     if (uniffi_waddle_xmpp_client_ffi_checksum_method_waddleclient_submit_extension_command_form() != 46111) {
         return InitializationResult.apiChecksumMismatch
     }
+    if (uniffi_waddle_xmpp_client_ffi_checksum_method_waddleclient_supports_remote_rooms() != 12729) {
+        return InitializationResult.apiChecksumMismatch
+    }
     if (uniffi_waddle_xmpp_client_ffi_checksum_method_waddleclient_create_group_dm() != 19027) {
         return InitializationResult.apiChecksumMismatch
     }
@@ -23178,10 +23914,10 @@ private let initializationResult: InitializationResult = {
     if (uniffi_waddle_xmpp_client_ffi_checksum_method_waddleclient_unpin_message() != 64602) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_waddle_xmpp_client_ffi_checksum_method_waddleclient_send_muji_session_initiate() != 54171) {
+    if (uniffi_waddle_xmpp_client_ffi_checksum_method_waddleclient_send_muji_session_initiate() != 34889) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_waddle_xmpp_client_ffi_checksum_method_waddleclient_send_muji_session_terminate() != 26624) {
+    if (uniffi_waddle_xmpp_client_ffi_checksum_method_waddleclient_send_muji_session_terminate() != 55527) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_waddle_xmpp_client_ffi_checksum_method_waddleclient_update_muji_presence() != 61666) {
@@ -23289,6 +24025,12 @@ private let initializationResult: InitializationResult = {
     if (uniffi_waddle_xmpp_client_ffi_checksum_method_waddleclient_fetch_roster_contacts() != 38928) {
         return InitializationResult.apiChecksumMismatch
     }
+    if (uniffi_waddle_xmpp_client_ffi_checksum_method_waddleclient_account_services() != 58584) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_waddle_xmpp_client_ffi_checksum_method_waddleclient_room_call_service() != 37954) {
+        return InitializationResult.apiChecksumMismatch
+    }
     if (uniffi_waddle_xmpp_client_ffi_checksum_method_waddleclient_fetch_feed() != 30404) {
         return InitializationResult.apiChecksumMismatch
     }
@@ -23334,7 +24076,22 @@ private let initializationResult: InitializationResult = {
     if (uniffi_waddle_xmpp_client_ffi_checksum_method_waddleclient_set_story_reactions() != 4359) {
         return InitializationResult.apiChecksumMismatch
     }
+    if (uniffi_waddle_xmpp_client_ffi_checksum_method_waddlehomeserverlookup_domain() != 47527) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_waddle_xmpp_client_ffi_checksum_method_waddlehomeserverlookup_host_meta_json_url() != 38821) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_waddle_xmpp_client_ffi_checksum_method_waddlehomeserverlookup_host_meta_xrd_url() != 32377) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_waddle_xmpp_client_ffi_checksum_method_waddlehomeserverlookup_resolve() != 24225) {
+        return InitializationResult.apiChecksumMismatch
+    }
     if (uniffi_waddle_xmpp_client_ffi_checksum_constructor_waddleclient_new() != 16174) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_waddle_xmpp_client_ffi_checksum_constructor_waddlehomeserverlookup_new() != 35339) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_waddle_xmpp_client_ffi_checksum_method_waddleeventlistener_on_event() != 13709) {

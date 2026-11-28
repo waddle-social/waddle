@@ -35,7 +35,7 @@
       "title": "Profile + dispatch in-flight",
       "datasource": { "type": "prometheus", "uid": "${DS_PROMETHEUS}" },
       "targets": [
-        { "expr": "waddle_state_profile_avatar_source_locks", "legendFormat": "avatar_source_locks" },
+        { "expr": "waddle_state_profile_locks", "legendFormat": "profile_locks" },
         { "expr": "waddle_state_profile_publish_tracker_in_flight", "legendFormat": "profile_publish" },
         { "expr": "waddle_state_profile_provider_dispatch_in_flight", "legendFormat": "provider_dispatch" }
       ],

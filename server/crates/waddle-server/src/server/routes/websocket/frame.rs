@@ -1375,7 +1375,17 @@ async fn handle_xmpp_frame_impl(
             // RFC 6120 §10.4: a message for a domain this deployment does
             // not serve belongs to the remote route, never to the ingress
             // authority's local delivery.
+            // A message for a room of another tenant of this process is
+            // that tenant's room host's to decide, as a remote occupant's.
+            let co_hosted_message = match (stanza.as_ref(), phase.bound_jid()) {
+                (Stanza::Message(message), Some(sender)) => {
+                    super::co_hosted_rooms::co_hosted_target(state, sender, message.to.as_ref())
+                        .map(|target| (target, sender.clone()))
+                }
+                _ => None,
+            };
             let unserved_message = match (stanza.as_ref(), phase.bound_jid()) {
+                (Stanza::Message(_), _) if co_hosted_message.is_some() => None,
                 (Stanza::Message(message), Some(sender)) => {
                     handlers::unserved_route::unserved_destination(
                         message.to.as_ref(),
@@ -1388,9 +1398,12 @@ async fn handle_xmpp_frame_impl(
             };
             let voice_form = matches!(stanza.as_ref(), Stanza::Message(message)
                 if handlers::muc_voice::is_voice_form(message, &muc_domain));
-            if let (Stanza::Message(message), None, false) =
-                (stanza.as_ref(), &unserved_message, voice_form)
-            {
+            if let (Stanza::Message(message), None, None, false) = (
+                stanza.as_ref(),
+                &unserved_message,
+                &co_hosted_message,
+                voice_form,
+            ) {
                 if let Some(principal) = authenticated_session
                     .as_ref()
                     .and_then(|session| session.authenticated_principal_ref().ok())
@@ -1455,8 +1468,20 @@ async fn handle_xmpp_frame_impl(
                         .into()
                     }
 
-                    Stanza::Message(message) => match unserved_message {
-                        Some((destination, sender)) => {
+                    Stanza::Message(message) => match (co_hosted_message, unserved_message) {
+                        (Some((target, sender)), _) => super::co_hosted_rooms::offer(
+                            state,
+                            &sender,
+                            *occupancy_session,
+                            target,
+                            Stanza::Message(message),
+                        )
+                        .await
+                        .iter()
+                        .map(stanza_to_xml)
+                        .collect::<Vec<_>>()
+                        .into(),
+                        (None, Some((destination, sender))) => {
                             handlers::unserved_route::route_unserved_message(
                                 message,
                                 destination,
@@ -1466,7 +1491,7 @@ async fn handle_xmpp_frame_impl(
                             .await
                             .into()
                         }
-                        None if voice_form => {
+                        (None, None) if voice_form => {
                             handlers::muc_voice::handle_voice_form(
                                 message,
                                 state,
@@ -1476,7 +1501,7 @@ async fn handle_xmpp_frame_impl(
                             )
                             .await
                         }
-                        None => handlers::message::handle_message(
+                        (None, None) => handlers::message::handle_message(
                             message,
                             state,
                             phase,

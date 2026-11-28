@@ -6,6 +6,7 @@ metadata:
 spec:
   dependsOn:
     - name: infra-waddle-operator
+    - name: infra-waddle-next-server-image
     - name: infra-external-secrets
     - name: infra-onepassword-connect
     - name: infra-cilium-gateway
@@ -19,6 +20,17 @@ spec:
   sourceRef:
     kind: OCIRepository
     name: bootstrap
+  # The WaddleServer image digest comes from the server pipeline's artifact
+  # (infra-waddle-next-server-image), not from this bundle. Substitution
+  # covers every manifest under ./waddle-next, so write a literal dollar
+  # brace as a doubled dollar.
+  postBuild:
+    substituteFrom:
+      - kind: ConfigMap
+        name: waddle-next-server-image
+  # `wait: true` already health-checks every applied object; these entries name
+  # the objects that must be Ready, and keep doing so if `wait` is ever turned off.
+  # Every WaddleTenant is listed: one unhealthy tenant must fail the rollout.
   healthChecks:
     - apiVersion: apps/v1
       kind: Deployment
@@ -31,4 +43,12 @@ spec:
     - apiVersion: waddle.social/v1alpha1
       kind: WaddleTenant
       name: waddle-social
+      namespace: waddle-next
+    - apiVersion: waddle.social/v1alpha1
+      kind: WaddleTenant
+      name: example-waddle-social
+      namespace: waddle-next
+    - apiVersion: waddle.social/v1alpha1
+      kind: WaddleTenant
+      name: rawkode-chat
       namespace: waddle-next

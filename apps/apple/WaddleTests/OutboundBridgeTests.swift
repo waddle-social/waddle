@@ -176,4 +176,18 @@ final class OutboundBridgeTests: XCTestCase {
 
         XCTAssertTrue(FFIInbound.stickerPack(fetched).isRestricted)
     }
+
+    /// The sign-in provider owns the name and picture: a published card
+    /// carries neither `fn` nor `photo`, so the server keeps its own.
+    func testAPublishedCardLeavesOutTheNameAndPicture() {
+        let details = ProfileDetails(
+            fullName: "Ada Lovelace", nickname: "ada", pronouns: "she/her",
+            bio: "Maths.", link: "https://ada.example", photoURI: "https://files.example/ada.png"
+        )
+
+        XCTAssertEqual(FFIOutbound.vcard(details), WaddleVCard4(
+            fullName: nil, nickname: "ada", pronouns: "she/her",
+            note: "Maths.", url: "https://ada.example", photoUri: nil
+        ))
+    }
 }

@@ -46,7 +46,7 @@ struct ComposerSuggestionsModelTests {
         }
     }
 
-    @Test func onlyEmojiSuggestionsAreOfferedInEditsAndMentionsNeedARoom() {
+    @Test func onlyEmojiSuggestionsAreOfferedInEditsAndADirectOffersItsPeer() {
         let directPlace = ComposerSuggestionsModel.Place(conversation: peer, inChannel: false, account: account)
         let emoji = present(.init(text: ":joy", selection: nil, isEditing: true), place: directPlace)
         #expect(emoji.list.items.first == .emoji(.init(name: "joy", glyph: "😀")))
@@ -56,9 +56,20 @@ struct ComposerSuggestionsModelTests {
             #expect(editing.list.items.isEmpty)
             #expect(editing.directoryQuery == nil)
         }
+        // A 1:1 offers its peer, by display name, and searches the
+        // directory for anyone else; it has no room to broadcast to.
         let direct = present("@pri", place: directPlace)
         #expect(direct.list.items.isEmpty)
-        #expect(direct.directoryQuery == nil)
+        #expect(direct.directoryQuery == .init(room: peer.jid, text: "pri"))
+        let friend = present("@fri", place: directPlace)
+        #expect(friend.list.items == [.mention(.init(name: "friend", target: .user(peer.jid)))])
+        let named = ComposerSuggestionsModel.present(
+            draft: .init(text: "@sam", selection: nil, isEditing: false), place: directPlace, occupants: [],
+            extensions: [], directory: nil, navigation: nil,
+            displayName: { $0 == peer.jid ? "Sam Friend" : nil }
+        )
+        #expect(named.list.items == [.mention(.init(name: "Sam Friend", target: .user(peer.jid), detail: "friend"))])
+        #expect(present("@every", place: directPlace).list.items.isEmpty)
         let groupDM = ComposerSuggestionsModel.Place(conversation: room, inChannel: false, account: account)
         #expect(present("/po", place: groupDM).list.items.isEmpty)
         #expect(present("/po").list.items == [.slash(.extension(poll))])
@@ -214,7 +225,7 @@ struct ComposerSuggestionsModelTests {
     }
 
     @Test(arguments: ["Smith", "Ali"])
-    func directoryHitsUseRoomNicksWithoutDuplicatingMatchingOccupants(queryText: String) throws {
+    func directoryHitsShowDisplayNamesWithoutDuplicatingMatchingOccupants(queryText: String) throws {
         let text = "@" + queryText
         let alice = try #require(BareJID(parsing: "alice@waddle.test"))
         let offline = try #require(BareJID(parsing: "offline@waddle.test"))
@@ -227,7 +238,7 @@ struct ComposerSuggestionsModelTests {
         let presentation = present(text, occupants: [occupant("Alice", jid: alice)], directory: directory)
         #expect(presentation.list.items == [
             .mention(.init(name: "Alice", target: .user(alice))),
-            .mention(.init(name: "Offline", target: .user(offline))),
+            .mention(.init(name: "Alistair Smith", target: .user(offline), detail: "Offline")),
         ])
         guard case let .pick(pick) = presentation.handle(.returnKey, in: text) else {
             Issue.record("Return should take the selected mention")

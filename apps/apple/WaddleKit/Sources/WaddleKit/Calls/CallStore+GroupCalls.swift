@@ -2,11 +2,14 @@ extension CallStore {
     /// Claim the shared slot before XEP-0272's two-phase room presence setup.
     public func joinGroupCall(in room: BareJID, media: CallMedia, nick: String) async -> Bool {
         guard !state.isLive else { return false }
-        guard groupControl.mixer != nil else {
-            return refuseGroupJoin("muji session initiate failed: invalid mixer jid")
-        }
         guard !nick.isEmpty else {
             return refuseGroupJoin("muc call needs a room jid and a nick")
+        }
+        let lookupEpoch = generation
+        let mixer = try? await groupCallMixer(for: room)
+        guard generation == lookupEpoch, !state.isLive else { return false }
+        guard let mixer else {
+            return refuseGroupJoin("muji session initiate failed: the room's server has no call service")
         }
         let attempt = GroupCallAttempt(room: room, sid: nextGroupSid(), media: media, nick: nick)
         let epoch = generation
@@ -16,7 +19,25 @@ extension CallStore {
         groupControl.advertisedHand = false
         let identity = ownJID()
         guard groupStillPending(attempt, epoch: epoch) else { return false }
-        return await runGroupSetup(attempt, identity: identity, epoch: epoch)
+        return await runGroupSetup(attempt, mixer: mixer, identity: identity, epoch: epoch)
+    }
+
+    /// The mixer of the deployment hosting `room`, asked once per session.
+    /// A room whose deployment has none is remembered in
+    /// `roomsWithoutCallService`; a failed lookup is not, and throws.
+    @discardableResult
+    public func groupCallMixer(for room: BareJID) async throws -> BareJID? {
+        if let mixer = groupControl.mixers[room] { return mixer }
+        if roomsWithoutCallService.contains(room) { return nil }
+        let epoch = generation
+        let mixer = try await port.groupCallMixer(for: room)
+        guard generation == epoch else { return mixer }
+        if let mixer {
+            groupControl.mixers[room] = mixer
+        } else {
+            roomsWithoutCallService.insert(room)
+        }
+        return mixer
     }
 
     /// A join that cannot start ends where one that failed part-way does,
@@ -44,7 +65,7 @@ extension CallStore {
         return occupant.realJID.map { $0 == ownJID() } ?? occupant.statusCodes.contains(110)
     }
 
-    private func runGroupSetup(_ attempt: GroupCallAttempt, identity: JID?, epoch: Int) async -> Bool {
+    private func runGroupSetup(_ attempt: GroupCallAttempt, mixer: BareJID, identity: JID?, epoch: Int) async -> Bool {
         guard await prepareGroup(attempt, identity: identity, epoch: epoch) else {
             return await rollbackGroup(attempt, identity: identity, message: "muc call preparation failed", epoch: epoch)
         }
@@ -79,7 +100,7 @@ extension CallStore {
             return await rollbackGroup(attempt, identity: identity, message: "muji session initiate failed", epoch: epoch)
         }
         let sent = await port.sendGroupCallSessionInitiate(
-            in: attempt.room, initiator: initiator, sid: attempt.sid, video: attempt.media.video)
+            in: attempt.room, mixer: mixer, initiator: initiator, sid: attempt.sid, video: attempt.media.video)
         guard generation == epoch else { return false }
         guard sent else {
             cancelGroupAccept(attempt.sid)
@@ -154,6 +175,15 @@ extension CallStore {
         _ = await groupControl.serializePresence { true }
     }
 
+    /// The room of the group phase the slot holds.
+    var groupSlotRoom: BareJID? {
+        switch state {
+        case .joiningGroup(let call): call.room
+        case .inGroup(let call): call.room
+        case .idle, .incoming, .outgoing, .active, .ended: nil
+        }
+    }
+
     func groupSlotHolds(_ room: BareJID) -> Bool {
         switch state {
         case .joiningGroup(let call): call.room == room
@@ -183,8 +213,13 @@ extension CallStore {
 
     func terminateGroup(in room: BareJID, sid: String, epoch: Int) async {
         guard generation == epoch else { return }
+        // A session reached the mixer only after its room's mixer was known.
+        guard let mixer = groupControl.mixers[room] else {
+            reportError("muji session terminate failed: no call service", epoch: epoch)
+            return
+        }
         _ = await send(epoch: epoch, error: "muji session terminate failed") {
-            await port.sendGroupCallSessionTerminate(in: room, sid: sid)
+            await port.sendGroupCallSessionTerminate(in: room, mixer: mixer, sid: sid)
         }
     }
 
@@ -237,13 +272,14 @@ extension CallStore {
 }
 
 extension CallStore {
-    /// Only the account's mixer can end a group sid; peer and sibling ends
+    /// Only the mixer of the call's room can end a group sid; peer and sibling ends
     /// cannot. The slot ends as the event is handled, so a join in flight
     /// stops and media disconnects at once. The wire cleanup runs on its
     /// own, ordered by the presence queue, so it neither waits behind
     /// unrelated 1:1 sends nor holds them up.
     func endGroupFromRemote(_ event: CallEvent) -> Bool {
-        guard state.isGroupPhase, state.sid == event.sid, event.from.bare == groupControl.mixer else { return false }
+        guard state.isGroupPhase, state.sid == event.sid, let room = groupSlotRoom,
+            event.from.bare == groupControl.mixers[room] else { return false }
         let reason: CallEndReason
         switch event.kind {
         case .sessionTerminate(let condition), .finish(let condition, _): reason = .finished(condition)

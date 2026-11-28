@@ -59,19 +59,27 @@ class LoginViewModelTest {
     }
 
     private class FakeServers : LoginServerGateway {
-        override val default = "https://waddle.default"
-        private val state = MutableStateFlow(default)
+        override val defaultDomain = "waddle.default"
+        private val state = MutableStateFlow("https://waddle.default")
         override val current: StateFlow<String> = state
+        override var isCustom = false
         var resolveResult: Result<String> = Result.success("https://chat.example")
+        var defaultResult: Result<String> = Result.success("https://xmpp.waddle.default")
         val resolved = mutableListOf<String>()
 
         override suspend fun resolve(input: String): Result<String> {
             resolved += input
-            return resolveResult
+            return if (input == defaultDomain) defaultResult else resolveResult
         }
 
         override suspend fun select(origin: String) {
             state.value = origin
+            isCustom = true
+        }
+
+        override suspend fun selectDefault(origin: String) {
+            state.value = origin
+            isCustom = false
         }
     }
 
@@ -229,6 +237,22 @@ class LoginViewModelTest {
         val viewModel = createViewModel()
         runCurrent()
         assertEquals(ServerUiState(label = "waddle.default", isCustom = false), viewModel.server.value)
+        assertEquals(listOf("waddle.default"), servers.resolved)
+        assertEquals("https://xmpp.waddle.default", servers.current.value)
+    }
+
+    @Test
+    fun `an unresolvable default domain leaves providers unavailable`() = runTest {
+        servers.defaultResult = Result.failure(ServerDiscoveryException(ServerDiscoveryError.UNREACHABLE))
+        val viewModel = createViewModel()
+        runCurrent()
+        assertEquals(LoginFailureReason.PROVIDERS_UNAVAILABLE, (viewModel.uiState.value as LoginUiState.Failed).reason)
+
+        servers.defaultResult = Result.success("https://xmpp.waddle.default")
+        viewModel.loadProviders()
+        runCurrent()
+        assertTrue(viewModel.uiState.value is LoginUiState.ProviderPicker)
+        assertEquals("https://xmpp.waddle.default", servers.current.value)
     }
 
     @Test
@@ -241,7 +265,7 @@ class LoginViewModelTest {
         viewModel.submitServer("chat.example")
         runCurrent()
 
-        assertEquals(listOf("chat.example"), servers.resolved)
+        assertEquals(listOf("waddle.default", "chat.example"), servers.resolved)
         assertEquals("https://chat.example", servers.current.value)
         assertEquals(ServerUiState(label = "chat.example", isCustom = true), viewModel.server.value)
         assertEquals(
@@ -261,7 +285,7 @@ class LoginViewModelTest {
         viewModel.submitServer("example.com")
         runCurrent()
 
-        assertEquals("https://waddle.default", servers.current.value)
+        assertEquals("https://xmpp.waddle.default", servers.current.value)
         val server = viewModel.server.value
         assertEquals(ServerDiscoveryError.NOT_A_WADDLE_SERVER, server.error)
         assertTrue(server.editing)
@@ -277,7 +301,7 @@ class LoginViewModelTest {
         viewModel.useDefaultServer()
         runCurrent()
 
-        assertEquals("https://waddle.default", servers.current.value)
-        assertEquals(false, viewModel.server.value.isCustom)
+        assertEquals("https://xmpp.waddle.default", servers.current.value)
+        assertEquals(ServerUiState(label = "waddle.default", isCustom = false), viewModel.server.value)
     }
 }

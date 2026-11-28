@@ -22,7 +22,7 @@ use crate::notification_activity::NotificationActivityStore;
 use crate::notification_outbox::NotificationOutboxStore;
 use crate::notification_settings_projection::NotificationSettingsProjectionStore;
 use crate::pep_feed_bridge::PepFeedBridge;
-use crate::profile::AvatarLockMap;
+use crate::profile::ProfileLockMap;
 use crate::pubsub::DatabasePubSubStorage;
 use crate::push_registrations::DatabasePushRegistrationStore;
 use crate::push_service::DatabasePushServiceStore;
@@ -372,6 +372,7 @@ where
             sasl2_test_capability,
             room_listings: Default::default(),
             muji_session_rooms: Default::default(),
+            co_hosted_rooms: Default::default(),
         local_space_publications: Arc::new(tokio::sync::Semaphore::new(8)),
             deps: WebSocketDeps {
                 app_state: Arc::clone(&app_state),
@@ -490,7 +491,7 @@ where
                     caps_resolver: Arc::new(
                         CapsResolver::default(),
                     ),
-                    avatar_source_locks: Arc::new(AvatarLockMap::new()),
+                    profile_locks: Arc::new(ProfileLockMap::new()),
                     profile_publish_tracker: tokio_util::task::TaskTracker::new(),
                     pep_feed_bridge: Arc::new(PepFeedBridge::new()),
                     call_threads: Arc::new(dashmap::DashMap::new()),
@@ -526,6 +527,9 @@ where
     // As `http.rs` does: the revocation fence drives the sweep of the rooms
     // this state hosts. The sweep holds the state's parts, not the state.
     crate::server::host_grant_revocation::install(&state);
+    // The co-hosted room host holds the state weakly, so it is attached only
+    // where a test hosts co-hosted tenants (`websocket_state_with_tenants`);
+    // here it would stop tests from taking the state exclusively to adjust it.
     state
 }
 

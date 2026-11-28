@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { dmPeerLabel, personLabel } from "@/lib/display-names";
 import { computed, onBeforeUnmount, onMounted, ref } from "vue";
 import { useStore } from "@nanostores/vue";
 import {
@@ -197,7 +198,7 @@ onBeforeUnmount(() => {
 const heroTimeOfDay = computed(() => heroTimeOfDayFor(now.value));
 const selfName = computed(() => {
   const jid = props.selfFullJid ? barePeerJid(props.selfFullJid) : "";
-  return jid ? jidLocalpart(jid) : "";
+  return jid ? personLabel(jid) : "";
 });
 const heroGreeting = computed(() => heroGreetingFor(heroTimeOfDay.value, selfName.value));
 
@@ -376,7 +377,7 @@ function buildCurrentCallFallbackEntry(): CallActivityDockEntry | null {
       sid: current.sid,
       remoteFullJid: current.peer,
       join: current.join,
-      title: conversation?.peerUsername ?? jidLocalpart(peerJid),
+      title: conversation ? dmPeerLabel(conversation) : personLabel(peerJid),
       media: current.media,
       state: "accepted",
       direction: "unknown",
@@ -555,8 +556,8 @@ function browseRooms() {
   appController.value?.openRooms();
 }
 
-function dmDisplayName(conversation: { peerUsername?: string; peerJid: string }): string {
-  return conversation.peerUsername || conversation.peerJid;
+function dmDisplayName(conversation: { peerUsername?: string; peerJid: string; mucPm?: boolean }): string {
+  return dmPeerLabel({ ...conversation, peerUsername: conversation.peerUsername ?? "" }) || conversation.peerJid;
 }
 
 function dmSecondaryText(conversation: { peerUsername?: string; peerJid: string; lastMessageBody?: string }): string {
@@ -942,7 +943,7 @@ function heroCallCtaLabel(entry: CallActivityDockEntry): string {
             @click="emit('selectContact', conversation.peerJid)"
           >
             <UserAvatar
-              :name="conversation.peerUsername"
+              :name="dmDisplayName(conversation)"
               :jid="conversationPeerAvatarJid(conversation.peerJid)"
               size="md"
               :presence="avatarPresence(conversation.presenceShow)"

@@ -1,19 +1,22 @@
 import Foundation
 import WaddleKit
 
-/// The community feed (XEP-0472) on `community.<domain>`, the stories
+/// The community feed (XEP-0472) on the community service the account's
+/// own domain lists, the stories
 /// (XEP-0501) on each account's own PEP node, and the account's private
 /// "seen" state.
 extension FFIXmppPort {
-    func communityService() throws -> String {
-        guard let service = account.flatMap({ BareJID(localpart: nil, domain: "community.\($0.domain)") }) else {
-            throw PortError.invalidRequest
-        }
-        return service.description
+    /// The community service the account's own domain lists, discovered
+    /// once per session by the Rust client; a server that lists none has
+    /// no feed or calendar.
+    func communityService() async throws -> String {
+        let services = try await mappingPortErrors { try await client.accountServices() }
+        guard let service = services.community else { throw PortError.invalidRequest }
+        return service
     }
 
     func fetchFeed(max: Int?) async throws -> [FeedPost] {
-        let service = try communityService()
+        let service = try await communityService()
         let entries = try await mappingPortErrors {
             try await client.fetchFeed(communityJid: service, maxItems: max.flatMap(UInt32.init(exactly:)))
         }
@@ -21,7 +24,7 @@ extension FFIXmppPort {
     }
 
     func publishFeedPost(_ draft: FeedPostDraft) async throws -> FeedPost {
-        let service = try communityService()
+        let service = try await communityService()
         let post = WaddleFeedPost(title: nil, body: draft.body, link: draft.link?.absoluteString)
         return FFIInbound.feedPost(try await mappingPortErrors {
             try await client.publishFeedPost(communityJid: service, post: post)

@@ -1,4 +1,4 @@
-import { computed, ref } from "vue";
+import { computed, ref, watch } from "vue";
 import { useWaddleDirectory } from "@/waddles/directory";
 import { useWaddleMembers } from "@/waddles/members";
 import { useRemoteCommunities } from "@/waddles/remote-communities";
@@ -19,7 +19,7 @@ import { useChatReadActivity } from "@/shell/read-activity";
 import { useDeploymentVersionInfo } from "@/shell/version";
 import { useXmppRosterContacts } from "@/contacts/roster";
 import { matchLocation } from "@/router";
-import { bareJidKey, barePeerJid, jidDomain, jidDomainOrEmpty } from "@/lib/xmpp-client";
+import { bareJidKey, barePeerJid, jidDomain } from "@/lib/xmpp-client";
 import { createNotifySettingsStore } from "@/lib/notify-settings";
 import { roomJidForChannelId as resolveRoomJidForChannelId } from "@/lib/channel-room";
 import { normalizeMucServiceDomain } from "@/lib/calls/muc-call-indicators";
@@ -28,6 +28,8 @@ import { useScrollDirectionPreference } from "@/preferences/scroll-direction";
 import type { DiscoveredExtensionRoute } from "@/lib/xmpp/extension-commands";
 import { useActiveConversation } from "@/shell/controllers/use-active-conversation";
 import { useMemberDirectory } from "@/shell/controllers/use-member-directory";
+import { useAccountCommunityJid } from "@/shell/controllers/use-account-community-jid";
+import { directorySearchRoomId } from "@/shell/controllers/use-mention-directory";
 import { usePresenceSync } from "@/shell/controllers/use-presence-sync";
 import { useExtensionRoutes, type ExtensionRouteKey } from "@/shell/controllers/use-extension-routes";
 import { useRoomSync } from "@/shell/controllers/use-room-sync";
@@ -110,16 +112,14 @@ export function useChatAppController() {
     computed(() => (session.value ? barePeerJid(session.value.jid) : null)),
   );
 
-  // Community service (`community.<user-domain>`) hosts the
-  // XEP-0472 social feed and the calendar nodes. Kept distinct
-  // from the spaces service so the spaces sidebar enumerates only
-  // real community spaces, not pubsub leaf nodes.
-  const communityJid = computed(() => {
-    const jid = session.value?.jid;
-    if (!jid) return null;
-    const domain = jidDomainOrEmpty(jid);
-    return domain ? `community.${domain}` : null;
-  });
+  // The community service hosts the XEP-0472 social feed and the
+  // calendar nodes: the one the account's own domain lists, as the shared
+  // client discovers it. Kept distinct from the spaces service so the
+  // spaces sidebar enumerates only real community spaces.
+  const communityJid = useAccountCommunityJid(
+    xmppClient,
+    () => connectionStore.appState === "ready",
+  );
   const socialFeed = useSocialFeed(xmppClient, { communityJid });
   // XEP-0501 stories live on each account's own PEP node: read the user's
   // own and those of the contacts the user is subscribed to.
@@ -132,6 +132,12 @@ export function useChatAppController() {
   });
   const stories = useStories(xmppClient, { authorJids: storyAuthorJids });
   const communityEvents = useCommunityEvents(xmppClient, { communityJid });
+  // Discovery can finish after the session bootstrap's first refresh.
+  watch(communityJid, (jid, previous) => {
+    if (!jid || jid === previous) return;
+    void socialFeed.refresh();
+    void communityEvents.refresh();
+  });
 
   const dmMessaging = useDirectMessages(
     session,
@@ -203,10 +209,7 @@ export function useChatAppController() {
     memberJidByNick,
     mentionJidsByNickForSend,
     searchUsers: async (query) => xmppClient.value ? xmppClient.value.searchUsers(query) : [],
-    activeRoomId: computed(() => {
-      const channel = conversation.activeRoomChannel.value;
-      return channel && !channel.isGroupDm ? channel.id : null;
-    }),
+    activeRoomId: computed(() => directorySearchRoomId(conversation.activeRoomChannel.value)),
     selfJid: computed(() => session.value?.jid ?? null),
   });
 

@@ -9,9 +9,14 @@ public protocol CallPort: AnyObject, Sendable {
 
     /// XEP-0272 room presence; false means the stanza was not written.
     func updateGroupCallPresence(_ presence: GroupCallPresenceUpdate, in room: BareJID, nick: String) async -> Bool
+    /// The mixer of the deployment hosting `room` (XEP-0272), never one
+    /// derived from the account: a room on another server has its own.
+    /// `nil` when that deployment advertises none; a throw is a failed
+    /// lookup, to be asked again.
+    func groupCallMixer(for room: BareJID) async throws -> BareJID?
     /// Session IQs return true only when the mixer acknowledged them.
-    func sendGroupCallSessionInitiate(in room: BareJID, initiator: JID, sid: String, video: Bool) async -> Bool
-    func sendGroupCallSessionTerminate(in room: BareJID, sid: String) async -> Bool
+    func sendGroupCallSessionInitiate(in room: BareJID, mixer: BareJID, initiator: JID, sid: String, video: Bool) async -> Bool
+    func sendGroupCallSessionTerminate(in room: BareJID, mixer: BareJID, sid: String) async -> Bool
 
     /// `urn:waddle:in-call:0`: to the device we are in a call of two with,
     /// or to a room for everyone in its call.

@@ -38,7 +38,7 @@ struct SidebarAccountMenu: View {
     private var header: some View {
         SidebarAccountLabel(
             jid: session.account.jid,
-            name: session.account.nick,
+            name: session.ownName,
             availability: AccountStatusLine.availability(
                 connection: session.connection,
                 chosen: session.status.availability

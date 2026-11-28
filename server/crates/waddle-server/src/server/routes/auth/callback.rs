@@ -21,7 +21,7 @@ pub(super) async fn callback_handler(
     let tenant = state.tenant_or_fallback(tenant);
     let trusted_web_origins = state
         .trusted_web_origins
-        .with_tenant_base(&tenant.public_base_url);
+        .with_tenant(&tenant.public_base_url, &tenant.cors_origins);
     if let Some(err) = query.error {
         let msg = query
             .error_description
@@ -59,7 +59,7 @@ pub(super) async fn callback_handler(
         record_auth_failure(&pending.provider_id, None, AuthFailure::StateMismatch);
         return auth_error_to_response(AuthError::InvalidState).into_response();
     }
-    if pending.redirect_uri != tenant.callback_url() {
+    if pending.tenant_id != tenant.tenant_id || pending.redirect_uri != tenant.callback_url() {
         record_auth_failure(&pending.provider_id, None, AuthFailure::StateMismatch);
         return auth_error_to_response(AuthError::InvalidState).into_response();
     }
@@ -81,9 +81,13 @@ pub(super) async fn callback_handler(
         }
     };
 
-    let provider = match state.providers.get(&pending.provider_id) {
-        Some(p) => p,
-        None => {
+    let providers = state.providers_for(&tenant);
+    let provider = match providers.get(&pending.provider_id) {
+        // A manifest reload may have pointed this provider id at another
+        // issuer since the sign-in started; the pending client id and
+        // nonce belong to the old one.
+        Some(p) if p.issuer == pending.issuer => p,
+        _ => {
             record_auth_failure(
                 &pending.provider_id,
                 None,
@@ -281,7 +285,7 @@ pub(super) async fn callback_handler(
                 .map(str::to_string);
 
             // Three-way classification of the OIDC `picture` claim:
-            //   - absent / null            → RemoveIfOidcOwned
+            //   - absent / null            → Remove
             //   - present but unparseable  → Skip (preserve prior
             //     state — actively wiping on a typo'd URL would be
             //     destructive)
@@ -296,7 +300,7 @@ pub(super) async fn callback_handler(
                 .map(str::trim)
                 .filter(|s| !s.is_empty());
             let photo_intent = match raw_avatar {
-                None => PhotoIntent::RemoveIfOidcOwned,
+                None => PhotoIntent::Remove,
                 Some(s) => match url::Url::parse(s) {
                     Ok(url) => PhotoIntent::SetFromUrl(url),
                     Err(parse_err) => {
@@ -322,15 +326,12 @@ pub(super) async fn callback_handler(
         }
     }
 
-    let membership_config = if !tenant.owners.is_empty() {
-        BootstrapMembershipConfig::with_owners(tenant.owners.clone())
-            .serving(tenant.xmpp_domain.as_str())
+    let membership_config = if tenant.owners.is_empty() {
+        state.bootstrap_membership.clone()
     } else {
-        state
-            .bootstrap_membership
-            .clone()
-            .serving(tenant.xmpp_domain.as_str())
-    };
+        BootstrapMembershipConfig::with_owners(tenant.owners.clone())
+    }
+    .serving(tenant.xmpp_domain.as_str());
     if let Err(err) = reconcile_user_membership_for_tenant(
         &state.permission_actor,
         &tenant.tenant_id,
@@ -411,6 +412,9 @@ pub(super) async fn callback_handler(
             };
 
             let approved = match state.auth_handshake.get_device(&device_code).await {
+                // A device code is only approved by a sign-in on the tenant
+                // that issued it.
+                Ok(Some(entry)) if entry.tenant_id != tenant.tenant_id => false,
                 Ok(Some(mut entry)) => {
                     if entry.is_expired() {
                         // The IdP round-trip outlived the device-code

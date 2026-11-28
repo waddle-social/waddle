@@ -103,6 +103,13 @@ let faro: Faro | null = null;
 let spanFactoryForTesting: ((name: string, attributes: Record<string, string>) => Span) | null = null;
 const TELEMETRY_EXCEPTION_RECORDED = Symbol("waddle.telemetry.exception-recorded");
 let configuredTrustedSpanOrigins = new Set<string>();
+/**
+ * The live `propagateTraceHeaderCorsUrls` list handed to the fetch/XHR
+ * instrumentations, which read it on every request, so a homeserver
+ * selected after init joins it (`allowTraceHeadersTo`).
+ */
+let tracePropagationUrls: RegExp[] = [];
+const tracePropagationOrigins = new Set<string>();
 const sensitiveSpanUrls = new Set<string>();
 
 const TRACER_NAME = "waddle-chat";
@@ -260,8 +267,9 @@ type FaroMeasurementPayload = {
  * no-op — the module guards on `faro` being non-null.
  *
  * Missing `url` silently skips init. That's the shape callers rely on:
- * `initTelemetry({ url: import.meta.env.PUBLIC_FARO_URL, ... })` can be
- * fired unconditionally and does nothing when env vars are unset.
+ * the layout passes the deployment's runtime `FARO_URL` unconditionally,
+ * and a deployment that sets none (rawkode.chat, previews, local) ships
+ * telemetry off.
  */
 export function initTelemetry(options: InitTelemetryOptions): void {
   if (faro) return;
@@ -271,12 +279,14 @@ export function initTelemetry(options: InitTelemetryOptions): void {
     const propagateUrls = (options.propagateTraceHeadersTo ?? [])
       .filter((entry) => entry && entry.trim().length > 0)
       .map((entry) => normalizeUrlPrefixEntry(entry));
+    tracePropagationUrls = propagateUrls;
     const ignoredTraceUrls = [
       ...SENSITIVE_TRACE_URL_PATTERNS,
       normalizeUrlPrefixEntry(options.url),
     ];
     const trustedSpanOrigins = trustedSpanUrlOrigins(options.propagateTraceHeadersTo ?? []);
     configuredTrustedSpanOrigins = trustedSpanOrigins;
+    for (const origin of tracePropagationOrigins) addTracePropagationOrigin(origin);
 
     faro = initializeFaro({
       url: options.url,
@@ -726,9 +736,15 @@ function isStringRecord(value: unknown): value is Record<string, string> {
 
 function sanitizedPageMeta(page?: MetaPage): MetaPage {
   const route = sanitizePagePathForTelemetry();
+  const origin = currentPageOrigin();
   return {
     ...page,
-    attributes: sanitizeMetaAttributes(page?.attributes),
+    // One web build serves every tenant from its own origin (waddle.chat,
+    // rawkode.chat, ...): every item carries the origin it came from.
+    attributes: {
+      ...sanitizeMetaAttributes(page?.attributes),
+      ...(origin ? { page_origin: origin } : {}),
+    },
     id: route,
     url: `${currentPageOrigin()}${route}`,
   };
@@ -805,6 +821,38 @@ function getPrivacySafeWebInstrumentations() {
  * expects. A plain string match is exact, so `https://xmpp.waddle.social`
  * would not match `/api/...`; the escaped prefix regex does.
  */
+function addTracePropagationOrigin(origin: string): void {
+  if (configuredTrustedSpanOrigins.has(origin) && tracePropagationUrls.some((entry) => entry.test(origin))) return;
+  configuredTrustedSpanOrigins.add(origin);
+  if (!tracePropagationUrls.some((entry) => entry.test(origin))) {
+    tracePropagationUrls.push(normalizeUrlPrefixEntry(origin));
+  }
+}
+
+/**
+ * Let W3C trace headers go to the homeserver the user selected, besides
+ * the configured `SERVER_BASE_URL`: it is the backend this page signs in
+ * to and talks to. Only an HTTP(S) origin is accepted; a call before
+ * `initTelemetry` is applied at init.
+ */
+export function allowTraceHeadersTo(serverUrl: string): void {
+  let origin: string;
+  try {
+    const url = new URL(serverUrl);
+    if (url.protocol !== "https:" && url.protocol !== "http:") return;
+    origin = url.origin;
+  } catch {
+    return;
+  }
+  tracePropagationOrigins.add(origin);
+  if (faro) addTracePropagationOrigin(origin);
+}
+
+/** Test seam: whether trace headers would be sent to `url`. */
+export function __tracePropagationAllowsForTesting(url: string): boolean {
+  return tracePropagationUrls.some((entry) => entry.test(url));
+}
+
 function normalizeUrlPrefixEntry(entry: string): RegExp {
   const trimmed = entry.trim();
   const prefix = trimmed.endsWith("/") ? trimmed.slice(0, -1) : trimmed;
@@ -1000,6 +1048,8 @@ export function __setFaroForTesting(instance: Faro | null): void {
   lastQueueDepth.clear();
   if (!instance) {
     configuredTrustedSpanOrigins = new Set();
+    tracePropagationUrls = [];
+    tracePropagationOrigins.clear();
     lastGlobalErrorKey = "";
     lastGlobalErrorAtMs = 0;
   }

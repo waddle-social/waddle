@@ -39,8 +39,8 @@ final class ComposerModel {
 
     // MARK: - Reply and edit
 
-    func beginReply(to item: TimelineItem) {
-        guard let context = ReplyContext(replyingTo: item) else { return }
+    func beginReply(to item: TimelineItem, authorName: String? = nil) {
+        guard let context = ReplyContext(replyingTo: item, authorName: authorName) else { return }
         if isEditing { cancelEdit() }
         reply = context
     }

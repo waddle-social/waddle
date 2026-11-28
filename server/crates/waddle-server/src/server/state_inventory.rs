@@ -41,7 +41,7 @@ pub struct AuthInventory {
 
 #[derive(Debug, Clone, Serialize)]
 pub struct ProfileInventory {
-    pub avatar_source_locks: usize,
+    pub profile_locks: usize,
     pub profile_publish_tracker_in_flight: usize,
     pub provider_dispatch_tasks_in_flight: usize,
 }
@@ -151,7 +151,7 @@ pub async fn collect_snapshot(ws: &WebSocketState) -> StateInventorySnapshot {
             dynamic_oidc_client_locks: auth_state.dynamic_oidc_client_locks.len(),
         },
         profile: ProfileInventory {
-            avatar_source_locks: protocol.avatar_source_locks.len(),
+            profile_locks: protocol.profile_locks.len(),
             profile_publish_tracker_in_flight: protocol.profile_publish_tracker.len(),
             provider_dispatch_tasks_in_flight: deps.provider_dispatch_tasks.len(),
         },

@@ -65,8 +65,8 @@ import social.waddle.android.R
 import social.waddle.android.client.calls.CallKind
 import social.waddle.android.client.calls.CallState
 import social.waddle.android.client.normalizedBareJid
+import social.waddle.android.jid.LocalDisplayNames
 import social.waddle.android.jid.bareJidOf
-import social.waddle.android.jid.localpartOf
 import social.waddle.android.theme.Waddle
 import social.waddle.android.theme.WaddleTokens
 import social.waddle.android.theme.WaddleType
@@ -179,7 +179,7 @@ fun ActiveCallScreen(
 
     ActiveCallContent(
         ui = ActiveCallUi(
-            title = localpartOf(bareJidOf(peerJid)),
+            title = LocalDisplayNames.current.labelOf(bareJidOf(peerJid)),
             // A group call's stage is the room, not a person.
             avatarJid = bareJidOf(peerJid).takeUnless { isMucCall },
             group = isMucCall,
@@ -451,6 +451,7 @@ private fun SpeakingLine(speaking: Boolean) {
 @Composable
 private fun ParticipantTile(entry: MucRosterEntry, width: Dp) {
     val colors = Waddle.colors
+    val name = LocalDisplayNames.current.labelOf(entry.jid, fallback = entry.nick)
     val states = listOfNotNull(
         stringResource(R.string.call_you).takeIf { entry.self },
         stringResource(R.string.call_speaking).takeIf { entry.speaking },
@@ -468,7 +469,7 @@ private fun ParticipantTile(entry: MucRosterEntry, width: Dp) {
         Box(modifier = Modifier.clearAndSetSemantics { }) {
             HuddleAvatar(
                 jid = entry.jid,
-                name = entry.nick,
+                name = name,
                 size = AvatarSize.XL,
                 inHuddle = true,
                 speaking = entry.speaking,
@@ -497,7 +498,7 @@ private fun ParticipantTile(entry: MucRosterEntry, width: Dp) {
         }
         Spacer(Modifier.height(Waddle.space.sm))
         Text(
-            text = entry.nick,
+            text = name,
             style = MaterialTheme.typography.titleSmall,
             color = colors.fg,
             maxLines = 1,

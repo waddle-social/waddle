@@ -65,7 +65,7 @@ struct GroupCallRosterFace: View {
     static let ringInset = WaddleTokens.BorderWidth.strong * 2
 
     var body: some View {
-        CallPersonAvatar(name: row.nick, jid: row.jid, size: size)
+        CallPersonAvatar(name: row.name, jid: row.jid, size: size)
             .padding(Self.ringInset)
             .overlay {
                 Circle()
@@ -99,7 +99,7 @@ struct GroupCallRosterFace: View {
     }
 
     private var label: String {
-        var parts = [row.isSelf ? "You" : row.nick]
+        var parts = [row.isSelf ? "You" : row.name]
         if row.isSpeaking { parts.append("speaking") }
         if row.isHandRaised { parts.append("hand raised") }
         if row.isMuted { parts.append("muted") }

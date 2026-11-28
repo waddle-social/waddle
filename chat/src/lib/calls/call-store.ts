@@ -1186,14 +1186,22 @@ export function clearPendingDmCallTerminate(): void {
  * (`update_muji_presence`) carries XEP-0272 `<muji/>` in MUC
  * presence, and `send_muji_session_initiate` /
  * `send_muji_session_terminate` issue XEP-0166 Jingle
- * session-initiate / session-terminate stanzas to the SFU mixer
- * JID (`calls.<server-domain>`) with a `<muji room='…'/>` payload
- * — the wire shape every other conformant client expects.
+ * session-initiate / session-terminate stanzas to the room's SFU
+ * mixer (`room_call_service`: the mixer the room's own deployment
+ * advertises, which for a room on another server is not the
+ * account's) with a `<muji room='…'/>` payload — the wire shape every
+ * other conformant client expects.
  */
 export type RawIqSender = {
   /**
+   * The group-call mixer serving `room_jid`, or `null` when the room's
+   * deployment advertises none (no group calls there). Discovered by
+   * the shared Rust client and cached for the session.
+   */
+  room_call_service?: (room_jid: string) => Promise<string | null>;
+  /**
    * Send the XEP-0272 Muji-bearing Jingle `session-initiate` IQ
-   * to the SFU mixer (`calls.<server-domain>`). Resolves when the
+   * to `mixer_jid`, the room's SFU mixer. Resolves when the
    * server's EMPTY IQ-result ack arrives — the actual
    * session-accept (and its LiveKit credentials) is delivered as
    * a SEPARATE server-initiated `<iq type='set'>` per XEP-0166
@@ -1203,6 +1211,7 @@ export type RawIqSender = {
   */
   send_muji_session_initiate?: (
     room_jid: string,
+    mixer_jid: string,
     sid: string,
     video: boolean,
   ) => Promise<void>;
@@ -1213,6 +1222,7 @@ export type RawIqSender = {
    */
   send_muji_session_terminate?: (
     room_jid: string,
+    mixer_jid: string,
     sid: string,
     iq_id: string,
   ) => Promise<void>;
@@ -1227,6 +1237,30 @@ export type RawIqSender = {
     in_call: { handRaised: boolean; muted: boolean },
   ) => Promise<void>;
 };
+
+/**
+ * The mixer for a room's group calls, or `null` when the room's own
+ * deployment offers none — or the client cannot say — so the call UI
+ * stays hidden for that room. Never derived from the account domain.
+ */
+export async function resolveRoomCallService(
+  sender: Pick<RawIqSender, "room_call_service"> | null | undefined,
+  roomJid: string,
+): Promise<string | null> {
+  if (!sender?.room_call_service || !roomJid) return null;
+  try {
+    return (await sender.room_call_service(roomJid)) || null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * The mixer each Muji session was initiated with, by Jingle sid, so its
+ * terminate goes to the same mixer. A session restored after a reload
+ * is not in here; its room's mixer is discovered again.
+ */
+const mujiSessionMixers = new Map<string, string>();
 
 /**
  * XEP-0166 §6.3 + XEP-0272 separate-IQ accept flow:
@@ -1245,22 +1279,24 @@ async function sendMujiSessionInitiate(
   roomJid: string,
   attemptId: string,
   video: boolean,
-  expectedMixerJid?: string | null,
+  mixerJid: string,
 ): Promise<LiveKitJoin> {
   if (!sender.send_muji_session_initiate) {
     throw new Error(
       "wasm client does not expose send_muji_session_initiate; rebuild the wasm bundle",
     );
   }
+  // The accept must come from the mixer the initiate went to.
   const acceptWait = registerPendingMujiAccept(
     attemptId,
     roomJid,
     attemptId,
-    expectedMixerJid,
+    mixerJid,
   );
   acceptWait.catch(() => undefined);
+  mujiSessionMixers.set(attemptId, mixerJid);
   try {
-    await sender.send_muji_session_initiate(roomJid, attemptId, video);
+    await sender.send_muji_session_initiate(roomJid, mixerJid, attemptId, video);
   } catch (err) {
     // Roll back the pending registration so a future call attempt
     // doesn't resolve against this aborted one.
@@ -1310,9 +1346,11 @@ async function rollbackMucCallSetup(
 /**
  * Send a XEP-0272 Muji-bearing Jingle `session-terminate` so the
  * SFU unregisters us and revokes any tokens it minted for this
- * `(room, identity)` pair.
+ * `(room, identity)` pair. It goes to the mixer the session was
+ * initiated with; a session restored after a reload goes to the
+ * room's mixer as discovered now.
  */
-async function sendMujiSessionTerminate(
+export async function sendMujiSessionTerminate(
   sender: RawIqSender | CallWireSender,
   roomJid: string,
   sid: string,
@@ -1324,7 +1362,12 @@ async function sendMujiSessionTerminate(
       "wasm client does not expose send_muji_session_terminate; rebuild the wasm bundle",
     );
   }
-  await rawSender.send_muji_session_terminate(roomJid, sid, iqId);
+  const mixerJid = mujiSessionMixers.get(sid) ?? await resolveRoomCallService(rawSender, roomJid);
+  if (!mixerJid) {
+    throw new Error(`No group-call service is known for ${roomJid}; cannot end its Muji session`);
+  }
+  await rawSender.send_muji_session_terminate(roomJid, mixerJid, sid, iqId);
+  mujiSessionMixers.delete(sid);
 }
 
 function mucSetupStillPending(
@@ -1377,7 +1420,7 @@ export async function beginMucCall(
   roomJid: string,
   media: CallMedia,
   selfNick?: string,
-  expectedMixerJid?: string | null,
+  mixerJid?: string | null,
   selfFullJid?: string | null,
   lifecycleAttemptId: string = crypto.randomUUID(),
 ): Promise<void> {
@@ -1386,6 +1429,13 @@ export async function beginMucCall(
   if (!normalizedRoomJid) {
     reportFailedCallAttempt(attemptId, "muc");
     throw new Error("Cannot start a group call without a room JID");
+  }
+  // The room's own deployment serves its calls; a room whose server
+  // offers no mixer has no group call to join.
+  const mixer = mixerJid || await resolveRoomCallService(sender, normalizedRoomJid);
+  if (!mixer) {
+    reportFailedCallAttempt(attemptId, "muc");
+    throw new Error("This room's server does not offer group calls");
   }
   // Fresh call: a hand left raised from a prior session in this room must
   // not silently re-raise on the new active presence (#1029).
@@ -1492,7 +1542,7 @@ export async function beginMucCall(
       normalizedRoomJid,
       attemptId,
       media.video,
-      expectedMixerJid,
+      mixer,
     );
     assertMucSetupStillPending(normalizedRoomJid, selfNick, attemptId);
 

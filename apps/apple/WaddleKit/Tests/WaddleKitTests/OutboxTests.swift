@@ -91,7 +91,7 @@ struct OutboxEncodingTests {
         #expect(FileOutboxStore.fileKey(for: bare("alice@waddle.test")) == "alice_40waddle.test")
         #expect(FileOutboxStore.fileKey(for: bare("a_b@x.test")) != FileOutboxStore.fileKey(for: bare("a@b_x.test")))
         let base = URL(fileURLWithPath: "/support", isDirectory: true)
-        #expect(FileOutboxStore.url(for: bare("alice@waddle.test"), in: base).path == "/support/Waddle/Outbox/alice_40waddle.test.json")
+        #expect(FileOutboxStore.legacyURL(for: bare("alice@waddle.test"), in: base).path == "/support/Waddle/Outbox/alice_40waddle.test.json")
     }
 }
 

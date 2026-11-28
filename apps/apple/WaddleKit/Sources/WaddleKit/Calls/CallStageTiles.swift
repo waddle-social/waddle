@@ -24,9 +24,10 @@ public enum CallStageTiles {
     ///
     /// - Parameter peer: the device the session was set up with, which is the identity it joins as.
     /// - Parameter speaking: the accounts shown as speaking.
+    /// - Parameter displayName: names any other device's account.
     public static func direct(
         live: [CallStageParticipant], own: JID, peer: JID, peerName: String, isSelfMuted: Bool = false,
-        speaking: Set<BareJID> = []
+        speaking: Set<BareJID> = [], displayName: (BareJID) -> String? = { _ in nil }
     ) -> [CallStageTile] {
         var people = live.isEmpty ? [CallStageParticipant(identity: own.description, isSelf: true, hasCamera: false)] : live
         if !people.contains(where: { !$0.isSelf && JID(parsing: $0.identity)?.bare == peer.bare }) {
@@ -34,7 +35,7 @@ public enum CallStageTiles {
         }
         return people.flatMap { person in
             let account = JID(parsing: person.identity)?.bare
-            let name = account == peer.bare ? peerName : name(of: person.identity)
+            let name = account == peer.bare ? peerName : name(of: person.identity, displayName)
             let camera = CallStageTile(
                 identity: person.identity, source: .camera, label: person.isSelf ? "You" : name,
                 isSelf: person.isSelf, isMuted: person.isSelf && isSelfMuted,
@@ -48,14 +49,16 @@ public enum CallStageTiles {
     /// roster row of its account; before media connects the roster stands in.
     ///
     /// - Parameter rows: `GroupCallRoster.rows`, which already says who is speaking.
+    /// - Parameter displayName: names a live device no row accounts for.
     public static func room(
-        live: [CallStageParticipant], own: JID, rows: [GroupCallRosterRow], isSelfMuted: Bool = false
+        live: [CallStageParticipant], own: JID, rows: [GroupCallRosterRow], isSelfMuted: Bool = false,
+        displayName: (BareJID) -> String? = { _ in nil }
     ) -> [CallStageTile] {
         guard !live.isEmpty else {
             return rows.map { row in
                 tile(
                     identity: row.isSelf ? own.description : row.jid?.description ?? row.nick,
-                    isSelf: row.isSelf, hasCamera: false, row: row, isSelfMuted: isSelfMuted
+                    isSelf: row.isSelf, hasCamera: false, row: row, isSelfMuted: isSelfMuted, displayName: displayName
                 )
             }
         }
@@ -64,18 +67,19 @@ public enum CallStageTiles {
             let row = account.flatMap { account in rows.first { $0.jid == account } }
             let camera = tile(
                 identity: person.identity, isSelf: person.isSelf, hasCamera: person.hasCamera, row: row,
-                isSelfMuted: isSelfMuted
+                isSelfMuted: isSelfMuted, displayName: displayName
             )
-            return [camera] + screen(of: person, name: row?.nick ?? name(of: person.identity))
+            return [camera] + screen(of: person, name: row?.name ?? name(of: person.identity, displayName))
         }
     }
 
     /// Our own microphone is the truth for our tile; the room hears of it a moment later.
     private static func tile(
-        identity: String, isSelf: Bool, hasCamera: Bool, row: GroupCallRosterRow?, isSelfMuted: Bool
+        identity: String, isSelf: Bool, hasCamera: Bool, row: GroupCallRosterRow?, isSelfMuted: Bool,
+        displayName: (BareJID) -> String?
     ) -> CallStageTile {
         CallStageTile(
-            identity: identity, source: .camera, label: isSelf ? "You" : row?.nick ?? name(of: identity),
+            identity: identity, source: .camera, label: isSelf ? "You" : row?.name ?? name(of: identity, displayName),
             isSelf: isSelf, isMuted: isSelf ? isSelfMuted : row?.isMuted ?? false,
             isHandRaised: row?.isHandRaised ?? false, isSpeaking: row?.isSpeaking ?? false, hasVideo: hasCamera
         )
@@ -91,8 +95,10 @@ public enum CallStageTiles {
         )]
     }
 
-    private static func name(of identity: String) -> String {
-        JID(parsing: identity)?.bare.localpart ?? identity
+    /// The device's account by display name, else localpart.
+    private static func name(of identity: String, _ displayName: (BareJID) -> String?) -> String {
+        guard let account = JID(parsing: identity)?.bare else { return identity }
+        return displayName(account) ?? account.localpart ?? identity
     }
 }
 

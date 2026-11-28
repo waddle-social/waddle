@@ -186,7 +186,7 @@ function mockSendMujiSessionInitiateWithAccept(
   join: LiveKitJoin,
   emitCall: ReturnType<typeof wireClientEvents>["emitCall"],
 ) {
-  return mock(async (_roomJid: string, sid: string, _video: boolean) => {
+  return mock(async (_roomJid: string, _mixerJid: string, sid: string, _video: boolean) => {
     // Empty IQ-result ack is the function's resolution; fire the
     // inbound session-accept on the next microtask so the await
     // chain in beginMucCall sees the resolver populated before the
@@ -1185,7 +1185,8 @@ describe("tearDownActiveCall", () => {
     const cancelledIds: string[] = [];
     const sender = {
       update_muji_presence: mock(async () => undefined),
-      send_muji_session_terminate: mock((_room: string, _sid: string, iqId: string) => {
+      room_call_service: async () => "calls.waddle.test",
+      send_muji_session_terminate: mock((_room: string, _mixerJid: string, _sid: string, iqId: string) => {
         terminateIds.push(iqId);
         return new Promise<void>(() => undefined); // mixer never replies
       }),
@@ -1220,6 +1221,7 @@ describe("tearDownActiveCall", () => {
     try {
       const sender = {
         update_muji_presence: mock(() => new Promise<void>(() => undefined)),
+        room_call_service: async () => "calls.waddle.test",
         send_muji_session_terminate: mock(async () => undefined),
       };
       const roomJid = "room@muc.waddle.test";
@@ -1370,6 +1372,7 @@ describe("leaveRetainedMucCallAction", () => {
       update_muji_presence: mock(async (...args) => {
         sent.push(["presence", ...args]);
       }),
+      room_call_service: async () => "calls.waddle.test",
       send_muji_session_terminate: mock(async (...args) => {
         sent.push(["terminate", ...args]);
       }),
@@ -1384,7 +1387,7 @@ describe("leaveRetainedMucCallAction", () => {
 
     expect(sent).toEqual([
       ["presence", "chan@muc.test", "alice", false, false, false, { handRaised: false, muted: false }],
-      ["terminate", "chan@muc.test", "muc-recovered-live", expect.any(String)],
+      ["terminate", "chan@muc.test", "calls.waddle.test", "muc-recovered-live", expect.any(String)],
     ]);
     expect($mucCallParticipants.get()).toEqual({});
     expect(readMucCallSession({
@@ -1410,6 +1413,7 @@ describe("leaveRetainedMucCallAction", () => {
     });
     const sender: RawIqSender = {
       update_muji_presence: mock(async () => undefined),
+      room_call_service: async () => "calls.waddle.test",
       send_muji_session_terminate: mock(async () => {
         throw new Error("simulated Muji terminate failure");
       }),
@@ -1433,6 +1437,7 @@ describe("leaveRetainedMucCallAction", () => {
     );
     expect(sender.send_muji_session_terminate).toHaveBeenCalledWith(
       "chan@muc.test",
+      "calls.waddle.test",
       "muc-retry-live",
       expect.any(String),
     );
@@ -2213,6 +2218,7 @@ describe("MUC group call", () => {
       selfFullJid,
     );
     const sender = {
+      room_call_service: async () => "calls.waddle.test",
       send_muji_session_initiate:
         mockSendMujiSessionInitiateWithAccept(expectedJoin, events.emitCall),
       update_muji_presence,
@@ -2240,6 +2246,7 @@ describe("MUC group call", () => {
     expect((state as { sid: string }).sid).not.toBe("chan@muc.test");
     expect(sender.send_muji_session_initiate).toHaveBeenCalledWith(
       "chan@muc.test",
+      "calls.waddle.test",
       expect.any(String),
       true, // audioVideo.video
     );
@@ -2266,7 +2273,7 @@ describe("MUC group call", () => {
       token: "real.jwt",
     };
     const update_muji_presence = mockUpdateMujiPresenceWithEcho(events.emitPresence);
-    const send_muji_session_initiate = mock(async (_roomJid: string, sid: string) => {
+    const send_muji_session_initiate = mock(async (_roomJid: string, _mixerJid: string, sid: string) => {
       queueMicrotask(() => {
         events.emitCall({
           kind: "session-accept",
@@ -2311,6 +2318,72 @@ describe("MUC group call", () => {
     });
   });
 
+  test("a room on another server calls through that server's mixer, not the account's", async () => {
+    const events = wireClientEvents();
+    const room = "chat@muc.waddle.social";
+    const remoteJoin: LiveKitJoin = {
+      url: "wss://livekit.waddle.social",
+      room,
+      identity: "alice@waddle.test/web",
+      token: "remote.jwt",
+    };
+    const update_muji_presence = mockUpdateMujiPresenceWithEcho(events.emitPresence);
+    const room_call_service = mock(async (_roomJid: string) => "calls.waddle.social");
+    const send_muji_session_initiate = mock(async (_roomJid: string, _mixerJid: string, sid: string) => {
+      queueMicrotask(() => {
+        // An accept from the account's own mixer is not this call's.
+        events.emitCall({ kind: "session-accept", from: "calls.waddle.test", sid, media: audioVideo, join: { ...remoteJoin, token: "home.jwt" } });
+        events.emitCall({ kind: "session-accept", from: "calls.waddle.social", sid, media: audioVideo, join: remoteJoin });
+      });
+    });
+    const send_muji_session_terminate = mock(async () => undefined);
+    const { beginMucCall, tearDownActiveCall } = await import("../src/lib/calls/call-store");
+
+    await beginMucCall(
+      { room_call_service, send_muji_session_initiate, send_muji_session_terminate, update_muji_presence },
+      room,
+      audioVideo,
+      "alice",
+    );
+
+    expect(room_call_service).toHaveBeenCalledWith(room);
+    expect(firstMockCallArg(send_muji_session_initiate, 1)).toBe("calls.waddle.social");
+    expect($callState.get()).toMatchObject({ phase: "active", peer: room, join: remoteJoin });
+
+    // Hanging up goes to the mixer the session was initiated with, even
+    // if discovery would now answer differently.
+    room_call_service.mockImplementation(async () => "calls.elsewhere.test");
+    await tearDownActiveCall({
+      send_muji_session_terminate,
+      update_muji_presence,
+    } as unknown as Parameters<typeof tearDownActiveCall>[0], "success");
+    expect(firstMockCallArg(send_muji_session_terminate, 1)).toBe("calls.waddle.social");
+  });
+
+  test("a room whose server offers no group calls starts none", async () => {
+    const update_muji_presence = mock(async () => undefined);
+    const send_muji_session_initiate = mock(async () => undefined);
+    const { beginMucCall } = await import("../src/lib/calls/call-store");
+
+    await expect(beginMucCall(
+      { room_call_service: async () => null, send_muji_session_initiate, update_muji_presence },
+      "chat@muc.waddle.social",
+      audioVideo,
+      "alice",
+    )).rejects.toThrow("does not offer group calls");
+    expect(update_muji_presence).not.toHaveBeenCalled();
+    expect(send_muji_session_initiate).not.toHaveBeenCalled();
+    expect($callState.get().phase).toBe("idle");
+  });
+
+  test("resolveRoomCallService treats a missing or failing lookup as no call service", async () => {
+    const { resolveRoomCallService } = await import("../src/lib/calls/call-store");
+    expect(await resolveRoomCallService(null, "chat@muc.waddle.social")).toBeNull();
+    expect(await resolveRoomCallService({}, "chat@muc.waddle.social")).toBeNull();
+    expect(await resolveRoomCallService({ room_call_service: async () => { throw new Error("offline"); } }, "x@muc.test")).toBeNull();
+    expect(await resolveRoomCallService({ room_call_service: async () => "calls.waddle.social" }, "x@muc.waddle.social")).toBe("calls.waddle.social");
+  });
+
   test("beginMucCall rejects a second start while preparing/accept events are pending", async () => {
     const events = wireClientEvents();
     const expectedJoin: LiveKitJoin = {
@@ -2345,7 +2418,7 @@ describe("MUC group call", () => {
         }
       },
     );
-    const send_muji_session_initiate = mock(async (_roomJid: string, sid: string) => {
+    const send_muji_session_initiate = mock(async (_roomJid: string, _mixerJid: string, sid: string) => {
       emitAccept = () => events.emitCall({
         kind: "session-accept",
         from: "calls.waddle.test",
@@ -2356,6 +2429,7 @@ describe("MUC group call", () => {
     });
     const { beginMucCall } = await import("../src/lib/calls/call-store");
     const sender = {
+      room_call_service: async () => "calls.waddle.test",
       send_muji_session_initiate,
       update_muji_presence,
     };
@@ -2418,7 +2492,7 @@ describe("MUC group call", () => {
       mockSendMujiSessionInitiateWithAccept(expectedJoin, events.emitCall);
     const { beginMucCall } = await import("../src/lib/calls/call-store");
     const pending = beginMucCall(
-      { send_muji_session_initiate, update_muji_presence },
+      { room_call_service: async () => "calls.waddle.test", send_muji_session_initiate, update_muji_presence },
       "chan@muc.test",
       audioVideo,
       "alice",
@@ -2490,7 +2564,7 @@ describe("MUC group call", () => {
         }
       },
     );
-    const send_muji_session_initiate = mock(async (_roomJid: string, sid: string) => {
+    const send_muji_session_initiate = mock(async (_roomJid: string, _mixerJid: string, sid: string) => {
       emitAccept = () => events.emitCall({
         kind: "session-accept",
         from: "calls.waddle.test",
@@ -2500,6 +2574,7 @@ describe("MUC group call", () => {
       });
     });
     const sender = {
+      room_call_service: async () => "calls.waddle.test",
       send_muji_session_initiate,
       update_muji_presence,
     };
@@ -2583,6 +2658,7 @@ describe("MUC group call", () => {
     };
     client.xmpp = {
       update_muji_presence,
+      room_call_service: async () => "calls.waddle.test",
       send_muji_session_terminate,
       disconnect,
     };
@@ -2621,6 +2697,7 @@ describe("MUC group call", () => {
     };
     Object.assign(client.xmpp, {
       update_muji_presence,
+      room_call_service: async () => "calls.waddle.test",
       send_muji_session_initiate,
       send_muji_session_terminate,
       disconnect,
@@ -2641,10 +2718,11 @@ describe("MUC group call", () => {
 
     await expect(pending).rejects.toThrow("cancelled");
     expect(disconnect).toHaveBeenCalledTimes(1);
-    const attemptSid = firstMockCallArg(send_muji_session_initiate, 1);
+    const attemptSid = firstMockCallArg(send_muji_session_initiate, 2);
     expect(attemptSid).not.toBe("chan@muc.test");
     expect(send_muji_session_terminate).toHaveBeenCalledWith(
       "chan@muc.test",
+      "calls.waddle.test",
       attemptSid,
       expect.any(String),
     );
@@ -2674,6 +2752,7 @@ describe("MUC group call", () => {
     };
     Object.assign(client.xmpp, {
       update_muji_presence,
+      room_call_service: async () => "calls.waddle.test",
       send_muji_session_initiate,
       send_muji_session_terminate,
     });
@@ -2713,13 +2792,15 @@ describe("MUC group call", () => {
     };
     let staleSid = "";
     const firstSender = {
-      send_muji_session_initiate: mock(async (_roomJid: string, sid: string) => {
+      room_call_service: async () => "calls.waddle.test",
+      send_muji_session_initiate: mock(async (_roomJid: string, _mixerJid: string, sid: string) => {
         staleSid = sid;
       }),
       update_muji_presence: mockUpdateMujiPresenceWithEcho(firstEvents.emitPresence),
     };
     const secondSender = {
-      send_muji_session_initiate: mock(async (_roomJid: string, sid: string) => {
+      room_call_service: async () => "calls.waddle.test",
+      send_muji_session_initiate: mock(async (_roomJid: string, _mixerJid: string, sid: string) => {
         queueMicrotask(() => {
           secondEvents.emitCall({
             kind: "session-accept",
@@ -2785,6 +2866,7 @@ describe("MUC group call", () => {
     const { beginMucCall } = await import("../src/lib/calls/call-store");
     await beginMucCall(
       {
+        room_call_service: async () => "calls.waddle.test",
         send_muji_session_initiate,
         update_muji_presence,
       } as unknown as Parameters<typeof beginMucCall>[0],
@@ -2870,6 +2952,7 @@ describe("MUC group call", () => {
     });
     await tearDownActiveCall(
       {
+        room_call_service: async () => "calls.waddle.test",
         send_muji_session_terminate,
         update_muji_presence,
       } as unknown as Parameters<typeof tearDownActiveCall>[0],
@@ -2878,6 +2961,7 @@ describe("MUC group call", () => {
     expect(send_muji_session_terminate).toHaveBeenCalledTimes(1);
     expect(send_muji_session_terminate).toHaveBeenCalledWith(
       "chan@muc.test",
+      "calls.waddle.test",
       "muc-attempt",
       expect.any(String),
     );
@@ -2922,6 +3006,7 @@ describe("MUC group call", () => {
     await tearDownActiveCall(
       {
         update_muji_presence,
+        room_call_service: async () => "calls.waddle.test",
         send_muji_session_terminate,
       } as unknown as Parameters<typeof tearDownActiveCall>[0],
       "success",
@@ -2967,6 +3052,7 @@ describe("MUC group call", () => {
     const { beginMucCall } = await import("../src/lib/calls/call-store");
     await expect(beginMucCall(
       {
+        room_call_service: async () => "calls.waddle.test",
         send_muji_session_initiate,
         send_muji_session_terminate,
         update_muji_presence,
@@ -2988,9 +3074,10 @@ describe("MUC group call", () => {
     const leave_room = mock(async () => undefined);
     const operationOrder: string[] = [];
     const xmpp = {
-      send_muji_session_terminate: mock(async (roomJid: string, sid: string) => {
+      room_call_service: async () => "calls.waddle.test",
+      send_muji_session_terminate: mock(async (roomJid: string, mixerJid: string, sid: string) => {
         operationOrder.push(`terminate:${roomJid}:${sid}`);
-        await send_muji_session_terminate(roomJid, sid);
+        await send_muji_session_terminate(roomJid, mixerJid, sid);
       }),
       update_muji_presence: mock(async (
         roomJid: string,
@@ -3089,13 +3176,15 @@ describe("MUC group call", () => {
     const leave_room = mock(async () => undefined);
     const operationOrder: string[] = [];
     const xmpp = {
-      send_muji_session_initiate: mock(async (roomJid: string, _sid: string, video: boolean) => {
+      room_call_service: async () => "calls.waddle.test",
+      send_muji_session_initiate: mock(async (roomJid: string, mixerJid: string, _sid: string, video: boolean) => {
         operationOrder.push(`initiate:${roomJid}:${video}`);
-        await send_muji_session_initiate(roomJid, _sid, video);
+        await send_muji_session_initiate(roomJid, mixerJid, _sid, video);
       }),
-      send_muji_session_terminate: mock(async (roomJid: string, sid: string) => {
+      room_call_service: async () => "calls.waddle.test",
+      send_muji_session_terminate: mock(async (roomJid: string, mixerJid: string, sid: string) => {
         operationOrder.push(`terminate:${roomJid}:${sid}`);
-        await send_muji_session_terminate(roomJid, sid);
+        await send_muji_session_terminate(roomJid, mixerJid, sid);
       }),
       update_muji_presence: mock(async (
         roomJid: string,
@@ -3128,7 +3217,7 @@ describe("MUC group call", () => {
     await flushCallSideEffects();
     expect($callState.get().phase).toBe("muc-pending");
     expect(send_muji_session_initiate).toHaveBeenCalledTimes(1);
-    const attemptSid = firstMockCallArg(send_muji_session_initiate, 1);
+    const attemptSid = firstMockCallArg(send_muji_session_initiate, 2);
     expect(attemptSid).not.toBe("old@muc.test");
     client.joinedMucs.set("new@muc.test", Promise.resolve());
 
@@ -3163,9 +3252,10 @@ describe("MUC group call", () => {
     const leave_room = mock(async () => undefined);
     const operationOrder: string[] = [];
     const xmpp = {
-      send_muji_session_initiate: mock(async (roomJid: string, _sid: string, video: boolean) => {
+      room_call_service: async () => "calls.waddle.test",
+      send_muji_session_initiate: mock(async (roomJid: string, mixerJid: string, _sid: string, video: boolean) => {
         operationOrder.push(`initiate:${roomJid}:${video}`);
-        await send_muji_session_initiate(roomJid, _sid, video);
+        await send_muji_session_initiate(roomJid, mixerJid, _sid, video);
       }),
       update_muji_presence: mock(async (
         roomJid: string,
@@ -3210,7 +3300,7 @@ describe("MUC group call", () => {
     await flushCallSideEffects();
 
     expect(send_muji_session_initiate).toHaveBeenCalledTimes(1);
-    const attemptSid = firstMockCallArg(send_muji_session_initiate, 1);
+    const attemptSid = firstMockCallArg(send_muji_session_initiate, 2);
     events.emitCall({
       kind: "session-accept",
       from: "calls.waddle.test",

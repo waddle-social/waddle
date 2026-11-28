@@ -197,7 +197,6 @@ class SurfacesScreenshotTest {
                 vcard = VcardSectionState(
                     loading = false,
                     loaded = true,
-                    fullName = "David Flanagan",
                     nickname = "rawkode",
                     pronouns = "he/him",
                     url = "https://rawkode.academy",

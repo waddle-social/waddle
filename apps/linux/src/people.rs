@@ -270,6 +270,7 @@ mod tests {
             hand_raised: false,
             muted: false,
             muji: None,
+            display_name: None,
         }
     }
 

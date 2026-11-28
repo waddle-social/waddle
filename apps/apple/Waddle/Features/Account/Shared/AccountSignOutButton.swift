@@ -19,7 +19,7 @@ struct AccountSignOutButton: View {
             Button("Log out", role: .destructive, action: signOut)
             Button("Cancel", role: .cancel) {}
         } message: {
-            Text("You will stop receiving messages on this device until you sign in again.")
+            Text("You will stop receiving messages for this account on this device until you sign in again.")
         }
     }
 

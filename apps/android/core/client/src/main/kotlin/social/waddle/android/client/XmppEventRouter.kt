@@ -14,10 +14,12 @@ import social.waddle.android.client.session.ResumePersistence
 import social.waddle.android.client.store.InboxKind
 import social.waddle.android.client.store.SessionStores
 import social.waddle.android.client.store.isDirectChat
+import social.waddle.android.client.store.isRoomPresence
 import social.waddle.android.client.store.isTimelineMutation
 import social.waddle.client.ffi.WaddleArchivedMessage
 import social.waddle.client.ffi.WaddleInboxEntry
 import social.waddle.client.ffi.WaddleMessage
+import social.waddle.client.ffi.WaddlePresence
 import social.waddle.client.ffi.WaddleStatusPreference
 
 /**
@@ -73,6 +75,7 @@ internal class XmppEventRouter(
             }
             is XmppEvent.InboxPush -> routeInboxEntry(event.entry)
             is XmppEvent.Presence -> {
+                recordPresenceName(event.presence)
                 stores.presenceStore.onPresence(event.presence)
                 stores.occupantJidStore.onPresence(event.presence)
                 // XEP-0272 Muji bookkeeping rides the same serialized
@@ -121,6 +124,7 @@ internal class XmppEventRouter(
         val hasContent = message.body != null
         if (!isMutation && hasContent) persistDmRecency(message)
         val authorJid = liveAuthorJidOf(message)
+        recordSenderName(message, authorJid)
         val newlyInserted = stores.timelineStore.onLiveMessage(message, authorJid)
         if (!isMutation && hasContent) {
             stores.dmStore.onChatMessage(activeSession.ownBareJid, message)
@@ -154,6 +158,36 @@ internal class XmppEventRouter(
         val nick = resourcepart(from) ?: return null
         return stores.occupantJidStore.jidFor(bareJid(from), nick)
     }
+
+    /**
+     * The sender's XEP-0172 display name, keyed by real bare JID (shared
+     * client `DisplayNameDirectory::observe_message` parity): a room
+     * message counts only with the author JID the occupant's presence
+     * disclosed ([authorJid]); other messages name their sender's bare
+     * JID, unless they come from a room occupant.
+     */
+    private fun recordSenderName(message: WaddleMessage, authorJid: String?) {
+        val name = message.senderDisplayName ?: return
+        val from = message.from ?: return
+        val fromRoom = message.isMuc || message.messageType == "groupchat" || isRoomJid(from)
+        stores.displayNameStore.record(if (fromRoom) authorJid else bareJid(from), name)
+    }
+
+    /**
+     * Room presence names the occupant's real JID (`muc#user` item), never
+     * the occupant address; a room that hides it teaches nothing. Contact
+     * presence names its sender's bare JID.
+     */
+    private fun recordPresenceName(presence: WaddlePresence) {
+        val name = presence.displayName ?: return
+        if (presence.presenceType == "error") return
+        val from = presence.from ?: return
+        val account = if (isRoomPresence(presence)) presence.mucJid else bareJid(from)
+        stores.displayNameStore.record(account, name)
+    }
+
+    private fun isRoomJid(jid: String): Boolean =
+        stores.presenceStore.occupants.value.containsKey(normalizedBareJid(jid))
 
     /** Unread + resume-cursor bookkeeping for a content-bearing message. */
     private fun recordActivity(
@@ -237,6 +271,7 @@ internal class XmppEventRouter(
      */
     fun ingestArchivedPage(messages: List<WaddleArchivedMessage>) {
         stores.timelineStore.onArchivedPage(messages)
+        recordArchivedNames(messages)
         for (message in messages) {
             // Same "not shown" rule as live `muc#user` traffic (see routeMessage).
             if (message.mucUser || message.body == null) continue
@@ -257,12 +292,28 @@ internal class XmppEventRouter(
     }
 
     /**
+     * Archived stamps (`observe_archived` parity): a room message names
+     * the archived `muc#user` author JID, anything else its sender.
+     */
+    private fun recordArchivedNames(messages: List<WaddleArchivedMessage>) {
+        stores.displayNameStore.recordAll(
+            messages.mapNotNull { message ->
+                val name = message.senderDisplayName ?: return@mapNotNull null
+                val from = message.from ?: return@mapNotNull null
+                val fromRoom = message.messageType == "groupchat" || isRoomJid(from)
+                (if (fromRoom) message.authorRealJid else bareJid(from)) to name
+            },
+        )
+    }
+
+    /**
      * XEP-0085 bookkeeping from the fan-out: a `composing` state adds
      * the sender to the conversation's typing set, anything else — a
-     * different state or a real message — removes them. Sender display
-     * name: the occupant nick in a MUC, the peer's LOCALPART in 1:1 —
-     * DM states arrive from the peer's full JID, whose resource is a
-     * device identifier, never a name.
+     * different state or a real message — removes them. The sender KEY
+     * is the occupant nick in a MUC, the peer's LOCALPART in 1:1 — DM
+     * states arrive from the peer's full JID, whose resource is a device
+     * identifier, never a name. Keys are not labels: the typing indicator
+     * resolves each to its real JID and shows that display name.
      */
     private fun trackChatState(key: ConversationKey, message: WaddleMessage) {
         val from = message.from ?: return

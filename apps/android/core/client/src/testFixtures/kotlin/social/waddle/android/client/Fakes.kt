@@ -11,6 +11,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import social.waddle.android.client.auth.WaddleSessionInfo
+import social.waddle.client.ffi.WaddleAccountServices
 import social.waddle.client.ffi.WaddleActivity
 import social.waddle.client.ffi.WaddleAdhocAction
 import social.waddle.client.ffi.WaddleAdhocStatus
@@ -272,9 +273,14 @@ sealed interface RecordedCallVerb {
         val initiatorFullJid: String,
         val sid: String,
         val video: Boolean,
+        val mixerJid: String = FAKE_CALL_SERVICE,
     ) : RecordedCallVerb
 
-    data class MujiSessionTerminate(val roomJid: String, val sid: String) : RecordedCallVerb
+    data class MujiSessionTerminate(
+        val roomJid: String,
+        val sid: String,
+        val mixerJid: String = FAKE_CALL_SERVICE,
+    ) : RecordedCallVerb
 
     data class UpdateMujiPresence(
         val roomJid: String,
@@ -288,23 +294,12 @@ sealed interface RecordedCallVerb {
 }
 
 /**
- * One recorded profile-publishing wire verb (XEP-0292/0084/0107/0108/
- * 0118), in send order, mirroring [RecordedCallVerb] for the call
+ * One recorded profile-publishing wire verb (XEP-0292/0107/0108/0118),
+ * in send order, mirroring [RecordedCallVerb] for the call
  * family.
  */
 sealed interface RecordedProfileVerb {
     data class PublishVcard4(val vcard: WaddleVCard4) : RecordedProfileVerb
-
-    /** Bytes are recorded by count (array equality is referential);
-     *  the raw payload lands in `FakeWaddleClient.publishedAvatarBytes`. */
-    data class PublishAvatar(
-        val byteCount: Int,
-        val mimeType: String,
-        val width: UInt,
-        val height: UInt,
-    ) : RecordedProfileVerb
-
-    data object DisableAvatar : RecordedProfileVerb
 
     data class PublishMood(val kind: String, val text: String?) : RecordedProfileVerb
 
@@ -797,6 +792,18 @@ abstract class FakeRoomAndAdminClient : WaddleClientInterface {
 
     override suspend fun supportsMdsPublishOptions(): Boolean = mdsPublishOptionsSupported
 
+    /** `urn:waddle:s2s:0` on the account domain; recorded probes in [remoteRoomsProbes]. */
+    @Volatile
+    var remoteRoomsSupported = false
+
+    @Volatile
+    var remoteRoomsProbes = 0
+
+    override suspend fun supportsRemoteRooms(): Boolean {
+        remoteRoomsProbes += 1
+        return remoteRoomsSupported
+    }
+
     /** XEP-0430 fake verb state: canned page, recorded calls, knobs. */
     val inbox = FakeInboxState()
 
@@ -891,7 +898,36 @@ abstract class FakeRoomAndAdminClient : WaddleClientInterface {
  * the test thread while the session manager mutates them on its own
  * dispatcher. Cohesive verb families live in sliced-out fakes.
  */
+/** The call mixer the fake reports for every room unless a test says otherwise. */
+const val FAKE_CALL_SERVICE = "calls.waddle.test"
+
 class FakeWaddleClient : FakeRoomAndAdminClient() {
+    /** What `accountServices()` answers; `null` makes it throw (lookup failed). */
+    @Volatile
+    var accountServicesResult: WaddleAccountServices? = WaddleAccountServices(
+        muc = "muc.waddle.test",
+        spaces = "spaces.waddle.test",
+        push = "push.waddle.test",
+        community = "community.waddle.test",
+        calls = FAKE_CALL_SERVICE,
+    )
+    val accountServicesLookups = java.util.concurrent.atomic.AtomicInteger()
+
+    /** The room's call service the fake reports (`null`: the room's host advertises none). */
+    @Volatile
+    var roomCallServiceFor: (String) -> String? = { FAKE_CALL_SERVICE }
+    val roomCallServiceLookups = ConcurrentLinkedDeque<String>()
+
+    override suspend fun accountServices(): WaddleAccountServices {
+        accountServicesLookups.incrementAndGet()
+        return accountServicesResult ?: throw social.waddle.client.ffi.WaddleException.NotConnected()
+    }
+
+    override suspend fun roomCallService(roomJid: String): String? {
+        roomCallServiceLookups += roomJid
+        return roomCallServiceFor(roomJid)
+    }
+
     /** Android sends no call lifecycle report; the verb only exists in the shared bindings. */
     override suspend fun reportCallLifecycle(report: WaddleCallLifecycleReport): WaddleCallLifecycleReportOutcome =
         WaddleCallLifecycleReportOutcome.UNSUPPORTED
@@ -928,6 +964,11 @@ class FakeWaddleClient : FakeRoomAndAdminClient() {
     override suspend fun eventPlanningItems(roomJid: String): List<WaddlePlanningItem> = emptyList()
     override suspend fun eventPlanningPublish(roomJid: String, item: WaddlePlanningItem): WaddlePlanningItem = item
     override suspend fun eventPlanningRetract(roomJid: String, id: String) = Unit
+
+    /** Names [displayName] serves, by bare JID (the shared client's learned directory). */
+    val learnedDisplayNames = java.util.concurrent.ConcurrentHashMap<String, String>()
+
+    override fun displayName(jid: String): String? = learnedDisplayNames[jid]
 
     @Volatile
     var connectCalls = 0
@@ -1181,17 +1222,18 @@ class FakeWaddleClient : FakeRoomAndAdminClient() {
 
     override suspend fun sendMujiSessionInitiate(
         roomJid: String,
+        mixerJid: String,
         initiatorFullJid: String,
         sid: String,
         video: Boolean,
     ) {
-        callVerbs += RecordedCallVerb.MujiSessionInitiate(roomJid, initiatorFullJid, sid, video)
+        callVerbs += RecordedCallVerb.MujiSessionInitiate(roomJid, initiatorFullJid, sid, video, mixerJid)
         mujiSessionInitiateFailure?.let { throw it }
     }
 
-    override suspend fun sendMujiSessionTerminate(roomJid: String, sid: String) {
+    override suspend fun sendMujiSessionTerminate(roomJid: String, mixerJid: String, sid: String) {
         mujiSessionTerminateDelaysMillis.pollFirst()?.let { if (it > 0) delay(it) }
-        callVerbs += RecordedCallVerb.MujiSessionTerminate(roomJid, sid)
+        callVerbs += RecordedCallVerb.MujiSessionTerminate(roomJid, sid, mixerJid)
         mujiSessionTerminateFailure?.let { throw it }
     }
 
@@ -1282,7 +1324,12 @@ class FakeWaddleClient : FakeRoomAndAdminClient() {
     /** When set, [joinRoom] suspends until it completes (single-flight tests). */
     var joinRoomStall: CompletableDeferred<Unit>? = null
 
-    override suspend fun leaveRoom(roomJid: String, nick: String) = unused()
+    /** Recorded (roomJid, nick) leaves. */
+    val leaveRoomCalls = CopyOnWriteArrayList<Pair<String, String>>()
+
+    override suspend fun leaveRoom(roomJid: String, nick: String) {
+        leaveRoomCalls += roomJid to nick
+    }
 
     /** Every recorded profile-publishing wire verb, in send order. */
     val profileVerbs = CopyOnWriteArrayList<RecordedProfileVerb>()
@@ -1325,10 +1372,6 @@ class FakeWaddleClient : FakeRoomAndAdminClient() {
 
     /** Recorded (jid, knownIds) avatar fetches. */
     val requestAvatarCalls = CopyOnWriteArrayList<Pair<String, List<String>>>()
-
-    /** Raw payload of the most recent [publishAvatar] call. */
-    @Volatile
-    var publishedAvatarBytes: ByteArray? = null
 
     /** Thrown by [requestAvatar]: the FFI's failed-lookup signal (not "no avatar"). */
     @Volatile
@@ -1390,23 +1433,12 @@ class FakeWaddleClient : FakeRoomAndAdminClient() {
         profileVerbFailure?.let { throw it }
     }
 
-    /** Item id [publishAvatar] reports; `null` = the core's id for the bytes (FFI parity). */
-    @Volatile
-    var publishedAvatarId: String? = null
+    // The avatar is provider-owned: the app never publishes or disables it.
+    override suspend fun publishAvatar(data: ByteArray, mimeType: String, width: UInt, height: UInt): String =
+        throw UnsupportedOperationException("the app must not publish avatars")
 
-    override suspend fun publishAvatar(data: ByteArray, mimeType: String, width: UInt, height: UInt): String {
-        profileVerbStall()
-        publishedAvatarBytes = data
-        profileVerbs += RecordedProfileVerb.PublishAvatar(data.size, mimeType, width, height)
-        profileVerbFailure?.let { throw it }
-        return publishedAvatarId ?: avatarItemId(data)
-    }
-
-    override suspend fun disableAvatar() {
-        profileVerbStall()
-        profileVerbs += RecordedProfileVerb.DisableAvatar
-        profileVerbFailure?.let { throw it }
-    }
+    override suspend fun disableAvatar(): Unit =
+        throw UnsupportedOperationException("the app must not disable avatars")
 
     override suspend fun publishMood(kind: String, text: String?) {
         profileVerbStall()
@@ -1546,12 +1578,28 @@ class FakeWaddleClient : FakeRoomAndAdminClient() {
         richPayloadOptIn: Boolean,
     ): WaddleSetDmNotificationModeOutcome = notify.setDmMode(dmJid, mode, richPayloadOptIn)
 
-    /** Android has no leave-a-room flow yet; nothing calls this. */
+    /** Recorded (roomJid, membership) bookmark writes; set [roomMembershipOutcome] to refuse. */
+    val roomMembershipCalls = CopyOnWriteArrayList<Pair<String, WaddleRoomMembership>>()
+
+    @Volatile
+    var roomMembershipOutcome: WaddleSetRoomMembershipOutcome? = null
+
     override suspend fun setRoomMembership(
         roomJid: String,
         membership: WaddleRoomMembership,
         name: String?,
-    ): WaddleSetRoomMembershipOutcome = WaddleSetRoomMembershipOutcome.Error
+    ): WaddleSetRoomMembershipOutcome {
+        roomMembershipCalls += roomJid to membership
+        return roomMembershipOutcome ?: WaddleSetRoomMembershipOutcome.Ok(
+            WaddleBookmarkItem(
+                jid = roomJid,
+                name = name,
+                autojoin = membership is WaddleRoomMembership.Joined,
+                notifyMode = (membership as? WaddleRoomMembership.Joined)?.notifyMode ?: WaddleNotifyMode.NEVER,
+                richPayloadOptIn = false,
+            ),
+        )
+    }
 
     /** Extension-command verbs, sliced out into [FakeExtensionCommandVerbs]. */
     val extensionCommands = FakeExtensionCommandVerbs()

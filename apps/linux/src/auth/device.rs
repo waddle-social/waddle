@@ -16,6 +16,7 @@ use jid::BareJid;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 use url::Url;
+use waddle_xmpp_client_ffi::{WaddleHomeServerInputError, WaddleHomeServerLookup};
 
 /// The server a user signs in to: an absolute https URL, or http for a
 /// loopback development server.
@@ -23,9 +24,28 @@ use url::Url;
 pub struct ServerUrl(Url);
 
 impl ServerUrl {
-    /// Parse what the user typed. A bare host (`xmpp.waddle.social`) means
-    /// https. Paths, queries and fragments are dropped: the API lives at the
-    /// origin.
+    /// Resolve what the user typed: a domain (`rawkode.chat`), an address
+    /// (`alice@rawkode.chat`) or a server URL. The rules are the shared Rust
+    /// client's XEP-0156 lookup, the same every Waddle app uses: the domain's
+    /// host-meta names the server's WebSocket endpoint, whose origin serves
+    /// the API, and without host-meta the domain itself is the server.
+    pub async fn discover(http: &reqwest::Client, input: &str) -> Result<Self, DeviceAuthError> {
+        let lookup =
+            WaddleHomeServerLookup::new(input.to_owned()).map_err(|error| match error {
+                WaddleHomeServerInputError::InsecureScheme => DeviceAuthError::InsecureServerUrl,
+                WaddleHomeServerInputError::Empty | WaddleHomeServerInputError::Invalid => {
+                    DeviceAuthError::InvalidServerUrl
+                }
+            })?;
+        let (json, xrd) = tokio::join!(
+            host_meta(http, lookup.host_meta_json_url()),
+            host_meta(http, lookup.host_meta_xrd_url()),
+        );
+        Self::parse(&lookup.resolve(json, xrd).origin)
+    }
+
+    /// Parse a stored or discovered server origin. A bare host means https.
+    /// Paths, queries and fragments are dropped: the API lives at the origin.
     pub fn parse(input: &str) -> Result<Self, DeviceAuthError> {
         let trimmed = input.trim();
         if trimmed.is_empty() {
@@ -147,7 +167,7 @@ pub enum PollOutcome {
 
 #[derive(Debug, Error)]
 pub enum DeviceAuthError {
-    #[error("enter the address of a Waddle server")]
+    #[error("enter a domain (example.com), an address (you@example.com) or a server URL")]
     InvalidServerUrl,
     #[error("the server address must use https")]
     InsecureServerUrl,
@@ -351,9 +371,81 @@ async fn decode<T: serde::de::DeserializeOwned>(
     }
 }
 
+/// The body of a successful host-meta GET, or `None` for any failure.
+async fn host_meta(http: &reqwest::Client, url: String) -> Option<String> {
+    let response = http.get(url).timeout(HOST_META_TIMEOUT).send().await.ok()?;
+    if !response.status().is_success() {
+        return None;
+    }
+    response.text().await.ok()
+}
+
+const HOST_META_TIMEOUT: Duration = Duration::from_secs(10);
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Answers each request on a loopback port with one canned response per
+    /// path, so discovery runs against real HTTP.
+    fn serve(routes: Vec<(&'static str, &'static str)>) -> std::net::SocketAddr {
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+        let address = listener.local_addr().expect("address");
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let Ok(mut stream) = stream else { return };
+                let mut request = [0u8; 2048];
+                let read = stream.read(&mut request).unwrap_or(0);
+                let request = String::from_utf8_lossy(&request[..read]);
+                let path = request.split_whitespace().nth(1).unwrap_or("");
+                let response = match routes.iter().find(|(route, _)| *route == path) {
+                    Some((_, body)) => format!(
+                        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                        body.len()
+                    ),
+                    None => {
+                        "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                            .to_owned()
+                    }
+                };
+                let _ = stream.write_all(response.as_bytes());
+            }
+        });
+        address
+    }
+
+    #[tokio::test]
+    async fn discovery_follows_the_domains_host_meta() {
+        crate::install_crypto_provider();
+        let address = serve(vec![(
+            "/.well-known/host-meta.json",
+            r#"{"links":[{"rel":"urn:xmpp:alt-connections:websocket","href":"wss://waddle.rawkode.chat/ws"}]}"#,
+        )]);
+        let server = ServerUrl::discover(&reqwest::Client::new(), &format!("http://{address}"))
+            .await
+            .expect("discovered");
+        assert_eq!(server.to_string(), "https://waddle.rawkode.chat");
+    }
+
+    #[tokio::test]
+    async fn discovery_falls_back_to_the_domain_and_rejects_bad_input() {
+        crate::install_crypto_provider();
+        let address = serve(Vec::new());
+        let http = reqwest::Client::new();
+        let server = ServerUrl::discover(&http, &format!("http://{address}/path"))
+            .await
+            .expect("fallback");
+        assert_eq!(server.to_string(), format!("http://{address}"));
+        assert!(matches!(
+            ServerUrl::discover(&http, "http://waddle.example").await,
+            Err(DeviceAuthError::InsecureServerUrl)
+        ));
+        assert!(matches!(
+            ServerUrl::discover(&http, "alice@").await,
+            Err(DeviceAuthError::InvalidServerUrl)
+        ));
+    }
 
     #[test]
     fn server_url_defaults_to_https_and_keeps_only_the_origin() {

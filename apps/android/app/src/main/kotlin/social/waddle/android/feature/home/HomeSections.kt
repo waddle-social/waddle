@@ -357,7 +357,7 @@ fun LiveHuddleCard(
             )
         }
         Spacer(Modifier.size(Waddle.space.xs))
-        RoomTitle(name = room.name, forum = room.forum)
+        RoomTitle(name = room.name, forum = room.forum, server = room.server)
         Spacer(Modifier.size(Waddle.space.sm))
         Row(
             verticalAlignment = Alignment.CenterVertically,
@@ -418,7 +418,7 @@ fun BusyRoomCard(room: RoomActivity, now: ZonedDateTime, onOpen: () -> Unit, mod
             color = if (room.mentions > 0) colors.liveText else colors.fgMuted,
         )
         Spacer(Modifier.size(Waddle.space.xs))
-        RoomTitle(name = room.name, forum = room.forum)
+        RoomTitle(name = room.name, forum = room.forum, server = room.server)
         roomBodyOf(room)?.let { body ->
             Spacer(Modifier.size(Waddle.space.xxs))
             Text(

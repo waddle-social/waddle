@@ -2,6 +2,7 @@ package social.waddle.android.feature.conversation
 
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import social.waddle.android.client.DisplayNames
 import social.waddle.android.client.MarkupRef
 import social.waddle.android.client.MentionRef
 import social.waddle.android.client.MessageSendExtras
@@ -21,6 +22,8 @@ class ComposerController(
      * (XEP-0201) and reply extras fall back to it.
      */
     private val screenThreadId: String?,
+    /** The session's display names, read when a reply starts ("Replying to …"). */
+    private val displayNames: () -> DisplayNames = { DisplayNames.EMPTY },
 ) {
     private val _mode = MutableStateFlow<ComposerMode>(ComposerMode.Normal)
 
@@ -35,7 +38,7 @@ class ComposerController(
         _mode.value = ComposerMode.Replying(
             targetId = target,
             authorJid = author,
-            authorName = authorNameOf(item, isGroupchat) ?: author,
+            authorName = authorNameOf(item, displayNames(), isGroupchat) ?: author,
             previewBody = item.body,
             // DM replies root an implicit thread at the parent when none
             // exists (web chat-send parity: every DM reply carries a

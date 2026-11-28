@@ -15,7 +15,6 @@ public struct DirectConversation: Hashable, Sendable, Identifiable {
     }
 
     public var conversation: ConversationID { .direct(peer) }
-    public var displayName: String { peer.localpart ?? peer.domain }
 }
 
 /// Spaces, channels, group DMs, the DM list and per-conversation notify
@@ -39,8 +38,12 @@ public final class DirectoryStore {
     public private(set) var knowsLeftRooms = false
 
     @ObservationIgnored private var roomJIDs: Set<BareJID> = []
+    /// Names the peer of a 1:1.
+    @ObservationIgnored public let names: DisplayNameStore
 
-    public init() {}
+    public init(names: DisplayNameStore = DisplayNameStore()) {
+        self.names = names
+    }
 
     public func isRoom(_ jid: BareJID) -> Bool {
         roomJIDs.contains(jid)
@@ -65,7 +68,7 @@ public final class DirectoryStore {
         case .room:
             return channel(for: conversation.jid)?.name ?? conversation.jid.localpart ?? conversation.jid.description
         case .direct:
-            return conversation.jid.localpart ?? conversation.jid.domain
+            return names.name(of: conversation.jid)
         }
     }
 

@@ -21,6 +21,12 @@ export class WaddleClient {
     free(): void;
     [Symbol.dispose](): void;
     /**
+     * The services the account's own domain lists in XEP-0030
+     * `disco#items`, classified by their `disco#info`; discovered once per
+     * session. Resolves `{ muc, spaces, push?, community?, calls? }`.
+     */
+    account_services(): Promise<any>;
+    /**
      * Fetch a channel's persistent affiliations, optionally filtered by tier.
      *
      * `args` has the shape of `waddle_xmpp_client::admin_commands::AdminChannelsAffiliationsArgs`.
@@ -172,6 +178,14 @@ export class WaddleClient {
      * `null` when none is advertised.
      */
     discover_upload_service(): Promise<any>;
+    /**
+     * The display name learned for the bare JID `jid` (XEP-0172 `<nick/>` on
+     * messages, room presence and history, directory search results,
+     * fetched vCards), or `undefined` when the account was never seen named
+     * or `jid` is not a bare JID: show the localpart instead. Display only;
+     * identify people by JID.
+     */
+    display_name(jid: string): string | undefined;
     /**
      * XEP-0357 §5 `<enable/>` IQ. No provider credentials — those
      * flow through `register_push_device` (XEP-0050) against the
@@ -536,6 +550,15 @@ export class WaddleClient {
      */
     retract_tune(): Promise<any>;
     /**
+     * The group-call mixer for `room_jid`, or `null` when the room's own
+     * deployment advertises none (the call UI is hidden then). A room on
+     * the account's MUC service uses the account's mixer; a room on
+     * another server uses the `conference/audio-video` Muji mixer listed
+     * by the domain that lists the room's MUC service. Cached per room
+     * service for the session.
+     */
+    room_call_service(room_jid: string): Promise<any>;
+    /**
      * Search the personal archive for messages exchanged with a peer, resolving to a
      * `WaddleMamPage`.
      */
@@ -660,7 +683,7 @@ export class WaddleClient {
      * at the wasm boundary so a typo can't ship a malformed
      * condition over the wire.
      * Send a XEP-0272 Muji-bearing Jingle `session-initiate` IQ to
-     * the SFU mixer (`calls.<server-domain>`) to join the room's
+     * `mixer_jid`, the room's SFU mixer from [`WaddleClient::room_call_service`], to join the room's
      * group call, and return the issued LiveKit credentials as a
      * typed `{ url, room, identity, token }` object.
      *
@@ -691,10 +714,10 @@ export class WaddleClient {
      * asked for it. LiveKit handles the actual codec selection
      * once connected, so the descriptions are minimal.
      */
-    send_muji_session_initiate(room_jid: string, sid_str: string, video: boolean): Promise<any>;
+    send_muji_session_initiate(room_jid: string, mixer_jid: string, sid_str: string, video: boolean): Promise<any>;
     /**
      * Send a XEP-0272 Muji-bearing Jingle `session-terminate` IQ
-     * to the SFU mixer (`calls.<server-domain>`). Server
+     * to `mixer_jid`, the mixer the session was initiated with. Server
      * unregisters the participant + revokes every jti it minted
      * for `(room, identity)`. Resolves with no payload.
      *
@@ -716,7 +739,7 @@ export class WaddleClient {
      * expires — a stale room-scoped terminate must not linger in the
      * driver after the room has been re-occupied (#1606 review).
      */
-    send_muji_session_terminate(room_jid: string, sid_str: string, iq_id: string): Promise<any>;
+    send_muji_session_terminate(room_jid: string, mixer_jid: string, sid_str: string, iq_id: string): Promise<any>;
     /**
      * Publish the user's own presence (RFC 6121 §4.7). `show` is an RFC
      * 6121 `<show>` value (`away` / `xa` / `dnd` / `chat`) or `None` for
@@ -1117,6 +1140,62 @@ export class WaddleConfig {
      * Returns a JavaScript error when the previous stream ID is empty or whitespace-only.
      */
     with_resume_state_with_max(previd: string, inbound_h: number, outbound_h: number, max_resume_seconds: number): void;
+}
+
+/**
+ * The server a lookup settled on.
+ */
+export class WaddleDiscoveredHomeServer {
+    private constructor();
+    free(): void;
+    [Symbol.dispose](): void;
+    /**
+     * Origin of the server's HTTP API, `https://host[:port]` with no
+     * trailing slash.
+     */
+    readonly origin: string;
+    /**
+     * `host_meta_json`, `host_meta_xrd` or `domain` (no usable host-meta).
+     */
+    readonly source: string;
+    /**
+     * The advertised WebSocket endpoint, when host-meta named one.
+     */
+    readonly websocketUrl: string | undefined;
+}
+
+/**
+ * A validated sign-in input: a domain, an address (JID) or a server URL.
+ */
+export class WaddleHomeServerLookup {
+    free(): void;
+    [Symbol.dispose](): void;
+    /**
+     * Validate what was typed on the sign-in screen.
+     *
+     * # Errors
+     *
+     * Throws an `Error` whose message is `empty`, `invalid` or
+     * `insecure_scheme` when the input names no usable server.
+     */
+    constructor(input: string);
+    /**
+     * Pick the server from the bodies of the host-meta documents that
+     * answered with a success status (`undefined` for the others).
+     */
+    resolve(host_meta_json?: string | null, host_meta_xrd?: string | null): WaddleDiscoveredHomeServer;
+    /**
+     * The domain whose host-meta is consulted.
+     */
+    readonly domain: string;
+    /**
+     * URL of `/.well-known/host-meta.json` on that domain.
+     */
+    readonly hostMetaJsonUrl: string;
+    /**
+     * URL of `/.well-known/host-meta` on that domain.
+     */
+    readonly hostMetaXrdUrl: string;
 }
 
 /**

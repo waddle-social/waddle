@@ -16,8 +16,8 @@
 //!
 //! Concurrency is serialized per-(BareJid) by
 //! [`ensure_pep_profile_published`]'s internal lock — concurrent
-//! wire publishes for the same user during a backfill pass do not
-//! race the user-managed guard.
+//! client vCard writes for the same user during a backfill pass do
+//! not interleave with the chain's read-modify-write.
 
 use crate::db::Value;
 use chrono::{DateTime, Duration, Utc};
@@ -101,7 +101,6 @@ pub struct BackfillReport {
     pub total: usize,
     pub processed: usize,
     pub skipped_throttled: usize,
-    pub skipped_user_managed: usize,
     pub failed: usize,
 }
 
@@ -189,7 +188,6 @@ pub async fn run_startup_backfill(
         match outcome {
             ProcessOutcome::Ran => report.processed += 1,
             ProcessOutcome::ThrottledSkip => report.skipped_throttled += 1,
-            ProcessOutcome::UserManagedSkip => report.skipped_user_managed += 1,
             ProcessOutcome::Failed => report.failed += 1,
             ProcessOutcome::Cancelled => cancelled_count += 1,
         }
@@ -207,7 +205,6 @@ pub async fn run_startup_backfill(
             total = report.total,
             processed = report.processed,
             skipped_throttled = report.skipped_throttled,
-            skipped_user_managed = report.skipped_user_managed,
             failed = report.failed,
             "Profile backfill: complete"
         );
@@ -222,10 +219,6 @@ enum ProcessOutcome {
     Ran,
     /// Skipped because of the permanent-failure cool-down.
     ThrottledSkip,
-    /// Skipped because the user has self-published an avatar; the
-    /// guard would suppress `RemoveIfOidcOwned` and the bridge has
-    /// no work to do for this user.
-    UserManagedSkip,
     /// The publish chain returned an error.
     Failed,
     /// The cancellation token fired before this row started.
@@ -261,14 +254,6 @@ async fn process_row(
 
     let db_actor = deps.state.deps.app_state.db_pool.global_actor();
 
-    // Provenance is checked authoritatively inside
-    // `ensure_pep_profile_published` — it now consults
-    // `user_avatar_source` under the per-(BareJid) lock for both
-    // `SetFromUrl` and `RemoveIfOidcOwned`. We don't pre-read here
-    // because the publish layer's read is the authoritative one
-    // (any pre-check would race a concurrent wire publish that
-    // flips the row between the two reads).
-
     // Track whether the malformed-URL persist needs to fire later —
     // we don't want to abort the whole row just because the PHOTO
     // axis is unhealthy. A user with a bad `avatar_url` claim but a
@@ -289,11 +274,9 @@ async fn process_row(
                 PhotoIntent::Skip
             }
         },
-        // No avatar claim. The publish layer's `RemoveIfOidcOwned`
-        // path handles all three provenance states (`'oidc'` →
-        // remove, `'user'` → suppress, `Unknown` → idempotent
-        // no-op via the metadata-present probe).
-        None => PhotoIntent::RemoveIfOidcOwned,
+        // No avatar claim: remove any picture (an idempotent no-op
+        // via the metadata-present probe when there is none).
+        None => PhotoIntent::Remove,
     };
 
     // Match the OIDC callback's three-way semantics:
@@ -329,14 +312,9 @@ async fn process_row(
         return ProcessOutcome::Ran;
     }
 
-    // Capture whether the NAME axis carries work; used below to
-    // disambiguate "guard suppressed PHOTO and there was nothing
-    // else to do" from "guard suppressed PHOTO but FN still ran".
-    let name_axis_active = !matches!(name, NameIntent::Skip);
-
     let source = ProfileSource::Oidc { photo, name };
     match ensure_pep_profile_published(deps, &bare, source).await {
-        Ok(outcome) => {
+        Ok(_) => {
             // Honor the "invalid_url" persistent throttle even when
             // the FN axis succeeds — re-fetching the same bad URL
             // every boot is the failure mode the throttle exists to
@@ -358,14 +336,7 @@ async fn process_row(
                 // bad. Surface as Failed so the operator counter
                 // reflects that something needs human attention.
                 ProcessOutcome::Failed
-            } else if outcome.photo_axis_guarded_by_user_managed && !name_axis_active {
-                // Guard fired AND there was no FN axis work — the
-                // run truly skipped this user.
-                ProcessOutcome::UserManagedSkip
             } else {
-                // Guard may or may not have fired, but at least one
-                // axis (FN, or PHOTO without guard suppression) made
-                // progress.
                 ProcessOutcome::Ran
             }
         }

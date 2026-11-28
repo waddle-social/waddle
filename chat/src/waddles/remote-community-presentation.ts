@@ -1,3 +1,4 @@
+import { personLabel } from "@/lib/display-names";
 import type { CommunityAddressError } from "@/lib/xmpp/remote-address";
 import { describeRemoteFailure, type RemoteSubject } from "@/lib/xmpp/remote-outcome";
 import type { RemoteRoomFlags } from "@/lib/xmpp/remote-community";
@@ -92,5 +93,5 @@ export function memberIdentityLabel(member: { jid: string; username: string }, h
   const bare = member.jid.split("/")[0] ?? member.jid;
   const domain = bare.slice(bare.lastIndexOf("@") + 1).toLowerCase();
   const home = homeDomain?.trim().toLowerCase();
-  return !home || domain === home ? member.username : bare;
+  return !home || domain === home ? personLabel(bare, member.username) : bare;
 }

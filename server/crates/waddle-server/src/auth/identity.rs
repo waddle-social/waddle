@@ -87,7 +87,29 @@ impl IdentityService {
             });
         }
 
-        let user = self.create_user(provider, claims, &issuer, domain).await?;
+        let user = match self.create_user(provider, claims, &issuer, domain).await {
+            Ok(user) => user,
+            Err(AuthError::UserAlreadyExists(username)) => {
+                // A concurrent first sign-in of this same identity may have
+                // created the account between the lookup above and the
+                // insert: that is this identity's account, not a clash.
+                if let Some(existing) = self
+                    .find_by_issuer_subject(&issuer, subject, domain)
+                    .await?
+                {
+                    let user = self.reconcile_existing_user(claims, &existing).await?;
+                    self.update_identity_last_login(provider, claims, &issuer, subject, &user.jid)
+                        .await?;
+                    return Ok(LinkedIdentity {
+                        issuer,
+                        subject: subject.to_string(),
+                        user,
+                    });
+                }
+                return Err(AuthError::UserAlreadyExists(username));
+            }
+            Err(error) => return Err(error),
+        };
         self.insert_identity(provider, claims, &issuer, &user.jid, domain)
             .await?;
 
@@ -236,98 +258,91 @@ impl IdentityService {
         issuer: &str,
         domain: &str,
     ) -> Result<UserRecord, AuthError> {
-        // The base is a slug of at most 60 bytes or the `ext_` fallback, which
-        // is shorter, so a suffix of up to three digits keeps every candidate
-        // within the account profile.
-        let base = Self::derive_base_username(provider, claims, issuer);
+        // The account is named by the identity provider: the name comes from
+        // the provider's claims and is never invented. When that name is
+        // already held by another identity, or belonged to a retired account,
+        // sign-in fails rather than issuing a variant such as `alice1`: a
+        // numbered name would be a second account for the same person (two
+        // providers asserting one username) or an impersonation of someone
+        // else's name.
+        let username = Self::derive_base_username(provider, claims, issuer);
 
-        for i in 0..200 {
-            let username = if i == 0 {
-                base.clone()
-            } else {
-                format!("{}{}", base, i)
-            };
-            // New accounts are named in the account profile exactly; the
-            // localpart, its key and the bare JID are one spelling.
-            let xmpp_localpart = AccountLocalpart::parse(&username)
-                .map_err(|error| {
-                    AuthError::InvalidUsername(format!(
-                        "derived account name is outside the account profile: {error}"
-                    ))
-                })?
-                .to_string();
-            // The bare JID is the immutable principal and primary key.
-            let jid = localpart_to_jid(&xmpp_localpart, domain)?;
-            let now = Utc::now().to_rfc3339();
+        // New accounts are named in the account profile exactly; the
+        // localpart, its key and the bare JID are one spelling.
+        let xmpp_localpart = AccountLocalpart::parse(&username)
+            .map_err(|error| {
+                AuthError::InvalidUsername(format!(
+                    "derived account name is outside the account profile: {error}"
+                ))
+            })?
+            .to_string();
+        // The bare JID is the immutable principal and primary key.
+        let jid = localpart_to_jid(&xmpp_localpart, domain)?;
+        let now = Utc::now().to_rfc3339();
 
-            // A name whose JID belonged to a retired account is not free:
-            // the account is created only where the ledger of retired JIDs
-            // does not hold the JID, in the statement that creates the row
-            // (`auth::retirement`). A JID without a canonical form is not a
-            // name an account can take either.
-            let Some(retirement_key) = retirement_key(&xmpp_localpart, domain) else {
-                continue;
-            };
-            let insert = format!(
-                "INSERT INTO users (jid, username, xmpp_localpart, localpart_key, display_name, \
-                 avatar_url, primary_email, created_at, updated_at, tenant_id) \
-                 SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ? WHERE {JID_NOT_RETIRED_SQL}"
-            );
+        // A name whose JID belonged to a retired account is not free: the
+        // account is created only where the ledger of retired JIDs does not
+        // hold the JID, in the statement that creates the row
+        // (`auth::retirement`). A JID without a canonical form is not a name
+        // an account can take either.
+        let Some(retirement_key) = retirement_key(&xmpp_localpart, domain) else {
+            return Err(AuthError::InvalidUsername(format!(
+                "account name {username:?} has no canonical form"
+            )));
+        };
+        let insert = format!(
+            "INSERT INTO users (jid, username, xmpp_localpart, localpart_key, display_name, \
+             avatar_url, primary_email, created_at, updated_at, tenant_id) \
+             SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ? WHERE {JID_NOT_RETIRED_SQL}"
+        );
 
-            let result = self
-                .actor
-                .ask(DbExecute {
-                    sql: insert,
-                    params: vec![
-                        jid.clone().into(),
-                        username.clone().into(),
-                        xmpp_localpart.clone().into(),
-                        canonical_localpart(&xmpp_localpart)
-                            .as_ref()
-                            .map(|key| key.as_str())
-                            .into(),
-                        claims.name.clone().into(),
-                        claims.avatar_url.clone().into(),
-                        claims.email.clone().into(),
-                        now.clone().into(),
-                        now.clone().into(),
-                        domain.into(),
-                        retirement_key.into(),
-                    ],
-                })
-                .await;
+        let result = self
+            .actor
+            .ask(DbExecute {
+                sql: insert,
+                params: vec![
+                    jid.clone().into(),
+                    username.clone().into(),
+                    xmpp_localpart.clone().into(),
+                    canonical_localpart(&xmpp_localpart)
+                        .as_ref()
+                        .map(|key| key.as_str())
+                        .into(),
+                    claims.name.clone().into(),
+                    claims.avatar_url.clone().into(),
+                    claims.email.clone().into(),
+                    now.clone().into(),
+                    now.clone().into(),
+                    domain.into(),
+                    retirement_key.into(),
+                ],
+            })
+            .await;
 
-            match result {
-                // Nothing was inserted: the JID is retired. Like a name
-                // another account holds, it is passed over, so the account
-                // is given the next free name and never the retired JID.
-                Ok(0) => continue,
-                Ok(_) => {
-                    return Ok(UserRecord {
-                        jid,
-                        username,
-                        xmpp_localpart,
-                        display_name: claims.name.clone(),
-                        avatar_url: claims.avatar_url.clone(),
-                        primary_email: claims.email.clone(),
-                    });
+        match result {
+            // Nothing was inserted: the JID is retired and is never issued
+            // to a new holder.
+            Ok(0) => Err(AuthError::JidRetired),
+            Ok(_) => Ok(UserRecord {
+                jid,
+                username,
+                xmpp_localpart,
+                display_name: claims.name.clone(),
+                avatar_url: claims.avatar_url.clone(),
+                primary_email: claims.email.clone(),
+            }),
+            Err(err) => {
+                let msg = err.to_string();
+                if msg.contains("UNIQUE") || msg.contains("constraint") {
+                    // Another identity already holds this name in the tenant.
+                    return Err(AuthError::UserAlreadyExists(username));
                 }
-                Err(err) => {
-                    let msg = err.to_string();
-                    if msg.contains("UNIQUE") || msg.contains("constraint") {
-                        continue;
-                    }
-                    return Err(AuthError::DatabaseError(format!(
-                        "Failed to insert user: {}",
-                        err
-                    )));
-                }
+                Err(AuthError::DatabaseError(format!(
+                    "Failed to insert user: {}",
+                    err
+                )))
             }
         }
-
-        Err(AuthError::DatabaseError(
-            "Failed to allocate unique username".to_string(),
-        ))
     }
 
     /// Refresh the mutable profile fields of an existing user from the

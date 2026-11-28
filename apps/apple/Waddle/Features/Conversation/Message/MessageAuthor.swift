@@ -48,14 +48,18 @@ struct MessageAuthor: Hashable {
     /// `authorJID` is `SessionCoordinator.authorJID(of:)`; `isBot` is
     /// whether that JID is a bot the room declares. A bot's badge is the
     /// declaration, never its nick's occupant: a nick may have changed
-    /// hands. Callers that only need the name may omit all three.
+    /// hands. `name` is `DisplayNameStore.authorName(of:)`; without it the
+    /// row's stamped name, else its nick or localpart, shows. Callers that
+    /// only need the name may omit all four.
     static func resolve(
         _ item: TimelineItem,
         occupant: Occupant?,
         authorJID: BareJID? = nil,
-        isBot: Bool = false
+        isBot: Bool = false,
+        name: String? = nil
     ) -> MessageAuthor {
-        let name = item.authorName.isEmpty ? "Unknown" : item.authorName
+        let shown = name ?? item.authorName
+        let name = shown.isEmpty ? "Unknown" : shown
         let badge: MessageRoleBadge?
         if !item.conversation.isRoom {
             badge = nil
@@ -66,7 +70,7 @@ struct MessageAuthor: Hashable {
         }
         return MessageAuthor(
             name: name,
-            colorKey: authorJID?.description ?? name,
+            colorKey: authorJID?.description ?? (item.authorLabel.isEmpty ? name : item.authorLabel),
             avatarJID: authorJID,
             badge: badge
         )

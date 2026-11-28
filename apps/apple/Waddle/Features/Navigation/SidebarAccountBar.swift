@@ -33,7 +33,7 @@ struct SidebarAccountBar: View {
         }
         .buttonStyle(.plain)
         .help("Account menu")
-        .accessibilityLabel(Text("\(session.account.nick) — Account menu"))
+        .accessibilityLabel(Text("\(session.ownName) — Account menu"))
         .accessibilityValue(Text(statusLine))
         .popover(isPresented: $showsMenu, arrowEdge: .top) {
             SidebarAccountMenu(preferences: app.preferences)
@@ -54,7 +54,7 @@ struct SidebarAccountBar: View {
     private var accountLabel: some View {
         SidebarAccountLabel(
             jid: session.account.jid,
-            name: session.account.nick,
+            name: session.ownName,
             availability: AccountStatusLine.availability(
                 connection: session.connection,
                 chosen: session.status.availability

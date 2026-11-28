@@ -8,11 +8,11 @@ struct ProfileHeader: View {
     var body: some View {
         VStack(spacing: Theme.Spacing.s) {
             PeerPresenceAvatar(
-                jid: session.account.jid, name: session.account.nick,
+                jid: session.account.jid, name: session.ownName,
                 availability: shownAvailability, size: Theme.Size.profileAvatar
             )
             .padding(.bottom, Theme.Spacing.xs)
-            Text(session.account.nick)
+            Text(session.ownName)
                 .huddleText(Theme.Typography.title)
                 .foregroundStyle(Theme.Colors.fg)
                 .multilineTextAlignment(.center)

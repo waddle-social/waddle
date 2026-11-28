@@ -29,8 +29,10 @@ spec:
           type: RuntimeDefault
       containers:
         - name: waddle-operator
+          # The operator pipeline publishes this directory with the image
+          # pinned to the digest it built from the same commit.
           image: ghcr.io/waddle-social/waddle-operator:main
-          imagePullPolicy: Always
+          imagePullPolicy: IfNotPresent
           args:
             - run
             - --enable-yolo-mode=false

@@ -36,7 +36,7 @@ const state = computed(() => {
         : { icon: Hash, title: "Pick a room", body: "Open a room from the sidebar to join the conversation." };
     default:
       if (props.dmPeerUsername) {
-        return { icon: MessageCircle, title: `Just you and @${props.dmPeerUsername}`, body: "Send the first message to get the conversation going." };
+        return { icon: MessageCircle, title: `Just you and ${props.dmPeerUsername}`, body: "Send the first message to get the conversation going." };
       }
       return props.isForumChannel
         ? { icon: MessagesSquare, title: `Welcome to #${props.channelName}`, body: "Start the first topic with a clear title so people can follow the thread." }

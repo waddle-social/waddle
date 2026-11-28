@@ -643,10 +643,11 @@ class ConversationViewModelTest {
         val hit = viewModel.mentionDirectoryHits.value.getValue("car").single()
         assertEquals(
             MentionCandidate(
-                display = "carol",
+                display = "Carol",
                 uri = "xmpp:carol@waddle.test",
                 isBroadcast = false,
                 jid = "carol@waddle.test",
+                handle = "carol",
             ),
             hit,
         )

@@ -313,19 +313,24 @@ pub struct DiscoveredTopology {
     pub bookmarks_loaded: bool,
 }
 
-/// Service JIDs hosting the MUC and Spaces components for a Waddle
-/// deployment, resolved via service discovery against the server
-/// domain. Falls back to the conventional `muc.<domain>` and
-/// `spaces.<domain>` subdomains when the server does not advertise
-/// either feature explicitly — so clients keep working on
-/// minimally-configured servers and on standalone single-Waddle
-/// builds where the components share the bare domain.
+/// The services a Waddle deployment lists for an account, resolved by
+/// service discovery against the account's own domain
+/// ([`resolve_component_services`](super::resolve_component_services)).
+/// MUC and Spaces fall back to the conventional `muc.<domain>` and
+/// `spaces.<domain>` when no listed component qualifies; Push, Community
+/// and the call mixer are `None` when the deployment lists none.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DiscoveredComponentServices {
     /// Discovered multi-user chat service address.
     pub muc: BareJid,
     /// Spaces returned by the discovery or listing operation.
     pub spaces: BareJid,
+    /// XEP-0357 App Server that registers this account's push devices.
+    pub push: Option<BareJid>,
+    /// Community pubsub service hosting the XEP-0472 feed and events.
+    pub community: Option<BareJid>,
+    /// XEP-0272 group-call mixer for rooms on the account's MUC service.
+    pub calls: Option<BareJid>,
 }
 
 /// Waddle-private `<mark-read/>` IQ-set parameters carried under
@@ -383,6 +388,20 @@ pub struct UserSearchItem {
     pub first: Option<String>,
     /// Last archive identifier in this page.
     pub last: Option<String>,
+}
+
+impl UserSearchItem {
+    /// The account's display name: the directory's `first` field, else its
+    /// `last` field (Waddle's directory reports the identity provider's name
+    /// there). Blank values are absent.
+    #[must_use]
+    pub fn display_name(&self) -> Option<&str> {
+        [self.first.as_deref(), self.last.as_deref()]
+            .into_iter()
+            .flatten()
+            .map(str::trim)
+            .find(|name| !name.is_empty())
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

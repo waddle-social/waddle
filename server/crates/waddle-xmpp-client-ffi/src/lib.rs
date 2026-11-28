@@ -20,7 +20,9 @@ mod convert;
 mod error;
 mod event_planning;
 mod extension_commands;
+mod federation;
 mod group_dm;
+mod home_server;
 mod inbox_verbs;
 mod jid_parts;
 mod messaging;
@@ -34,6 +36,7 @@ mod room_admin;
 mod roster;
 mod safety_scores;
 mod send_outcome;
+mod services;
 mod social_feed;
 mod stanza;
 mod status_preference;
@@ -54,7 +57,11 @@ mod client_tests;
 #[cfg(test)]
 mod community_admin_tests;
 #[cfg(test)]
+mod display_names_tests;
+#[cfg(test)]
 mod extension_commands_tests;
+#[cfg(test)]
+mod federation_tests;
 #[cfg(test)]
 mod group_dm_tests;
 #[cfg(test)]
@@ -116,6 +123,10 @@ pub use event_planning::{
     WaddlePlanningStatus,
 };
 pub use group_dm::WaddleGroupDmHistoryAccess;
+pub use home_server::{
+    WaddleDiscoveredHomeServer, WaddleHomeServerInputError, WaddleHomeServerLookup,
+    WaddleHomeServerSource,
+};
 pub use inbox_verbs::{WaddleInboxMessageContent, WaddleInboxReadFilter};
 pub use messaging_verbs::WaddleMessageAudience;
 pub use notify_settings::{
@@ -129,6 +140,7 @@ pub use room_admin::{
     WaddleUserSearchEntry,
 };
 pub use roster::WaddleRosterContact;
+pub use services::WaddleAccountServices;
 pub use social_feed::{WaddleFeedEntry, WaddleFeedPost, WaddleFeedSource};
 pub use status_preference::{WaddleManualStatus, WaddleStatusPreference};
 pub use stories::{
@@ -137,9 +149,11 @@ pub use stories::{
 pub use types::*;
 
 use convert::{dispatch_event, ends_session};
+use waddle_xmpp_client::messaging::SendMessageOptions;
 use waddle_xmpp_client::messaging::SessionId;
 use waddle_xmpp_client::{
-    AccessToken, ClientConfig, ClientHandle, ConnectionConfig, OAuthBearerConfig, WebSocketConfig,
+    AccessToken, ClientConfig, ClientHandle, ConnectionConfig, DisplayNameDirectory,
+    OAuthBearerConfig, WebSocketConfig,
 };
 use waddle_xmpp_client::{ClientResource, XmppClient};
 
@@ -157,6 +171,12 @@ pub struct WaddleClient {
     /// on a single in-flight query — the invariant the wasm driver
     /// enforces by deferring overlapping `SendInboxQuery` commands.
     inbox_query_gate: Mutex<()>,
+    /// Display names learned across this client's sessions, keyed by real
+    /// bare JID. Every session's runtime records into it, so names survive
+    /// a reconnect.
+    display_names: DisplayNameDirectory,
+    /// This session's discovered services ([`services`]).
+    services: Mutex<services::ServiceCache>,
 }
 
 #[uniffi::export(async_runtime = "tokio")]
@@ -168,7 +188,19 @@ impl WaddleClient {
             listener: Arc::new(listener),
             handle: Mutex::new(None),
             inbox_query_gate: Mutex::new(()),
+            display_names: DisplayNameDirectory::new(),
+            services: Mutex::default(),
         })
+    }
+
+    /// The display name learned for the bare JID `jid` (XEP-0172 `<nick/>`
+    /// on messages, room presence and history, directory search results,
+    /// fetched vCards). `None` when the account was never seen named or
+    /// `jid` is not a bare JID: show the localpart instead. Display only;
+    /// identify people by JID.
+    pub fn display_name(&self, jid: String) -> Option<String> {
+        let jid = jid.parse::<BareJid>().ok()?;
+        self.display_names.display_name(&jid)
     }
 
     pub async fn connect(&self) {
@@ -241,7 +273,7 @@ impl WaddleClient {
         };
 
         let driver = match xmpp_client.driver() {
-            Ok(d) => d,
+            Ok(d) => d.with_display_names(self.display_names.clone()),
             Err(e) => {
                 self.emit_error(format!("Failed to create driver: {e}"));
                 return;
@@ -280,10 +312,12 @@ impl WaddleClient {
             }
         });
 
+        self.services.lock().await.reset();
         *self.handle.lock().await = Some(client_handle);
     }
 
     pub async fn disconnect(&self) {
+        self.services.lock().await.reset();
         let handle = self.handle.lock().await.take();
         if let Some(h) = handle {
             let _ = h.disconnect().await;
@@ -366,6 +400,24 @@ impl WaddleClient {
                 false
             }
         }
+    }
+
+    /// Convert send options, letting a typed `@Display Name` resolve for
+    /// every mention target whose display name this client has learned.
+    pub(crate) fn resolve_send_options(
+        &self,
+        options: WaddleSendOptions,
+    ) -> Result<SendMessageOptions, String> {
+        let mut options = convert::send_options_from_ffi(options)?;
+        if let Some(directory) = options.mention_directory.as_mut() {
+            directory.fill_display_names(&self.display_names);
+        }
+        Ok(options)
+    }
+
+    /// The client's display-name directory.
+    pub(crate) fn display_names(&self) -> &DisplayNameDirectory {
+        &self.display_names
     }
 
     /// The account's bare JID, the item id and author this account

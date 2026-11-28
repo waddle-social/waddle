@@ -152,14 +152,14 @@ pub(crate) async fn publish_once(websocket_state: &WebSocketState) {
     )
     .record(as_i64(snapshot.auth.dynamic_oidc_client_locks), labels);
 
-    // Profile / publish trackers — the avatar-source lock map and the
+    // Profile / publish trackers — the profile write lock map and the
     // two TaskTrackers for OIDC profile publishes and provider webhook
     // dispatches.
     gauge!(
-        "waddle.state.profile.avatar_source_locks",
-        "Per-BareJid avatar-publish mutexes currently held or waiting."
+        "waddle.state.profile.locks",
+        "Per-BareJid profile write mutexes currently held or waiting."
     )
-    .record(as_i64(snapshot.profile.avatar_source_locks), labels);
+    .record(as_i64(snapshot.profile.profile_locks), labels);
     gauge!(
         "waddle.state.profile.publish_tracker_in_flight",
         "OIDC profile-publish background tasks currently in flight."
@@ -318,7 +318,7 @@ mod tests {
         ("waddle.state.auth.xmpp_auth_codes", "{entry}"),
         ("waddle.state.auth.dynamic_oidc_clients", "{entry}"),
         ("waddle.state.auth.dynamic_oidc_client_locks", "{entry}"),
-        ("waddle.state.profile.avatar_source_locks", "{entry}"),
+        ("waddle.state.profile.locks", "{entry}"),
         ("waddle.state.profile.publish_tracker_in_flight", "{entry}"),
         (
             "waddle.state.profile.provider_dispatch_in_flight",

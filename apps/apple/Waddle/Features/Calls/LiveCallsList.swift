@@ -85,7 +85,7 @@ private struct LiveCallCard: View {
     private var faces: some View {
         HStack(spacing: -Theme.Spacing.xs) {
             ForEach(call.people.prefix(LiveCallsList.maxFaces)) { person in
-                CallPersonAvatar(name: person.nick, jid: person.jid, size: Metrics.face)
+                CallPersonAvatar(name: person.name, jid: person.jid, size: Metrics.face)
                     .padding(WaddleTokens.BorderWidth.strong)
                     .background(Circle().fill(Theme.Colors.bgRail))
             }
@@ -157,7 +157,10 @@ struct LiveCallsHost: View {
             LiveCalls.Room(
                 room: room,
                 title: ConversationHeaderText.make(for: .room(room), session: session).title,
-                people: GroupCallRoster.rows(presence: participants, live: [], speaking: [], own: session.account.jid),
+                people: GroupCallRoster.rows(
+                    presence: participants, live: [], speaking: [], own: session.account.jid,
+                    displayName: { session.names.displayName(of: $0) }
+                ),
                 hasVideo: presence.media[room]?.video ?? false,
                 canJoin: session.canJoinGroupCall(in: room)
             )
