@@ -39,7 +39,8 @@ pub(super) async fn read_space_owner_state(
     let Iq::Get { payload, to, .. } = iq else {
         return None;
     };
-    let service = state.deps.service_domains.spaces.as_str();
+    let tenant = state.session_tenant(requester);
+    let service = tenant.services().spaces.as_str();
     if !payload.is("pubsub", NS_PUBSUB_OWNER) || to.as_ref()?.as_str() != service {
         return None;
     }
@@ -125,7 +126,8 @@ async fn enrolled_space_owner(
     node: &str,
 ) -> Result<Option<EnrolledSpaceOwner>, Box<Iq>> {
     let failure = |condition| Box::new(build_pubsub_error(iq, condition));
-    let service = state.deps.service_domains.spaces.as_str();
+    let tenant = state.session_tenant(requester);
+    let service = tenant.services().spaces.as_str();
     let gate = &state.deps.app_state.host_grants;
     match gate.space_enrolled(node).await {
         Ok(false) => return Ok(None),
@@ -159,8 +161,8 @@ async fn enrolled_space_owner(
         return Err(failure(PubSubError::InternalServerError));
     };
     let Some(policy) = state
-        .deps
-        .service_domains
+        .tenant_of(key.service())
+        .services()
         .host_grant_issuance_policy(attachment.principals())
     else {
         return Err(failure(PubSubError::InternalServerError));
@@ -194,7 +196,8 @@ pub(super) async fn configure_enrolled_space(
     let Iq::Set { payload, to, .. } = iq else {
         return None;
     };
-    let service = state.deps.service_domains.spaces.as_str();
+    let tenant = state.session_tenant(requester);
+    let service = tenant.services().spaces.as_str();
     if !payload.is("pubsub", NS_PUBSUB_OWNER) || to.as_ref()?.as_str() != service {
         return None;
     }
@@ -281,7 +284,7 @@ pub(super) async fn delete_enrolled_space(
         return None;
     };
     if !payload.is("pubsub", NS_PUBSUB_OWNER)
-        || to.as_ref()?.as_str() != state.deps.service_domains.spaces.as_str()
+        || to.as_ref()?.as_str() != state.session_tenant(requester).services().spaces.as_str()
     {
         return None;
     }
@@ -462,7 +465,8 @@ pub(super) async fn set_space_membership_reply(
     let Iq::Set { payload, to, .. } = iq else {
         return None;
     };
-    let service = state.deps.service_domains.spaces.as_str();
+    let tenant = state.session_tenant(requester);
+    let service = tenant.services().spaces.as_str();
     if !payload.is("pubsub", NS_PUBSUB_OWNER) || to.as_ref()?.as_str() != service {
         return None;
     }
@@ -595,8 +599,8 @@ async fn set_space_membership(
         return Err(pubsub_error(PubSubError::InternalServerError));
     };
     let Some(policy) = state
-        .deps
-        .service_domains
+        .tenant_of(key.service())
+        .services()
         .host_grant_issuance_policy(attachment.principals())
     else {
         return Err(pubsub_error(PubSubError::InternalServerError));

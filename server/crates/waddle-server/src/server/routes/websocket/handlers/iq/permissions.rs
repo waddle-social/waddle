@@ -203,16 +203,14 @@ pub(super) async fn server_affiliation_for_requester(
     }
 }
 
-/// Build the session's bare JID from `xmpp_localpart` + the deployment's
-/// configured `xmpp_domain`. Returns `None` if the localpart is missing
-/// or the combination fails to parse as a [`BareJid`] — both cases are
-/// treated as "no derivable identity" rather than panicking, because
+/// Build the session's bare JID from `xmpp_localpart` and the domain of the
+/// tenant the session's account is of. Returns `None` if the localpart is
+/// missing or the combination fails to parse as a [`BareJid`] — both cases
+/// are treated as "no derivable identity" rather than panicking, because
 /// this helper feeds disco#info responses on a hot path.
 fn session_bare_jid(state: &WebSocketState, principal: ResolvedPrincipal<'_>) -> Option<BareJid> {
-    let raw = format!(
-        "{}@{}",
-        principal.xmpp_localpart, state.deps.auth_state.xmpp_domain
-    );
+    let domain = super::session_jid::session_domain(Some(principal.session()), state);
+    let raw = format!("{}@{}", principal.xmpp_localpart, domain);
     raw.parse().ok()
 }
 
@@ -343,13 +341,15 @@ pub(super) async fn seed_spaces_node_owners(
     if owners.is_empty() {
         return;
     }
-    // A privileged seed names an account of this deployment's account
-    // domain or of a trusted home of the S2S snapshot it runs (ADR-0020
-    // D8). An account domain that yields no issuance policy seeds nothing.
-    let Some(issuance) = crate::spaces_pubsub_seed::replica_seed_issuance(
-        &state.deps.app_state,
-        &state.deps.auth_state.xmpp_domain,
-    ) else {
+    // A privileged seed names an account of the Space's own tenant or of a
+    // trusted home of the S2S snapshot the replica runs (ADR-0020 D8): an
+    // owner of another tenant of this process is refused like any other
+    // remote account. An account domain that yields no issuance policy
+    // seeds nothing.
+    let tenant = state.tenant_of(spaces_jid);
+    let Some(issuance) =
+        crate::spaces_pubsub_seed::replica_seed_issuance(&state.deps.app_state, tenant.domain())
+    else {
         tracing::warn!(
             kind = "issuance_policy_invalid",
             "Refused to seed Spaces node owners: the account domain yields no issuance policy"

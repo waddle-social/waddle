@@ -78,16 +78,16 @@ pub(super) async fn write(
     ) else {
         return build_pubsub_error(iq, PubSubError::InvalidJid);
     };
-    if room.as_str() != id || room.domain().as_str() != state.deps.service_domains.muc.as_str() {
+    let tenant = state.tenant_of(service);
+    if room.as_str() != id || !tenant.is_muc(room.domain()) {
         return build_pubsub_error(iq, PubSubError::InvalidJid);
     }
     let gate = &state.deps.app_state.host_grants;
     let (Some(store), Some(attachment)) = (gate.store(), gate.attachment()) else {
         return build_pubsub_error(iq, PubSubError::InternalServerError);
     };
-    let Some(policy) = state
-        .deps
-        .service_domains
+    let Some(policy) = tenant
+        .services()
         .host_grant_issuance_policy(attachment.principals())
     else {
         return build_pubsub_error(iq, PubSubError::InternalServerError);

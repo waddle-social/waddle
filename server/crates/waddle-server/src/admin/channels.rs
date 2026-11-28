@@ -5480,6 +5480,7 @@ async fn run_set_affiliation(
         && websocket_state.is_some_and(|websocket_state| {
             !crate::server::routes::websocket::handlers::iq::muc_admin_host_grant::privileged_standing_may_be_issued(
                 websocket_state,
+                &args.channel_jid,
                 &args.member_jid,
             )
         })

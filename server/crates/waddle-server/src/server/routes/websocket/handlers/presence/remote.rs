@@ -34,7 +34,7 @@ use super::subscription::{load_existing_roster_item, roster_item_to_row, roster_
 use crate::db::roster::{DatabaseRosterStorage, RosterRowChange};
 use crate::db::s2s_accounts::{PendingOutcome, PendingSubscriptions};
 use crate::destination::{
-    offer_stanza, unroutable_reply, RemoteDestination, RemoteRoute, ServedDomains, StanzaOffer,
+    offer_stanza, unroutable_reply, RemoteDestination, RemoteRoute, StanzaOffer,
     UnservedDestination, REMOTE_ROUTE_OFFER_TIMEOUT,
 };
 use crate::s2s::route::{AccountWork, RemotePrincipal, MAX_ACCOUNT_REPLIES};
@@ -791,18 +791,12 @@ pub(crate) fn spawn_probe_remote_contacts(state: &WebSocketState, account: &Bare
     if !s2s_enabled(state) {
         return;
     }
-    let Some(served) = state
-        .deps
-        .service_domains
-        .served_domains(state.deps.auth_state.xmpp_domain.as_str())
-    else {
-        return;
-    };
+    let hosted = state.hosted();
     let app_state = Arc::clone(&state.deps.app_state);
     let route = Arc::clone(&state.deps.remote_route);
     let account = account.clone();
     tokio::spawn(
-        async move { probe_remote_contacts(&app_state, route.as_ref(), &served, &account).await }
+        async move { probe_remote_contacts(&app_state, route.as_ref(), &hosted, &account).await }
             .instrument(tracing::Span::current()),
     );
 }
@@ -810,9 +804,14 @@ pub(crate) fn spawn_probe_remote_contacts(state: &WebSocketState, account: &Bare
 async fn probe_remote_contacts(
     app_state: &crate::server::AppState,
     route: &dyn RemoteRoute,
-    served: &ServedDomains,
+    hosted: &crate::server::routes::websocket::tenancy::HostedDomains,
     account: &BareJid,
 ) {
+    // A contact at any tenant of this process is not remote: it is never
+    // probed over S2S.
+    let Some(served) = hosted.default_tenant().served_domains() else {
+        return;
+    };
     let subscribed = match app_state
         .db_pool
         .roster_storage()
@@ -827,6 +826,7 @@ async fn probe_remote_contacts(
     };
     let contacts: Vec<(BareJid, RemoteDestination)> = subscribed
         .into_iter()
+        .filter(|contact| !hosted.serves(contact))
         .filter_map(|contact| {
             match served
                 .classify(Some(&Jid::from(contact.clone())))

@@ -278,6 +278,25 @@ impl TenantRoutingTable {
             .get(from)
             .is_some_and(|peers| peers.contains(to))
     }
+
+    /// Every active tenant of this table once, ordered by tenant id: the
+    /// default tenant as `fallback` describes it unless a manifest names its
+    /// hosts.
+    pub fn served_tenants(&self, fallback: &ResolvedTenant) -> Vec<ResolvedTenant> {
+        let mut seen = HashSet::new();
+        let mut tenants: Vec<ResolvedTenant> = self
+            .by_host
+            .values()
+            .filter(|tenant| self.tenants.contains(&tenant.tenant_id))
+            .filter(|tenant| seen.insert(tenant.tenant_id.clone()))
+            .cloned()
+            .collect();
+        if seen.insert(fallback.tenant_id.clone()) {
+            tenants.push(fallback.clone());
+        }
+        tenants.sort_by(|a, b| a.tenant_id.as_str().cmp(b.tenant_id.as_str()));
+        tenants
+    }
 }
 
 /// Thread-safe host-to-tenant resolver shared across HTTP handlers, CORS, and
@@ -723,18 +742,7 @@ impl TenantHostResolver {
         let Ok(table) = self.snapshot() else {
             return Vec::new();
         };
-        let mut seen = HashSet::new();
-        let mut tenants: Vec<ResolvedTenant> = table
-            .by_host
-            .values()
-            .filter(|tenant| seen.insert(tenant.tenant_id.clone()))
-            .cloned()
-            .collect();
-        if seen.insert(self.fallback.tenant_id.clone()) {
-            tenants.push(self.fallback.clone());
-        }
-        tenants.sort_by(|a, b| a.tenant_id.as_str().cmp(b.tenant_id.as_str()));
-        tenants
+        table.served_tenants(&self.fallback)
     }
 
     /// The active tenant whose accounts live at `domain`, on a multi-tenant

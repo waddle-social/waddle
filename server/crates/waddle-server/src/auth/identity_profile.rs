@@ -180,12 +180,18 @@ fn exact_name_is_shared(holders: &[NameHolder]) -> bool {
 }
 
 /// Read both account stores and report every account outside the identity
-/// profile at `domain`, this deployment's canonical account domain. Read
-/// only; the two stores are read one after the other, not in one snapshot.
+/// profile at its tenant's account domain: `domains` are the canonical
+/// account domains of the tenants this process hosts, the default tenant's
+/// first. An account at none of them is reported against the default
+/// tenant's. Read only; the two stores are read one after the other, not in
+/// one snapshot.
 pub async fn reconcile_identity_profile(
     actor: &ActorRef<DbActor>,
-    domain: &CanonicalDomain,
+    domains: &[CanonicalDomain],
 ) -> Result<IdentityProfileReport, AuthError> {
+    let Some(default_domain) = domains.first() else {
+        return Ok(IdentityProfileReport::default());
+    };
     let mut findings: BTreeMap<AccountRecord, Vec<AccountFinding>> = BTreeMap::new();
     let mut folded = FoldedNames::new();
     let mut accounts = 0;
@@ -207,6 +213,15 @@ pub async fn reconcile_identity_profile(
         let record = AccountRecord::Oidc {
             jid: stored_jid.clone(),
         };
+        // The account's own tenant's domain, as its stored address names it.
+        let domain = stored_jid
+            .rsplit_once('@')
+            .and_then(|(_, stored_domain)| {
+                domains
+                    .iter()
+                    .find(|domain| domain.as_str() == stored_domain)
+            })
+            .unwrap_or(default_domain);
         let mut found = Vec::new();
         match CanonicalBareJid::from_parts(&localpart, domain) {
             Ok(jid) if jid.as_str() == stored_jid => {
@@ -254,7 +269,10 @@ pub async fn reconcile_identity_profile(
         let record = AccountRecord::Native { id };
         let mut found = Vec::new();
         let prepared_domain = CanonicalDomain::prepare(&row_domain).ok();
-        if prepared_domain.as_ref() != Some(domain) {
+        if !prepared_domain
+            .as_ref()
+            .is_some_and(|prepared| domains.contains(prepared))
+        {
             found.push(AccountFinding::ForeignDomain);
         }
         let canonical = prepared_domain

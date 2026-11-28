@@ -963,6 +963,8 @@ async fn cleanup_connection_shutdown_inner(
     superseded: bool,
     force_detach_origin: Option<waddle_xmpp::registry::ForceDetachOrigin>,
 ) -> ConnectionShutdownOutcome {
+    // What the connection held is stamped by its own tenant.
+    let shutdown_tenant = conn.tenant_context(state);
     // A durable resume that committed but never published its endpoint is
     // returned to the authority first: the session stays detached and
     // resumable, and this connection is cleaned up as one that never bound.
@@ -1278,7 +1280,7 @@ async fn cleanup_connection_shutdown_inner(
                                 user_registry: &state.deps.protocol.user_registry,
                                 pending_storage: &state.deps.protocol.pending_delivery_storage,
                                 blocking_storage: state.deps.protocol.blocking_storage.as_ref(),
-                                server_domain: state.deps.auth_state.xmpp_domain.as_str(),
+                                server_domain: shutdown_tenant.domain(),
                             },
                         )
                         .await;
@@ -1327,7 +1329,7 @@ async fn cleanup_connection_shutdown_inner(
                                             .protocol
                                             .blocking_storage
                                             .as_ref(),
-                                        server_domain: state.deps.auth_state.xmpp_domain.as_str(),
+                                        server_domain: shutdown_tenant.domain(),
                                     },
                                 )
                                 .await;
@@ -1421,7 +1423,7 @@ async fn cleanup_connection_shutdown_inner(
                                             .protocol
                                             .blocking_storage
                                             .as_ref(),
-                                        server_domain: state.deps.auth_state.xmpp_domain.as_str(),
+                                        server_domain: shutdown_tenant.domain(),
                                     },
                                 )
                                 .await;
@@ -2251,11 +2253,7 @@ pub(crate) async fn redrive_terminal_pending_rows_to_live_resource_with_cancel(
         // is still admitted (ADR-0020 D1; gate G18).
         super::s2s_accounts::forget_unadmitted_remote_messages(
             &state.deps.app_state,
-            state
-                .deps
-                .service_domains
-                .served_domains(state.deps.auth_state.xmpp_domain.as_str())
-                .as_ref(),
+            &state.hosted(),
             &state.deps.protocol.pending_delivery_storage,
             &state.deps.protocol.mam_storage,
             recipient,
@@ -2264,6 +2262,7 @@ pub(crate) async fn redrive_terminal_pending_rows_to_live_resource_with_cancel(
         let resolver = MamArchiveResolver {
             mam_storage: std::sync::Arc::clone(&state.deps.protocol.mam_storage),
         };
+        let recipient_tenant = state.tenant_of(recipient);
         let outcome = tokio::select! {
             biased;
             _ = cancel.cancelled() => return TerminalRedriveOutcome::Aborted,
@@ -2273,7 +2272,7 @@ pub(crate) async fn redrive_terminal_pending_rows_to_live_resource_with_cancel(
                 recipient,
                 &target.resource,
                 crate::pending_delivery::FlushContext {
-                    server_domain: state.deps.auth_state.xmpp_domain.as_str(),
+                    server_domain: recipient_tenant.domain(),
                     sm_session: target.sm_session.as_ref(),
                     blocking_storage: Some(blocking_storage),
                     owner: Some(&target.owner),
@@ -2364,8 +2363,9 @@ fn spawn_terminal_pending_ordering_retry(
     let blocking = state.deps.protocol.blocking_storage.clone();
     let ingress = state.deps.protocol.ingress.clone();
     let mam_storage = state.deps.protocol.mam_storage.clone();
-    let domain = state.deps.auth_state.xmpp_domain.clone();
     let recipient = target.resource.to_bare();
+    // The recipient's own tenant stamps the messages it is handed.
+    let domain = state.tenant_of(&recipient).domain().to_owned();
     tokio::spawn(async move {
         let mut retry_lease = retry_lease;
         let resolver = MamArchiveResolver { mam_storage };
@@ -2662,6 +2662,7 @@ async fn promote_terminal_recovery_prefix(
     _blocklist: &waddle_xmpp::protocol::session_state::Blocklist,
     recent_tombstones: &[waddle_xmpp::stream_management::RecentTombstoneRecord],
 ) -> TerminalPrefixPromotion {
+    let recipient_tenant = state.tenant_of(&detached.jid.to_bare());
     if detached.unacked_stanzas.is_empty() {
         return TerminalPrefixPromotion {
             settled: true,
@@ -2710,7 +2711,7 @@ async fn promote_terminal_recovery_prefix(
                 user_registry: &state.deps.protocol.user_registry,
                 pending_storage: &state.deps.protocol.pending_delivery_storage,
                 blocklist: &blocklist,
-                server_domain: state.deps.auth_state.xmpp_domain.as_str(),
+                server_domain: recipient_tenant.domain(),
                 recent_tombstones: &item_tombstones,
                 allow_unfenced_effects: true,
             },
@@ -2799,6 +2800,7 @@ async fn refuse_detach_without_principal(
     row_recovery: TerminalRowRecovery,
     terminal_route_removal: TerminalRouteRemoval,
 ) -> ConnectionShutdownOutcome {
+    let account_tenant = state.tenant_of(&jid.to_bare());
     let mut inventory_failed = false;
     for custody in &mut detached_sessions {
         if let Err(error) = custody.register_inventory().await {
@@ -2883,7 +2885,7 @@ async fn refuse_detach_without_principal(
                 user_registry: &state.deps.protocol.user_registry,
                 pending_storage: &state.deps.protocol.pending_delivery_storage,
                 blocking_storage: state.deps.protocol.blocking_storage.as_ref(),
-                server_domain: state.deps.auth_state.xmpp_domain.as_str(),
+                server_domain: account_tenant.domain(),
             },
         )
         .await;
@@ -4575,17 +4577,13 @@ pub(crate) async fn get_or_create_room_actor(
         })
 }
 
+/// Whether `room_jid` names a room of the MUC service of a tenant of this
+/// process. The one room registry holds the rooms of every tenant's MUC
+/// service, each under its own address.
 pub(crate) async fn is_muc_room_jid(state: &WebSocketState, room_jid: &BareJid) -> bool {
-    match RoomRegistry::wrap(state.deps.protocol.room_registry.clone())
-        .is_muc_jid(room_jid.clone())
-        .await
-    {
-        Ok(is_muc_jid) => is_muc_jid,
-        Err(error) => {
-            warn!(room = %room_jid, error = %error, "Failed to validate MUC JID");
-            false
-        }
-    }
+    state
+        .tenant_for_address(room_jid)
+        .is_some_and(|tenant| tenant.is_muc(room_jid.domain()))
 }
 
 /// Atomically destroy a room via the registry `DestroyRoom` handler

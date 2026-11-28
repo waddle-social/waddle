@@ -280,7 +280,7 @@ pub(in crate::server::routes::interpret::route_to_connection) async fn route_pla
         inventory.select(requested)
     };
     if selection.originals.is_empty() {
-        if bare.domain().as_str() != deps.local_domain {
+        if !deps.hosts_account_domain(bare.domain()) {
             return Vec::new();
         }
         if let Some(reply) = reject_unknown_local_account(deps, &bare, &stanza).await {
@@ -472,7 +472,7 @@ pub(in crate::server::routes::interpret::route_to_connection) async fn route_to_
                 )
         ) {
             let bare = full.to_bare();
-            if bare.domain().as_str() == deps.local_domain {
+            if deps.hosts_account_domain(bare.domain()) {
                 if let Some(reply) = reject_unknown_local_account(deps, &bare, &stanza).await {
                     return reply;
                 }
@@ -754,10 +754,9 @@ pub(in crate::server::routes::interpret::route_to_connection) async fn route_to_
         // selected target turning out stale.
         let live_targets = select_bare_jid_live_targets(deps, &bare).await;
         if live_targets.is_empty() && detached_targets.is_empty() {
-            if bare.domain().as_str() != deps.local_domain {
+            if !deps.hosts_account_domain(bare.domain()) {
                 debug!(
                     bare_jid = %bare,
-                    local_domain = %deps.local_domain,
                     "RouteToConnection: cross-domain bare JID with no \
                      local resources; dropping (s2s out of scope)"
                 );
@@ -1028,10 +1027,9 @@ pub(in crate::server::routes::interpret::route_to_connection) async fn route_to_
                 capture_route_direct_intent(deps, &bare, captured_fanout);
             }
             if !any_landed {
-                if bare.domain().as_str() != deps.local_domain {
+                if !deps.hosts_account_domain(bare.domain()) {
                     debug!(
                         bare_jid = %bare,
-                        local_domain = %deps.local_domain,
                         "RouteToConnection: cross-domain bare JID; every \
                          selected target turned out stale and none is \
                          local, dropping (s2s out of scope)"

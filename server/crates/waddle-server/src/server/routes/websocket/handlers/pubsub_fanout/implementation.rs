@@ -102,7 +102,9 @@ pub(in crate::server::routes::websocket::handlers::pubsub_fanout) async fn fan_o
     // then the event is dropped. The Spaces and extensions services are
     // recognised by the owner alone: a request addressed to a service
     // counts as a PEP request for `is_pep`.
-    let space_node = owner.as_str() == state.deps.service_domains.spaces;
+    let space_node = state
+        .tenant_for_address(owner)
+        .is_some_and(|tenant| owner.as_str() == tenant.services().spaces);
     if space_node {
         let host_grants = &state.deps.app_state.host_grants;
         let enrolled = match host_grants.space_enrolled(node).await {

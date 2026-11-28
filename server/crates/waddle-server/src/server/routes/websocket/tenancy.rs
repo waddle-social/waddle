@@ -1,0 +1,378 @@
+//! The tenant each runtime path acts for (ADR-0021 tenant isolation).
+//!
+//! One process serves several tenants, each its own XMPP account domain with
+//! its own services (`muc.`, `spaces.`, `upload.`, `push.`, `community.`,
+//! `extensions.` and the call mixer). A stanza, a connection or an account
+//! belongs to exactly one of them, and everything done for it is done with
+//! that tenant's domains: its rooms are at its MUC service, its replies come
+//! from its domain, its offline messages are stamped by it, its upload slots
+//! point at its host. The process's own configured domain
+//! (`WADDLE_XMPP_DOMAIN`) is only the default tenant's; a path that has no
+//! connection of its own (a janitor, a recovery, a replay) finds the tenant
+//! from the address it handles.
+//!
+//! [`TenantContext`] names one tenant's domains. [`WebSocketState`] resolves
+//! the context of an address or a connection from the live routing table, so
+//! a tenant added or removed by a manifest reload applies to the next
+//! stanza. An address at no tenant of this process belongs to another
+//! server.
+
+use std::collections::HashMap;
+use std::sync::{Arc, RwLock};
+
+use jid::{BareJid, DomainRef};
+use waddle_broker_core::identity::TenantId;
+use waddle_xmpp::protocol::handlers::jingle::MIXER_LOCALPART;
+
+use super::state::XmppServiceDomains;
+use super::WebSocketState;
+use crate::destination::{Destination, InvalidDestination, ServedDomains};
+use crate::server::tenant_routing::{ResolvedTenant, TenantRoutingTable};
+
+/// One tenant's identity and the domains it serves: its account domain and
+/// the domain of each of its services.
+///
+/// Cheap to clone.
+#[derive(Debug, Clone)]
+pub(crate) struct TenantContext {
+    inner: Arc<TenantContextInner>,
+}
+
+#[derive(Debug)]
+struct TenantContextInner {
+    tenant: ResolvedTenant,
+    services: XmppServiceDomains,
+    /// `None` only when a configured domain is not canonical, which startup
+    /// refuses for every served domain.
+    served: Option<ServedDomains>,
+}
+
+impl TenantContext {
+    /// The context of `tenant`, serving `services`.
+    pub(crate) fn new(tenant: ResolvedTenant, services: XmppServiceDomains) -> Self {
+        let served = services.served_domains(tenant.xmpp_domain.as_str());
+        Self {
+            inner: Arc::new(TenantContextInner {
+                tenant,
+                services,
+                served,
+            }),
+        }
+    }
+
+    pub(crate) fn tenant_id(&self) -> &TenantId {
+        &self.inner.tenant.tenant_id
+    }
+
+    /// The tenant's XMPP account domain.
+    pub(crate) fn domain(&self) -> &str {
+        self.inner.tenant.xmpp_domain.as_str()
+    }
+
+    /// The tenant's service domains.
+    pub(crate) fn services(&self) -> &XmppServiceDomains {
+        &self.inner.services
+    }
+
+    /// The tenant's account domain and services, as destinations classify
+    /// them.
+    pub(crate) fn served_domains(&self) -> Option<&ServedDomains> {
+        self.inner.served.as_ref()
+    }
+
+    /// The tenant's public base URL, without a trailing slash.
+    pub(crate) fn base_url(&self) -> String {
+        self.inner.tenant.base_url_str()
+    }
+
+    /// Whether `domain` is this tenant's account domain or the domain of one
+    /// of its services.
+    pub(crate) fn serves_domain(&self, domain: &DomainRef) -> bool {
+        match &self.inner.served {
+            Some(served) => served.serves(domain),
+            None => domain.as_str() == self.domain(),
+        }
+    }
+
+    /// Whether `address` is at this tenant: its account domain or one of
+    /// its services.
+    pub(crate) fn serves(&self, address: &BareJid) -> bool {
+        self.serves_domain(address.domain())
+    }
+
+    /// Whether `domain` is this tenant's MUC service.
+    pub(crate) fn is_muc(&self, domain: &DomainRef) -> bool {
+        domain.as_str() == self.inner.services.muc
+    }
+
+    /// Every domain this tenant serves: its account domain and each of its
+    /// services, the call mixer included.
+    fn domains(&self) -> Vec<String> {
+        let services = &self.inner.services;
+        vec![
+            self.domain().to_owned(),
+            services.muc.clone(),
+            services.spaces.clone(),
+            services.upload.clone(),
+            services.extensions.clone(),
+            services.push.clone(),
+            services.community.clone(),
+            format!("{MIXER_LOCALPART}.{}", self.domain()),
+        ]
+    }
+}
+
+/// The tenants of the live routing table, indexed by every domain they
+/// serve. Rebuilt when the routing table is replaced.
+#[derive(Default)]
+pub(crate) struct TenantContexts {
+    index: RwLock<Option<Arc<TenantIndex>>>,
+}
+
+struct TenantIndex {
+    /// The routing table the index was built from; `None` when the table
+    /// could not be read, which holds only the default tenant.
+    table: Option<Arc<TenantRoutingTable>>,
+    default: TenantContext,
+    by_domain: HashMap<String, TenantContext>,
+}
+
+impl TenantContexts {
+    fn index(&self, state: &WebSocketState) -> Arc<TenantIndex> {
+        let table = state.deps.app_state.tenant_resolver.snapshot().ok();
+        let current = |index: &TenantIndex| match (&index.table, &table) {
+            (Some(indexed), Some(table)) => Arc::ptr_eq(indexed, table),
+            (None, None) => true,
+            _ => false,
+        };
+        if let Ok(guard) = self.index.read() {
+            if let Some(index) = guard.as_ref().filter(|index| current(index)) {
+                return Arc::clone(index);
+            }
+        }
+        let index = Arc::new(TenantIndex::build(state, table));
+        if let Ok(mut guard) = self.index.write() {
+            *guard = Some(Arc::clone(&index));
+        }
+        index
+    }
+}
+
+impl TenantIndex {
+    fn build(state: &WebSocketState, table: Option<Arc<TenantRoutingTable>>) -> Self {
+        let resolver = &state.deps.app_state.tenant_resolver;
+        let default = configured_default_tenant(state);
+        let mut by_domain = HashMap::new();
+        if let (true, Some(table)) = (resolver.is_multi_tenant(), table.as_ref()) {
+            for tenant in table.served_tenants(&resolver.fallback_tenant()) {
+                if tenant.tenant_id == *default.tenant_id() {
+                    continue;
+                }
+                let services = tenant.service_domains();
+                let context = TenantContext::new(tenant, services);
+                for domain in context.domains() {
+                    by_domain.entry(domain).or_insert_with(|| context.clone());
+                }
+            }
+        }
+        // The default tenant's domains are its own whatever a manifest says.
+        for domain in default.domains() {
+            by_domain.insert(domain, default.clone());
+        }
+        Self {
+            table,
+            default,
+            by_domain,
+        }
+    }
+}
+
+/// What this process serves, as one routing table described it: the
+/// domains of each of its tenants. Owned and cheap to clone, for work that
+/// outlives the stanza that started it.
+#[derive(Clone)]
+pub(crate) struct HostedDomains {
+    index: Arc<TenantIndex>,
+}
+
+impl HostedDomains {
+    /// The tenant of this process `domain` is at.
+    pub(crate) fn tenant_for_domain(&self, domain: &DomainRef) -> Option<&TenantContext> {
+        self.index.by_domain.get(domain.as_str())
+    }
+
+    /// Whether `address` is at a domain of any tenant of this process.
+    pub(crate) fn serves(&self, address: &BareJid) -> bool {
+        self.tenant_for_domain(address.domain()).is_some()
+    }
+
+    /// Whether `address` is at a domain of any tenant of this process.
+    pub(crate) fn serves_jid(&self, address: &jid::Jid) -> bool {
+        self.tenant_for_domain(address.domain()).is_some()
+    }
+
+    /// The default tenant.
+    pub(crate) fn default_tenant(&self) -> &TenantContext {
+        &self.index.default
+    }
+}
+
+/// The default tenant, with the services this process is configured with.
+fn configured_default_tenant(state: &WebSocketState) -> TenantContext {
+    let fallback = state.deps.app_state.tenant_resolver.fallback_tenant();
+    let tenant = if fallback.xmpp_domain.as_str() == state.deps.auth_state.xmpp_domain {
+        fallback
+    } else {
+        // A fixture whose resolver describes another domain than its
+        // configured one: the configured domain is authoritative.
+        match state.deps.auth_state.xmpp_domain.parse() {
+            Ok(xmpp_domain) => ResolvedTenant {
+                xmpp_domain,
+                ..fallback
+            },
+            Err(_) => fallback,
+        }
+    };
+    TenantContext::new(tenant, state.deps.default_services.clone())
+}
+
+impl WebSocketState {
+    /// The default tenant: the tenant of `WADDLE_XMPP_DOMAIN`, the only one
+    /// of a single-tenant server. Its services are the configured ones.
+    pub(crate) fn default_tenant(&self) -> TenantContext {
+        self.tenants.index(self).default.clone()
+    }
+
+    /// What this process serves now, owned for work that outlives a stanza.
+    pub(crate) fn hosted(&self) -> HostedDomains {
+        HostedDomains {
+            index: self.tenants.index(self),
+        }
+    }
+
+    /// The tenant of a connection: the tenant its upgrade's `Host` resolved
+    /// to, pinned for its lifetime, or the default tenant on a single-tenant
+    /// server.
+    pub(crate) fn connection_tenant(&self, pinned: Option<&ResolvedTenant>) -> TenantContext {
+        let default = self.default_tenant();
+        match pinned {
+            // The default tenant keeps its configured services, served at
+            // the host the connection reached it by.
+            Some(tenant) if tenant.tenant_id == *default.tenant_id() => {
+                TenantContext::new(tenant.clone(), default.services().clone())
+            }
+            Some(tenant) => TenantContext::new(tenant.clone(), tenant.service_domains()),
+            None => default,
+        }
+    }
+
+    /// The tenant of this process whose account domain, or the domain of
+    /// one of whose services, `domain` is.
+    pub(crate) fn tenant_for_domain(&self, domain: &str) -> Option<TenantContext> {
+        self.tenants.index(self).by_domain.get(domain).cloned()
+    }
+
+    /// The tenant of this process `address` is at.
+    pub(crate) fn tenant_for_address(&self, address: &BareJid) -> Option<TenantContext> {
+        self.tenant_for_domain(address.domain().as_str())
+    }
+
+    /// The tenant `address` is at, or the default tenant for an address at
+    /// no tenant of this process: for a path with no connection of its own
+    /// that acts on `address`.
+    pub(crate) fn tenant_of(&self, address: &BareJid) -> TenantContext {
+        self.tenant_for_address(address)
+            .unwrap_or_else(|| self.default_tenant())
+    }
+
+    /// The tenant of the session bound as `session`, or the default tenant
+    /// for a request no session made.
+    pub(crate) fn session_tenant(&self, session: Option<&jid::FullJid>) -> TenantContext {
+        match session {
+            Some(session) => self.tenant_of(&session.to_bare()),
+            None => self.default_tenant(),
+        }
+    }
+
+    /// Where a stanza of a session of `tenant` addressed to `to` goes. The
+    /// session's own tenant's domains are served; a domain of another
+    /// tenant of this process is [`InvalidDestination::OtherTenant`]: it is
+    /// never offered to the remote route, whose peers are other servers.
+    /// `None` when the tenant's domains are not canonical, which startup
+    /// refuses.
+    pub(crate) fn classify_destination(
+        &self,
+        tenant: &TenantContext,
+        to: Option<&jid::Jid>,
+    ) -> Option<Destination> {
+        Some(match tenant.served_domains()?.classify(to) {
+            Destination::Remote(remote) if self.serves_jid(remote.address()) => {
+                Destination::Invalid {
+                    address: remote.address().clone(),
+                    reason: InvalidDestination::OtherTenant,
+                }
+            }
+            destination => destination,
+        })
+    }
+
+    /// Whether `address` is at a domain of any tenant of this process.
+    pub(crate) fn serves_jid(&self, address: &jid::Jid) -> bool {
+        self.tenant_for_domain(address.domain().as_str()).is_some()
+    }
+
+    /// Whether the address written `address` is at a domain of any tenant
+    /// of this process.
+    pub(crate) fn serves_jid_str(&self, address: &str) -> bool {
+        address
+            .parse::<jid::Jid>()
+            .is_ok_and(|address| self.serves_jid(&address))
+    }
+
+    /// Whether `address` is at a domain this process serves: the account
+    /// domain or a service of any of its tenants, such as an extension's
+    /// bot. Any other address is an entity at another server: it holds no
+    /// account, inbox or device here.
+    pub(crate) fn serves(&self, address: &BareJid) -> bool {
+        self.tenant_for_address(address).is_some()
+    }
+
+    /// Whether `domain` is the account domain of a tenant of this process.
+    pub(crate) fn hosts_account_domain(&self, domain: &DomainRef) -> bool {
+        self.tenant_for_domain(domain.as_str())
+            .is_some_and(|tenant| tenant.domain() == domain.as_str())
+    }
+}
+
+/// Every tenant `app_state` hosts now, the default tenant first: the tenant
+/// of `default_domain`, with the configured `default_services`. For startup
+/// work that runs before the WebSocket state exists.
+pub(crate) fn hosted_tenants(
+    app_state: &crate::server::AppState,
+    default_domain: &str,
+    default_services: &XmppServiceDomains,
+) -> Vec<TenantContext> {
+    let resolver = &app_state.tenant_resolver;
+    let fallback = resolver.fallback_tenant();
+    let default_tenant = match default_domain.parse() {
+        Ok(xmpp_domain) if fallback.xmpp_domain.as_str() != default_domain => ResolvedTenant {
+            xmpp_domain,
+            ..fallback.clone()
+        },
+        _ => fallback.clone(),
+    };
+    let mut tenants = vec![TenantContext::new(default_tenant, default_services.clone())];
+    if let (true, Ok(table)) = (resolver.is_multi_tenant(), resolver.snapshot()) {
+        tenants.extend(
+            table
+                .served_tenants(&fallback)
+                .into_iter()
+                .filter(|tenant| tenant.tenant_id != fallback.tenant_id)
+                .map(|tenant| {
+                    let services = tenant.service_domains();
+                    TenantContext::new(tenant, services)
+                }),
+        );
+    }
+    tenants
+}

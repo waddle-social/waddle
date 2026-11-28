@@ -343,6 +343,7 @@ async fn execute_adapter(
                 state_machine: None,
                 ordered_relay_origin: None,
                 active_inference_sessions: None,
+                tenant: &state.default_tenant(),
             };
             super::sans_io::handle_sans_io_iq(
                 IqHandlerContext {

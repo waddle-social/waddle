@@ -154,14 +154,21 @@ async fn xmpp_websocket_handler(
     {
         barrier.arrive().await;
     }
+    // In multi-tenant mode the upgrade's `Host` decides the tenant every
+    // stanza of the connection is handled for; an upgrade the tenant router
+    // did not resolve is refused rather than served as the default tenant.
     let tenant = if state.deps.app_state.tenant_resolver.is_multi_tenant() {
-        Some(
-            request
-                .extensions()
-                .get::<crate::server::tenant_routing::ResolvedTenant>()
-                .cloned()
-                .unwrap_or_else(|| state.deps.app_state.tenant_resolver.fallback_tenant()),
-        )
+        match request
+            .extensions()
+            .get::<crate::server::tenant_routing::ResolvedTenant>()
+            .cloned()
+        {
+            Some(tenant) => Some(tenant),
+            None => {
+                warn!("Rejecting XMPP WebSocket upgrade: no tenant resolved for its host");
+                return axum::http::StatusCode::MISDIRECTED_REQUEST.into_response();
+            }
+        }
     } else {
         None
     };
@@ -1539,9 +1546,10 @@ impl LiveSocketState {
                         let Some(recipient) = conn.phase.bound_jid() else {
                             return ControlFlow::Continue(());
                         };
+                        let recipient_tenant = state.tenant_of(&recipient.to_bare());
                         if !payload.protected_space_reply().is_some_and(|descriptor| {
                             descriptor.service().as_str()
-                                == state.deps.service_domains.spaces.as_str()
+                                == recipient_tenant.services().spaces.as_str()
                                 && if deletion.is_some() {
                                     descriptor.deletion_operation().is_some()
                                 } else {
@@ -2101,7 +2109,8 @@ pub(super) async fn finish_connection<S, R, E>(
         force_detach_rx,
         pending_force_detach,
     } = channels;
-    let domain = &state.deps.auth_state.xmpp_domain;
+    let tenant = conn.tenant_context(state);
+    let domain = tenant.domain();
 
     // A blocked ready/flush can end the loop before its queued control arm
     // runs. Collect that request before any deferred old-client input can
@@ -3022,13 +3031,14 @@ where
         tokio::time::Instant::now() + super::registration::BIND_RETIREMENT_TIMEOUT;
     if conn.durable_sm.is_hydrating() {
         if let (Some(h), Some(jid)) = (conn.pending_resume_h, conn.phase.bound_jid().cloned()) {
+            let tenant = state.tenant_of(&jid.to_bare());
             let authorized = tokio::time::timeout_at(
                 replay_deadline,
                 super::resume_replay::protected_replay_is_authorized(
                     &conn.sm_state,
                     h,
                     &jid,
-                    state.deps.service_domains.spaces.as_str(),
+                    tenant.services().spaces.as_str(),
                     &state.deps.app_state.host_grants,
                 ),
             )
@@ -3178,14 +3188,16 @@ where
                     resumed,
                     replay_after_h,
                 } => {
+                    // The resumed session's own tenant stamps its replay.
+                    let tenant = state.session_tenant(conn.phase.bound_jid());
                     let Ok(Some(replay)) = tokio::time::timeout_at(
                         replay_deadline,
                         super::resume_replay::authorized_replay_frames(
                             &conn.sm_state,
                             replay_after_h,
-                            state.deps.auth_state.xmpp_domain.as_str(),
+                            tenant.domain(),
                             conn.phase.bound_jid(),
-                            state.deps.service_domains.spaces.as_str(),
+                            tenant.services().spaces.as_str(),
                             &state.deps.app_state.host_grants,
                         ),
                     )

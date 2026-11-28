@@ -592,8 +592,19 @@ pub fn seed_active_dm_call(
 /// Panics if the relationship cannot be written.
 #[cfg(feature = "test-support")]
 pub async fn make_deployment_owner(state: &WebSocketState, localpart: &str) {
-    use crate::permissions::{Object, ObjectType, Relation, Subject, Tuple, WriteTuple};
     let account = [localpart, "@", state.deps.auth_state.xmpp_domain.as_str()].concat();
+    make_server_owner(state, &account).await;
+}
+
+/// Make the account `account` (a bare JID of any tenant `state` hosts) an
+/// owner of the deployment's server object, as owner seeding does for a
+/// tenant's configured owners.
+///
+/// # Panics
+/// Panics if the relationship cannot be written.
+#[cfg(feature = "test-support")]
+pub async fn make_server_owner(state: &WebSocketState, account: &str) {
+    use crate::permissions::{Object, ObjectType, Relation, Subject, Tuple, WriteTuple};
     state
         .deps
         .app_state
@@ -605,7 +616,7 @@ pub async fn make_deployment_owner(state: &WebSocketState, localpart: &str) {
                     crate::server::bootstrap_membership::DEPLOYMENT_SERVER_ID,
                 ),
                 Relation::new("owner"),
-                Subject::user(&account),
+                Subject::user(account),
             ),
         })
         .await
@@ -620,13 +631,18 @@ pub async fn make_deployment_owner(state: &WebSocketState, localpart: &str) {
 /// # Errors
 /// Returns the reconciliation's error as text.
 pub async fn reconcile_local_accounts(state: &WebSocketState) -> Result<(), String> {
-    let served = state
-        .deps
-        .service_domains
-        .served_domains(state.deps.auth_state.xmpp_domain.as_str());
+    let hosted: Vec<crate::destination::ServedDomains> =
+        crate::server::routes::websocket::tenancy::hosted_tenants(
+            &state.deps.app_state,
+            state.deps.auth_state.xmpp_domain.as_str(),
+            &state.deps.default_services,
+        )
+        .iter()
+        .filter_map(|tenant| tenant.served_domains().cloned())
+        .collect();
     crate::auth::directory::reconcile_local_accounts(
         state.deps.app_state.db_pool.global_actor(),
-        served.as_ref(),
+        &hosted,
     )
     .await
     .map_err(|error| error.to_string())
@@ -1878,7 +1894,7 @@ pub async fn bootstrap_fresh_topology(state: &Arc<WebSocketState>) -> Result<(),
     crate::server::topology::bootstrap_fresh_xmpp_topology(
         &state.deps.app_state,
         Arc::clone(&state.deps.protocol.pubsub_storage),
-        &state.deps.service_domains,
+        &state.deps.default_services,
         &account_domain,
         &state.deps.protocol.room_registry,
     )
@@ -1913,7 +1929,7 @@ pub async fn extension_bot_groupchat_refusal(
     let plugin = waddle_extensions::PluginId::try_new(plugin).expect("plugin id");
     let bot = state
         .deps
-        .service_domains
+        .default_services
         .extension_bot_jid(&plugin)
         .expect("extension bot JID");
     let message = ExtensionRoomMessage {

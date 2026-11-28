@@ -112,7 +112,9 @@ pub(crate) async fn muc_disco_info_for_remote(
     let Ok(query) = parse_disco_info_query(iq) else {
         return Some(Err(bad_request_iq_error("Malformed IQ payload.")));
     };
-    let service = &state.deps.service_domains;
+    // The room's own tenant answers for it.
+    let tenant = state.tenant_of(&iq.to()?.to_bare());
+    let service = tenant.services();
     let request = DiscoInfoRequest {
         request_iq: iq,
         id: iq.id(),
@@ -120,7 +122,7 @@ pub(crate) async fn muc_disco_info_for_remote(
         target_to: target.as_deref(),
         requester,
         evidence,
-        domain: state.deps.auth_state.xmpp_domain.as_str(),
+        domain: tenant.domain(),
         muc_domain: service.muc.as_str(),
         upload_domain: service.upload.as_str(),
         spaces_domain: service.spaces.as_str(),
