@@ -561,14 +561,6 @@ pub fn replies(attendees: &[WaddleEventAttendee], me: &str) -> Vec<(String, Rsvp
     found
 }
 
-/// The community service hosting the calendar: `community.<account domain>`.
-#[must_use]
-pub fn community_service(account: &str) -> Option<String> {
-    let domain = account.split_once('@')?.1;
-    let domain = domain.split('/').next().unwrap_or(domain);
-    (!domain.is_empty()).then(|| format!("community.{domain}"))
-}
-
 /// How a form's repeat is chosen.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Repeat {
@@ -958,14 +950,8 @@ fn failure(what: &str, error: &WaddleError) -> String {
 }
 
 impl Session {
-    /// The community service hosting the calendar.
-    fn community(&self) -> Result<String, String> {
-        community_service(&self.me.bare.to_string())
-            .ok_or_else(|| "This account has no community calendar.".to_string())
-    }
-
     pub async fn events(&self) -> Result<Vec<WaddleEvent>, String> {
-        let (client, service) = (Arc::clone(&self.client), self.community()?);
+        let (client, service) = (Arc::clone(&self.client), self.community_service().await?);
         runtime::spawn(async move { client.fetch_community_events(service).await })
             .await
             .map_err(|_| "The events could not be loaded.".to_string())?
@@ -982,7 +968,7 @@ impl Session {
     }
 
     pub async fn publish_event(&self, event: WaddleEvent) -> Result<WaddleEvent, String> {
-        let (client, service) = (Arc::clone(&self.client), self.community()?);
+        let (client, service) = (Arc::clone(&self.client), self.community_service().await?);
         runtime::spawn(async move { client.publish_community_event(service, event).await })
             .await
             .map_err(|_| "The event could not be saved.".to_string())?
@@ -990,7 +976,7 @@ impl Session {
     }
 
     pub async fn retract_event(&self, item_id: String) -> Result<(), String> {
-        let (client, service) = (Arc::clone(&self.client), self.community()?);
+        let (client, service) = (Arc::clone(&self.client), self.community_service().await?);
         runtime::spawn(async move { client.retract_community_event(service, item_id).await })
             .await
             .map_err(|_| "The event could not be deleted.".to_string())?
@@ -1002,7 +988,7 @@ impl Session {
         item_id: String,
         occurrence: When,
     ) -> Result<WaddleEvent, String> {
-        let (client, service) = (Arc::clone(&self.client), self.community()?);
+        let (client, service) = (Arc::clone(&self.client), self.community_service().await?);
         runtime::spawn(async move {
             client
                 .cancel_community_event_occurrence(service, item_id, occurrence.to_wire())
@@ -1014,7 +1000,7 @@ impl Session {
     }
 
     pub async fn rsvp(&self, uid: String, reply: Rsvp) -> Result<(), String> {
-        let (client, service) = (Arc::clone(&self.client), self.community()?);
+        let (client, service) = (Arc::clone(&self.client), self.community_service().await?);
         let me = self.me.bare.to_string();
         runtime::spawn(async move {
             client
@@ -1382,19 +1368,6 @@ mod tests {
             Rsvp::NotGoing.to_wire(),
             WaddleEventParticipation::Declined
         ));
-    }
-
-    #[test]
-    fn the_calendar_lives_on_the_community_service_of_the_account_domain() {
-        assert_eq!(
-            community_service("ann@waddle.social"),
-            Some("community.waddle.social".to_string())
-        );
-        assert_eq!(
-            community_service("ann@waddle.social/phone"),
-            Some("community.waddle.social".to_string())
-        );
-        assert_eq!(community_service("waddle.social"), None);
     }
 
     fn filled() -> Draft {

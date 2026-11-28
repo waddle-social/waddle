@@ -1,8 +1,8 @@
 //! The community feed and stories over the session's `WaddleClient`.
 //!
 //! Like `session.rs` this only adapts: wire records become the plain types
-//! `feed.rs` and `stories.rs` work with. The server's feed lives on
-//! `community.<domain>`; XEP-0501 stories live on each author's own PEP
+//! `feed.rs` and `stories.rs` work with. The server's feed lives on the
+//! community service its domain lists; XEP-0501 stories live on each author's own PEP
 //! node, so the story list gathers the account's and its contacts'.
 
 use std::collections::HashMap;
@@ -23,13 +23,20 @@ use crate::stories::{self, Reactions, Reads, Story};
 const NAME_LOOKUPS: usize = 4;
 
 impl Session {
-    fn feed_community(&self) -> String {
-        feed::community_service(self.me.bare.domain().as_ref())
+    /// The community service the account's own domain lists (discovered
+    /// once per session by the client), which hosts the feed and calendar.
+    pub(crate) async fn community_service(&self) -> Result<String, String> {
+        let client = Arc::clone(&self.client);
+        let services = runtime::spawn(async move { client.account_services().await })
+            .await
+            .map_err(|_| interrupted())?
+            .map_err(|error| describe(&error))?;
+        feed::community_service(&services)
     }
 
     /// The community feed, newest first.
     pub async fn feed(&self) -> Result<Vec<Post>, String> {
-        let (client, community) = (Arc::clone(&self.client), self.feed_community());
+        let (client, community) = (Arc::clone(&self.client), self.community_service().await?);
         let entries =
             runtime::spawn(
                 async move { client.fetch_feed(community, Some(feed::PAGE_SIZE)).await },
@@ -42,7 +49,7 @@ impl Session {
 
     /// Post to the feed; the post comes back as the server will show it.
     pub async fn post_to_feed(&self, draft: PostDraft) -> Result<Post, String> {
-        let (client, community) = (Arc::clone(&self.client), self.feed_community());
+        let (client, community) = (Arc::clone(&self.client), self.community_service().await?);
         let post = WaddleFeedPost {
             title: None,
             body: draft.body,
