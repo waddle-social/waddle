@@ -100,6 +100,27 @@ import Testing
         #expect(coordinator.calls.state == .idle)
     }
 
+    @Test func joiningFromTheSidebarWaitsForTheRoomToAdmitUs() async {
+        let (coordinator, port) = session(handlesCalls: true)
+        coordinator.status.connection = .online
+        coordinator.handle(.presence(activePresence))
+        #expect(!coordinator.canJoinGroupCall(in: groupRoom))
+        let joining = Task {
+            await coordinator.joinLiveRoomCall(in: groupRoom, waitingForOccupancy: true)
+        }
+        await Task.yield()
+        #expect(port.callSends.isEmpty)
+        coordinator.handle(.presence(WirePresence(
+            from: JID(parsing: "room@muc.waddle.test/ali")!, kind: .available,
+            occupant: .init(affiliation: nil, role: nil, realJID: callOwn, statusCodes: [110])
+        )))
+
+        await eventually { !port.callSends.isEmpty }
+        #expect(port.callSends == [.groupPresence(groupRoom, "ali", .init(state: .preparing))])
+        coordinator.calls.clear()
+        await joining.value
+    }
+
     @Test func optedOutSessionIgnoresRoomCallPresence() async {
         let (coordinator, port) = session(handlesCalls: false)
         coordinator.start()

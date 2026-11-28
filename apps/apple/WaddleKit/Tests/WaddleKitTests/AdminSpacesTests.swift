@@ -217,6 +217,7 @@ struct AdminSpacesTests {
     /// space is a room that is there.
     @Test func aRoomMadeAgainAfterItsSpaceWasDeletedIsJoined() async throws {
         let (coordinator, port) = withRooms()
+        coordinator.isCommunityOwner = true
         port.topology = Topology(spaces: [], channels: [])
         try await coordinator.deleteAdminSpace(design)
         #expect(coordinator.isFenced(critique))

@@ -28,7 +28,7 @@ public struct BrowseRooms: Sendable {
         public let action: Action
         public let people: [GroupCallRosterRow]
         public let unread: Int
-        public let mentionsMe: Bool
+        public let mentions: Int
         public let metadata: String
         public let preview: String?
         fileprivate let lastUpdated: Int64?
@@ -47,39 +47,54 @@ public struct BrowseRooms: Sendable {
     }
 
     @MainActor
-    public init(session: SessionCoordinator) {
+    public init(session: SessionCoordinator, currentRoom: BareJID? = nil) {
         let activity = session.inbox.latestRoomEntries()
         let directory = session.directory
+        // The synthetic standalone space names the home room service, including
+        // when every standalone room came from a bookmark on another server.
+        let knowsHomeRoomService = directory.spaces.contains {
+            $0.id == Space.standaloneID && $0.serviceJID != nil
+        }
+        let homeDomains = Set(directory.spaces.compactMap { $0.serviceJID?.domain } + [session.account.jid.domain])
         rows = (directory.channels + directory.leftRooms).map { channel in
-            Self.row(channel, activity: activity[channel.roomJID], session: session)
+            let domain = channel.roomJID.domain
+            let place = knowsHomeRoomService && !homeDomains.contains(domain) ? "Room on \(domain)" : "Room"
+            return Self.row(
+                channel, activity: activity[channel.roomJID], currentRoom: currentRoom, place: place, session: session
+            )
         }.sorted(by: Self.precedes)
         isLoading = !directory.hasLoadedTopology
         liveCount = rows.count(where: \.isLive)
     }
 
     @MainActor
-    private static func row(_ channel: Channel, activity: InboxEntry?, session: SessionCoordinator) -> Row {
+    private static func row(
+        _ channel: Channel, activity: InboxEntry?, currentRoom: BareJID?, place: String, session: SessionCoordinator
+    ) -> Row {
         let room = channel.roomJID
         let joined = !channel.hasLeft && session.presence.joinedRooms.contains(room)
         let call = session.calls.groupPresence
         let participants = channel.hasLeft ? [] : call.participants[room] ?? []
         let people = GroupCallRoster.rows(presence: participants, live: [], speaking: [], own: session.account.jid)
         let unread = channel.hasLeft ? 0 : session.unread.count(for: channel.conversation)
-        let mentionsMe = unread > 0 && session.unread.mentions.contains(channel.conversation)
-        let here = joined ? session.presence.occupants[room]?.values.count(where: { $0.availability.isOnline }) : nil
+        let mentions = channel.hasLeft ? 0 : session.unread.mentionCount(for: channel.conversation)
+        let hasActivity = !channel.hasLeft && session.unread.hasRoomActivity(in: channel.conversation)
         let latest = channel.hasLeft ? nil : activity
         let preview = (latest?.preview ?? latest?.threadTitle)?.trimmingCharacters(in: .whitespacesAndNewlines)
         let metadata: String
         if !people.isEmpty {
             metadata = "\(call.media[room]?.video == true ? "Video" : "Voice") huddle · \(people.count) in"
-        } else if let here {
-            metadata = "Room · \(here) here"
-        } else if mentionsMe {
-            metadata = "Room · mention"
+        } else if room == currentRoom {
+            let here = session.presence.occupants[room]?.values.count(where: { $0.availability.isOnline }) ?? 0
+            metadata = "\(place) · \(here) here"
+        } else if mentions > 0 {
+            metadata = "\(place) · \(mentions) \(mentions == 1 ? "mention" : "mentions")"
         } else if unread > 0 {
-            metadata = "Room · \(unread) unread"
+            metadata = "\(place) · \(unread) unread"
+        } else if hasActivity {
+            metadata = "\(place) · active"
         } else {
-            metadata = "Room · quiet"
+            metadata = "\(place) · quiet"
         }
         let action: Row.Action = if !people.isEmpty {
             session.canJoinGroupCall(in: room) ? .joinCall : .open
@@ -91,7 +106,7 @@ public struct BrowseRooms: Sendable {
             action: action,
             people: people,
             unread: unread,
-            mentionsMe: mentionsMe,
+            mentions: mentions,
             metadata: metadata,
             preview: preview.flatMap { $0.isEmpty ? nil : $0 },
             lastUpdated: latest?.lastUpdated
@@ -100,7 +115,7 @@ public struct BrowseRooms: Sendable {
 
     private static func precedes(_ lhs: Row, _ rhs: Row) -> Bool {
         if lhs.people.count != rhs.people.count { return lhs.people.count > rhs.people.count }
-        if lhs.mentionsMe != rhs.mentionsMe { return lhs.mentionsMe }
+        if lhs.mentions != rhs.mentions { return lhs.mentions > rhs.mentions }
         if lhs.unread != rhs.unread { return lhs.unread > rhs.unread }
         if lhs.lastUpdated != rhs.lastUpdated { return (lhs.lastUpdated ?? .min) > (rhs.lastUpdated ?? .min) }
         let order = lhs.channel.name.compare(rhs.channel.name, options: [.caseInsensitive, .diacriticInsensitive], locale: .current)

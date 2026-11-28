@@ -229,8 +229,30 @@ struct AdminRoomsTests {
 
     // MARK: Making, changing, deleting
 
+    @Test func roomCreationRequiresCommunityOwnershipForEveryDestination() async throws {
+        let (coordinator, port) = online()
+        let draft = try draft()
+        let space = Space(id: "design", serviceJID: bare("spaces.waddle.test"), name: "Design", summary: nil)
+        #expect(!coordinator.canCreateRooms)
+        await #expect(throws: PortError.rejected) {
+            try await coordinator.createChannel(name: "Salon", summary: nil)
+        }
+        await #expect(throws: PortError.rejected) {
+            try await coordinator.createChannel(name: "Salon", summary: nil, in: space)
+        }
+        await #expect(throws: PortError.rejected) {
+            try await coordinator.createAdminRoom(draft)
+        }
+        #expect(port.admin.roomWrites.isEmpty)
+
+        coordinator.isCommunityOwner = true
+        #expect(coordinator.canCreateRooms)
+        _ = try await coordinator.createChannel(name: "Salon", summary: nil)
+    }
+
     @Test func creatingARoomSendsItsDraftAndLooksAtTheDirectoryAgain() async throws {
         let (coordinator, port) = online()
+        coordinator.isCommunityOwner = true
         let draft = try draft()
 
         try await coordinator.createAdminRoom(draft)

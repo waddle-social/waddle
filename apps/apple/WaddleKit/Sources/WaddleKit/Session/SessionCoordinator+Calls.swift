@@ -1,4 +1,11 @@
 extension SessionCoordinator {
+    /// Eligibility shared by the sidebar and room call controls. The actual
+    /// call send also requires the room's self-presence.
+    func canRequestGroupCall(in room: BareJID) -> Bool {
+        connection == .online && !isStopped && !calls.state.isLive
+            && !isFenced(room) && !directory.hasLeft(room)
+    }
+
     func stopCalls() async {
         if calls.state != .idle {
             await waitForCallTeardown { [calls] in await calls.hangUp() }
@@ -35,10 +42,7 @@ public extension SessionCoordinator {
     /// occupant can: the room has let us in, we are online, and the one call
     /// slot is free.
     func canJoinGroupCall(in room: BareJID) -> Bool {
-        connection == .online && !isStopped && !calls.state.isLive
-            && !isFenced(room)
-            && !directory.hasLeft(room)
-            && presence.joinedRooms.contains(room)
+        canRequestGroupCall(in: room) && presence.joinedRooms.contains(room)
     }
 
     /// Starts `room`'s call, or joins the one in progress, under the nick
@@ -52,7 +56,13 @@ public extension SessionCoordinator {
 
     /// Joins from a live call list, with the camera off as in the room banner.
     /// A stale row must not start a new call after the last participant leaves.
-    func joinLiveRoomCall(in room: BareJID) async {
+    func joinLiveRoomCall(in room: BareJID, waitingForOccupancy: Bool = false) async {
+        guard canRequestGroupCall(in: room), calls.groupPresence.hasCall(in: room) else { return }
+        // Sidebar activation also opens the conversation. Its room entry may
+        // still be in flight when a live marker arrives ahead of self-presence.
+        if waitingForOccupancy, !presence.joinedRooms.contains(room) {
+            guard await presence.waitForRoomJoin(room) else { return }
+        }
         guard calls.groupPresence.hasCall(in: room) else { return }
         await joinGroupCall(in: room, video: false)
     }

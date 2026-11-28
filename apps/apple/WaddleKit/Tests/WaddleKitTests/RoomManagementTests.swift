@@ -222,11 +222,21 @@ struct RoomManagementTests {
 
     @Test func aDeletedRoomCanBeCreatedAgain() async throws {
         let (coordinator, port) = online()
+        coordinator.isCommunityOwner = true
+        coordinator.applyInbox(InboxEntry(
+            partner: room, kind: .room, lastStanzaID: "old", lastUpdated: 100, unread: 0,
+            preview: nil, thread: .init(id: "old-discussion", title: "Old discussion", replyCount: 3)
+        ))
         try await coordinator.deleteRoom(room)
+        coordinator.applyInbox(InboxEntry(
+            partner: room, kind: .room, lastStanzaID: "late", lastUpdated: 101, unread: 1,
+            preview: nil, thread: .init(id: "late-discussion", title: "Late discussion", replyCount: 1)
+        ))
         let created = try await coordinator.createChannel(name: "General", summary: nil)
         #expect(created == roomConversation)
         #expect(coordinator.directory.channel(for: room)?.name == "General")
         #expect(port.joined == [room])
+        #expect(SidebarRoomGroups(session: coordinator).groups.first?.rooms.first?.threads.isEmpty == true)
     }
 
     @Test func aStoppedSessionSendsNoInvitation() async throws {

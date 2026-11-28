@@ -2,6 +2,9 @@ import Foundation
 
 /// A XEP-0503 space.
 public struct Space: Hashable, Sendable, Identifiable {
+    // Discovery puts otherwise ungrouped rooms under this synthetic space.
+    static let standaloneID = "standalone"
+
     public let id: String
     public let serviceJID: BareJID?
     public let name: String
@@ -208,10 +211,12 @@ public struct InboxEntry: Hashable, Sendable {
     public struct Thread: Hashable, Sendable {
         public let id: String
         public let title: String?
+        public let replyCount: Int
 
-        public init(id: String, title: String?) {
+        public init(id: String, title: String?, replyCount: Int = 0) {
             self.id = id
             self.title = title
+            self.replyCount = replyCount
         }
     }
 

@@ -87,7 +87,9 @@ extension FFIInbound {
             lastUpdated: entry.lastUpdated,
             unread: Int(entry.unread),
             preview: entry.preview,
-            thread: entry.threadId.map { InboxEntry.Thread(id: $0, title: entry.threadTitle) }
+            thread: entry.threadId.map {
+                InboxEntry.Thread(id: $0, title: entry.threadTitle, replyCount: Int(entry.replyCount ?? 0))
+            }
         )
     }
 

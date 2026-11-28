@@ -14,6 +14,7 @@ struct ConversationLink<Content: View>: View {
     @Environment(NavigationModel.self) private var navigation
     let conversation: ConversationID
     let style: ConversationLinkStyle
+    var onSidebarOpen: (() -> Void)?
     @ViewBuilder let label: () -> Content
 
     var body: some View {
@@ -21,6 +22,7 @@ struct ConversationLink<Content: View>: View {
         case .sidebar:
             let isSelected = navigation.selection == conversation
             Button {
+                onSidebarOpen?()
                 navigation.selection = conversation
             } label: {
                 NavigationRowChrome(isSelected: isSelected) { label() }
@@ -62,7 +64,7 @@ struct ConversationAttention: Equatable {
     init(session: SessionCoordinator, conversation: ConversationID) {
         self.init(
             unread: session.unread.count(for: conversation),
-            isMention: session.unread.mentions.contains(conversation),
+            isMention: session.unread.mentionCount(for: conversation) > 0,
             isMuted: session.directory.notifyMode(for: conversation) == .never
         )
     }

@@ -62,6 +62,7 @@ public final class PresenceStore {
     public private(set) var activities: [BareJID: UserActivity] = [:]
 
     @ObservationIgnored private var resources: [BareJID: [String: ContactPresence]] = [:]
+    @ObservationIgnored private var roomJoinWaiters: [BareJID: GroupCallWaiter<Bool>] = [:]
     /// Counts changes to `activities`, so a lookup can tell whether one
     /// came after it began.
     @ObservationIgnored private var activityClock = 0
@@ -152,12 +153,15 @@ public final class PresenceStore {
     }
 
     public func markLeft(_ room: BareJID) {
+        roomJoinWaiters.removeValue(forKey: room)?.cancel()
         joinedRooms.remove(room)
         occupants[room] = nil
         selfNicks[room] = nil
     }
 
     public func clear() {
+        roomJoinWaiters.values.forEach { $0.cancel() }
+        roomJoinWaiters.removeAll()
         contacts.removeAll()
         occupants.removeAll()
         joinedRooms.removeAll()
@@ -169,8 +173,18 @@ public final class PresenceStore {
         activityChangedAt.removeAll()
     }
 
+    func waitForRoomJoin(_ room: BareJID) async -> Bool {
+        if joinedRooms.contains(room) { return true }
+        let waiter = roomJoinWaiters[room] ?? GroupCallWaiter<Bool>()
+        roomJoinWaiters[room] = waiter
+        let joined = await waiter.wait(timeout: .seconds(10)) == true
+        if roomJoinWaiters[room] === waiter { roomJoinWaiters[room] = nil }
+        return joined && !Task.isCancelled
+    }
+
     private func applyOccupant(_ presence: WirePresence, room: BareJID) -> Update {
         if case let .error(condition) = presence.kind {
+            roomJoinWaiters.removeValue(forKey: room)?.cancel()
             return .joinFailed(room: room, condition: condition)
         }
         guard let nick = presence.from.resource else { return .ignored }
@@ -194,6 +208,7 @@ public final class PresenceStore {
             }
             if isSelf, !joinedRooms.contains(room) {
                 joinedRooms.insert(room)
+                roomJoinWaiters.removeValue(forKey: room)?.resolve(true)
                 return .joined(room: room)
             }
             return .occupant(room: room)

@@ -13,7 +13,7 @@ struct ChannelListSection: View {
         NavigationSectionHeader(
             title: "Rooms",
             addLabel: "New room",
-            action: { navigation.sheet = .newChannel },
+            action: createRoom,
             accessory: {
                 if style == .sidebar && !isSearching {
                     BrowseRoomsSidebarLink()
@@ -40,32 +40,39 @@ struct ChannelListSection: View {
         } else {
             switch style {
             case .sidebar:
-                NavigationEmptyAction(title: "New room", symbol: "plus") {
-                    navigation.sheet = .newChannel
+                if let createRoom {
+                    NavigationEmptyAction(title: "New room", symbol: "plus", action: createRoom)
                 }
             case .phone:
-                NoRoomsView {
-                    navigation.sheet = .newChannel
-                }
-                .navigationListRow()
+                NoRoomsView(onCreate: createRoom)
+                    .navigationListRow()
             }
         }
+    }
+
+    private var createRoom: (() -> Void)? {
+        guard session.canCreateRooms else { return nil }
+        return { navigation.sheet = .newChannel }
     }
 }
 
 /// Empty state for a community without rooms.
 struct NoRoomsView: View {
-    let onCreate: () -> Void
+    let onCreate: (() -> Void)?
 
     var body: some View {
         VStack(spacing: Theme.Spacing.m) {
             EmptyStateView(
                 title: "No rooms yet",
-                message: "Rooms keep conversations together by topic. Start the first one.",
+                message: onCreate == nil
+                    ? "They show up here once a server owner creates one."
+                    : "Rooms keep conversations together by topic. Start the first one.",
                 symbol: "number"
             )
-            Button("New room", action: onCreate)
-                .buttonStyle(.huddle(.primary))
+            if let onCreate {
+                Button("New room", action: onCreate)
+                    .buttonStyle(.huddle(.primary))
+            }
         }
         .frame(maxWidth: .infinity)
         .padding(.vertical, Theme.Spacing.l)

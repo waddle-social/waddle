@@ -47,6 +47,24 @@ final class BrowseRoomsSnapshotTests: XCTestCase {
         try await assertScreenSnapshot(of: page(sample), size: CGSize(width: 640, height: 480))
     }
 
+    func testRoomStatusCopyForMentionsUnreadActivityAndRemoteHosting() async throws {
+        let sample = SampleSession()
+        let session = sample.coordinator
+        let remote = BareJID(parsing: "workshop@rooms.other.test")!
+        let homeService = BareJID(parsing: "rooms.waddle.test")!
+        session.directory.apply(Topology(
+            spaces: [Space(id: "standalone", serviceJID: homeService, name: "Rooms", summary: nil)],
+            channels: session.directory.channels + [
+                Channel(roomJID: remote, name: "workshop", spaceID: "standalone", autojoin: false),
+            ]
+        ))
+        session.unread.liveMessage(in: .room(SampleSession.releaseTrain), isMine: false, mentionsMe: true)
+        session.unread.liveMessage(in: .room(SampleSession.general), isMine: true, mentionsMe: false)
+        preview("The new icons are ready to review.", in: SampleSession.design, session: session)
+
+        try await assertScreenSnapshot(of: page(sample), size: CGSize(width: 640, height: 580))
+    }
+
     private func page(_ sample: SampleSession) -> some View {
         sample.host(BrowseRoomsView())
             #if os(iOS)

@@ -54,12 +54,12 @@ struct SidebarRoomsSection: View {
     }
 
     private func standaloneCreation(in groups: [SidebarRoomGroups.Group]) -> (() -> Void)? {
-        guard session.isCommunityOwner, !groups.contains(where: { $0.id == .standalone }) else { return nil }
+        guard session.canCreateRooms, !groups.contains(where: { $0.id == .standalone }) else { return nil }
         return { navigation.sheet = .newChannel }
     }
 
     private func creation(in group: SidebarRoomGroups.Group) -> (() -> Void)? {
-        guard session.isCommunityOwner else { return nil }
+        guard session.canCreateRooms else { return nil }
         if let space = group.space {
             guard space.serviceJID != nil else { return nil }
             return { navigation.sheet = .newChannelInSpace(space) }

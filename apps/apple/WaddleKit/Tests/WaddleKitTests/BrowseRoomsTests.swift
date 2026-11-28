@@ -11,22 +11,27 @@ struct BrowseRoomsTests {
         let lounge = room("Lounge")
         let design = room("Design")
         let mention = room("Mention")
+        let mentions = room("Mentions")
         let unread = room("Unread")
         let latest = room("Latest")
-        let session = session(with: [lounge, design, mention, unread, latest, room("Beta"), room("alpha")])
+        let session = session(with: [lounge, design, mention, mentions, unread, latest, room("Beta"), room("alpha")])
         advertiseCall(in: lounge, nick: "Jo", video: true, session: session)
         advertiseCall(in: lounge, nick: "Mika", session: session)
         advertiseCall(in: design, nick: "Ada", session: session)
         session.unread.liveMessage(in: mention.conversation, isMine: false, mentionsMe: true)
+        session.unread.set(9, for: mention.conversation)
+        session.unread.liveMessage(in: mentions.conversation, isMine: false, mentionsMe: true)
+        session.unread.liveMessage(in: mentions.conversation, isMine: false, mentionsMe: true)
         session.unread.set(12, for: unread.conversation)
         setPreview("  The updated notes are ready.  ", at: 200, in: latest, session: session)
 
         let page = BrowseRooms(session: session)
-        #expect(page.rows.map(\.channel.name) == ["Lounge", "Design", "Mention", "Unread", "Latest", "alpha", "Beta"])
-        #expect(page.countText == "7 rooms · 2 live")
+        #expect(page.rows.map(\.channel.name) == ["Lounge", "Design", "Mentions", "Mention", "Unread", "Latest", "alpha", "Beta"])
+        #expect(page.countText == "8 rooms · 2 live")
         #expect(page.rows.first?.metadata == "Video huddle · 2 in")
         #expect(page.rows.first?.action == .open)
-        #expect(page.rows.first(where: { $0.id == mention.roomJID })?.mentionsMe == true)
+        #expect(page.rows.first(where: { $0.id == mention.roomJID })?.mentions == 1)
+        #expect(page.rows.first(where: { $0.id == mentions.roomJID })?.mentions == 2)
         #expect(page.rows.first(where: { $0.id == unread.roomJID })?.unread == 12)
         #expect(page.rows.first(where: { $0.id == latest.roomJID })?.preview == "The updated notes are ready.")
     }
@@ -44,7 +49,44 @@ struct BrowseRoomsTests {
         let rows = BrowseRooms(session: session).rows
         #expect(rows.map(\.channel.name) == ["Discoverable", "Joined", "Left", "Regular"])
         #expect(rows.map(\.action) == [.joinRoom, .open, .joinRoom, .open])
-        #expect(rows.first(where: { $0.id == joined.roomJID })?.metadata == "Room · 1 here")
+        #expect(rows.first(where: { $0.id == joined.roomJID })?.metadata == "Room · quiet")
+        #expect(BrowseRooms(session: session, currentRoom: joined.roomJID).rows.first(where: {
+            $0.id == joined.roomJID
+        })?.metadata == "Room · 1 here")
+    }
+
+    @Test func rowMetadataUsesTheWebPrecedenceAndRemoteHost() {
+        let live = room("Live")
+        let remote = Channel(roomJID: BareJID(parsing: "design@muc.other.test")!, name: "Design", spaceID: "standalone")
+        let mentioned = room("Mentioned")
+        let unread = room("Unread")
+        let active = room("Active")
+        let quiet = room("Quiet")
+        let session = session(with: [live, remote, mentioned, unread, active, quiet])
+        for channel in [live, mentioned, unread, active, quiet] {
+            markJoined(channel, session: session)
+        }
+        advertiseCall(in: live, nick: "Jo", session: session)
+        session.unread.liveMessage(in: mentioned.conversation, isMine: false, mentionsMe: true)
+        session.unread.liveMessage(in: mentioned.conversation, isMine: false, mentionsMe: true)
+        session.unread.liveMessage(in: unread.conversation, isMine: false, mentionsMe: false)
+        session.unread.liveMessage(in: active.conversation, isMine: true, mentionsMe: false)
+        session.unread.liveMessage(in: remote.conversation, isMine: false, mentionsMe: true)
+
+        let rows = BrowseRooms(session: session, currentRoom: remote.roomJID).rows
+        let copy = Dictionary(uniqueKeysWithValues: rows.map { ($0.id, $0.metadata) })
+        #expect(copy == [
+            live.roomJID: "Voice huddle · 1 in",
+            remote.roomJID: "Room on muc.other.test · 0 here",
+            mentioned.roomJID: "Room · 2 mentions",
+            unread.roomJID: "Room · 1 unread",
+            active.roomJID: "Room · active",
+            quiet.roomJID: "Room · quiet",
+        ])
+
+        let whenLiveRoomIsOpen = BrowseRooms(session: session, currentRoom: live.roomJID).rows
+        #expect(whenLiveRoomIsOpen.first?.metadata == "Voice huddle · 1 in")
+        #expect(whenLiveRoomIsOpen.first(where: { $0.id == remote.roomJID })?.metadata == "Room on muc.other.test · 1 mention")
     }
 
     @Test func aLiveHuddleInAnOccupiedRoomOffersToJoinTheCall() {
@@ -125,7 +167,10 @@ struct BrowseRoomsTests {
     private func session(with rooms: [Channel]) -> SessionCoordinator {
         let account = AccountIdentity(jid: BareJID(parsing: "ana@waddle.test")!, nick: "Ana")
         let session = SessionCoordinator(account: account, port: FakePort())
-        session.directory.apply(Topology(spaces: [], channels: rooms))
+        let standalone = Space(
+            id: "standalone", serviceJID: BareJID(parsing: "rooms.waddle.test"), name: "Rooms", summary: nil
+        )
+        session.directory.apply(Topology(spaces: [standalone], channels: rooms))
         return session
     }
 

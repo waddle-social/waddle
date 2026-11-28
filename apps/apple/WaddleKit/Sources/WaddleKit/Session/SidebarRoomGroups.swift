@@ -1,6 +1,6 @@
 import Foundation
 
-/// The rooms and unread discussions shown by the split sidebar, in directory order.
+/// The rooms and discussions shown by the split sidebar, in directory order.
 public struct SidebarRoomGroups: Sendable {
     public struct Group: Identifiable, Sendable {
         public enum ID: Hashable, Sendable {
@@ -17,16 +17,30 @@ public struct SidebarRoomGroups: Sendable {
     }
 
     public struct Room: Identifiable, Sendable {
+        public enum SelectionAction: Equatable, Sendable {
+            case open
+            case openAndJoin
+        }
+
         public let channel: Channel
         public let huddleParticipantCount: Int
         public let threads: [Thread]
 
         public var id: BareJID { channel.roomJID }
+
+        @MainActor
+        public func selectionAction(selected: ConversationID?, in session: SessionCoordinator) -> SelectionAction {
+            guard selected != channel.conversation, session.calls.groupPresence.hasCall(in: id),
+                session.canRequestGroupCall(in: id)
+            else { return .open }
+            return .openAndJoin
+        }
     }
 
     public struct Thread: Identifiable, Sendable {
         public let key: ThreadKey
         public let title: String
+        public let replyCount: Int
         public let unread: Int
 
         public var id: ThreadKey { key }
@@ -36,24 +50,23 @@ public struct SidebarRoomGroups: Sendable {
         public enum Badge: Equatable, Sendable {
             case mentions(Int)
             case unread(Int)
+            case activity
         }
 
         public fileprivate(set) var unread = 0
-        /// Apple retains a mention flag for each room, so count rooms that mention us.
-        public fileprivate(set) var mentionedRoomCount = 0
+        public fileprivate(set) var mentions = 0
+        public fileprivate(set) var hasActivity = false
         public fileprivate(set) var huddleParticipantCount = 0
 
         public var badge: Badge? {
-            if mentionedRoomCount > 0 { return .mentions(mentionedRoomCount) }
+            if mentions > 0 { return .mentions(mentions) }
             if unread > 0 { return .unread(unread) }
+            if hasActivity { return .activity }
             return nil
         }
     }
 
     public let groups: [Group]
-
-    // Discovery puts otherwise ungrouped rooms under its synthetic "standalone" space.
-    private static let standaloneSpaceID = "standalone"
 
     /// The group to reveal when a conversation outside the sidebar is selected.
     @MainActor
@@ -63,15 +76,15 @@ public struct SidebarRoomGroups: Sendable {
     }
 
     private static func groupID(for channel: Channel, hasSpace: (String) -> Bool) -> Group.ID {
-        guard let id = channel.spaceID, id != standaloneSpaceID, hasSpace(id) else { return .standalone }
+        guard let id = channel.spaceID, id != Space.standaloneID, hasSpace(id) else { return .standalone }
         return .space(id)
     }
 
     @MainActor
     public init(session: SessionCoordinator) {
-        let spaces = session.directory.spaces.filter { $0.id != Self.standaloneSpaceID }
+        let spaces = session.directory.spaces.filter { $0.id != Space.standaloneID }
         let spaceIDs = Set(spaces.map(\.id))
-        let inboxThreads = Dictionary(uniqueKeysWithValues: session.overviewCandidates().map { ($0.room, $0.threads) })
+        let inboxThreads = session.inbox.roomThreadEntries()
         let participants = session.calls.groupPresence.participants
         var rooms: [Group.ID: [Room]] = [:]
         var activity: [Group.ID: Activity] = [:]
@@ -81,18 +94,22 @@ public struct SidebarRoomGroups: Sendable {
                 participants[channel.roomJID].map {
                     GroupCallRoster.rows(presence: $0, live: [], speaking: [], own: session.account.jid).count
                 } ?? 0
-            let threads = (inboxThreads[channel.roomJID] ?? []).map {
-                Thread(key: $0.key, title: $0.title, unread: $0.unread)
+            let threads = (inboxThreads[channel.roomJID] ?? []).compactMap { entry -> Thread? in
+                guard let thread = entry.thread else { return nil }
+                let key = ThreadKey(room: channel.roomJID, threadID: thread.id)
+                let title = thread.title ?? entry.preview
+                return Thread(
+                    key: key, title: title.flatMap { $0.isEmpty ? nil : $0 } ?? "Untitled thread",
+                    replyCount: thread.replyCount, unread: session.unread.threadCount(for: key)
+                )
             }
             rooms[group, default: []].append(Room(channel: channel, huddleParticipantCount: people, threads: threads))
-            // A reply can count in both badges. Threads can stay unread after the room is read.
-            let threadUnread = threads.reduce(0) { $0 + $1.unread }
-            let roomUnread = session.unread.count(for: channel.conversation)
-            activity[group, default: Activity()].unread += max(roomUnread, threadUnread)
-            if session.unread.mentions.contains(channel.conversation) {
-                activity[group, default: Activity()].mentionedRoomCount += 1
-            }
-            activity[group, default: Activity()].huddleParticipantCount += people
+            var summary = activity[group, default: Activity()]
+            summary.unread += session.unread.count(for: channel.conversation)
+            summary.mentions += session.unread.mentionCount(for: channel.conversation)
+            summary.hasActivity = summary.hasActivity || session.unread.hasRoomActivity(in: channel.conversation)
+            summary.huddleParticipantCount += people
+            activity[group] = summary
         }
         var groups = spaces.map { space in
             let id = Group.ID.space(space.id)

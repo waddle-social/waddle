@@ -94,6 +94,7 @@ struct NewChannelSheet: View {
     }
 
     private var canCreate: Bool {
+        guard session.canCreateRooms else { return false }
         let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
         if space != nil {
             return !trimmed.isEmpty && !AdminName.isTooLong(trimmed)

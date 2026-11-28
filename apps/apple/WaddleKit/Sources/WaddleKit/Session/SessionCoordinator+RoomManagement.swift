@@ -233,11 +233,12 @@ extension SessionCoordinator {
         }
     }
 
-    /// Keeps a deleted room from being joined, noting which lookups began
-    /// before the deletion: those cannot say the room was made again.
+    /// Drops the deleted room's inbox and keeps it from being joined.
+    /// Lookups that began before the deletion cannot say it was made again.
     func fenceDestroyed(_ room: BareJID) {
         destroyedRooms.insert(room)
         lookupsBeforeDestruction[room] = lookupsBegun
+        inbox.forgetRoom(room)
     }
 
     /// A deleted room made again at the same address (addresses come from

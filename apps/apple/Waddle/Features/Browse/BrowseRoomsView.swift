@@ -19,7 +19,8 @@ struct BrowseRoomsView: View {
     }
 
     var body: some View {
-        let page = BrowseRooms(session: session)
+        let room = navigation.selection.flatMap { $0.isRoom ? $0.jid : nil }
+        let page = BrowseRooms(session: session, currentRoom: room)
         ScrollView {
             VStack(alignment: .leading, spacing: WaddleTokens.Spacing.s5) {
                 header(page)
@@ -83,7 +84,7 @@ struct BrowseRoomsView: View {
                     .foregroundStyle(Theme.Colors.fgMuted)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
-            if session.isCommunityOwner && !page.rows.isEmpty {
+            if session.canCreateRooms && !page.rows.isEmpty {
                 newRoomButton
             }
         }
@@ -118,12 +119,12 @@ struct BrowseRoomsView: View {
         VStack(spacing: Theme.Spacing.s) {
             EmptyStateView(
                 title: "No rooms yet",
-                message: session.isCommunityOwner
+                message: session.canCreateRooms
                     ? "Create the first one to get people talking."
                     : "They show up here once a server owner creates one.",
                 symbol: "number"
             )
-            if session.isCommunityOwner { newRoomButton }
+            if session.canCreateRooms { newRoomButton }
         }
         .padding(.top, WaddleTokens.Spacing.s8)
     }

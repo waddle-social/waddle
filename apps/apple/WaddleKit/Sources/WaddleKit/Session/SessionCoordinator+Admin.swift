@@ -116,16 +116,22 @@ extension SessionCoordinator {
         }
     }
 
+    /// Only community owners can create rooms, including rooms in a space.
+    public var canCreateRooms: Bool { isCommunityOwner }
+
     @discardableResult
     public func createAdminRoom(_ draft: AdminRoomDraft) async throws -> BareJID {
-        let room = try await whileOnline { try await port.createAdminRoom(draft) }
+        let room = try await whileOnline {
+            guard canCreateRooms else { throw PortError.rejected }
+            return try await port.createAdminRoom(draft)
+        }
         await refreshDirectory(joiningOnlyNewRooms: true)
         return room
     }
 
     /// Creates a room on the server with its space membership in the same request.
     public func createChannel(name: String, summary: String?, in space: Space) async throws -> ConversationID {
-        guard isCommunityOwner, let service = space.serviceJID else { throw PortError.rejected }
+        guard canCreateRooms, let service = space.serviceJID else { throw PortError.rejected }
         let epoch = connectionEpoch
         let spaces = adminSpacesList()
         await spaces.loadEveryPage()

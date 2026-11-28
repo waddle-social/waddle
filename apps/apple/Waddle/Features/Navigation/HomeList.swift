@@ -41,11 +41,13 @@ struct HomeList: View {
             ToolbarItem(placement: .primaryAction) {
                 NewMessageToolbarButton()
             }
-            ToolbarItem(placement: .secondaryAction) {
-                Button {
-                    navigation.sheet = .newChannel
-                } label: {
-                    Label("New room", systemImage: "number")
+            if session.canCreateRooms {
+                ToolbarItem(placement: .secondaryAction) {
+                    Button {
+                        navigation.sheet = .newChannel
+                    } label: {
+                        Label("New room", systemImage: "number")
+                    }
                 }
             }
         }

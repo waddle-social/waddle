@@ -12,7 +12,7 @@ struct WaddleCommands: Commands {
                 .disabled(navigation == nil)
             Button("New Room") { navigation?.sheet = .newChannel }
                 .keyboardShortcut("n", modifiers: [.command, .shift])
-                .disabled(navigation == nil)
+                .disabled(appState.session?.coordinator.canCreateRooms != true)
         }
 
         CommandMenu("Go") {

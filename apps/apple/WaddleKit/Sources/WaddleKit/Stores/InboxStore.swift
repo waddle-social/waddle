@@ -52,6 +52,19 @@ public final class InboxStore {
         entries[Key(partner: partner, threadID: threadID)]
     }
 
+    /// All room discussions, including read ones, newest first within each room.
+    func roomThreadEntries() -> [BareJID: [InboxEntry]] {
+        let rows = entries.values.filter { $0.kind == .room && $0.thread != nil }
+        return Dictionary(grouping: rows, by: \.partner).mapValues { threads in
+            threads.sorted {
+                let left = $0.lastUpdated ?? .min
+                let right = $1.lastUpdated ?? .min
+                if left != right { return left > right }
+                return ($0.threadID ?? "") < ($1.threadID ?? "")
+            }
+        }
+    }
+
     /// Latest activity in each room, including its threads. On a tie the
     /// room row comes first, then threads by ID.
     func latestRoomEntries() -> [BareJID: InboxEntry] {
@@ -117,11 +130,27 @@ public final class InboxStore {
         accounted.removeAll()
     }
 
+    func forgetRoom(_ room: BareJID) {
+        let keys = entries.keys.filter { $0.partner == room }
+        for key in keys {
+            entries[key] = nil
+            barriers[key] = nil
+            unreadOnServer.remove(key)
+        }
+        accounted[room] = nil
+    }
+
     private func isStale(_ incoming: InboxEntry, against existing: InboxEntry?) -> Bool {
         guard let existing else { return false }
         let incomingUpdated = incoming.lastUpdated ?? .min
         let existingUpdated = existing.lastUpdated ?? .min
         if incomingUpdated < existingUpdated { return true }
+        // Two replies may arrive in the same second with the same unread
+        // count. The reply total advances even when neither is unread.
+        if incomingUpdated == existingUpdated, let replies = incoming.thread?.replyCount,
+           let previous = existing.thread?.replyCount, replies != previous {
+            return replies < previous
+        }
         return incomingUpdated == existingUpdated
             && incoming.lastStanzaID != existing.lastStanzaID
             && incoming.unread <= existing.unread

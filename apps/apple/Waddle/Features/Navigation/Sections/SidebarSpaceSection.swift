@@ -1,8 +1,10 @@
 import SwiftUI
 import WaddleKit
 
-/// One disclosure row and, while open, its rooms and unread discussions.
+/// One disclosure row and, while open, its rooms and discussions.
 struct SidebarSpaceSection: View {
+    @Environment(SessionCoordinator.self) private var session
+    @Environment(NavigationModel.self) private var navigation
     let group: SidebarRoomGroups.Group
     @Binding var isExpanded: Bool
     let createRoom: (() -> Void)?
@@ -21,7 +23,12 @@ struct SidebarSpaceSection: View {
                 ChannelNavigationRow(
                     channel: room.channel, style: .sidebar,
                     huddleParticipantCount: room.huddleParticipantCount,
-                    leadingIndent: Theme.Spacing.s
+                    leadingIndent: Theme.Spacing.s,
+                    onSidebarOpen: {
+                        if room.selectionAction(selected: navigation.selection, in: session) == .openAndJoin {
+                            Task { await session.joinLiveRoomCall(in: room.id, waitingForOccupancy: true) }
+                        }
+                    }
                 )
                 ForEach(room.threads) { thread in
                     SidebarDiscussionRow(thread: thread)
@@ -80,6 +87,11 @@ struct SidebarSpaceSection: View {
             UnreadBadge(count: count, isMention: true).accessibilityHidden(true)
         case let .unread(count):
             UnreadBadge(count: count).accessibilityHidden(true)
+        case .activity:
+            Circle()
+                .fill(Theme.Colors.gold)
+                .frame(width: Theme.Size.liveDot, height: Theme.Size.liveDot)
+                .accessibilityHidden(true)
         case nil:
             EmptyView()
         }
@@ -92,10 +104,12 @@ struct SidebarSpaceSection: View {
             if activity.huddleParticipantCount > 0 {
                 parts.append(SidebarHuddleCount.description(for: activity.huddleParticipantCount))
             }
-            if activity.mentionedRoomCount > 0 {
-                parts.append(activity.mentionedRoomCount == 1 ? "Mentions in 1 room" : "Mentions in \(activity.mentionedRoomCount) rooms")
+            switch activity.badge {
+            case let .mentions(count): parts.append(count == 1 ? "1 mention" : "\(count) mentions")
+            case let .unread(count): parts.append("\(count) unread")
+            case .activity: parts.append("Active")
+            case nil: break
             }
-            if activity.unread > 0 { parts.append("\(activity.unread) unread") }
         }
         return parts.joined(separator: ", ")
     }
@@ -133,19 +147,37 @@ private struct SidebarDiscussionRow: View {
             navigation.openThread(thread.key.threadID, in: conversation, usesInspector: true)
         } label: {
             NavigationRowChrome {
-                NavigationRowLabel(title: thread.title, isEmphasised: true) {
+                NavigationRowLabel(title: title, isEmphasised: thread.unread > 0) {
                     Image(systemName: "bubble.left.and.text.bubble.right")
                         .font(.system(size: 12, weight: .medium))
                         .foregroundStyle(Theme.Colors.fgSoft)
                 } trailing: {
-                    UnreadBadge(count: thread.unread)
+                    HStack(spacing: Theme.Spacing.xs) {
+                        if thread.replyCount > 0 {
+                            Text(thread.replyCount.formatted())
+                                .huddleText(Theme.Typography.caption)
+                                .foregroundStyle(Theme.Colors.fgMuted)
+                                .monospacedDigit()
+                        }
+                        UnreadBadge(count: thread.unread, isMention: true)
+                    }
+                    .accessibilityHidden(true)
                 }
                 .padding(.leading, Theme.Spacing.l + Theme.Spacing.m)
             }
         }
         .buttonStyle(.plain)
         .accessibilityLabel(Text("Discussion \(thread.title)"))
-        .accessibilityValue(Text(thread.unread == 1 ? "1 unread reply" : "\(thread.unread) unread replies"))
+        .accessibilityValue(Text(accessibilityValue))
         .navigationListRow()
+    }
+
+    private var title: String {
+        thread.title.count > 28 ? String(thread.title.prefix(28)) + "…" : thread.title
+    }
+
+    private var accessibilityValue: String {
+        let replies = thread.replyCount == 1 ? "1 reply" : "\(thread.replyCount) replies"
+        return thread.unread > 0 ? "\(replies), \(thread.unread) unread" : replies
     }
 }

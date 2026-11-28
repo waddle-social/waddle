@@ -21,7 +21,11 @@ struct RoomBrowseRow: View {
                 if row.isLive && showsFaces && !typeSize.isAccessibilitySize {
                     faces
                 }
-                UnreadBadge(count: row.unread, isMention: row.mentionsMe)
+                if row.mentions > 0 {
+                    UnreadBadge(count: row.mentions, isMention: true, showsMentionCount: true)
+                } else {
+                    UnreadBadge(count: row.unread)
+                }
                 if isJoining {
                     ProgressView()
                         .controlSize(.small)

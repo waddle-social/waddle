@@ -14,6 +14,40 @@ final class SidebarSpacesSnapshotTests: XCTestCase {
         try await assertSidebar(studioExpanded: false)
     }
 
+    func testSidebarShowsReadDiscussionsReplyCountsAndCollapsedActivity() async throws {
+        let sample = SampleSession()
+        let session = sample.coordinator
+        let service = BareJID(parsing: "spaces.waddle.test")!
+        let studio = Space(id: "studio", serviceJID: service, name: "Design studio", summary: nil)
+        let planning = Space(id: "planning", serviceJID: service, name: "Planning", summary: nil)
+        session.directory.apply(Topology(
+            spaces: [studio, planning],
+            channels: [
+                Channel(roomJID: SampleSession.design, name: "design", spaceID: studio.id),
+                Channel(roomJID: SampleSession.general, name: "general", spaceID: planning.id),
+            ]
+        ))
+        session.unread.clearAll()
+        session.unread.liveMessage(in: .room(SampleSession.general), isMine: true, mentionsMe: false)
+        session.applyInbox(InboxEntry(
+            partner: SampleSession.design, kind: .room, lastStanzaID: "latest", lastUpdated: 200, unread: 0,
+            preview: nil, thread: .init(id: "icon-review", title: "Icon review", replyCount: 8)
+        ))
+        session.applyInbox(InboxEntry(
+            partner: SampleSession.design, kind: .room, lastStanzaID: "earlier", lastUpdated: 100, unread: 2,
+            preview: nil, thread: .init(id: "palette", title: "Palette options", replyCount: 5)
+        ))
+
+        let suite = "SidebarSpacesSnapshotTests.\(UUID())"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let expansion = SidebarSpaceExpansion(defaults: defaults)
+        expansion.setExpanded(true, group: .space(studio.id), for: session.account.jid)
+        expansion.setExpanded(false, group: .space(planning.id), for: session.account.jid)
+
+        try await assertScreenSnapshot(of: sample.host(Sidebar(spaceExpansion: expansion)), size: CGSize(width: 280, height: 840))
+    }
+
     private func assertSidebar(studioExpanded: Bool, testName: String = #function) async throws {
         let sample = SampleSession()
         let session = sample.coordinator

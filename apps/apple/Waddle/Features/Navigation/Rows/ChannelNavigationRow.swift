@@ -8,10 +8,11 @@ struct ChannelNavigationRow: View {
     let style: ConversationLinkStyle
     var huddleParticipantCount = 0
     var leadingIndent: CGFloat = 0
+    var onSidebarOpen: (() -> Void)?
 
     var body: some View {
         let attention = ConversationAttention(session: session, conversation: channel.conversation)
-        ConversationLink(conversation: channel.conversation, style: style) {
+        ConversationLink(conversation: channel.conversation, style: style, onSidebarOpen: onSidebarOpen) {
             ChannelRowLabel(channel: channel, attention: attention, huddleParticipantCount: huddleParticipantCount)
                 .padding(.leading, leadingIndent)
         }

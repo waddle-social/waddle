@@ -47,6 +47,7 @@ struct ProtocolReviewTests {
     /// joined at that point but is about to be left.
     @Test func createdChannelIsRejoinedAfterCreateRoomLeaves() async throws {
         let (coordinator, port) = online(channels: [])
+        coordinator.isCommunityOwner = true
         let launch = BareJID(localpart: "launch", domain: "muc.waddle.test")!
         coordinator.handle(.presence(selfJoin(launch)))
 

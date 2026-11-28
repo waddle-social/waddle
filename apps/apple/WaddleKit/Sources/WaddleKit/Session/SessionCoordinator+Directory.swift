@@ -337,6 +337,7 @@ extension SessionCoordinator {
 
     /// Creates a channel room, joins it, and returns its conversation.
     public func createChannel(name: String, summary: String?) async throws -> ConversationID {
+        guard canCreateRooms else { throw PortError.rejected }
         let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
         guard let localpart = RoomLocalpart.make(from: trimmed) else { throw PortError.invalidRequest }
         let room = try await port.createRoom(localpart: localpart, name: trimmed, summary: summary, nick: account.nick)

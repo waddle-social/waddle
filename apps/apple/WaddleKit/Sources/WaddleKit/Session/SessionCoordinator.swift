@@ -795,25 +795,31 @@ public final class SessionCoordinator {
         }
     }
 
-    /// Unread and alerts for a genuinely new, live, feed-visible row.
+    /// Room activity for new messages, and unread and alerts for live feed rows.
     private func recordActivity(_ item: TimelineItem, message: WireMessage, route: MessageRoute) {
-        guard message.isLive, !route.isMine, item.isFeedVisible else { return }
+        guard message.isLive else { return }
         let conversation = route.conversation
-        guard item.countsAsUnread else {
+        let incomingFeedRow = !route.isMine && item.isFeedVisible
+        guard item.tombstone == nil, item.callAnchor == nil else {
             // A call starting is said by the call's own surfaces: its
             // announcement is no unread message and raises no alert. It is
             // still a row someone looking at the room has seen.
-            if conversation == unread.activeConversation {
+            if incomingFeedRow, conversation == unread.activeConversation {
                 Task { await self.markDisplayedIfVisible(conversation) }
             }
             return
         }
         var ids = item.identity.all
         ids.insert(item.id)
-        let mentionsMe = mentions(message, in: conversation)
-        if !inbox.wasAccounted(conversation.jid, ids: ids) {
-            unread.liveMessage(in: conversation, isMine: false, mentionsMe: mentionsMe)
+        let mentionsMe = !route.isMine && mentions(message, in: conversation)
+        let countUnread = incomingFeedRow && !inbox.wasAccounted(conversation.jid, ids: ids)
+        let tracksRoomActivity = conversation.isRoom && !directory.groupDMs.contains { $0.roomJID == conversation.jid }
+        if tracksRoomActivity || countUnread {
+            unread.liveMessage(
+                in: conversation, isMine: route.isMine, mentionsMe: mentionsMe, countUnread: countUnread
+            )
         }
+        guard incomingFeedRow else { return }
         if conversation == unread.activeConversation {
             Task { await self.markDisplayedIfVisible(conversation) }
         }
@@ -873,9 +879,9 @@ public final class SessionCoordinator {
     }
 
     func applyInbox(_ entry: InboxEntry) {
-        guard let applied = inbox.apply(entry) else { return }
         // An answer from before the room was deleted counts nothing for it.
-        if applied.kind == .room, destroyedRooms.contains(applied.partner) { return }
+        if entry.kind == .room, destroyedRooms.contains(entry.partner) { return }
+        guard let applied = inbox.apply(entry) else { return }
         if let threadID = applied.threadID {
             // Only room threads have a badge; the server also keeps thread
             // rows for direct conversations (call threads), which must not
