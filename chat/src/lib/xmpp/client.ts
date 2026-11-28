@@ -133,6 +133,7 @@ import {
 } from "./push-register-result";
 import {
   createLocalStorageResumePersistence,
+  resumeServerKey,
   type ResumePersistence,
 } from "./resume-persistence";
 import {
@@ -772,11 +773,12 @@ export class BrowserXmppClient {
   constructor(session: WaddleSession, persistence?: ResumePersistence) {
     this.session = session;
     this.mucServiceJid = `muc.${jidDomain(session.jid)}`;
-    // Per-account so a logout/login on the same browser doesn't mix
-    // cursors. `session.jid` is the bare JID — already unique per
-    // identity — and matches the `accountKey` used by the outbound
-    // queue store.
-    this.resumePersistence = persistence ?? createLocalStorageResumePersistence(session.jid);
+    // Per (server, account) so a logout/login on the same browser, or the
+    // same bare JID on another homeserver, never mixes cursors or resumes
+    // the other server's stream.
+    this.resumePersistence = persistence ?? createLocalStorageResumePersistence(session.jid, undefined, {
+      server: resumeServerKey(session.xmpp_websocket_url),
+    });
     this.catchup = new ReconnectCatchup(this.resumePersistence);
     this.resume = new ResumeStateStore(this.resumePersistence);
     // Restore any XEP-0198 resume state persisted by a prior tab

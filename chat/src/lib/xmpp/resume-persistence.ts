@@ -162,7 +162,52 @@ type ResumeOwnerTimerDriver = {
 export type ResumePersistenceOptions = {
   /** Test seam: production uses the browser timer functions. */
   ownerTimerDriver?: ResumeOwnerTimerDriver;
+  /**
+   * The XMPP server the account connects to (`resumeServerKey`). Resume
+   * state is scoped to (server, account): the same bare JID signed in
+   * against another homeserver must never resume, catch up from, or
+   * rejoin with this server's state.
+   */
+  server?: string;
 };
+
+/**
+ * The server part of the resume scope: the account's XMPP WebSocket
+ * endpoint without query or fragment (a `traceparent` query is not part
+ * of the server's identity), or the trimmed value when it is not a URL.
+ */
+export function resumeServerKey(websocketUrl: string): string {
+  try {
+    const url = new URL(websocketUrl);
+    return `${url.protocol}//${url.host}${url.pathname}`.toLowerCase();
+  } catch {
+    return websocketUrl.trim().toLowerCase();
+  }
+}
+
+/**
+ * Move this account's state from its JID-only keys (before resume state
+ * was scoped to a server) to the server-scoped keys, once. Catch-up
+ * cursors, joined rooms and auto-join blocks move: they belong to the
+ * account, and losing the blocks could rejoin rooms the user left. A
+ * JID-only stream-management tail is dropped: it names no server, and a
+ * missed resumption only costs a fresh bind.
+ */
+function migrateUnscopedResumeState(moves: Array<[from: string, to: string]>, unscopedSmPrefix: string): void {
+  const s = storage();
+  if (!s) return;
+  for (const [from, to] of moves) {
+    try {
+      const value = s.getItem(from);
+      if (value === null) continue;
+      if (s.getItem(to) === null) s.setItem(to, value);
+      s.removeItem(from);
+    } catch {
+      reportStorageWriteFailure("catchup");
+    }
+  }
+  removeKeysWithPrefix(`${unscopedSmPrefix}.`, "sm");
+}
 
 type OwnerHeartbeatRegistration = {
   ownerId: string;
@@ -264,10 +309,14 @@ export const nullResumePersistence: ResumePersistence = {
 };
 
 export function createLocalStorageResumePersistence(
-  accountKey: string,
+  accountJid: string,
   ownerId?: string,
   options: ResumePersistenceOptions = {},
 ): ResumePersistence {
+  // Every resume key is scoped to (server, account); the server segment
+  // cannot contain a space and a bare JID cannot either, so a scoped key
+  // never equals a JID-only one.
+  const accountKey = options.server ? `${options.server} ${accountJid}` : accountJid;
   const owner = ownerId ? explicitResumeOwner(ownerId) : resumeOwner(accountKey);
   const releaseOwnerHeartbeat = retainOwnerHeartbeat(
     accountKey,
@@ -289,7 +338,21 @@ export function createLocalStorageResumePersistence(
   const autoJoinBlocksKey = `${AUTO_JOIN_BLOCKS_PREFIX}.${accountKey}.${owner.ownerId}`;
   // Keyed by the account's bare JID alone: every tab and reload of the
   // account in this browser, whatever its resource, reads the same record.
-  const missingRemoteRoomsKey = missingRemoteRoomsKeyFor(accountKey);
+  const missingRemoteRoomsKey = missingRemoteRoomsKeyFor(accountJid);
+  if (options.server) {
+    const unscopedCatchupPrefix = `${CATCHUP_PREFIX}.${accountJid.length}:${accountJid}`;
+    migrateUnscopedResumeState(
+      [
+        ...storageKeysWithPrefix(`${unscopedCatchupPrefix}.`).map((key): [string, string] => [
+          key,
+          `${catchupKeyPrefix}${key.slice(unscopedCatchupPrefix.length)}`,
+        ]),
+        [`${JOINED_ROOMS_PREFIX}.${accountJid}.${owner.ownerId}`, joinedRoomsKey],
+        [`${AUTO_JOIN_BLOCKS_PREFIX}.${accountJid}.${owner.ownerId}`, autoJoinBlocksKey],
+      ],
+      `${SM_PREFIX}.${accountJid.length}:${accountJid}`,
+    );
+  }
   gcOwnResumeMarkers(ownResumeKeyPrefix);
 
   return {
