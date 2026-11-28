@@ -10,14 +10,19 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.ime
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.systemBarsPadding
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.relocation.BringIntoViewRequester
+import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
@@ -33,11 +38,16 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
@@ -122,7 +132,10 @@ internal fun LoginContent(
         modifier = Modifier
             .fillMaxSize()
             .background(colors.bg)
-            .systemBarsPadding(),
+            .systemBarsPadding()
+            // Edge-to-edge: the keyboard does not resize the window, so the
+            // scroll viewport has to shrink above it explicitly.
+            .imePadding(),
     ) {
         // Centred when it fits, scrollable when the font scale makes it tall.
         Column(
@@ -373,6 +386,17 @@ private fun ServerRow(server: ServerUiState, actions: ServerActions) {
     }
     var address by rememberSaveable { mutableStateOf("") }
     val submit = { if (address.isNotBlank() && !server.checking) actions.onSubmit(address) }
+    // Opening the field focuses it, and once the keyboard has finished
+    // shrinking the viewport the field is scrolled back into view: on a
+    // tall layout it would otherwise sit behind the keyboard.
+    val focusRequester = remember { FocusRequester() }
+    val bringIntoView = remember { BringIntoViewRequester() }
+    var focused by remember { mutableStateOf(false) }
+    val imeBottom = WindowInsets.ime.getBottom(LocalDensity.current)
+    LaunchedEffect(Unit) { focusRequester.requestFocus() }
+    LaunchedEffect(focused, imeBottom) {
+        if (focused) bringIntoView.bringIntoView()
+    }
     OutlinedTextField(
         value = address,
         onValueChange = { address = it },
@@ -388,6 +412,9 @@ private fun ServerRow(server: ServerUiState, actions: ServerActions) {
         modifier = Modifier
             .fillMaxWidth()
             .padding(top = Waddle.space.md)
+            .bringIntoViewRequester(bringIntoView)
+            .focusRequester(focusRequester)
+            .onFocusChanged { focused = it.isFocused }
             .testTag(LoginTestTags.SERVER_FIELD),
     )
     if (server.checking) {
