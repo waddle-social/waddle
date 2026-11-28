@@ -219,6 +219,10 @@ pub struct ClaimConflict {
     /// Whether `claim` is one of the tenant's hostnames rather than its `tenantId` or a
     /// component domain derived from it.
     pub is_hostname: bool,
+    /// Whether the tenant's own projection publishes `claim` too. Only then must its
+    /// projection be withdrawn; otherwise it keeps serving its last admitted projection
+    /// and only the new claim is refused.
+    pub held_by_me: bool,
 }
 
 /// Decides whether `me` may claim all of its names on its server.
@@ -267,6 +271,7 @@ pub fn find_claim_conflict(
                 other.spec.server_ref.name
             ),
             is_hostname: false,
+            held_by_me: false,
         });
     }
 
@@ -299,6 +304,7 @@ pub fn find_claim_conflict(
                     claim: claim.clone(),
                     holder: other_name.to_owned(),
                     is_hostname: !my_identity.contains(claim),
+                    held_by_me: my_projected.contains(claim),
                 });
             }
         }
@@ -309,6 +315,11 @@ pub fn find_claim_conflict(
 /// The `<server>-tenants` data the server should see: the manifests of live tenants of
 /// `server_name` (from the projection ConfigMaps they own) and a purge request for each
 /// `Purge` tombstone of the server whose `tenantId` is not live again.
+///
+/// Claims are arbitrated again here: tenants are taken oldest first and a manifest that
+/// shares any name with one already taken is left out. Two reconciles admitting
+/// overlapping tenants at the same time can therefore never put two manifests with one
+/// hostname in front of the server, which would refuse the whole reload.
 #[must_use]
 pub fn desired_server_tenants_data(
     snapshot: &ServerTenantSnapshot,
@@ -327,6 +338,7 @@ pub fn desired_server_tenants_data(
     });
 
     let mut data = BTreeMap::new();
+    let mut taken: BTreeSet<String> = BTreeSet::new();
     for wt in live {
         let Some(uid) = wt.metadata.uid.as_deref() else {
             continue;
@@ -337,9 +349,18 @@ pub fn desired_server_tenants_data(
             .iter()
             .filter(|cm| owned_by(cm, uid))
             .find_map(|cm| cm.data.as_ref()?.get(&key).cloned());
-        if let Some(manifest) = manifest {
-            data.entry(key).or_insert(manifest);
+        let Some(manifest) = manifest else {
+            continue;
+        };
+        let Ok(parsed) = serde_json::from_str::<TenantProjectionSpec>(&manifest) else {
+            continue;
+        };
+        let claims = parsed.claims();
+        if claims.iter().any(|claim| taken.contains(claim)) || data.contains_key(&key) {
+            continue;
         }
+        taken.extend(claims);
+        data.insert(key, manifest);
     }
 
     for tombstone in tombstones.values() {
@@ -435,6 +456,9 @@ pub async fn sync_server_tenants_config_map(
         match result {
             Ok(()) => return Ok(()),
             Err(kube::Error::Api(status)) if status.code == 409 => {}
+            // Nothing can be created in a terminating namespace, and nothing there will
+            // read the ConfigMap again.
+            Err(kube::Error::Api(status)) if is_namespace_terminating(&status) => return Ok(()),
             Err(source) => {
                 return Err(OperatorError::Kube {
                     context: "write server aggregated tenants ConfigMap",
@@ -446,6 +470,14 @@ pub async fn sync_server_tenants_config_map(
     Err(OperatorError::InvalidClusterState(format!(
         "ConfigMap {cm_name} kept changing during {MAX_WRITE_ATTEMPTS} write attempts"
     )))
+}
+
+/// Whether the API refused a write because the namespace is being deleted.
+#[must_use]
+pub fn is_namespace_terminating(status: &kube::core::Status) -> bool {
+    status.code == 403
+        && (status.reason == "Forbidden" || status.reason.is_empty())
+        && status.message.contains("terminat")
 }
 
 /// Server-side applies the tenant's projection ConfigMap `waddle-tenant-<cr-name>`.
@@ -711,6 +743,44 @@ mod tests {
             other_servers: Vec::new(),
         };
         assert_eq!(find_claim_conflict(&snapshot, &newcomer), None);
+    }
+
+    #[test]
+    fn an_edit_that_conflicts_keeps_the_serving_projection_and_overlaps_never_reach_the_server() {
+        let a = tenant(
+            "a",
+            "uid-a",
+            "2026-01-01T00:00:00Z",
+            spec("waddle.social", &["waddle.social"]),
+        );
+        let b = tenant(
+            "b",
+            "uid-b",
+            "2026-02-01T00:00:00Z",
+            spec("rawkode.chat", &["waddle.rawkode.chat"]),
+        );
+        let mut a_edited = a.clone();
+        if let Some(ingress) = a_edited.spec.ingress.as_mut() {
+            ingress.hostnames.push("waddle.rawkode.chat".to_owned());
+        }
+        let snapshot = ServerTenantSnapshot {
+            tenants: vec![a_edited.clone(), b.clone()],
+            projections: vec![projection(&a), projection(&b)],
+            other_servers: Vec::new(),
+        };
+        let conflict = find_claim_conflict(&snapshot, &a_edited).expect("edit refused");
+        assert_eq!(conflict.holder, "b");
+        assert!(!conflict.held_by_me, "a keeps serving its last projection");
+
+        // Two overlapping projections (a race) never both reach the server: the older wins.
+        let snapshot = ServerTenantSnapshot {
+            tenants: vec![a_edited.clone(), b.clone()],
+            projections: vec![projection(&a_edited), projection(&b)],
+            other_servers: Vec::new(),
+        };
+        let data = desired_server_tenants_data(&snapshot, &BTreeMap::new(), "waddle");
+        let keys: Vec<&str> = data.keys().map(String::as_str).collect();
+        assert_eq!(keys, vec!["waddle.social.json"]);
     }
 
     #[test]

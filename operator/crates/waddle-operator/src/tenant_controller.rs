@@ -31,7 +31,7 @@ use crate::tenant_projection::{
 };
 use crate::tenant_tombstone::{
     load_tombstones, record_tombstone, remove_tombstone, TenantTombstone,
-    ADOPT_RETAINED_DATA_ANNOTATION,
+    ADOPT_RETAINED_DATA_ANNOTATION, CONFIRM_PURGED_ANNOTATION,
 };
 
 pub use crate::tenant_projection::TenantProjectionSpec;
@@ -255,8 +255,9 @@ pub async fn reconcile_tenant(
         }
     };
 
-    // Admission: claims and tombstones. A tenant that is not admitted is withdrawn from
-    // the server so that it never shares a name with another tenant.
+    // Admission: claims and tombstones. A new claim another tenant holds is refused; a
+    // serving tenant keeps its last admitted projection, and only a projection that
+    // itself overlaps another tenant's is withdrawn.
     let snapshot = ServerTenantSnapshot::load(&ctx.client, ns, server_name).await?;
     let holds_projection = snapshot.projection_of(&wt).is_some();
     if let Some(conflict) = find_claim_conflict(&snapshot, &wt) {
@@ -265,18 +266,32 @@ pub async fn reconcile_tenant(
         } else {
             ("TenantIdConflict", "Name")
         };
+        let keep = holds_projection && !conflict.held_by_me;
         let msg = format!(
-            "{what} '{}' is already claimed by WaddleTenant '{}' on server '{server_name}'; this tenant is not projected",
-            conflict.claim, conflict.holder
+            "{what} '{}' is already claimed by WaddleTenant '{}' on server '{server_name}'; {}",
+            conflict.claim,
+            conflict.holder,
+            if keep {
+                "the last admitted projection keeps serving until the claim is dropped"
+            } else {
+                "this tenant is not projected"
+            }
         );
-        withdraw_projection(&ctx, ns, &wt, &ws).await?;
+        if !keep {
+            withdraw_projection(&ctx, ns, &wt, &ws).await?;
+        }
+        let carried = TenantStatusFields::carried(existing);
         return report_degraded(
             &ctx,
             &wt,
             &scope,
             TenantStatusFields {
-                hostnames: Vec::new(),
-                ..TenantStatusFields::carried(existing)
+                hostnames: if keep {
+                    carried.hostnames.clone()
+                } else {
+                    Vec::new()
+                },
+                ..carried
             },
             reason,
             &msg,
@@ -294,14 +309,26 @@ pub async fn reconcile_tenant(
     let tombstone = tombstones
         .get(&wt.spec.tenant_id)
         .filter(|t| Some(t.tenant_uid.as_str()) != wt.metadata.uid.as_deref());
-    let adopt = wt
-        .metadata
-        .annotations
-        .as_ref()
-        .and_then(|a| a.get(ADOPT_RETAINED_DATA_ANNOTATION))
-        .is_some_and(|v| v == "true");
+    let annotation = |key: &str| {
+        wt.metadata
+            .annotations
+            .as_ref()
+            .and_then(|a| a.get(key))
+            .cloned()
+    };
     let mut status_fields = TenantStatusFields::carried(existing);
-    if let (Some(tombstone), false) = (tombstone, holds_projection) {
+    // Only a tenant that does not serve yet adopts; a serving tenant ignores tombstones.
+    let adopting = tombstone.filter(|_| !holds_projection);
+    if let Some(tombstone) = adopting {
+        let adopt = match tombstone.deletion_policy {
+            TenantDeletionPolicy::Retain => {
+                annotation(ADOPT_RETAINED_DATA_ANNOTATION).as_deref() == Some("true")
+            }
+            TenantDeletionPolicy::Purge => {
+                annotation(CONFIRM_PURGED_ANNOTATION).as_deref()
+                    == Some(tombstone.tenant_uid.as_str())
+            }
+        };
         if !adopt {
             let (reason, msg) = tombstone_refusal(tombstone);
             return report_degraded(
@@ -322,10 +349,27 @@ pub async fn reconcile_tenant(
             )
             .await;
         }
-        if status_fields.openfga.store_id.is_none()
-            && tombstone.deletion_policy == TenantDeletionPolicy::Retain
-        {
-            status_fields.openfga.store_id = tombstone.openfga_store_id.clone();
+        match tombstone.deletion_policy {
+            TenantDeletionPolicy::Retain => {
+                if status_fields.openfga.store_id.is_none() {
+                    status_fields.openfga.store_id = tombstone.openfga_store_id.clone();
+                }
+            }
+            TenantDeletionPolicy::Purge => {
+                // A store the deletion could not remove must not be found by name and
+                // reused: remove it now, before provisioning a fresh one.
+                if let (false, Some(store_id), AuthzBackendKind::OpenFga) = (
+                    tombstone.openfga_store_deleted,
+                    tombstone.openfga_store_id.as_deref(),
+                    ws.spec.authz.backend,
+                ) {
+                    openfga_client_for(&ctx, &ws, ns)
+                        .await?
+                        .delete_store(store_id)
+                        .await?;
+                }
+                status_fields.openfga = OpenFgaIds::default();
+            }
         }
     }
 
@@ -403,7 +447,7 @@ pub async fn reconcile_tenant(
     apply_projection_config_map(&ctx.client, ns, &wt, &projection_json, &ctx.leadership).await?;
     sync_server_tenants_config_map(&ctx.client, ns, server_name, Some(&ws), &ctx.leadership)
         .await?;
-    if tombstone.is_some() {
+    if adopting.is_some() {
         remove_tombstone(&ctx.client, ns, &wt.spec.tenant_id, &ctx.leadership).await?;
         publish_tenant_event(
             ctx.recorder.as_ref(),
@@ -603,9 +647,9 @@ fn tombstone_refusal(tombstone: &TenantTombstone) -> (&'static str, String) {
             "PurgePending",
             format!(
                 "tenant {} was deleted with deletionPolicy Purge at {} and the server has a pending \
-                 purge request; once its data is purged, set annotation \
-                 {ADOPT_RETAINED_DATA_ANNOTATION}: \"true\" to reuse the tenantId",
-                tombstone.tenant_id, tombstone.deleted_at,
+                 purge request; once the server has purged its data, set annotation \
+                 {CONFIRM_PURGED_ANNOTATION}: \"{}\" to reuse the tenantId",
+                tombstone.tenant_id, tombstone.deleted_at, tombstone.tenant_uid,
             ),
         ),
     }
@@ -697,7 +741,28 @@ async fn handle_tenant_deletion(
     if held {
         let mut store_deleted = false;
         if policy == TenantDeletionPolicy::Purge {
-            store_deleted = purge_openfga_store(ctx, ws.as_ref(), ns, wt, &snapshot, &ids).await?;
+            // A purge that cannot reach OpenFGA must not hold the finalizer forever: the
+            // tombstone records that the store is still there, and adoption removes it.
+            store_deleted = match purge_openfga_store(ctx, ws.as_ref(), ns, wt, &snapshot, &ids)
+                .await
+            {
+                Ok(deleted) => deleted,
+                Err(OperatorError::LeadershipLost) => return Err(OperatorError::LeadershipLost),
+                Err(err) => {
+                    publish_tenant_event(
+                        ctx.recorder.as_ref(),
+                        wt,
+                        EventType::Warning,
+                        "OpenFgaPurgeFailed",
+                        &format!(
+                            "Could not delete the OpenFGA store of tenant {}: {err}; it is recorded in the tombstone and removed when the tenantId is reused",
+                            wt.spec.tenant_id
+                        ),
+                    )
+                    .await;
+                    false
+                }
+            };
         }
         let tombstone = TenantTombstone {
             tenant_id: wt.spec.tenant_id.clone(),
@@ -746,14 +811,18 @@ async fn purge_openfga_store(
         );
         return Ok(false);
     };
-    let shared = snapshot.tenants.iter().any(|other| {
-        other.metadata.uid != wt.metadata.uid
-            && other
-                .status
-                .as_ref()
-                .and_then(|s| s.openfga_store_id.as_deref())
-                == Some(store_id)
-    });
+    let shared = snapshot
+        .tenants
+        .iter()
+        .chain(&snapshot.other_servers)
+        .any(|other| {
+            other.metadata.uid != wt.metadata.uid
+                && other
+                    .status
+                    .as_ref()
+                    .and_then(|s| s.openfga_store_id.as_deref())
+                    == Some(store_id)
+        });
     if shared {
         tracing::warn!(
             tenant = %wt.spec.tenant_id,

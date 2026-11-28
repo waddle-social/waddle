@@ -6,8 +6,9 @@
 //! While a tombstone exists, a new `WaddleTenant` with the same `tenantId` is
 //! not admitted: it would otherwise silently adopt the old tenant's OpenFGA
 //! store and server data. Setting `waddle.social/adopt-retained-data: "true"`
-//! on the new `WaddleTenant` adopts the retained data (or, after `Purge`,
-//! confirms the purge is complete) and clears the tombstone.
+//! on the new `WaddleTenant` adopts data a `Retain` tombstone kept; after
+//! `Purge`, `waddle.social/confirm-purged: "<deleted tenant UID>"` confirms
+//! the server purged it. Either clears the tombstone.
 //!
 //! A `Purge` tombstone also projects a purge request into the server's
 //! `<server>-tenants` ConfigMap under the key `<tenantId>.purge` (see
@@ -27,8 +28,12 @@ use crate::resources;
 
 /// Namespace-scoped ConfigMap holding tenant tombstones keyed by `tenantId`.
 pub const TOMBSTONES_CONFIG_MAP: &str = "waddle-tenant-tombstones";
-/// Annotation on a new `WaddleTenant` that adopts the data a tombstone retained.
+/// Annotation on a new `WaddleTenant` that adopts the data a `Retain` tombstone kept.
 pub const ADOPT_RETAINED_DATA_ANNOTATION: &str = "waddle.social/adopt-retained-data";
+/// Annotation on a new `WaddleTenant` confirming that the server purged the data of a
+/// `Purge` tombstone. Its value must be the deleted tenant's UID, so a pre-staged or
+/// copied annotation cannot confirm a purge nobody checked.
+pub const CONFIRM_PURGED_ANNOTATION: &str = "waddle.social/confirm-purged";
 /// `apiVersion` of the purge request document.
 pub const PURGE_REQUEST_API_VERSION: &str = "waddle.social/tenant-purge/v1";
 /// Key suffix of a purge request in `<server>-tenants` (`<tenantId>.purge`). The server
@@ -72,8 +77,8 @@ pub struct TenantTombstone {
 /// - Delete the tenant's server-side data named by `scopes` (`database`: the Turso tenant
 ///   database; `uploads`: stored uploads; `broker`: broker credentials and ledger rows),
 ///   idempotently, at most once per `tenantUid`.
-/// - The operator removes the request when an operator confirms the purge by adopting the
-///   `tenantId` again (`waddle.social/adopt-retained-data: "true"`).
+/// - The operator removes the request when an operator confirms the purge by reusing the
+///   `tenantId` with `waddle.social/confirm-purged: "<tenantUid>"`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TenantPurgeRequest {
@@ -237,6 +242,17 @@ async fn update_tombstones(
         match result {
             Ok(()) => return Ok(()),
             Err(kube::Error::Api(status)) if status.code == 409 => {}
+            // A namespace being deleted takes its tenants' data with it; nothing can be
+            // recorded there and nothing could be adopted later.
+            Err(kube::Error::Api(status))
+                if crate::tenant_projection::is_namespace_terminating(&status) =>
+            {
+                tracing::warn!(
+                    namespace = ns,
+                    "namespace is terminating; tombstone not recorded"
+                );
+                return Ok(());
+            }
             Err(source) => {
                 return Err(OperatorError::Kube {
                     context: "write tenant tombstones ConfigMap",

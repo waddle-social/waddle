@@ -2528,6 +2528,56 @@ async fn turso_openfga_broker_server_and_waddle_tenant_full_lifecycle() {
     )
     .expect("tombstone json");
     assert_eq!(tombstone["deletionPolicy"], "Purge");
+
+    // 9. After Purge, a sticky adopt annotation is not enough: reuse needs the purged
+    // tenant's UID in waddle.social/confirm-purged, and then starts with a fresh store.
+    cluster.delete(&recreated_path);
+    let third_path =
+        format!("/apis/waddle.social/v1alpha1/namespaces/{ns}/waddletenants/waddle-social-third");
+    cluster.put(
+        &third_path,
+        json!({
+            "apiVersion": "waddle.social/v1alpha1",
+            "kind": "WaddleTenant",
+            "metadata": {
+                "name": "waddle-social-third", "namespace": ns, "uid": "uid-third", "generation": 1,
+                "annotations": { "waddle.social/adopt-retained-data": "true" }
+            },
+            "spec": { "serverRef": { "name": server_name }, "tenantId": "waddle.social", "owners": ["rawkode"] }
+        }),
+    );
+    reconcile_tenant(
+        Arc::new(cluster.get_tenant(ns, "waddle-social-third")),
+        Arc::clone(&tenant_ctx),
+    )
+    .await
+    .expect("purge pending");
+    assert!(cluster
+        .get_tenant(ns, "waddle-social-third")
+        .status
+        .expect("st")
+        .conditions
+        .iter()
+        .any(|c| c.type_ == "Ready" && c.reason == "PurgePending"));
+
+    let mut confirming = cluster.get(&third_path).expect("third");
+    confirming["metadata"]["annotations"] = json!({ "waddle.social/confirm-purged": "uid-again" });
+    cluster.put(&third_path, confirming);
+    reconcile_tenant(
+        Arc::new(cluster.get_tenant(ns, "waddle-social-third")),
+        Arc::clone(&tenant_ctx),
+    )
+    .await
+    .expect("purge confirmed");
+    let fresh = cluster
+        .get_tenant(ns, "waddle-social-third")
+        .status
+        .expect("st");
+    assert_eq!(fresh.phase, WaddleTenantPhase::Ready);
+    assert_eq!(fresh.openfga_store_id.as_deref(), Some("01FGASTORE002"));
+    let agg = cluster.get(&agg_path).expect("agg");
+    assert!(agg["data"].get("waddle.social.purge").is_none());
+    assert!(agg["data"].get("waddle.social.json").is_some());
 }
 
 fn seed_ready_ingress_server_and_gateway(cluster: &MockCluster, ns: &str, server_name: &str) {
