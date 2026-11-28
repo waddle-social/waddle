@@ -125,6 +125,33 @@ impl RemotePrincipal {
         })
     }
 
+    /// A bound resource of an account of another tenant this server process
+    /// hosts, as a room of a tenant that federates with it sees it
+    /// (`server::routes::websocket::co_hosted_rooms`). No stream carried
+    /// its request: this process authenticated the account, so its evidence
+    /// is [`crate::permissions::host_grant::StreamEvidence::co_hosted`], and
+    /// its home is the address's domain.
+    pub fn co_hosted(address: &FullJid) -> Result<Self, PrincipalError> {
+        let address = Jid::from(address.clone());
+        let canonical = canonical_jid(&address).map_err(|_| PrincipalError::NotCanonical)?;
+        if canonical.as_str() != address.as_str() {
+            return Err(PrincipalError::NotCanonical);
+        }
+        let home = CanonicalDomain::from_domain(canonical.domain())
+            .map_err(|_| PrincipalError::NotCanonical)?;
+        let account =
+            CanonicalBareJid::new(canonical.to_bare()).map_err(|_| PrincipalError::NotCanonical)?;
+        Ok(Self {
+            address: canonical,
+            account,
+            home,
+            strength: AuthenticationStrength::Pkix,
+            trust_profile: None,
+            connection: 0,
+            generation: Uuid::nil(),
+        })
+    }
+
     /// The facts of this principal's stream, for the replica that holds
     /// the room its stanza addresses.
     pub fn to_carried(&self) -> CarriedPrincipal {

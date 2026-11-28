@@ -1852,6 +1852,7 @@ async fn create_websocket_state(
         sasl2_test_capability: false,
         room_listings: Default::default(),
         muji_session_rooms: Default::default(),
+        co_hosted_rooms: Default::default(),
         local_space_publications: Arc::new(tokio::sync::Semaphore::new(8)),
         deps: WebSocketDeps {
             app_state: state.clone(),
@@ -1934,6 +1935,9 @@ async fn create_websocket_state(
             shutdown: shutdown_handle,
         },
     });
+    // The accounts of tenants this process hosts that federate with each
+    // other reach each other's rooms through the state's room host.
+    crate::server::routes::websocket::co_hosted_rooms::CoHostedRooms::attach(&websocket_state);
     // Admin commands notify the subscribers of what they take out of a
     // node through the state that serves those subscribers.
     websocket_state

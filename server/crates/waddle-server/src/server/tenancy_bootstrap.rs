@@ -44,6 +44,26 @@ pub struct TenantManifestSpec {
     /// host than the tenant's server hostnames).
     #[serde(default, alias = "cors_origins")]
     pub cors_origins: Vec<String>,
+    /// Federation between this tenant and other tenants of the same server.
+    #[serde(default)]
+    pub federation: TenantFederationSpec,
+}
+
+/// Federation of one tenant with the other tenants hosted by the same server
+/// process (`docs/operations/co-hosted-tenant-federation.md`).
+///
+/// Two tenants federate only when each lists the other in `peers`. Their
+/// accounts then reach each other's rooms whose `federated` setting is on,
+/// as remote occupants: the room's tenant decides every request on its own
+/// membership, ban and moderation rules, and neither tenant reads the
+/// other's accounts, sessions or stores.
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct TenantFederationSpec {
+    /// Tenant ids (XMPP account domains) of the same server this tenant
+    /// federates with.
+    #[serde(default)]
+    pub peers: Vec<String>,
 }
 
 /// Computes a deterministic SHA-256 digest over all sorted `*.json` files in
