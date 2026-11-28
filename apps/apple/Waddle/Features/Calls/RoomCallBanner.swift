@@ -15,7 +15,8 @@ struct RoomCallBanner: View {
             if hasCall, !calls.state.isInGroupCall(in: room) {
                 RoomCallBannerView(
                     rows: GroupCallRoster.rows(
-                        presence: calls.groupPresence.participants[room] ?? [], live: [], speaking: [], own: session.account.jid
+                        presence: calls.groupPresence.participants[room] ?? [], live: [], speaking: [], own: session.account.jid,
+                        displayName: { session.names.displayName(of: $0) }
                     ),
                     canJoin: session.canJoinGroupCall(in: room),
                     onJoin: { Task { await session.joinGroupCall(in: room, video: false) } }
@@ -89,7 +90,7 @@ struct RoomCallBannerView: View {
 
     /// Who is there, for VoiceOver: the faces are only pictures.
     private var names: String {
-        let shown = rows.prefix(Self.maxFaces).map { $0.isSelf ? "You" : $0.nick }
+        let shown = rows.prefix(Self.maxFaces).map { $0.isSelf ? "You" : $0.name }
         let rest = rows.count - shown.count
         return (rest > 0 ? shown + ["\(rest) more"] : shown).formatted(.list(type: .and))
     }
@@ -98,7 +99,7 @@ struct RoomCallBannerView: View {
     private var faces: some View {
         HStack(spacing: -Theme.Spacing.xs) {
             ForEach(rows.prefix(Self.maxFaces)) { row in
-                CallPersonAvatar(name: row.nick, jid: row.jid, size: Theme.Size.smallAvatar)
+                CallPersonAvatar(name: row.name, jid: row.jid, size: Theme.Size.smallAvatar)
                     .padding(WaddleTokens.BorderWidth.strong)
                     .background(Circle().fill(Theme.Colors.liveSubtle))
             }

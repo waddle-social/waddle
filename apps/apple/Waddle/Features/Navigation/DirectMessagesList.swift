@@ -60,7 +60,8 @@ struct DirectMessagesList: View {
             channels: [],
             groupDMs: [],
             directs: session.directory.directConversations,
-            query: query
+            query: query,
+            name: { session.names.name(of: $0) }
         ).directs
     }
 }

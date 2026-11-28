@@ -20,7 +20,8 @@ extension FFIInbound {
                     media: muji.active ? CallMedia(audio: muji.audio, video: muji.video) : nil,
                     isHandRaised: presence.handRaised,
                     isMuted: presence.muted)
-            }
+            },
+            displayName: presence.displayName
         )
     }
 

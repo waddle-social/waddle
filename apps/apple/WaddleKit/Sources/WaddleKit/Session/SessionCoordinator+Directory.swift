@@ -407,11 +407,19 @@ extension SessionCoordinator {
     public func searchUsers(_ query: String) async throws -> [UserSearchResult] {
         let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return [] }
-        return try await port.searchUsers(trimmed)
+        let found = try await port.searchUsers(trimmed)
+        recordNames(of: found)
+        return found
     }
 
-    /// XEP-0055 directory results for an `@query` typed in a room, so
-    /// people with no presence there can be mentioned. Answers from the
+    /// The display names a directory search returned.
+    func recordNames(of users: [UserSearchResult]) {
+        for user in users { names.record(user.displayName, for: user.jid) }
+    }
+
+    /// XEP-0055 directory results for an `@query` typed in a room or a 1:1
+    /// (`room` is then the peer), so people with no presence there can be
+    /// mentioned. Answers from the
     /// room's cache when this query was searched before; otherwise searches
     /// and remembers the result, which also makes those users addressable
     /// by username in the room's mention directory.
@@ -420,6 +428,7 @@ extension SessionCoordinator {
         guard !trimmed.isEmpty else { return [] }
         if let cached = mentionSearches.cached(trimmed, in: room) { return cached }
         let found = try await port.searchUsers(trimmed)
+        recordNames(of: found)
         mentionSearches.record(found, for: trimmed, in: room)
         return found
     }

@@ -89,7 +89,7 @@ struct AdminRoomSheet: View {
                 // Nothing to undo: the alert closes itself.
             }
         } message: { action in
-            Text(action.message(roomName: opened?.name ?? "this room"))
+            Text(action.message(roomName: opened?.name ?? "this room", name: { name(of: $0) }))
         }
         .onChange(of: pending) { _, pending in
             if pending != nil { reason = "" }
@@ -140,14 +140,15 @@ struct AdminRoomSheet: View {
             }
         }
 
-        func message(roomName: String) -> String {
+        /// `name` shows someone here: display name, else nick.
+        func message(roomName: String, name: (AdminRoomOccupant) -> String = { $0.nick }) -> String {
             switch self {
             case let .removeRole(member):
                 "\(member.jid.description) will have no role in \(roomName)."
             case let .ban(member):
                 "\(member.jid.description) is taken out of \(roomName) and can't join it until the ban is changed."
             case let .removeMember(occupant):
-                "\(roomName) is for members only, so \(occupant.nick) also stops being a member and can't come back until they're made one again."
+                "\(roomName) is for members only, so \(name(occupant)) also stops being a member and can't come back until they're made one again."
             }
         }
     }
@@ -294,6 +295,7 @@ struct AdminRoomSheet: View {
         ) { occupant in
             AdminRoomOccupantRow(
                 occupant: occupant,
+                name: name(of: occupant),
                 choices: Self.roles,
                 isChanging: changing.contains(occupant.jid),
                 choose: { choose($0, for: member(occupant.jid, holding: occupant.affiliation)) },
@@ -350,6 +352,11 @@ struct AdminRoomSheet: View {
 
     /// The server takes out one of the names they are there under, and
     /// may end a membership with it, so both lists are asked for again.
+    /// Someone here by display name, else by nick.
+    private func name(of occupant: AdminRoomOccupant) -> String {
+        session.names.name(of: occupant.jid, nick: occupant.nick)
+    }
+
     private func remove(_ occupant: AdminRoomOccupant, reason: String? = nil) {
         guard let opened, let occupants, changing.insert(occupant.jid).inserted else { return }
         peopleError = nil
@@ -361,7 +368,7 @@ struct AdminRoomSheet: View {
                 _ = await (here, roles)
             } catch {
                 peopleError = ActionErrorCopy.message(
-                    for: error, fallback: "Couldn't remove \(occupant.nick). Try again."
+                    for: error, fallback: "Couldn't remove \(name(of: occupant)). Try again."
                 )
             }
             changing.remove(occupant.jid)
@@ -399,6 +406,8 @@ struct AdminRoomSheet: View {
 /// them out.
 private struct AdminRoomOccupantRow: View {
     let occupant: AdminRoomOccupant
+    /// How they are shown: display name, else nick.
+    let name: String
     let choices: [RoomAffiliation]
     let isChanging: Bool
     let choose: (RoomAffiliation) -> Void
@@ -410,20 +419,20 @@ private struct AdminRoomOccupantRow: View {
     var body: some View {
         ViewThatFits(in: .horizontal) {
             HStack(spacing: Theme.Spacing.s) {
-                name
+                label
                 Spacer(minLength: Theme.Spacing.xs)
                 controls
             }
             VStack(alignment: .leading, spacing: Theme.Spacing.s) {
-                name
+                label
                 controls
             }
         }
     }
 
-    private var name: some View {
+    private var label: some View {
         VStack(alignment: .leading, spacing: Theme.Spacing.xxs) {
-            Text(occupant.nick)
+            Text(name)
                 .lineLimit(1)
             Text(occupant.jid.description)
                 .huddleText(Theme.Typography.caption)
@@ -432,7 +441,7 @@ private struct AdminRoomOccupantRow: View {
                 .truncationMode(.middle)
         }
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel(Text("\(occupant.nick), \(occupant.jid.description)"))
+        .accessibilityLabel(Text("\(name), \(occupant.jid.description)"))
     }
 
     private var controls: some View {
@@ -446,11 +455,11 @@ private struct AdminRoomOccupantRow: View {
                 choose: choose,
                 remove: removeRole
             )
-            .accessibilityLabel(Text("Role of \(occupant.nick)"))
+            .accessibilityLabel(Text("Role of \(name)"))
             Button("Remove", action: remove)
                 .adminRowControl()
                 .disabled(isChanging)
-                .accessibilityLabel(Text("Remove \(occupant.nick) from the room"))
+                .accessibilityLabel(Text("Remove \(name) from the room"))
         }
     }
 }

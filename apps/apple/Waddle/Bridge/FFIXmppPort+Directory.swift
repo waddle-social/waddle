@@ -154,6 +154,10 @@ extension FFIXmppPort {
         }
     }
 
+    func displayName(of jid: BareJID) -> String? {
+        client.displayName(jid: jid.description)
+    }
+
     func searchUsers(_ query: String) async throws -> [UserSearchResult] {
         let entries = try await mappingPortErrors { try await client.searchUsers(query: query) }
         return entries.compactMap(FFIInbound.userSearchResult)

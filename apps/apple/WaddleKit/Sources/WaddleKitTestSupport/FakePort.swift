@@ -99,6 +99,8 @@ final class FakePort: XmppPort {
     var roomBotRequests: [BareJID] = []
     var failsRoomBots = false
     var userSearchResults: [String: [UserSearchResult]] = [:]
+    /// What the core answers for a display-name lookup.
+    var displayNames: [BareJID: String] = [:]
     var userSearchRequests: [String] = []
     var failsUserSearch = false
     var inboxReads: [BareJID] = []
@@ -413,6 +415,10 @@ final class FakePort: XmppPort {
     func setAffiliation(_ affiliation: RoomAffiliation, of user: BareJID, in room: BareJID, reason: String?) async throws {}
     func kick(nick: String, from room: BareJID, reason: String?) async throws {}
     func fetchContacts() async throws -> [Contact] { try contacts.get() }
+    func displayName(of jid: BareJID) -> String? {
+        displayNames[jid]
+    }
+
     func searchUsers(_ query: String) async throws -> [UserSearchResult] {
         userSearchRequests.append(query)
         if failsUserSearch { throw PortError.failed }

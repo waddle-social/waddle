@@ -177,6 +177,14 @@ public protocol DirectoryPort: AnyObject, Sendable {
     /// Stores both settings of a conversation; they travel together.
     func setNotifyMode(_ mode: NotifyMode, showsMessagesInPush: Bool, for conversation: ConversationID) async throws
     func fetchNotifySettings() async throws -> NotifySettings
+    /// The display name the core learned for `jid` (XEP-0172 on messages,
+    /// room presence and history, directory results), nil when none.
+    /// Display only: people are identified by JID.
+    @MainActor func displayName(of jid: BareJID) -> String?
+}
+
+public extension DirectoryPort {
+    @MainActor func displayName(of jid: BareJID) -> String? { nil }
 }
 
 /// The signed-in user's published profile and other users' avatars.

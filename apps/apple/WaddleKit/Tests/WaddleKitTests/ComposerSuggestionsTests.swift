@@ -111,13 +111,16 @@ struct EmojiShortcodesTests {
 
 struct MentionSuggestionTests {
     @Test func broadcastLabelsComeFirstAndNickMatchingUsesSubstringsWithoutAccents() {
-        let people = [occupant("someone"), occupant("Chloé"), occupant("here")]
+        let people = [
+            occupant("someone", address: "someone@waddle.test"), occupant("Chloé", address: "chloe@waddle.test"),
+            occupant("here", address: "here@waddle.test"),
+        ]
         let all = MentionCandidates.matching("", occupants: people, ownNick: "me")
         #expect(all.map(\.name) == ["everyone", "here", "Chloé", "someone"])
         #expect(MentionCandidates.matching("LOE", occupants: people, ownNick: "me").map(\.name) == ["Chloé"])
     }
 
-    @Test func directoryFollowsOccupantsInServerOrderAndOnlyAcceptedRowsReserveNamesAndJIDs() throws {
+    @Test func directoryFollowsOccupantsInServerOrderOncePerPersonByDisplayName() throws {
         let ownJID = try #require(BareJID(parsing: "me@waddle.test"))
         let member = try #require(BareJID(parsing: "member@waddle.test"))
         let directoryFirst = try #require(BareJID(parsing: "first@waddle.test"))
@@ -137,8 +140,11 @@ struct MentionSuggestionTests {
         let people = [occupant("Chloé"), occupant("chloé"), occupant("me"), occupant("Anonymous", address: nil)]
         let result = MentionCandidates.matching("", occupants: people, ownNick: "me",
                                                 directoryUsers: directory, ownJID: ownJID)
-        #expect(result.map(\.name) == ["everyone", "here", "Chloé", "Zara", "Ana", "Bea"])
-        #expect(result.compactMap(\.jid) == [member, directorySecond, directoryFirst, directoryThird])
+        // One row per person, by display name: a name another person
+        // shares does not hide them, and a broadcast name is not a person.
+        #expect(result.map(\.name) == ["everyone", "here", "Chloé", "CHLOÉ", "Zara Display Name", "zara"])
+        #expect(result.compactMap(\.jid) == [member, directoryFirst, directorySecond, directoryThird])
+        #expect(result[4].detail == "Zara")
     }
 
     private func occupant(_ nick: String, address: String? = "member@waddle.test") -> Occupant {

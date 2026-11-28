@@ -3,8 +3,12 @@ import WaddleKit
 
 /// Words the Feed and stories screens share.
 enum CommunityCopy {
-    static func name(of author: BareJID?) -> String {
-        author.map { $0.localpart ?? $0.domain } ?? "Someone"
+    /// The author by display name (`names`, when a session is there),
+    /// else by localpart.
+    @MainActor
+    static func name(of author: BareJID?, names: DisplayNameStore? = nil) -> String {
+        guard let author else { return "Someone" }
+        return names?.name(of: author) ?? DisplayNames.fallback(author)
     }
 
     /// What a post the server wrote for a member is about.
@@ -40,10 +44,11 @@ enum CommunityCopy {
             .joined(separator: " · ")
     }
 
-    static func storyLabel(_ story: Story, isRead: Bool, at now: Date) -> String {
+    @MainActor
+    static func storyLabel(_ story: Story, isRead: Bool, at now: Date, names: DisplayNameStore? = nil) -> String {
         let seen = isRead ? "seen" : "new"
         let age = age(of: story.postedAt, at: now).map { ", \($0) ago" } ?? ""
-        return "Story from \(name(of: story.author)), \(seen)\(age)"
+        return "Story from \(name(of: story.author, names: names)), \(seen)\(age)"
     }
 
     static func reactionLabel(_ reaction: StoryReactions.Count, isMine: Bool) -> String {

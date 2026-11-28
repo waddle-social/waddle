@@ -54,6 +54,27 @@ final class InboundBridgeTests: XCTestCase {
             ])
     }
 
+    /// #2917: the display name the room stamps (XEP-0172) reaches the
+    /// occupant, and a typed mention's display name reaches the core.
+    func testDisplayNamesCrossTheBridge() throws {
+        var raw = roomPresence(statusCodes: [], destroyed: false)
+        raw.presenceType = "available"
+        raw.mucJid = "alice@waddle.test/mac"
+        raw.displayName = "Alice Liddell"
+        let presence = try XCTUnwrap(FFIInbound.wirePresence(raw))
+        XCTAssertEqual(presence.displayName, "Alice Liddell")
+        XCTAssertEqual(presence.occupant?.realJID?.bare, BareJID(parsing: "alice@waddle.test"))
+
+        let alice = try XCTUnwrap(BareJID(parsing: "alice@waddle.test"))
+        let directory = FFIOutbound.mentionDirectory(MentionDirectory(
+            targets: [MentionDirectory.Target(label: "alice", jid: alice, displayName: "Alice Liddell")], broadcasts: false
+        ))
+        XCTAssertEqual(directory.targets, [
+            WaddleMentionTarget(label: "alice", jid: "alice@waddle.test", displayName: "Alice Liddell"),
+        ])
+        XCTAssertFalse(directory.broadcasts)
+    }
+
     func testAnOrdinaryLeaveIsNoDestruction() throws {
         let presence = try XCTUnwrap(FFIInbound.wirePresence(roomPresence(statusCodes: [110], destroyed: false)))
         XCTAssertEqual(presence.occupant?.roomDestroyed, false)
