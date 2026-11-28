@@ -29,6 +29,11 @@ spec:
         emailClaim: email
   corsOrigins:
     - https://rawkode.chat
+  # Accounts of rawkode.chat join federated rooms of waddle.social (and the
+  # reverse) as remote occupants; both tenants must list each other.
+  federation:
+    peers:
+      - waddle.social
   ingress:
     mode: CustomDomain
     hostnames:

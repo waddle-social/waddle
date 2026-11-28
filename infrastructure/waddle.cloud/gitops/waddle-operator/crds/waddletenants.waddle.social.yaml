@@ -182,6 +182,24 @@ spec:
                     description: Require Zero Data Retention (ZDR) endpoints for inference requests.
                     type: boolean
                 type: object
+              federation:
+                description: |-
+                  Federation with other tenants of the same `WaddleServer`. Two tenants
+                  federate only when each lists the other: their accounts then join
+                  each other's rooms whose `federated` setting is on, as remote
+                  occupants decided by the room's own membership and ban rules.
+                nullable: true
+                properties:
+                  peers:
+                    description: |-
+                      `tenantId`s of tenants on the same `WaddleServer` this tenant
+                      federates with.
+                    items:
+                      maxLength: 253
+                      type: string
+                    maxItems: 64
+                    type: array
+                type: object
               ingress:
                 description: Optional per-tenant domain routing and Gateway API / TLS ingress configuration.
                 nullable: true

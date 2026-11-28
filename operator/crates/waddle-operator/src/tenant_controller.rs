@@ -15,8 +15,9 @@ use serde::Serialize;
 use serde_json::json;
 use waddle_operator_crd::{
     validate_tenant_ingress_against_server, validate_tenant_spec, AuthzBackendKind,
-    TenantAuthProvider, TenantExtensionsSpec, TenantPlacementMode, TenantQuotasSpec, WaddleServer,
-    WaddleServerPhase, WaddleTenant, WaddleTenantPhase, WaddleTenantStatus,
+    TenantAuthProvider, TenantExtensionsSpec, TenantFederationSpec, TenantPlacementMode,
+    TenantQuotasSpec, WaddleServer, WaddleServerPhase, WaddleTenant, WaddleTenantPhase,
+    WaddleTenantStatus,
 };
 
 use crate::error::OperatorError;
@@ -76,6 +77,9 @@ pub struct TenantProjectionSpec {
     /// Extra browser origins trusted for this tenant (CORS and sign-in return).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub cors_origins: Vec<String>,
+    /// Federation with other tenants of the same server.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub federation: Option<TenantFederationSpec>,
     /// Optional tenant quotas.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub quotas: Option<TenantQuotasSpec>,
@@ -451,6 +455,7 @@ pub async fn reconcile_tenant(
             .map(|auth| auth.providers.clone())
             .unwrap_or_default(),
         cors_origins: wt.spec.cors_origins.clone(),
+        federation: wt.spec.federation.clone(),
         quotas: wt.spec.quotas.clone(),
         extensions: wt.spec.extensions.clone(),
         hostnames: resolved_ingress.hostnames.clone(),
