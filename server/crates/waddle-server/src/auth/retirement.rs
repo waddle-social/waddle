@@ -15,8 +15,8 @@
 //!   [`super::AuthError::JidRetired`];
 //! - provisioning at an identity-provider login
 //!   (`IdentityService::create_user`) inserts under the same condition and
-//!   treats a retired name as a taken one: the account gets the next free
-//!   name, never the retired JID, also when the same provider subject
+//!   answers [`super::AuthError::JidRetired`]: no account is created, under
+//!   the retired JID or any other name, also when the same provider subject
 //!   returns;
 //! - session creation (`db::actor::CreateAuthSession`), which inserts an
 //!   account row for a JID that has none, reads the ledger in its

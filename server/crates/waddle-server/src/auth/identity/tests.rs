@@ -314,3 +314,53 @@ async fn existing_identity_keeps_username_even_when_claim_conflicts() {
     assert_eq!(linked.user.username, "example.person");
     assert_eq!(linked.user.xmpp_localpart, "example.person");
 }
+
+/// A second identity asking for a name another identity holds is refused:
+/// the account is never created under a numbered variant such as
+/// `rawkode1`.
+#[tokio::test]
+async fn a_name_held_by_another_identity_fails_sign_in_without_a_numbered_variant() {
+    let db = create_test_db().await;
+    let actor = crate::db::actor::DbActor::spawn(crate::db::actor::DbActor::new((*db).clone()));
+    let service = IdentityService::new(actor);
+    let provider = provider_with_username_claim(Some("preferred_username"));
+
+    let mut first = claims();
+    first.subject = "first-subject".to_string();
+    first.preferred_username = Some("rawkode".to_string());
+    let linked = service
+        .resolve_or_create_user(&provider, &first, "waddle.test")
+        .await
+        .expect("first identity signs in");
+    assert_eq!(linked.user.jid, "rawkode@waddle.test");
+
+    // The same identity signs in again and gets the same account.
+    let again = service
+        .resolve_or_create_user(&provider, &first, "waddle.test")
+        .await
+        .expect("first identity signs in again");
+    assert_eq!(again.user.jid, "rawkode@waddle.test");
+
+    let mut second = claims();
+    second.subject = "second-subject".to_string();
+    second.preferred_username = Some("rawkode".to_string());
+    let refused = service
+        .resolve_or_create_user(&provider, &second, "waddle.test")
+        .await;
+    assert!(
+        matches!(&refused, Err(crate::auth::AuthError::UserAlreadyExists(name)) if name == "rawkode"),
+        "{refused:?}"
+    );
+
+    let conn = db.guard().await.expect("db guard");
+    let mut rows = conn
+        .query(
+            "SELECT count(*) FROM users WHERE jid LIKE ?",
+            crate::db_params!["rawkode%@waddle.test"],
+        )
+        .await
+        .expect("count users");
+    let row = rows.next().await.expect("read row").expect("row exists");
+    let count: i64 = row.get(0).expect("count");
+    assert_eq!(count, 1, "no numbered account was created");
+}

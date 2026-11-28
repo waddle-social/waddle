@@ -227,6 +227,9 @@ pub(in crate::server::routes) fn auth_error_to_response(
         }
         AuthError::SessionNotFound => StatusCode::NOT_FOUND,
         AuthError::SessionExpired => StatusCode::UNAUTHORIZED,
+        // The provider's username is held by another identity, or belonged
+        // to a retired account: no account is created under another name.
+        AuthError::UserAlreadyExists(_) | AuthError::JidRetired => StatusCode::CONFLICT,
         AuthError::AuthorizationFailed(_)
         | AuthError::TokenExchangeFailed(_)
         | AuthError::UserInfoFailed(_)
@@ -247,6 +250,8 @@ pub(in crate::server::routes) fn auth_error_to_response(
         AuthError::UserInfoFailed(_) => "userinfo_failed",
         AuthError::JwtError(_) => "jwt_error",
         AuthError::ProviderUnreachable(_) => "provider_unreachable",
+        AuthError::UserAlreadyExists(_) => "username_taken",
+        AuthError::JidRetired => "username_retired",
         _ => "auth_error",
     };
 
