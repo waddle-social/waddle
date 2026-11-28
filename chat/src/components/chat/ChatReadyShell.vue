@@ -69,7 +69,7 @@ import CurrentCallPanel from "@/components/calls/CurrentCallPanel.vue";
 import { navigate, useRouteMatch, type AdminMatch, type AdminPanel } from "@/router";
 import { buildHomeDashboardProps } from "@/home/dashboard-props";
 import type { MessageThreadEntry } from "@/channels/threads";
-import { barePeerJid, jidDomain, jidLocalpart } from "@/lib/xmpp/jid";
+import { barePeerJid, jidLocalpart } from "@/lib/xmpp/jid";
 import { threadRootAvatarJid } from "@/lib/avatars/thread-root-author";
 import type { WasmThreadEntry } from "@/lib/xmpp/wasm-types";
 import type { ChatAppController } from "@/shell/chat-app-controller";
@@ -533,11 +533,6 @@ function getSelfFullJid(): string | undefined {
     (connectionStore.client as unknown as { fullJid?: string } | null)?.fullJid;
 }
 
-function getExpectedMixerJid(): string | undefined {
-  const accountJid = connectionStore.session?.jid;
-  return accountJid ? `calls.${jidDomain(accountJid)}` : undefined;
-}
-
 function getClientJoiner(): ((roomJid: string) => Promise<void>) | null {
   const client = connectionStore.client as unknown as {
     ensureJoined?: (roomJid: string) => Promise<void>;
@@ -593,7 +588,6 @@ function joinChannelCallFromActivity(channelId: string | null, roomJid: string, 
     getSender: getMucCallSender,
     getSelfNick: () => connectionStore.session?.username ?? undefined,
     getSelfFullJid,
-    getExpectedMixerJid,
     ensureJoined: async () => {
       await getClientJoiner()?.(roomJid);
     },
@@ -619,7 +613,6 @@ function joinGroupDmCallFromActivity(roomJid: string, media: CallMedia): void {
       getSender: getMucCallSender,
       getSelfNick: () => connectionStore.session?.username ?? undefined,
       getSelfFullJid,
-      getExpectedMixerJid,
       ensureJoined: async () => {
         await getClientJoiner()?.(roomJid);
       },

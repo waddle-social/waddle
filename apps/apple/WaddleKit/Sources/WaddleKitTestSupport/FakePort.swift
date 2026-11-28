@@ -36,6 +36,14 @@ final class FakePort: XmppPort {
     var callTerminateOutcome: CallTerminateOutcome = .ok
     var heldCallVerbs: Set<String> = []
     var heldCallSends: [CheckedContinuation<Void, Never>] = []
+    /// What each room's server names as its call mixer; a room not listed
+    /// uses `defaultGroupCallMixer`. `.some(nil)` is a server without one.
+    var groupCallMixers: [BareJID: BareJID?] = [:]
+    var defaultGroupCallMixer: BareJID? = BareJID(localpart: nil, domain: "calls.waddle.test")
+    var groupCallMixerLookups: [BareJID] = []
+    var groupCallMixerLookupFails = false
+    /// The mixer each group session IQ was addressed to, in order.
+    var groupMixersAddressed: [BareJID] = []
 
     /// Device tokens offered for registration, in order.
     var pushRegistrationRequests: [String] = []

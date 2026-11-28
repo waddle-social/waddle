@@ -35,6 +35,7 @@ mod room_admin;
 mod roster;
 mod safety_scores;
 mod send_outcome;
+mod services;
 mod social_feed;
 mod stanza;
 mod status_preference;
@@ -134,6 +135,7 @@ pub use room_admin::{
     WaddleUserSearchEntry,
 };
 pub use roster::WaddleRosterContact;
+pub use services::WaddleAccountServices;
 pub use social_feed::{WaddleFeedEntry, WaddleFeedPost, WaddleFeedSource};
 pub use status_preference::{WaddleManualStatus, WaddleStatusPreference};
 pub use stories::{
@@ -168,6 +170,8 @@ pub struct WaddleClient {
     /// bare JID. Every session's runtime records into it, so names survive
     /// a reconnect.
     display_names: DisplayNameDirectory,
+    /// This session's discovered services ([`services`]).
+    services: Mutex<services::ServiceCache>,
 }
 
 #[uniffi::export(async_runtime = "tokio")]
@@ -180,6 +184,7 @@ impl WaddleClient {
             handle: Mutex::new(None),
             inbox_query_gate: Mutex::new(()),
             display_names: DisplayNameDirectory::new(),
+            services: Mutex::default(),
         })
     }
 
@@ -302,10 +307,12 @@ impl WaddleClient {
             }
         });
 
+        self.services.lock().await.reset();
         *self.handle.lock().await = Some(client_handle);
     }
 
     pub async fn disconnect(&self) {
+        self.services.lock().await.reset();
         let handle = self.handle.lock().await.take();
         if let Some(h) = handle {
             let _ = h.disconnect().await;

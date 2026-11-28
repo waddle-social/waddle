@@ -1178,7 +1178,8 @@ public protocol WaddleClientProtocol: AnyObject, Sendable {
 
     /**
      * XEP-0272 over Waddle's SFU: send the Muji-bearing Jingle
-     * `session-initiate` to `calls.<own-domain>`. Resolves on the
+     * `session-initiate` to `mixer_jid`, the room's call service from
+     * [`Self::room_call_service`]. Resolves on the
      * EMPTY IQ-result ack (XEP-0166 §6.3); the actual
      * `session-accept` with the rewritten LiveKit transport arrives
      * as a separate server-initiated IQ-set through
@@ -1188,18 +1189,19 @@ public protocol WaddleClientProtocol: AnyObject, Sendable {
      * `initiator_full_jid` MUST be the bound resource — the server
      * rejects a mismatch with the authenticated session.
      */
-    func sendMujiSessionInitiate(roomJid: String, initiatorFullJid: String, sid: String, video: Bool) async throws
+    func sendMujiSessionInitiate(roomJid: String, mixerJid: String, initiatorFullJid: String, sid: String, video: Bool) async throws
 
     /**
      * XEP-0272 leave, mixer half: `session-terminate` with
-     * `<reason><success/></reason>` to `calls.<own-domain>`. The
+     * `<reason><success/></reason>` to `mixer_jid`, the mixer the
+     * session was initiated with. The
      * server unregisters the participant and revokes every LiveKit
      * token it minted for `(room, identity)`; the call is idempotent.
      * Per XEP-0272 §Leaving, the bare MUC presence
      * ([`Self::update_muji_presence`] with neither flag) MUST go out
      * first.
      */
-    func sendMujiSessionTerminate(roomJid: String, sid: String) async throws
+    func sendMujiSessionTerminate(roomJid: String, mixerJid: String, sid: String) async throws
 
     /**
      * Publish this occupant's Muji call presence to the room
@@ -1494,6 +1496,22 @@ public protocol WaddleClientProtocol: AnyObject, Sendable {
      * an error.
      */
     func fetchRosterContacts() async throws  -> [WaddleRosterContact]
+
+    /**
+     * The services the account's own domain lists in `disco#items`,
+     * classified by their `disco#info`; discovered once per session.
+     */
+    func accountServices() async throws  -> WaddleAccountServices
+
+    /**
+     * The group-call mixer for `room_jid`, or `None` when the room's own
+     * deployment advertises none (hide or disable the call UI then).
+     * A room on the account's MUC service uses the account's mixer; a
+     * room on another server uses the `conference/audio-video` Muji
+     * mixer listed by the domain that lists the room's MUC service.
+     * Cached per room service for the session.
+     */
+    func roomCallService(roomJid: String) async throws  -> String?
 
     /**
      * XEP-0472: fetch the newest entries of the community feed on
@@ -3615,7 +3633,8 @@ open func unpinMessage(roomJid: String, targetStanzaId: String)async  -> Bool  {
 
     /**
      * XEP-0272 over Waddle's SFU: send the Muji-bearing Jingle
-     * `session-initiate` to `calls.<own-domain>`. Resolves on the
+     * `session-initiate` to `mixer_jid`, the room's call service from
+     * [`Self::room_call_service`]. Resolves on the
      * EMPTY IQ-result ack (XEP-0166 §6.3); the actual
      * `session-accept` with the rewritten LiveKit transport arrives
      * as a separate server-initiated IQ-set through
@@ -3625,13 +3644,13 @@ open func unpinMessage(roomJid: String, targetStanzaId: String)async  -> Bool  {
      * `initiator_full_jid` MUST be the bound resource — the server
      * rejects a mismatch with the authenticated session.
      */
-open func sendMujiSessionInitiate(roomJid: String, initiatorFullJid: String, sid: String, video: Bool)async throws   {
+open func sendMujiSessionInitiate(roomJid: String, mixerJid: String, initiatorFullJid: String, sid: String, video: Bool)async throws   {
     return
         try  await uniffiRustCallAsync(
             rustFutureFunc: {
                 uniffi_waddle_xmpp_client_ffi_fn_method_waddleclient_send_muji_session_initiate(
                     self.uniffiCloneHandle(),
-                    FfiConverterString.lower(roomJid),FfiConverterString.lower(initiatorFullJid),FfiConverterString.lower(sid),FfiConverterBool.lower(video)
+                    FfiConverterString.lower(roomJid),FfiConverterString.lower(mixerJid),FfiConverterString.lower(initiatorFullJid),FfiConverterString.lower(sid),FfiConverterBool.lower(video)
                 )
             },
             pollFunc: ffi_waddle_xmpp_client_ffi_rust_future_poll_void,
@@ -3644,20 +3663,21 @@ open func sendMujiSessionInitiate(roomJid: String, initiatorFullJid: String, sid
 
     /**
      * XEP-0272 leave, mixer half: `session-terminate` with
-     * `<reason><success/></reason>` to `calls.<own-domain>`. The
+     * `<reason><success/></reason>` to `mixer_jid`, the mixer the
+     * session was initiated with. The
      * server unregisters the participant and revokes every LiveKit
      * token it minted for `(room, identity)`; the call is idempotent.
      * Per XEP-0272 §Leaving, the bare MUC presence
      * ([`Self::update_muji_presence`] with neither flag) MUST go out
      * first.
      */
-open func sendMujiSessionTerminate(roomJid: String, sid: String)async throws   {
+open func sendMujiSessionTerminate(roomJid: String, mixerJid: String, sid: String)async throws   {
     return
         try  await uniffiRustCallAsync(
             rustFutureFunc: {
                 uniffi_waddle_xmpp_client_ffi_fn_method_waddleclient_send_muji_session_terminate(
                     self.uniffiCloneHandle(),
-                    FfiConverterString.lower(roomJid),FfiConverterString.lower(sid)
+                    FfiConverterString.lower(roomJid),FfiConverterString.lower(mixerJid),FfiConverterString.lower(sid)
                 )
             },
             pollFunc: ffi_waddle_xmpp_client_ffi_rust_future_poll_void,
@@ -4493,6 +4513,52 @@ open func fetchRosterContacts()async throws  -> [WaddleRosterContact]  {
 }
 
     /**
+     * The services the account's own domain lists in `disco#items`,
+     * classified by their `disco#info`; discovered once per session.
+     */
+open func accountServices()async throws  -> WaddleAccountServices  {
+    return
+        try  await uniffiRustCallAsync(
+            rustFutureFunc: {
+                uniffi_waddle_xmpp_client_ffi_fn_method_waddleclient_account_services(
+                    self.uniffiCloneHandle()
+
+                )
+            },
+            pollFunc: ffi_waddle_xmpp_client_ffi_rust_future_poll_rust_buffer,
+            completeFunc: ffi_waddle_xmpp_client_ffi_rust_future_complete_rust_buffer,
+            freeFunc: ffi_waddle_xmpp_client_ffi_rust_future_free_rust_buffer,
+            liftFunc: FfiConverterTypeWaddleAccountServices_lift,
+            errorHandler: FfiConverterTypeWaddleError_lift
+        )
+}
+
+    /**
+     * The group-call mixer for `room_jid`, or `None` when the room's own
+     * deployment advertises none (hide or disable the call UI then).
+     * A room on the account's MUC service uses the account's mixer; a
+     * room on another server uses the `conference/audio-video` Muji
+     * mixer listed by the domain that lists the room's MUC service.
+     * Cached per room service for the session.
+     */
+open func roomCallService(roomJid: String)async throws  -> String?  {
+    return
+        try  await uniffiRustCallAsync(
+            rustFutureFunc: {
+                uniffi_waddle_xmpp_client_ffi_fn_method_waddleclient_room_call_service(
+                    self.uniffiCloneHandle(),
+                    FfiConverterString.lower(roomJid)
+                )
+            },
+            pollFunc: ffi_waddle_xmpp_client_ffi_rust_future_poll_rust_buffer,
+            completeFunc: ffi_waddle_xmpp_client_ffi_rust_future_complete_rust_buffer,
+            freeFunc: ffi_waddle_xmpp_client_ffi_rust_future_free_rust_buffer,
+            liftFunc: FfiConverterOptionString.lift,
+            errorHandler: FfiConverterTypeWaddleError_lift
+        )
+}
+
+    /**
      * XEP-0472: fetch the newest entries of the community feed on
      * `community_jid` (the `community.<domain>` service), newest
      * first. `max_items: None` leaves the page size to the server.
@@ -4883,6 +4949,107 @@ public func FfiConverterTypeWaddleClient_lower(_ value: WaddleClient) -> UInt64 
 }
 
 
+
+
+/**
+ * The services the account's own domain lists. `push`, `community` and
+ * `calls` are `None` when the deployment lists no such service; each is
+ * the conventional `<name>.<domain>` only when discovery could not say.
+ */
+public struct WaddleAccountServices: Equatable, Hashable {
+    /**
+     * XEP-0045 MUC service hosting the account's home rooms.
+     */
+    public var muc: String
+    /**
+     * XEP-0503 Spaces service.
+     */
+    public var spaces: String
+    /**
+     * XEP-0357 App Server that registers push devices.
+     */
+    public var push: String?
+    /**
+     * Community pubsub service hosting the XEP-0472 feed and events.
+     */
+    public var community: String?
+    /**
+     * XEP-0272 group-call mixer for rooms on the account's MUC service.
+     */
+    public var calls: String?
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(
+        /**
+         * XEP-0045 MUC service hosting the account's home rooms.
+         */muc: String,
+        /**
+         * XEP-0503 Spaces service.
+         */spaces: String,
+        /**
+         * XEP-0357 App Server that registers push devices.
+         */push: String?,
+        /**
+         * Community pubsub service hosting the XEP-0472 feed and events.
+         */community: String?,
+        /**
+         * XEP-0272 group-call mixer for rooms on the account's MUC service.
+         */calls: String?) {
+        self.muc = muc
+        self.spaces = spaces
+        self.push = push
+        self.community = community
+        self.calls = calls
+    }
+
+
+
+
+}
+
+#if compiler(>=6)
+extension WaddleAccountServices: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeWaddleAccountServices: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> WaddleAccountServices {
+        return
+            try WaddleAccountServices(
+                muc: FfiConverterString.read(from: &buf),
+                spaces: FfiConverterString.read(from: &buf),
+                push: FfiConverterOptionString.read(from: &buf),
+                community: FfiConverterOptionString.read(from: &buf),
+                calls: FfiConverterOptionString.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: WaddleAccountServices, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.muc, into: &buf)
+        FfiConverterString.write(value.spaces, into: &buf)
+        FfiConverterOptionString.write(value.push, into: &buf)
+        FfiConverterOptionString.write(value.community, into: &buf)
+        FfiConverterOptionString.write(value.calls, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeWaddleAccountServices_lift(_ buf: RustBuffer) throws -> WaddleAccountServices {
+    return try FfiConverterTypeWaddleAccountServices.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeWaddleAccountServices_lower(_ value: WaddleAccountServices) -> RustBuffer {
+    return FfiConverterTypeWaddleAccountServices.lower(value)
+}
 
 
 /**
@@ -23297,10 +23464,10 @@ private let initializationResult: InitializationResult = {
     if (uniffi_waddle_xmpp_client_ffi_checksum_method_waddleclient_unpin_message() != 64602) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_waddle_xmpp_client_ffi_checksum_method_waddleclient_send_muji_session_initiate() != 54171) {
+    if (uniffi_waddle_xmpp_client_ffi_checksum_method_waddleclient_send_muji_session_initiate() != 34889) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_waddle_xmpp_client_ffi_checksum_method_waddleclient_send_muji_session_terminate() != 26624) {
+    if (uniffi_waddle_xmpp_client_ffi_checksum_method_waddleclient_send_muji_session_terminate() != 55527) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_waddle_xmpp_client_ffi_checksum_method_waddleclient_update_muji_presence() != 61666) {
@@ -23406,6 +23573,12 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_waddle_xmpp_client_ffi_checksum_method_waddleclient_fetch_roster_contacts() != 38928) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_waddle_xmpp_client_ffi_checksum_method_waddleclient_account_services() != 58584) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_waddle_xmpp_client_ffi_checksum_method_waddleclient_room_call_service() != 37954) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_waddle_xmpp_client_ffi_checksum_method_waddleclient_fetch_feed() != 30404) {

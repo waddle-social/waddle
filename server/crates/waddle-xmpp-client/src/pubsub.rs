@@ -31,19 +31,6 @@ pub const NS_PUBSUB_PUBLISH_OPTIONS: &str = "http://jabber.org/protocol/pubsub#p
 
 const NS_DATA_FORMS: &str = "jabber:x:data";
 
-/// Conventional JID of the Waddle community pubsub component
-/// (`community.<domain>`) hosting the XEP-0472 social feed and xCal
-/// events nodes. Mirrors
-/// [`crate::extension_commands::fallback_extension_service_jid`] for
-/// the extensions component.
-///
-/// # Errors
-///
-/// Returns a JID parsing error if the derived community-service address is not a valid bare JID.
-pub fn community_service_jid(domain: &str) -> Result<BareJid, jid::Error> {
-    BareJid::from_str(&format!("community.{domain}"))
-}
-
 /// XEP-0060 §4.5 node access models accepted in `pubsub#access_model`
 /// publish-options preconditions.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

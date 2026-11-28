@@ -11,6 +11,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import social.waddle.android.client.auth.WaddleSessionInfo
+import social.waddle.client.ffi.WaddleAccountServices
 import social.waddle.client.ffi.WaddleActivity
 import social.waddle.client.ffi.WaddleAdhocAction
 import social.waddle.client.ffi.WaddleAdhocStatus
@@ -272,9 +273,14 @@ sealed interface RecordedCallVerb {
         val initiatorFullJid: String,
         val sid: String,
         val video: Boolean,
+        val mixerJid: String = FAKE_CALL_SERVICE,
     ) : RecordedCallVerb
 
-    data class MujiSessionTerminate(val roomJid: String, val sid: String) : RecordedCallVerb
+    data class MujiSessionTerminate(
+        val roomJid: String,
+        val sid: String,
+        val mixerJid: String = FAKE_CALL_SERVICE,
+    ) : RecordedCallVerb
 
     data class UpdateMujiPresence(
         val roomJid: String,
@@ -892,7 +898,36 @@ abstract class FakeRoomAndAdminClient : WaddleClientInterface {
  * the test thread while the session manager mutates them on its own
  * dispatcher. Cohesive verb families live in sliced-out fakes.
  */
+/** The call mixer the fake reports for every room unless a test says otherwise. */
+const val FAKE_CALL_SERVICE = "calls.waddle.test"
+
 class FakeWaddleClient : FakeRoomAndAdminClient() {
+    /** What `accountServices()` answers; `null` makes it throw (lookup failed). */
+    @Volatile
+    var accountServicesResult: WaddleAccountServices? = WaddleAccountServices(
+        muc = "muc.waddle.test",
+        spaces = "spaces.waddle.test",
+        push = "push.waddle.test",
+        community = "community.waddle.test",
+        calls = FAKE_CALL_SERVICE,
+    )
+    val accountServicesLookups = java.util.concurrent.atomic.AtomicInteger()
+
+    /** The room's call service the fake reports (`null`: the room's host advertises none). */
+    @Volatile
+    var roomCallServiceFor: (String) -> String? = { FAKE_CALL_SERVICE }
+    val roomCallServiceLookups = ConcurrentLinkedDeque<String>()
+
+    override suspend fun accountServices(): WaddleAccountServices {
+        accountServicesLookups.incrementAndGet()
+        return accountServicesResult ?: throw social.waddle.client.ffi.WaddleException.NotConnected()
+    }
+
+    override suspend fun roomCallService(roomJid: String): String? {
+        roomCallServiceLookups += roomJid
+        return roomCallServiceFor(roomJid)
+    }
+
     /** Android sends no call lifecycle report; the verb only exists in the shared bindings. */
     override suspend fun reportCallLifecycle(report: WaddleCallLifecycleReport): WaddleCallLifecycleReportOutcome =
         WaddleCallLifecycleReportOutcome.UNSUPPORTED
@@ -1187,17 +1222,18 @@ class FakeWaddleClient : FakeRoomAndAdminClient() {
 
     override suspend fun sendMujiSessionInitiate(
         roomJid: String,
+        mixerJid: String,
         initiatorFullJid: String,
         sid: String,
         video: Boolean,
     ) {
-        callVerbs += RecordedCallVerb.MujiSessionInitiate(roomJid, initiatorFullJid, sid, video)
+        callVerbs += RecordedCallVerb.MujiSessionInitiate(roomJid, initiatorFullJid, sid, video, mixerJid)
         mujiSessionInitiateFailure?.let { throw it }
     }
 
-    override suspend fun sendMujiSessionTerminate(roomJid: String, sid: String) {
+    override suspend fun sendMujiSessionTerminate(roomJid: String, mixerJid: String, sid: String) {
         mujiSessionTerminateDelaysMillis.pollFirst()?.let { if (it > 0) delay(it) }
-        callVerbs += RecordedCallVerb.MujiSessionTerminate(roomJid, sid)
+        callVerbs += RecordedCallVerb.MujiSessionTerminate(roomJid, sid, mixerJid)
         mujiSessionTerminateFailure?.let { throw it }
     }
 

@@ -47,8 +47,9 @@ const srOnly = css({ srOnly: true });
          hoisting it through Vite `define` — that would require the
          origin to be known at build time, but it's environment-specific
          (preview vs. prod) so it has to flow through the request-time
-         Worker `env`. Faro uses this to scope W3C traceparent injection
-         to just that origin. -->
+         Worker `env`. Faro scopes W3C traceparent injection to that
+         origin plus the homeserver the page is signed in to, which
+         XmppProvider adds at runtime (`allowTraceHeadersTo`). -->
     <meta name="waddle:server-base-url" content={serverBaseUrl} />
     <ThemeRestore />
     <title>Waddle</title>

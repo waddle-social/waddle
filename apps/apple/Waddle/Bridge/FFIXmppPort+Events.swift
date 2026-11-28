@@ -1,16 +1,17 @@
 import Foundation
 import WaddleKit
 
-/// The community calendar: xCal events on `community.<domain>`.
+/// The community calendar: xCal events on the community service the
+/// account's own domain lists.
 extension FFIXmppPort {
     func fetchEvents() async throws -> [CommunityEvent] {
-        let service = try communityService()
+        let service = try await communityService()
         let events = try await mappingPortErrors { try await client.fetchCommunityEvents(communityJid: service) }
         return events.compactMap(FFIInbound.communityEvent)
     }
 
     func publishEvent(_ draft: EventDraft) async throws -> CommunityEvent {
-        let service = try communityService()
+        let service = try await communityService()
         let published = try await mappingPortErrors {
             try await client.publishCommunityEvent(communityJid: service, event: FFIOutbound.event(draft))
         }
@@ -19,12 +20,12 @@ extension FFIXmppPort {
     }
 
     func cancelEvent(_ eventID: String) async throws {
-        let service = try communityService()
+        let service = try await communityService()
         try await mappingPortErrors { try await client.retractCommunityEvent(communityJid: service, itemId: eventID) }
     }
 
     func cancelOccurrence(_ recurrenceStart: CalendarMoment, of eventID: String) async throws -> CommunityEvent {
-        let service = try communityService()
+        let service = try await communityService()
         let series = try await mappingPortErrors {
             try await client.cancelCommunityEventOccurrence(
                 communityJid: service, itemId: eventID, occurrence: FFIOutbound.calendarDate(recurrenceStart)
@@ -35,7 +36,7 @@ extension FFIXmppPort {
     }
 
     func reply(_ reply: EventReply, toEvent uid: String) async throws {
-        let service = try communityService()
+        let service = try await communityService()
         guard let account else { throw PortError.invalidRequest }
         try await mappingPortErrors {
             try await client.rsvpCommunityEvent(

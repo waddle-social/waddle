@@ -32,13 +32,23 @@ extension SessionCoordinator {
 
 public extension SessionCoordinator {
     /// A room's call is joined by announcing it in the room, so only an
-    /// occupant can: the room has let us in, we are online, and the one call
-    /// slot is free.
+    /// occupant can: the room has let us in, we are online, the one call
+    /// slot is free, and the room's own server has not said it has no call
+    /// service.
     func canJoinGroupCall(in room: BareJID) -> Bool {
         connection == .online && !isStopped && !calls.state.isLive
             && !isFenced(room)
             && !directory.hasLeft(room)
             && presence.joinedRooms.contains(room)
+            && !calls.roomsWithoutCallService.contains(room)
+    }
+
+    /// Asks `room`'s own server for its call service, so a room without one
+    /// stops offering a call. Asked once per session; failures are retried
+    /// on the next ask.
+    func discoverGroupCallService(in room: BareJID) async {
+        guard connection == .online, !isStopped else { return }
+        _ = try? await calls.groupCallMixer(for: room)
     }
 
     /// Starts `room`'s call, or joins the one in progress, under the nick

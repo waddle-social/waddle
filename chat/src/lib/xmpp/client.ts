@@ -114,6 +114,7 @@ import type {
   XmppStatusSnapshot,
 } from "./types";
 import { XMPP_STREAM_ERROR_CONDITIONS } from "./types";
+import { parseAccountServices, type AccountServices } from "./account-services";
 import { prepareEncryptedAttachmentUpload } from "./encrypted-attachments";
 
 import { discoverChannels, discoverTopology } from "./discovery";
@@ -132,6 +133,7 @@ import {
 } from "./push-register-result";
 import {
   createLocalStorageResumePersistence,
+  resumeServerKey,
   type ResumePersistence,
 } from "./resume-persistence";
 import {
@@ -771,11 +773,12 @@ export class BrowserXmppClient {
   constructor(session: WaddleSession, persistence?: ResumePersistence) {
     this.session = session;
     this.mucServiceJid = `muc.${jidDomain(session.jid)}`;
-    // Per-account so a logout/login on the same browser doesn't mix
-    // cursors. `session.jid` is the bare JID — already unique per
-    // identity — and matches the `accountKey` used by the outbound
-    // queue store.
-    this.resumePersistence = persistence ?? createLocalStorageResumePersistence(session.jid);
+    // Per (server, account) so a logout/login on the same browser, or the
+    // same bare JID on another homeserver, never mixes cursors or resumes
+    // the other server's stream.
+    this.resumePersistence = persistence ?? createLocalStorageResumePersistence(session.jid, undefined, {
+      server: resumeServerKey(session.xmpp_websocket_url),
+    });
     this.catchup = new ReconnectCatchup(this.resumePersistence);
     this.resume = new ResumeStateStore(this.resumePersistence);
     // Restore any XEP-0198 resume state persisted by a prior tab
@@ -3035,6 +3038,22 @@ export class BrowserXmppClient {
       return [];
     } finally {
       if (timeoutHandle !== null) clearTimeout(timeoutHandle);
+    }
+  }
+
+  /**
+   * The services the account's own domain lists (push, community, call
+   * mixer, …), discovered by the shared Rust client and cached for the
+   * session. `null` when the session is not ready or the lookup failed;
+   * never opens a connection itself.
+   */
+  async accountServices(): Promise<AccountServices | null> {
+    const xmpp = this.xmpp;
+    if (!xmpp || !this.connected || this.destroying || !xmpp.account_services) return null;
+    try {
+      return parseAccountServices(await xmpp.account_services());
+    } catch {
+      return null;
     }
   }
 

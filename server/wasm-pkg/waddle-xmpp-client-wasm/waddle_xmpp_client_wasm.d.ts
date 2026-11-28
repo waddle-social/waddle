@@ -21,6 +21,12 @@ export class WaddleClient {
     free(): void;
     [Symbol.dispose](): void;
     /**
+     * The services the account's own domain lists in XEP-0030
+     * `disco#items`, classified by their `disco#info`; discovered once per
+     * session. Resolves `{ muc, spaces, push?, community?, calls? }`.
+     */
+    account_services(): Promise<any>;
+    /**
      * Fetch a channel's persistent affiliations, optionally filtered by tier.
      *
      * `args` has the shape of `waddle_xmpp_client::admin_commands::AdminChannelsAffiliationsArgs`.
@@ -544,6 +550,15 @@ export class WaddleClient {
      */
     retract_tune(): Promise<any>;
     /**
+     * The group-call mixer for `room_jid`, or `null` when the room's own
+     * deployment advertises none (the call UI is hidden then). A room on
+     * the account's MUC service uses the account's mixer; a room on
+     * another server uses the `conference/audio-video` Muji mixer listed
+     * by the domain that lists the room's MUC service. Cached per room
+     * service for the session.
+     */
+    room_call_service(room_jid: string): Promise<any>;
+    /**
      * Search the personal archive for messages exchanged with a peer, resolving to a
      * `WaddleMamPage`.
      */
@@ -668,7 +683,7 @@ export class WaddleClient {
      * at the wasm boundary so a typo can't ship a malformed
      * condition over the wire.
      * Send a XEP-0272 Muji-bearing Jingle `session-initiate` IQ to
-     * the SFU mixer (`calls.<server-domain>`) to join the room's
+     * `mixer_jid`, the room's SFU mixer from [`WaddleClient::room_call_service`], to join the room's
      * group call, and return the issued LiveKit credentials as a
      * typed `{ url, room, identity, token }` object.
      *
@@ -699,10 +714,10 @@ export class WaddleClient {
      * asked for it. LiveKit handles the actual codec selection
      * once connected, so the descriptions are minimal.
      */
-    send_muji_session_initiate(room_jid: string, sid_str: string, video: boolean): Promise<any>;
+    send_muji_session_initiate(room_jid: string, mixer_jid: string, sid_str: string, video: boolean): Promise<any>;
     /**
      * Send a XEP-0272 Muji-bearing Jingle `session-terminate` IQ
-     * to the SFU mixer (`calls.<server-domain>`). Server
+     * to `mixer_jid`, the mixer the session was initiated with. Server
      * unregisters the participant + revokes every jti it minted
      * for `(room, identity)`. Resolves with no payload.
      *
@@ -724,7 +739,7 @@ export class WaddleClient {
      * expires — a stale room-scoped terminate must not linger in the
      * driver after the room has been re-occupied (#1606 review).
      */
-    send_muji_session_terminate(room_jid: string, sid_str: string, iq_id: string): Promise<any>;
+    send_muji_session_terminate(room_jid: string, mixer_jid: string, sid_str: string, iq_id: string): Promise<any>;
     /**
      * Publish the user's own presence (RFC 6121 §4.7). `show` is an RFC
      * 6121 `<show>` value (`away` / `xa` / `dnd` / `chat`) or `None` for

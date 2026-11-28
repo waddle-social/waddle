@@ -12,7 +12,6 @@ import kotlinx.coroutines.launch
 import social.waddle.android.AppGraph
 import social.waddle.android.DEFAULT_NICK
 import social.waddle.android.LocalAppGraph
-import social.waddle.android.jid.domainOf
 import social.waddle.client.ffi.WaddleCallMedia
 
 /**
@@ -60,7 +59,6 @@ internal class PendingHuddleJoin : ViewModel() {
  */
 private fun joinHuddle(graph: AppGraph, roomJid: String, video: Boolean) {
     val nick = graph.currentSession.value?.xmppLocalpart ?: DEFAULT_NICK
-    val accountJid = graph.currentSession.value?.jid
     val selfFullJid = graph.sessionManager.ownFullJid()
     val store = graph.sessionManager.callStore
     graph.applicationScope.launch {
@@ -68,15 +66,15 @@ private fun joinHuddle(graph: AppGraph, roomJid: String, video: Boolean) {
         // must come after the MUC join, never be followed by another.
         graph.sessionManager.ensureRoomJoined(roomJid, nick)
         if (store.muc.resume(roomJid, nick, selfFullJid)) return@launch
+        // The room's own mixer; a room whose deployment advertises none
+        // opens without a call (its screen shows no call affordance).
+        val mixer = graph.sessionManager.roomCallService(roomJid) ?: return@launch
         store.muc.begin(
             roomJid = roomJid,
             media = WaddleCallMedia(audio = true, video = video),
             selfNick = nick,
             selfFullJid = selfFullJid,
-            expectedMixerJid = accountJid
-                ?.let(::domainOf)
-                ?.takeIf { it.isNotEmpty() }
-                ?.let { domain -> "calls.$domain" },
+            mixerJid = mixer,
         )
     }
 }

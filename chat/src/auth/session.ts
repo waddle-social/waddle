@@ -2,6 +2,7 @@ import { ref, type Ref } from "vue";
 import { createServerAuth, type WaddleSession, type AuthProvider } from "@/lib/server-auth";
 import type { AppState } from "@/lib/chat-ui";
 import { normalizeHomeServer } from "@/auth/home-server";
+import { rememberTenantDomain } from "@/auth/tenant-domain";
 import {
   beginLoginRedirect,
   consumeRedirectSession,
@@ -77,6 +78,8 @@ export function useSessionAuth(configuredServerUrl: string) {
       const current = await readSessionSnapshot();
       if (generation !== sessionGeneration) return;
       if (current.revision !== snapshot.revision) return bootstrap();
+      // Even an expired session names the tenant the homeserver serves.
+      if (loaded?.jid) rememberTenantDomain(serverUrl, loaded.jid);
       if (!loaded || loaded.is_expired) {
         if (snapshot.session && !await replaceSession(snapshot, null)) return bootstrap();
         if (generation !== sessionGeneration) return;

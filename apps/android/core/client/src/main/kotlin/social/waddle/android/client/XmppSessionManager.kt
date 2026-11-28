@@ -44,6 +44,7 @@ import social.waddle.android.client.store.MentionStore
 import social.waddle.android.client.store.PeopleDirectorySnapshot
 import social.waddle.android.client.store.SessionStores
 import social.waddle.android.client.store.peopleDirectoryFlow
+import social.waddle.client.ffi.WaddleAccountServices
 import social.waddle.client.ffi.WaddleAdminUsersPage
 import social.waddle.client.ffi.WaddleAvatar
 import social.waddle.client.ffi.WaddleChatState
@@ -274,6 +275,21 @@ class XmppSessionManager(
 
     /** Persisted push delivery state (any account; check [PushState.owner]). */
     val pushState: Flow<PushState?> = sessionPrefs.push.state
+
+    /**
+     * The services the account's own domain lists (push, community, call
+     * mixer, …), discovered once per session; `null` while offline or when
+     * the lookup failed.
+     */
+    suspend fun accountServices(): WaddleAccountServices? = activeSession.fetch { it.accountServices() }
+
+    /**
+     * The group-call mixer of [roomJid]'s own deployment, or `null` when it
+     * advertises none (or the lookup failed): the room's call UI is hidden
+     * then. Never the account's mixer for a room on another server.
+     */
+    suspend fun roomCallService(roomJid: String): String? =
+        activeSession.fetch { it.roomCallService(roomJid).orEmpty() }?.ifEmpty { null }
 
     /** Community calendar operations use the same account fence as all XMPP verbs. */
     suspend fun fetchCommunityEvents(communityJid: String): List<WaddleEvent>? =

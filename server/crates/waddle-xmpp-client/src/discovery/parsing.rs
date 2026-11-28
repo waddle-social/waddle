@@ -141,63 +141,6 @@ pub fn room_bots_from_disco_items(items: Vec<DiscoItem>) -> Vec<RoomBot> {
         .collect()
 }
 
-/// Resolve the MUC and Spaces service JIDs from a server's
-/// `disco#items` items list, hydrated with each item's `disco#info`
-/// where available. The result preserves the supplied fallbacks for
-/// any component that the server does not explicitly advertise
-/// (most small deployments only advertise the MUC component).
-///
-/// MUC services are identified by the XEP-0045 feature
-/// `http://jabber.org/protocol/muc` (or the `conference` disco
-/// category as a legacy fallback). Spaces services are identified
-/// strictly by the `urn:xmpp:spaces:0` feature — a generic pubsub
-/// identity is not enough because Waddle's extensions component is
-/// also pubsub but unrelated to spaces (this is the same shape the
-/// chat web client uses; see `chat/src/lib/xmpp/discovery.ts`).
-///
-/// The first matching service wins for each component; subsequent
-/// matches are ignored.
-///
-/// Gated to the native non-wasm build (where `discovery::ext` is
-/// compiled) plus the test build (which exercises this helper
-/// directly). The wasm browser client performs the equivalent
-/// disco walk in TypeScript (`chat/src/lib/xmpp/discovery.ts`),
-/// so the function would otherwise be dead in the wasm crate's
-/// dependency closure and trip the rustc `dead_code` warning.
-#[cfg(any(all(feature = "native", not(target_arch = "wasm32")), test,))]
-#[must_use]
-pub fn resolve_component_services(
-    items: &[(jid::BareJid, Option<DiscoInfoResult>)],
-    fallback_muc: jid::BareJid,
-    fallback_spaces: jid::BareJid,
-) -> super::types::DiscoveredComponentServices {
-    use super::{MUC_NS, SPACES_NS};
-
-    let mut muc: Option<jid::BareJid> = None;
-    let mut spaces: Option<jid::BareJid> = None;
-    for (jid, info_opt) in items {
-        let Some(info) = info_opt else {
-            continue;
-        };
-        if muc.is_none()
-            && (info.has_feature(MUC_NS)
-                || info
-                    .identities
-                    .iter()
-                    .any(|identity| identity.category == "conference"))
-        {
-            muc = Some(jid.clone());
-        }
-        if spaces.is_none() && info.has_feature(SPACES_NS) {
-            spaces = Some(jid.clone());
-        }
-    }
-    super::types::DiscoveredComponentServices {
-        muc: muc.unwrap_or(fallback_muc),
-        spaces: spaces.unwrap_or(fallback_spaces),
-    }
-}
-
 /// Build a space only when the service, node, and discovery metadata consistently identify a Waddle space.
 #[must_use]
 pub fn space_from_disco_item(

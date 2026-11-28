@@ -32,6 +32,7 @@ import social.waddle.android.AppGraph
 import social.waddle.android.DEFAULT_NICK
 import social.waddle.android.LocalAppGraph
 import social.waddle.android.R
+import social.waddle.android.client.ConnectionState
 import social.waddle.android.client.remoteRoomServerOf
 import social.waddle.android.feature.call.ChannelCallBanner
 import social.waddle.android.feature.call.ChannelCallControls
@@ -44,6 +45,7 @@ import social.waddle.android.feature.call.channelCallControlsOf
 import social.waddle.android.feature.call.normalizeCallRoomJid
 import social.waddle.android.feature.call.resolveRoomParticipantList
 import social.waddle.android.feature.call.shouldOfferRetainedLeave
+import social.waddle.android.feature.call.whenCallable
 import social.waddle.android.feature.conversation.ConversationKind
 import social.waddle.android.feature.conversation.ConversationScreen
 import social.waddle.android.feature.conversation.HeaderHuddle
@@ -93,6 +95,14 @@ fun ChannelScreen(
         normalizedRoom, participants, owners, liveParticipants, leavingRooms,
     )
     val roomHasVideoCall = roomMedia[normalizedRoom]?.video == true
+    // The room's own call service, from the room's host: a room on another
+    // server is never called through this account's mixer, and a room whose
+    // deployment advertises none offers no call.
+    val connection by graph.sessionManager.connectionState.collectAsStateWithLifecycle()
+    val ready = connection == ConnectionState.Ready
+    val callable by produceState(initialValue = false, roomJid, session?.jid, ready) {
+        if (ready) value = graph.sessionManager.roomCallService(roomJid) != null
+    }
     val directory by graph.sessionManager.peopleDirectory.collectAsStateWithLifecycle()
     val headcount = directory.rooms[roomJid]
 
@@ -178,7 +188,8 @@ fun ChannelScreen(
         ),
         extraTopBarActions = {
             ChannelCallTopBarActions(
-                controls = channelCallControlsOf(callState, roomJid, resolvedNicks, roomHasVideoCall),
+                controls = channelCallControlsOf(callState, roomJid, resolvedNicks, roomHasVideoCall)
+                    .whenCallable(callable),
                 onStart = ::requestCall,
             )
         },
@@ -212,7 +223,7 @@ fun ChannelScreen(
                 banner = channelCallBannerOf(
                     callState, roomJid, resolvedNicks, roomHasVideoCall,
                     retainedLeave = retainedLeave,
-                ),
+                ).whenCallable(callable),
                 onJoin = { requestCall(video = roomHasVideoCall) },
                 onLeaveRetained = ::leaveRetainedCall,
             )
@@ -298,20 +309,17 @@ private fun ChannelCallTopBarActions(
  */
 private fun startOrJoinMucCall(graph: AppGraph, roomJid: String, video: Boolean) {
     val nick = graph.currentSession.value?.xmppLocalpart ?: DEFAULT_NICK
-    val accountJid = graph.currentSession.value?.jid
     val selfFullJid = graph.sessionManager.ownFullJid()
     val store = graph.sessionManager.callStore
     graph.applicationScope.launch {
         if (store.muc.resume(roomJid, nick, selfFullJid)) return@launch
+        val mixer = graph.sessionManager.roomCallService(roomJid) ?: return@launch
         store.muc.begin(
             roomJid = roomJid,
             media = WaddleCallMedia(audio = true, video = video),
             selfNick = nick,
             selfFullJid = selfFullJid,
-            expectedMixerJid = accountJid
-                ?.let(::domainOf)
-                ?.takeIf { it.isNotEmpty() }
-                ?.let { domain -> "calls.$domain" },
+            mixerJid = mixer,
         )
     }
 }

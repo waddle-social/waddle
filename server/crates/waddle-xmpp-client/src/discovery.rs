@@ -7,6 +7,7 @@ pub(crate) mod ids;
 mod iq;
 mod parsing;
 mod push_vapid;
+mod services;
 mod types;
 
 #[cfg(all(feature = "native", not(target_arch = "wasm32")))]
@@ -28,6 +29,13 @@ pub use iq::{
 pub use parsing::{
     parse_disco_info_result, parse_disco_items_result, parse_space_channels_result,
     parse_upload_slot, room_bots_from_disco_items, space_from_disco_item,
+};
+#[cfg(any(feature = "native", feature = "wasm"))]
+pub use services::{discover_component_services_with, discover_room_call_service_with};
+pub use services::{
+    is_call_service, is_community_service, is_muc_service, is_push_service, lists_room_service,
+    resolve_component_services, resolve_room_call_service, room_service_host, ListedService,
+    MUJI_NS, SOCIAL_FEED_NS,
 };
 pub use types::{
     DiscoDataField, DiscoDataForm, DiscoFeature, DiscoIdentity, DiscoInfoResult, DiscoItem,
