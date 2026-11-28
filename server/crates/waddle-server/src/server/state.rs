@@ -410,10 +410,34 @@ impl AppState {
         &self,
         account_domain: CanonicalDomain,
     ) -> crate::permissions::host_grant::PrincipalPolicy {
+        let co_hosted = self.co_hosted_federation_homes(&account_domain);
         crate::permissions::host_grant::PrincipalPolicy::new(
             crate::permissions::host_grant::ServedAccountDomains::new([account_domain]),
             self.s2s_federation.clone(),
         )
+        .with_co_hosted(co_hosted)
+    }
+
+    /// The account domains of the tenants this process hosts that federate
+    /// with the tenant whose accounts live at `account_domain`: their
+    /// accounts reach that tenant's federated rooms as remote principals.
+    /// Read from the live routing table, so a manifest change applies to
+    /// the next decision.
+    pub fn co_hosted_federation_homes(
+        &self,
+        account_domain: &CanonicalDomain,
+    ) -> Vec<CanonicalDomain> {
+        let Some(tenant) = self
+            .tenant_resolver
+            .co_hosted_tenant_for_domain(account_domain.as_str())
+        else {
+            return Vec::new();
+        };
+        self.tenant_resolver
+            .co_hosted_peers(&tenant.tenant_id)
+            .into_iter()
+            .filter_map(|peer| CanonicalDomain::parse_canonical(peer.xmpp_domain.as_str()).ok())
+            .collect()
     }
 
     /// Whether a room created now starts with its `federated` setting on:

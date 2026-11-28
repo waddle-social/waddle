@@ -389,7 +389,7 @@ fn bad_request() -> StanzaError {
 /// The error answering `stanza`, from the address it was sent to; `None`
 /// for a stanza no error may answer (RFC 6120 §8.3.1) and for presence
 /// other than an attempt to enter.
-fn refuse(stanza: &Stanza, error: StanzaError) -> Vec<Stanza> {
+pub(crate) fn refuse(stanza: &Stanza, error: StanzaError) -> Vec<Stanza> {
     let reply = match stanza {
         Stanza::Iq(iq) => match iq.as_ref() {
             Iq::Get { .. } | Iq::Set { .. } => Some(Stanza::Iq(Box::new(Iq::Error {

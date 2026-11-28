@@ -372,6 +372,7 @@ where
             sasl2_test_capability,
             room_listings: Default::default(),
             muji_session_rooms: Default::default(),
+            co_hosted_rooms: Default::default(),
         local_space_publications: Arc::new(tokio::sync::Semaphore::new(8)),
             deps: WebSocketDeps {
                 app_state: Arc::clone(&app_state),
@@ -526,6 +527,7 @@ where
     // As `http.rs` does: the revocation fence drives the sweep of the rooms
     // this state hosts. The sweep holds the state's parts, not the state.
     crate::server::host_grant_revocation::install(&state);
+    super::co_hosted_rooms::CoHostedRooms::attach(&state);
     state
 }
 

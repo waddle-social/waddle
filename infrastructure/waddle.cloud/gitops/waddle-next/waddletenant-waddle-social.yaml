@@ -14,6 +14,11 @@ spec:
     - rawkode
     - icepuma
     - randax
+  # Accounts of rawkode.chat join this tenant's federated rooms (and the
+  # reverse) as remote occupants; both tenants must list each other.
+  federation:
+    peers:
+      - rawkode.chat
   auth:
     providers:
       - id: colony

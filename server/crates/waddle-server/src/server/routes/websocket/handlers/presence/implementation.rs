@@ -150,6 +150,25 @@ pub(in crate::server::routes::websocket::handlers::presence) async fn handle_pre
     // a subscription request or response included, goes to the remote route
     // before any roster, subscription or room handling sees it.
     if let Some(sender) = context.phase.bound_jid() {
+        // A room of another tenant of this process is reached as a remote
+        // room: through that tenant's room host, as its remote occupant.
+        if let Some(target) = crate::server::routes::websocket::co_hosted_rooms::co_hosted_target(
+            context.state,
+            sender,
+            presence.to.as_ref(),
+        ) {
+            return crate::server::routes::websocket::co_hosted_rooms::offer(
+                context.state,
+                sender,
+                *context.occupancy_session,
+                target,
+                Stanza::Presence(presence),
+            )
+            .await
+            .iter()
+            .map(stanza_to_xml)
+            .collect();
+        }
         if let Some(destination) =
             crate::server::routes::websocket::handlers::unserved_route::unserved_destination(
                 presence.to.as_ref(),

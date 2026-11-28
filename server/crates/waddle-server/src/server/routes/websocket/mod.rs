@@ -94,6 +94,7 @@ pub(crate) use s2s_room_relay::{
     relayed_remote_room_request, REMOTE_ROOM_REQUEST_MAILBOX_TIMEOUT,
     REMOTE_ROOM_REQUEST_REPLY_TIMEOUT,
 };
+pub(crate) mod co_hosted_rooms;
 pub(crate) mod local_space_deletion;
 pub(crate) mod local_space_events;
 pub(crate) mod s2s_rooms;

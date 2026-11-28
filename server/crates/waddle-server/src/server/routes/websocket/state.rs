@@ -1503,6 +1503,9 @@ pub struct WebSocketState {
     /// The room of each Muji Jingle session this replica accepted from a
     /// client, so a plain `session-terminate` resolves to it.
     pub(crate) muji_session_rooms: super::handlers::iq::MujiSessionRooms,
+    /// The room host through which the accounts of the other tenants this
+    /// process hosts reach its rooms, as remote occupants.
+    pub(crate) co_hosted_rooms: super::co_hosted_rooms::CoHostedRooms,
     /// Explicit SASL2 negotiation switch for isolated protocol fixtures.
     /// Production builds cannot set this field, and test fixtures default it
     /// off unless they opt into the dedicated SASL2 helper.

@@ -73,6 +73,7 @@ fn manifest(tenant_id: &str, hostnames: &[&str], owners: &[&str]) -> TenantManif
         hostnames: hostnames.iter().map(|s| (*s).to_owned()).collect(),
         auth_providers: Vec::new(),
         cors_origins: Vec::new(),
+        federation: Default::default(),
     }
 }
 

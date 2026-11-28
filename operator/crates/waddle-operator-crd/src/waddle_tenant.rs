@@ -269,6 +269,13 @@ pub struct WaddleTenantSpec {
     #[x_kube(validation = r#"self.all(o, o.matches('^https?://[^/?#@]+$'))"#)]
     pub cors_origins: Vec<String>,
 
+    /// Federation with other tenants of the same `WaddleServer`. Two tenants
+    /// federate only when each lists the other: their accounts then join
+    /// each other's rooms whose `federated` setting is on, as remote
+    /// occupants decided by the room's own membership and ban rules.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub federation: Option<TenantFederationSpec>,
+
     /// Optional per-tenant connection, room, storage, and inference spend quotas.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub quotas: Option<TenantQuotasSpec>,
@@ -280,6 +287,17 @@ pub struct WaddleTenantSpec {
     /// Optional per-tenant domain routing and Gateway API / TLS ingress configuration.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ingress: Option<TenantIngressSpec>,
+}
+
+/// Federation of a tenant with the other tenants of its `WaddleServer`.
+#[derive(KubeSchema, Serialize, Deserialize, Debug, Clone, PartialEq, Eq, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct TenantFederationSpec {
+    /// `tenantId`s of tenants on the same `WaddleServer` this tenant
+    /// federates with.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[schemars(length(max = 64), inner(length(max = 253)))]
+    pub peers: Vec<String>,
 }
 
 impl WaddleTenantSpec {
@@ -485,6 +503,9 @@ pub enum TenantValidationViolation {
     DuplicateAuthProviderId,
     /// A `corsOrigins` entry is not a bare http(s) origin.
     InvalidCorsOrigin,
+    /// A `federation.peers` entry is not a canonical tenant id, names the
+    /// tenant itself, or is repeated.
+    InvalidFederationPeer,
     /// One or more `owners` entries were empty or whitespace-only.
     EmptyOwnerEntry,
     /// One or more `ingress.hostnames` entries failed canonical lower-case FQDN validation.
@@ -520,6 +541,11 @@ impl fmt::Display for TenantValidationViolation {
             Self::InvalidCorsOrigin => write!(
                 f,
                 "spec.corsOrigins entries must be bare http(s) origins (scheme://host[:port])"
+            ),
+            Self::InvalidFederationPeer => write!(
+                f,
+                "spec.federation.peers entries must be distinct canonical tenantIds other than \
+                 the tenant's own"
             ),
             Self::EmptyOwnerEntry => {
                 write!(
@@ -603,6 +629,18 @@ pub fn validate_tenant_spec(spec: &WaddleTenantSpec) -> Result<XmppDomain, Tenan
         .any(|origin| !is_bare_http_origin(origin))
     {
         violations.push(TenantValidationViolation::InvalidCorsOrigin);
+    }
+
+    if let Some(federation) = &spec.federation {
+        let mut seen = BTreeSet::new();
+        if federation.peers.iter().any(|peer| {
+            peer != peer.trim()
+                || XmppDomain::try_new(peer).is_err()
+                || peer == spec.tenant_id.trim()
+                || !seen.insert(peer.as_str())
+        }) {
+            violations.push(TenantValidationViolation::InvalidFederationPeer);
+        }
     }
 
     if spec.owners.iter().any(|owner| owner.trim().is_empty()) {
@@ -835,6 +873,7 @@ mod tests {
                 providers: vec![rka_provider()],
             }),
             cors_origins: vec!["https://waddle.chat".to_owned()],
+            federation: None,
             quotas: Some(TenantQuotasSpec {
                 max_concurrent_connections: Some(1000),
                 max_rooms: Some(500),
@@ -916,6 +955,32 @@ mod tests {
                 .is_err(),
             "leading hyphen tenantId must be rejected by CEL"
         );
+    }
+
+    #[test]
+    fn tenant_federation_peers_must_be_other_canonical_tenants() {
+        let mut spec = sample_tenant_spec();
+        spec.federation = Some(TenantFederationSpec {
+            peers: vec!["rawkode.chat".to_owned()],
+        });
+        assert!(validate_tenant_spec(&spec).is_ok());
+
+        for bad in [
+            vec!["waddle.social".to_owned()],
+            vec!["Rawkode.Chat".to_owned()],
+            vec![" rawkode.chat".to_owned()],
+            vec!["rawkode.chat".to_owned(), "rawkode.chat".to_owned()],
+        ] {
+            let mut spec = sample_tenant_spec();
+            spec.federation = Some(TenantFederationSpec { peers: bad.clone() });
+            let report = validate_tenant_spec(&spec).expect_err("bad federation peers must fail");
+            assert!(
+                report
+                    .violations()
+                    .contains(&TenantValidationViolation::InvalidFederationPeer),
+                "{bad:?} must report InvalidFederationPeer"
+            );
+        }
     }
 
     #[test]

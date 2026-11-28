@@ -568,10 +568,31 @@ impl WsXmppClient {
     }
 
     pub async fn connect(url: &str) -> Result<Self, String> {
+        Self::connect_with_host(url, "localhost").await
+    }
+
+    /// [`Self::connect_and_auth`] with `host` as the upgrade's HTTP `Host`,
+    /// which selects the tenant of a multi-tenant server.
+    pub async fn connect_and_auth_with_host(
+        url: &str,
+        host: &str,
+        domain: &str,
+        username: &str,
+        password: &str,
+        resource: &str,
+    ) -> Result<Self, String> {
+        let mut client = Self::connect_with_host(url, host).await?;
+        client.authenticate(domain, username, password).await?;
+        client.bind(resource).await?;
+        Ok(client)
+    }
+
+    /// Connect with `host` as the upgrade's HTTP `Host`.
+    pub async fn connect_with_host(url: &str, host: &str) -> Result<Self, String> {
         let request = tungstenite::http::Request::builder()
             .uri(url)
             .header("Sec-WebSocket-Protocol", "xmpp")
-            .header("Host", "localhost")
+            .header("Host", host)
             .header("Connection", "Upgrade")
             .header("Upgrade", "websocket")
             .header("Sec-WebSocket-Version", "13")
