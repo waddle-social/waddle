@@ -7,7 +7,7 @@ final class CallRoomAccess {
     var room: Room?
 
     var tracksChanged: @MainActor () -> Void = {}
-    var recordRefusal: @MainActor (CallMediaIssue.Kind) -> Void = { _ in }
+    var recordFailure: @MainActor (CallMediaIssue.Kind) -> Void = { _ in }
 
     func holds(_ room: Room) -> Bool {
         self.room === room

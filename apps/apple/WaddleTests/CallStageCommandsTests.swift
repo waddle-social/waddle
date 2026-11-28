@@ -128,6 +128,20 @@ final class CallStageCommandsTests: XCTestCase {
         XCTAssertTrue(prompts.checking.isEmpty, "the check ends, so the device can be checked again")
     }
 
+    func testAnOldCheckCannotKeepOrClearTheNextCallsCheckingState() {
+        let prompts = CallStagePrompts()
+        let old = prompts.startChecking(.camera)
+        prompts.reset()
+        XCTAssertTrue(prompts.checking.isEmpty)
+
+        let current = prompts.startChecking(.camera)
+        prompts.finishChecking(.camera, check: old)
+        XCTAssertEqual(prompts.checking, [.camera])
+
+        prompts.finishChecking(.camera, check: current)
+        XCTAssertTrue(prompts.checking.isEmpty)
+    }
+
     func testTogglingScreenShareStopsAnActiveOrStartingShare() async throws {
         let sample = await activeSession()
         let sid = try XCTUnwrap(sample.coordinator.calls.state.sid)
@@ -165,19 +179,19 @@ final class CallStageCommandsTests: XCTestCase {
         XCTAssertEqual(prompts.screenPicker, sources)
     }
 
-    func testDismissIssueRecordsItsCurrentRefusal() async throws {
+    func testDismissIssueRecordsItsCurrentFailureCount() async throws {
         let sample = await activeSession()
         let sid = try XCTUnwrap(sample.coordinator.calls.state.sid)
         let media = FakeCallMedia()
-        media.isMicrophoneBlocked = true
-        media.mediaRefusals = [.microphone: 1]
+        media.captureIssues[.microphone] = .denied
+        media.mediaFailureCounts = [.microphone: 1]
         let commands = makeCommands(sid: sid, in: sample, media: media, prompts: CallStagePrompts())
 
         commands.perform(.dismissIssue(.microphone))
 
         let dismissed = sample.callStage.stage(of: sid).dismissedMediaIssues
         XCTAssertTrue(dismissed.hides(.microphone, in: media.mediaReport))
-        media.mediaRefusals[.microphone] = 2
+        media.mediaFailureCounts[.microphone] = 2
         XCTAssertFalse(dismissed.hides(.microphone, in: media.mediaReport))
     }
 

@@ -27,6 +27,7 @@ final class CallBackgroundProcessor: NSObject, VideoProcessor, @unchecked Sendab
     private var blur: (any VideoProcessor)?
     private var lastFrameAt: Int64?
     private var heldBack = 0
+    private var hasReleasedFrame = false
     private var hasReportedFailure = false
     private let makeBlur: @Sendable () -> any VideoProcessor
     /// Called from the capturer's queue: `true` when frames have been held
@@ -57,10 +58,21 @@ final class CallBackgroundProcessor: NSObject, VideoProcessor, @unchecked Sendab
         startAfresh()
     }
 
-    private func startAfresh() {
+    /// A resumed capture needs a new first frame and a fresh blur.
+    func prepareToResume() {
+        startAfresh(resumingCapture: true)
+    }
+
+    /// The camera supplied frames this start, but none made it through.
+    var isHoldingBackFirstFrame: Bool {
+        lock.withLock { isBlurring && heldBack > 0 && !hasReleasedFrame }
+    }
+
+    private func startAfresh(resumingCapture: Bool = false) {
         lock.lock()
         blur = nil
         heldBack = 0
+        if resumingCapture { hasReleasedFrame = false }
         let hadFailed = hasReportedFailure
         hasReportedFailure = false
         lock.unlock()
@@ -86,6 +98,7 @@ final class CallBackgroundProcessor: NSObject, VideoProcessor, @unchecked Sendab
         if let last = lastFrameAt, timestamp - last > Self.staleAfterNanoseconds { blur = nil }
         lastFrameAt = timestamp
         let wanted = isBlurring
+        if !wanted { hasReleasedFrame = true }
         let existing = blur
         lock.unlock()
         guard wanted else { return nil }
@@ -101,6 +114,7 @@ final class CallBackgroundProcessor: NSObject, VideoProcessor, @unchecked Sendab
     private func noteBlurred() -> Bool {
         lock.lock()
         defer { lock.unlock() }
+        hasReleasedFrame = true
         heldBack = 0
         let hadFailed = hasReportedFailure
         hasReportedFailure = false
