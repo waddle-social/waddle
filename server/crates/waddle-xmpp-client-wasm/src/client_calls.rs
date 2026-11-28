@@ -21,11 +21,18 @@ const NS_JINGLE_MESSAGE: &str = "urn:xmpp:jingle-message:0";
 const NS_MUJI: &str = "urn:xmpp:jingle:muji:0";
 const NS_JABBER_CLIENT: &str = "jabber:client";
 
-/// Compute the SFU mixer JID for a server domain. Matches the
-/// server-side helper at
-/// `waddle_xmpp::protocol::handlers::jingle::calls_mixer_jid`.
-fn calls_mixer_jid(server_domain: &str) -> String {
-    format!("calls.{server_domain}")
+/// The mixer a caller names for a room's call: a domain-only JID, as
+/// [`WaddleClient::room_call_service`] resolves it.
+fn mixer_target(mixer_jid: &str) -> Result<jid::BareJid, JsValue> {
+    let mixer: jid::BareJid = mixer_jid
+        .parse()
+        .map_err(|_| js_error(format!("invalid call mixer JID: {mixer_jid}")))?;
+    if mixer.node().is_some() {
+        return Err(js_error(format!(
+            "call mixer must be a service JID: {mixer_jid}"
+        )));
+    }
+    Ok(mixer)
 }
 
 // Inbound Muji session-accept stanzas (XEP-0166 §6.3 separate
@@ -290,7 +297,7 @@ impl WaddleClient {
     /// at the wasm boundary so a typo can't ship a malformed
     /// condition over the wire.
     /// Send a XEP-0272 Muji-bearing Jingle `session-initiate` IQ to
-    /// the SFU mixer (`calls.<server-domain>`) to join the room's
+    /// `mixer_jid`, the room's SFU mixer from [`WaddleClient::room_call_service`], to join the room's
     /// group call, and return the issued LiveKit credentials as a
     /// typed `{ url, room, identity, token }` object.
     ///
@@ -323,13 +330,14 @@ impl WaddleClient {
     pub fn send_muji_session_initiate(
         &self,
         room_jid: String,
+        mixer_jid: String,
         sid_str: String,
         video: bool,
     ) -> Promise {
         let inner = self.inner.clone();
         future_to_promise(async move {
             let initiator = stored_full_jid(&inner)?;
-            let mixer = calls_mixer_jid(initiator.domain().as_str());
+            let mixer = mixer_target(&mixer_jid)?;
 
             let sid = sid(sid_str);
             let jingle = build_muji_session_initiate(
@@ -400,7 +408,7 @@ impl WaddleClient {
     }
 
     /// Send a XEP-0272 Muji-bearing Jingle `session-terminate` IQ
-    /// to the SFU mixer (`calls.<server-domain>`). Server
+    /// to `mixer_jid`, the mixer the session was initiated with. Server
     /// unregisters the participant + revokes every jti it minted
     /// for `(room, identity)`. Resolves with no payload.
     ///
@@ -424,6 +432,7 @@ impl WaddleClient {
     pub fn send_muji_session_terminate(
         &self,
         room_jid: String,
+        mixer_jid: String,
         sid_str: String,
         iq_id: String,
     ) -> Promise {
@@ -431,7 +440,7 @@ impl WaddleClient {
         future_to_promise(async move {
             let iq_id = waddle_xmpp_client::request::StanzaId::try_new(iq_id)
                 .map_err(|err| js_error(err.to_string()))?;
-            let mixer = calls_mixer_jid(stored_full_jid(&inner)?.domain().as_str());
+            let mixer = mixer_target(&mixer_jid)?;
 
             let jingle = build_muji_session_terminate(&room_jid, &sid(sid_str));
             let stanza = Element::builder("iq", NS_JABBER_CLIENT)
@@ -527,9 +536,13 @@ mod tests {
     // shape moved to the XEP-0166 §6.3 separate-IQ pattern.
 
     #[test]
-    fn calls_mixer_jid_appends_localpart_to_domain() {
-        assert_eq!(calls_mixer_jid("waddle.test"), "calls.waddle.test");
-        assert_eq!(calls_mixer_jid("example.com"), "calls.example.com");
+    fn mixer_target_takes_only_a_service_jid() {
+        assert_eq!(
+            mixer_target("calls.waddle.social")
+                .expect("service JID")
+                .to_string(),
+            "calls.waddle.social"
+        );
     }
 
     #[test]

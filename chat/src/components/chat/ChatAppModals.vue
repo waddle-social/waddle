@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { displayNameFor } from "@/lib/display-names";
 import { computed } from "vue";
 import CreateChannelDialog from "@/components/modals/CreateChannelDialog.vue";
 import WaddleSettingsDialog from "@/components/modals/WaddleSettingsDialog.vue";
@@ -44,7 +45,7 @@ const groupDmSeed = computed(() => {
   if (!jid) return null;
   const contact = props.controller.rosterContacts.contacts.value.find((c) => c.jid === jid);
   const conversation = props.controller.dmConversations.conversations.value.find((c) => c.peerJid === jid);
-  return { jid, label: contact?.name?.trim() || conversation?.peerUsername || jidLocalpart(jid) || jid };
+  return { jid, label: displayNameFor(jid) || contact?.name?.trim() || conversation?.peerUsername || jidLocalpart(jid) || jid };
 });
 </script>
 

@@ -10,7 +10,7 @@ import { $xmppStatus, OFFLINE_SNAPSHOT } from "@/stores/xmpp-status";
 import { installInstrumentation } from "@/lib/xmpp/xmpp-instrumentation";
 import { installXmppPagehideLifecycle } from "@/lib/xmpp/pagehide-lifecycle";
 import { suspendCallForPageHide } from "@/lib/calls/call-controls";
-import { reportXmppPageLifecycleFailure } from "@/lib/telemetry";
+import { allowTraceHeadersTo, reportXmppPageLifecycleFailure } from "@/lib/telemetry";
 import IncomingCallToast from "@/components/calls/IncomingCallToast.vue";
 import OutgoingCallToast from "@/components/calls/OutgoingCallToast.vue";
 import CallOverlay from "@/components/calls/CallOverlay.vue";
@@ -36,6 +36,12 @@ function syncStoreFromAuth() {
   connectionStore.defaultServerUrl = auth.defaultServerUrl;
   connectionStore.activeServerUrl = auth.activeServerUrl.value;
   connectionStore.providers = auth.providers.value;
+  // The homeserver this page is signed in to is a backend it talks to,
+  // like the configured one: its requests may carry W3C trace context. A
+  // server merely typed on the sign-in screen is not.
+  if (auth.appState.value === "ready" && auth.session.value && auth.activeServerUrl.value) {
+    allowTraceHeadersTo(auth.activeServerUrl.value);
+  }
 }
 
 async function bootstrap() {

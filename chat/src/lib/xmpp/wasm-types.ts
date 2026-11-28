@@ -144,6 +144,12 @@ export interface WasmExtensionPayloadElement {
 export interface WasmMessage {
   id?: string;
   from?: string;
+  /**
+   * XEP-0172 display name of the sender, stamped by the sender's server (for
+   * Waddle accounts, the identity provider's name). Display only: identify
+   * the sender by JID. Absent: show the localpart.
+   */
+  sender_display_name?: string;
   to?: string;
   body?: string;
   subject?: string;
@@ -270,6 +276,12 @@ interface WasmPresenceHat {
 export interface WasmPresence {
   from?: string;
   to?: string;
+  /**
+   * XEP-0172 display name the room stamps on an occupant's presence (for
+   * Waddle accounts, the identity provider's name). Display only: identify
+   * the occupant by `muc_jid`. Absent: show the localpart.
+   */
+  display_name?: string;
   presence_type: string;
   show?: string;
   status?: string;
@@ -580,7 +592,11 @@ export interface WasmSendOptions {
 }
 
 export interface WasmMentionDirectory {
-  targets: Array<{ label: string; jid: string }>;
+  /**
+   * `display_name` is also matched when typed after `@` (`@Alice Liddell`);
+   * absent, the client uses the name it learned for `jid`.
+   */
+  targets: Array<{ label: string; jid: string; display_name?: string }>;
   /** Resolve `@everyone` / `@here` to broadcast mention URIs. */
   broadcasts: boolean;
 }

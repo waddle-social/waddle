@@ -9,7 +9,7 @@ import FeedUpdateComposer from "@/components/community/FeedUpdateComposer.vue";
 import StoryReaderDialog from "@/components/community/StoryReaderDialog.vue";
 import type { FeedSurfaceComposerMode, FeedSurfaceFilter } from "@/shell/state";
 import type { ActivityPublication, MoodPublication, TunePublication } from "@/lib/xmpp/pep-types";
-import type { VCard4Profile } from "@/lib/xmpp/vcard4-types";
+import type { VCard4Edit, VCard4Profile } from "@/lib/xmpp/vcard4-types";
 import type { FeedEntry, FeedPostInput, FeedSourceKind, Story, StoryPostInput, StoryReactionSummary } from "@/lib/xmpp-client";
 import { jidLocalpart } from "@/lib/xmpp/jid";
 import { safeExternalUrl } from "@/lib/chat-ui";
@@ -143,7 +143,7 @@ interface FeedPaneProps {
   publishActivity?: (input: ActivityPublication) => Promise<void>;
   publishTune?: (input: TunePublication) => Promise<void>;
   fetchProfile?: () => Promise<VCard4Profile | null>;
-  publishProfile?: (input: VCard4Profile) => Promise<void>;
+  publishProfile?: (input: VCard4Edit) => Promise<void>;
 }
 
 const props = withDefaults(defineProps<FeedPaneProps>(), {

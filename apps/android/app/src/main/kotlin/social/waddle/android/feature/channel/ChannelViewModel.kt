@@ -5,6 +5,7 @@ import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
@@ -48,11 +49,14 @@ class ChannelViewModel(
     io = ChannelIo(sessionManager, roomJid, nick),
     typingNames = sessionManager.chatStateStore.composingNames(roomJid),
     pinnedIds = sessionManager.pinStore.pinnedIds(roomJid),
-    mentionCandidates = sessionManager.presenceStore.occupants
-        .map { rooms -> rooms[roomJid].orEmpty() }
-        .distinctUntilChanged()
-        .map(::mentionCandidatesOf),
-    mentionDirectorySearch = { query -> sessionManager.searchRoomMentionUsers(roomJid, query) },
+    mentionCandidates = combine(
+        sessionManager.presenceStore.occupants
+            .map { rooms -> rooms[roomJid].orEmpty() }
+            .distinctUntilChanged(),
+        sessionManager.displayNames,
+        ::mentionCandidatesOf,
+    ),
+    mentionDirectorySearch = { query -> sessionManager.searchMentionUsers(roomJid, query) },
     occupantPresence = sessionManager.presenceStore.occupants
         .map { rooms -> rooms[roomJid].orEmpty() }
         .distinctUntilChanged(),
@@ -68,6 +72,7 @@ class ChannelViewModel(
     uploader = uploader,
     onConversationRead = onConversationRead,
     selfBareJid = selfBareJid,
+    displayNames = sessionManager.displayNames,
 ) {
     /**
      * Web `canManageMembers` parity: own affiliation ∈ {owner, admin},

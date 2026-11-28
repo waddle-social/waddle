@@ -36,6 +36,14 @@ final class FakePort: XmppPort {
     var callTerminateOutcome: CallTerminateOutcome = .ok
     var heldCallVerbs: Set<String> = []
     var heldCallSends: [CheckedContinuation<Void, Never>] = []
+    /// What each room's server names as its call mixer; a room not listed
+    /// uses `defaultGroupCallMixer`. `.some(nil)` is a server without one.
+    var groupCallMixers: [BareJID: BareJID?] = [:]
+    var defaultGroupCallMixer: BareJID? = BareJID(localpart: nil, domain: "calls.waddle.test")
+    var groupCallMixerLookups: [BareJID] = []
+    var groupCallMixerLookupFails = false
+    /// The mixer each group session IQ was addressed to, in order.
+    var groupMixersAddressed: [BareJID] = []
 
     /// Device tokens offered for registration, in order.
     var pushRegistrationRequests: [String] = []
@@ -99,6 +107,8 @@ final class FakePort: XmppPort {
     var roomBotRequests: [BareJID] = []
     var failsRoomBots = false
     var userSearchResults: [String: [UserSearchResult]] = [:]
+    /// What the core answers for a display-name lookup.
+    var displayNames: [BareJID: String] = [:]
     var userSearchRequests: [String] = []
     var failsUserSearch = false
     var inboxReads: [BareJID] = []
@@ -142,7 +152,6 @@ final class FakePort: XmppPort {
     var probeConnectionResult = true
     var probeConnectionCount = 0
     var avatarLookups: [BareJID] = []
-    var publishedAvatarID = "own1"
     var avatarLookup: (BareJID, String?) -> AvatarFetch = { _, _ in .absent }
     var contacts: Result<[Contact], PortError> = .success([])
     var sharedStatus: Result<SharedStatus, PortError> = .success(SharedStatus())
@@ -414,6 +423,10 @@ final class FakePort: XmppPort {
     func setAffiliation(_ affiliation: RoomAffiliation, of user: BareJID, in room: BareJID, reason: String?) async throws {}
     func kick(nick: String, from room: BareJID, reason: String?) async throws {}
     func fetchContacts() async throws -> [Contact] { try contacts.get() }
+    func displayName(of jid: BareJID) -> String? {
+        displayNames[jid]
+    }
+
     func searchUsers(_ query: String) async throws -> [UserSearchResult] {
         userSearchRequests.append(query)
         if failsUserSearch { throw PortError.failed }
@@ -451,10 +464,6 @@ final class FakePort: XmppPort {
         avatarLookups.append(jid)
         return avatarLookup(jid, knownID)
     }
-    func publishAvatar(_: AvatarImage) async throws -> String {
-        publishedAvatarID
-    }
-    func removeAvatar() async throws {}
     func fetchSharedStatus(of jid: BareJID) async throws -> SharedStatus {
         sharedStatusLookups.append(jid)
         let answer = sharedStatus

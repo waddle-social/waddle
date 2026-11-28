@@ -53,7 +53,7 @@ struct FeedView: View {
                     notice("The feed didn't load. Refresh to try again.")
                 }
                 ForEach(community.posts) { post in
-                    FeedPostCard(post: post, now: now)
+                    FeedPostCard(post: post, now: now, names: session.names)
                 }
                 placeholder(community)
             }

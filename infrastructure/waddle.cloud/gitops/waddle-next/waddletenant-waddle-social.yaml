@@ -10,13 +10,32 @@ spec:
     name: waddle
   tenantId: waddle.social
   placementMode: SharedPool
+  # Keep the OpenFGA store and server data if this WaddleTenant is deleted;
+  # re-creating the tenantId then needs waddle.social/adopt-retained-data.
+  deletionPolicy: Retain
   owners:
     - rawkode
     - icepuma
     - randax
-  authProvidersSecretRef:
-    name: waddle-runtime-secrets
-    key: WADDLE_AUTH_PROVIDERS_JSON
+  # Accounts of rawkode.chat join this tenant's federated rooms (and the
+  # reverse) as remote occupants; both tenants must list each other.
+  federation:
+    peers:
+      - rawkode.chat
+  auth:
+    providers:
+      - id: colony
+        displayName: Colony
+        kind: oidc
+        dynamicClientRegistration: true
+        requireDpop: true
+        issuer: https://colony.waddle.social
+        scopes:
+          - openid
+          - profile
+          - email
+        usernameClaim: preferred_username
+        emailClaim: email
   ingress:
     mode: Disabled
     hostnames:

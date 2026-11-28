@@ -18,9 +18,8 @@ import social.waddle.android.client.store.SessionStores
 import social.waddle.client.ffi.WaddleClientEvent
 import social.waddle.client.ffi.WaddleMood
 import social.waddle.client.ffi.WaddlePepProfile
-import java.security.MessageDigest
 
-/** Profile-publishing verbs (XEP-0292/0084/0107/0108/0118) through the manager. */
+/** Profile verbs (XEP-0292/0107/0108/0118 publishing, XEP-0084 fetching) through the manager. */
 @OptIn(ExperimentalCoroutinesApi::class)
 class XmppSessionManagerProfileTest {
     private class Harness(testScope: TestScope) {
@@ -106,12 +105,41 @@ class XmppSessionManagerProfileTest {
     fun `publishProfile applies optimistically and keeps the value on success`() = runTest {
         val harness = Harness(this)
         harness.loginReady(this)
-        val vcard = testVcard4(fullName = "New Name")
+        val vcard = testVcard4(fullName = null, nickname = "ice", pronouns = "they/them")
 
         assertEquals(VerbResult.Ok, harness.manager.publishProfile(vcard))
 
         assertEquals(listOf(RecordedProfileVerb.PublishVcard4(vcard)), harness.client.profileVerbs)
-        assertEquals("New Name", harness.manager.profileStore.selfVcard.value?.fullName)
+        assertEquals("ice", harness.manager.profileStore.selfVcard.value?.nickname)
+        harness.manager.logout()
+    }
+
+    @Test
+    fun `publishProfile never sends the provider-owned name or photo`() = runTest {
+        val harness = Harness(this)
+        harness.loginReady(this)
+        harness.manager.profileStore.setSelfVcard(
+            testVcard4(fullName = "Ice Puma", photoUri = "https://idp.test/ice.png"),
+        )
+
+        assertEquals(
+            VerbResult.Ok,
+            harness.manager.publishProfile(
+                testVcard4(fullName = "Spoofed", nickname = "ice", photoUri = "https://evil.test/x.png"),
+            ),
+        )
+
+        // The wire card omits fn and photo, so the server keeps the
+        // identity provider's values.
+        assertEquals(
+            listOf(RecordedProfileVerb.PublishVcard4(testVcard4(fullName = null, nickname = "ice"))),
+            harness.client.profileVerbs,
+        )
+        // The store keeps the provider-owned values it already held.
+        val stored = harness.manager.profileStore.selfVcard.value
+        assertEquals("Ice Puma", stored?.fullName)
+        assertEquals("https://idp.test/ice.png", stored?.photoUri)
+        assertEquals("ice", stored?.nickname)
         harness.manager.logout()
     }
 
@@ -119,79 +147,13 @@ class XmppSessionManagerProfileTest {
     fun `a failed publishProfile rolls the store back to the last persisted vcard`() = runTest {
         val harness = Harness(this)
         harness.loginReady(this)
-        harness.manager.profileStore.setSelfVcard(testVcard4(fullName = "Old Name"))
+        harness.manager.profileStore.setSelfVcard(testVcard4(fullName = "Ice Puma", nickname = "old"))
         harness.client.profileVerbFailure = RuntimeException("rejected")
 
-        assertEquals(VerbResult.Rejected, harness.manager.publishProfile(testVcard4(fullName = "New Name")))
+        assertEquals(VerbResult.Rejected, harness.manager.publishProfile(testVcard4(nickname = "new")))
 
-        assertEquals("Old Name", harness.manager.profileStore.selfVcard.value?.fullName)
-        harness.manager.logout()
-    }
-
-    @Test
-    fun `publishAvatar caches the bytes at their SHA-1 item id on success`() = runTest {
-        val harness = Harness(this)
-        harness.loginReady(this)
-        val bytes = byteArrayOf(1, 2, 3, 4)
-
-        assertEquals(
-            VerbResult.Ok,
-            harness.manager.publishAvatar(bytes, "image/png", width = 64u, height = 64u),
-        )
-
-        assertEquals(
-            listOf(RecordedProfileVerb.PublishAvatar(4, "image/png", 64u, 64u)),
-            harness.client.profileVerbs,
-        )
-        val expectedId = MessageDigest.getInstance("SHA-1").digest(bytes)
-            .joinToString(separator = "") { "%02x".format(it) }
-        val current = harness.manager.profileStore.avatars.value[own]
-        assertEquals(expectedId, current?.id)
-        assertEquals("image/png", current?.mimeType)
-        harness.manager.logout()
-    }
-
-    @Test
-    fun `publishAvatar caches under the item id the FFI published`() = runTest {
-        val harness = Harness(this)
-        harness.loginReady(this)
-        harness.client.publishedAvatarId = "published-id"
-
-        assertEquals(
-            VerbResult.Ok,
-            harness.manager.publishAvatar(byteArrayOf(9, 9), "image/png", width = 1u, height = 1u),
-        )
-
-        assertEquals("published-id", harness.manager.profileStore.avatars.value[own]?.id)
-        // Revalidating our own avatar now names that id as known (§4.2).
-        assertEquals(listOf("published-id"), harness.manager.profileStore.knownAvatarIds(own))
-        harness.manager.logout()
-    }
-
-    @Test
-    fun `a failed publishAvatar leaves the current avatar untouched`() = runTest {
-        val harness = Harness(this)
-        harness.loginReady(this)
-        harness.client.profileVerbFailure = RuntimeException("too large")
-
-        assertEquals(
-            VerbResult.Rejected,
-            harness.manager.publishAvatar(byteArrayOf(1), "image/png", width = 0u, height = 0u),
-        )
-        assertNull(harness.manager.profileStore.avatars.value[own])
-        harness.manager.logout()
-    }
-
-    @Test
-    fun `disableAvatar drops the account's current avatar`() = runTest {
-        val harness = Harness(this)
-        harness.loginReady(this)
-        harness.manager.profileStore.onAvatar(testAvatar(jid = own, id = "id-1"))
-
-        assertEquals(VerbResult.Ok, harness.manager.disableAvatar())
-
-        assertEquals(listOf(RecordedProfileVerb.DisableAvatar), harness.client.profileVerbs)
-        assertNull(harness.manager.profileStore.avatars.value[own])
+        assertEquals("old", harness.manager.profileStore.selfVcard.value?.nickname)
+        assertEquals("Ice Puma", harness.manager.profileStore.selfVcard.value?.fullName)
         harness.manager.logout()
     }
 

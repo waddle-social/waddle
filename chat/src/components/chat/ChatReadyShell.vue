@@ -1,7 +1,9 @@
 <script setup lang="ts">
+import { dmPeerLabel } from "@/lib/display-names";
 import { knownChannelIdForRoomJid } from "@/lib/channel-room";
 import { roomLinkCandidates, roomLinksKey } from "@/lib/room-links";
 import { channelRoute } from "@/router/routes/channel";
+import { roomsRoute } from "@/router/routes/rooms";
 import { computed, onMounted, onUnmounted, provide, ref, watch } from "vue";
 import { mentionDirectoryKey } from "@/shell/controllers/use-mention-directory";
 import { remoteMediaPolicyKey, remoteMediaSource } from "@/lib/remote-media";
@@ -67,7 +69,7 @@ import CurrentCallPanel from "@/components/calls/CurrentCallPanel.vue";
 import { navigate, useRouteMatch, type AdminMatch, type AdminPanel } from "@/router";
 import { buildHomeDashboardProps } from "@/home/dashboard-props";
 import type { MessageThreadEntry } from "@/channels/threads";
-import { barePeerJid, jidDomain, jidLocalpart } from "@/lib/xmpp/jid";
+import { barePeerJid, jidLocalpart } from "@/lib/xmpp/jid";
 import { threadRootAvatarJid } from "@/lib/avatars/thread-root-author";
 import type { WasmThreadEntry } from "@/lib/xmpp/wasm-types";
 import type { ChatAppController } from "@/shell/chat-app-controller";
@@ -78,7 +80,7 @@ import type { MemberCardModel } from "@/shell/controllers/use-people-rail";
 import type { ActivityPublication, MoodPublication, TunePublication } from "@/lib/xmpp/pep-types";
 import { setManualActivity } from "@/presence/self-activity";
 import { $ownNotificationsSuppressed } from "@/presence/presence-store";
-import type { VCard4Profile } from "@/lib/xmpp/vcard4-types";
+import type { VCard4Edit, VCard4Profile } from "@/lib/xmpp/vcard4-types";
 import { installMessageToolbarLifecycleSuppression } from "@/stores/message-toolbar";
 import {
   createBrowserIncomingCallNotifier,
@@ -110,6 +112,7 @@ const {
   connectionStore,
   ui,
   waddles,
+  remoteCommunities,
   messaging,
   dmMessaging,
   dmConversations,
@@ -408,15 +411,24 @@ function linkedRoomId(roomJid: string) {
 }
 
 const linkableRooms = computed(() => roomLinkCandidates(waddles.channels.value).filter((room) => linkedRoomId(room.jid)));
+// A link to a room on another server that the room list does not hold
+// opens the communities dialog with that room looked up on its own server,
+// where the user can join it. Nothing is joined on the link's say-so.
 provide(roomLinksKey, {
   candidates: () => linkableRooms.value,
   href: (roomJid) => {
     const channelId = linkedRoomId(roomJid);
-    return channelId ? channelRoute.href({ params: { channelId } }) : null;
+    if (channelId) return channelRoute.href({ params: { channelId } });
+    return remoteCommunities.offersRoom(roomJid) ? roomsRoute.href() : null;
   },
   open: (roomJid) => {
     const channelId = linkedRoomId(roomJid);
-    if (!channelId) return;
+    if (!channelId) {
+      if (!remoteCommunities.offersRoom(roomJid)) return;
+      void remoteCommunities.lookUp(roomJid);
+      ui.showRemoteCommunities.value = true;
+      return;
+    }
     if (waddles.activeChannelId.value === channelId) {
       closeThreadPanel();
       closePinnedPanel();
@@ -501,7 +513,7 @@ async function fetchFeedProfile(): Promise<VCard4Profile | null> {
   return requireFeedPepClient().fetchVCard4(selfJid);
 }
 
-async function publishFeedProfile(input: VCard4Profile): Promise<void> {
+async function publishFeedProfile(input: VCard4Edit): Promise<void> {
   await requireFeedPepClient().publishVCard4(input);
   await refreshFeedAfterPepPublish();
 }
@@ -519,11 +531,6 @@ function getMucCallSender(): RawIqSender | null {
 function getSelfFullJid(): string | undefined {
   return connectionStore.selfFullJid ??
     (connectionStore.client as unknown as { fullJid?: string } | null)?.fullJid;
-}
-
-function getExpectedMixerJid(): string | undefined {
-  const accountJid = connectionStore.session?.jid;
-  return accountJid ? `calls.${jidDomain(accountJid)}` : undefined;
 }
 
 function getClientJoiner(): ((roomJid: string) => Promise<void>) | null {
@@ -581,7 +588,6 @@ function joinChannelCallFromActivity(channelId: string | null, roomJid: string, 
     getSender: getMucCallSender,
     getSelfNick: () => connectionStore.session?.username ?? undefined,
     getSelfFullJid,
-    getExpectedMixerJid,
     ensureJoined: async () => {
       await getClientJoiner()?.(roomJid);
     },
@@ -607,7 +613,6 @@ function joinGroupDmCallFromActivity(roomJid: string, media: CallMedia): void {
       getSender: getMucCallSender,
       getSelfNick: () => connectionStore.session?.username ?? undefined,
       getSelfFullJid,
-      getExpectedMixerJid,
       ensureJoined: async () => {
         await getClientJoiner()?.(roomJid);
       },
@@ -1109,7 +1114,7 @@ async function recoverSupersededFromShell() {
               @click="closeThreadPanel"
             >
               <span :class="accordionLabelClass">
-                {{ threadPanelIsDm ? (activeDmPeer?.peerUsername ?? 'Direct message') : (waddles.currentChannel.value?.name ?? 'Channel') }}
+                {{ threadPanelIsDm ? (activeDmPeer ? dmPeerLabel(activeDmPeer) : 'Direct message') : (waddles.currentChannel.value?.name ?? 'Channel') }}
               </span>
             </button>
             <!-- Ancestor thread bars: levels older than the parent (skip last 2 = parent + active) -->
@@ -1179,7 +1184,7 @@ async function recoverSupersededFromShell() {
               :is-loading-older-replies="(threadPanelIsDm ? dmMessaging.loadingOlderThreadIds.value : messaging.loadingOlderThreadIds.value).has(activeThreadStack[activeThreadStack.length - 2] ?? '')"
               :has-older-replies="(threadPanelIsDm ? dmMessaging.threadHasOlder.value : messaging.threadHasOlder.value)[activeThreadStack[activeThreadStack.length - 2] ?? ''] ?? false"
               :upload-progress="{ uploading: false, progress: 0, filename: '' }"
-              :channel-name="threadPanelIsDm ? (activeDmPeer?.peerUsername ?? '') : (waddles.currentChannel.value?.name ?? '')"
+              :channel-name="threadPanelIsDm ? (activeDmPeer ? dmPeerLabel(activeDmPeer) : '') : (waddles.currentChannel.value?.name ?? '')"
               :channel-id="threadPanelIsDm ? null : (waddles.currentChannel.value?.id ?? null)"
               :room-jid="threadPanelIsDm ? null : activeChannelRoomJid"
               :hide-composer="true"
@@ -1223,7 +1228,7 @@ async function recoverSupersededFromShell() {
               :is-loading-older-replies="(threadPanelIsDm ? dmMessaging.loadingOlderThreadIds.value : messaging.loadingOlderThreadIds.value).has(activeThreadStack[activeThreadStack.length - 1] ?? '')"
               :has-older-replies="(threadPanelIsDm ? dmMessaging.threadHasOlder.value : messaging.threadHasOlder.value)[activeThreadStack[activeThreadStack.length - 1] ?? ''] ?? false"
               :upload-progress="activeUploadProgress"
-              :channel-name="threadPanelIsDm ? (activeDmPeer?.peerUsername ?? '') : (waddles.currentChannel.value?.name ?? '')"
+              :channel-name="threadPanelIsDm ? (activeDmPeer ? dmPeerLabel(activeDmPeer) : '') : (waddles.currentChannel.value?.name ?? '')"
               :channel-id="threadPanelIsDm ? null : (waddles.currentChannel.value?.id ?? null)"
               :room-jid="threadPanelIsDm ? null : activeChannelRoomJid"
               :reaction-mode="reactionModeTarget === 'thread' ? reactionModeState : null"
@@ -1257,7 +1262,7 @@ async function recoverSupersededFromShell() {
           >
             <PinnedPanel
               :room-jid="threadPanelIsDm ? activeDmPeer?.peerJid ?? '' : activeChannelRoomJid ?? ''"
-              :channel-name="threadPanelIsDm ? activeDmPeer?.peerUsername ?? 'Direct message' : waddles.currentChannel.value?.name ?? ''"
+              :channel-name="threadPanelIsDm ? (activeDmPeer ? dmPeerLabel(activeDmPeer) : 'Direct message') : waddles.currentChannel.value?.name ?? ''"
               :timeline-messages="activeMessages"
               @close="closePinnedPanel"
               @jump-to-message="(stanzaId: string) => jumpToPinnedMessage(stanzaId)"

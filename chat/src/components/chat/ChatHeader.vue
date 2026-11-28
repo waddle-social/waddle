@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { dmPeerLabel } from "@/lib/display-names";
 import { computed, onBeforeUnmount, onMounted, ref, type Component } from "vue";
 import { ChevronLeft, Hash, MessageCircle, MessagesSquare, PhoneCall, Pin, Search, Settings, UserPlus, Users } from "lucide-vue-next";
 import { css, cx } from "styled-system/css";
@@ -31,6 +32,8 @@ interface ConnectionStatusClasses {
 
 export interface ChannelHeaderMember {
   nick: string;
+  /** Display label: the occupant's display name, else the nick. */
+  name: string;
   jid?: string;
   /** Real bare JID disclosed for the occupant, for the avatar; `null` = initials. */
   avatarJid: string | null;
@@ -97,7 +100,7 @@ const sortedMembers = computed<ChannelHeaderMember[]>(() => {
   return [...list].sort((a, b) => {
     const r = rank(a.presence) - rank(b.presence);
     if (r !== 0) return r;
-    return a.nick.localeCompare(b.nick);
+    return a.name.localeCompare(b.name);
   });
 });
 
@@ -150,6 +153,9 @@ onBeforeUnmount(() => {
 // changes and every minute as `nowMs` ticks, so the age stays current.
 // The peer's one presence (the avatar's dot reads the same); the idle age
 // belongs to the DM's own Show, so it only shows while the two agree.
+const dmPeerTitle = computed(() => props.dmPeer
+  ? dmPeerLabel({ peerJid: props.dmPeer.peerJid ?? "", peerUsername: props.dmPeer.peerUsername, ...(props.dmPeer.mucPm ? { mucPm: true } : {}) })
+  : "");
 const dmPeerLive = useLivePresence(() => props.dmPeer?.peerJid);
 const dmPeerShow = computed(() => dmPeerLive.value ?? props.dmPeer?.presenceShow);
 const dmPeerPresenceText = computed(() => {
@@ -331,7 +337,7 @@ const memberButtonCopy = computed(() => {
     <div v-if="channel || dmPeer" :class="titleGroupClass">
       <span v-if="dmPeer?.peerJid" :class="avatarSlotClass">
         <UserAvatar
-          :name="dmPeer.peerUsername"
+          :name="dmPeerTitle"
           :jid="conversationPeerAvatarJid(dmPeer.peerJid)"
           :presence="dmPeerPresence"
           size="md"
@@ -346,7 +352,7 @@ const memberButtonCopy = computed(() => {
       <div :class="dmPeer ? dmTitleStackClass : titleStackClass">
         <div :class="titleRowClass">
           <h1 :class="titleClass">
-            {{ dmPeer ? dmPeer.peerUsername : channel?.name ?? "…" }}
+            {{ dmPeer ? dmPeerTitle : channel?.name ?? "…" }}
           </h1>
           <span v-if="isForumChannel" :class="tag()">Forum</span>
           <span v-if="showDmCallActivityStatus" :class="callStatusClass">
@@ -407,7 +413,7 @@ const memberButtonCopy = computed(() => {
         <NotifyModeButton
           v-else-if="dmPeer?.peerJid"
           :room-jid="dmPeer.peerJid"
-          :room-name="dmPeer.peerUsername"
+          :room-name="dmPeerTitle"
           conversation-kind="direct-chat"
           :client="xmppClient ?? null"
           :store="notifySettings"
@@ -447,13 +453,13 @@ const memberButtonCopy = computed(() => {
                 :key="`hdr-avatar:${member.nick}`"
                 :class="stackFaceClass"
                 :data-presence="member.presence"
-                :title="member.presence ? `${member.nick} · ${presenceLabel(member.presence)}` : member.nick"
+                :title="member.presence ? `${member.name} · ${presenceLabel(member.presence)}` : member.name"
                 tabindex="0"
                 @click.stop="onAvatarClick(member)"
                 @keydown.enter.stop="onAvatarClick(member)"
               >
                 <UserAvatar
-                  :name="member.nick"
+                  :name="member.name"
                   :jid="member.avatarJid"
                   :presence="member.presence"
                   size="sm"

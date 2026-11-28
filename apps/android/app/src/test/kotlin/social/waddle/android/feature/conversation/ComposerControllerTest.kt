@@ -4,6 +4,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import social.waddle.android.client.DisplayNames
 import social.waddle.android.client.MentionRef
 import social.waddle.android.client.MessageSendExtras
 import social.waddle.android.client.prefs.SharedFileRef
@@ -256,6 +257,22 @@ class ComposerControllerTest {
             MessageSendExtras(mentions = mentions),
             channelController().extrasFor(ComposerMode.Normal, mentions = mentions),
         )
+    }
+
+    @Test
+    fun `replying names the parent's author by display name`() {
+        val names = DisplayNames(mapOf("alice@waddle.test" to "Alice Liddell"))
+        val controller = ComposerController(ROOM_JID, isGroupchat = true, screenThreadId = null) { names }
+        val item = itemOf(
+            testMessage(stanzaId = "room-id", stanzaIdBy = ROOM_JID, from = "$ROOM_JID/ally", body = "parent"),
+        ).copy(authorJid = "alice@waddle.test")
+
+        controller.startReply(item)
+
+        val mode = controller.mode.value as ComposerMode.Replying
+        assertEquals("Alice Liddell", mode.authorName)
+        // The wire still names the occupant who wrote it.
+        assertEquals("$ROOM_JID/ally", mode.authorJid)
     }
 
     private companion object {

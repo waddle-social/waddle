@@ -5,13 +5,15 @@ import WaddleKit
 struct FeedPostCard: View {
     let post: FeedPost
     let now: Date
+    /// Names the author, when a session is there.
+    var names: DisplayNameStore?
 
     var body: some View {
         VStack(alignment: .leading, spacing: Theme.Spacing.m) {
             HStack(spacing: Theme.Spacing.m) {
                 avatar
                 VStack(alignment: .leading, spacing: Theme.Spacing.xxs) {
-                    Text(CommunityCopy.name(of: post.author))
+                    Text(CommunityCopy.name(of: post.author, names: names))
                         .huddleText(Theme.Typography.author)
                         .foregroundStyle(Theme.Colors.fg)
                         .lineLimit(1)

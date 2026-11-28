@@ -3,14 +3,18 @@ import Foundation
 /// Turns a displayed body plus its XEP-0394 spans and XEP-0372 references
 /// into blocks of styled runs. Pure; the view maps runs to attributes.
 public enum RichTextLayout {
+    /// `mentionNames` are the display names of the people the body's
+    /// mentions identify, by bare JID (`mentionedAccounts(in:)`); a
+    /// mention of one of them reads `@Display Name`.
     public static func blocks(
         for item: TimelineItem,
         account: AccountIdentity,
+        mentionNames: [BareJID: String] = [:],
         detectLinks: (String) -> [RichDetectedLink] = { _ in [] }
     ) -> [RichBlock] {
         guard item.tombstone == nil else { return [] }
         let scalars = Array(item.body.unicodeScalars)
-        let styled = styledRanges(for: item, account: account, detectLinks: detectLinks)
+        let styled = styledRanges(for: item, account: account, mentionNames: mentionNames, scalars: scalars)
         let hidden = MeAction.hiddenScalarCount(ofBody: item.body)
         var blocks: [RichBlock] = []
         var cursor = hidden
@@ -43,7 +47,7 @@ public enum RichTextLayout {
     /// Spans and references rebased onto the displayed body. Offsets that
     /// cannot be rebased are dropped rather than styling the wrong text.
     private static func styledRanges(
-        for item: TimelineItem, account: AccountIdentity, detectLinks: (String) -> [RichDetectedLink]
+        for item: TimelineItem, account: AccountIdentity, mentionNames: [BareJID: String], scalars: [Unicode.Scalar]
     ) -> (inline: [RichStyledRange], blocks: [BlockRange]) {
         var inline: [RichStyledRange] = []
         var blocks: [BlockRange] = []
@@ -69,7 +73,8 @@ public enum RichTextLayout {
             }
             for (reference, range) in references {
                 if let kind = MentionHighlight.kind(of: reference, account: account, in: item.conversation) {
-                    inline.append(RichStyledRange(style: .mention(kind), range: range))
+                    let label = mentionLabel(reference, over: range, in: scalars, names: mentionNames)
+                    inline.append(RichStyledRange(style: .mention(kind, label: label), range: range))
                 } else if let url = webURL(reference) {
                     inline.append(RichStyledRange(style: .link(url), range: range))
                 }
@@ -81,27 +86,31 @@ public enum RichTextLayout {
             }
             appendRoomLinks(references, wireLength: mapping.wireLength, blocks: blocks, to: &inline)
         }
-        // XEP-0372 references remain authoritative. This fallback only adds
-        // presentation emphasis to an exact own-nick token in visible text.
-        // It never changes mention notifications or unread state.
-        let visibleText = item.body
-        let links = inline.filter { $0.style.isLink }.map(\.range) + detectLinks(visibleText).map(\.range)
-        let referencedMentions = inline.compactMap { styled -> Range<Int>? in
-            if case .mention = styled.style { return styled.range }
-            return nil
-        }
-        let codeBlockRanges = blocks.compactMap { block -> Range<Int>? in
-            if case .code = block.kind { return block.range }
-            return nil
-        }
-        let codeRanges = inline.filter { $0.style == .code }.map(\.range) + codeBlockRanges
-        for range in MentionTokens.ownNickRanges(account.nick, in: visibleText) {
-            guard !codeRanges.contains(where: { $0.overlaps(range) }),
-                  !links.contains(where: { $0.overlaps(range) }),
-                  !referencedMentions.contains(where: { $0.overlaps(range) }) else { continue }
-            inline.append(RichStyledRange(style: .mention(.me), range: range))
-        }
+        // Only XEP-0372 references mention anyone: plain `@word` text is
+        // text, whoever's nick it spells.
         return (inline, blocks)
+    }
+
+    /// The bare JIDs the body's mention references identify, whose display
+    /// names `blocks(for:account:mentionNames:)` shows.
+    public static func mentionedAccounts(in item: TimelineItem) -> [BareJID] {
+        var seen = Set<BareJID>()
+        return item.message.references.compactMap { reference -> BareJID? in
+            guard reference.kind == .mention, let jid = reference.mentionedJID, jid.resource == nil else { return nil }
+            return seen.insert(jid.bare).inserted ? jid.bare : nil
+        }
+    }
+
+    /// `@Display Name` for a mention of someone whose name is known, keeping
+    /// the `@` only when the referenced text has one; nil to show the text.
+    private static func mentionLabel(
+        _ reference: Reference, over range: Range<Int>, in scalars: [Unicode.Scalar], names: [BareJID: String]
+    ) -> String? {
+        guard let jid = reference.mentionedJID, jid.resource == nil,
+              let name = DisplayNames.clean(names[jid.bare]),
+              range.lowerBound < range.upperBound, range.upperBound <= scalars.count else { return nil }
+        let label = scalars[range.lowerBound] == "@" ? "@" + name : name
+        return label == RichTextSegmenter.string(scalars[range]) ? nil : label
     }
 
     /// A room reference must describe one tappable range. Code, mentions

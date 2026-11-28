@@ -455,7 +455,7 @@ removals without respawning; it is not a restart count.
 | `waddle.state.connections.full_jid_connections` | i64_gauge | `{entry}` | Live full-JID WebSocket connections registered with the server. | `waddle-server/src/server/state_inventory_metrics.rs` |
 | `waddle.state.connections.pending_subscription_stanzas` | i64_gauge | `{entry}` | Bare JIDs holding queued XEP-0162 subscription stanzas for offline peers. | `waddle-server/src/server/state_inventory_metrics.rs` |
 | `waddle.state.connections.presence_states` | i64_gauge | `{entry}` | Bare JIDs with tracked presence state. | `waddle-server/src/server/state_inventory_metrics.rs` |
-| `waddle.state.profile.avatar_source_locks` | i64_gauge | `{entry}` | Per-BareJid avatar-publish mutexes currently held or waiting. | `waddle-server/src/server/state_inventory_metrics.rs` |
+| `waddle.state.profile.locks` | i64_gauge | `{entry}` | Per-BareJid profile write mutexes currently held or waiting. | `waddle-server/src/server/state_inventory_metrics.rs` |
 | `waddle.state.profile.provider_dispatch_in_flight` | i64_gauge | `{entry}` | Provider webhook dispatch tasks currently in flight. | `waddle-server/src/server/state_inventory_metrics.rs` |
 | `waddle.state.profile.publish_tracker_in_flight` | i64_gauge | `{entry}` | OIDC profile-publish background tasks currently in flight. | `waddle-server/src/server/state_inventory_metrics.rs` |
 | `waddle.state.rooms.dormant` | i64_gauge | `{entry}` | Rooms reported by IsDormant — reclaimable on the next dormancy janitor tick. | `waddle-server/src/server/state_inventory_metrics.rs` |

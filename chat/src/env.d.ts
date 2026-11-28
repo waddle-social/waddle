@@ -3,10 +3,7 @@
 
 interface ImportMetaEnv {
   readonly PUBLIC_COMMIT_SHA: string;
-  readonly PUBLIC_FARO_URL: string;
-  readonly PUBLIC_FARO_APP_NAME: string;
   readonly PUBLIC_FARO_APP_VERSION: string;
-  readonly PUBLIC_FARO_ENVIRONMENT: string;
 }
 
 interface ImportMeta {
@@ -20,5 +17,11 @@ interface ImportMeta {
 declare namespace Cloudflare {
   interface Env {
     GIPHY_API_KEY?: string;
+    // Faro RUM, per deployment. Passed with `wrangler deploy --var` (see
+    // chat/env.cue) rather than declared in wrangler.jsonc, so the build
+    // published for other deployments (rawkode.chat) carries none of them.
+    FARO_URL?: string;
+    FARO_APP_NAME?: string;
+    FARO_ENVIRONMENT?: string;
   }
 }

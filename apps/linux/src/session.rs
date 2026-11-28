@@ -683,6 +683,8 @@ fn mention_directory(kind: Kind, mentionable: &[Mentionable]) -> Option<WaddleMe
             .map(|person| WaddleMentionTarget {
                 label: person.nick.clone(),
                 jid: person.jid.clone(),
+                // The client fills in the display name it learned for `jid`.
+                display_name: None,
             })
             .collect(),
         broadcasts: true,
@@ -1350,6 +1352,7 @@ pub(crate) mod tests {
             shared_files: Vec::new(),
             mds_displayed: None,
             in_call_reaction: None,
+            sender_display_name: None,
         }
     }
 
@@ -1400,6 +1403,7 @@ pub(crate) mod tests {
             shared_files: Vec::new(),
             link_previews: Vec::new(),
             call_event: None,
+            sender_display_name: None,
         }
     }
 

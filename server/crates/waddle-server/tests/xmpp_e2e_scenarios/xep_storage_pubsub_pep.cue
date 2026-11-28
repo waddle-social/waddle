@@ -165,7 +165,14 @@ scenario: #Scenario & {
 				]
 			}
 		},
-		#ExpectIq & {target: adminPhone, id: "cue-vcard-set", type: "result"},
+		// The display name and avatar are owned by the identity provider
+		// (#2922), so a client's vCard set is refused.
+		#ExpectIq & {
+			target:   adminPhone
+			id:       "cue-vcard-set"
+			type:     "error"
+			contains: ["not-allowed"]
+		},
 		#SendIq & {
 			actor: adminPhone
 			type:  "get"
@@ -175,8 +182,8 @@ scenario: #Scenario & {
 		#ExpectIq & {
 			target:   adminPhone
 			id:       "cue-vcard-get"
-			type:     "result"
-			contains: ["vcard-temp", "CUE Admin", "Q1VF"]
+			type:     "error"
+			contains: ["item-not-found"]
 		},
 		#SendPresence & {
 			actor: adminPhone
@@ -534,7 +541,12 @@ scenario: #Scenario & {
 				}]
 			}
 		},
-		#ExpectIq & {target: adminPhone, id: "cue-pep-avatar-data", type: "result"},
+		#ExpectIq & {
+			target:   adminPhone
+			id:       "cue-pep-avatar-data"
+			type:     "error"
+			contains: ["not-allowed"]
+		},
 		#SendIq & {
 			actor: adminPhone
 			type:  "set"
@@ -568,60 +580,13 @@ scenario: #Scenario & {
 				}]
 			}
 		},
-		#ExpectIq & {target: adminPhone, id: "cue-pep-avatar-metadata", type: "result"},
-		#SendIq & {
-			actor: adminPhone
-			type:  "get"
-			id:    "cue-pep-avatar-disco-items"
-			to:    adminPhone.bareJid
-			payload: #XmlElement & {
-				name: "query"
-				ns:   "http://jabber.org/protocol/disco#items"
-			}
-		},
-		#ExpectIq & {
-			target: adminPhone
-			id:     "cue-pep-avatar-disco-items"
-			type:   "result"
-			elements: [
-				#XmlElement & {
-					name: "item"
-					ns:   "http://jabber.org/protocol/disco#items"
-					attrs: {
-						jid:  adminPhone.bareJid
-						node: "urn:xmpp:avatar:data"
-					}
-				},
-				#XmlElement & {
-					name: "item"
-					ns:   "http://jabber.org/protocol/disco#items"
-					attrs: {
-						jid:  adminPhone.bareJid
-						node: "urn:xmpp:avatar:metadata"
-					}
-				},
-			]
-		},
-		#SendIq & {
-			actor: adminPhone
-			type:  "get"
-			id:    "cue-pep-avatar-items"
-			to:    adminPhone.bareJid
-			payload: #XmlElement & {
-				name: "pubsub"
-				ns:   "http://jabber.org/protocol/pubsub"
-				children: [#XmlElement & {
-					name:  "items"
-					ns:    "http://jabber.org/protocol/pubsub"
-					attrs: node: "urn:xmpp:avatar:metadata"
-				}]
-			}
-		},
 		#ExpectIq & {
 			target:   adminPhone
-			id:       "cue-pep-avatar-items"
-			type:     "result"
-			contains: ["urn:xmpp:avatar:metadata", avatarHash, "image/png"]
+			id:       "cue-pep-avatar-metadata"
+			type:     "error"
+			contains: ["not-allowed"]
 		},
+		// Avatars are owned by the identity provider (#2922): a client's
+		// XEP-0084 publish is refused, so no avatar nodes are created.
 	]
 }

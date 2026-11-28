@@ -4,6 +4,8 @@ import WaddleKit
 /// Someone in the room now, with their role and a way to remove them.
 struct AdminRoomOccupantRow: View {
     let occupant: AdminRoomOccupant
+    /// How they are shown: display name, else nick.
+    let name: String
     let choices: [RoomAffiliation]
     let isChanging: Bool
     let choose: (RoomAffiliation) -> Void
@@ -13,21 +15,21 @@ struct AdminRoomOccupantRow: View {
     var body: some View {
         ViewThatFits(in: .horizontal) {
             HStack(spacing: Theme.Spacing.s) {
-                name
+                label
                 Spacer(minLength: Theme.Spacing.xs)
                 controls
             }
             VStack(alignment: .leading, spacing: Theme.Spacing.s) {
-                name
+                label
                 controls
             }
         }
         .frame(minHeight: Theme.Size.formRow)
     }
 
-    private var name: some View {
+    private var label: some View {
         VStack(alignment: .leading, spacing: Theme.Spacing.xxs) {
-            Text(occupant.nick)
+            Text(name)
                 .huddleText(Theme.Typography.author)
                 .foregroundStyle(Theme.Colors.fg)
                 .lineLimit(1)
@@ -38,7 +40,7 @@ struct AdminRoomOccupantRow: View {
                 .truncationMode(.middle)
         }
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel(Text("\(occupant.nick), \(occupant.jid.description)"))
+        .accessibilityLabel(Text("\(name), \(occupant.jid.description)"))
     }
 
     private var controls: some View {
@@ -52,11 +54,11 @@ struct AdminRoomOccupantRow: View {
                 choose: choose,
                 remove: removeRole
             )
-            .accessibilityLabel(Text("Role of \(occupant.nick)"))
+            .accessibilityLabel(Text("Role of \(name)"))
             Button("Remove", role: .destructive, action: remove)
                 .buttonStyle(.huddle(.danger, size: .small))
                 .disabled(isChanging)
-                .accessibilityLabel(Text("Remove \(occupant.nick) from the room"))
+                .accessibilityLabel(Text("Remove \(name) from the room"))
         }
     }
 }

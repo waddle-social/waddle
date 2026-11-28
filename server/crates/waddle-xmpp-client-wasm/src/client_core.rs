@@ -3,8 +3,8 @@
 use super::{
     build_client_config, disconnect_client, driver_loop, event_dispatch_loop, future_to_promise,
     js_error, mpsc, request_stream_management_ack_command, spawn_local, to_js_value,
-    try_request_stream_management_ack_for_pagehide, wasm_bindgen, Function, JsResumeState, JsValue,
-    PagehideSmAckEnqueueOutcome, Promise, Rc, RefCell, StoredConfig, WaddleClient,
+    try_request_stream_management_ack_for_pagehide, wasm_bindgen, BareJid, Function, JsResumeState,
+    JsValue, PagehideSmAckEnqueueOutcome, Promise, Rc, RefCell, StoredConfig, WaddleClient,
     WaddleClientInner, WaddleConfig, WaddleResumeState, WasmCommandLane, WasmWebSocket,
 };
 
@@ -35,8 +35,20 @@ impl WaddleClient {
                 on_call: None,
                 on_stream_management: None,
                 resume_state: None,
+                display_names: waddle_xmpp_client::DisplayNameDirectory::new(),
+                services: Default::default(),
             })),
         }
+    }
+
+    /// The display name learned for the bare JID `jid` (XEP-0172 `<nick/>` on
+    /// messages, room presence and history, directory search results,
+    /// fetched vCards), or `undefined` when the account was never seen named
+    /// or `jid` is not a bare JID: show the localpart instead. Display only;
+    /// identify people by JID.
+    pub fn display_name(&self, jid: String) -> Option<String> {
+        let jid = jid.parse::<BareJid>().ok()?;
+        self.inner.borrow().display_names.display_name(&jid)
     }
 
     fn current_resume_state(&self) -> Option<waddle_xmpp_client::SmResumeState> {
@@ -200,7 +212,11 @@ impl WaddleClient {
             let command_lane = Rc::new(RefCell::new(WasmCommandLane::new(wake_tx)));
             let (event_tx, event_rx) = mpsc::channel(256);
 
-            inner.borrow_mut().command_lane = Some(command_lane.clone());
+            {
+                let mut borrowed = inner.borrow_mut();
+                borrowed.command_lane = Some(command_lane.clone());
+                borrowed.services.reset();
+            }
 
             spawn_local(event_dispatch_loop(inner.clone(), event_rx));
             spawn_local(driver_loop(
@@ -221,6 +237,7 @@ impl WaddleClient {
     pub fn disconnect(&self) -> Promise {
         let inner = self.inner.clone();
         future_to_promise(async move {
+            inner.borrow_mut().services.reset();
             disconnect_client(inner).await?;
             Ok(JsValue::UNDEFINED)
         })

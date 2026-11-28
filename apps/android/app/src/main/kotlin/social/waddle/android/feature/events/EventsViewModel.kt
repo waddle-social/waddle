@@ -26,7 +26,8 @@ class EventsViewModel(
     private val manager: XmppSessionManager,
     private val selfJid: String,
 ) : ViewModel() {
-    private val communityJid = "community.${selfJid.substringBefore('/').substringAfter('@')}"
+    /** The community service the account's domain lists; resolved on first use. */
+    private var community: Community? = null
     private val _state = MutableStateFlow(EventsState())
     private val pendingWorkspaces = mutableMapOf<String, String>()
     val state = _state.asStateFlow()
@@ -35,12 +36,21 @@ class EventsViewModel(
     init { refresh() }
 
     fun refresh() = operation {
+        val communityJid = when (val resolved = community()) {
+            null -> return@operation false
+            Community.None -> {
+                _state.value = _state.value.copy(events = emptyList())
+                return@operation true
+            }
+            is Community.At -> resolved.jid
+        }
         val events = manager.fetchCommunityEvents(communityJid) ?: return@operation false
         _state.value = _state.value.copy(events = events.filter { it.summary.isNotBlank() })
         true
     }
 
     fun save(event: WaddleEvent, onSaved: () -> Unit) = operation {
+        val communityJid = resolvedCommunityJid() ?: return@operation false
         val saved = manager.publishCommunityEvent(communityJid, event) ?: return@operation false
         _state.value = _state.value.copy(events = listOf(saved) + _state.value.events.filter { it.id != saved.id })
         onSaved()
@@ -48,6 +58,7 @@ class EventsViewModel(
     }
 
     fun delete(event: WaddleEvent, onDeleted: () -> Unit) = operation {
+        val communityJid = resolvedCommunityJid() ?: return@operation false
         if (!manager.retractCommunityEvent(communityJid, event.id)) return@operation false
         _state.value = _state.value.copy(events = _state.value.events.filter { it.id != event.id })
         onDeleted()
@@ -55,6 +66,7 @@ class EventsViewModel(
     }
 
     fun rsvp(event: WaddleEvent, status: WaddleEventParticipation) = operation {
+        val communityJid = resolvedCommunityJid() ?: return@operation false
         val accepted = manager.rsvpCommunityEvent(communityJid, event.uid, selfJid.substringBefore('/'), status)
         if (!accepted) return@operation false
         val events = manager.fetchCommunityEvents(communityJid) ?: return@operation false
@@ -63,6 +75,7 @@ class EventsViewModel(
     }
 
     fun openPlanning(event: WaddleEvent, onOpen: (String) -> Unit) = operation {
+        val communityJid = resolvedCommunityJid() ?: return@operation false
         event.workspaceRoom?.let {
             onOpen(it)
             return@operation true
@@ -81,6 +94,19 @@ class EventsViewModel(
         pendingWorkspaces.remove(event.id)
         onOpen(room)
         true
+    }
+
+    /** `null` when the account's services could not be read (offline, failed lookup). */
+    private suspend fun community(): Community? = community ?: manager.accountServices()
+        ?.let { services -> services.community?.let(Community::At) ?: Community.None }
+        ?.also { community = it }
+
+    private suspend fun resolvedCommunityJid(): String? = (community() as? Community.At)?.jid
+
+    private sealed interface Community {
+        /** The deployment lists no community service: it has no events. */
+        data object None : Community
+        data class At(val jid: String) : Community
     }
 
     fun cancelPending() {

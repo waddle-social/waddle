@@ -23,7 +23,10 @@ struct RoomMembersView: View {
 
     var body: some View {
         let present = Array((session.presence.occupants[room] ?? [:]).values)
-        let cards = MemberRoster.cards(present: present, members: model.members, contacts: session.presence.contacts)
+        let cards = MemberRoster.cards(
+            present: present, members: model.members, contacts: session.presence.contacts,
+            displayName: { session.names.displayName(of: $0) }
+        )
         let here = cards.filter(\.isHere)
         let shown = filter == .here ? here : cards
         let bots = filter == .everyone ? session.roomBots.bots(in: room) : []

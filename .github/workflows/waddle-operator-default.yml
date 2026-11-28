@@ -18,6 +18,7 @@ on:
     - flake.lock/**
     - flake.nix
     - flake.nix/**
+    - infrastructure/waddle.cloud/gitops/waddle-operator/**
     - infrastructure/waddle.cloud/gitops/waddle-operator/crds/waddleservers.waddle.social.yaml
     - infrastructure/waddle.cloud/gitops/waddle-operator/crds/waddleservers.waddle.social.yaml/**
     - infrastructure/waddle.cloud/gitops/waddle-operator/crds/waddletenants.waddle.social.yaml

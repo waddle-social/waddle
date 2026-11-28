@@ -22,6 +22,7 @@ import {
   createLocalStorageResumePersistence,
   nullResumePersistence,
   resumeOwnerLifecycleSnapshotForTests,
+  resumeServerKey,
   type PersistedReconnectCatchup,
   type PersistedSmResumeState,
   type ResumePersistence,
@@ -2435,6 +2436,53 @@ describe("createLocalStorageResumePersistence — localStorage adapter", () => {
     alice.clearCatchup();
     expect(alice.loadCatchup()).toBeNull();
     expect(evil.loadCatchup()?.dmLastSeen.map(([key]) => key)).toEqual(["mallory@example.com.evil"]);
+  });
+});
+
+describe("resume state is scoped to the server", () => {
+  const smState: PersistedSmResumeState = { previd: "stream-1", inboundH: 3, outboundH: 4 };
+  const cursors: PersistedReconnectCatchup = {
+    dmLastSeen: [["bob@example.com", { timestamp: "2026-05-20T10:00:00.000Z" }]],
+    roomLastSeen: [],
+  };
+
+  test("the server key ignores query and case", () => {
+    expect(resumeServerKey("wss://XMPP.Rawkode.Chat/xmpp-websocket?traceparent=00-abc")).toBe(
+      "wss://xmpp.rawkode.chat/xmpp-websocket",
+    );
+  });
+
+  test("the same bare JID on two homeservers shares no resume state", () => {
+    const home = createLocalStorageResumePersistence("same@example.com", "scope-tab", { server: "wss://one.test/ws" });
+    home.saveSm(smState);
+    home.saveCatchup(cursors);
+    home.saveJoinedRooms(["general@muc.one.test"]);
+    const other = createLocalStorageResumePersistence("same@example.com", "scope-tab", { server: "wss://two.test/ws" });
+    expect(other.loadSm()).toBeNull();
+    expect(other.loadCatchup()).toBeNull();
+    expect(other.loadJoinedRooms()).toEqual([]);
+    expect(home.loadSm()).toMatchObject({ previd: "stream-1" });
+    expect(home.loadJoinedRooms()).toEqual(["general@muc.one.test"]);
+  });
+
+  test("JID-only state moves to the server scope once, except a stream-management tail", () => {
+    const legacy = createLocalStorageResumePersistence("moved@example.com", "move-tab");
+    legacy.saveCatchup(cursors);
+    legacy.saveJoinedRooms(["general@muc.example.com"]);
+    legacy.saveAutoJoinBlocks?.([{ roomJid: "left@muc.example.com", condition: "forbidden" }]);
+    legacy.saveSm(smState);
+    legacy.dispose();
+
+    const scoped = createLocalStorageResumePersistence("moved@example.com", "move-tab", { server: "wss://example.com/ws" });
+    expect(scoped.loadCatchup()?.dmLastSeen.map(([key]) => key)).toEqual(["bob@example.com"]);
+    expect(scoped.loadJoinedRooms()).toEqual(["general@muc.example.com"]);
+    expect(scoped.loadAutoJoinBlocks?.().map((block) => block.roomJid)).toEqual(["left@muc.example.com"]);
+    expect(scoped.loadSm()).toBeNull();
+
+    const unscoped = createLocalStorageResumePersistence("moved@example.com", "move-tab");
+    expect(unscoped.loadCatchup()).toBeNull();
+    expect(unscoped.loadJoinedRooms()).toEqual([]);
+    expect(unscoped.loadSm()).toBeNull();
   });
 });
 

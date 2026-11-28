@@ -60,8 +60,8 @@ template $WaddleWindow: Adw.ApplicationWindow {
                   ]
 
                   Adw.EntryRow server_entry {
-                    title: _("Server");
-                    text: "xmpp.waddle.social";
+                    title: _("Domain or address");
+                    text: "waddle.social";
                     input-purpose: url;
                     activates-default: true;
                     entry-activated => $on_server_continue() swapped;

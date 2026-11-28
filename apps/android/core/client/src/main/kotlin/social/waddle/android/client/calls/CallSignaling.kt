@@ -86,7 +86,26 @@ internal interface CallConnection {
         media: WaddleCallMedia,
     ): Boolean
     suspend fun sessionTerminate(peerFullJid: String, sid: String, reason: WaddleJingleReason?): Boolean
-    suspend fun mujiSessionInitiate(roomJid: String, initiatorFullJid: String, sid: String, video: Boolean): Boolean
+
+    /**
+     * The room's group-call mixer, discovered from the room's own host
+     * (cached for the session); `null` when it advertises none or the
+     * lookup failed.
+     */
+    suspend fun roomCallService(roomJid: String): String?
+    suspend fun mujiSessionInitiate(
+        roomJid: String,
+        mixerJid: String,
+        initiatorFullJid: String,
+        sid: String,
+        video: Boolean,
+    ): Boolean
+
+    /**
+     * Terminate at the room's mixer, resolved again through the session's
+     * discovery cache — the same answer the session started with, also for
+     * a terminate owed from before a process death.
+     */
     suspend fun mujiSessionTerminate(roomJid: String, sid: String): Boolean
     suspend fun updateMujiPresence(update: MujiPresenceUpdate): Boolean
     suspend fun sessionTerminateWithOutcome(
@@ -161,21 +180,22 @@ private class ActiveCallConnection(
         verb { it.sendCallSessionAccept(peerFullJid, responderFullJid, sid, media.audio, media.video) }
     override suspend fun sessionTerminate(peerFullJid: String, sid: String, reason: WaddleJingleReason?): Boolean =
         verb { it.sendCallSessionTerminate(peerFullJid, sid, reason) }
+    override suspend fun roomCallService(roomJid: String): String? = invokeOr(null) {
+        it.roomCallService(roomJid)
+    }
     override suspend fun mujiSessionInitiate(
         roomJid: String,
+        mixerJid: String,
         initiatorFullJid: String,
         sid: String,
         video: Boolean,
     ): Boolean =
         verb {
-            it.sendMujiSessionInitiate(roomJid, initiatorFullJid, sid, video)
+            it.sendMujiSessionInitiate(roomJid, mixerJid, initiatorFullJid, sid, video)
         true
         }
     override suspend fun mujiSessionTerminate(roomJid: String, sid: String): Boolean =
-        verb {
-            it.sendMujiSessionTerminate(roomJid, sid)
-        true
-        }
+        verb { client -> client.terminateAtRoomMixer(roomJid, sid) }
     override suspend fun updateMujiPresence(update: MujiPresenceUpdate): Boolean = verb {
         it.updateMujiPresence(
             update.roomJid,
@@ -240,10 +260,7 @@ private class RetiredCallTeardown(
         true
     }
     override suspend fun terminateMujiForLogout(roomJid: String, sid: String): Boolean =
-        call {
-            it.sendMujiSessionTerminate(roomJid, sid)
-        true
-        }
+        call { client -> client.terminateAtRoomMixer(roomJid, sid) }
     private suspend fun call(op: suspend (WaddleClientInterface) -> Boolean): Boolean = invokeOr(false, op)
     private suspend fun <T> invokeOr(fallback: T, op: suspend (WaddleClientInterface) -> T): T = try {
         op(connection.client)
@@ -252,4 +269,11 @@ private class RetiredCallTeardown(
     } catch (_: Throwable) {
         fallback
     }
+}
+
+/** XEP-0272 leave, mixer half, at the room's own mixer; `false` when the room has none. */
+private suspend fun WaddleClientInterface.terminateAtRoomMixer(roomJid: String, sid: String): Boolean {
+    val mixer = roomCallService(roomJid) ?: return false
+    sendMujiSessionTerminate(roomJid, mixer, sid)
+    return true
 }

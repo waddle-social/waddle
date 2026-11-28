@@ -479,7 +479,10 @@ impl WaddleClient {
         let request_id = Uuid::new_v4().to_string();
         let iq = build_fetch_vcard4_iq(jid.as_str(), &request_id);
         match send_iq_with_timeout(&handle, iq).await {
-            Ok(result) => Ok(parse_pep_vcard4(&result).map(vcard4_from_core)),
+            Ok(result) => Ok(parse_pep_vcard4(&result).map(|vcard| {
+                self.display_names().observe_vcard(&jid, &vcard);
+                vcard4_from_core(vcard)
+            })),
             Err(ClientError::StanzaError(_)) => Ok(None),
             Err(e) => Err(client_error_to_waddle(&e)),
         }
@@ -494,7 +497,12 @@ impl WaddleClient {
         let jid = self.account_bare_jid()?;
         let handle = self.clone_handle().await.ok_or(WaddleError::NotConnected)?;
         let iq = build_fetch_vcard4_iq(jid.as_str(), &Uuid::new_v4().to_string());
-        own_vcard4_from_lookup(send_iq_with_timeout(&handle, iq).await)
+        let vcard = own_vcard4_from_lookup(send_iq_with_timeout(&handle, iq).await)?;
+        // The account's own FN is the identity provider's name.
+        if let Some(name) = vcard.as_ref().and_then(|vcard| vcard.full_name.as_deref()) {
+            self.display_names().record(&jid, name);
+        }
+        Ok(vcard)
     }
 
     /// XEP-0292: publish the account's own vCard4 at item id

@@ -458,6 +458,46 @@ describe("client send readiness", () => {
     );
   });
 
+  test("XEP-0372: room sends let the composer's labels win over presence nicks", async () => {
+    const xmpp = { send_groupchat_message: mock(async (_room: string, _body: string, opts: { stanza_id?: string }) => opts.stanza_id) };
+    const client = new BrowserXmppClient(session());
+    const roomJid = roomBareJidFor(session(), "c1");
+    (client as unknown as { xmpp: typeof xmpp }).xmpp = xmpp;
+    (client as unknown as { connected: boolean }).connected = true;
+    (client as unknown as { currentRoom: string | null }).currentRoom = roomJid;
+    (client as unknown as { joinedMucReady: Set<string> }).joinedMucReady.add(roomJid);
+    (client as unknown as { presence: { memberJidsFor: (room: string) => Record<string, string> } })
+      .presence.memberJidsFor(roomJid).dave = "stale-dave@example.com";
+
+    await client.sendGroupMessage("w1", "c1", "@dave hi", {
+      mentionJidsByNick: { dave: "dave@example.com" },
+    });
+
+    const opts = xmpp.send_groupchat_message.mock.calls[0]?.[2] as { mention_directory?: { targets: unknown[] } };
+    expect(opts.mention_directory?.targets).toEqual([{ label: "dave", jid: "dave@example.com" }]);
+  });
+
+  test("XEP-0372: DM sends hand the peer as a mention target to the Rust builder", async () => {
+    const xmpp = { send_chat_message: mock(async (_peer: string, _body: string, opts: { stanza_id?: string }) => opts.stanza_id) };
+    const client = new BrowserXmppClient(session());
+    (client as unknown as { xmpp: typeof xmpp; connected: boolean }).xmpp = xmpp;
+    (client as unknown as { connected: boolean }).connected = true;
+
+    await client.sendDirectMessage("bob@example.com", "@Bob Builder look", { id: "dm-mention-1" });
+
+    expect(xmpp.send_chat_message).toHaveBeenCalledWith(
+      "bob@example.com",
+      "@Bob Builder look",
+      expect.objectContaining({
+        mention_directory: {
+          // The Rust client fills the peer's display name, so `@Bob Builder` resolves too.
+          targets: [{ label: "bob", jid: "bob@example.com" }],
+          broadcasts: false,
+        },
+      }),
+    );
+  });
+
   test("room send queues when the room is unavailable", async () => {
     const xmpp = { sendMessage: mock(() => undefined) };
     const client = new BrowserXmppClient(session());

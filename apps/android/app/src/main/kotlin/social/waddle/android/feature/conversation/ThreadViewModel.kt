@@ -3,11 +3,13 @@ package social.waddle.android.feature.conversation
 import androidx.lifecycle.ViewModelProvider
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
 import social.waddle.android.AppGraph
 import social.waddle.android.DEFAULT_NICK
 import social.waddle.android.client.XmppSessionManager
+import social.waddle.android.client.dmMentionCandidatesOf
 import social.waddle.android.client.mentionCandidatesOf
 import social.waddle.android.client.prefs.TimelineDirection
 import social.waddle.android.feature.channel.ChannelIo
@@ -44,16 +46,13 @@ class ThreadViewModel(
     typingNames = sessionManager.chatStateStore.composingNames(conversationJid),
     pinnedIds = sessionManager.pinStore.pinnedIds(conversationJid),
     mentionCandidates = if (isGroupchat) {
-        sessionManager.presenceStore.occupants
-            .map { rooms -> mentionCandidatesOf(rooms[conversationJid].orEmpty()) }
+        combine(sessionManager.presenceStore.occupants, sessionManager.displayNames) { rooms, names ->
+            mentionCandidatesOf(rooms[conversationJid].orEmpty(), names)
+        }
     } else {
-        flowOf(emptyList())
+        sessionManager.displayNames.map { names -> dmMentionCandidatesOf(conversationJid, names) }
     },
-    mentionDirectorySearch = if (isGroupchat) {
-        { query -> sessionManager.searchRoomMentionUsers(conversationJid, query) }
-    } else {
-        null
-    },
+    mentionDirectorySearch = { query -> sessionManager.searchMentionUsers(conversationJid, query) },
     occupantPresence = if (isGroupchat) {
         sessionManager.presenceStore.occupants
             .map { rooms -> rooms[conversationJid].orEmpty() }
@@ -75,6 +74,7 @@ class ThreadViewModel(
     uploader = uploader,
     onConversationRead = onConversationRead,
     selfBareJid = selfBareJid,
+    displayNames = sessionManager.displayNames,
 ) {
     companion object {
         fun factory(

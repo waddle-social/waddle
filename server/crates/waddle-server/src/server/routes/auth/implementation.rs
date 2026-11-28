@@ -20,11 +20,17 @@ use super::{DbExecute, DbQueryOne};
 use super::{Deserialize, Serialize};
 use super::{Extension, Query, State};
 use super::{IntoResponse, Json, Redirect, Response};
+use waddle_broker_core::identity::TenantId;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PendingAuthorization {
     pub state: String,
+    /// Tenant the sign-in started on; the callback must arrive on it.
+    pub tenant_id: TenantId,
     pub provider_id: String,
+    /// Issuer of the provider at start time. The callback refuses to
+    /// finish if a manifest reload has since changed it.
+    pub issuer: Option<String>,
     pub nonce: String,
     pub code_verifier: String,
     pub redirect_uri: String,
@@ -89,6 +95,9 @@ impl BrowserSessionTransport {
 pub struct DeviceAuthorization {
     pub device_code: String,
     pub user_code: String,
+    /// Tenant the device code was issued on; only that tenant may verify
+    /// or approve it.
+    pub tenant_id: TenantId,
     pub provider_id: String,
     pub expires_at: DateTime<Utc>,
     pub status: DeviceAuthStatus,
@@ -218,6 +227,9 @@ pub(in crate::server::routes) fn auth_error_to_response(
         }
         AuthError::SessionNotFound => StatusCode::NOT_FOUND,
         AuthError::SessionExpired => StatusCode::UNAUTHORIZED,
+        // The provider's username is held by another identity, or belonged
+        // to a retired account: no account is created under another name.
+        AuthError::UserAlreadyExists(_) | AuthError::JidRetired => StatusCode::CONFLICT,
         AuthError::AuthorizationFailed(_)
         | AuthError::TokenExchangeFailed(_)
         | AuthError::UserInfoFailed(_)
@@ -238,6 +250,8 @@ pub(in crate::server::routes) fn auth_error_to_response(
         AuthError::UserInfoFailed(_) => "userinfo_failed",
         AuthError::JwtError(_) => "jwt_error",
         AuthError::ProviderUnreachable(_) => "provider_unreachable",
+        AuthError::UserAlreadyExists(_) => "username_taken",
+        AuthError::JidRetired => "username_retired",
         _ => "auth_error",
     };
 
@@ -351,9 +365,13 @@ pub(in crate::server::routes::auth) async fn load_avatar_url(
     }
 }
 
-#[instrument(skip(state))]
-pub async fn list_providers_handler(State(state): State<Arc<AuthState>>) -> impl IntoResponse {
-    (StatusCode::OK, Json(state.providers.list()))
+#[instrument(skip(state, tenant))]
+pub async fn list_providers_handler(
+    State(state): State<Arc<AuthState>>,
+    tenant: Option<Extension<ResolvedTenant>>,
+) -> impl IntoResponse {
+    let tenant = state.tenant_or_fallback(tenant);
+    (StatusCode::OK, Json(state.providers_for(&tenant).list()))
 }
 
 #[instrument(skip(state, tenant, query))]
@@ -365,8 +383,9 @@ pub async fn start_handler(
     let tenant = state.tenant_or_fallback(tenant);
     let trusted_origins = state
         .trusted_web_origins
-        .with_tenant_base(&tenant.public_base_url);
-    let provider = match state.providers.get(&query.provider) {
+        .with_tenant(&tenant.public_base_url, &tenant.cors_origins);
+    let providers = state.providers_for(&tenant);
+    let provider = match providers.get(&query.provider) {
         Some(p) => p,
         None => {
             record_auth_failure("unknown", None, AuthFailure::AuthorizationInvalidClient);
@@ -417,10 +436,7 @@ pub async fn start_handler(
         }
     };
 
-    match state
-        .start_authorization_for_tenant(provider, flow, &tenant)
-        .await
-    {
+    match state.start_authorization(provider, flow, &tenant).await {
         Ok(url) => {
             record_auth_success(AuthStage::OidcAuthorization);
             Redirect::temporary(&url).into_response()

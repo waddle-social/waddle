@@ -60,12 +60,19 @@ struct PinnedMessagesView: View {
         }
     }
 
-    /// A room's occupant by their nick; in a conversation of two, the person by the name the app has for them.
+    /// The author by the display name known for the account the pin
+    /// names; without one a room's occupant by their nick, and the
+    /// person in a conversation of two by their localpart.
     private func author(of pin: PinEntry) -> String {
+        let jid = pin.preview.author
+        if let jid, jid.resource == nil, jid.bare != conversation.jid,
+           let name = session.names.displayName(of: jid.bare) {
+            return name
+        }
         if let nick = pin.preview.authorNick, !nick.isEmpty { return nick }
-        guard let jid = pin.preview.author else { return "Unknown" }
+        guard let jid else { return "Unknown" }
         if !conversation.isRoom { return session.directory.title(for: .direct(jid.bare)) }
-        return jid.resource ?? jid.bare.localpart ?? jid.bare.domain
+        return jid.resource ?? DisplayNames.fallback(jid.bare)
     }
 
     private func open(_ pin: PinEntry) {

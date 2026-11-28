@@ -52,7 +52,20 @@ pub(crate) fn unserved_destination(
     state: &WebSocketState,
 ) -> Option<UnservedDestination> {
     let to = to?;
-    let services = &state.deps.service_domains;
+    // A session of another tenant than the deployment's own is served by
+    // that tenant's services alone, as its IQs are classified: the default
+    // tenant's MUC or Spaces service is another tenant's to it.
+    let tenant_services;
+    let services = if domain == state.deps.auth_state.xmpp_domain {
+        &state.deps.service_domains
+    } else {
+        tenant_services = super::super::XmppServiceDomains::new(
+            domain,
+            &format!("muc.{domain}"),
+            &format!("spaces.{domain}"),
+        );
+        &tenant_services
+    };
     let written = to.domain().as_str();
     let configured = [
         domain,

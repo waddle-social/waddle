@@ -86,7 +86,19 @@ fun MentionPopover(
                             color = if (candidate.isBroadcast) colors.actionText else colors.fg,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false),
                         )
+                        // The handle they are also found by, when it reads differently.
+                        val handle = candidate.handle?.takeUnless { it.equals(candidate.display, ignoreCase = true) }
+                        if (handle != null) {
+                            Text(
+                                text = handle,
+                                style = Waddle.type.control,
+                                color = colors.fgMuted,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
                     }
                 }
             }

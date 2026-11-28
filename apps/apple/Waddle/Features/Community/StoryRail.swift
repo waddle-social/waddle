@@ -26,11 +26,11 @@ struct StoryRail: View {
                 ForEach(stories) { story in
                     let isRead = session.community.isRead(story.id)
                     Button { onOpen(story) } label: {
-                        StoryTile(title: CommunityCopy.name(of: story.author), isUnread: !isRead) {
+                        StoryTile(title: CommunityCopy.name(of: story.author, names: session.names), isUnread: !isRead) {
                             avatar(of: story)
                         }
                     }
-                    .accessibilityLabel(Text(CommunityCopy.storyLabel(story, isRead: isRead, at: now)))
+                    .accessibilityLabel(Text(CommunityCopy.storyLabel(story, isRead: isRead, at: now, names: session.names)))
                 }
             }
             .buttonStyle(.plain)

@@ -104,6 +104,7 @@ final class StoryVideoPlayback {
 struct StoryVideo: View {
     let playback: StoryVideoPlayback
     let author: BareJID?
+    var names: DisplayNameStore?
 
     var body: some View {
         if playback.didFail {
@@ -116,7 +117,7 @@ struct StoryVideo: View {
                     }
                 }
                 .accessibilityElement()
-                .accessibilityLabel(Text("Video from \(CommunityCopy.name(of: author))"))
+                .accessibilityLabel(Text("Video from \(CommunityCopy.name(of: author, names: names))"))
         }
     }
 }

@@ -128,7 +128,7 @@ struct StoryViewer: View {
                         ProgressView().tint(Theme.Colors.fg)
                     }
                 }
-                .accessibilityLabel(Text("Picture from \(CommunityCopy.name(of: story.author))"))
+                .accessibilityLabel(Text("Picture from \(CommunityCopy.name(of: story.author, names: session.names))"))
             case .webM:
                 StoryMediaFailure(
                     message: "This video is in a format Apple devices can't play.",
@@ -136,7 +136,7 @@ struct StoryViewer: View {
                 )
             case .video:
                 if let video, video.storyID == story.id {
-                    StoryVideo(playback: video, author: story.author)
+                    StoryVideo(playback: video, author: story.author, names: session.names)
                 } else {
                     ProgressView().tint(Theme.Colors.fg)
                 }
@@ -186,7 +186,7 @@ struct StoryViewer: View {
                 if let author = story.author {
                     JIDAvatar(jid: author, size: Theme.Size.rowAvatar)
                 }
-                Text(CommunityCopy.name(of: story.author))
+                Text(CommunityCopy.name(of: story.author, names: session.names))
                     .huddleText(Theme.Typography.author)
                     .foregroundStyle(Theme.Colors.fg)
                     .lineLimit(1)

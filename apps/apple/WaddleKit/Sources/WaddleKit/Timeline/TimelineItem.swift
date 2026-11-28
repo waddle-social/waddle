@@ -93,9 +93,18 @@ public struct TimelineItem: Hashable, Sendable, Identifiable {
     public var from: JID? { message.from }
     public var timestamp: Date? { message.timestamp }
 
-    /// Display name of the author: the occupant nick in a room, the
-    /// localpart (or domain) of the peer in 1:1.
+    /// Display name of the author: the name stamped on the message
+    /// (XEP-0172), else the occupant nick in a room, the localpart (or
+    /// domain) of the peer in 1:1. `DisplayNameStore.authorName(of:)` also
+    /// consults the names the session learned.
     public var authorName: String {
+        message.senderDisplayName ?? authorLabel
+    }
+
+    /// The author's address label: the occupant nick in a room, the
+    /// localpart (or domain) of the peer in 1:1. Shown only when no
+    /// display name is known.
+    public var authorLabel: String {
         guard let from = message.from else { return "" }
         if conversation.isRoom {
             return from.resource ?? from.bare.localpart ?? from.bare.domain

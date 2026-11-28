@@ -4,9 +4,9 @@ use waddle_xmpp::identity::{CanonicalBareJid, CanonicalDomain};
 
 use crate::auth::AuthError;
 
-/// The longest name [`username_to_localpart`] produces, leaving room for the
-/// numeric suffix provisioning appends to resolve a clash within the account
-/// profile's 64-byte limit.
+/// The longest name [`username_to_localpart`] produces, within the account
+/// profile's 64-byte limit. Provisioning never alters the name: a clash fails
+/// sign-in instead of appending a suffix.
 pub const ACCOUNT_SLUG_MAX_BYTES: usize = 60;
 
 /// Derive a name for a new account from a free-form name such as an OIDC

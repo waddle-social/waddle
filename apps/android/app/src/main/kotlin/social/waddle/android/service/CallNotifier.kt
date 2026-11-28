@@ -31,6 +31,8 @@ class CallNotifier(
     /** The account whose calls this notifier rings for; carried by every action. */
     private val accountKey: String,
     private val callState: StateFlow<CallState>,
+    /** How a caller is shown: display name, else localpart. */
+    private val nameOf: (bareJid: String) -> String = ::localpartOf,
 ) {
     private var ringingSid: String? = null
 
@@ -73,8 +75,9 @@ class CallNotifier(
         if (!granted) return
 
         val peerBare = bareJidOf(state.from)
+        val callerName = nameOf(peerBare)
         val caller = Person.Builder()
-            .setName(localpartOf(peerBare))
+            .setName(callerName)
             .setKey(peerBare)
             .setImportant(true)
             .build()
@@ -91,7 +94,7 @@ class CallNotifier(
         )
         val notification = NotificationCompat.Builder(context, NotificationChannels.INCOMING_CALLS)
             .setSmallIcon(R.drawable.ic_stat_waddle)
-            .setContentTitle(localpartOf(peerBare))
+            .setContentTitle(callerName)
             .setContentText(
                 context.getString(
                     if (state.media.video) R.string.call_incoming_video else R.string.call_incoming_audio,

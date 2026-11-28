@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { IDBFactory } from "fake-indexeddb";
 import { createStorageMock } from "./helpers/mock-browser-storage";
 import { useSessionAuth } from "../src/auth/session";
+import { normalizeHomeServer } from "../src/auth/home-server";
 import { consumeRedirectSession, readSessionSnapshot, replaceSession } from "../src/auth/redirect-session";
 
 const originalWindow = globalThis.window;
@@ -42,6 +43,13 @@ function deferred<T>() {
   return { promise, resolve };
 }
 
+/** Stands in for XEP-0156 discovery: a typed origin is its own server. */
+async function typedOrigin(input: string): Promise<string> {
+  const origin = normalizeHomeServer(input);
+  if (!origin) throw new Error("not an origin");
+  return origin;
+}
+
 function session(id: string) {
   return { session_id: id, username: "david", avatar_url: null, xmpp_localpart: "david", jid: "david@example", xmpp_websocket_url: "wss://example/xmpp", is_expired: false, expires_at: null };
 }
@@ -51,7 +59,7 @@ describe("home selection", () => {
     const a = deferred<Response>();
     const b = deferred<Response>();
     globalThis.fetch = ((input: string | URL | Request) => String(input).startsWith("https://a.example") ? a.promise : b.promise) as typeof fetch;
-    const auth = useSessionAuth("https://default.example");
+    const auth = useSessionAuth("https://default.example", typedOrigin);
     const first = auth.fetchProviders("https://a.example");
     const second = auth.fetchProviders("https://b.example");
     b.resolve(Response.json([{ id: "b" }]));
@@ -67,7 +75,7 @@ describe("home selection", () => {
 
   test("login targets the selected home and binds its redirect to a nonce", async () => {
     globalThis.fetch = (async () => Response.json([{ id: "oidc" }])) as typeof fetch;
-    const auth = useSessionAuth("https://default.example");
+    const auth = useSessionAuth("https://default.example", typedOrigin);
     await auth.fetchProviders("https://home.example/");
     await auth.login("https://other.example", "oidc");
     expect(currentUrl.origin).toBe("https://chat.example");
@@ -79,6 +87,44 @@ describe("home selection", () => {
     expect(next.origin).toBe("https://chat.example");
     expect(next.searchParams.get("waddle_auth_state")).toBeTruthy();
     expect(next.searchParams.has("waddle_server")).toBe(false);
+  });
+
+  test("a typed domain signs in to the server its host-meta names", async () => {
+    const providerRequests: string[] = [];
+    globalThis.fetch = ((input: string | URL | Request) => {
+      providerRequests.push(String(input));
+      return Promise.resolve(Response.json([{ id: "oidc" }]));
+    }) as typeof fetch;
+    const discovered: string[] = [];
+    const auth = useSessionAuth("https://default.example", async (input) => {
+      discovered.push(input);
+      return "https://waddle.rawkode.chat";
+    });
+    await auth.fetchProviders(" alice@rawkode.chat ");
+    expect(discovered).toEqual(["alice@rawkode.chat"]);
+    expect(providerRequests).toEqual(["https://waddle.rawkode.chat/api/auth/providers"]);
+    expect(auth.activeServerUrl.value).toBe("https://waddle.rawkode.chat");
+    await auth.login("someone@else.example", "oidc");
+    expect(currentUrl.origin).toBe("https://chat.example");
+    await auth.login("alice@rawkode.chat", "oidc");
+    expect(currentUrl.origin).toBe("https://waddle.rawkode.chat");
+    expect(currentUrl.pathname).toBe("/api/auth/start");
+  });
+
+  test("the configured server is used without a lookup and failed lookups surface", async () => {
+    globalThis.fetch = (async () => Response.json([{ id: "oidc" }])) as typeof fetch;
+    let lookups = 0;
+    const auth = useSessionAuth("https://default.example", async () => {
+      lookups += 1;
+      throw new Error("Only https:// servers are supported.");
+    });
+    await auth.fetchProviders("https://default.example/");
+    expect(lookups).toBe(0);
+    expect(auth.providers.value.map((provider) => provider.id)).toEqual(["oidc"]);
+    await auth.fetchProviders("http://plain.example");
+    expect(lookups).toBe(1);
+    expect(auth.providers.value).toEqual([]);
+    expect(auth.appError.value).toBe("Only https:// servers are supported.");
   });
 
   test("late logout cannot delete or send a newer home's credential to the old home", async () => {

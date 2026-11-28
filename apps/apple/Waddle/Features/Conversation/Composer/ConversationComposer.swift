@@ -112,7 +112,7 @@ struct ConversationComposer: View {
             showsFormatting: $showsFormatting,
             isFocused: $isFocused,
             placeholder: placeholder,
-            showsMention: conversation.isRoom,
+            showsMention: true,
             selectionFormats: ComposerSelectionFormatCommands(
                 suppression: suppression, formatRevision: formatRevision, roomLinks: model.references.roomLinks
             ) { action in
@@ -196,7 +196,8 @@ struct ConversationComposer: View {
             place: .init(conversation: conversation, inChannel: isChannel, account: session.account),
             occupants: Array((session.presence.occupants[conversation.jid] ?? [:]).values),
             extensions: session.extensionCommands, directory: suggestionDirectory.results,
-            navigation: suggestionNavigation, rooms: session.directory.channels
+            navigation: suggestionNavigation, rooms: session.directory.channels,
+            displayName: { session.names.displayName(of: $0) }
         )
     }
 

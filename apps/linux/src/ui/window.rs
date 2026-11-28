@@ -10,7 +10,9 @@ use adw::subclass::prelude::{
 };
 use gtk::{gio, glib};
 
-use crate::auth::device::{DeviceAuthClient, DeviceAuthorization, Provider, ServerUrl};
+use crate::auth::device::{
+    DeviceAuthClient, DeviceAuthError, DeviceAuthorization, Provider, ServerUrl,
+};
 use crate::auth::store::{CredentialStore, StoredAccount};
 use crate::composer::Suggestion;
 use crate::runtime;
@@ -258,26 +260,27 @@ impl WaddleWindow {
     #[template_callback]
     fn on_server_continue(&self) {
         let imp = self.imp();
-        let server = match ServerUrl::parse(&imp.server_entry.text()) {
-            Ok(server) => server,
-            Err(error) => return self.toast(&error.to_string()),
-        };
+        let input = imp.server_entry.text().to_string();
         let http = match http_client() {
             Ok(http) => http,
             Err(error) => return self.toast(&error.to_string()),
         };
-        let client = DeviceAuthClient::new(http, server);
         imp.server_continue.set_sensitive(false);
         let window = self.clone();
         glib::spawn_future_local(async move {
-            let lookup = client.clone();
-            let result = runtime::spawn(async move { lookup.providers().await }).await;
+            let result = runtime::spawn(async move {
+                let server = ServerUrl::discover(&http, &input).await?;
+                let client = DeviceAuthClient::new(http, server);
+                let providers = client.providers().await?;
+                Ok::<_, DeviceAuthError>((client, providers))
+            })
+            .await;
             window.imp().server_continue.set_sensitive(true);
             match result {
-                Ok(Ok(providers)) if providers.is_empty() => {
+                Ok(Ok((_, providers))) if providers.is_empty() => {
                     window.toast("This server offers no way to sign in.")
                 }
-                Ok(Ok(providers)) => window.show_providers(client, providers),
+                Ok(Ok((client, providers))) => window.show_providers(client, providers),
                 Ok(Err(error)) => window.toast(&error.to_string()),
                 Err(_) => window.toast("Sign-in stopped unexpectedly."),
             }

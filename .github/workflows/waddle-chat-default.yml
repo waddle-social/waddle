@@ -86,6 +86,7 @@ jobs:
       checks: write
       contents: read
       id-token: write
+      packages: write
     name: waddle-chat-default
     runs-on: namespace-profile-linux-x86
     environment: production

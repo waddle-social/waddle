@@ -259,6 +259,7 @@ private fun ReadyShell(
                     topology = graph.sessionManager.roomStore.topology.value,
                     joinedRooms = graph.sessionManager.roomStore.joinedRooms.value,
                     conversationJid = jid,
+                    names = graph.sessionManager.displayNames.value,
                 )
                 if (backStack.lastOrNull() != key) {
                     backStack.add(key)

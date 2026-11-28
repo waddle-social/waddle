@@ -8,6 +8,7 @@ import {
   type MarkupSpan,
   type MessageReference,
 } from "@/lib/rich-message";
+import type { RichRenderOptions } from "@/lib/rich-message/render";
 
 export type { MarkupSpan, MessageReference } from "@/lib/rich-message";
 export {
@@ -220,7 +221,13 @@ export interface TimelineMessage {
   wireIds?: string[];
   /** XEP-0308 correction target: original sender message id/origin-id. */
   correctionTargetId?: string;
+  /** Sender handle: the room nick or the 1:1 sender's localpart. Not a display label. */
   author: string;
+  /**
+   * XEP-0172 display name stamped on this message by the sender's server.
+   * Display only; label rows through `messageAuthorLabel`.
+   */
+  authorName?: string;
   /** Actual bare JID when known; otherwise the room occupant JID. */
   authorJid?: string;
   /** Full MUC occupant JID used for same-occupant protocol checks. */
@@ -478,9 +485,9 @@ export function renderStyledBody(
   body: string,
   markup?: readonly MarkupSpan[],
   references?: readonly MessageReference[],
-  roomHref?: (roomJid: string) => string | null,
+  options: RichRenderOptions = {},
 ): string {
-  return renderRichMessageHtml({ body, markup, references, roomHref });
+  return renderRichMessageHtml({ body, markup, references, ...options });
 }
 
 export function extensionSurfaceLabel(kind: ExtensionSurfaceKind): string {

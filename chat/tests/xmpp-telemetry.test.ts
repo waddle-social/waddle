@@ -773,6 +773,7 @@ describe("telemetry module no-op behaviour", () => {
       url: "https://chat.example/dm/:user",
       attributes: {
         referrer: "https://chat.example/api/files/:slot/:file?waddle_session_id=:redacted",
+        page_origin: "https://chat.example",
       },
     });
 
@@ -780,7 +781,7 @@ describe("telemetry module no-op behaviour", () => {
     expect(__sanitizeFaroTransportItemForTesting({ payload: {}, meta: {} } as never).meta.page).toEqual({
       id: "/r/:room/x/:plugin/:route",
       url: "https://chat.example/r/:room/x/:plugin/:route",
-      attributes: undefined,
+      attributes: { page_origin: "https://chat.example" },
     });
   });
 

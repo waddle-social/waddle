@@ -10,7 +10,9 @@ data class MentionInsertion(
 )
 
 /**
- * Composer-side mention bookkeeping: spans of accepted `@Nick` labels in
+ * Composer-side mention bookkeeping: spans of accepted `@Display Name`
+ * labels (the person's [MentionCandidate.display]; the reference URI stays
+ * their bare JID) in
  * char (UTF-16) coordinates of the draft text, kept in sync through
  * edits so the send can emit code-point XEP-0372 offsets over the final
  * body. The ViewModel stays wiring-only; all span math lives here.

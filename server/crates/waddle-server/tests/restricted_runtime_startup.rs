@@ -1653,7 +1653,7 @@ async fn exercise_roster(alice: &mut WsXmppClient) {
 /// vCard set and get, then private XML storage written twice and read back.
 async fn exercise_profile_storage(alice: &mut WsXmppClient) {
     let vcard = Element::builder("vCard", NS_VCARD)
-        .append(text_element("FN", NS_VCARD, "Alice Restricted"))
+        .append(text_element("NICKNAME", NS_VCARD, "Alice Restricted"))
         .build();
     iq_result(alice, iq_request(true, "vcard-set", None, vcard)).await;
     let stored = iq_result(

@@ -10,7 +10,7 @@ struct SignInServerRow: View {
 
     var body: some View {
         if isEditing {
-            SignInServerEditor(initial: server.absoluteString) {
+            SignInServerEditor {
                 withAnimation { isEditing = false }
             }
         } else {
@@ -49,17 +49,14 @@ struct SignInServerRow: View {
     }
 }
 
-/// Server URL field plus apply / cancel.
+/// Domain-or-address field plus apply / cancel. It starts empty: the
+/// person types their domain (`example.com`), their address
+/// (`you@example.com`) or a server URL, resolved through XEP-0156.
 private struct SignInServerEditor: View {
     @Environment(AppState.self) private var app
-    @State private var draft: String
+    @State private var draft = ""
     @State private var isApplying = false
     let close: () -> Void
-
-    init(initial: String, close: @escaping () -> Void) {
-        _draft = State(initialValue: initial)
-        self.close = close
-    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: Theme.Spacing.s) {
@@ -80,21 +77,20 @@ private struct SignInServerEditor: View {
     }
 
     private var field: some View {
-        TextField("waddle.example.com", text: $draft)
+        TextField("example.com or you@example.com", text: $draft)
             .huddleField()
             .autocorrectionDisabled()
             #if os(iOS)
-            .keyboardType(.URL)
-            .textContentType(.URL)
+            .keyboardType(.emailAddress)
             .textInputAutocapitalization(.never)
             #endif
             .submitLabel(.go)
             .onSubmit(apply)
-            .accessibilityLabel(Text("Server address"))
+            .accessibilityLabel(Text("Domain or address"))
     }
 
     private var isValid: Bool {
-        ServerSettings.normalized(from: draft) != nil
+        !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 
     private func apply() {

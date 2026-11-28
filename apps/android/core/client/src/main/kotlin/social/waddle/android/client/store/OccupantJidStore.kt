@@ -77,6 +77,9 @@ class OccupantJidStore {
 
     fun onPresence(presence: WaddlePresence) {
         val from = presence.from ?: return
+        // The room refused a join (RFC 6120 §8.3 error presence): it is not
+        // pending any more, so the next open or retry sends a join again.
+        if (presence.presenceType == ERROR) synchronized(ownNicks) { joinsSent -= normalizedBareJid(from) }
         val nick = resourcepart(from) ?: return
         val realJid = presence.mucJid?.let(::normalizedBareJid)?.takeIf { '@' in it }
         val room = normalizedBareJid(from)
@@ -125,7 +128,8 @@ class OccupantJidStore {
     }
 
     private companion object {
-        val NOT_AVAILABLE = setOf("unavailable", "error")
+        const val ERROR = "error"
+        val NOT_AVAILABLE = setOf("unavailable", ERROR)
 
         /** XEP-0045 status 110: this presence is about the recipient itself. */
         const val SELF_PRESENCE: UShort = 110u

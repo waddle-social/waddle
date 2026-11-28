@@ -27,8 +27,9 @@ import {
 } from "@/lib/scroll-direction";
 import { extractDroppedFiles } from "@/lib/xmpp/file-upload";
 import type { ChannelSummary, SpaceSummary } from "@/lib/chat-types";
-import { authorAvatarJid, isBotJid, roomOccupantAvatarJid, typingAuthorAvatarJid } from "@/lib/avatars/author-jid";
-import { barePeerJid } from "@/lib/xmpp/jid";
+import { authorAvatarJid, isBotJid, occupantJidDirectory, roomOccupantAvatarJid, typingAuthorAvatarJid } from "@/lib/avatars/author-jid";
+import { dmPeerLabel, personLabel, replyAuthorAddress } from "@/lib/display-names";
+import { bareJidKey, barePeerJid } from "@/lib/xmpp/jid";
 import type { ExtensionAnnotationAction, TimelineMessage, MarkupSpan, MessageReference } from "@/lib/chat-ui";
 import type { CallMedia } from "@/lib/calls/types";
 import type { MentionCandidate } from "@/lib/mentions";
@@ -192,19 +193,24 @@ const orderedFeedMessages = computed(() =>
 // glance. The members panel still shows the full roster.
 // Every person's one presence, which the avatars' dots also read.
 const livePresence = useStore($livePresence);
+const dmPeerTitle = computed(() => props.dmPeer ? dmPeerLabel(props.dmPeer) : "");
 const channelHeaderMembers = computed<ChannelHeaderMember[]>(() => {
   if (!props.channel) return [];
   const presence = props.roomPresence;
   if (!presence) return [];
-  const me = props.currentUser;
+  // Ourselves by real JID (our actual occupant nick may differ from the username).
+  const me = props.currentUserJid ? bareJidKey(props.currentUserJid) : null;
+  const ownNick = props.roomJid ? occupantJidDirectory.ownNick(props.roomJid) : null;
   const members: ChannelHeaderMember[] = [];
   for (const [nick, p] of Object.entries(presence)) {
-    if (me && nick === me) continue;
     const jid = props.authorJidByNick?.[nick];
-    const bot = isBotJid(jid);
     const avatarJid = roomOccupantAvatarJid(props.roomJid, nick);
+    const realJid = avatarJid ?? jid ?? null;
+    if (realJid ? !!me && bareJidKey(realJid) === me : nick === ownNick) continue;
+    const bot = isBotJid(jid);
     members.push({
       nick,
+      name: personLabel(realJid, nick),
       // A bot takes no DM: without a jid the avatar opens the room details instead.
       jid: bot ? undefined : jid,
       avatarJid,
@@ -243,7 +249,9 @@ function closeExtensionLauncher() {
 }
 
 function beginReply(message: TimelineMessage) {
-  const author = message.author;
+  // The sender's address, so the chip and the optimistic row label it by
+  // display name; the wire reply target comes from the parent row itself.
+  const author = replyAuthorAddress(message);
   replyingTo.value = {
     id: message.id,
     author,
@@ -883,7 +891,7 @@ const cls = {
       :channel-id="channel?.id ?? null"
       :channel-name="channel?.name ?? null"
       :dm-peer-jid="dmPeer?.peerJid ?? null"
-      :dm-peer-name="dmPeer?.peerUsername ?? null"
+      :dm-peer-name="dmPeer ? dmPeerTitle : null"
       :self-full-jid="selfFullJid ?? null"
       @join-channel-call="(channelId, roomJid, media) => emit('joinChannelCall', channelId, roomJid, media)"
       @leave-channel-call="(roomJid) => emit('leaveChannelCall', roomJid)"
@@ -971,8 +979,8 @@ const cls = {
       :ref="setComposerRef"
       v-model:draft="draft"
       v-model:forum-title="forumTitle"
-      :channel-name="dmPeer ? dmPeer.peerUsername : (channel?.name ?? 'conversation')"
-      :placeholder="dmPeer ? `Message ${dmPeer.peerUsername}` : channel && sidebarMode === 'dms' ? `Message ${channel.name}` : undefined"
+      :channel-name="dmPeer ? dmPeerTitle : (channel?.name ?? 'conversation')"
+      :placeholder="dmPeer ? `Message ${dmPeerTitle}` : channel && sidebarMode === 'dms' ? `Message ${channel.name}` : undefined"
       :is-forum-channel="isForumChannel"
       :is-sending="isSending"
       :disabled="!canShowComposer"
@@ -1061,7 +1069,7 @@ const cls = {
         v-else-if="feedMessages.length === 0"
         variant="quiet"
         :is-forum-channel="isForumChannel"
-        :dm-peer-username="dmPeer?.peerUsername ?? null"
+        :dm-peer-username="dmPeer ? dmPeerTitle : null"
         :channel-name="channel?.name ?? null"
       />
 
@@ -1165,8 +1173,8 @@ const cls = {
       :ref="setComposerRef"
       v-model:draft="draft"
       v-model:forum-title="forumTitle"
-      :channel-name="dmPeer ? dmPeer.peerUsername : (channel?.name ?? 'conversation')"
-      :placeholder="dmPeer ? `Message ${dmPeer.peerUsername}` : channel && sidebarMode === 'dms' ? `Message ${channel.name}` : undefined"
+      :channel-name="dmPeer ? dmPeerTitle : (channel?.name ?? 'conversation')"
+      :placeholder="dmPeer ? `Message ${dmPeerTitle}` : channel && sidebarMode === 'dms' ? `Message ${channel.name}` : undefined"
       :is-forum-channel="isForumChannel"
       :is-sending="isSending"
       :disabled="!canShowComposer"
@@ -1202,7 +1210,7 @@ const cls = {
     />
     <UserProfileDrawer
       v-model:open="profileDrawerOpen"
-      :username="popoverAuthor?.username ?? ''"
+      :username="popoverAuthor ? personLabel(popoverAuthor.avatarJid, popoverAuthor.username) : ''"
       :jid="popoverAuthor?.jid ?? ''"
       :avatar-jid="popoverAuthor?.avatarJid ?? null"
       :presence="popoverAuthor ? roomPresence[popoverAuthor.username] : undefined"
@@ -1221,7 +1229,7 @@ const cls = {
       v-if="callRoomJid || dmPeer?.peerJid"
       :room-jid="callRoomJid ?? undefined"
       :dm-peer-jid="dmPeer?.peerJid"
-      :dm-peer-name="dmPeer?.peerUsername"
+      :dm-peer-name="dmPeer ? dmPeerTitle : undefined"
       :xmpp-client="xmppClient"
       :space-id="waddle?.id"
       :channel-id="channel?.id"
@@ -1235,7 +1243,7 @@ const cls = {
       v-if="callRoomJid || dmPeer?.peerJid"
       :room-jid="callRoomJid ?? undefined"
       :dm-peer-jid="dmPeer?.peerJid"
-      :dm-peer-name="dmPeer?.peerUsername"
+      :dm-peer-name="dmPeer ? dmPeerTitle : undefined"
       :call-thread-id="activeCallThreadId"
       :call-chat-messages="callChatMessages"
       :avatar-jid-for="avatarJidFor"

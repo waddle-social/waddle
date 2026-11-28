@@ -21,6 +21,7 @@ import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
+import social.waddle.android.client.DisplayNames
 import social.waddle.android.client.LINK_PREVIEW_LOOKUP_TIMEOUT_MS
 import social.waddle.android.client.MentionCandidate
 import social.waddle.android.client.MentionRef
@@ -71,8 +72,9 @@ open class ConversationViewModel(
     mentionCandidates: Flow<List<MentionCandidate>> = flowOf(emptyList()),
     /**
      * XEP-0055 directory search behind the `@` popover, so people with no
-     * MUC presence can be mentioned. Rooms only; `null` (DMs) disables it.
-     * A `null` answer (offline/failed) falls back to the occupants.
+     * MUC presence (rooms) or anyone besides the peer (DMs) can be
+     * mentioned; `null` disables it. A `null` answer (offline/failed)
+     * falls back to [mentionCandidates].
      */
     private val mentionDirectorySearch: (suspend (String) -> List<WaddleUserSearchEntry>?)? = null,
     /**
@@ -122,9 +124,14 @@ open class ConversationViewModel(
      * derivation walks every loaded row on each change.
      */
     feedDispatcher: CoroutineDispatcher = Dispatchers.Default,
+    /**
+     * The session's display names (#2917): thread and reply labels, and
+     * directory popover rows. Rows on screen read them from composition.
+     */
+    private val displayNames: StateFlow<DisplayNames> = MutableStateFlow(DisplayNames.EMPTY),
 ) : ViewModel() {
     private val tracker = PendingSendTracker()
-    private val composer = ComposerController(conversationJid, isGroupchat, threadId)
+    private val composer = ComposerController(conversationJid, isGroupchat, threadId) { displayNames.value }
     private val history = MutableStateFlow(HistoryState())
 
     @Volatile
@@ -204,9 +211,11 @@ open class ConversationViewModel(
             timeline,
             tracker.pending,
             history,
-            combine(pinnedIds, canModerate, timelineDirection, ::Triple),
-        ) { items, unconfirmed, load, (pins, moderate, direction) ->
-            val newestFirst = direction == TimelineDirection.SOCIAL
+            combine(pinnedIds, canModerate, timelineDirection, displayNames, ::FeedChrome),
+        ) { items, unconfirmed, load, chrome ->
+            val pins = chrome.pins
+            val names = chrome.names
+            val newestFirst = chrome.direction == TimelineDirection.SOCIAL
             ConversationUiState(
                 entries = feedEntriesOf(
                     items = items,
@@ -219,6 +228,7 @@ open class ConversationViewModel(
                         unreadAnchor = unreadAnchor,
                         newestHistoryLoaded = load.newestLoaded,
                         newestFirst = newestFirst,
+                        names = names,
                     ),
                 ),
                 newestFirst = newestFirst,
@@ -227,9 +237,9 @@ open class ConversationViewModel(
                 awaitingFirstPage = !load.settled,
                 pinnedIds = pins,
                 canPin = io.canPin,
-                canModerate = moderate,
+                canModerate = chrome.moderate,
                 threads = if (threadId == null) {
-                    threadSummariesOf(items) { authorNameOf(it, isGroupchat) }
+                    threadSummariesOf(items) { authorNameOf(it, names, isGroupchat) }
                 } else {
                     emptyList()
                 },
@@ -316,7 +326,7 @@ open class ConversationViewModel(
         } catch (_: Exception) {
             null
         } ?: return
-        val hits = directoryMentionCandidatesOf(entries, selfBareJid)
+        val hits = directoryMentionCandidatesOf(entries, selfBareJid, displayNames.value)
         _mentionDirectoryHits.update { it + (query to hits) }
     }
 
@@ -662,6 +672,14 @@ open class ConversationViewModel(
         history.value = HistoryState()
         loadOlder()
     }
+
+    /** The feed's non-row inputs, combined as one flow. */
+    private data class FeedChrome(
+        val pins: Set<String>,
+        val moderate: Boolean,
+        val direction: TimelineDirection,
+        val names: DisplayNames,
+    )
 
     private data class HistoryState(
         val inFlight: Boolean = false,

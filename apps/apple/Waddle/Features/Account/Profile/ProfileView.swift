@@ -1,7 +1,8 @@
 import SwiftUI
 import WaddleKit
 
-/// The signed-in user's profile: avatar, details in place, status, what they share
+/// The signed-in user's profile: avatar and name (from the sign-in
+/// provider, shown only), details in place, status, what they share
 /// (mood, activity, tune), settings and sign out. In the "You" tab a
 /// community owner also finds the admin console here.
 ///
@@ -19,7 +20,7 @@ struct ProfileView: View {
         Form {
             Section {
                 ProfileHeader()
-                ProfileAvatarControls()
+                ProfileIdentitySourceNote()
             }
             ProfileAboutSection()
             ProfileStatusSection()
@@ -57,6 +58,18 @@ struct ProfileView: View {
     /// Only the sheet presentation needs a way out; the phone tab does not.
     private var showsDoneButton: Bool {
         isPresented && navigation.sheet == SheetRoute.profile
+    }
+}
+
+/// Where the avatar and name come from. The sign-in provider owns them, so
+/// Waddle shows them but has no way to change them.
+private struct ProfileIdentitySourceNote: View {
+    var body: some View {
+        Text("Name and picture come from your sign-in provider")
+            .huddleText(Theme.Typography.caption)
+            .foregroundStyle(Theme.Colors.fgMuted)
+            .multilineTextAlignment(.center)
+            .frame(maxWidth: .infinity)
     }
 }
 

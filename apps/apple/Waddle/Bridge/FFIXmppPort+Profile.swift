@@ -15,19 +15,6 @@ extension FFIXmppPort {
         }
     }
 
-    func publishAvatar(_ image: AvatarImage) async throws -> String {
-        guard let width = UInt32(exactly: image.width), let height = UInt32(exactly: image.height) else {
-            throw PortError.invalidRequest
-        }
-        return try await mappingPortErrors {
-            try await client.publishAvatar(data: image.data, mimeType: image.mediaType, width: width, height: height)
-        }
-    }
-
-    func removeAvatar() async throws {
-        try await mappingPortErrors { try await client.disableAvatar() }
-    }
-
     func fetchSharedStatus(of jid: BareJID) async throws -> SharedStatus {
         FFIInbound.sharedStatus(try await mappingPortErrors { try await client.fetchUserPepProfile(jid: jid.description) })
     }

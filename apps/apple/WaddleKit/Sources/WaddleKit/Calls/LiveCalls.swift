@@ -88,7 +88,7 @@ public struct LiveCall: Identifiable, Equatable, Sendable {
     /// "You, Ada and 2 more": who is there, in words, for whoever cannot see
     /// the faces. Our own other device in the call is "You", as on the room's banner.
     public func preview(naming limit: Int = 2) -> String {
-        let names = people.map { $0.isSelf ? "You" : $0.nick }
+        let names = people.map { $0.isSelf ? "You" : $0.name }
         guard names.count > limit else { return names.formatted(.list(type: .and)) }
         return "\(names.prefix(limit).joined(separator: ", ")) and \(names.count - limit) more"
     }

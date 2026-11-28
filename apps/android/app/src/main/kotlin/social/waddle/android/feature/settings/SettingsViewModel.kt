@@ -8,10 +8,12 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import social.waddle.android.AppGraph
 import social.waddle.android.client.ConnectionState
+import social.waddle.android.client.DisplayNames
 import social.waddle.android.client.XmppSessionManager
 import social.waddle.android.client.auth.WaddleSessionInfo
 import social.waddle.android.client.normalizedBareJid
@@ -25,6 +27,8 @@ import social.waddle.client.ffi.WaddleAvatar
 
 data class SettingsUiState(
     val username: String? = null,
+    /** The account's display name, once learned (#2917); shown before [username]. */
+    val displayName: String? = null,
     val jid: String? = null,
     val avatarUrl: String? = null,
     val theme: ThemeMode = ThemeMode.SYSTEM,
@@ -148,15 +152,16 @@ class SettingsViewModel(
     }
 
     val uiState: StateFlow<SettingsUiState> = combine(
-        currentSession,
+        combine(currentSession, sessionManager?.displayNames ?: flowOf(DisplayNames.EMPTY), ::Pair),
         combine(userPrefs.theme, userPrefs.wallpaperColors, userPrefs.timelineDirection, ::Triple),
         userPrefs.notificationsEnabled,
         userPrefs.messageSoundsEnabled,
         userPrefs.readReceiptsEnabled,
-    ) { session, appearance, notificationsEnabled, messageSoundsEnabled, readReceiptsEnabled ->
+    ) { (session, names), appearance, notificationsEnabled, messageSoundsEnabled, readReceiptsEnabled ->
         val (theme, wallpaperColors, timelineDirection) = appearance
         SettingsUiState(
             username = session?.username,
+            displayName = names.nameOf(session?.jid),
             jid = session?.jid,
             avatarUrl = session?.avatarUrl,
             theme = theme,
@@ -166,12 +171,13 @@ class SettingsViewModel(
             readReceiptsEnabled = readReceiptsEnabled,
             wallpaperColors = wallpaperColors,
         )
-    }.stateIn(viewModelScope, SharingStarted.Eagerly, accountSeed())
+    }.stateIn(viewModelScope, SharingStarted.Eagerly, accountSeed(sessionManager?.displayNames?.value))
 
-    private fun accountSeed(): SettingsUiState {
+    private fun accountSeed(names: DisplayNames?): SettingsUiState {
         val session = currentSession.value
         return SettingsUiState(
             username = session?.username,
+            displayName = names?.nameOf(session?.jid),
             jid = session?.jid,
             avatarUrl = session?.avatarUrl,
         )

@@ -35,6 +35,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 import social.waddle.android.avatar.LocalPeerAvatars
 import social.waddle.android.client.prefs.ThemeMode
+import social.waddle.android.jid.LocalDisplayNames
 import social.waddle.android.theme.WaddleTheme
 import social.waddle.android.ui.huddle.LocalReducedMotion
 import social.waddle.android.ui.huddle.reducedMotionOf
@@ -106,10 +107,12 @@ class MainActivity : ComponentActivity() {
                 // account's own view-model store, so no screen state, draft or
                 // scroll position carries across accounts.
                 key(runtime.key) {
+                    val displayNames by runtime.sessionManager.displayNames.collectAsStateWithLifecycle()
                     CompositionLocalProvider(
                         LocalAppGraph provides graph,
                         LocalViewModelStoreOwner provides runtime.viewModelStoreOwner,
                         LocalPeerAvatars provides runtime.sessionManager.peerAvatars,
+                        LocalDisplayNames provides displayNames,
                         LocalReducedMotion provides rememberSystemReducedMotion(),
                     ) {
                         AppShell(

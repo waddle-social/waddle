@@ -13,6 +13,7 @@
 use jid::BareJid;
 
 use super::types::{MarkupSpanData, ReferenceData, SendMessageOptions};
+use crate::display_names::DisplayNameDirectory;
 
 /// XEP-0372 `type` attribute value for a mention reference.
 pub const REFERENCE_TYPE_MENTION: &str = "mention";
@@ -83,15 +84,32 @@ enum Target {
 /// Markup span types whose text is literal and never carries mentions.
 const LITERAL_SPAN_TYPES: [&str; 2] = ["code", "code_block"];
 
-/// One mentionable entity: the label a sender types after `@` and the
-/// account it resolves to.
+/// One mentionable entity: the labels a sender may type after `@` and the
+/// account they resolve to.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MentionTarget {
-    /// Display label as typed after `@` (a room nick or username). Human
-    /// text, matched case-insensitively; never sent on the wire.
+    /// Label as typed after `@` (a room nick or username). Human text,
+    /// matched case-insensitively; never sent on the wire.
     pub label: String,
     /// Real bare JID the mention addresses (`xmpp:<jid>` on the wire).
     pub jid: BareJid,
+    /// The account's display name, which a sender may also type after `@`
+    /// (`@Alice Liddell`; it may contain spaces). `None` matches on
+    /// [`Self::label`] only; [`MentionDirectory::fill_display_names`] fills
+    /// it from the names the client has learned.
+    pub display_name: Option<String>,
+}
+
+impl MentionTarget {
+    /// A target typed as `label` only.
+    #[must_use]
+    pub fn new(label: impl Into<String>, jid: BareJid) -> Self {
+        Self {
+            label: label.into(),
+            jid,
+            display_name: None,
+        }
+    }
 }
 
 /// The sender-side directory used to resolve typed `@label` tokens.
@@ -103,6 +121,18 @@ pub struct MentionDirectory {
     /// Resolve `@everyone` / `@here` to broadcast mention URIs. Room
     /// conversations set this; one-to-one chats do not.
     pub broadcasts: bool,
+}
+
+impl MentionDirectory {
+    /// Give every target without a display name the one `names` knows for
+    /// its JID, so `@Display Name` resolves as well as `@label`.
+    pub fn fill_display_names(&mut self, names: &DisplayNameDirectory) {
+        for target in &mut self.targets {
+            if target.display_name.is_none() {
+                target.display_name = names.display_name(&target.jid);
+            }
+        }
+    }
 }
 
 struct Candidate {
@@ -176,16 +206,22 @@ fn candidates_of(directory: &MentionDirectory) -> Vec<Candidate> {
         None => by_label.push((label, Some(target))),
     };
     for target in &directory.targets {
-        let label = canonical_label(&target.label);
-        // Member labels never shadow broadcasts (web composer parity).
-        if label.is_empty()
-            || BroadcastMention::ALL
-                .iter()
-                .any(|kind| kind.label() == label)
-        {
-            continue;
+        let uri = format!("xmpp:{}", target.jid);
+        // A label and a display name are both ways to type the same
+        // account; one shared with another account is ambiguous either way.
+        let labels = std::iter::once(target.label.as_str()).chain(target.display_name.as_deref());
+        for label in labels {
+            let label = canonical_label(label);
+            // Member labels never shadow broadcasts (web composer parity).
+            if label.is_empty()
+                || BroadcastMention::ALL
+                    .iter()
+                    .any(|kind| kind.label() == label)
+            {
+                continue;
+            }
+            insert(label, Target::Member(uri.clone()));
         }
-        insert(label, Target::Member(format!("xmpp:{}", target.jid)));
     }
     if directory.broadcasts {
         for kind in BroadcastMention::ALL {
@@ -298,10 +334,7 @@ mod tests {
         MentionDirectory {
             targets: targets
                 .iter()
-                .map(|(label, bare)| MentionTarget {
-                    label: (*label).to_string(),
-                    jid: jid(bare),
-                })
+                .map(|(label, bare)| MentionTarget::new(*label, jid(bare)))
                 .collect(),
             broadcasts: true,
         }
@@ -483,5 +516,78 @@ mod tests {
     fn empty_directory_resolves_nothing() {
         let directory = MentionDirectory::default();
         assert!(spans("@everyone @bob", &directory, &SendMessageOptions::default()).is_empty());
+    }
+
+    fn named(targets: &[(&str, &str, &str)]) -> MentionDirectory {
+        MentionDirectory {
+            targets: targets
+                .iter()
+                .map(|(label, bare, name)| MentionTarget {
+                    display_name: Some((*name).to_string()),
+                    ..MentionTarget::new(*label, jid(bare))
+                })
+                .collect(),
+            broadcasts: true,
+        }
+    }
+
+    #[test]
+    fn resolves_a_typed_display_name_with_spaces() {
+        let directory = named(&[("alice", "alice@example.com", "Alice Liddell")]);
+        assert_eq!(
+            spans(
+                "hi @alice liddell, and @alice",
+                &directory,
+                &SendMessageOptions::default()
+            ),
+            vec![
+                (3, 17, "xmpp:alice@example.com".to_string()),
+                (23, 29, "xmpp:alice@example.com".to_string()),
+            ]
+        );
+    }
+
+    #[test]
+    fn ambiguous_display_names_resolve_to_nothing() {
+        let directory = named(&[
+            ("sam1", "sam@one.example", "Sam Lee"),
+            ("sam2", "sam@two.example", "Sam Lee"),
+        ]);
+        let options = SendMessageOptions::default();
+        assert!(spans("@Sam Lee", &directory, &options).is_empty());
+        // Each account's own label still resolves.
+        assert_eq!(
+            spans("@sam1 @sam2", &directory, &options),
+            vec![
+                (0, 5, "xmpp:sam@one.example".to_string()),
+                (6, 11, "xmpp:sam@two.example".to_string()),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_display_name_shared_with_another_label_is_ambiguous() {
+        let directory = named(&[
+            ("bob", "bob@example.com", "Robert"),
+            ("robert", "robert@example.com", "Robert Two"),
+        ]);
+        assert!(spans("@Robert", &directory, &SendMessageOptions::default()).is_empty());
+    }
+
+    #[test]
+    fn fills_display_names_from_the_learned_directory() {
+        let names = DisplayNameDirectory::new();
+        names.record(&jid("alice@example.com"), "Alice Liddell");
+        let mut directory = room(&[("alice", "alice@example.com"), ("bob", "bob@example.com")]);
+        directory.fill_display_names(&names);
+        assert_eq!(
+            directory.targets[0].display_name.as_deref(),
+            Some("Alice Liddell")
+        );
+        assert_eq!(directory.targets[1].display_name, None);
+        assert_eq!(
+            spans("@Alice Liddell", &directory, &SendMessageOptions::default()),
+            vec![(0, 14, "xmpp:alice@example.com".to_string())]
+        );
     }
 }

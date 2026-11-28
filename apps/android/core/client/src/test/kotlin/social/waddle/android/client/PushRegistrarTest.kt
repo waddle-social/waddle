@@ -90,6 +90,36 @@ class PushRegistrarTest {
     }
 
     @Test
+    fun `the push service is the one the account's domain lists`() = runTest {
+        val listed = "notify.waddle.test"
+        val harness = signedIn { client ->
+            client.accountServicesResult = client.accountServicesResult?.copy(push = listed)
+        }
+        harness.manager.recordPushEndpoint(INSTANCE, ENDPOINT)
+        connect(harness)
+
+        val push = harness.client.push
+        assertEquals(listOf(listed), push.vapidLookups)
+        assertEquals(listOf(listed), push.registers.map { it.serviceJid })
+        harness.manager.logout()
+    }
+
+    @Test
+    fun `a deployment that lists no push service registers nothing`() = runTest {
+        val harness = signedIn { client ->
+            client.accountServicesResult = client.accountServicesResult?.copy(push = null)
+        }
+        harness.manager.recordPushEndpoint(INSTANCE, ENDPOINT)
+        connect(harness)
+
+        val push = harness.client.push
+        assertTrue(push.vapidLookups.isEmpty())
+        assertTrue(push.registers.isEmpty())
+        assertTrue(harness.state()!!.unsupported)
+        harness.manager.logout()
+    }
+
+    @Test
     fun `a known endpoint is only re-enabled on the next stream`() = runTest {
         val harness = signedIn()
         harness.manager.recordPushEndpoint(INSTANCE, ENDPOINT)

@@ -80,12 +80,15 @@ class LoginViewModel(
     /** One-shot verification URLs the screen opens in a Custom Tab. */
     val openVerificationUrl: Flow<String> = openUrl.receiveAsFlow()
 
-    private val _server = MutableStateFlow(serverStateOf(servers.current.value))
+    private val _server = MutableStateFlow(serverState())
     val server: StateFlow<ServerUiState> = _server.asStateFlow()
 
     private var cachedProviders: List<AuthProvider> = emptyList()
     private var flowJob: Job? = null
     private var serverJob: Job? = null
+
+    /** The default domain has been resolved to a server this session. */
+    private var defaultResolved = false
 
     init {
         loadProviders()
@@ -95,6 +98,16 @@ class LoginViewModel(
         flowJob?.cancel()
         flowJob = viewModelScope.launch {
             _uiState.value = LoginUiState.LoadingProviders
+            if (!servers.isCustom && !defaultResolved) {
+                val origin = servers.resolve(servers.defaultDomain).getOrElse { failure ->
+                    fail(LoginFailureReason.PROVIDERS_UNAVAILABLE, failure)
+                    return@launch
+                }
+                if (!applySelection(origin, isDefault = true)) {
+                    fail(LoginFailureReason.PROVIDERS_UNAVAILABLE, null)
+                    return@launch
+                }
+            }
             gateway.providers().fold(
                 onSuccess = { providers ->
                     cachedProviders = providers
@@ -121,23 +134,22 @@ class LoginViewModel(
         _server.update { it.copy(editing = false, checking = false, error = null) }
     }
 
-    /** Back to the build's default server. */
-    fun useDefaultServer() {
-        serverJob?.cancel()
-        serverJob = viewModelScope.launch { applyServer(servers.default) }
-    }
+    /** Back to the build's default domain, resolved again. */
+    fun useDefaultServer() = changeServer(servers.defaultDomain, isDefault = true)
 
     /**
-     * Validate [input] (and follow host-meta delegation) before it is
-     * persisted: a server that does not answer as Waddle never replaces
-     * the working one.
+     * Resolve a typed domain, address or URL (following host-meta
+     * delegation) before it is persisted: a server that does not answer
+     * as Waddle never replaces the working one.
      */
-    fun submitServer(input: String) {
+    fun submitServer(input: String) = changeServer(input, isDefault = false)
+
+    private fun changeServer(input: String, isDefault: Boolean) {
         serverJob?.cancel()
         serverJob = viewModelScope.launch {
             _server.update { it.copy(checking = true, error = null) }
             servers.resolve(input).fold(
-                onSuccess = { origin -> applyServer(origin) },
+                onSuccess = { origin -> applyServer(origin, isDefault) },
                 onFailure = { failure ->
                     val error = (failure as? ServerDiscoveryException)?.error
                         ?: ServerDiscoveryError.UNREACHABLE
@@ -147,23 +159,35 @@ class LoginViewModel(
         }
     }
 
-    private suspend fun applyServer(origin: String) {
+    private suspend fun applyServer(origin: String, isDefault: Boolean) {
         val changed = origin != servers.current.value
-        try {
-            servers.select(origin)
-        } catch (cancellation: CancellationException) {
-            throw cancellation
-        } catch (_: Exception) {
+        if (!applySelection(origin, isDefault)) {
             // DataStore write failure: keep the working server, let them retry.
             _server.update { it.copy(checking = false, error = ServerDiscoveryError.UNREACHABLE) }
             return
         }
-        _server.value = serverStateOf(origin)
         if (changed) loadProviders()
     }
 
-    private fun serverStateOf(origin: String) =
-        ServerUiState(label = ServerOrigin.display(origin), isCustom = origin != servers.default)
+    /** Persist [origin]; false when the preference write failed. */
+    private suspend fun applySelection(origin: String, isDefault: Boolean): Boolean {
+        try {
+            if (isDefault) servers.selectDefault(origin) else servers.select(origin)
+        } catch (cancellation: CancellationException) {
+            throw cancellation
+        } catch (_: Exception) {
+            return false
+        }
+        if (isDefault) defaultResolved = true
+        _server.value = serverState()
+        return true
+    }
+
+    /** The default shows as its domain; another server as its host. */
+    private fun serverState() = ServerUiState(
+        label = if (servers.isCustom) ServerOrigin.display(servers.current.value) else servers.defaultDomain,
+        isCustom = servers.isCustom,
+    )
 
     /** Abort a running device flow and return to the provider list. */
     fun cancel() {
@@ -254,7 +278,7 @@ class LoginViewModel(
         fun factory(graph: AppGraph): ViewModelProvider.Factory = viewModelFactoryOf {
             LoginViewModel(
                 gateway = graph.loginGateway(),
-                servers = SelectionLoginServerGateway(graph.serverSelection, graph.serverDiscovery),
+                servers = SelectionLoginServerGateway(graph.serverSelection, graph.discoverServer),
                 signIn = graph::signIn,
             )
         }

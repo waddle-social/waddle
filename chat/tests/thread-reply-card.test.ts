@@ -135,10 +135,10 @@ import MessageCard from "@/components/chat/MessageCard.vue";
 import type { TimelineMessage } from "@/lib/chat-ui";
 defineProps<{ post: TimelineMessage; lastReplyAt: string }>();
 const participants = [
-  { key: "jid:guzzle@example.com", nick: "guzzle", jid: "guzzle@example.com", presence: "online" },
-  { key: "jid:alice@example.com", nick: "alice", jid: "alice@example.com", presence: "offline" },
-  { key: "jid:bob@example.com", nick: "bob", jid: "bob@example.com", presence: "offline" },
-  { key: "jid:carol@example.com", nick: "carol", jid: "carol@example.com", presence: "offline" },
+  { key: "jid:guzzle@example.com", nick: "guzzle", name: "guzzle", jid: "guzzle@example.com", presence: "online" },
+  { key: "jid:alice@example.com", nick: "alice", name: "alice", jid: "alice@example.com", presence: "offline" },
+  { key: "jid:bob@example.com", nick: "bob", name: "bob", jid: "bob@example.com", presence: "offline" },
+  { key: "jid:carol@example.com", nick: "carol", name: "carol", jid: "carol@example.com", presence: "offline" },
 ];
 </script>
 <template>

@@ -6,6 +6,7 @@ import MessageBody from "@/components/chat/MessageBody.vue";
 import MessageComposer from "@/components/chat/MessageComposer.vue";
 import type { MarkupSpan, MessageReference, TimelineMessage } from "@/lib/chat-ui";
 import type { MentionCandidate } from "@/lib/mentions";
+import { messageAuthorLabel } from "@/lib/display-names";
 import type {
   ComposerLinkPreviewLookup,
   ComposerLinkPreviewSendPayload,
@@ -116,13 +117,13 @@ const bodyClass = css({ minWidth: 0, fontSize: "14px", lineHeight: "1.45" });
         :data-message-id="m.id"
       >
         <UserAvatar
-          :name="m.author"
+          :name="messageAuthorLabel(m, avatarJidFor(m))"
           :jid="avatarJidFor(m)"
           size="sm"
           :in-call="false"
         />
         <div :class="metaClass">
-          <span :class="authorClass">{{ m.author }}</span>
+          <span :class="authorClass">{{ messageAuthorLabel(m, avatarJidFor(m)) }}</span>
           <time
             :datetime="m.createdAt"
             :class="timeClass"

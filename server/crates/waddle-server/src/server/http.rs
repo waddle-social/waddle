@@ -32,8 +32,8 @@ use crate::notification_outbox::NotificationOutboxStore;
 use crate::notification_settings_projection::NotificationSettingsProjectionStore;
 use crate::pending_delivery::DatabasePendingDeliveryStorage;
 use crate::pep_feed_bridge::PepFeedBridge;
-use crate::profile::AvatarLockMap;
 use crate::profile::FetchPolicy;
+use crate::profile::ProfileLockMap;
 use crate::profile::ProfilePublishDeps;
 use crate::pubsub::DatabasePubSubStorage;
 use crate::push_registrations::DatabasePushRegistrationStore;
@@ -1852,6 +1852,7 @@ async fn create_websocket_state(
         sasl2_test_capability: false,
         room_listings: Default::default(),
         muji_session_rooms: Default::default(),
+        co_hosted_rooms: Default::default(),
         local_space_publications: Arc::new(tokio::sync::Semaphore::new(8)),
         deps: WebSocketDeps {
             app_state: state.clone(),
@@ -1903,7 +1904,7 @@ async fn create_websocket_state(
                 link_preview_resolves:
                     crate::server::routes::websocket::default_link_preview_resolve_permits(),
                 caps_resolver,
-                avatar_source_locks: Arc::new(AvatarLockMap::new()),
+                profile_locks: Arc::new(ProfileLockMap::new()),
                 profile_publish_tracker: tokio_util::task::TaskTracker::new(),
                 pep_feed_bridge: Arc::new(PepFeedBridge::new()),
                 call_threads: Arc::new(dashmap::DashMap::new()),
@@ -1934,6 +1935,9 @@ async fn create_websocket_state(
             shutdown: shutdown_handle,
         },
     });
+    // The accounts of tenants this process hosts that federate with each
+    // other reach each other's rooms through the state's room host.
+    crate::server::routes::websocket::co_hosted_rooms::CoHostedRooms::attach(&websocket_state);
     // Admin commands notify the subscribers of what they take out of a
     // node through the state that serves those subscribers.
     websocket_state
@@ -2284,7 +2288,7 @@ fn install_profile_publish_hook(
     websocket_state: Arc<routes::websocket::WebSocketState>,
 ) {
     use crate::profile::{
-        ensure_pep_profile_published, FetchPolicy, ProfilePublishDeps, ProfileSource,
+        ensure_pep_profile_published, FetchPolicy, NameIntent, ProfilePublishDeps, ProfileSource,
     };
 
     let db_actor = websocket_state
@@ -2301,6 +2305,15 @@ fn install_profile_publish_hook(
         .clone();
     let hook: super::routes::auth::ProfilePublishHook =
         std::sync::Arc::new(move |jid: jid::BareJid, source: ProfileSource| {
+            // The sign-in just wrote `users.display_name`: stamp the new name
+            // from the account's next stanza, not once the cached one ages.
+            let ProfileSource::Oidc { name, .. } = &source;
+            let display_names = &websocket_state.deps.app_state.account_display_names;
+            match name {
+                NameIntent::Set(name) => display_names.record(&jid, Some(name)),
+                NameIntent::Remove => display_names.record(&jid, None),
+                NameIntent::Skip => display_names.forget(&jid),
+            }
             let websocket_state = Arc::clone(&websocket_state);
             let db_actor = db_actor.clone();
             // Carry the JID into the spawned task's tracing span so a

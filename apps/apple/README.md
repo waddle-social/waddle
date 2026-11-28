@@ -8,7 +8,7 @@ the same Rust XMPP core the web and Android clients use.
 ```
 Waddle/                      SwiftUI app target
   App/                       AppState (auth → session), navigation, preferences
-  Auth/                      device-authorization sign-in, Keychain credential
+  Auth/                      device-authorization sign-in, Keychain credentials per account
   Shell/                     iPhone tab shell, iPad/Mac split view, menu commands
   Features/                  Conversation, Navigation, Details, Account, Calls, Community, Events screens
   Design/                    Polar Huddle tokens, theme and shared components
@@ -24,6 +24,7 @@ WaddleKit/                   UI-free core (Swift package; depends on swift-crypt
   Timeline/                  the conversation reducer
   Calls/                     the 1:1 call slot: XEP-0353 invitations, Jingle sessions
   Stores/                    presence, unread, inbox, typing, delivery, pins, community feed, events, sticker packs…
+  Accounts/                  the account registry: every (server, JID) on the device, keyed as on Android
   Session/                   SessionCoordinator: event routing and actions
   Compose/                   draft edits, slash commands, autocomplete and keyboard selection,
                              markdown → XEP-0394, mentions → XEP-0372

@@ -60,6 +60,7 @@ mod client_room_origin;
 mod custody_ack;
 mod disco_trace;
 mod dispatch;
+mod display_names;
 mod frame_parsing;
 mod ingress_authority;
 mod iq;

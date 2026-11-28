@@ -7,7 +7,7 @@ use super::{
     build_pinned_message, build_reaction_message, build_retraction_message, build_unpinned_message,
     cancel_iq_command, element_to_xml_string, future_to_promise, jid_domain, js_error,
     mds_entry_to_js, parse_disco_info_result, parse_mds_catchup_result, parse_raw_iq,
-    send_iq_command, send_message_stanza_command, send_options_from_js, send_stanza_command,
+    send_iq_command, send_message_stanza_command, send_options_for, send_stanza_command,
     thread_ref_from_args, to_js_value, wasm_bindgen, BareJid, FullJid, InCallReactionEmoji,
     InCallReactionRecipient, InCallSessionId, Jid, JsValue, Promise, StanzaId, WaddleClient,
     WaddleMdsDisplayedEntry, WaddleSendMessageOutcome, NS_CHAT_MARKERS, NS_CHAT_STATES, NS_HINTS,
@@ -24,7 +24,7 @@ impl WaddleClient {
             if peer_jid.parse::<Jid>().is_err() {
                 return to_js_value(&WaddleSendMessageOutcome::InvalidRecipient);
             }
-            let opts = match send_options_from_js(options) {
+            let opts = match send_options_for(&inner, options) {
                 Ok(opts) => opts,
                 Err(_) => return to_js_value(&WaddleSendMessageOutcome::InvalidOptions),
             };
@@ -55,7 +55,7 @@ impl WaddleClient {
             if room_jid.parse::<BareJid>().is_err() {
                 return to_js_value(&WaddleSendMessageOutcome::InvalidRecipient);
             }
-            let opts = match send_options_from_js(options) {
+            let opts = match send_options_for(&inner, options) {
                 Ok(opts) => opts,
                 Err(_) => return to_js_value(&WaddleSendMessageOutcome::InvalidOptions),
             };
@@ -356,7 +356,7 @@ impl WaddleClient {
         let inner = self.inner.clone();
         future_to_promise(async move {
             let _ = NS_REPLACE;
-            let opts = send_options_from_js(options)?;
+            let opts = send_options_for(&inner, options)?;
             let (message_id, stanza) =
                 build_correction_message(&to, &msg_type, &body, &replaces_id, &opts)
                     .map_err(|err| js_error(err.to_string()))?;

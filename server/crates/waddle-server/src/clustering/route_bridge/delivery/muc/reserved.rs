@@ -207,6 +207,8 @@ pub(in super::super::super) async fn deliver_reserved_muc_update(
             nick,
             occupancy_session,
             presence,
+            // The session relay carries a local account's presence only.
+            crate::server::routes::websocket::handlers::presence::PresenceNickAuthority::LocalAccount,
         ),
     )
     .await

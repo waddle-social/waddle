@@ -215,12 +215,12 @@ struct OwnProfileTests {
     /// to the first must not undo what the editor saved in between.
     @Test func detailsSavedWhileALookupRunsAreNotReplacedByTheOlderOnes() async throws {
         let (coordinator, port) = session()
-        port.ownProfileDetails = .success(ProfileDetails(fullName: "Ada"))
+        port.ownProfileDetails = .success(ProfileDetails(nickname: "ada"))
         port.ownProfileDetailsFetches.isHolding = true
         let load = Task { try await coordinator.loadOwnDetails() }
         await eventually { port.ownProfileDetailsFetches.count == 1 }
 
-        let saved = ProfileDetails(fullName: "Ada Lovelace")
+        let saved = ProfileDetails(nickname: "ada.l")
         try await coordinator.saveDetails(saved)
         port.ownProfileDetailsFetches.release()
 
@@ -230,27 +230,33 @@ struct OwnProfileTests {
 
     @Test func savedDetailsAreTrimmedAndShown() async throws {
         let (coordinator, port) = session()
-        let saved = ProfileDetails(fullName: "Ada Lovelace", nickname: "ada", bio: "Maths.", link: "https://ada.example")
+        let saved = ProfileDetails(nickname: "ada", bio: "Maths.", link: "https://ada.example")
 
         try await coordinator.saveDetails(
-            ProfileDetails(fullName: "  Ada Lovelace ", nickname: "ada", pronouns: "   ", bio: "Maths.\n", link: "ada.example")
+            ProfileDetails(nickname: " ada ", pronouns: "   ", bio: "Maths.\n", link: "ada.example")
         )
 
         #expect(port.publishedProfileDetails == [saved])
         #expect(coordinator.status.details == saved)
     }
 
-    /// The picture's address in the details is written by whoever set the
-    /// picture; editing the text must not drop it.
-    @Test func savingKeepsThePictureAddress() async throws {
+    /// The name and picture are the sign-in provider's. A save leaves them
+    /// out, so the server keeps its own, and what is shown keeps them.
+    @Test func savingLeavesOutTheNameAndPicture() async throws {
         let (coordinator, port) = session()
-        port.ownProfileDetails = .success(ProfileDetails(fullName: "Ada", photoURI: "https://files.example/ada.png"))
+        let stored = ProfileDetails(fullName: "Ada Lovelace", nickname: "ada", photoURI: "https://files.example/ada.png")
+        port.ownProfileDetails = .success(stored)
         var details = try await coordinator.loadOwnDetails()
-        details.fullName = "Ada Lovelace"
+        details.pronouns = "she/her"
 
         try await coordinator.saveDetails(details)
 
-        #expect(port.publishedProfileDetails.last?.photoURI == "https://files.example/ada.png")
+        #expect(port.publishedProfileDetails == [ProfileDetails(nickname: "ada", pronouns: "she/her")])
+        #expect(port.publishedProfileDetails.last?.fullName == "")
+        #expect(port.publishedProfileDetails.last?.photoURI == nil)
+        var shown = stored
+        shown.pronouns = "she/her"
+        #expect(coordinator.status.details == shown)
     }
 
     @Test func detailsWithABrokenLinkAreNotPublished() async {
@@ -267,7 +273,7 @@ struct OwnProfileTests {
         let (coordinator, port) = session()
         port.profileDetailsPublishResult = .failure(.rejected)
 
-        await #expect(throws: PortError.rejected) { try await coordinator.saveDetails(ProfileDetails(fullName: "Ada")) }
+        await #expect(throws: PortError.rejected) { try await coordinator.saveDetails(ProfileDetails(nickname: "ada")) }
 
         #expect(coordinator.status.details == nil)
     }

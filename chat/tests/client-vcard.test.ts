@@ -6,6 +6,7 @@
  */
 import { describe, expect, test } from "bun:test";
 import { VCardManager, type VCardWasmClient } from "../src/lib/xmpp/client-vcard";
+import type { VCard4Profile } from "../src/lib/xmpp/vcard4-types";
 import type { WasmVCard4 } from "../src/lib/xmpp/wasm-types";
 
 function createManager(xmpp: VCardWasmClient) {
@@ -52,6 +53,25 @@ describe("VCardManager", () => {
     await manager.publishVCard4({ nickname: "alice", note: "hi" });
 
     expect(published).toEqual([{ nickname: "alice", note: "hi" }]);
+  });
+
+  test("publishVCard4 never sends the provider-owned name or picture", async () => {
+    const published: WasmVCard4[] = [];
+    const manager = createManager({
+      publish_vcard4: async (vcard) => {
+        published.push(vcard);
+        return undefined;
+      },
+    });
+    const loaded: VCard4Profile = {
+      fullName: "Alice Example",
+      nickname: "alice",
+      photoUri: "https://alice.example/a.png",
+    };
+
+    await manager.publishVCard4(loaded);
+
+    expect(published).toEqual([{ nickname: "alice" }]);
   });
 
   test("fetchUserAvatar returns in-band data as a data URL and resolves the bare JID", async () => {

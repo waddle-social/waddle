@@ -42,8 +42,8 @@ use waddle_xmpp::xep::xep0272::{find_muji, Muji, NS_MUJI};
 use waddle_xmpp::xep::xep0421::OccupantIdentity;
 use waddle_xmpp::xep::{
     build_call_thread_anchor, build_hint_element, build_in_call_presence_state_element,
-    parse_in_call_presence_state, CallThreadAnchor, CallThreadKind, CallThreadMedia, Hint,
-    InCallPresenceState, NS_WADDLE_CALL_THREAD, NS_WADDLE_IN_CALL,
+    parse_in_call_presence_state, replace_presence_nickname, CallThreadAnchor, CallThreadKind,
+    CallThreadMedia, Hint, InCallPresenceState, NS_WADDLE_CALL_THREAD, NS_WADDLE_IN_CALL,
 };
 use waddle_xmpp::Stanza;
 use waddle_xmpp_core::mam::ThreadId;
@@ -56,6 +56,18 @@ use xmpp_parsers::presence::Presence;
 use super::super::super::{get_room_actor, stanza_to_xml};
 use crate::server::routes::websocket::interpret_loop::build_interpret_deps;
 use crate::server::routes::websocket::{ActiveCallThread, WebSocketState};
+
+/// Whose XEP-0172 `<nick/>` a reflected in-room presence carries.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum PresenceNickAuthority {
+    /// The sender is an account of this deployment: the room replaces any
+    /// nickname the client sent with the account's identity-provider
+    /// display name, or removes it when the account has none.
+    LocalAccount,
+    /// The sender is a remote occupant: the nickname its own server relayed
+    /// stays as it was sent.
+    Remote,
+}
 
 /// Pull out the typed [`Muji`] element from an inbound presence's
 /// payloads if it carries one. Returns `None` when the namespace
@@ -194,6 +206,7 @@ pub(crate) async fn try_handle_muc_presence_update(
     nick: &str,
     occupancy_session: waddle_xmpp_core::OccupancySessionGeneration,
     incoming: &Presence,
+    nick_authority: PresenceNickAuthority,
 ) -> Option<Vec<String>> {
     if incoming.type_ != xmpp_parsers::presence::Type::None {
         return None;
@@ -420,6 +433,20 @@ pub(crate) async fn try_handle_muc_presence_update(
         None
     };
 
+    // XEP-0172: one name for every reflection; sibling sessions in the
+    // entries below belong to the same account as the sender.
+    let stamped_nick = match nick_authority {
+        PresenceNickAuthority::LocalAccount => Some(
+            state
+                .deps
+                .app_state
+                .account_display_names
+                .resolve(&sender_jid.to_bare())
+                .await,
+        ),
+        PresenceNickAuthority::Remote => None,
+    };
+
     // Author the canonical presence the server will reflect. Built
     // ONCE here, cloned per recipient for the self vs other status
     // bit. `build_occupant_presence_update` clones the incoming
@@ -454,6 +481,9 @@ pub(crate) async fn try_handle_muc_presence_update(
                 waddle_xmpp::muc::MucPresenceStatus::new(is_self, false),
                 &identity,
             );
+            if let Some(stamped_nick) = &stamped_nick {
+                replace_presence_nickname(&mut presence, stamped_nick.as_deref());
+            }
 
             // Replace the client-authored `<muji/>` with the room
             // actor's authoritative per-session state. A `None` entry

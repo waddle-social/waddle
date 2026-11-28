@@ -601,7 +601,7 @@ the slice is in brackets.
 | Received carbons | Private messages with `muc#user` from a full JID outside the account domain were carbon-copied | Not carbon-copied | Routing |
 | Roster contacts at other domains | Removed at every start | Kept, dormant; adding a new one is still refused (`item-not-found`) | [Account traffic, Behaviour with S2S off](../../server/docs/planning/s2s-account-traffic-2047.md#behaviour-with-s2s-off) |
 | Message or presence to a remote JID, and `unsubscribed` | — | Answered `remote-server-not-found` before any roster or blocking check; an `unsubscribed` first removes a request recorded from that JID, which exists only if recorded while S2S was on | Account traffic |
-| Retired accounts | No retirement existed | `waddle-server account retire` records a JID in a ledger no provisioning path reuses (an identity-provider login with a retired name gets `name1`, `name2`, …) and ends the account's sessions | [Account retirement](account-retirement.md) |
+| Retired accounts | No retirement existed | `waddle-server account retire` records a JID in a ledger no provisioning path reuses (an identity-provider login with a retired name is refused; no account is created under another name) and ends the account's sessions | [Account retirement](account-retirement.md) |
 | Configured domains and owner entries | Any JID-valid spelling | Must be canonical, or startup fails | Identity profile rollout |
 
 ### Web client

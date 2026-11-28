@@ -18,11 +18,13 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
 import social.waddle.android.MainActivity
 import social.waddle.android.R
 import social.waddle.android.WaddleApplication
+import social.waddle.android.client.DisplayNames
 import social.waddle.android.client.calls.CallState
 import social.waddle.android.jid.bareJidOf
 import social.waddle.android.jid.localpartOf
@@ -38,12 +40,17 @@ class CallForegroundService : Service() {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private var stateJob: Job? = null
 
+    /** The calling account's learned names: the peer reads as their display name. */
+    private var displayNames: StateFlow<DisplayNames>? = null
+
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         val graph = (application as WaddleApplication).graph
         // The account holding the call, not necessarily the one on screen.
-        val callStore = (graph.callRuntime() ?: graph.activeRuntime.value).sessionManager.callStore
+        val sessionManager = (graph.callRuntime() ?: graph.activeRuntime.value).sessionManager
+        val callStore = sessionManager.callStore
+        displayNames = sessionManager.displayNames
         promoteToForeground(callStore.state.value)
         if (stateJob == null) {
             stateJob = scope.launch {
@@ -132,7 +139,9 @@ class CallForegroundService : Service() {
             // of a bogus ongoing call with a dead hang-up action.
             CallState.Idle, is CallState.Ended -> return buildEndedNotification()
         }
-        val peerName = localpartOf(bareJidOf(peerJid)).ifEmpty { getString(R.string.call_unknown_peer) }
+        val peerBare = bareJidOf(peerJid)
+        val peerName = (displayNames?.value?.nameOf(peerBare) ?: localpartOf(peerBare))
+            .ifEmpty { getString(R.string.call_unknown_peer) }
         val person = Person.Builder().setName(peerName).setKey(peerJid).build()
         val contentIntent = PendingIntent.getActivity(
             this,

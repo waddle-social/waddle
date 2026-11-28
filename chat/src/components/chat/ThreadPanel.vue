@@ -12,6 +12,7 @@ import ThreadPanelHeader from "@/components/chat/ThreadPanelHeader.vue";
 import VirtualTimeline from "@/components/chat/VirtualTimeline.vue";
 import type { ExtensionAnnotationAction, TimelineMessage, MarkupSpan, MessageReference } from "@/lib/chat-ui";
 import { authorAvatarJid } from "@/lib/avatars/author-jid";
+import { messageAuthorLabel } from "@/lib/display-names";
 import type { MentionCandidate } from "@/lib/mentions";
 import type { ComposerLinkPreviewLookup, ComposerLinkPreviewSendPayload } from "@/lib/link-preview-composer";
 import type { OccupantAuthority, OccupantHat, OccupantPresence, RoomAuthority, RoomHats, RoomPresence } from "@/lib/xmpp-client";
@@ -382,7 +383,10 @@ const threadCallAnchorState = useCallAnchorCardState(
   () => props.roomJid,
   () => threadReplyCount.value,
 );
-const threadRootAuthor = computed(() => activeEntry.value?.root?.author ?? null);
+const threadRootAuthor = computed(() => {
+  const root = activeEntry.value?.root;
+  return root ? messageAuthorLabel(root, avatarJidFor(root)) : null;
+});
 const threadPreview = computed(() => threadPreviewFor(activeEntry.value));
 /** Avatar JID for a thread row's author; `null` renders initials. */
 function avatarJidFor(message: TimelineMessage): string | null {

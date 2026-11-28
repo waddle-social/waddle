@@ -4423,6 +4423,7 @@ dependencies = [
  "minidom 0.18.0",
  "rustls",
  "serde",
+ "serde_json",
  "sha1 0.11.0",
  "sha2 0.11.1",
  "thiserror 2.0.21",

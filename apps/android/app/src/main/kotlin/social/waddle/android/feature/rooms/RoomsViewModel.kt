@@ -3,15 +3,23 @@ package social.waddle.android.feature.rooms
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import social.waddle.android.AppGraph
 import social.waddle.android.DEFAULT_NICK
+import social.waddle.android.client.RemoteRoomFailure
+import social.waddle.android.client.RemoteRoomJoinResult
+import social.waddle.android.client.RoomAddress
+import social.waddle.android.client.RoomAddressError
 import social.waddle.android.client.XmppSessionManager
+import social.waddle.android.client.parseRoomAddress
 import social.waddle.android.feature.call.MucCallLiveParticipantsStore
+import social.waddle.android.jid.domainOf
 import social.waddle.android.viewModelFactoryOf
 
 data class RoomsUiState(
@@ -21,22 +29,81 @@ data class RoomsUiState(
     val settled: Boolean = false,
 )
 
+/** Where "Join a room on another server" stands. */
+sealed interface RemoteJoinStatus {
+    data object Idle : RemoteJoinStatus
+
+    data object Joining : RemoteJoinStatus
+
+    /** The address itself is unusable; nothing was sent. */
+    data class Invalid(val error: RoomAddressError) : RemoteJoinStatus
+
+    /** The room, or the way to it, said no (or nothing). */
+    data class Refused(val failure: RemoteRoomFailure) : RemoteJoinStatus
+
+    data object Offline : RemoteJoinStatus
+
+    /** In the room; [saved] is whether its autojoin bookmark was kept. */
+    data class Joined(val roomJid: String, val saved: Boolean) : RemoteJoinStatus
+}
+
 /** The Rooms tab: every room, sorted by what is happening in it. */
 class RoomsViewModel(
     private val sessionManager: XmppSessionManager,
     private val nick: String,
     liveParticipants: MucCallLiveParticipantsStore,
+    accountDomain: String? = null,
 ) : ViewModel() {
     val uiState: StateFlow<RoomsUiState> = combine(
-        roomActivityFlow(sessionManager, liveParticipants),
+        roomActivityFlow(sessionManager, liveParticipants, accountDomain),
         topologySettledFlow(sessionManager),
     ) { rooms, settled ->
         RoomsUiState(rooms = rooms.sortedWith(RoomActivityOrder), settled = settled)
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), RoomsUiState())
 
+    /**
+     * Whether this account's server lets it into rooms on other servers
+     * (`urn:waddle:s2s:0` on its domain): the entry is offered only then.
+     */
+    val remoteRoomsSupported: StateFlow<Boolean> =
+        advertisedOnReady(sessionManager.connectionState) { sessionManager.supportsRemoteRooms() }
+            .stateIn(viewModelScope, SharingStarted.Eagerly, false)
+
+    private val _remoteJoin = MutableStateFlow<RemoteJoinStatus>(RemoteJoinStatus.Idle)
+    val remoteJoin: StateFlow<RemoteJoinStatus> = _remoteJoin.asStateFlow()
+
     /** Join (nick = account localpart) as the room opens; MAM backfills either way. */
     fun openRoom(roomJid: String) {
         viewModelScope.launch { sessionManager.ensureRoomJoined(roomJid, nick) }
+    }
+
+    /**
+     * Join the room at [input] (`room@server` or an `xmpp:` join URI) as
+     * this account, and keep it in this account's rooms.
+     */
+    fun joinRemoteRoom(input: String) {
+        if (_remoteJoin.value == RemoteJoinStatus.Joining) return
+        val roomJid = when (val address = parseRoomAddress(input)) {
+            is RoomAddress.Invalid -> {
+                _remoteJoin.value = RemoteJoinStatus.Invalid(address.error)
+                return
+            }
+            is RoomAddress.Room -> address.roomJid
+        }
+        _remoteJoin.value = RemoteJoinStatus.Joining
+        viewModelScope.launch {
+            _remoteJoin.value = when (val result = sessionManager.joinRemoteRoom(roomJid, nick)) {
+                is RemoteRoomJoinResult.Joined -> RemoteJoinStatus.Joined(result.roomJid, saved = true)
+                is RemoteRoomJoinResult.JoinedNotSaved -> RemoteJoinStatus.Joined(result.roomJid, saved = false)
+                is RemoteRoomJoinResult.Failed -> RemoteJoinStatus.Refused(result.failure)
+                RemoteRoomJoinResult.NotConnected -> RemoteJoinStatus.Offline
+            }
+        }
+    }
+
+    /** The dialog closed, or its outcome was handled. */
+    fun resetRemoteJoin() {
+        if (_remoteJoin.value != RemoteJoinStatus.Joining) _remoteJoin.value = RemoteJoinStatus.Idle
     }
 
     companion object {
@@ -45,6 +112,7 @@ class RoomsViewModel(
                 sessionManager = graph.sessionManager,
                 nick = graph.currentSession.value?.xmppLocalpart ?: DEFAULT_NICK,
                 liveParticipants = graph.mucCallLiveParticipants,
+                accountDomain = graph.currentSession.value?.jid?.let(::domainOf),
             )
         }
     }

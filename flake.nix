@@ -1697,6 +1697,12 @@
                 generateCrd
                 pkgs.cargo-nextest
                 pkgs.python3
+                # publishGitops renders ./waddle-operator with the pinned
+                # image digest and pushes it as a Flux OCI artifact.
+                pkgs.oras
+                pkgs.fluxcd
+                pkgs.kubectl
+                pkgs.yq-go
               ];
             };
 

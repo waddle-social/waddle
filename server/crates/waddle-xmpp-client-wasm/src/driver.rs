@@ -297,7 +297,8 @@ impl WasmDriverTask {
     ) -> DriverResult<Self> {
         let (sm_clock_tx, sm_clock_rx) = mpsc::channel(1);
         let core = Rc::new(RefCell::new(WasmDriverCore {
-            runtime: XmppRuntime::try_new(config)?,
+            runtime: XmppRuntime::try_new(config)?
+                .with_display_names(inner.borrow().display_names.clone()),
             web_socket: ws.web_socket().clone(),
             explicit_disconnect: false,
         }));
@@ -1470,6 +1471,8 @@ mod tests {
             on_call: None,
             on_stream_management: None,
             resume_state: None,
+            display_names: waddle_xmpp_client::DisplayNameDirectory::new(),
+            services: Default::default(),
         }))
     }
 
@@ -2139,5 +2142,29 @@ mod tests {
             .try_recv()
             .expect("receiver should remain open")
             .is_none());
+    }
+
+    #[test]
+    fn client_display_name_reads_the_names_its_runtimes_learn() {
+        let client = crate::WaddleClient {
+            inner: test_inner(),
+        };
+        assert_eq!(client.display_name("alice@example.test".to_string()), None);
+        let runtime = XmppRuntime::try_new(
+            build_client_config(&client.inner.borrow().config).expect("config"),
+        )
+        .expect("runtime")
+        .with_display_names(client.inner.borrow().display_names.clone());
+        runtime.display_names().record(
+            &"alice@example.test".parse().expect("bare JID"),
+            "Alice Liddell",
+        );
+        assert_eq!(
+            client
+                .display_name("alice@example.test".to_string())
+                .as_deref(),
+            Some("Alice Liddell")
+        );
+        assert_eq!(client.display_name("not a jid@".to_string()), None);
     }
 }

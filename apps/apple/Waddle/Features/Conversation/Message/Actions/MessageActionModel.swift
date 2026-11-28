@@ -79,7 +79,7 @@ final class MessageActionModel {
         switch action {
         case let .react(emoji): react(emoji, to: item, session: session)
         case .addReaction: pickReaction(for: item)
-        case .reply: reply(to: item)
+        case .reply: reply(to: item, authorName: session.names.authorName(of: item))
         case .startThread, .openThread: openThread()
         case .pin, .unpin: setPinned(action == .pin, item, session: session)
         case .selectText: selectText(of: item.presentationID)
@@ -88,8 +88,8 @@ final class MessageActionModel {
         }
     }
 
-    func reply(to item: TimelineItem) {
-        composer.beginReply(to: item)
+    func reply(to item: TimelineItem, authorName: String? = nil) {
+        composer.beginReply(to: item, authorName: authorName)
         focusRequest += 1
     }
 

@@ -18,10 +18,11 @@ public struct ReplyContext: Hashable, Sendable {
     }
 
     /// The reply context for `item`, or nil when the row has no id other
-    /// clients can target.
-    public init?(replyingTo item: TimelineItem) {
+    /// clients can target. `authorName` is how the parent's author is
+    /// shown (`DisplayNameStore.authorName(of:)`), else the row's own name.
+    public init?(replyingTo item: TimelineItem, authorName: String? = nil) {
         guard let targetID = item.actionTargetID, let author = item.replyAuthor else { return nil }
-        self.init(targetID: targetID, author: author, parentBody: item.body, parentAuthorName: item.authorName)
+        self.init(targetID: targetID, author: author, parentBody: item.body, parentAuthorName: authorName ?? item.authorName)
     }
 }
 

@@ -293,24 +293,28 @@ function parseV1Envelope(data) {
 /// Convert a typed routing context to a URL the chat will navigate to
 /// on click. The mapping mirrors the chat-side router exactly:
 ///   * DM    → `/dm/{peerJid}` (router: `chat/src/router/routes/dm.ts`)
-///   * MUC   → `/r/{channelId}`  (router: `chat/src/router/routes/channel.ts`)
+///   * MUC   → `/r/{roomJid}`  (router: `chat/src/router/routes/channel.ts`)
 ///   * Thread is a `?thread=…` query string per
 ///     `chat/src/router/codecs.ts::threadSearch`, NOT a path segment.
 ///
-/// DM-vs-MUC discrimination is driven by the typed `class` field —
+/// A room is routed by its full bare JID, never its localpart: the
+/// account may sit in rooms on another server's MUC service, where a
+/// localpart such as `general` names a different room than the home
+/// `general`. The router resolves a JID slug to exactly one known room
+/// (`resolveChannelBySlug`), home or remote, so the SW needs no idea of
+/// which MUC service is the account's own.
+///
+/// DM-vs-MUC discrimination is driven only by the typed `class` field —
 /// these strings are pinned to
 /// `NotificationClass::as_db_value` in
-/// `crates/waddle-server/src/notification_outbox.rs`:
+/// `crates/waddle-server/src/notification_outbox.rs`, which every
+/// publish carries:
 ///   * `dm`, `dm_mention`, `missed_call`                     → DM
 ///   * `personal_mention`, `channel_mention`,
 ///     `active_channel_mention`, `notify_all`                → MUC
 ///
-/// When `class` is absent (legacy publishes that predate the typed
-/// envelope), fall back to the JID's domain prefix —
-/// `muc.`/`conference.` are the standard XMPP MUC subdomains. JIDs
-/// legally contain underscores per RFC 6122 / PRECIS, so the SW
-/// must NOT treat an underscore in a DM JID's localpart as a
-/// MUC separator.
+/// An unknown or absent class has no routable target: a JID's domain
+/// does not say whether it is a MUC service.
 const MISSED_CALL_CLASS = "missed_call";
 const DM_CLASS_VALUES = new Set(["dm", "dm_mention", MISSED_CALL_CLASS]);
 const MUC_CLASS_VALUES = new Set([
@@ -326,17 +330,14 @@ function routeFromContext(context) {
   // conversation. The push handler maps `null` to `/` itself; null
   // here just signals "no routable target."
   if (typeof conv !== "string" || conv.length === 0) return null;
-  const at = conv.lastIndexOf("@");
+  const at = conv.lastIndexOf("@", conv.includes("/") ? conv.indexOf("/") : conv.length);
   if (at <= 0) return null;
-  const localpart = conv.slice(0, at);
-  const domain = conv.slice(at + 1);
   const cls = typeof context?.class === "string" ? context.class : "";
-  const isDmByClass = DM_CLASS_VALUES.has(cls);
-  const isMucByClass = MUC_CLASS_VALUES.has(cls);
-  const isMucByDomain = domain.startsWith("muc.") || domain.startsWith("conference.");
-  const isMuc = isMucByClass || (!isDmByClass && isMucByDomain);
+  const isMuc = MUC_CLASS_VALUES.has(cls);
+  if (!isMuc && !DM_CLASS_VALUES.has(cls)) return null;
+  const roomJid = conv.split("/")[0];
   const base = isMuc
-    ? `/r/${encodeURIComponent(localpart)}`
+    ? `/r/${encodeURIComponent(roomJid)}`
     : `/dm/${encodeURIComponent(conv)}`;
   const search = [];
   if (context.thread) search.push(`thread=${encodeURIComponent(context.thread)}`);

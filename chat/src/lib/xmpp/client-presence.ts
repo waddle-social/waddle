@@ -344,6 +344,7 @@ export class PresenceManager {
           }
         }
         roomMemberJids[nick] = bare;
+        if (presence.display_name) this.deps.events.emitSafe("displayName", bare, presence.display_name);
         if (this.setOccupantIndexEntry(nextBareKey, indexKey, nextShow)) {
           occupantIndexChanged = true;
         }
@@ -376,6 +377,7 @@ export class PresenceManager {
     const bare = barePeerJid(from);
     if (!bare) return;
     if (presence.presence_type === "subscribe") return;
+    if (presence.display_name) this.deps.events.emitSafe("displayName", bare, presence.display_name);
     const idleSince = mapPresenceIdleSince(presence);
     this.deps.events.emit("presenceUpdate", {
       bareJid: bare,

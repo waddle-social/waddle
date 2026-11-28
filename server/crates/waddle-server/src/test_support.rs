@@ -675,6 +675,51 @@ pub async fn websocket_state_with_federation(
     .await
 }
 
+/// The default in-memory WebSocket state of a multi-tenant server: its
+/// default tenant is the fixture's `example.com` (MUC service
+/// `muc.example.com`), and `manifests` are the tenant manifests it loaded
+/// from `WADDLE_TENANTS_DIR`. S2S is off.
+///
+/// # Panics
+/// Panics if a manifest is invalid or the fixture cannot be built.
+pub async fn websocket_state_with_tenants(
+    manifests: &[crate::server::tenancy_bootstrap::TenantManifestSpec],
+) -> Arc<WebSocketState> {
+    use std::str::FromStr;
+    let db_pool = Arc::new(
+        DatabasePool::try_new(crate::db::DatabaseConfig::default(), crate::db::PoolConfig)
+            .await
+            .expect("db pool"),
+    );
+    let mut app_state = crate::server::AppState::new(Arc::clone(&db_pool));
+    let fallback = crate::server::tenant_routing::ResolvedTenant::from_static_defaults(
+        waddle_broker_core::identity::TenantId::parse("example.com").expect("tenant id"),
+        "http://example.com",
+        &url::Url::parse("ws://example.com/ws").expect("ws url"),
+        jid::DomainPart::from_str("example.com").expect("domain"),
+        jid::DomainPart::from_str("muc.example.com").expect("muc domain"),
+        jid::BareJid::from_str("spaces.example.com").expect("spaces jid"),
+        Vec::new(),
+    )
+    .expect("fallback tenant");
+    app_state.tenant_resolver = Arc::new(
+        crate::server::tenant_routing::TenantHostResolver::multi_tenant(fallback, manifests)
+            .expect("tenant manifests"),
+    );
+    let state = create_test_websocket_state_with_ingress_factory(
+        empty_extension_manager().await,
+        TestStateOverrides {
+            db_pool: Some(db_pool),
+            app_state: Some(Arc::new(app_state)),
+            ..TestStateOverrides::default()
+        },
+        || std::future::ready(None),
+    )
+    .await;
+    crate::server::routes::websocket::co_hosted_rooms::CoHostedRooms::attach(&state);
+    state
+}
+
 /// [`websocket_state_with_federation`] whose PubSub service is the
 /// database-backed store a deployment runs (`DatabasePubSubStorage`, on an
 /// in-memory database of its own) rather than the in-memory one the

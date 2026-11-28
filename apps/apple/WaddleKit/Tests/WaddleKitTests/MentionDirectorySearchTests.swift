@@ -154,7 +154,7 @@ struct SessionMentionDirectorySearchTests {
         ))
     }
 
-    @Test func directoryUsersStayInTheirRoomAndOutOfDirectMessages() async throws {
+    @Test func directoryUsersStayInTheirConversation() async throws {
         let port = FakePort()
         port.userSearchResults["e"] = [UserSearchResult(jid: erin, username: "erin", displayName: nil)]
         let coordinator = coordinator(port)
@@ -167,6 +167,9 @@ struct SessionMentionDirectorySearchTests {
         ))
 
         await coordinator.send(Draft(text: "@erin hi"), in: bobConversation)
-        #expect(port.sent.last?.options.mentionDirectory == nil)
+        #expect(port.sent.last?.options.mentionDirectory == MentionDirectory(
+            targets: [MentionDirectory.Target(label: "bob", jid: bob)],
+            broadcasts: false
+        ))
     }
 }

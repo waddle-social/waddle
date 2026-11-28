@@ -5,6 +5,7 @@ import type { DmConversation, OccupantPresence, RoomPresence, RosterContact } fr
 import type { DmCallActivity } from "@/lib/calls/dm-call-activity";
 import { barePeerJid } from "@/lib/xmpp/jid";
 import { isBotJid } from "@/lib/avatars/author-jid";
+import { displayNameFor } from "@/lib/display-names";
 import { $livePresence, liveShow, presenceFromShow, type LivePresence } from "@/presence/live-presence";
 
 /**
@@ -142,7 +143,7 @@ export function splitKnownPeople(
     const presenceShow = liveShow(live, jid) ?? conversation?.presenceShow ?? contact?.presenceShow;
     const person: KnownPerson = {
       jid,
-      name: contact?.name || conversation?.peerUsername || contact?.username || jid,
+      name: displayNameFor(jid) || contact?.name || conversation?.peerUsername || contact?.username || jid,
       presence: presenceFromShow(presenceShow),
       presenceShow,
     };
@@ -236,6 +237,8 @@ export function buildPeopleRail(sources: PeopleRailSources): PeopleRailGroups {
   }
 
   function knownName(jid: string, fallback: string): string {
+    const displayName = displayNameFor(jid);
+    if (displayName) return displayName;
     const contact = contactByJid.get(jid);
     if (contact?.name) return contact.name;
     const conversation = conversationByJid.get(jid);
@@ -448,7 +451,7 @@ export function buildMemberCards(sources: MemberCardSources): MemberCardModel[] 
         ?? (nick ? sources.roomPresence[nick] : undefined)
         ?? presenceFromShow(conversationByJid.get(jid)?.presenceShow)
         ?? presenceFromShow(contactByJid.get(jid)?.presenceShow);
-      cards.push(card(jid, member.username || nick || jid, presence, member.affiliation));
+      cards.push(card(jid, displayNameFor(jid) || member.username || nick || jid, presence, member.affiliation));
     }
   } else {
     const jids = new Set<string>([...contactByJid.keys(), ...conversationByJid.keys()]);
@@ -460,7 +463,7 @@ export function buildMemberCards(sources: MemberCardSources): MemberCardModel[] 
       const presence = presenceFromShow(liveShow(sources.livePresence ?? {}, jid))
         ?? presenceFromShow(conversation?.presenceShow)
         ?? presenceFromShow(contact?.presenceShow);
-      cards.push(card(jid, contact?.name || conversation?.peerUsername || contact?.username || jid, presence, null));
+      cards.push(card(jid, displayNameFor(jid) || contact?.name || conversation?.peerUsername || contact?.username || jid, presence, null));
     }
   }
   cards.sort(comparePeople);

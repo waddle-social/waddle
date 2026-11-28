@@ -2,6 +2,7 @@ import { describe, expect, test, mock } from "bun:test";
 import { effectScope, nextTick } from "vue";
 import { useComposerAutocomplete } from "../src/components/chat/composables/use-composer-autocomplete";
 import type { MentionCandidate } from "../src/lib/mentions";
+import { displayNameDirectory } from "../src/lib/display-names";
 import type { DiscoveredExtensionCommand } from "../src/lib/xmpp/extension-commands";
 import type { SlashInvocation } from "../src/lib/slash-dispatch";
 import type { BuiltinSlashOutcome } from "../src/lib/slash-builtins";
@@ -144,6 +145,24 @@ describe("useComposerAutocomplete mention trigger", () => {
     api.checkAutocompleteFromEditor();
     expect(api.mentionResults.value.map((c) => c.username)).toEqual(["Ángela"]);
     stop();
+  });
+
+  test("filters by display name and inserts `@Display Name` for the send path to resolve", () => {
+    displayNameDirectory.record("alice@example.com", "Alice Liddell");
+    try {
+      const { editor, chains, pos } = makeEditor(["hey @lidd"], { para: 0, offset: 9 });
+      const { api, stop } = makeHarness({ editor, mentions: [candidate("alice"), candidate("bob")] });
+      api.checkAutocompleteFromEditor();
+      expect(api.mentionResults.value.map((c) => c.username)).toEqual(["alice"]);
+      api.insertMention(api.mentionResults.value[0]);
+      expect(chains[0].insertContentAt).toEqual({
+        range: { from: pos - 5, to: pos },
+        content: "@Alice Liddell ",
+      });
+      stop();
+    } finally {
+      displayNameDirectory.clear();
+    }
   });
 
   test("a non-empty selection clears every popover", () => {

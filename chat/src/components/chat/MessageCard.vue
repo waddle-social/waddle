@@ -32,7 +32,8 @@ import type {
   MessageReference,
 } from "@/lib/chat-ui";
 import { messageMentionsBareJid } from "@/lib/mentions";
-import { jidLocalpart, resourceOf } from "@/lib/xmpp/jid";
+import { addressLabel, messageAuthorLabel, personLabel } from "@/lib/display-names";
+import { barePeerJid, jidLocalpart } from "@/lib/xmpp/jid";
 import type { ComposerLinkPreviewLookup, ComposerLinkPreviewSendPayload } from "@/lib/link-preview-composer";
 import type { OccupantAuthority, OccupantHat, OccupantPresence } from "@/lib/xmpp-client";
 import { formatTimelineTimeOfDay } from "@/channels/timeline";
@@ -74,7 +75,7 @@ const props = defineProps<{
   /** Unique participants in this thread (capped, current user excluded
    * by the caller). Rendered as a tiny avatar stack on the thread chip
    * so the eye can triage threads without opening them. */
-  threadParticipants?: { key: string; nick: string; jid: string | null; presence: OccupantPresence }[];
+  threadParticipants?: { key: string; nick: string; name: string; jid: string | null; presence: OccupantPresence }[];
   /** ISO timestamp of the most-recent reply in this thread, used to
    * suffix the card's count with a relative-time hint ("· 2 min ago"). */
   threadLastReplyAt?: string;
@@ -135,11 +136,22 @@ const authorBadgeTooltip = computed(() => authorBadgeTooltipFor(props.authority,
 const eventBands = computed(() => eventBandsFor(props.message.extensionAnnotations));
 const renderAsSystemBand = computed(() => rendersAsSystemBand(eventBands.value));
 
-const replyAuthorName = computed(() => {
-  const author = props.message.replyTo?.author;
-  if (!author) return "";
-  return author.includes("/") ? resourceOf(author) || author : jidLocalpart(author);
-});
+const authorLabel = computed(() => messageAuthorLabel(props.message, props.avatarJid));
+
+const replyAuthorName = computed(() => addressLabel(props.message.replyTo?.author));
+
+/**
+ * Reactors are stored by handle: the occupant nick in a room, the localpart
+ * in a 1:1 chat (where only the two participants can react).
+ */
+function reactorLabel(nick: string): string {
+  const occupant = props.message.authorOccupantJid;
+  if (occupant) return addressLabel(`${barePeerJid(occupant)}/${nick}`);
+  for (const jid of [props.message.authorJid, props.currentUserJid]) {
+    if (jid && jidLocalpart(jid) === nick) return personLabel(jid, nick);
+  }
+  return nick;
+}
 
 const deliveryStatusLabel = computed(() => {
   switch (props.message.deliveryStatus) {
@@ -701,7 +713,7 @@ watch(bubbleEl, (row, previous) => {
       :message-id="message.id"
       :data-message-row-key="timelineRowKey(message)"
       :message-created-at="message.createdAt"
-      :message-author="message.author"
+      :message-author="authorLabel"
       :invoke-extension-action="invokeExtensionAction"
     />
   </template>
@@ -751,7 +763,7 @@ watch(bubbleEl, (row, previous) => {
     </div>
     <UserAvatar
       v-else
-      :name="message.author"
+      :name="authorLabel"
       :jid="avatarJid"
       :presence="presence"
       :last-seen="lastSeen"
@@ -762,9 +774,9 @@ watch(bubbleEl, (row, previous) => {
         <button
           type="button"
           :class="cx('wd-msg__author', c.authorBtn)"
-          :aria-label="`${message.author}, open profile`"
+          :aria-label="`${authorLabel}, open profile`"
           @click.stop="emitAvatarClick"
-        >{{ message.author }}</button>
+        >{{ authorLabel }}</button>
         <span class="wd-msg__time">
           {{ formatTimelineTimeOfDay(message.createdAt) }}
         </span>
@@ -816,19 +828,19 @@ watch(bubbleEl, (row, previous) => {
       v-else
       :class="c.avatarBtn"
       type="button"
-      :aria-label="`${message.author}, open profile`"
+      :aria-label="`${authorLabel}, open profile`"
       @click.stop="emitAvatarClick"
     >
-      <UserAvatar :name="message.author" :jid="avatarJid" :presence="presence" :last-seen="lastSeen" size="message" />
+      <UserAvatar :name="authorLabel" :jid="avatarJid" :presence="presence" :last-seen="lastSeen" size="message" />
     </button>
     <div :class="c.stack">
       <div v-if="!grouped" :class="cx('wd-msg__meta', c.meta)">
         <button
           type="button"
           :class="cx('wd-msg__author', c.authorBtn)"
-          :aria-label="`${message.author}, open profile`"
+          :aria-label="`${authorLabel}, open profile`"
           @click.stop="emitAvatarClick"
-        >{{ message.author }}</button>
+        >{{ authorLabel }}</button>
         <span
           v-if="authorBadge"
           :class="c.badge"
@@ -917,6 +929,7 @@ watch(bubbleEl, (row, previous) => {
       v-if="message.reactions && Object.keys(message.reactions).length > 0"
       :reactions="message.reactions"
       :current-user="currentUser"
+      :reactor-label="reactorLabel"
       @react="(emoji) => emit('react', message.id, emoji)"
     />
 
@@ -951,7 +964,7 @@ watch(bubbleEl, (row, previous) => {
             data-thread-face
           >
             <UserAvatar
-              :name="participant.nick"
+              :name="participant.name"
               :jid="participant.jid"
               :presence="participant.presence"
               size="xs"

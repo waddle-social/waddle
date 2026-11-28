@@ -155,6 +155,11 @@ pub struct WaddleMessage {
     /// A `urn:waddle:in-call:0` reaction, delivered live and never archived.
     #[uniffi(default = None)]
     pub in_call_reaction: Option<WaddleInCallReaction>,
+    /// XEP-0172 display name of the sender, stamped by the sender's server
+    /// (for Waddle accounts, the identity provider's name). Display only:
+    /// identify the sender by JID. `None`: show the localpart.
+    #[uniffi(default = None)]
+    pub sender_display_name: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
@@ -639,6 +644,10 @@ pub struct WaddleArchivedMessage {
     /// XEP-0511 link previews of the inner message.
     pub link_previews: Vec<WaddleLinkPreview>,
     pub call_event: Option<WaddleCallEvent>,
+    /// XEP-0172 display name of the archived message's sender, as stamped
+    /// when it was archived. `None`: show the localpart.
+    #[uniffi(default = None)]
+    pub sender_display_name: Option<String>,
 }
 
 #[derive(uniffi::Record, Clone)]
@@ -718,6 +727,11 @@ pub struct WaddlePresence {
     /// that absence IS the leave marker. Drives the chat-side
     /// "N in call" indicator and the per-tile call badge.
     pub muji: Option<WaddleMujiPresence>,
+    /// XEP-0172 display name the room stamps on an occupant's presence
+    /// (for Waddle accounts, the identity provider's name). Display only:
+    /// identify the occupant by `muc_jid`. `None`: show the localpart.
+    #[uniffi(default = None)]
+    pub display_name: Option<String>,
 }
 
 /// Typed payload of the `urn:xmpp:jingle:muji:0` MUC presence
@@ -1001,6 +1015,11 @@ pub struct WaddleMentionDirectory {
 pub struct WaddleMentionTarget {
     pub label: String,
     pub jid: String,
+    /// The account's display name, also matched when typed after `@`
+    /// (`@Alice Liddell`). `None` uses the name the client learned for
+    /// `jid`, if any.
+    #[uniffi(default = None)]
+    pub display_name: Option<String>,
 }
 
 /// Typed outcome for outbound message sends. The old FFI surface

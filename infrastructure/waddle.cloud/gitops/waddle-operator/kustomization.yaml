@@ -11,3 +11,15 @@ resources:
   - gateway-rolebinding.yaml
   - deployment.yaml
   - service.yaml
+# Deleting a CRD deletes every WaddleServer and WaddleTenant. Flux must never
+# prune them, even if a published revision were to omit them.
+patches:
+  - target:
+      kind: CustomResourceDefinition
+    patch: |-
+      apiVersion: apiextensions.k8s.io/v1
+      kind: CustomResourceDefinition
+      metadata:
+        name: any
+        annotations:
+          kustomize.toolkit.fluxcd.io/prune: disabled

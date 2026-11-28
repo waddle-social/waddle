@@ -6,15 +6,16 @@
 //!   - `Skip` — no PHOTO sync.
 //!   - `SetFromUrl` — fetch + hash + publish data + metadata
 //!     (XEP-0084 §4.1.1 / §4.1.2).
-//!   - `RemoveIfOidcOwned` — publish empty `<metadata/>` at item
-//!     id `current` (XEP-0084 §4.3) and strip vcard-temp `<PHOTO>` /
-//!     vCard4 `<photo>`. Honored only when
-//!     `users.avatar_source = 'oidc'` (the user-managed avatar
-//!     guard); idempotent via a current-item inspection.
+//!   - `Remove` — publish empty `<metadata/>` at item id `current`
+//!     (XEP-0084 §4.3) and strip vcard-temp `<PHOTO>` / vCard4
+//!     `<photo>`; idempotent via a current-item inspection.
 //! - [`NameIntent`]:
 //!   - `Skip` — no FN sync.
 //!   - `Set` — replace/insert vcard-temp `<FN>` / vCard4 `<fn>`.
 //!   - `Remove` — strip those elements.
+//!
+//! The identity provider owns both axes, so the chain overwrites
+//! whatever the account's avatar nodes and vCards hold.
 //!
 //! vcard-temp + vCard4 mirror only runs when the chain actually
 //! touches PHOTO or FN; idempotent re-removals never write.
@@ -32,10 +33,8 @@ use waddle_xmpp::xep::xep0292::PEP_NODE_VCARD4;
 use waddle_xmpp::xep::xep0300::{compute_hash, HashAlgo};
 use xmpp_parsers::minidom::Element;
 
-use super::avatar_source::{
-    acquire_per_jid_lock, read_avatar_source, record_oidc_managed, AvatarSource,
-};
 use super::fetch::{fetch_avatar_bytes, AvatarBytes, FetchPolicy};
+use super::lock::acquire_profile_lock;
 use super::source::{NameIntent, PhotoIntent, ProfileSource, ProfileSyncError};
 use super::vcard_rmw::{
     apply_vcard4_update, apply_vcard_temp_update, remove_vcard4_fields, remove_vcard_temp_fields,
@@ -83,9 +82,6 @@ pub struct ProfilePublishOutcome {
     pub removed_vcard_temp_fn: bool,
     pub removed_vcard4_photo: bool,
     pub removed_vcard4_fn: bool,
-    /// `users.avatar_source = 'user'`, so `RemoveIfOidcOwned` was
-    /// suppressed. Visible to tests + telemetry.
-    pub photo_axis_guarded_by_user_managed: bool,
 }
 
 /// Materialize a conformant PEP avatar + vCard set for `jid` from
@@ -100,15 +96,11 @@ pub async fn ensure_pep_profile_published(
         return Ok(ProfilePublishOutcome::default());
     }
 
-    // Hold the per-(BareJid) avatar-source mutex across the entire
-    // publish chain. The wire avatar-publish hook in `pubsub_dispatch`
-    // acquires the same mutex around its `record_self_published`
-    // call — together this serializes "user wire publishes their
-    // avatar then flips provenance to 'user'" against "OIDC reconcile
-    // reads provenance then publishes empty `<metadata/>`", closing
-    // the TOCTOU race that would otherwise let OIDC wipe a freshly-
-    // published user avatar.
-    let _guard = acquire_per_jid_lock(&deps.state, jid).await;
+    // Hold the per-(BareJid) profile mutex across the entire chain.
+    // The client vcard-temp / vCard4 write handlers take the same
+    // mutex around their read-modify-write, so neither side writes
+    // back a stale copy of the other's fields.
+    let _guard = acquire_profile_lock(&deps.state, jid).await;
 
     let mut outcome = ProfilePublishOutcome::default();
     let (photo_intent, name_intent) = match source {
@@ -130,7 +122,6 @@ pub async fn ensure_pep_profile_published(
         jid = %jid,
         set_photo = outcome.photo_sha1_hex.is_some(),
         removed_photo = outcome.published_avatar_removal,
-        guard_user_managed = outcome.photo_axis_guarded_by_user_managed,
         set_fn = matches!(name_intent, NameIntent::Set(_)),
         removed_fn = matches!(name_intent, NameIntent::Remove)
             && (outcome.removed_vcard_temp_fn || outcome.removed_vcard4_fn),
@@ -143,7 +134,7 @@ pub async fn ensure_pep_profile_published(
 /// What the PHOTO branch decided to do, threaded into the vcard
 /// surfaces so they apply consistent set / strip behavior.
 enum PhotoOp {
-    /// Skip / guarded / idempotent no-op. Do not touch vcard PHOTO.
+    /// Skip / idempotent no-op. Do not touch vcard PHOTO.
     None,
     /// New bytes were published; mirror PHOTO into vcard surfaces.
     Set(AvatarBytes, String),
@@ -160,23 +151,6 @@ async fn resolve_photo_op(
     match intent {
         PhotoIntent::Skip => Ok(PhotoOp::None),
         PhotoIntent::SetFromUrl(url) => {
-            // User-managed guard also applies to the SET path. The
-            // outer per-(BareJid) lock (acquired in
-            // `ensure_pep_profile_published`) makes this read +
-            // subsequent publish atomic against a concurrent wire
-            // publish that would flip provenance to `'user'`.
-            // Without this branch, OIDC reconcile after a user wire
-            // publish would silently overwrite their avatar.
-            let db_actor = deps.state.deps.app_state.db_pool.global_actor();
-            let source = read_avatar_source(db_actor, jid).await?;
-            // The guard protects an avatar the user published; a `'user'`
-            // row with no published avatar left (e.g. pubsub tables were
-            // recreated by a schema bump) is stale and must not block the
-            // OIDC picture forever.
-            if source == AvatarSource::User && avatar_metadata_present(deps, jid).await? {
-                outcome.photo_axis_guarded_by_user_managed = true;
-                return Ok(PhotoOp::None);
-            }
             let bytes = fetch_avatar_bytes(&url, &deps.fetch_policy).await?;
             let hash = compute_hash(HashAlgo::Sha1, &bytes.bytes);
             let id = hash.to_hex();
@@ -187,26 +161,10 @@ async fn resolve_photo_op(
             outcome.published_avatar_data = true;
             publish_avatar_metadata(&deps.state, jid, &id, &bytes).await?;
             outcome.published_avatar_metadata = true;
-            // Record OIDC ownership of the freshly-published avatar
-            // so the provenance row exists from the very first OIDC
-            // publish (otherwise `read_avatar_source` returns
-            // `Unknown` for users who never wire-published, which
-            // would defeat any future "did the user override?" probe
-            // that relies on a non-Unknown signal).
-            record_oidc_managed(db_actor, jid).await;
             Ok(PhotoOp::Set(bytes, id))
         }
-        PhotoIntent::RemoveIfOidcOwned => {
-            // Guard 1: only act when avatar_source = 'oidc'. A user
-            // who self-published via wire XEP-0084 keeps their
-            // picture (the user-managed avatar guard).
-            let db_actor = deps.state.deps.app_state.db_pool.global_actor();
-            let source = read_avatar_source(db_actor, jid).await?;
-            if source == AvatarSource::User {
-                outcome.photo_axis_guarded_by_user_managed = true;
-                return Ok(PhotoOp::None);
-            }
-            // Guard 2: idempotence — if no prior metadata item or
+        PhotoIntent::Remove => {
+            // Idempotence — if no prior metadata item or
             // the current item is already an empty `<metadata/>`,
             // there's nothing to remove. Repeated re-logins after
             // removal are wire-no-ops.

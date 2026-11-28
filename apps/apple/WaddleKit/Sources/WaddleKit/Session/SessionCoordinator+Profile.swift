@@ -26,14 +26,11 @@ extension SessionCoordinator {
         item.authorJID
     }
 
-    public func publishAvatar(_ image: AvatarImage) async throws {
-        let id = try await port.publishAvatar(image)
-        avatars.set(account.jid, image: image, id: id)
-    }
-
-    public func removeAvatar() async throws {
-        try await port.removeAvatar()
-        avatars.set(account.jid, image: nil, id: nil)
+    /// How the signed-in account is shown: its display name once the core
+    /// has learned it or the profile's provider name has loaded, else the
+    /// username it signed in with.
+    public var ownName: String {
+        names.displayName(of: account.jid) ?? DisplayNames.clean(status.details?.fullName) ?? account.nick
     }
 
     /// XEP-0107 mood; nil retracts it.
@@ -142,10 +139,13 @@ extension SessionCoordinator {
         return details
     }
 
+    /// Publishes the details a person may edit. The name and picture are
+    /// left out, so the server keeps the sign-in provider's; what is shown
+    /// keeps the ones loaded.
     public func saveDetails(_ details: ProfileDetails) async throws {
         let details = details.cleaned
         guard details.hasUsableLink else { throw PortError.invalidRequest }
-        try await port.publishProfileDetails(details)
+        try await port.publishProfileDetails(details.userEditable)
         status.details = details
         profileEdits.details += 1
     }
