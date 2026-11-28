@@ -25,12 +25,20 @@ pub mod metrics;
 pub mod observer;
 /// OpenFGA HTTP provisioning client for tenant stores and authorization models.
 pub mod openfga_client;
+/// Canonical Waddle OpenFGA authorization model and its content hash.
+pub mod openfga_model;
 /// Kubernetes workload manifest builders (Deployment, ConfigMap, Services, PDB, NetworkPolicy, Secrets).
 pub mod resources;
-/// `WaddleTenant` reconciliation controller and projection ConfigMap manager.
+/// `WaddleTenant` reconciliation controller.
 pub mod tenant_controller;
+/// DNS records and sign-in redirect URIs published in tenant status.
+pub mod tenant_dns;
 /// Per-tenant Gateway API, cert-manager, and ExternalDNS resource builders and reconciler.
 pub mod tenant_ingress;
+/// Tenant manifest projection, claim arbitration, and the `<server>-tenants` ConfigMap.
+pub mod tenant_projection;
+/// Tombstones of deleted tenants and the purge requests they carry to the server.
+pub mod tenant_tombstone;
 /// Cryptographic generators, redacted secret wrappers, and keypool validators.
 pub mod yolo;
 

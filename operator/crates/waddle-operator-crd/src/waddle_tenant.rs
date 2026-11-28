@@ -7,6 +7,7 @@ use kube::{CustomResource, KubeSchema};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+use crate::canonical::{is_canonical_dns_name, is_canonical_localpart, TENANT_COMPONENT_PREFIXES};
 use crate::dependencies::LocalObjectRef;
 use crate::identifiers::{ResourceName, XmppDomain};
 use crate::server_config::IngressSpec;
@@ -166,7 +167,21 @@ pub enum TenantPlacementMode {
     DedicatedCell,
 }
 
-/// Optional resource and spend quotas enforced for a `WaddleTenant`.
+/// What happens to a tenant's data when its `WaddleTenant` is deleted.
+#[derive(JsonSchema, Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum TenantDeletionPolicy {
+    /// Keep the OpenFGA store and all server-side data, and record a tombstone. A new
+    /// `WaddleTenant` with the same `tenantId` is refused until it carries the
+    /// `waddle.social/adopt-retained-data: "true"` annotation.
+    #[default]
+    Retain,
+    /// Delete the tenant's OpenFGA store and ask the server to purge the tenant's
+    /// database, uploads and broker data (`<server>-tenants` key `<tenantId>.purge`).
+    Purge,
+}
+
+/// Optional resource and spend quotas for a `WaddleTenant`. The server does not enforce
+/// them yet; the tenant reports `QuotasEnforced=False` while they are set.
 #[derive(KubeSchema, Serialize, Deserialize, Debug, Clone, PartialEq, Eq, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct TenantQuotasSpec {
@@ -184,7 +199,8 @@ pub struct TenantQuotasSpec {
     pub max_inference_spend_microcents: Option<u64>,
 }
 
-/// Extension and inference egress policy settings for a `WaddleTenant`.
+/// Extension and inference egress policy settings for a `WaddleTenant`. The server does
+/// not enforce them yet; the tenant reports `ExtensionPolicyEnforced=False` while they are set.
 #[derive(KubeSchema, Serialize, Deserialize, Debug, Clone, PartialEq, Eq, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct TenantExtensionsSpec {
@@ -238,13 +254,16 @@ pub struct TenantExtensionsSpec {
 ))]
 #[serde(rename_all = "camelCase")]
 pub struct WaddleTenantSpec {
-    /// Reference to the `WaddleServer` hosting this tenant in the same namespace.
+    /// Reference to the `WaddleServer` hosting this tenant in the same namespace. Immutable.
+    #[x_kube(validation = Rule::new("self == oldSelf").message("spec.serverRef is immutable"))]
     pub server_ref: LocalObjectRef,
 
     /// Canonical lower-case DNS domain identifying the tenant (e.g. `waddle.social`).
+    /// Immutable: it names the tenant's data, OpenFGA store and XMPP domain.
     #[schemars(length(max = 253))]
     #[x_kube(
-        validation = r#"size(self) > 0 && self.matches('^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)*$')"#
+        validation = r#"size(self) > 0 && self.matches('^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)*$')"#,
+        validation = Rule::new("self == oldSelf").message("spec.tenantId is immutable")
     )]
     pub tenant_id: String,
 
@@ -252,9 +271,13 @@ pub struct WaddleTenantSpec {
     #[serde(default)]
     pub placement_mode: TenantPlacementMode,
 
-    /// Localparts granted initial tenant owner privileges.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    /// Canonical XMPP localparts granted initial tenant owner privileges (at least one).
+    #[schemars(length(min = 1, max = 64), inner(length(min = 1, max = 1023)))]
     pub owners: Vec<String>,
+
+    /// Data handling when this `WaddleTenant` is deleted (`Retain` or `Purge`).
+    #[serde(default)]
+    pub deletion_policy: TenantDeletionPolicy,
 
     /// Sign-in providers for this tenant. A tenant without providers has
     /// sign-in disabled; it never inherits server-wide providers.
@@ -276,11 +299,13 @@ pub struct WaddleTenantSpec {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub federation: Option<TenantFederationSpec>,
 
-    /// Optional per-tenant connection, room, storage, and inference spend quotas.
+    /// Optional per-tenant connection, room, storage, and inference spend quotas. Projected
+    /// but not enforced by the server yet (`QuotasEnforced=False`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub quotas: Option<TenantQuotasSpec>,
 
-    /// Optional per-tenant extension and inference provider allowlists.
+    /// Optional per-tenant extension and inference provider allowlists. Projected but not
+    /// enforced by the server yet (`ExtensionPolicyEnforced=False`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub extensions: Option<TenantExtensionsSpec>,
 
@@ -410,6 +435,9 @@ impl TenantAuthProvider {
         let non_empty = |v: &str| !v.trim().is_empty();
         let https = |v: &str| v.starts_with("https://") && v.len() > "https://".len();
         let optional_https = |v: &Option<String>| v.as_deref().is_none_or(https);
+        // The server defaults an absent claim (`sub` for the subject) but rejects an
+        // empty subject claim, and an empty username or email claim names nothing.
+        let optional_claim = |v: &Option<String>| v.as_deref().is_none_or(non_empty);
         let kind_ok = match self.kind {
             TenantAuthProviderKind::Oidc => self.scopes.iter().any(|s| s == "openid"),
             TenantAuthProviderKind::OAuth2 => {
@@ -428,6 +456,9 @@ impl TenantAuthProvider {
             && optional_https(&self.token_endpoint)
             && optional_https(&self.userinfo_endpoint)
             && optional_https(&self.jwks_uri)
+            && optional_claim(&self.subject_claim)
+            && optional_claim(&self.username_claim)
+            && optional_claim(&self.email_claim)
             && kind_ok
     }
 }
@@ -477,16 +508,51 @@ pub struct WaddleTenantStatus {
     /// Provisioned immutable OpenFGA authorization model ID for this tenant.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub openfga_model_id: Option<String>,
+    /// SHA-256 of the canonical authorization model that `openfgaModelId` holds. A new
+    /// model is written whenever the operator's canonical model hash differs.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub openfga_model_hash: Option<String>,
     /// Current placement lease epoch assigned to this tenant.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub lease_epoch: Option<u64>,
     /// Effective hostnames projected and routed for this tenant.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub hostnames: Vec<String>,
+    /// DNS records this tenant needs. `Manual` records must be created by whoever
+    /// controls the zone; `ExternalDns` records are published by the operator.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub dns_records: Vec<TenantDnsRecord>,
+    /// Redirect URIs to register with every sign-in provider of this tenant
+    /// (`https://<hostname>/api/auth/callback`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub auth_redirect_uris: Vec<String>,
     /// Standard Kubernetes status conditions keyed by `type`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     #[schemars(schema_with = "conditions_schema")]
     pub conditions: Vec<Condition>,
+}
+
+/// Who publishes a [`TenantDnsRecord`].
+#[derive(JsonSchema, Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TenantDnsRecordManagement {
+    /// The operator publishes the record through an ExternalDNS `DNSEndpoint`.
+    ExternalDns,
+    /// The zone owner must create the record; the operator cannot.
+    Manual,
+}
+
+/// A DNS record a tenant needs to be reachable.
+#[derive(JsonSchema, Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct TenantDnsRecord {
+    /// Fully qualified record name.
+    pub name: String,
+    /// Record type (`A`, `AAAA` or `SRV`).
+    pub record_type: String,
+    /// Record values (addresses, or `priority weight port target.` for `SRV`).
+    pub targets: Vec<String>,
+    /// Whether the operator publishes the record or the zone owner must.
+    pub managed_by: TenantDnsRecordManagement,
 }
 
 /// Individual validation rule failure for [`WaddleTenantSpec`].
@@ -506,8 +572,10 @@ pub enum TenantValidationViolation {
     /// A `federation.peers` entry is not a canonical tenant id, names the
     /// tenant itself, or is repeated.
     InvalidFederationPeer,
-    /// One or more `owners` entries were empty or whitespace-only.
-    EmptyOwnerEntry,
+    /// `owners` is empty: every tenant needs at least one owner.
+    MissingOwners,
+    /// One or more `owners` entries are not canonical XMPP localparts.
+    InvalidOwnerLocalpart,
     /// One or more `ingress.hostnames` entries failed canonical lower-case FQDN validation.
     InvalidIngressHostname,
     /// `ingress.hostnames` contains duplicate entries.
@@ -526,14 +594,15 @@ impl fmt::Display for TenantValidationViolation {
             Self::InvalidTenantId => {
                 write!(
                     f,
-                    "spec.tenantId must be a valid canonical lower-case DNS domain"
+                    "spec.tenantId must be a canonical lower-case DNS domain (A-labels, valid \
+                     under IDNA2008, at most 253 characters)"
                 )
             }
             Self::InvalidAuthProvider => write!(
                 f,
                 "spec.auth.providers entries need an id, displayName, scopes (openid for oidc), \
-                 an HTTPS issuer, a clientId unless dynamicClientRegistration is set, and the \
-                 authorization/token/userinfo endpoints for oauth2"
+                 an HTTPS issuer, a clientId unless dynamicClientRegistration is set, the \
+                 authorization/token/userinfo endpoints for oauth2, and non-empty claim names"
             ),
             Self::DuplicateAuthProviderId => {
                 write!(f, "spec.auth.providers ids must be unique")
@@ -547,16 +616,17 @@ impl fmt::Display for TenantValidationViolation {
                 "spec.federation.peers entries must be distinct canonical tenantIds other than \
                  the tenant's own"
             ),
-            Self::EmptyOwnerEntry => {
-                write!(
-                    f,
-                    "spec.owners entries must not be empty or whitespace-only"
-                )
-            }
+            Self::MissingOwners => write!(f, "spec.owners must name at least one owner"),
+            Self::InvalidOwnerLocalpart => write!(
+                f,
+                "spec.owners entries must be canonical XMPP localparts (the exact account \
+                 name: lowercase, no domain, no characters Nodeprep would change)"
+            ),
             Self::InvalidIngressHostname => {
                 write!(
                     f,
-                    "spec.ingress.hostnames entries must be valid lower-case RFC-1123 FQDNs"
+                    "spec.ingress.hostnames entries must be canonical lower-case DNS names \
+                     (A-labels, valid under IDNA2008, no IP literals)"
                 )
             }
             Self::DuplicateIngressHostname => {
@@ -605,9 +675,9 @@ pub fn validate_tenant_spec(spec: &WaddleTenantSpec) -> Result<XmppDomain, Tenan
         violations.push(TenantValidationViolation::InvalidServerRefName);
     }
 
-    let domain = match XmppDomain::try_new(spec.tenant_id.trim()) {
-        Ok(d) => Some(d),
-        Err(_) => {
+    let domain = match XmppDomain::try_new(&spec.tenant_id) {
+        Ok(d) if is_canonical_tenant_id(&spec.tenant_id) => Some(d),
+        _ => {
             violations.push(TenantValidationViolation::InvalidTenantId);
             None
         }
@@ -643,8 +713,15 @@ pub fn validate_tenant_spec(spec: &WaddleTenantSpec) -> Result<XmppDomain, Tenan
         }
     }
 
-    if spec.owners.iter().any(|owner| owner.trim().is_empty()) {
-        violations.push(TenantValidationViolation::EmptyOwnerEntry);
+    if spec.owners.is_empty() {
+        violations.push(TenantValidationViolation::MissingOwners);
+    }
+    if spec
+        .owners
+        .iter()
+        .any(|owner| !is_canonical_localpart(owner))
+    {
+        violations.push(TenantValidationViolation::InvalidOwnerLocalpart);
     }
 
     if let Some(ingress) = &spec.ingress {
@@ -652,9 +729,9 @@ pub fn validate_tenant_spec(spec: &WaddleTenantSpec) -> Result<XmppDomain, Tenan
         let mut has_invalid = false;
         let mut has_dup = false;
         for host in &ingress.hostnames {
-            if host != host.trim()
-                || XmppDomain::try_new(host).is_err()
+            if XmppDomain::try_new(host).is_err()
                 || host.parse::<IpAddr>().is_ok()
+                || !is_canonical_dns_name(host)
             {
                 has_invalid = true;
             }
@@ -676,6 +753,43 @@ pub fn validate_tenant_spec(spec: &WaddleTenantSpec) -> Result<XmppDomain, Tenan
 
     Ok(domain
         .unwrap_or_else(|| XmppDomain::try_new("localhost").unwrap_or_else(|_| unreachable!())))
+}
+
+/// Whether `tenant_id` is a domain the server accepts as a tenant: a canonical DNS name
+/// whose derived component domains (`muc.<tenantId>`, ...) are canonical too.
+fn is_canonical_tenant_id(tenant_id: &str) -> bool {
+    is_canonical_dns_name(tenant_id)
+        && TENANT_COMPONENT_PREFIXES
+            .iter()
+            .all(|prefix| jid::DomainPart::new(&format!("{prefix}.{tenant_id}")).is_ok())
+}
+
+/// Every name a tenant claims on its server: its `tenantId`, the component domains the
+/// server derives from it (`muc.<tenantId>`, `spaces.<tenantId>`, ...), and its effective
+/// hostnames. Two tenants of one server must not share any claim: the server routes HTTP
+/// by hostname and XMPP by domain, so a shared name would send one tenant's traffic to
+/// the other.
+#[must_use]
+pub fn tenant_claims(spec: &WaddleTenantSpec) -> BTreeSet<String> {
+    let mut claims: BTreeSet<String> = spec
+        .effective_hostnames()
+        .into_iter()
+        .map(|h| h.to_ascii_lowercase())
+        .collect();
+    claims.insert(spec.tenant_id.clone());
+    for prefix in TENANT_COMPONENT_PREFIXES {
+        claims.insert(format!("{prefix}.{}", spec.tenant_id));
+    }
+    claims
+}
+
+/// The first name both tenants claim (see [`tenant_claims`]), if any.
+#[must_use]
+pub fn first_shared_claim(a: &WaddleTenantSpec, b: &WaddleTenantSpec) -> Option<String> {
+    let b_claims = tenant_claims(b);
+    tenant_claims(a)
+        .into_iter()
+        .find(|claim| b_claims.contains(claim))
 }
 
 /// Whether `entry` is an absolute http(s) URL with a host and no path, query,
@@ -869,6 +983,7 @@ mod tests {
                 "icepuma".to_owned(),
                 "randax".to_owned(),
             ],
+            deletion_policy: TenantDeletionPolicy::Retain,
             auth: Some(TenantAuthSpec {
                 providers: vec![rka_provider()],
             }),
@@ -1044,7 +1159,7 @@ mod tests {
             .contains(&TenantValidationViolation::InvalidTenantId));
         assert!(report
             .violations()
-            .contains(&TenantValidationViolation::EmptyOwnerEntry));
+            .contains(&TenantValidationViolation::InvalidOwnerLocalpart));
         assert!(report
             .violations()
             .contains(&TenantValidationViolation::InvalidAuthProvider));
@@ -1068,6 +1183,13 @@ mod tests {
             ("insecure jwks override", |p| {
                 p.jwks_uri = Some("http://id.rawkode.academy/jwks".to_owned());
             }),
+            ("empty subject claim", |p| {
+                p.subject_claim = Some(String::new())
+            }),
+            ("blank username claim", |p| {
+                p.username_claim = Some("  ".to_owned());
+            }),
+            ("empty email claim", |p| p.email_claim = Some(String::new())),
         ];
         for (name, mutate) in cases {
             let mut provider = rka_provider();
@@ -1264,5 +1386,130 @@ mod tests {
         );
         assert_eq!(server_ingress["targetIps"]["maxItems"], 16);
         assert_eq!(server_ingress["targetIps"]["items"]["maxLength"], 45);
+    }
+
+    #[test]
+    fn tenant_id_and_server_ref_are_immutable_but_other_fields_are_not() {
+        let old = WaddleTenant::new("waddle-social", sample_tenant_spec());
+
+        let mut renamed = sample_tenant_spec();
+        renamed.tenant_id = "other.waddle.social".to_owned();
+        assert!(
+            WaddleTenant::new("waddle-social", renamed)
+                .validate_cel_update(&old)
+                .is_err(),
+            "changing tenantId must be rejected"
+        );
+
+        let mut moved = sample_tenant_spec();
+        moved.server_ref.name = "other-server".to_owned();
+        assert!(
+            WaddleTenant::new("waddle-social", moved)
+                .validate_cel_update(&old)
+                .is_err(),
+            "changing serverRef must be rejected"
+        );
+
+        let mut edited = sample_tenant_spec();
+        edited.owners.push("newowner".to_owned());
+        edited.deletion_policy = TenantDeletionPolicy::Purge;
+        assert!(
+            WaddleTenant::new("waddle-social", edited)
+                .validate_cel_update(&old)
+                .is_ok(),
+            "owners and deletionPolicy stay mutable"
+        );
+    }
+
+    #[test]
+    fn owners_are_required_and_must_be_canonical_localparts() {
+        let crd = serde_json::to_value(WaddleTenant::crd()).expect("serialize CRD");
+        let spec = &crd["spec"]["versions"][0]["schema"]["openAPIV3Schema"]["properties"]["spec"];
+        assert!(spec["required"]
+            .as_array()
+            .expect("required list")
+            .contains(&Value::from("owners")));
+        assert_eq!(spec["properties"]["owners"]["minItems"], 1);
+        assert_eq!(spec["properties"]["owners"]["maxItems"], 64);
+        assert_eq!(spec["properties"]["owners"]["items"]["minLength"], 1);
+        assert_eq!(
+            spec["properties"]["deletionPolicy"]["default"],
+            Value::from("Retain")
+        );
+
+        let mut none = sample_tenant_spec();
+        none.owners.clear();
+        let report = validate_tenant_spec(&none).expect_err("no owners must fail");
+        assert!(report
+            .violations()
+            .contains(&TenantValidationViolation::MissingOwners));
+
+        for bad in ["Rawkode", "rawkode@waddle.social", "straße", ""] {
+            let mut spec = sample_tenant_spec();
+            spec.owners = vec![bad.to_owned()];
+            let report = validate_tenant_spec(&spec).expect_err("bad owner must fail");
+            assert!(
+                report
+                    .violations()
+                    .contains(&TenantValidationViolation::InvalidOwnerLocalpart),
+                "{bad:?} must be rejected"
+            );
+        }
+    }
+
+    #[test]
+    fn tenant_ids_and_hostnames_must_be_canonical_for_the_server() {
+        for bad in ["ab--cd.example", "xn--zz.example"] {
+            let mut spec = sample_tenant_spec();
+            spec.tenant_id = bad.to_owned();
+            assert!(
+                validate_tenant_spec(&spec).is_err(),
+                "tenantId {bad} passes the CRD regex but the server refuses it"
+            );
+
+            let mut spec = sample_tenant_spec();
+            spec.ingress = Some(TenantIngressSpec {
+                mode: TenantIngressMode::Disabled,
+                hostnames: vec![bad.to_owned()],
+            });
+            let report = validate_tenant_spec(&spec).expect_err("bad hostname must fail");
+            assert!(report
+                .violations()
+                .contains(&TenantValidationViolation::InvalidIngressHostname));
+        }
+    }
+
+    #[test]
+    fn tenant_claims_cover_ids_component_domains_and_hostnames() {
+        let base = sample_tenant_spec();
+
+        let mut same_id = sample_tenant_spec();
+        same_id.ingress = Some(TenantIngressSpec {
+            mode: TenantIngressMode::Disabled,
+            hostnames: vec!["elsewhere.example".to_owned()],
+        });
+        assert!(first_shared_claim(&base, &same_id).is_some());
+
+        for prefix in TENANT_COMPONENT_PREFIXES {
+            let mut component = sample_tenant_spec();
+            component.tenant_id = format!("{prefix}.waddle.social");
+            assert!(
+                first_shared_claim(&base, &component).is_some(),
+                "tenantId {prefix}.waddle.social collides with waddle.social's component"
+            );
+            assert!(first_shared_claim(&component, &base).is_some());
+        }
+
+        let mut host_steal = sample_tenant_spec();
+        host_steal.tenant_id = "rawkode.chat".to_owned();
+        host_steal.ingress = Some(TenantIngressSpec {
+            mode: TenantIngressMode::CustomDomain,
+            hostnames: vec!["waddle.social".to_owned()],
+        });
+        assert!(first_shared_claim(&base, &host_steal).is_some());
+
+        let mut distinct = sample_tenant_spec();
+        distinct.tenant_id = "example.waddle.social".to_owned();
+        assert_eq!(first_shared_claim(&base, &distinct), None);
     }
 }

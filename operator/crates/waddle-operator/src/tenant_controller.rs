@@ -1,38 +1,44 @@
-use std::collections::{BTreeMap, BTreeSet};
 use std::str::FromStr;
 use std::sync::Arc;
 use std::time::Duration;
 
-use k8s_openapi::api::core::v1::{ConfigMap, Secret};
+use k8s_openapi::api::core::v1::Secret;
 use k8s_openapi::apimachinery::pkg::apis::meta::v1::{Condition as KubeCondition, Time};
-use kube::api::{
-    Api, DeleteParams, ListParams, ObjectMeta, Patch, PatchParams, PostParams, Preconditions,
-};
+use kube::api::{Api, Patch, PatchParams};
 use kube::runtime::controller::Action;
 use kube::runtime::events::{Event, EventType, Recorder};
-use kube::{Client, Resource, ResourceExt};
-use serde::Serialize;
+use kube::{Client, Resource};
 use serde_json::json;
 use waddle_operator_crd::{
     validate_tenant_ingress_against_server, validate_tenant_spec, AuthzBackendKind,
-    TenantAuthProvider, TenantExtensionsSpec, TenantFederationSpec, TenantPlacementMode,
-    TenantQuotasSpec, WaddleServer, WaddleServerPhase, WaddleTenant, WaddleTenantPhase,
-    WaddleTenantStatus,
+    TenantDeletionPolicy, TenantDnsRecord, WaddleServer, WaddleServerPhase, WaddleTenant,
+    WaddleTenantPhase, WaddleTenantStatus,
 };
 
 use crate::error::OperatorError;
 use crate::leader_election::LeadershipFence;
 use crate::metrics::OperatorMetrics;
 use crate::openfga_client::OpenFgaClient;
+use crate::openfga_model::{authorization_model_hash, waddle_authorization_model};
 use crate::resources;
+use crate::tenant_dns::tenant_dns_plan;
 use crate::tenant_ingress::{
     cleanup_tenant_ingress, reconcile_tenant_ingress, IngressReconcileOutcome,
 };
+use crate::tenant_projection::{
+    apply_projection_config_map, delete_projection_config_map, find_claim_conflict,
+    sync_server_tenants_config_map, ServerTenantSnapshot,
+};
+use crate::tenant_tombstone::{
+    load_tombstones, record_tombstone, remove_tombstone, TenantTombstone,
+    ADOPT_RETAINED_DATA_ANNOTATION,
+};
+
+pub use crate::tenant_projection::TenantProjectionSpec;
 
 /// Finalizer attached to `WaddleTenant` resources for projection & aggregator cleanup.
 pub const TENANT_FINALIZER: &str = "waddle.social/tenant-cleanup";
 
-const FIELD_MANAGER_TENANT: &str = "waddle-operator-tenant";
 const FIELD_MANAGER_TENANT_STATUS: &str = "waddle-operator-tenant-status";
 const PENDING_REQUEUE_SECS: u64 = 10;
 const DEGRADED_REQUEUE_SECS: u64 = 15;
@@ -53,50 +59,102 @@ pub struct TenantControllerContext {
     pub openfga_endpoint_override: Option<String>,
 }
 
-/// JSON document written into `waddle-tenant-<cr-name>` and `<server>-tenants` ConfigMaps.
-#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
-#[serde(rename_all = "camelCase")]
-pub struct TenantProjectionSpec {
-    /// Canonical tenant DNS domain.
-    pub tenant_id: String,
-    /// Hosting `WaddleServer` name.
-    pub server_name: String,
-    /// Tenant placement mode.
-    pub placement_mode: TenantPlacementMode,
-    /// Tenant owner localparts.
-    pub owners: Vec<String>,
-    /// Provisioned OpenFGA store ID (when OpenFGA backend is active).
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub openfga_store_id: Option<String>,
-    /// Provisioned immutable OpenFGA authorization model ID.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub openfga_model_id: Option<String>,
-    /// Tenant sign-in providers (omitted when none: sign-in is disabled).
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub auth_providers: Vec<TenantAuthProvider>,
-    /// Extra browser origins trusted for this tenant (CORS and sign-in return).
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub cors_origins: Vec<String>,
-    /// Federation with other tenants of the same server.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub federation: Option<TenantFederationSpec>,
-    /// Optional tenant quotas.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub quotas: Option<TenantQuotasSpec>,
-    /// Optional tenant extension policy.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub extensions: Option<TenantExtensionsSpec>,
-    /// Authoritative hostnames routed to this tenant (omitted when empty; defaults to `[tenantId]`).
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub hostnames: Vec<String>,
+/// OpenFGA identifiers recorded in a tenant's status and projection.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+struct OpenFgaIds {
+    store_id: Option<String>,
+    model_id: Option<String>,
+    model_hash: Option<String>,
+}
+
+impl OpenFgaIds {
+    fn from_status(status: Option<&WaddleTenantStatus>) -> Self {
+        let non_empty = |v: Option<&String>| v.filter(|v| !v.trim().is_empty()).cloned();
+        Self {
+            store_id: non_empty(status.and_then(|s| s.openfga_store_id.as_ref())),
+            model_id: non_empty(status.and_then(|s| s.openfga_model_id.as_ref())),
+            model_hash: non_empty(status.and_then(|s| s.openfga_model_hash.as_ref())),
+        }
+    }
+}
+
+/// Status fields other than `phase` and `conditions`.
+#[derive(Debug, Clone, Default)]
+struct TenantStatusFields {
+    openfga: OpenFgaIds,
+    lease_epoch: Option<u64>,
+    hostnames: Vec<String>,
+    dns_records: Vec<TenantDnsRecord>,
+    auth_redirect_uris: Vec<String>,
+}
+
+impl TenantStatusFields {
+    /// The fields of `status` carried over unchanged.
+    fn carried(status: Option<&WaddleTenantStatus>) -> Self {
+        Self {
+            openfga: OpenFgaIds::from_status(status),
+            lease_epoch: status.and_then(|s| s.lease_epoch),
+            hostnames: status.map_or_else(Vec::new, |s| s.hostnames.clone()),
+            dns_records: status.map_or_else(Vec::new, |s| s.dns_records.clone()),
+            auth_redirect_uris: status.map_or_else(Vec::new, |s| s.auth_redirect_uris.clone()),
+        }
+    }
+}
+
+/// Generation, timestamp and previous status shared by every condition of one reconcile.
+struct ConditionScope<'a> {
+    generation: i64,
+    now: &'a str,
+    existing: Option<&'a WaddleTenantStatus>,
+}
+
+impl ConditionScope<'_> {
+    fn cond(
+        &self,
+        kind: &'static str,
+        status: &'static str,
+        reason: &str,
+        message: &str,
+    ) -> ConditionDraft {
+        make_condition(
+            kind,
+            status,
+            reason,
+            message,
+            self.generation,
+            self.now,
+            self.existing,
+        )
+    }
+
+    fn spec_valid(&self) -> ConditionDraft {
+        self.cond(
+            "SpecValid",
+            "True",
+            "SpecValid",
+            "WaddleTenant specification is valid",
+        )
+    }
+
+    fn server_ready(&self, server_name: &str) -> ConditionDraft {
+        self.cond(
+            "ServerReady",
+            "True",
+            "Ready",
+            &format!("WaddleServer {server_name} is Ready"),
+        )
+    }
 }
 
 /// Reconciles a single `WaddleTenant` resource:
-/// 1. Validates spec and ensures `waddle.social/tenant-cleanup` finalizer.
+/// 1. Validates the spec and ensures the `waddle.social/tenant-cleanup` finalizer.
 /// 2. Waits for the referenced `WaddleServer` in the same namespace to reach `Ready`.
-/// 3. Idempotently provisions OpenFGA store & Waddle authorization model when `WaddleServer` uses OpenFGA.
-/// 4. Reconciles `waddle-tenant-<cr-name>` projection ConfigMap and syncs `<server>-tenants`.
-/// 5. Patches `WaddleTenant.status` (diff-gated).
+/// 3. Admits the tenant only when no other tenant of the server holds its `tenantId`,
+///    component domains or hostnames, and no tombstone retains its `tenantId`.
+/// 4. Provisions the OpenFGA store and the canonical authorization model (upgrading the
+///    model whenever its hash changes) when the server uses OpenFGA.
+/// 5. Writes the `waddle-tenant-<cr-name>` projection and rebuilds `<server>-tenants`.
+/// 6. Reconciles ingress, publishes DNS requirements, and patches status (diff-gated).
 ///
 /// # Errors
 /// Returns [`OperatorError`] on leadership loss or unexpected Kubernetes API failures.
@@ -111,45 +169,31 @@ pub async fn reconcile_tenant(
     let ns = resources::tenant_namespace(&wt)?;
     let generation = wt.metadata.generation.unwrap_or(1);
     let now = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
+    let existing = wt.status.as_ref();
+    let scope = ConditionScope {
+        generation,
+        now: &now,
+        existing,
+    };
 
     if wt.metadata.deletion_timestamp.is_some() {
-        return handle_tenant_deletion(&wt, cr_name, ns, generation, &now, &ctx).await;
+        return handle_tenant_deletion(&wt, cr_name, ns, &scope, &ctx).await;
     }
 
+    // An invalid spec keeps the last admitted projection serving: the server keeps the
+    // tenant as it was until the spec is fixed.
     if let Err(report) = validate_tenant_spec(&wt.spec) {
-        let existing = wt.status.as_ref();
-        let status = build_tenant_status(
-            TenantStatusFields {
-                phase: WaddleTenantPhase::Degraded,
-                observed_generation: generation,
-                openfga_store_id: existing.and_then(|s| s.openfga_store_id.clone()),
-                openfga_model_id: existing.and_then(|s| s.openfga_model_id.clone()),
-                lease_epoch: existing.and_then(|s| s.lease_epoch),
-                hostnames: existing.map_or_else(Vec::new, |s| s.hostnames.clone()),
-            },
-            vec![
-                make_condition(
-                    "Ready",
-                    "False",
-                    "SpecInvalid",
-                    &report.summary(),
-                    generation,
-                    &now,
-                    existing,
-                ),
-                make_condition(
-                    "SpecValid",
-                    "False",
-                    "SpecInvalid",
-                    &report.summary(),
-                    generation,
-                    &now,
-                    existing,
-                ),
-            ],
-        )?;
-        patch_tenant_status_if_changed(&ctx.client, &wt, &status, &ctx.leadership).await?;
-        return Ok(Action::requeue(Duration::from_secs(DEGRADED_REQUEUE_SECS)));
+        let summary = report.summary();
+        return report_degraded(
+            &ctx,
+            &wt,
+            &scope,
+            TenantStatusFields::carried(existing),
+            "SpecInvalid",
+            &summary,
+            vec![scope.cond("SpecValid", "False", "SpecInvalid", &summary)],
+        )
+        .await;
     }
 
     ensure_tenant_finalizer(&ctx.client, &wt, &ctx.leadership).await?;
@@ -166,8 +210,7 @@ pub async fn reconcile_tenant(
     else {
         return set_pending_status(
             &wt,
-            generation,
-            &now,
+            &scope,
             "ServerNotFound",
             &format!("WaddleServer {server_name} not found in namespace {ns}"),
             &ctx,
@@ -177,20 +220,10 @@ pub async fn reconcile_tenant(
 
     let server_phase = ws.status.as_ref().map(|s| s.phase);
     if server_phase != Some(WaddleServerPhase::Ready) {
-        let phase_label = server_phase.map_or("Initializing", |p| match p {
-            WaddleServerPhase::Initializing => "Initializing",
-            WaddleServerPhase::Pending => "Pending",
-            WaddleServerPhase::Provisioning => "Provisioning",
-            WaddleServerPhase::Reconciling => "Reconciling",
-            WaddleServerPhase::Ready => "Ready",
-            WaddleServerPhase::Degraded => "Degraded",
-            WaddleServerPhase::Failed => "Failed",
-            WaddleServerPhase::Terminating => "Terminating",
-        });
+        let phase_label = server_phase.map_or("Initializing", server_phase_label);
         return set_pending_status(
             &wt,
-            generation,
-            &now,
+            &scope,
             "ServerNotReady",
             &format!(
                 "Waiting for WaddleServer {server_name} to reach Ready (currently {phase_label})"
@@ -200,293 +233,199 @@ pub async fn reconcile_tenant(
         .await;
     }
 
-    let existing_status = wt.status.as_ref();
-    let mut store_id = existing_status
-        .and_then(|s| s.openfga_store_id.clone())
-        .filter(|v| !v.trim().is_empty());
-    let mut model_id = existing_status
-        .and_then(|s| s.openfga_model_id.clone())
-        .filter(|v| !v.trim().is_empty());
-
     let resolved_ingress = match validate_tenant_ingress_against_server(&wt.spec, &ws.spec.ingress)
     {
         Ok(resolved) => resolved,
         Err(err) => {
             let msg = err.to_string();
-            let degraded = build_tenant_status(
-                TenantStatusFields {
-                    phase: WaddleTenantPhase::Degraded,
-                    observed_generation: generation,
-                    openfga_store_id: store_id,
-                    openfga_model_id: model_id,
-                    lease_epoch: existing_status.and_then(|s| s.lease_epoch),
-                    hostnames: existing_status.map_or_else(Vec::new, |s| s.hostnames.clone()),
-                },
-                vec![
-                    make_condition(
-                        "Ready",
-                        "False",
-                        "IngressInvalid",
-                        &msg,
-                        generation,
-                        &now,
-                        existing_status,
-                    ),
-                    make_condition(
-                        "SpecValid",
-                        "True",
-                        "SpecValid",
-                        "WaddleTenant specification is valid",
-                        generation,
-                        &now,
-                        existing_status,
-                    ),
-                    make_condition(
-                        "ServerReady",
-                        "True",
-                        "Ready",
-                        &format!("WaddleServer {server_name} is Ready"),
-                        generation,
-                        &now,
-                        existing_status,
-                    ),
-                    make_condition(
-                        "IngressReady",
-                        "False",
-                        "IngressInvalid",
-                        &msg,
-                        generation,
-                        &now,
-                        existing_status,
-                    ),
-                ],
-            )?;
-            patch_tenant_status_if_changed(&ctx.client, &wt, &degraded, &ctx.leadership).await?;
-            publish_tenant_event(
-                ctx.recorder.as_ref(),
+            return report_degraded(
+                &ctx,
                 &wt,
-                EventType::Warning,
+                &scope,
+                TenantStatusFields::carried(existing),
                 "IngressInvalid",
                 &msg,
+                vec![
+                    scope.spec_valid(),
+                    scope.server_ready(server_name),
+                    scope.cond("IngressReady", "False", "IngressInvalid", &msg),
+                ],
             )
             .await;
-            return Ok(Action::requeue(Duration::from_secs(DEGRADED_REQUEUE_SECS)));
         }
     };
 
-    if let Some((conflict_host, other_tenant)) = check_namespace_hostname_conflicts(
-        &ctx.client,
-        ns,
-        cr_name,
-        server_name,
-        &resolved_ingress.hostnames,
-    )
-    .await?
-    {
+    // Admission: claims and tombstones. A tenant that is not admitted is withdrawn from
+    // the server so that it never shares a name with another tenant.
+    let snapshot = ServerTenantSnapshot::load(&ctx.client, ns, server_name).await?;
+    let holds_projection = snapshot.projection_of(&wt).is_some();
+    if let Some(conflict) = find_claim_conflict(&snapshot, &wt) {
+        let (reason, what) = if conflict.is_hostname {
+            ("HostnameConflict", "Hostname")
+        } else {
+            ("TenantIdConflict", "Name")
+        };
         let msg = format!(
-            "Hostname '{conflict_host}' is already claimed by WaddleTenant '{other_tenant}' on server '{server_name}'"
+            "{what} '{}' is already claimed by WaddleTenant '{}' on server '{server_name}'; this tenant is not projected",
+            conflict.claim, conflict.holder
         );
-        let degraded = build_tenant_status(
-            TenantStatusFields {
-                phase: WaddleTenantPhase::Degraded,
-                observed_generation: generation,
-                openfga_store_id: store_id,
-                openfga_model_id: model_id,
-                lease_epoch: existing_status.and_then(|s| s.lease_epoch),
-                hostnames: existing_status.map_or_else(Vec::new, |s| s.hostnames.clone()),
-            },
-            vec![
-                make_condition(
-                    "Ready",
-                    "False",
-                    "HostnameConflict",
-                    &msg,
-                    generation,
-                    &now,
-                    existing_status,
-                ),
-                make_condition(
-                    "SpecValid",
-                    "True",
-                    "SpecValid",
-                    "WaddleTenant specification is valid",
-                    generation,
-                    &now,
-                    existing_status,
-                ),
-                make_condition(
-                    "ServerReady",
-                    "True",
-                    "Ready",
-                    &format!("WaddleServer {server_name} is Ready"),
-                    generation,
-                    &now,
-                    existing_status,
-                ),
-                make_condition(
-                    "IngressReady",
-                    "False",
-                    "HostnameConflict",
-                    &msg,
-                    generation,
-                    &now,
-                    existing_status,
-                ),
-            ],
-        )?;
-        patch_tenant_status_if_changed(&ctx.client, &wt, &degraded, &ctx.leadership).await?;
-        publish_tenant_event(
-            ctx.recorder.as_ref(),
+        withdraw_projection(&ctx, ns, &wt, &ws).await?;
+        return report_degraded(
+            &ctx,
             &wt,
-            EventType::Warning,
-            "HostnameConflict",
+            &scope,
+            TenantStatusFields {
+                hostnames: Vec::new(),
+                ..TenantStatusFields::carried(existing)
+            },
+            reason,
             &msg,
+            vec![
+                scope.spec_valid(),
+                scope.server_ready(server_name),
+                scope.cond("IngressReady", "False", reason, &msg),
+                scope.cond("ProjectionReady", "False", reason, &msg),
+            ],
         )
         .await;
-        return Ok(Action::requeue(Duration::from_secs(DEGRADED_REQUEUE_SECS)));
+    }
+
+    let tombstones = load_tombstones(&ctx.client, ns).await?;
+    let tombstone = tombstones
+        .get(&wt.spec.tenant_id)
+        .filter(|t| Some(t.tenant_uid.as_str()) != wt.metadata.uid.as_deref());
+    let adopt = wt
+        .metadata
+        .annotations
+        .as_ref()
+        .and_then(|a| a.get(ADOPT_RETAINED_DATA_ANNOTATION))
+        .is_some_and(|v| v == "true");
+    let mut status_fields = TenantStatusFields::carried(existing);
+    if let (Some(tombstone), false) = (tombstone, holds_projection) {
+        if !adopt {
+            let (reason, msg) = tombstone_refusal(tombstone);
+            return report_degraded(
+                &ctx,
+                &wt,
+                &scope,
+                TenantStatusFields {
+                    hostnames: Vec::new(),
+                    ..status_fields
+                },
+                reason,
+                &msg,
+                vec![
+                    scope.spec_valid(),
+                    scope.server_ready(server_name),
+                    scope.cond("ProjectionReady", "False", reason, &msg),
+                ],
+            )
+            .await;
+        }
+        if status_fields.openfga.store_id.is_none()
+            && tombstone.deletion_policy == TenantDeletionPolicy::Retain
+        {
+            status_fields.openfga.store_id = tombstone.openfga_store_id.clone();
+        }
     }
 
     let openfga_condition = if ws.spec.authz.backend == AuthzBackendKind::OpenFga {
+        let previous_model = status_fields.openfga.model_id.clone();
         match provision_tenant_openfga(
             &ctx,
             &ws,
             ns,
             &wt.spec.tenant_id,
-            &mut store_id,
-            &mut model_id,
+            &mut status_fields.openfga,
         )
         .await
         {
-            Ok(()) => make_condition(
-                "OpenFgaReady",
-                "True",
-                "Provisioned",
-                "Tenant OpenFGA store and authorization model are provisioned",
-                generation,
-                &now,
-                existing_status,
-            ),
+            Ok(()) => {
+                if previous_model.is_some() && previous_model != status_fields.openfga.model_id {
+                    publish_tenant_event(
+                        ctx.recorder.as_ref(),
+                        &wt,
+                        EventType::Normal,
+                        "OpenFgaModelUpgraded",
+                        &format!(
+                            "Tenant store now uses authorization model {} (canonical model hash changed)",
+                            status_fields.openfga.model_id.as_deref().unwrap_or_default()
+                        ),
+                    )
+                    .await;
+                }
+                scope.cond(
+                    "OpenFgaReady",
+                    "True",
+                    "Provisioned",
+                    "Tenant OpenFGA store holds the canonical authorization model",
+                )
+            }
             Err(err) => {
                 let msg = err.to_string();
-                let degraded = build_tenant_status(
-                    TenantStatusFields {
-                        phase: WaddleTenantPhase::Degraded,
-                        observed_generation: generation,
-                        openfga_store_id: store_id,
-                        openfga_model_id: model_id,
-                        lease_epoch: existing_status.and_then(|s| s.lease_epoch),
-                        hostnames: resolved_ingress.hostnames,
-                    },
-                    vec![
-                        make_condition(
-                            "Ready",
-                            "False",
-                            "OpenFgaProvisionFailed",
-                            &msg,
-                            generation,
-                            &now,
-                            existing_status,
-                        ),
-                        make_condition(
-                            "SpecValid",
-                            "True",
-                            "SpecValid",
-                            "WaddleTenant specification is valid",
-                            generation,
-                            &now,
-                            existing_status,
-                        ),
-                        make_condition(
-                            "ServerReady",
-                            "True",
-                            "Ready",
-                            &format!("WaddleServer {server_name} is Ready"),
-                            generation,
-                            &now,
-                            existing_status,
-                        ),
-                        make_condition(
-                            "OpenFgaReady",
-                            "False",
-                            "OpenFgaProvisionFailed",
-                            &msg,
-                            generation,
-                            &now,
-                            existing_status,
-                        ),
-                    ],
-                )?;
-                patch_tenant_status_if_changed(&ctx.client, &wt, &degraded, &ctx.leadership)
-                    .await?;
-                publish_tenant_event(
-                    ctx.recorder.as_ref(),
+                return report_degraded(
+                    &ctx,
                     &wt,
-                    EventType::Warning,
+                    &scope,
+                    TenantStatusFields {
+                        hostnames: resolved_ingress.hostnames.clone(),
+                        ..status_fields
+                    },
                     "OpenFgaProvisionFailed",
                     &msg,
+                    vec![
+                        scope.spec_valid(),
+                        scope.server_ready(server_name),
+                        scope.cond("OpenFgaReady", "False", "OpenFgaProvisionFailed", &msg),
+                    ],
                 )
                 .await;
-                return Ok(Action::requeue(Duration::from_secs(DEGRADED_REQUEUE_SECS)));
             }
         }
     } else {
-        make_condition(
+        scope.cond(
             "OpenFgaReady",
             "True",
             "NotRequired",
             "Referenced WaddleServer does not use OpenFGA",
-            generation,
-            &now,
-            existing_status,
         )
     };
 
-    let projection = TenantProjectionSpec {
-        tenant_id: wt.spec.tenant_id.clone(),
-        server_name: server_name.to_owned(),
-        placement_mode: wt.spec.placement_mode,
-        owners: wt.spec.owners.clone(),
-        openfga_store_id: store_id.clone(),
-        openfga_model_id: model_id.clone(),
-        auth_providers: wt
-            .spec
-            .auth
-            .as_ref()
-            .map(|auth| auth.providers.clone())
-            .unwrap_or_default(),
-        cors_origins: wt.spec.cors_origins.clone(),
-        federation: wt.spec.federation.clone(),
-        quotas: wt.spec.quotas.clone(),
-        extensions: wt.spec.extensions.clone(),
-        hostnames: resolved_ingress.hostnames.clone(),
-    };
+    let projection = TenantProjectionSpec::for_tenant(
+        &wt,
+        status_fields.openfga.store_id.clone(),
+        status_fields.openfga.model_id.clone(),
+        resolved_ingress.hostnames.clone(),
+    );
     let projection_json = serde_json::to_string_pretty(&projection)
         .map_err(|err| OperatorError::Serialization(err.to_string()))?;
 
-    reconcile_projection_config_map(&ctx.client, ns, &wt, &projection_json, &ctx.leadership)
+    apply_projection_config_map(&ctx.client, ns, &wt, &projection_json, &ctx.leadership).await?;
+    sync_server_tenants_config_map(&ctx.client, ns, server_name, Some(&ws), &ctx.leadership)
         .await?;
-    sync_server_tenants_config_map(
-        &ctx.client,
-        ns,
-        server_name,
-        &wt.spec.tenant_id,
-        Some(&projection_json),
-        &ctx.leadership,
-    )
-    .await?;
+    if tombstone.is_some() {
+        remove_tombstone(&ctx.client, ns, &wt.spec.tenant_id, &ctx.leadership).await?;
+        publish_tenant_event(
+            ctx.recorder.as_ref(),
+            &wt,
+            EventType::Normal,
+            "RetainedDataAdopted",
+            &format!(
+                "Adopted the data retained for tenant {} and cleared its tombstone",
+                wt.spec.tenant_id
+            ),
+        )
+        .await;
+    }
 
-    let projection_condition = make_condition(
+    let projection_condition = scope.cond(
         "ProjectionReady",
         "True",
         "Synced",
         &format!(
-            "Synced ConfigMap {} and {}-tenants",
+            "Synced ConfigMap {} and {server_name}-tenants",
             resources::tenant_projection_config_map_name(cr_name),
-            server_name
         ),
-        generation,
-        &now,
-        existing_status,
     );
 
     let ingress_outcome = reconcile_tenant_ingress(
@@ -499,38 +438,34 @@ pub async fn reconcile_tenant(
     )
     .await?;
 
-    let lease_epoch = Some(existing_status.and_then(|s| s.lease_epoch).unwrap_or(1));
+    let dns_plan = tenant_dns_plan(&ws, &wt, &resolved_ingress);
+    status_fields.lease_epoch = Some(status_fields.lease_epoch.unwrap_or(1));
+    status_fields.hostnames = resolved_ingress.hostnames.clone();
+    status_fields.dns_records = dns_plan.records;
+    status_fields.auth_redirect_uris = dns_plan.auth_redirect_uris;
+
     let (phase, requeue_secs, ready_cond, tls_cond, ingress_cond, warning_event) =
         match ingress_outcome {
             IngressReconcileOutcome::Disabled => (
                 WaddleTenantPhase::Ready,
                 READY_REQUEUE_SECS,
-                make_condition(
+                scope.cond(
                     "Ready",
                     "True",
                     "Ready",
                     "Tenant OpenFGA store and projection ConfigMap are ready",
-                    generation,
-                    &now,
-                    existing_status,
                 ),
-                make_condition(
+                scope.cond(
                     "TlsReady",
                     "True",
                     "IngressDisabled",
                     "Tenant ingress management is disabled",
-                    generation,
-                    &now,
-                    existing_status,
                 ),
-                make_condition(
+                scope.cond(
                     "IngressReady",
                     "True",
                     "IngressDisabled",
                     "Tenant ingress management is disabled",
-                    generation,
-                    &now,
-                    existing_status,
                 ),
                 None,
             ),
@@ -541,139 +476,50 @@ pub async fn reconcile_tenant(
             } => (
                 WaddleTenantPhase::Ready,
                 READY_REQUEUE_SECS,
-                make_condition(
+                scope.cond(
                     "Ready",
                     "True",
                     "Ready",
                     "Tenant OpenFGA store, projection ConfigMap, TLS, and ingress are ready",
-                    generation,
-                    &now,
-                    existing_status,
                 ),
-                make_condition(
-                    "TlsReady",
-                    "True",
-                    tls_reason,
-                    &tls_message,
-                    generation,
-                    &now,
-                    existing_status,
-                ),
-                make_condition(
-                    "IngressReady",
-                    "True",
-                    "Reconciled",
-                    &ingress_message,
-                    generation,
-                    &now,
-                    existing_status,
-                ),
+                scope.cond("TlsReady", "True", tls_reason, &tls_message),
+                scope.cond("IngressReady", "True", "Reconciled", &ingress_message),
                 None,
             ),
             IngressReconcileOutcome::WaitingForCertificate { message } => (
                 WaddleTenantPhase::Provisioning,
                 PENDING_REQUEUE_SECS,
-                make_condition(
-                    "Ready",
-                    "False",
-                    "WaitingForCertificate",
-                    &message,
-                    generation,
-                    &now,
-                    existing_status,
-                ),
-                make_condition(
-                    "TlsReady",
-                    "False",
-                    "CertificateNotReady",
-                    &message,
-                    generation,
-                    &now,
-                    existing_status,
-                ),
-                make_condition(
-                    "IngressReady",
-                    "False",
-                    "WaitingForCertificate",
-                    &message,
-                    generation,
-                    &now,
-                    existing_status,
-                ),
+                scope.cond("Ready", "False", "WaitingForCertificate", &message),
+                scope.cond("TlsReady", "False", "CertificateNotReady", &message),
+                scope.cond("IngressReady", "False", "WaitingForCertificate", &message),
                 None,
             ),
             IngressReconcileOutcome::Degraded { reason, message } => (
                 WaddleTenantPhase::Degraded,
                 DEGRADED_REQUEUE_SECS,
-                make_condition(
-                    "Ready",
-                    "False",
-                    reason,
-                    &message,
-                    generation,
-                    &now,
-                    existing_status,
-                ),
-                make_condition(
-                    "TlsReady",
-                    "False",
-                    reason,
-                    &message,
-                    generation,
-                    &now,
-                    existing_status,
-                ),
-                make_condition(
-                    "IngressReady",
-                    "False",
-                    reason,
-                    &message,
-                    generation,
-                    &now,
-                    existing_status,
-                ),
+                scope.cond("Ready", "False", reason, &message),
+                scope.cond("TlsReady", "False", reason, &message),
+                scope.cond("IngressReady", "False", reason, &message),
                 Some((reason, message)),
             ),
         };
 
-    let status = build_tenant_status(
-        TenantStatusFields {
-            phase,
-            observed_generation: generation,
-            openfga_store_id: store_id,
-            openfga_model_id: model_id,
-            lease_epoch,
-            hostnames: resolved_ingress.hostnames,
-        },
-        vec![
-            ready_cond,
-            make_condition(
-                "SpecValid",
-                "True",
-                "SpecValid",
-                "WaddleTenant specification is valid",
-                generation,
-                &now,
-                existing_status,
-            ),
-            make_condition(
-                "ServerReady",
-                "True",
-                "Ready",
-                &format!("WaddleServer {server_name} is Ready"),
-                generation,
-                &now,
-                existing_status,
-            ),
-            openfga_condition,
-            projection_condition,
-            tls_cond,
-            ingress_cond,
-        ],
-    )?;
+    let mut conditions = vec![
+        ready_cond,
+        scope.spec_valid(),
+        scope.server_ready(server_name),
+        openfga_condition,
+        projection_condition,
+        tls_cond,
+        ingress_cond,
+    ];
+    if let Some((status, reason, message)) = dns_plan.condition {
+        conditions.push(scope.cond("DnsReady", status, reason, &message));
+    }
+    conditions.extend(enforcement_conditions(&wt, &scope));
 
-    let patched =
-        patch_tenant_status_if_changed(&ctx.client, &wt, &status, &ctx.leadership).await?;
+    let status = build_tenant_status(phase, generation, status_fields, conditions)?;
+    let patched = publish_status(&ctx, &wt, &status).await?;
     if let Some((reason, message)) = warning_event {
         publish_tenant_event(
             ctx.recorder.as_ref(),
@@ -700,80 +546,137 @@ pub async fn reconcile_tenant(
     Ok(Action::requeue(Duration::from_secs(requeue_secs)))
 }
 
-async fn check_namespace_hostname_conflicts(
-    client: &Client,
+const fn server_phase_label(phase: WaddleServerPhase) -> &'static str {
+    match phase {
+        WaddleServerPhase::Initializing => "Initializing",
+        WaddleServerPhase::Pending => "Pending",
+        WaddleServerPhase::Provisioning => "Provisioning",
+        WaddleServerPhase::Reconciling => "Reconciling",
+        WaddleServerPhase::Ready => "Ready",
+        WaddleServerPhase::Degraded => "Degraded",
+        WaddleServerPhase::Failed => "Failed",
+        WaddleServerPhase::Terminating => "Terminating",
+    }
+}
+
+/// `QuotasEnforced` / `ExtensionPolicyEnforced` conditions: the server projects but does
+/// not enforce quotas or the extension policy yet, so a tenant that sets them says so.
+fn enforcement_conditions(wt: &WaddleTenant, scope: &ConditionScope<'_>) -> Vec<ConditionDraft> {
+    let mut conditions = Vec::new();
+    if wt.spec.quotas.is_some() {
+        conditions.push(scope.cond(
+            "QuotasEnforced",
+            "False",
+            "NotEnforcedByServer",
+            "spec.quotas is projected to the server, which does not enforce tenant quotas yet",
+        ));
+    }
+    if wt.spec.extensions.is_some() {
+        conditions.push(scope.cond(
+            "ExtensionPolicyEnforced",
+            "False",
+            "NotEnforcedByServer",
+            "spec.extensions is projected to the server, which does not enforce the tenant extension policy yet",
+        ));
+    }
+    conditions
+}
+
+fn tombstone_refusal(tombstone: &TenantTombstone) -> (&'static str, String) {
+    match tombstone.deletion_policy {
+        TenantDeletionPolicy::Retain => (
+            "RetainedDataExists",
+            format!(
+                "tenant {} was deleted at {} (WaddleTenant {}) and its data was retained{}; \
+                 set annotation {ADOPT_RETAINED_DATA_ANNOTATION}: \"true\" to adopt it",
+                tombstone.tenant_id,
+                tombstone.deleted_at,
+                tombstone.tenant_name,
+                tombstone
+                    .openfga_store_id
+                    .as_deref()
+                    .map(|id| format!(" (OpenFGA store {id})"))
+                    .unwrap_or_default(),
+            ),
+        ),
+        TenantDeletionPolicy::Purge => (
+            "PurgePending",
+            format!(
+                "tenant {} was deleted with deletionPolicy Purge at {} and the server has a pending \
+                 purge request; once its data is purged, set annotation \
+                 {ADOPT_RETAINED_DATA_ANNOTATION}: \"true\" to reuse the tenantId",
+                tombstone.tenant_id, tombstone.deleted_at,
+            ),
+        ),
+    }
+}
+
+/// Deletes the tenant's projection and rebuilds `<server>-tenants` without it.
+async fn withdraw_projection(
+    ctx: &TenantControllerContext,
     ns: &str,
-    cr_name: &str,
-    server_name: &str,
-    desired_hostnames: &[String],
-) -> Result<Option<(String, String)>, OperatorError> {
-    let desired_lower: BTreeSet<String> = desired_hostnames
-        .iter()
-        .map(|h| h.to_ascii_lowercase())
-        .collect();
-    if desired_lower.is_empty() {
-        return Ok(None);
-    }
+    wt: &WaddleTenant,
+    ws: &WaddleServer,
+) -> Result<(), OperatorError> {
+    delete_projection_config_map(&ctx.client, ns, wt, &ctx.leadership).await?;
+    sync_server_tenants_config_map(
+        &ctx.client,
+        ns,
+        &wt.spec.server_ref.name,
+        Some(ws),
+        &ctx.leadership,
+    )
+    .await
+}
 
-    let api: Api<WaddleTenant> = Api::namespaced(client.clone(), ns);
-    let tenants = api
-        .list(&ListParams::default())
-        .await
-        .map_err(|source| OperatorError::Kube {
-            context: "list WaddleTenants for hostname uniqueness check",
-            source,
-        })?;
-
-    for other in tenants.items {
-        let Some(other_name) = other.metadata.name.as_deref() else {
-            continue;
-        };
-        if other_name == cr_name || other.metadata.deletion_timestamp.is_some() {
-            continue;
-        }
-        if other.spec.server_ref.name != server_name {
-            continue;
-        }
-        for other_host in other.spec.effective_hostnames() {
-            let lower = other_host.to_ascii_lowercase();
-            if desired_lower.contains(&lower) {
-                return Ok(Some((lower, other_name.to_owned())));
-            }
-        }
-    }
-
-    Ok(None)
+/// Patches a `Degraded` status (`Ready=False` with `reason`/`message` first, then
+/// `conditions`) and emits a Warning event.
+async fn report_degraded(
+    ctx: &TenantControllerContext,
+    wt: &WaddleTenant,
+    scope: &ConditionScope<'_>,
+    fields: TenantStatusFields,
+    reason: &str,
+    message: &str,
+    conditions: Vec<ConditionDraft>,
+) -> Result<Action, OperatorError> {
+    let mut all = vec![scope.cond("Ready", "False", reason, message)];
+    all.extend(conditions);
+    let status = build_tenant_status(WaddleTenantPhase::Degraded, scope.generation, fields, all)?;
+    publish_status(ctx, wt, &status).await?;
+    publish_tenant_event(
+        ctx.recorder.as_ref(),
+        wt,
+        EventType::Warning,
+        reason,
+        message,
+    )
+    .await;
+    Ok(Action::requeue(Duration::from_secs(DEGRADED_REQUEUE_SECS)))
 }
 
 async fn handle_tenant_deletion(
     wt: &WaddleTenant,
     cr_name: &str,
     ns: &str,
-    generation: i64,
-    now: &str,
+    scope: &ConditionScope<'_>,
     ctx: &TenantControllerContext,
 ) -> Result<Action, OperatorError> {
-    let existing = wt.status.as_ref();
+    let policy = wt.spec.deletion_policy;
     let term_status = build_tenant_status(
-        TenantStatusFields {
-            phase: WaddleTenantPhase::Terminating,
-            observed_generation: generation,
-            openfga_store_id: existing.and_then(|s| s.openfga_store_id.clone()),
-            openfga_model_id: existing.and_then(|s| s.openfga_model_id.clone()),
-            lease_epoch: existing.and_then(|s| s.lease_epoch),
-            hostnames: existing.map_or_else(Vec::new, |s| s.hostnames.clone()),
-        },
-        vec![make_condition(
+        WaddleTenantPhase::Terminating,
+        scope.generation,
+        TenantStatusFields::carried(scope.existing),
+        vec![scope.cond(
             "Ready",
             "False",
             "Terminating",
-            "WaddleTenant is terminating and cleaning up ingress and projection resources",
-            generation,
-            now,
-            existing,
+            &format!(
+                "WaddleTenant is terminating (deletionPolicy {policy:?}) and cleaning up ingress and projection resources"
+            ),
         )],
     )?;
-    patch_tenant_status_if_changed(&ctx.client, wt, &term_status, &ctx.leadership).await?;
+    publish_status(ctx, wt, &term_status).await?;
 
     let server_name = wt.spec.server_ref.name.as_str();
     let server_api: Api<WaddleServer> = Api::namespaced(ctx.client.clone(), ns);
@@ -786,112 +689,123 @@ async fn handle_tenant_deletion(
         })?;
     cleanup_tenant_ingress(&ctx.client, ns, cr_name, wt, ws.as_ref(), &ctx.leadership).await?;
 
-    sync_server_tenants_config_map(
-        &ctx.client,
-        ns,
-        server_name,
-        &wt.spec.tenant_id,
-        None,
-        &ctx.leadership,
-    )
-    .await?;
-
-    let cm_api: Api<ConfigMap> = Api::namespaced(ctx.client.clone(), ns);
-    let proj_name = resources::tenant_projection_config_map_name(cr_name);
-    if let Some(existing_cm) =
-        cm_api
-            .get_opt(&proj_name)
-            .await
-            .map_err(|source| OperatorError::Kube {
-                context: "get tenant projection ConfigMap for cleanup",
-                source,
-            })?
-    {
-        let owner_uid = wt.metadata.uid.as_deref();
-        let owned =
-            owner_uid.is_none_or(|uid| existing_cm.owner_references().iter().any(|o| o.uid == uid));
-        if owned {
-            ctx.leadership.ensure_valid()?;
-            let params = DeleteParams {
-                preconditions: existing_cm.uid().map(|uid| Preconditions {
-                    uid: Some(uid),
-                    resource_version: None,
-                }),
-                ..DeleteParams::default()
-            };
-            match cm_api.delete(&proj_name, &params).await {
-                Ok(_) => {}
-                Err(kube::Error::Api(status)) if status.code == 404 => {}
-                Err(source) => {
-                    return Err(OperatorError::Kube {
-                        context: "delete tenant projection ConfigMap",
-                        source,
-                    });
-                }
-            }
+    // Only a tenant that held its tenantId (published a projection or owns a store)
+    // leaves a tombstone; a tenant that was never admitted has no data to retain.
+    let snapshot = ServerTenantSnapshot::load(&ctx.client, ns, server_name).await?;
+    let ids = OpenFgaIds::from_status(scope.existing);
+    let held = snapshot.projection_of(wt).is_some() || ids.store_id.is_some();
+    if held {
+        let mut store_deleted = false;
+        if policy == TenantDeletionPolicy::Purge {
+            store_deleted = purge_openfga_store(ctx, ws.as_ref(), ns, wt, &snapshot, &ids).await?;
         }
+        let tombstone = TenantTombstone {
+            tenant_id: wt.spec.tenant_id.clone(),
+            server_name: server_name.to_owned(),
+            tenant_name: cr_name.to_owned(),
+            tenant_uid: wt.metadata.uid.clone().unwrap_or_default(),
+            deletion_policy: policy,
+            deleted_at: wt
+                .metadata
+                .deletion_timestamp
+                .as_ref()
+                .map_or_else(|| scope.now.to_owned(), |t| t.0.to_string()),
+            openfga_store_id: ids.store_id.clone(),
+            openfga_store_deleted: store_deleted,
+        };
+        record_tombstone(&ctx.client, ns, &tombstone, &ctx.leadership).await?;
     }
 
+    delete_projection_config_map(&ctx.client, ns, wt, &ctx.leadership).await?;
+    sync_server_tenants_config_map(&ctx.client, ns, server_name, ws.as_ref(), &ctx.leadership)
+        .await?;
+
     remove_tenant_finalizer(&ctx.client, wt, &ctx.leadership).await?;
+    ctx.metrics.remove_tenant(ns, cr_name);
     Ok(Action::await_change())
+}
+
+/// Deletes the tenant's OpenFGA store for `Purge`, unless another tenant still uses it.
+/// Returns whether the store is gone.
+async fn purge_openfga_store(
+    ctx: &TenantControllerContext,
+    ws: Option<&WaddleServer>,
+    ns: &str,
+    wt: &WaddleTenant,
+    snapshot: &ServerTenantSnapshot,
+    ids: &OpenFgaIds,
+) -> Result<bool, OperatorError> {
+    let Some(store_id) = ids.store_id.as_deref() else {
+        return Ok(false);
+    };
+    let Some(ws) = ws.filter(|ws| ws.spec.authz.backend == AuthzBackendKind::OpenFga) else {
+        tracing::warn!(
+            tenant = %wt.spec.tenant_id,
+            store_id,
+            "cannot purge OpenFGA store: the WaddleServer is gone or no longer uses OpenFGA"
+        );
+        return Ok(false);
+    };
+    let shared = snapshot.tenants.iter().any(|other| {
+        other.metadata.uid != wt.metadata.uid
+            && other
+                .status
+                .as_ref()
+                .and_then(|s| s.openfga_store_id.as_deref())
+                == Some(store_id)
+    });
+    if shared {
+        tracing::warn!(
+            tenant = %wt.spec.tenant_id,
+            store_id,
+            "not purging OpenFGA store: another WaddleTenant records the same store"
+        );
+        return Ok(false);
+    }
+    openfga_client_for(ctx, ws, ns)
+        .await?
+        .delete_store(store_id)
+        .await?;
+    publish_tenant_event(
+        ctx.recorder.as_ref(),
+        wt,
+        EventType::Normal,
+        "OpenFgaStorePurged",
+        &format!(
+            "Deleted OpenFGA store {store_id} of tenant {}",
+            wt.spec.tenant_id
+        ),
+    )
+    .await;
+    Ok(true)
 }
 
 async fn set_pending_status(
     wt: &WaddleTenant,
-    generation: i64,
-    now: &str,
+    scope: &ConditionScope<'_>,
     reason: &str,
     message: &str,
     ctx: &TenantControllerContext,
 ) -> Result<Action, OperatorError> {
-    let existing = wt.status.as_ref();
     let status = build_tenant_status(
-        TenantStatusFields {
-            phase: WaddleTenantPhase::Pending,
-            observed_generation: generation,
-            openfga_store_id: existing.and_then(|s| s.openfga_store_id.clone()),
-            openfga_model_id: existing.and_then(|s| s.openfga_model_id.clone()),
-            lease_epoch: existing.and_then(|s| s.lease_epoch),
-            hostnames: existing.map_or_else(Vec::new, |s| s.hostnames.clone()),
-        },
+        WaddleTenantPhase::Pending,
+        scope.generation,
+        TenantStatusFields::carried(scope.existing),
         vec![
-            make_condition("Ready", "False", reason, message, generation, now, existing),
-            make_condition(
-                "SpecValid",
-                "True",
-                "SpecValid",
-                "WaddleTenant specification is valid",
-                generation,
-                now,
-                existing,
-            ),
-            make_condition(
-                "ServerReady",
-                "False",
-                reason,
-                message,
-                generation,
-                now,
-                existing,
-            ),
+            scope.cond("Ready", "False", reason, message),
+            scope.spec_valid(),
+            scope.cond("ServerReady", "False", reason, message),
         ],
     )?;
-    patch_tenant_status_if_changed(&ctx.client, wt, &status, &ctx.leadership).await?;
+    publish_status(ctx, wt, &status).await?;
     Ok(Action::requeue(Duration::from_secs(PENDING_REQUEUE_SECS)))
 }
 
-async fn provision_tenant_openfga(
+async fn openfga_client_for(
     ctx: &TenantControllerContext,
     ws: &WaddleServer,
     ns: &str,
-    tenant_id: &str,
-    store_id: &mut Option<String>,
-    model_id: &mut Option<String>,
-) -> Result<(), OperatorError> {
-    if store_id.is_some() && model_id.is_some() {
-        return Ok(());
-    }
-
+) -> Result<OpenFgaClient, OperatorError> {
     let openfga = ws.spec.authz.openfga.as_ref().ok_or_else(|| {
         OperatorError::InvalidClusterState(
             "WaddleServer authz.backend is OpenFga without spec.authz.openfga".to_owned(),
@@ -911,24 +825,43 @@ async fn provision_tenant_openfga(
         None
     };
 
-    let fga_client = OpenFgaClient::new(endpoint, bearer_token)?;
-    let resolved_store_id = match store_id.clone() {
+    OpenFgaClient::new(endpoint, bearer_token)
+}
+
+/// Ensures the tenant's OpenFGA store exists and its latest authorization model is the
+/// canonical one. Skips all OpenFGA calls while the recorded model hash matches.
+async fn provision_tenant_openfga(
+    ctx: &TenantControllerContext,
+    ws: &WaddleServer,
+    ns: &str,
+    tenant_id: &str,
+    ids: &mut OpenFgaIds,
+) -> Result<(), OperatorError> {
+    let desired = waddle_authorization_model()?;
+    let desired_hash = authorization_model_hash(&desired);
+    if ids.store_id.is_some()
+        && ids.model_id.is_some()
+        && ids.model_hash.as_deref() == Some(desired_hash.as_str())
+    {
+        return Ok(());
+    }
+
+    let fga_client = openfga_client_for(ctx, ws, ns).await?;
+    let store_id = match ids.store_id.clone() {
         Some(id) => id,
         None => {
-            let store_name = format!("waddle-tenant-{tenant_id}");
-            let id = fga_client.ensure_store(&store_name).await?;
-            *store_id = Some(id.clone());
+            let id = fga_client
+                .ensure_store(&format!("waddle-tenant-{tenant_id}"))
+                .await?;
+            ids.store_id = Some(id.clone());
             id
         }
     };
-
-    if model_id.is_none() {
-        let written_model_id = fga_client
-            .ensure_waddle_authorization_model(&resolved_store_id)
-            .await?;
-        *model_id = Some(written_model_id);
-    }
-
+    let model_id = fga_client
+        .ensure_authorization_model(&store_id, &desired)
+        .await?;
+    ids.model_id = Some(model_id);
+    ids.model_hash = Some(desired_hash);
     Ok(())
 }
 
@@ -970,145 +903,6 @@ async fn read_secret_key_utf8(
         });
     }
     Ok(trimmed)
-}
-
-async fn reconcile_projection_config_map(
-    client: &Client,
-    ns: &str,
-    wt: &WaddleTenant,
-    projection_json: &str,
-    leadership: &LeadershipFence,
-) -> Result<(), OperatorError> {
-    let cr_name = resources::tenant_name(wt)?;
-    let cm_name = resources::tenant_projection_config_map_name(cr_name);
-    let owner = resources::tenant_owner_reference(wt)?;
-
-    let mut labels = BTreeMap::new();
-    labels.insert(
-        resources::MANAGED_BY_LABEL.to_owned(),
-        resources::MANAGED_BY_VALUE.to_owned(),
-    );
-    labels.insert(
-        "app.kubernetes.io/component".to_owned(),
-        "tenant".to_owned(),
-    );
-    labels.insert(
-        resources::SERVER_LABEL.to_owned(),
-        wt.spec.server_ref.name.clone(),
-    );
-    labels.insert(
-        resources::TENANT_LABEL.to_owned(),
-        wt.spec.tenant_id.clone(),
-    );
-
-    let mut data = BTreeMap::new();
-    data.insert(
-        format!("{}.json", wt.spec.tenant_id),
-        projection_json.to_owned(),
-    );
-
-    let cm = ConfigMap {
-        metadata: ObjectMeta {
-            name: Some(cm_name.clone()),
-            labels: Some(labels),
-            owner_references: Some(vec![owner]),
-            ..ObjectMeta::default()
-        },
-        data: Some(data),
-        ..ConfigMap::default()
-    };
-
-    leadership.ensure_valid()?;
-    let cm_api: Api<ConfigMap> = Api::namespaced(client.clone(), ns);
-    let params = PatchParams::apply(FIELD_MANAGER_TENANT).force();
-    cm_api
-        .patch(&cm_name, &params, &Patch::Apply(&cm))
-        .await
-        .map_err(|source| OperatorError::Kube {
-            context: "apply tenant projection ConfigMap",
-            source,
-        })?;
-    Ok(())
-}
-
-async fn sync_server_tenants_config_map(
-    client: &Client,
-    ns: &str,
-    server_name: &str,
-    tenant_id: &str,
-    projection_json: Option<&str>,
-    leadership: &LeadershipFence,
-) -> Result<(), OperatorError> {
-    let cm_name = resources::tenants_config_map_name_for_server(server_name);
-    let key = format!("{tenant_id}.json");
-    let cm_api: Api<ConfigMap> = Api::namespaced(client.clone(), ns);
-
-    match cm_api
-        .get_opt(&cm_name)
-        .await
-        .map_err(|source| OperatorError::Kube {
-            context: "get server aggregated tenants ConfigMap",
-            source,
-        })? {
-        Some(mut cm) => {
-            let data = cm.data.get_or_insert_with(BTreeMap::new);
-            let changed = match projection_json {
-                Some(val) => {
-                    if data.get(&key).map(String::as_str) == Some(val) {
-                        false
-                    } else {
-                        data.insert(key, val.to_owned());
-                        true
-                    }
-                }
-                None => data.remove(&key).is_some(),
-            };
-            if changed {
-                leadership.ensure_valid()?;
-                cm_api
-                    .replace(&cm_name, &PostParams::default(), &cm)
-                    .await
-                    .map_err(|source| OperatorError::Kube {
-                        context: "update server aggregated tenants ConfigMap",
-                        source,
-                    })?;
-            }
-        }
-        None => {
-            if let Some(val) = projection_json {
-                let mut labels = BTreeMap::new();
-                labels.insert(
-                    resources::MANAGED_BY_LABEL.to_owned(),
-                    resources::MANAGED_BY_VALUE.to_owned(),
-                );
-                labels.insert(resources::SERVER_LABEL.to_owned(), server_name.to_owned());
-                let mut data = BTreeMap::new();
-                data.insert(key, val.to_owned());
-                let cm = ConfigMap {
-                    metadata: ObjectMeta {
-                        name: Some(cm_name.clone()),
-                        labels: Some(labels),
-                        ..ObjectMeta::default()
-                    },
-                    data: Some(data),
-                    ..ConfigMap::default()
-                };
-                leadership.ensure_valid()?;
-                match cm_api.create(&PostParams::default(), &cm).await {
-                    Ok(_) => {}
-                    Err(kube::Error::Api(status)) if status.code == 409 => {}
-                    Err(source) => {
-                        return Err(OperatorError::Kube {
-                            context: "create server aggregated tenants ConfigMap",
-                            source,
-                        });
-                    }
-                }
-            }
-        }
-    }
-
-    Ok(())
 }
 
 async fn ensure_tenant_finalizer(
@@ -1164,6 +958,19 @@ async fn remove_tenant_finalizer(
             source,
         })?;
     Ok(())
+}
+
+/// Records the tenant's phase metric and patches its status when it changed.
+async fn publish_status(
+    ctx: &TenantControllerContext,
+    wt: &WaddleTenant,
+    desired: &WaddleTenantStatus,
+) -> Result<bool, OperatorError> {
+    let name = resources::tenant_name(wt)?;
+    let ns = resources::tenant_namespace(wt)?;
+    ctx.metrics
+        .record_tenant_phase(ns, name, &wt.spec.tenant_id, desired.phase);
+    patch_tenant_status_if_changed(&ctx.client, wt, desired, &ctx.leadership).await
 }
 
 async fn patch_tenant_status_if_changed(
@@ -1238,16 +1045,9 @@ fn make_condition(
     }
 }
 
-struct TenantStatusFields {
+fn build_tenant_status(
     phase: WaddleTenantPhase,
     observed_generation: i64,
-    openfga_store_id: Option<String>,
-    openfga_model_id: Option<String>,
-    lease_epoch: Option<u64>,
-    hostnames: Vec<String>,
-}
-
-fn build_tenant_status(
     fields: TenantStatusFields,
     drafts: Vec<ConditionDraft>,
 ) -> Result<WaddleTenantStatus, OperatorError> {
@@ -1274,12 +1074,15 @@ fn build_tenant_status(
         .collect::<Result<Vec<_>, OperatorError>>()?;
 
     Ok(WaddleTenantStatus {
-        phase: fields.phase,
-        observed_generation: Some(fields.observed_generation),
-        openfga_store_id: fields.openfga_store_id,
-        openfga_model_id: fields.openfga_model_id,
+        phase,
+        observed_generation: Some(observed_generation),
+        openfga_store_id: fields.openfga.store_id,
+        openfga_model_id: fields.openfga.model_id,
+        openfga_model_hash: fields.openfga.model_hash,
         lease_epoch: fields.lease_epoch,
         hostnames: fields.hostnames,
+        dns_records: fields.dns_records,
+        auth_redirect_uris: fields.auth_redirect_uris,
         conditions,
     })
 }

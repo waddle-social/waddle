@@ -12,6 +12,8 @@ rust-version.workspace = true
 workspace = true
 
 [dependencies]
+idna.workspace = true
+jid.workspace = true
 k8s-openapi.workspace = true
 kube = { workspace = true, features = ["derive", "cel"] }
 schemars.workspace = true

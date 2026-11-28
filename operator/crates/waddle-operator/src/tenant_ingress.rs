@@ -10,8 +10,8 @@ use kube::{Client, ResourceExt};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use waddle_operator_crd::{
-    IngressSpec, ResolvedIngressMode, ResolvedTenantIngress, TenantIngressMode, WaddleServer,
-    WaddleTenant,
+    GatewayRefSpec, IngressSpec, ResolvedIngressMode, ResolvedTenantIngress, TenantIngressMode,
+    WaddleServer, WaddleTenant,
 };
 
 use crate::error::OperatorError;
@@ -533,6 +533,11 @@ struct IngressReconcileParams<'a> {
 
 /// Reconciles per-tenant ingress resources according to `resolved` and `ws.spec.ingress`.
 ///
+/// Resources that belong to another mode than `resolved.mode` (left behind by an earlier
+/// mode, or by a `ManagedSubdomain` server that lost its `targetIps`) are removed first,
+/// so switching modes never leaves a stale Gateway listener, Certificate, ReferenceGrant,
+/// DNSEndpoint or HTTPRoute behind. `Disabled` removes everything the tenant owns.
+///
 /// # Errors
 /// Returns [`OperatorError`] on leadership loss or unexpected Kubernetes API errors.
 pub async fn reconcile_tenant_ingress(
@@ -543,11 +548,12 @@ pub async fn reconcile_tenant_ingress(
     resolved: &ResolvedTenantIngress,
     leadership: &LeadershipFence,
 ) -> Result<IngressReconcileOutcome, OperatorError> {
+    let cr_name = resources::tenant_name(wt)?;
+    cleanup_ingress_outside_mode(client, ns, cr_name, wt, ws, resolved.mode, leadership).await?;
     if resolved.mode == ResolvedIngressMode::Disabled {
         return Ok(IngressReconcileOutcome::Disabled);
     }
 
-    let cr_name = resources::tenant_name(wt)?;
     let server_name = resources::workload_name(ws)?;
     let owner = resources::tenant_owner_reference(wt)?;
     let labels = tenant_ingress_labels(server_name, &wt.spec.tenant_id);
@@ -1041,6 +1047,110 @@ pub async fn cleanup_tenant_ingress(
     }
 
     Ok(())
+}
+
+/// Removes the tenant's ingress resources that `mode` does not use.
+///
+/// - Not `CustomDomain`: releases the tenant's BYO `Gateway` listeners (only when its
+///   field manager still owns one) and deletes its `Certificate` and `ReferenceGrant`.
+/// - Not `ManagedSubdomain`, or the server has no `targetIps`: deletes its `DNSEndpoint`.
+/// - `Disabled`: also deletes its `HTTPRoute`s.
+///
+/// Only objects owned by this `WaddleTenant` are deleted. The finalizer is untouched.
+async fn cleanup_ingress_outside_mode(
+    client: &Client,
+    ns: &str,
+    cr_name: &str,
+    wt: &WaddleTenant,
+    ws: &WaddleServer,
+    mode: ResolvedIngressMode,
+    leadership: &LeadershipFence,
+) -> Result<(), OperatorError> {
+    let owner_uid = wt.metadata.uid.as_deref();
+    let mut targets = Vec::new();
+
+    if mode != ResolvedIngressMode::CustomDomain {
+        if let Some(gw_ref) = ws.spec.ingress.gateway_ref.as_ref() {
+            release_gateway_listeners_if_owned(client, ns, cr_name, gw_ref, leadership).await?;
+        }
+        targets.push((
+            api_resource_certificate(),
+            tenant_certificate_name(cr_name),
+            "delete stale tenant Certificate",
+        ));
+        targets.push((
+            api_resource_reference_grant(),
+            tenant_reference_grant_name(cr_name),
+            "delete stale tenant ReferenceGrant",
+        ));
+    }
+    if mode != ResolvedIngressMode::ManagedSubdomain || ws.spec.ingress.target_ips.is_empty() {
+        targets.push((
+            api_resource_dns_endpoint(),
+            tenant_dns_endpoint_name(cr_name),
+            "delete stale tenant DNSEndpoint",
+        ));
+    }
+    if mode == ResolvedIngressMode::Disabled {
+        targets.push((
+            api_resource_http_route(),
+            tenant_https_route_name(cr_name),
+            "delete stale tenant HTTPS HTTPRoute",
+        ));
+        targets.push((
+            api_resource_http_route(),
+            tenant_http_redirect_route_name(cr_name),
+            "delete stale tenant HTTP redirect HTTPRoute",
+        ));
+    }
+
+    for (ar, name, context) in targets {
+        delete_dynamic_if_owned(client, ns, &ar, &name, owner_uid, leadership, context).await?;
+    }
+    Ok(())
+}
+
+async fn release_gateway_listeners_if_owned(
+    client: &Client,
+    ns: &str,
+    cr_name: &str,
+    gw_ref: &GatewayRefSpec,
+    leadership: &LeadershipFence,
+) -> Result<(), OperatorError> {
+    let field_manager = tenant_gateway_field_manager(ns, cr_name);
+    let gw_api: Api<DynamicObject> =
+        Api::namespaced_with(client.clone(), &gw_ref.namespace, &api_resource_gateway());
+    let gateway = match gw_api.get_opt(&gw_ref.name).await {
+        Ok(Some(gateway)) => gateway,
+        Ok(None) => return Ok(()),
+        Err(kube::Error::Api(status)) if status.code == 404 => return Ok(()),
+        Err(source) => {
+            return Err(OperatorError::Kube {
+                context: "get Gateway for stale BYO listener cleanup",
+                source,
+            });
+        }
+    };
+    let owns_listener = listener_owners_from_managed_fields(&gateway)
+        .values()
+        .any(|managers| managers.iter().any(|m| m == &field_manager));
+    if !owns_listener {
+        return Ok(());
+    }
+    let empty_patch = build_gateway_ssa_patch(&gw_ref.name, &gw_ref.namespace, &[]);
+    apply_dynamic(
+        client,
+        leadership,
+        DynamicApplySpec {
+            namespace: &gw_ref.namespace,
+            api_resource: &api_resource_gateway(),
+            name: &gw_ref.name,
+            manifest: &empty_patch,
+            field_manager: &field_manager,
+            context: "release stale BYO tenant listener from Gateway",
+        },
+    )
+    .await
 }
 
 fn tenant_ingress_labels(server_name: &str, tenant_id: &str) -> BTreeMap<String, String> {

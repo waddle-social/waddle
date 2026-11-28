@@ -27,7 +27,9 @@ use waddle_operator::{
     reconcile_single, reconcile_tenant, ControllerContext, OperatorError, OperatorPolicy,
     TenantControllerContext, TENANT_FINALIZER,
 };
-use waddle_operator_crd::{WaddleServer, WaddleServerPhase, WaddleTenant, WaddleTenantPhase};
+use waddle_operator_crd::{
+    TenantDnsRecordManagement, WaddleServer, WaddleServerPhase, WaddleTenant, WaddleTenantPhase,
+};
 
 #[derive(Default)]
 struct MockClusterInner {
@@ -178,6 +180,9 @@ async fn handle_k8s_request(
         if path.ends_with("/waddletenants") {
             return handle_waddletenant_list(&g, &path);
         }
+        if path.ends_with("/configmaps") {
+            return handle_configmap_list(&g, &path, query);
+        }
         return handle_resource_get(&mut g, &path);
     }
 
@@ -290,6 +295,62 @@ fn handle_waddletenant_list(g: &MockClusterInner, path: &str) -> Response {
         json!({
             "apiVersion": "waddle.social/v1alpha1",
             "kind": "WaddleTenantList",
+            "metadata": { "resourceVersion": "1" },
+            "items": items
+        }),
+    )
+}
+
+fn percent_decode(raw: &str) -> String {
+    let bytes = raw.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' && i + 2 < bytes.len() {
+            if let Ok(byte) = u8::from_str_radix(&raw[i + 1..i + 3], 16) {
+                out.push(byte);
+                i += 3;
+                continue;
+            }
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+fn handle_configmap_list(g: &MockClusterInner, path: &str, query: &str) -> Response {
+    let selector: Vec<(String, String)> = query
+        .split('&')
+        .filter_map(|pair| pair.split_once('='))
+        .filter(|(k, _)| *k == "labelSelector")
+        .flat_map(|(_, v)| {
+            percent_decode(v)
+                .split(',')
+                .filter_map(|term| {
+                    term.split_once('=')
+                        .map(|(k, v)| (k.to_owned(), v.to_owned()))
+                })
+                .collect::<Vec<_>>()
+        })
+        .collect();
+    let prefix = format!("{path}/");
+    let items: Vec<Value> = g
+        .resources
+        .iter()
+        .filter(|(k, _)| k.starts_with(&prefix))
+        .map(|(_, v)| v.clone())
+        .filter(|item| {
+            selector
+                .iter()
+                .all(|(k, v)| item["metadata"]["labels"][k.as_str()].as_str() == Some(v.as_str()))
+        })
+        .collect();
+    json_response(
+        StatusCode::OK,
+        json!({
+            "apiVersion": "v1",
+            "kind": "ConfigMapList",
             "metadata": { "resourceVersion": "1" },
             "items": items
         }),
@@ -1785,7 +1846,9 @@ async fn spicedb_generation_drift_service_pg_secret_rotation_ownership_and_lease
 struct MockOpenFgaServerState {
     stores: Vec<(String, String)>,
     store_creates: usize,
+    store_deletes: Vec<String>,
     model_writes: usize,
+    models: Vec<(String, String, Value)>,
     last_bearer: Option<String>,
 }
 
@@ -1835,13 +1898,20 @@ async fn start_mock_openfga_server() -> (String, Arc<Mutex<MockOpenFgaServerStat
             "/stores/{store_id}/authorization-models",
             get({
                 let st = Arc::clone(&state);
-                move || {
+                move |axum::extract::Path(store_id): axum::extract::Path<String>| {
                     let st = Arc::clone(&st);
                     async move {
                         let g = st.lock().expect("lock");
-                        let models: Vec<Value> = (1..=g.model_writes)
+                        let models: Vec<Value> = g
+                            .models
+                            .iter()
                             .rev()
-                            .map(|idx| json!({ "id": format!("01FGAMODEL{idx:03}") }))
+                            .filter(|(sid, _, _)| sid == &store_id)
+                            .map(|(_, id, body)| {
+                                let mut stored = body.clone();
+                                stored["id"] = json!(id);
+                                stored
+                            })
                             .collect();
                         (
                             StatusCode::OK,
@@ -1852,16 +1922,33 @@ async fn start_mock_openfga_server() -> (String, Arc<Mutex<MockOpenFgaServerStat
             })
             .post({
                 let st = Arc::clone(&state);
-                move |Json(_body): Json<Value>| {
+                move |axum::extract::Path(store_id): axum::extract::Path<String>,
+                      Json(body): Json<Value>| {
                     let st = Arc::clone(&st);
                     async move {
                         let mut g = st.lock().expect("lock");
                         g.model_writes += 1;
                         let model_id = format!("01FGAMODEL{:03}", g.model_writes);
+                        g.models.push((store_id, model_id.clone(), body));
                         (
                             StatusCode::CREATED,
                             Json(json!({ "authorization_model_id": model_id })),
                         )
+                    }
+                }
+            }),
+        )
+        .route(
+            "/stores/{store_id}",
+            axum::routing::delete({
+                let st = Arc::clone(&state);
+                move |axum::extract::Path(store_id): axum::extract::Path<String>| {
+                    let st = Arc::clone(&st);
+                    async move {
+                        let mut g = st.lock().expect("lock");
+                        g.stores.retain(|(id, _)| id != &store_id);
+                        g.store_deletes.push(store_id);
+                        StatusCode::NO_CONTENT
                     }
                 }
             }),
@@ -2182,6 +2269,121 @@ async fn turso_openfga_broker_server_and_waddle_tenant_full_lifecycle() {
         assert_eq!(fg.model_writes, 1);
     }
 
+    let agg_path = format!("/api/v1/namespaces/{ns}/configmaps/{server_name}-tenants");
+    let desired_hash = {
+        let model = waddle_operator::openfga_model::waddle_authorization_model().expect("model");
+        waddle_operator::openfga_model::authorization_model_hash(&model)
+    };
+    assert_eq!(
+        wt_status.openfga_model_hash.as_deref(),
+        Some(desired_hash.as_str())
+    );
+    assert!(wt_status
+        .conditions
+        .iter()
+        .any(|c| c.type_ == "QuotasEnforced" && c.status == "False"));
+    assert!(wt_status
+        .conditions
+        .iter()
+        .any(|c| c.type_ == "ExtensionPolicyEnforced" && c.status == "False"));
+    assert!(tenant_ctx.metrics.render_prometheus().contains(
+        "waddle_operator_tenant_phase{namespace=\"waddle-next\",name=\"waddle-social\",tenant=\"waddle.social\",phase=\"Ready\"} 1"
+    ));
+
+    // 5a. <server>-tenants is rebuilt from live tenants: a key without a live owner is dropped.
+    let mut agg = cluster.get(&agg_path).expect("agg");
+    agg["data"]["ghost.example.json"] = json!("{\"tenantId\":\"ghost.example\"}");
+    cluster.put(&agg_path, agg);
+    reconcile_tenant(
+        Arc::new(cluster.get_tenant(ns, tenant_cr_name)),
+        Arc::clone(&tenant_ctx),
+    )
+    .await
+    .expect("rebuild aggregated tenants");
+    let agg = cluster.get(&agg_path).expect("agg");
+    assert!(agg["data"].get("ghost.example.json").is_none());
+    assert!(agg["data"].get("waddle.social.json").is_some());
+
+    // 5b. A status without the current model hash re-checks the store's latest model: the
+    // same model is reused, a different one is replaced by the canonical model.
+    let mut stale = cluster.get(&wt_path).expect("wt");
+    stale["status"]["openfgaModelHash"] = json!("stale");
+    cluster.put(&wt_path, stale);
+    reconcile_tenant(
+        Arc::new(cluster.get_tenant(ns, tenant_cr_name)),
+        Arc::clone(&tenant_ctx),
+    )
+    .await
+    .expect("model hash refresh");
+    let refreshed = cluster.get_tenant(ns, tenant_cr_name).status.expect("st");
+    assert_eq!(refreshed.openfga_model_id.as_deref(), Some("01FGAMODEL001"));
+    assert_eq!(
+        refreshed.openfga_model_hash.as_deref(),
+        Some(desired_hash.as_str())
+    );
+    assert_eq!(fga_state.lock().expect("lock").model_writes, 1);
+
+    fga_state.lock().expect("lock").models[0].2 =
+        json!({ "schema_version": "1.2", "type_definitions": [{ "type": "user" }] });
+    let mut stale = cluster.get(&wt_path).expect("wt");
+    stale["status"]["openfgaModelHash"] = json!("from-an-older-operator");
+    cluster.put(&wt_path, stale);
+    reconcile_tenant(
+        Arc::new(cluster.get_tenant(ns, tenant_cr_name)),
+        Arc::clone(&tenant_ctx),
+    )
+    .await
+    .expect("model upgrade");
+    let upgraded = cluster.get_tenant(ns, tenant_cr_name).status.expect("st");
+    assert_eq!(upgraded.openfga_model_id.as_deref(), Some("01FGAMODEL002"));
+    assert_eq!(fga_state.lock().expect("lock").model_writes, 2);
+    let upgraded_projection: Value = serde_json::from_str(
+        cluster.get(&agg_path).expect("agg")["data"]["waddle.social.json"]
+            .as_str()
+            .expect("manifest"),
+    )
+    .expect("json");
+    assert_eq!(upgraded_projection["openfgaModelId"], "01FGAMODEL002");
+
+    // 5c. A tenant whose tenantId is another tenant's component domain is refused and
+    // never projected.
+    let squatter_path =
+        format!("/apis/waddle.social/v1alpha1/namespaces/{ns}/waddletenants/muc-squatter");
+    cluster.put(
+        &squatter_path,
+        json!({
+            "apiVersion": "waddle.social/v1alpha1",
+            "kind": "WaddleTenant",
+            "metadata": { "name": "muc-squatter", "namespace": ns, "uid": "uid-squatter", "generation": 1 },
+            "spec": {
+                "serverRef": { "name": server_name },
+                "tenantId": "muc.waddle.social",
+                "owners": ["rawkode"]
+            }
+        }),
+    );
+    reconcile_tenant(
+        Arc::new(cluster.get_tenant(ns, "muc-squatter")),
+        Arc::clone(&tenant_ctx),
+    )
+    .await
+    .expect("squatter degraded");
+    let squatter = cluster.get_tenant(ns, "muc-squatter").status.expect("st");
+    assert_eq!(squatter.phase, WaddleTenantPhase::Degraded);
+    assert!(squatter
+        .conditions
+        .iter()
+        .any(|c| c.type_ == "Ready" && c.reason == "TenantIdConflict"));
+    assert!(cluster
+        .get(&format!(
+            "/api/v1/namespaces/{ns}/configmaps/waddle-tenant-muc-squatter"
+        ))
+        .is_none());
+    assert!(cluster.get(&agg_path).expect("agg")["data"]
+        .get("muc.waddle.social.json")
+        .is_none());
+    cluster.delete(&squatter_path);
+
     // 6. Deletion cleans up projection ConfigMap, removes entry from <server>-tenants, and removes finalizer.
     let mut deleting_wt = cluster.get(&wt_path).expect("wt exists");
     deleting_wt["metadata"]["deletionTimestamp"] = json!("2026-11-26T21:00:00Z");
@@ -2220,6 +2422,112 @@ async fn turso_openfga_broker_server_and_waddle_tenant_full_lifecycle() {
         agg_after["data"].get("waddle.social.json").is_none(),
         "deleted tenant entry must be removed from server aggregated tenants ConfigMap"
     );
+
+    // Retain (the default) keeps the store and records a tombstone.
+    let tombstones_path = format!("/api/v1/namespaces/{ns}/configmaps/waddle-tenant-tombstones");
+    let tombstone: Value = serde_json::from_str(
+        cluster.get(&tombstones_path).expect("tombstones")["data"]["waddle.social"]
+            .as_str()
+            .expect("tombstone"),
+    )
+    .expect("tombstone json");
+    assert_eq!(tombstone["deletionPolicy"], "Retain");
+    assert_eq!(tombstone["openfgaStoreId"], "01FGASTORE001");
+    assert!(fga_state.lock().expect("lock").store_deletes.is_empty());
+    assert!(!tenant_ctx
+        .metrics
+        .render_prometheus()
+        .contains("name=\"waddle-social\""));
+
+    // 7. Re-creating the tenantId is refused until the retained data is adopted explicitly.
+    cluster.delete(&wt_path);
+    let recreated_path =
+        format!("/apis/waddle.social/v1alpha1/namespaces/{ns}/waddletenants/waddle-social-again");
+    let recreated = json!({
+        "apiVersion": "waddle.social/v1alpha1",
+        "kind": "WaddleTenant",
+        "metadata": { "name": "waddle-social-again", "namespace": ns, "uid": "uid-again", "generation": 1 },
+        "spec": {
+            "serverRef": { "name": server_name },
+            "tenantId": "waddle.social",
+            "owners": ["rawkode"]
+        }
+    });
+    cluster.put(&recreated_path, recreated.clone());
+    reconcile_tenant(
+        Arc::new(cluster.get_tenant(ns, "waddle-social-again")),
+        Arc::clone(&tenant_ctx),
+    )
+    .await
+    .expect("recreated tenant refused");
+    let refused = cluster
+        .get_tenant(ns, "waddle-social-again")
+        .status
+        .expect("st");
+    assert_eq!(refused.phase, WaddleTenantPhase::Degraded);
+    assert!(refused
+        .conditions
+        .iter()
+        .any(|c| c.type_ == "Ready" && c.reason == "RetainedDataExists"));
+    assert!(cluster.get(&agg_path).expect("agg")["data"]
+        .get("waddle.social.json")
+        .is_none());
+
+    let mut adopting = cluster.get(&recreated_path).expect("recreated");
+    adopting["metadata"]["annotations"] = json!({ "waddle.social/adopt-retained-data": "true" });
+    cluster.put(&recreated_path, adopting);
+    reconcile_tenant(
+        Arc::new(cluster.get_tenant(ns, "waddle-social-again")),
+        Arc::clone(&tenant_ctx),
+    )
+    .await
+    .expect("adopting tenant ready");
+    let adopted = cluster
+        .get_tenant(ns, "waddle-social-again")
+        .status
+        .expect("st");
+    assert_eq!(adopted.phase, WaddleTenantPhase::Ready);
+    assert_eq!(adopted.openfga_store_id.as_deref(), Some("01FGASTORE001"));
+    assert_eq!(fga_state.lock().expect("lock").store_creates, 1);
+    assert!(cluster.get(&tombstones_path).expect("tombstones")["data"]
+        .get("waddle.social")
+        .is_none());
+    assert!(cluster.get(&agg_path).expect("agg")["data"]
+        .get("waddle.social.json")
+        .is_some());
+
+    // 8. Purge deletes the store and hands the server a purge request.
+    let mut purging = cluster.get(&recreated_path).expect("recreated");
+    purging["spec"]["deletionPolicy"] = json!("Purge");
+    purging["metadata"]["deletionTimestamp"] = json!("2026-11-28T09:00:00Z");
+    cluster.put(&recreated_path, purging);
+    reconcile_tenant(
+        Arc::new(cluster.get_tenant(ns, "waddle-social-again")),
+        Arc::clone(&tenant_ctx),
+    )
+    .await
+    .expect("purge deletion");
+    assert_eq!(
+        fga_state.lock().expect("lock").store_deletes,
+        vec!["01FGASTORE001".to_owned()]
+    );
+    let agg = cluster.get(&agg_path).expect("agg");
+    assert!(agg["data"].get("waddle.social.json").is_none());
+    let purge: Value = serde_json::from_str(
+        agg["data"]["waddle.social.purge"]
+            .as_str()
+            .expect("purge request"),
+    )
+    .expect("purge json");
+    assert_eq!(purge["tenantUid"], "uid-again");
+    assert_eq!(purge["openfgaStoreDeleted"], true);
+    let tombstone: Value = serde_json::from_str(
+        cluster.get(&tombstones_path).expect("tombstones")["data"]["waddle.social"]
+            .as_str()
+            .expect("tombstone"),
+    )
+    .expect("tombstone json");
+    assert_eq!(tombstone["deletionPolicy"], "Purge");
 }
 
 fn seed_ready_ingress_server_and_gateway(cluster: &MockCluster, ns: &str, server_name: &str) {
@@ -2362,6 +2670,7 @@ async fn tenant_managed_subdomain_and_byo_custom_domain_ingress_lifecycle_and_sa
             "spec": {
                 "serverRef": { "name": server_name },
                 "tenantId": "example.waddle.social",
+                "owners": ["rawkode"],
                 "ingress": { "mode": "ManagedSubdomain" }
             }
         }),
@@ -2425,6 +2734,15 @@ async fn tenant_managed_subdomain_and_byo_custom_domain_ingress_lifecycle_and_sa
             "spec": {
                 "serverRef": { "name": server_name },
                 "tenantId": "waddle.rawkode.chat",
+                "owners": ["rawkode"],
+                "auth": { "providers": [{
+                    "id": "rawkode-academy",
+                    "displayName": "Rawkode Academy",
+                    "kind": "oidc",
+                    "clientId": "waddle-rawkode-chat",
+                    "scopes": ["openid", "profile", "email"],
+                    "issuer": "https://id.rawkode.academy"
+                }] },
                 "ingress": { "mode": "CustomDomain" }
             }
         }),
@@ -2540,6 +2858,27 @@ async fn tenant_managed_subdomain_and_byo_custom_domain_ingress_lifecycle_and_sa
         byo_redirect["spec"]["parentRefs"][0]["sectionName"],
         "http-byo-tenants"
     );
+    let byo_status = cluster.get_tenant(ns, byo_cr).status.expect("st");
+    assert_eq!(
+        byo_status.auth_redirect_uris,
+        vec!["https://waddle.rawkode.chat/api/auth/callback"]
+    );
+    assert!(byo_status
+        .dns_records
+        .iter()
+        .any(|r| r.name == "waddle.rawkode.chat"
+            && r.record_type == "A"
+            && r.targets == vec!["51.159.109.202"]
+            && r.managed_by == TenantDnsRecordManagement::Manual));
+    assert!(byo_status
+        .conditions
+        .iter()
+        .any(|c| c.type_ == "DnsReady" && c.reason == "ManualDnsRequired"));
+    let managed_status = cluster.get_tenant(ns, managed_cr).status.expect("st");
+    assert!(managed_status
+        .dns_records
+        .iter()
+        .all(|r| r.managed_by == TenantDnsRecordManagement::ExternalDns));
 
     // 3. Duplicate hostname conflict across sibling WaddleTenants -> Degraded/HostnameConflict.
     let dup_cr = "dup-example";
@@ -2558,6 +2897,7 @@ async fn tenant_managed_subdomain_and_byo_custom_domain_ingress_lifecycle_and_sa
             "spec": {
                 "serverRef": { "name": server_name },
                 "tenantId": "other.example.org",
+                "owners": ["rawkode"],
                 "ingress": {
                     "mode": "ManagedSubdomain",
                     "hostnames": ["example.waddle.social"]
@@ -2616,6 +2956,123 @@ async fn tenant_managed_subdomain_and_byo_custom_domain_ingress_lifecycle_and_sa
             .is_none(),
         "BYO HTTPS route deleted"
     );
+
+    // 5. Switching ingress mode removes the previous mode's resources without deleting the tenant.
+    let switch_cr = "example-org";
+    let switch_path =
+        format!("/apis/waddle.social/v1alpha1/namespaces/{ns}/waddletenants/{switch_cr}");
+    cluster.put(
+        &switch_path,
+        json!({
+            "apiVersion": "waddle.social/v1alpha1",
+            "kind": "WaddleTenant",
+            "metadata": { "name": switch_cr, "namespace": ns, "uid": "uid-switch-1", "generation": 1 },
+            "spec": {
+                "serverRef": { "name": server_name },
+                "tenantId": "example.org",
+                "owners": ["rawkode"],
+                "ingress": { "mode": "CustomDomain", "hostnames": ["chat.example.org"] }
+            }
+        }),
+    );
+    reconcile_tenant(
+        Arc::new(cluster.get_tenant(ns, switch_cr)),
+        Arc::clone(&tenant_ctx),
+    )
+    .await
+    .expect("switch tenant pass 1");
+    let switch_cert_path = format!(
+        "/apis/cert-manager.io/v1/namespaces/{ns}/certificates/waddle-tenant-{switch_cr}-tls"
+    );
+    let mut switch_cert = cluster.get(&switch_cert_path).expect("cert");
+    switch_cert["status"] = json!({ "conditions": [{ "type": "Ready", "status": "True" }] });
+    cluster.put(&switch_cert_path, switch_cert);
+    cluster.put(
+        &format!("/api/v1/namespaces/{ns}/secrets/waddle-tenant-{switch_cr}-tls"),
+        json!({
+            "apiVersion": "v1",
+            "kind": "Secret",
+            "metadata": { "name": format!("waddle-tenant-{switch_cr}-tls"), "namespace": ns },
+            "data": { "tls.crt": b64.encode("CERT"), "tls.key": b64.encode("KEY") }
+        }),
+    );
+    reconcile_tenant(
+        Arc::new(cluster.get_tenant(ns, switch_cr)),
+        Arc::clone(&tenant_ctx),
+    )
+    .await
+    .expect("switch tenant ready");
+    let switch_listener = waddle_operator::tenant_ingress::byo_listener_name("chat.example.org");
+    let listeners_of = |cluster: &MockCluster| -> Vec<String> {
+        cluster
+            .get("/apis/gateway.networking.k8s.io/v1/namespaces/default/gateways/waddle-gateway")
+            .expect("gateway")["spec"]["listeners"]
+            .as_array()
+            .expect("listeners")
+            .iter()
+            .filter_map(|l| l["name"].as_str().map(str::to_owned))
+            .collect()
+    };
+    assert!(listeners_of(&cluster).contains(&switch_listener));
+
+    let mut disabled = cluster.get(&switch_path).expect("switch tenant");
+    disabled["spec"]["ingress"]["mode"] = json!("Disabled");
+    cluster.put(&switch_path, disabled);
+    reconcile_tenant(
+        Arc::new(cluster.get_tenant(ns, switch_cr)),
+        Arc::clone(&tenant_ctx),
+    )
+    .await
+    .expect("switch tenant disabled");
+    let switched = cluster.get_tenant(ns, switch_cr).status.expect("st");
+    assert_eq!(switched.phase, WaddleTenantPhase::Ready);
+    assert!(!listeners_of(&cluster).contains(&switch_listener));
+    assert!(listeners_of(&cluster).contains(&"https-xmpp".to_owned()));
+    assert!(
+        cluster.get(&switch_cert_path).is_none(),
+        "stale Certificate deleted"
+    );
+    assert!(cluster
+        .get(&format!(
+            "/apis/gateway.networking.k8s.io/v1beta1/namespaces/{ns}/referencegrants/waddle-tenant-{switch_cr}-tls-grant"
+        ))
+        .is_none());
+    assert!(cluster
+        .get(&format!(
+            "/apis/gateway.networking.k8s.io/v1/namespaces/{ns}/httproutes/waddle-tenant-{switch_cr}-https"
+        ))
+        .is_none());
+    assert!(
+        cluster
+            .get(&format!(
+                "/api/v1/namespaces/{ns}/configmaps/{server_name}-tenants"
+            ))
+            .expect("agg")["data"]
+            .get("example.org.json")
+            .is_some(),
+        "a Disabled tenant is still projected"
+    );
+
+    // ManagedSubdomain -> Disabled drops the HTTPRoutes and the DNSEndpoint.
+    let mut managed_disabled = cluster.get(&managed_path).expect("managed");
+    managed_disabled["spec"]["ingress"]["mode"] = json!("Disabled");
+    cluster.put(&managed_path, managed_disabled);
+    reconcile_tenant(
+        Arc::new(cluster.get_tenant(ns, managed_cr)),
+        Arc::clone(&tenant_ctx),
+    )
+    .await
+    .expect("managed tenant disabled");
+    assert!(cluster
+        .get(&format!(
+            "/apis/externaldns.k8s.io/v1alpha1/namespaces/{ns}/dnsendpoints/waddle-tenant-{managed_cr}"
+        ))
+        .is_none());
+    assert!(cluster
+        .get(&format!(
+            "/apis/gateway.networking.k8s.io/v1/namespaces/{ns}/httproutes/waddle-tenant-{managed_cr}-https"
+        ))
+        .is_none());
 }
 
 /// Regression: a replica waiting on another replica's Lease must report ready as a

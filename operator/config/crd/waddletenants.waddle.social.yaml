@@ -158,8 +158,17 @@ spec:
                 type: array
                 x-kubernetes-validations:
                 - rule: self.all(o, o.matches('^https?://[^/?#@]+$'))
+              deletionPolicy:
+                default: Retain
+                description: Data handling when this `WaddleTenant` is deleted (`Retain` or `Purge`).
+                enum:
+                - Retain
+                - Purge
+                type: string
               extensions:
-                description: Optional per-tenant extension and inference provider allowlists.
+                description: |-
+                  Optional per-tenant extension and inference provider allowlists. Projected but not
+                  enforced by the server yet (`ExtensionPolicyEnforced=False`).
                 nullable: true
                 properties:
                   approvedModels:
@@ -224,9 +233,13 @@ spec:
                     type: string
                 type: object
               owners:
-                description: Localparts granted initial tenant owner privileges.
+                description: Canonical XMPP localparts granted initial tenant owner privileges (at least one).
                 items:
+                  maxLength: 1023
+                  minLength: 1
                   type: string
+                maxItems: 64
+                minItems: 1
                 type: array
               placementMode:
                 default: SharedPool
@@ -236,7 +249,9 @@ spec:
                 - DedicatedCell
                 type: string
               quotas:
-                description: Optional per-tenant connection, room, storage, and inference spend quotas.
+                description: |-
+                  Optional per-tenant connection, room, storage, and inference spend quotas. Projected
+                  but not enforced by the server yet (`QuotasEnforced=False`).
                 nullable: true
                 properties:
                   maxConcurrentConnections:
@@ -265,23 +280,32 @@ spec:
                     type: integer
                 type: object
               serverRef:
-                description: Reference to the `WaddleServer` hosting this tenant in the same namespace.
+                description: Reference to the `WaddleServer` hosting this tenant in the same namespace. Immutable.
                 properties:
                   name:
                     description: Name of the referenced Kubernetes resource in the same namespace.
+                    maxLength: 253
                     type: string
                     x-kubernetes-validations:
                     - rule: size(self) > 0
                 required:
                 - name
                 type: object
+                x-kubernetes-validations:
+                - message: spec.serverRef is immutable
+                  rule: self == oldSelf
               tenantId:
-                description: Canonical lower-case DNS domain identifying the tenant (e.g. `waddle.social`).
+                description: |-
+                  Canonical lower-case DNS domain identifying the tenant (e.g. `waddle.social`).
+                  Immutable: it names the tenant's data, OpenFGA store and XMPP domain.
                 maxLength: 253
                 type: string
                 x-kubernetes-validations:
                 - rule: size(self) > 0 && self.matches('^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)*$')
+                - message: spec.tenantId is immutable
+                  rule: self == oldSelf
             required:
+            - owners
             - serverRef
             - tenantId
             type: object
@@ -289,6 +313,13 @@ spec:
             description: Observed status subresource for `WaddleTenant`.
             nullable: true
             properties:
+              authRedirectUris:
+                description: |-
+                  Redirect URIs to register with every sign-in provider of this tenant
+                  (`https://<hostname>/api/auth/callback`).
+                items:
+                  type: string
+                type: array
               conditions:
                 description: Standard Kubernetes status conditions keyed by `type`.
                 items:
@@ -318,6 +349,37 @@ spec:
                 x-kubernetes-list-map-keys:
                 - type
                 x-kubernetes-list-type: map
+              dnsRecords:
+                description: |-
+                  DNS records this tenant needs. `Manual` records must be created by whoever
+                  controls the zone; `ExternalDns` records are published by the operator.
+                items:
+                  description: A DNS record a tenant needs to be reachable.
+                  properties:
+                    managedBy:
+                      description: Whether the operator publishes the record or the zone owner must.
+                      enum:
+                      - ExternalDns
+                      - Manual
+                      type: string
+                    name:
+                      description: Fully qualified record name.
+                      type: string
+                    recordType:
+                      description: Record type (`A`, `AAAA` or `SRV`).
+                      type: string
+                    targets:
+                      description: Record values (addresses, or `priority weight port target.` for `SRV`).
+                      items:
+                        type: string
+                      type: array
+                  required:
+                  - managedBy
+                  - name
+                  - recordType
+                  - targets
+                  type: object
+                type: array
               hostnames:
                 description: Effective hostnames projected and routed for this tenant.
                 items:
@@ -334,6 +396,12 @@ spec:
                 format: int64
                 nullable: true
                 type: integer
+              openfgaModelHash:
+                description: |-
+                  SHA-256 of the canonical authorization model that `openfgaModelId` holds. A new
+                  model is written whenever the operator's canonical model hash differs.
+                nullable: true
+                type: string
               openfgaModelId:
                 description: Provisioned immutable OpenFGA authorization model ID for this tenant.
                 nullable: true

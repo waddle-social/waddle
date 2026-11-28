@@ -1,0 +1,1335 @@
+{
+  "schema_version": "1.2",
+  "type_definitions": [
+    {
+      "metadata": {
+        "module": "chat"
+      },
+      "type": "user"
+    },
+    {
+      "metadata": {
+        "module": "chat",
+        "relations": {
+          "admin": {
+            "directly_related_user_types": [
+              {
+                "type": "user"
+              }
+            ]
+          },
+          "member": {
+            "directly_related_user_types": [
+              {
+                "type": "user"
+              }
+            ]
+          },
+          "owner": {
+            "directly_related_user_types": [
+              {
+                "type": "user"
+              }
+            ]
+          }
+        }
+      },
+      "relations": {
+        "admin": {
+          "union": {
+            "child": [
+              {
+                "this": {}
+              },
+              {
+                "computedUserset": {
+                  "relation": "owner"
+                }
+              }
+            ]
+          }
+        },
+        "create_muc": {
+          "computedUserset": {
+            "relation": "owner"
+          }
+        },
+        "create_space": {
+          "computedUserset": {
+            "relation": "owner"
+          }
+        },
+        "member": {
+          "union": {
+            "child": [
+              {
+                "this": {}
+              },
+              {
+                "computedUserset": {
+                  "relation": "admin"
+                }
+              }
+            ]
+          }
+        },
+        "owner": {
+          "this": {}
+        }
+      },
+      "type": "server"
+    },
+    {
+      "metadata": {
+        "module": "chat",
+        "relations": {
+          "admin": {
+            "directly_related_user_types": [
+              {
+                "type": "user"
+              }
+            ]
+          },
+          "member": {
+            "directly_related_user_types": [
+              {
+                "type": "user"
+              }
+            ]
+          },
+          "moderator": {
+            "directly_related_user_types": [
+              {
+                "type": "user"
+              }
+            ]
+          },
+          "owner": {
+            "directly_related_user_types": [
+              {
+                "type": "user"
+              }
+            ]
+          }
+        }
+      },
+      "relations": {
+        "admin": {
+          "union": {
+            "child": [
+              {
+                "this": {}
+              },
+              {
+                "computedUserset": {
+                  "relation": "owner"
+                }
+              }
+            ]
+          }
+        },
+        "create_channel": {
+          "computedUserset": {
+            "relation": "owner"
+          }
+        },
+        "delete": {
+          "computedUserset": {
+            "relation": "owner"
+          }
+        },
+        "manage": {
+          "computedUserset": {
+            "relation": "admin"
+          }
+        },
+        "manage_members": {
+          "computedUserset": {
+            "relation": "moderator"
+          }
+        },
+        "manage_roles": {
+          "computedUserset": {
+            "relation": "admin"
+          }
+        },
+        "manage_settings": {
+          "computedUserset": {
+            "relation": "admin"
+          }
+        },
+        "member": {
+          "union": {
+            "child": [
+              {
+                "this": {}
+              },
+              {
+                "computedUserset": {
+                  "relation": "moderator"
+                }
+              }
+            ]
+          }
+        },
+        "moderator": {
+          "union": {
+            "child": [
+              {
+                "this": {}
+              },
+              {
+                "computedUserset": {
+                  "relation": "admin"
+                }
+              }
+            ]
+          }
+        },
+        "owner": {
+          "this": {}
+        },
+        "read": {
+          "computedUserset": {
+            "relation": "member"
+          }
+        },
+        "update": {
+          "computedUserset": {
+            "relation": "admin"
+          }
+        },
+        "view": {
+          "computedUserset": {
+            "relation": "member"
+          }
+        }
+      },
+      "type": "space"
+    },
+    {
+      "metadata": {
+        "module": "chat",
+        "relations": {
+          "admin": {
+            "directly_related_user_types": [
+              {
+                "type": "user"
+              }
+            ]
+          },
+          "manager": {
+            "directly_related_user_types": [
+              {
+                "type": "user"
+              }
+            ]
+          },
+          "member": {
+            "directly_related_user_types": [
+              {
+                "type": "user"
+              }
+            ]
+          },
+          "moderator": {
+            "directly_related_user_types": [
+              {
+                "type": "user"
+              }
+            ]
+          },
+          "outcast": {
+            "directly_related_user_types": [
+              {
+                "type": "user"
+              }
+            ]
+          },
+          "owner": {
+            "directly_related_user_types": [
+              {
+                "type": "user"
+              }
+            ]
+          },
+          "parent": {
+            "directly_related_user_types": [
+              {
+                "type": "space"
+              }
+            ]
+          },
+          "space": {
+            "directly_related_user_types": [
+              {
+                "type": "space"
+              }
+            ]
+          },
+          "viewer": {
+            "directly_related_user_types": [
+              {
+                "type": "user"
+              }
+            ]
+          },
+          "writer": {
+            "directly_related_user_types": [
+              {
+                "type": "user"
+              }
+            ]
+          }
+        }
+      },
+      "relations": {
+        "admin": {
+          "difference": {
+            "base": {
+              "union": {
+                "child": [
+                  {
+                    "this": {}
+                  },
+                  {
+                    "computedUserset": {
+                      "relation": "owner"
+                    }
+                  },
+                  {
+                    "tupleToUserset": {
+                      "computedUserset": {
+                        "relation": "admin"
+                      },
+                      "tupleset": {
+                        "relation": "space"
+                      }
+                    }
+                  },
+                  {
+                    "tupleToUserset": {
+                      "computedUserset": {
+                        "relation": "admin"
+                      },
+                      "tupleset": {
+                        "relation": "parent"
+                      }
+                    }
+                  }
+                ]
+              }
+            },
+            "subtract": {
+              "computedUserset": {
+                "relation": "outcast"
+              }
+            }
+          }
+        },
+        "delete": {
+          "difference": {
+            "base": {
+              "union": {
+                "child": [
+                  {
+                    "tupleToUserset": {
+                      "computedUserset": {
+                        "relation": "admin"
+                      },
+                      "tupleset": {
+                        "relation": "space"
+                      }
+                    }
+                  },
+                  {
+                    "tupleToUserset": {
+                      "computedUserset": {
+                        "relation": "admin"
+                      },
+                      "tupleset": {
+                        "relation": "parent"
+                      }
+                    }
+                  }
+                ]
+              }
+            },
+            "subtract": {
+              "computedUserset": {
+                "relation": "outcast"
+              }
+            }
+          }
+        },
+        "manage": {
+          "difference": {
+            "base": {
+              "union": {
+                "child": [
+                  {
+                    "computedUserset": {
+                      "relation": "owner"
+                    }
+                  },
+                  {
+                    "computedUserset": {
+                      "relation": "admin"
+                    }
+                  },
+                  {
+                    "computedUserset": {
+                      "relation": "manager"
+                    }
+                  },
+                  {
+                    "tupleToUserset": {
+                      "computedUserset": {
+                        "relation": "admin"
+                      },
+                      "tupleset": {
+                        "relation": "space"
+                      }
+                    }
+                  },
+                  {
+                    "tupleToUserset": {
+                      "computedUserset": {
+                        "relation": "admin"
+                      },
+                      "tupleset": {
+                        "relation": "parent"
+                      }
+                    }
+                  }
+                ]
+              }
+            },
+            "subtract": {
+              "computedUserset": {
+                "relation": "outcast"
+              }
+            }
+          }
+        },
+        "manager": {
+          "this": {}
+        },
+        "member": {
+          "difference": {
+            "base": {
+              "union": {
+                "child": [
+                  {
+                    "this": {}
+                  },
+                  {
+                    "computedUserset": {
+                      "relation": "admin"
+                    }
+                  },
+                  {
+                    "tupleToUserset": {
+                      "computedUserset": {
+                        "relation": "member"
+                      },
+                      "tupleset": {
+                        "relation": "space"
+                      }
+                    }
+                  },
+                  {
+                    "tupleToUserset": {
+                      "computedUserset": {
+                        "relation": "member"
+                      },
+                      "tupleset": {
+                        "relation": "parent"
+                      }
+                    }
+                  }
+                ]
+              }
+            },
+            "subtract": {
+              "computedUserset": {
+                "relation": "outcast"
+              }
+            }
+          }
+        },
+        "moderate": {
+          "difference": {
+            "base": {
+              "union": {
+                "child": [
+                  {
+                    "computedUserset": {
+                      "relation": "owner"
+                    }
+                  },
+                  {
+                    "computedUserset": {
+                      "relation": "admin"
+                    }
+                  },
+                  {
+                    "computedUserset": {
+                      "relation": "moderator"
+                    }
+                  },
+                  {
+                    "computedUserset": {
+                      "relation": "manager"
+                    }
+                  },
+                  {
+                    "tupleToUserset": {
+                      "computedUserset": {
+                        "relation": "moderator"
+                      },
+                      "tupleset": {
+                        "relation": "space"
+                      }
+                    }
+                  },
+                  {
+                    "tupleToUserset": {
+                      "computedUserset": {
+                        "relation": "moderator"
+                      },
+                      "tupleset": {
+                        "relation": "parent"
+                      }
+                    }
+                  }
+                ]
+              }
+            },
+            "subtract": {
+              "computedUserset": {
+                "relation": "outcast"
+              }
+            }
+          }
+        },
+        "moderator": {
+          "this": {}
+        },
+        "outcast": {
+          "this": {}
+        },
+        "owner": {
+          "difference": {
+            "base": {
+              "union": {
+                "child": [
+                  {
+                    "this": {}
+                  },
+                  {
+                    "tupleToUserset": {
+                      "computedUserset": {
+                        "relation": "owner"
+                      },
+                      "tupleset": {
+                        "relation": "space"
+                      }
+                    }
+                  },
+                  {
+                    "tupleToUserset": {
+                      "computedUserset": {
+                        "relation": "owner"
+                      },
+                      "tupleset": {
+                        "relation": "parent"
+                      }
+                    }
+                  }
+                ]
+              }
+            },
+            "subtract": {
+              "computedUserset": {
+                "relation": "outcast"
+              }
+            }
+          }
+        },
+        "parent": {
+          "this": {}
+        },
+        "read": {
+          "difference": {
+            "base": {
+              "union": {
+                "child": [
+                  {
+                    "computedUserset": {
+                      "relation": "member"
+                    }
+                  },
+                  {
+                    "computedUserset": {
+                      "relation": "viewer"
+                    }
+                  },
+                  {
+                    "computedUserset": {
+                      "relation": "writer"
+                    }
+                  },
+                  {
+                    "computedUserset": {
+                      "relation": "moderator"
+                    }
+                  },
+                  {
+                    "computedUserset": {
+                      "relation": "manager"
+                    }
+                  }
+                ]
+              }
+            },
+            "subtract": {
+              "computedUserset": {
+                "relation": "outcast"
+              }
+            }
+          }
+        },
+        "send_message": {
+          "difference": {
+            "base": {
+              "union": {
+                "child": [
+                  {
+                    "computedUserset": {
+                      "relation": "member"
+                    }
+                  },
+                  {
+                    "computedUserset": {
+                      "relation": "writer"
+                    }
+                  },
+                  {
+                    "computedUserset": {
+                      "relation": "moderator"
+                    }
+                  },
+                  {
+                    "computedUserset": {
+                      "relation": "manager"
+                    }
+                  }
+                ]
+              }
+            },
+            "subtract": {
+              "computedUserset": {
+                "relation": "outcast"
+              }
+            }
+          }
+        },
+        "space": {
+          "this": {}
+        },
+        "view": {
+          "computedUserset": {
+            "relation": "read"
+          }
+        },
+        "viewer": {
+          "this": {}
+        },
+        "writer": {
+          "this": {}
+        }
+      },
+      "type": "channel"
+    },
+    {
+      "metadata": {
+        "module": "chat",
+        "relations": {
+          "author": {
+            "directly_related_user_types": [
+              {
+                "type": "user"
+              }
+            ]
+          },
+          "channel": {
+            "directly_related_user_types": [
+              {
+                "type": "channel"
+              }
+            ]
+          }
+        }
+      },
+      "relations": {
+        "author": {
+          "this": {}
+        },
+        "channel": {
+          "this": {}
+        },
+        "delete": {
+          "union": {
+            "child": [
+              {
+                "difference": {
+                  "base": {
+                    "computedUserset": {
+                      "relation": "author"
+                    }
+                  },
+                  "subtract": {
+                    "tupleToUserset": {
+                      "computedUserset": {
+                        "relation": "outcast"
+                      },
+                      "tupleset": {
+                        "relation": "channel"
+                      }
+                    }
+                  }
+                }
+              },
+              {
+                "tupleToUserset": {
+                  "computedUserset": {
+                    "relation": "moderate"
+                  },
+                  "tupleset": {
+                    "relation": "channel"
+                  }
+                }
+              }
+            ]
+          }
+        },
+        "edit": {
+          "difference": {
+            "base": {
+              "computedUserset": {
+                "relation": "author"
+              }
+            },
+            "subtract": {
+              "tupleToUserset": {
+                "computedUserset": {
+                  "relation": "outcast"
+                },
+                "tupleset": {
+                  "relation": "channel"
+                }
+              }
+            }
+          }
+        },
+        "react": {
+          "tupleToUserset": {
+            "computedUserset": {
+              "relation": "read"
+            },
+            "tupleset": {
+              "relation": "channel"
+            }
+          }
+        },
+        "read": {
+          "tupleToUserset": {
+            "computedUserset": {
+              "relation": "read"
+            },
+            "tupleset": {
+              "relation": "channel"
+            }
+          }
+        }
+      },
+      "type": "message"
+    },
+    {
+      "metadata": {
+        "module": "chat",
+        "relations": {
+          "owner": {
+            "directly_related_user_types": [
+              {
+                "type": "user"
+              }
+            ]
+          },
+          "participant": {
+            "directly_related_user_types": [
+              {
+                "type": "user"
+              }
+            ]
+          }
+        }
+      },
+      "relations": {
+        "add_participant": {
+          "union": {
+            "child": [
+              {
+                "computedUserset": {
+                  "relation": "owner"
+                }
+              },
+              {
+                "computedUserset": {
+                  "relation": "participant"
+                }
+              }
+            ]
+          }
+        },
+        "leave": {
+          "computedUserset": {
+            "relation": "participant"
+          }
+        },
+        "manage": {
+          "computedUserset": {
+            "relation": "owner"
+          }
+        },
+        "owner": {
+          "this": {}
+        },
+        "participant": {
+          "this": {}
+        },
+        "read": {
+          "computedUserset": {
+            "relation": "participant"
+          }
+        },
+        "send": {
+          "computedUserset": {
+            "relation": "participant"
+          }
+        }
+      },
+      "type": "direct_message"
+    },
+    {
+      "metadata": {
+        "module": "chat",
+        "relations": {
+          "assignee": {
+            "directly_related_user_types": [
+              {
+                "type": "user"
+              }
+            ]
+          },
+          "manager": {
+            "directly_related_user_types": [
+              {
+                "type": "user"
+              }
+            ]
+          },
+          "member": {
+            "directly_related_user_types": [
+              {
+                "type": "user"
+              }
+            ]
+          },
+          "parent": {
+            "directly_related_user_types": [
+              {
+                "type": "space"
+              }
+            ]
+          },
+          "space": {
+            "directly_related_user_types": [
+              {
+                "type": "space"
+              }
+            ]
+          }
+        }
+      },
+      "relations": {
+        "assign": {
+          "union": {
+            "child": [
+              {
+                "computedUserset": {
+                  "relation": "manager"
+                }
+              },
+              {
+                "tupleToUserset": {
+                  "computedUserset": {
+                    "relation": "admin"
+                  },
+                  "tupleset": {
+                    "relation": "space"
+                  }
+                }
+              },
+              {
+                "tupleToUserset": {
+                  "computedUserset": {
+                    "relation": "admin"
+                  },
+                  "tupleset": {
+                    "relation": "parent"
+                  }
+                }
+              }
+            ]
+          }
+        },
+        "assignee": {
+          "this": {}
+        },
+        "delete": {
+          "union": {
+            "child": [
+              {
+                "computedUserset": {
+                  "relation": "manager"
+                }
+              },
+              {
+                "tupleToUserset": {
+                  "computedUserset": {
+                    "relation": "admin"
+                  },
+                  "tupleset": {
+                    "relation": "space"
+                  }
+                }
+              },
+              {
+                "tupleToUserset": {
+                  "computedUserset": {
+                    "relation": "admin"
+                  },
+                  "tupleset": {
+                    "relation": "parent"
+                  }
+                }
+              }
+            ]
+          }
+        },
+        "edit": {
+          "union": {
+            "child": [
+              {
+                "computedUserset": {
+                  "relation": "manager"
+                }
+              },
+              {
+                "tupleToUserset": {
+                  "computedUserset": {
+                    "relation": "admin"
+                  },
+                  "tupleset": {
+                    "relation": "space"
+                  }
+                }
+              },
+              {
+                "tupleToUserset": {
+                  "computedUserset": {
+                    "relation": "admin"
+                  },
+                  "tupleset": {
+                    "relation": "parent"
+                  }
+                }
+              }
+            ]
+          }
+        },
+        "manage": {
+          "union": {
+            "child": [
+              {
+                "computedUserset": {
+                  "relation": "manager"
+                }
+              },
+              {
+                "tupleToUserset": {
+                  "computedUserset": {
+                    "relation": "admin"
+                  },
+                  "tupleset": {
+                    "relation": "space"
+                  }
+                }
+              },
+              {
+                "tupleToUserset": {
+                  "computedUserset": {
+                    "relation": "admin"
+                  },
+                  "tupleset": {
+                    "relation": "parent"
+                  }
+                }
+              }
+            ]
+          }
+        },
+        "manager": {
+          "this": {}
+        },
+        "member": {
+          "this": {}
+        },
+        "parent": {
+          "this": {}
+        },
+        "space": {
+          "this": {}
+        }
+      },
+      "type": "role"
+    },
+    {
+      "metadata": {
+        "module": "inference"
+      },
+      "type": "extension"
+    },
+    {
+      "metadata": {
+        "module": "inference",
+        "relations": {
+          "allowed_extension": {
+            "directly_related_user_types": [
+              {
+                "type": "extension"
+              }
+            ]
+          },
+          "revoked": {
+            "directly_related_user_types": [
+              {
+                "type": "user"
+              }
+            ]
+          },
+          "tenant_admin": {
+            "directly_related_user_types": [
+              {
+                "type": "user"
+              }
+            ]
+          }
+        }
+      },
+      "relations": {
+        "allowed_extension": {
+          "this": {}
+        },
+        "manage": {
+          "computedUserset": {
+            "relation": "tenant_admin"
+          }
+        },
+        "revoked": {
+          "this": {}
+        },
+        "tenant_admin": {
+          "this": {}
+        },
+        "use": {
+          "difference": {
+            "base": {
+              "union": {
+                "child": [
+                  {
+                    "computedUserset": {
+                      "relation": "allowed_extension"
+                    }
+                  },
+                  {
+                    "computedUserset": {
+                      "relation": "tenant_admin"
+                    }
+                  }
+                ]
+              }
+            },
+            "subtract": {
+              "computedUserset": {
+                "relation": "revoked"
+              }
+            }
+          }
+        }
+      },
+      "type": "tenant_credential"
+    },
+    {
+      "metadata": {
+        "module": "inference",
+        "relations": {
+          "consented_extension": {
+            "directly_related_user_types": [
+              {
+                "type": "extension"
+              }
+            ]
+          },
+          "owner": {
+            "directly_related_user_types": [
+              {
+                "type": "user"
+              }
+            ]
+          }
+        }
+      },
+      "relations": {
+        "consented_extension": {
+          "this": {}
+        },
+        "invoke_with_consent": {
+          "union": {
+            "child": [
+              {
+                "computedUserset": {
+                  "relation": "owner"
+                }
+              },
+              {
+                "computedUserset": {
+                  "relation": "consented_extension"
+                }
+              }
+            ]
+          }
+        },
+        "manage": {
+          "computedUserset": {
+            "relation": "owner"
+          }
+        },
+        "owner": {
+          "this": {}
+        },
+        "use": {
+          "computedUserset": {
+            "relation": "owner"
+          }
+        }
+      },
+      "type": "user_credential"
+    },
+    {
+      "metadata": {
+        "module": "inference",
+        "relations": {
+          "installer": {
+            "directly_related_user_types": [
+              {
+                "type": "user"
+              }
+            ]
+          },
+          "space": {
+            "directly_related_user_types": [
+              {
+                "type": "space"
+              }
+            ]
+          }
+        }
+      },
+      "relations": {
+        "installer": {
+          "this": {}
+        },
+        "invoke": {
+          "union": {
+            "child": [
+              {
+                "computedUserset": {
+                  "relation": "installer"
+                }
+              },
+              {
+                "tupleToUserset": {
+                  "computedUserset": {
+                    "relation": "member"
+                  },
+                  "tupleset": {
+                    "relation": "space"
+                  }
+                }
+              }
+            ]
+          }
+        },
+        "space": {
+          "this": {}
+        }
+      },
+      "type": "installed_extension"
+    },
+    {
+      "metadata": {
+        "module": "inference",
+        "relations": {
+          "channel": {
+            "directly_related_user_types": [
+              {
+                "type": "channel"
+              }
+            ]
+          },
+          "disabled": {
+            "directly_related_user_types": [
+              {
+                "type": "user"
+              }
+            ]
+          },
+          "member_funded_allowed": {
+            "directly_related_user_types": [
+              {
+                "type": "user"
+              }
+            ]
+          },
+          "tenant_funded_allowed": {
+            "directly_related_user_types": [
+              {
+                "type": "user"
+              }
+            ]
+          }
+        }
+      },
+      "relations": {
+        "allow_member_funded": {
+          "difference": {
+            "base": {
+              "union": {
+                "child": [
+                  {
+                    "computedUserset": {
+                      "relation": "member_funded_allowed"
+                    }
+                  },
+                  {
+                    "tupleToUserset": {
+                      "computedUserset": {
+                        "relation": "send_message"
+                      },
+                      "tupleset": {
+                        "relation": "channel"
+                      }
+                    }
+                  }
+                ]
+              }
+            },
+            "subtract": {
+              "union": {
+                "child": [
+                  {
+                    "computedUserset": {
+                      "relation": "disabled"
+                    }
+                  },
+                  {
+                    "tupleToUserset": {
+                      "computedUserset": {
+                        "relation": "outcast"
+                      },
+                      "tupleset": {
+                        "relation": "channel"
+                      }
+                    }
+                  }
+                ]
+              }
+            }
+          }
+        },
+        "allow_tenant_funded": {
+          "difference": {
+            "base": {
+              "union": {
+                "child": [
+                  {
+                    "computedUserset": {
+                      "relation": "tenant_funded_allowed"
+                    }
+                  },
+                  {
+                    "tupleToUserset": {
+                      "computedUserset": {
+                        "relation": "read"
+                      },
+                      "tupleset": {
+                        "relation": "channel"
+                      }
+                    }
+                  }
+                ]
+              }
+            },
+            "subtract": {
+              "union": {
+                "child": [
+                  {
+                    "computedUserset": {
+                      "relation": "disabled"
+                    }
+                  },
+                  {
+                    "tupleToUserset": {
+                      "computedUserset": {
+                        "relation": "outcast"
+                      },
+                      "tupleset": {
+                        "relation": "channel"
+                      }
+                    }
+                  }
+                ]
+              }
+            }
+          }
+        },
+        "channel": {
+          "this": {}
+        },
+        "disabled": {
+          "this": {}
+        },
+        "member_funded_allowed": {
+          "this": {}
+        },
+        "tenant_funded_allowed": {
+          "this": {}
+        }
+      },
+      "type": "room_inference_policy"
+    }
+  ]
+}

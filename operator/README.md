@@ -12,7 +12,7 @@ Kubernetes operator and `WaddleServer` / `WaddleTenant` (`waddle.social/v1alpha1
     - **`OpenFga`**: Observes a same-namespace OpenFGA `Service` + `EndpointSlice` and optional `authSecretRef` (`WADDLE_AUTHZ_BACKEND=openfga`).
     - **`SpiceDb`**: AuthZed SpiceDB Operator (`authzed.com/v1alpha1` `SpiceDBCluster`) with automatic `WADDLE_SPICEDB_INSECURE` detection from `tlsSecretName` and `EndpointSlice` readiness verification, or `External` endpoint.
   - **Broker & Extensions (`spec.broker`, `spec.extensions`)**: Optional credential custody broker with Scaleway Key Manager / Vault / Local KMS and server extensions runtime.
-- **`WaddleTenant` multi-tenancy**: Watches `WaddleTenant` (`wt`) resources alongside `WaddleServer`, waits for the referenced `WaddleServer` to reach `Ready`, idempotently provisions the tenant's OpenFGA store (`waddle-tenant-<tenantId>`) and canonical Waddle authorization model, reconciles `waddle-tenant-<cr-name>` + `<server>-tenants` ConfigMaps mounted at `/etc/waddle/tenants`, and cleans up via `waddle.social/tenant-cleanup` finalizer on deletion.
+- **`WaddleTenant` multi-tenancy**: Watches `WaddleTenant` (`wt`) resources alongside `WaddleServer`, waits for the referenced `WaddleServer` to reach `Ready`, idempotently provisions the tenant's OpenFGA store (`waddle-tenant-<tenantId>`) and canonical Waddle authorization model, reconciles `waddle-tenant-<cr-name>` + `<server>-tenants` ConfigMaps mounted at `/etc/waddle/tenants`, and cleans up via `waddle.social/tenant-cleanup` finalizer on deletion. See [Tenant lifecycle](#tenant-lifecycle).
 - **`Pending` gate**: Before creating any `Deployment`, `Service`, or `PVC`, `WaddleServer` enters and remains in `Pending` until required storage and authorization dependencies (and any required CRDs) exist and satisfy health readiness (missing CRDs surface cleanly as `CrdNotInstalled` without failing the controller).
 - **Non-regressing runtime safety**: Once a live `Deployment` exists (`Reconciling`, `Ready`, `Degraded`), dependency outages, post-admission invalid spec edits, or rollout stalls transition cleanly to `Degraded` — never deleting workloads or regressing back to `Pending` or `Failed`.
 - **Secrets management**:
@@ -60,6 +60,24 @@ stateDiagram-v2
     Degraded --> Terminating
     Failed --> Terminating
 ```
+
+## Tenant lifecycle
+
+Every tenant of a server must stay isolated while others are added, changed or deleted.
+
+- **Immutable identity**: `spec.tenantId` and `spec.serverRef` cannot change (CEL `self == oldSelf`). Create a new `WaddleTenant` to move or rename a tenant.
+- **Server parity**: the operator validates every projected field with the rules the server applies when it loads `/etc/waddle/tenants` (canonical IDNA domains for `tenantId` and hostnames, canonical localparts for `owners` (at least one), bare origins for `corsOrigins`, complete providers with non-empty claim names). The server refuses a whole reload when one manifest is invalid, so an invalid tenant is never projected. `tests/manifest_parity.rs` projects the production tenants and checks them against the server's rules; `tests/fixtures/tenant-manifests/` holds the resulting manifests for the server's own tests.
+- **Claims**: a tenant claims its `tenantId`, the component domains the server derives from it (`muc.`, `spaces.`, `upload.`, `push.`, `community.`, `extensions.`, `calls.`) and its hostnames. No two tenants of one server share a claim: the tenant already projecting a name keeps it, otherwise the older `WaddleTenant` wins. The other tenant is `Degraded` (`TenantIdConflict` or `HostnameConflict`) and withdrawn from the server.
+- **Projection**: `<server>-tenants` is rebuilt on every reconcile from the projection ConfigMaps of the server's live tenants. Keys without a live owner are removed. A tenant whose spec becomes invalid keeps serving its last admitted projection while it reports `SpecValid=False`.
+- **Ingress modes**: every reconcile removes the resources of modes other than the resolved one (Gateway listener, `Certificate`, `ReferenceGrant`, `DNSEndpoint`, `HTTPRoute`s), so a mode change never leaves stale routing behind. `Disabled` removes all of them and keeps the finalizer.
+- **DNS and sign-in**: `status.dnsRecords` lists the records each hostname needs (`ExternalDns` when the operator publishes them, `Manual` otherwise, plus `_xmpp-server._tcp` SRV when S2S is enabled), `status.authRedirectUris` the redirect URIs every sign-in provider must allow, and the `DnsReady` condition explains manual steps (including XEP-0156 host-meta when the XMPP domain is not one of the hostnames).
+- **OpenFGA model**: `crates/waddle-operator/openfga/authorization-model.json` is the canonical model (the JSON form of `waddle-broker`'s `openfga_authorization_model_json()`). `status.openfgaModelHash` records the hash of the model the tenant's store holds; when the canonical model's hash differs, the operator reuses the store's latest model if it is the same model and writes a new model otherwise, then projects the new model ID.
+- **Deletion** (`spec.deletionPolicy`, default `Retain`):
+  - `Retain` keeps the OpenFGA store and all server data and records a tombstone in the namespace's `waddle-tenant-tombstones` ConfigMap (no owner, so it outlives the tenant).
+  - `Purge` deletes the OpenFGA store and writes a purge request into `<server>-tenants` as `<tenantId>.purge` (the server loads only `*.json` keys as manifests). Purge request contract: `{"apiVersion": "waddle.social/tenant-purge/v1", "tenantId", "tenantUid", "requestedAt", "scopes": ["database", "uploads", "broker"], "openfgaStoreDeleted"}`. The server acts on it only while the same snapshot has no `<tenantId>.json`, deletes the named data idempotently once per `tenantUid`, and needs no acknowledgement channel. (Server support is implemented separately.)
+  - A new `WaddleTenant` with a tombstoned `tenantId` is `Degraded` (`RetainedDataExists` or `PurgePending`) and not projected until it carries `waddle.social/adopt-retained-data: "true"`. Adopting reuses the retained OpenFGA store (or, after `Purge`, confirms the purge is done), clears the tombstone and drops the purge request. A tenant being deleted keeps its claims until its deletion completes.
+- **Enforcement**: the server does not enforce `spec.quotas` or `spec.extensions` yet; a tenant that sets them reports `QuotasEnforced=False` / `ExtensionPolicyEnforced=False`.
+- **Metrics**: `waddle_operator_tenant_phase{namespace,name,tenant,phase}` is `1` for each tenant's current phase and `0` for the others.
 
 ## Workspace Layout
 

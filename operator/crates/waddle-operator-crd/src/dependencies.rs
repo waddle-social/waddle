@@ -19,6 +19,7 @@ pub struct SecretKeyRef {
 #[serde(rename_all = "camelCase")]
 pub struct LocalObjectRef {
     /// Name of the referenced Kubernetes resource in the same namespace.
+    #[schemars(length(max = 253))]
     #[x_kube(validation = "size(self) > 0")]
     pub name: String,
 }

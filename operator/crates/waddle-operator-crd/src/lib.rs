@@ -1,6 +1,7 @@
 //! Custom Resource Definition types, schema generation, and pure spec validation
 //! for `WaddleServer` and `WaddleTenant` Kubernetes resources (`waddle.social/v1alpha1`).
 
+mod canonical;
 mod dependencies;
 mod identifiers;
 mod secrets;
@@ -9,6 +10,7 @@ mod validation;
 mod waddle_server;
 mod waddle_tenant;
 
+pub use canonical::{is_canonical_dns_name, is_canonical_localpart, TENANT_COMPONENT_PREFIXES};
 pub use dependencies::{
     AuthzBackendKind, AuthzSpec, BrokerKmsProviderKind, BrokerKmsSpec, BrokerSpec,
     CloudNativePgSource, ExtensionsSpec, ExternalPostgresSource, ExternalSpiceDbSource,
@@ -40,10 +42,11 @@ pub use waddle_server::{
     WaddleServerPhase, WaddleServerSpec, WaddleServerStatus,
 };
 pub use waddle_tenant::{
-    validate_tenant_ingress_against_server, validate_tenant_spec, ResolvedIngressMode,
-    ResolvedTenantIngress, TenantAuthProvider, TenantAuthProviderKind, TenantAuthSpec,
-    TenantExtensionsSpec, TenantFederationSpec, TenantIngressError, TenantIngressMode,
-    TenantIngressSpec, TenantPlacementMode, TenantQuotasSpec, TenantValidationReport,
-    TenantValidationViolation, WaddleTenant, WaddleTenantPhase, WaddleTenantSpec,
-    WaddleTenantStatus, BUILTIN_RESERVED_SUBDOMAINS,
+    first_shared_claim, tenant_claims, validate_tenant_ingress_against_server,
+    validate_tenant_spec, ResolvedIngressMode, ResolvedTenantIngress, TenantAuthProvider,
+    TenantAuthProviderKind, TenantAuthSpec, TenantDeletionPolicy, TenantDnsRecord,
+    TenantDnsRecordManagement, TenantExtensionsSpec, TenantFederationSpec, TenantIngressError,
+    TenantIngressMode, TenantIngressSpec, TenantPlacementMode, TenantQuotasSpec,
+    TenantValidationReport, TenantValidationViolation, WaddleTenant, WaddleTenantPhase,
+    WaddleTenantSpec, WaddleTenantStatus, BUILTIN_RESERVED_SUBDOMAINS,
 };
