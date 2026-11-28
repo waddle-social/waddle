@@ -32,6 +32,7 @@ import social.waddle.android.AppGraph
 import social.waddle.android.DEFAULT_NICK
 import social.waddle.android.LocalAppGraph
 import social.waddle.android.R
+import social.waddle.android.client.remoteRoomServerOf
 import social.waddle.android.feature.call.ChannelCallBanner
 import social.waddle.android.feature.call.ChannelCallControls
 import social.waddle.android.feature.call.ChannelCallTestTags
@@ -157,7 +158,8 @@ fun ChannelScreen(
         kind = ConversationKind.Room(stringResource(R.string.home_channel_label, name)),
         titleSubline = {
             RoomHeaderSubline(
-                community = session?.jid?.let(::bareJidOf)?.substringAfter('@'),
+                // A room on another server names that server, not ours.
+                community = session?.jid?.let(::domainOf)?.let { home -> remoteRoomServerOf(roomJid, home) ?: home },
                 here = headcount?.here,
                 onOpenMembers = onOpenMembers,
                 huddle = resolvedNicks.size.takeIf { it > 0 }?.let { HeaderHuddle(it, video = roomHasVideoCall) },

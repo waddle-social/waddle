@@ -165,4 +165,21 @@ class MentionsTest {
         )
         assertTrue(directory.broadcasts)
     }
+
+    @Test
+    fun `occupants of a room on another server are mentioned by their own bare jid`() {
+        val candidates = mentionCandidatesOf(
+            mapOf(
+                "rawkode" to testPresence(
+                    from = "chat@muc.waddle.social/rawkode",
+                    mucJid = "rawkode@rawkode.chat/phone",
+                ),
+                "alice" to testPresence(from = "chat@muc.waddle.social/alice", mucJid = "alice@waddle.social/web"),
+            ),
+        ).filterNot { it.isBroadcast }
+        assertEquals(
+            listOf("xmpp:alice@waddle.social", "xmpp:rawkode@rawkode.chat"),
+            candidates.map { it.uri },
+        )
+    }
 }

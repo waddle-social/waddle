@@ -777,6 +777,8 @@ external fun uniffi_waddle_xmpp_client_ffi_checksum_method_waddleclient_invoke_e
 ): Int
 external fun uniffi_waddle_xmpp_client_ffi_checksum_method_waddleclient_submit_extension_command_form(
 ): Int
+external fun uniffi_waddle_xmpp_client_ffi_checksum_method_waddleclient_supports_remote_rooms(
+): Int
 external fun uniffi_waddle_xmpp_client_ffi_checksum_method_waddleclient_create_group_dm(
 ): Int
 external fun uniffi_waddle_xmpp_client_ffi_checksum_method_waddleclient_invite_to_group_dm(
@@ -1087,6 +1089,8 @@ external fun uniffi_waddle_xmpp_client_ffi_fn_method_waddleclient_discover_exten
 external fun uniffi_waddle_xmpp_client_ffi_fn_method_waddleclient_invoke_extension_command(`ptr`: Long,`serviceJid`: RustBuffer.ByValue,`node`: RustBuffer.ByValue,`roomJid`: RustBuffer.ByValue,
 ): Long
 external fun uniffi_waddle_xmpp_client_ffi_fn_method_waddleclient_submit_extension_command_form(`ptr`: Long,`serviceJid`: RustBuffer.ByValue,`node`: RustBuffer.ByValue,`sessionId`: RustBuffer.ByValue,`fields`: RustBuffer.ByValue,`action`: RustBuffer.ByValue,`roomJid`: RustBuffer.ByValue,
+): Long
+external fun uniffi_waddle_xmpp_client_ffi_fn_method_waddleclient_supports_remote_rooms(`ptr`: Long,
 ): Long
 external fun uniffi_waddle_xmpp_client_ffi_fn_method_waddleclient_create_group_dm(`ptr`: Long,`name`: RustBuffer.ByValue,`memberJids`: RustBuffer.ByValue,
 ): Long
@@ -1556,6 +1560,9 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_waddle_xmpp_client_ffi_checksum_method_waddleclient_submit_extension_command_form() != 46111) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_waddle_xmpp_client_ffi_checksum_method_waddleclient_supports_remote_rooms() != 12729) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_waddle_xmpp_client_ffi_checksum_method_waddleclient_create_group_dm() != 19027) {
@@ -2726,6 +2733,15 @@ public interface WaddleClientInterface {
      * `cancel`/`prev` submissions never carry a form.
      */
     suspend fun `submitExtensionCommandForm`(`serviceJid`: kotlin.String, `node`: kotlin.String, `sessionId`: kotlin.String?, `fields`: List<WaddleExtensionFormField>, `action`: WaddleAdhocAction, `roomJid`: kotlin.String?): WaddleExtensionCommandResult
+
+    /**
+     * Whether the account's own domain advertises `urn:waddle:s2s:0` on
+     * disco#info: this account can join rooms on at least one other
+     * server. `false` when not connected or when the lookup fails, so a
+     * host offers remote rooms only on the server's word and asks again
+     * on a later session.
+     */
+    suspend fun `supportsRemoteRooms`(): kotlin.Boolean
 
     /**
      * `urn:waddle:group-dm:create:0`: create a hidden members-only
@@ -4780,6 +4796,33 @@ open class WaddleClient: Disposable, AutoCloseable, WaddleClientInterface
         { FfiConverterTypeWaddleExtensionCommandResult.lift(it) },
         // Error FFI converter
         WaddleException.ErrorHandler,
+    )
+    }
+
+
+    /**
+     * Whether the account's own domain advertises `urn:waddle:s2s:0` on
+     * disco#info: this account can join rooms on at least one other
+     * server. `false` when not connected or when the lookup fails, so a
+     * host offers remote rooms only on the server's word and asks again
+     * on a later session.
+     */
+    @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
+    override suspend fun `supportsRemoteRooms`() : kotlin.Boolean {
+        return uniffiRustCallAsync(
+        callWithHandle { uniffiHandle ->
+            UniffiLib.uniffi_waddle_xmpp_client_ffi_fn_method_waddleclient_supports_remote_rooms(
+                uniffiHandle,
+
+            )
+        },
+        { future, callback, continuation -> UniffiLib.ffi_waddle_xmpp_client_ffi_rust_future_poll_i8(future, callback, continuation) },
+        { future, continuation -> UniffiLib.ffi_waddle_xmpp_client_ffi_rust_future_complete_i8(future, continuation) },
+        { future -> UniffiLib.ffi_waddle_xmpp_client_ffi_rust_future_free_i8(future) },
+        // lift function
+        { FfiConverterBoolean.lift(it) },
+        // Error FFI converter
+        UniffiNullRustCallStatusErrorHandler,
     )
     }
 

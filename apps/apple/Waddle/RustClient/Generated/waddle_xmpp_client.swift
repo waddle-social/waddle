@@ -930,6 +930,15 @@ public protocol WaddleClientProtocol: AnyObject, Sendable {
     func submitExtensionCommandForm(serviceJid: String, node: String, sessionId: String?, fields: [WaddleExtensionFormField], action: WaddleAdhocAction, roomJid: String?) async throws  -> WaddleExtensionCommandResult
 
     /**
+     * Whether the account's own domain advertises `urn:waddle:s2s:0` on
+     * disco#info: this account can join rooms on at least one other
+     * server. `false` when not connected or when the lookup fails, so a
+     * host offers remote rooms only on the server's word and asks again
+     * on a later session.
+     */
+    func supportsRemoteRooms() async  -> Bool
+
+    /**
      * `urn:waddle:group-dm:create:0`: create a hidden members-only
      * group-DM room. `member_jids` must include the caller; the
      * server requires at least two distinct JIDs. Returns the bare
@@ -2758,6 +2767,31 @@ open func submitExtensionCommandForm(serviceJid: String, node: String, sessionId
             freeFunc: ffi_waddle_xmpp_client_ffi_rust_future_free_rust_buffer,
             liftFunc: FfiConverterTypeWaddleExtensionCommandResult_lift,
             errorHandler: FfiConverterTypeWaddleError_lift
+        )
+}
+
+    /**
+     * Whether the account's own domain advertises `urn:waddle:s2s:0` on
+     * disco#info: this account can join rooms on at least one other
+     * server. `false` when not connected or when the lookup fails, so a
+     * host offers remote rooms only on the server's word and asks again
+     * on a later session.
+     */
+open func supportsRemoteRooms()async  -> Bool  {
+    return
+        try!  await uniffiRustCallAsync(
+            rustFutureFunc: {
+                uniffi_waddle_xmpp_client_ffi_fn_method_waddleclient_supports_remote_rooms(
+                    self.uniffiCloneHandle()
+
+                )
+            },
+            pollFunc: ffi_waddle_xmpp_client_ffi_rust_future_poll_i8,
+            completeFunc: ffi_waddle_xmpp_client_ffi_rust_future_complete_i8,
+            freeFunc: ffi_waddle_xmpp_client_ffi_rust_future_free_i8,
+            liftFunc: FfiConverterBool.lift,
+            errorHandler: nil
+
         )
 }
 
@@ -23147,6 +23181,9 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_waddle_xmpp_client_ffi_checksum_method_waddleclient_submit_extension_command_form() != 46111) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_waddle_xmpp_client_ffi_checksum_method_waddleclient_supports_remote_rooms() != 12729) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_waddle_xmpp_client_ffi_checksum_method_waddleclient_create_group_dm() != 19027) {
