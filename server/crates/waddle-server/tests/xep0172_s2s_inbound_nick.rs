@@ -1,7 +1,12 @@
 //! XEP-0172 across S2S, inbound: a room of this deployment stamps the
-//! display names of its own accounts only. A remote occupant's nickname is
-//! its own server's to vouch for, so the room relays it as it arrived, on
-//! the occupant's messages and its in-room presence alike.
+//! display names of its own accounts only.
+//!
+//! A remote occupant has no account here, so the room names it by no
+//! display name of its own making. What the occupant's server sent is
+//! rebuilt from the ADR-0020 allowlist before the room sees it, and a
+//! `<nick/>` is not on that list: the occupant's messages and in-room
+//! presence reach local occupants with no nickname at all, and clients show
+//! the occupant by its address.
 //!
 //! The deployments are those of `s2s_inbound_muc_support`: `example.com`
 //! runs the production room host over a WebSocket state with an in-memory
@@ -21,13 +26,11 @@ use waddle_server::s2s::route::RouterLimits;
 use waddle_xmpp::xep::NS_NICK;
 use xmpp_parsers::presence::{Presence, Show, Type as PresenceType};
 
-const REMOTE_NICK: &str = "Bob from Home B";
-
 fn no_change(_: &mut s2s_inbound_muc_support::Spec) {}
 
 fn nick_element() -> Element {
     Element::builder("nick", NS_NICK)
-        .append(REMOTE_NICK)
+        .append("Bob from Home B")
         .build()
 }
 
@@ -40,7 +43,7 @@ fn nicks(stanza: &Element) -> Vec<String> {
 }
 
 #[tokio::test]
-async fn a_remote_occupants_own_nick_reaches_local_occupants_untouched() {
+async fn a_remote_occupant_reaches_local_occupants_with_no_stamped_nick() {
     let (hosted, mut alice, _own) =
         room_with_remote_occupant(RouterLimits::default(), no_change).await;
 
@@ -57,7 +60,7 @@ async fn a_remote_occupants_own_nick_reaches_local_occupants_untouched() {
     })
     .await
     .expect("the remote occupant's message reaches the local occupant");
-    assert_eq!(nicks(&relayed), [REMOTE_NICK], "{relayed:?}");
+    assert!(nicks(&relayed).is_empty(), "{relayed:?}");
 
     let mut update = Presence::new(PresenceType::None);
     update.from = Some(BOB.parse().expect("remote occupant"));
@@ -72,5 +75,5 @@ async fn a_remote_occupants_own_nick_reaches_local_occupants_untouched() {
     })
     .await
     .expect("the remote occupant's presence update reaches the local occupant");
-    assert_eq!(nicks(&reflected), [REMOTE_NICK], "{reflected:?}");
+    assert!(nicks(&reflected).is_empty(), "{reflected:?}");
 }
