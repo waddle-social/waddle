@@ -217,7 +217,7 @@ import type {
   WasmThreadsPage,
   WasmUserSearchResult,
 } from "./wasm-types";
-import type { VCard4Profile } from "./vcard4-types";
+import type { VCard4Edit, VCard4Profile } from "./vcard4-types";
 // Type-only: the status-preference wire shape (`{ mode, status? }`). The
 // PresenceMode <-> wire mapping lives in the presence layer; this wrapper just
 // carries the wire shape across the wasm boundary.
@@ -3267,7 +3267,7 @@ export class BrowserXmppClient {
   async retractTune(): Promise<void> { return this.pubsub.retractTune(); }
   async fetchUserPepProfile(jid: string): Promise<UserPepProfile> { return this.pubsub.fetchUserPepProfile(jid); }
   async fetchVCard4(jid: string): Promise<VCard4Profile | null> { return this.vcard.fetchVCard4(jid); }
-  async publishVCard4(profile: VCard4Profile): Promise<void> {
+  async publishVCard4(profile: VCard4Edit): Promise<void> {
     await this.vcard.publishVCard4(profile);
     this.events.emitSafe("ownProfilePublished", barePeerJid(this.session.jid));
   }

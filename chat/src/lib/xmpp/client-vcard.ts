@@ -4,7 +4,7 @@
  * (fetch/publish) and XEP-0084/XEP-0153 user avatar resolution.
  */
 import { barePeerJid } from "./jid";
-import type { VCard4Profile } from "./vcard4-types";
+import type { VCard4Edit, VCard4Profile } from "./vcard4-types";
 import { avatarDataUrl } from "./wasm-message-codecs";
 import type { WasmAvatarFetch, WasmVCard4 } from "./wasm-types";
 
@@ -39,15 +39,17 @@ export class VCardManager {
     return profile;
   }
 
-  async publishVCard4(profile: VCard4Profile): Promise<void> {
+  /**
+   * Publish the user-owned vCard4 fields. The name and picture come from the
+   * identity provider, so they are never sent; the server keeps them.
+   */
+  async publishVCard4(profile: VCard4Edit): Promise<void> {
     const xmpp = await this.deps.requireConnectedXmpp();
     const payload: WasmVCard4 = {};
-    if (profile.fullName) payload.fn = profile.fullName;
     if (profile.nickname) payload.nickname = profile.nickname;
     if (profile.pronouns) payload.pronouns = profile.pronouns;
     if (profile.note) payload.note = profile.note;
     if (profile.url) payload.url = profile.url;
-    if (profile.photoUri) payload.photo_uri = profile.photoUri;
     await xmpp.publish_vcard4?.(payload);
   }
 
