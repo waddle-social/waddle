@@ -3,6 +3,7 @@ use super::{
     build_pubsub_error, build_pubsub_items_result, get_xmpp_channel, iq_to_xml,
     spaces_service_bare_jid, warn, BareJid, PubSubError, WebSocketState,
 };
+use crate::server::xmpp_channels::CatalogTenant;
 use crate::space_identity::SpaceNode;
 use std::collections::HashSet;
 
@@ -124,6 +125,13 @@ async fn backfill_missing_space_bookmarks(
     if links.is_empty() {
         return None;
     }
+    // Links are keyed by room, so a node name every tenant may use lists
+    // other tenants' rooms too; only this Spaces service's tenant's rooms
+    // are its to backfill.
+    let catalog = state
+        .deps
+        .app_state
+        .catalog_tenant_for_spaces_service(spaces_jid)?;
 
     let existing_items = match state
         .deps
@@ -152,6 +160,15 @@ async fn backfill_missing_space_bookmarks(
             warn!(channel = %channel_jid, "Skipping Spaces bookmark backfill for non-managed room JID");
             continue;
         };
+        if state
+            .deps
+            .app_state
+            .catalog_tenant_for_room(&channel_jid)
+            .as_ref()
+            != Some(&catalog)
+        {
+            continue;
+        }
         // A room an enrolled host-grant scope manages is placed by its
         // canonical topology only: a read never publishes its bookmark or
         // writes its parent, nor does it while enrollment cannot be told.
@@ -170,7 +187,7 @@ async fn backfill_missing_space_bookmarks(
         // whose parent is another Space keeps it, and the link that
         // disagrees with it moves nothing; only a placement by an account
         // with authority over the channel does.
-        match channel_parent_spaces(state, &channel_id).await {
+        match channel_parent_spaces(state, &catalog, &channel_id).await {
             Ok(parents) if parents.iter().all(|parent| parent == node) => {}
             Ok(_) => continue,
             Err(error) => {
@@ -205,7 +222,8 @@ async fn backfill_missing_space_bookmarks(
             }
         };
         let Some(channel_type) =
-            channel_type_for_space_bookmark(state, &channel_id, &channel_jid, &config).await
+            channel_type_for_space_bookmark(state, &catalog, &channel_id, &channel_jid, &config)
+                .await
         else {
             continue;
         };
@@ -215,7 +233,7 @@ async fn backfill_missing_space_bookmarks(
                 name: config.name,
                 channel_type,
             },
-            &state.deps.service_domains.muc,
+            channel_jid.domain().as_str(),
         ) {
             Ok(item) => item,
             Err(error) => {
@@ -239,7 +257,9 @@ async fn backfill_missing_space_bookmarks(
                 continue;
             }
         };
-        if let Err(error) = write_channel_parent_tuple_if_absent(state, &channel_id, node).await {
+        if let Err(error) =
+            write_channel_parent_tuple_if_absent(state, &catalog, &channel_id, node).await
+        {
             let _ = state
                 .deps
                 .protocol
@@ -255,12 +275,14 @@ async fn backfill_missing_space_bookmarks(
 
 async fn channel_type_for_space_bookmark(
     state: &WebSocketState,
+    catalog: &CatalogTenant,
     channel_id: &str,
     channel_jid: &BareJid,
     config: &waddle_xmpp::muc::RoomConfig,
 ) -> Option<String> {
     match get_xmpp_channel(
         state.deps.app_state.db_pool.global_actor().clone(),
+        catalog,
         channel_id,
     )
     .await

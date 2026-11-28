@@ -793,6 +793,9 @@ pub async fn get_managed_channel_for_room(
     let Some(channel_id) = waddle_xmpp::parse_managed_room_jid(room_jid) else {
         return Ok(None);
     };
+    let Some(catalog) = state.deps.app_state.catalog_tenant_for_room(room_jid) else {
+        return Ok(None);
+    };
     let actor = state.deps.app_state.db_pool.global_actor().clone();
-    get_xmpp_channel(actor, &channel_id).await
+    get_xmpp_channel(actor, &catalog, &channel_id).await
 }

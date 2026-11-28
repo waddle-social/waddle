@@ -14,7 +14,7 @@ pub use super::xmpp_app_state::XmppAppState;
 
 pub(crate) use super::xmpp_channels::{
     delete_xmpp_channel, get_xmpp_channel, list_xmpp_channels, set_xmpp_channel_federated,
-    upsert_xmpp_channel, XmppChannelRecord, XmppChannelUpsert,
+    upsert_xmpp_channel, CatalogTenant, XmppChannelRecord, XmppChannelUpsert,
 };
 
 #[cfg(test)]

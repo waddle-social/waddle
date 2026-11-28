@@ -87,11 +87,12 @@ impl Loopback {
             .db_pool
             .global_actor()
             .ask(DbExecute {
-                sql: "INSERT INTO channels (id, name, description, channel_type, position, \
+                sql:
+                    "INSERT INTO channels (id, name, description, channel_type, position, \
                       is_default, pin_permission, members_only, public_room, created_at, \
                       updated_at) VALUES (?, ?, ?, 'text', 0, ?, 'anyone', ?, ?, ?, ?) \
-                      ON CONFLICT(id) DO UPDATE SET members_only = excluded.members_only"
-                    .to_owned(),
+                      ON CONFLICT(tenant_id, id) DO UPDATE SET members_only = excluded.members_only"
+                        .to_owned(),
                 params: vec![
                     id.into(),
                     id.into(),

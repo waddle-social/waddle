@@ -4,7 +4,9 @@ use waddle_xmpp::{ChannelInfo, ChannelRoomInfo, SpaceAccessModel, SpaceDetails, 
 
 use crate::db::actor::{DbActor, DbQuery, DbQueryOne};
 use crate::db::{row_value, Value, ValueExt};
+use crate::server::xmpp_channels::CatalogTenant;
 
+/// The channels of the deployment's default tenant, the canonical space.
 pub(crate) async fn list_space_channels(
     space_db_actor: Option<&ActorRef<DbActor>>,
 ) -> Result<Vec<ChannelInfo>, XmppError> {
@@ -25,11 +27,16 @@ pub(crate) async fn list_space_channels(
                 sql: r#"
                         SELECT id, name, channel_type
                         FROM channels
+                        WHERE tenant_id = ?
                         ORDER BY position ASC, created_at ASC
                         LIMIT ? OFFSET ?
                     "#
                 .to_string(),
-                params: vec![Value::from(PAGE_SIZE as i64), Value::from(offset as i64)],
+                params: vec![
+                    Value::from(CatalogTenant::Default.key()),
+                    Value::from(PAGE_SIZE as i64),
+                    Value::from(offset as i64),
+                ],
             })
             .await
             .map_err(|e| {
@@ -65,6 +72,7 @@ pub(crate) async fn list_space_channels(
     Ok(result)
 }
 
+/// The channel-backed room `channel_id` of the deployment's default tenant.
 pub(crate) async fn get_channel_room_info(
     space_db_actor: Option<&ActorRef<DbActor>>,
     channel_id: &str,
@@ -84,10 +92,13 @@ pub(crate) async fn get_channel_room_info(
             sql: r#"
                     SELECT id, name, channel_type
                     FROM channels
-                    WHERE id = ?
+                    WHERE tenant_id = ? AND id = ?
                 "#
             .to_string(),
-            params: vec![Value::from(channel_id.to_string())],
+            params: vec![
+                Value::from(CatalogTenant::Default.key()),
+                Value::from(channel_id.to_string()),
+            ],
         })
         .await
     {

@@ -77,8 +77,11 @@ pub(super) async fn managed_channel_type_for_room(
     let Some(channel_id) = waddle_xmpp::parse_managed_room_jid(room_jid) else {
         return Ok(None);
     };
+    let Some(catalog) = state.deps.app_state.catalog_tenant_for_room(room_jid) else {
+        return Ok(None);
+    };
     let actor = state.deps.app_state.db_pool.global_actor().clone();
-    get_xmpp_channel(actor, &channel_id)
+    get_xmpp_channel(actor, &catalog, &channel_id)
         .await
         .map_err(|error| format!("channel lookup failed: {error}"))
         .map(|channel| {
@@ -766,7 +769,10 @@ async fn apply_muc_owner_config_form(
     // field is ignored.
     config.persistent = true;
 
-    let channel_id = waddle_xmpp::parse_managed_room_jid(room_jid);
+    // A managed room's catalog row is in its tenant's catalog; a room at a
+    // MUC service no active tenant runs has none.
+    let catalog = state.deps.app_state.catalog_tenant_for_room(room_jid);
+    let channel_id = waddle_xmpp::parse_managed_room_jid(room_jid).filter(|_| catalog.is_some());
     let existing_channel_type = managed_channel_type_for_room(state, room_jid).await?;
     if let Some(channel_type) = existing_channel_type {
         project_channel_type_to_config(&mut config, channel_type);
@@ -1019,7 +1025,7 @@ async fn apply_muc_owner_config_form(
         });
     }
 
-    let Some(channel_id) = channel_id else {
+    let (Some(channel_id), Some(catalog)) = (channel_id, catalog) else {
         if !previous_members_only && config.members_only {
             let enforcement = room_actor.ask(EnforceMembersOnly).await;
             config_reservation.clear_members_only_enforcement();
@@ -1074,9 +1080,9 @@ async fn apply_muc_owner_config_form(
     if let Err(error) = actor
         .ask(DbExecute {
             sql: r#"
-                INSERT INTO channels (id, name, description, channel_type, position, is_default, pin_permission, members_only, public_room, federated, created_at, updated_at)
-                VALUES (?, ?, ?, ?, 0, 0, ?, ?, ?, ?, ?, ?)
-                ON CONFLICT(id) DO UPDATE SET
+                INSERT INTO channels (tenant_id, id, name, description, channel_type, position, is_default, pin_permission, members_only, public_room, federated, created_at, updated_at)
+                VALUES (?, ?, ?, ?, ?, 0, 0, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(tenant_id, id) DO UPDATE SET
                     name = excluded.name,
                     description = excluded.description,
                     channel_type = excluded.channel_type,
@@ -1088,6 +1094,7 @@ async fn apply_muc_owner_config_form(
             "#
             .to_string(),
             params: vec![
+                catalog.key().into(),
                 channel_id.clone().into(),
                 config.name.clone().into(),
                 config.description.clone().into(),

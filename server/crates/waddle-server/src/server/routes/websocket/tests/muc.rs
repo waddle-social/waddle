@@ -1155,6 +1155,7 @@ async fn managed_members_only_join_requires_explicit_channel_member_affiliation(
 
     crate::server::xmpp_state::upsert_xmpp_channel(
         state.deps.app_state.db_pool.global_actor().clone(),
+        &crate::server::xmpp_state::CatalogTenant::Default,
         &crate::server::xmpp_state::XmppChannelUpsert {
             id: "private-space".to_string(),
             name: "Private Space".to_string(),
@@ -1199,6 +1200,7 @@ async fn managed_members_only_join_requires_explicit_channel_member_affiliation(
 
     crate::server::xmpp_state::upsert_xmpp_channel(
         state.deps.app_state.db_pool.global_actor().clone(),
+        &crate::server::xmpp_state::CatalogTenant::Default,
         &crate::server::xmpp_state::XmppChannelUpsert {
             id: "open-space".to_string(),
             name: "Open Space".to_string(),
@@ -1313,6 +1315,7 @@ async fn managed_registration_required_denial_increments_admission_counter() {
 
     crate::server::xmpp_state::upsert_xmpp_channel(
         state.deps.app_state.db_pool.global_actor().clone(),
+        &crate::server::xmpp_state::CatalogTenant::Default,
         &crate::server::xmpp_state::XmppChannelUpsert {
             id: "locked-space".to_string(),
             name: "Locked Space".to_string(),
@@ -1403,6 +1406,7 @@ async fn managed_not_authorized_denial_emits_admission_telemetry() {
 
     crate::server::xmpp_state::upsert_xmpp_channel(
         state.deps.app_state.db_pool.global_actor().clone(),
+        &crate::server::xmpp_state::CatalogTenant::Default,
         &crate::server::xmpp_state::XmppChannelUpsert {
             id: "private-space".to_string(),
             name: "Private Space".to_string(),
@@ -1496,6 +1500,7 @@ async fn managed_internal_server_error_denial_emits_admission_telemetry() {
 
     crate::server::xmpp_state::upsert_xmpp_channel(
         state.deps.app_state.db_pool.global_actor().clone(),
+        &crate::server::xmpp_state::CatalogTenant::Default,
         &crate::server::xmpp_state::XmppChannelUpsert {
             id: "resolver-failure".to_string(),
             name: "Resolver Failure".to_string(),
@@ -1574,6 +1579,7 @@ async fn managed_internal_admission_failure_records_condition_on_dispatch_span()
 
     crate::server::xmpp_state::upsert_xmpp_channel(
         state.deps.app_state.db_pool.global_actor().clone(),
+        &crate::server::xmpp_state::CatalogTenant::Default,
         &crate::server::xmpp_state::XmppChannelUpsert {
             id: "resolver-span-failure".to_string(),
             name: "Resolver Span Failure".to_string(),
@@ -1710,6 +1716,7 @@ async fn managed_forbidden_ban_denial_increments_admission_counter() {
 
     crate::server::xmpp_state::upsert_xmpp_channel(
         state.deps.app_state.db_pool.global_actor().clone(),
+        &crate::server::xmpp_state::CatalogTenant::Default,
         &crate::server::xmpp_state::XmppChannelUpsert {
             id: "guarded-space".to_string(),
             name: "Guarded Space".to_string(),
@@ -1775,6 +1782,7 @@ async fn managed_public_channel_allows_deployment_member_without_channel_tuple()
 
     crate::server::xmpp_state::upsert_xmpp_channel(
         state.deps.app_state.db_pool.global_actor().clone(),
+        &crate::server::xmpp_state::CatalogTenant::Default,
         &crate::server::xmpp_state::XmppChannelUpsert {
             id: "project".to_string(),
             name: "Project".to_string(),
@@ -1851,6 +1859,7 @@ async fn managed_join_uses_live_actor_members_only_config_over_stale_channel_row
 
     crate::server::xmpp_state::upsert_xmpp_channel(
         state.deps.app_state.db_pool.global_actor().clone(),
+        &crate::server::xmpp_state::CatalogTenant::Default,
         &crate::server::xmpp_state::XmppChannelUpsert {
             id: "chat".to_string(),
             name: "Chat".to_string(),
@@ -1934,6 +1943,7 @@ async fn rejected_members_only_join_clears_stale_resolver_affiliation_in_live_ac
 
     crate::server::xmpp_state::upsert_xmpp_channel(
         state.deps.app_state.db_pool.global_actor().clone(),
+        &crate::server::xmpp_state::CatalogTenant::Default,
         &crate::server::xmpp_state::XmppChannelUpsert {
             id: "revoked".to_string(),
             name: "Revoked".to_string(),
@@ -3614,10 +3624,14 @@ async fn standard_muc_owner_config_persists_room_and_enforces_nonanonymous_defau
     assert!(responses[0].contains("type='result'"));
 
     let actor = state.deps.app_state.db_pool.global_actor().clone();
-    let channel = crate::server::xmpp_state::get_xmpp_channel(actor, "project")
-        .await
-        .expect("channel lookup")
-        .expect("persisted channel");
+    let channel = crate::server::xmpp_state::get_xmpp_channel(
+        actor,
+        &crate::server::xmpp_state::CatalogTenant::Default,
+        "project",
+    )
+    .await
+    .expect("channel lookup")
+    .expect("persisted channel");
     assert_eq!(channel.name, "Project Room");
 
     let snapshot = get_room_actor(state.as_ref(), &room_jid)
@@ -4225,6 +4239,7 @@ async fn standard_muc_owner_config_reconciles_ambiguous_members_only_commit_befo
 
     let channel = crate::server::xmpp_state::get_xmpp_channel(
         state.deps.app_state.db_pool.global_actor().clone(),
+        &crate::server::xmpp_state::CatalogTenant::Default,
         "ambiguous-config",
     )
     .await
@@ -4311,9 +4326,13 @@ async fn standard_muc_owner_get_returns_config_without_persisting_room() {
     assert!(responses[0].contains("muc#roomconfig_roomname"));
 
     let actor = state.deps.app_state.db_pool.global_actor().clone();
-    let channel = crate::server::xmpp_state::get_xmpp_channel(actor, "config-get")
-        .await
-        .expect("channel lookup");
+    let channel = crate::server::xmpp_state::get_xmpp_channel(
+        actor,
+        &crate::server::xmpp_state::CatalogTenant::Default,
+        "config-get",
+    )
+    .await
+    .expect("channel lookup");
     assert!(channel.is_none());
 }
 
@@ -7910,6 +7929,7 @@ async fn xep0045_destroy_notifies_every_occupant_session_and_wipes_durable_state
     // from — #1261's exact resurrection vector.
     crate::server::xmpp_channels::upsert_xmpp_channel(
         state.deps.app_state.db_pool.global_actor().clone(),
+        &crate::server::xmpp_state::CatalogTenant::Default,
         &crate::server::xmpp_channels::XmppChannelUpsert {
             id: "destroy-wipe".to_string(),
             name: "Doomed".to_string(),
@@ -8035,6 +8055,7 @@ async fn xep0045_destroy_notifies_every_occupant_session_and_wipes_durable_state
     // Durable wipe: channel catalog row and invite ledger are gone.
     let channel = crate::server::xmpp_state::get_xmpp_channel(
         state.deps.app_state.db_pool.global_actor().clone(),
+        &crate::server::xmpp_state::CatalogTenant::Default,
         "destroy-wipe",
     )
     .await
@@ -8352,6 +8373,7 @@ async fn xep0045_destroy_group_dm_revokes_member_permission_tuples() {
 
     crate::server::xmpp_channels::upsert_xmpp_channel(
         state.deps.app_state.db_pool.global_actor().clone(),
+        &crate::server::xmpp_state::CatalogTenant::Default,
         &crate::server::xmpp_channels::XmppChannelUpsert {
             id: "destroy-gdm".to_string(),
             name: "Doomed DM".to_string(),
@@ -8466,6 +8488,7 @@ async fn xep0045_destroy_group_dm_revokes_member_permission_tuples() {
     );
     let channel = crate::server::xmpp_state::get_xmpp_channel(
         state.deps.app_state.db_pool.global_actor().clone(),
+        &crate::server::xmpp_state::CatalogTenant::Default,
         "destroy-gdm",
     )
     .await
@@ -9250,6 +9273,7 @@ async fn xep0045_destroy_wipe_failure_sends_no_destroy_presence() {
     // sequence before any waddle-side delete runs).
     crate::server::xmpp_channels::upsert_xmpp_channel(
         state.deps.app_state.db_pool.global_actor().clone(),
+        &crate::server::xmpp_state::CatalogTenant::Default,
         &crate::server::xmpp_channels::XmppChannelUpsert {
             id: "destroy-wipe-fails".to_string(),
             name: "Unkillable".to_string(),
@@ -9365,6 +9389,7 @@ async fn xep0045_destroy_wipe_failure_sends_no_destroy_presence() {
     assert!(still_there.is_some(), "the room stays registered for retry");
     let channel = crate::server::xmpp_state::get_xmpp_channel(
         state.deps.app_state.db_pool.global_actor().clone(),
+        &crate::server::xmpp_state::CatalogTenant::Default,
         "destroy-wipe-fails",
     )
     .await

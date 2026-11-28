@@ -13,10 +13,10 @@ use crate::permissions::host_grant::{
     HostGrantAction, HostGrantGate, ManagedRoomGrants, PrincipalEvidence, RoomBinding, RoomGate,
 };
 use crate::permissions::ListSubjects;
-use crate::server::xmpp_channels::list_listed_federated_xmpp_channels;
+use crate::server::xmpp_channels::{list_listed_federated_xmpp_channels, CatalogTenant};
 use futures::StreamExt;
-use std::collections::HashSet;
-use std::sync::Arc;
+use std::collections::{HashMap, HashSet};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::sync::watch;
 use tokio::time::Instant;
@@ -317,18 +317,19 @@ pub(super) async fn handle_disco_items_iq(
                 }
             };
             let requester = phase.bound_jid().map(|jid| jid.to_bare());
-            let (items, omission) = match muc_rooms_for_session(state, requester.as_ref()).await {
-                Ok(listed) => listed,
-                Err(error) => {
-                    warn!(error = %error, "Failed to list MUC rooms");
-                    return vec![build_iq_error_xml_typed(
-                        id,
-                        None,
-                        None,
-                        internal_server_error_iq_error("Failed to list MUC rooms."),
-                    )];
-                }
-            };
+            let (items, omission) =
+                match muc_rooms_for_session(state, muc_domain, requester.as_ref()).await {
+                    Ok(listed) => listed,
+                    Err(error) => {
+                        warn!(error = %error, "Failed to list MUC rooms");
+                        return vec![build_iq_error_xml_typed(
+                            id,
+                            None,
+                            None,
+                            internal_server_error_iq_error("Failed to list MUC rooms."),
+                        )];
+                    }
+                };
             // A client takes the listing as the whole of the service's
             // rooms: one that lacks a managed room not decided in time is
             // not answered. A live room whose actor was not read in time
@@ -1365,9 +1366,21 @@ type CandidatesBuild = Result<Candidates, RoomListingError>;
 async fn room_candidates(
     state: &WebSocketState,
     audience: CandidateAudience,
+    muc_domain: &str,
     deadline: Instant,
 ) -> CandidatesBuild {
-    let muc_domain = state.deps.service_domains.muc.as_str();
+    // A MUC service that no active tenant runs lists no rooms.
+    let Some(catalog) = state
+        .deps
+        .app_state
+        .tenant_resolver
+        .catalog_tenant_for_muc_domain(muc_domain)
+    else {
+        return Ok(Candidates {
+            rooms: Arc::from(Vec::new()),
+            omission: Omission::None,
+        });
+    };
     let db = state.deps.app_state.db_pool.global_actor().clone();
     let bound = match audience {
         CandidateAudience::Remote => REMOTE_LISTING_FETCH_BOUND,
@@ -1377,9 +1390,11 @@ async fn room_candidates(
     let read = async {
         match audience {
             CandidateAudience::Remote => {
-                list_listed_federated_xmpp_channels(db, bound.saturating_add(1)).await
+                list_listed_federated_xmpp_channels(db, &catalog, bound.saturating_add(1)).await
             }
-            CandidateAudience::Session => list_xmpp_channels(db, bound.saturating_add(1), 0).await,
+            CandidateAudience::Session => {
+                list_xmpp_channels(db, &catalog, bound.saturating_add(1), 0).await
+            }
         }
     };
     let mut channels = match tokio::time::timeout_at(deadline, read).await {
@@ -1401,6 +1416,7 @@ async fn room_candidates(
             .filter_map(|channel| waddle_xmpp::managed_room_jid(&channel.id, muc_domain).ok())
             .collect(),
         every_row: audience == CandidateAudience::Session && omission.complete(),
+        catalog,
     };
     let remote = audience == CandidateAudience::Remote;
     // The query for accounts at other servers reads only these rows; each
@@ -1501,11 +1517,13 @@ async fn rooms_listed_to(
 /// within [`SESSION_DECISIONS_LIMIT`].
 async fn muc_rooms_for_session(
     state: &WebSocketState,
+    muc_domain: &str,
     requester: Option<&BareJid>,
 ) -> Result<(Vec<DiscoItem>, Omission), RoomListingError> {
     let arrived = Instant::now();
     let candidates = state
         .room_listings
+        .service(muc_domain)
         .session
         .rooms(
             state,
@@ -1547,6 +1565,7 @@ pub(crate) async fn muc_rooms_for_remote(
     let read_by = deadline.min(Instant::now() + CANDIDATES_LIMIT);
     let candidates = state
         .room_listings
+        .service(&state.deps.service_domains.muc)
         .remote
         .rooms(state, Fresh::Within(REMOTE_CANDIDATES_TTL), read_by)
         .await?;
@@ -1572,11 +1591,34 @@ pub(crate) async fn muc_rooms_for_remote(
     Ok((items, omission.and(candidates.omission)))
 }
 
-/// The rooms a replica's MUC service may list, one [`RoomCandidates`] for
-/// each audience: what the catalog and the rooms' actors say of them, and
+/// The rooms each of a replica's MUC services may list. Every tenant runs
+/// its own MUC service over its own channel catalog, so one service's
+/// listing never holds another's rooms.
+#[derive(Default)]
+pub(crate) struct RoomListings {
+    services: Mutex<HashMap<String, Arc<ServiceRoomListings>>>,
+}
+
+impl RoomListings {
+    /// The listings of the MUC service `muc_domain`.
+    fn service(&self, muc_domain: &str) -> Arc<ServiceRoomListings> {
+        let mut services = self
+            .services
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        Arc::clone(
+            services
+                .entry(muc_domain.to_owned())
+                .or_insert_with(|| Arc::new(ServiceRoomListings::new(muc_domain))),
+        )
+    }
+}
+
+/// The rooms one MUC service may list, one [`RoomCandidates`] for each
+/// audience: what the catalog and the rooms' actors say of them, and
 /// nothing that depends on an asker. Whether a room is managed, and the
 /// asker's grants in it, are read for every request.
-pub(crate) struct RoomListings {
+struct ServiceRoomListings {
     /// For accounts at other servers, reused for
     /// [`REMOTE_CANDIDATES_TTL`] after a build started.
     remote: RoomCandidates,
@@ -1585,11 +1627,11 @@ pub(crate) struct RoomListings {
     session: RoomCandidates,
 }
 
-impl Default for RoomListings {
-    fn default() -> Self {
+impl ServiceRoomListings {
+    fn new(muc_domain: &str) -> Self {
         Self {
-            remote: RoomCandidates::new(CandidateAudience::Remote),
-            session: RoomCandidates::new(CandidateAudience::Session),
+            remote: RoomCandidates::new(CandidateAudience::Remote, muc_domain),
+            session: RoomCandidates::new(CandidateAudience::Session, muc_domain),
         }
     }
 }
@@ -1626,6 +1668,8 @@ impl Fresh {
 /// asker, and none holds the state.
 pub(crate) struct RoomCandidates {
     audience: CandidateAudience,
+    /// The MUC service whose rooms these are.
+    muc_domain: String,
     held: tokio::sync::Mutex<HeldCandidates>,
 }
 
@@ -1664,9 +1708,10 @@ enum NextStep {
 }
 
 impl RoomCandidates {
-    fn new(audience: CandidateAudience) -> Self {
+    fn new(audience: CandidateAudience, muc_domain: &str) -> Self {
         Self {
             audience,
+            muc_domain: muc_domain.to_owned(),
             held: tokio::sync::Mutex::new(HeldCandidates::default()),
         }
     }
@@ -1745,6 +1790,7 @@ impl RoomCandidates {
                     let built = room_candidates(
                         state,
                         self.audience,
+                        &self.muc_domain,
                         deadline.min(started + CANDIDATES_BUILD_LIMIT),
                     )
                     .await;
@@ -2028,6 +2074,8 @@ async fn instant_room(state: &WebSocketState, room_jid: BareJid) -> InstantRoom 
 struct ChannelBackedRooms {
     jids: HashSet<BareJid>,
     every_row: bool,
+    /// The catalog the rooms' rows are in.
+    catalog: CatalogTenant,
 }
 
 impl ChannelBackedRooms {
@@ -2062,10 +2110,15 @@ impl ChannelBackedRooms {
         for chunk in channel_ids.chunks(CATALOG_CHECK_CHUNK) {
             let placeholders = vec!["?"; chunk.len()].join(", ");
             let rows = state.deps.app_state.db_pool.global_actor().ask(DbQuery {
-                sql: format!("SELECT id FROM channels WHERE id IN ({placeholders})"),
-                params: chunk
-                    .iter()
-                    .map(|(_, channel_id)| channel_id.clone().into())
+                sql: format!(
+                    "SELECT id FROM channels WHERE tenant_id = ? AND id IN ({placeholders})"
+                ),
+                params: std::iter::once(self.catalog.key().into())
+                    .chain(
+                        chunk
+                            .iter()
+                            .map(|(_, channel_id)| channel_id.clone().into()),
+                    )
                     .collect(),
             });
             let known: HashSet<String> = match tokio::time::timeout_at(deadline, rows).await {

@@ -4322,15 +4322,20 @@ fn refuse_unusable_scope(
 }
 
 /// Whether the catalog row of the channel `channel_id` is a group
-/// direct-message room. A channel without a row is not one.
+/// direct-message room. A channel without a row is not one. Host-grant
+/// scopes are enrolled for the deployment's default tenant, so its catalog
+/// holds the row.
 async fn channel_is_group_direct_message(
     tx: &mut Transaction<'_>,
     channel_id: &str,
 ) -> Result<bool, HostGrantError> {
     let mut rows = tx
         .query(
-            "SELECT channel_type FROM channels WHERE id = ?",
-            crate::db_params![channel_id],
+            "SELECT channel_type FROM channels WHERE tenant_id = ? AND id = ?",
+            crate::db_params![
+                crate::server::xmpp_state::CatalogTenant::Default.key(),
+                channel_id
+            ],
         )
         .await?;
     let Some(row) = rows.next().await? else {

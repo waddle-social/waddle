@@ -5568,6 +5568,7 @@ fn mam_room_query_frame(id: &str, room_jid: &str) -> String {
 async fn upsert_test_channel(state: &WebSocketState, id: &str, members_only: bool) {
     crate::server::xmpp_state::upsert_xmpp_channel(
         state.deps.app_state.db_pool.global_actor().clone(),
+        &crate::server::xmpp_state::CatalogTenant::Default,
         &crate::server::xmpp_state::XmppChannelUpsert {
             id: id.to_string(),
             name: id.to_string(),

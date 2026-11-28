@@ -36,6 +36,7 @@ async fn space(state: &AppState, name: &str) -> SpaceRef {
 async fn catalog_channel(state: &AppState) -> BareJid {
     upsert_xmpp_channel(
         state.db_pool.global_actor().clone(),
+        &crate::server::xmpp_state::CatalogTenant::Default,
         &XmppChannelUpsert {
             id: "dormant".to_owned(),
             name: "Dormant forum".to_owned(),
@@ -86,12 +87,14 @@ async fn cascade_removes_dormant_catalog_channel_without_a_bookmark_or_actor() {
     run_delete(&state, &delete_args(&space), "localhost")
         .await
         .unwrap_or_else(|_| panic!("cascade deletion"));
-    assert!(
-        get_xmpp_channel(state.db_pool.global_actor().clone(), "dormant")
-            .await
-            .expect("catalog")
-            .is_none()
-    );
+    assert!(get_xmpp_channel(
+        state.db_pool.global_actor().clone(),
+        &crate::server::xmpp_state::CatalogTenant::Default,
+        "dormant"
+    )
+    .await
+    .expect("catalog")
+    .is_none());
     assert!(state
         .channel_space_link_store
         .get(&jid)
@@ -111,10 +114,14 @@ async fn failed_cascade_restores_catalog_link_bookmark_and_parent_tuple() {
     assert!(run_delete(&state, &delete_args(&space), "localhost")
         .await
         .is_err());
-    let record = get_xmpp_channel(state.db_pool.global_actor().clone(), "dormant")
-        .await
-        .expect("catalog")
-        .expect("restored row");
+    let record = get_xmpp_channel(
+        state.db_pool.global_actor().clone(),
+        &crate::server::xmpp_state::CatalogTenant::Default,
+        "dormant",
+    )
+    .await
+    .expect("catalog")
+    .expect("restored row");
     assert_eq!(record.name, "Dormant forum");
     assert_eq!(record.description.as_deref(), Some("Topic"));
     assert_eq!(record.position, 7);
@@ -164,12 +171,14 @@ async fn external_bookmark_destruction_preserves_same_named_local_catalog_channe
     )
     .await
     .unwrap_or_else(|_| panic!("remove external target"));
-    assert!(
-        get_xmpp_channel(state.db_pool.global_actor().clone(), "dormant")
-            .await
-            .expect("catalog")
-            .is_some()
-    );
+    assert!(get_xmpp_channel(
+        state.db_pool.global_actor().clone(),
+        &crate::server::xmpp_state::CatalogTenant::Default,
+        "dormant"
+    )
+    .await
+    .expect("catalog")
+    .is_some());
 }
 
 #[tokio::test]
@@ -196,12 +205,14 @@ async fn old_space_bookmark_does_not_destroy_channel_linked_to_another_space() {
     run_delete(&state, &delete_args(&old_space), "localhost")
         .await
         .unwrap_or_else(|_| panic!("old space deletion"));
-    assert!(
-        get_xmpp_channel(state.db_pool.global_actor().clone(), "dormant")
-            .await
-            .expect("catalog")
-            .is_some()
-    );
+    assert!(get_xmpp_channel(
+        state.db_pool.global_actor().clone(),
+        &crate::server::xmpp_state::CatalogTenant::Default,
+        "dormant"
+    )
+    .await
+    .expect("catalog")
+    .is_some());
     assert_eq!(
         state
             .channel_space_link_store

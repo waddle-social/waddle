@@ -1,0 +1,241 @@
+//! A tenant's community owner administers that tenant's rooms only: another
+//! tenant's rooms are neither listed nor reachable by address.
+
+use super::{
+    handle_affiliations, handle_create, handle_delete, handle_list, handle_occupants, AppState,
+    Arc, BareJid, CommandContext, CommandResult, ListRooms,
+};
+use crate::server::topology::tenant_tests::{multi_tenant_state, seed_every_tenant};
+use crate::server::xmpp_state::{get_xmpp_channel, CatalogTenant};
+use waddle_broker_core::identity::TenantId;
+use waddle_xmpp::xep::xep0004::{DataForm, Field, FieldType, FormType};
+use waddle_xmpp::xep::xep0050::Command;
+use waddle_xmpp::{StanzaErrorCondition, XmppError};
+
+const DEFAULT_OWNER: &str = "owner@localhost";
+const TENANT_OWNER: &str = "rawkode@rawkode.chat";
+
+fn jid(raw: &str) -> BareJid {
+    raw.parse().expect("JID")
+}
+
+fn tenant_catalog() -> CatalogTenant {
+    CatalogTenant::Tenant(TenantId::parse("rawkode.chat").expect("tenant id"))
+}
+
+async fn two_tenants() -> Arc<AppState> {
+    let manifest = serde_json::from_value(serde_json::json!({
+        "tenantId": "rawkode.chat",
+        "owners": ["rawkode"],
+    }))
+    .expect("manifest");
+    let state = multi_tenant_state(&[manifest], vec![jid(DEFAULT_OWNER)]).await;
+    seed_every_tenant(&state).await;
+    state
+}
+
+fn context(caller: &str, node: &str, fields: &[(&str, &str)]) -> CommandContext {
+    let from: jid::Jid = format!("{caller}/admin").parse().expect("caller");
+    let mut form = DataForm::new(FormType::Submit);
+    for (var, value) in fields {
+        form = form.add_field(Field::new(*var, FieldType::TextSingle).with_value(*value));
+    }
+    let mut command = Command::new(node);
+    command.form = Some(form);
+    CommandContext {
+        from,
+        authenticated_user_id: Some(caller.to_string()),
+        iq: xmpp_parsers::iq::Iq::from_get("admin", xmpp_parsers::ping::Ping),
+        command,
+        tenant_id: None,
+        placement_generation: None,
+        cancel_rx: None,
+        chunk_tx: None,
+    }
+}
+
+fn listed_rooms(result: &CommandResult) -> Vec<String> {
+    let CommandResult::CompletedPage { form, .. } = result else {
+        panic!("channels:list completes with a page");
+    };
+    form.items
+        .iter()
+        .filter_map(|item| {
+            item.iter()
+                .find(|field| field.var.as_deref() == Some("channel_jid"))
+                .and_then(|field| field.values.first().cloned())
+        })
+        .collect()
+}
+
+fn refused_as(result: &CommandResult, condition: StanzaErrorCondition) {
+    match result {
+        CommandResult::Error(XmppError::Stanza { condition: c, .. }) if *c == condition => {}
+        CommandResult::Error(other) => panic!("expected {condition:?}, got {other:?}"),
+        _ => panic!("expected {condition:?}, got a completed command"),
+    }
+}
+
+#[tokio::test]
+async fn each_tenants_owner_lists_its_own_rooms_only() {
+    let state = two_tenants().await;
+
+    let tenant_rooms = listed_rooms(
+        &handle_list(
+            context(TENANT_OWNER, super::NODE_LIST, &[]),
+            Arc::clone(&state),
+        )
+        .await,
+    );
+    assert_eq!(tenant_rooms.len(), 3, "{tenant_rooms:?}");
+    assert!(tenant_rooms
+        .iter()
+        .all(|room| room.ends_with("@muc.rawkode.chat")));
+
+    let default_rooms = listed_rooms(
+        &handle_list(
+            context(DEFAULT_OWNER, super::NODE_LIST, &[]),
+            Arc::clone(&state),
+        )
+        .await,
+    );
+    assert_eq!(default_rooms.len(), 3, "{default_rooms:?}");
+    assert!(default_rooms
+        .iter()
+        .all(|room| room.ends_with("@muc.localhost")));
+
+    // Both tenants' rooms are live in the one registry the listing reads.
+    let live = state.room_registry.ask(ListRooms).await.expect("rooms");
+    assert!(live.contains(&jid("chat@muc.rawkode.chat")));
+    assert!(live.contains(&jid("chat@muc.localhost")));
+}
+
+#[tokio::test]
+async fn an_owner_cannot_reach_another_tenants_rooms() {
+    let state = two_tenants().await;
+    let delete = |caller: &str, room: &str| {
+        context(
+            caller,
+            super::NODE_DELETE,
+            &[("channel_jid", room), ("confirm", "yes")],
+        )
+    };
+
+    // The tenant's owner cannot delete, nor read the occupants or
+    // affiliations of, the default tenant's chat; it is not found.
+    refused_as(
+        &handle_delete(
+            delete(TENANT_OWNER, "chat@muc.localhost"),
+            Arc::clone(&state),
+        )
+        .await,
+        StanzaErrorCondition::ItemNotFound,
+    );
+    refused_as(
+        &handle_occupants(
+            context(
+                TENANT_OWNER,
+                super::NODE_OCCUPANTS,
+                &[("channel_jid", "chat@muc.localhost")],
+            ),
+            Arc::clone(&state),
+        )
+        .await,
+        StanzaErrorCondition::ItemNotFound,
+    );
+    refused_as(
+        &handle_affiliations(
+            context(
+                TENANT_OWNER,
+                super::NODE_AFFILIATIONS,
+                &[("channel_jid", "chat@muc.localhost")],
+            ),
+            Arc::clone(&state),
+        )
+        .await,
+        StanzaErrorCondition::ItemNotFound,
+    );
+    // Nor can the default tenant's owner reach the tenant's chat.
+    refused_as(
+        &handle_delete(
+            delete(DEFAULT_OWNER, "chat@muc.rawkode.chat"),
+            Arc::clone(&state),
+        )
+        .await,
+        StanzaErrorCondition::ItemNotFound,
+    );
+    let actor = state.db_pool.global_actor().clone();
+    for (catalog, room) in [
+        (CatalogTenant::Default, "chat@muc.localhost"),
+        (tenant_catalog(), "chat@muc.rawkode.chat"),
+    ] {
+        assert!(
+            get_xmpp_channel(actor.clone(), &catalog, "chat")
+                .await
+                .expect("catalog")
+                .is_some(),
+            "{room} keeps its catalog row"
+        );
+    }
+
+    // An account of the tenant that is not its owner administers nothing.
+    refused_as(
+        &handle_list(
+            context("alice@rawkode.chat", super::NODE_LIST, &[]),
+            Arc::clone(&state),
+        )
+        .await,
+        StanzaErrorCondition::Forbidden,
+    );
+}
+
+#[tokio::test]
+async fn an_owner_creates_and_deletes_rooms_in_its_own_tenant() {
+    let state = two_tenants().await;
+    let created = handle_create(
+        context(TENANT_OWNER, super::NODE_CREATE, &[("name", "Ops")]),
+        Arc::clone(&state),
+    )
+    .await;
+    let CommandResult::Completed {
+        form: Some(form), ..
+    } = &created
+    else {
+        panic!("channels:create completes");
+    };
+    let room = form.value("channel_jid").expect("created room").to_string();
+    let room = jid(&room);
+    assert_eq!(room.domain().as_str(), "muc.rawkode.chat");
+    let channel_id = room.node().expect("room localpart").to_string();
+    let actor = state.db_pool.global_actor().clone();
+    assert!(
+        get_xmpp_channel(actor.clone(), &tenant_catalog(), &channel_id)
+            .await
+            .expect("catalog")
+            .is_some()
+    );
+    assert!(
+        get_xmpp_channel(actor.clone(), &CatalogTenant::Default, &channel_id)
+            .await
+            .expect("catalog")
+            .is_none()
+    );
+
+    let deleted = handle_delete(
+        context(
+            TENANT_OWNER,
+            super::NODE_DELETE,
+            &[("channel_jid", room.as_str()), ("confirm", "yes")],
+        ),
+        Arc::clone(&state),
+    )
+    .await;
+    assert!(
+        matches!(deleted, CommandResult::Completed { .. }),
+        "channels:delete completes"
+    );
+    assert!(get_xmpp_channel(actor, &tenant_catalog(), &channel_id)
+        .await
+        .expect("catalog")
+        .is_none());
+}

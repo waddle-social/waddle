@@ -1,7 +1,9 @@
 //! The migration runner over the deployment catalog: the initial v1 schema
-//! (version 1).
+//! (version 1) and the versions after it.
 
-use super::{sql, Migration, MigrationRunner, INITIAL_SCHEMA_VERSION};
+use super::{
+    sql, Migration, MigrationRunner, INITIAL_SCHEMA_VERSION, TENANT_SCOPED_CHANNELS_VERSION,
+};
 use crate::db::{
     migration_checksum, Database, DatabaseConfig, DatabaseDriver, DatabaseError,
     MigrationLedgerError,
@@ -87,7 +89,10 @@ async fn replace_ledger(db: &Database, rows: &[(i64, String, String)]) {
 async fn a_fresh_sqlite_database_is_built_from_v1() {
     let db = Database::in_memory("v1-fresh").await.expect("sqlite");
     let applied = MigrationRunner::single().run(&db).await.expect("migrate");
-    assert_eq!(applied, vec![INITIAL_SCHEMA_VERSION]);
+    assert_eq!(
+        applied,
+        vec![INITIAL_SCHEMA_VERSION, TENANT_SCOPED_CHANNELS_VERSION]
+    );
     assert_eq!(applied, catalog_versions());
     assert_eq!(ledger(&db).await, catalog_rows(DatabaseDriver::Sqlite));
     assert_eq!(
@@ -251,7 +256,10 @@ async fn postgres_fresh_database_is_built_from_v1_in_any_schema() {
     let schema = unique_postgres_schema_name("v1_fresh");
     let (db, admin) = open_isolated_postgres_database(&database_url, &schema).await;
     let applied = MigrationRunner::single().run(&db).await.expect("migrate");
-    assert_eq!(applied, vec![INITIAL_SCHEMA_VERSION]);
+    assert_eq!(
+        applied,
+        vec![INITIAL_SCHEMA_VERSION, TENANT_SCOPED_CHANNELS_VERSION]
+    );
     assert_eq!(applied, catalog_versions());
     assert_eq!(ledger(&db).await, catalog_rows(DatabaseDriver::Postgres));
     assert_eq!(

@@ -698,6 +698,7 @@ pub(super) async fn managed_room(
     let room: BareJid = "extension-room@muc.example.com".parse().expect("room");
     crate::server::xmpp_state::upsert_xmpp_channel(
         adapter.state.deps.app_state.db_pool.global_actor().clone(),
+        &crate::server::xmpp_state::CatalogTenant::Default,
         &crate::server::xmpp_state::XmppChannelUpsert {
             id: "extension-room".into(),
             name: "Extension room".into(),

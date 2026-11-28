@@ -37,6 +37,7 @@ use crate::server::tenancy_bootstrap::{
     extract_openfga_store_refs, hash_tenants_dir, load_tenant_manifests_with_digest,
     TenantManifestSpec,
 };
+use crate::server::xmpp_channels::CatalogTenant;
 
 /// Default poll interval for `/etc/waddle/tenants` ConfigMap hot-reload.
 pub const TENANTS_DIR_RELOAD_INTERVAL: Duration = Duration::from_secs(5);
@@ -265,6 +266,10 @@ pub struct TenantHostResolver {
     multi_tenant: bool,
     fallback: ResolvedTenant,
     table: RwLock<Arc<TenantRoutingTable>>,
+    /// Counts the routing tables published by [`Self::replace_table`], so
+    /// work that follows the set of tenants (seeding a tenant's topology)
+    /// learns that a new table is active.
+    table_generation: tokio::sync::watch::Sender<u64>,
 }
 
 impl TenantHostResolver {
@@ -288,6 +293,7 @@ impl TenantHostResolver {
                 auth_providers: HashMap::new(),
                 federation_peers: HashMap::new(),
             })),
+            table_generation: tokio::sync::watch::Sender::new(0),
         }
     }
 
@@ -307,6 +313,7 @@ impl TenantHostResolver {
                 auth_providers: HashMap::new(),
                 federation_peers: HashMap::new(),
             })),
+            table_generation: tokio::sync::watch::Sender::new(0),
         };
         let table = resolver.build_table(manifests)?;
         resolver.replace_table(table);
@@ -340,7 +347,93 @@ impl TenantHostResolver {
             *guard = Arc::new(next);
         } else {
             error!("TenantHostResolver lock poisoned; refusing to recover poisoned state");
+            return;
         }
+        self.table_generation
+            .send_modify(|generation| *generation = generation.wrapping_add(1));
+    }
+
+    /// Notified each time [`Self::replace_table`] publishes a routing table.
+    pub fn subscribe_table_updates(&self) -> tokio::sync::watch::Receiver<u64> {
+        self.table_generation.subscribe()
+    }
+
+    /// Every active tenant once, the default tenant as [`Self::fallback`]
+    /// describes it. The hosts of one tenant share its domains and owners,
+    /// so any of them describes the tenant.
+    pub fn active_tenants(&self) -> Vec<ResolvedTenant> {
+        let mut tenants = vec![self.fallback.clone()];
+        let Ok(table) = self.snapshot() else {
+            return tenants;
+        };
+        let mut seen = HashSet::from([self.fallback.tenant_id.clone()]);
+        let mut others: Vec<&ResolvedTenant> = table
+            .by_host
+            .values()
+            .filter(|tenant| seen.insert(tenant.tenant_id.clone()))
+            .collect();
+        others.sort_by(|a, b| a.tenant_id.as_str().cmp(b.tenant_id.as_str()));
+        tenants.extend(others.into_iter().cloned());
+        tenants
+    }
+
+    /// The active tenant whose accounts live at `domain`: the domain is the
+    /// tenant's XMPP account domain.
+    pub fn tenant_for_account_domain(&self, domain: &str) -> Option<ResolvedTenant> {
+        self.find_active_tenant(|tenant| tenant.xmpp_domain.as_str() == domain)
+    }
+
+    /// The first active tenant `matches` accepts, the default tenant (as
+    /// [`Self::fallback`] describes it) tried first.
+    fn find_active_tenant(
+        &self,
+        matches: impl Fn(&ResolvedTenant) -> bool,
+    ) -> Option<ResolvedTenant> {
+        if matches(&self.fallback) {
+            return Some(self.fallback.clone());
+        }
+        let table = self.snapshot().ok()?;
+        table
+            .by_host
+            .values()
+            .find(|tenant| matches(tenant))
+            .cloned()
+    }
+
+    /// The channel catalog of `tenant_id`. The default tenant keeps the
+    /// default catalog whatever its tenant id is.
+    pub(crate) fn catalog_tenant(&self, tenant_id: &TenantId) -> CatalogTenant {
+        if *tenant_id == self.fallback.tenant_id {
+            CatalogTenant::Default
+        } else {
+            CatalogTenant::Tenant(tenant_id.clone())
+        }
+    }
+
+    /// The channel catalog holding the managed rooms of the MUC service
+    /// `muc_domain`, or `None` when no active tenant runs that service. A
+    /// single-tenant deployment has one catalog, the default tenant's, for
+    /// every room it serves.
+    pub(crate) fn catalog_tenant_for_muc_domain(&self, muc_domain: &str) -> Option<CatalogTenant> {
+        if !self.multi_tenant {
+            return Some(CatalogTenant::Default);
+        }
+        self.find_active_tenant(|tenant| tenant.muc_domain.as_str() == muc_domain)
+            .map(|tenant| self.catalog_tenant(&tenant.tenant_id))
+    }
+
+    /// The channel catalog of the tenant whose Spaces service is
+    /// `spaces_jid`, or `None` when no active tenant runs it. A
+    /// single-tenant deployment has one catalog, the default tenant's.
+    pub(crate) fn catalog_tenant_for_spaces_service(
+        &self,
+        spaces_jid: &BareJid,
+    ) -> Option<CatalogTenant> {
+        if !self.multi_tenant {
+            return Some(CatalogTenant::Default);
+        }
+        self.find_active_tenant(|tenant| tenant.spaces_jid == *spaces_jid)
+            .map(|tenant| self.catalog_tenant(&tenant.tenant_id))
     }
 
     /// Check whether `origin` matches any currently active tenant host origin.

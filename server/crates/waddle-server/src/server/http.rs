@@ -1612,6 +1612,15 @@ async fn create_websocket_state(
         {
             warn!(error = %error, "Failed to bootstrap fresh XMPP topology");
         }
+        // Every other tenant gets its own topology and owners, now and
+        // whenever a tenants-directory reload activates one.
+        crate::server::topology::start_tenant_provisioning(
+            Arc::clone(&state),
+            Arc::clone(&pubsub_storage),
+            room_registry.clone(),
+            shutdown_handle.stop_token(),
+        )
+        .await;
     } else {
         warn!(
             "skipping membership reconciliation and XMPP topology bootstrap: lineage attestation failed"

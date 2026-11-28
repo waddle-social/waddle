@@ -58,7 +58,7 @@ use waddle_xmpp::{Affiliation, ChannelInfo, ChannelType, Role, Stanza};
 use xmpp_parsers::message::{Message, MessageType};
 use xmpp_parsers::minidom::Element;
 
-use crate::admin::is_community_owner;
+use crate::admin::is_tenant_community_owner;
 use crate::auth::local_account_exists;
 use crate::channel_space_links::{ChannelSpaceLink, ChannelSpaceLinkError};
 use crate::db::actor::{DbExecute, DbQuery};
@@ -68,6 +68,8 @@ use crate::permissions::{
     Relation, Subject, SubjectType, Tuple, WriteTuple,
 };
 use crate::server::routes::websocket::WebSocketState;
+use crate::server::tenant_scope::TenantScope;
+use crate::server::xmpp_state::CatalogTenant;
 use crate::server::xmpp_state::{
     delete_xmpp_channel, get_xmpp_channel, list_xmpp_channels, set_xmpp_channel_federated,
     upsert_xmpp_channel, XmppChannelRecord, XmppChannelUpsert,
@@ -512,14 +514,51 @@ pub async fn register(
 
 type AdminErr = Box<CommandResult>;
 
-async fn caller_or_forbidden(ctx: &CommandContext, state: &AppState) -> Result<BareJid, AdminErr> {
+/// The caller and the tenant it administers: the tenant of its account,
+/// whose community owner it must be. An admin command acts on that tenant's
+/// rooms only.
+async fn caller_or_forbidden(
+    ctx: &CommandContext,
+    state: &AppState,
+) -> Result<(BareJid, TenantScope), AdminErr> {
     let bare = ctx.from.to_bare();
-    if !is_community_owner(state, &bare).await {
-        return Err(Box::new(CommandResult::Error(XmppError::forbidden(Some(
-            "Admin commands require the community owner role".to_string(),
-        )))));
+    let Some(scope) = state.tenant_scope_for_account(&bare) else {
+        return Err(owner_role_required());
+    };
+    if !is_tenant_community_owner(state, &scope, &bare).await {
+        return Err(owner_role_required());
     }
-    Ok(bare)
+    Ok((bare, scope))
+}
+
+fn owner_role_required() -> AdminErr {
+    Box::new(CommandResult::Error(XmppError::forbidden(Some(
+        "Admin commands require the community owner role".to_string(),
+    ))))
+}
+
+/// The tenant whose rooms the caller's own commands (group conversations)
+/// act on: the tenant of its account.
+fn caller_scope(ctx: &CommandContext, state: &AppState) -> Result<TenantScope, AdminErr> {
+    state
+        .tenant_scope_for_account(&ctx.from.to_bare())
+        .ok_or_else(|| {
+            Box::new(CommandResult::Error(XmppError::forbidden(Some(
+                "The caller's account belongs to no tenant of this server".to_string(),
+            ))))
+        })
+}
+
+/// Refuse a room at another tenant's MUC service than `scope`'s as a room
+/// that does not exist: a tenant's commands neither reach nor reveal another
+/// tenant's rooms.
+fn room_in_scope(scope: &TenantScope, room: &BareJid) -> Result<(), AdminErr> {
+    if scope.serves_room(room) {
+        return Ok(());
+    }
+    Err(Box::new(CommandResult::Error(XmppError::item_not_found(
+        Some(format!("no channel '{room}'")),
+    ))))
 }
 
 fn bad_request(text: impl Into<String>) -> AdminErr {
@@ -580,14 +619,15 @@ async fn destroy_room_for_rollback(
 }
 
 async fn handle_list(ctx: CommandContext, state: Arc<AppState>) -> CommandResult {
-    if let Err(forbidden) = caller_or_forbidden(&ctx, &state).await {
-        return *forbidden;
-    }
+    let (_, scope) = match caller_or_forbidden(&ctx, &state).await {
+        Ok(caller) => caller,
+        Err(forbidden) => return *forbidden,
+    };
     let args = match parse_list_args(ctx.command.form.as_ref()) {
         Ok(args) => args,
         Err(error) => return *bad_request(error),
     };
-    match run_list(&state, &args, &ctx.from.to_bare()).await {
+    match run_list(&state, &scope, &args, &ctx.from.to_bare()).await {
         Ok(result) => CommandResult::CompletedPage {
             session_id: None,
             form: build_list_form(&result),
@@ -599,14 +639,15 @@ async fn handle_list(ctx: CommandContext, state: Arc<AppState>) -> CommandResult
 }
 
 async fn handle_create(ctx: CommandContext, state: Arc<AppState>) -> CommandResult {
-    if let Err(forbidden) = caller_or_forbidden(&ctx, &state).await {
-        return *forbidden;
-    }
+    let (_, scope) = match caller_or_forbidden(&ctx, &state).await {
+        Ok(caller) => caller,
+        Err(forbidden) => return *forbidden,
+    };
     let args = match parse_create_args(ctx.command.form.as_ref()) {
         Ok(args) => args,
         Err(error) => return *bad_request(error),
     };
-    match run_create(&state, &args).await {
+    match run_create(&state, &scope, &args).await {
         Ok(channel) => CommandResult::Completed {
             session_id: None,
             form: Some(build_channel_form(&channel)),
@@ -617,11 +658,15 @@ async fn handle_create(ctx: CommandContext, state: Arc<AppState>) -> CommandResu
 }
 
 async fn handle_group_dm_create(ctx: CommandContext, state: Arc<AppState>) -> CommandResult {
+    let scope = match caller_scope(&ctx, &state) {
+        Ok(scope) => scope,
+        Err(refused) => return *refused,
+    };
     let args = match parse_group_dm_create_args(ctx.command.form.as_ref()) {
         Ok(args) => args,
         Err(error) => return *bad_request(error),
     };
-    match run_group_dm_create(&state, &ctx.from.to_bare(), &args).await {
+    match run_group_dm_create(&state, &scope, &ctx.from.to_bare(), &args).await {
         Ok(group_dm) => CommandResult::Completed {
             session_id: None,
             form: Some(build_group_dm_form(&group_dm)),
@@ -654,6 +699,11 @@ async fn handle_group_dm_leave(
         Ok(args) => args,
         Err(e) => return CommandResult::Error(XmppError::bad_request(Some(e))),
     };
+    if let Err(refused) =
+        caller_scope(&ctx, &state).and_then(|scope| room_in_scope(&scope, &args.room_jid))
+    {
+        return *refused;
+    }
     match run_group_dm_leave(
         &state,
         &websocket_state.deps.protocol.pending_local_muc_departures,
@@ -689,6 +739,11 @@ async fn handle_group_dm_rename(
         Ok(args) => args,
         Err(e) => return CommandResult::Error(XmppError::bad_request(Some(e))),
     };
+    if let Err(refused) =
+        caller_scope(&ctx, &state).and_then(|scope| room_in_scope(&scope, &args.room_jid))
+    {
+        return *refused;
+    }
     if ctx.iq.to().map(|jid| jid.to_bare()) != Some(args.room_jid.clone()) {
         return CommandResult::Error(XmppError::bad_request(Some(
             "group-dm:rename must be addressed to the room_jid".to_string(),
@@ -711,14 +766,27 @@ async fn handle_update(
     connections: Arc<ConnectionRegistry>,
     sfu: Option<Arc<dyn waddle_sfu::SfuService>>,
 ) -> CommandResult {
-    if let Err(forbidden) = caller_or_forbidden(&ctx, &state).await {
-        return *forbidden;
-    }
+    let (_, scope) = match caller_or_forbidden(&ctx, &state).await {
+        Ok(caller) => caller,
+        Err(forbidden) => return *forbidden,
+    };
     let args = match parse_update_args(ctx.command.form.as_ref()) {
         Ok(args) => args,
         Err(error) => return *bad_request(error),
     };
-    match run_update(&state, &websocket_state, &connections, &args, sfu.as_ref()).await {
+    if let Err(refused) = room_in_scope(&scope, &args.channel_jid) {
+        return *refused;
+    }
+    match run_update(
+        &state,
+        &scope,
+        &websocket_state,
+        &connections,
+        &args,
+        sfu.as_ref(),
+    )
+    .await
+    {
         Ok(channel) => CommandResult::Completed {
             session_id: None,
             form: Some(build_channel_form(&channel)),
@@ -729,14 +797,18 @@ async fn handle_update(
 }
 
 async fn handle_delete(ctx: CommandContext, state: Arc<AppState>) -> CommandResult {
-    if let Err(forbidden) = caller_or_forbidden(&ctx, &state).await {
-        return *forbidden;
-    }
+    let (_, scope) = match caller_or_forbidden(&ctx, &state).await {
+        Ok(caller) => caller,
+        Err(forbidden) => return *forbidden,
+    };
     let args = match parse_delete_args(ctx.command.form.as_ref()) {
         Ok(args) => args,
         Err(error) => return *bad_request(error),
     };
-    match run_delete(&state, &args).await {
+    if let Err(refused) = room_in_scope(&scope, &args.channel_jid) {
+        return *refused;
+    }
+    match run_delete(&state, &scope, &args).await {
         Ok(()) => CommandResult::Completed {
             session_id: None,
             form: None,
@@ -747,13 +819,17 @@ async fn handle_delete(ctx: CommandContext, state: Arc<AppState>) -> CommandResu
 }
 
 async fn handle_occupants(ctx: CommandContext, state: Arc<AppState>) -> CommandResult {
-    if let Err(forbidden) = caller_or_forbidden(&ctx, &state).await {
-        return *forbidden;
-    }
+    let (_, scope) = match caller_or_forbidden(&ctx, &state).await {
+        Ok(caller) => caller,
+        Err(forbidden) => return *forbidden,
+    };
     let args = match parse_occupants_args(ctx.command.form.as_ref()) {
         Ok(args) => args,
         Err(error) => return *bad_request(error),
     };
+    if let Err(refused) = room_in_scope(&scope, &args.channel_jid) {
+        return *refused;
+    }
     match run_occupants(&state, &args).await {
         Ok(result) => CommandResult::CompletedPage {
             session_id: None,
@@ -766,13 +842,17 @@ async fn handle_occupants(ctx: CommandContext, state: Arc<AppState>) -> CommandR
 }
 
 async fn handle_affiliations(ctx: CommandContext, state: Arc<AppState>) -> CommandResult {
-    if let Err(forbidden) = caller_or_forbidden(&ctx, &state).await {
-        return *forbidden;
-    }
+    let (_, scope) = match caller_or_forbidden(&ctx, &state).await {
+        Ok(caller) => caller,
+        Err(forbidden) => return *forbidden,
+    };
     let args = match parse_affiliations_args(ctx.command.form.as_ref()) {
         Ok(args) => args,
         Err(error) => return *bad_request(error),
     };
+    if let Err(refused) = room_in_scope(&scope, &args.channel_jid) {
+        return *refused;
+    }
     match run_affiliations(&state, &args).await {
         Ok(result) => CommandResult::CompletedPage {
             session_id: None,
@@ -791,7 +871,7 @@ async fn handle_set_affiliation(
     connections: Arc<ConnectionRegistry>,
     sfu: Option<Arc<dyn waddle_sfu::SfuService>>,
 ) -> CommandResult {
-    let caller_bare = match caller_or_forbidden(&ctx, &state).await {
+    let (caller_bare, scope) = match caller_or_forbidden(&ctx, &state).await {
         Ok(caller) => caller,
         Err(forbidden) => return *forbidden,
     };
@@ -799,6 +879,9 @@ async fn handle_set_affiliation(
         Ok(args) => args,
         Err(error) => return *bad_request(error),
     };
+    if let Err(refused) = room_in_scope(&scope, &args.channel_jid) {
+        return *refused;
+    }
     match run_set_affiliation(
         &state,
         Some(websocket_state.as_ref()),
@@ -825,8 +908,8 @@ async fn handle_kick(
     connections: Arc<ConnectionRegistry>,
     sfu: Option<Arc<dyn waddle_sfu::SfuService>>,
 ) -> CommandResult {
-    let caller_bare = match caller_or_forbidden(&ctx, &state).await {
-        Ok(bare) => bare,
+    let (caller_bare, scope) = match caller_or_forbidden(&ctx, &state).await {
+        Ok(caller) => caller,
         Err(forbidden) => return *forbidden,
     };
     let caller_full = match ctx.from.clone().try_into_full() {
@@ -851,6 +934,9 @@ async fn handle_kick(
         Ok(args) => args,
         Err(error) => return *bad_request(error),
     };
+    if let Err(refused) = room_in_scope(&scope, &args.channel_jid) {
+        return *refused;
+    }
     match run_kick(
         &state,
         Some(websocket_state.as_ref()),
@@ -1158,6 +1244,7 @@ fn send_err<E: std::fmt::Display>(prefix: &'static str) -> impl FnOnce(E) -> Adm
 
 async fn run_list(
     state: &AppState,
+    scope: &TenantScope,
     args: &ChannelsListArgs,
     caller: &BareJid,
 ) -> Result<ChannelsListResult, AdminErr> {
@@ -1169,6 +1256,7 @@ async fn run_list(
     loop {
         let channels = list_xmpp_channels(
             state.db_pool.global_actor().clone(),
+            &scope.catalog,
             CATALOG_BATCH_SIZE,
             offset,
         )
@@ -1177,7 +1265,7 @@ async fn run_list(
         let complete = channels.len() < CATALOG_BATCH_SIZE;
         offset += channels.len();
         for channel in channels {
-            let room_jid = waddle_xmpp::managed_room_jid(&channel.id, state.muc_domain.as_str())
+            let room_jid = waddle_xmpp::managed_room_jid(&channel.id, scope.muc_domain.as_str())
                 .map_err(|error| internal_err(format!("invalid catalog channel JID: {error}")))?;
             let config = channel.room_config();
             let channel_type = channel_type_from_catalog_or_config(Some(&channel), &config);
@@ -1197,7 +1285,10 @@ async fn run_list(
         Ok(local_rooms) => {
             for room_jid in local_rooms {
                 let key = room_jid.to_string();
+                // The registry holds every tenant's rooms; the listing is
+                // the scope's tenant's.
                 if rooms.contains_key(&key)
+                    || !scope.serves_room(&room_jid)
                     || waddle_xmpp::parse_managed_room_jid(&room_jid).is_none()
                 {
                     continue;
@@ -1217,7 +1308,7 @@ async fn run_list(
     // Space links may live in a separate database; use their storage interface.
     let space_node = match args.space_jid.as_ref() {
         Some(space_jid) => {
-            Some(canonical_space_jid(&state.spaces_jid, space_jid, args.space_node.as_ref())?.0)
+            Some(canonical_space_jid(&scope.spaces_jid, space_jid, args.space_node.as_ref())?.0)
         }
         None => args.space_node.clone(),
     };
@@ -1449,14 +1540,15 @@ fn canonical_space_jid(
 
 async fn existing_space_node(
     state: &AppState,
+    scope: &TenantScope,
     space_jid: &BareJid,
     space_node: Option<&SpaceNode>,
 ) -> Result<(SpaceNode, BareJid), AdminErr> {
-    let (node, canonical_jid) = canonical_space_jid(&state.spaces_jid, space_jid, space_node)?;
+    let (node, canonical_jid) = canonical_space_jid(&scope.spaces_jid, space_jid, space_node)?;
     super::refuse_host_grant_space(state, &node).await?;
     let exists = state
         .pubsub_storage
-        .get_node(&state.spaces_jid, &node)
+        .get_node(&scope.spaces_jid, &node)
         .await
         .map_err(|e| internal_err(format!("pubsub get_node failed: {e}")))?;
     if exists.is_none() {
@@ -1469,16 +1561,17 @@ async fn existing_space_node(
 
 async fn publish_channel_space_bookmark(
     state: &AppState,
+    scope: &TenantScope,
     node: &str,
     channel_id: &str,
     name: &str,
     channel_type: &str,
 ) -> Result<bool, AdminErr> {
-    let item_id = format!("{}@{}", channel_id, state.muc_domain);
+    let item_id = format!("{}@{}", channel_id, scope.muc_domain);
     let item_filter = [item_id.clone()];
     let previous_item = state
         .pubsub_storage
-        .get_items(&state.spaces_jid, node, Some(1), &item_filter)
+        .get_items(&scope.spaces_jid, node, Some(1), &item_filter)
         .await
         .map_err(|e| internal_err(format!("pubsub read existing channel bookmark failed: {e}")))?
         .into_iter()
@@ -1490,26 +1583,26 @@ async fn publish_channel_space_bookmark(
             name: name.to_string(),
             channel_type: channel_type.to_string(),
         },
-        &state.muc_domain.to_string(),
+        &scope.muc_domain.to_string(),
     )
     .map_err(|e| internal_err(format!("failed to build XEP-0503 channel bookmark: {e}")))?;
     state
         .pubsub_storage
-        .publish_item(&state.spaces_jid, node, &item, None, false)
+        .publish_item(&scope.spaces_jid, node, &item, None, false)
         .await
         .map_err(|e| internal_err(format!("pubsub publish channel bookmark failed: {e}")))?;
-    match write_channel_parent_tuple_if_absent(state, channel_id, node).await {
+    match write_channel_parent_tuple_if_absent(state, scope, channel_id, node).await {
         Ok(created) => Ok(created),
         Err(error) => {
             if let Some(previous_item) = previous_item.as_ref() {
                 let _ = state
                     .pubsub_storage
-                    .publish_item(&state.spaces_jid, node, previous_item, None, false)
+                    .publish_item(&scope.spaces_jid, node, previous_item, None, false)
                     .await;
             } else {
                 let _ = state
                     .pubsub_storage
-                    .retract_item(&state.spaces_jid, node, &item_id)
+                    .retract_item(&scope.spaces_jid, node, &item_id)
                     .await;
             }
             Err(error)
@@ -1519,6 +1612,7 @@ async fn publish_channel_space_bookmark(
 
 async fn restore_channel_space_bookmark(
     state: &AppState,
+    scope: &TenantScope,
     node: &str,
     item_id: &str,
     channel_id: &str,
@@ -1527,7 +1621,7 @@ async fn restore_channel_space_bookmark(
 ) {
     if let Some(previous_item) = previous_item {
         if parent_tuple_created {
-            match delete_channel_parent_tuple(state, channel_id, node).await {
+            match delete_channel_parent_tuple(state, scope, channel_id, node).await {
                 Ok(_) => {}
                 Err(_error) => {
                     tracing::warn!(
@@ -1541,13 +1635,13 @@ async fn restore_channel_space_bookmark(
         }
         match state
             .pubsub_storage
-            .publish_item(&state.spaces_jid, node, previous_item, None, false)
+            .publish_item(&scope.spaces_jid, node, previous_item, None, false)
             .await
         {
             Ok(_) => {}
             Err(error) => {
                 if parent_tuple_created {
-                    let _ = write_channel_parent_tuple(state, channel_id, node).await;
+                    let _ = write_channel_parent_tuple(state, scope, channel_id, node).await;
                 }
                 tracing::warn!(
                     node = %node,
@@ -1559,7 +1653,7 @@ async fn restore_channel_space_bookmark(
         }
     } else {
         if parent_tuple_created {
-            match delete_channel_parent_tuple(state, channel_id, node).await {
+            match delete_channel_parent_tuple(state, scope, channel_id, node).await {
                 Ok(_) => {}
                 Err(_error) => {
                     tracing::warn!(
@@ -1573,11 +1667,11 @@ async fn restore_channel_space_bookmark(
         }
         if let Err(error) = state
             .pubsub_storage
-            .retract_item(&state.spaces_jid, node, item_id)
+            .retract_item(&scope.spaces_jid, node, item_id)
             .await
         {
             if parent_tuple_created {
-                let _ = write_channel_parent_tuple(state, channel_id, node).await;
+                let _ = write_channel_parent_tuple(state, scope, channel_id, node).await;
             }
             tracing::warn!(
                 node = %node,
@@ -1591,16 +1685,18 @@ async fn restore_channel_space_bookmark(
 
 async fn write_channel_parent_tuple(
     state: &AppState,
+    scope: &TenantScope,
     channel_id: &str,
     space_node: &str,
 ) -> Result<(), AdminErr> {
-    write_channel_parent_tuple_if_absent(state, channel_id, space_node)
+    write_channel_parent_tuple_if_absent(state, scope, channel_id, space_node)
         .await
         .map(|_| ())
 }
 
 async fn write_channel_parent_tuple_if_absent(
     state: &AppState,
+    scope: &TenantScope,
     channel_id: &str,
     space_node: &str,
 ) -> Result<bool, AdminErr> {
@@ -1609,7 +1705,11 @@ async fn write_channel_parent_tuple_if_absent(
         Relation::new("parent"),
         Subject::userset(SubjectType::Space, space_node, ""),
     );
-    match state.permission_actor.ask(WriteTuple { tuple }).await {
+    match scope
+        .catalog
+        .write_tuple(&state.permission_actor, tuple)
+        .await
+    {
         Ok(()) => Ok(true),
         Err(kameo::error::SendError::HandlerError(PermissionError::TupleAlreadyExists)) => {
             Ok(false)
@@ -1622,6 +1722,7 @@ async fn write_channel_parent_tuple_if_absent(
 
 async fn delete_channel_parent_tuple(
     state: &AppState,
+    scope: &TenantScope,
     channel_id: &str,
     space_node: &str,
 ) -> Result<bool, AdminErr> {
@@ -1630,7 +1731,11 @@ async fn delete_channel_parent_tuple(
         Relation::new("parent"),
         Subject::userset(SubjectType::Space, space_node, ""),
     );
-    match state.permission_actor.ask(DeleteTuple { tuple }).await {
+    match scope
+        .catalog
+        .delete_tuple(&state.permission_actor, tuple)
+        .await
+    {
         Ok(()) => Ok(true),
         Err(kameo::error::SendError::HandlerError(PermissionError::TupleNotFound)) => Ok(false),
         Err(error) => Err(internal_err(format!(
@@ -1838,6 +1943,7 @@ struct RemovedChannelBookmark {
 /// Spaces it was retracted from, whose subscribers the caller notifies.
 async fn retract_duplicate_channel_bookmarks(
     state: &AppState,
+    scope: &TenantScope,
     keep_node: &str,
     channel_id: &str,
     channel_jid: &BareJid,
@@ -1845,25 +1951,37 @@ async fn retract_duplicate_channel_bookmarks(
     let item_id = channel_jid.to_string();
     let nodes = state
         .pubsub_storage
-        .list_node_names_for_item(&state.spaces_jid, &item_id)
+        .list_node_names_for_item(&scope.spaces_jid, &item_id)
         .await
         .map_err(|e| internal_err(format!("pubsub list channel bookmark nodes failed: {e}")))?;
     let mut removed = Vec::new();
     for node in nodes.into_iter().filter(|node| node != keep_node) {
-        let snapshot = match snapshot_channel_bookmark(state, &node, &item_id).await {
+        let snapshot = match snapshot_channel_bookmark(state, scope, &node, &item_id).await {
             Ok(snapshot) => snapshot,
             Err(error) => {
-                restore_removed_channel_bookmarks(state, &removed, &item_id, Some(channel_id))
-                    .await;
+                restore_removed_channel_bookmarks(
+                    state,
+                    scope,
+                    &removed,
+                    &item_id,
+                    Some(channel_id),
+                )
+                .await;
                 return Err(error);
             }
         };
         let fallback_item = if snapshot.is_none() {
-            match rollback_channel_bookmark_item(state, channel_jid, channel_id).await {
+            match rollback_channel_bookmark_item(state, scope, channel_jid, channel_id).await {
                 Some(item) => Some(item),
                 None => {
-                    restore_removed_channel_bookmarks(state, &removed, &item_id, Some(channel_id))
-                        .await;
+                    restore_removed_channel_bookmarks(
+                        state,
+                        scope,
+                        &removed,
+                        &item_id,
+                        Some(channel_id),
+                    )
+                    .await;
                     return Err(internal_err(format!(
                         "could not snapshot missing Spaces bookmark for linked channel {channel_jid}"
                     )));
@@ -1872,7 +1990,9 @@ async fn retract_duplicate_channel_bookmarks(
         } else {
             None
         };
-        match retract_channel_bookmark_and_parent(state, &node, &item_id, Some(channel_id)).await {
+        match retract_channel_bookmark_and_parent(state, scope, &node, &item_id, Some(channel_id))
+            .await
+        {
             Ok(parent_tuple_deleted) => removed.push(RemovedChannelBookmark {
                 node,
                 item: snapshot,
@@ -1880,8 +2000,14 @@ async fn retract_duplicate_channel_bookmarks(
                 parent_tuple_deleted,
             }),
             Err(error) => {
-                restore_removed_channel_bookmarks(state, &removed, &item_id, Some(channel_id))
-                    .await;
+                restore_removed_channel_bookmarks(
+                    state,
+                    scope,
+                    &removed,
+                    &item_id,
+                    Some(channel_id),
+                )
+                .await;
                 return Err(error);
             }
         }
@@ -1924,12 +2050,13 @@ fn apply_channel_type(config: &mut RoomConfig, channel_type: ChannelType) {
 
 async fn upsert_channel_catalog(
     state: &AppState,
+    scope: &TenantScope,
     channel_id: &str,
     config: &RoomConfig,
     channel_type: ChannelType,
 ) -> Result<(), AdminErr> {
     let db_actor = state.db_pool.global_actor().clone();
-    let existing = get_xmpp_channel(db_actor.clone(), channel_id)
+    let existing = get_xmpp_channel(db_actor.clone(), &scope.catalog, channel_id)
         .await
         .map_err(|error| internal_err(format!("channel catalog lookup failed: {error}")))?;
     let record = XmppChannelUpsert {
@@ -1943,18 +2070,19 @@ async fn upsert_channel_catalog(
         members_only: config.members_only,
         public_room: config.public_room,
     };
-    upsert_xmpp_channel(db_actor.clone(), &record)
+    upsert_xmpp_channel(db_actor.clone(), &scope.catalog, &record)
         .await
         .map_err(|error| internal_err(format!("channel catalog upsert failed: {error}")))?;
     // The catalog upsert leaves the federated setting as stored; the row
     // follows the room's configuration here.
-    set_xmpp_channel_federated(db_actor, channel_id, config.federated)
+    set_xmpp_channel_federated(db_actor, &scope.catalog, channel_id, config.federated)
         .await
         .map_err(|error| internal_err(format!("channel catalog upsert failed: {error}")))
 }
 
 async fn upsert_group_dm_catalog(
     state: &AppState,
+    catalog: &CatalogTenant,
     group_dm_id: &str,
     config: &RoomConfig,
 ) -> Result<(), AdminErr> {
@@ -1969,12 +2097,16 @@ async fn upsert_group_dm_catalog(
         members_only: config.members_only,
         public_room: config.public_room,
     };
-    upsert_xmpp_channel(state.db_pool.global_actor().clone(), &record)
+    upsert_xmpp_channel(state.db_pool.global_actor().clone(), catalog, &record)
         .await
         .map_err(|error| internal_err(format!("group-DM catalog upsert failed: {error}")))
 }
 
-pub(super) async fn restore_channel_catalog_record(state: &AppState, record: &XmppChannelRecord) {
+pub(super) async fn restore_channel_catalog_record(
+    state: &AppState,
+    scope: &TenantScope,
+    record: &XmppChannelRecord,
+) {
     let db_actor = state.db_pool.global_actor().clone();
     let upsert = XmppChannelUpsert {
         id: record.id.clone(),
@@ -1987,8 +2119,10 @@ pub(super) async fn restore_channel_catalog_record(state: &AppState, record: &Xm
         members_only: record.members_only,
         public_room: record.public_room,
     };
-    let restored = match upsert_xmpp_channel(db_actor.clone(), &upsert).await {
-        Ok(()) => set_xmpp_channel_federated(db_actor, &record.id, record.federated).await,
+    let restored = match upsert_xmpp_channel(db_actor.clone(), &scope.catalog, &upsert).await {
+        Ok(()) => {
+            set_xmpp_channel_federated(db_actor, &scope.catalog, &record.id, record.federated).await
+        }
         Err(error) => Err(error),
     };
     if let Err(error) = restored {
@@ -2002,13 +2136,18 @@ pub(super) async fn restore_channel_catalog_record(state: &AppState, record: &Xm
 
 async fn restore_channel_catalog_snapshot(
     state: &AppState,
+    scope: &TenantScope,
     channel_id: &str,
     snapshot: Option<&XmppChannelRecord>,
 ) {
     if let Some(record) = snapshot {
-        restore_channel_catalog_record(state, record).await;
-    } else if let Err(error) =
-        delete_xmpp_channel(state.db_pool.global_actor().clone(), channel_id).await
+        restore_channel_catalog_record(state, scope, record).await;
+    } else if let Err(error) = delete_xmpp_channel(
+        state.db_pool.global_actor().clone(),
+        &scope.catalog,
+        channel_id,
+    )
+    .await
     {
         tracing::warn!(
             channel = %channel_id,
@@ -2020,6 +2159,7 @@ async fn restore_channel_catalog_snapshot(
 
 async fn rollback_channel_bookmark_item(
     state: &AppState,
+    scope: &TenantScope,
     room_jid: &BareJid,
     channel_id: &str,
 ) -> Option<PubSubItem> {
@@ -2052,19 +2192,24 @@ async fn rollback_channel_bookmark_item(
             return None;
         }
     };
-    let catalog_snapshot =
-        match get_xmpp_channel(state.db_pool.global_actor().clone(), channel_id).await {
-            Ok(snapshot) => snapshot,
-            Err(error) => {
-                tracing::warn!(
-                    error = %error,
-                    room = %room_jid,
-                    channel_id,
-                    "channels rollback could not load channel catalog for missing Spaces bookmark",
-                );
-                return None;
-            }
-        };
+    let catalog_snapshot = match get_xmpp_channel(
+        state.db_pool.global_actor().clone(),
+        &scope.catalog,
+        channel_id,
+    )
+    .await
+    {
+        Ok(snapshot) => snapshot,
+        Err(error) => {
+            tracing::warn!(
+                error = %error,
+                room = %room_jid,
+                channel_id,
+                "channels rollback could not load channel catalog for missing Spaces bookmark",
+            );
+            return None;
+        }
+    };
     let channel_type = channel_type_from_catalog_or_config(catalog_snapshot.as_ref(), &config);
     waddle_xmpp::xep::build_channel_item(
         &ChannelInfo {
@@ -2072,7 +2217,7 @@ async fn rollback_channel_bookmark_item(
             name: config.name,
             channel_type: channel_type.as_str().to_string(),
         },
-        &state.muc_domain.to_string(),
+        &scope.muc_domain.to_string(),
     )
     .map_err(|error| {
         tracing::warn!(
@@ -2084,15 +2229,19 @@ async fn rollback_channel_bookmark_item(
     .ok()
 }
 
-async fn run_create(state: &AppState, args: &ChannelsCreateArgs) -> Result<ChannelRef, AdminErr> {
+async fn run_create(
+    state: &AppState,
+    scope: &TenantScope,
+    args: &ChannelsCreateArgs,
+) -> Result<ChannelRef, AdminErr> {
     let localpart = mint_channel_localpart(&args.name);
-    let muc_domain = state.muc_domain.to_string();
+    let muc_domain = scope.muc_domain.to_string();
     let channel_jid: BareJid = format!("{localpart}@{muc_domain}")
         .parse()
         .map_err(|e| internal_err(format!("constructed channel JID is invalid: {e}")))?;
     let space_ref = match args.space_jid.as_ref() {
         Some(space_jid) => {
-            Some(existing_space_node(state, space_jid, args.space_node.as_ref()).await?)
+            Some(existing_space_node(state, scope, space_jid, args.space_node.as_ref()).await?)
         }
         None if args.space_node.is_some() => {
             return Err(bad_request("space_node requires space_jid"));
@@ -2128,7 +2277,8 @@ async fn run_create(state: &AppState, args: &ChannelsCreateArgs) -> Result<Chann
         .await
         .map_err(send_err("room_registry ask CreateRoom"))?;
 
-    if let Err(error) = upsert_channel_catalog(state, &localpart, &config, args.channel_type).await
+    if let Err(error) =
+        upsert_channel_catalog(state, scope, &localpart, &config, args.channel_type).await
     {
         destroy_room_for_rollback(state, &channel_jid, "channel catalog creation failed").await?;
         return Err(error);
@@ -2142,6 +2292,7 @@ async fn run_create(state: &AppState, args: &ChannelsCreateArgs) -> Result<Chann
     if let Some((node, space_jid)) = space_ref.as_ref() {
         let parent_tuple_created = match publish_channel_space_bookmark(
             state,
+            scope,
             node,
             &localpart,
             &args.name,
@@ -2151,7 +2302,12 @@ async fn run_create(state: &AppState, args: &ChannelsCreateArgs) -> Result<Chann
         {
             Ok(created) => created,
             Err(error) => {
-                let _ = delete_xmpp_channel(state.db_pool.global_actor().clone(), &localpart).await;
+                let _ = delete_xmpp_channel(
+                    state.db_pool.global_actor().clone(),
+                    &scope.catalog,
+                    &localpart,
+                )
+                .await;
                 destroy_room_for_rollback(
                     state,
                     &channel_jid,
@@ -2172,7 +2328,7 @@ async fn run_create(state: &AppState, args: &ChannelsCreateArgs) -> Result<Chann
             .await
         {
             let tuple_ready_for_retract = if parent_tuple_created {
-                match delete_channel_parent_tuple(state, &localpart, node).await {
+                match delete_channel_parent_tuple(state, scope, &localpart, node).await {
                     Ok(_) => true,
                     Err(_delete_error) => {
                         tracing::warn!(
@@ -2189,13 +2345,16 @@ async fn run_create(state: &AppState, args: &ChannelsCreateArgs) -> Result<Chann
             if tuple_ready_for_retract {
                 match state
                     .pubsub_storage
-                    .retract_item(&state.spaces_jid, node, &channel_jid.to_string())
+                    .retract_item(&scope.spaces_jid, node, &channel_jid.to_string())
                     .await
                 {
                     Ok(_) => {
-                        let _ =
-                            delete_xmpp_channel(state.db_pool.global_actor().clone(), &localpart)
-                                .await;
+                        let _ = delete_xmpp_channel(
+                            state.db_pool.global_actor().clone(),
+                            &scope.catalog,
+                            &localpart,
+                        )
+                        .await;
                         destroy_room_for_rollback(
                             state,
                             &channel_jid,
@@ -2205,7 +2364,8 @@ async fn run_create(state: &AppState, args: &ChannelsCreateArgs) -> Result<Chann
                     }
                     Err(retract_error) => {
                         if parent_tuple_created {
-                            let _ = write_channel_parent_tuple(state, &localpart, node).await;
+                            let _ =
+                                write_channel_parent_tuple(state, scope, &localpart, node).await;
                         }
                         tracing::warn!(
                             node = %node,
@@ -2232,6 +2392,7 @@ async fn run_create(state: &AppState, args: &ChannelsCreateArgs) -> Result<Chann
 
 async fn run_group_dm_create(
     state: &AppState,
+    scope: &TenantScope,
     creator_jid: &BareJid,
     args: &GroupDmCreateArgs,
 ) -> Result<GroupDmRef, AdminErr> {
@@ -2242,7 +2403,7 @@ async fn run_group_dm_create(
     refuse_enrolled_group_dm(state, &localpart)
         .await
         .map_err(|error| Box::new(CommandResult::Error(error)))?;
-    let muc_domain = state.muc_domain.to_string();
+    let muc_domain = scope.muc_domain.to_string();
     let room_jid: BareJid = format!("{localpart}@{muc_domain}")
         .parse()
         .map_err(|e| internal_err(format!("constructed group-DM JID is invalid: {e}")))?;
@@ -2286,7 +2447,7 @@ async fn run_group_dm_create(
             "room_registry ask CreateRoomWithInitialAffiliations",
         ))?;
 
-    if let Err(error) = upsert_group_dm_catalog(state, &localpart, &config).await {
+    if let Err(error) = upsert_group_dm_catalog(state, &scope.catalog, &localpart, &config).await {
         destroy_room_for_rollback(state, &room_jid, "group-DM catalog creation failed").await?;
         return Err(error);
     }
@@ -2294,14 +2455,16 @@ async fn run_group_dm_create(
     let mut persisted_members: Vec<BareJid> = Vec::with_capacity(members.len());
     for member_jid in members {
         if let Err(error) = persist_group_dm_member_tuple(state, &localpart, &member_jid).await {
-            rollback_group_dm_create(state, &localpart, &room_jid, &persisted_members).await?;
+            rollback_group_dm_create(state, scope, &localpart, &room_jid, &persisted_members)
+                .await?;
             return Err(Box::new(CommandResult::Error(error)));
         }
         persisted_members.push(member_jid.clone());
         if let Err(error) =
             publish_group_dm_bookmark(state, &member_jid, &room_jid, Some(&args.name)).await
         {
-            rollback_group_dm_create(state, &localpart, &room_jid, &persisted_members).await?;
+            rollback_group_dm_create(state, scope, &localpart, &room_jid, &persisted_members)
+                .await?;
             return Err(error);
         }
     }
@@ -2328,7 +2491,14 @@ async fn run_group_dm_leave(
             "room_jid must be a managed group-DM room JID".to_string(),
         ))))
     })?;
-    let record = get_xmpp_channel(state.db_pool.global_actor().clone(), &channel_id)
+    let catalog = state
+        .catalog_tenant_for_room(&args.room_jid)
+        .ok_or_else(|| {
+            Box::new(CommandResult::Error(XmppError::item_not_found(Some(
+                format!("no group DM '{}'", args.room_jid),
+            ))))
+        })?;
+    let record = get_xmpp_channel(state.db_pool.global_actor().clone(), &catalog, &channel_id)
         .await
         .map_err(|error| internal_err(format!("failed to load group-DM channel: {error}")))?
         .ok_or_else(|| {
@@ -2586,7 +2756,14 @@ async fn run_group_dm_rename(
             args.room_jid
         ))
     })?;
-    let record = get_xmpp_channel(state.db_pool.global_actor().clone(), &channel_id)
+    let catalog = state
+        .catalog_tenant_for_room(&args.room_jid)
+        .ok_or_else(|| {
+            Box::new(CommandResult::Error(XmppError::item_not_found(Some(
+                format!("no group DM '{}'", args.room_jid),
+            ))))
+        })?;
+    let record = get_xmpp_channel(state.db_pool.global_actor().clone(), &catalog, &channel_id)
         .await
         .map_err(|error| internal_err(format!("channel lookup failed: {error}")))?
         .ok_or_else(|| {
@@ -2693,7 +2870,9 @@ async fn run_group_dm_rename(
             "group-DM rename was superseded by a newer update".to_string(),
         )))));
     }
-    if let Err(error) = upsert_group_dm_catalog(state, &channel_id, &intended_config).await {
+    if let Err(error) =
+        upsert_group_dm_catalog(state, &catalog, &channel_id, &intended_config).await
+    {
         let _ = rollback_room_config_or_arm(
             websocket_state,
             &actor,
@@ -2722,7 +2901,8 @@ async fn run_group_dm_rename(
             )
             .await
             {
-                let _ = upsert_group_dm_catalog(state, &channel_id, &previous_config).await;
+                let _ =
+                    upsert_group_dm_catalog(state, &catalog, &channel_id, &previous_config).await;
             }
             return Err(send_err("room actor ListAffiliations")(error));
         }
@@ -2765,7 +2945,8 @@ async fn run_group_dm_rename(
             )
             .await
             {
-                let _ = upsert_group_dm_catalog(state, &channel_id, &previous_config).await;
+                let _ =
+                    upsert_group_dm_catalog(state, &catalog, &channel_id, &previous_config).await;
                 restore_group_dm_bookmarks(
                     state,
                     &args.room_jid,
@@ -3066,7 +3247,9 @@ async fn repair_group_dm_rename_side_effects_after_conflict(
             .map(|snapshot| snapshot.room.config)
             .unwrap_or_else(|_| previous_config.clone())
     };
-    let _ = upsert_group_dm_catalog(state, channel_id, &target_config).await;
+    if let Some(catalog) = state.catalog_tenant_for_room(room_jid) {
+        let _ = upsert_group_dm_catalog(state, &catalog, channel_id, &target_config).await;
+    }
     restore_group_dm_bookmarks(
         state,
         room_jid,
@@ -4009,6 +4192,7 @@ pub(crate) async fn retract_group_dm_bookmark(
 
 async fn rollback_group_dm_create(
     state: &AppState,
+    scope: &TenantScope,
     group_dm_id: &str,
     room_jid: &BareJid,
     persisted_members: &[BareJid],
@@ -4018,7 +4202,12 @@ async fn rollback_group_dm_create(
         let _ = retract_group_dm_bookmark(state, persisted_member, room_jid).await;
         let _ = delete_group_dm_member_tuple(state, group_dm_id, persisted_member).await;
     }
-    let _ = delete_xmpp_channel(state.db_pool.global_actor().clone(), group_dm_id).await;
+    let _ = delete_xmpp_channel(
+        state.db_pool.global_actor().clone(),
+        &scope.catalog,
+        group_dm_id,
+    )
+    .await;
     Ok(())
 }
 
@@ -4280,6 +4469,7 @@ async fn validate_group_dm_members(
 
 async fn run_update(
     state: &AppState,
+    scope: &TenantScope,
     websocket_state: &WebSocketState,
     connections: &ConnectionRegistry,
     args: &ChannelsUpdateArgs,
@@ -4315,9 +4505,13 @@ async fn run_update(
     let new_public_room = args.is_public.unwrap_or(existing.public_room);
     let channel_id = waddle_xmpp::parse_managed_room_jid(&args.channel_jid)
         .ok_or_else(|| bad_request("channel_jid must be a managed MUC room JID"))?;
-    let catalog_snapshot = get_xmpp_channel(state.db_pool.global_actor().clone(), &channel_id)
-        .await
-        .map_err(|error| internal_err(format!("channel catalog lookup failed: {error}")))?;
+    let catalog_snapshot = get_xmpp_channel(
+        state.db_pool.global_actor().clone(),
+        &scope.catalog,
+        &channel_id,
+    )
+    .await
+    .map_err(|error| internal_err(format!("channel catalog lookup failed: {error}")))?;
     let existing_channel_type =
         channel_type_from_catalog_or_config(catalog_snapshot.as_ref(), &existing);
     let new_channel_type = args.channel_type.unwrap_or(existing_channel_type);
@@ -4344,7 +4538,7 @@ async fn run_update(
             )));
         };
         let item_id = args.channel_jid.to_string();
-        let previous_bookmark = snapshot_channel_bookmark(state, &node, &item_id).await?;
+        let previous_bookmark = snapshot_channel_bookmark(state, scope, &node, &item_id).await?;
         Some((node, channel_id, item_id, previous_bookmark))
     } else {
         None
@@ -4488,7 +4682,8 @@ async fn run_update(
         });
     }
 
-    if let Err(error) = upsert_channel_catalog(state, &channel_id, &updated, new_channel_type).await
+    if let Err(error) =
+        upsert_channel_catalog(state, scope, &channel_id, &updated, new_channel_type).await
     {
         config_reservation.clear_members_only_enforcement();
         let _ = rollback_room_config_or_arm(
@@ -4507,6 +4702,7 @@ async fn run_update(
         let bookmark_channel_type = new_channel_type.as_str().to_string();
         let parent_tuple_created = match publish_channel_space_bookmark(
             state,
+            scope,
             &node,
             &channel_id,
             &new_name,
@@ -4526,49 +4722,61 @@ async fn run_update(
                 )
                 .await
                 {
-                    restore_channel_catalog_snapshot(state, &channel_id, catalog_snapshot.as_ref())
-                        .await;
+                    restore_channel_catalog_snapshot(
+                        state,
+                        scope,
+                        &channel_id,
+                        catalog_snapshot.as_ref(),
+                    )
+                    .await;
                 }
                 config_reservation.clear();
                 return Err(error);
             }
         };
-        let moved_from =
-            match retract_duplicate_channel_bookmarks(state, &node, &channel_id, &args.channel_jid)
+        let moved_from = match retract_duplicate_channel_bookmarks(
+            state,
+            scope,
+            &node,
+            &channel_id,
+            &args.channel_jid,
+        )
+        .await
+        {
+            Ok(moved_from) => moved_from,
+            Err(error) => {
+                config_reservation.clear_members_only_enforcement();
+                if rollback_room_config_or_arm(
+                    websocket_state,
+                    &actor,
+                    expected_revision,
+                    existing.clone(),
+                    config_reservation.reservation().cloned(),
+                )
                 .await
-            {
-                Ok(moved_from) => moved_from,
-                Err(error) => {
-                    config_reservation.clear_members_only_enforcement();
-                    if rollback_room_config_or_arm(
-                        websocket_state,
-                        &actor,
-                        expected_revision,
-                        existing.clone(),
-                        config_reservation.reservation().cloned(),
+                {
+                    restore_channel_catalog_snapshot(
+                        state,
+                        scope,
+                        &channel_id,
+                        catalog_snapshot.as_ref(),
                     )
-                    .await
-                    {
-                        restore_channel_catalog_snapshot(
-                            state,
-                            &channel_id,
-                            catalog_snapshot.as_ref(),
-                        )
-                        .await;
-                        restore_channel_space_bookmark(
-                            state,
-                            &node,
-                            &item_id,
-                            &channel_id,
-                            previous_bookmark.as_ref(),
-                            parent_tuple_created,
-                        )
-                        .await;
-                    }
-                    config_reservation.clear();
-                    return Err(error);
+                    .await;
+                    restore_channel_space_bookmark(
+                        state,
+                        scope,
+                        &node,
+                        &item_id,
+                        &channel_id,
+                        previous_bookmark.as_ref(),
+                        parent_tuple_created,
+                    )
+                    .await;
                 }
-            };
+                config_reservation.clear();
+                return Err(error);
+            }
+        };
         // Nothing below restores the bookmarks the move retracted: the
         // Spaces the room left tell their subscribers.
         for stale in &moved_from {
@@ -4652,7 +4860,11 @@ async fn run_update(
     })
 }
 
-async fn run_delete(state: &AppState, args: &ChannelsDeleteArgs) -> Result<(), AdminErr> {
+async fn run_delete(
+    state: &AppState,
+    scope: &TenantScope,
+    args: &ChannelsDeleteArgs,
+) -> Result<(), AdminErr> {
     super::refuse_host_grant_room(state, &args.channel_jid).await?;
     let link = state
         .channel_space_link_store
@@ -4665,15 +4877,19 @@ async fn run_delete(state: &AppState, args: &ChannelsDeleteArgs) -> Result<(), A
     let channel_id = waddle_xmpp::parse_managed_room_jid(&args.channel_jid);
     let catalog_snapshot = match channel_id.as_deref() {
         Some(channel_id) => Some(
-            get_xmpp_channel(state.db_pool.global_actor().clone(), channel_id)
-                .await
-                .map_err(|error| internal_err(format!("channel catalog lookup failed: {error}")))?,
+            get_xmpp_channel(
+                state.db_pool.global_actor().clone(),
+                &scope.catalog,
+                channel_id,
+            )
+            .await
+            .map_err(|error| internal_err(format!("channel catalog lookup failed: {error}")))?,
         ),
         None => None,
     };
     let mut bookmark_nodes: BTreeSet<String> = state
         .pubsub_storage
-        .list_node_names_for_item(&state.spaces_jid, &item_id)
+        .list_node_names_for_item(&scope.spaces_jid, &item_id)
         .await
         .map_err(|e| internal_err(format!("pubsub list channel bookmark nodes failed: {e}")))?
         .into_iter()
@@ -4686,7 +4902,7 @@ async fn run_delete(state: &AppState, args: &ChannelsDeleteArgs) -> Result<(), A
     for node in &bookmark_nodes {
         bookmark_snapshots.insert(
             node.clone(),
-            snapshot_channel_bookmark(state, node, &item_id).await?,
+            snapshot_channel_bookmark(state, scope, node, &item_id).await?,
         );
     }
 
@@ -4699,11 +4915,14 @@ async fn run_delete(state: &AppState, args: &ChannelsDeleteArgs) -> Result<(), A
         let snapshot = bookmark_snapshots.get(node).cloned().unwrap_or(None);
         let fallback_item = if snapshot.is_none() {
             if let Some(channel_id) = channel_id.as_deref() {
-                match rollback_channel_bookmark_item(state, &args.channel_jid, channel_id).await {
+                match rollback_channel_bookmark_item(state, scope, &args.channel_jid, channel_id)
+                    .await
+                {
                     Some(item) => Some(item),
                     None => {
                         restore_removed_channel_bookmarks(
                             state,
+                            scope,
                             &removed_bookmarks,
                             &item_id,
                             Some(channel_id),
@@ -4721,8 +4940,14 @@ async fn run_delete(state: &AppState, args: &ChannelsDeleteArgs) -> Result<(), A
         } else {
             None
         };
-        match retract_channel_bookmark_and_parent(state, node, &item_id, channel_id.as_deref())
-            .await
+        match retract_channel_bookmark_and_parent(
+            state,
+            scope,
+            node,
+            &item_id,
+            channel_id.as_deref(),
+        )
+        .await
         {
             Ok(parent_tuple_deleted) => removed_bookmarks.push(RemovedChannelBookmark {
                 node: node.clone(),
@@ -4733,6 +4958,7 @@ async fn run_delete(state: &AppState, args: &ChannelsDeleteArgs) -> Result<(), A
             Err(error) => {
                 restore_removed_channel_bookmarks(
                     state,
+                    scope,
                     &removed_bookmarks,
                     &item_id,
                     channel_id.as_deref(),
@@ -4751,6 +4977,7 @@ async fn run_delete(state: &AppState, args: &ChannelsDeleteArgs) -> Result<(), A
         {
             restore_removed_channel_bookmarks(
                 state,
+                scope,
                 &removed_bookmarks,
                 &item_id,
                 channel_id.as_deref(),
@@ -4765,7 +4992,9 @@ async fn run_delete(state: &AppState, args: &ChannelsDeleteArgs) -> Result<(), A
         let snapshot = bookmark_snapshots.get(&node).cloned().unwrap_or(None);
         let fallback_item = if snapshot.is_none() {
             if let Some(channel_id) = channel_id.as_deref() {
-                match rollback_channel_bookmark_item(state, &args.channel_jid, channel_id).await {
+                match rollback_channel_bookmark_item(state, scope, &args.channel_jid, channel_id)
+                    .await
+                {
                     Some(item) => Some(item),
                     None => {
                         if let Some(link) = link.as_ref() {
@@ -4782,6 +5011,7 @@ async fn run_delete(state: &AppState, args: &ChannelsDeleteArgs) -> Result<(), A
                         }
                         restore_removed_channel_bookmarks(
                             state,
+                            scope,
                             &removed_bookmarks,
                             &item_id,
                             Some(channel_id),
@@ -4799,8 +5029,14 @@ async fn run_delete(state: &AppState, args: &ChannelsDeleteArgs) -> Result<(), A
         } else {
             None
         };
-        match retract_channel_bookmark_and_parent(state, &node, &item_id, channel_id.as_deref())
-            .await
+        match retract_channel_bookmark_and_parent(
+            state,
+            scope,
+            &node,
+            &item_id,
+            channel_id.as_deref(),
+        )
+        .await
         {
             Ok(parent_tuple_deleted) => removed_bookmarks.push(RemovedChannelBookmark {
                 node,
@@ -4821,6 +5057,7 @@ async fn run_delete(state: &AppState, args: &ChannelsDeleteArgs) -> Result<(), A
                 }
                 restore_removed_channel_bookmarks(
                     state,
+                    scope,
                     &removed_bookmarks,
                     &item_id,
                     channel_id.as_deref(),
@@ -4832,8 +5069,12 @@ async fn run_delete(state: &AppState, args: &ChannelsDeleteArgs) -> Result<(), A
     }
 
     if let Some(channel_id) = channel_id.as_deref() {
-        if let Err(error) =
-            delete_xmpp_channel(state.db_pool.global_actor().clone(), channel_id).await
+        if let Err(error) = delete_xmpp_channel(
+            state.db_pool.global_actor().clone(),
+            &scope.catalog,
+            channel_id,
+        )
+        .await
         {
             if let Some(link) = link.as_ref() {
                 if let Err(rollback_error) = state.channel_space_link_store.set(link).await {
@@ -4847,6 +5088,7 @@ async fn run_delete(state: &AppState, args: &ChannelsDeleteArgs) -> Result<(), A
             }
             restore_removed_channel_bookmarks(
                 state,
+                scope,
                 &removed_bookmarks,
                 &item_id,
                 Some(channel_id),
@@ -4892,6 +5134,7 @@ async fn run_delete(state: &AppState, args: &ChannelsDeleteArgs) -> Result<(), A
     if let Some(error) = failure {
         restore_removed_channel_bookmarks(
             state,
+            scope,
             &removed_bookmarks,
             &item_id,
             channel_id.as_deref(),
@@ -4900,7 +5143,7 @@ async fn run_delete(state: &AppState, args: &ChannelsDeleteArgs) -> Result<(), A
         if let (Some(channel_id), Some(snapshot)) =
             (channel_id.as_deref(), catalog_snapshot.as_ref())
         {
-            restore_channel_catalog_snapshot(state, channel_id, snapshot.as_ref()).await;
+            restore_channel_catalog_snapshot(state, scope, channel_id, snapshot.as_ref()).await;
         }
         if let Some(link) = link.as_ref() {
             if let Err(rollback_error) = state.channel_space_link_store.set(link).await {
@@ -4935,13 +5178,14 @@ pub(crate) async fn forget_extension_bot_room(state: &AppState, room: &BareJid) 
 
 async fn snapshot_channel_bookmark(
     state: &AppState,
+    scope: &TenantScope,
     node: &str,
     item_id: &str,
 ) -> Result<Option<PubSubItem>, AdminErr> {
     let item_filter = [item_id.to_string()];
     Ok(state
         .pubsub_storage
-        .get_items(&state.spaces_jid, node, Some(1), &item_filter)
+        .get_items(&scope.spaces_jid, node, Some(1), &item_filter)
         .await
         .map_err(|e| internal_err(format!("pubsub read channel bookmark failed: {e}")))?
         .into_iter()
@@ -4951,6 +5195,7 @@ async fn snapshot_channel_bookmark(
 
 async fn restore_removed_channel_bookmarks(
     state: &AppState,
+    scope: &TenantScope,
     removed: &[RemovedChannelBookmark],
     item_id: &str,
     channel_id: Option<&str>,
@@ -4959,14 +5204,15 @@ async fn restore_removed_channel_bookmarks(
         if let Some(item) = removed.item.as_ref() {
             match state
                 .pubsub_storage
-                .publish_item(&state.spaces_jid, &removed.node, item, None, false)
+                .publish_item(&scope.spaces_jid, &removed.node, item, None, false)
                 .await
             {
                 Ok(_) => {
                     if removed.parent_tuple_deleted {
                         if let Some(channel_id) = channel_id {
                             let _ =
-                                write_channel_parent_tuple(state, channel_id, &removed.node).await;
+                                write_channel_parent_tuple(state, scope, channel_id, &removed.node)
+                                    .await;
                         }
                     }
                 }
@@ -4983,15 +5229,19 @@ async fn restore_removed_channel_bookmarks(
             if let Some(item) = removed.fallback_item.as_ref() {
                 match state
                     .pubsub_storage
-                    .publish_item(&state.spaces_jid, &removed.node, item, None, false)
+                    .publish_item(&scope.spaces_jid, &removed.node, item, None, false)
                     .await
                 {
                     Ok(_) => {
                         if removed.parent_tuple_deleted {
                             if let Some(channel_id) = channel_id {
-                                let _ =
-                                    write_channel_parent_tuple(state, channel_id, &removed.node)
-                                        .await;
+                                let _ = write_channel_parent_tuple(
+                                    state,
+                                    scope,
+                                    channel_id,
+                                    &removed.node,
+                                )
+                                .await;
                             }
                         }
                     }
@@ -5017,23 +5267,24 @@ async fn restore_removed_channel_bookmarks(
 
 async fn retract_channel_bookmark_and_parent(
     state: &AppState,
+    scope: &TenantScope,
     node: &str,
     item_id: &str,
     channel_id: Option<&str>,
 ) -> Result<bool, AdminErr> {
     let parent_tuple_deleted = if let Some(channel_id) = channel_id {
-        delete_channel_parent_tuple(state, channel_id, node).await?
+        delete_channel_parent_tuple(state, scope, channel_id, node).await?
     } else {
         false
     };
     if let Err(error) = state
         .pubsub_storage
-        .retract_item(&state.spaces_jid, node, item_id)
+        .retract_item(&scope.spaces_jid, node, item_id)
         .await
     {
         if parent_tuple_deleted {
             if let Some(channel_id) = channel_id {
-                let _ = write_channel_parent_tuple(state, channel_id, node).await;
+                let _ = write_channel_parent_tuple(state, scope, channel_id, node).await;
             }
         }
         tracing::warn!(
@@ -6991,7 +7242,7 @@ mod group_dm_durable_reconciliation_tests {
             })
             .await
             .expect("create room");
-        upsert_group_dm_catalog(state, &channel_id, &config)
+        upsert_group_dm_catalog(state, &CatalogTenant::Default, &channel_id, &config)
             .await
             .unwrap_or_else(|_| panic!("catalog row"));
         for member in members {
@@ -7037,9 +7288,15 @@ mod group_dm_durable_reconciliation_tests {
             })
             .await
             .expect("create managed channel");
-        upsert_channel_catalog(state, &channel_id, &config, ChannelType::Text)
-            .await
-            .unwrap_or_else(|_| panic!("catalog row"));
+        upsert_channel_catalog(
+            state,
+            &state.default_tenant_scope(),
+            &channel_id,
+            &config,
+            ChannelType::Text,
+        )
+        .await
+        .unwrap_or_else(|_| panic!("catalog row"));
         (channel_id, actor)
     }
 
@@ -7160,6 +7417,7 @@ mod group_dm_durable_reconciliation_tests {
 
         let error = rollback_group_dm_create(
             &state,
+            &state.default_tenant_scope(),
             &channel_id,
             &room_jid,
             std::slice::from_ref(&member),
@@ -7169,10 +7427,14 @@ mod group_dm_durable_reconciliation_tests {
         let _ = error;
 
         assert!(
-            get_xmpp_channel(state.db_pool.global_actor().clone(), &channel_id)
-                .await
-                .unwrap_or_else(|_| panic!("channel lookup"))
-                .is_some(),
+            get_xmpp_channel(
+                state.db_pool.global_actor().clone(),
+                &crate::server::xmpp_state::CatalogTenant::Default,
+                &channel_id
+            )
+            .await
+            .unwrap_or_else(|_| panic!("channel lookup"))
+            .is_some(),
             "catalog must remain until destroy commits"
         );
         assert_eq!(
@@ -7812,10 +8074,14 @@ mod group_dm_durable_reconciliation_tests {
         assert_eq!(result.room_jid, room_jid);
         assert_eq!(result.name, Some("After".to_owned()));
         assert!(
-            get_xmpp_channel(state.db_pool.global_actor().clone(), &channel_id)
-                .await
-                .expect("updated catalog lookup")
-                .is_some_and(|record| record.name == "After"),
+            get_xmpp_channel(
+                state.db_pool.global_actor().clone(),
+                &crate::server::xmpp_state::CatalogTenant::Default,
+                &channel_id
+            )
+            .await
+            .expect("updated catalog lookup")
+            .is_some_and(|record| record.name == "After"),
             "handler proceeds with catalog work after reconciling the committed config"
         );
 
@@ -7921,6 +8187,7 @@ mod group_dm_durable_reconciliation_tests {
             let connections = ConnectionRegistry::new();
             let _ = run_update(
                 task_state.deps.app_state.as_ref(),
+                &task_state.deps.app_state.default_tenant_scope(),
                 task_state.as_ref(),
                 &connections,
                 &ChannelsUpdateArgs {
@@ -9412,6 +9679,7 @@ mod group_dm_durable_reconciliation_tests {
         assert!(
             run_update(
                 state,
+                &state.default_tenant_scope(),
                 websocket_state.as_ref(),
                 &ConnectionRegistry::new(),
                 &ChannelsUpdateArgs {
@@ -9864,3 +10132,7 @@ mod group_dm_durable_reconciliation_tests {
 #[cfg(test)]
 #[path = "channel_inventory_tests.rs"]
 mod channel_inventory_tests;
+
+#[cfg(test)]
+#[path = "tenant_isolation_tests.rs"]
+mod tenant_isolation_tests;
