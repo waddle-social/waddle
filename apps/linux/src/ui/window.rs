@@ -127,6 +127,9 @@ mod imp {
         pub providers: RefCell<Vec<Provider>>,
         pub authorization: RefCell<Option<DeviceAuthorization>>,
         pub account: RefCell<Option<StoredAccount>>,
+        /// Each account's GIF proxy origin, by (server, JID), once its
+        /// session has named it (see `gifs::session_proxy_origin`).
+        pub gif_origins: RefCell<HashMap<(String, String), url::Url>>,
         /// Bumped whenever a sign-in attempt is abandoned, so a poll that
         /// completes late cannot sign in a flow the user cancelled.
         pub attempt: Cell<u64>,
