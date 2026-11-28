@@ -30,6 +30,8 @@ final class NotificationController: NSObject {
     private let preferences: Preferences
     private var authorizationRequest: Task<NotificationControl.Permission, Never>?
 
+    typealias Target = (account: BareJID, conversation: ConversationID, owner: PushRegistrationStore.Owner?)
+
     private enum Identifier {
         static let category = "waddle.message"
         static let reply = "waddle.reply"
@@ -208,24 +210,32 @@ final class NotificationController: NSObject {
 
     /// The account and conversation a tapped notification leads to: the
     /// keys a local alert carries, else the routing object of an APNs push.
-    nonisolated static func target(from userInfo: [AnyHashable: Any]) -> (account: BareJID, conversation: ConversationID, owner: PushRegistrationStore.Owner?)? {
+    nonisolated static func target(from userInfo: [AnyHashable: Any]) -> Target? {
+        target(from: userInfo, pushRoute: push(from: userInfo)?.route)
+    }
+
+    nonisolated private static func target(from userInfo: [AnyHashable: Any], pushRoute: PushRoute?) -> Target? {
         if let account = account(from: userInfo), let conversation = conversation(from: userInfo) {
             return (account, conversation, nil)
         }
-        guard let route = pushRoute(from: userInfo),
-              let owner = PushRegistrationStore.account(forNode: route.node)
+        guard let pushRoute,
+              let owner = PushRegistrationStore.account(forNode: pushRoute.node)
         else { return nil }
-        return (owner.account, route.conversation, owner)
+        return (owner.account, pushRoute.conversation, owner)
     }
 
-    nonisolated private static func pushRoute(from userInfo: [AnyHashable: Any]) -> PushRoute? {
+    nonisolated private static func push(
+        from userInfo: [AnyHashable: Any]
+    ) -> (route: PushRoute?, kind: NotificationPolicy.Kind)? {
         guard let object = userInfo[Identifier.pushRoutingKey] as? [String: Any] else { return nil }
-        return PushRoute(
+        let notificationClass = object["class"] as? String
+        let route = PushRoute(
             version: object["v"] as? Int,
             node: object["node"] as? String,
             conversation: object["conversation"] as? String,
-            notificationClass: object["class"] as? String
+            notificationClass: notificationClass
         )
+        return (route, NotificationPolicy.Kind(notificationClass: notificationClass))
     }
 
     nonisolated private static func conversation(from userInfo: [AnyHashable: Any]) -> ConversationID? {
@@ -243,15 +253,14 @@ extension NotificationController: UNUserNotificationCenterDelegate {
     ) async -> UNNotificationPresentationOptions {
         let content = notification.request.content
         let isPush = notification.request.trigger is UNPushNotificationTrigger
-        let target = isPush ? Self.target(from: content.userInfo) : nil
+        let userInfo = content.userInfo
+        let push = isPush ? Self.push(from: userInfo) : nil
+        let target = isPush ? Self.target(from: userInfo, pushRoute: push?.route) : nil
         let hasSound = content.sound != nil
-        let kind: NotificationPolicy.Kind
-        if isPush {
-            let userInfo = content.userInfo
-            let route = userInfo[Identifier.pushRoutingKey] as? [String: Any]
-            kind = route?["class"] as? String == "missed_call" ? .missedCall : .message
+        let kind: NotificationPolicy.Kind = if isPush {
+            push?.kind ?? .message
         } else {
-            kind = content.categoryIdentifier == Identifier.callCategory ? .incomingCall : .message
+            content.categoryIdentifier == Identifier.callCategory ? .incomingCall : .message
         }
         return await MainActor.run {
             // A matching live session posts a richer local message alert.

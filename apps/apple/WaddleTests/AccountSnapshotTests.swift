@@ -65,4 +65,14 @@ final class AccountSnapshotTests: XCTestCase {
         let view = NavigationStack { ProfileView() }
         try await assertScreenSnapshot(of: sample.host(view), size: Self.settings)
     }
+
+    #if os(macOS)
+    func testLogOutAction() async throws {
+        let view = Form {
+            Section { AccountSignOutButton() }
+        }
+        .huddleForm()
+        try await assertScreenSnapshot(of: SampleSession().host(view), size: CGSize(width: 520, height: 128))
+    }
+    #endif
 }

@@ -497,11 +497,13 @@ final class AppState {
     func performNotificationAction(_ action: NotificationControl.Action) {
         switch action {
         case .requestPermission:
-            let enablesOnGrant = !preferences.notificationsEnabled
-            let revision = preferences.notificationPreferenceRevision
+            let request = NotificationPermissionRequest(
+                notificationsEnabled: preferences.notificationsEnabled,
+                preferenceRevision: preferences.notificationPreferenceRevision
+            )
             Task {
                 let permission = await notifications.requestAuthorization()
-                if enablesOnGrant, permission == .granted, revision == preferences.notificationPreferenceRevision {
+                if request.shouldEnable(after: permission, currentRevision: preferences.notificationPreferenceRevision) {
                     preferences.notificationsEnabled = true
                 }
             }

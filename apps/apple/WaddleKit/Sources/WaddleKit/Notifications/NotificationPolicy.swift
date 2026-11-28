@@ -4,6 +4,15 @@ public struct NotificationPolicy: Sendable {
         case message
         case incomingCall
         case missedCall
+
+        /// Unknown and unclassified pushes respect the message controls.
+        public init(notificationClass: String?) {
+            switch notificationClass {
+            case "call": self = .incomingCall
+            case "missed_call": self = .missedCall
+            default: self = .message
+            }
+        }
     }
 
     public let showAlert: Bool

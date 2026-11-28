@@ -27,7 +27,7 @@ struct SidebarAccountMenu: View {
                 openSettings()
             }
             HuddleDivider()
-            NavigationRowChrome { AccountSignOutButton(title: "Log out") }
+            NavigationRowChrome { AccountSignOutButton() }
         }
         .padding(WaddleTokens.Spacing.s2Half)
         .frame(width: 300)
@@ -105,9 +105,9 @@ private struct AccountThemeButton: View {
                 Image(systemName: "sun.max")
                     .offset(x: -3, y: -3)
                 Image(systemName: "moon")
-                    .offset(x: 4, y: 3)
+                    .offset(x: Theme.Spacing.xs, y: 3)
             }
-            .font(.system(size: 10))
+            .huddleText(Theme.Typography.caption)
         case .dark:
             Image(systemName: "moon").huddleText(Theme.Typography.body)
         case .light:

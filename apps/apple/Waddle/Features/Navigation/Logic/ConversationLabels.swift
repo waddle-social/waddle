@@ -76,17 +76,3 @@ enum ListTimestamp {
         return date.formatted(date: .numeric, time: .omitted)
     }
 }
-
-/// Short, plain copy for a failed XMPP action.
-enum ActionErrorCopy {
-    static func message(for error: Error, fallback: String) -> String {
-        guard let port = error as? PortError else { return fallback }
-        switch port {
-        case .notConnected: return "You're offline. Try again when you're connected."
-        case .timeout: return "The server took too long to answer. Try again."
-        case .rejected: return "The server declined this request."
-        case .invalidRequest: return "That doesn't look right. Check it and try again."
-        case .notificationSettingsStorageMismatch, .failed: return fallback
-        }
-    }
-}

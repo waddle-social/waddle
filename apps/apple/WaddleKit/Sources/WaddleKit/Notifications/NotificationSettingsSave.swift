@@ -9,6 +9,10 @@ public final class NotificationSettingsSave {
 
     public init() {}
 
+    public func dismissError() {
+        errorMessage = nil
+    }
+
     public func perform(for conversation: ConversationID, _ change: @MainActor () async throws -> Void) async {
         guard !isSaving else { return }
         isSaving = true
@@ -18,19 +22,11 @@ public final class NotificationSettingsSave {
         do {
             try await change()
         } catch {
-            errorMessage = Self.message(for: error, in: conversation)
-        }
-    }
-
-    private static func message(for error: Error, in conversation: ConversationID) -> String {
-        guard (error as? PortError) == .notificationSettingsStorageMismatch else {
-            return "Couldn't save the setting. Try again in a moment."
-        }
-        switch conversation.kind {
-        case .room:
-            return "This room's settings node was created by an older client. Ask a server admin to delete the node so Waddle can re-create it."
-        case .direct:
-            return "Your direct-message notification settings couldn't be saved — their storage was created by an incompatible older client."
+            errorMessage = ActionErrorCopy.message(
+                for: error,
+                fallback: "Couldn't save the setting. Try again in a moment.",
+                notificationSettingsFor: conversation.kind
+            )
         }
     }
 }

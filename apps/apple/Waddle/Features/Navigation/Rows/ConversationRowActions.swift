@@ -12,6 +12,7 @@ extension View {
 struct ConversationRowActions: ViewModifier {
     @Environment(SessionCoordinator.self) private var session
     @Environment(NavigationModel.self) private var navigation
+    @State private var notificationSave = NotificationSettingsSave()
     let conversation: ConversationID
     let style: ConversationLinkStyle
 
@@ -19,7 +20,7 @@ struct ConversationRowActions: ViewModifier {
         content
             .contextMenu {
                 markReadButton
-                NotifyModeMenu(conversation: conversation)
+                notifyModeMenu
                 Divider()
                 Button {
                     ConversationDetailsOpener.open(conversation, style: style, navigation: navigation)
@@ -34,6 +35,14 @@ struct ConversationRowActions: ViewModifier {
             .swipeActions(edge: .trailing, allowsFullSwipe: false) {
                 muteButton
                     .tint(Theme.Colors.fgSoft)
+            }
+            .background {
+                Color.clear
+                    .alert("Something went wrong", isPresented: notificationErrorBinding) {
+                        Button("OK", role: .cancel) { notificationSave.dismissError() }
+                    } message: {
+                        Text(notificationSave.errorMessage ?? "")
+                    }
             }
     }
 
@@ -51,7 +60,7 @@ struct ConversationRowActions: ViewModifier {
     private var muteButton: some View {
         let isMuted = session.directory.notifyMode(for: conversation) == .never
         return Button {
-            NotifyModeSetter.toggleMute(for: conversation, in: session)
+            saveNotificationSetting { try await session.toggleNotifyMute(for: conversation) }
         } label: {
             if isMuted {
                 Label("Unmute", systemImage: "bell")
@@ -59,24 +68,19 @@ struct ConversationRowActions: ViewModifier {
                 Label("Mute", systemImage: "bell.slash")
             }
         }
+        .disabled(notificationSave.isSaving)
     }
 
     private var hasUnread: Bool {
         session.unread.count(for: conversation) > 0 || session.unread.mentions.contains(conversation)
     }
-}
 
-/// XEP-0492 mode picker as a submenu with a checkmark on the current mode.
-struct NotifyModeMenu: View {
-    @Environment(SessionCoordinator.self) private var session
-    let conversation: ConversationID
-
-    var body: some View {
+    private var notifyModeMenu: some View {
         let current = session.directory.notifyMode(for: conversation)
-        Menu {
+        return Menu {
             ForEach(NotifyModeLabels.ordered, id: \.self) { mode in
                 Button {
-                    NotifyModeSetter.set(mode, for: conversation, in: session)
+                    saveNotificationSetting { try await session.setNotifyMode(mode, for: conversation) }
                 } label: {
                     if mode == current {
                         Label(NotifyModeLabels.title(mode), systemImage: "checkmark")
@@ -88,19 +92,18 @@ struct NotifyModeMenu: View {
         } label: {
             Label("Notifications", systemImage: NotifyModeLabels.symbol(current))
         }
-    }
-}
-
-/// Fire-and-forget mode change for list rows; the coordinator applies it
-/// optimistically and rolls back on failure, which the row then shows.
-@MainActor
-enum NotifyModeSetter {
-    static func set(_ mode: NotifyMode, for conversation: ConversationID, in session: SessionCoordinator) {
-        Task { try? await session.setNotifyMode(mode, for: conversation) }
+        .disabled(notificationSave.isSaving)
     }
 
-    static func toggleMute(for conversation: ConversationID, in session: SessionCoordinator) {
-        Task { try? await session.toggleNotifyMute(for: conversation) }
+    private var notificationErrorBinding: Binding<Bool> {
+        Binding(
+            get: { notificationSave.errorMessage != nil },
+            set: { if !$0 { notificationSave.dismissError() } }
+        )
+    }
+
+    private func saveNotificationSetting(_ change: @escaping @MainActor () async throws -> Void) {
+        Task { await notificationSave.perform(for: conversation, change) }
     }
 }
 

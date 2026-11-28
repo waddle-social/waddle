@@ -101,7 +101,7 @@ final class Preferences {
         static let chatStates = "waddle.apple.chat-states"
         static let readReceipts = "waddle.apple.read-receipts"
         static let previews = "waddle.apple.notification-previews"
-        static let notificationsEnabled = "waddle.apple.receives-push"
+        static let notificationsEnabled = "waddle.apple.notifications-enabled"
         static let compact = "waddle.apple.compact-messages"
         static let messageOrder = "waddle.apple.message-order"
     }

@@ -3,6 +3,21 @@ import Testing
 @testable import WaddleKit
 
 struct NotificationPolicyTests {
+    @Test(arguments: ["dm", "dm_mention", "personal_mention", "channel_mention", "active_channel_mention", "notify_all"])
+    func messagePushClassesUseMessagePolicy(notificationClass: String) {
+        #expect(NotificationPolicy.Kind(notificationClass: notificationClass) == .message)
+    }
+
+    @Test func callPushClassesUseTheirOwnPolicies() {
+        #expect(NotificationPolicy.Kind(notificationClass: "call") == .incomingCall)
+        #expect(NotificationPolicy.Kind(notificationClass: "missed_call") == .missedCall)
+    }
+
+    @Test func absentOrUnknownPushClassesUseMessagePolicy() {
+        #expect(NotificationPolicy.Kind(notificationClass: nil) == .message)
+        #expect(NotificationPolicy.Kind(notificationClass: "unknown") == .message)
+    }
+
     @Test(arguments: [true, false])
     func doNotDisturbSuppressesMessageAlertsAndSounds(soundsEnabled: Bool) {
         let policy = NotificationPolicy(kind: .message, isDoNotDisturb: true, messageSoundsEnabled: soundsEnabled)
