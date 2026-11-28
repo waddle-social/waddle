@@ -1,5 +1,6 @@
 //! Version 2 scopes the channel catalog by tenant: a database at v1 keeps its
-//! rows, now the default tenant's, and another tenant may reuse their ids.
+//! rows, marked as naming no tenant (`'default'`) until startup assigns them
+//! to the default tenant's domain, and another tenant may reuse their ids.
 
 use waddle_server::db::{
     Database, Migration, MigrationRunner, INITIAL_SCHEMA_VERSION, TENANT_SCOPED_CHANNELS_VERSION,
@@ -57,7 +58,7 @@ async fn sqlite_v1_rows_become_the_default_tenants_and_ids_are_unique_per_tenant
     assert_eq!(
         count(
             &db,
-            "SELECT COUNT(*) FROM channels WHERE tenant_id = '' AND id = 'chat' AND name = 'Chat' \
+            "SELECT COUNT(*) FROM channels WHERE tenant_id = 'default' AND id = 'chat' AND name = 'Chat' \
              AND description = 'General member chat' AND channel_type = 'text' AND position = 0 \
              AND is_default = 1 AND members_only = 0 AND public_room = 1 AND federated = 1"
         )
@@ -67,7 +68,7 @@ async fn sqlite_v1_rows_become_the_default_tenants_and_ids_are_unique_per_tenant
     assert_eq!(
         count(
             &db,
-            "SELECT COUNT(*) FROM channels WHERE tenant_id = '' AND id = 'announcements' \
+            "SELECT COUNT(*) FROM channels WHERE tenant_id = 'default' AND id = 'announcements' \
              AND channel_type = 'announcement' AND members_only = 1"
         )
         .await,
@@ -76,7 +77,7 @@ async fn sqlite_v1_rows_become_the_default_tenants_and_ids_are_unique_per_tenant
     assert_eq!(
         count(
             &db,
-            "SELECT COUNT(*) FROM messages WHERE tenant_id = '' AND channel_id = 'chat'"
+            "SELECT COUNT(*) FROM messages WHERE tenant_id = 'default' AND channel_id = 'chat'"
         )
         .await,
         1
@@ -100,8 +101,8 @@ async fn sqlite_v1_rows_become_the_default_tenants_and_ids_are_unique_per_tenant
             )
             .await
             .is_err());
-        // A write that names no tenant is the default tenant's, as an older
-        // binary would write it.
+        // A write that names no tenant, as an older binary writes it, is
+        // marked as naming none.
         conn.execute(
             "INSERT INTO channels (id, name) VALUES ('github-actions', 'GitHub Actions')",
             (),
@@ -120,7 +121,7 @@ async fn sqlite_v1_rows_become_the_default_tenants_and_ids_are_unique_per_tenant
     {
         let conn = db.guard().await.expect("guard");
         conn.execute(
-            "DELETE FROM channels WHERE tenant_id = '' AND id = 'chat'",
+            "DELETE FROM channels WHERE tenant_id = 'default' AND id = 'chat'",
             (),
         )
         .await

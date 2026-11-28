@@ -36,7 +36,7 @@ async fn space(state: &AppState, name: &str) -> SpaceRef {
 async fn catalog_channel(state: &AppState) -> BareJid {
     upsert_xmpp_channel(
         state.db_pool.global_actor().clone(),
-        &crate::server::xmpp_state::CatalogTenant::Default,
+        &crate::server::xmpp_state::TenantKey::localhost(),
         &XmppChannelUpsert {
             id: "dormant".to_owned(),
             name: "Dormant forum".to_owned(),
@@ -89,7 +89,7 @@ async fn cascade_removes_dormant_catalog_channel_without_a_bookmark_or_actor() {
         .unwrap_or_else(|_| panic!("cascade deletion"));
     assert!(get_xmpp_channel(
         state.db_pool.global_actor().clone(),
-        &crate::server::xmpp_state::CatalogTenant::Default,
+        &crate::server::xmpp_state::TenantKey::localhost(),
         "dormant"
     )
     .await
@@ -116,7 +116,7 @@ async fn failed_cascade_restores_catalog_link_bookmark_and_parent_tuple() {
         .is_err());
     let record = get_xmpp_channel(
         state.db_pool.global_actor().clone(),
-        &crate::server::xmpp_state::CatalogTenant::Default,
+        &crate::server::xmpp_state::TenantKey::localhost(),
         "dormant",
     )
     .await
@@ -173,7 +173,7 @@ async fn external_bookmark_destruction_preserves_same_named_local_catalog_channe
     .unwrap_or_else(|_| panic!("remove external target"));
     assert!(get_xmpp_channel(
         state.db_pool.global_actor().clone(),
-        &crate::server::xmpp_state::CatalogTenant::Default,
+        &crate::server::xmpp_state::TenantKey::localhost(),
         "dormant"
     )
     .await
@@ -207,7 +207,7 @@ async fn old_space_bookmark_does_not_destroy_channel_linked_to_another_space() {
         .unwrap_or_else(|_| panic!("old space deletion"));
     assert!(get_xmpp_channel(
         state.db_pool.global_actor().clone(),
-        &crate::server::xmpp_state::CatalogTenant::Default,
+        &crate::server::xmpp_state::TenantKey::localhost(),
         "dormant"
     )
     .await

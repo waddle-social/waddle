@@ -4321,30 +4321,29 @@ fn refuse_unusable_scope(
     Ok(())
 }
 
-/// Whether the catalog row of the channel `channel_id` is a group
-/// direct-message room. A channel without a row is not one. Host-grant
-/// scopes are enrolled for the deployment's default tenant, so its catalog
-/// holds the row.
+/// Whether a catalog row of the channel `channel_id` is a group
+/// direct-message room. A channel without a row is not one. Enrolment names
+/// a room by its channel id alone, which every tenant's catalog may hold, so
+/// a group conversation of any tenant under that id refuses it.
 async fn channel_is_group_direct_message(
     tx: &mut Transaction<'_>,
     channel_id: &str,
 ) -> Result<bool, HostGrantError> {
     let mut rows = tx
         .query(
-            "SELECT channel_type FROM channels WHERE tenant_id = ? AND id = ?",
-            crate::db_params![
-                crate::server::xmpp_state::CatalogTenant::Default.key(),
-                channel_id
-            ],
+            "SELECT channel_type FROM channels WHERE id = ?",
+            crate::db_params![channel_id],
         )
         .await?;
-    let Some(row) = rows.next().await? else {
-        return Ok(false);
-    };
-    Ok(matches!(
-        waddle_xmpp::ChannelType::parse(&row.get::<String>(0)?),
-        Some(waddle_xmpp::ChannelType::GroupDm)
-    ))
+    while let Some(row) = rows.next().await? {
+        if matches!(
+            waddle_xmpp::ChannelType::parse(&row.get::<String>(0)?),
+            Some(waddle_xmpp::ChannelType::GroupDm)
+        ) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 /// One boolean a statement answers.

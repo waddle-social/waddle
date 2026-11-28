@@ -25,7 +25,7 @@ impl ExtensionHostAdapter {
         // MUC service the rooms are addressed at below.
         let rows = super::super::xmpp_state::list_xmpp_channels(
             self.state.deps.app_state.db_pool.global_actor().clone(),
-            &super::super::xmpp_state::CatalogTenant::Default,
+            &self.state.deps.app_state.default_tenant_key(),
             limit,
             offset,
         )

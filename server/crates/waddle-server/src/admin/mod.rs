@@ -46,7 +46,6 @@ use tracing::warn;
 use waddle_xmpp::pubsub::Affiliation;
 
 use crate::server::tenant_scope::TenantScope;
-use crate::server::xmpp_state::CatalogTenant;
 use crate::server::AppState;
 
 /// Refuse an admin command that would read or change a room an enrolled
@@ -152,7 +151,7 @@ pub(crate) async fn is_tenant_community_owner(
     scope: &TenantScope,
     jid: &BareJid,
 ) -> bool {
-    if scope.catalog == CatalogTenant::Default {
+    if scope.tenant.is_deployment_default() {
         return is_community_owner(state, jid).await;
     }
     if is_owner_in(&scope.owners, jid) {

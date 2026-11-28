@@ -5,8 +5,7 @@ use super::{
 };
 use crate::permissions::host_grant::{PrincipalEvidence, PrincipalWitness, RoomAffiliation};
 use crate::permissions::{
-    DeleteTuple, ListRelations, ListSubjects, PermissionError, Relation, SubjectType, Tuple,
-    WriteTuple,
+    ListRelations, ListSubjects, PermissionError, Relation, SubjectType, Tuple,
 };
 use crate::server::routes::websocket::ResolvedPrincipal;
 
@@ -556,14 +555,19 @@ async fn restore_space_parent_tuples_for_room(
     room_jid: &BareJid,
     channel_id: &str,
 ) -> Result<(), ()> {
-    let parents = state
-        .deps
-        .app_state
-        .permission_actor
-        .ask(ListSubjects {
-            object: Object::new(ObjectType::Channel, channel_id),
-            relation: Relation::new("parent"),
-        })
+    // The parent tuples are the room's tenant's, whose store holds them.
+    let Some(tenant) = state.deps.app_state.tenant_key_for_room(room_jid) else {
+        return Ok(());
+    };
+    let permission_actor = &state.deps.app_state.permission_actor;
+    let parents = tenant
+        .list_subjects(
+            permission_actor,
+            ListSubjects {
+                object: Object::new(ObjectType::Channel, channel_id),
+                relation: Relation::new("parent"),
+            },
+        )
         .await
         .map_err(|error| {
             warn!(
@@ -588,15 +592,7 @@ async fn restore_space_parent_tuples_for_room(
         Relation::new("parent"),
         Subject::userset(SubjectType::Space, &node, ""),
     );
-    match state
-        .deps
-        .app_state
-        .permission_actor
-        .ask(WriteTuple {
-            tuple: tuple.clone(),
-        })
-        .await
-    {
+    match tenant.write_tuple(permission_actor, tuple.clone()).await {
         Ok(()) => {}
         // Written by a concurrent repair or placement: not this call's to undo.
         Err(kameo::error::SendError::HandlerError(PermissionError::TupleAlreadyExists)) => {
@@ -614,13 +610,7 @@ async fn restore_space_parent_tuples_for_room(
         }
     }
     if !space_node_has_room_bookmark(state, room_jid, channel_id, &node, &item_id).await? {
-        match state
-            .deps
-            .app_state
-            .permission_actor
-            .ask(DeleteTuple { tuple })
-            .await
-        {
+        match tenant.delete_tuple(permission_actor, tuple).await {
             Ok(()) | Err(kameo::error::SendError::HandlerError(PermissionError::TupleNotFound)) => {
             }
             Err(error) => {
@@ -793,7 +783,7 @@ pub async fn get_managed_channel_for_room(
     let Some(channel_id) = waddle_xmpp::parse_managed_room_jid(room_jid) else {
         return Ok(None);
     };
-    let Some(catalog) = state.deps.app_state.catalog_tenant_for_room(room_jid) else {
+    let Some(catalog) = state.deps.app_state.tenant_key_for_room(room_jid) else {
         return Ok(None);
     };
     let actor = state.deps.app_state.db_pool.global_actor().clone();

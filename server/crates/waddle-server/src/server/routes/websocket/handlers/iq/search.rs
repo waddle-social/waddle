@@ -68,7 +68,7 @@ pub(super) async fn handle_channel_search_iq(
         .deps
         .app_state
         .tenant_resolver
-        .catalog_tenant_for_muc_domain(muc_domain)
+        .tenant_key_for_muc_domain(muc_domain)
     else {
         let empty = RsmResponse::new().with_count(0);
         return vec![iq_to_xml(build_search_response_with_rsm(iq, &[], &empty))];

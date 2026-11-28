@@ -37,7 +37,7 @@ use crate::server::tenancy_bootstrap::{
     extract_openfga_store_refs, hash_tenants_dir, load_tenant_manifests_with_digest,
     TenantManifestSpec,
 };
-use crate::server::xmpp_channels::CatalogTenant;
+use crate::server::tenant_scope::TenantKey;
 
 /// Default poll interval for `/etc/waddle/tenants` ConfigMap hot-reload.
 pub const TENANTS_DIR_RELOAD_INTERVAL: Duration = Duration::from_secs(5);
@@ -377,19 +377,42 @@ impl TenantHostResolver {
         tenants
     }
 
-    /// The active tenant whose accounts live at `domain`: the domain is the
-    /// tenant's XMPP account domain.
+    /// The active tenant whose accounts live at `domain`, its XMPP account
+    /// domain. A single-tenant deployment serves one tenant, the default.
     pub fn tenant_for_account_domain(&self, domain: &str) -> Option<ResolvedTenant> {
         self.find_active_tenant(|tenant| tenant.xmpp_domain.as_str() == domain)
     }
 
+    /// The active tenant `jid` is at: the tenant whose account domain, or one
+    /// of whose service domains (`muc.`, `spaces.`, `upload.`, `community.`,
+    /// `extensions.`, `push.`), is the address's domain. A single-tenant
+    /// deployment serves one tenant, the default.
+    pub fn tenant_for_jid(&self, jid: &BareJid) -> Option<ResolvedTenant> {
+        let domain = jid.domain().as_str();
+        self.find_active_tenant(|tenant| {
+            if tenant.xmpp_domain.as_str() == domain
+                || tenant.muc_domain.as_str() == domain
+                || tenant.spaces_jid.domain().as_str() == domain
+            {
+                return true;
+            }
+            let services = tenant.service_domains();
+            services.upload == domain
+                || services.community == domain
+                || services.extensions == domain
+                || services.push == domain
+        })
+    }
+
     /// The first active tenant `matches` accepts, the default tenant (as
-    /// [`Self::fallback`] describes it) tried first.
+    /// [`Self::fallback`] describes it) tried first. A single-tenant
+    /// deployment serves the default tenant only, whatever `matches` says:
+    /// every address it serves is the default tenant's.
     fn find_active_tenant(
         &self,
         matches: impl Fn(&ResolvedTenant) -> bool,
     ) -> Option<ResolvedTenant> {
-        if matches(&self.fallback) {
+        if !self.multi_tenant || matches(&self.fallback) {
             return Some(self.fallback.clone());
         }
         let table = self.snapshot().ok()?;
@@ -400,40 +423,23 @@ impl TenantHostResolver {
             .cloned()
     }
 
-    /// The channel catalog of `tenant_id`. The default tenant keeps the
-    /// default catalog whatever its tenant id is.
-    pub(crate) fn catalog_tenant(&self, tenant_id: &TenantId) -> CatalogTenant {
-        if *tenant_id == self.fallback.tenant_id {
-            CatalogTenant::Default
-        } else {
-            CatalogTenant::Tenant(tenant_id.clone())
-        }
+    /// The key of `tenant`, the state it owns is kept under.
+    pub(crate) fn tenant_key(&self, tenant: &ResolvedTenant) -> TenantKey {
+        TenantKey::new(tenant, tenant.tenant_id == self.fallback.tenant_id)
     }
 
-    /// The channel catalog holding the managed rooms of the MUC service
-    /// `muc_domain`, or `None` when no active tenant runs that service. A
-    /// single-tenant deployment has one catalog, the default tenant's, for
-    /// every room it serves.
-    pub(crate) fn catalog_tenant_for_muc_domain(&self, muc_domain: &str) -> Option<CatalogTenant> {
-        if !self.multi_tenant {
-            return Some(CatalogTenant::Default);
-        }
+    /// The tenant running the MUC service `muc_domain`, whose catalog holds
+    /// its managed rooms, or `None` when no active tenant runs it.
+    pub(crate) fn tenant_key_for_muc_domain(&self, muc_domain: &str) -> Option<TenantKey> {
         self.find_active_tenant(|tenant| tenant.muc_domain.as_str() == muc_domain)
-            .map(|tenant| self.catalog_tenant(&tenant.tenant_id))
+            .map(|tenant| self.tenant_key(&tenant))
     }
 
-    /// The channel catalog of the tenant whose Spaces service is
-    /// `spaces_jid`, or `None` when no active tenant runs it. A
-    /// single-tenant deployment has one catalog, the default tenant's.
-    pub(crate) fn catalog_tenant_for_spaces_service(
-        &self,
-        spaces_jid: &BareJid,
-    ) -> Option<CatalogTenant> {
-        if !self.multi_tenant {
-            return Some(CatalogTenant::Default);
-        }
+    /// The tenant running the Spaces service `spaces_jid`, or `None` when no
+    /// active tenant runs it.
+    pub(crate) fn tenant_key_for_spaces_service(&self, spaces_jid: &BareJid) -> Option<TenantKey> {
         self.find_active_tenant(|tenant| tenant.spaces_jid == *spaces_jid)
-            .map(|tenant| self.catalog_tenant(&tenant.tenant_id))
+            .map(|tenant| self.tenant_key(&tenant))
     }
 
     /// Check whether `origin` matches any currently active tenant host origin.

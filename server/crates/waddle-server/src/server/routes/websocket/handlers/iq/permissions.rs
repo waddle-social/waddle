@@ -8,7 +8,7 @@ use super::{
 };
 use crate::server::routes::websocket::cleanup::get_room_actor_result;
 use crate::server::routes::websocket::ResolvedPrincipal;
-use crate::server::xmpp_channels::CatalogTenant;
+use crate::server::tenant_scope::TenantKey;
 use std::collections::BTreeMap;
 
 pub(super) fn build_xmpp_error_response(
@@ -372,7 +372,7 @@ pub(super) async fn seed_spaces_node_owners(
 /// The tuple belongs to `catalog`'s tenant, whose channel and Space it names.
 pub(super) async fn write_channel_parent_tuple(
     state: &WebSocketState,
-    catalog: &CatalogTenant,
+    catalog: &TenantKey,
     channel_id: &str,
     space_node: &str,
 ) -> Result<(), String> {
@@ -383,7 +383,7 @@ pub(super) async fn write_channel_parent_tuple(
 
 pub(super) async fn write_channel_parent_tuple_if_absent(
     state: &WebSocketState,
-    catalog: &CatalogTenant,
+    catalog: &TenantKey,
     channel_id: &str,
     space_node: &str,
 ) -> Result<bool, String> {
@@ -408,7 +408,7 @@ pub(super) async fn write_channel_parent_tuple_if_absent(
 /// tenant.
 pub(super) async fn channel_parent_spaces(
     state: &WebSocketState,
-    catalog: &CatalogTenant,
+    catalog: &TenantKey,
     channel_id: &str,
 ) -> Result<Vec<String>, String> {
     catalog
@@ -432,7 +432,7 @@ pub(super) async fn channel_parent_spaces(
 
 pub(super) async fn delete_channel_parent_tuple(
     state: &WebSocketState,
-    catalog: &CatalogTenant,
+    catalog: &TenantKey,
     channel_id: &str,
     space_node: &str,
 ) -> Result<bool, String> {

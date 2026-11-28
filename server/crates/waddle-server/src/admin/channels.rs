@@ -69,7 +69,7 @@ use crate::permissions::{
 };
 use crate::server::routes::websocket::WebSocketState;
 use crate::server::tenant_scope::TenantScope;
-use crate::server::xmpp_state::CatalogTenant;
+use crate::server::xmpp_state::TenantKey;
 use crate::server::xmpp_state::{
     delete_xmpp_channel, get_xmpp_channel, list_xmpp_channels, set_xmpp_channel_federated,
     upsert_xmpp_channel, XmppChannelRecord, XmppChannelUpsert,
@@ -549,6 +549,31 @@ fn caller_scope(ctx: &CommandContext, state: &AppState) -> Result<TenantScope, A
         })
 }
 
+/// Refuse an account of another tenant of this server than `scope`'s as the
+/// target of a channel affiliation change. A channel affiliation is kept as a
+/// tuple whose subject is the account, which the authorization store of the
+/// account's own tenant holds: a change for an account of another tenant
+/// would rewrite that tenant's grants on its own channel of the same id.
+/// Accounts of other servers are not tenants of this one and stay
+/// admissible.
+fn affiliation_target_in_scope(
+    state: &AppState,
+    scope: &TenantScope,
+    target: &BareJid,
+) -> Result<(), AdminErr> {
+    match state
+        .tenant_resolver
+        .tenant_for_account_domain(target.domain().as_str())
+    {
+        Some(tenant) if state.tenant_resolver.tenant_key(&tenant) != scope.tenant => {
+            Err(bad_request(format!(
+                "{target} is an account of another community on this server"
+            )))
+        }
+        _ => Ok(()),
+    }
+}
+
 /// Refuse a room at another tenant's MUC service than `scope`'s as a room
 /// that does not exist: a tenant's commands neither reach nor reveal another
 /// tenant's rooms.
@@ -879,7 +904,9 @@ async fn handle_set_affiliation(
         Ok(args) => args,
         Err(error) => return *bad_request(error),
     };
-    if let Err(refused) = room_in_scope(&scope, &args.channel_jid) {
+    if let Err(refused) = room_in_scope(&scope, &args.channel_jid)
+        .and_then(|()| affiliation_target_in_scope(&state, &scope, &args.member_jid))
+    {
         return *refused;
     }
     match run_set_affiliation(
@@ -934,7 +961,9 @@ async fn handle_kick(
         Ok(args) => args,
         Err(error) => return *bad_request(error),
     };
-    if let Err(refused) = room_in_scope(&scope, &args.channel_jid) {
+    if let Err(refused) = room_in_scope(&scope, &args.channel_jid)
+        .and_then(|()| affiliation_target_in_scope(&state, &scope, &args.occupant_jid))
+    {
         return *refused;
     }
     match run_kick(
@@ -1256,7 +1285,7 @@ async fn run_list(
     loop {
         let channels = list_xmpp_channels(
             state.db_pool.global_actor().clone(),
-            &scope.catalog,
+            &scope.tenant,
             CATALOG_BATCH_SIZE,
             offset,
         )
@@ -1706,7 +1735,7 @@ async fn write_channel_parent_tuple_if_absent(
         Subject::userset(SubjectType::Space, space_node, ""),
     );
     match scope
-        .catalog
+        .tenant
         .write_tuple(&state.permission_actor, tuple)
         .await
     {
@@ -1732,7 +1761,7 @@ async fn delete_channel_parent_tuple(
         Subject::userset(SubjectType::Space, space_node, ""),
     );
     match scope
-        .catalog
+        .tenant
         .delete_tuple(&state.permission_actor, tuple)
         .await
     {
@@ -2056,7 +2085,7 @@ async fn upsert_channel_catalog(
     channel_type: ChannelType,
 ) -> Result<(), AdminErr> {
     let db_actor = state.db_pool.global_actor().clone();
-    let existing = get_xmpp_channel(db_actor.clone(), &scope.catalog, channel_id)
+    let existing = get_xmpp_channel(db_actor.clone(), &scope.tenant, channel_id)
         .await
         .map_err(|error| internal_err(format!("channel catalog lookup failed: {error}")))?;
     let record = XmppChannelUpsert {
@@ -2070,19 +2099,19 @@ async fn upsert_channel_catalog(
         members_only: config.members_only,
         public_room: config.public_room,
     };
-    upsert_xmpp_channel(db_actor.clone(), &scope.catalog, &record)
+    upsert_xmpp_channel(db_actor.clone(), &scope.tenant, &record)
         .await
         .map_err(|error| internal_err(format!("channel catalog upsert failed: {error}")))?;
     // The catalog upsert leaves the federated setting as stored; the row
     // follows the room's configuration here.
-    set_xmpp_channel_federated(db_actor, &scope.catalog, channel_id, config.federated)
+    set_xmpp_channel_federated(db_actor, &scope.tenant, channel_id, config.federated)
         .await
         .map_err(|error| internal_err(format!("channel catalog upsert failed: {error}")))
 }
 
 async fn upsert_group_dm_catalog(
     state: &AppState,
-    catalog: &CatalogTenant,
+    catalog: &TenantKey,
     group_dm_id: &str,
     config: &RoomConfig,
 ) -> Result<(), AdminErr> {
@@ -2119,9 +2148,9 @@ pub(super) async fn restore_channel_catalog_record(
         members_only: record.members_only,
         public_room: record.public_room,
     };
-    let restored = match upsert_xmpp_channel(db_actor.clone(), &scope.catalog, &upsert).await {
+    let restored = match upsert_xmpp_channel(db_actor.clone(), &scope.tenant, &upsert).await {
         Ok(()) => {
-            set_xmpp_channel_federated(db_actor, &scope.catalog, &record.id, record.federated).await
+            set_xmpp_channel_federated(db_actor, &scope.tenant, &record.id, record.federated).await
         }
         Err(error) => Err(error),
     };
@@ -2144,7 +2173,7 @@ async fn restore_channel_catalog_snapshot(
         restore_channel_catalog_record(state, scope, record).await;
     } else if let Err(error) = delete_xmpp_channel(
         state.db_pool.global_actor().clone(),
-        &scope.catalog,
+        &scope.tenant,
         channel_id,
     )
     .await
@@ -2194,7 +2223,7 @@ async fn rollback_channel_bookmark_item(
     };
     let catalog_snapshot = match get_xmpp_channel(
         state.db_pool.global_actor().clone(),
-        &scope.catalog,
+        &scope.tenant,
         channel_id,
     )
     .await
@@ -2304,7 +2333,7 @@ async fn run_create(
             Err(error) => {
                 let _ = delete_xmpp_channel(
                     state.db_pool.global_actor().clone(),
-                    &scope.catalog,
+                    &scope.tenant,
                     &localpart,
                 )
                 .await;
@@ -2351,7 +2380,7 @@ async fn run_create(
                     Ok(_) => {
                         let _ = delete_xmpp_channel(
                             state.db_pool.global_actor().clone(),
-                            &scope.catalog,
+                            &scope.tenant,
                             &localpart,
                         )
                         .await;
@@ -2447,7 +2476,7 @@ async fn run_group_dm_create(
             "room_registry ask CreateRoomWithInitialAffiliations",
         ))?;
 
-    if let Err(error) = upsert_group_dm_catalog(state, &scope.catalog, &localpart, &config).await {
+    if let Err(error) = upsert_group_dm_catalog(state, &scope.tenant, &localpart, &config).await {
         destroy_room_for_rollback(state, &room_jid, "group-DM catalog creation failed").await?;
         return Err(error);
     }
@@ -2491,13 +2520,11 @@ async fn run_group_dm_leave(
             "room_jid must be a managed group-DM room JID".to_string(),
         ))))
     })?;
-    let catalog = state
-        .catalog_tenant_for_room(&args.room_jid)
-        .ok_or_else(|| {
-            Box::new(CommandResult::Error(XmppError::item_not_found(Some(
-                format!("no group DM '{}'", args.room_jid),
-            ))))
-        })?;
+    let catalog = state.tenant_key_for_room(&args.room_jid).ok_or_else(|| {
+        Box::new(CommandResult::Error(XmppError::item_not_found(Some(
+            format!("no group DM '{}'", args.room_jid),
+        ))))
+    })?;
     let record = get_xmpp_channel(state.db_pool.global_actor().clone(), &catalog, &channel_id)
         .await
         .map_err(|error| internal_err(format!("failed to load group-DM channel: {error}")))?
@@ -2756,13 +2783,11 @@ async fn run_group_dm_rename(
             args.room_jid
         ))
     })?;
-    let catalog = state
-        .catalog_tenant_for_room(&args.room_jid)
-        .ok_or_else(|| {
-            Box::new(CommandResult::Error(XmppError::item_not_found(Some(
-                format!("no group DM '{}'", args.room_jid),
-            ))))
-        })?;
+    let catalog = state.tenant_key_for_room(&args.room_jid).ok_or_else(|| {
+        Box::new(CommandResult::Error(XmppError::item_not_found(Some(
+            format!("no group DM '{}'", args.room_jid),
+        ))))
+    })?;
     let record = get_xmpp_channel(state.db_pool.global_actor().clone(), &catalog, &channel_id)
         .await
         .map_err(|error| internal_err(format!("channel lookup failed: {error}")))?
@@ -3247,7 +3272,7 @@ async fn repair_group_dm_rename_side_effects_after_conflict(
             .map(|snapshot| snapshot.room.config)
             .unwrap_or_else(|_| previous_config.clone())
     };
-    if let Some(catalog) = state.catalog_tenant_for_room(room_jid) {
+    if let Some(catalog) = state.tenant_key_for_room(room_jid) {
         let _ = upsert_group_dm_catalog(state, &catalog, channel_id, &target_config).await;
     }
     restore_group_dm_bookmarks(
@@ -4204,7 +4229,7 @@ async fn rollback_group_dm_create(
     }
     let _ = delete_xmpp_channel(
         state.db_pool.global_actor().clone(),
-        &scope.catalog,
+        &scope.tenant,
         group_dm_id,
     )
     .await;
@@ -4507,7 +4532,7 @@ async fn run_update(
         .ok_or_else(|| bad_request("channel_jid must be a managed MUC room JID"))?;
     let catalog_snapshot = get_xmpp_channel(
         state.db_pool.global_actor().clone(),
-        &scope.catalog,
+        &scope.tenant,
         &channel_id,
     )
     .await
@@ -4879,7 +4904,7 @@ async fn run_delete(
         Some(channel_id) => Some(
             get_xmpp_channel(
                 state.db_pool.global_actor().clone(),
-                &scope.catalog,
+                &scope.tenant,
                 channel_id,
             )
             .await
@@ -5071,7 +5096,7 @@ async fn run_delete(
     if let Some(channel_id) = channel_id.as_deref() {
         if let Err(error) = delete_xmpp_channel(
             state.db_pool.global_actor().clone(),
-            &scope.catalog,
+            &scope.tenant,
             channel_id,
         )
         .await
@@ -7242,7 +7267,7 @@ mod group_dm_durable_reconciliation_tests {
             })
             .await
             .expect("create room");
-        upsert_group_dm_catalog(state, &CatalogTenant::Default, &channel_id, &config)
+        upsert_group_dm_catalog(state, &state.default_tenant_key(), &channel_id, &config)
             .await
             .unwrap_or_else(|_| panic!("catalog row"));
         for member in members {
@@ -7429,7 +7454,7 @@ mod group_dm_durable_reconciliation_tests {
         assert!(
             get_xmpp_channel(
                 state.db_pool.global_actor().clone(),
-                &crate::server::xmpp_state::CatalogTenant::Default,
+                &crate::server::xmpp_state::TenantKey::localhost(),
                 &channel_id
             )
             .await
@@ -8076,7 +8101,7 @@ mod group_dm_durable_reconciliation_tests {
         assert!(
             get_xmpp_channel(
                 state.db_pool.global_actor().clone(),
-                &crate::server::xmpp_state::CatalogTenant::Default,
+                &crate::server::xmpp_state::TenantKey::localhost(),
                 &channel_id
             )
             .await

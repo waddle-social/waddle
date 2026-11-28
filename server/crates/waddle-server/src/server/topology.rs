@@ -15,14 +15,16 @@ use crate::permissions::{
 use crate::server::bootstrap_membership::{reconcile_tenant_accounts, BootstrapMembershipConfig};
 use crate::server::routes::websocket::XmppServiceDomains;
 use crate::server::tenant_routing::ResolvedTenant;
+use crate::server::tenant_scope::TenantKey;
 use crate::server::tenant_scope::TenantScope;
-use crate::server::xmpp_channels::{get_xmpp_channel, list_xmpp_channels, CatalogTenant};
+use crate::server::xmpp_channels::{get_xmpp_channel, list_xmpp_channels};
 use crate::server::AppState;
 use anyhow::Result;
 use jid::BareJid;
 use kameo::actor::ActorRef;
-use std::collections::HashSet;
+use std::collections::HashMap;
 use std::sync::Arc;
+use std::time::Duration;
 use tokio_util::sync::CancellationToken;
 use tracing::{info, warn};
 use waddle_broker_core::identity::TenantId;
@@ -175,7 +177,7 @@ async fn seed_initial_xmpp_topology(
     seed_policy: crate::spaces_pubsub_seed::OwnerSeedPolicy<'_>,
 ) -> Result<()> {
     let services = &topology.services;
-    let catalog = &topology.scope.catalog;
+    let catalog = &topology.scope.tenant;
     let now = chrono::Utc::now().to_rfc3339();
     // Rooms and Space nodes of enrolled host-grant scopes belong to their
     // canonical authority: the bootstrap neither rewrites their catalog
@@ -215,7 +217,7 @@ async fn seed_initial_xmpp_topology(
                 "#
                 .to_string(),
                 params: vec![
-                    catalog.key().into(),
+                    catalog.as_str().into(),
                     channel.id.into(),
                     channel.name.into(),
                     channel.description.into(),
@@ -434,7 +436,7 @@ async fn seed_initial_xmpp_topology(
 /// tenant's authorization store.
 async fn write_channel_parent_tuple(
     state: &Arc<AppState>,
-    catalog: &CatalogTenant,
+    catalog: &TenantKey,
     channel_id: &str,
     space_node: &str,
 ) -> Result<()> {
@@ -477,16 +479,25 @@ pub(crate) async fn provision_tenant(
     Ok(())
 }
 
-/// Provision every active tenant other than the default that is not in
-/// `provisioned`, and record each that succeeds there. A tenant that is no
-/// longer active leaves `provisioned`, so it is provisioned again should a
-/// reload bring it back. A failure is logged and retried the next time the
-/// tenant routing table changes.
+/// How long a tenant whose provisioning failed waits before it is tried
+/// again, when no tenants-directory reload comes first.
+const TENANT_PROVISIONING_RETRY: Duration = Duration::from_secs(30);
+
+/// The tenants other than the default that have been provisioned, each with
+/// the manifest `owners` it was provisioned for.
+pub(crate) type ProvisionedTenants = HashMap<TenantId, Vec<String>>;
+
+/// Provision every active tenant other than the default that `provisioned`
+/// does not record with its current manifest `owners`, and record each that
+/// succeeds. A tenant whose owners changed is provisioned again, which seeds
+/// its new owners. A tenant that is no longer active leaves `provisioned`,
+/// so it is provisioned again should a reload bring it back. A failure is
+/// logged and left for the next pass.
 pub(crate) async fn provision_new_tenants(
     state: &Arc<AppState>,
     pubsub_storage: &Arc<dyn PubSubStorage>,
     room_registry: &ActorRef<RoomRegistryActor>,
-    provisioned: &mut HashSet<TenantId>,
+    provisioned: &mut ProvisionedTenants,
 ) {
     let default_tenant = state.tenant_resolver.fallback().tenant_id;
     let active: Vec<ResolvedTenant> = state
@@ -495,26 +506,28 @@ pub(crate) async fn provision_new_tenants(
         .into_iter()
         .filter(|tenant| tenant.tenant_id != default_tenant)
         .collect();
-    provisioned.retain(|tenant_id| active.iter().any(|tenant| &tenant.tenant_id == tenant_id));
+    provisioned.retain(|tenant_id, _| active.iter().any(|tenant| &tenant.tenant_id == tenant_id));
     for tenant in active {
-        if provisioned.contains(&tenant.tenant_id) {
+        if provisioned.get(&tenant.tenant_id) == Some(&tenant.owners) {
             continue;
         }
         match provision_tenant(state, Arc::clone(pubsub_storage), room_registry, &tenant).await {
             Ok(()) => {
-                provisioned.insert(tenant.tenant_id);
+                provisioned.insert(tenant.tenant_id, tenant.owners);
             }
             Err(error) => warn!(
                 tenant_id = %tenant.tenant_id,
                 error = %error,
-                "Failed to provision tenant XMPP topology; retrying when the tenant routing table next changes"
+                "Failed to provision tenant XMPP topology; it is retried"
             ),
         }
     }
 }
 
 /// Provision the active tenants other than the default now, then each one a
-/// tenants-directory reload activates, until `stop` is cancelled.
+/// tenants-directory reload activates or changes the owners of, until
+/// `stop` is cancelled. A tenant whose provisioning failed is retried every
+/// [`TENANT_PROVISIONING_RETRY`].
 pub(crate) async fn start_tenant_provisioning(
     state: Arc<AppState>,
     pubsub_storage: Arc<dyn PubSubStorage>,
@@ -525,12 +538,16 @@ pub(crate) async fn start_tenant_provisioning(
     // seen afterwards.
     let mut updates = state.tenant_resolver.subscribe_table_updates();
     updates.mark_unchanged();
-    let mut provisioned = HashSet::new();
+    let mut provisioned = ProvisionedTenants::new();
     provision_new_tenants(&state, &pubsub_storage, &room_registry, &mut provisioned).await;
     if !state.tenant_resolver.is_multi_tenant() {
         return;
     }
     tokio::spawn(async move {
+        let mut retry = tokio::time::interval(TENANT_PROVISIONING_RETRY);
+        retry.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        // The first tick is immediate; the first pass already ran.
+        retry.tick().await;
         loop {
             tokio::select! {
                 () = stop.cancelled() => break,
@@ -538,10 +555,10 @@ pub(crate) async fn start_tenant_provisioning(
                     if changed.is_err() {
                         break;
                     }
-                    provision_new_tenants(&state, &pubsub_storage, &room_registry, &mut provisioned)
-                        .await;
                 }
+                _ = retry.tick() => {}
             }
+            provision_new_tenants(&state, &pubsub_storage, &room_registry, &mut provisioned).await;
         }
     });
 }

@@ -29,7 +29,7 @@ async fn catalog_channel(
 ) -> BareJid {
     upsert_xmpp_channel(
         state.db_pool.global_actor().clone(),
-        &crate::server::xmpp_state::CatalogTenant::Default,
+        &crate::server::xmpp_state::TenantKey::localhost(),
         &XmppChannelUpsert {
             id: id.to_owned(),
             name: name.to_owned(),

@@ -12,9 +12,10 @@ use waddle_xmpp::{Session as XmppSession, XmppError};
 #[cfg(test)]
 pub use super::xmpp_app_state::XmppAppState;
 
+pub(crate) use super::tenant_scope::TenantKey;
 pub(crate) use super::xmpp_channels::{
     delete_xmpp_channel, get_xmpp_channel, list_xmpp_channels, set_xmpp_channel_federated,
-    upsert_xmpp_channel, CatalogTenant, XmppChannelRecord, XmppChannelUpsert,
+    upsert_xmpp_channel, XmppChannelRecord, XmppChannelUpsert,
 };
 
 #[cfg(test)]
@@ -427,7 +428,8 @@ impl waddle_xmpp::AppState for XmppAppState {
 
     /// List all channels in the canonical space.
     async fn list_space_channels(&self) -> Result<Vec<waddle_xmpp::ChannelInfo>, XmppError> {
-        super::xmpp_space_state::list_space_channels(self.space_db_actor.as_ref()).await
+        super::xmpp_space_state::list_space_channels(self.space_db_actor.as_ref(), &self.domain)
+            .await
     }
 
     /// Look up a channel-backed room by channel ID.
@@ -435,8 +437,12 @@ impl waddle_xmpp::AppState for XmppAppState {
         &self,
         channel_id: &str,
     ) -> Result<Option<waddle_xmpp::ChannelRoomInfo>, XmppError> {
-        super::xmpp_space_state::get_channel_room_info(self.space_db_actor.as_ref(), channel_id)
-            .await
+        super::xmpp_space_state::get_channel_room_info(
+            self.space_db_actor.as_ref(),
+            &self.domain,
+            channel_id,
+        )
+        .await
     }
 
     // =========================================================================

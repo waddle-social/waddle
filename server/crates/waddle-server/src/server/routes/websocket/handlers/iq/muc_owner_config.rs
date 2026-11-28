@@ -77,7 +77,7 @@ pub(super) async fn managed_channel_type_for_room(
     let Some(channel_id) = waddle_xmpp::parse_managed_room_jid(room_jid) else {
         return Ok(None);
     };
-    let Some(catalog) = state.deps.app_state.catalog_tenant_for_room(room_jid) else {
+    let Some(catalog) = state.deps.app_state.tenant_key_for_room(room_jid) else {
         return Ok(None);
     };
     let actor = state.deps.app_state.db_pool.global_actor().clone();
@@ -771,7 +771,7 @@ async fn apply_muc_owner_config_form(
 
     // A managed room's catalog row is in its tenant's catalog; a room at a
     // MUC service no active tenant runs has none.
-    let catalog = state.deps.app_state.catalog_tenant_for_room(room_jid);
+    let catalog = state.deps.app_state.tenant_key_for_room(room_jid);
     let channel_id = waddle_xmpp::parse_managed_room_jid(room_jid).filter(|_| catalog.is_some());
     let existing_channel_type = managed_channel_type_for_room(state, room_jid).await?;
     if let Some(channel_type) = existing_channel_type {
@@ -1094,7 +1094,7 @@ async fn apply_muc_owner_config_form(
             "#
             .to_string(),
             params: vec![
-                catalog.key().into(),
+                catalog.as_str().into(),
                 channel_id.clone().into(),
                 config.name.clone().into(),
                 config.description.clone().into(),

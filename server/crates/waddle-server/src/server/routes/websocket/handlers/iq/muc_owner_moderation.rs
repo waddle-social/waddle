@@ -254,7 +254,7 @@ async fn wipe_destroyed_room_durable_state(
     }
     if let (Some(channel_id), Some(catalog)) = (
         waddle_xmpp::parse_managed_room_jid(room_jid),
-        state.deps.app_state.catalog_tenant_for_room(room_jid),
+        state.deps.app_state.tenant_key_for_room(room_jid),
     ) {
         let channel = match crate::server::xmpp_state::get_xmpp_channel(
             db_actor.clone(),

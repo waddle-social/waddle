@@ -2,7 +2,6 @@
 //! bookmarks and owners, at startup and when a tenants-directory reload
 //! activates it.
 
-use std::collections::HashSet;
 use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
@@ -16,17 +15,27 @@ use waddle_xmpp::pubsub::Affiliation;
 
 use super::{
     bootstrap_fresh_xmpp_topology, provision_new_tenants, start_tenant_provisioning, AppState,
-    XmppServiceDomains,
+    ProvisionedTenants, XmppServiceDomains,
 };
 use crate::db::{DatabaseConfig, DatabasePool, MigrationRunner, PoolConfig};
 use crate::server::tenancy_bootstrap::{load_tenant_manifests_with_digest, TenantManifestSpec};
 use crate::server::tenant_routing::{reconcile_tenants_dir_once, TenantHostResolver};
-use crate::server::xmpp_channels::{get_xmpp_channel, list_xmpp_channels, CatalogTenant};
+use crate::server::tenant_scope::TenantKey;
+use crate::server::xmpp_channels::{get_xmpp_channel, list_xmpp_channels};
 
 const SEEDED: [&str; 3] = ["chat", "announcements", "github-actions"];
 
 fn tenant(id: &str) -> TenantId {
     TenantId::parse(id).expect("tenant id")
+}
+
+/// The key of the active tenant whose accounts live at `domain`.
+fn key(state: &AppState, domain: &str) -> TenantKey {
+    let tenant = state
+        .tenant_resolver
+        .tenant_for_account_domain(domain)
+        .expect("active tenant");
+    state.tenant_resolver.tenant_key(&tenant)
 }
 
 fn jid(raw: &str) -> BareJid {
@@ -63,7 +72,7 @@ pub(crate) async fn multi_tenant_state(
 }
 
 /// Seed the default tenant as startup does, then every other tenant.
-pub(crate) async fn seed_every_tenant(state: &Arc<AppState>) -> HashSet<TenantId> {
+pub(crate) async fn seed_every_tenant(state: &Arc<AppState>) -> ProvisionedTenants {
     let services = XmppServiceDomains::new(
         "localhost",
         state.muc_domain.as_str(),
@@ -79,7 +88,7 @@ pub(crate) async fn seed_every_tenant(state: &Arc<AppState>) -> HashSet<TenantId
     )
     .await
     .expect("default tenant topology");
-    let mut provisioned = HashSet::new();
+    let mut provisioned = ProvisionedTenants::new();
     provision_new_tenants(
         state,
         &state.pubsub_storage,
@@ -90,7 +99,7 @@ pub(crate) async fn seed_every_tenant(state: &Arc<AppState>) -> HashSet<TenantId
     provisioned
 }
 
-async fn catalog_ids(state: &AppState, catalog: &CatalogTenant) -> Vec<String> {
+async fn catalog_ids(state: &AppState, catalog: &TenantKey) -> Vec<String> {
     list_xmpp_channels(state.db_pool.global_actor().clone(), catalog, 100, 0)
         .await
         .expect("catalog")
@@ -118,10 +127,18 @@ async fn each_tenant_is_seeded_with_its_own_rooms_bookmarks_and_owners() {
     )
     .await;
     let provisioned = seed_every_tenant(&state).await;
-    assert_eq!(provisioned, HashSet::from([tenant("rawkode.chat")]));
+    assert_eq!(
+        provisioned,
+        ProvisionedTenants::from([(tenant("rawkode.chat"), vec!["rawkode".to_string()])])
+    );
 
-    let other = CatalogTenant::Tenant(tenant("rawkode.chat"));
-    assert_eq!(catalog_ids(&state, &CatalogTenant::Default).await, SEEDED);
+    let other = key(&state, "rawkode.chat");
+    assert_eq!(other.as_str(), "rawkode.chat");
+    assert_eq!(other.tenant_id(), &tenant("rawkode.chat"));
+    assert_eq!(
+        catalog_ids(&state, &state.default_tenant_key()).await,
+        SEEDED
+    );
     assert_eq!(catalog_ids(&state, &other).await, SEEDED);
 
     // Each tenant's rooms are at its own MUC service.
@@ -181,7 +198,10 @@ async fn each_tenant_is_seeded_with_its_own_rooms_bookmarks_and_owners() {
     // Seeding again changes nothing.
     let again = seed_every_tenant(&state).await;
     assert_eq!(again, provisioned);
-    assert_eq!(catalog_ids(&state, &CatalogTenant::Default).await, SEEDED);
+    assert_eq!(
+        catalog_ids(&state, &state.default_tenant_key()).await,
+        SEEDED
+    );
     assert_eq!(catalog_ids(&state, &other).await, SEEDED);
     assert_eq!(
         general_bookmarks(&state, &tenant_spaces).await.len(),
@@ -201,7 +221,10 @@ async fn a_single_tenant_deployment_seeds_only_the_default_tenant() {
     let state = Arc::new(AppState::new(Arc::new(db_pool)));
     let provisioned = seed_every_tenant(&state).await;
     assert!(provisioned.is_empty());
-    assert_eq!(catalog_ids(&state, &CatalogTenant::Default).await, SEEDED);
+    assert_eq!(
+        catalog_ids(&state, &state.default_tenant_key()).await,
+        SEEDED
+    );
 }
 
 async fn write_manifest(dir: &Path, tenant_id: &str, owners: &[&str]) {
@@ -230,10 +253,12 @@ async fn a_tenant_added_by_a_tenants_directory_reload_is_provisioned() {
         stop.clone(),
     )
     .await;
-    let example = CatalogTenant::Tenant(tenant("example.waddle.social"));
+    let example = key(&state, "example.waddle.social");
     assert_eq!(catalog_ids(&state, &example).await, SEEDED);
-    let added = CatalogTenant::Tenant(tenant("rawkode.chat"));
-    assert!(catalog_ids(&state, &added).await.is_empty());
+    assert!(state
+        .tenant_resolver
+        .tenant_for_account_domain("rawkode.chat")
+        .is_none());
 
     write_manifest(dir.path(), "rawkode.chat", &["rawkode"]).await;
     let mut last_digest = Some(digest);
@@ -246,6 +271,7 @@ async fn a_tenant_added_by_a_tenants_directory_reload_is_provisioned() {
     )
     .await
     .expect("reload");
+    let added = key(&state, "rawkode.chat");
 
     let seeded = tokio::time::timeout(Duration::from_secs(10), async {
         loop {

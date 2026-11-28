@@ -4,11 +4,11 @@ use waddle_xmpp::{ChannelInfo, ChannelRoomInfo, SpaceAccessModel, SpaceDetails, 
 
 use crate::db::actor::{DbActor, DbQuery, DbQueryOne};
 use crate::db::{row_value, Value, ValueExt};
-use crate::server::xmpp_channels::CatalogTenant;
 
-/// The channels of the deployment's default tenant, the canonical space.
+/// The channels of the tenant whose XMPP domain is `tenant_domain`.
 pub(crate) async fn list_space_channels(
     space_db_actor: Option<&ActorRef<DbActor>>,
+    tenant_domain: &str,
 ) -> Result<Vec<ChannelInfo>, XmppError> {
     debug!("Listing space channels for auto-join");
 
@@ -33,7 +33,7 @@ pub(crate) async fn list_space_channels(
                     "#
                 .to_string(),
                 params: vec![
-                    Value::from(CatalogTenant::Default.key()),
+                    Value::from(tenant_domain),
                     Value::from(PAGE_SIZE as i64),
                     Value::from(offset as i64),
                 ],
@@ -72,9 +72,11 @@ pub(crate) async fn list_space_channels(
     Ok(result)
 }
 
-/// The channel-backed room `channel_id` of the deployment's default tenant.
+/// The channel-backed room `channel_id` of the tenant whose XMPP domain is
+/// `tenant_domain`.
 pub(crate) async fn get_channel_room_info(
     space_db_actor: Option<&ActorRef<DbActor>>,
+    tenant_domain: &str,
     channel_id: &str,
 ) -> Result<Option<ChannelRoomInfo>, XmppError> {
     debug!(
@@ -96,7 +98,7 @@ pub(crate) async fn get_channel_room_info(
                 "#
             .to_string(),
             params: vec![
-                Value::from(CatalogTenant::Default.key()),
+                Value::from(tenant_domain),
                 Value::from(channel_id.to_string()),
             ],
         })

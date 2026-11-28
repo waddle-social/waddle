@@ -2,11 +2,12 @@
 //! tenant's rooms are neither listed nor reachable by address.
 
 use super::{
-    handle_affiliations, handle_create, handle_delete, handle_list, handle_occupants, AppState,
-    Arc, BareJid, CommandContext, CommandResult, ListRooms,
+    affiliation_target_in_scope, handle_affiliations, handle_create, handle_delete, handle_list,
+    handle_occupants, AppState, Arc, BareJid, CommandContext, CommandResult, ListRooms,
 };
+use crate::server::tenant_scope::TenantKey;
 use crate::server::topology::tenant_tests::{multi_tenant_state, seed_every_tenant};
-use crate::server::xmpp_state::{get_xmpp_channel, CatalogTenant};
+use crate::server::xmpp_state::get_xmpp_channel;
 use waddle_broker_core::identity::TenantId;
 use waddle_xmpp::xep::xep0004::{DataForm, Field, FieldType, FormType};
 use waddle_xmpp::xep::xep0050::Command;
@@ -19,8 +20,17 @@ fn jid(raw: &str) -> BareJid {
     raw.parse().expect("JID")
 }
 
-fn tenant_catalog() -> CatalogTenant {
-    CatalogTenant::Tenant(TenantId::parse("rawkode.chat").expect("tenant id"))
+fn tenant_catalog(state: &AppState) -> TenantKey {
+    let tenant = state
+        .tenant_resolver
+        .tenant_for_account_domain("rawkode.chat")
+        .expect("active tenant");
+    let key = state.tenant_resolver.tenant_key(&tenant);
+    assert_eq!(
+        key.tenant_id(),
+        &TenantId::parse("rawkode.chat").expect("tenant id")
+    );
+    key
 }
 
 async fn two_tenants() -> Arc<AppState> {
@@ -166,8 +176,8 @@ async fn an_owner_cannot_reach_another_tenants_rooms() {
     );
     let actor = state.db_pool.global_actor().clone();
     for (catalog, room) in [
-        (CatalogTenant::Default, "chat@muc.localhost"),
-        (tenant_catalog(), "chat@muc.rawkode.chat"),
+        (state.default_tenant_key(), "chat@muc.localhost"),
+        (tenant_catalog(&state), "chat@muc.rawkode.chat"),
     ] {
         assert!(
             get_xmpp_channel(actor.clone(), &catalog, "chat")
@@ -209,13 +219,13 @@ async fn an_owner_creates_and_deletes_rooms_in_its_own_tenant() {
     let channel_id = room.node().expect("room localpart").to_string();
     let actor = state.db_pool.global_actor().clone();
     assert!(
-        get_xmpp_channel(actor.clone(), &tenant_catalog(), &channel_id)
+        get_xmpp_channel(actor.clone(), &tenant_catalog(&state), &channel_id)
             .await
             .expect("catalog")
             .is_some()
     );
     assert!(
-        get_xmpp_channel(actor.clone(), &CatalogTenant::Default, &channel_id)
+        get_xmpp_channel(actor.clone(), &state.default_tenant_key(), &channel_id)
             .await
             .expect("catalog")
             .is_none()
@@ -234,8 +244,34 @@ async fn an_owner_creates_and_deletes_rooms_in_its_own_tenant() {
         matches!(deleted, CommandResult::Completed { .. }),
         "channels:delete completes"
     );
-    assert!(get_xmpp_channel(actor, &tenant_catalog(), &channel_id)
-        .await
-        .expect("catalog")
-        .is_none());
+    assert!(
+        get_xmpp_channel(actor, &tenant_catalog(&state), &channel_id)
+            .await
+            .expect("catalog")
+            .is_none()
+    );
+}
+
+#[tokio::test]
+async fn an_owner_cannot_change_another_tenants_accounts_affiliations() {
+    let state = two_tenants().await;
+    let tenant_owner_scope = state
+        .tenant_scope_for_account(&jid(TENANT_OWNER))
+        .expect("tenant scope");
+    // Its own accounts, and accounts of other servers, may be affiliated.
+    assert!(
+        affiliation_target_in_scope(&state, &tenant_owner_scope, &jid("alice@rawkode.chat"))
+            .is_ok()
+    );
+    assert!(affiliation_target_in_scope(
+        &state,
+        &tenant_owner_scope,
+        &jid("romeo@montague.example")
+    )
+    .is_ok());
+    // An account of the default tenant may not: its channel grants live in
+    // the default tenant's store.
+    assert!(affiliation_target_in_scope(&state, &tenant_owner_scope, &jid(DEFAULT_OWNER)).is_err());
+    let default_scope = state.default_tenant_scope();
+    assert!(affiliation_target_in_scope(&state, &default_scope, &jid(TENANT_OWNER)).is_err());
 }

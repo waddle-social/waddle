@@ -1,8 +1,9 @@
 //! Version 2 (`sql/v2/`): the channel catalog is tenant-scoped.
 //!
-//! `channels` is keyed by `(tenant_id, id)`. Rows written before this version
-//! take the empty tenant id, which names the deployment's default tenant
-//! (`crate::server::xmpp_channels::CatalogTenant` maps a tenant to its key).
+//! `channels` is keyed by `(tenant_id, id)`, `tenant_id` being the tenant's
+//! XMPP domain (`crate::server::tenant_scope::TenantKey`). Rows written before
+//! this version take `'default'`, which startup assigns to the deployment's
+//! default tenant (`crate::server::xmpp_channels::adopt_unassigned_channels`).
 
 use super::Migration;
 

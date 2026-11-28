@@ -50,7 +50,7 @@ use crate::permissions::{
     DeleteTuple, ListSubjects, Object, ObjectType, PermissionError, Relation, Subject, SubjectType,
     Tuple, WriteTuple,
 };
-use crate::server::xmpp_state::{delete_xmpp_channel, get_xmpp_channel, CatalogTenant};
+use crate::server::xmpp_state::{delete_xmpp_channel, get_xmpp_channel};
 use crate::server::AppState;
 use crate::space_identity::{
     canonical_space_projection, space_jid_for_node, SpaceNode, SpaceProjectionError,
@@ -319,7 +319,7 @@ async fn caller_or_forbidden(ctx: &CommandContext, state: &AppState) -> Result<B
     // refused rather than handed the default tenant's Spaces.
     let default_tenant_account = state
         .tenant_scope_for_account(&bare)
-        .is_some_and(|scope| scope.catalog == CatalogTenant::Default);
+        .is_some_and(|scope| scope.tenant.is_deployment_default());
     if !default_tenant_account || !is_community_owner(state, &bare).await {
         return Err(Box::new(CommandResult::Error(XmppError::forbidden(Some(
             "Admin commands require the community owner role".to_string(),
@@ -909,7 +909,7 @@ async fn rollback_channel_bookmark_item(
 ) -> Option<PubSubItem> {
     let catalog_snapshot = match get_xmpp_channel(
         state.db_pool.global_actor().clone(),
-        &CatalogTenant::Default,
+        &state.default_tenant_key(),
         channel_id,
     )
     .await
@@ -1465,8 +1465,13 @@ async fn cascade_delete(
         .list_channels_in_space_node(&node_name)
         .await
         .map_err(|e| internal_err(format!("channel-space link storage: {e}")))?;
+    // Links are keyed by room and listed by node name, which every tenant's
+    // Spaces may use; only this Spaces service's tenant's rooms are its.
+    let space_tenant = state.tenant_key_for_spaces_service(service.spaces_jid);
     for jid in linked {
-        targets.insert(jid);
+        if space_tenant.is_some() && state.tenant_key_for_room(&jid) == space_tenant {
+            targets.insert(jid);
+        }
     }
 
     let items = service
@@ -1774,7 +1779,7 @@ async fn destroy_space_channel(
     let catalog_snapshot = match channel_id.as_deref() {
         Some(channel_id) => get_xmpp_channel(
             state.db_pool.global_actor().clone(),
-            &CatalogTenant::Default,
+            &state.default_tenant_key(),
             channel_id,
         )
         .await
@@ -1784,7 +1789,7 @@ async fn destroy_space_channel(
     if let Some(channel_id) = channel_id.as_deref() {
         delete_xmpp_channel(
             state.db_pool.global_actor().clone(),
-            &CatalogTenant::Default,
+            &state.default_tenant_key(),
             channel_id,
         )
         .await

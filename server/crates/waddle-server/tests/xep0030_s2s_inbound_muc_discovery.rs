@@ -151,16 +151,25 @@ async fn catalogued_rows(
         .db_pool
         .global_actor()
         .ask(waddle_server::db::actor::DbExecute {
-            sql: "INSERT INTO channels (id, name, description, channel_type, position, \
+            sql: "INSERT INTO channels (tenant_id, id, name, description, channel_type, position, \
                   is_default, pin_permission, members_only, public_room, federated, \
                   created_at, updated_at) \
                   WITH RECURSIVE n(i) AS (SELECT 0 UNION ALL SELECT i + 1 FROM n WHERE i + 1 < ?) \
-                  SELECT ? || '-' || printf('%05d', i), ? || '-' || printf('%05d', i), NULL, ?, \
+                  SELECT ?, ? || '-' || printf('%05d', i), ? || '-' || printf('%05d', i), NULL, ?, \
                   0, ?, 'anyone', ?, ?, ?, '2000-01-01T00:00:00+00:00', \
                   '2000-01-01T00:00:00+00:00' FROM n"
                 .to_owned(),
             params: vec![
                 i64::try_from(count).expect("a row count").into(),
+                hosted
+                    .state
+                    .deps
+                    .app_state
+                    .tenant_resolver
+                    .fallback()
+                    .xmpp_domain
+                    .as_str()
+                    .into(),
                 prefix.into(),
                 prefix.into(),
                 channel_type.into(),

@@ -2,7 +2,7 @@ use super::permissions::{
     channel_parent_spaces, delete_channel_parent_tuple, write_channel_parent_tuple,
 };
 use super::{warn, BareJid, PubSubItem, WebSocketState};
-use crate::server::xmpp_channels::CatalogTenant;
+use crate::server::tenant_scope::TenantKey;
 
 /// Move a placed channel out of every Space other than `keep_node`: retract
 /// its bookmark `item_id` from each of `stale_nodes`, and remove each other
@@ -13,7 +13,7 @@ use crate::server::xmpp_channels::CatalogTenant;
 /// error is returned.
 pub(super) async fn cleanup_stale_space_bookmarks(
     state: &WebSocketState,
-    catalog: &CatalogTenant,
+    catalog: &TenantKey,
     spaces_jid: &BareJid,
     channel_id: &str,
     keep_node: &str,
@@ -176,7 +176,7 @@ struct RemovedStaleSpaceBookmark {
 
 async fn restore_stale_space_bookmarks(
     state: &WebSocketState,
-    catalog: &CatalogTenant,
+    catalog: &TenantKey,
     spaces_jid: &BareJid,
     channel_id: &str,
     removed_stale: &[RemovedStaleSpaceBookmark],

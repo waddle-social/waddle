@@ -1,102 +1,11 @@
 use crate::db::actor::RowValues;
 use kameo::actor::ActorRef;
-use kameo::error::SendError;
 use serde::Serialize;
-use waddle_broker_core::identity::TenantId;
 use waddle_xmpp::muc::PinPermission;
 
 use crate::db::actor::{DbActor, DbExecute, DbQuery, DbQueryOne};
 use crate::db::{row_value, ValueExt};
-use crate::permissions::{
-    DeleteTuple, ForTenant, ListSubjects, PermissionActor, PermissionError, Subject, Tuple,
-    WriteTuple,
-};
-
-/// The tenant whose channel catalog holds a managed room.
-///
-/// Each tenant has its own catalog, so a channel id names a room only within
-/// one tenant: `chat` at `muc.waddle.social` and `chat` at `muc.rawkode.chat`
-/// are different rooms. The deployment's default tenant
-/// (`WADDLE_DEFAULT_TENANT_ID`) keeps its rows under the empty tenant key,
-/// the key every row written before catalogs were scoped carries (schema
-/// version 2); every other tenant keeps them under its tenant id.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub(crate) enum CatalogTenant {
-    /// The deployment's default tenant.
-    Default,
-    /// A tenant other than the default, loaded from the tenants directory.
-    Tenant(TenantId),
-}
-
-impl CatalogTenant {
-    /// The `channels.tenant_id` value of this tenant's rows.
-    pub(crate) fn key(&self) -> &str {
-        match self {
-            Self::Default => "",
-            Self::Tenant(tenant_id) => tenant_id.as_str(),
-        }
-    }
-
-    /// Write a tuple about one of this tenant's channels or Spaces to the
-    /// tenant's authorization store. The default tenant's tuples go where the
-    /// permission actor routes an unscoped write. Another tenant's tuples
-    /// name objects (`channel:chat`, `space:general`) every tenant has, so
-    /// they are routed to that tenant explicitly.
-    pub(crate) async fn write_tuple(
-        &self,
-        permission_actor: &ActorRef<PermissionActor>,
-        tuple: Tuple,
-    ) -> Result<(), SendError<(), PermissionError>> {
-        match self {
-            Self::Default => permission_actor
-                .ask(WriteTuple { tuple })
-                .await
-                .map_err(|error| error.map_msg(|_| ())),
-            Self::Tenant(tenant_id) => permission_actor
-                .ask(ForTenant::new(tenant_id.clone(), WriteTuple { tuple }))
-                .await
-                .map_err(|error| error.map_msg(|_| ())),
-        }
-    }
-
-    /// Delete a tuple about one of this tenant's channels or Spaces, routed
-    /// as [`Self::write_tuple`] routes writes.
-    pub(crate) async fn delete_tuple(
-        &self,
-        permission_actor: &ActorRef<PermissionActor>,
-        tuple: Tuple,
-    ) -> Result<(), SendError<(), PermissionError>> {
-        match self {
-            Self::Default => permission_actor
-                .ask(DeleteTuple { tuple })
-                .await
-                .map_err(|error| error.map_msg(|_| ())),
-            Self::Tenant(tenant_id) => permission_actor
-                .ask(ForTenant::new(tenant_id.clone(), DeleteTuple { tuple }))
-                .await
-                .map_err(|error| error.map_msg(|_| ())),
-        }
-    }
-
-    /// The subjects holding a relation on one of this tenant's channels or
-    /// Spaces, read as [`Self::write_tuple`] routes writes.
-    pub(crate) async fn list_subjects(
-        &self,
-        permission_actor: &ActorRef<PermissionActor>,
-        list: ListSubjects,
-    ) -> Result<Vec<Subject>, SendError<(), PermissionError>> {
-        match self {
-            Self::Default => permission_actor
-                .ask(list)
-                .await
-                .map_err(|error| error.map_msg(|_| ())),
-            Self::Tenant(tenant_id) => permission_actor
-                .ask(ForTenant::new(tenant_id.clone(), list))
-                .await
-                .map_err(|error| error.map_msg(|_| ())),
-        }
-    }
-}
+use crate::server::tenant_scope::{TenantKey, UNASSIGNED_TENANT_ID};
 
 #[derive(Debug, Clone, Serialize)]
 pub(crate) struct XmppChannelRecord {
@@ -223,7 +132,7 @@ fn parse_channel_record(row: &RowValues) -> Result<XmppChannelRecord, String> {
 
 pub(crate) async fn get_xmpp_channel(
     actor: ActorRef<DbActor>,
-    tenant: &CatalogTenant,
+    tenant: &TenantKey,
     channel_id: &str,
 ) -> Result<Option<XmppChannelRecord>, String> {
     let row = actor
@@ -234,7 +143,7 @@ pub(crate) async fn get_xmpp_channel(
                 WHERE tenant_id = ? AND id = ?
             "#
             .to_string(),
-            params: vec![tenant.key().into(), channel_id.into()],
+            params: vec![tenant.as_str().into(), channel_id.into()],
         })
         .await
         .map_err(|e| format!("Failed to query channel: {e}"))?;
@@ -244,7 +153,7 @@ pub(crate) async fn get_xmpp_channel(
 
 pub(crate) async fn list_xmpp_channels(
     actor: ActorRef<DbActor>,
-    tenant: &CatalogTenant,
+    tenant: &TenantKey,
     limit: usize,
     offset: usize,
 ) -> Result<Vec<XmppChannelRecord>, String> {
@@ -259,7 +168,7 @@ pub(crate) async fn list_xmpp_channels(
             "#
             .to_string(),
             params: vec![
-                tenant.key().into(),
+                tenant.as_str().into(),
                 (limit as i64).into(),
                 (offset as i64).into(),
             ],
@@ -276,7 +185,7 @@ pub(crate) async fn list_xmpp_channels(
 /// manages is listed is the caller's to decide.
 pub(crate) async fn list_public_xmpp_channels(
     actor: ActorRef<DbActor>,
-    tenant: &CatalogTenant,
+    tenant: &TenantKey,
     limit: usize,
     offset: usize,
 ) -> Result<Vec<XmppChannelRecord>, String> {
@@ -291,7 +200,7 @@ pub(crate) async fn list_public_xmpp_channels(
             "#
             .to_string(),
             params: vec![
-                tenant.key().into(),
+                tenant.as_str().into(),
                 true.into(),
                 waddle_xmpp::admin::CHANNEL_TYPE_GROUP_DM.into(),
                 (limit as i64).into(),
@@ -311,7 +220,7 @@ pub(crate) async fn list_public_xmpp_channels(
 /// caller's to decide.
 pub(crate) async fn list_listed_federated_xmpp_channels(
     actor: ActorRef<DbActor>,
-    tenant: &CatalogTenant,
+    tenant: &TenantKey,
     limit: usize,
 ) -> Result<Vec<XmppChannelRecord>, String> {
     let rows = actor
@@ -325,7 +234,7 @@ pub(crate) async fn list_listed_federated_xmpp_channels(
             "#
             .to_string(),
             params: vec![
-                tenant.key().into(),
+                tenant.as_str().into(),
                 true.into(),
                 true.into(),
                 waddle_xmpp::admin::CHANNEL_TYPE_GROUP_DM.into(),
@@ -340,7 +249,7 @@ pub(crate) async fn list_listed_federated_xmpp_channels(
 
 pub(crate) async fn upsert_xmpp_channel(
     actor: ActorRef<DbActor>,
-    tenant: &CatalogTenant,
+    tenant: &TenantKey,
     channel: &XmppChannelUpsert,
 ) -> Result<(), String> {
     let now = chrono::Utc::now().to_rfc3339();
@@ -367,7 +276,7 @@ pub(crate) async fn upsert_xmpp_channel(
             "#
             .to_string(),
             params: vec![
-                tenant.key().into(),
+                tenant.as_str().into(),
                 channel.id.clone().into(),
                 channel.name.clone().into(),
                 channel.description.clone().into(),
@@ -390,7 +299,7 @@ pub(crate) async fn upsert_xmpp_channel(
 /// A channel without a catalog row is left without one.
 pub(crate) async fn set_xmpp_channel_federated(
     actor: ActorRef<DbActor>,
-    tenant: &CatalogTenant,
+    tenant: &TenantKey,
     channel_id: &str,
     federated: bool,
 ) -> Result<(), String> {
@@ -401,7 +310,7 @@ pub(crate) async fn set_xmpp_channel_federated(
             params: vec![
                 federated.into(),
                 chrono::Utc::now().to_rfc3339().into(),
-                tenant.key().into(),
+                tenant.as_str().into(),
                 channel_id.into(),
             ],
         })
@@ -410,15 +319,34 @@ pub(crate) async fn set_xmpp_channel_federated(
     Ok(())
 }
 
+/// Assign the catalog rows that name no tenant ([`UNASSIGNED_TENANT_ID`]:
+/// rows from before the catalog was tenant-scoped, or written by an older
+/// binary) to the deployment's default tenant `default_tenant`. Startup runs
+/// it before the catalog is read; rerunning it changes nothing. Returns the
+/// number of rows assigned.
+pub(crate) async fn adopt_unassigned_channels(
+    actor: ActorRef<DbActor>,
+    default_tenant: &TenantKey,
+) -> Result<u64, String> {
+    let assigned = actor
+        .ask(DbExecute {
+            sql: "UPDATE channels SET tenant_id = ? WHERE tenant_id = ?".to_string(),
+            params: vec![default_tenant.as_str().into(), UNASSIGNED_TENANT_ID.into()],
+        })
+        .await
+        .map_err(|e| format!("Failed to assign channels to the default tenant: {e}"))?;
+    Ok(assigned)
+}
+
 pub(crate) async fn delete_xmpp_channel(
     actor: ActorRef<DbActor>,
-    tenant: &CatalogTenant,
+    tenant: &TenantKey,
     channel_id: &str,
 ) -> Result<(), String> {
     actor
         .ask(DbExecute {
             sql: "DELETE FROM channels WHERE tenant_id = ? AND id = ?".to_string(),
-            params: vec![tenant.key().into(), channel_id.into()],
+            params: vec![tenant.as_str().into(), channel_id.into()],
         })
         .await
         .map_err(|e| format!("Failed to delete channel: {e}"))?;
@@ -428,11 +356,12 @@ pub(crate) async fn delete_xmpp_channel(
 #[cfg(test)]
 mod tests {
     use super::{
-        effective_members_only, parse_channel_record, upsert_xmpp_channel, CatalogTenant,
-        PinPermission, XmppChannelUpsert,
+        adopt_unassigned_channels, effective_members_only, get_xmpp_channel, parse_channel_record,
+        upsert_xmpp_channel, PinPermission, XmppChannelUpsert,
     };
-    use crate::db::actor::DbQueryOne;
+    use crate::db::actor::{DbExecute, DbQueryOne};
     use crate::db::{DatabaseConfig, DatabasePool, MigrationRunner, PoolConfig};
+    use crate::server::tenant_scope::TenantKey;
 
     #[test]
     fn group_dm_catalog_rows_are_members_only_even_if_stored_flag_is_false() {
@@ -484,7 +413,7 @@ mod tests {
         let db_actor = db_pool.global_actor().clone();
         upsert_xmpp_channel(
             db_actor.clone(),
-            &CatalogTenant::Default,
+            &crate::server::tenant_scope::TenantKey::localhost(),
             &XmppChannelUpsert {
                 id: "group".to_string(),
                 name: "Group".to_string(),
@@ -502,8 +431,10 @@ mod tests {
 
         let row = db_actor
             .ask(DbQueryOne {
-                sql: "SELECT channel_type, members_only FROM channels WHERE id = ?".to_string(),
-                params: vec!["group".into()],
+                sql:
+                    "SELECT channel_type, members_only FROM channels WHERE tenant_id = ? AND id = ?"
+                        .to_string(),
+                params: vec!["localhost".into(), "group".into()],
             })
             .await
             .expect("catalog query")
@@ -515,6 +446,49 @@ mod tests {
                 waddle_xmpp::admin::CHANNEL_TYPE_GROUP_DM.into(),
                 true.into(),
             ],
+        );
+    }
+
+    #[tokio::test]
+    async fn rows_that_name_no_tenant_are_assigned_to_the_default_tenant_once() {
+        let db_pool = DatabasePool::try_new(DatabaseConfig::default(), PoolConfig)
+            .await
+            .expect("db pool");
+        MigrationRunner::global()
+            .run(db_pool.global())
+            .await
+            .expect("migrations");
+        let actor = db_pool.global_actor().clone();
+        // As a binary from before tenant-scoped catalogs writes it.
+        actor
+            .ask(DbExecute {
+                sql: "INSERT INTO channels (id, name) VALUES ('chat', 'Chat')".to_string(),
+                params: vec![],
+            })
+            .await
+            .expect("unscoped row");
+        let default_tenant = TenantKey::localhost();
+        assert!(get_xmpp_channel(actor.clone(), &default_tenant, "chat")
+            .await
+            .expect("catalog")
+            .is_none());
+
+        assert_eq!(
+            adopt_unassigned_channels(actor.clone(), &default_tenant)
+                .await
+                .expect("adoption"),
+            1
+        );
+        let row = get_xmpp_channel(actor.clone(), &default_tenant, "chat")
+            .await
+            .expect("catalog")
+            .expect("the default tenant's chat");
+        assert_eq!(row.name, "Chat");
+        assert_eq!(
+            adopt_unassigned_channels(actor, &default_tenant)
+                .await
+                .expect("adoption"),
+            0
         );
     }
 }

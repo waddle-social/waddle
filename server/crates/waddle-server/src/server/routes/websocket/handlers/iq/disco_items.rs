@@ -13,7 +13,8 @@ use crate::permissions::host_grant::{
     HostGrantAction, HostGrantGate, ManagedRoomGrants, PrincipalEvidence, RoomBinding, RoomGate,
 };
 use crate::permissions::ListSubjects;
-use crate::server::xmpp_channels::{list_listed_federated_xmpp_channels, CatalogTenant};
+use crate::server::tenant_scope::TenantKey;
+use crate::server::xmpp_channels::list_listed_federated_xmpp_channels;
 use futures::StreamExt;
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
@@ -1374,7 +1375,7 @@ async fn room_candidates(
         .deps
         .app_state
         .tenant_resolver
-        .catalog_tenant_for_muc_domain(muc_domain)
+        .tenant_key_for_muc_domain(muc_domain)
     else {
         return Ok(Candidates {
             rooms: Arc::from(Vec::new()),
@@ -2075,7 +2076,7 @@ struct ChannelBackedRooms {
     jids: HashSet<BareJid>,
     every_row: bool,
     /// The catalog the rooms' rows are in.
-    catalog: CatalogTenant,
+    catalog: TenantKey,
 }
 
 impl ChannelBackedRooms {
@@ -2113,7 +2114,7 @@ impl ChannelBackedRooms {
                 sql: format!(
                     "SELECT id FROM channels WHERE tenant_id = ? AND id IN ({placeholders})"
                 ),
-                params: std::iter::once(self.catalog.key().into())
+                params: std::iter::once(self.catalog.as_str().into())
                     .chain(
                         chunk
                             .iter()

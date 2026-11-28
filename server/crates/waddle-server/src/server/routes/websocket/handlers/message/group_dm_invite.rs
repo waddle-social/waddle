@@ -47,7 +47,7 @@ pub(super) async fn handle_group_dm_mediated_invite(
 
     let (invitee, inbound_invite) = super::muc_invite::mediated_invitee(incoming)?;
     let channel_id = waddle_xmpp::parse_managed_room_jid(&room_jid)?;
-    let catalog = state.deps.app_state.catalog_tenant_for_room(&room_jid)?;
+    let catalog = state.deps.app_state.tenant_key_for_room(&room_jid)?;
     let channel = crate::server::xmpp_state::get_xmpp_channel(
         state.deps.app_state.db_pool.global_actor().clone(),
         &catalog,
@@ -939,7 +939,7 @@ mod tests {
     ) -> kameo::actor::ActorRef<RoomActor> {
         crate::server::xmpp_channels::upsert_xmpp_channel(
             state.deps.app_state.db_pool.global_actor().clone(),
-            &crate::server::xmpp_channels::CatalogTenant::Default,
+            &state.deps.app_state.default_tenant_key(),
             &crate::server::xmpp_channels::XmppChannelUpsert {
                 id: channel_id.to_string(),
                 name: "Invite Test".to_string(),

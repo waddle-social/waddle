@@ -3,7 +3,7 @@ use super::{
     build_pubsub_error, build_pubsub_items_result, get_xmpp_channel, iq_to_xml,
     spaces_service_bare_jid, warn, BareJid, PubSubError, WebSocketState,
 };
-use crate::server::xmpp_channels::CatalogTenant;
+use crate::server::tenant_scope::TenantKey;
 use crate::space_identity::SpaceNode;
 use std::collections::HashSet;
 
@@ -131,7 +131,7 @@ async fn backfill_missing_space_bookmarks(
     let catalog = state
         .deps
         .app_state
-        .catalog_tenant_for_spaces_service(spaces_jid)?;
+        .tenant_key_for_spaces_service(spaces_jid)?;
 
     let existing_items = match state
         .deps
@@ -163,7 +163,7 @@ async fn backfill_missing_space_bookmarks(
         if state
             .deps
             .app_state
-            .catalog_tenant_for_room(&channel_jid)
+            .tenant_key_for_room(&channel_jid)
             .as_ref()
             != Some(&catalog)
         {
@@ -275,7 +275,7 @@ async fn backfill_missing_space_bookmarks(
 
 async fn channel_type_for_space_bookmark(
     state: &WebSocketState,
-    catalog: &CatalogTenant,
+    catalog: &TenantKey,
     channel_id: &str,
     channel_jid: &BareJid,
     config: &waddle_xmpp::muc::RoomConfig,

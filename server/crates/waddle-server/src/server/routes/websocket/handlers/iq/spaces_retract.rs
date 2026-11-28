@@ -6,7 +6,7 @@ use super::{
 use crate::channel_space_links::ChannelSpaceLink;
 use crate::server::routes::websocket::handlers::pubsub_fanout;
 use crate::server::routes::websocket::ResolvedPrincipal;
-use crate::server::xmpp_channels::CatalogTenant;
+use crate::server::tenant_scope::TenantKey;
 use waddle_xmpp::identity::CanonicalBareJid;
 use waddle_xmpp::xep::xep0503::SpaceImage;
 
@@ -25,7 +25,7 @@ struct ParentGrant {
     room_jid: BareJid,
     channel_id: String,
     /// The tenant whose channel and Space the grant names.
-    catalog: CatalogTenant,
+    catalog: TenantKey,
 }
 
 pub(super) async fn handle_spaces_retract(
@@ -64,7 +64,7 @@ pub(super) async fn handle_spaces_retract(
             let Some(channel_id) = waddle_xmpp::parse_managed_room_jid(&room_jid) else {
                 return vec![build_pubsub_error(iq, PubSubError::InvalidJid)];
             };
-            let Some(catalog) = state.deps.app_state.catalog_tenant_for_room(&room_jid) else {
+            let Some(catalog) = state.deps.app_state.tenant_key_for_room(&room_jid) else {
                 return vec![build_pubsub_error(iq, PubSubError::InvalidJid)];
             };
             // A room an enrolled host-grant scope manages is placed by its
@@ -276,7 +276,7 @@ async fn folded_parent_grant(
     let Some(channel_id) = waddle_xmpp::parse_managed_room_jid(&room_jid) else {
         return Ok(None);
     };
-    let Some(catalog) = state.deps.app_state.catalog_tenant_for_room(&room_jid) else {
+    let Some(catalog) = state.deps.app_state.tenant_key_for_room(&room_jid) else {
         return Ok(None);
     };
     let canonical_item = [room_jid.to_string()];

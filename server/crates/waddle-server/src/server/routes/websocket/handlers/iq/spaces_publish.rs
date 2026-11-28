@@ -12,7 +12,7 @@ use crate::channel_space_links::ChannelSpaceLink;
 use crate::permissions::{ListRelations, Subject};
 use crate::server::routes::websocket::handlers::pubsub_fanout;
 use crate::server::routes::websocket::ResolvedPrincipal;
-use crate::server::xmpp_channels::CatalogTenant;
+use crate::server::tenant_scope::TenantKey;
 use crate::space_identity::{space_jid_for_node, SpaceNode};
 use minidom::Element;
 use waddle_xmpp::pubsub::NS_PUBSUB;
@@ -75,7 +75,7 @@ pub(super) async fn handle_spaces_publish(
     let Some(channel_id) = waddle_xmpp::parse_managed_room_jid(&bookmark.jid) else {
         return vec![build_pubsub_error(iq, PubSubError::InvalidJid)];
     };
-    let Some(catalog) = state.deps.app_state.catalog_tenant_for_room(&bookmark.jid) else {
+    let Some(catalog) = state.deps.app_state.tenant_key_for_room(&bookmark.jid) else {
         return vec![build_pubsub_error(iq, PubSubError::ItemNotFound)];
     };
     let db_actor = state.deps.app_state.db_pool.global_actor().clone();
@@ -493,7 +493,7 @@ fn published_item(iq: &xmpp_parsers::iq::Iq) -> Option<&Element> {
 async fn channel_placement_allowed(
     state: &WebSocketState,
     principal: Option<ResolvedPrincipal<'_>>,
-    catalog: &CatalogTenant,
+    catalog: &TenantKey,
     spaces_jid: &BareJid,
     node: &str,
     channel_jid: &BareJid,
@@ -610,7 +610,7 @@ async fn restore_channel_space_link_projection(
 }
 
 struct SpacesPublishRollback<'a> {
-    catalog: &'a CatalogTenant,
+    catalog: &'a TenantKey,
     spaces_jid: &'a BareJid,
     node: &'a str,
     item_id: &'a str,

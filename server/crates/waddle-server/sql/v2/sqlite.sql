@@ -4,11 +4,13 @@
 -- `muc.waddle.social` and `chat` at `muc.rawkode.chat` are different rooms.
 -- `channels` gains `tenant_id` and its key becomes `(tenant_id, id)`.
 --
--- The empty tenant id is the deployment's default tenant
--- (`WADDLE_DEFAULT_TENANT_ID`), whose name is runtime configuration this
--- migration cannot read. Every row written before this version belongs to
--- that tenant, so existing rows take the empty tenant id; every other tenant's
--- rows carry its tenant id.
+-- `tenant_id` is the tenant's XMPP domain, as in `users` and
+-- `auth_identities`. Rows written before this version, and rows an older
+-- binary writes without naming a tenant, take `'default'`: they belong to the
+-- deployment's default tenant, whose domain is runtime configuration this
+-- migration cannot read. Startup assigns them to that tenant's domain
+-- (`xmpp_channels::adopt_unassigned_channels`) before anything reads the
+-- catalog; the reference from `messages` follows by `ON UPDATE CASCADE`.
 --
 -- The pre-MAM `messages` table references `channels(id)`, which is no longer a
 -- key, so it is rebuilt to reference `channels(tenant_id, id)`. SQLite cannot
@@ -17,7 +19,7 @@
 -- `attachments` and `reactions`, whose rows are kept aside and restored.
 
 CREATE TABLE channels_tenant_scoped (
-    tenant_id TEXT NOT NULL DEFAULT '',
+    tenant_id TEXT NOT NULL DEFAULT 'default',
     id TEXT NOT NULL,
     name TEXT NOT NULL,
     description TEXT,
@@ -38,13 +40,13 @@ INSERT INTO channels_tenant_scoped (
     created_at, updated_at, pin_permission, members_only, public_room, federated
 )
 SELECT
-    '', id, name, description, channel_type, position, is_default,
+    'default', id, name, description, channel_type, position, is_default,
     created_at, updated_at, pin_permission, members_only, public_room, federated
 FROM channels;
 
 CREATE TABLE messages_tenant_scoped (
     id TEXT PRIMARY KEY,
-    tenant_id TEXT NOT NULL DEFAULT '',
+    tenant_id TEXT NOT NULL DEFAULT 'default',
     channel_id TEXT NOT NULL,
     author_jid TEXT NOT NULL,
     content TEXT,
@@ -55,7 +57,7 @@ CREATE TABLE messages_tenant_scoped (
     created_at TEXT NOT NULL DEFAULT (datetime('now')),
     expires_at TEXT,
     FOREIGN KEY (tenant_id, channel_id)
-        REFERENCES channels_tenant_scoped(tenant_id, id) ON DELETE CASCADE
+        REFERENCES channels_tenant_scoped(tenant_id, id) ON DELETE CASCADE ON UPDATE CASCADE
 );
 
 INSERT INTO messages_tenant_scoped (
@@ -63,7 +65,7 @@ INSERT INTO messages_tenant_scoped (
     flags, edited_at, created_at, expires_at
 )
 SELECT
-    id, '', channel_id, author_jid, content, reply_to_id, thread_id,
+    id, 'default', channel_id, author_jid, content, reply_to_id, thread_id,
     flags, edited_at, created_at, expires_at
 FROM messages;
 
