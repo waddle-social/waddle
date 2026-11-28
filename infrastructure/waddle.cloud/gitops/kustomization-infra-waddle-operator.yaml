@@ -9,12 +9,12 @@ spec:
   interval: 10m
   retryInterval: 1m
   timeout: 15m
-  path: ./waddle-operator
+  path: ./
   prune: true
   wait: true
   sourceRef:
     kind: OCIRepository
-    name: bootstrap
+    name: waddle-operator
   healthChecks:
     - apiVersion: apps/v1
       kind: Deployment

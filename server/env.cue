@@ -94,6 +94,19 @@ let _gitopsWaddleServerInputs = [
 	]},
 ]
 
+// Repository paths whose change must reach waddle-next as an operator build
+// before a server image from the same commit does: the operator renders the
+// server's Deployment. Every path triggers the operator's default pipeline,
+// which publishes the artifact publishWaddleNextServerImage waits for
+// (server/scripts/test_ci_trigger_inputs.py keeps them in step).
+let _operatorRolloutPaths = [
+	"operator/Cargo.toml",
+	"operator/Cargo.lock",
+	"operator/crates",
+	"operator/config/crd",
+	"infrastructure/waddle.cloud/gitops/waddle-operator",
+]
+
 // The short publish gates that the main pipeline runs in one job.
 let _mainCheckNames = [
 	"checkCiDrift",
@@ -221,6 +234,7 @@ schema.#Project & {
 				// required-cluster-tests.txt executed-name check (#1796).
 				_t.nixTestLocal,
 				_t.publishContainerImage,
+				_t.publishWaddleNextServerImage,
 			]
 		}
 		pullRequest: {
@@ -1106,6 +1120,7 @@ schema.#Project & {
 					python3 -m unittest discover -s scripts -p 'test_publish_chart.py'
 					python3 -m unittest discover -s scripts -p 'test_chart_shutdown_budget.py'
 					python3 -m unittest discover -s scripts -p 'test_observer_release.py'
+					python3 -m unittest discover -s scripts -p 'test_operator_rollout_gate.py'
 
 					# Fail before merge when the chart changed but its version did not.
 					check_chart_package="$(helm package charts/waddle-server -d target/charts | awk '{print $NF}')"
@@ -1478,7 +1493,7 @@ schema.#Project & {
 					  *) echo "published GitOps render must set WADDLE_GIT_SHA, got: ${rendered_git_sha:-<missing>}" >&2; exit 1 ;;
 					esac
 				"""#]
-			inputs: list.Concat([_chartInputs, _gitopsWaddleServerInputs, _deploymentInputs, ["scripts/*cutover*.py", "scripts/*publish_chart.py", "scripts/test_chart_shutdown_budget.py", "crates/waddle-server/src/shutdown_deadline.rs"]])
+			inputs: list.Concat([_chartInputs, _gitopsWaddleServerInputs, _deploymentInputs, ["scripts/*cutover*.py", "scripts/*publish_chart.py", "scripts/test_chart_shutdown_budget.py", "scripts/*operator_rollout_gate.py", "crates/waddle-server/src/shutdown_deadline.rs"]])
 		}
 
 		buildContainerImage: schema.#Task & {
@@ -1729,6 +1744,82 @@ schema.#Project & {
 				// test on this exact commit.
 				tasks.nixTestLocal,
 			]
+		}
+
+		// Roll waddle-next (the operator-managed WaddleServer) to the image
+		// publishContainerImage just pushed. The digest ships as its own small
+		// artifact that infra-waddle-next substitutes into the WaddleServer;
+		// the rest of waddle-next stays in the bootstrap bundle. It publishes
+		// only once the operator artifact contains every operator change in
+		// this commit and has had time to roll. The legacy waddle.chat
+		// release above does not depend on it. fmt is listed so the job runs
+		// on the normal runner profile, not the builder.
+		publishWaddleNextServerImage: schema.#Task & {
+			ci: github: permissions: packages: "write"
+			hermetic: false
+			command:  "bash"
+			env: {
+				CI_GITHUB_TOKEN:    schema.#EnvPassthrough & {name: "GITHUB_TOKEN"}
+				CI_GITHUB_ACTOR:    schema.#EnvPassthrough & {name: "GITHUB_ACTOR"}
+				CI_GITHUB_REF_TYPE: schema.#EnvPassthrough & {name: "GITHUB_REF_TYPE"}
+				CI_GITHUB_REF_NAME: schema.#EnvPassthrough & {name: "GITHUB_REF_NAME"}
+			}
+			args: ["-c", #"""
+					set -euo pipefail
+					placeholder_digest="sha256:0000000000000000000000000000000000000000000000000000000000000000"
+					GITHUB_TOKEN="${CI_GITHUB_TOKEN:?missing GITHUB_TOKEN}"
+					GITHUB_ACTOR="${CI_GITHUB_ACTOR:?missing GITHUB_ACTOR}"
+					GITHUB_REF_TYPE="${CI_GITHUB_REF_TYPE:?missing GITHUB_REF_TYPE}"
+					GITHUB_REF_NAME="${CI_GITHUB_REF_NAME:?missing GITHUB_REF_NAME}"
+					if [ "${GITHUB_REF_TYPE}" != "branch" ] || [ "${GITHUB_REF_NAME}" != "main" ]; then
+					  echo "waddle-next follows main; not publishing from ${GITHUB_REF_TYPE} ${GITHUB_REF_NAME}."
+					  exit 0
+					fi
+					FULL_SHA="$(git rev-parse HEAD)"
+					SHORT_SHA="$(git rev-parse --short HEAD)"
+					echo "${GITHUB_TOKEN}" | oras login ghcr.io -u "${GITHUB_ACTOR}" --password-stdin
+
+					# publishContainerImage tagged this commit's image sha-<short>
+					# and main in one step; the workflow's concurrency group keeps
+					# main there until this run ends.
+					digest="$(oras resolve "ghcr.io/waddle-social/waddle:sha-${SHORT_SHA}")"
+					main_digest="$(oras resolve ghcr.io/waddle-social/waddle:main)"
+					if ! [[ "${digest}" =~ ^sha256:[a-f0-9]{64}$ ]] || [ "${digest}" = "${placeholder_digest}" ]; then
+					  echo "Invalid server image digest: ${digest}" >&2
+					  exit 1
+					fi
+					if [ "${digest}" != "${main_digest}" ]; then
+					  echo "waddle:main is ${main_digest}, not this commit's ${digest}" >&2
+					  exit 1
+					fi
+
+					python3 scripts/operator_rollout_gate.py \
+					  --artifact ghcr.io/waddle-social/waddle/gitops-waddle-operator:latest \
+					  -- \#(strings.Join(_operatorRolloutPaths, " "))
+
+					stage="$(mktemp -d)"
+					cp ../infrastructure/waddle.cloud/gitops/waddle-next-server-image/*.yaml "${stage}/"
+					DIGEST="${digest}" FULL_SHA="${FULL_SHA}" yq -i '.data.WADDLE_NEXT_SERVER_IMAGE_DIGEST = strenv(DIGEST) | .data.WADDLE_NEXT_SERVER_GIT_SHA = strenv(FULL_SHA)' "${stage}/configmap.yaml"
+					render="$(mktemp)"
+					kubectl kustomize "${stage}" > "${render}"
+					yq -e "select(.kind == \"ConfigMap\" and .metadata.name == \"waddle-next-server-image\" and .metadata.namespace == \"flux-system\") | .data.WADDLE_NEXT_SERVER_IMAGE_DIGEST == \"${digest}\" and .data.WADDLE_NEXT_SERVER_GIT_SHA == \"${FULL_SHA}\"" "${render}" > /dev/null
+					if grep -q "${placeholder_digest}" "${render}"; then
+					  echo "refusing to publish the all-zero digest placeholder" >&2
+					  exit 1
+					fi
+
+					flux push artifact oci://ghcr.io/waddle-social/waddle/gitops-waddle-next-server-image:latest \
+					  --path="${stage}" \
+					  --source="$(git config --get remote.origin.url)" \
+					  --revision="main@sha1:${FULL_SHA}"
+				"""#]
+			inputs: [
+				"scripts/operator_rollout_gate.py",
+				schema.#ModuleFiles & {paths: [
+					"infrastructure/waddle.cloud/gitops/waddle-next-server-image/**",
+				]},
+			]
+			dependsOn: [tasks.fmt, tasks.publishContainerImage]
 		}
 
 		build: schema.#Task & {

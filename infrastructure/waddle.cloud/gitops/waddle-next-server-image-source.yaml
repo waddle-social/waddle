@@ -1,0 +1,14 @@
+# Published by the waddle-server default pipeline (server/env.cue
+# publishWaddleNextServerImage): ./waddle-next-server-image holding the
+# server image digest built from the same commit. infra-waddle-next
+# substitutes it into the WaddleServer.
+apiVersion: source.toolkit.fluxcd.io/v1
+kind: OCIRepository
+metadata:
+  name: waddle-next-server-image
+  namespace: flux-system
+spec:
+  interval: 5m
+  url: oci://ghcr.io/waddle-social/waddle/gitops-waddle-next-server-image
+  ref:
+    tag: latest
