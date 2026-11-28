@@ -2,6 +2,7 @@ package social.waddle.android.feature.rooms
 
 import social.waddle.android.client.calls.CallState
 import social.waddle.android.client.calls.MucCallMedia
+import social.waddle.android.client.remoteRoomServerOf
 import social.waddle.android.client.store.InboxEntrySnapshot
 import social.waddle.android.client.store.NotifySettingsEntry
 import social.waddle.android.client.store.RoomHeadcount
@@ -25,6 +26,11 @@ data class RoomActivity(
     val name: String,
     val description: String? = null,
     val forum: Boolean = false,
+    /**
+     * The server the room is on when it is not this account's own (a
+     * room joined over federation), shown beside its name; `null` at home.
+     */
+    val server: String? = null,
     /** Whether this account is in the room, so [here] is real. */
     val joined: Boolean = false,
     /** Others in the room right now; `null` when not joined (unknown). */
@@ -74,6 +80,10 @@ data class RoomInputs(
     val inbox: Map<String, InboxEntrySnapshot>,
     val notify: Map<String, NotifySettingsEntry>,
     val calls: RoomCallInputs,
+    /** The account's domain: rooms elsewhere name their server. */
+    val accountDomain: String? = null,
+    /** The services the home topology was discovered on (also home). */
+    val homeServices: Set<String> = emptySet(),
 )
 
 /** The XEP-0272 and LiveKit views that decide who is in each room's huddle. */
@@ -109,6 +119,7 @@ fun roomActivitiesOf(inputs: RoomInputs): List<RoomActivity> {
             name = channel.bookmarkName?.takeIf { it.isNotBlank() } ?: channel.name,
             description = channel.description?.trim()?.takeIf { it.isNotEmpty() },
             forum = channel.channelType == FORUM_TYPE,
+            server = remoteRoomServerOf(channel.roomJid, inputs.accountDomain, inputs.homeServices),
             joined = isJoined,
             here = if (isJoined) inputs.headcounts[room]?.here ?: 0 else null,
             huddle = nicks.map { nick -> HuddleParticipant(nick, owners[nick]?.let(::bareJidOf)) },

@@ -80,6 +80,10 @@ pub const MUC_NS: &str = "http://jabber.org/protocol/muc";
 /// DM surface, not the channel list; topology discovery stamps
 /// [`DiscoveredChannel::is_group_dm`] from this feature.
 pub const WADDLE_GROUP_DM_FEATURE_NS: &str = "urn:waddle:group-dm:0";
+/// `urn:waddle:s2s:0` — the feature an account domain lists in its
+/// disco#info when the account can reach rooms on at least one other
+/// server (plain XEP-0045 over server-to-server federation).
+pub const WADDLE_S2S_FEATURE_NS: &str = "urn:waddle:s2s:0";
 /// Synthetic space id assigned to MUC rooms that are *not* bookmarked
 /// into any XEP-0503 space. Lets the UI place every joinable room
 /// under some space without requiring server-side bookmark

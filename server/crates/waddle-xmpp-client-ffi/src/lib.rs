@@ -20,6 +20,7 @@ mod convert;
 mod error;
 mod event_planning;
 mod extension_commands;
+mod federation;
 mod group_dm;
 mod inbox_verbs;
 mod jid_parts;
@@ -55,6 +56,8 @@ mod client_tests;
 mod community_admin_tests;
 #[cfg(test)]
 mod extension_commands_tests;
+#[cfg(test)]
+mod federation_tests;
 #[cfg(test)]
 mod group_dm_tests;
 #[cfg(test)]

@@ -208,6 +208,15 @@ class XmppSessionManager(
 
     private val roomAdmin = RoomAdminVerbs(activeSession, stores)
 
+    private val remoteRooms = RemoteRoomVerbs(
+        activeSession,
+        stores,
+        sessionPrefs,
+        events = router.events,
+        ensureJoined = verbs::ensureJoined,
+        refreshTopology = { lease -> roomAdmin.refreshTopology(lease) },
+    )
+
     private val stickers = StickerVerbs(activeSession, stores)
     private val profile = ProfileVerbs(activeSession, stores)
 
@@ -454,6 +463,16 @@ class XmppSessionManager(
      * huddle presence (see [ConversationVerbs.ensureJoined]).
      */
     suspend fun ensureRoomJoined(roomJid: String, nick: String): VerbResult = verbs.ensureJoined(roomJid, nick)
+
+    /** Whether this account's server lets it into rooms on other servers (`urn:waddle:s2s:0`). */
+    suspend fun supportsRemoteRooms(): Boolean = remoteRooms.supportsRemoteRooms()
+
+    /**
+     * Join a room on another server (XEP-0045 over federation), wait for
+     * its answer, and keep it as an autojoin XEP-0402 bookmark so it is
+     * rejoined on reconnect and listed with the account's rooms.
+     */
+    suspend fun joinRemoteRoom(roomJid: String, nick: String): RemoteRoomJoinResult = remoteRooms.join(roomJid, nick)
 
     /** Fetch a MAM page for a room and fan it into [timelineStore]. */
     suspend fun fetchRoomHistory(roomJid: String, maxMessages: UInt, beforeId: String?): WaddleMamPage? =

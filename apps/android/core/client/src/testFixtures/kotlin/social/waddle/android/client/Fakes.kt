@@ -797,6 +797,18 @@ abstract class FakeRoomAndAdminClient : WaddleClientInterface {
 
     override suspend fun supportsMdsPublishOptions(): Boolean = mdsPublishOptionsSupported
 
+    /** `urn:waddle:s2s:0` on the account domain; recorded probes in [remoteRoomsProbes]. */
+    @Volatile
+    var remoteRoomsSupported = false
+
+    @Volatile
+    var remoteRoomsProbes = 0
+
+    override suspend fun supportsRemoteRooms(): Boolean {
+        remoteRoomsProbes += 1
+        return remoteRoomsSupported
+    }
+
     /** XEP-0430 fake verb state: canned page, recorded calls, knobs. */
     val inbox = FakeInboxState()
 
@@ -1282,7 +1294,12 @@ class FakeWaddleClient : FakeRoomAndAdminClient() {
     /** When set, [joinRoom] suspends until it completes (single-flight tests). */
     var joinRoomStall: CompletableDeferred<Unit>? = null
 
-    override suspend fun leaveRoom(roomJid: String, nick: String) = unused()
+    /** Recorded (roomJid, nick) leaves. */
+    val leaveRoomCalls = CopyOnWriteArrayList<Pair<String, String>>()
+
+    override suspend fun leaveRoom(roomJid: String, nick: String) {
+        leaveRoomCalls += roomJid to nick
+    }
 
     /** Every recorded profile-publishing wire verb, in send order. */
     val profileVerbs = CopyOnWriteArrayList<RecordedProfileVerb>()
@@ -1546,12 +1563,28 @@ class FakeWaddleClient : FakeRoomAndAdminClient() {
         richPayloadOptIn: Boolean,
     ): WaddleSetDmNotificationModeOutcome = notify.setDmMode(dmJid, mode, richPayloadOptIn)
 
-    /** Android has no leave-a-room flow yet; nothing calls this. */
+    /** Recorded (roomJid, membership) bookmark writes; set [roomMembershipOutcome] to refuse. */
+    val roomMembershipCalls = CopyOnWriteArrayList<Pair<String, WaddleRoomMembership>>()
+
+    @Volatile
+    var roomMembershipOutcome: WaddleSetRoomMembershipOutcome? = null
+
     override suspend fun setRoomMembership(
         roomJid: String,
         membership: WaddleRoomMembership,
         name: String?,
-    ): WaddleSetRoomMembershipOutcome = WaddleSetRoomMembershipOutcome.Error
+    ): WaddleSetRoomMembershipOutcome {
+        roomMembershipCalls += roomJid to membership
+        return roomMembershipOutcome ?: WaddleSetRoomMembershipOutcome.Ok(
+            WaddleBookmarkItem(
+                jid = roomJid,
+                name = name,
+                autojoin = membership is WaddleRoomMembership.Joined,
+                notifyMode = (membership as? WaddleRoomMembership.Joined)?.notifyMode ?: WaddleNotifyMode.NEVER,
+                richPayloadOptIn = false,
+            ),
+        )
+    }
 
     /** Extension-command verbs, sliced out into [FakeExtensionCommandVerbs]. */
     val extensionCommands = FakeExtensionCommandVerbs()

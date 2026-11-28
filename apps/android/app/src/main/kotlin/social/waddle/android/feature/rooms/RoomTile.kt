@@ -101,7 +101,7 @@ fun RoomListRow(
                 overflow = TextOverflow.Ellipsis,
             )
             Text(
-                text = roomKickerText(roomKickerOf(room, nowMillis)),
+                text = listOfNotNull(roomKickerText(roomKickerOf(room, nowMillis)), room.server).joinToString(" · "),
                 style = Waddle.type.time,
                 color = if (room.live) colors.liveText else colors.fgMuted,
                 maxLines = 1,
@@ -114,9 +114,12 @@ fun RoomListRow(
     }
 }
 
-/** `#` (or the forum glyph) in teal, then the room's name in the display style. */
+/**
+ * `#` (or the forum glyph) in teal, then the room's name in the display
+ * style, and for a room on another server that server, muted.
+ */
 @Composable
-fun RoomTitle(name: String, forum: Boolean, modifier: Modifier = Modifier) {
+fun RoomTitle(name: String, forum: Boolean, modifier: Modifier = Modifier, server: String? = null) {
     Row(
         modifier = modifier,
         verticalAlignment = Alignment.CenterVertically,
@@ -134,7 +137,18 @@ fun RoomTitle(name: String, forum: Boolean, modifier: Modifier = Modifier) {
             color = Waddle.colors.fg,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f, fill = false),
         )
+        if (server != null) {
+            Text(
+                text = server,
+                style = Waddle.type.time,
+                color = Waddle.colors.fgMuted,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.padding(start = Waddle.space.xxs),
+            )
+        }
     }
 }
 

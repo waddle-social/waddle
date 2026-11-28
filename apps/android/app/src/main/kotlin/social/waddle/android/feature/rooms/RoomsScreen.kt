@@ -19,7 +19,10 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Add
+import androidx.compose.material.icons.outlined.Public
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.ScaffoldDefaults
 import androidx.compose.material3.SnackbarHost
@@ -56,7 +59,8 @@ import java.time.Clock
 /**
  * The Rooms tab (web `RoomsPage`): every room as a tile, huddles first,
  * then mentions and unread, held still while you look. Search narrows
- * by name; owners get "New room".
+ * by name; owners get "New room"; when the account's server federates
+ * (`urn:waddle:s2s:0`), "Join a room on another server".
  */
 @Composable
 fun RoomsScreen(
@@ -72,6 +76,8 @@ fun RoomsScreen(
     val homeViewModel: HomeViewModel = viewModel(factory = HomeViewModel.factory(graph))
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val canCreate by homeViewModel.canCreateChannel.collectAsStateWithLifecycle()
+    val canJoinRemote by viewModel.remoteRoomsSupported.collectAsStateWithLifecycle()
+    var joinRemoteOpen by rememberSaveable { mutableStateOf(false) }
     val now by rememberNow(clock)
     var query by rememberSaveable { mutableStateOf("") }
     val snackbar = remember { SnackbarHostState() }
@@ -92,6 +98,17 @@ fun RoomsScreen(
                 title = { Text(stringResource(R.string.rooms_browse_title)) },
                 navigationIcon = { BackArrow(onBack) },
                 actions = {
+                    if (canJoinRemote) {
+                        IconButton(
+                            onClick = { joinRemoteOpen = true },
+                            modifier = Modifier.testTag(JoinRemoteRoomTestTags.ENTRY),
+                        ) {
+                            Icon(
+                                Icons.Outlined.Public,
+                                contentDescription = stringResource(R.string.rooms_join_remote),
+                            )
+                        }
+                    }
                     if (canCreate) {
                         NewRoomPill(onCreate = { create.open = true })
                         Spacer(Modifier.size(Waddle.space.xs))
@@ -116,6 +133,13 @@ fun RoomsScreen(
         )
     }
     CreateRoomHost(viewModel = homeViewModel, state = create, snackbar = snackbar, onOpenChannel = onOpenChannel)
+    JoinRemoteRoomHost(
+        viewModel = viewModel,
+        open = joinRemoteOpen,
+        onClose = { joinRemoteOpen = false },
+        snackbar = snackbar,
+        onOpenChannel = onOpenChannel,
+    )
 }
 
 /** Semantics tags shared with instrumented tests. */
