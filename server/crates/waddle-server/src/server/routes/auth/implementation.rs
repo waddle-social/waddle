@@ -436,10 +436,7 @@ pub async fn start_handler(
         }
     };
 
-    match state
-        .start_authorization_for_tenant(provider, flow, &tenant)
-        .await
-    {
+    match state.start_authorization(provider, flow, &tenant).await {
         Ok(url) => {
             record_auth_success(AuthStage::OidcAuthorization);
             Redirect::temporary(&url).into_response()

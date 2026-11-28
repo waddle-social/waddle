@@ -100,12 +100,6 @@ impl TrustedWebOrigins {
         Ok(Self { base_url, origins })
     }
 
-    /// Return a tenant-scoped copy whose own origin is `tenant_base_url` while
-    /// retaining configured `WADDLE_CORS_ORIGINS`.
-    pub fn with_tenant_base(&self, tenant_base_url: &Url) -> Self {
-        self.with_tenant(tenant_base_url, &[])
-    }
-
     /// Return a tenant-scoped copy whose own origin is `tenant_base_url`,
     /// additionally trusting the tenant's own `corsOrigins` (the web apps
     /// deployed for that tenant), while retaining configured

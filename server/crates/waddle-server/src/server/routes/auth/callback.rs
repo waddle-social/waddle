@@ -326,15 +326,12 @@ pub(super) async fn callback_handler(
         }
     }
 
-    let membership_config = if !tenant.owners.is_empty() {
-        BootstrapMembershipConfig::with_owners(tenant.owners.clone())
-            .serving(tenant.xmpp_domain.as_str())
+    let membership_config = if tenant.owners.is_empty() {
+        state.bootstrap_membership.clone()
     } else {
-        state
-            .bootstrap_membership
-            .clone()
-            .serving(tenant.xmpp_domain.as_str())
-    };
+        BootstrapMembershipConfig::with_owners(tenant.owners.clone())
+    }
+    .serving(tenant.xmpp_domain.as_str());
     if let Err(err) = reconcile_user_membership_for_tenant(
         &state.permission_actor,
         &tenant.tenant_id,

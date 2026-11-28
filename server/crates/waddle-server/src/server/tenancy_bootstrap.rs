@@ -2,7 +2,7 @@
 //! `WADDLE_TURSO_*`, `WADDLE_DEFAULT_TENANT_ID`).
 
 use std::collections::HashSet;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use serde::Deserialize;
@@ -66,6 +66,62 @@ pub struct TenantFederationSpec {
     pub peers: Vec<String>,
 }
 
+/// Sorted `*.json` file paths in `dir`, or `None` when `dir` does not exist
+/// yet (e.g. before any `WaddleTenant` ConfigMap has mounted).
+async fn manifest_paths(dir: &Path) -> anyhow::Result<Option<Vec<PathBuf>>> {
+    if !tokio::fs::try_exists(dir).await.unwrap_or(false) {
+        return Ok(None);
+    }
+    let mut entries = tokio::fs::read_dir(dir).await.map_err(|err| {
+        anyhow::anyhow!("failed to read WADDLE_TENANTS_DIR {}: {err}", dir.display())
+    })?;
+    let mut paths = Vec::new();
+    while let Some(entry) = entries.next_entry().await.map_err(|err| {
+        anyhow::anyhow!(
+            "failed to iterate WADDLE_TENANTS_DIR {}: {err}",
+            dir.display()
+        )
+    })? {
+        let path = entry.path();
+        if path.extension().and_then(|ext| ext.to_str()) == Some("json") {
+            paths.push(path);
+        }
+    }
+    paths.sort();
+    Ok(Some(paths))
+}
+
+async fn read_manifest(path: &Path) -> anyhow::Result<Vec<u8>> {
+    tokio::fs::read(path)
+        .await
+        .map_err(|err| anyhow::anyhow!("failed to read tenant manifest {}: {err}", path.display()))
+}
+
+fn hash_manifest(hasher: &mut Sha256, path: &Path, raw: &[u8]) {
+    let file_name = path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or_default();
+    hasher.update((file_name.len() as u64).to_be_bytes());
+    hasher.update(file_name.as_bytes());
+    hasher.update((raw.len() as u64).to_be_bytes());
+    hasher.update(raw);
+}
+
+fn parse_manifest(path: &Path, raw: &[u8]) -> anyhow::Result<TenantManifestSpec> {
+    let spec: TenantManifestSpec = serde_json::from_slice(raw).map_err(|err| {
+        anyhow::anyhow!("failed to parse tenant manifest {}: {err}", path.display())
+    })?;
+    TenantId::parse(&spec.tenant_id).map_err(|err| {
+        anyhow::anyhow!(
+            "invalid tenant_id '{}' in {}: {err}",
+            spec.tenant_id,
+            path.display()
+        )
+    })?;
+    Ok(spec)
+}
+
 /// Computes a deterministic SHA-256 digest over all sorted `*.json` files in
 /// `dir` and returns the parsed manifests alongside that digest.
 ///
@@ -73,143 +129,54 @@ pub struct TenantFederationSpec {
 pub async fn load_tenant_manifests_with_digest(
     dir: &Path,
 ) -> anyhow::Result<Option<([u8; 32], Vec<TenantManifestSpec>)>> {
-    if !tokio::fs::try_exists(dir).await.unwrap_or(false) {
+    let Some(paths) = manifest_paths(dir).await? else {
         return Ok(None);
-    }
-    let mut entries = tokio::fs::read_dir(dir).await.map_err(|err| {
-        anyhow::anyhow!("failed to read WADDLE_TENANTS_DIR {}: {err}", dir.display())
-    })?;
-    let mut paths = Vec::new();
-    while let Some(entry) = entries.next_entry().await.map_err(|err| {
-        anyhow::anyhow!(
-            "failed to iterate WADDLE_TENANTS_DIR {}: {err}",
-            dir.display()
-        )
-    })? {
-        let path = entry.path();
-        if path.extension().and_then(|ext| ext.to_str()) == Some("json") {
-            paths.push(path);
-        }
-    }
-    paths.sort();
-
+    };
     let mut hasher = Sha256::new();
     let mut raw_files = Vec::with_capacity(paths.len());
     for path in paths {
-        let raw = tokio::fs::read(&path).await.map_err(|err| {
-            anyhow::anyhow!("failed to read tenant manifest {}: {err}", path.display())
-        })?;
-        let file_name = path
-            .file_name()
-            .and_then(|name| name.to_str())
-            .unwrap_or_default();
-        hasher.update((file_name.len() as u64).to_be_bytes());
-        hasher.update(file_name.as_bytes());
-        hasher.update((raw.len() as u64).to_be_bytes());
-        hasher.update(&raw);
+        let raw = read_manifest(&path).await?;
+        hash_manifest(&mut hasher, &path, &raw);
         raw_files.push((path, raw));
     }
     let digest: [u8; 32] = hasher.finalize().into();
 
-    let mut specs = Vec::with_capacity(raw_files.len());
-    for (path, raw) in raw_files {
-        let spec: TenantManifestSpec = serde_json::from_slice(&raw).map_err(|err| {
-            anyhow::anyhow!("failed to parse tenant manifest {}: {err}", path.display())
-        })?;
-        let _ = TenantId::parse(&spec.tenant_id).map_err(|err| {
-            anyhow::anyhow!(
-                "invalid tenant_id '{}' in {}: {err}",
-                spec.tenant_id,
-                path.display()
-            )
-        })?;
-        specs.push(spec);
-    }
+    let specs = raw_files
+        .iter()
+        .map(|(path, raw)| parse_manifest(path, raw))
+        .collect::<anyhow::Result<Vec<_>>>()?;
     Ok(Some((digest, specs)))
 }
 
-/// Computes the sorted `(filename, raw_bytes)` SHA-256 digest of `*.json`
-/// files in `dir` without parsing JSON, for cheap polling change detection.
+/// Computes the same digest as [`load_tenant_manifests_with_digest`] without
+/// parsing JSON, for cheap polling change detection.
 pub async fn hash_tenants_dir(dir: &Path) -> anyhow::Result<Option<[u8; 32]>> {
-    if !tokio::fs::try_exists(dir).await.unwrap_or(false) {
+    let Some(paths) = manifest_paths(dir).await? else {
         return Ok(None);
-    }
-    let mut entries = tokio::fs::read_dir(dir).await.map_err(|err| {
-        anyhow::anyhow!("failed to read WADDLE_TENANTS_DIR {}: {err}", dir.display())
-    })?;
-    let mut paths = Vec::new();
-    while let Some(entry) = entries.next_entry().await.map_err(|err| {
-        anyhow::anyhow!(
-            "failed to iterate WADDLE_TENANTS_DIR {}: {err}",
-            dir.display()
-        )
-    })? {
-        let path = entry.path();
-        if path.extension().and_then(|ext| ext.to_str()) == Some("json") {
-            paths.push(path);
-        }
-    }
-    paths.sort();
-
+    };
     let mut hasher = Sha256::new();
     for path in paths {
-        let raw = tokio::fs::read(&path).await.map_err(|err| {
-            anyhow::anyhow!("failed to read tenant manifest {}: {err}", path.display())
-        })?;
-        let file_name = path
-            .file_name()
-            .and_then(|name| name.to_str())
-            .unwrap_or_default();
-        hasher.update((file_name.len() as u64).to_be_bytes());
-        hasher.update(file_name.as_bytes());
-        hasher.update((raw.len() as u64).to_be_bytes());
-        hasher.update(&raw);
+        let raw = read_manifest(&path).await?;
+        hash_manifest(&mut hasher, &path, &raw);
     }
     Ok(Some(hasher.finalize().into()))
 }
 
 /// Loads all `*.json` tenant manifest specs from `dir`.
 ///
-/// If `dir` does not exist yet (e.g., before any `WaddleTenant` ConfigMap has
-/// mounted), returns an empty list rather than failing startup.
+/// If `dir` does not exist yet, returns an empty list rather than failing
+/// startup.
 pub async fn load_tenant_manifests(dir: &Path) -> anyhow::Result<Vec<TenantManifestSpec>> {
-    if !tokio::fs::try_exists(dir).await.unwrap_or(false) {
+    let Some(paths) = manifest_paths(dir).await? else {
         info!(path = %dir.display(), "WADDLE_TENANTS_DIR does not exist yet; skipping manifest scan");
         return Ok(Vec::new());
-    }
-    let mut entries = tokio::fs::read_dir(dir).await.map_err(|err| {
-        anyhow::anyhow!("failed to read WADDLE_TENANTS_DIR {}: {err}", dir.display())
-    })?;
-    let mut paths = Vec::new();
-    while let Some(entry) = entries.next_entry().await.map_err(|err| {
-        anyhow::anyhow!(
-            "failed to iterate WADDLE_TENANTS_DIR {}: {err}",
-            dir.display()
-        )
-    })? {
-        let path = entry.path();
-        if path.extension().and_then(|ext| ext.to_str()) == Some("json") {
-            paths.push(path);
-        }
-    }
-    paths.sort();
-
+    };
     let mut specs = Vec::with_capacity(paths.len());
     for path in paths {
         let raw = tokio::fs::read_to_string(&path).await.map_err(|err| {
             anyhow::anyhow!("failed to read tenant manifest {}: {err}", path.display())
         })?;
-        let spec: TenantManifestSpec = serde_json::from_str(&raw).map_err(|err| {
-            anyhow::anyhow!("failed to parse tenant manifest {}: {err}", path.display())
-        })?;
-        let _ = TenantId::parse(&spec.tenant_id).map_err(|err| {
-            anyhow::anyhow!(
-                "invalid tenant_id '{}' in {}: {err}",
-                spec.tenant_id,
-                path.display()
-            )
-        })?;
-        specs.push(spec);
+        specs.push(parse_manifest(&path, raw.as_bytes())?);
     }
     Ok(specs)
 }
@@ -275,11 +242,8 @@ pub async fn bootstrap_turso_tenant_registry(
     )
     .map_err(|err| anyhow::anyhow!("failed to initialize ServerTenantRegistry: {err}"))?;
 
-    let mut tenants_to_provision: Vec<TenantId> = Vec::with_capacity(1 + manifests.len());
-    let mut seen = HashSet::new();
-    if seen.insert(default_tenant.clone()) {
-        tenants_to_provision.push(default_tenant.clone());
-    }
+    let mut tenants_to_provision = vec![default_tenant.clone()];
+    let mut seen = HashSet::from([default_tenant.clone()]);
     for spec in manifests {
         match TenantId::parse(&spec.tenant_id) {
             Ok(tid) => {
@@ -294,7 +258,7 @@ pub async fn bootstrap_turso_tenant_registry(
     }
 
     for tenant_id in &tenants_to_provision {
-        let _ = registry.ensure_tenant(tenant_id).await.map_err(|err| {
+        registry.ensure_tenant(tenant_id).await.map_err(|err| {
             anyhow::anyhow!("failed to provision Turso tenant '{tenant_id}': {err}")
         })?;
         info!(tenant_id = %tenant_id, "Ensured Turso tenant store");

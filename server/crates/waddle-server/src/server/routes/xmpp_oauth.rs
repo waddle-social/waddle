@@ -173,7 +173,7 @@ pub async fn xmpp_authorize_handler(
     };
 
     match state
-        .start_authorization_for_tenant(
+        .start_authorization(
             provider,
             PendingFlow::Xmpp {
                 client_redirect_uri: redirect.as_str().to_string(),
