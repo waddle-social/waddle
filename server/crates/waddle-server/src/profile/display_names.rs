@@ -193,7 +193,7 @@ impl AccountDisplayNames {
     fn lock(&self) -> std::sync::MutexGuard<'_, LruCache<BareJid, CachedName>> {
         self.entries
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .expect("account display name cache lock poisoned")
     }
 }
 

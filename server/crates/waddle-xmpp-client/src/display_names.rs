@@ -18,7 +18,7 @@
 //! room has not disclosed is not recorded.
 
 use std::collections::{HashMap, HashSet};
-use std::sync::{Arc, PoisonError, RwLock, RwLockReadGuard, RwLockWriteGuard};
+use std::sync::{Arc, RwLock, RwLockReadGuard, RwLockWriteGuard};
 
 use jid::{BareJid, Jid};
 
@@ -211,11 +211,15 @@ impl DisplayNameDirectory {
     }
 
     fn read(&self) -> RwLockReadGuard<'_, DirectoryState> {
-        self.inner.read().unwrap_or_else(PoisonError::into_inner)
+        self.inner
+            .read()
+            .expect("display name directory lock poisoned")
     }
 
     fn write(&self) -> RwLockWriteGuard<'_, DirectoryState> {
-        self.inner.write().unwrap_or_else(PoisonError::into_inner)
+        self.inner
+            .write()
+            .expect("display name directory lock poisoned")
     }
 }
 
