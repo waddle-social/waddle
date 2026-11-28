@@ -65,7 +65,7 @@ import social.waddle.android.R
 import social.waddle.android.avatar.PeerAvatar
 import social.waddle.android.client.store.ReactionGroup
 import social.waddle.android.client.store.TimelineItem
-import social.waddle.android.jid.localpartOf
+import social.waddle.android.jid.LocalDisplayNames
 import social.waddle.android.jid.resourcepartOf
 import social.waddle.android.theme.Waddle
 import social.waddle.android.theme.WaddleTokens
@@ -182,9 +182,11 @@ internal fun TombstoneLine() {
 @Composable
 internal fun ReplyChip(parent: TimelineItem?, fallbackSender: String?, fallbackQuote: String?, onClick: () -> Unit) {
     val colors = Waddle.colors
-    // A MUC occupant JID's display name is its resource (nick).
+    // Unloaded parent: a 1:1 author is named by JID; a room occupant
+    // JID carries only its nick.
+    val names = LocalDisplayNames.current
     val author = parent?.let { authorNameOf(it) }
-        ?: fallbackSender?.let { resourcepartOf(it) ?: localpartOf(it) }
+        ?: fallbackSender?.let { resourcepartOf(it) ?: names.labelOf(it) }
     val quote = when {
         parent == null -> fallbackQuote ?: stringResource(R.string.reply_original_unloaded)
         parent.tombstone != null -> stringResource(R.string.message_deleted)

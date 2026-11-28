@@ -88,7 +88,7 @@ internal fun preparedSend(
     stanzaId: String,
     body: String,
     extras: MessageSendExtras?,
-    /** Room sends: resolve typed `@nick` tokens (see [roomMentionDirectoryOf]). */
+    /** Resolve typed `@handle` / `@Display Name` tokens ([roomMentionDirectoryOf], [dmMentionDirectoryOf]). */
     mentionDirectory: WaddleMentionDirectory? = null,
 ): Pair<String, WaddleSendOptions> {
     val base = sendOptionsFor(stanzaId).copy(mentionDirectory = mentionDirectory)

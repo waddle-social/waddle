@@ -103,6 +103,8 @@ fun testMessage(
     callThread: WaddleCallThreadAnchor? = null,
     callThreadEnded: WaddleCallThreadEnded? = null,
     safetyScores: WaddleSafetyScoresFastening? = null,
+    /** XEP-0172 display name stamped by the sender's server. */
+    senderDisplayName: String? = null,
 ): WaddleMessage = WaddleMessage(
     id = id,
     from = from,
@@ -152,6 +154,7 @@ fun testMessage(
     callThread = callThread,
     sharedFiles = sharedFiles,
     mdsDisplayed = mdsDisplayed,
+    senderDisplayName = senderDisplayName,
 )
 
 fun testArchivedMessage(
@@ -178,6 +181,8 @@ fun testArchivedMessage(
     authorRealJid: String? = null,
     /** XEP-0045 `muc#user` marker: a room private message or invite/decline. */
     mucUser: Boolean = false,
+    /** XEP-0172 display name stamped when archived. */
+    senderDisplayName: String? = null,
 ): WaddleArchivedMessage = WaddleArchivedMessage(
     mamId = mamId,
     queryId = null,
@@ -224,6 +229,7 @@ fun testArchivedMessage(
     sharedFiles = emptyList(),
     linkPreviews = emptyList(),
     callEvent = null,
+    senderDisplayName = senderDisplayName,
 )
 
 fun testPresence(
@@ -241,6 +247,8 @@ fun testPresence(
     muji: WaddleMujiPresence? = null,
     handRaised: Boolean = false,
     muted: Boolean = false,
+    /** XEP-0172 display name the room stamps on the occupant's presence. */
+    displayName: String? = null,
 ): WaddlePresence = WaddlePresence(
     from = from,
     to = "me@waddle.test",
@@ -260,6 +268,7 @@ fun testPresence(
     handRaised = handRaised,
     muted = muted,
     muji = muji,
+    displayName = displayName,
 )
 
 fun testCallEvent(

@@ -8,6 +8,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.stateIn
 import social.waddle.android.AppGraph
+import social.waddle.android.client.DisplayNames
 import social.waddle.android.client.XmppSessionManager
 import social.waddle.android.client.calls.CallKind
 import social.waddle.android.client.calls.CallState
@@ -17,7 +18,6 @@ import social.waddle.android.client.store.InboxEntrySnapshot
 import social.waddle.android.client.store.NotifySettingsEntry
 import social.waddle.android.client.store.PeopleDirectorySnapshot
 import social.waddle.android.client.store.PresenceShow
-import social.waddle.android.jid.localpartOf
 import social.waddle.android.viewModelFactoryOf
 import social.waddle.client.ffi.WaddleChannel
 import social.waddle.client.ffi.WaddleNotifyMode
@@ -53,10 +53,21 @@ sealed interface DmListRow {
     ) : DmListRow
 }
 
-/** "author: text" for group previews, the bare text for 1:1. */
-internal fun previewOf(entry: InboxEntrySnapshot?, withAuthor: Boolean): String? {
+/**
+ * "author: text" for group previews, the bare text for 1:1. A real-JID
+ * author reads as their display name; an occupant address (`room/nick`)
+ * as its nick.
+ */
+internal fun previewOf(
+    entry: InboxEntrySnapshot?,
+    withAuthor: Boolean,
+    names: DisplayNames = DisplayNames.EMPTY,
+): String? {
     val text = entry?.preview?.trim()?.takeIf { it.isNotEmpty() } ?: return null
-    val author = entry.author?.let { localpartOf(it.substringAfter('/', it)) }
+    val author = entry.author?.let { author ->
+        val nick = author.substringAfter('/', "")
+        if (nick.isNotEmpty()) nick else names.labelOf(author)
+    }
     return if (withAuthor && author != null) "$author: $text" else text
 }
 
@@ -71,8 +82,8 @@ class DmListViewModel(sessionManager: XmppSessionManager) : ViewModel() {
         combine(sessionManager.dmStore.peers, sessionManager.roomStore.groupDms, ::Pair),
         combine(sessionManager.inboxStore.direct, sessionManager.inboxStore.muc, ::Pair),
         sessionManager.unreadStore.counts,
-        sessionManager.notifySettingsStore.entries,
-    ) { (peers, groupDms), (directInbox, mucInbox), counts, notifyEntries ->
+        combine(sessionManager.notifySettingsStore.entries, sessionManager.displayNames, ::Pair),
+    ) { (peers, groupDms), (directInbox, mucInbox), counts, (notifyEntries, names) ->
         mergedDmRows(
             DmSurfaceInputs(
                 peers = peers,
@@ -81,6 +92,7 @@ class DmListViewModel(sessionManager: XmppSessionManager) : ViewModel() {
                 mucInbox = mucInbox,
                 counts = counts,
                 notifyEntries = notifyEntries,
+                names = names,
             ),
         )
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
@@ -119,6 +131,8 @@ internal data class DmSurfaceInputs(
     val mucInbox: Map<String, InboxEntrySnapshot>,
     val counts: Map<String, Int>,
     val notifyEntries: Map<String, NotifySettingsEntry>,
+    /** Peers read as their display names. */
+    val names: DisplayNames = DisplayNames.EMPTY,
 )
 
 /** Pure merge of the DM surface rows; extracted for direct testing. */
@@ -131,7 +145,7 @@ internal fun mergedDmRows(inputs: DmSurfaceInputs): List<DmListRow> {
     val peerRows = inputs.peers.map { peerJid ->
         val row = DmListRow.Peer(
             peerJid = peerJid,
-            name = localpartOf(peerJid),
+            name = inputs.names.labelOf(peerJid),
             unreadCount = inputs.counts[peerJid] ?: 0,
             isMuted = mutedOf(peerJid),
             preview = previewOf(inputs.directInbox[peerJid], withAuthor = false),
@@ -145,7 +159,7 @@ internal fun mergedDmRows(inputs: DmSurfaceInputs): List<DmListRow> {
             name = channel.name,
             unreadCount = inputs.counts[channel.roomJid] ?: 0,
             isMuted = mutedOf(channel.roomJid),
-            preview = previewOf(inputs.mucInbox[channel.roomJid], withAuthor = true),
+            preview = previewOf(inputs.mucInbox[channel.roomJid], withAuthor = true, names = inputs.names),
             lastUpdated = inputs.mucInbox[channel.roomJid]?.lastUpdated,
         )
         row to inputs.mucInbox[channel.roomJid]?.lastUpdated

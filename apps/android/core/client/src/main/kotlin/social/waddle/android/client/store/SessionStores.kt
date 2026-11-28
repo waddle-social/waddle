@@ -27,6 +27,7 @@ internal class SessionStores {
     val profileStore = ProfileStore()
     val extensionCommandStore = ExtensionCommandStore()
     val mentionDirectoryStore = MentionDirectoryStore()
+    val displayNameStore = DisplayNameStore()
 
     fun clear() {
         timelineStore.clear()
@@ -46,6 +47,7 @@ internal class SessionStores {
         profileStore.clear()
         extensionCommandStore.clear()
         mentionDirectoryStore.clear()
+        displayNameStore.clear()
     }
 
     /** Restore joined rooms and the DM recency list from [sessionPrefs]. */

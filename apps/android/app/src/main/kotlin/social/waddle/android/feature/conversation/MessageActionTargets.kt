@@ -1,6 +1,8 @@
 package social.waddle.android.feature.conversation
 
+import social.waddle.android.client.DisplayNames
 import social.waddle.android.client.store.TimelineItem
+import social.waddle.android.client.store.authorLabelOf
 
 /**
  * Reaction/retraction/pin target (web parity): in a MUC strictly the
@@ -32,10 +34,14 @@ fun correctionTargetIdOf(item: TimelineItem): String? = item.originId ?: item.me
 fun threadIdFor(item: TimelineItem, isGroupchat: Boolean): String = item.threadId
     ?: if (isGroupchat) item.id else (item.originId ?: item.messageId ?: item.id)
 
-/** Display name of [item]'s author: MUC nick, or the DM localpart. */
-fun authorNameOf(item: TimelineItem, isGroupchat: Boolean): String? {
-    val from = item.from ?: return null
-    return if (isGroupchat) from.substringAfter('/', from) else bareJidOf(from).substringBefore('@')
-}
+/**
+ * How [item]'s author is shown: their display name, else the message's
+ * stamp, else the room nick or DM localpart ([authorLabelOf]).
+ */
+fun authorNameOf(
+    item: TimelineItem,
+    names: DisplayNames,
+    isGroupchat: Boolean = isGroupchatRow(item),
+): String? = names.authorLabelOf(item, isGroupchat)
 
 internal fun bareJidOf(jid: String): String = jid.substringBefore('/')

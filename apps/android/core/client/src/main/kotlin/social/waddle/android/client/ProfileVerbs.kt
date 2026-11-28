@@ -56,7 +56,12 @@ internal class ProfileVerbs(
         } catch (_: Throwable) {
             return VerbResult.Rejected
         }
-        if (!activeSession.applyIfCurrent(lease) { stores.profileStore.setSelfVcard(vcard) }) {
+        val stored = activeSession.applyIfCurrent(lease) {
+            stores.profileStore.setSelfVcard(vcard)
+            // The account's own name: its vCard FN (shared client parity).
+            stores.displayNameStore.record(own, vcard?.fullName)
+        }
+        if (!stored) {
             return VerbResult.NotConnected
         }
         val status = try {

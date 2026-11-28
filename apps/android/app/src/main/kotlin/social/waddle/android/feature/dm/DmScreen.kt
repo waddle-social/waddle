@@ -38,6 +38,7 @@ import social.waddle.android.feature.conversation.presenceWordOf
 import social.waddle.android.feature.conversation.rememberExtensionCommandController
 import social.waddle.android.feature.conversation.trustedPreviewOriginOf
 import social.waddle.android.feature.search.MessageSearchTarget
+import social.waddle.android.jid.LocalDisplayNames
 import social.waddle.android.jid.bareJidOf
 import social.waddle.client.ffi.WaddleCallMedia
 import social.waddle.client.ffi.WaddlePresence
@@ -84,16 +85,18 @@ fun DmScreen(
         }
     }
 
+    // The live name wins over the one the navigation captured.
+    val title = LocalDisplayNames.current.nameOf(peerJid) ?: name
     ConversationScreen(
-        title = name,
+        title = title,
         viewModel = viewModel,
         onBack = onBack,
         onOpenThread = onOpenThread,
         searchTarget = MessageSearchTarget(peerJid, isGroupchat = false),
         onOpenDm = onOpenDm,
         selfBareJid = session?.jid?.let(::bareJidOf),
-        kind = ConversationKind.Dm(name),
-        titleLeading = { DmHeaderAvatar(jid = bareJidOf(peerJid), name = name, presence = peerShow) },
+        kind = ConversationKind.Dm(title),
+        titleLeading = { DmHeaderAvatar(jid = bareJidOf(peerJid), name = title, presence = peerShow) },
         titleSubline = peerShow?.let { show -> { DmHeaderSubline(presenceWordOf(show, idleAge(peer?.presence))) } },
         trustedMediaOrigin = trustedPreviewOriginOf(session, sessionOrigin),
         slashCommandHost = SlashCommandHost(
@@ -127,7 +130,7 @@ fun DmScreen(
 
     if (newGroupOpen) {
         NewGroupDmSheet(
-            initialMembers = mapOf(bareJidOf(peerJid) to name),
+            initialMembers = mapOf(bareJidOf(peerJid) to title),
             onDismiss = { newGroupOpen = false },
             onCreated = { roomJid, groupName ->
                 newGroupOpen = false

@@ -48,14 +48,16 @@ import social.waddle.android.ui.huddle.reducedMotion
 /**
  * Who is typing, above the composer (web `.typing-indicator`): up to
  * three overlapping 20dp faces, then a quiet teal pill with three
- * breathing teal dots and "Alice is typing". [avatarJidOf] resolves a
- * name to a real bare JID (`null` = initials). Slides away when nobody is.
+ * breathing teal dots and "Alice is typing". [names] are the typists'
+ * keys: [avatarJidOf] resolves one to a real bare JID (`null` =
+ * initials), [labelOf] to how they are shown. Slides away when nobody is.
  */
 @Composable
 fun TypingIndicator(
     names: List<String>,
     modifier: Modifier = Modifier,
     avatarJidOf: (String) -> String? = { null },
+    labelOf: (String) -> String = { it },
 ) {
     // Keep the last names while the row animates out.
     val shown = remember { mutableListHolder() }
@@ -66,7 +68,7 @@ fun TypingIndicator(
         exit = fadeOut() + shrinkVertically(),
         modifier = modifier,
     ) {
-        TypingRow(shown.names, avatarJidOf)
+        TypingRow(shown.names, avatarJidOf, labelOf)
     }
 }
 
@@ -75,9 +77,9 @@ private class NamesHolder(var names: List<String>)
 private fun mutableListHolder() = NamesHolder(emptyList())
 
 @Composable
-private fun TypingRow(names: List<String>, avatarJidOf: (String) -> String?) {
+private fun TypingRow(names: List<String>, avatarJidOf: (String) -> String?, labelOf: (String) -> String) {
     val colors = Waddle.colors
-    val text = typingText(names)
+    val text = typingText(names.map(labelOf))
     Row(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(Waddle.space.xs),
@@ -91,7 +93,7 @@ private fun TypingRow(names: List<String>, avatarJidOf: (String) -> String?) {
                 key(name) {
                     PeerAvatar(
                         jid = avatarJidOf(name),
-                        displayName = name,
+                        displayName = labelOf(name),
                         size = FACE,
                         modifier = Modifier.border(FACE_RING, colors.bg, CircleShape),
                     )

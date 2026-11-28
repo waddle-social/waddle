@@ -136,6 +136,13 @@ data class TimelineItem(
     /** XEP-0446/0447 shared files attached to this message. */
     val sharedFiles: List<WaddleSharedFile> get() = source.sharedFiles
 
+    /**
+     * XEP-0172 display name the sender's server stamped on this message;
+     * the label of last resort before the nick or localpart (see
+     * [social.waddle.android.client.DisplayNames]).
+     */
+    val senderDisplayName: String? get() = source.senderDisplayName
+
     /** `urn:waddle:call-thread:0` anchor riding this message. */
     val hasCallThread: Boolean get() = source.hasCallThread
 
@@ -245,6 +252,9 @@ sealed interface TimelineSource {
     /** XEP-0446/0447 shared files attached to this message. */
     val sharedFiles: List<WaddleSharedFile>
 
+    /** XEP-0172 display name stamped by the sender's server; display only. */
+    val senderDisplayName: String?
+
     data class Live(val message: WaddleMessage) : TimelineSource {
         override val from: String? get() = message.from
         override val body: String? get() = message.body
@@ -276,6 +286,7 @@ sealed interface TimelineSource {
         override val linkPreviews: List<WaddleLinkPreview> get() = message.linkPreviews
         override val isSticker: Boolean get() = message.isSticker
         override val sharedFiles: List<WaddleSharedFile> get() = message.sharedFiles
+        override val senderDisplayName: String? get() = message.senderDisplayName
     }
 
     data class Archived(val message: WaddleArchivedMessage) : TimelineSource {
@@ -309,5 +320,6 @@ sealed interface TimelineSource {
         override val linkPreviews: List<WaddleLinkPreview> get() = message.linkPreviews
         override val isSticker: Boolean get() = message.isSticker
         override val sharedFiles: List<WaddleSharedFile> get() = message.sharedFiles
+        override val senderDisplayName: String? get() = message.senderDisplayName
     }
 }

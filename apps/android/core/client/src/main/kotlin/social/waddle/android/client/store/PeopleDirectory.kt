@@ -2,10 +2,12 @@ package social.waddle.android.client.store
 
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.conflate
 import kotlinx.coroutines.flow.transform
+import social.waddle.android.client.DisplayNames
 import social.waddle.android.client.hasBotHat
 import social.waddle.android.client.normalizedBareJid
 import social.waddle.client.ffi.WaddlePresence
@@ -18,7 +20,11 @@ import social.waddle.client.ffi.WaddleRoomBot
 data class DirectoryPerson(
     /** [normalizedBareJid] of the person; the dedupe key. */
     val bareJid: String,
-    /** Their room nick (from the first room by JID), else their localpart. */
+    /**
+     * How they are shown ([DisplayNames]): their learned display name,
+     * else the first room's XEP-0172 stamp or nick (by room JID), else
+     * their localpart.
+     */
     val displayName: String,
     /** Most-available Show across their occupancies and contact resources. */
     val show: PresenceShow,
@@ -64,6 +70,8 @@ internal data class PeopleDirectoryInputs(
     /** Muji participants: normalised room → nicks with an active call. */
     val huddleNicks: Map<String, Set<String>>,
     val ownBareJid: String?,
+    /** [DisplayNameStore.names]. */
+    val names: DisplayNames = DisplayNames.EMPTY,
 )
 
 /**
@@ -88,7 +96,7 @@ internal fun peopleDirectoryOf(inputs: PeopleDirectoryInputs): PeopleDirectorySn
         if (!excluded) people.getOrPut(bare) { PersonBuilder(bare) }.addContact(contact.show)
     }
     val sorted = people.values
-        .map(PersonBuilder::build)
+        .map { it.build(inputs.names) }
         .sortedWith(compareBy<DirectoryPerson>({ it.displayName.lowercase() }, { it.bareJid }))
     return PeopleDirectorySnapshot(people = sorted, rooms = BareJidMap(rooms))
 }
@@ -115,7 +123,7 @@ private fun addRoom(
         val excluded = isSelf || real == null || real in inputs.botJids || hasBotHat(presence.hats)
         if (!excluded) {
             people.getOrPut(real) { PersonBuilder(real) }
-                .addOccupancy(room, nick, presenceShowOf(presence), inCall)
+                .addOccupancy(room, presence.displayName ?: nick, presenceShowOf(presence), inCall)
         }
     }
     return RoomHeadcount(here = here, inHuddle = inHuddle)
@@ -133,15 +141,16 @@ internal fun peopleDirectoryFlow(
     roomBots: Flow<Map<String, RoomMembersState>>,
     huddleNicks: StateFlow<Map<String, Set<String>>>,
     sampleMillis: Long,
+    names: StateFlow<DisplayNames> = MutableStateFlow(DisplayNames.EMPTY),
 ): Flow<PeopleDirectorySnapshot> =
     combine(
         presence.occupants,
         presence.contacts,
         combine(presence.botJids, roomBots) { learned, rooms -> botJidsOf(learned, rooms) },
         huddleNicks,
-        presence.ownBareJid,
-    ) { occupants, contacts, bots, nicks, own ->
-        PeopleDirectoryInputs(occupants, contacts, bots, nicks, own)
+        combine(presence.ownBareJid, names, ::Pair),
+    ) { occupants, contacts, bots, nicks, (own, known) ->
+        PeopleDirectoryInputs(occupants, contacts, bots, nicks, own, known)
     }
         .conflate()
         .transform { inputs ->
@@ -177,9 +186,9 @@ private class PersonBuilder(private val bareJid: String) {
         if (contactShow.outranks(show)) show = contactShow
     }
 
-    fun build() = DirectoryPerson(
+    fun build(names: DisplayNames) = DirectoryPerson(
         bareJid = bareJid,
-        displayName = nick ?: bareJid.substringBefore('@'),
+        displayName = names.labelOf(bareJid, fallback = nick ?: bareJid.substringBefore('@')),
         show = show,
         huddleRoomJid = huddleRoom,
         // Two nicks of one account in one room list the room once.

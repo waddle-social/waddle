@@ -7,6 +7,7 @@ import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import social.waddle.android.client.DisplayNames
 import social.waddle.android.client.InMemoryPreferencesDataStore
 import social.waddle.android.client.auth.WaddleSessionInfo
 import social.waddle.android.client.prefs.UserPrefs
@@ -342,5 +343,55 @@ class NotificationPolicyTest {
         notifyModes["general@muc.waddle.test"] = WaddleNotifyMode.ALWAYS
 
         assertNotNull(policy.decide(mucMessage()))
+    }
+
+    private val names = MutableStateFlow(DisplayNames(mapOf("alice@waddle.test" to "Alice Liddell")))
+    private val occupants = mutableMapOf<Pair<String, String>, String>()
+
+    private val namedPolicy = NotificationPolicy(
+        userPrefs = userPrefs,
+        currentSession = session,
+        isAppVisible = { appVisible },
+        senders = NotificationSenders(
+            names = { names.value },
+            occupantJid = { room, nick -> occupants[room to nick] },
+        ),
+    )
+
+    @Test
+    fun `senders read as their display names`() = runTest {
+        occupants["general@muc.waddle.test" to "ally"] = "alice@waddle.test/phone"
+
+        val dm = namedPolicy.decide(testMessage(from = "alice@waddle.test/phone"))
+        val room = namedPolicy.decide(
+            testMessage(from = "general@muc.waddle.test/ally", messageType = "groupchat", isMuc = true),
+        )
+        // Unknown account: the message's own stamp.
+        val stamped = namedPolicy.decide(
+            testMessage(from = "bob@waddle.test/web", senderDisplayName = "Bob Builder"),
+        )
+
+        assertEquals("Alice Liddell", dm?.sender)
+        assertEquals("Alice Liddell", room?.sender)
+        assertEquals("alice@waddle.test", room?.senderKey)
+        assertEquals("Bob Builder", stamped?.sender)
+    }
+
+    @Test
+    fun `own room echoes are recognised by real jid, not by nick`() = runTest {
+        // The account sits under a nick that is not its localpart.
+        occupants["general@muc.waddle.test" to "puma"] = "icepuma@waddle.test/phone"
+        // Someone else holds the nick equal to our localpart.
+        occupants["general@muc.waddle.test" to "icepuma"] = "impostor@waddle.test/web"
+
+        val own = namedPolicy.decide(
+            testMessage(from = "general@muc.waddle.test/puma", messageType = "groupchat", isMuc = true),
+        )
+        val other = namedPolicy.decide(
+            testMessage(from = "general@muc.waddle.test/icepuma", messageType = "groupchat", isMuc = true),
+        )
+
+        assertNull(own)
+        assertNotNull(other)
     }
 }

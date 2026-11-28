@@ -1,5 +1,6 @@
 package social.waddle.android.navigation
 
+import social.waddle.android.client.DisplayNames
 import social.waddle.android.jid.bareJidOf
 import social.waddle.android.jid.localpartOf
 import social.waddle.client.ffi.WaddleTopology
@@ -15,6 +16,7 @@ fun conversationNavKeyFor(
     topology: WaddleTopology,
     joinedRooms: Set<String>,
     conversationJid: String,
+    names: DisplayNames = DisplayNames.EMPTY,
 ): WaddleNavKey {
     val bare = bareJidOf(conversationJid)
     val channel = topology.channels.firstOrNull { it.roomJid == bare }
@@ -23,6 +25,6 @@ fun conversationNavKeyFor(
             WaddleNavKey.GroupDm(roomJid = bare, name = channel.name)
         channel != null -> WaddleNavKey.Channel(roomJid = bare, name = channel.name)
         bare in joinedRooms -> WaddleNavKey.Channel(roomJid = bare, name = localpartOf(bare))
-        else -> WaddleNavKey.Dm(peerJid = bare, name = localpartOf(bare))
+        else -> WaddleNavKey.Dm(peerJid = bare, name = names.labelOf(bare))
     }
 }

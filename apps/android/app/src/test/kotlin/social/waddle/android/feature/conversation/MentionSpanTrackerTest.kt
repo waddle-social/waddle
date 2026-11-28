@@ -127,4 +127,25 @@ class MentionSpanTrackerTest {
             tracker.mentionRefs(),
         )
     }
+
+    @Test
+    fun `a display name is inserted while the reference keeps the bare jid`() {
+        val alice = MentionCandidate(
+            display = "Alice 🐧 Liddell",
+            uri = "xmpp:alice@waddle.test",
+            isBroadcast = false,
+            jid = "alice@waddle.test",
+            handle = "alice",
+        )
+        val tracker = tracker("hi @al")
+
+        val insertion = tracker.insertMention("hi @al", MentionToken(3, 6, "al"), alice)
+
+        assertEquals("hi @Alice 🐧 Liddell ", insertion?.text)
+        // Code points: the penguin is one, not two UTF-16 units.
+        assertEquals(
+            listOf(MentionRef(uri = "xmpp:alice@waddle.test", begin = 3u, end = 19u)),
+            tracker.mentionRefs(),
+        )
+    }
 }

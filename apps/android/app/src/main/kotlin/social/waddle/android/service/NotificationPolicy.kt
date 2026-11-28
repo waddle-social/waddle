@@ -2,9 +2,11 @@ package social.waddle.android.service
 
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.first
+import social.waddle.android.client.DisplayNames
 import social.waddle.android.client.XmppSessionManager
 import social.waddle.android.client.auth.WaddleSessionInfo
 import social.waddle.android.client.messageMentionsBareJid
+import social.waddle.android.client.normalizedBareJid
 import social.waddle.android.client.prefs.UserPrefs
 import social.waddle.android.client.store.isDirectChat
 import social.waddle.android.client.store.isTimelineMutation
@@ -30,16 +32,23 @@ class NotificationPolicy(
     private val isAppVisible: () -> Boolean,
     private val notifyModeFor: (conversationJid: String, isGroupchat: Boolean) -> WaddleNotifyMode =
         { _, _ -> WaddleNotifyMode.ALWAYS },
+    private val senders: NotificationSenders = NotificationSenders(),
 ) {
     /** A message that must notify, with everything the poster needs. */
     data class Notify(
         val conversationJid: String,
+        /** How the sender is shown: display name, else stamp, else nick/localpart. */
         val sender: String,
         val isGroupchat: Boolean,
         val body: String,
         val displayedTarget: XmppSessionManager.DisplayedTarget?,
         /** XEP-0372: broadcast or self-mention — post at high priority. */
         val isMention: Boolean = false,
+        /**
+         * Who sent it, for the notification's person key: their real bare
+         * JID, else the room occupant address (a room that hides JIDs).
+         */
+        val senderKey: String = sender,
     )
 
     /** `null` means the message must not raise a notification. */
@@ -56,8 +65,8 @@ class NotificationPolicy(
         // from the room JID but are not 1:1 DMs, and neither the DM nor the
         // room reply path can answer them — they never notify.
         if (!isGroupchat && !message.isDirectChat()) return null
-        val (conversationJid, sender) =
-            foreignSenderOf(message.from, isGroupchat, session) ?: return null
+        val (conversationJid, sender, senderKey) =
+            foreignSenderOf(message, isGroupchat, session) ?: return null
         val isMention = messageMentionsBareJid(
             broadcastMention = message.broadcastMention,
             mentionUris = message.mentionUris,
@@ -77,23 +86,45 @@ class NotificationPolicy(
             body = body,
             displayedTarget = displayedTargetOf(message, isGroupchat, conversationJid),
             isMention = isMention,
+            senderKey = senderKey,
         )
     }
 
-    /** `(conversationJid, sender)`, or `null` for the account's own traffic. */
+    /**
+     * `(conversationJid, sender label, sender key)`, or `null` for the account's own
+     * traffic. Own DM carbons come from the account's bare JID. Own room
+     * echoes are recognised by real JID: the occupant's disclosed JID is
+     * the account's. Only a room that hides JIDs falls back to the nick
+     * our self-presence holds there.
+     */
     private fun foreignSenderOf(
-        from: String?,
+        message: WaddleMessage,
         isGroupchat: Boolean,
         session: WaddleSessionInfo,
-    ): Pair<String, String>? {
-        from ?: return null
+    ): Triple<String, String, String>? {
+        val from = message.from ?: return null
         val conversationJid = bareJidOf(from)
-        val sender = if (isGroupchat) resourcepartOf(from) ?: localpartOf(from) else localpartOf(from)
-        // Own DM carbons come from the account bare JID; own MUC echoes
-        // from room/<own nick> — neither should notify.
-        if (!isGroupchat && conversationJid == bareJidOf(session.jid)) return null
-        if (isGroupchat && sender == session.xmppLocalpart) return null
-        return conversationJid to sender
+        val ownJid = normalizedBareJid(session.jid)
+        val names = senders.names()
+        if (!isGroupchat) {
+            if (normalizedBareJid(conversationJid) == ownJid) return null
+            val label = names.labelOf(
+                conversationJid,
+                fallback = localpartOf(from),
+                stamped = message.senderDisplayName,
+            )
+            return Triple(conversationJid, label, normalizedBareJid(conversationJid))
+        }
+        val nick = resourcepartOf(from) ?: localpartOf(from)
+        val realJid = senders.occupantJid(conversationJid, nick)
+        val isOwn = if (realJid != null) {
+            normalizedBareJid(realJid) == ownJid
+        } else {
+            nick == (senders.ownNickIn(conversationJid) ?: session.xmppLocalpart)
+        }
+        if (isOwn) return null
+        val label = names.labelOf(realJid, fallback = nick, stamped = message.senderDisplayName)
+        return Triple(conversationJid, label, realJid?.let(::normalizedBareJid) ?: from)
     }
 
     /**
@@ -139,3 +170,14 @@ class NotificationPolicy(
         const val MESSAGE_TYPE_GROUPCHAT = "groupchat"
     }
 }
+
+/**
+ * What the stream knows about message senders, for [NotificationPolicy]:
+ * their display names, the real JID behind a room occupant, and the nick
+ * our own self-presence holds in a room. Snapshots, read per message.
+ */
+class NotificationSenders(
+    val names: () -> DisplayNames = { DisplayNames.EMPTY },
+    val occupantJid: (roomJid: String, nick: String) -> String? = { _, _ -> null },
+    val ownNickIn: (roomJid: String) -> String? = { null },
+)

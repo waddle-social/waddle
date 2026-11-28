@@ -266,4 +266,39 @@ class RichBodyTest {
         val styled = blocks("hi", markup = listOf(span(WaddleMarkupSpanType.ITALIC, 0u, 2u)))
         assertTrue(styled.hasRichContent())
     }
+
+    @Test
+    fun `received mentions read as the referenced account's display name`() {
+        // The sender typed a stale nick; the reference names alice.
+        val body = "hey @ally look"
+        val result = blocks(body, references = listOf(mention("xmpp:Alice@Waddle.Social", 4u, 9u)))
+            .withMentionLabels { uri -> if (uri == "xmpp:Alice@Waddle.Social") "Alice Liddell" else null }
+        val runs = (result[0] as RichBlock.Paragraph).runs
+        assertEquals(listOf("hey ", "@Alice Liddell", " look"), runs.map { it.text })
+        assertEquals("xmpp:Alice@Waddle.Social", runs[1].mentionUri)
+    }
+
+    @Test
+    fun `a mention split by markup collapses to one labelled run`() {
+        val body = "@alice!"
+        val result = blocks(
+            body,
+            markup = listOf(span(WaddleMarkupSpanType.BOLD, 0u, 3u)),
+            references = listOf(mention("xmpp:alice@waddle.social", 0u, 6u)),
+        ).withMentionLabels { "Alice Liddell" }
+        val runs = (result[0] as RichBlock.Paragraph).runs
+        assertEquals(listOf("@Alice Liddell", "!"), runs.map { it.text })
+        assertTrue(runs[0].bold)
+    }
+
+    @Test
+    fun `unknown targets and broadcasts keep the typed text`() {
+        val body = "@bob and @everyone"
+        val result = blocks(
+            body,
+            references = listOf(mention("xmpp:bob@waddle.social", 0u, 4u)),
+            broadcasts = listOf(WaddleBroadcastSpan(kind = WaddleBroadcastKind.EVERYONE, start = 9u, end = 18u)),
+        ).withMentionLabels { uri -> if (uri == BROADCAST_EVERYONE) "Everyone Else" else null }
+        assertEquals("@bob and @everyone", paragraphText(result[0]))
+    }
 }

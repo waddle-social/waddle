@@ -50,7 +50,7 @@ class XmppSessionManagerMentionDirectoryTest {
             WaddleUserSearchEntry(jid = "Carol@Waddle.Test", username = "carol", displayName = "Carol"),
         )
 
-        val hits = harness.manager.searchRoomMentionUsers(ROOM, "car")
+        val hits = harness.manager.searchMentionUsers(ROOM, "car")
         assertEquals(listOf("car"), harness.client.directory.searchUsersCalls.toList())
         assertEquals("carol", hits?.single()?.username)
 
@@ -60,7 +60,7 @@ class XmppSessionManagerMentionDirectoryTest {
 
         val (roomOptions, otherOptions) = harness.client.sendOptions.toList()
         assertEquals(
-            listOf(WaddleMentionTarget(label = "carol", jid = "carol@waddle.test")),
+            listOf(WaddleMentionTarget(label = "carol", jid = "carol@waddle.test", displayName = "Carol")),
             roomOptions?.mentionDirectory?.targets,
         )
         assertEquals(emptyList<WaddleMentionTarget>(), otherOptions?.mentionDirectory?.targets)
@@ -74,7 +74,7 @@ class XmppSessionManagerMentionDirectoryTest {
         harness.manager.login(testSessionInfo())
         runCurrent()
 
-        assertNull(harness.manager.searchRoomMentionUsers(ROOM, "car"))
+        assertNull(harness.manager.searchMentionUsers(ROOM, "car"))
 
         harness.manager.logout()
     }

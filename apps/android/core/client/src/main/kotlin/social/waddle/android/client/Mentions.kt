@@ -60,7 +60,10 @@ fun messageMentionsBareJid(
 
 /** One row of the composer's `@` autocomplete popover. */
 data class MentionCandidate(
-    /** Nick as displayed (and inserted as `@display` into the body). */
+    /**
+     * The person's display name ([DisplayNames]), shown in the popover and
+     * inserted as `@display` into the body; for a broadcast, its token.
+     */
     val display: String,
     /**
      * The XEP-0372 mention URI a member selection emits on the wire; for a
@@ -71,44 +74,82 @@ data class MentionCandidate(
     val isBroadcast: Boolean,
     /** The occupant's real bare JID (avatar); `null` for broadcasts. */
     val jid: String? = null,
+    /**
+     * The handle the person is also found by: their room nick or
+     * directory username (both the account's localpart on Waddle).
+     * `null` for broadcasts.
+     */
+    val handle: String? = null,
 )
 
 /**
  * Popover candidates for a room: broadcasts first, then occupants
  * (nick → latest presence) whose presence carries a real occupant JID
- * (`muc#user <item jid=…>`), alphabetically. Occupants without a real
- * JID are skipped — no conformant `xmpp:<barejid>` mention URI exists
- * for them. Nicks colliding with a broadcast identifier are filtered
- * (web `mentionAutocompleteCandidates` parity).
+ * (`muc#user <item jid=…>`), one row per account, by display name.
+ * Occupants without a real JID are skipped: no conformant
+ * `xmpp:<barejid>` mention URI exists for them. Nicks or names colliding
+ * with a broadcast identifier are filtered (web
+ * `mentionAutocompleteCandidates` parity). A row shows [names]' name for
+ * the JID, else the room's XEP-0172 stamp, else the nick.
  */
-fun mentionCandidatesOf(occupants: Map<String, WaddlePresence>): List<MentionCandidate> {
+fun mentionCandidatesOf(
+    occupants: Map<String, WaddlePresence>,
+    names: DisplayNames = DisplayNames.EMPTY,
+): List<MentionCandidate> {
     val broadcasts = BROADCAST_MENTIONS.map { (display, uri) ->
         MentionCandidate(display = display, uri = uri, isBroadcast = true)
     }
-    val seen = BROADCAST_MENTIONS.keys.toMutableSet()
+    val seenJids = mutableSetOf<String>()
     val members = occupants.entries
         .sortedBy { it.key.lowercase() }
         .mapNotNull { (nick, presence) ->
-            val realJid = presence.mucJid?.let(::bareJid)?.takeIf { it.contains('@') }
-            val canonical = canonicalMentionIdentifier(nick)
-            if (realJid == null || canonical.isEmpty() || !seen.add(canonical)) {
+            val realJid = presence.mucJid?.let(::bareJid)?.takeIf { it.contains('@') } ?: return@mapNotNull null
+            val display = names.labelOf(realJid, fallback = nick, stamped = presence.displayName)
+            val clashes = shadowsBroadcast(nick) || shadowsBroadcast(display)
+            if (clashes || !seenJids.add(normalizedBareJid(realJid))) {
                 null
             } else {
-                MentionCandidate(display = nick, uri = mentionUriFor(realJid), isBroadcast = false, jid = realJid)
+                MentionCandidate(
+                    display = display,
+                    uri = mentionUriFor(realJid),
+                    isBroadcast = false,
+                    jid = realJid,
+                    handle = nick,
+                )
             }
         }
+        .sortedBy { it.display.lowercase() }
     return broadcasts + members
 }
 
 /**
+ * The popover row of a 1:1 DM: the peer, by display name. DMs have no
+ * broadcasts; the reader is never offered.
+ */
+fun dmMentionCandidatesOf(peerJid: String, names: DisplayNames = DisplayNames.EMPTY): List<MentionCandidate> {
+    val peer = normalizedBareJid(peerJid).takeIf { it.contains('@') } ?: return emptyList()
+    return listOf(
+        MentionCandidate(
+            display = names.labelOf(peer),
+            uri = mentionUriFor(peer),
+            isBroadcast = false,
+            jid = peer,
+            handle = peer.substringBefore('@'),
+        ),
+    )
+}
+
+/**
  * Popover rows for XEP-0055 directory hits (people who may have no MUC
- * presence): label = directory username, URI = `xmpp:<barejid>` exactly
- * like an occupant row. Drops [selfBareJid], JIDs without a localpart,
- * blank usernames, and repeated JIDs (case-insensitive).
+ * presence): label = the hit's display name (else the one [names]
+ * learned, else the username), URI = `xmpp:<barejid>` exactly like an
+ * occupant row. Drops [selfBareJid], JIDs without a localpart, blank
+ * usernames, and repeated JIDs (case-insensitive).
  */
 fun directoryMentionCandidatesOf(
     entries: List<WaddleUserSearchEntry>,
     selfBareJid: String? = null,
+    names: DisplayNames = DisplayNames.EMPTY,
 ): List<MentionCandidate> {
     val self = selfBareJid?.let(::normalizedBareJid)
     val seen = mutableSetOf<String>()
@@ -118,7 +159,13 @@ fun directoryMentionCandidatesOf(
             val jid = normalizedBareJid(entry.jid)
             val mentionable = jid.contains('@') && jid != self
             if (mentionable && seen.add(jid)) {
-                MentionCandidate(display = entry.username, uri = mentionUriFor(jid), isBroadcast = false, jid = jid)
+                MentionCandidate(
+                    display = displayOfEntry(entry, jid, names),
+                    uri = mentionUriFor(jid),
+                    isBroadcast = false,
+                    jid = jid,
+                    handle = entry.username,
+                )
             } else {
                 null
             }
@@ -127,31 +174,48 @@ fun directoryMentionCandidatesOf(
 
 /**
  * The room's mention directory for the Rust send builder, which turns
- * typed `@label` tokens into XEP-0372 mention references. Same occupants
- * the `@` popover offers ([mentionCandidatesOf]), then every directory
- * user seen by this room's mention searches ([directoryUsers], label =
- * username), plus the room broadcasts. Occupant labels always win: a
- * directory username colliding (case-insensitively) with an occupant
- * nick, a broadcast or an earlier directory label is skipped.
+ * typed `@label` / `@Display Name` tokens into XEP-0372 mention
+ * references. Same occupants the `@` popover offers
+ * ([mentionCandidatesOf]), labelled by nick with their display name,
+ * then every directory user seen by this room's mention searches
+ * ([directoryUsers], label = username), plus the room broadcasts.
+ * Occupant labels always win: a directory username colliding
+ * (case-insensitively) with an occupant nick, a broadcast or an earlier
+ * directory label is skipped. The shared client also matches any display
+ * name it learned, and drops a name two accounts share.
  */
 fun roomMentionDirectoryOf(
     occupants: Map<String, WaddlePresence>,
     directoryUsers: List<WaddleUserSearchEntry> = emptyList(),
+    names: DisplayNames = DisplayNames.EMPTY,
 ): WaddleMentionDirectory {
-    val occupantTargets = mentionCandidatesOf(occupants).mapNotNull { candidate ->
-        candidate.jid?.let { jid -> WaddleMentionTarget(label = candidate.display, jid = jid) }
+    val occupantTargets = mentionCandidatesOf(occupants, names).mapNotNull { candidate ->
+        val jid = candidate.jid ?: return@mapNotNull null
+        targetOf(candidate, jid)
     }
     val labels = (BROADCAST_MENTIONS.keys + occupantTargets.map { canonicalMentionIdentifier(it.label) })
         .toMutableSet()
-    val directoryTargets = directoryMentionCandidatesOf(directoryUsers).mapNotNull { candidate ->
-        val jid = candidate.jid
-        if (jid == null || !labels.add(canonicalMentionIdentifier(candidate.display))) {
-            null
-        } else {
-            WaddleMentionTarget(label = candidate.display, jid = jid)
-        }
-    }
+    val directoryTargets = directoryTargetsOf(directoryUsers, names, labels)
     return WaddleMentionDirectory(targets = occupantTargets + directoryTargets, broadcasts = true)
+}
+
+/**
+ * A 1:1 DM's mention directory: the peer (label = localpart, with their
+ * display name) plus the directory users this DM's mention searches saw.
+ * No broadcasts: `@everyone` addresses a room, never a DM.
+ */
+fun dmMentionDirectoryOf(
+    peerJid: String,
+    directoryUsers: List<WaddleUserSearchEntry> = emptyList(),
+    names: DisplayNames = DisplayNames.EMPTY,
+): WaddleMentionDirectory {
+    val peerTargets = dmMentionCandidatesOf(peerJid, names).mapNotNull { candidate ->
+        val jid = candidate.jid ?: return@mapNotNull null
+        targetOf(candidate, jid)
+    }
+    val labels = (BROADCAST_MENTIONS.keys + peerTargets.map { canonicalMentionIdentifier(it.label) }).toMutableSet()
+    val directoryTargets = directoryTargetsOf(directoryUsers, names, labels)
+    return WaddleMentionDirectory(targets = peerTargets + directoryTargets, broadcasts = false)
 }
 
 /** [roomMentionDirectoryOf] for the current occupants of [roomJid] and its seen directory users. */
@@ -159,7 +223,51 @@ internal fun SessionStores.roomMentionDirectory(roomJid: String): WaddleMentionD
     roomMentionDirectoryOf(
         occupants = presenceStore.occupants.value[roomJid].orEmpty(),
         directoryUsers = mentionDirectoryStore.usersIn(roomJid),
+        names = displayNameStore.names.value,
     )
+
+/**
+ * [dmMentionDirectoryOf] for a 1:1 [peerJid] and its seen directory users;
+ * `null` for a room occupant's private conversation (a full JID), which
+ * has no account to name.
+ */
+internal fun SessionStores.dmMentionDirectory(peerJid: String): WaddleMentionDirectory? {
+    if (resourcepart(peerJid) != null) return null
+    return dmMentionDirectoryOf(
+        peerJid = peerJid,
+        directoryUsers = mentionDirectoryStore.usersIn(peerJid),
+        names = displayNameStore.names.value,
+    )
+}
+
+/** Directory targets whose username [labels] does not already hold (claimed as they are added). */
+private fun directoryTargetsOf(
+    directoryUsers: List<WaddleUserSearchEntry>,
+    names: DisplayNames,
+    labels: MutableSet<String>,
+): List<WaddleMentionTarget> = directoryMentionCandidatesOf(directoryUsers, names = names).mapNotNull { candidate ->
+    val jid = candidate.jid ?: return@mapNotNull null
+    targetOf(candidate, jid).takeIf { labels.add(canonicalMentionIdentifier(it.label)) }
+}
+
+/**
+ * A send-directory target: typed as `@handle` or `@Display Name`. The
+ * display name rides only when it differs from the handle; the shared
+ * client fills in any name it learned itself.
+ */
+private fun targetOf(candidate: MentionCandidate, jid: String): WaddleMentionTarget {
+    val label = candidate.handle ?: candidate.display
+    return WaddleMentionTarget(label = label, jid = jid, displayName = candidate.display.takeIf { it != label })
+}
+
+private fun displayOfEntry(entry: WaddleUserSearchEntry, jid: String, names: DisplayNames): String =
+    entry.displayName?.trim()?.takeIf { it.isNotEmpty() } ?: names.labelOf(jid, fallback = entry.username)
+
+/** A member label must never read as `@everyone` / `@here`. */
+private fun shadowsBroadcast(label: String): Boolean {
+    val canonical = canonicalMentionIdentifier(label)
+    return canonical.isEmpty() || canonical in BROADCAST_MENTIONS.keys
+}
 
 /**
  * One accepted composer mention: [begin] inclusive / [end] exclusive,

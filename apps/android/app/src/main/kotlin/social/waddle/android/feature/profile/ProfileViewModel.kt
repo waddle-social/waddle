@@ -14,6 +14,7 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import social.waddle.android.AppGraph
 import social.waddle.android.client.ConnectionState
+import social.waddle.android.client.DisplayNames
 import social.waddle.android.client.VerbResult
 import social.waddle.android.client.XmppSessionManager
 import social.waddle.android.client.auth.WaddleSessionInfo
@@ -54,10 +55,16 @@ class ProfileViewModel(
         .map { session -> session?.avatarUrl }
         .stateIn(viewModelScope, SharingStarted.Eagerly, currentSession.value?.avatarUrl)
 
-    /** The account's display name for the initials fallback avatar. */
-    val selfName: StateFlow<String> = currentSession
-        .map { session -> session?.username ?: session?.jid?.substringBefore('@').orEmpty() }
-        .stateIn(viewModelScope, SharingStarted.Eagerly, currentSession.value?.username.orEmpty())
+    /**
+     * The account's display name (#2917), else its username, else its
+     * localpart: the profile's name and initials fallback avatar.
+     */
+    val selfName: StateFlow<String> = combine(currentSession, sessionManager.displayNames, ::selfNameOf)
+        .stateIn(
+            viewModelScope,
+            SharingStarted.Eagerly,
+            selfNameOf(currentSession.value, sessionManager.displayNames.value),
+        )
 
     /** The current account's XMPP avatar (preferred over [restAvatarUrl]). */
     val selfAvatar: StateFlow<WaddleAvatar?> = combine(
@@ -388,3 +395,6 @@ class ProfileViewModel(
         }
     }
 }
+
+private fun selfNameOf(session: WaddleSessionInfo?, names: DisplayNames): String =
+    names.nameOf(session?.jid) ?: session?.username ?: session?.jid?.substringBefore('@').orEmpty()
