@@ -58,6 +58,7 @@ import social.waddle.android.client.prefs.sessionPreferencesDataStore
 import social.waddle.android.client.prefs.userPreferencesDataStore
 import social.waddle.android.client.push.PushStatus
 import social.waddle.android.client.server.ServerDiscovery
+import social.waddle.android.client.server.ServerOrigin
 import social.waddle.android.client.server.ServerSelection
 import social.waddle.android.feature.call.CallMediaController
 import social.waddle.android.feature.call.CallSessionController
@@ -106,11 +107,12 @@ class AppGraph(
     context: Context,
     clientFactory: ClientFactory = RustClientFactory(),
     /**
-     * Default REST auth + session base URL (BuildConfig, `-PwaddleServerUrl`
-     * override). The person can pick another server on the login screen;
-     * see [serverSelection].
+     * Default XMPP domain (BuildConfig, `-PwaddleServerDomain` override),
+     * resolved to its server through XEP-0156 discovery on the login
+     * screen. The person can sign in to another domain there; see
+     * [serverSelection].
      */
-    defaultServerUrl: String = BuildConfig.WADDLE_SERVER_URL,
+    defaultServerDomain: String = BuildConfig.WADDLE_SERVER_DOMAIN,
     /** The pre-accounts single session file, moved into the first account once. */
     legacySessionStore: DataStore<Preferences>? = null,
     /** Where each account's session store lives; default one file per account. */
@@ -119,6 +121,8 @@ class AppGraph(
     userStore: DataStore<Preferences>? = null,
     networkSignal: NetworkSignal? = null,
     loginGatewayFactory: (() -> LoginAuthGateway)? = null,
+    /** Resolves a typed domain to its server; tests stand in for the network. */
+    discoverServer: (suspend (String) -> Result<String>)? = null,
     gifSearchGateway: GifSearchGateway? = null,
     /**
      * Media plane behind the call engine. Tests inject a fake so the
@@ -154,15 +158,15 @@ class AppGraph(
     private val accountStores: AccountStoreProvider =
         accountStores ?: AccountStores(File(appContext.filesDir, "datastore"))
     private val accountRegistry = AccountRegistry(accountRegistryStore ?: appContext.accountRegistryDataStore)
-    private val defaultOrigin: String = defaultServerUrl
 
     val userPrefs: UserPrefs = UserPrefs(userStore ?: appContext.userPreferencesDataStore)
 
-    /** The server in use: the build default until a custom one is chosen. */
-    val serverSelection: ServerSelection = ServerSelection(userPrefs, defaultServerUrl)
+    /** The server in use: the default domain's until another one is chosen. */
+    val serverSelection: ServerSelection = ServerSelection(userPrefs, defaultServerDomain)
 
-    /** Validates and resolves a typed server address (host-meta aware). */
-    val serverDiscovery: ServerDiscovery = ServerDiscovery(okHttpClient)
+    /** Resolves a typed domain, address or URL to its server (XEP-0156). */
+    val discoverServer: suspend (String) -> Result<String> =
+        discoverServer ?: ServerDiscovery(okHttpClient)::discover
 
     /**
      * REST auth client bound to one origin. Nothing holds a process-wide
@@ -292,7 +296,7 @@ class AppGraph(
      * resolve. Never signed in, never started: it holds no credentials.
      */
     private val idleRuntime: AccountRuntime = AccountRuntime(
-        account = Account(IDLE_KEY, defaultServerUrl, "", "", 0L),
+        account = Account(IDLE_KEY, ServerOrigin.of(defaultServerDomain), "", "", 0L),
         sessionPrefs = SessionPrefs(this.accountStores.storeFor(IDLE_KEY)),
         env = runtimeEnvironment,
         parentScope = applicationScope,
@@ -498,7 +502,7 @@ class AppGraph(
             // A failed migration leaves the pre-accounts session where it was;
             // it must not keep the registry's accounts from starting.
             runCatching {
-                LegacySessionMigration.migrate(legacySessionStore, accountRegistry, accountStores, defaultOrigin)
+                LegacySessionMigration.migrate(legacySessionStore, accountRegistry, accountStores, LEGACY_SERVER_ORIGIN)
             }
             val stored = accountRegistry.accounts.first()
             val storedActive = accountRegistry.activeKey.first()
@@ -686,6 +690,12 @@ class AppGraph(
 
         /** Key of the signed-out stand-in runtime; never a real account key (those are 16 hex chars). */
         const val IDLE_KEY = "idle"
+
+        /**
+         * The fixed server every pre-accounts session was issued by, before
+         * the app resolved servers through discovery.
+         */
+        const val LEGACY_SERVER_ORIGIN = "https://xmpp.waddle.social"
     }
 }
 

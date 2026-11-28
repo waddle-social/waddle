@@ -405,7 +405,7 @@ private fun ServerRow(server: ServerUiState, actions: ServerActions) {
         singleLine = true,
         isError = server.error != null,
         supportingText = server.error?.let { { Text(text = stringResource(it.messageRes())) } },
-        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, imeAction = ImeAction.Go),
+        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Email, imeAction = ImeAction.Go),
         keyboardActions = KeyboardActions(onGo = { submit() }),
         shape = HuddleFieldShape,
         colors = huddleFieldColors(),
