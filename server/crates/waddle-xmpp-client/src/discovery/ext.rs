@@ -12,8 +12,7 @@ use super::iq::{
 };
 use super::parsing::{
     parse_disco_info_result, parse_disco_items_result, parse_space_channels_result,
-    parse_upload_slot, resolve_component_services, room_bots_from_disco_items,
-    space_from_disco_item,
+    parse_upload_slot, room_bots_from_disco_items, space_from_disco_item,
 };
 use super::types::{
     DiscoInfoResult, DiscoItem, DiscoveredChannel, DiscoveredChannelType,
@@ -153,16 +152,13 @@ pub trait DiscoveryExt {
         space_id: &'a SpaceNode,
     ) -> impl std::future::Future<Output = ClientResult<Vec<DiscoveredChannel>>> + Send + 'a;
 
-    /// Resolve the MUC and Spaces service JIDs against `server_domain`
-    /// via `disco#items` + `disco#info`. Falls back to the conventional
-    /// `muc.<domain>` and `spaces.<domain>` subdomains when the
-    /// server does not explicitly advertise the relevant features
-    /// (XEP-0045 `http://jabber.org/protocol/muc` for MUC, the
-    /// `urn:xmpp:spaces:0` feature for Spaces).
+    /// Resolve the account's services against `server_domain` via
+    /// `disco#items` + `disco#info`
+    /// ([`discover_component_services_with`](super::discover_component_services_with)).
     ///
     /// # Errors
     ///
-    /// Propagates disconnection, IQ timeout, stanza-error, or transport failures while awaiting the response. Invalid derived service JIDs also return a validation error.
+    /// Returns a validation error when `server_domain` cannot form a service JID; failed queries only narrow the result.
     fn discover_component_services<'a>(
         &'a self,
         server_domain: &'a str,
@@ -332,64 +328,19 @@ impl DiscoveryExt for ClientHandle {
         &self,
         server_domain: &str,
     ) -> ClientResult<DiscoveredComponentServices> {
-        // Conventional defaults: many waddle deployments don't advertise
-        // their components via server disco (or the fallback is plenty).
-        // Parse failures here would be a misconfigured server domain
-        // and would have already failed connect; bubble up the error.
-        let fallback_muc: BareJid =
-            format!("muc.{server_domain}")
-                .parse()
-                .map_err(|e: jid::Error| {
-                    ClientError::StanzaError(StanzaError {
-                        error_type: StanzaErrorType::Cancel,
-                        condition: "bad-request".to_string(),
-                        text: Some(format!("invalid MUC fallback JID: {e}")),
-                        application_condition: None,
-                    })
-                })?;
-        let fallback_spaces: BareJid =
-            format!("spaces.{server_domain}")
-                .parse()
-                .map_err(|e: jid::Error| {
-                    ClientError::StanzaError(StanzaError {
-                        error_type: StanzaErrorType::Cancel,
-                        condition: "bad-request".to_string(),
-                        text: Some(format!("invalid Spaces fallback JID: {e}")),
-                        application_condition: None,
-                    })
-                })?;
-
-        // Best-effort: if disco#items fails on the server domain (some
-        // small servers reject it), fall back to the conventional
-        // subdomains rather than refusing to load the topology entirely.
-        let Ok(items) = self.discover_items(server_domain, None).await else {
-            return Ok(DiscoveredComponentServices {
-                muc: fallback_muc,
-                spaces: fallback_spaces,
-            });
-        };
-
-        // Hydrate each disco#items entry with its disco#info so the
-        // service-selection logic can dispatch on advertised features.
-        // Disco#info failures are tolerated: they downgrade the entry
-        // to "feature unknown", which never wins against the fallback.
-        let valid_items: Vec<(BareJid, String)> = items
-            .into_iter()
-            .filter_map(|item| item.jid.parse::<BareJid>().ok().map(|jid| (jid, item.jid)))
-            .collect();
-        let hydrated: Vec<(BareJid, Option<DiscoInfoResult>)> = stream::iter(valid_items)
-            .map(|(jid, raw_jid)| async move {
-                let info = self.discover_info(&raw_jid, None).await.ok();
-                (jid, info)
+        // A failed listing or `disco#info` only narrows what discovery can
+        // say; an unusable domain is a misconfiguration that already failed
+        // connect.
+        super::services::discover_component_services_with(server_domain, |iq| self.send_iq(iq))
+            .await
+            .map_err(|e: jid::Error| {
+                ClientError::StanzaError(StanzaError {
+                    error_type: StanzaErrorType::Cancel,
+                    condition: "bad-request".to_string(),
+                    text: Some(format!("invalid service fallback JID: {e}")),
+                    application_condition: None,
+                })
             })
-            .buffered(DISCO_CONCURRENCY)
-            .collect()
-            .await;
-        Ok(resolve_component_services(
-            &hydrated,
-            fallback_muc,
-            fallback_spaces,
-        ))
     }
 
     async fn discover_topology(&self, server_domain: &str) -> ClientResult<DiscoveredTopology> {

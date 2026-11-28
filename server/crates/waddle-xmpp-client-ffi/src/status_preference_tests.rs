@@ -177,6 +177,7 @@ fn offline_client() -> Arc<WaddleClient> {
         handle: tokio::sync::Mutex::new(None),
         inbox_query_gate: tokio::sync::Mutex::new(()),
         display_names: waddle_xmpp_client::DisplayNameDirectory::new(),
+        services: tokio::sync::Mutex::default(),
     })
 }
 

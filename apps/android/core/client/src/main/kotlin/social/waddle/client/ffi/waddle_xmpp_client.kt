@@ -927,6 +927,10 @@ external fun uniffi_waddle_xmpp_client_ffi_checksum_method_waddleclient_submit_r
 ): Int
 external fun uniffi_waddle_xmpp_client_ffi_checksum_method_waddleclient_fetch_roster_contacts(
 ): Int
+external fun uniffi_waddle_xmpp_client_ffi_checksum_method_waddleclient_account_services(
+): Int
+external fun uniffi_waddle_xmpp_client_ffi_checksum_method_waddleclient_room_call_service(
+): Int
 external fun uniffi_waddle_xmpp_client_ffi_checksum_method_waddleclient_fetch_feed(
 ): Int
 external fun uniffi_waddle_xmpp_client_ffi_checksum_method_waddleclient_publish_feed_post(
@@ -1166,9 +1170,9 @@ external fun uniffi_waddle_xmpp_client_ffi_fn_method_waddleclient_unpin_direct_m
 ): Long
 external fun uniffi_waddle_xmpp_client_ffi_fn_method_waddleclient_unpin_message(`ptr`: Long,`roomJid`: RustBuffer.ByValue,`targetStanzaId`: RustBuffer.ByValue,
 ): Long
-external fun uniffi_waddle_xmpp_client_ffi_fn_method_waddleclient_send_muji_session_initiate(`ptr`: Long,`roomJid`: RustBuffer.ByValue,`initiatorFullJid`: RustBuffer.ByValue,`sid`: RustBuffer.ByValue,`video`: Byte,
+external fun uniffi_waddle_xmpp_client_ffi_fn_method_waddleclient_send_muji_session_initiate(`ptr`: Long,`roomJid`: RustBuffer.ByValue,`mixerJid`: RustBuffer.ByValue,`initiatorFullJid`: RustBuffer.ByValue,`sid`: RustBuffer.ByValue,`video`: Byte,
 ): Long
-external fun uniffi_waddle_xmpp_client_ffi_fn_method_waddleclient_send_muji_session_terminate(`ptr`: Long,`roomJid`: RustBuffer.ByValue,`sid`: RustBuffer.ByValue,
+external fun uniffi_waddle_xmpp_client_ffi_fn_method_waddleclient_send_muji_session_terminate(`ptr`: Long,`roomJid`: RustBuffer.ByValue,`mixerJid`: RustBuffer.ByValue,`sid`: RustBuffer.ByValue,
 ): Long
 external fun uniffi_waddle_xmpp_client_ffi_fn_method_waddleclient_update_muji_presence(`ptr`: Long,`roomJid`: RustBuffer.ByValue,`nick`: RustBuffer.ByValue,`active`: Byte,`preparing`: Byte,`video`: Byte,`flags`: RustBuffer.ByValue,
 ): Long
@@ -1239,6 +1243,10 @@ external fun uniffi_waddle_xmpp_client_ffi_fn_method_waddleclient_set_room_affil
 external fun uniffi_waddle_xmpp_client_ffi_fn_method_waddleclient_submit_room_config(`ptr`: Long,`roomJid`: RustBuffer.ByValue,`patch`: RustBuffer.ByValue,
 ): Long
 external fun uniffi_waddle_xmpp_client_ffi_fn_method_waddleclient_fetch_roster_contacts(`ptr`: Long,
+): Long
+external fun uniffi_waddle_xmpp_client_ffi_fn_method_waddleclient_account_services(`ptr`: Long,
+): Long
+external fun uniffi_waddle_xmpp_client_ffi_fn_method_waddleclient_room_call_service(`ptr`: Long,`roomJid`: RustBuffer.ByValue,
 ): Long
 external fun uniffi_waddle_xmpp_client_ffi_fn_method_waddleclient_fetch_feed(`ptr`: Long,`communityJid`: RustBuffer.ByValue,`maxItems`: RustBuffer.ByValue,
 ): Long
@@ -1676,10 +1684,10 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if (lib.uniffi_waddle_xmpp_client_ffi_checksum_method_waddleclient_unpin_message() != 64602) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if (lib.uniffi_waddle_xmpp_client_ffi_checksum_method_waddleclient_send_muji_session_initiate() != 54171) {
+    if (lib.uniffi_waddle_xmpp_client_ffi_checksum_method_waddleclient_send_muji_session_initiate() != 34889) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if (lib.uniffi_waddle_xmpp_client_ffi_checksum_method_waddleclient_send_muji_session_terminate() != 26624) {
+    if (lib.uniffi_waddle_xmpp_client_ffi_checksum_method_waddleclient_send_muji_session_terminate() != 55527) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_waddle_xmpp_client_ffi_checksum_method_waddleclient_update_muji_presence() != 61666) {
@@ -1785,6 +1793,12 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_waddle_xmpp_client_ffi_checksum_method_waddleclient_fetch_roster_contacts() != 38928) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_waddle_xmpp_client_ffi_checksum_method_waddleclient_account_services() != 58584) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_waddle_xmpp_client_ffi_checksum_method_waddleclient_room_call_service() != 37954) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_waddle_xmpp_client_ffi_checksum_method_waddleclient_fetch_feed() != 30404) {
@@ -2983,7 +2997,8 @@ public interface WaddleClientInterface {
 
     /**
      * XEP-0272 over Waddle's SFU: send the Muji-bearing Jingle
-     * `session-initiate` to `calls.<own-domain>`. Resolves on the
+     * `session-initiate` to `mixer_jid`, the room's call service from
+     * [`Self::room_call_service`]. Resolves on the
      * EMPTY IQ-result ack (XEP-0166 §6.3); the actual
      * `session-accept` with the rewritten LiveKit transport arrives
      * as a separate server-initiated IQ-set through
@@ -2993,18 +3008,19 @@ public interface WaddleClientInterface {
      * `initiator_full_jid` MUST be the bound resource — the server
      * rejects a mismatch with the authenticated session.
      */
-    suspend fun `sendMujiSessionInitiate`(`roomJid`: kotlin.String, `initiatorFullJid`: kotlin.String, `sid`: kotlin.String, `video`: kotlin.Boolean)
+    suspend fun `sendMujiSessionInitiate`(`roomJid`: kotlin.String, `mixerJid`: kotlin.String, `initiatorFullJid`: kotlin.String, `sid`: kotlin.String, `video`: kotlin.Boolean)
 
     /**
      * XEP-0272 leave, mixer half: `session-terminate` with
-     * `<reason><success/></reason>` to `calls.<own-domain>`. The
+     * `<reason><success/></reason>` to `mixer_jid`, the mixer the
+     * session was initiated with. The
      * server unregisters the participant and revokes every LiveKit
      * token it minted for `(room, identity)`; the call is idempotent.
      * Per XEP-0272 §Leaving, the bare MUC presence
      * ([`Self::update_muji_presence`] with neither flag) MUST go out
      * first.
      */
-    suspend fun `sendMujiSessionTerminate`(`roomJid`: kotlin.String, `sid`: kotlin.String)
+    suspend fun `sendMujiSessionTerminate`(`roomJid`: kotlin.String, `mixerJid`: kotlin.String, `sid`: kotlin.String)
 
     /**
      * Publish this occupant's Muji call presence to the room
@@ -3299,6 +3315,22 @@ public interface WaddleClientInterface {
      * an error.
      */
     suspend fun `fetchRosterContacts`(): List<WaddleRosterContact>
+
+    /**
+     * The services the account's own domain lists in `disco#items`,
+     * classified by their `disco#info`; discovered once per session.
+     */
+    suspend fun `accountServices`(): WaddleAccountServices
+
+    /**
+     * The group-call mixer for `room_jid`, or `None` when the room's own
+     * deployment advertises none (hide or disable the call UI then).
+     * A room on the account's MUC service uses the account's mixer; a
+     * room on another server uses the `conference/audio-video` Muji
+     * mixer listed by the domain that lists the room's MUC service.
+     * Cached per room service for the session.
+     */
+    suspend fun `roomCallService`(`roomJid`: kotlin.String): kotlin.String?
 
     /**
      * XEP-0472: fetch the newest entries of the community feed on
@@ -5752,7 +5784,8 @@ open class WaddleClient: Disposable, AutoCloseable, WaddleClientInterface
 
     /**
      * XEP-0272 over Waddle's SFU: send the Muji-bearing Jingle
-     * `session-initiate` to `calls.<own-domain>`. Resolves on the
+     * `session-initiate` to `mixer_jid`, the room's call service from
+     * [`Self::room_call_service`]. Resolves on the
      * EMPTY IQ-result ack (XEP-0166 §6.3); the actual
      * `session-accept` with the rewritten LiveKit transport arrives
      * as a separate server-initiated IQ-set through
@@ -5764,12 +5797,12 @@ open class WaddleClient: Disposable, AutoCloseable, WaddleClientInterface
      */
     @Throws(WaddleException::class)
     @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
-    override suspend fun `sendMujiSessionInitiate`(`roomJid`: kotlin.String, `initiatorFullJid`: kotlin.String, `sid`: kotlin.String, `video`: kotlin.Boolean) {
+    override suspend fun `sendMujiSessionInitiate`(`roomJid`: kotlin.String, `mixerJid`: kotlin.String, `initiatorFullJid`: kotlin.String, `sid`: kotlin.String, `video`: kotlin.Boolean) {
         return uniffiRustCallAsync(
         callWithHandle { uniffiHandle ->
             UniffiLib.uniffi_waddle_xmpp_client_ffi_fn_method_waddleclient_send_muji_session_initiate(
                 uniffiHandle,
-                FfiConverterString.lower(`roomJid`),FfiConverterString.lower(`initiatorFullJid`),FfiConverterString.lower(`sid`),FfiConverterBoolean.lower(`video`),
+                FfiConverterString.lower(`roomJid`),FfiConverterString.lower(`mixerJid`),FfiConverterString.lower(`initiatorFullJid`),FfiConverterString.lower(`sid`),FfiConverterBoolean.lower(`video`),
             )
         },
         { future, callback, continuation -> UniffiLib.ffi_waddle_xmpp_client_ffi_rust_future_poll_void(future, callback, continuation) },
@@ -5786,7 +5819,8 @@ open class WaddleClient: Disposable, AutoCloseable, WaddleClientInterface
 
     /**
      * XEP-0272 leave, mixer half: `session-terminate` with
-     * `<reason><success/></reason>` to `calls.<own-domain>`. The
+     * `<reason><success/></reason>` to `mixer_jid`, the mixer the
+     * session was initiated with. The
      * server unregisters the participant and revokes every LiveKit
      * token it minted for `(room, identity)`; the call is idempotent.
      * Per XEP-0272 §Leaving, the bare MUC presence
@@ -5795,12 +5829,12 @@ open class WaddleClient: Disposable, AutoCloseable, WaddleClientInterface
      */
     @Throws(WaddleException::class)
     @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
-    override suspend fun `sendMujiSessionTerminate`(`roomJid`: kotlin.String, `sid`: kotlin.String) {
+    override suspend fun `sendMujiSessionTerminate`(`roomJid`: kotlin.String, `mixerJid`: kotlin.String, `sid`: kotlin.String) {
         return uniffiRustCallAsync(
         callWithHandle { uniffiHandle ->
             UniffiLib.uniffi_waddle_xmpp_client_ffi_fn_method_waddleclient_send_muji_session_terminate(
                 uniffiHandle,
-                FfiConverterString.lower(`roomJid`),FfiConverterString.lower(`sid`),
+                FfiConverterString.lower(`roomJid`),FfiConverterString.lower(`mixerJid`),FfiConverterString.lower(`sid`),
             )
         },
         { future, callback, continuation -> UniffiLib.ffi_waddle_xmpp_client_ffi_rust_future_poll_void(future, callback, continuation) },
@@ -6784,6 +6818,60 @@ open class WaddleClient: Disposable, AutoCloseable, WaddleClientInterface
 
 
     /**
+     * The services the account's own domain lists in `disco#items`,
+     * classified by their `disco#info`; discovered once per session.
+     */
+    @Throws(WaddleException::class)
+    @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
+    override suspend fun `accountServices`() : WaddleAccountServices {
+        return uniffiRustCallAsync(
+        callWithHandle { uniffiHandle ->
+            UniffiLib.uniffi_waddle_xmpp_client_ffi_fn_method_waddleclient_account_services(
+                uniffiHandle,
+
+            )
+        },
+        { future, callback, continuation -> UniffiLib.ffi_waddle_xmpp_client_ffi_rust_future_poll_rust_buffer(future, callback, continuation) },
+        { future, continuation -> UniffiLib.ffi_waddle_xmpp_client_ffi_rust_future_complete_rust_buffer(future, continuation) },
+        { future -> UniffiLib.ffi_waddle_xmpp_client_ffi_rust_future_free_rust_buffer(future) },
+        // lift function
+        { FfiConverterTypeWaddleAccountServices.lift(it) },
+        // Error FFI converter
+        WaddleException.ErrorHandler,
+    )
+    }
+
+
+    /**
+     * The group-call mixer for `room_jid`, or `None` when the room's own
+     * deployment advertises none (hide or disable the call UI then).
+     * A room on the account's MUC service uses the account's mixer; a
+     * room on another server uses the `conference/audio-video` Muji
+     * mixer listed by the domain that lists the room's MUC service.
+     * Cached per room service for the session.
+     */
+    @Throws(WaddleException::class)
+    @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
+    override suspend fun `roomCallService`(`roomJid`: kotlin.String) : kotlin.String? {
+        return uniffiRustCallAsync(
+        callWithHandle { uniffiHandle ->
+            UniffiLib.uniffi_waddle_xmpp_client_ffi_fn_method_waddleclient_room_call_service(
+                uniffiHandle,
+                FfiConverterString.lower(`roomJid`),
+            )
+        },
+        { future, callback, continuation -> UniffiLib.ffi_waddle_xmpp_client_ffi_rust_future_poll_rust_buffer(future, callback, continuation) },
+        { future, continuation -> UniffiLib.ffi_waddle_xmpp_client_ffi_rust_future_complete_rust_buffer(future, continuation) },
+        { future -> UniffiLib.ffi_waddle_xmpp_client_ffi_rust_future_free_rust_buffer(future) },
+        // lift function
+        { FfiConverterOptionalString.lift(it) },
+        // Error FFI converter
+        WaddleException.ErrorHandler,
+    )
+    }
+
+
+    /**
      * XEP-0472: fetch the newest entries of the community feed on
      * `community_jid` (the `community.<domain>` service), newest
      * first. `max_items: None` leaves the page size to the server.
@@ -7223,6 +7311,79 @@ public object FfiConverterTypeWaddleClient: FfiConverter<WaddleClient, Long> {
 
     override fun write(value: WaddleClient, buf: ByteBuffer) {
         buf.putLong(lower(value))
+    }
+}
+
+
+
+/**
+ * The services the account's own domain lists. `push`, `community` and
+ * `calls` are `None` when the deployment lists no such service; each is
+ * the conventional `<name>.<domain>` only when discovery could not say.
+ */
+data class WaddleAccountServices (
+    /**
+     * XEP-0045 MUC service hosting the account's home rooms.
+     */
+    var `muc`: kotlin.String
+    ,
+    /**
+     * XEP-0503 Spaces service.
+     */
+    var `spaces`: kotlin.String
+    ,
+    /**
+     * XEP-0357 App Server that registers push devices.
+     */
+    var `push`: kotlin.String?
+    ,
+    /**
+     * Community pubsub service hosting the XEP-0472 feed and events.
+     */
+    var `community`: kotlin.String?
+    ,
+    /**
+     * XEP-0272 group-call mixer for rooms on the account's MUC service.
+     */
+    var `calls`: kotlin.String?
+
+){
+
+
+
+
+
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeWaddleAccountServices: FfiConverterRustBuffer<WaddleAccountServices> {
+    override fun read(buf: ByteBuffer): WaddleAccountServices {
+        return WaddleAccountServices(
+            FfiConverterString.read(buf),
+            FfiConverterString.read(buf),
+            FfiConverterOptionalString.read(buf),
+            FfiConverterOptionalString.read(buf),
+            FfiConverterOptionalString.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: WaddleAccountServices) = (
+            FfiConverterString.allocationSize(value.`muc`) +
+            FfiConverterString.allocationSize(value.`spaces`) +
+            FfiConverterOptionalString.allocationSize(value.`push`) +
+            FfiConverterOptionalString.allocationSize(value.`community`) +
+            FfiConverterOptionalString.allocationSize(value.`calls`)
+    )
+
+    override fun write(value: WaddleAccountServices, buf: ByteBuffer) {
+            FfiConverterString.write(value.`muc`, buf)
+            FfiConverterString.write(value.`spaces`, buf)
+            FfiConverterOptionalString.write(value.`push`, buf)
+            FfiConverterOptionalString.write(value.`community`, buf)
+            FfiConverterOptionalString.write(value.`calls`, buf)
     }
 }
 

@@ -8,10 +8,10 @@ use minidom::Element;
 
 use super::{
     build_pubsub_item_iq, build_pubsub_items_iq, build_pubsub_publish_iq, build_pubsub_retract_iq,
-    build_pubsub_subscribe_iq, build_pubsub_unsubscribe_iq, community_service_jid,
-    parse_pubsub_items_result, parse_pubsub_publish_result_item_id, parse_pubsub_subscribe_result,
-    PubsubAccessModel, PubsubPublishOptions, PubsubSendLastPublishedItem, PubsubSubscriptionState,
-    NS_PUBSUB, NS_PUBSUB_PUBLISH_OPTIONS,
+    build_pubsub_subscribe_iq, build_pubsub_unsubscribe_iq, parse_pubsub_items_result,
+    parse_pubsub_publish_result_item_id, parse_pubsub_subscribe_result, PubsubAccessModel,
+    PubsubPublishOptions, PubsubSendLastPublishedItem, PubsubSubscriptionState, NS_PUBSUB,
+    NS_PUBSUB_PUBLISH_OPTIONS,
 };
 
 const SERVICE: &str = "community.waddle.test";
@@ -43,17 +43,6 @@ fn publish_options_form_type_pins_the_disco_feature_var() {
         NS_PUBSUB_PUBLISH_OPTIONS,
         crate::mds::NS_PUBSUB_PUBLISH_OPTIONS_FEATURE
     );
-}
-
-#[test]
-fn community_service_jid_is_the_community_subdomain() {
-    assert_eq!(
-        community_service_jid("waddle.test").expect("valid jid"),
-        "community.waddle.test"
-            .parse::<BareJid>()
-            .expect("bare jid"),
-    );
-    assert!(community_service_jid("not a domain").is_err());
 }
 
 // ── Items fetch (§6.5) ───────────────────────────────────────────────

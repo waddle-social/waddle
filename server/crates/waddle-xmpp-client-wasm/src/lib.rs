@@ -84,6 +84,7 @@ mod client_extensions;
 mod client_history;
 mod client_messaging;
 mod client_rooms;
+mod client_services;
 mod client_social_feed;
 mod client_status_preference;
 mod client_stories;
@@ -175,6 +176,7 @@ pub(crate) use rejection::JsMessageRejection;
 )]
 pub(crate) use state::*;
 
+pub use client_services::WaddleAccountServices;
 pub use state::{WaddleClient, WaddleConfig};
 pub use types::*;
 

@@ -36,6 +36,7 @@ impl WaddleClient {
                 on_stream_management: None,
                 resume_state: None,
                 display_names: waddle_xmpp_client::DisplayNameDirectory::new(),
+                services: Default::default(),
             })),
         }
     }
@@ -211,7 +212,11 @@ impl WaddleClient {
             let command_lane = Rc::new(RefCell::new(WasmCommandLane::new(wake_tx)));
             let (event_tx, event_rx) = mpsc::channel(256);
 
-            inner.borrow_mut().command_lane = Some(command_lane.clone());
+            {
+                let mut borrowed = inner.borrow_mut();
+                borrowed.command_lane = Some(command_lane.clone());
+                borrowed.services.reset();
+            }
 
             spawn_local(event_dispatch_loop(inner.clone(), event_rx));
             spawn_local(driver_loop(
@@ -232,6 +237,7 @@ impl WaddleClient {
     pub fn disconnect(&self) -> Promise {
         let inner = self.inner.clone();
         future_to_promise(async move {
+            inner.borrow_mut().services.reset();
             disconnect_client(inner).await?;
             Ok(JsValue::UNDEFINED)
         })
