@@ -112,7 +112,8 @@ impl TrustedWebOrigins {
     /// `WADDLE_CORS_ORIGINS`.
     pub fn with_tenant(&self, tenant_base_url: &Url, tenant_origins: &[Origin]) -> Self {
         let mut origins = self.origins.clone();
-        for origin in std::iter::once(tenant_base_url.origin()).chain(tenant_origins.iter().cloned())
+        for origin in
+            std::iter::once(tenant_base_url.origin()).chain(tenant_origins.iter().cloned())
         {
             if !origins.contains(&origin) {
                 origins.push(origin);

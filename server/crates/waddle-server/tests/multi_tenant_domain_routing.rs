@@ -356,7 +356,9 @@ fn tenant_cors_origins_are_allowed_and_trusted_only_for_that_tenant() {
     assert!(!resolver.is_allowed_origin_str("https://evil.example.com"));
 
     let table = resolver.snapshot().expect("table");
-    let rawkode_tenant = table.get_by_host("waddle.rawkode.chat").expect("rawkode host");
+    let rawkode_tenant = table
+        .get_by_host("waddle.rawkode.chat")
+        .expect("rawkode host");
     assert_eq!(rawkode_tenant.xmpp_domain.as_str(), "rawkode.chat");
     let example_tenant = table
         .get_by_host("example.waddle.social")
@@ -365,13 +367,17 @@ fn tenant_cors_origins_are_allowed_and_trusted_only_for_that_tenant() {
     // Sign-in return URLs: trusted for the declaring tenant only.
     let base_trusted =
         TrustedWebOrigins::try_new("https://next.apps.waddle.chat", None).expect("trusted");
-    let rawkode_trusted =
-        base_trusted.with_tenant(&rawkode_tenant.public_base_url, &rawkode_tenant.cors_origins);
+    let rawkode_trusted = base_trusted.with_tenant(
+        &rawkode_tenant.public_base_url,
+        &rawkode_tenant.cors_origins,
+    );
     assert!(rawkode_trusted
         .resolve_return_url(Some("https://rawkode.chat/rooms"))
         .is_ok());
-    let example_trusted =
-        base_trusted.with_tenant(&example_tenant.public_base_url, &example_tenant.cors_origins);
+    let example_trusted = base_trusted.with_tenant(
+        &example_tenant.public_base_url,
+        &example_tenant.cors_origins,
+    );
     assert!(example_trusted
         .resolve_return_url(Some("https://rawkode.chat/rooms"))
         .is_err());
@@ -379,7 +385,11 @@ fn tenant_cors_origins_are_allowed_and_trusted_only_for_that_tenant() {
 
 #[test]
 fn tenant_cors_origins_reject_non_origin_entries() {
-    for bad in ["https://rawkode.chat/path", "rawkode.chat", "ftp://rawkode.chat"] {
+    for bad in [
+        "https://rawkode.chat/path",
+        "rawkode.chat",
+        "ftp://rawkode.chat",
+    ] {
         let spec = TenantManifestSpec {
             cors_origins: vec![bad.to_owned()],
             ..manifest("rawkode.chat", &["waddle.rawkode.chat"], &[])
