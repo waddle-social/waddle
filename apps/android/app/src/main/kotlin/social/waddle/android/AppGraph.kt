@@ -611,6 +611,20 @@ class AppGraph(
      * first: the server logout is best-effort and async, and never delays the
      * visible sign-out. The other accounts are untouched.
      */
+    /**
+     * Sign [key] out on the application scope: the caller (a sheet or dialog)
+     * is usually dismissed in the same gesture, and its own scope would cancel
+     * the sign-out at its first suspension, leaving the account in place.
+     */
+    fun requestSignOut(key: String) {
+        applicationScope.launch { signOut(key) }
+    }
+
+    /** [selectAccount] on the application scope, for the same reason as [requestSignOut]. */
+    fun requestSelectAccount(key: String) {
+        applicationScope.launch { selectAccount(key) }
+    }
+
     suspend fun signOut(key: String? = _activeKey.value) {
         val runtime = key?.let { _runtimes.value[it] } ?: return
         val sessionId = runtime.sessionPrefs.sessionId.first()
