@@ -175,9 +175,14 @@ struct UnreadBadge: View {
 
     private static var height: CGFloat { 20 }
 
+    private var label: String {
+        if showsMentionCount { return "@\(count)" }
+        return count > 99 ? "99+" : "\(count)"
+    }
+
     var body: some View {
         if count > 0 {
-            Text(showsMentionCount ? "@\(count)" : count > 99 ? "99+" : "\(count)")
+            Text(label)
                 .huddleText(Theme.Typography.badge)
                 .monospacedDigit()
                 .foregroundStyle(isMention ? Theme.Colors.goldFg : Theme.Colors.fgMuted)
