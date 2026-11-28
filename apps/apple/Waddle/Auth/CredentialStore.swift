@@ -18,7 +18,9 @@ enum CredentialStore {
         read(itemAccount(account))
     }
 
-    static func save(_ sessionID: String, for account: Account) {
+    /// False when the Keychain did not keep it.
+    @discardableResult
+    static func save(_ sessionID: String, for account: Account) -> Bool {
         save(sessionID, as: itemAccount(account.key), label: "\(account.jid) on \(account.serverName)")
     }
 
@@ -66,17 +68,17 @@ enum CredentialStore {
         return sessionIDRead(status: status, data: result as? Data)
     }
 
-    private static func save(_ sessionID: String, as itemAccount: String, label: String) {
+    private static func save(_ sessionID: String, as itemAccount: String, label: String) -> Bool {
         let data = Data(sessionID.utf8)
         let query = baseQuery(itemAccount)
         let update: [String: Any] = [kSecValueData as String: data]
-        if SecItemUpdate(query as CFDictionary, update as CFDictionary) == errSecItemNotFound {
-            var insert = query
-            insert[kSecValueData as String] = data
-            insert[kSecAttrLabel as String] = label
-            insert[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlock
-            SecItemAdd(insert as CFDictionary, nil)
-        }
+        let status = SecItemUpdate(query as CFDictionary, update as CFDictionary)
+        guard status == errSecItemNotFound else { return status == errSecSuccess }
+        var insert = query
+        insert[kSecValueData as String] = data
+        insert[kSecAttrLabel as String] = label
+        insert[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlock
+        return SecItemAdd(insert as CFDictionary, nil) == errSecSuccess
     }
 
     private static func baseQuery(_ itemAccount: String) -> [String: Any] {

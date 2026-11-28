@@ -137,6 +137,15 @@ final class AppState {
         case markRead(ConversationID)
         case answerCall(sid: String)
         case declineCall(sid: String)
+
+        /// Whether the notification action opens the app (its
+        /// `.foreground` option), so its account can be shown.
+        var bringsAppForward: Bool {
+            switch self {
+            case .open, .reply, .answerCall: true
+            case .markRead, .declineCall: false
+            }
+        }
     }
 
     func perform(_ action: NotificationAction, for target: AccountTarget) async {
@@ -150,10 +159,16 @@ final class AppState {
         }
         guard !owner.needsSignIn else { return }
         guard let active = session, active.account.key == owner.key else {
+            // A decline is for a call ringing now; another account's call
+            // never rings here, so there is nothing to decline.
+            if case .declineCall = action { return }
             pendingNotificationActions.append((.key(owner.key), action))
             // Without a session the selected account's restoration runs the
-            // action; another account's is brought in, unless a call is on.
-            if session != nil || accounts.activeKey != owner.key {
+            // action. One that brings the app forward brings its account in,
+            // unless a call is on; Mark as Read from the Lock Screen never
+            // swaps the shown account behind the person's back, and runs
+            // when they next switch to it.
+            if action.bringsAppForward, session != nil || accounts.activeKey != owner.key {
                 await switchAccount(to: owner.key)
             }
             return
@@ -450,8 +465,12 @@ final class AppState {
         case legacy(URL)
     }
 
+    /// A server picked on the sign-in screen is never sent another
+    /// server's credential.
     private var restorable: Restorable {
-        if !isAddingAccount, let active = accounts.active, !active.needsSignIn { return .account(active) }
+        if !isAddingAccount, let active = accounts.active, !active.needsSignIn, active.origin == server {
+            return .account(active)
+        }
         return .legacy(server)
     }
 
@@ -551,7 +570,12 @@ final class AppState {
         guard let jid = ActiveSession.jid(of: auth) else { return nil }
         let signedIn = Account(origin: origin, jid: jid)
         if case let .account(old)? = previous, old.key == signedIn.key { return accounts[old.key] }
-        CredentialStore.save(auth.sessionID, for: signedIn)
+        guard CredentialStore.save(auth.sessionID, for: signedIn) else {
+            // Nothing is moved or registered without its credential: the old
+            // item stays and the next launch tries again. This session runs.
+            if case .legacy? = previous { return signedIn }
+            return accounts.upsertAndSelect(signedIn)
+        }
         if case let .account(old)? = previous {
             // The credential now names another identity: it is that one's.
             accounts.remove(old.key)
