@@ -10,6 +10,7 @@ import androidx.lifecycle.DefaultLifecycleObserver
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.ProcessLifecycleOwner
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -400,7 +401,11 @@ class AppGraph(
     val splashHold: StateFlow<Boolean> = combine(
         registryLoaded,
         _accounts,
-        _activeRuntime.flatMapLatest { it.bootstrap.splashHold },
+        // The signed-out stand-in is never restored, so its own hold never
+        // clears: only a real account's local read may hold the splash.
+        _activeRuntime.flatMapLatest { runtime ->
+            if (runtime === idleRuntime) flowOf(false) else runtime.bootstrap.splashHold
+        },
     ) { loaded, accounts, restoring -> !loaded || (accounts.isNotEmpty() && restoring) }
         .stateIn(applicationScope, SharingStarted.Eagerly, true)
 
@@ -490,15 +495,27 @@ class AppGraph(
     /** Load the registry (moving a pre-accounts session in first) and restore every account. */
     private suspend fun restoreAll() {
         try {
-            LegacySessionMigration.migrate(legacySessionStore, accountRegistry, accountStores, defaultOrigin)
+            // A failed migration leaves the pre-accounts session where it was;
+            // it must not keep the registry's accounts from starting.
+            runCatching {
+                LegacySessionMigration.migrate(legacySessionStore, accountRegistry, accountStores, defaultOrigin)
+            }
             val stored = accountRegistry.accounts.first()
             val storedActive = accountRegistry.activeKey.first()
             synchronized(accountsLock) {
                 _accounts.value = stored
-                stored.forEach(::attachRuntime)
-                _activeKey.value = storedActive
-                selectLocked(storedActive)
+                // One account that cannot be set up must not strand the others.
+                stored.forEach { account -> runCatching { attachRuntime(account) } }
+                // A selection naming no stored account (or none at all) falls
+                // back to the first account rather than the signed-out stand-in.
+                val active = storedActive?.takeIf { it in _runtimes.value } ?: stored.firstOrNull()?.key
+                _activeKey.value = active
+                selectLocked(active)
             }
+        } catch (cancellation: CancellationException) {
+            throw cancellation
+        } catch (_: Throwable) {
+            // Unreadable registry: start signed out rather than pin the splash.
         } finally {
             registryLoaded.value = true
         }
