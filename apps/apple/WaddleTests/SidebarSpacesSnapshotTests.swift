@@ -6,11 +6,11 @@ import XCTest
 
 @MainActor
 final class SidebarSpacesSnapshotTests: XCTestCase {
-    func testSidebarWithAnExpandedSpaceAndUnreadDiscussionV2() async throws {
+    func testSidebarWithAnExpandedSpaceAndUnreadDiscussion() async throws {
         try await assertSidebar(studioExpanded: true)
     }
 
-    func testSidebarWithACollapsedSpaceAndItsRollupsV2() async throws {
+    func testSidebarWithACollapsedSpaceAndItsRollups() async throws {
         try await assertSidebar(studioExpanded: false)
     }
 
