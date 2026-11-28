@@ -15,7 +15,7 @@ use crate::notification_activity::NotificationActivityStore;
 use crate::notification_outbox::NotificationOutboxStore;
 use crate::notification_settings_projection::NotificationSettingsProjectionStore;
 use crate::pep_feed_bridge::PepFeedBridge;
-use crate::profile::AvatarLockMap;
+use crate::profile::ProfileLockMap;
 use crate::push_service::DatabasePushServiceStore;
 use crate::room_effect_outbox::drain::RoomEffectCompletion;
 use crate::room_effect_outbox::RoomEffectArmSupervisor;
@@ -1698,19 +1698,17 @@ pub struct ProtocolServices {
     /// process-wide hash-keyed `CapsCache` plus per-resource caps
     /// mappings used by XEP-0163 §3 fan-out filtering.
     pub caps_resolver: Arc<CapsResolver>,
-    /// Per-(BareJid) mutex set guarding the `user_avatar_source`
-    /// read-then-publish critical section. Both the OIDC publish
-    /// chain (`profile::publish::ensure_pep_profile_published`) and
-    /// the wire avatar-publish hook (`pubsub_dispatch` calling
-    /// `record_self_published`) acquire the same mutex by
-    /// `BareJid`, closing the TOCTOU race where OIDC could read
-    /// `'oidc'` between the user's wire publish and the user's
-    /// provenance flip and then wipe the just-set avatar.
+    /// Per-(BareJid) mutex set serializing profile read-modify-writes.
+    /// The OIDC publish chain
+    /// (`profile::publish::ensure_pep_profile_published`) and the
+    /// client vcard-temp / vCard4 write handlers acquire the same
+    /// mutex by `BareJid`, so neither writes back a stale copy of the
+    /// fields the other owns.
     ///
-    /// Entries are evicted by `AvatarLockGuard::drop` when no
+    /// Entries are evicted by `ProfileLockGuard::drop` when no
     /// acquirer is in flight, so the map stays bounded by current
     /// contention rather than growing to the lifetime user set.
-    pub avatar_source_locks: Arc<AvatarLockMap>,
+    pub profile_locks: Arc<ProfileLockMap>,
     /// Tracker for the OIDC → PEP profile-publish background tasks.
     /// The auth callback registers each `tokio::spawn` here so the
     /// graceful-shutdown drain can `wait()` on in-flight publishes

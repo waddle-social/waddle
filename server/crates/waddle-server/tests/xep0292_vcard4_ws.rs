@@ -81,9 +81,9 @@ async fn iq_get_to(client: &mut WsXmppClient, id: &str, to: &str, body: &str) ->
 /// shape the chat editor (`waddle-xmpp-client::xep::xep0292`) builds
 /// via `build_publish_vcard4_iq`, with no `<publish-options>` (which
 /// is what forces the server to apply auto-create defaults).
-fn vcard4_publish_body(full_name: &str, note: &str) -> String {
+fn vcard4_publish_body(nickname: &str, note: &str) -> String {
     format!(
-        r#"<pubsub xmlns="{NS_PUBSUB}"><publish node="{PEP_NODE_VCARD4}"><item id="current"><vcard xmlns="{NS_VCARD4}"><fn><text>{full_name}</text></fn><note><text>{note}</text></note></vcard></item></publish></pubsub>"#
+        r#"<pubsub xmlns="{NS_PUBSUB}"><publish node="{PEP_NODE_VCARD4}"><item id="current"><vcard xmlns="{NS_VCARD4}"><nickname><text>{nickname}</text></nickname><note><text>{note}</text></note></vcard></item></publish></pubsub>"#
     )
 }
 
@@ -190,7 +190,7 @@ async fn xep0292_non_roster_peer_can_fetch_published_vcard4() {
     );
     assert!(
         items_resp.contains("Admin Adminson"),
-        "fetched item MUST carry the published <fn> text: {items_resp}"
+        "fetched item MUST carry the published <nickname> text: {items_resp}"
     );
     assert!(
         items_resp.contains("Star-crossed sysop"),
@@ -289,6 +289,91 @@ async fn xep0292_fetch_from_user_without_vcard_returns_iq_error() {
     assert!(
         resp.contains("item-not-found"),
         "the error SHOULD be item-not-found per XEP-0060 §6.5.9.11: {resp}"
+    );
+
+    let _ = admin.close().await;
+}
+
+/// The display name and picture come from the identity provider: a
+/// client publish to its own vCard4 node that sets `fn` or `photo`
+/// is refused with `<not-allowed/>`, as is removing the node or its
+/// item. The other properties stay user-editable (the tests above).
+#[tokio::test]
+async fn xep0292_client_cannot_set_the_provider_owned_name_or_photo() {
+    let _serial = TEST_SERIAL.lock().await;
+    let server = TestServer::start();
+    let mut admin = admin_client(&server, "xep0292-owned-admin").await;
+    let admin_bare = format!("{USERNAME}@{DOMAIN}");
+
+    for (id, property, text) in [
+        (
+            "vc-owned-fn",
+            "<fn><text>Mallory</text></fn>",
+            "Your display name comes from your sign-in provider",
+        ),
+        (
+            "vc-owned-photo",
+            "<photo><uri>https://example.com/me.png</uri></photo>",
+            "Your profile picture comes from your sign-in provider",
+        ),
+    ] {
+        let resp = iq_set_to(
+            &mut admin,
+            id,
+            &admin_bare,
+            &format!(
+                r#"<pubsub xmlns="{NS_PUBSUB}"><publish node="{PEP_NODE_VCARD4}"><item id="current"><vcard xmlns="{NS_VCARD4}">{property}<note><text>hi</text></note></vcard></item></publish></pubsub>"#
+            ),
+        )
+        .await;
+        assert!(
+            resp.contains(r#"type='error'"#) && resp.contains("<not-allowed"),
+            "{id}: MUST be refused with <not-allowed/>: {resp}"
+        );
+        assert!(resp.contains(text), "{id}: {resp}");
+    }
+
+    // A card without them is accepted ...
+    let ok = iq_set_to(
+        &mut admin,
+        "vc-owned-ok",
+        &admin_bare,
+        &vcard4_publish_body("m", "hi"),
+    )
+    .await;
+    assert!(ok.contains(r#"type='result'"#), "{ok}");
+    // ... but cannot be removed, since it carries the provider's fields.
+    for (id, body) in [
+        (
+            "vc-owned-retract",
+            format!(
+                r#"<pubsub xmlns="{NS_PUBSUB}"><retract node="{PEP_NODE_VCARD4}"><item id="current"/></retract></pubsub>"#
+            ),
+        ),
+        (
+            "vc-owned-delete",
+            format!(
+                r#"<pubsub xmlns="{NS_PUBSUB_OWNER}"><delete node="{PEP_NODE_VCARD4}"/></pubsub>"#
+            ),
+        ),
+    ] {
+        let resp = iq_set_to(&mut admin, id, &admin_bare, &body).await;
+        assert!(
+            resp.contains(r#"type='error'"#) && resp.contains("<not-allowed"),
+            "{id}: MUST be refused with <not-allowed/>: {resp}"
+        );
+    }
+
+    let items = iq_get_to(
+        &mut admin,
+        "vc-owned-read",
+        &admin_bare,
+        &vcard4_items_body(),
+    )
+    .await;
+    assert!(
+        !items.contains("Mallory") && !items.contains("example.com/me.png"),
+        "a refused publish MUST NOT be stored: {items}"
     );
 
     let _ = admin.close().await;
@@ -471,7 +556,7 @@ async fn xep0292_publish_fans_out_to_roster_contact_with_vcard4_notify_caps() {
     );
     assert!(
         event.contains("Alice Liddell"),
-        "event MUST carry the published <fn> payload: {event}"
+        "event MUST carry the published <nickname> payload: {event}"
     );
 
     let _ = bob.close().await;

@@ -11,6 +11,23 @@ Make profile and avatar updates reliable across web, native, and standard XMPP c
 
 The design is **push-driven**, not pull-driven. Avatars and display names propagate via XEP-0163 §3 PEP fan-out triggered by presence exchange. The chat client advertises `+notify` filters in CAPS and receives `<message><event>` notifications from the server; it does not iterate JID lists and pull avatars by IQ.
 
+## Amendment: the identity provider owns name and picture
+
+**Date:** 2026-11-28. This amendment supersedes the "user-managed avatar guard" described below.
+
+Names and avatars are owned by the identity provider: OIDC is the only source. Users cannot set or override them in Waddle.
+
+- **OIDC sync always wins.** `ensure_pep_profile_published` overwrites the avatar from the provider's `picture` claim and removes it when the claim is absent (`PhotoIntent::Remove`). It sets the vCard name from the `name` claim. A previously self-published avatar no longer stops it, and there is no provenance check.
+- **Clients cannot write them.** On the account's own PEP service, the server answers `<not-allowed/>`, with text explaining that the picture comes from the sign-in provider, to every client publish, retract, purge and delete on `urn:xmpp:avatar:data` and `urn:xmpp:avatar:metadata`. It also refuses a retract, purge or delete of `urn:xmpp:vcard4`, because that node carries the name and picture.
+- **Other vCard fields stay user-editable.** XEP-0054 `vcard-temp` sets and XEP-0292 vCard4 publishes replace the whole card, so they are reconciled with the stored card (`server/crates/waddle-server/src/profile/owned_fields.rs`):
+  - A write that leaves out `FN`/`fn` and `PHOTO`/`photo` is accepted, and the stored values are copied into the card that is stored.
+  - A write that carries the stored values is accepted. Comparison ignores surrounding whitespace, BINVAL line wrapping and `TYPE` case.
+  - A write that changes either property, or sends an empty one where a value is stored, gets `<not-allowed/>`.
+  - The nickname, pronouns, note, URL and every other property remain the client's to write.
+- **Only client stanzas are checked.** The OIDC chain writes storage directly and never passes through the WebSocket IQ handlers, so the refusal only applies to client stanzas. A per-account profile lock (`profile::acquire_profile_lock`, gauge `waddle.state.profile.locks`) serializes the chain's read-modify-write with a client's vCard write.
+- **Out of scope:** the XEP-0172 PEP nick and the XEP-0153 presence `vcard-temp:x:update` hash advertisement. The hash only points at the stored PHOTO, which clients can no longer change.
+- **Retired storage:** the `user_avatar_source` table is no longer read or written. It stays in the single v1 schema because editing that migration changes its checksum, and existing databases would then refuse to start.
+
 ## Problem
 
 Today:
@@ -118,7 +135,7 @@ The chain is XEP-prescribed and conditional. PHOTO steps run only if `users.avat
 
 When OIDC re-login arrives with `avatar_url = None` and the user previously had an OIDC-sourced avatar:
 
-- **Guard:** `avatar_source = 'oidc'` AND a previous metadata item exists. If `avatar_source = 'user'`, PHOTO removal is skipped — OIDC's "no avatar" view does not override a deliberate self-publish.
+- **Guard:** a previous metadata item exists. (The original `avatar_source = 'user'` exception is retired; see the amendment above.)
 - **Steps:**
   1. Publish empty `<metadata xmlns="urn:xmpp:avatar:metadata"/>` to `urn:xmpp:avatar:metadata` with item id `current` per XEP-0084 §4.3 example. Triggers fan-out; subscribers receive `<message><event>` and drop their cached avatars.
   2. RMW vcard-temp: remove `<PHOTO>`. Other fields untouched.
@@ -139,7 +156,7 @@ ALTER TABLE users ADD COLUMN last_avatar_fetch_attempt_at TEXT;  -- RFC 3339
 ALTER TABLE users ADD COLUMN last_avatar_fetch_error TEXT;       -- typed error enum serialized
 ```
 
-The XEP-0084 publish handler in `pubsub_dispatch.rs` flips `avatar_source` to `'user'` when a publishing JID matches the target_jid of `urn:xmpp:avatar:metadata` (i.e., the user is publishing their own avatar via XEP-0084 from a client). The OIDC bridge respects this guard.
+~~The XEP-0084 publish handler in `pubsub_dispatch.rs` flips `avatar_source` to `'user'` when a publishing JID matches the target_jid of `urn:xmpp:avatar:metadata`.~~ Retired by the amendment above: client avatar publishes are refused, and the `user_avatar_source` table is unused.
 
 ### Access control
 

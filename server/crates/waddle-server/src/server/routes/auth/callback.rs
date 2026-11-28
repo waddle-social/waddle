@@ -285,7 +285,7 @@ pub(super) async fn callback_handler(
                 .map(str::to_string);
 
             // Three-way classification of the OIDC `picture` claim:
-            //   - absent / null            → RemoveIfOidcOwned
+            //   - absent / null            → Remove
             //   - present but unparseable  → Skip (preserve prior
             //     state — actively wiping on a typo'd URL would be
             //     destructive)
@@ -300,7 +300,7 @@ pub(super) async fn callback_handler(
                 .map(str::trim)
                 .filter(|s| !s.is_empty());
             let photo_intent = match raw_avatar {
-                None => PhotoIntent::RemoveIfOidcOwned,
+                None => PhotoIntent::Remove,
                 Some(s) => match url::Url::parse(s) {
                     Ok(url) => PhotoIntent::SetFromUrl(url),
                     Err(parse_err) => {
