@@ -1,10 +1,11 @@
 import Foundation
 import WaddleKit
 
-/// One GIF search against the Waddle web app's Giphy proxy, which holds
+/// One GIF search against the account's web app Giphy proxy, which holds
 /// the Giphy key. An empty query asks for trending GIFs.
 struct GifSearchClient {
-    var base: URL = GifSearchRequest.defaultBase
+    /// The proxy's origin (`ActiveSession.gifProxyOrigin`).
+    var base: URL
     var session: URLSession = .shared
 
     /// A transport failure reads as unavailable; a cancelled search returns

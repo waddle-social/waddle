@@ -76,6 +76,7 @@ private struct SignedInRoot: View {
         .environment(session.callStage)
         .environment(callLayout)
         .environment(\.callMediaControls, session.callMedia)
+        .environment(\.gifProxyOrigin, session.gifProxyOrigin)
         .advertisingSelfMute(
             calls: session.coordinator.calls, media: session.callMedia,
             isOnline: session.coordinator.connection == .online
@@ -86,6 +87,7 @@ private struct SignedInRoot: View {
                 .environment(session.coordinator)
                 .environment(session.navigation)
                 .environment(\.callMediaControls, session.callMedia)
+                .environment(\.gifProxyOrigin, session.gifProxyOrigin)
         }
         .onChange(of: session.coordinator.unread.total, initial: true) { _, total in
             app.notifications.setBadge(total)
