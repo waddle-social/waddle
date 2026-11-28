@@ -71,15 +71,15 @@ public final class UnreadStore {
         }
     }
 
+    /// `countUnread` is false for a message the inbox already accounted
+    /// for: it marks room activity, and adds neither an unread nor a mention.
     public func liveMessage(in conversation: ConversationID, isMine: Bool, mentionsMe: Bool, countUnread: Bool = true) {
         guard conversation != activeConversation, !isSilenced(conversation) else { return }
         if conversation.isRoom {
             roomActivity.insert(conversation)
         }
-        guard !isMine else { return }
-        if countUnread {
-            counts[conversation, default: 0] += 1
-        }
+        guard !isMine, countUnread else { return }
+        counts[conversation, default: 0] += 1
         if mentionsMe {
             mentionCounts[conversation, default: 0] += 1
         }
