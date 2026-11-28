@@ -13,6 +13,7 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import social.waddle.android.client.FAKE_CALL_SERVICE
 import social.waddle.android.client.RecordedCallVerb
 import social.waddle.client.ffi.WaddleJingleReason
 
@@ -225,6 +226,62 @@ class CallStoreMucTest {
     }
 
     // ── Teardown ─────────────────────────────────────────────────────────────
+
+    @Test
+    fun `a room on another server is called through its own mixer, never the account's`() = runTest {
+        val f = Fixture()
+        f.store.start(backgroundScope)
+        val remoteRoom = "chat@muc.waddle.social"
+        val remoteMixer = "calls.waddle.social"
+        f.client.roomCallServiceFor = { room -> if (room == remoteRoom) remoteMixer else FAKE_CALL_SERVICE }
+
+        val started = backgroundScope.async { f.store.muc.begin(remoteRoom, audio, SELF_NICK, OWN_FULL, remoteMixer) }
+        runCurrent()
+        f.store.onPresence(mujiPresence(SELF_NICK, preparing = true, mucJid = OWN_FULL, room = remoteRoom))
+        runCurrent()
+        val remoteJoin = mucJoin.copy(room = remoteRoom)
+        // An accept from the account's own mixer is not this room's.
+        f.store.onCallEvent(mucSessionAccept("c-fixed", from = "$MIXER_JID/mixer", accepted = remoteJoin))
+        runCurrent()
+        assertTrue(f.store.state.value is CallState.MucPending)
+        f.store.onCallEvent(mucSessionAccept("c-fixed", from = "$remoteMixer/mixer", accepted = remoteJoin))
+        runCurrent()
+        assertTrue(started.await())
+        assertTrue(
+            RecordedCallVerb.MujiSessionInitiate(remoteRoom, OWN_FULL, "c-fixed", video = false, mixerJid = remoteMixer)
+                in f.client.callVerbs,
+        )
+
+        f.store.hangUp()
+        runCurrent()
+        assertEquals(
+            RecordedCallVerb.MujiSessionTerminate(remoteRoom, "c-fixed", mixerJid = remoteMixer),
+            f.client.callVerbs.last(),
+        )
+    }
+
+    @Test
+    fun `a room whose host lists no mixer is not terminated anywhere`() = runTest {
+        val f = Fixture()
+        f.store.start(backgroundScope)
+        assertTrue(activateMucCall(f).await())
+        f.client.roomCallServiceFor = { null }
+        f.client.callVerbs.clear()
+
+        f.store.hangUp()
+        runCurrent()
+
+        assertEquals(listOf<RecordedCallVerb>(leavePresenceVerb), f.client.callVerbs.toList())
+    }
+
+    @Test
+    fun `begin refuses an address that is not a call service`() = runTest {
+        val f = Fixture()
+        f.store.start(backgroundScope)
+        assertFalse(f.store.muc.begin(ROOM_JID, audio, SELF_NICK, OWN_FULL, "someone@waddle.test"))
+        assertFalse(f.store.muc.begin(ROOM_JID, audio, SELF_NICK, OWN_FULL, " "))
+        assertTrue(f.client.callVerbs.isEmpty())
+    }
 
     @Test
     fun `hangUp clears the muji presence BEFORE terminating the mixer session`() = runTest {

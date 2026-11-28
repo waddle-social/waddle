@@ -49,6 +49,13 @@ fun channelCallControlsOf(
     else -> ChannelCallControls.Start
 }
 
+/**
+ * A room whose own deployment advertises no call service (its host lists
+ * no `conference/audio-video` mixer) offers no start or join affordance.
+ */
+fun ChannelCallControls.whenCallable(callable: Boolean): ChannelCallControls =
+    if (callable) this else ChannelCallControls.Hidden
+
 /** What the above-timeline conversation banner should render. */
 sealed interface ChannelCallBannerState {
     data object Hidden : ChannelCallBannerState
@@ -73,6 +80,13 @@ sealed interface ChannelCallBannerState {
      */
     data class LeaveRetained(val participantCount: Int) : ChannelCallBannerState
 }
+
+/**
+ * Without a call service there is nothing to join; an ongoing call or a
+ * retained-call cleanup still shows, since leaving needs no new session.
+ */
+fun ChannelCallBannerState.whenCallable(callable: Boolean): ChannelCallBannerState =
+    if (callable || this !is ChannelCallBannerState.Join) this else ChannelCallBannerState.Hidden
 
 /**
  * The session cache's view of the room's retained entry, when one

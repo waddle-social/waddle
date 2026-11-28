@@ -319,4 +319,31 @@ class ChannelCallViewStateTest {
             channelCallBannerOf(activeMucCall(), room, listOf("me"), videoCall = false, retainedLeave = true),
         )
     }
+
+    @Test
+    fun `a room without a call service offers neither start nor join`() {
+        assertEquals(
+            ChannelCallControls.Hidden,
+            channelCallControlsOf(CallState.Idle, room, emptyList(), videoCall = false).whenCallable(false),
+        )
+        assertEquals(
+            ChannelCallControls.Hidden,
+            channelCallControlsOf(CallState.Idle, room, listOf("alice"), videoCall = false).whenCallable(false),
+        )
+        assertEquals(
+            ChannelCallControls.Start,
+            channelCallControlsOf(CallState.Idle, room, emptyList(), videoCall = false).whenCallable(true),
+        )
+    }
+
+    @Test
+    fun `a room without a call service still shows leaving, never joining`() {
+        val join = ChannelCallBannerState.Join(1, listOf("alice"), video = false, busy = false)
+        assertEquals(ChannelCallBannerState.Hidden, join.whenCallable(false))
+        assertEquals(join, join.whenCallable(true))
+        val retained = ChannelCallBannerState.LeaveRetained(1)
+        assertEquals(retained, retained.whenCallable(false))
+        val ongoing = ChannelCallBannerState.Ongoing(2)
+        assertEquals(ongoing, ongoing.whenCallable(false))
+    }
 }

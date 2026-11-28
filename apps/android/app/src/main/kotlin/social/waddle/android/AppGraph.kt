@@ -254,7 +254,7 @@ class AppGraph(
     private fun tileFlow(account: Account, runtime: AccountRuntime?, activeKey: String?): Flow<AccountTile> {
         fun tile(connection: ConnectionState, unread: Int, paused: Boolean) = AccountTile(
             key = account.key,
-            label = account.label,
+            label = account.displayLabel,
             jid = account.bareJid,
             connection = connection,
             unread = unread,
@@ -692,7 +692,7 @@ class AppGraph(
 /** One account in the switcher. */
 data class AccountTile(
     val key: String,
-    /** The server's name (its host). */
+    /** The account's tenant (its JID's domain) unless the user renamed it. */
     val label: String,
     val jid: String,
     val connection: ConnectionState,

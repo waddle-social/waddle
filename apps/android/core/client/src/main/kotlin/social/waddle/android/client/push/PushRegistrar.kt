@@ -96,8 +96,14 @@ internal class PushRegistrar(
 
     private suspend fun reconcile(lease: ActiveSession.OwnerLease) {
         val owner = lease.ownerBareJid
-        val service = pushServiceJidFor(owner) ?: return
         if (!retryPendingDisables(lease, owner)) return
+        // The account's own App Server, as its domain lists it; a
+        // deployment that lists none cannot push to this device.
+        val services = call(lease) { it.accountServices() } ?: return
+        val service = services.push ?: run {
+            if (write(lease, owner) { it.copy(unsupported = true, advertised = null) }) retireDevice(lease, owner)
+            return
+        }
         val lookup = call(lease) { it.fetchPushVapidPublicKey(service) } ?: return
         // FCM endpoints are not bound to the server's VAPID key, and the
         // server needs no Web Push provider to deliver to them. The key is
@@ -292,10 +298,6 @@ internal class PushRegistrar(
 
 private fun PushDevice.matches(service: String, endpoint: PushEndpoint): Boolean =
     ref.serviceJid == service && this.endpoint == endpoint
-
-/** The account's Push Service: `push.<domain>` (iOS and web parity). */
-fun pushServiceJidFor(ownerBareJid: String): String? =
-    ownerBareJid.substringAfter('@', missingDelimiterValue = "").takeIf { it.isNotEmpty() }?.let { "push.$it" }
 
 /**
  * The UnifiedPush instance name for an account. Scoping it to the account

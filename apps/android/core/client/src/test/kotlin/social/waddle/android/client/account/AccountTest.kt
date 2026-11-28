@@ -39,6 +39,23 @@ class AccountTest {
     private fun registry() = AccountRegistry(store("accounts"))
 
     @Test
+    fun `an account is labelled by its tenant domain, not the http host`() {
+        // One deployment serves several tenants from one host.
+        val account = Account.create("https://waddle.social", "rawkode@rawkode.chat")
+        assertEquals("rawkode.chat", account.label)
+        assertEquals("rawkode.chat", account.displayLabel)
+        // The key keeps its origin-based derivation: stored data stays found.
+        assertEquals(accountKey("https://waddle.social", "rawkode@rawkode.chat"), account.key)
+    }
+
+    @Test
+    fun `a stored label that is still the old host default shows the tenant domain`() {
+        val stored = Account.create("https://waddle.social", "rawkode@rawkode.chat").copy(label = "waddle.social")
+        assertEquals("rawkode.chat", stored.displayLabel)
+        assertEquals("Work", stored.copy(label = "Work").displayLabel)
+    }
+
+    @Test
     fun `key is stable and depends on both origin and jid`() {
         val a = accountKey("https://a.example", "ann@a.example")
         assertEquals(16, a.length)

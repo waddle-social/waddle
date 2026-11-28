@@ -76,8 +76,8 @@ class MucCallEngine internal constructor(
 
     private class PendingMujiAccept(
         val roomJid: String,
-        /** Normalized bare mixer JID (`calls.<domain>`), when known. */
-        val expectedFrom: String?,
+        /** Normalized bare JID of the room's mixer the initiate went to. */
+        val expectedFrom: String,
         val join: CompletableDeferred<WaddleLiveKitJoin>,
     )
 
@@ -88,17 +88,23 @@ class MucCallEngine internal constructor(
         val media: WaddleCallMedia,
         val selfNick: String,
         val selfFullJid: String?,
-        val expectedMixerJid: String?,
+        /** The room's own call service ([CallConnection.roomCallService]). */
+        val mixerJid: String,
         val connection: CallConnection,
     )
 
-    /** Originator action for MUC group calls (web `beginMucCall`). */
+    /**
+     * Originator action for MUC group calls (web `beginMucCall`).
+     * [mixerJid] is the room's own call service, never one derived from
+     * the account's domain: a room on another server is served by that
+     * server's mixer.
+     */
     suspend fun begin(
         roomJid: String,
         media: WaddleCallMedia,
         selfNick: String?,
         selfFullJid: String?,
-        expectedMixerJid: String? = null,
+        mixerJid: String,
     ): Boolean {
         val room = normalizeMucCallRoomJid(roomJid)
         if (room.isEmpty() || selfNick.isNullOrEmpty()) {
@@ -106,7 +112,12 @@ class MucCallEngine internal constructor(
             return false
         }
         val connection = signaling.captureActiveConnection() ?: return false
-        val attempt = MucAttempt(room, newSid(), media, selfNick, selfFullJid, expectedMixerJid, connection)
+        val mixer = bareJid(mixerJid).trim().lowercase()
+        if (mixer.isEmpty() || '@' in mixer) {
+            store.reportCallError("muc call needs the room's call service")
+            return false
+        }
+        val attempt = MucAttempt(room, newSid(), media, selfNick, selfFullJid, mixer, connection)
         val claimed = store.updateCallSlot { current ->
             if (current is CallState.Idle || current is CallState.Ended) {
                 CallState.MucPending(room, attempt.sid, media, selfNick, selfFullJid)
@@ -146,7 +157,7 @@ class MucCallEngine internal constructor(
         val kind = event.kind as? WaddleCallEventKind.SessionAccept ?: return false
         val pending = synchronized(lock) { pendingAccepts[event.sid] } ?: return false
         if (normalizeMucCallRoomJid(kind.join.room) != pending.roomJid) return true
-        if (pending.expectedFrom != null && bareJid(event.from).lowercase() != pending.expectedFrom) {
+        if (bareJid(event.from).lowercase() != pending.expectedFrom) {
             return true
         }
         synchronized(lock) { pendingAccepts.remove(event.sid) }
@@ -597,9 +608,8 @@ class MucCallEngine internal constructor(
             return null
         }
         val deferred = CompletableDeferred<WaddleLiveKitJoin>()
-        val expected = attempt.expectedMixerJid?.let { bareJid(it).trim().lowercase() }?.ifEmpty { null }
         synchronized(lock) {
-            pendingAccepts[attempt.sid] = PendingMujiAccept(attempt.room, expected, deferred)
+            pendingAccepts[attempt.sid] = PendingMujiAccept(attempt.room, attempt.mixerJid, deferred)
         }
         // Last gate before the wire: a teardown that claimed the slot
         // after the active-presence CAS already sent leave + terminate
@@ -610,7 +620,14 @@ class MucCallEngine internal constructor(
             cancelPendingAccept(attempt.sid)
             return null
         }
-        if (!attempt.connection.mujiSessionInitiate(attempt.room, initiator, attempt.sid, attempt.media.video)) {
+        val sent = attempt.connection.mujiSessionInitiate(
+            attempt.room,
+            attempt.mixerJid,
+            initiator,
+            attempt.sid,
+            attempt.media.video,
+        )
+        if (!sent) {
             cancelPendingAccept(attempt.sid)
             return null
         }

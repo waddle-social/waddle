@@ -149,7 +149,7 @@ class AccountRuntime(
     val messageNotifier: MessageNotifier = MessageNotifier(
         context = env.services.context,
         accountKey = account.key,
-        accountLabel = account.label,
+        accountLabel = account.displayLabel,
         events = sessionManager.events,
         userPrefs = env.userPrefs,
         currentSession = currentSession,
