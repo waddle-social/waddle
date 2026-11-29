@@ -1,91 +1,28 @@
-name: Slice 1 flake evaluation
+name: Slice 1 default-feature fallback
 on:
   workflow_dispatch: {}
 permissions:
   contents: read
 jobs:
-  flake:
+  default-test:
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    timeout-minutes: 65
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
         with:
           persist-credentials: false
       - uses: DeterminateSystems/determinate-nix-action@021c8a1bd3570eb21f5c20a054812b0c4d9ca614
-      - name: Evaluate packages, checks and development shells
+      - name: Build and run the default-feature Nix test suite
         shell: bash
         run: |
           set -euo pipefail
-          for system in x86_64-linux aarch64-linux aarch64-darwin; do
-            for output in packages checks devShells; do
-              echo "Evaluating $output.$system"
-              nix eval --option accept-flake-config true --no-write-lock-file --json ".#$output.$system" \
-                --apply 'builtins.mapAttrs (_: value: value.drvPath)'
-            done
-          done
-      - name: Compare Intel Darwin evaluation with the baseline
-        env:
-          BASELINE: a9bb08147d31c3dc66a4ba6dc4db69d4be81aae8
-        shell: bash
-        run: |
-          set -euo pipefail
-          git fetch --no-tags --depth=1 origin "$BASELINE"
-          git worktree add --detach "$RUNNER_TEMP/waddle-base" "$BASELINE"
-          for tree in "$RUNNER_TEMP/waddle-base" "$GITHUB_WORKSPACE"; do
-            echo "Evaluating Intel Darwin at $(git -C "$tree" rev-parse HEAD)"
-            if nix eval --option accept-flake-config true --no-write-lock-file "path:$tree#devShells.x86_64-darwin.default.drvPath" > "$RUNNER_TEMP/intel-darwin.log" 2>&1; then
-              cat "$RUNNER_TEMP/intel-darwin.log"
-            else
-              cat "$RUNNER_TEMP/intel-darwin.log"
-              grep -F 'Nixpkgs 26.11 has dropped support for x86_64-darwin' "$RUNNER_TEMP/intel-darwin.log"
-            fi
-          done
-      - name: Measure Nix derivation invalidation for one private helper edit
-        shell: bash
-        run: |
-          python3 - <<'PYTHON'
-          import json
-          import os
-          import subprocess
-          from pathlib import Path
-
-          attrs = {
-              "archive": "packages.x86_64-linux.waddle-server-test-archive",
-              "default-test": "checks.x86_64-linux.waddle-server-default-test",
-              "shipping": "packages.x86_64-linux.waddle-server",
-          }
-          roots = {
-              "baseline": Path(os.environ["RUNNER_TEMP"]) / "waddle-base",
-              "candidate": Path(os.environ["GITHUB_WORKSPACE"]),
-          }
-          old = b'child.name() == "forwarded" && child.ns() == FORWARD_NS'
-          new = b'child.ns() == FORWARD_NS && child.name() == "forwarded"'
-
-          def closure(tree, attr):
-              result = subprocess.run(
-                  [
-                      "nix", "derivation", "show", "--recursive",
-                      "--option", "accept-flake-config", "true",
-                      "--no-write-lock-file", f"path:{tree}#{attr}",
-                  ],
-                  stdout=subprocess.PIPE,
-                  check=True,
-              )
-              data = json.loads(result.stdout)
-              return set(data.get("derivations", data))
-
-          for lane, tree in roots.items():
-              helper = tree / "server/crates/waddle-xmpp-core/src/mam.rs"
-              source = helper.read_bytes()
-              assert source.count(old) == 1
-              before = {name: closure(tree, attr) for name, attr in attrs.items()}
-              try:
-                  helper.write_bytes(source.replace(old, new))
-                  for name, attr in attrs.items():
-                      new_derivations = sorted(closure(tree, attr) - before[name])
-                      print(lane, name, f"{len(new_derivations)} changed derivations", flush=True)
-                      for derivation in new_derivations:
-                          print("   ", Path(derivation).name.split("-", 1)[-1], flush=True)
-              finally:
-                  helper.write_bytes(source)
-          PYTHON
+          result=$(nix build --option accept-flake-config true --option sandbox true \
+            --option sandbox-fallback false --print-build-logs --print-out-paths --no-link \
+            .#checks.x86_64-linux.waddle-server-default-test)
+          mkdir -p "$RUNNER_TEMP/default-test"
+          cp "$result/junit.xml" "$result/member-reuse.json" "$RUNNER_TEMP/default-test/"
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: default-feature-evidence
+          path: ${{ runner.temp }}/default-test
+          if-no-files-found: error
