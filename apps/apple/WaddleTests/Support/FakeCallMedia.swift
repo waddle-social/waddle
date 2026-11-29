@@ -26,6 +26,7 @@ final class FakeCallMedia: CallMediaControls {
     var isCameraOn = false
     var captureIssues: CallCaptureIssues = [:]
     var participants: [CallMediaParticipant] = []
+    var participantIdentities: [String] { participants.map(\.identity) }
     var activeSpeakersLoudestFirst: [String] = []
     var dockCameraIdentities = CallDockCameraIdentities()
     var videoView: AnyView?

@@ -78,22 +78,18 @@ public struct BrowseRooms: Sendable {
         let people = GroupCallRoster.presenceRows(participants, own: session.account.jid) {
             session.names.displayName(of: $0)
         }
-        let unread = channel.hasLeft ? 0 : session.unread.count(for: channel.conversation)
-        let mentions = channel.hasLeft ? 0 : session.unread.mentionCount(for: channel.conversation)
-        let hasActivity = !channel.hasLeft && session.unread.hasRoomActivity(in: channel.conversation)
-        let latest = channel.hasLeft ? nil : activity
-        let preview = (latest?.preview ?? latest?.threadTitle)?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let activity = RoomActivity(for: channel, latest: activity, unread: session.unread)
         let metadata: String
         if !people.isEmpty {
             metadata = "\(call.media[room]?.video == true ? "Video" : "Voice") huddle · \(people.count) in"
         } else if room == currentRoom {
             let here = session.presence.occupants[room]?.values.count(where: { $0.availability.isOnline }) ?? 0
             metadata = "\(place) · \(here) here"
-        } else if mentions > 0 {
-            metadata = "\(place) · \(mentions) \(mentions == 1 ? "mention" : "mentions")"
-        } else if unread > 0 {
-            metadata = "\(place) · \(unread) unread"
-        } else if hasActivity {
+        } else if activity.mentions > 0 {
+            metadata = "\(place) · \(activity.mentions) \(activity.mentions == 1 ? "mention" : "mentions")"
+        } else if activity.unread > 0 {
+            metadata = "\(place) · \(activity.unread) unread"
+        } else if activity.isActive {
             metadata = "\(place) · active"
         } else {
             metadata = "\(place) · quiet"
@@ -108,11 +104,11 @@ public struct BrowseRooms: Sendable {
             channel: channel,
             action: action,
             people: people,
-            unread: unread,
-            mentions: mentions,
+            unread: activity.unread,
+            mentions: activity.mentions,
             metadata: metadata,
-            preview: preview.flatMap { $0.isEmpty ? nil : $0 },
-            lastUpdated: latest?.lastUpdated
+            preview: activity.preview,
+            lastUpdated: activity.lastUpdated
         )
     }
 

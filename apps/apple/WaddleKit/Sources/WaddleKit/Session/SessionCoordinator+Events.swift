@@ -73,8 +73,11 @@ extension SessionCoordinator {
     public func eventOccurrences(
         in range: Range<Date>, timeZone: TimeZone, filter: EventFilter = .all
     ) -> [EventOccurrence] {
-        filter.apply(to: events.events, for: account.jid)
-            .filter { $0.start != nil }
+        eventOccurrences(for: filter.apply(to: events.events, for: account.jid), in: range, timeZone: timeZone)
+    }
+
+    func eventOccurrences(for events: [CommunityEvent], in range: Range<Date>, timeZone: TimeZone) -> [EventOccurrence] {
+        events.filter { $0.start != nil }
             .flatMap { port.occurrences(of: $0, in: range) }
             .filter { $0.overlaps(range, in: timeZone) }
             .map { (occurrence: $0, start: $0.start.date(in: timeZone)) }

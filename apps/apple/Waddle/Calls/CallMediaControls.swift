@@ -52,6 +52,8 @@ protocol CallMediaControls: AnyObject, Observable {
     var captureIssues: CallCaptureIssues { get }
     /// Ours first, then join order. Empty until connected and during reconnects.
     var participants: [CallMediaParticipant] { get }
+    /// The same roster's identities, observed independently of track and speaker changes.
+    var participantIdentities: [String] { get }
     /// For speaker promotion. Updates only when the active identities or their order change.
     var activeSpeakersLoudestFirst: [String] { get }
     /// The dock keeps its camera selection even when the roster is unavailable.

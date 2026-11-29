@@ -94,7 +94,7 @@ impl Loopback {
                       ON CONFLICT(tenant_id, id) DO UPDATE SET members_only = excluded.members_only"
                         .to_owned(),
                 params: vec![
-                    self.state.deps.app_state.tenant_resolver.fallback().xmpp_domain.as_str().into(),
+                    self.state.deps.app_state.tenant_resolver.fallback_tenant().xmpp_domain.as_str().into(),
                     id.into(),
                     id.into(),
                     None::<String>.into(),

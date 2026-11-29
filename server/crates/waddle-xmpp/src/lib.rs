@@ -1,6 +1,6 @@
 //! # waddle-xmpp
 //!
-//! Native XMPP server library for Waddle Social.
+//! Native XMPP server library for Waddle Social, used by the server and its tests.
 //!
 //! This crate implements an XMPP server following RFC 6120/6121 and relevant XEPs,
 //! designed to be embedded in `waddle-server` for unified deployment.

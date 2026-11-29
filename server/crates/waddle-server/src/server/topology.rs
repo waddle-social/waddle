@@ -499,7 +499,7 @@ pub(crate) async fn provision_new_tenants(
     room_registry: &ActorRef<RoomRegistryActor>,
     provisioned: &mut ProvisionedTenants,
 ) {
-    let default_tenant = state.tenant_resolver.fallback().tenant_id;
+    let default_tenant = state.tenant_resolver.fallback_tenant().tenant_id;
     let active: Vec<ResolvedTenant> = state
         .tenant_resolver
         .active_tenants()

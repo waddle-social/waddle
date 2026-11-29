@@ -237,11 +237,19 @@ public struct EventOccurrence: Hashable, Sendable, Identifiable {
 
     func overlaps(_ range: Range<Date>, in timeZone: TimeZone, endingAt end: CalendarMoment?) -> Bool {
         let begin = start.date(in: timeZone)
-        let finish: Date = switch (start, end) {
+        return begin < range.upperBound && (begin >= range.lowerBound || finish(in: timeZone, endingAt: end) > range.lowerBound)
+    }
+
+    /// Includes an instant at its start and uses the stored end of a longer occurrence.
+    func isUpcomingOrOngoing(at now: Date, in timeZone: TimeZone) -> Bool {
+        start.date(in: timeZone) >= now || finish(in: timeZone, endingAt: end) > now
+    }
+
+    private func finish(in timeZone: TimeZone, endingAt end: CalendarMoment?) -> Date {
+        switch (start, end) {
         case let (.day(day), nil): day.advanced(by: 1).start(in: timeZone)
         case let (_, end?): end.date(in: timeZone)
-        case (.instant, nil): begin
+        case let (.instant(begin), nil): begin
         }
-        return begin < range.upperBound && (finish > range.lowerBound || begin >= range.lowerBound)
     }
 }

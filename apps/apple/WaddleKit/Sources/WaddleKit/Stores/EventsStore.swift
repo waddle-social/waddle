@@ -34,9 +34,16 @@ public final class EventsStore {
     @ObservationIgnored private var repliesSentHere: [(id: String, reply: EventReply, during: Int)] = []
     /// The newest reply write of each event; the next one waits for it.
     @ObservationIgnored private var replyWrites: [String: Task<Void, any Error>] = [:]
+    @ObservationIgnored var homeEventSelection: HomeEvent.Selection?
 
     public init(account: BareJID) {
         self.account = account
+    }
+
+    /// Coming back within a minute shows what is there; after that, or
+    /// after a reconnect that cleared it, the calendar reloads.
+    public func needsRefresh(at now: Date = Date()) -> Bool {
+        loadedAt.map { now.timeIntervalSince($0) > 60 } ?? true
     }
 
     public func event(_ id: String) -> CommunityEvent? {
@@ -184,6 +191,7 @@ public final class EventsStore {
     func reset() {
         serial += 1
         events = []
+        homeEventSelection = nil
         changedHere = []
         replyEdits = [:]
         unsentReplies = [:]

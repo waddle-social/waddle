@@ -119,7 +119,9 @@ struct LiveCallsHost: View {
     var body: some View {
         // Never earlier than now: anything else that redraws the list also brings it up to date.
         let now = max(asOf, Date())
-        let calls = LiveCalls.list(rooms, elsewhere: elsewhere, state: session.calls.state, now: now)
+        let calls = LiveCalls.list(in: session, now: now) {
+            ConversationHeaderText.make(for: .room($0), session: session).title
+        }
         ZStack {
             if !calls.isEmpty {
                 let list = LiveCallsList(calls: calls, choose: choose)
@@ -149,19 +151,6 @@ struct LiveCallsHost: View {
             var text = AttributedString(LiveCalls.announcement(count: after.count, besidesOurs: after.ownCall != nil))
             text.accessibilitySpeechAnnouncementPriority = .low
             AccessibilityNotification.Announcement(text).post()
-        }
-    }
-
-    private var rooms: [LiveCalls.Room] {
-        LiveCalls.rooms(in: session) { room in
-            ConversationHeaderText.make(for: .room(room), session: session).title
-        }
-    }
-
-    /// The calls of two our other devices are in, each with the other person's name.
-    private var elsewhere: [(call: CallElsewhere, name: String)] {
-        session.calls.elsewhere.calls.map { call in
-            (call, ConversationHeaderText.make(for: .direct(call.peer), session: session).name)
         }
     }
 

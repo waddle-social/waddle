@@ -167,7 +167,7 @@ impl TenantScope {
 impl AppState {
     /// The key of the deployment's default tenant.
     pub(crate) fn default_tenant_key(&self) -> TenantKey {
-        TenantKey::new(&self.tenant_resolver.fallback(), true)
+        TenantKey::new(&self.tenant_resolver.fallback_tenant(), true)
     }
 
     /// The deployment's default tenant, with the services and owners the
