@@ -416,6 +416,19 @@ final class FakePort: XmppPort {
         await holdDirectoryVerb("setRoomMembership")
         try membershipWriteResult.get()
         membershipWrites.append(.init(room: room, membership: membership, name: name))
+        if let index = planning.bookmarks.firstIndex(where: { $0.room == room }) {
+            let bookmark = planning.bookmarks[index]
+            let mode: NotifyMode
+            let autojoin: Bool
+            switch membership {
+            case .left: (mode, autojoin) = (.never, false)
+            case let .joined(notifyMode): (mode, autojoin) = (notifyMode, true)
+            }
+            planning.bookmarks[index] = PlanningBookmark(
+                room: room, name: bookmark.name ?? name, mode: mode,
+                showsMessagesInPush: bookmark.showsMessagesInPush, autojoin: autojoin
+            )
+        }
     }
     func listMembers(of room: BareJID) async throws -> [RoomMember] { roomMembers[room] ?? [] }
     func listRoomBots(in room: BareJID) async throws -> [RoomBot] {

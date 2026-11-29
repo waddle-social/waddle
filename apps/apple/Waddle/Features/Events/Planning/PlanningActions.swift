@@ -16,8 +16,6 @@ final class PlanningActions {
             do {
                 try await action()
             } catch is CancellationError {
-            } catch PlanningInvitationError.membershipGranted {
-                errorMessage = "Membership was granted, but the invitation couldn't be sent. Share the event address with this person."
             } catch {
                 errorMessage = ActionErrorCopy.message(for: error, fallback: fallback, notificationSettingsFor: .room)
             }

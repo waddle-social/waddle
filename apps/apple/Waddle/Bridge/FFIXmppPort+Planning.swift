@@ -3,9 +3,15 @@ import WaddleKit
 
 extension FFIXmppPort {
     func fetchPlanningItems(in room: BareJID) async throws -> [PlanningItem] {
-        try await mappingPortErrors {
-            try await client.eventPlanningItems(roomJid: room.description)
-        }.map(FFIInbound.planningItem)
+        do {
+            return try await client.eventPlanningItems(roomJid: room.description).map(FFIInbound.planningItem)
+        } catch WaddleError.Stanza(let condition, _) where condition == "forbidden" || condition == "not-authorized" {
+            throw PlanningReadError.accessDenied
+        } catch WaddleError.Stanza(let condition, _) where condition == "item-not-found" {
+            throw PlanningReadError.roomNotFound
+        } catch {
+            throw FFIOutbound.portError(error)
+        }
     }
 
     func publishPlanningItem(_ item: PlanningItem, in room: BareJID) async throws -> PlanningItem {
@@ -37,17 +43,15 @@ extension FFIXmppPort {
 
     func fetchPlanningBookmarks() async throws -> [PlanningBookmark] {
         let bookmarks = try await mappingPortErrors { try await client.fetchUserBookmarks() }
-        return bookmarks.compactMap { bookmark in
-            guard let room = FFIInbound.bareJID(bookmark.jid) else { return nil }
-            return PlanningBookmark(
-                room: room, name: bookmark.name, mode: bookmark.notifyMode.map(FFIInbound.notifyMode),
-                showsMessagesInPush: bookmark.richPayloadOptIn
-            )
-        }
+        return bookmarks.compactMap(FFIInbound.planningBookmark)
     }
 
-    func savePlanningBookmark(for room: BareJID, name: String?, mode: NotifyMode, showsMessagesInPush: Bool) async throws {
-        try await saveRoomNotificationMode(mode, for: room, name: name, showsMessagesInPush: showsMessagesInPush)
+    func savePlanningBookmark(
+        for room: BareJID, name: String?, mode: NotifyMode, showsMessagesInPush: Bool
+    ) async throws -> PlanningBookmark {
+        let saved = try await saveRoomNotificationMode(mode, for: room, name: name, showsMessagesInPush: showsMessagesInPush)
+        guard let bookmark = FFIInbound.planningBookmark(saved), bookmark.room == room else { throw PortError.failed }
+        return bookmark
     }
 
     func planningRoomService() async throws -> BareJID {
@@ -66,6 +70,14 @@ extension FFIXmppPort {
 }
 
 extension FFIInbound {
+    static func planningBookmark(_ bookmark: WaddleBookmarkItem) -> PlanningBookmark? {
+        guard let room = bareJID(bookmark.jid) else { return nil }
+        return PlanningBookmark(
+            room: room, name: bookmark.name, mode: bookmark.notifyMode.map(notifyMode),
+            showsMessagesInPush: bookmark.richPayloadOptIn, autojoin: bookmark.autojoin
+        )
+    }
+
     static func planningItem(_ item: WaddlePlanningItem) -> PlanningItem {
         PlanningItem(
             id: item.id, kind: planningKind(item.kind), author: bareJID(item.author),

@@ -184,6 +184,33 @@ public struct UserSearchResult: Hashable, Sendable, Identifiable {
 }
 
 /// A XEP-0430 inbox row.
+/// A mediated invitation as received. The room service and inviter have not been verified.
+public struct RoomInvitation: Hashable, Sendable, Identifiable {
+    public struct Continuation: Hashable, Sendable {
+        public let thread: String?
+
+        public init(thread: String?) { self.thread = thread }
+    }
+
+    public var id: BareJID { room }
+    public let room: BareJID
+    public let inviter: JID
+    public let reason: String?
+    public let password: String?
+    public let continuation: Continuation?
+
+    public init(
+        room: BareJID, inviter: JID, reason: String? = nil, password: String? = nil,
+        continuation: Continuation? = nil
+    ) {
+        self.room = room
+        self.inviter = inviter
+        self.reason = reason
+        self.password = password
+        self.continuation = continuation
+    }
+}
+
 public struct InboxEntry: Hashable, Sendable {
     public enum Kind: Hashable, Sendable {
         case direct
@@ -264,6 +291,10 @@ public enum NotifyMode: Hashable, Sendable, CaseIterable {
     case always
     case onMention
     case never
+
+    static func roomDefault(isPrivate: Bool) -> Self {
+        isPrivate ? .always : .onMention
+    }
 }
 
 /// The notification settings the account stores per conversation.

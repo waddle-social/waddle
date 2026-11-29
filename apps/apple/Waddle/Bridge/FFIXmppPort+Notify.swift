@@ -5,7 +5,7 @@ import WaddleKit
 extension FFIXmppPort {
     func setNotifyMode(_ mode: NotifyMode, showsMessagesInPush: Bool, for conversation: ConversationID) async throws {
         if conversation.isRoom {
-            try await saveRoomNotificationMode(mode, for: conversation.jid, name: nil, showsMessagesInPush: showsMessagesInPush)
+            _ = try await saveRoomNotificationMode(mode, for: conversation.jid, name: nil, showsMessagesInPush: showsMessagesInPush)
         } else {
             let outcome = try await mappingPortErrors {
                 try await client.setDmNotificationMode(
@@ -22,14 +22,16 @@ extension FFIXmppPort {
         }
     }
 
-    func saveRoomNotificationMode(_ mode: NotifyMode, for room: BareJID, name: String?, showsMessagesInPush: Bool) async throws {
+    func saveRoomNotificationMode(
+        _ mode: NotifyMode, for room: BareJID, name: String?, showsMessagesInPush: Bool
+    ) async throws -> WaddleBookmarkItem {
         let outcome = try await mappingPortErrors {
             try await client.setRoomNotificationMode(
                 roomJid: room.description, mode: FFIOutbound.notifyMode(mode), name: name, richPayloadOptIn: showsMessagesInPush
             )
         }
         switch outcome {
-        case .ok: break
+        case let .ok(item): return item
         case .nodeConfigMismatch: throw PortError.notificationSettingsStorageMismatch
         case .error: throw PortError.rejected
         }

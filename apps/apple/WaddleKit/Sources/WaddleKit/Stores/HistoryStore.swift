@@ -24,6 +24,7 @@ public final class HistoryStore {
     /// Bumped by `clear()`, so a long-running pager can tell its paging
     /// state was thrown away underneath it.
     @ObservationIgnored private(set) var generation = 0
+    @ObservationIgnored private(set) var roomRevisions: [BareJID: Int] = [:]
     @ObservationIgnored private var idleWaiters: [ConversationID: [UUID: CheckedContinuation<Void, Never>]] = [:]
 
     public init() {}
@@ -127,8 +128,20 @@ public final class HistoryStore {
         }
     }
 
+    func generation(of conversation: ConversationID) -> (Int, Int) {
+        (generation, conversation.isRoom ? roomRevisions[conversation.jid] ?? 0 : 0)
+    }
+
+    func forgetRoom(_ room: BareJID) {
+        let conversation = ConversationID.room(room)
+        roomRevisions[room, default: 0] += 1
+        states[conversation] = nil
+        resumeIdleWaiters(conversation)
+    }
+
     public func clear() {
         states.removeAll()
+        roomRevisions.removeAll()
         generation += 1
         for conversation in Array(idleWaiters.keys) {
             resumeIdleWaiters(conversation)
@@ -153,6 +166,10 @@ final class ReadCursorStore {
         guard cursors[conversation] == expected else { return false }
         cursors[conversation] = next
         return true
+    }
+
+    func forget(_ conversation: ConversationID) {
+        cursors[conversation] = nil
     }
 
     func clear() {

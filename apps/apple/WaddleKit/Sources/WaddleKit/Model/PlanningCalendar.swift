@@ -1,7 +1,11 @@
 import Foundation
 
 public enum PlanningCalendar {
-    public static func text(items: [PlanningItem], room: BareJID, now: Date = Date()) -> String {
+    public enum ExportError: Error, Equatable {
+        case noScheduledItems
+    }
+
+    public static func text(items: [PlanningItem], room: BareJID, now: Date = Date()) throws -> String {
         let format = Date.ISO8601FormatStyle(dateSeparator: .omitted, timeSeparator: .omitted)
         let stamp = format.format(now)
         var lines = ["BEGIN:VCALENDAR", "VERSION:2.0", "PRODID:-//Waddle//Event Planning//EN", "CALSCALE:GREGORIAN"]
@@ -22,6 +26,7 @@ public enum PlanningCalendar {
             if item.status == .cancelled { lines.append("STATUS:CANCELLED") }
             lines.append("END:VEVENT")
         }
+        guard lines.last == "END:VEVENT" else { throw ExportError.noScheduledItems }
         lines.append("END:VCALENDAR")
         return lines.map(fold).joined(separator: "\r\n") + "\r\n"
     }

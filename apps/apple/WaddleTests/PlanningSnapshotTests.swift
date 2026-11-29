@@ -25,6 +25,9 @@ final class PlanningSnapshotTests: XCTestCase {
         sample.port.planning.bookmarks = [
             PlanningBookmark(room: room, name: "Waddle maintainers · London", mode: .onMention)
         ]
+        sample.port.planning.items[room] = [
+            PlanningItem(id: "event", kind: .event, title: "Waddle maintainers · London")
+        ]
         sample.coordinator.planning.record(
             PlanningInvitation(
                 room: BareJID(parsing: "event-offsite@muc.waddle.test")!,
@@ -41,6 +44,30 @@ final class PlanningSnapshotTests: XCTestCase {
 
     func testOverviewAsMember() async throws {
         try await assertOverview(workspace(as: .member, status: .confirmed))
+    }
+
+    func testMemberSeesAttendanceAuthorsMissingFromTheirRoster() {
+        let sample = SampleSession()
+        let member = SampleSession.ana.jid
+        let organiser = SampleSession.priya
+        let workspace = PlanningWorkspace(
+            phase: .ready,
+            items: [
+                PlanningItem(
+                    id: "attendance:\(member)", kind: .attendance, author: member, title: "Ana", attendance: .interested
+                ),
+                PlanningItem(
+                    id: "attendance:\(organiser)", kind: .attendance,
+                    author: organiser, title: "Priya", attendance: .going
+                ),
+            ],
+            members: [RoomMember(jid: member, nick: nil, affiliation: .member)],
+            affiliation: .member
+        )
+        assertHuddleSnapshot(
+            precision: 0.9995,
+            of: pinned(sample.host(PlanningPeople(room: room, workspace: workspace, actions: PlanningActions())))
+        )
     }
 
     func testCancelledOverview() async throws {
@@ -80,6 +107,7 @@ final class PlanningSnapshotTests: XCTestCase {
         let size = CGSize(width: 560, height: workspace.canAccess ? 1000 : 700)
         let overview = NavigationStack {
             PlanningOverview(room: room, workspace: workspace, onOpenChat: { _ in })
+                .scrollIndicators(workspace.canOrganise ? .hidden : .automatic)
                 .navigationTitle("Overview")
         }
         .frame(width: size.width, height: size.height)
@@ -110,7 +138,7 @@ final class PlanningSnapshotTests: XCTestCase {
             members: [
                 RoomMember(jid: selfJID, nick: nil, affiliation: affiliation),
                 RoomMember(jid: SampleSession.priya, nick: nil, affiliation: .member),
-            ], affiliation: affiliation)
+            ], affiliation: affiliation, notifyMode: .onMention)
     }
 
     private func pinned<V: View>(_ view: V) -> some View {

@@ -63,6 +63,11 @@ public final class SessionCoordinator {
     /// The community calendar.
     public let events: EventsStore
     public let planning = PlanningStore()
+    public var unavailableRooms: Set<BareJID> {
+        destroyedRooms.union(planning.suspendedChats).union(directory.leftRooms.map(\.roomJID))
+    }
+    /// Mediated invitations from the stream, pending verification by the feature that opens them.
+    public internal(set) var roomInvitations: [RoomInvitation] = []
     /// XEP-0050 extension commands, discovered once the session is ready.
     public internal(set) var extensionCommands: [ExtensionCommand] = []
 
@@ -303,6 +308,7 @@ public final class SessionCoordinator {
         guard !isTerminating else { return }
         isStopped = true
         planning.reset()
+        roomInvitations.removeAll()
         cancelCallActivityRetry()
         roomManagementGeneration += 1
         callLifecycleOutbox?.stop()
@@ -507,6 +513,7 @@ public final class SessionCoordinator {
         stickers.reset()
         events.reset()
         planning.reset()
+        roomInvitations.removeAll()
         onDemandRooms.removeAll()
         destroyedRooms.removeAll()
         lookupsBeforeDestruction.removeAll()
@@ -573,6 +580,10 @@ public final class SessionCoordinator {
             // no longer known to be current.
             history.markAllStale()
             sentPresence = nil
+            for room in planning.verifiedRooms where presence.joinedRooms.contains(room)
+                || planning.workspaces[room]?.phase == .ready || onDemandRooms.contains(room) {
+                clearPlanningOccupancy(in: room, sendLeave: false)
+            }
             presence.clear()
             planning.disconnect()
             calls.groupPresence.clear()
@@ -638,11 +649,15 @@ public final class SessionCoordinator {
             if !isStopped { blockList.apply(change) }
         case let .roomConfigurationChanged(room):
             readPinPermissionAgain(of: room)
-        case let .planningInvitation(invitation):
+        case let .roomInvitation(invitation):
+            guard !isStopped, connection == .online else { return }
+            roomInvitations.removeAll { $0.room == invitation.room }
+            roomInvitations.append(invitation)
             receivePlanningInvitation(invitation)
         case .authenticationFailed:
             guard !isTerminating else { return }
             planning.reset()
+            roomInvitations.removeAll()
             callLifecycleOutbox?.stop()
             cancelCallActivityRetry()
             connectionEpoch += 1
@@ -743,7 +758,7 @@ public final class SessionCoordinator {
             calls.receiveReaction(reaction, from: message.from, isGroupchat: message.isGroupchat)
             return
         }
-        guard let route = account.route(message) else { return }
+        guard let route = account.route(message), canReadConversation(route.conversation) else { return }
         if let pin = message.pinEvent {
             // In a conversation of two the server tells both people, the
             // pinner too, with a chat message from the pinner to the
@@ -908,7 +923,7 @@ public final class SessionCoordinator {
 
     func applyInbox(_ entry: InboxEntry) {
         // An answer from before the room was deleted counts nothing for it.
-        if entry.kind == .room, destroyedRooms.contains(entry.partner) { return }
+        if entry.kind == .room, !canReadConversation(.room(entry.partner)) { return }
         guard let applied = inbox.apply(entry) else { return }
         if let threadID = applied.threadID {
             // Only room threads have a badge; the server also keeps thread

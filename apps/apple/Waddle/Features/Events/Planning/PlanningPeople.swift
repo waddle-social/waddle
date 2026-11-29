@@ -10,11 +10,17 @@ struct PlanningPeople: View {
     @State private var removing: RoomMember?
 
     var body: some View {
+        let roster = Set(workspace.members.map(\.jid))
         HuddleCard {
             VStack(alignment: .leading, spacing: Theme.Spacing.m) {
                 FormSectionHeader("Members")
                 ForEach(workspace.members) { member in
                     memberRow(member)
+                }
+                ForEach(workspace.attendance) { item in
+                    if let author = item.author, let reply = item.attendance, !roster.contains(author) {
+                        personLabel(author, attendance: reply.title)
+                    }
                 }
                 if workspace.canOrganise { inviteForm }
             }
@@ -33,7 +39,7 @@ struct PlanningPeople: View {
             TextField("Waddle address", text: $invitee, prompt: Text("name@example.com"))
                 .huddleField()
                 .onSubmit(invite)
-            Button("Grant access and send invitation", action: invite)
+            Button("Send invitation", action: invite)
                 .buttonStyle(.huddle(size: .small))
                 .disabled(inviteeAddress == nil || inviteeAddress == session.account.jid)
         }
@@ -41,15 +47,7 @@ struct PlanningPeople: View {
 
     private func memberRow(_ member: RoomMember) -> some View {
         HStack(alignment: .firstTextBaseline, spacing: Theme.Spacing.s) {
-            VStack(alignment: .leading, spacing: Theme.Spacing.xxs) {
-                Text(member.jid.description)
-                    .huddleText(Theme.Typography.body)
-                    .foregroundStyle(Theme.Colors.fg)
-                    .textSelection(.enabled)
-                Text(attendance(of: member))
-                    .huddleText(Theme.Typography.caption)
-                    .foregroundStyle(Theme.Colors.fgMuted)
-            }
+            personLabel(member.jid, attendance: attendance(of: member))
             Spacer(minLength: 0)
             HuddleTag(roleTitle(member.affiliation))
             if workspace.mayChangeRole(of: member, account: session.account.jid)
@@ -57,6 +55,18 @@ struct PlanningPeople: View {
             {
                 menu(for: member)
             }
+        }
+    }
+
+    private func personLabel(_ jid: BareJID, attendance: String) -> some View {
+        VStack(alignment: .leading, spacing: Theme.Spacing.xxs) {
+            Text(jid.description)
+                .huddleText(Theme.Typography.body)
+                .foregroundStyle(Theme.Colors.fg)
+                .textSelection(.enabled)
+            Text(attendance)
+                .huddleText(Theme.Typography.caption)
+                .foregroundStyle(Theme.Colors.fgMuted)
         }
     }
 

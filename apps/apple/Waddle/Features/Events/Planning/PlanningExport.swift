@@ -12,7 +12,7 @@ struct PlanningExport: View {
 
     var body: some View {
         Button {
-            actions.run("Couldn't export the calendar. Try again.") {
+            actions.run("Add a date to the event or an itinerary entry before exporting.") {
                 document = PlanningCalendarDocument(text: try session.exportPlanningCalendar(room))
                 isExporting = true
             }

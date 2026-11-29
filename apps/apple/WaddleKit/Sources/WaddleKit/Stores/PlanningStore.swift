@@ -9,11 +9,18 @@ public final class PlanningStore {
     public private(set) var bookmarks: [PlanningBookmark] = []
     public private(set) var invitations: [PlanningInvitation] = []
 
-    @ObservationIgnored private var operations: [BareJID: UUID] = [:]
+    @ObservationIgnored private var operations: [BareJID: RoomOperation] = [:]
     @ObservationIgnored private var pendingCreations: [Creation: PendingRoom] = [:]
     @ObservationIgnored private var creating: [Creation: UUID] = [:]
     @ObservationIgnored private var revoked: Set<BareJID> = []
+    @ObservationIgnored private(set) var verifiedRooms: Set<BareJID> = []
+    private(set) var suspendedChats: Set<BareJID> = []
     @ObservationIgnored private var bookmarkRefresh = 0
+
+    private struct RoomOperation {
+        let ticket = UUID()
+        let isRefresh: Bool
+    }
 
     enum Creation: Hashable {
         case standalone(String)
@@ -26,13 +33,20 @@ public final class PlanningStore {
     }
 
     func begin(_ room: BareJID) throws -> UUID {
-        guard operations[room] == nil else { throw PortError.failed }
-        let ticket = UUID()
-        operations[room] = ticket
-        return ticket
+        guard operations[room]?.isRefresh != false else { throw PortError.failed }
+        let operation = RoomOperation(isRefresh: false)
+        operations[room] = operation
+        return operation.ticket
     }
 
-    func isCurrent(_ ticket: UUID, in room: BareJID) -> Bool { operations[room] == ticket }
+    func beginRefresh(_ room: BareJID) -> UUID? {
+        guard operations[room] == nil else { return nil }
+        let operation = RoomOperation(isRefresh: true)
+        operations[room] = operation
+        return operation.ticket
+    }
+
+    func isCurrent(_ ticket: UUID, in room: BareJID) -> Bool { operations[room]?.ticket == ticket }
 
     func end(_ ticket: UUID, in room: BareJID) {
         if isCurrent(ticket, in: room) { operations[room] = nil }
@@ -61,6 +75,7 @@ public final class PlanningStore {
 
     func load(_ workspace: PlanningWorkspace, in room: BareJID) {
         revoked.remove(room)
+        suspendedChats.remove(room)
         workspaces[room] = workspace
     }
 
@@ -68,13 +83,28 @@ public final class PlanningStore {
         workspaces[room] = PlanningWorkspace(phase: .failed)
     }
 
-    func clearOccupancy(in room: BareJID) {
+    func recordVerification(of room: BareJID) { verifiedRooms.insert(room) }
+    func hasVerified(_ room: BareJID) -> Bool { verifiedRooms.contains(room) }
+    func isRevoked(_ room: BareJID) -> Bool { revoked.contains(room) }
+
+    func forgetDestroyed(_ room: BareJID) {
+        verifiedRooms.remove(room)
+        suspendedChats.remove(room)
+        revoked.remove(room)
+    }
+
+    func clearOccupancy(in room: BareJID, suspendChat: Bool) {
         if workspaces[room] != nil { fail(room) }
+        if suspendChat {
+            suspendedChats.insert(room)
+            if let index = bookmarks.firstIndex(where: { $0.room == room }) {
+                bookmarks[index] = bookmarks[index].withoutPrivateTitle()
+            }
+        }
         operations[room] = nil
     }
 
     func revoke(_ room: BareJID) {
-        clearOccupancy(in: room)
         pendingCreations = pendingCreations.filter { $0.value.room != room }
         revoked.insert(room)
         bookmarks.removeAll { $0.room == room }
@@ -88,6 +118,10 @@ public final class PlanningStore {
     func store(_ item: PlanningItem, in room: BareJID) {
         workspaces[room]?.items.removeAll { $0.id == item.id }
         workspaces[room]?.items.append(item)
+    }
+
+    func storeMembers(_ members: [RoomMember], in room: BareJID) {
+        workspaces[room]?.members = members.filter { $0.affiliation.allowsPlanningAccess }.sorted { $0.jid < $1.jid }
     }
 
     func storeMember(_ jid: BareJID, affiliation: RoomAffiliation, in room: BareJID) {
@@ -106,12 +140,16 @@ public final class PlanningStore {
         return bookmarkRefresh
     }
 
+    func isCurrentBookmarkRefresh(_ ticket: Int) -> Bool { bookmarkRefresh == ticket }
+
     func loadBookmarks(_ list: [PlanningBookmark], at ticket: Int) {
         guard bookmarkRefresh == ticket else { return }
         bookmarks = list.filter { $0.room.isPlanningRoom && !revoked.contains($0.room) }
-        let modes = Dictionary(bookmarks.map { ($0.room, $0.mode ?? .onMention) }, uniquingKeysWith: { first, _ in first })
+        let modes = Dictionary(bookmarks.compactMap { bookmark in
+            bookmark.mode.map { (bookmark.room, $0) }
+        }, uniquingKeysWith: { first, _ in first })
         for room in workspaces.keys {
-            workspaces[room]?.notifyMode = modes[room] ?? .onMention
+            workspaces[room]?.notifyMode = modes[room] ?? PlanningWorkspace.defaultNotifyMode
         }
     }
 
@@ -119,7 +157,7 @@ public final class PlanningStore {
         bookmarkRefresh += 1
         bookmarks.removeAll { $0.room == bookmark.room }
         bookmarks.append(bookmark)
-        workspaces[bookmark.room]?.notifyMode = bookmark.mode ?? .onMention
+        workspaces[bookmark.room]?.notifyMode = bookmark.mode ?? PlanningWorkspace.defaultNotifyMode
     }
 
     func record(_ invitation: PlanningInvitation) {
@@ -133,6 +171,7 @@ public final class PlanningStore {
 
     func disconnect() {
         workspaces = workspaces.mapValues { _ in PlanningWorkspace(phase: .failed) }
+        bookmarks = bookmarks.map { $0.withoutPrivateTitle() }
         operations.removeAll()
         creating.removeAll()
         bookmarkRefresh += 1
@@ -145,5 +184,7 @@ public final class PlanningStore {
         invitations.removeAll()
         pendingCreations.removeAll()
         revoked.removeAll()
+        verifiedRooms.removeAll()
+        suspendedChats.removeAll()
     }
 }

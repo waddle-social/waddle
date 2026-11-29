@@ -132,21 +132,99 @@ struct PlanningTests {
         #expect(port.planning.published.isEmpty)
     }
 
-    @Test func aFailedInvitationDeliveryLeavesGrantedMembershipAndCanBeRetried() async throws {
+    @Test func failedInvitationCanBeRetriedWithoutWritingAffiliation() async throws {
         let (session, port) = try await opened(as: .owner)
         port.roomMembers[room] = []
         try await session.refreshPlanning(room)
         port.planning.inviteResult = .failure(.timeout)
 
-        await #expect(throws: PlanningInvitationError.membershipGranted) {
+        await #expect(throws: PortError.timeout) {
             try await session.inviteToPlanning(bob, in: room)
         }
-        #expect(session.planning.workspaces[room]?.members.first?.jid == bob)
+        #expect(session.planning.workspaces[room]?.members.isEmpty == true)
 
         port.planning.inviteResult = .success(())
+        port.roomMembers[room] = [RoomMember(jid: bob, nick: nil, affiliation: .admin)]
         try await session.inviteToPlanning(bob, in: room)
-        #expect(port.planning.affiliationWrites.map(\.affiliation) == [.member])
+        #expect(session.planning.workspaces[room]?.members.first?.affiliation == .admin)
+        #expect(port.planning.affiliationWrites.isEmpty)
         #expect(port.planning.inviteRequests.count == 2)
+    }
+
+    @Test func savingStatusUsesTheLatestPrivateDetails() async throws {
+        let (first, port) = try await opened(as: .owner)
+        let secondSession = SessionCoordinator(account: AccountIdentity(jid: bob, nick: "bob"), port: port)
+        secondSession.status.connection = .online
+        reportAffiliation(.admin, to: secondSession)
+        try await secondSession.openPlanning(room)
+
+        var event = try #require(first.planning.workspaces[room]?.event)
+        event.location = "New venue"
+        try await first.savePlanningOverview(event, in: room)
+        try await secondSession.savePlanningStatus(.confirmed, in: room)
+
+        let saved = try #require(port.planning.items[room]?.first)
+        #expect(saved.status == .confirmed)
+        #expect(saved.location == "New venue")
+    }
+
+    @Test func exportIncludesDatedItineraryAndRejectsUndatedWorkspaces() async throws {
+        let (session, port) = try await opened(as: .member)
+        #expect(throws: PlanningCalendar.ExportError.noScheduledItems) { try session.exportPlanningCalendar(room) }
+
+        port.planning.items[room]?.append(
+            PlanningItem(
+                id: "walk", kind: .itinerary, title: "Night walk",
+                startsAt: Date(timeIntervalSince1970: 3_600)
+            ))
+        try await session.refreshPlanning(room)
+
+        let text = try session.exportPlanningCalendar(room)
+        #expect(text.contains("DTSTART:19700101T010000Z\r\nSUMMARY:Night walk\r\n"))
+        #expect(!text.contains("SUMMARY:Private plans"))
+    }
+
+    @Test func foregroundAttendanceSupersedesASuspendedPoll() async throws {
+        let (session, port) = try await opened(as: .member)
+        port.planning.fetches.isHolding = true
+        let refresh = Task { try await session.refreshPlanning(room) }
+        await eventually { port.planning.fetches.count == 1 }
+
+        do {
+            try await session.replyToPlanning(.going, in: room)
+        } catch {
+            Issue.record("Attendance failed during an overview poll: \(error)")
+        }
+        port.planning.fetches.release()
+        _ = await refresh.result
+
+        #expect(session.planning.workspaces[room]?.attendance.first?.attendance == .going)
+    }
+
+    @Test func privateBookmarkWithoutAnExtensionUsesThePrivateRoomDefault() async throws {
+        let (session, port) = try await opened(as: .member)
+        port.planning.bookmarks = [PlanningBookmark(room: room, name: "Private plans", mode: nil)]
+
+        try await session.refreshPlanningBookmarks()
+        #expect(session.planning.workspaces[room]?.notifyMode == .always)
+
+        try await session.setPlanningNotifications(.onMention, in: room)
+        #expect(port.planning.bookmarkWrites.map(\.mode) == [.onMention])
+    }
+
+    @Test func alertWritesUseTheCurrentBookmarkAfterAnotherDeviceOptsOutOfPreviews() async throws {
+        let (session, port) = try await opened(as: .member)
+        port.planning.bookmarks = [
+            PlanningBookmark(room: room, name: "Private plans", mode: .always, showsMessagesInPush: true)
+        ]
+        try await session.refreshPlanningBookmarks()
+        port.planning.bookmarks = [
+            PlanningBookmark(room: room, name: "Private plans", mode: .always, showsMessagesInPush: false)
+        ]
+
+        try await session.setPlanningNotifications(.onMention, in: room)
+        #expect(port.planning.bookmarkWrites.map(\.showsMessagesInPush) == [false])
+        #expect(session.planning.bookmarks.first?.showsMessagesInPush == false)
     }
 
     @Test func unlistedOrForeignInvitationsNeverRequestAJoin() async throws {
@@ -154,8 +232,9 @@ struct PlanningTests {
         let inviter = bob.with(resource: "desktop")!
         let foreign = BareJID(parsing: "event-a@muc.attacker.test")!
         let trusted = PlanningInvitation(room: room, inviter: inviter)
-        session.handle(.planningInvitation(PlanningInvitation(room: foreign, inviter: inviter)))
-        session.handle(.planningInvitation(trusted))
+        port.planning.items[room] = [PlanningItem(id: "event", kind: .event, title: "Private plans")]
+        session.handle(.roomInvitation(RoomInvitation(room: foreign, inviter: inviter)))
+        session.handle(.roomInvitation(RoomInvitation(room: room, inviter: inviter)))
         await eventually { port.planning.serviceLookups == 2 && session.planning.invitations.contains(trusted) }
         #expect(session.planning.invitations == [trusted])
         let unknownRoom = PlanningInvitation(room: otherRoom, inviter: inviter)
@@ -190,7 +269,7 @@ struct PlanningTests {
         let (session, port) = online()
         let invitation = PlanningInvitation(room: room, inviter: bob.with(resource: "desktop")!)
         port.planning.items[room] = [PlanningItem(id: "event", kind: .event, title: "Private plans")]
-        session.handle(.planningInvitation(invitation))
+        session.handle(.roomInvitation(RoomInvitation(room: room, inviter: invitation.inviter)))
         await eventually { session.planning.invitations == [invitation] }
 
         let opening = Task { try await session.acceptPlanningInvitation(invitation) }
@@ -211,11 +290,11 @@ struct PlanningTests {
         #expect(session.planning.invitations.isEmpty)
     }
 
-    @Test func aRejectedReadDiscardsAnOpenWorkspaceAndItsBookmark() async throws {
+    @Test func aForbiddenReadDiscardsAnOpenWorkspaceAndItsBookmark() async throws {
         let (session, port) = try await opened(as: .member)
         port.planning.bookmarks = [PlanningBookmark(room: room, name: "Private plans", mode: .onMention)]
         try await session.refreshPlanningBookmarks()
-        port.planning.fetchResult = .failure(.rejected)
+        port.planning.readErrors[room] = .accessDenied
 
         await #expect(throws: PortError.rejected) { try await session.refreshPlanning(room) }
         #expect(session.planning.workspaces[room]?.items.isEmpty == true)

@@ -6,12 +6,21 @@ public struct PlanningBookmark: Hashable, Sendable, Identifiable {
     public let name: String?
     public let mode: NotifyMode?
     public let showsMessagesInPush: Bool
+    public let autojoin: Bool
+    var hasLeft: Bool { !autojoin && mode == .never }
 
-    public init(room: BareJID, name: String?, mode: NotifyMode?, showsMessagesInPush: Bool = false) {
+    public init(
+        room: BareJID, name: String?, mode: NotifyMode?, showsMessagesInPush: Bool = false, autojoin: Bool = false
+    ) {
         self.room = room
         self.name = name
         self.mode = mode
         self.showsMessagesInPush = showsMessagesInPush
+        self.autojoin = autojoin
+    }
+
+    func withoutPrivateTitle() -> Self {
+        Self(room: room, name: nil, mode: mode, showsMessagesInPush: showsMessagesInPush, autojoin: autojoin)
     }
 }
 
@@ -28,10 +37,6 @@ public struct PlanningInvitation: Hashable, Sendable, Identifiable {
     }
 }
 
-public enum PlanningInvitationError: Error, Equatable, Sendable {
-    case membershipGranted
-}
-
 public struct PlanningWorkspace: Hashable, Sendable {
     public enum Phase: Hashable, Sendable {
         case loading, ready, failed
@@ -42,16 +47,17 @@ public struct PlanningWorkspace: Hashable, Sendable {
     public internal(set) var members: [RoomMember]
     public internal(set) var affiliation: RoomAffiliation
     public internal(set) var notifyMode: NotifyMode
+    static let defaultNotifyMode = NotifyMode.roomDefault(isPrivate: true)
 
     public init(
         phase: Phase, items: [PlanningItem] = [], members: [RoomMember] = [],
-        affiliation: RoomAffiliation = .none, notifyMode: NotifyMode = .onMention
+        affiliation: RoomAffiliation = .none, notifyMode: NotifyMode? = nil
     ) {
         self.phase = phase
         self.items = items
         self.members = members
         self.affiliation = affiliation
-        self.notifyMode = notifyMode
+        self.notifyMode = notifyMode ?? Self.defaultNotifyMode
     }
 
     public var event: PlanningItem? { items.first { $0.id == "event" && $0.kind == .event } }

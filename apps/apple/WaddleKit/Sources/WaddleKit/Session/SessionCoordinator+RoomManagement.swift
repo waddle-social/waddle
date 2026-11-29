@@ -206,7 +206,7 @@ extension SessionCoordinator {
             onDemandRooms.remove(room)
             presence.markLeft(room)
             if forGood { revokePlanningAccess(to: room) }
-            else { clearPlanningOccupancy(in: room) }
+            else { clearPlanningOccupancy(in: room, suspendChat: false) }
             unread.clearRoom(room)
         }
     }
@@ -220,10 +220,13 @@ extension SessionCoordinator {
         fenceDestroyed(room)
         unconfirmedDeletions.remove(room)
         onDemandRooms.remove(room)
-        calls.sealedGroupRooms.insert(room)
         directory.remove(room)
         directoryMutations.append(.remove(room))
-        unread.clearRoom(room)
+        endHuddleInUnavailableRoom(room)
+    }
+
+    func endHuddleInUnavailableRoom(_ room: BareJID) {
+        calls.sealedGroupRooms.insert(room)
         // The huddle in this room, not whatever call holds the slot by the
         // time the hang-up runs: the check and the hang-up's claim of the
         // slot run with no wait between them.
@@ -240,7 +243,7 @@ extension SessionCoordinator {
     func fenceDestroyed(_ room: BareJID) {
         destroyedRooms.insert(room)
         lookupsBeforeDestruction[room] = lookupsBegun
-        inbox.forgetRoom(room)
+        forgetRoomContents(room)
     }
 
     /// A deleted room made again at the same address (addresses come from
@@ -251,6 +254,7 @@ extension SessionCoordinator {
             let room = channel.roomJID
             guard let before = lookupsBeforeDestruction[room], before < lookup else { continue }
             destroyedRooms.remove(room)
+            planning.forgetDestroyed(room)
             lookupsBeforeDestruction[room] = nil
             calls.sealedGroupRooms.remove(room)
         }

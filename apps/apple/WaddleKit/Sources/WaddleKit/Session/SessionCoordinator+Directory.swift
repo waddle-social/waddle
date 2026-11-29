@@ -83,6 +83,7 @@ extension SessionCoordinator {
             }
         }
         for room in destroyedRooms { directory.remove(room) }
+        for room in planning.suspendedChats { directory.remove(room) }
         silenceLeftRooms()
         if lookup?.readOwnBookmarks == false { scheduleDirectoryRetry() }
         // After the local changes above: a rejoin made here while the
@@ -108,7 +109,7 @@ extension SessionCoordinator {
         var seen: Set<BareJID> = []
         let roomsToJoin = (listed + onDemandRooms.sorted(by: { $0.description < $1.description })).filter { room in
             seen.insert(room).inserted && (directory.isRoom(room) || onDemandRooms.contains(room))
-                && !directory.hasLeft(room)
+                && !directory.hasLeft(room) && !planning.suspendedChats.contains(room)
                 && !(joiningOnlyNewRooms && presence.joinedRooms.contains(room))
         }
         await withTaskGroup(of: Void.self) { group in
@@ -182,7 +183,7 @@ extension SessionCoordinator {
     /// are otherwise never entered, so opening one would show a room we
     /// cannot send to or receive from (XEP-0045 §7.4).
     func ensureJoined(_ room: BareJID) async {
-        guard !isFenced(room), !directory.hasLeft(room) else { return }
+        guard !isFenced(room), canReadConversation(.room(room)), !directory.hasLeft(room) else { return }
         onDemandRooms.insert(room)
         // Offline, the ready pipeline joins it on connect.
         guard status.connection == .online, !presence.joinedRooms.contains(room) else { return }
@@ -192,11 +193,16 @@ extension SessionCoordinator {
     /// Sends a join unless the room is fenced or left when its turn comes. Joins
     /// to one room run in order, so giving the room up can wait for those
     /// already on their way.
-    func join(_ room: BareJID) async {
+    func join(_ room: BareJID, planningTicket: UUID? = nil) async {
         let previous = joinTails[room]
         let task = Task { @MainActor [self] in
             await previous?.value
             guard !isFenced(room), !directory.hasLeft(room) else { return }
+            if let planningTicket {
+                guard planning.isCurrent(planningTicket, in: room) else { return }
+            } else {
+                guard canReadConversation(.room(room)) else { return }
+            }
             await port.joinRoom(room, nick: account.nick)
         }
         joinTails[room] = task

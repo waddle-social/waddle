@@ -79,4 +79,17 @@ public struct PlanningItem: Hashable, Sendable, Identifiable {
         self.attendance = attendance
         self.status = status
     }
+
+    func validateOverview() throws {
+        // Keep these byte limits in sync with the Rust planning payload.
+        guard id == "event", kind == .event,
+              !title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+              title.utf8.count <= 512,
+              (description?.utf8.count ?? 0) <= 16_384,
+              (location?.utf8.count ?? 0) <= 2_048
+        else { throw PortError.invalidRequest }
+        if let end = endsAt {
+            guard let start = startsAt, end > start else { throw PortError.invalidRequest }
+        }
+    }
 }

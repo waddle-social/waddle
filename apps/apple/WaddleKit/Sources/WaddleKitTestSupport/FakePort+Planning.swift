@@ -9,6 +9,7 @@ final class FakePlanning {
     var inviteResult: Result<Void, PortError> = .success(())
     var affiliationResult: Result<Void, PortError> = .success(())
     var fetchResult: Result<Void, PortError> = .success(())
+    var readErrors: [BareJID: PlanningReadError] = [:]
     var publishResult: Result<Void, PortError> = .success(())
 
     var createdNames: [String] = []
@@ -39,6 +40,7 @@ extension FakePort {
         let items = planning.items[room] ?? []
         await planning.fetches.wait()
         try planning.fetchResult.get()
+        if let error = planning.readErrors[room] { throw error }
         return items
     }
 
@@ -68,11 +70,17 @@ extension FakePort {
 
     func fetchPlanningBookmarks() async throws -> [PlanningBookmark] { planning.bookmarks }
 
-    func savePlanningBookmark(for room: BareJID, name: String?, mode: NotifyMode, showsMessagesInPush: Bool) async throws {
-        let bookmark = PlanningBookmark(room: room, name: name, mode: mode, showsMessagesInPush: showsMessagesInPush)
+    func savePlanningBookmark(
+        for room: BareJID, name: String?, mode: NotifyMode, showsMessagesInPush: Bool
+    ) async throws -> PlanningBookmark {
+        let previous = planning.bookmarks.first { $0.room == room }
+        let bookmark = PlanningBookmark(
+            room: room, name: previous?.name ?? name, mode: mode, showsMessagesInPush: showsMessagesInPush
+        )
         planning.bookmarkWrites.append(bookmark)
         planning.bookmarks.removeAll { $0.room == room }
         planning.bookmarks.append(bookmark)
+        return bookmark
     }
 
     func inviteToRoom(_ invitee: BareJID, in room: BareJID, reason _: String?) async throws {

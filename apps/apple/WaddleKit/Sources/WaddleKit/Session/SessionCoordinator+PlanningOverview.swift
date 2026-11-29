@@ -7,11 +7,8 @@ extension SessionCoordinator {
 
     public func savePlanningOverview(_ event: PlanningItem, in room: BareJID) async throws {
         let title = event.title.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard event.id == "event", event.kind == .event, !title.isEmpty, title.count <= 200 else {
+        guard event.id == "event", event.kind == .event else {
             throw PortError.invalidRequest
-        }
-        if let end = event.endsAt {
-            guard let start = event.startsAt, end > start else { throw PortError.invalidRequest }
         }
         try await updatePlanningOverview(in: room) { overview in
             overview.title = title
@@ -27,8 +24,19 @@ extension SessionCoordinator {
         in room: BareJID, change: (inout PlanningItem) -> Void
     ) async throws {
         try await withPlanningWorkspace(in: room) { workspace, ticket in
-            guard workspace.canOrganise, var event = workspace.event else { throw PortError.rejected }
+            guard workspace.canOrganise else { throw PortError.rejected }
+            let items: [PlanningItem]
+            do {
+                items = try await verifiedPlanningItems(in: room)
+            } catch {
+                throw handlingPlanningReadFailure(error, in: room, ticket: ticket)
+            }
+            try requirePlanningOperation(ticket, in: room)
+            guard try currentPlanningWorkspace(in: room).canOrganise,
+                var event = items.first(where: { $0.id == "event" && $0.kind == .event })
+            else { throw PortError.rejected }
             change(&event)
+            try event.validateOverview()
             try await publishOverviewItem(event, in: room, ticket: ticket)
         }
     }
@@ -54,22 +62,11 @@ extension SessionCoordinator {
         }
         try await withPlanningWorkspace(in: room) { workspace, ticket in
             guard workspace.canOrganise else { throw PortError.rejected }
-            let member = workspace.members.first { $0.jid == invitee }
-            if member == nil {
-                try await whileOnline {
-                    try await port.setAffiliation(.member, of: invitee, in: room, reason: nil)
-                }
-                try requirePlanningOperation(ticket, in: room)
-                planning.storeMember(invitee, affiliation: .member, in: room)
-            }
-            guard try currentPlanningWorkspace(in: room).canOrganise else { throw PortError.rejected }
-            do {
-                try await whileOnline { try await port.inviteToRoom(invitee, in: room, reason: nil) }
-            } catch {
-                try requirePlanningOperation(ticket, in: room)
-                throw PlanningInvitationError.membershipGranted
-            }
+            try await whileOnline { try await port.inviteToRoom(invitee, in: room, reason: nil) }
             try requirePlanningOperation(ticket, in: room)
+            let members = try? await whileOnline { try await port.listMembers(of: room) }
+            try requirePlanningOperation(ticket, in: room)
+            if let members { planning.storeMembers(members, in: room) }
         }
     }
 
@@ -93,7 +90,7 @@ extension SessionCoordinator {
 
     public func exportPlanningCalendar(_ room: BareJID) throws -> String {
         let workspace = try currentPlanningWorkspace(in: room)
-        return PlanningCalendar.text(items: workspace.event.map { [$0] } ?? [], room: room)
+        return try PlanningCalendar.text(items: workspace.items, room: room)
     }
 
     public func planningMapURL(in room: BareJID) throws -> URL {
