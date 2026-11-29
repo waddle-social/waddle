@@ -87,14 +87,16 @@ final class SampleSession {
             ],
         ]
         let store = coordinator.unreadOverview
-        let refresh = store.begin()
-        var sections: Set<UnreadOverviewSection> = []
+        let refresh = store.begin(.update(epoch: coordinator.connectionEpoch))
+        var sections: [UnreadOverviewSection] = []
         for candidate in coordinator.overviewCandidates() {
             let section = UnreadOverviewSection(
                 room: candidate.room,
                 threadID: nil,
                 unread: candidate.unread,
-                lastStanzaID: candidate.lastStanzaID
+                lastStanzaID: candidate.lastStanzaID,
+                readRevision: 0,
+                readCursor: nil
             )
             let items = (messages[candidate.room] ?? []).enumerated().map { index, entry in
                 let wire = WireMessage(
@@ -115,9 +117,10 @@ final class SampleSession {
                 )
             }
             store.remember(items, for: section, refresh: refresh)
-            sections.insert(section)
+            sections.append(section)
         }
-        store.finish(refresh: refresh, keeping: sections, didFail: false)
+        store.finish(refresh: refresh, keeping: sections)
+        store.end(refresh: refresh)
     }
 
     static let rink = Story(

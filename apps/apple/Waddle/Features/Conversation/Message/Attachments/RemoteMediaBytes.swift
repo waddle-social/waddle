@@ -9,8 +9,8 @@ enum RemoteMediaBytes {
 
     /// Streams the body and stops at the limit, so an oversized or
     /// endless response is never held in memory.
-    static func download(_ url: URL, limit: Int) async throws -> Data {
-        let (bytes, response) = try await URLSession.shared.bytes(from: url)
+    static func download(_ url: URL, limit: Int, session: URLSession = .shared) async throws -> Data {
+        let (bytes, response) = try await session.bytes(from: url)
         let status = (response as? HTTPURLResponse)?.statusCode ?? 0
         guard (200..<300).contains(status) else {
             bytes.task.cancel()
