@@ -7,6 +7,7 @@
 //! candidates across deploys and actor respawns.
 
 use std::collections::HashSet;
+use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 use jid::BareJid;
@@ -19,8 +20,10 @@ use crate::permissions::host_grant::{
     Enrollment, HostGrantAction, HostGrantGate, RoomBinding, RoomGate,
 };
 use crate::permissions::{
-    ListSubjects, Object, ObjectType, PermissionActor, Relation, Subject, SubjectType,
+    ForTenant, ListSubjects, Object, ObjectType, PermissionActor, Relation, Subject, SubjectType,
 };
+use crate::server::tenant_routing::TenantHostResolver;
+use waddle_broker_core::identity::TenantId;
 
 /// Membership-granting relations, mirroring
 /// [`waddle_xmpp::muc::affiliation::AppStateAffiliationResolver`]:
@@ -48,6 +51,7 @@ const MEMBERSHIP_LOOKUP_REPLY_TIMEOUT: Duration = Duration::from_secs(5);
 pub struct PermissionDurableMembershipSource {
     permission_actor: ActorRef<PermissionActor>,
     host_grants: HostGrantGate,
+    tenant_resolver: OnceLock<Arc<TenantHostResolver>>,
 }
 
 impl PermissionDurableMembershipSource {
@@ -57,7 +61,23 @@ impl PermissionDurableMembershipSource {
         Self {
             permission_actor,
             host_grants: HostGrantGate::default(),
+            tenant_resolver: OnceLock::new(),
         }
+    }
+
+    /// Read each room's memberships from the authorization store of the
+    /// tenant running its MUC service. A channel's relations are kept there
+    /// (`persist_managed_channel_affiliation`); an object id alone names no
+    /// tenant, so without a resolver, or on a single-tenant deployment, the
+    /// reads stay on the default store.
+    pub fn attach_tenant_resolver(&self, resolver: Arc<TenantHostResolver>) {
+        let _ = self.tenant_resolver.set(resolver);
+    }
+
+    fn room_tenant(&self, room_jid: &BareJid) -> Option<TenantId> {
+        self.tenant_resolver
+            .get()?
+            .permission_tenant_for_room(room_jid)
     }
 
     /// Answer rooms that enrolled scopes manage from `host_grants`.
@@ -66,17 +86,31 @@ impl PermissionDurableMembershipSource {
         self
     }
 
-    async fn subjects(&self, object: Object, relation: &str) -> Result<Vec<Subject>, XmppError> {
-        self.permission_actor
-            .ask(ListSubjects {
-                object,
-                relation: Relation::new(relation),
-            })
-            .reply_timeout(MEMBERSHIP_LOOKUP_REPLY_TIMEOUT)
-            .await
-            .map_err(|error| {
-                XmppError::internal(format!("durable membership lookup failed: {error}"))
-            })
+    async fn subjects(
+        &self,
+        tenant: Option<&TenantId>,
+        object: Object,
+        relation: &str,
+    ) -> Result<Vec<Subject>, XmppError> {
+        let list = ListSubjects {
+            object,
+            relation: Relation::new(relation),
+        };
+        match tenant {
+            Some(tenant) => self
+                .permission_actor
+                .ask(ForTenant::new(tenant.clone(), list))
+                .reply_timeout(MEMBERSHIP_LOOKUP_REPLY_TIMEOUT)
+                .await
+                .map_err(|error| error.map_msg(|_| ())),
+            None => self
+                .permission_actor
+                .ask(list)
+                .reply_timeout(MEMBERSHIP_LOOKUP_REPLY_TIMEOUT)
+                .await
+                .map_err(|error| error.map_msg(|_| ())),
+        }
+        .map_err(|error| XmppError::internal(format!("durable membership lookup failed: {error}")))
     }
 }
 
@@ -114,9 +148,32 @@ impl DurableMembershipSource for PermissionDurableMembershipSource {
         waddle_id: &str,
         channel_id: &str,
     ) -> DurableMembershipFuture<'_> {
+        self.list_members(None, waddle_id, channel_id)
+    }
+
+    fn list_durable_member_jids_for_room(
+        &self,
+        room_jid: &BareJid,
+        waddle_id: &str,
+        channel_id: &str,
+    ) -> DurableMembershipFuture<'_> {
+        self.list_members(self.room_tenant(room_jid), waddle_id, channel_id)
+    }
+}
+
+impl PermissionDurableMembershipSource {
+    /// The members of the channel, read from `tenant`'s store, or from the
+    /// default store when no tenant is named.
+    fn list_members(
+        &self,
+        tenant: Option<TenantId>,
+        waddle_id: &str,
+        channel_id: &str,
+    ) -> DurableMembershipFuture<'_> {
         let waddle_id = waddle_id.to_string();
         let channel_id = channel_id.to_string();
         Box::pin(async move {
+            let tenant = tenant.as_ref();
             match self
                 .host_grants
                 .room(RoomBinding::Channel(&channel_id))
@@ -150,10 +207,13 @@ impl DurableMembershipSource for PermissionDurableMembershipSource {
             let member_queries = scopes.iter().flat_map(|scope| {
                 MEMBER_RELATIONS
                     .into_iter()
-                    .map(move |relation| self.subjects(scope.clone(), relation))
+                    .map(move |relation| self.subjects(tenant, scope.clone(), relation))
             });
-            let outcast_query =
-                self.subjects(Object::new(ObjectType::Channel, channel_id), "outcast");
+            let outcast_query = self.subjects(
+                tenant,
+                Object::new(ObjectType::Channel, channel_id),
+                "outcast",
+            );
             let (member_results, outcast_subjects) =
                 futures::try_join!(futures::future::try_join_all(member_queries), outcast_query,)?;
             let mut members: Vec<BareJid> = member_results

@@ -145,12 +145,7 @@ fn managed_room_tenant(
     resolver: &crate::server::tenant_routing::TenantHostResolver,
     room_jid: &BareJid,
 ) -> Option<waddle_broker_core::identity::TenantId> {
-    if !resolver.is_multi_tenant() {
-        return None;
-    }
-    resolver
-        .tenant_key_for_muc_domain(room_jid.domain().as_str())
-        .map(|key| key.tenant_id().clone())
+    resolver.permission_tenant_for_room(room_jid)
 }
 
 /// Whether `jid` may hold an affiliation in the managed room `room_jid`:
@@ -1909,12 +1904,12 @@ pub(in crate::server::routes::websocket::handlers) async fn handle_muc_admin_iq(
     let managed_room = managed_channel_id.as_ref().map(|_| room_jid.clone());
     let durable_previous_affiliations = if affiliation_updates.is_empty() {
         Vec::new()
-    } else if let Some(channel_id) = managed_channel_id.as_deref() {
+    } else if managed_room.is_some() {
         let target_jids: Vec<BareJid> = affiliation_updates
             .iter()
             .map(|(jid, _)| jid.clone())
             .collect();
-        match explicit_channel_affiliations_for_jids(&state.deps.app_state, channel_id, target_jids)
+        match explicit_channel_affiliations_for_jids(&state.deps.app_state, &room_jid, target_jids)
             .await
         {
             Ok(affiliations) => affiliations,
@@ -3944,7 +3939,7 @@ mod tests {
 
         let current = explicit_channel_affiliations_for_jids(
             &state.deps.app_state,
-            channel_id,
+            &test_room(channel_id),
             [target, moved],
         )
         .await
@@ -4012,10 +4007,13 @@ mod tests {
             &updates[..=2],
         )
         .await;
-        let current =
-            explicit_channel_affiliations_for_jids(&state.deps.app_state, channel_id, targets)
-                .await
-                .expect("current tuples");
+        let current = explicit_channel_affiliations_for_jids(
+            &state.deps.app_state,
+            &test_room(channel_id),
+            targets,
+        )
+        .await
+        .expect("current tuples");
         assert_eq!(current.into_iter().map(|(_, affiliation)| affiliation).collect::<Vec<_>>(),
             vec![Affiliation::Member, Affiliation::Admin, Affiliation::Member, Affiliation::Admin],
             "restore our applied prefix, including the ambiguous failed write, without touching newer values or unattempted targets");
@@ -4065,10 +4063,13 @@ mod tests {
         assert_eq!(result.is_ok(), commit_failed_write);
         // Treat a successful commit as a lost reply in the ambiguous case.
         rollback_admin_affiliations(&state, Some(&test_room(channel_id)), &previous, &writes).await;
-        let current =
-            explicit_channel_affiliations_for_jids(&state.deps.app_state, channel_id, [jid])
-                .await
-                .expect("current affiliation");
+        let current = explicit_channel_affiliations_for_jids(
+            &state.deps.app_state,
+            &test_room(channel_id),
+            [jid],
+        )
+        .await
+        .expect("current affiliation");
         assert_eq!(
             current[0].1,
             Affiliation::Member,
@@ -4122,10 +4123,13 @@ mod tests {
         rollback_admin_affiliations(&state, Some(&test_room(channel_id)), &previous, &optimistic)
             .await;
 
-        let current =
-            explicit_channel_affiliations_for_jids(&state.deps.app_state, channel_id, [target])
-                .await
-                .expect("current tuples");
+        let current = explicit_channel_affiliations_for_jids(
+            &state.deps.app_state,
+            &test_room(channel_id),
+            [target],
+        )
+        .await
+        .expect("current tuples");
         assert_eq!(
             current
                 .iter()

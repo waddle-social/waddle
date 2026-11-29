@@ -242,3 +242,58 @@ async fn an_invite_never_admits_an_account_of_another_local_tenant() {
         assert!(holders(&state, tenant, "member").await.is_empty());
     }
 }
+
+/// What a write for a room of a non-default tenant leaves must be what the
+/// room's membership reads find: the writes land in the room tenant's store,
+/// so the reads cannot stay on the default one.
+#[tokio::test]
+async fn affiliations_written_for_a_non_default_tenant_room_are_read_back() {
+    use waddle_xmpp::muc::affiliation::DurableMembershipSource;
+    let state = tenant_stores_state().await;
+    grant(&state, "chan@muc.rawkode.chat", "bob@rawkode.chat")
+        .await
+        .expect("local member");
+    grant(&state, "chan@muc.rawkode.chat", "guest@remote.test")
+        .await
+        .expect("remote member");
+
+    let room: jid::BareJid = "chan@muc.rawkode.chat".parse().expect("room");
+    let source = crate::server::durable_membership::PermissionDurableMembershipSource::new(
+        state.deps.app_state.permission_actor.clone(),
+    );
+    source.attach_tenant_resolver(Arc::clone(&state.deps.app_state.tenant_resolver));
+    let members = source
+        .list_durable_member_jids_for_room(&room, "w", "chan")
+        .await
+        .expect("durable members");
+    assert_eq!(
+        members,
+        [
+            "bob@rawkode.chat".parse::<jid::BareJid>().expect("bob"),
+            "guest@remote.test".parse().expect("guest"),
+        ]
+    );
+
+    let affiliations = crate::admin::channels::explicit_channel_affiliations_for_jids(
+        &state.deps.app_state,
+        &room,
+        [
+            "bob@rawkode.chat".parse().expect("bob"),
+            "guest@remote.test".parse().expect("guest"),
+            "nobody@remote.test".parse().expect("nobody"),
+        ],
+    )
+    .await
+    .expect("explicit affiliations");
+    assert_eq!(
+        affiliations
+            .into_iter()
+            .map(|(_, affiliation)| affiliation)
+            .collect::<Vec<_>>(),
+        [
+            waddle_xmpp::Affiliation::Member,
+            waddle_xmpp::Affiliation::Member,
+            waddle_xmpp::Affiliation::None,
+        ]
+    );
+}

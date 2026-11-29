@@ -847,11 +847,11 @@ async fn apply_muc_owner_config_form(
         .map_err(|error| format!("channel owner tuple failed: {error}"))?;
     }
     let managed_enforcement_affiliations = if !previous_members_only && config.members_only {
-        if let Some(channel_id) = channel_id.as_deref() {
+        if channel_id.is_some() {
             Some(
                 explicit_channel_affiliations_for_jids(
                     &state.deps.app_state,
-                    channel_id,
+                    room_jid,
                     occupant_jids,
                 )
                 .await?,

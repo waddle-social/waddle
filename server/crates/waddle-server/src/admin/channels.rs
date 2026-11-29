@@ -64,8 +64,8 @@ use crate::channel_space_links::{ChannelSpaceLink, ChannelSpaceLinkError};
 use crate::db::actor::{DbExecute, DbQuery};
 use crate::db::{row_value, ValueExt};
 use crate::permissions::{
-    AuthzUserJid, CheckPermission, DeleteTuple, Object, ObjectType, Permission, PermissionError,
-    Relation, Subject, SubjectType, Tuple, WriteTuple,
+    AuthzUserJid, CheckPermission, DeleteTuple, ForTenant, Object, ObjectType, Permission,
+    PermissionError, Relation, Subject, SubjectType, Tuple, WriteTuple,
 };
 use crate::server::routes::websocket::WebSocketState;
 use crate::server::tenant_scope::TenantScope;
@@ -76,6 +76,7 @@ use crate::server::xmpp_state::{
 };
 use crate::server::AppState;
 use crate::space_identity::{canonical_space_projection, SpaceNode, SpaceProjectionError};
+use waddle_broker_core::identity::TenantId;
 
 // ---------------------------------------------------------------------------
 // Constants
@@ -1791,10 +1792,15 @@ fn channel_affiliation_relation(affiliation: Affiliation) -> Option<&'static str
 /// are effective. Elsewhere it is read from the channel's relations.
 pub(crate) async fn explicit_channel_affiliations_for_jids(
     state: &AppState,
-    channel_id: &str,
+    room_jid: &BareJid,
     jids: impl IntoIterator<Item = BareJid>,
 ) -> Result<Vec<(BareJid, Affiliation)>, String> {
     use crate::permissions::host_grant::{RoomAffiliation, RoomBinding, RoomGate};
+    let Some(channel_id) = waddle_xmpp::parse_managed_room_jid(room_jid) else {
+        return Err(format!("{room_jid} is not a managed channel"));
+    };
+    let channel_id = channel_id.as_str();
+    let tenant = state.tenant_resolver.permission_tenant_for_room(room_jid);
     match state
         .host_grants
         .room(RoomBinding::Channel(channel_id))
@@ -1840,6 +1846,7 @@ pub(crate) async fn explicit_channel_affiliations_for_jids(
         let subject = Subject::user(jid.to_string());
         let affiliation = if check_explicit_channel_permission(
             state,
+            tenant.as_ref(),
             object.clone(),
             subject.clone(),
             Permission::Custom("outcast".into()),
@@ -1849,6 +1856,7 @@ pub(crate) async fn explicit_channel_affiliations_for_jids(
             Affiliation::Outcast
         } else if check_explicit_channel_permission(
             state,
+            tenant.as_ref(),
             object.clone(),
             subject.clone(),
             Permission::Owner,
@@ -1858,6 +1866,7 @@ pub(crate) async fn explicit_channel_affiliations_for_jids(
             Affiliation::Owner
         } else if check_explicit_channel_permission(
             state,
+            tenant.as_ref(),
             object.clone(),
             subject.clone(),
             Permission::Admin,
@@ -1867,6 +1876,7 @@ pub(crate) async fn explicit_channel_affiliations_for_jids(
             Affiliation::Admin
         } else if check_explicit_channel_permission(
             state,
+            tenant.as_ref(),
             object.clone(),
             subject,
             Permission::Member,
@@ -1884,20 +1894,31 @@ pub(crate) async fn explicit_channel_affiliations_for_jids(
 
 async fn check_explicit_channel_permission(
     state: &AppState,
+    tenant: Option<&TenantId>,
     object: Object,
     subject: Subject,
     permission: Permission,
 ) -> Result<bool, String> {
-    state
-        .permission_actor
-        .ask(CheckPermission {
-            object,
-            subject,
-            permission,
-        })
-        .await
-        .map(|response| response.allowed)
-        .map_err(|error| format!("permission actor failed checking channel affiliation: {error}"))
+    let check = CheckPermission {
+        object,
+        subject,
+        permission,
+    };
+    match tenant {
+        Some(tenant) => state
+            .permission_actor
+            .ask(ForTenant::new(tenant.clone(), check))
+            .await
+            .map(|response| response.allowed)
+            .map_err(|error| error.map_msg(|_| ())),
+        None => state
+            .permission_actor
+            .ask(check)
+            .await
+            .map(|response| response.allowed)
+            .map_err(|error| error.map_msg(|_| ())),
+    }
+    .map_err(|error| format!("permission actor failed checking channel affiliation: {error}"))
 }
 
 async fn persist_channel_affiliation(
@@ -4583,7 +4604,7 @@ async fn run_update(
                 .map(|occupant| occupant.real_jid.to_bare())
                 .collect();
             Some(
-                explicit_channel_affiliations_for_jids(state, &channel_id, occupant_jids)
+                explicit_channel_affiliations_for_jids(state, &args.channel_jid, occupant_jids)
                     .await
                     .map_err(internal_err)?,
             )
@@ -5539,7 +5560,7 @@ async fn run_set_affiliation(
         }
     }
     let durable_previous_affiliation =
-        explicit_channel_affiliations_for_jids(state, &channel_id, [args.member_jid.clone()])
+        explicit_channel_affiliations_for_jids(state, &args.channel_jid, [args.member_jid.clone()])
             .await
             .map_err(internal_err)?
             .into_iter()
@@ -5718,13 +5739,17 @@ async fn run_kick(
         .map_err(send_err("room actor GetConfig"))?;
     let caller_bare = caller_full.to_bare();
     let durable_previous_affiliation = if config.members_only {
-        explicit_channel_affiliations_for_jids(state, &channel_id, [args.occupant_jid.clone()])
-            .await
-            .map_err(internal_err)?
-            .into_iter()
-            .next()
-            .map(|(_, affiliation)| affiliation)
-            .unwrap_or(Affiliation::None)
+        explicit_channel_affiliations_for_jids(
+            state,
+            &args.channel_jid,
+            [args.occupant_jid.clone()],
+        )
+        .await
+        .map_err(internal_err)?
+        .into_iter()
+        .next()
+        .map(|(_, affiliation)| affiliation)
+        .unwrap_or(Affiliation::None)
     } else {
         Affiliation::None
     };
