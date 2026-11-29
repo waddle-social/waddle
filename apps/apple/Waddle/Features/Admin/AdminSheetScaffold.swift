@@ -1,4 +1,5 @@
 import SwiftUI
+import WaddleKit
 
 /// What a sheet of the console is about: something new, or a row of the
 /// list it was opened from.
