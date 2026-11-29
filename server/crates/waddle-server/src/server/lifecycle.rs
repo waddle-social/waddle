@@ -218,7 +218,7 @@ pub async fn start_with_config_and_owner_outbox(
     crate::auth::retirement::verify_ledger_readable(db_pool.global()).await?;
     ensure_fixed_test_account(&db_pool, &xmpp_config).await?;
     let global_db = Arc::new(db_pool.global().clone());
-    let (initial_tenants_digest, tenant_manifests) = match server_config
+    let (initial_tenants_digest, mut tenant_manifests) = match server_config
         .tenancy
         .tenants_dir
         .as_deref()
@@ -252,15 +252,23 @@ pub async fn start_with_config_and_owner_outbox(
             .await?
         };
     let tenant_registry = match server_config.turso.as_ref() {
-        Some(turso_cfg) => Some(
-            super::tenancy_bootstrap::bootstrap_turso_tenant_registry(
+        Some(turso_cfg) => {
+            let bootstrap = super::tenancy_bootstrap::bootstrap_turso_tenant_registry(
                 turso_cfg,
                 &default_tenant,
                 &tenant_manifests,
                 broker_permission_backend.clone(),
             )
-            .await?,
-        ),
+            .await?;
+            // A tenant whose store cannot be provisioned is disabled alone.
+            tenant_manifests.retain(|manifest| {
+                !bootstrap
+                    .unprovisioned
+                    .iter()
+                    .any(|tenant_id| tenant_id.as_str() == manifest.tenant_id)
+            });
+            Some(bootstrap.registry)
+        }
         None => None,
     };
     // PostgreSQL holds the canonical grants of enrolled host-grant scopes.
@@ -508,13 +516,16 @@ pub async fn start_with_config_and_owner_outbox(
         owner_config.owner_localparts().to_vec(),
     )?;
     let tenant_resolver = if server_config.tenancy.tenants_dir.is_some() {
-        Arc::new(
-            super::tenant_routing::TenantHostResolver::multi_tenant(
-                fallback_tenant,
-                &tenant_manifests,
-            )
-            .map_err(|err| anyhow::anyhow!("failed to build tenant routing table: {err}"))?,
-        )
+        // Each manifest is validated on its own: one that cannot be used
+        // disables only its tenant (logged and counted), never the server.
+        let (resolver, rejected) = super::tenant_routing::TenantHostResolver::multi_tenant_isolated(
+            fallback_tenant,
+            &tenant_manifests,
+        );
+        for rejection in &rejected {
+            rejection.record();
+        }
+        Arc::new(resolver)
     } else {
         Arc::new(super::tenant_routing::TenantHostResolver::single_tenant(
             fallback_tenant,

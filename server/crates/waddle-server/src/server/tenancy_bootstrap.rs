@@ -12,6 +12,8 @@ use waddle_broker_core::identity::TenantId;
 use waddle_broker_core::permission::{PermissionBackend, TenantAuthzStoreRef};
 use waddle_broker_core::quotas::TenantResourceQuotas;
 use waddle_tenancy::turso_store::TursoPoolConfig;
+use waddle_xmpp::telemetry::attributes::TenantManifestRejection;
+use waddle_xmpp::telemetry::reliability::add_tenant_manifest_rejected;
 
 use crate::config::TursoRuntimeConfig;
 use crate::db::tenant_registry::ServerTenantRegistry;
@@ -96,10 +98,10 @@ async fn manifest_paths(dir: &Path) -> anyhow::Result<Option<Vec<PathBuf>>> {
     Ok(Some(paths))
 }
 
-async fn read_manifest(path: &Path) -> anyhow::Result<Vec<u8>> {
-    tokio::fs::read(path)
-        .await
-        .map_err(|err| anyhow::anyhow!("failed to read tenant manifest {}: {err}", path.display()))
+/// The bytes of one manifest file. An unreadable file is that one tenant's
+/// problem: the caller logs and counts it, and the other tenants still load.
+async fn read_manifest(path: &Path) -> Result<Vec<u8>, std::io::Error> {
+    tokio::fs::read(path).await
 }
 
 fn hash_manifest(hasher: &mut Sha256, path: &Path, raw: &[u8]) {
@@ -113,22 +115,76 @@ fn hash_manifest(hasher: &mut Sha256, path: &Path, raw: &[u8]) {
     hasher.update(raw);
 }
 
-fn parse_manifest(path: &Path, raw: &[u8]) -> anyhow::Result<TenantManifestSpec> {
-    let spec: TenantManifestSpec = serde_json::from_slice(raw).map_err(|err| {
-        anyhow::anyhow!("failed to parse tenant manifest {}: {err}", path.display())
-    })?;
-    TenantId::parse(&spec.tenant_id).map_err(|err| {
-        anyhow::anyhow!(
-            "invalid tenant_id '{}' in {}: {err}",
-            spec.tenant_id,
-            path.display()
-        )
+/// Why one manifest file is not a usable [`TenantManifestSpec`].
+#[derive(Debug, thiserror::Error)]
+enum ManifestError {
+    #[error("failed to parse tenant manifest {path}: {source}")]
+    Malformed {
+        path: String,
+        source: serde_json::Error,
+    },
+    #[error("invalid tenant_id '{tenant_id}' in {path}: {source}")]
+    InvalidTenantId {
+        path: String,
+        tenant_id: String,
+        source: waddle_broker_core::identity::IdentityError,
+    },
+}
+
+impl ManifestError {
+    fn rejection(&self) -> TenantManifestRejection {
+        match self {
+            Self::Malformed { .. } => TenantManifestRejection::Malformed,
+            Self::InvalidTenantId { .. } => TenantManifestRejection::InvalidTenantId,
+        }
+    }
+}
+
+fn parse_manifest(path: &Path, raw: &[u8]) -> Result<TenantManifestSpec, ManifestError> {
+    let spec: TenantManifestSpec =
+        serde_json::from_slice(raw).map_err(|source| ManifestError::Malformed {
+            path: path.display().to_string(),
+            source,
+        })?;
+    TenantId::parse(&spec.tenant_id).map_err(|source| ManifestError::InvalidTenantId {
+        path: path.display().to_string(),
+        tenant_id: spec.tenant_id.clone(),
+        source,
     })?;
     Ok(spec)
 }
 
+/// Parses one manifest file's bytes, or logs and counts why this tenant's
+/// manifest cannot be used. A bad manifest disables only its own tenant.
+fn parse_or_reject(
+    path: &Path,
+    raw: Result<Vec<u8>, std::io::Error>,
+) -> Option<TenantManifestSpec> {
+    let raw = match raw {
+        Ok(raw) => raw,
+        Err(err) => {
+            warn!(path = %path.display(), %err, "tenant manifest is unreadable; its tenant is disabled");
+            add_tenant_manifest_rejected(TenantManifestRejection::Unreadable);
+            return None;
+        }
+    };
+    match parse_manifest(path, &raw) {
+        Ok(spec) => Some(spec),
+        Err(err) => {
+            warn!(path = %path.display(), %err, "tenant manifest is invalid; its tenant is disabled");
+            add_tenant_manifest_rejected(err.rejection());
+            None
+        }
+    }
+}
+
 /// Computes a deterministic SHA-256 digest over all sorted `*.json` files in
 /// `dir` and returns the parsed manifests alongside that digest.
+///
+/// Each manifest stands alone: an unreadable or invalid file is logged,
+/// counted (`xmpp.tenancy.manifest.rejected`) and left out, so one bad
+/// manifest never takes the other tenants down. The digest still covers it,
+/// so correcting the file triggers a reload.
 ///
 /// Returns `Ok(None)` when `dir` does not exist yet.
 pub async fn load_tenant_manifests_with_digest(
@@ -138,19 +194,15 @@ pub async fn load_tenant_manifests_with_digest(
         return Ok(None);
     };
     let mut hasher = Sha256::new();
-    let mut raw_files = Vec::with_capacity(paths.len());
+    let mut specs = Vec::with_capacity(paths.len());
     for path in paths {
-        let raw = read_manifest(&path).await?;
-        hash_manifest(&mut hasher, &path, &raw);
-        raw_files.push((path, raw));
+        let raw = read_manifest(&path).await;
+        hash_manifest(&mut hasher, &path, raw.as_deref().unwrap_or_default());
+        if let Some(spec) = parse_or_reject(&path, raw) {
+            specs.push(spec);
+        }
     }
-    let digest: [u8; 32] = hasher.finalize().into();
-
-    let specs = raw_files
-        .iter()
-        .map(|(path, raw)| parse_manifest(path, raw))
-        .collect::<anyhow::Result<Vec<_>>>()?;
-    Ok(Some((digest, specs)))
+    Ok(Some((hasher.finalize().into(), specs)))
 }
 
 /// Computes the same digest as [`load_tenant_manifests_with_digest`] without
@@ -161,29 +213,25 @@ pub async fn hash_tenants_dir(dir: &Path) -> anyhow::Result<Option<[u8; 32]>> {
     };
     let mut hasher = Sha256::new();
     for path in paths {
-        let raw = read_manifest(&path).await?;
-        hash_manifest(&mut hasher, &path, &raw);
+        let raw = read_manifest(&path).await;
+        hash_manifest(&mut hasher, &path, raw.as_deref().unwrap_or_default());
     }
     Ok(Some(hasher.finalize().into()))
 }
 
-/// Loads all `*.json` tenant manifest specs from `dir`.
+/// Loads all `*.json` tenant manifest specs from `dir`, leaving out (and
+/// counting) each manifest that cannot be read or parsed.
 ///
 /// If `dir` does not exist yet, returns an empty list rather than failing
 /// startup.
 pub async fn load_tenant_manifests(dir: &Path) -> anyhow::Result<Vec<TenantManifestSpec>> {
-    let Some(paths) = manifest_paths(dir).await? else {
-        info!(path = %dir.display(), "WADDLE_TENANTS_DIR does not exist yet; skipping manifest scan");
-        return Ok(Vec::new());
-    };
-    let mut specs = Vec::with_capacity(paths.len());
-    for path in paths {
-        let raw = tokio::fs::read_to_string(&path).await.map_err(|err| {
-            anyhow::anyhow!("failed to read tenant manifest {}: {err}", path.display())
-        })?;
-        specs.push(parse_manifest(&path, raw.as_bytes())?);
+    match load_tenant_manifests_with_digest(dir).await? {
+        Some((_, specs)) => Ok(specs),
+        None => {
+            info!(path = %dir.display(), "WADDLE_TENANTS_DIR does not exist yet; skipping manifest scan");
+            Ok(Vec::new())
+        }
     }
-    Ok(specs)
 }
 
 /// Extracts pre-provisioned OpenFGA `(tenant_id, store_id, model_id)` entries
@@ -217,15 +265,28 @@ pub fn extract_openfga_store_refs(
     Ok(refs)
 }
 
+/// The stores [`bootstrap_turso_tenant_registry`] opened, and the manifest
+/// tenants whose own store could not be provisioned.
+pub struct TursoTenantBootstrap {
+    pub registry: Arc<ServerTenantRegistry>,
+    /// Manifest tenants that failed provisioning. They stay out of the
+    /// routing table; every other tenant is unaffected.
+    pub unprovisioned: Vec<TenantId>,
+}
+
 /// Initializes [`ServerTursoTenantStore`] and [`ServerTenantRegistry`] under
 /// `turso_cfg.data_dir` and provisions `default_tenant` plus every tenant
 /// declared in `manifests`.
+///
+/// The default tenant must provision. A manifest tenant that cannot is
+/// logged, counted (`xmpp.tenancy.manifest.rejected`) and reported in
+/// [`TursoTenantBootstrap::unprovisioned`]; it disables only itself.
 pub async fn bootstrap_turso_tenant_registry(
     turso_cfg: &TursoRuntimeConfig,
     default_tenant: &TenantId,
     manifests: &[TenantManifestSpec],
     permission_backend: Option<Arc<dyn PermissionBackend>>,
-) -> anyhow::Result<Arc<ServerTenantRegistry>> {
+) -> anyhow::Result<TursoTenantBootstrap> {
     tokio::fs::create_dir_all(&turso_cfg.data_dir)
         .await
         .map_err(|err| {
@@ -262,12 +323,25 @@ pub async fn bootstrap_turso_tenant_registry(
         }
     }
 
+    let mut unprovisioned = Vec::new();
     for tenant_id in &tenants_to_provision {
-        registry.ensure_tenant(tenant_id).await.map_err(|err| {
-            anyhow::anyhow!("failed to provision Turso tenant '{tenant_id}': {err}")
-        })?;
-        info!(tenant_id = %tenant_id, "Ensured Turso tenant store");
+        match registry.ensure_tenant(tenant_id).await {
+            Ok(_) => info!(tenant_id = %tenant_id, "Ensured Turso tenant store"),
+            Err(err) if tenant_id == default_tenant => {
+                return Err(anyhow::anyhow!(
+                    "failed to provision Turso tenant '{tenant_id}': {err}"
+                ));
+            }
+            Err(err) => {
+                warn!(tenant_id = %tenant_id, %err, "failed to provision tenant store; its tenant is disabled");
+                add_tenant_manifest_rejected(TenantManifestRejection::ProvisioningFailed);
+                unprovisioned.push(tenant_id.clone());
+            }
+        }
     }
 
-    Ok(Arc::new(registry))
+    Ok(TursoTenantBootstrap {
+        registry: Arc::new(registry),
+        unprovisioned,
+    })
 }
