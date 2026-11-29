@@ -36,6 +36,48 @@ struct ThreadCallAnchorTests {
         #expect(port.callSends.first == .groupPresence(room, me.nick, .init(state: .preparing)))
     }
 
+    @Test func aJoinedAnnouncementKeepsItsLiveCardAcrossReconnectUntilTheLocalCallEnds() async throws {
+        let (session, port) = fixture()
+        announce(first, in: session)
+        let root = try #require(session.threadRoot(of: first.threadID, in: roomConversation))
+        #expect(session.callAnchorCard(for: root)?.action == .join)
+
+        let joining = Task { await session.joinCall(at: root) }
+        let preparing = CallSend.groupPresence(room, me.nick, .init(state: .preparing))
+        await eventually { port.callSends.first == preparing }
+        session.handle(.presence(ownPresence(.init(isPreparing: true, media: nil))))
+        await eventually { port.callSends.last?.verb == "groupInitiate" }
+        try #require(port.callSends.last?.verb == "groupInitiate")
+        let sid = try #require(session.calls.state.sid)
+        let identity = try #require(account.fullJID?.description)
+        let token = callToken("""
+            {"sub":"\(identity)","video":{"roomJoin":true,"room":"\(room)"}}
+            """)
+        let join = CallJoin(url: groupJoin.url, room: room.description, identity: identity, token: token)
+        session.handle(.call(CallEvent(from: groupMixer, sid: sid, kind: .sessionAccept(join: join, media: callAudio))))
+        await joining.value
+        try #require(session.calls.state.isInGroupCall(in: room))
+        #expect(session.callAnchorCard(for: root)?.title == "Live video call")
+
+        session.handle(.disconnected)
+        #expect(session.calls.state.isInGroupCall(in: room))
+        #expect(session.callAnchorCard(for: root)?.summary == "You")
+        session.handle(.connected)
+        session.handle(.presence(ownPresence()))
+        session.handle(.presence(activePresence))
+        session.handle(.presence(ownPresence(.init(isPreparing: false, media: callAudio))))
+
+        let card = try #require(session.callAnchorCard(for: root))
+        #expect(card.title == "Live video call")
+        #expect(card.headcount == 2)
+        #expect(card.action == nil)
+
+        await session.calls.hangUp()
+        #expect(session.calls.groupPresence.hasCall(in: room))
+        #expect(session.callAnchorCard(for: root)?.isLive == false)
+        #expect(session.callAnchorCard(for: root)?.action == nil)
+    }
+
     @Test func aDelayedRoomAnnouncementCannotIdentifyTheCurrentCall() async throws {
         let (session, _) = fixture()
         var delayed = archive(first).messages[0]

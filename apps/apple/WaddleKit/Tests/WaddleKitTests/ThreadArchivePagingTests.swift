@@ -13,7 +13,7 @@ struct ThreadArchivePagingTests {
         port.threadHistoryResponse = { _, cursor in
             cursor == nil ? self.page((51...100).map(self.reply)) : self.page((1...50).map(self.reply))
         }
-        await session.loadThreadHistory(thread)
+        await session.openThread(thread)
         await session.loadOlderThreadHistory(thread)
         #expect(session.threadHistory.history(for: thread)?.replies.contains { $0.body == "Reply 75" } == true)
         var roomCopy = reply(75)
@@ -44,6 +44,90 @@ struct ThreadArchivePagingTests {
         let reopened = session.threadHistory.history(for: thread)
         let roomReplies = session.timelines.timeline(for: roomConversation).threadReplies(threadID: thread.threadID)
         #expect(reopened?.merging(live: roomReplies).map(\.body) == (50...100).filter { $0 != 75 }.map { "Reply \($0)" })
+    }
+
+    @Test(arguments: [false, true])
+    func reconnectReopensPagingForTheUnverifiedOlderPrefix(anotherThreadIsFocused: Bool) async {
+        let (session, port) = online()
+        let newest = page((51...100).map(reply))
+        let older = page((1...50).map(reply), complete: true)
+        let empty = page([], complete: true)
+        port.threadHistoryResponse = { requested, cursor in
+            guard requested == self.thread else { return empty }
+            return cursor == nil ? newest : older
+        }
+        await session.openThread(thread)
+        await session.loadOlderThreadHistory(thread)
+        #expect(session.threadHistory.state(for: thread) == .ready(hasOlder: false))
+        #expect(session.threadHistory.history(for: thread)?.replies.contains { $0.body == "Reply 10" } == true)
+        #expect(session.timelines.timeline(for: roomConversation).item(withID: "reply-10") == nil)
+        if anotherThreadIsFocused {
+            await session.openThread(ThreadKey(room: room, threadID: "other"))
+        }
+
+        session.handle(.disconnected)
+        session.reconnectTask?.cancel()
+        // The retraction stripped reply 10's thread fields while offline.
+        let revalidated = page((1...50).filter { $0 != 10 }.map(reply), complete: true)
+        port.threadHistoryResponse = { requested, cursor in
+            guard requested == self.thread else { return empty }
+            return cursor == nil ? newest : revalidated
+        }
+        session.status.connection = .online
+        await session.reloadActiveConversation()
+
+        #expect(session.threadHistory.state(for: thread) == .ready(hasOlder: true))
+        #expect(session.threadHistory.history(for: thread)?.replies.map(\.body) == (51...100).map { "Reply \($0)" })
+        await session.loadOlderThreadHistory(thread)
+        let cursors = port.threadRequests.filter { $0.threadID == thread.threadID }.map(\.cursor)
+        #expect(cursors == [nil, "archive-51", nil, "archive-51"])
+        #expect(session.threadHistory.state(for: thread) == .ready(hasOlder: false))
+        #expect(session.threadHistory.history(for: thread)?.replies.map(\.body) ==
+            (1...100).filter { $0 != 10 }.map { "Reply \($0)" })
+    }
+
+    @Test func anUnthreadedLiveReactionReachesTheOlderReplyWhenItLoads() async {
+        let (session, port) = online()
+        port.threadHistoryResponse = { _, cursor in
+            cursor == nil ? self.page([self.reply(2)]) : self.page([self.reply(1)], complete: true)
+        }
+        await session.openThread(thread)
+        #expect(session.threadHistory.state(for: thread) == .ready(hasOlder: true))
+        session.route(reaction(["👍"], to: "reply-1", from: "carol"))
+        #expect(session.timelines.timeline(for: roomConversation).item(withID: "reply-1") == nil)
+
+        await session.loadOlderThreadHistory(thread)
+
+        let target = session.threadHistory.history(for: thread)?.replies.first { $0.id == "reply-1" }
+        #expect(target?.reactions.map(\.emoji) == ["👍"])
+    }
+
+    @Test func earlierParkedModerationWinsOverAnInFlightRetraction() async {
+        let (session, port) = online()
+        port.threadPages[thread.threadID] = page([reply(2)])
+        await session.openThread(thread)
+        var moderation = WireMessage(
+            type: .groupchat, from: JID(bare: room, resource: nil), to: me.fullJID,
+            identity: MessageIdentity(stanzaIDs: [StanzaID(id: "moderation", by: room)]), timestamp: date(3)
+        )
+        moderation.moderation = .init(targetID: "reply-1", moderatedBy: nil, reason: "spam")
+        session.route(moderation)
+
+        let (gate, release) = AsyncStream<Void>.makeStream()
+        port.threadHistoryResponse = { _, _ in
+            for await _ in gate {}
+            return self.page([self.reply(1)], complete: true)
+        }
+        let loading = Task { await session.loadOlderThreadHistory(thread) }
+        await eventually { port.threadRequests.count == 2 }
+        var retraction = roomMessage(nil, from: "bob", stanzaID: "retraction", at: date(4))
+        retraction.retractsID = "reply-1"
+        session.route(retraction)
+        release.finish()
+        await loading.value
+
+        let target = session.threadHistory.history(for: thread)?.replies.first { $0.id == "reply-1" }
+        #expect(target?.tombstone == .moderated(by: nil, reason: "spam"))
     }
 
     @Test func aLateRoomPageCannotRestoreAReplyTheThreadArchiveRemoved() async {

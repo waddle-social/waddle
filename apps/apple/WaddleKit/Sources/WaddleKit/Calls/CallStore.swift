@@ -21,10 +21,15 @@ import Observation
     /// Rooms whose own deployment advertises no call mixer this session:
     /// their call cannot be started or joined from here.
     public internal(set) var roomsWithoutCallService: Set<BareJID> = []
+    private var retainedGroupAnnouncementOriginID: String?
 
     /// The one call slot; terminal states remain until dismissed or replaced.
     public private(set) var state: CallState = .idle {
         didSet {
+            if case .inGroup(let previous) = oldValue,
+               state.sid != previous.sid || !state.isInGroupCall(in: previous.room) {
+                retainedGroupAnnouncementOriginID = nil
+            }
             let cause = exitCause
             exitCause = nil
             if oldValue.isLive, oldValue.sid != state.sid || !state.isLive, let sid = oldValue.sid {
@@ -287,6 +292,21 @@ import Observation
         exitCause = .cleared
         state = .idle
         lastError = nil
+    }
+
+    /// The mixer session outlives the XMPP stream, which owns room presence.
+    func clearGroupPresenceForStreamLoss() {
+        if case .inGroup(let call) = state, retainedGroupAnnouncementOriginID == nil {
+            retainedGroupAnnouncementOriginID = groupPresence.currentAnnouncementOriginID(in: call.room)
+        }
+        groupPresence.clear()
+    }
+
+    func matchesGroupAnnouncementForCard(_ item: TimelineItem) -> Bool {
+        guard let originID = item.identity.originID else { return false }
+        let room = item.conversation.jid
+        if let current = groupPresence.currentAnnouncementOriginID(in: room) { return current == originID }
+        return state.isInGroupCall(in: room) && retainedGroupAnnouncementOriginID == originID
     }
 
     func nextGroupSid() -> String { newSid() }

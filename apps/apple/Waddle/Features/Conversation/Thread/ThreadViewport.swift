@@ -10,20 +10,42 @@ struct ThreadViewportRequest: Equatable {
     }
 }
 
+struct ThreadViewportRestoration: Equatable, Sendable {
+    let id = UUID()
+    let row: ThreadViewport.Row
+    let fallback: [ThreadViewport.Row]
+}
+
 /// Layout measurements the timeline can read during a page update without
 /// rebuilding on every scroll.
 @MainActor
 final class ThreadViewportMeasurements {
+    private struct Measurement: Equatable, Sendable {
+        let row: ThreadViewport.Row
+        let restoration: ThreadViewportRestoration?
+    }
+
     private var positions: [String: ThreadViewport.Row] = [:]
     var rows: [ThreadViewport.Row] { Array(positions.values) }
     var isAtLatest = true
 
-    func measure(_ row: some View, id: String) -> some View {
-        row
-            .onGeometryChange(for: ThreadViewport.Row?.self) { geometry in
-                guard let row = viewportRow(geometry, id: id), row.visibleFraction > 0 else { return nil }
-                return row
-            } action: { self.positions[id] = $0 }
+    func measure(
+        _ row: some View, id: String, restoration: ThreadViewportRestoration?,
+        restore: @escaping (ThreadViewportRestoration, ThreadViewport.Row) -> Void
+    ) -> some View {
+        let target = restoration?.row.id == id ? restoration : nil
+        return row
+            .onGeometryChange(for: Measurement?.self) { geometry in
+                guard let row = viewportRow(geometry, id: id) else { return nil }
+                guard row.visibleFraction > 0 || target != nil else { return nil }
+                return Measurement(row: row, restoration: target)
+            } action: { measurement in
+                let row = measurement?.row
+                self.positions[id] = (row?.visibleFraction ?? 0) > 0 ? row : nil
+                if let measurement, let target = measurement.restoration {
+                    Task { @MainActor in restore(target, measurement.row) }
+                }
+            }
             .onDisappear { self.positions[id] = nil }
     }
 }
@@ -79,12 +101,13 @@ private struct ThreadEdgeScroll: ViewModifier {
 /// the heights of other rows. The edge doubles as the timeline's padding.
 struct ThreadLatestEdge: ViewModifier {
     let newestFirst: Bool
+    let isRestoring: Bool
     let report: (Bool) -> Void
 
     func body(content: Content) -> some View {
         content
             .onGeometryChange(for: Bool?.self) { geometry in
-                guard let viewport = geometry.bounds(of: .scrollView), viewport.height > 0 else { return nil }
+                guard !isRestoring, let viewport = geometry.bounds(of: .scrollView), viewport.height > 0 else { return nil }
                 let distance = newestFirst ? viewport.minY : geometry.size.height - viewport.maxY
                 return distance <= Theme.Spacing.l
             } action: { atLatest in

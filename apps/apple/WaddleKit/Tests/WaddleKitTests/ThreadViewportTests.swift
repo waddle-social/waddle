@@ -48,9 +48,31 @@ struct ThreadViewportTests {
         let update = viewport.update(
             from: .init([known]), to: [reply("older"), known], visibleRows: [root], retainedIDs: ["root"]
         )
-        #expect(update == .restore(root))
-        #expect(root.anchorFraction == 0.5)
+        #expect(update == .restore([root]))
+        #expect(root.anchorFraction(in: root) == 0.5)
         #expect(viewport.unseenCount == 0)
+    }
+
+    @Test func aShorterRowKeepsItsSignedTopOffsetAfterPaging() throws {
+        let before = ThreadViewport.Row(id: "reply", top: -200, height: 580, viewportHeight: 600)
+        let after = ThreadViewport.Row(id: "reply", top: 30, height: 550, viewportHeight: 600)
+        let anchor = try #require(before.anchorFraction(in: after))
+        #expect(anchor * (after.viewportHeight - after.height) == -200)
+    }
+
+    @Test func viewportKeepsASecondAnchorIfTheFirstRowNoLongerAligns() {
+        var viewport = ThreadViewport()
+        viewport.setAtLatest(false)
+        let first = ThreadViewport.Row(id: "tall", top: -200, height: 630, viewportHeight: 600)
+        let second = ThreadViewport.Row(id: "next", top: 430, height: 100, viewportHeight: 600)
+        let resized = ThreadViewport.Row(id: "tall", top: 0, height: 600, viewportHeight: 600)
+        let replies = [reply(first.id), reply(second.id)]
+        let update = viewport.update(
+            from: .init(replies), to: [reply("older")] + replies, visibleRows: [second, first],
+            retainedIDs: [first.id, second.id]
+        )
+        #expect(update == .restore([first, second]))
+        #expect(first.anchorFraction(in: resized) == nil)
     }
 
     @Test(arguments: [false, true])
@@ -62,7 +84,7 @@ struct ThreadViewportTests {
         let update = viewport.update(
             from: .init([]), to: [reply("first", live: live)], visibleRows: [root], retainedIDs: ["root"]
         )
-        #expect(update == .restore(root))
+        #expect(update == .restore([root]))
         #expect(viewport.showsJump(hasReplies: true))
         #expect(viewport.unseenCount == (live ? 1 : 0))
     }
@@ -82,8 +104,8 @@ struct ThreadViewportTests {
             from: .init([first]), to: [first, newer], visibleRows: [row, offscreen, removed],
             retainedIDs: ["first", "offscreen"]
         )
-        #expect(whileReading == .restore(row))
-        #expect(row.anchorFraction == 0.1)
+        #expect(whileReading == .restore([row]))
+        #expect(row.anchorFraction(in: row) == 0.1)
         #expect(viewport.unseenCount == 1)
         viewport.setAtLatest(true)
         #expect(viewport.unseenCount == 0)
@@ -101,8 +123,41 @@ struct ThreadViewportTests {
         let update = viewport.update(
             from: .init([known]), to: [known], visibleRows: [root], retainedIDs: ["root"], olderControlChanged: true
         )
-        #expect(update == .restore(root))
-        #expect(root.anchorFraction == -0.1)
+        #expect(update == .restore([root]))
+        #expect(root.anchorFraction(in: root) == -0.1)
+    }
+
+    @Test func delayedLiveRepliesCountOnceEvenBetweenTheSameEndpoints() {
+        var viewport = ThreadViewport()
+        viewport.setAtLatest(false)
+        let first = reply("10:00")
+        let last = reply("10:05", live: true)
+        let delayed = reply("10:03", live: true)
+        let archive = reply("10:04")
+        let row = ThreadViewport.Row(id: first.presentationID, top: -20, height: 100, viewportHeight: 600)
+        let replies = [first, delayed, archive, last]
+
+        #expect(viewport.update(
+            from: .init([first, last]), to: replies, visibleRows: [row], retainedIDs: [row.id]
+        ) == .restore([row]))
+        #expect(viewport.unseenCount == 1)
+
+        #expect(viewport.update(
+            from: .init(replies), to: replies, visibleRows: [row], retainedIDs: [row.id]
+        ) == .none)
+        #expect(viewport.unseenCount == 1)
+    }
+
+    @Test func aLiveCopyOfAnAlreadyVisibleArchivedReplyIsNotUnseen() {
+        var viewport = ThreadViewport()
+        viewport.setAtLatest(false)
+        let first = reply("first")
+        let archived = reply("known")
+        let live = reply("known", live: true, presentationID: "live-copy")
+        let last = reply("last")
+
+        _ = viewport.update(from: .init([first, archived, last]), to: [first, live, last], visibleRows: [], retainedIDs: [])
+        #expect(viewport.unseenCount == 0)
     }
 
     @Test func anExplicitScrollTakesPrecedenceOverAnArrival() {
@@ -116,11 +171,12 @@ struct ThreadViewportTests {
         #expect(update == .none)
     }
 
-    private func reply(_ id: String, live: Bool = false) -> TimelineItem {
+    private func reply(_ id: String, live: Bool = false, presentationID: String? = nil) -> TimelineItem {
         var message = roomMessage(id, from: "Jo", stanzaID: id, at: date(0))
         message.source = live ? .live : .archive(mamID: id)
         return TimelineItem(
-            id: id, presentationID: id, conversation: roomConversation, isMine: false, message: message, body: id
+            id: id, presentationID: presentationID ?? id, conversation: roomConversation, isMine: false,
+            message: message, body: id
         )
     }
 }

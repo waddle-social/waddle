@@ -17,6 +17,7 @@ struct ThreadReplyTimeline: View {
     @State private var paging = ThreadPaging()
     @State private var earlierControlVisible = false
     @State private var measurements: ThreadViewportMeasurements
+    @State private var restoration: ThreadViewportRestoration?
 
     private struct PagingObservation: Equatable {
         let visible: Bool
@@ -24,7 +25,7 @@ struct ThreadReplyTimeline: View {
     }
 
     private struct ViewportContent: Equatable {
-        let replies: ThreadViewport.ReplyBounds
+        let replies: ThreadViewport.ReplyIDs
         let olderControl: ThreadHistoryStore.State?
     }
 
@@ -74,18 +75,18 @@ struct ThreadReplyTimeline: View {
                         if earlierPlacement == .start { earlierReplies }
                         rootPlaceholder
                         if let rootEntry {
-                            measuredRow(rootEntry)
+                            measuredRow(rootEntry, proxy: proxy)
                             divider
                         }
                     }
                     ForEach(replyEntries) { entry in
-                        measuredRow(entry)
+                        measuredRow(entry, proxy: proxy)
                     }
                     if newestFirst {
                         if let rootEntry {
                             if earlierPlacement == .beforeRoot { earlierReplies }
                             divider
-                            measuredRow(rootEntry)
+                            measuredRow(rootEntry, proxy: proxy)
                         } else {
                             rootPlaceholder
                             if earlierPlacement == .end { earlierReplies }
@@ -119,10 +120,14 @@ struct ThreadReplyTimeline: View {
                 }
             }
             .onChange(of: viewportContent) { previous, current in
-                viewport.setAtLatest(wasAtLatest)
+                let retainedIDs = Set(entries.map(\.id))
+                let savedRows = restoration.map { [$0.row] + $0.fallback } ?? []
+                let retainedRows = savedRows.filter { retainedIDs.contains($0.id) }
+                if restoration != nil, retainedRows.isEmpty { restoration = nil }
+                if restoration == nil { viewport.setAtLatest(wasAtLatest) }
                 let update = viewport.update(
-                    from: previous.replies, to: replies, visibleRows: visibleBeforeUpdate,
-                    retainedIDs: Set(entries.map(\.id)), olderControlChanged: previous.olderControl != current.olderControl,
+                    from: previous.replies, to: replies, visibleRows: retainedRows.isEmpty ? visibleBeforeUpdate : retainedRows,
+                    retainedIDs: retainedIDs, olderControlChanged: previous.olderControl != current.olderControl,
                     explicitScroll: actions.scrollRequest != nil
                 )
                 switch update {
@@ -130,13 +135,13 @@ struct ThreadReplyTimeline: View {
                     break
                 case .latest(let animated):
                     scrollToLatest(animated: animated)
-                case .restore(let row):
-                    guard let anchor = row.anchorFraction else { return }
-                    proxy.scrollTo(RestoreTarget(rowID: row.id), anchor: UnitPoint(x: 0.5, y: anchor))
+                case .restore(let rows):
+                    restore(rows, proxy: proxy)
                 }
             }
             .onChange(of: actions.scrollRequest) { _, target in
                 guard let target else { return }
+                restoration = nil
                 actions.scrollRequest = nil
                 withAnimation(reduceMotion ? nil : .easeInOut) {
                     proxy.scrollTo(target, anchor: .center)
@@ -146,15 +151,35 @@ struct ThreadReplyTimeline: View {
         }
     }
 
-    private func measuredRow(_ entry: TimelineFeedEntry) -> some View {
+    private func measuredRow(_ entry: TimelineFeedEntry, proxy: ScrollViewProxy) -> some View {
         let row = MessageRow(entry: entry, showsThreadChip: false, openImage: openGallery)
         return VStack(alignment: .leading, spacing: 0) {
             // A new page can move the day separator to another row.
             row.separators
-            measurements.measure(row.message, id: entry.id)
-                .id(RestoreTarget(rowID: entry.id))
+            measurements.measure(row.message, id: entry.id, restoration: restoration) { request, destination in
+                guard restoration == request else { return }
+                restoration = nil
+                if let anchor = request.row.anchorFraction(in: destination) {
+                    scrollTo(destination.id, anchor: anchor, proxy: proxy)
+                } else {
+                    restore(request.fallback, proxy: proxy)
+                }
+            }
+            .id(RestoreTarget(rowID: entry.id))
         }
         .id(entry.id)
+    }
+
+    private func restore(_ rows: [ThreadViewport.Row], proxy: ScrollViewProxy) {
+        guard let row = rows.first else { return }
+        restoration = ThreadViewportRestoration(row: row, fallback: Array(rows.dropFirst()))
+        // Keep the target in the lazy stack until its new layout is measured.
+        let anchor = min(1, max(0, row.anchorFraction(in: row) ?? 0))
+        scrollTo(row.id, anchor: anchor, proxy: proxy)
+    }
+
+    private func scrollTo(_ rowID: String, anchor: CGFloat, proxy: ScrollViewProxy) {
+        proxy.scrollTo(RestoreTarget(rowID: rowID), anchor: UnitPoint(x: 0.5, y: anchor))
     }
 
     @ViewBuilder
@@ -246,19 +271,22 @@ struct ThreadReplyTimeline: View {
         Color.clear
             .frame(height: newestFirst ? Theme.Spacing.l : Theme.Spacing.s)
             .id(ThreadScrollAnchor.liveEdgeID)
-            .modifier(ThreadLatestEdge(newestFirst: newestFirst, report: updateLatestEdge))
+            .modifier(ThreadLatestEdge(newestFirst: newestFirst, isRestoring: restoration != nil, report: updateLatestEdge))
             .accessibilityHidden(true)
     }
 
     private func updateLatestEdge(_ atLatest: Bool) {
-        guard measurements.isAtLatest != atLatest else { return }
+        guard restoration == nil, measurements.isAtLatest != atLatest || viewport.isAtLatest != atLatest else { return }
         // The measurement must be available to an arriving page even if
         // SwiftUI is still drawing and the UI state write has to wait.
         measurements.isAtLatest = atLatest
-        Task { @MainActor in viewport.setAtLatest(measurements.isAtLatest) }
+        Task { @MainActor in
+            if restoration == nil { viewport.setAtLatest(measurements.isAtLatest) }
+        }
     }
 
     private func scrollToLatest(animated: Bool) {
+        restoration = nil
         viewport.didJump()
         viewportRequest = ThreadViewportRequest(animated: animated && !reduceMotion)
     }

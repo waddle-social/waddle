@@ -21,28 +21,29 @@ public struct ThreadViewport {
             return max(0, min(top + height, viewportHeight) - max(top, 0)) / height
         }
 
-        /// Align the same fraction of the row and viewport to restore its signed top offset.
-        public var anchorFraction: CGFloat? {
+        /// Align the destination row to this row's signed top offset.
+        public func anchorFraction(in destination: Row) -> CGFloat? {
             if top == 0 { return 0 }
-            guard viewportHeight != height else { return nil }
-            return top / (viewportHeight - height)
+            let difference = destination.viewportHeight - destination.height
+            guard difference != 0 else { return nil }
+            return top / difference
         }
     }
 
-    public struct ReplyBounds: Equatable {
-        let first: String?
-        let last: String?
+    public struct ReplyIDs: Equatable {
+        let ids: [String]
+        let roomStanzaIDs: Set<String>
 
         public init(_ replies: [TimelineItem]) {
-            first = replies.first?.presentationID
-            last = replies.last?.presentationID
+            ids = replies.map(\.presentationID)
+            roomStanzaIDs = Set(replies.compactMap(\.roomStanzaID))
         }
     }
 
     public enum Update: Equatable {
         case none
         case latest(animated: Bool)
-        case restore(Row)
+        case restore([Row])
     }
 
     public private(set) var isAtLatest = true
@@ -64,35 +65,30 @@ public struct ThreadViewport {
     }
 
     public mutating func update(
-        from previous: ReplyBounds,
+        from previous: ReplyIDs,
         to replies: [TimelineItem],
         visibleRows: [Row],
         retainedIDs: Set<String>,
         olderControlChanged: Bool = false,
         explicitScroll: Bool = false
     ) -> Update {
-        let current = ReplyBounds(replies)
+        let current = ReplyIDs(replies)
         guard !explicitScroll, current != previous || olderControlChanged else { return .none }
-        if current.last != nil, current.last != previous.last {
-            if isAtLatest { return .latest(animated: previous.last != nil) }
-            unseenCount += newLiveReplies(after: previous.last, in: replies)
+        if isAtLatest, current.ids.last != nil, current.ids.last != previous.ids.last {
+            return .latest(animated: !previous.ids.isEmpty)
+        }
+        if !isAtLatest, current != previous {
+            let knownIDs = Set(previous.ids)
+            unseenCount += replies.count {
+                !knownIDs.contains($0.presentationID) && $0.message.source == .live && $0.countsAsUnread
+                    && $0.roomStanzaID.map(previous.roomStanzaIDs.contains) != true
+            }
         }
         // The uppermost surviving row is the reader's reference point, including when
-        // its top is above the viewport. If its offset can't be expressed as an
-        // alignment, try the next visible row.
-        let rows = visibleRows.filter { retainedIDs.contains($0.id) && $0.visibleFraction > 0 }
-        guard let row = rows.filter({ $0.anchorFraction != nil }).min(by: { $0.top < $1.top }) else { return .none }
-        return .restore(row)
-    }
-
-    private func newLiveReplies(after id: String?, in replies: [TimelineItem]) -> Int {
-        let start: Int
-        if let id {
-            guard let index = replies.lastIndex(where: { $0.presentationID == id }) else { return 0 }
-            start = index + 1
-        } else {
-            start = replies.startIndex
-        }
-        return replies[start...].count { $0.message.source == .live && $0.countsAsUnread }
+        // its top is above the viewport. Skip rows with no usable alignment.
+        let rows = visibleRows.filter {
+            retainedIDs.contains($0.id) && $0.visibleFraction > 0 && $0.anchorFraction(in: $0) != nil
+        }.sorted { $0.top < $1.top }
+        return rows.isEmpty ? .none : .restore(rows)
     }
 }

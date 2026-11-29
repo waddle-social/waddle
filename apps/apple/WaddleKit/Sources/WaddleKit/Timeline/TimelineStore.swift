@@ -135,7 +135,8 @@ public final class TimelineStore {
         if message.pinEvent != nil, !conversation.isRoom { return .ignored }
         let message = named(message, isMine: route.isMine, in: conversation)
         if let mutation = MessageMutation.of(message, isMine: route.isMine) {
-            let ranked = rankMutation(mutation, in: conversation, timestamp: message.timestamp)
+            let roomStanzaID = conversation.isRoom ? message.identity.stanzaID(assignedBy: conversation.jid) : nil
+            let ranked = rankMutation(mutation, in: conversation, timestamp: message.timestamp, roomStanzaID: roomStanzaID)
             apply(ranked, in: conversation)
             onMutation(ranked)
             return .mutation
@@ -437,12 +438,20 @@ public final class TimelineStore {
 
     // MARK: - Mutations
 
-    private func rankMutation(_ mutation: MessageMutation, in conversation: ConversationID, timestamp: Date?) -> RankedMutation {
+    private func rankMutation(
+        _ mutation: MessageMutation, in conversation: ConversationID, timestamp: Date?, roomStanzaID: String? = nil
+    ) -> RankedMutation {
         recordWireDate(timestamp, in: conversation)
         return RankedMutation(
             mutation: mutation,
-            rank: Rank(date: timestamp ?? newestWireDate[conversation], order: nextOrder())
+            rank: Rank(date: timestamp ?? newestWireDate[conversation], order: nextOrder()),
+            roomStanzaID: roomStanzaID
         )
+    }
+
+    /// A thread page may supply a target that the room has not loaded.
+    func parkedMutations(in conversation: ConversationID) -> [RankedMutation] {
+        parked[conversation] ?? []
     }
 
     @discardableResult
@@ -494,7 +503,7 @@ public final class TimelineStore {
     }
 
     /// Whether `mutation` points at `item` under the id rules above.
-    private func mutationTargets(_ item: TimelineItem, _ mutation: MessageMutation) -> Bool {
+    func mutationTargets(_ item: TimelineItem, _ mutation: MessageMutation) -> Bool {
         guard isEligible(item, for: mutation) else { return false }
         let target = mutation.targetID
         if item.conversation.isRoom {
@@ -559,7 +568,7 @@ public final class TimelineStore {
         queue.removeAll { mutationReady(entry, $0.mutation) }
         parked[conversation] = queue.isEmpty ? nil : queue
         let applied = matching
-            .sorted { $0.rank < $1.rank }
+            .sorted(by: RankedMutation.precedes)
             .reduce(entry) { $0.applying($1, conversation: conversation) }
         return parked[conversation] == nil ? applied : drainParked(into: applied, conversation: conversation)
     }
@@ -669,9 +678,12 @@ private struct Rank: Comparable, Hashable {
     }
 }
 
-struct RankedMutation {
-    fileprivate let mutation: MessageMutation
+struct RankedMutation: Hashable {
+    let mutation: MessageMutation
     fileprivate let rank: Rank
+    let roomStanzaID: String?
+
+    static func precedes(_ lhs: Self, _ rhs: Self) -> Bool { lhs.rank < rhs.rank }
 }
 
 private struct SenderReactions: Hashable {

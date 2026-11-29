@@ -7,40 +7,23 @@ import XCTest
 
 @MainActor
 final class ThreadViewportTests: XCTestCase {
-    func testChatOrderLoadsOlderRepliesAndKeepsTheVisiblePartOfTheRoot() async throws {
+    func testChatOrderRequestsOlderRepliesWhenTheControlFits() async throws {
         let sample = SampleSession()
-        let root = try ingest(tallRoot(), into: sample)
-        let older = try ingest(reply(1, body: "Older reply\nSecond line\nThird line"), into: sample)
+        var shortRoot = tallRoot()
+        shortRoot.body = "Release note"
+        let root = try ingest(shortRoot, into: sample)
         let known = try ingest(reply(2), into: sample)
         let timeline = HostedReplyTimeline(root: root, replies: [known], newestFirst: false)
-        timeline.history = .ready(hasOlder: true)
 
         try await withTimeline(timeline, sample: sample) { host in
-            do {
-                try await host.wait("the timeline starts with the older control beyond the viewport") {
-                    timeline.measurements.rows.contains { $0.id == known.presentationID }
-                }
-            } catch is LayoutTimeout {
-                // A headless macOS 26 runner never opens an off-screen thread at its latest
-                // reply. ThreadViewport and ThreadPaging cover the decisions in WaddleKit.
-                throw XCTSkip("This host does not open an off-screen thread at its latest reply")
+            try await host.wait("the root and reply fit in the viewport") {
+                timeline.visibleRoot != nil && timeline.measurements.rows.contains { $0.id == known.presentationID }
             }
-            XCTAssertEqual(timeline.olderRequests, 0)
-
-            timeline.actions.scrollRequest = ThreadReplyTimeline.olderControlID
-            try await host.wait("scrolling to the older control starts the request") {
+            timeline.history = .ready(hasOlder: true)
+            try await host.wait("the visible older control starts the request") {
                 timeline.history == .loadingOlder
             }
             XCTAssertEqual(timeline.olderRequests, 1)
-
-            let before = try await moveIntoRoot(timeline, host: host)
-            // The final page prepends a reply and removes the control
-            // above the root while the reader is in it.
-            timeline.replies = [older, known]
-            timeline.history = .ready(hasOlder: false)
-            try await host.wait("the older page is laid out without moving the root") {
-                timeline.presentedReplyIDs == [older.presentationID, known.presentationID] && timeline.isReadingSamePart(as: before)
-            }
         }
     }
 

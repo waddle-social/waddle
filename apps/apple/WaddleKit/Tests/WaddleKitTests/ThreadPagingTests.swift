@@ -100,9 +100,11 @@ struct ThreadPagingTests {
 
     @Test func closingOneOfTwoOpeningsKeepsTheQueuedReconnectRefresh() async {
         let (session, port) = online()
+        let firstScreen = ConversationScreenID()
+        let secondScreen = ConversationScreenID()
         port.threadPages[thread.threadID] = page([reply(5)], first: "archive-5")
-        await session.openThread(thread)
-        await session.openThread(thread)
+        await session.openThread(thread, screen: firstScreen)
+        await session.openThread(thread, screen: secondScreen)
 
         let (release, gate) = makeGate()
         port.threadHistoryResponse = { _, cursor in
@@ -113,7 +115,7 @@ struct ThreadPagingTests {
         let older = Task { await session.loadOlderThreadHistory(thread) }
         await eventually { port.threadRequests.count == 3 }
         await session.reloadActiveConversation()
-        session.closeThread(thread)
+        session.closeThread(thread, screen: firstScreen)
         release()
         await older.value
 
@@ -148,6 +150,36 @@ struct ThreadPagingTests {
         await session.loadOlderThreadHistory(thread)
         #expect(port.threadRequests.map(\.cursor) == [nil, "archive-5", nil, nil, "archive-6"])
         #expect(session.threadHistory.history(for: thread)?.replies.map(\.body) == ["Reply 5", "Reply 6"])
+    }
+
+    @Test func closingOneScreenKeepsTheOtherScreensRepliesAndPagingCursor() async {
+        let (session, port) = online()
+        let firstScreen = ConversationScreenID()
+        let secondScreen = ConversationScreenID()
+        port.threadPages[thread.threadID] = page([reply(5)], first: "archive-5")
+        await session.openThread(thread, screen: firstScreen)
+        await session.openThread(thread, screen: secondScreen)
+        session.closeThread(thread, screen: firstScreen)
+
+        let other = ThreadKey(room: room, threadID: "other")
+        port.threadPages[other.threadID] = page([], complete: true)
+        await session.openThread(other)
+        session.closeThread(other)
+
+        #expect(session.threadHistory.history(for: thread)?.replies.map(\.body) == ["Reply 5"])
+        #expect(session.threadHistory.state(for: thread) == .ready(hasOlder: true))
+        port.threadHistoryResponse = { requested, cursor in
+            requested == thread && cursor == "archive-5"
+                ? page([root(), reply(4)], complete: true) : page([], complete: true)
+        }
+        await session.loadOlderThreadHistory(thread)
+        #expect(session.threadHistory.history(for: thread)?.replies.map(\.body) == ["Reply 4", "Reply 5"])
+
+        session.closeThread(thread, screen: secondScreen)
+        await session.openThread(other)
+        session.closeThread(other)
+        #expect(session.threadHistory.history(for: thread) == nil)
+        #expect(session.threadHistory.state(for: thread) == .idle)
     }
 
     @Test func anEvictedLoadCannotRepopulateTheClosedThreadCache() async {

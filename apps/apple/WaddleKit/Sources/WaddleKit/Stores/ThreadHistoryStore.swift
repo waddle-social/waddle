@@ -112,11 +112,13 @@ public final class ThreadHistoryStore {
 
     private var histories: [ThreadKey: ThreadHistory] = [:]
     private var states: [ThreadKey: State] = [:]
+    private var breadcrumbRoots: [ThreadKey: BreadcrumbRoot] = [:]
     private let account: AccountIdentity
     private let roomTimeline: TimelineStore
     @ObservationIgnored private var archives: [ThreadKey: ThreadArchive] = [:]
     @ObservationIgnored private var queuedLatest: Set<ThreadKey> = []
     @ObservationIgnored private var rejectedCursors: [ThreadKey: String] = [:]
+    @ObservationIgnored private var openScreens: [ThreadKey: Set<ConversationScreenID?>] = [:]
     @ObservationIgnored private var lastClosed: ThreadKey?
     @ObservationIgnored private var evictedLoads: Set<ThreadKey> = []
 
@@ -133,20 +135,30 @@ public final class ThreadHistoryStore {
         histories[thread]
     }
 
-    func open(_ thread: ThreadKey) {
+    var openThreads: [ThreadKey] { Array(openScreens.keys) }
+
+    func isOpen(_ thread: ThreadKey) -> Bool { openScreens[thread] != nil }
+
+    func open(_ thread: ThreadKey, screen: ConversationScreenID?) {
+        openScreens[thread, default: []].insert(screen)
         if lastClosed == thread { lastClosed = nil }
         if evictedLoads.remove(thread) != nil, state(for: thread) == .loadingLatest {
             archives[thread] = ThreadArchive(account: account)
         }
     }
 
-    /// Keep the most recently closed thread for quick reopening and for
-    /// sub-threads whose root is only in their parent's fetched history.
-    func close(_ thread: ThreadKey) {
-        guard lastClosed != thread else { return }
+    /// Keep the most recently closed archive and the roots its breadcrumb
+    /// and open screens still need. Closing returns true for the last screen.
+    func close(_ thread: ThreadKey, screen: ConversationScreenID?, parentOf: (ThreadKey) -> String?) -> Bool {
+        guard var screens = openScreens[thread], screens.contains(screen) else { return false }
+        screens.remove(screen)
+        guard screens.isEmpty else {
+            openScreens[thread] = screens
+            return false
+        }
+        openScreens[thread] = nil
+        retainBreadcrumbRoots(from: lastClosed, along: Set(openScreens.keys).union([thread]), parentOf: parentOf)
         if let evicted = lastClosed {
-            // A reconnect refresh belongs to the cached request. Closing a
-            // screen doesn't tell us whether another screen is using it.
             queuedLatest.remove(evicted)
             histories[evicted] = nil
             archives[evicted] = nil
@@ -159,6 +171,58 @@ public final class ThreadHistoryStore {
             }
         }
         lastClosed = thread
+        return true
+    }
+
+    /// The root metadata that outlives an archive along an open breadcrumb.
+    struct BreadcrumbRoot {
+        let item: TimelineItem
+        var title: ThreadSummary.Snippet?
+    }
+
+    func breadcrumbRoot(of thread: ThreadKey) -> BreadcrumbRoot? {
+        breadcrumbRoots[thread]
+    }
+
+    private func retainBreadcrumbRoots(
+        from evicted: ThreadKey?, along paths: Set<ThreadKey>, parentOf: (ThreadKey) -> String?
+    ) {
+        var needed = paths
+        for path in paths {
+            var thread = path
+            while let parentID = parentOf(thread) {
+                let parent = ThreadKey(room: thread.room, threadID: parentID)
+                guard needed.insert(parent).inserted else { break }
+                thread = parent
+            }
+        }
+        breadcrumbRoots = breadcrumbRoots.filter { needed.contains($0.key) }
+        guard let evicted, let history = histories[evicted] else { return }
+        let needsRefresh = archives[evicted]?.needsRefresh == true
+        for thread in needed where thread.room == evicted.room {
+            let root = (thread == evicted ? history.root : nil)
+                ?? history.replies.first { $0.targetableIDs.contains(thread.threadID) }
+            if let root {
+                breadcrumbRoots[thread] = BreadcrumbRoot(item: root, title: needsRefresh ? nil : ThreadSummary.snippet(of: root))
+            }
+        }
+    }
+
+    private func invalidateBreadcrumbs(for mutation: MessageMutation, in room: BareJID) {
+        switch mutation {
+        case .correction, .retraction: break
+        case .moderation where mutation.from.bare == room && mutation.from.resource == nil: break
+        default: return
+        }
+        for (thread, root) in breadcrumbRoots where thread.room == room && roomTimeline.mutationTargets(root.item, mutation) {
+            breadcrumbRoots[thread]?.title = nil
+        }
+    }
+
+    private func invalidateBreadcrumbTitles() {
+        for thread in Array(breadcrumbRoots.keys) {
+            breadcrumbRoots[thread]?.title = nil
+        }
     }
 
     /// The root of `thread` as fetched: its own page's root, else a
@@ -176,11 +240,12 @@ public final class ThreadHistoryStore {
         return nil
     }
 
-    func routeLiveMutation(_ ranked: RankedMutation, stanzaID: String?, in room: BareJID) {
+    func routeLiveMutation(_ ranked: RankedMutation, in room: BareJID) {
+        invalidateBreadcrumbs(for: ranked.mutation, in: room)
         for thread in Array(archives.keys) where thread.room == room {
             guard var archive = archives[thread] else { continue }
             let state = state(for: thread)
-            let history = archive.ingest(ranked, stanzaID: stanzaID, for: thread,
+            let history = archive.ingest(ranked, for: thread,
                 isLoading: state == .loadingLatest || state == .loadingOlder)
             archives[thread] = archive
             if let history { histories[thread] = history }
@@ -267,12 +332,21 @@ public final class ThreadHistoryStore {
         }
     }
 
+    func markArchivesStale() {
+        invalidateBreadcrumbTitles()
+        for thread in Array(archives.keys) {
+            archives[thread]?.markStale()
+        }
+    }
+
     func clear() {
         histories.removeAll()
         states.removeAll()
+        breadcrumbRoots.removeAll()
         archives.removeAll()
         queuedLatest.removeAll()
         rejectedCursors.removeAll()
+        openScreens.removeAll()
         lastClosed = nil
         evictedLoads.removeAll()
     }

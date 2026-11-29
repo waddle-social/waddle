@@ -34,6 +34,7 @@ struct ThreadScreen: View {
             toolbarRow: toolbarRow
         )
         .id(rootID)
+        .id(conversation)
         // The page ground: pushed on an iPhone stack or shown in the
         // inspector, nothing else paints one behind the timeline.
         .background(Theme.Colors.bg)
@@ -48,6 +49,7 @@ private struct ThreadContent: View {
     @Environment(\.isInInspector) private var isInInspector
     @State private var actions: MessageActionModel
     @State private var gallerySelection: MediaGallery.Image.ID?
+    @State private var screenID = ConversationScreenID()
 
     let conversation: ConversationID
     let rootID: String
@@ -161,11 +163,11 @@ private struct ThreadContent: View {
         .modifier(MessageActionDialogs(actions: actions))
         .task(id: roomThread) {
             guard let roomThread else { return }
-            await session.openThread(roomThread)
+            await session.openThread(roomThread, screen: screenID)
         }
         .onDisappear {
             if let roomThread {
-                session.closeThread(roomThread)
+                session.closeThread(roomThread, screen: screenID)
             }
         }
     }

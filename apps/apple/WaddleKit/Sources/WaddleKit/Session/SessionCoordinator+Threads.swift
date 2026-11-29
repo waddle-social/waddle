@@ -20,6 +20,9 @@ extension SessionCoordinator {
         if let key, let root = threadHistory.fetchedRoot(of: key) {
             return root.containingThreadID
         }
+        if let key, let root = threadHistory.breadcrumbRoot(of: key) {
+            return root.item.containingThreadID
+        }
         let live = timeline.threadReplies(threadID: threadID)
         let messages = key.flatMap { threadHistory.history(for: $0) }?.merging(live: live) ?? live
         return Self.claimedParent(of: threadID, in: messages)
@@ -57,7 +60,11 @@ extension SessionCoordinator {
             cursor = threadParent(of: parent, in: conversation)
         }
         return chain.map { id in
-            ThreadCrumb(threadID: id, title: threadRoot(of: id, in: conversation).map(ThreadSummary.snippet(of:)))
+            let title = threadRoot(of: id, in: conversation).map(ThreadSummary.snippet(of:))
+            let retained = conversation.isRoom
+                ? threadHistory.breadcrumbRoot(of: ThreadKey(room: conversation.jid, threadID: id))?.title
+                : nil
+            return ThreadCrumb(threadID: id, title: title ?? retained)
         }
     }
 

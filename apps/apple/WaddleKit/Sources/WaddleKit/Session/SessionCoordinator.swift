@@ -572,9 +572,10 @@ public final class SessionCoordinator {
             // Messages may have been missed while offline: loaded pages are
             // no longer known to be current.
             history.markAllStale()
+            threadHistory.markArchivesStale()
             sentPresence = nil
             presence.clear()
-            calls.groupPresence.clear()
+            calls.clearGroupPresenceForStreamLoss()
             calls.elsewhere.clear()
             mdsPublishSupported = nil
             if isTerminating {
@@ -769,7 +770,7 @@ public final class SessionCoordinator {
         let result = timelines.ingest(message, route: route) { ranked in
             let room = route.conversation.jid
             guard message.isLive, route.conversation.isRoom else { return }
-            threadHistory.routeLiveMutation(ranked, stanzaID: message.identity.stanzaID(assignedBy: room), in: room)
+            threadHistory.routeLiveMutation(ranked, in: room)
         }
         if route.isMine {
             // Our own copy back from the server confirms an unacked send,

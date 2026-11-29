@@ -145,8 +145,10 @@ struct GroupCallPreparationKey: Hashable {
 
     func matchesCurrentAnnouncement(_ item: TimelineItem) -> Bool {
         guard item.callAnchor != nil, let originID = item.identity.originID else { return false }
-        return announcements[item.conversation.jid]?.activeOriginID == originID
+        return currentAnnouncementOriginID(in: item.conversation.jid) == originID
     }
+
+    func currentAnnouncementOriginID(in room: BareJID) -> String? { announcements[room]?.activeOriginID }
 
     func predatesCurrentAnnouncement(_ item: TimelineItem) -> Bool {
         guard let observed = announcements[item.conversation.jid], observed.isBound,

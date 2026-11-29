@@ -84,10 +84,11 @@ extension SessionCoordinator {
 
     /// Called when a room thread comes on screen: joins the room (a thread
     /// opened from Activity skips the room screen), marks the thread read
-    /// and loads its newest replies.
-    public func openThread(_ thread: ThreadKey) async {
+    /// and loads its newest replies. Each screen passes its own identity.
+    public func openThread(_ thread: ThreadKey, screen: ConversationScreenID? = nil) async {
+        guard !Task.isCancelled else { return }
         visibleThread = thread
-        threadHistory.open(thread)
+        threadHistory.open(thread, screen: screen)
         unread.setActiveThread(isAppActive ? thread : nil)
         await ensureJoined(thread.room)
         await markThreadReadIfVisible(thread)
@@ -95,12 +96,14 @@ extension SessionCoordinator {
     }
 
     /// Called when a room thread leaves the screen.
-    public func closeThread(_ thread: ThreadKey) {
+    public func closeThread(_ thread: ThreadKey, screen: ConversationScreenID? = nil) {
+        guard threadHistory.close(thread, screen: screen, parentOf: {
+            threadParent(of: $0.threadID, in: .room($0.room))
+        }) else { return }
         if visibleThread == thread {
             visibleThread = nil
         }
         unread.clearActiveThread(ifMatches: thread)
-        threadHistory.close(thread)
     }
 
     /// Fetches the newest page and merges it. A failed fetch leaves the
@@ -170,10 +173,15 @@ extension SessionCoordinator {
             await loadLatest(active)
             await markDisplayedIfVisible(active)
         }
-        // A thread opened offline, or open across the drop, loads now.
-        if let thread = visibleThread {
+        // Every displayed thread can have an unverified archive after the drop.
+        let focusedThread = visibleThread
+        if let focusedThread {
+            await loadThreadHistory(focusedThread)
+            await markThreadReadIfVisible(focusedThread)
+        }
+        for thread in threadHistory.openThreads where thread != focusedThread {
+            guard threadHistory.isOpen(thread) else { continue }
             await loadThreadHistory(thread)
-            await markThreadReadIfVisible(thread)
         }
     }
 
