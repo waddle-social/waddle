@@ -47,7 +47,9 @@ struct PlanningAccessTests {
 
         await #expect(throws: PortError.rejected) { try await session.refreshPlanning(room) }
         #expect(session.planning.workspaces[room] == PlanningWorkspace(phase: .failed))
-        await #expect(throws: PortError.rejected) { try await session.exportPlanningCalendar(room) }
+        await #expect(throws: PortError.rejected) {
+            try await session.exportPlanningCalendar(room) { { _ in Issue.record("Export wrote despite denied access") } }
+        }
         #expect(port.membershipWrites.isEmpty)
     }
 
@@ -80,7 +82,9 @@ struct PlanningAccessTests {
         port.planning.fetches.release()
         await #expect(throws: CancellationError.self) { try await refresh.value }
         #expect(session.planning.workspaces[room] == PlanningWorkspace(phase: .failed))
-        await #expect(throws: PortError.rejected) { try await session.exportPlanningCalendar(room) }
+        await #expect(throws: PortError.rejected) {
+            try await session.exportPlanningCalendar(room) { { _ in Issue.record("Export wrote after revocation") } }
+        }
     }
 
     @Test func anotherOccupantsBanAndOrdinarySelfDepartureKeepPlanningReadable() async throws {
@@ -216,18 +220,6 @@ struct PlanningAccessTests {
         #expect(port.planning.published.isEmpty)
     }
 
-    @Test func exportRechecksAccessBeforeReturningPrivateDetails() async throws {
-        let (session, port) = online()
-        port.planning.items[room] = [
-            PlanningItem(id: "event", kind: .event, title: "Private plans", startsAt: Date(timeIntervalSince1970: 3_600))
-        ]
-        try await session.openPlanning(room)
-        port.planning.fetchResult = .failure(.rejected)
-
-        await #expect(throws: PortError.rejected) { try await session.exportPlanningCalendar(room) }
-        #expect(session.planning.workspaces[room]?.phase == .failed)
-    }
-
     @Test func aFailedRosterReadDropsPreviouslyVisibleOrganiserTiers() async throws {
         let (session, port) = online()
         let organiser = RoomMember(jid: me.jid, nick: nil, affiliation: .owner)
@@ -321,6 +313,38 @@ struct PlanningAccessTests {
         #expect(session.planning.workspaces[room]?.event?.status == .confirmed)
     }
 
+    @Test func exportRefusesWhenMembershipIsRevokedWhileChoosingTheDestination() async throws {
+        let (session, port) = online()
+        port.planning.items[room] = [
+            PlanningItem(id: "event", kind: .event, title: "Private plans", startsAt: Date(timeIntervalSince1970: 0))
+        ]
+        try await session.openPlanning(room)
+        let readsBeforePicking = port.planning.itemFetches
+        var saved: String?
+
+        await #expect(throws: PortError.rejected) {
+            try await session.exportPlanningCalendar(room) {
+                #expect(port.planning.itemFetches == readsBeforePicking)
+                port.planning.fetchResult = .failure(.rejected)
+                return { saved = $0 }
+            }
+        }
+
+        #expect(port.planning.itemFetches == readsBeforePicking + 1)
+        #expect(session.planning.workspaces[room]?.phase == .failed)
+        #expect(saved == nil)
+    }
+
+    @Test func cancellingTheDestinationPickerSkipsTheExportRead() async throws {
+        let (session, port) = online()
+        try await session.openPlanning(room)
+        let readsBeforePicking = port.planning.itemFetches
+
+        try await session.exportPlanningCalendar(room) { nil }
+
+        #expect(port.planning.itemFetches == readsBeforePicking)
+    }
+
     @Test func exportIncludesDatedItineraryEvenAfterTheOverviewIsRetracted() async throws {
         let (session, port) = online()
         let attendee = RoomMember(jid: me.jid, nick: nil, affiliation: .member)
@@ -332,8 +356,9 @@ struct PlanningAccessTests {
 
         #expect(session.planning.workspaces[room]?.event == nil)
         #expect(session.planning.workspaces[room]?.members == [attendee])
-        let text = try await session.exportPlanningCalendar(room)
-        #expect(text.contains("DTSTART:19700101T010000Z\r\nSUMMARY:Night walk\r\n"))
+        var saved: String?
+        try await session.exportPlanningCalendar(room) { { saved = $0 } }
+        #expect(saved?.contains("DTSTART:19700101T010000Z\r\nSUMMARY:Night walk\r\n") == true)
     }
 
     @Test func reopeningDoesNotExposeThePreviousOverviewWhileCheckingAccess() async throws {
@@ -344,7 +369,9 @@ struct PlanningAccessTests {
         let open = Task { try await session.openPlanning(room) }
         await eventually { port.planning.fetches.count == 1 }
         #expect(session.planning.workspaces[room] == PlanningWorkspace(phase: .loading))
-        await #expect(throws: PortError.rejected) { try await session.exportPlanningCalendar(room) }
+        await #expect(throws: PortError.rejected) {
+            try await session.exportPlanningCalendar(room) { { _ in Issue.record("Export wrote before access was confirmed") } }
+        }
 
         port.planning.fetchResult = .failure(.rejected)
         port.planning.fetches.release()

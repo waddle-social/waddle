@@ -80,7 +80,7 @@ struct PlanningTests {
         await eventually { port.planning.publishes.count == 1 }
 
         do {
-            _ = try await session.exportPlanningCalendar(room)
+            try await session.exportPlanningCalendar(room) { { _ in Issue.record("Export wrote during a save") } }
             Issue.record("Export unexpectedly ran during a save")
         } catch {
             let message = ActionErrorCopy.message(
@@ -267,21 +267,30 @@ struct PlanningTests {
         #expect(port.membershipWrites.isEmpty)
     }
 
-    @Test func exportIncludesDatedItineraryAndRejectsUndatedWorkspaces() async throws {
+    @Test func exportWritesTheFreshItineraryAndRejectsUndatedWorkspaces() async throws {
         let (session, port) = try await opened(as: .member)
         await #expect(throws: PlanningCalendar.ExportError.noScheduledItems) {
-            try await session.exportPlanningCalendar(room)
+            try await session.exportPlanningCalendar(room) { { _ in Issue.record("Export wrote an undated calendar") } }
         }
         #expect(ActionErrorCopy.message(for: PlanningCalendar.ExportError.noScheduledItems, fallback: "Retry")
                 == "Add a date to the event or an itinerary entry before exporting.")
         port.planning.items[room]?.append(
-            PlanningItem(id: "walk", kind: .itinerary, title: "Night walk", startsAt: Date(timeIntervalSince1970: 3_600))
+            PlanningItem(id: "walk", kind: .itinerary, title: "Earlier walk", startsAt: Date(timeIntervalSince1970: 0))
         )
-
         try await session.refreshPlanning(room)
+        let readsBeforePicking = port.planning.itemFetches
+        var saved: String?
 
-        let text = try await session.exportPlanningCalendar(room)
+        try await session.exportPlanningCalendar(room) {
+            #expect(port.planning.itemFetches == readsBeforePicking)
+            port.planning.items[room]?[1].title = "Night walk"
+            port.planning.items[room]?[1].startsAt = Date(timeIntervalSince1970: 3_600)
+            return { saved = $0 }
+        }
+
+        let text = try #require(saved)
         #expect(text.contains("DTSTART:19700101T010000Z\r\nSUMMARY:Night walk\r\n"))
+        #expect(!text.contains("SUMMARY:Earlier walk"))
         #expect(!text.contains("SUMMARY:Private plans"))
     }
 

@@ -61,9 +61,17 @@ extension SessionCoordinator {
         }
     }
 
-    public func exportPlanningCalendar(_ room: BareJID) async throws -> String {
-        try await withFreshPlanningWorkspace(in: room) { fresh, _ in
-            return try PlanningCalendar.text(items: fresh.items, room: room)
+    /// The picker supplies a writer only after the destination is confirmed.
+    public func exportPlanningCalendar(
+        _ room: BareJID,
+        choosingDestination: () async throws -> ((String) throws -> Void)?
+    ) async throws {
+        try Task.checkCancellation()
+        guard let write = try await choosingDestination() else { return }
+        try Task.checkCancellation()
+        try await withFreshPlanningWorkspace(in: room) { fresh, ticket in
+            try requirePlanningOperation(ticket, in: room)
+            try write(PlanningCalendar.text(items: fresh.items, room: room))
         }
     }
 
