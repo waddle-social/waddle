@@ -27,14 +27,13 @@ final class MessageTextContextMenuTests: XCTestCase {
 
             for type: NSEvent.EventType in [.rightMouseDown, .leftMouseDown] {
                 let event = try click(in: host, x: 96, type: type, modifiers: type == .leftMouseDown ? .control : [])
-                let queued = try dequeue(event)
-                XCTAssertTrue(queued.window === window)
-                NSApp.sendEvent(queued)
+                // Sent directly: a headless window server rewrites the location of a queued event.
+                NSApp.sendEvent(event)
 
                 XCTAssertEqual(presented.count, 1, "\(type)")
                 if let (menu, handled) = presented.first {
-                    XCTAssertEqual(handled.eventNumber, queued.eventNumber)
-                    XCTAssertEqual(handled.type, queued.type)
+                    XCTAssertEqual(handled.eventNumber, event.eventNumber)
+                    XCTAssertEqual(handled.type, event.type)
                     XCTAssertTrue(menu.item(withTitle: "Reply")?.isEnabled == true)
                 }
                 presented.removeAll()
@@ -53,15 +52,12 @@ final class MessageTextContextMenuTests: XCTestCase {
                 region.presentMenu = { _, _, view in presentations.append(ObjectIdentifier(view)) }
             }
             let event = try click(in: first, x: first.bounds.midX, type: .rightMouseDown)
-            let queued = try dequeue(event)
-            XCTAssertEqual(window.currentEvent?.eventNumber, queued.eventNumber)
-
             let content = try XCTUnwrap(window.contentView)
             for region in [second, first] {
                 let center = CGPoint(x: region.bounds.midX, y: region.bounds.midY)
                 XCTAssertFalse(content.hitTest(region.convert(center, to: content.superview)) is MessageTextContextMenu.Region)
             }
-            NSApp.sendEvent(queued)
+            NSApp.sendEvent(event)
             XCTAssertEqual(presentations, [ObjectIdentifier(first)])
         }
     }
@@ -97,7 +93,7 @@ final class MessageTextContextMenuTests: XCTestCase {
             let region = try XCTUnwrap(descendants(MessageTextContextMenu.Region.self, of: host).first)
             region.presentMenu = { _, _, _ in XCTFail("A sheet blocks the parent message menu") }
             let parentClick = try click(in: host, x: 96, type: .leftMouseDown, modifiers: .control)
-            NSApp.sendEvent(try dequeue(parentClick))
+            NSApp.sendEvent(parentClick)
 
             let editorMenu = NSMenu()
             editor.menu = editorMenu
@@ -245,19 +241,6 @@ final class MessageTextContextMenuTests: XCTestCase {
             timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
             context: nil, eventNumber: 42, clickCount: 1, pressure: 1
         ))
-    }
-
-    private func dequeue(_ event: NSEvent) throws -> NSEvent {
-        NSApp.postEvent(event, atStart: true)
-        let queued = try XCTUnwrap(NSApp.nextEvent(
-            matching: [.rightMouseDown, .leftMouseDown], until: Date().addingTimeInterval(10),
-            inMode: .default, dequeue: true
-        ))
-        XCTAssertEqual(queued.eventNumber, event.eventNumber)
-        XCTAssertEqual(queued.type, event.type)
-        XCTAssertEqual(queued.locationInWindow, event.locationInWindow)
-        XCTAssertEqual(queued.modifierFlags, event.modifierFlags)
-        return queued
     }
 
     private func descendants<View: NSView>(_ type: View.Type, of view: NSView) -> [View] {
