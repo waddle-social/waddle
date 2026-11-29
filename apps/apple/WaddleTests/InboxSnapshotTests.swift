@@ -84,7 +84,6 @@ final class InboxSnapshotTests: XCTestCase {
     }
 
     func testCompactThreadLandscape() async throws {
-        guard #available(macOS 27, *) else { throw XCTSkip("The test fixture uses AsyncImage's session override.") }
         let sample = emptyInbox()
         var reply = archived("The view from the ridge.", id: "landscape", age: 60)
         reply.thread = "release"
@@ -98,15 +97,12 @@ final class InboxSnapshotTests: XCTestCase {
         let item = try XCTUnwrap(sample.coordinator.unreadOverview.groups.first?.threads.first?.messages.first)
         sample.coordinator.loadRemoteMedia(for: item)
 
-        InboxImageProtocol.reset()
-        let configuration = URLSessionConfiguration.ephemeral
-        configuration.protocolClasses = [InboxImageProtocol.self]
-        let session = URLSession(configuration: configuration)
+        let session = InboxImageProtocol.makeSession()
         defer { session.invalidateAndCancel() }
         try await assertScreenSnapshot(
             of: sample.host(NavigationStack {
-                InboxScreen(style: .phone).scrollIndicators(.hidden).asyncImageURLSession(session)
-            }),
+                InboxScreen(style: .phone).scrollIndicators(.hidden)
+            }).environment(\.remoteImageStore, RemoteImageStore(session: session)),
             size: CGSize(width: 375, height: 480)
         )
         XCTAssertTrue(InboxImageProtocol.requests.contains("landscape.png"))
@@ -127,9 +123,8 @@ final class InboxSnapshotTests: XCTestCase {
         XCTAssertEqual(items[1].body.components(separatedBy: "\n").count, 240)
         for item in items { sample.coordinator.loadRemoteMedia(for: item) }
 
-        InboxImageProtocol.reset()
-        XCTAssertTrue(URLProtocol.registerClass(InboxImageProtocol.self))
-        defer { URLProtocol.unregisterClass(InboxImageProtocol.self) }
+        let session = InboxImageProtocol.makeSession()
+        defer { session.invalidateAndCancel() }
         let scroll = InboxScrollProbe()
         let view = ScrollViewReader { proxy in
             InboxScreen(style: .phone)
@@ -141,7 +136,9 @@ final class InboxSnapshotTests: XCTestCase {
             backing: .buffered, defer: false
         )
         window.isReleasedWhenClosed = false
-        window.contentViewController = NSHostingController(rootView: sample.host(view).frame(width: 480, height: 420))
+        window.contentViewController = NSHostingController(rootView: sample.host(view)
+            .environment(\.remoteImageStore, RemoteImageStore(session: session))
+            .frame(width: 480, height: 420))
         window.orderFrontRegardless()
         defer { window.close() }
 
@@ -323,7 +320,13 @@ private final class InboxImageProtocol: URLProtocol {
     private static var requested: Set<String> = []
 
     static var requests: Set<String> { lock.withLock { requested } }
-    static func reset() { lock.withLock { requested.removeAll() } }
+
+    static func makeSession() -> URLSession {
+        lock.withLock { requested.removeAll() }
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [InboxImageProtocol.self]
+        return URLSession(configuration: configuration)
+    }
 
     override class func canInit(with request: URLRequest) -> Bool {
         request.url?.host == "media.inbox.test"

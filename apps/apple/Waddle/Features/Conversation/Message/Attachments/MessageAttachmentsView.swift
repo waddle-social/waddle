@@ -47,7 +47,7 @@ struct MessageAttachmentsView: View {
 }
 
 /// An inline image capped to the media width; tap opens the gallery.
-/// GIFs play; other images load with `AsyncImage`.
+/// GIFs play and other images display as stills.
 struct MessageImageAttachment: View {
     let file: SharedFile
     let open: () -> Void
@@ -72,12 +72,8 @@ struct MessageImageAttachment: View {
         MessageMediaLoadGate { canLoad in
             if !canLoad {
                 placeholder(symbol: nil, usesDeclaredSize: fill)
-            } else if isGIF {
-                RemoteImageDataView(url: file.url) { phase in
-                    gifPhaseView(phase, usesDeclaredSize: fill)
-                }
             } else {
-                AsyncImage(url: file.url) { phase in
+                RemoteImageDataView(url: file.url) { phase in
                     phaseView(phase, fill: fill)
                 }
             }
@@ -86,31 +82,19 @@ struct MessageImageAttachment: View {
     }
 
     @ViewBuilder
-    private func gifPhaseView(_ phase: RemoteImageDataPhase, usesDeclaredSize: Bool) -> some View {
+    private func phaseView(_ phase: RemoteImageDataPhase, fill: Bool) -> some View {
         switch phase {
         case let .success(data):
-            AnimatedImageView(data: data)
-        case .failure:
-            placeholder(symbol: "photo.badge.exclamationmark", usesDeclaredSize: usesDeclaredSize)
-        case .empty:
-            placeholder(symbol: nil, usesDeclaredSize: usesDeclaredSize)
-        }
-    }
-
-    @ViewBuilder
-    private func phaseView(_ phase: AsyncImagePhase, fill: Bool) -> some View {
-        switch phase {
-        case let .success(image):
-            if fill {
-                image.resizable().scaledToFill()
+            if isGIF {
+                AnimatedImageView(data: data)
+            } else if let image = Image(data: data) {
+                image.resizable().aspectRatio(contentMode: fill ? .fill : .fit)
             } else {
-                image.resizable().scaledToFit()
+                placeholder(symbol: "photo.badge.exclamationmark", usesDeclaredSize: fill)
             }
         case .failure:
             placeholder(symbol: "photo.badge.exclamationmark", usesDeclaredSize: fill)
         case .empty:
-            placeholder(symbol: nil, usesDeclaredSize: fill)
-        @unknown default:
             placeholder(symbol: nil, usesDeclaredSize: fill)
         }
     }
