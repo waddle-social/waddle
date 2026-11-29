@@ -77,7 +77,6 @@
     "zdrRequired": true
   },
   "hostnames": [
-    "waddle.social",
     "next.apps.waddle.chat"
   ]
 }
