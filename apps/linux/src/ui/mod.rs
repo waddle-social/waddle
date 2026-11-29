@@ -1,4 +1,5 @@
 mod a11y;
+mod accounts;
 mod actions;
 mod admin;
 mod avatar;
@@ -38,5 +39,6 @@ mod threads;
 mod typing;
 mod window;
 
+pub use notifications::read_notification_target;
 pub use preferences::apply_appearance;
 pub use window::WaddleWindow;

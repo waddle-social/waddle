@@ -38,7 +38,15 @@ template $WaddleWindow: Adw.ApplicationWindow {
 
         child: Adw.ToolbarView {
           [top]
-          Adw.HeaderBar {}
+          Adw.HeaderBar {
+            [start]
+            Button cancel_add {
+              visible: false;
+              label: _("Cancel");
+              tooltip-text: _("Back to your accounts");
+              clicked => $on_cancel_add() swapped;
+            }
+          }
 
           content: Adw.StatusPage {
             icon-name: "system-users-symbolic";
@@ -176,7 +184,51 @@ template $WaddleWindow: Adw.ApplicationWindow {
       StackPage {
         name: "shell";
 
-        child: Adw.NavigationSplitView split_view {
+        child: Box {
+          // One tile per account, shown from the second account on.
+          Box account_rail {
+            visible: false;
+            orientation: vertical;
+            width-request: 64;
+
+            styles [
+              "account-rail",
+            ]
+
+            ScrolledWindow {
+              vexpand: true;
+              hscrollbar-policy: never;
+
+              child: Box account_tiles {
+                orientation: vertical;
+                spacing: 8;
+                halign: center;
+                margin-top: 10;
+                margin-bottom: 10;
+                margin-start: 8;
+                margin-end: 8;
+              };
+            }
+
+            Button {
+              icon-name: "list-add-symbolic";
+              tooltip-text: _("Add Account");
+              halign: center;
+              margin-bottom: 10;
+              clicked => $on_add_account() swapped;
+              accessibility {
+                label: _("Add account");
+              }
+
+              styles [
+                "flat",
+                "circular",
+              ]
+            }
+          }
+
+        Adw.NavigationSplitView split_view {
+          hexpand: true;
           min-sidebar-width: 240;
           max-sidebar-width: 300;
           sidebar-width-fraction: 0.27;
@@ -685,6 +737,7 @@ template $WaddleWindow: Adw.ApplicationWindow {
               }
             };
           };
+        }
         };
       }
     };
@@ -701,6 +754,11 @@ menu primary_menu {
     item {
       label: _("Keyboard Shortcuts");
       action: "win.show-shortcuts";
+    }
+
+    item {
+      label: _("Add Account…");
+      action: "win.add-account";
     }
 
     item {

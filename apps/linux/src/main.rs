@@ -4,6 +4,8 @@
 //! chat shell. Timeline and judgment state use `waddle-client-session`
 //! (ADR-0019); GTK renders conversations and separately paged threads.
 
+mod account_files;
+mod accounts;
 mod admin;
 mod application;
 mod attachments;

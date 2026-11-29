@@ -137,6 +137,11 @@ impl WaddleWindow {
         calls.engine.as_mut().map(act)
     }
 
+    /// A call is ringing or under way: the window stays on its account.
+    pub(super) fn call_live(&self) -> bool {
+        self.call_state().is_live()
+    }
+
     fn call_state(&self) -> CallState {
         self.imp()
             .calls
