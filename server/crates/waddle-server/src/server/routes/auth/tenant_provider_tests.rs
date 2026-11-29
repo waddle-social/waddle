@@ -63,6 +63,7 @@ fn manifest(tenant_id: &str, providers: Vec<TenantAuthProviderSpec>) -> TenantMa
         auth_providers: providers,
         cors_origins: Vec::new(),
         federation: Default::default(),
+        rooms: None,
     }
 }
 

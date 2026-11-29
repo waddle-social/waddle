@@ -47,6 +47,11 @@ pub struct TenantManifestSpec {
     /// Federation between this tenant and other tenants of the same server.
     #[serde(default)]
     pub federation: TenantFederationSpec,
+    /// The rooms this tenant's configuration declares
+    /// ([`crate::server::declared_rooms`]). When omitted the tenant has the
+    /// built-in rooms; an empty list declares none.
+    #[serde(default)]
+    pub rooms: Option<Vec<crate::server::declared_rooms::TenantRoomSpec>>,
 }
 
 /// Federation of one tenant with the other tenants hosted by the same server

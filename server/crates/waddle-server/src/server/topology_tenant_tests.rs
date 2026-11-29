@@ -15,7 +15,7 @@ use waddle_xmpp::pubsub::Affiliation;
 
 use super::{
     bootstrap_fresh_xmpp_topology, provision_new_tenants, start_tenant_provisioning, AppState,
-    ProvisionedTenants, XmppServiceDomains,
+    ProvisionedTenant, ProvisionedTenants, XmppServiceDomains,
 };
 use crate::db::{DatabaseConfig, DatabasePool, MigrationRunner, PoolConfig};
 use crate::server::tenancy_bootstrap::{load_tenant_manifests_with_digest, TenantManifestSpec};
@@ -130,7 +130,13 @@ async fn each_tenant_is_seeded_with_its_own_rooms_bookmarks_and_owners() {
     let provisioned = seed_every_tenant(&state).await;
     assert_eq!(
         provisioned,
-        ProvisionedTenants::from([(tenant("rawkode.chat"), vec!["rawkode".to_string()])])
+        ProvisionedTenants::from([(
+            tenant("rawkode.chat"),
+            ProvisionedTenant {
+                owners: vec!["rawkode".to_string()],
+                rooms: crate::server::declared_rooms::DeclaredRooms::builtin(),
+            }
+        )])
     );
 
     let other = key(&state, "rawkode.chat");

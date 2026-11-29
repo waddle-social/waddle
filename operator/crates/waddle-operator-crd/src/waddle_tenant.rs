@@ -299,6 +299,17 @@ pub struct WaddleTenantSpec {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub federation: Option<TenantFederationSpec>,
 
+    /// Rooms this tenant's configuration defines. The server seeds them and
+    /// keeps them immutable: administrators can neither delete, destroy,
+    /// rename nor reconfigure them (affiliations and moderation inside them
+    /// still work), while other rooms and Spaces stay theirs to create and
+    /// manage. A room removed from this list is not deleted: it becomes an
+    /// ordinary administrator-managed room. When omitted, the server's
+    /// built-in rooms (`chat`, `announcements`, `github-actions`) apply.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(length(max = 64))]
+    pub rooms: Option<Vec<TenantRoomSpec>>,
+
     /// Optional per-tenant connection, room, storage, and inference spend quotas. Projected
     /// but not enforced by the server yet (`QuotasEnforced=False`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -323,6 +334,55 @@ pub struct TenantFederationSpec {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     #[schemars(length(max = 64), inner(length(max = 253)))]
     pub peers: Vec<String>,
+}
+
+/// What a declared room is for.
+#[derive(JsonSchema, Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum TenantRoomKind {
+    /// A conversation room.
+    #[default]
+    Text,
+    /// A moderated room only the tenant's owners post in.
+    Announcement,
+}
+
+/// Who may post in a declared room.
+#[derive(JsonSchema, Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum TenantRoomPosting {
+    /// Every member of the tenant.
+    Members,
+    /// The tenant's owners only.
+    Owners,
+}
+
+/// A room a `WaddleTenant` defines.
+#[derive(JsonSchema, Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct TenantRoomSpec {
+    /// Room localpart at the tenant's MUC service (`chat` is
+    /// `chat@muc.<tenantId>`): a canonical XMPP localpart.
+    #[schemars(length(min = 1, max = 1023))]
+    pub id: String,
+    /// Display name (the id when omitted).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(length(max = 128))]
+    pub name: Option<String>,
+    /// Room description.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(length(max = 1024))]
+    pub description: Option<String>,
+    /// `text` (default) or `announcement`.
+    #[serde(default)]
+    pub kind: TenantRoomKind,
+    /// Whether members join this room automatically. At most one room.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub default: bool,
+    /// Who may post: `members` (default) or `owners`. An `announcement`
+    /// room is posted in by `owners` only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub posting: Option<TenantRoomPosting>,
 }
 
 impl WaddleTenantSpec {
@@ -572,6 +632,13 @@ pub enum TenantValidationViolation {
     /// A `federation.peers` entry is not a canonical tenant id, names the
     /// tenant itself, or is repeated.
     InvalidFederationPeer,
+    /// A `rooms` entry's id is not a canonical XMPP localpart, or an
+    /// `announcement` room lets `members` post.
+    InvalidRoom,
+    /// `rooms` declares the same id twice.
+    DuplicateRoomId,
+    /// More than one `rooms` entry is the `default` room.
+    MultipleDefaultRooms,
     /// `owners` is empty: every tenant needs at least one owner.
     MissingOwners,
     /// One or more `owners` entries are not canonical XMPP localparts.
@@ -616,6 +683,15 @@ impl fmt::Display for TenantValidationViolation {
                 "spec.federation.peers entries must be distinct canonical tenantIds other than \
                  the tenant's own"
             ),
+            Self::InvalidRoom => write!(
+                f,
+                "spec.rooms ids must be canonical XMPP localparts, and announcement rooms \
+                 cannot let members post"
+            ),
+            Self::DuplicateRoomId => write!(f, "spec.rooms ids must be unique"),
+            Self::MultipleDefaultRooms => {
+                write!(f, "at most one spec.rooms entry may be the default room")
+            }
             Self::MissingOwners => write!(f, "spec.owners must name at least one owner"),
             Self::InvalidOwnerLocalpart => write!(
                 f,
@@ -710,6 +786,23 @@ pub fn validate_tenant_spec(spec: &WaddleTenantSpec) -> Result<XmppDomain, Tenan
                 || !seen.insert(peer.as_str())
         }) {
             violations.push(TenantValidationViolation::InvalidFederationPeer);
+        }
+    }
+
+    if let Some(rooms) = &spec.rooms {
+        if rooms.iter().any(|room| {
+            !is_canonical_localpart(&room.id)
+                || (room.kind == TenantRoomKind::Announcement
+                    && room.posting == Some(TenantRoomPosting::Members))
+        }) {
+            violations.push(TenantValidationViolation::InvalidRoom);
+        }
+        let mut ids = BTreeSet::new();
+        if !rooms.iter().all(|room| ids.insert(room.id.as_str())) {
+            violations.push(TenantValidationViolation::DuplicateRoomId);
+        }
+        if rooms.iter().filter(|room| room.default).count() > 1 {
+            violations.push(TenantValidationViolation::MultipleDefaultRooms);
         }
     }
 
@@ -989,6 +1082,7 @@ mod tests {
             }),
             cors_origins: vec!["https://waddle.chat".to_owned()],
             federation: None,
+            rooms: None,
             quotas: Some(TenantQuotasSpec {
                 max_concurrent_connections: Some(1000),
                 max_rooms: Some(500),
@@ -1094,6 +1188,84 @@ mod tests {
                     .violations()
                     .contains(&TenantValidationViolation::InvalidFederationPeer),
                 "{bad:?} must report InvalidFederationPeer"
+            );
+        }
+    }
+
+    #[test]
+    fn tenant_rooms_round_trip_and_default_to_text_rooms() {
+        let rooms: Vec<TenantRoomSpec> = serde_json::from_value(serde_json::json!([
+            { "id": "chat", "name": "Chat", "default": true },
+            { "id": "announcements", "kind": "announcement" },
+            { "id": "ops", "description": "Ops", "posting": "owners" }
+        ]))
+        .expect("rooms deserialize");
+        assert_eq!(rooms[0].kind, TenantRoomKind::Text);
+        assert!(rooms[0].default);
+        assert_eq!(rooms[1].kind, TenantRoomKind::Announcement);
+        assert_eq!(rooms[1].posting, None);
+        assert_eq!(rooms[2].posting, Some(TenantRoomPosting::Owners));
+
+        let mut spec = sample_tenant_spec();
+        spec.rooms = Some(rooms);
+        assert!(validate_tenant_spec(&spec).is_ok());
+        let round_trip: WaddleTenantSpec =
+            serde_json::from_value(serde_json::to_value(&spec).expect("serialize"))
+                .expect("deserialize");
+        assert_eq!(round_trip, spec);
+        assert_eq!(
+            serde_json::to_value(&spec).expect("serialize")["rooms"][1],
+            serde_json::json!({ "id": "announcements", "kind": "announcement" })
+        );
+    }
+
+    #[test]
+    fn tenant_rooms_must_be_valid_unique_with_one_default() {
+        let room = |id: &str| TenantRoomSpec {
+            id: id.to_owned(),
+            name: None,
+            description: None,
+            kind: TenantRoomKind::Text,
+            default: false,
+            posting: None,
+        };
+        let cases = [
+            (
+                vec![room("chat"), room("chat")],
+                TenantValidationViolation::DuplicateRoomId,
+            ),
+            (
+                vec![
+                    TenantRoomSpec {
+                        default: true,
+                        ..room("a")
+                    },
+                    TenantRoomSpec {
+                        default: true,
+                        ..room("b")
+                    },
+                ],
+                TenantValidationViolation::MultipleDefaultRooms,
+            ),
+            (vec![room("Chat")], TenantValidationViolation::InvalidRoom),
+            (vec![room("a@b")], TenantValidationViolation::InvalidRoom),
+            (vec![room("")], TenantValidationViolation::InvalidRoom),
+            (
+                vec![TenantRoomSpec {
+                    kind: TenantRoomKind::Announcement,
+                    posting: Some(TenantRoomPosting::Members),
+                    ..room("news")
+                }],
+                TenantValidationViolation::InvalidRoom,
+            ),
+        ];
+        for (rooms, violation) in cases {
+            let mut spec = sample_tenant_spec();
+            spec.rooms = Some(rooms.clone());
+            let report = validate_tenant_spec(&spec).expect_err("bad rooms must fail");
+            assert!(
+                report.violations().contains(&violation),
+                "{rooms:?} must report {violation:?}"
             );
         }
     }

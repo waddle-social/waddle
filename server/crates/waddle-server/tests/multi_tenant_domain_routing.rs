@@ -80,6 +80,7 @@ fn manifest(tenant_id: &str, hostnames: &[&str], owners: &[&str]) -> TenantManif
         auth_providers: Vec::new(),
         cors_origins: Vec::new(),
         federation: Default::default(),
+        rooms: None,
     }
 }
 

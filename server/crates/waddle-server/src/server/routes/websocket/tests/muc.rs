@@ -9800,3 +9800,154 @@ mod remote_owner_admin_list {
         );
     }
 }
+
+// ---------------------------------------------------------------------------
+// Rooms the tenant's configuration declares (`chat`, `announcements` and
+// `github-actions` in a single-tenant deployment) are never destroyed nor
+// renamed or reconfigured through XEP-0045; other settings and other rooms
+// stay their owners'.
+// ---------------------------------------------------------------------------
+
+fn owner_config_iq_frame(room_jid: &BareJid, id: &str, field: &str, value: &str) -> String {
+    format!(
+        "<iq xmlns='jabber:client' id='{id}' type='set' to='{room_jid}'>\
+           <query xmlns='http://jabber.org/protocol/muc#owner'>\
+             <x xmlns='jabber:x:data' type='submit'>\
+               <field var='FORM_TYPE'><value>http://jabber.org/protocol/muc#roomconfig</value></field>\
+               <field var='{field}'><value>{value}</value></field>\
+             </x>\
+           </query>\
+         </iq>"
+    )
+}
+
+async fn owned_room(
+    state: &WebSocketState,
+    owner_session: &Session,
+    owner: &FullJid,
+    room_jid: &BareJid,
+) {
+    let _ = handle_muc_join(
+        state,
+        "example.com",
+        room_jid,
+        owner,
+        "alice",
+        None,
+        Some(&owner_session.clone()),
+    )
+    .await;
+    state
+        .deps
+        .protocol
+        .room_registry
+        .ask(waddle_xmpp::muc::room_registry_actor::GetRoom {
+            room_jid: room_jid.clone(),
+        })
+        .await
+        .expect("registry ask")
+        .expect("room exists")
+        .ask(ChangeAffiliation {
+            jid: owner.to_bare(),
+            affiliation: Affiliation::Owner,
+        })
+        .await
+        .expect("grant owner");
+}
+
+fn refused_not_allowed(responses: &[String]) -> bool {
+    responses.iter().any(|frame| {
+        frame.contains("not-allowed") && frame.contains("defined by the server configuration")
+    })
+}
+
+fn has_result(responses: &[String]) -> bool {
+    responses
+        .iter()
+        .any(|frame| frame.contains("type=\"result\"") || frame.contains("type='result'"))
+}
+
+async fn owner_iq(
+    state: &WebSocketState,
+    owner_session: &Session,
+    owner: &FullJid,
+    frame: &str,
+) -> Vec<String> {
+    handle_iq(
+        frame,
+        "example.com",
+        "muc.example.com",
+        state,
+        Some(owner_session),
+        &ready_phase(owner),
+    )
+    .await
+}
+
+#[tokio::test]
+async fn xep0045_owner_cannot_destroy_or_rename_a_declared_room() {
+    let state = create_test_websocket_state().await;
+    let owner_session = create_test_server_owner_session(state.as_ref(), "alice").await;
+    let alice: FullJid = "alice@example.com/web".parse().expect("alice jid");
+    let declared: BareJid = "chat@muc.example.com".parse().expect("room jid");
+    let ordinary: BareJid = "ops@muc.example.com".parse().expect("room jid");
+    owned_room(state.as_ref(), &owner_session, &alice, &declared).await;
+    owned_room(state.as_ref(), &owner_session, &alice, &ordinary).await;
+    let iq = |frame: String| {
+        let state = Arc::clone(&state);
+        let owner_session = owner_session.clone();
+        let alice = alice.clone();
+        async move { owner_iq(state.as_ref(), &owner_session, &alice, &frame).await }
+    };
+
+    let destroy = iq(owner_destroy_iq_frame(&declared)).await;
+    assert!(
+        refused_not_allowed(&destroy),
+        "a declared room's destroy is refused: {destroy:?}"
+    );
+    assert!(get_room_actor(state.as_ref(), &declared).await.is_some());
+
+    for (field, value) in [
+        ("muc#roomconfig_roomname", "Lounge"),
+        ("muc#roomconfig_roomdesc", "Elsewhere"),
+        ("muc#roomconfig_membersonly", "1"),
+        ("muc#roomconfig_publicroom", "0"),
+    ] {
+        let refused = iq(owner_config_iq_frame(&declared, "cfg", field, value)).await;
+        assert!(
+            refused_not_allowed(&refused),
+            "a declared room's {field} is fixed: {refused:?}"
+        );
+    }
+
+    // Settings the declaration does not fix stay the owner's.
+    let max_users = iq(owner_config_iq_frame(
+        &declared,
+        "max-1",
+        "muc#roomconfig_maxusers",
+        "50",
+    ))
+    .await;
+    assert!(
+        has_result(&max_users),
+        "other settings of a declared room change: {max_users:?}"
+    );
+
+    // A room the configuration does not declare is renamed and destroyed.
+    let rename = iq(owner_config_iq_frame(
+        &ordinary,
+        "rename-2",
+        "muc#roomconfig_roomname",
+        "Ops",
+    ))
+    .await;
+    assert!(
+        has_result(&rename),
+        "an ordinary room is renamed: {rename:?}"
+    );
+    let destroy = iq(owner_destroy_iq_frame(&ordinary)).await;
+    assert!(
+        !refused_not_allowed(&destroy) && has_result(&destroy),
+        "an ordinary room is destroyed: {destroy:?}"
+    );
+}
