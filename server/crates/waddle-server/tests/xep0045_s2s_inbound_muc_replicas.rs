@@ -174,7 +174,7 @@ async fn room_on_the_holder(
     assert_eq!(created.attr("type"), None, "{created:?}");
     replicas
         .holder
-        .peer_sends(remote_join(BOB, ROOM, "bob", "join-1"))
+        .peer_sends(remote_join(BOB, ROOM, "bob@home-b.test", "join-1"))
         .await;
     let own = replicas
         .holder
@@ -334,7 +334,7 @@ async fn the_holder_decides_a_carried_stanza_on_the_evidence_carried_with_it() {
             trust_profile: None,
             generation: seated.snapshot,
         },
-        stanza: Stanza::Presence(remote_join(BOB, ROOM, "bob", "join-2")),
+        stanza: Stanza::Presence(remote_join(BOB, ROOM, "bob@home-b.test", "join-2")),
     };
     assert_eq!(
         replicas.holder.router.carried_room_request(weaker),
@@ -384,7 +384,7 @@ async fn the_holder_takes_only_a_room_stanza_from_the_principal_it_names() {
     assert_eq!(
         router.carried_room_request(carried(
             "mallory@home-b.test/phone",
-            Stanza::Presence(remote_join(BOB, ROOM, "bob", "c1")),
+            Stanza::Presence(remote_join(BOB, ROOM, "bob@home-b.test", "c1")),
         )),
         CarriedRoomOutcome::Refused
     );
@@ -462,7 +462,7 @@ async fn a_request_the_holder_cannot_take_is_answered_where_the_stream_landed() 
     )
     .await;
     hosted
-        .peer_sends(remote_join(BOB, ROOM, "bob", "join-1"))
+        .peer_sends(remote_join(BOB, ROOM, "bob@home-b.test", "join-1"))
         .await;
     let refused = hosted.answered("join-1").await;
     assert_eq!(refused.attr("type"), Some("error"), "{refused:?}");
@@ -576,7 +576,7 @@ async fn a_stored_owners_standing_counts_only_on_a_stream_that_honours_it() {
             &replicas,
             BOB_TABLET,
             proved,
-            Stanza::Presence(remote_join(BOB_TABLET, ROOM, "bob", &id)),
+            Stanza::Presence(remote_join(BOB_TABLET, ROOM, "bob@home-b.test", &id)),
         );
         let refused = replicas.holder.answered(&id).await;
         assert_eq!(refused.attr("type"), Some("error"), "{id}: {refused:?}");
@@ -622,7 +622,7 @@ async fn an_occupant_made_admin_on_a_certificate_keeps_no_standing_on_a_dialback
         &replicas,
         BOB,
         DIALBACK,
-        Stanza::Presence(remote_join(BOB, ROOM, "bob", "join-dialback")),
+        Stanza::Presence(remote_join(BOB, ROOM, "bob@home-b.test", "join-dialback")),
     );
     let told = replicas
         .holder
@@ -685,7 +685,7 @@ async fn an_owner_or_admin_standing_is_not_issued_while_a_seat_would_not_honour_
         &replicas,
         BOB,
         DIALBACK,
-        Stanza::Presence(remote_join(BOB, ROOM, "bob", "join-1")),
+        Stanza::Presence(remote_join(BOB, ROOM, "bob@home-b.test", "join-1")),
     );
     let own = replicas
         .holder
@@ -725,7 +725,10 @@ async fn an_owner_or_admin_standing_is_not_issued_while_a_seat_would_not_honour_
         .append(
             Element::builder("item", NS_MUC_ADMIN)
                 .attr(minidom::rxml::xml_ncname!("role").to_owned(), "moderator")
-                .attr(minidom::rxml::xml_ncname!("nick").to_owned(), "bob")
+                .attr(
+                    minidom::rxml::xml_ncname!("nick").to_owned(),
+                    "bob@home-b.test",
+                )
                 .build(),
         )
         .build();
@@ -755,7 +758,7 @@ async fn an_owner_or_admin_standing_is_not_issued_while_a_seat_would_not_honour_
         &replicas,
         BOB,
         DIALBACK,
-        Stanza::Presence(remote_leave(BOB, ROOM, "bob", "leave-1")),
+        Stanza::Presence(remote_leave(BOB, ROOM, "bob@home-b.test", "leave-1")),
     );
     assert!(replicas.holder.unseated(ROOM, BOB).await);
     let answer = local_set(

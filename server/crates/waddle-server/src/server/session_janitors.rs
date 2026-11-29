@@ -177,6 +177,7 @@ mod sm_expiry_tests {
             .admission_revision;
         actor
             .ask(JoinWithAffiliation {
+                joiner_domain: waddle_xmpp::muc::room_actor::JoinerDomain::Unresolved,
                 sender_jid: jid.clone(),
                 nick: nick.to_string(),
                 affiliation_grant: JoinAffiliationGrant::Resolver(Affiliation::Member),
@@ -3766,6 +3767,7 @@ mod room_dormancy_tests {
         let alice = full_jid("alice@example.com/r1");
         actor
             .ask(JoinWithAffiliation {
+                joiner_domain: waddle_xmpp::muc::room_actor::JoinerDomain::Unresolved,
                 sender_jid: alice.clone(),
                 nick: "alice".to_string(),
                 affiliation_grant: JoinAffiliationGrant::Resolver(Affiliation::Member),
@@ -3831,6 +3833,7 @@ mod room_dormancy_tests {
         let alice = full_jid("alice@example.com/r1");
         actor
             .ask(JoinWithAffiliation {
+                joiner_domain: waddle_xmpp::muc::room_actor::JoinerDomain::Unresolved,
                 sender_jid: alice.clone(),
                 nick: "alice".to_string(),
                 affiliation_grant: JoinAffiliationGrant::Resolver(Affiliation::Member),
@@ -3884,6 +3887,7 @@ mod room_dormancy_tests {
             .actor_ref;
         respawned
             .ask(JoinWithAffiliation {
+                joiner_domain: waddle_xmpp::muc::room_actor::JoinerDomain::Unresolved,
                 sender_jid: alice.clone(),
                 nick: "alice".to_string(),
                 affiliation_grant: JoinAffiliationGrant::Resolver(Affiliation::Member),
@@ -4812,6 +4816,7 @@ mod local_muc_departure_tests {
         // session watermark past the deferred attempt's.
         actor
             .ask(waddle_xmpp::muc::room_actor::JoinWithAffiliation {
+                joiner_domain: waddle_xmpp::muc::room_actor::JoinerDomain::Unresolved,
                 sender_jid: jid.clone(),
                 nick: "alice".to_string(),
                 affiliation_grant: waddle_xmpp::muc::room_actor::JoinAffiliationGrant::Resolver(
@@ -4871,6 +4876,7 @@ mod local_muc_departure_tests {
             .admission_revision;
         actor
             .ask(waddle_xmpp::muc::room_actor::JoinWithAffiliation {
+                joiner_domain: waddle_xmpp::muc::room_actor::JoinerDomain::Unresolved,
                 sender_jid: jid.clone(),
                 nick: "alice".to_string(),
                 affiliation_grant: waddle_xmpp::muc::room_actor::JoinAffiliationGrant::Resolver(
@@ -4898,6 +4904,7 @@ mod local_muc_departure_tests {
             .admission_revision;
         actor
             .ask(waddle_xmpp::muc::room_actor::JoinWithAffiliation {
+                joiner_domain: waddle_xmpp::muc::room_actor::JoinerDomain::Unresolved,
                 sender_jid: jid.clone(),
                 nick: "alice".to_string(),
                 affiliation_grant: waddle_xmpp::muc::room_actor::JoinAffiliationGrant::Resolver(
@@ -5069,6 +5076,7 @@ mod local_muc_departure_tests {
             .admission_revision;
         actor
             .ask(waddle_xmpp::muc::room_actor::JoinWithAffiliation {
+                joiner_domain: waddle_xmpp::muc::room_actor::JoinerDomain::Unresolved,
                 sender_jid: jid.clone(),
                 nick: "alice".to_string(),
                 affiliation_grant: waddle_xmpp::muc::room_actor::JoinAffiliationGrant::Resolver(
@@ -5104,6 +5112,7 @@ mod local_muc_departure_tests {
             .admission_revision;
         actor
             .ask(waddle_xmpp::muc::room_actor::JoinWithAffiliation {
+                joiner_domain: waddle_xmpp::muc::room_actor::JoinerDomain::Unresolved,
                 sender_jid: jid.clone(),
                 nick: "alice".to_string(),
                 affiliation_grant: waddle_xmpp::muc::room_actor::JoinAffiliationGrant::Resolver(
@@ -5177,6 +5186,7 @@ mod local_muc_departure_tests {
             .admission_revision;
         actor
             .ask(waddle_xmpp::muc::room_actor::JoinWithAffiliation {
+                joiner_domain: waddle_xmpp::muc::room_actor::JoinerDomain::Unresolved,
                 sender_jid: jid.clone(),
                 nick: "alice".to_string(),
                 affiliation_grant: waddle_xmpp::muc::room_actor::JoinAffiliationGrant::Resolver(
@@ -6315,6 +6325,7 @@ mod local_muc_departure_tests {
         );
         actor
             .ask(waddle_xmpp::muc::room_actor::JoinWithAffiliation {
+                joiner_domain: waddle_xmpp::muc::room_actor::JoinerDomain::Unresolved,
                 sender_jid: alice.clone(),
                 nick: "alice".to_string(),
                 affiliation_grant: waddle_xmpp::muc::room_actor::JoinAffiliationGrant::Resolver(
@@ -6399,6 +6410,7 @@ mod local_muc_departure_tests {
             .admission_revision;
         actor
             .ask(waddle_xmpp::muc::room_actor::JoinWithAffiliation {
+                joiner_domain: waddle_xmpp::muc::room_actor::JoinerDomain::Unresolved,
                 sender_jid: alice.clone(),
                 nick: "alice".to_string(),
                 affiliation_grant: waddle_xmpp::muc::room_actor::JoinAffiliationGrant::Resolver(

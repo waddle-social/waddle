@@ -6654,6 +6654,7 @@ mod sfu_eviction_tests {
         let bob: FullJid = "bob@localhost/web".parse().expect("bob jid");
         actor
             .ask(JoinWithAffiliation {
+                joiner_domain: waddle_xmpp::muc::room_actor::JoinerDomain::Unresolved,
                 sender_jid: bob.clone(),
                 nick: "bob".to_string(),
                 affiliation_grant: JoinAffiliationGrant::Resolver(Affiliation::Member),
@@ -7632,6 +7633,7 @@ mod group_dm_durable_reconciliation_tests {
         .await;
         actor
             .ask(JoinWithAffiliation {
+                joiner_domain: waddle_xmpp::muc::room_actor::JoinerDomain::Unresolved,
                 sender_jid: alice_phone.clone(),
                 nick: "alice".to_string(),
                 affiliation_grant: JoinAffiliationGrant::Resolver(Affiliation::Member),
@@ -7647,6 +7649,7 @@ mod group_dm_durable_reconciliation_tests {
             .expect("join alice phone");
         actor
             .ask(JoinWithAffiliation {
+                joiner_domain: waddle_xmpp::muc::room_actor::JoinerDomain::Unresolved,
                 sender_jid: alice_web.clone(),
                 nick: "alice".to_string(),
                 affiliation_grant: JoinAffiliationGrant::Resolver(Affiliation::Member),
@@ -7662,6 +7665,7 @@ mod group_dm_durable_reconciliation_tests {
             .expect("join alice web");
         actor
             .ask(JoinWithAffiliation {
+                joiner_domain: waddle_xmpp::muc::room_actor::JoinerDomain::Unresolved,
                 sender_jid: bob_phone.clone(),
                 nick: "bob".to_string(),
                 affiliation_grant: JoinAffiliationGrant::Resolver(Affiliation::Member),

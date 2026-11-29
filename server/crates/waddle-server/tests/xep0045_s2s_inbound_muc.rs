@@ -74,7 +74,7 @@ use xmpp_parsers::message::{Message, MessageType};
 use xmpp_parsers::presence::{Presence, Type as PresenceType};
 use xmpp_parsers::stanza_error::{DefinedCondition, ErrorType, StanzaError};
 
-const BOB_OCCUPANT: &str = "lounge@muc.example.com/bob";
+const BOB_OCCUPANT: &str = "lounge@muc.example.com/bob@home-b.test";
 const ALICE_OCCUPANT: &str = "lounge@muc.example.com/alice";
 const NS_MUC_ADMIN: &str = "http://jabber.org/protocol/muc#admin";
 const NS_MUC_OWNER: &str = "http://jabber.org/protocol/muc#owner";
@@ -120,7 +120,11 @@ async fn a_remote_occupant_joins_an_open_room_and_both_sides_see_each_other() {
     assert_eq!(seen.attr("type"), None);
     // The seat records what the stream that carried the join proved.
     let seat = hosted.seat(ROOM, BOB).expect("the remote occupant's seat");
-    assert_eq!(seat.nick, "bob");
+    // XEP-0045 §7.2.9: the account of another domain asked for `bob` and
+    // is seated under its bare JID, which its own presence says with 210;
+    // the seat follows the nick the room assigned.
+    assert!(statuses(&own).contains(&"210".to_owned()), "{own:?}");
+    assert_eq!(seat.nick, "bob@home-b.test");
     assert_eq!(seat.evidence.strength(), AuthenticationStrength::Pkix);
     assert_eq!(
         seat.evidence.trust_profile(),
@@ -285,7 +289,7 @@ async fn a_remote_occupant_leaves_no_inbox_or_activity_rows() {
         .await
         .expect("the chat state for the local occupant");
     hosted
-        .peer_sends(remote_leave(BOB, ROOM, "bob", "row-3"))
+        .peer_sends(remote_leave(BOB, ROOM, "bob@home-b.test", "row-3"))
         .await;
     assert!(hosted.unseated(ROOM, BOB).await);
     // The sender's own inbox row and its activity in the room belong to
@@ -526,7 +530,7 @@ async fn a_remote_occupant_leaves_and_its_seat_ends() {
     let (hosted, mut alice, _own) =
         room_with_remote_occupant(RouterLimits::default(), no_change).await;
     hosted
-        .peer_sends(remote_leave(BOB, ROOM, "bob", "leave-1"))
+        .peer_sends(remote_leave(BOB, ROOM, "bob@home-b.test", "leave-1"))
         .await;
     let own = hosted
         .at_peer(|stanza| {
@@ -568,7 +572,7 @@ async fn a_seated_occupant_that_sends_its_join_again_is_answered_as_a_join() {
     // its join again, with the `muc` element.
     let before = hosted.received();
     hosted
-        .peer_sends(remote_join(BOB, ROOM, "bob", "join-2"))
+        .peer_sends(remote_join(BOB, ROOM, "bob@home-b.test", "join-2"))
         .await;
     let is_own = |stanza: &Element| {
         presence_between(stanza, BOB_OCCUPANT, BOB)
@@ -622,7 +626,7 @@ async fn a_remote_principal_creates_no_room() {
     let hosted = Hosted::start(RouterLimits::default(), no_change).await;
     let missing = "nowhere@muc.example.com";
     hosted
-        .peer_sends(remote_join(BOB, missing, "bob", "create-1"))
+        .peer_sends(remote_join(BOB, missing, "bob@home-b.test", "create-1"))
         .await;
     let refused = hosted.answered("create-1").await;
     assert_eq!(refused.attr("type"), Some("error"));
@@ -636,7 +640,7 @@ async fn a_room_that_is_not_federated_refuses_a_remote_join_as_a_room_that_does_
     let mut alice = hosted.room_creator("alice", "desk").await;
     local_join(&mut alice, ROOM, "alice").await;
     hosted
-        .peer_sends(remote_join(BOB, ROOM, "bob", "closed-1"))
+        .peer_sends(remote_join(BOB, ROOM, "bob@home-b.test", "closed-1"))
         .await;
     let closed = hosted.answered("closed-1").await;
     hosted
@@ -668,7 +672,7 @@ async fn an_owner_opens_a_room_to_other_servers_and_closing_it_removes_its_remot
     let opened = local_set(&mut alice, ROOM, "open-1", federated_form(true)).await;
     assert_eq!(opened.attr("type"), Some("result"), "{opened:?}");
     hosted
-        .peer_sends(remote_join(BOB, ROOM, "bob", "join-1"))
+        .peer_sends(remote_join(BOB, ROOM, "bob@home-b.test", "join-1"))
         .await;
     let own = hosted
         .at_peer(|stanza| {
@@ -698,7 +702,7 @@ async fn an_owner_opens_a_room_to_other_servers_and_closing_it_removes_its_remot
     assert!(hosted.unseated(ROOM, BOB).await);
     // The room is not found again.
     hosted
-        .peer_sends(remote_join(BOB, ROOM, "bob", "join-2"))
+        .peer_sends(remote_join(BOB, ROOM, "bob@home-b.test", "join-2"))
         .await;
     let refused = hosted.answered("join-2").await;
     assert_eq!(error_condition(&refused).as_deref(), Some("item-not-found"));
@@ -793,7 +797,13 @@ async fn an_owner_or_admin_standing_is_not_issued_to_a_home_that_is_not_trusted(
         assert_eq!(error_condition(&answer).as_deref(), Some("not-allowed"));
     }
     // The moderator role is room moderation: refused for the same occupant.
-    let answer = local_set(&mut alice, ROOM, "role-1", role_item("moderator", "bob")).await;
+    let answer = local_set(
+        &mut alice,
+        ROOM,
+        "role-1",
+        role_item("moderator", "bob@home-b.test"),
+    )
+    .await;
     assert_eq!(answer.attr("type"), Some("error"), "{answer:?}");
     assert_eq!(error_condition(&answer).as_deref(), Some("not-allowed"));
     // A membership is no room moderation and is granted.
@@ -826,7 +836,7 @@ async fn a_trusted_homes_occupant_on_a_pkix_stream_may_be_made_moderator() {
             &mut owner,
             ROOM,
             "role-control",
-            role_item("moderator", "bob"),
+            role_item("moderator", "bob@home-b.test"),
         )
         .await;
         assert_eq!(refused.attr("type"), Some("error"), "{refused:?}");
@@ -843,7 +853,13 @@ async fn a_trusted_homes_occupant_on_a_pkix_stream_may_be_made_moderator() {
     // admin standing (`xep0045_s2s_inbound_muc_replicas`).
     let seat = hosted.seat(ROOM, BOB).expect("the remote occupant's seat");
     assert_eq!(seat.evidence.strength(), AuthenticationStrength::Pkix);
-    let answer = local_set(&mut alice, ROOM, "role-2", role_item("moderator", "bob")).await;
+    let answer = local_set(
+        &mut alice,
+        ROOM,
+        "role-2",
+        role_item("moderator", "bob@home-b.test"),
+    )
+    .await;
     assert_eq!(answer.attr("type"), Some("result"), "{answer:?}");
     // The occupant learns its new role over S2S.
     let changed = hosted
@@ -864,7 +880,13 @@ async fn a_trusted_homes_moderator_without_affiliation_kicks_but_does_not_devoic
         spec.trusted_homes = vec![HOME_B];
     })
     .await;
-    let answer = local_set(&mut alice, ROOM, "role-mod", role_item("moderator", "bob")).await;
+    let answer = local_set(
+        &mut alice,
+        ROOM,
+        "role-mod",
+        role_item("moderator", "bob@home-b.test"),
+    )
+    .await;
     assert_eq!(answer.attr("type"), Some("result"), "{answer:?}");
     let mut carol = hosted.client("carol", "desk").await;
     let joined = local_join(&mut carol, ROOM, "carol").await;
@@ -976,7 +998,13 @@ fn form_value(stanza: &Element, var: &str) -> Option<String> {
 async fn a_remote_visitors_voice_request_reaches_the_local_moderators() {
     let (hosted, mut alice, _own) =
         room_with_remote_occupant(RouterLimits::default(), no_change).await;
-    let demoted = local_set(&mut alice, ROOM, "visitor-1", role_item("visitor", "bob")).await;
+    let demoted = local_set(
+        &mut alice,
+        ROOM,
+        "visitor-1",
+        role_item("visitor", "bob@home-b.test"),
+    )
+    .await;
     assert_eq!(demoted.attr("type"), Some("result"), "{demoted:?}");
 
     // XEP-0045 §7.13: the visitor's form goes to the room, and §8.6 the
@@ -995,7 +1023,7 @@ async fn a_remote_visitors_voice_request_reaches_the_local_moderators() {
     assert_eq!(approval.attr("from"), Some(ROOM));
     assert_eq!(
         form_value(&approval, "muc#roomnick").as_deref(),
-        Some("bob")
+        Some("bob@home-b.test")
     );
     assert_eq!(form_value(&approval, "muc#jid").as_deref(), Some(BOB));
 }
@@ -1032,7 +1060,13 @@ async fn a_trusted_homes_moderator_approves_a_local_visitors_voice_request() {
         spec.trusted_homes = vec![HOME_B];
     })
     .await;
-    let moderator = local_set(&mut alice, ROOM, "mod-1", role_item("moderator", "bob")).await;
+    let moderator = local_set(
+        &mut alice,
+        ROOM,
+        "mod-1",
+        role_item("moderator", "bob@home-b.test"),
+    )
+    .await;
     assert_eq!(moderator.attr("type"), Some("result"), "{moderator:?}");
     let mut carol = hosted.client("carol", "desk").await;
     local_join(&mut carol, ROOM, "carol").await;
@@ -1733,7 +1767,7 @@ async fn a_rooms_stanza_leaves_only_for_a_seat_and_one_that_finds_no_place_ends_
     // told, `xep0045_s2s_inbound_muc_router`.)
     let before = hosted.received();
     hosted
-        .peer_sends(remote_join(BOB, ROOM, "bob", "join-again"))
+        .peer_sends(remote_join(BOB, ROOM, "bob@home-b.test", "join-again"))
         .await;
     let own = hosted
         .at_peer_after(before, |stanza| {
@@ -1757,7 +1791,7 @@ async fn a_domain_this_replica_no_longer_admits_is_refused_where_the_room_decide
     let state = websocket_state_running_s2s(&delisted).await;
     let hosted = Hosted::serve(wiring, state, RouterLimits::default()).await;
     hosted
-        .peer_sends(remote_join(BOB, ROOM, "bob", "join-1"))
+        .peer_sends(remote_join(BOB, ROOM, "bob@home-b.test", "join-1"))
         .await;
     let refused = hosted.answered("join-1").await;
     assert_eq!(refused.attr("type"), Some("error"));
@@ -1821,12 +1855,12 @@ async fn a_trusted_homes_account_made_admin_enters_with_that_standing_over_pkix(
     // And where the seat is taken: it enters again with that standing,
     // because a `pkix` stream of its trusted home carries the join.
     hosted
-        .peer_sends(remote_leave(BOB, ROOM, "bob", "leave-1"))
+        .peer_sends(remote_leave(BOB, ROOM, "bob@home-b.test", "leave-1"))
         .await;
     assert!(hosted.unseated(ROOM, BOB).await);
     let before = hosted.received();
     hosted
-        .peer_sends(remote_join(BOB, ROOM, "bob", "join-2"))
+        .peer_sends(remote_join(BOB, ROOM, "bob@home-b.test", "join-2"))
         .await;
     // The room's own presence carries no id: it is the first one for the
     // occupant, after the join was sent, that is available and its own.

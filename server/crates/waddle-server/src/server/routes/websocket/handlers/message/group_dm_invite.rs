@@ -1466,6 +1466,7 @@ mod tests {
         };
         actor
             .ask(waddle_xmpp::muc::room_actor::JoinWithAffiliation {
+                joiner_domain: waddle_xmpp::muc::room_actor::JoinerDomain::Unresolved,
                 sender_jid: sender.clone(),
                 nick: "alice".into(),
                 affiliation_grant: waddle_xmpp::muc::room_actor::JoinAffiliationGrant::Resolver(

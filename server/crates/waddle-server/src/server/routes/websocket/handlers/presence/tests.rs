@@ -105,6 +105,7 @@ fn muc_join_presence_carries_authority_in_xep_0045_payload_only() {
         include_self_status: false,
         room_created: false,
         warn_nonanonymous_join: false,
+        nick_assigned: false,
         muji: None,
         in_call: waddle_xmpp::xep::InCallPresenceState::default(),
         server_hats: &waddle_xmpp::xep::xep0317::ServerHats::default(),

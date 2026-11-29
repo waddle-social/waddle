@@ -1958,6 +1958,7 @@ mod tests {
         let owner = full_jid("alice@example.test/desktop");
         room_actor
             .ask(JoinWithAffiliation {
+                joiner_domain: waddle_xmpp::muc::room_actor::JoinerDomain::Unresolved,
                 sender_jid: owner.clone(),
                 nick: "alice".to_owned(),
                 affiliation_grant: JoinAffiliationGrant::Resolver(waddle_xmpp::Affiliation::Owner),
@@ -2186,6 +2187,7 @@ mod tests {
             .actor_ref;
             room_actor
                 .ask(JoinWithAffiliation {
+                    joiner_domain: waddle_xmpp::muc::room_actor::JoinerDomain::Unresolved,
                     sender_jid: full_jid("alice@example.test/desktop"),
                     nick: "alice".to_owned(),
                     affiliation_grant: JoinAffiliationGrant::Resolver(
@@ -2312,6 +2314,7 @@ mod tests {
             .actor_ref;
             room_actor
                 .ask(JoinWithAffiliation {
+                    joiner_domain: waddle_xmpp::muc::room_actor::JoinerDomain::Unresolved,
                     sender_jid: full_jid("alice@example.test/desktop"),
                     nick: "alice".to_owned(),
                     affiliation_grant: JoinAffiliationGrant::Resolver(
@@ -2460,6 +2463,7 @@ mod tests {
         let owner = full_jid("alice@example.test/desktop");
         room_actor
             .ask(JoinWithAffiliation {
+                joiner_domain: waddle_xmpp::muc::room_actor::JoinerDomain::Unresolved,
                 sender_jid: owner,
                 nick: "alice".to_owned(),
                 affiliation_grant: JoinAffiliationGrant::Resolver(waddle_xmpp::Affiliation::Owner),
@@ -2614,6 +2618,7 @@ mod tests {
         let owner = full_jid("alice@example.test/desktop");
         room_actor
             .ask(JoinWithAffiliation {
+                joiner_domain: waddle_xmpp::muc::room_actor::JoinerDomain::Unresolved,
                 sender_jid: owner.clone(),
                 nick: "alice".to_owned(),
                 affiliation_grant: JoinAffiliationGrant::Resolver(waddle_xmpp::Affiliation::Owner),
@@ -2813,6 +2818,7 @@ mod tests {
         let alice = full_jid("alice@example.test/phone");
         room_actor
             .ask(JoinWithAffiliation {
+                joiner_domain: waddle_xmpp::muc::room_actor::JoinerDomain::Unresolved,
                 sender_jid: admin.clone(),
                 nick: "admin".to_owned(),
                 affiliation_grant: JoinAffiliationGrant::Resolver(waddle_xmpp::Affiliation::Owner),
@@ -2824,6 +2830,7 @@ mod tests {
             .expect("admin join");
         room_actor
             .ask(JoinWithAffiliation {
+                joiner_domain: waddle_xmpp::muc::room_actor::JoinerDomain::Unresolved,
                 sender_jid: alice.clone(),
                 nick: "alice".to_owned(),
                 affiliation_grant: JoinAffiliationGrant::Resolver(waddle_xmpp::Affiliation::None),
@@ -2964,6 +2971,7 @@ mod tests {
         let alice = full_jid("alice@example.test/phone");
         room_actor
             .ask(JoinWithAffiliation {
+                joiner_domain: waddle_xmpp::muc::room_actor::JoinerDomain::Unresolved,
                 sender_jid: admin.clone(),
                 nick: "admin".to_owned(),
                 affiliation_grant: JoinAffiliationGrant::Resolver(waddle_xmpp::Affiliation::Owner),
@@ -2975,6 +2983,7 @@ mod tests {
             .expect("admin join");
         room_actor
             .ask(JoinWithAffiliation {
+                joiner_domain: waddle_xmpp::muc::room_actor::JoinerDomain::Unresolved,
                 sender_jid: alice.clone(),
                 nick: "alice".to_owned(),
                 affiliation_grant: JoinAffiliationGrant::Resolver(waddle_xmpp::Affiliation::None),

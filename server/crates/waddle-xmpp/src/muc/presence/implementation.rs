@@ -48,6 +48,9 @@ pub(in crate::muc::presence) fn muc_status_codes(
         if status.room_created {
             statuses.push("201");
         }
+        if status.nick_assigned {
+            statuses.push("210");
+        }
     }
     statuses
 }
@@ -110,6 +113,9 @@ pub struct MucPresenceStatus {
     /// True only for the joiner's initial self-presence: adds the
     /// XEP-0045 §7.2.3 status 100 non-anonymous warning.
     pub warn_nonanonymous_join: bool,
+    /// True only for the joiner's self-presence when the room seated it
+    /// under a nick it assigned (XEP-0045 §7.2.9): adds status 210.
+    pub nick_assigned: bool,
     /// Only [`build_leave_presence`] reads this: why the occupant is being
     /// removed, which decides the `#service-error-kick` status 333.
     pub removal: MucRemovalCause,
@@ -121,6 +127,7 @@ impl MucPresenceStatus {
             is_self,
             room_created: false,
             warn_nonanonymous_join,
+            nick_assigned: false,
             removal: MucRemovalCause::Voluntary,
         }
     }
@@ -130,6 +137,7 @@ impl MucPresenceStatus {
             is_self: true,
             room_created: true,
             warn_nonanonymous_join,
+            nick_assigned: false,
             removal: MucRemovalCause::Voluntary,
         }
     }
