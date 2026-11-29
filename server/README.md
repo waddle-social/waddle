@@ -57,22 +57,20 @@ cargo nextest run
 cargo test --doc
 ```
 
-CI runs two workspace-wide test lanes, plus the Nix XMPP lanes
-(`xmppCompliance`; `xmppServerCompliance` on `main` only) and the same shard lane on manual dispatch
-(`waddle-server-rustTests`, run on published GitHub releases tagged
-`waddle-server-v*` and by manual dispatch).
-The namespace `test` task (`namespace.cue`, PR
-and `main`) is the **no-Postgres, default-feature lane**: it runs
-`cargo nextest run --workspace --all-targets --profile ci` without a database,
-so every Postgres-backed test returns early there and no `clustering` test is
-built. The Postgres + all-features shard lane (`nixTestLocal`,
-`scripts/run-nextest-shards.sh`) runs everything with `--all-features`
-against a real Postgres, with `WADDLE_TEST_REQUIRE_POSTGRES=1` so a missing
-database fails instead of skipping, and must pass, including every test in
-`.config/required-cluster-tests.txt`, before an image is published.
+Routine server CI and automatic rollouts from `main` use the **default-feature
+Turso/SQLite suite**. The namespace `test` task runs `cargo nextest run
+--workspace --all-targets --profile ci`. PostgreSQL-backed tests skip when
+no database is available. The default features leave `clustering` disabled.
+
+The `waddle-server-rustTests` workflow runs on published GitHub releases
+tagged `waddle-server-v*` and by manual dispatch. Its `--all-features` shards
+use real PostgreSQL with `WADDLE_TEST_REQUIRE_POSTGRES=1` and require every
+test in `.config/required-cluster-tests.txt`.
 
 The standalone server XMPP checks use the SQLite test backend and enable
-`test-support`. The native PostgreSQL proofs for room children, space fanout,
+`test-support`. The release workflow also checks this feature set against
+PostgreSQL to exercise the server with clustering disabled. The native
+PostgreSQL proofs for room children, space fanout,
 parent moves, and federation grant fencing are available by manual dispatch
 when qualifying a release candidate.
 

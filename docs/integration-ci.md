@@ -2,8 +2,7 @@
 
 `waddle-integration` runs on every merge-group `checks_requested` event and
 explicit workflow dispatch. Ordinary PR updates run one unfiltered `PR smoke` job on GitHub-hosted Ubuntu. It checks the candidate diff, parses changed sources and runs dependency-free contracts for the affected projects. The same check runs on the combined merge-group revision.
-The queue adds affected server builds, XMPP compliance, Android Gradle tasks, web client builds, and Linux and operator Rust checks. Affected main pushes run the Apple Swift, XCFramework and simulator tests. The server publication workflow runs the default-feature Rust suite. The queue also runs it when the change includes inputs outside the publisher, including native Cargo fixtures. The PostgreSQL all-features shards
-remain a main publish gate. **Its same-repository `integration`
+The queue adds affected server builds, XMPP compliance, Android Gradle tasks, web client builds, and Linux and operator Rust checks. Affected main pushes run the Apple Swift, XCFramework and simulator tests. The server publication workflow runs the default-feature Turso/SQLite suite. The queue also runs it when the change includes inputs outside the publisher, including native Cargo fixtures. PostgreSQL qualification runs on `waddle-server-v*` releases or by manual dispatch. **The same-repository `integration`
 aggregate is candidate-controlled and is not eligible as the required trusted
 gate.** A candidate can edit the workflow, generator, adapter, tests or task
 definitions and manufacture success. Action SHA pins, read-only permissions,

@@ -18,9 +18,7 @@ RUNNER = (
     "\"namespace-features:container.privileged=true;job.priority=1\"]' "
     "|| '[\"namespace-profile-linux-x86;container.privileged=true\"]') }}"
 )
-# The runner expression gives the 32-core builder to every job that does not
-# wait for fmt, so exactly these two jobs may have no dependencies.
-BUILDER_JOBS = {"fmt", "nixTestLocal"}
+# The runner expression gives the 32-core builder to fmt, the sole root job.
 # Each of these waits for fmt alone and runs on the normal profile.
 PROFILE_GATES = {
     "mainChecks",
@@ -30,7 +28,7 @@ PROFILE_GATES = {
     "mainBuildImageStream",
     "mainBuildExtensionModules",
 }
-PUBLISH_GATES = BUILDER_JOBS | PROFILE_GATES
+PUBLISH_GATES = {"fmt"} | PROFILE_GATES
 PUBLISH = "publishContainerImage"
 # waddle-next follows the image publishContainerImage pushed. It waits for fmt
 # only so the runner selector gives it the normal profile.
@@ -42,6 +40,7 @@ BATCHED_CHECKS = [
     "checkAlertRules",
     "checkXmppClientFfiBindings",
     "renderDeployment",
+    "ciHelperContracts",
 ]
 # Each main-only gate runs the command of the task pull requests run.
 ALIASES = {
@@ -133,8 +132,7 @@ def validate(workflow, tasks, helper_script):
 
     jobs = workflow.get("jobs", {})
     require(set(jobs) == PUBLISH_GATES | {PUBLISH, NEXT_PUBLISH}, "unexpected job inventory")
-    for name in BUILDER_JOBS:
-        require(not needs(jobs[name]), f"builder job unexpectedly has dependencies: {name}")
+    require(not needs(jobs["fmt"]), "fmt unexpectedly has dependencies")
     for name in PROFILE_GATES:
         require(needs(jobs[name]) == {"fmt"}, f"gate must wait for fmt alone: {name}")
     require(
@@ -196,6 +194,10 @@ def validate(workflow, tasks, helper_script):
     require(
         command("nixTestShards") == SHARDS and tasks["nixTestShards"].get("hermetic") is False,
         "shard task no longer runs the bounded shard lane",
+    )
+    require(
+        command("nixDefaultTest")[-1] == "../#checks.x86_64-linux.waddle-server-default-test",
+        "main must run the default-feature test suite",
     )
     require(
         command("nixTestLocal")
@@ -277,10 +279,9 @@ class PublishGraphTests(unittest.TestCase):
             ("publishContainerImage", "fmt", False),
             ("publishContainerImage", "mainChecks", False),
             ("publishContainerImage", "mainTest", False),
-            ("publishContainerImage", "nixTestLocal", False),
+            ("publishContainerImage", "nixTestLocal", True),
             ("publishWaddleNextServerImage", "publishContainerImage", False),
             ("publishWaddleNextServerImage", "fmt", False),
-            ("nixTestLocal", "fmt", True),
             ("mainChecks", "nixTestLocal", True),
         ):
             with self.subTest(source=source, target=target, add=add):
@@ -295,7 +296,7 @@ class PublishGraphTests(unittest.TestCase):
 
     def test_added_or_removed_job_is_rejected(self):
         workflow = copy.deepcopy(self.workflow)
-        workflow["jobs"]["extra"] = copy.deepcopy(workflow["jobs"]["fmt"])
+        workflow["jobs"]["nixTestLocal"] = copy.deepcopy(workflow["jobs"]["fmt"])
         with self.assertRaises(ValueError):
             self.check(workflow=workflow)
         workflow = copy.deepcopy(self.workflow)
@@ -305,7 +306,7 @@ class PublishGraphTests(unittest.TestCase):
             self.check(workflow=workflow)
 
     def test_permissive_conditions_and_error_tolerance_are_rejected(self):
-        for name in ("fmt", "mainChecks", "nixTestLocal", "publishContainerImage", "publishWaddleNextServerImage"):
+        for name in ("fmt", "mainChecks", "mainTest", "publishContainerImage", "publishWaddleNextServerImage"):
             for field, value in (("if", "${{ always() }}"), ("continue-on-error", True)):
                 with self.subTest(name=name, field=field):
                     workflow = copy.deepcopy(self.workflow)
@@ -321,7 +322,7 @@ class PublishGraphTests(unittest.TestCase):
 
     def test_changed_runner_or_test_command_is_rejected(self):
         workflow = copy.deepcopy(self.workflow)
-        workflow["jobs"]["nixTestLocal"]["runs-on"] = "namespace-profile-linux-x86"
+        workflow["jobs"]["fmt"]["runs-on"] = "namespace-profile-linux-x86"
         with self.assertRaises(ValueError):
             self.check(workflow=workflow)
         for task, argument in (("nixTestLocal", "scripts/other.sh"), ("nixTestShards", "scripts/other.sh")):

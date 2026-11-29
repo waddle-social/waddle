@@ -41,8 +41,8 @@ schema.#Project & {
 	tasks: {
 		// The no-Postgres, default-feature lane: no database is provisioned,
 		// so Postgres-backed tests return early, and `clustering` tests are
-		// not compiled. Postgres and all-features coverage is the shard lane
-		// (server `nixTestLocal`), which also gates publish.
+		// not compiled. The server rustTests release workflow runs the
+		// PostgreSQL and all-features coverage.
 		test: schema.#Task & {
 			command: "cargo"
 			args: ["nextest", "run", "--workspace", "--all-targets", "--locked", "--profile", "ci"]

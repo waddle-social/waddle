@@ -178,7 +178,7 @@ jobs:
         fi
         cuenv cache status || true
     - name: nixXmppServerTests
-      run: nix build --print-build-logs ../#checks.x86_64-linux.waddle-server-xmpp-server-tests
+      run: nix build --print-build-logs ../#checks.x86_64-linux.waddle-server-xmpp-server-sqlite-tests
       working-directory: server
       env:
         GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

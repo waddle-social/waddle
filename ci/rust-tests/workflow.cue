@@ -82,23 +82,38 @@ workflow: {
 				},
 			]])
 		}
+		"xmpp-postgres": {
+			name: "Server XMPP (standalone PostgreSQL)"
+			if: "${{ \(_serverReleaseOrDispatch) }}"
+			"runs-on": "ubuntu-24.04"
+			"timeout-minutes": 60
+			permissions: {contents: "read", "id-token": "write"}
+			steps: list.Concat([_setupSteps, [{
+				name: "Run default-feature server XMPP tests with PostgreSQL"
+				shell: "bash"
+				run: "nix build --no-link --print-build-logs .#checks.x86_64-linux.waddle-server-xmpp-server-tests"
+			}]])
+		}
 		nixTest: {
 			name:              "nixTest"
 			"runs-on":         "ubuntu-24.04"
 			"timeout-minutes": 5
 			if:                "${{ always() && (\(_serverReleaseOrDispatch)) }}"
-			needs: ["nixTest-builder"]
+			needs: ["nixTest-builder", "xmpp-postgres"]
 			steps: [{
-				name:  "Require compilation and all four isolated test shards"
+				name:  "Require the clustered and standalone PostgreSQL suites"
 				shell: "bash"
-				env: TEST_RESULT: "${{ needs['nixTest-builder'].result }}"
+				env: {
+					SHARD_RESULT: "${{ needs['nixTest-builder'].result }}"
+					XMPP_RESULT: "${{ needs['xmpp-postgres'].result }}"
+				}
 				run: #"""
 					set -euo pipefail
-					if [[ "$TEST_RESULT" != success ]]; then
-					  echo "Compilation and all four shards must succeed; received: ${TEST_RESULT:-missing}" >&2
+					if [[ "$SHARD_RESULT" != success || "$XMPP_RESULT" != success ]]; then
+					  echo "PostgreSQL results: shards=${SHARD_RESULT:-missing}, standalone=${XMPP_RESULT:-missing}" >&2
 					  exit 1
 					fi
-					echo "All four test shards and inventory checks passed."
+					echo "All four test shards, inventory checks, and standalone PostgreSQL tests passed."
 					"""#
 			}]
 		}

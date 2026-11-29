@@ -639,9 +639,11 @@ longer contains it.
 - **On pull requests:** the per-project `pullRequest` pipelines (server Nix
   lanes, `namespaceRustChecks` `nixDefaultTest`, chat, apps, website, design, colony,
   infrastructure) and `checkCiDrift`.
-- **After merge:** the same shards run as `nixTestLocal` in the server `default`
-  pipeline. It gates image publishing, including every test in
-  `.config/required-cluster-tests.txt`.
+- **After merge:** automatic image publishing waits for the default-feature
+  Turso/SQLite suite and the remaining build and rollout gates.
+- **On server releases:** published tags matching `waddle-server-v*` run the
+  PostgreSQL shards, including every test in `.config/required-cluster-tests.txt`,
+  and the standalone PostgreSQL server XMPP suite.
 - **On demand:** run the shards on a branch with
   `gh workflow run waddle-server-rusttests.yml --ref <branch>`.
 - **Runners:** the `website`, `design`, `colony` and `infrastructure/waddle.cloud`

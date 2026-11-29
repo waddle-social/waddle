@@ -198,11 +198,8 @@ schema.#Project & {
 			provider: github: {
 				// cuenv has no per-task runner, so one expression selects it
 				// from the job's dependencies. A job that does not wait for
-				// fmt runs on the privileged 32-core builder: that is
-				// nixTestLocal, the longest gate, which therefore asks for
-				// its runner the moment the workflow starts, and fmt itself,
-				// which takes about a minute. Every other job waits for fmt
-				// and uses the normal profile. The JSON round trip permits a
+				// fmt runs on the privileged 32-core builder. Every other
+				// job waits for fmt and uses the normal profile. The JSON round trip permits a
 				// lookup of a dependency the job does not have; CI checks the
 				// generated graph and its default-success gates.
 				//
@@ -229,10 +226,6 @@ schema.#Project & {
 				_t.mainDoctest,
 				_t.mainBuildImageStream,
 				_t.mainBuildExtensionModules,
-				// Publish evidence: the shard-lane helper contracts, then the
-				// Postgres + all-features shards with the
-				// required-cluster-tests.txt executed-name check (#1796).
-				_t.nixTestLocal,
 				_t.publishContainerImage,
 				_t.publishWaddleNextServerImage,
 			]
@@ -824,8 +817,8 @@ schema.#Project & {
 
 		// Contract tests for the shard lane's helpers (required-test check,
 		// shard planning, archive transfer) and the Postgres test-environment
-		// structure check. The manual rustTests workflow runs the same script
-		// before compiling, and on main nixTestLocal runs it first.
+		// structure check. The release workflow runs the same script before
+		// compiling, and mainChecks runs it as a database-free contract check.
 		ciHelperContracts: schema.#Task & {
 			// Reads ../tests and ../scripts from the live checkout.
 			hermetic: false
@@ -840,11 +833,8 @@ schema.#Project & {
 
 		// The immutable archives and four sandboxed shards stay on one
 		// 32-core builder. The runner enforces eight disjoint CPUs per shard.
-		// cuenv 0.57.3 emits no timeout-minutes for the main-pipeline job (it
-		// gates publish), so the lane bounds itself inside the PR job's 60
-		// minutes; a timeout fails the lane with diagnostics instead of
-		// holding publish for GitHub's six-hour default. The manual rustTests
-		// workflow runs this command after its own helper-contract step.
+		// Bound the test command below the release job timeout so it can
+		// upload diagnostics after timing out.
 		nixTestShards: schema.#Task & {
 			command: "timeout"
 			args: ["--kill-after=2m", "55m", "bash", "scripts/run-nextest-shards.sh"]
@@ -853,10 +843,8 @@ schema.#Project & {
 			hermetic: false
 		}
 
-		// The main pipeline's publish evidence: the helper contracts, then
-		// the bounded shard lane, in one job. The contracts take under two
-		// minutes; as a separate job they made the longest gate wait for a
-		// second runner before it could ask for its own.
+		// Local PostgreSQL qualification runs the helper contracts, then the
+		// same bounded shard command as the release workflow.
 		nixTestLocal: schema.#Task & {
 			command: "bash"
 			args: ["-euo", "pipefail", "-c", "bash scripts/check-ci-helper-contracts.sh && exec \(strings.Join(list.Concat([[tasks.nixTestShards.command], tasks.nixTestShards.args]), " "))"]
@@ -953,10 +941,11 @@ schema.#Project & {
 
 		// The main pipeline's short publish gates in one job.
 		mainChecks: schema.#Task & {
+			let _checks = list.Concat([_mainCheckNames, ["ciHelperContracts"]])
 			hermetic: false
 			command:  "bash"
-			args:     (_batchArgs & {#names: _mainCheckNames}).out
-			inputs: list.Concat([for name in _mainCheckNames {tasks[name].inputs}])
+			args:     (_batchArgs & {#names: _checks}).out
+			inputs: list.Concat([for name in _checks {tasks[name].inputs}])
 			dependsOn: [tasks.fmt]
 		}
 
@@ -1714,10 +1703,6 @@ schema.#Project & {
 				tasks.mainDoctest,
 				tasks.mainBuildImageStream,
 				tasks.mainBuildExtensionModules,
-				// No image ships unless the helper contracts passed and the
-				// Postgres + all-features lane ran every required cluster
-				// test on this exact commit.
-				tasks.nixTestLocal,
 			]
 		}
 
@@ -1835,7 +1820,7 @@ schema.#Project & {
 		nixXmppServerTests: schema.#Task & {
 			hermetic: false
 			command:  "nix"
-			args: ["build", "--print-build-logs", "../#checks.x86_64-linux.waddle-server-xmpp-server-tests"]
+			args: ["build", "--print-build-logs", "../#checks.x86_64-linux.waddle-server-xmpp-server-sqlite-tests"]
 			inputs: list.Concat([_nixInputs, _chartInputs])
 		}
 
