@@ -1,9 +1,7 @@
 //! RFC 6120 §8.3: errors carry outcomes, never executable echoed payloads.
-#[path = "rejection_support/mod.rs"]
-mod rejection_support;
 
+use crate::rejection_support::{rejection, runtime};
 use minidom::Element;
-use rejection_support::{rejection, runtime};
 use waddle_xmpp_client::{messaging, ClientEvent};
 use xmpp_parsers::stanza_error::{DefinedCondition, ErrorType};
 

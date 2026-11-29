@@ -3,6 +3,10 @@
 // The host-grant revocation tests need this depth to prove that the
 // clustering room broadcast future is Send.
 #![recursion_limit = "256"]
+#![expect(
+    clippy::duplicate_mod,
+    reason = "fixture modules retain their suite-local imports, state and test identities"
+)]
 
 pub mod account_coordinator_claims;
 pub mod account_coordinator_cluster;
