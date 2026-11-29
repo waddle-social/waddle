@@ -166,7 +166,7 @@ async fn catalogued_rows(
                     .deps
                     .app_state
                     .tenant_resolver
-                    .fallback()
+                    .fallback_tenant()
                     .xmpp_domain
                     .as_str()
                     .into(),

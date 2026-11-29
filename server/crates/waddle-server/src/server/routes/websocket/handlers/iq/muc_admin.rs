@@ -105,7 +105,8 @@ fn managed_affiliation_targets_are_accounts(
 }
 
 /// Whether every target of a managed room's affiliation change is an account
-/// of the room's own tenant or of another server. A channel affiliation is a
+/// of the room's own tenant, of a co-hosted tenant it federates with, or of
+/// another server. A channel affiliation is a
 /// tuple whose subject is the account, kept in the store of the account's
 /// tenant, so a change for an account of another local tenant would rewrite
 /// that tenant's grants on its own channel of the same id. Unmanaged rooms
@@ -121,7 +122,12 @@ fn managed_affiliation_targets_in_room_tenant(
     let room_tenant = resolver.tenant_key_for_muc_domain(room_jid.domain().as_str());
     affiliation_updates.iter().all(|(jid, _)| {
         match resolver.tenant_for_account_domain(jid.domain().as_str()) {
-            Some(tenant) => Some(resolver.tenant_key(&tenant)) == room_tenant,
+            Some(tenant) => {
+                Some(resolver.tenant_key(&tenant)) == room_tenant
+                    || room_tenant.as_ref().is_some_and(|room| {
+                        resolver.co_hosted_federation(&tenant.tenant_id, room.tenant_id())
+                    })
+            }
             None => true,
         }
     })
