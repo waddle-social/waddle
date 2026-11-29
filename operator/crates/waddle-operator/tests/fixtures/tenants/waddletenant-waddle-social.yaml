@@ -52,10 +52,14 @@ spec:
           - email
         usernameClaim: preferred_username
         emailClaim: email
+  # GIF search goes through the waddle.chat web client's /api/giphy proxy.
+  gifProxyOrigin: https://waddle.chat
   ingress:
     mode: Disabled
+    # HTTP hostnames this server answers. `waddle.social` is the website,
+    # not this server: listing it made upload slots and other
+    # tenant-derived URLs point at https://waddle.social.
     hostnames:
-      - waddle.social
       - next.apps.waddle.chat
   quotas:
     maxConcurrentConnections: 2000
