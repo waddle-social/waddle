@@ -36,7 +36,7 @@ struct ThreadCallAnchorTests {
         #expect(port.callSends.first == .groupPresence(room, me.nick, .init(state: .preparing)))
     }
 
-    @Test func aJoinedAnnouncementCanBeRejoinedAfterReconnectAndLocalHangUp() async throws {
+    @Test func ownPresenceEchoCannotBindAReplacementCallAfterReconnect() async throws {
         let (session, port) = fixture()
         announce(first, in: session)
         let root = try #require(session.threadRoot(of: first.threadID, in: roomConversation))
@@ -61,26 +61,127 @@ struct ThreadCallAnchorTests {
 
         session.handle(.disconnected)
         #expect(session.calls.state.isInGroupCall(in: room))
-        #expect(session.callAnchorCard(for: root)?.summary == "You")
+        #expect(session.callAnchorCard(for: root)?.isLive == false)
         session.handle(.connected)
         session.handle(.presence(ownPresence()))
+        // A ended during the gap. B's occupant has the same nick and JID.
         session.handle(.presence(activePresence))
+        #expect(session.callAnchorCard(for: root)?.isLive == false)
         session.handle(.presence(ownPresence(.init(isPreparing: false, media: callAudio))))
 
         let card = try #require(session.callAnchorCard(for: root))
-        #expect(card.title == "Live video call")
-        #expect(card.headcount == 2)
+        #expect(card.title == "Video call")
+        #expect(card.headcount == nil)
         #expect(card.action == nil)
 
         await session.calls.hangUp()
         #expect(session.calls.groupPresence.hasCall(in: room))
-        #expect(session.callAnchorCard(for: root)?.isLive == true)
-        #expect(session.callAnchorCard(for: root)?.action == .join)
+        #expect(session.callAnchorCard(for: root)?.isLive == false)
+        #expect(session.callAnchorCard(for: root)?.action == nil)
+        let sendsAfterHangUp = port.callSends
+        port.callResults["groupPresence"] = false
+        await session.joinCall(at: root)
+        #expect(port.callSends == sendsAfterHangUp)
+    }
+
+    @Test func anUnrelatedEndCannotAccountForAnUnannouncedPeriod() async throws {
+        let (session, port) = fixture()
+        port.callResults["groupPresence"] = false
         session.handle(.presence(WirePresence(from: activePresence.from, kind: .unavailable)))
+        let unrelated = ThreadKey(room: room, threadID: "unobserved-earlier-call")
+        session.handle(.message(end(unrelated, at: date(0))))
+        session.handle(.presence(activePresence))
+        announce(first, in: session)
+
+        let root = try #require(session.threadRoot(of: first.threadID, in: roomConversation))
+        let card = try #require(session.callAnchorCard(for: root))
+        #expect(card.title == "Video call")
+        #expect(card.headcount == nil)
+        #expect(card.action == nil)
+        await session.joinCall(at: root)
+        #expect(port.callSends.isEmpty)
+    }
+
+    @Test func anUnrelatedPairWithADifferentInitiatorCannotAccountForAnUnannouncedPeriod() throws {
+        let (session, _) = fixture()
+        session.handle(.presence(WirePresence(from: activePresence.from, kind: .unavailable)))
+        let unrelated = ThreadKey(room: room, threadID: "unobserved-earlier-call")
+        announce(unrelated, in: session, started: date(0), initiator: jid("alice@example.test").bare)
+        session.handle(.message(end(unrelated, at: date(1))))
+
+        session.handle(.presence(activePresence))
+        announce(first, in: session)
+        let root = try #require(session.threadRoot(of: first.threadID, in: roomConversation))
         #expect(session.callAnchorCard(for: root)?.action == nil)
     }
 
-    @Test func anEndForTheUnheardCallLetsTheSameInitiatorStartAgain() throws {
+    @Test func anUnseenAnnouncementOlderThanAVerifiedCallCannotBindOrDisplaceItsSuccessor() throws {
+        let (session, _) = fixture()
+        announce(first, in: session, started: date(2))
+        session.handle(.presence(WirePresence(from: activePresence.from, kind: .unavailable)))
+        session.handle(.message(end(first, at: date(3))))
+        session.handle(.presence(activePresence))
+
+        let old = ThreadKey(room: room, threadID: "unseen-earlier-call")
+        announce(old, in: session, started: date(1))
+        let oldRoot = try #require(session.threadRoot(of: old.threadID, in: roomConversation))
+        #expect(session.callAnchorCard(for: oldRoot)?.action == nil)
+
+        let second = ThreadKey(room: room, threadID: "second-call")
+        announce(second, in: session, started: date(4))
+        let root = try #require(session.threadRoot(of: second.threadID, in: roomConversation))
+        #expect(session.callAnchorCard(for: root)?.action == .join)
+    }
+
+    @Test(arguments: [false, true])
+    func theNextPeriodCanBindAfterBothMissedAnnouncementsAndTheirExactEnds(endsFirst: Bool) throws {
+        let (session, _) = fixture()
+        let departed = WirePresence(from: activePresence.from, kind: .unavailable)
+        session.handle(.presence(departed))
+        session.handle(.presence(activePresence))
+        session.handle(.presence(departed))
+
+        let second = ThreadKey(room: room, threadID: "second-call")
+        let ends = [end(second, at: date(2.5)), end(first, at: date(1.5))]
+        if endsFirst { ends.forEach { session.handle(.message($0)) } }
+        announce(first, in: session)
+        announce(second, in: session)
+        if !endsFirst { ends.forEach { session.handle(.message($0)) } }
+
+        session.handle(.presence(activePresence))
+        let third = ThreadKey(room: room, threadID: "third-call")
+        announce(third, in: session, started: date(3))
+
+        let root = try #require(session.threadRoot(of: third.threadID, in: roomConversation))
+        let card = try #require(session.callAnchorCard(for: root))
+        #expect(card.title == "Live video call")
+        #expect(card.headcount == 1)
+        #expect(card.action == .join)
+    }
+
+    @Test func aSiblingMujiSnapshotAfterSelfPresenceDoesNotWitnessTheStart() throws {
+        let session = SessionCoordinator(account: account, port: FakePort(), handlesCalls: true)
+        session.status.connection = .online
+        session.handle(.presence(ownPresence()))
+        session.handle(.presence(WirePresence(
+            from: room.with(resource: me.nick)!, kind: .available,
+            occupant: .init(affiliation: nil, role: nil, realJID: account.jid.with(resource: "desktop"), statusCodes: [110]),
+            groupCall: .init(isPreparing: false, media: callAudio)
+        )))
+        var announcement = archive(first).messages[0]
+        announcement.source = .live
+        announcement.timestamp = nil
+        announcement.callThread?.initiator = account.jid
+        session.handle(.message(announcement))
+
+        let root = try #require(session.threadRoot(of: first.threadID, in: roomConversation))
+        #expect(session.calls.groupPresence.hasCall(in: room))
+        #expect(session.callAnchorCard(for: root)?.isLive == false)
+        #expect(session.callAnchorCard(for: root)?.headcount == nil)
+        #expect(session.callAnchorCard(for: root)?.action == nil)
+    }
+
+    @Test func anEndForAnUnheardAnnouncementCannotResolveTheClosedPeriod() throws {
         let (session, _) = fixture()
         session.handle(.presence(WirePresence(from: activePresence.from, kind: .unavailable)))
         session.handle(.message(end(first, at: date(1.5))))
@@ -89,12 +190,13 @@ struct ThreadCallAnchorTests {
         let second = ThreadKey(room: room, threadID: "second-call")
         announce(second, in: session)
         let root = try #require(session.threadRoot(of: second.threadID, in: roomConversation))
-        #expect(session.callAnchorCard(for: root)?.action == .join)
+        #expect(session.callAnchorCard(for: root)?.action == nil)
     }
 
-    @Test func aLateEndForThePredecessorCanIdentifyTheAlreadyAnnouncedSuccessor() throws {
+    @Test func lateEndsCanClearTheBacklogButCannotBindAnOpenPeriod() throws {
         let (session, _) = fixture()
-        session.handle(.presence(WirePresence(from: activePresence.from, kind: .unavailable)))
+        let departed = WirePresence(from: activePresence.from, kind: .unavailable)
+        session.handle(.presence(departed))
         session.handle(.presence(activePresence))
         announce(first, in: session)
         let second = ThreadKey(room: room, threadID: "second-call")
@@ -104,7 +206,15 @@ struct ThreadCallAnchorTests {
 
         session.handle(.message(end(first, at: date(1.5))))
 
-        #expect(session.callAnchorCard(for: root)?.action == .join)
+        #expect(session.callAnchorCard(for: root)?.action == nil)
+        session.handle(.message(end(second, at: date(2.5))))
+        session.handle(.presence(departed))
+
+        session.handle(.presence(activePresence))
+        let third = ThreadKey(room: room, threadID: "third-call")
+        announce(third, in: session, started: date(3))
+        let freshRoot = try #require(session.threadRoot(of: third.threadID, in: roomConversation))
+        #expect(session.callAnchorCard(for: freshRoot)?.action == .join)
     }
 
     @Test func delayedAnnouncementsFromTwoUnresolvedCallsCannotBindTheCurrentRoster() async throws {
@@ -205,7 +315,7 @@ struct ThreadCallAnchorTests {
         announce(first, in: session)
         #expect(session.callAnchorCard(for: root)?.action == nil)
         announce(ThreadKey(room: room, threadID: "second-call"), in: session)
-        #expect(session.callAnchorCard(for: root)?.title == "Call ended")
+        #expect(session.callAnchorCard(for: root)?.title == "Video call")
     }
 
     @Test func aLateAnnouncementFromAnUnobservedCallCannotIdentifyTheNextCall() async throws {
@@ -397,10 +507,13 @@ struct ThreadCallAnchorTests {
         await session.loadThreadHistory(thread)
     }
 
-    private func announce(_ thread: ThreadKey, in session: SessionCoordinator, started: Date? = nil) {
+    private func announce(
+        _ thread: ThreadKey, in session: SessionCoordinator, started: Date? = nil, initiator: BareJID? = nil
+    ) {
         var live = archive(thread, started: started).messages[0]
         live.source = .live
         live.timestamp = nil
+        if let initiator { live.callThread?.initiator = initiator }
         session.handle(.message(live))
     }
 

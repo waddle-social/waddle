@@ -8,16 +8,14 @@ extension SessionCoordinator {
 
         let room = item.conversation.jid
         let isCurrent = inThread
-            ? calls.matchesGroupAnnouncementForCard(announcement)
+            ? calls.groupPresence.matchesCurrentAnnouncement(announcement)
             : (CallAnchorCard.newestAnnouncementID(in: threadHistory.callAnchors(in: room) + feed) ?? item.id) == item.id
-        let live = liveCallAnchor(in: room, anchor: anchor)
-        if inThread, live != nil, !isCurrent, announcement.callEnded == nil,
-           !calls.groupPresence.predatesCurrentAnnouncement(announcement) {
+        if inThread, !isCurrent, announcement.callEnded == nil {
             return CallAnchorCard.unverified(anchor: anchor, said: announcement.body)
         }
         return CallAnchorCard.make(
             anchor: anchor, said: announcement.body, ended: announcement.callEnded,
-            live: live, isNewest: isCurrent
+            live: isCurrent ? liveCallAnchor(in: room, anchor: anchor) : nil, isNewest: isCurrent
         )
     }
 

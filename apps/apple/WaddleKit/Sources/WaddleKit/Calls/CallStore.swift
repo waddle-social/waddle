@@ -25,10 +25,6 @@ import Observation
     /// The one call slot; terminal states remain until dismissed or replaced.
     public private(set) var state: CallState = .idle {
         didSet {
-            if case .inGroup(let previous) = oldValue,
-               state.sid != previous.sid || !state.isInGroupCall(in: previous.room) {
-                groupPresence.discardContinuity(in: previous.room, localSID: previous.sid)
-            }
             let cause = exitCause
             exitCause = nil
             if oldValue.isLive, oldValue.sid != state.sid || !state.isLive, let sid = oldValue.sid {
@@ -295,17 +291,7 @@ import Observation
 
     /// The local mixer session may outlive the stream that owns presence.
     func clearGroupPresenceForStreamLoss() {
-        let retained: (room: BareJID, sid: String)? = if case .inGroup(let call) = state {
-            (call.room, call.sid)
-        } else {
-            nil
-        }
-        groupPresence.streamLost(retaining: retained)
-    }
-
-    func matchesGroupAnnouncementForCard(_ item: TimelineItem) -> Bool {
-        let localSID = state.isInGroupCall(in: item.conversation.jid) ? state.sid : nil
-        return groupPresence.matchesCurrentAnnouncement(item, reconnectingLocalSID: localSID)
+        groupPresence.streamLost()
     }
 
     func nextGroupSid() -> String { newSid() }

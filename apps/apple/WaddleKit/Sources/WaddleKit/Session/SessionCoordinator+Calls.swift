@@ -36,8 +36,11 @@ extension SessionCoordinator {
             presence.occupant != nil || directory.isRoom(room),
             presence.groupCall?.media != nil, calls.groupPresence.hasCall(in: room)
         else { return }
-        if !wasActive, self.presence.joinedRooms.contains(room), let initiator = presence.occupant?.realJID?.bare {
-            calls.groupPresence.expectAnnouncement(in: room, from: initiator)
+        // Own re-advertisements and same-account join snapshots do not
+        // witness the first participant of a new room call.
+        if !wasActive, self.presence.joinedRooms.contains(room), let occupant = presence.occupant,
+           !occupant.isSelf, occupant.realJID?.bare != account.jid {
+            calls.groupPresence.observeActivityStart(in: room, from: occupant.realJID?.bare)
         }
         calls.prefetchGroupCallMixer(for: room)
     }

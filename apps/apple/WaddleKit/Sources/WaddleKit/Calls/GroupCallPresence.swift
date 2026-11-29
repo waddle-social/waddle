@@ -21,117 +21,80 @@ struct GroupCallPreparationKey: Hashable {
 
 /// Room-call membership follows active Muji contents, never room membership alone.
 @MainActor @Observable public final class GroupCallPresence {
-    private struct Announcement {
-        struct Start {
-            let originID: String
-            let date: Date
+    private struct Announcements {
+        private enum Binding {
+            case awaiting(BareJID)
+            case bound(String)
         }
 
-        private enum Unresolved {
-            case one(watermark: Start?, candidate: Start?)
-            // Without call IDs on presence, more delayed announcements cannot
-            // distinguish two closed periods from the live period.
-            case multiple
+        private var binding: Binding?
+        private var seenStarts: Set<String> = []
+        private var seenEnds: Set<String> = []
+        private var unmatchedStarts: [String: BareJID] = [:]
+        // Includes the open period until it has a bound announcement.
+        private var unannouncedPeriods: [BareJID?: Int] = [:]
+        private var lastBoundStart: Date?
+
+        var activeID: String? {
+            guard case .bound(let id) = binding else { return nil }
+            return id
         }
 
-        enum Activity {
-            case awaiting(initiator: BareJID, followsEndAt: Date?, candidate: Start? = nil)
-            case bound(Start)
-            case reconnecting(Start, localSID: String)
+        mutating func beginPeriod(initiator: BareJID?) {
+            if unannouncedPeriods.isEmpty, let initiator { binding = .awaiting(initiator) }
+            unannouncedPeriods[initiator, default: 0] += 1
         }
 
-        var activity: Activity?
-        private var latest: Start?
-        // Keep every identity in the latest second so a replay that is not
-        // the last start observed cannot masquerade as a tied successor.
-        private var latestIDs: Set<String> = []
-        private var endedThrough: (date: Date, anchorIDs: Set<String>)?
-        private var unresolved: Unresolved?
-
-        init() {}
-
-        var activeStart: Start? {
-            guard case .bound(let start) = activity else { return nil }
-            return start
-        }
-
-        mutating func expectActivity(from initiator: BareJID) {
-            guard activity == nil else { return }
-            let followsEndAt = endedThrough.flatMap { end -> Date? in
-                if let latest, latest.date >= end.date, !end.anchorIDs.contains(latest.originID) { return nil }
-                return end.date
-            }
-            activity = .awaiting(initiator: initiator, followsEndAt: followsEndAt)
-        }
-
-        mutating func endActivity() {
-            if case .awaiting(_, _, let candidate) = activity {
-                unresolved = unresolved == nil ? .one(watermark: latest, candidate: candidate) : .multiple
-            }
-            activity = nil
+        mutating func endPeriod() {
+            binding = nil
+            accountForClosedPeriods()
         }
 
         mutating func resetOccupancy() {
-            activity = nil
-            unresolved = nil
+            binding = nil
+            unannouncedPeriods.removeAll()
+            unmatchedStarts.removeAll()
         }
 
-        mutating func observeStart(_ start: Start, initiator: BareJID?) {
-            guard !latestIDs.contains(start.originID), latest.map({ start.date >= $0.date }) ?? true,
-                  endedThrough.map({ start.date >= $0.date && !$0.anchorIDs.contains(start.originID) }) ?? true else { return }
-            let isLater = start.date != latest?.date
-            if isLater { latestIDs.removeAll(keepingCapacity: true) }
-            latestIDs.insert(start.originID)
-            latest = start
-            switch activity {
-            case .awaiting(let expected, let followsEndAt, _) where unresolved != nil:
-                guard case .one(let watermark, let predecessor) = unresolved else { return }
-                if predecessor == nil {
-                    unresolved = .one(watermark: watermark, candidate: start)
-                } else if expected == initiator, isLater {
-                    activity = .awaiting(initiator: expected, followsEndAt: followsEndAt, candidate: start)
+        mutating func observeStart(_ id: String, initiator: BareJID, started: Date, hasParticipants: Bool) {
+            // A server timestamp can exclude an older start. A same-second
+            // or later timestamp still needs the live observation.
+            guard seenStarts.insert(id).inserted,
+                  lastBoundStart.map({ started >= $0 }) ?? true else { return }
+            if !seenEnds.contains(id) {
+                if case .awaiting(let expected) = binding, expected == initiator {
+                    binding = .bound(id)
+                    lastBoundStart = started
+                    accountForPeriod(from: initiator)
+                    return
                 }
-            // A tied start needs an end already observed at the new period's
-            // first presence. Replayed identities were rejected above.
-            case .awaiting(let expected, let followsEndAt, _)
-                where expected == initiator && (endedThrough?.date == start.date ? followsEndAt == start.date : isLater):
-                activity = .bound(start)
-            case .awaiting, .bound, .reconnecting:
-                // A conflicting or superseding start makes the observed
-                // roster ambiguous until the next activity period.
-                activity = nil
-            case nil:
-                break
+                // Competing starts leave this period ambiguous until it closes.
+                binding = nil
             }
+            if unannouncedPeriods[initiator] != nil { unmatchedStarts[id] = initiator }
+            if !hasParticipants { accountForClosedPeriods() }
         }
 
-        mutating func observeEnd(_ end: CallThreadEnded, live: Bool, hasParticipants: Bool) {
-            switch activity {
-            case .bound(let start) where start.originID == end.anchorID,
-                 .reconnecting(let start, _) where start.originID == end.anchorID:
-                activity = nil
-            case .awaiting(let initiator, let followsEndAt, let candidate) where candidate?.originID == end.anchorID:
-                activity = .awaiting(initiator: initiator, followsEndAt: followsEndAt)
-            default: break
+        mutating func observeEnd(_ id: String, hasParticipants: Bool) {
+            seenEnds.insert(id)
+            if activeID == id { binding = nil }
+            if !hasParticipants { accountForClosedPeriods() }
+        }
+
+        private mutating func accountForClosedPeriods() {
+            // An end alone says nothing about an unheard start. Account
+            // for exact pairs once, while empty, against observed starts
+            // by the same initiator. Only a later period can bind.
+            for (id, initiator) in unmatchedStarts where seenEnds.contains(id) {
+                unmatchedStarts[id] = nil
+                accountForPeriod(from: initiator)
             }
-            if let ended = end.ended {
-                if ended == endedThrough?.date {
-                    endedThrough?.anchorIDs.insert(end.anchorID)
-                } else if endedThrough.map({ ended > $0.date }) ?? true {
-                    endedThrough = (ended, [end.anchorID])
-                }
-            }
-            guard case .one(let watermark, let predecessor) = unresolved else { return }
-            let closesUnidentifiedPeriod = predecessor == nil && live && !hasParticipants
-                && end.anchorID != watermark?.originID && end.ended.map { ended in
-                    watermark.map { ended > $0.date } ?? true
-                } == true
-            guard predecessor?.originID == end.anchorID || closesUnidentifiedPeriod else { return }
-            unresolved = nil
-            if case .awaiting(_, _, let candidate?) = activity,
-               let endedThrough, candidate.date > endedThrough.date {
-                activity = .bound(candidate)
-            }
+            unmatchedStarts = unmatchedStarts.filter { unannouncedPeriods[$0.value] != nil }
+        }
+
+        private mutating func accountForPeriod(from initiator: BareJID) {
+            guard let count = unannouncedPeriods[initiator] else { return }
+            unannouncedPeriods[initiator] = count == 1 ? nil : count - 1
         }
     }
 
@@ -139,7 +102,7 @@ struct GroupCallPreparationKey: Hashable {
     public private(set) var participants: [BareJID: [GroupCallParticipant]] = [:]
     /// Active contents imply audio, even when every participant joins muted.
     public private(set) var media: [BareJID: CallMedia] = [:]
-    private var announcements: [BareJID: Announcement] = [:]
+    private var announcements: [BareJID: Announcements] = [:]
     @ObservationIgnored private var active: [BareJID: [GroupCallParticipant]] = [:]
     @ObservationIgnored private var preparing: [BareJID: Set<GroupCallParticipantKey>] = [:]
     @ObservationIgnored private var echoes: [GroupCallPreparationKey: GroupCallPreparingWaiter] = [:]
@@ -201,54 +164,29 @@ struct GroupCallPreparationKey: Hashable {
         participants[room]?.isEmpty == false
     }
 
-    /// A joined room went from empty to active. The room follows the
-    /// reflected presence with its announcement when this is a new call.
-    func expectAnnouncement(in room: BareJID, from initiator: BareJID) {
-        announcements[room, default: Announcement()].expectActivity(from: initiator)
+    /// A joined room went from empty to active with a new peer advertisement.
+    func observeActivityStart(in room: BareJID, from initiator: BareJID?) {
+        announcements[room, default: Announcements()].beginPeriod(initiator: initiator)
     }
 
-    /// Muji presence carries no call ID. Only an undelayed, room-authored
-    /// start can establish a binding. Exact ends can also come from MAM.
+    /// Muji presence carries no call ID. Only a fresh room-authored start
+    /// seen within an uninterrupted, unambiguous period can identify it.
     func observeAnnouncement(_ message: WireMessage, in conversation: ConversationID) {
         let room = conversation.jid
-        guard message.isRoomSystemMessage(in: conversation), var announcement = announcements[room] else { return }
+        guard message.isRoomSystemMessage(in: conversation) else { return }
         if let end = message.callThreadEnded {
-            announcement.observeEnd(end, live: message.isLive && message.timestamp == nil, hasParticipants: hasCall(in: room))
-            announcements[room] = announcement
-            return
-        }
-        guard message.isLive, message.timestamp == nil, let anchor = message.roomCallAnchor(in: conversation),
-              let originID = message.identity.originID, !originID.isEmpty, let started = anchor.started else { return }
-        announcement.observeStart(.init(originID: originID, date: started), initiator: anchor.initiator)
-        announcements[room] = announcement
-    }
-
-    func matchesCurrentAnnouncement(_ item: TimelineItem, reconnectingLocalSID: String? = nil) -> Bool {
-        guard item.callAnchor != nil, let originID = item.identity.originID else { return false }
-        switch announcements[item.conversation.jid]?.activity {
-        case .bound(let start):
-            return start.originID == originID
-        case .reconnecting(let start, let localSID):
-            return start.originID == originID && localSID == reconnectingLocalSID
-        default:
-            return false
+            announcements[room, default: Announcements()].observeEnd(end.anchorID, hasParticipants: hasCall(in: room))
+        } else if message.isLive, message.timestamp == nil, let anchor = message.roomCallAnchor(in: conversation),
+                  let id = message.identity.originID, !id.isEmpty, let initiator = anchor.initiator, let started = anchor.started {
+            announcements[room, default: Announcements()].observeStart(
+                id, initiator: initiator, started: started, hasParticipants: hasCall(in: room)
+            )
         }
     }
 
-    func predatesCurrentAnnouncement(_ item: TimelineItem) -> Bool {
-        guard let current = announcements[item.conversation.jid]?.activeStart,
-              let started = item.callAnchor?.started else { return false }
-        return started < current.date
-    }
-
-    func confirmContinuity(in room: BareJID, localSID: String) {
-        guard case .reconnecting(let start, let sid) = announcements[room]?.activity, sid == localSID else { return }
-        announcements[room]?.activity = .bound(start)
-    }
-
-    func discardContinuity(in room: BareJID, localSID: String) {
-        guard case .reconnecting(_, let sid) = announcements[room]?.activity, sid == localSID else { return }
-        announcements[room]?.activity = nil
+    func matchesCurrentAnnouncement(_ item: TimelineItem) -> Bool {
+        guard item.callAnchor != nil, let id = item.identity.originID else { return false }
+        return announcements[item.conversation.jid]?.activeID == id
     }
 
     /// A local leave drops its exact resource and an identity-less aggregate entry.
@@ -320,22 +258,11 @@ struct GroupCallPreparationKey: Hashable {
         announcements.removeAll()
     }
 
-    /// A verified local mixer session can bridge a stream gap. Only its
-    /// own active echo promotes the binding back to the room's lifetime.
-    func streamLost(retaining localCall: (room: BareJID, sid: String)?) {
+    /// The local mixer may stay connected. A new stream cannot attest to
+    /// what happened to the room's advertisements during the gap.
+    func streamLost() {
         resetMembership()
-        for room in announcements.keys {
-            let activity = announcements[room]?.activity
-            announcements[room]?.resetOccupancy()
-            guard let localCall, localCall.room == room else { continue }
-            switch activity {
-            case .bound(let start):
-                announcements[room]?.activity = .reconnecting(start, localSID: localCall.sid)
-            case .reconnecting(_, let sid) where sid == localCall.sid:
-                announcements[room]?.activity = activity
-            default: break
-            }
-        }
+        for room in announcements.keys { announcements[room]?.resetOccupancy() }
     }
 
     private func resetMembership() {
@@ -370,7 +297,7 @@ struct GroupCallPreparationKey: Hashable {
         guard let entries = active[room], !entries.isEmpty else {
             active[room] = nil
             if participants.removeValue(forKey: room) != nil {
-                announcements[room]?.endActivity()
+                announcements[room]?.endPeriod()
             }
             if media[room] != nil { media[room] = nil }
             return
