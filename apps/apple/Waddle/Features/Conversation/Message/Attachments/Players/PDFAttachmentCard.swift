@@ -12,8 +12,10 @@ struct PDFAttachmentView: View {
 
     var body: some View {
         let phase = preview.map { PDFAttachmentCard.Phase.loaded(Image(decorative: $0.thumbnail, scale: 1), size: $0.size) }
-        PDFAttachmentCard(file: file, phase: phase ?? failure ?? .loading, open: open)
-            .task { await load() }
+        MessageMediaLoadGate { canLoad in
+            PDFAttachmentCard(file: file, phase: phase ?? failure ?? .loading, open: open)
+                .task { if canLoad { await load() } }
+        }
             .quickLookPreview(previewURL)
             .onDisappear { preview = nil }
     }

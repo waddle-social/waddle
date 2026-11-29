@@ -1,21 +1,6 @@
 import Foundation
 import WaddleKit
 
-/// What the Inbox depends on: room and thread unread counts
-/// and whether the session can fetch. A change re-runs its refresh.
-struct InboxRefreshKey: Hashable {
-    let rooms: [ConversationID: Int]
-    let threads: [ThreadKey: Int]
-    let isOnline: Bool
-
-    @MainActor
-    init(session: SessionCoordinator) {
-        rooms = session.unread.counts.filter { $0.key.isRoom }
-        threads = session.unread.threadCounts
-        isOnline = session.connection == .online
-    }
-}
-
 /// VoiceOver copy for Inbox rows.
 enum InboxCopy {
     static func groupLabel(_ group: UnreadOverviewGroup) -> String {
@@ -36,12 +21,5 @@ enum InboxCopy {
     static func threadLabel(_ thread: UnreadOverviewThread) -> String {
         let replies = thread.unread == 1 ? "1 unread reply" : "\(thread.unread) unread replies"
         return "Thread \(thread.title), \(replies)"
-    }
-
-    static func messageLabel(_ item: TimelineItem, isThreadReply: Bool) -> String {
-        let content = RowPreview.content(of: item) ?? ""
-        let time = ListTimestamp.string(for: item.sentAt)
-        let prefix = isThreadReply ? "Reply from" : "From"
-        return "\(prefix) \(item.authorName), \(time): \(content)"
     }
 }
