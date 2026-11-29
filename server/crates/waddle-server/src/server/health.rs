@@ -31,9 +31,9 @@ pub(crate) fn configure_cors(tenant_resolver: Arc<TenantHostResolver>) -> CorsLa
     use tower_http::cors::AllowOrigin;
 
     let allow_origin = AllowOrigin::predicate(move |origin: &HeaderValue, parts| {
-        origin.to_str().is_ok_and(|raw| {
-            tenant_resolver.allows_request_origin(&parts.headers, &parts.uri, raw)
-        })
+        origin
+            .to_str()
+            .is_ok_and(|raw| tenant_resolver.allows_request_origin(&parts.headers, &parts.uri, raw))
     });
     CorsLayer::new()
         .allow_origin(allow_origin)

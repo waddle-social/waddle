@@ -50,8 +50,7 @@ use crate::server::extension_host_adapter;
 use crate::server::extension_host_tools::DeferredExtensionHostTools;
 use crate::server::extension_inference_host::DeferredExtensionInferenceHost;
 use crate::server::health::{
-    configure_cors, detailed_health_handler, health_handler, metrics_handler,
-    readiness_handler,
+    configure_cors, detailed_health_handler, health_handler, metrics_handler, readiness_handler,
 };
 use crate::server::liveness::spawn_runtime_progress_heartbeat;
 use crate::server::profile_publish_route::TestSeamAuth;
