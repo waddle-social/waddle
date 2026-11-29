@@ -991,6 +991,8 @@ final class AppState {
 final class ActiveSession {
     let auth: AuthSession
     let account: Account
+    /// Where this account searches GIFs: its tenant's web app, else its server.
+    let gifProxyOrigin: URL
     let coordinator: SessionCoordinator
     let navigation = NavigationModel()
     /// The media of this session's call; the call dock reads and drives it.
@@ -1038,6 +1040,7 @@ final class ActiveSession {
         let callMedia = LiveKitCallMediaController()
         self.auth = auth
         self.account = account
+        self.gifProxyOrigin = GifSearchRequest.proxyOrigin(advertised: auth.gifProxyOrigin, server: account.origin)
         self.callMedia = callMedia
         self.coordinator = SessionCoordinator(
             account: identity, port: FFIXmppPort(config: config, linkPreviewMediaOrigin: auth.linkPreviewMediaOrigin),

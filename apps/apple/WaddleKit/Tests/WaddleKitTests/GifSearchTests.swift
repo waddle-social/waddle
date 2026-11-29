@@ -65,10 +65,33 @@ struct GifSearchTests {
     }
 
     @Test func requestURL() {
-        #expect(GifSearchRequest.url(query: "").absoluteString == "https://waddle.chat/api/giphy?limit=24")
-        #expect(GifSearchRequest.url(query: "  happy cat ").absoluteString == "https://waddle.chat/api/giphy?limit=24&q=happy%20cat")
-        #expect(GifSearchRequest.url(query: "c++ & a=b #1").absoluteString
-            == "https://waddle.chat/api/giphy?limit=24&q=c%2B%2B%20%26%20a%3Db%20%231")
+        let base = URL(string: "https://rawkode.chat")!
+        #expect(GifSearchRequest.url(base: base, query: "").absoluteString == "https://rawkode.chat/api/giphy?limit=24")
+        #expect(GifSearchRequest.url(base: base, query: "  happy cat ").absoluteString
+            == "https://rawkode.chat/api/giphy?limit=24&q=happy%20cat")
+        #expect(GifSearchRequest.url(base: base, query: "c++ & a=b #1").absoluteString
+            == "https://rawkode.chat/api/giphy?limit=24&q=c%2B%2B%20%26%20a%3Db%20%231")
+    }
+
+    @Test func advertisedProxyOriginIsUsed() {
+        let server = URL(string: "https://waddle.rawkode.chat")!
+        #expect(GifSearchRequest.proxyOrigin(advertised: "https://rawkode.chat", server: server).absoluteString
+            == "https://rawkode.chat")
+        #expect(GifSearchRequest.proxyOrigin(advertised: " https://rawkode.chat/ignored?x=1 ", server: server).absoluteString
+            == "https://rawkode.chat")
+        #expect(GifSearchRequest.proxyOrigin(advertised: "http://localhost:4321", server: server).absoluteString
+            == "http://localhost:4321")
+    }
+
+    @Test func absentOrInvalidProxyOriginFallsBackToServer() {
+        let server = URL(string: "https://waddle.rawkode.chat")!
+        let invalid: [String?] = [
+            nil, "", "   ", "rawkode.chat", "http://rawkode.chat", "ftp://rawkode.chat",
+            "https://user:pass@rawkode.chat", "https://",
+        ]
+        for advertised in invalid {
+            #expect(GifSearchRequest.proxyOrigin(advertised: advertised, server: server) == server)
+        }
     }
 
     @Test func requestClampsLimitAndCapsQuery() {
