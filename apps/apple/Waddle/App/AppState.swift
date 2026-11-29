@@ -52,14 +52,14 @@ final class AppState {
     private(set) var isLoadingProviders = false
     var errorMessage: String?
     var pushRegistrationStatus: PushRegistrationStatus = .waiting
-    private(set) var notificationPermissionGranted: Bool?
+    private(set) var notificationPermission: NotificationControl.Permission = .undetermined
     private(set) var session: ActiveSession?
     @ObservationIgnored var finishPendingPushRegistration: (@MainActor (SessionCoordinator) async -> Void)?
 
     @ObservationIgnored var restartPushRegistration: (@MainActor () -> Void)?
     @ObservationIgnored var setVoIPPushEnabled: (@MainActor (Bool) -> Void)?
 
-    let notifications = NotificationController()
+    let notifications: NotificationController
     @ObservationIgnored private let userInput = UserInputMonitor()
     @ObservationIgnored private let pdfAttachments = PDFAttachmentStore.shared
     @ObservationIgnored private lazy var ringer = CallRinger(notifications: notifications)
@@ -70,7 +70,7 @@ final class AppState {
     @ObservationIgnored private var finishedCallPushes: [CallPush] = []
     @ObservationIgnored private var pendingCallDeclines: [String: CallPush] = [:]
     #endif
-    let preferences = Preferences()
+    let preferences: Preferences
 
     @ObservationIgnored private var pollTask: Task<Void, Never>?
     @ObservationIgnored private var isBootstrapping = false
@@ -83,6 +83,9 @@ final class AppState {
     @ObservationIgnored private var providersServer: URL?
 
     init() {
+        let preferences = Preferences()
+        self.preferences = preferences
+        notifications = NotificationController(preferences: preferences)
         let accounts = ServerSettings.accounts
         let server = accounts.active?.origin ?? ServerSettings.current
         self.accounts = accounts
@@ -96,16 +99,16 @@ final class AppState {
             Task { await coordinator.refreshOwnPresence() }
         }
         userInput.start()
-        notifications.onAuthorizationResult = { [weak self] isGranted in
-            self?.notificationPermissionGranted = isGranted
+        notifications.onAuthorizationResult = { [weak self] permission in
+            self?.notificationPermission = permission
         }
-        notifications.hasLiveSession = { [weak self] account in
-            guard let coordinator = self?.session?.coordinator else { return false }
-            return coordinator.account.jid == account && coordinator.connection == .online
+        notifications.isDoNotDisturb = { [weak self] target in
+            guard let self else { return false }
+            let active = if let target { notificationSession(for: target) } else { session }
+            return active?.coordinator.status.availability == .doNotDisturb
         }
-        notifications.hasLivePushSession = { [weak self] owner in
-            guard let active = self?.session else { return false }
-            return owner == active.pushOwner && active.coordinator.connection == .online
+        notifications.hasLiveSession = { [weak self] target in
+            self?.notificationSession(for: target)?.coordinator.connection == .online
         }
         notifications.onPushAction = { [weak self] owner, action in
             await self?.perform(action, for: .origin(owner.server, owner.account))
@@ -125,6 +128,16 @@ final class AppState {
         notifications.onDeclineCall = { [weak self] account, sid in
             await self?.perform(.declineCall(sid: sid), for: account)
         }
+    }
+
+    private func notificationSession(for target: AccountTarget) -> ActiveSession? {
+        guard let active = session else { return nil }
+        let key: AccountKey? = switch target {
+        case let .key(key): key
+        case let .origin(origin, jid): AccountKey(origin: origin, jid: jid)
+        case .jid: accounts.resolve(target)?.key
+        }
+        return key == active.account.key ? active : nil
     }
 
     /// A notification action. One that arrives before its account's session
@@ -606,6 +619,24 @@ final class AppState {
         Task { await coordinator.setAppActive(isActive) }
     }
 
+    func performNotificationAction(_ action: NotificationControl.Action) {
+        switch action {
+        case .requestPermission:
+            let request = NotificationPermissionRequest(
+                notificationsEnabled: preferences.notificationsEnabled,
+                preferenceRevision: preferences.notificationPreferenceRevision
+            )
+            Task {
+                let permission = await notifications.requestAuthorization()
+                if request.shouldEnable(after: permission, currentRevision: preferences.notificationPreferenceRevision) {
+                    preferences.notificationsEnabled = true
+                }
+            }
+        case .setEnabled(let enabled):
+            preferences.notificationsEnabled = enabled
+        }
+    }
+
     // MARK: - Accounts
 
     /// Whether the live session can be put aside for another account. A
@@ -838,7 +869,11 @@ final class AppState {
         followCalls(of: active)
         followConnection(of: active)
         active.coordinator.start()
-        notifications.requestAuthorizationIfNeeded()
+        if preferences.notificationsEnabled {
+            Task { await notifications.requestAuthorization() }
+        } else {
+            notifications.refreshAuthorizationStatus()
+        }
         // Only this account's queued actions run; another account's wait
         // for its own session, never replayed as this one.
         let accounts = accounts

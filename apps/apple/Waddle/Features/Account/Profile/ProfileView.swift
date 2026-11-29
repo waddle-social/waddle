@@ -21,6 +21,7 @@ struct ProfileView: View {
             Section {
                 ProfileHeader()
                 ProfileIdentitySourceNote()
+                ProfileNotificationButton()
             }
             ProfileAboutSection()
             ProfileStatusSection()
