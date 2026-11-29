@@ -32,7 +32,7 @@ public struct TimelineItem: Hashable, Sendable, Identifiable {
     public let id: String
     /// Stable local row key for rendering, scrolling and highlighting.
     /// Distinct messages may carry identical sender-chosen wire ids.
-    public let presentationID: String
+    public private(set) var presentationID: String
     public let conversation: ConversationID
     public let isMine: Bool
     /// The parsed stanza backing the row.
@@ -85,6 +85,17 @@ public struct TimelineItem: Hashable, Sendable, Identifiable {
         self.safetyScores = safetyScores
         self.isLocalEcho = isLocalEcho
         self.receivedAt = receivedAt
+    }
+
+    public var safetyScoreMarkers: [SafetyScoreRow] {
+        guard tombstone == nil else { return [] }
+        return safetyScores?.markerRows ?? []
+    }
+
+    func presented(as id: String) -> Self {
+        var row = self
+        row.presentationID = id
+        return row
     }
 
     /// Display time: the wire timestamp, else first sight.

@@ -27,17 +27,8 @@ struct DecryptedImageAttachment: View {
     private var sized: some View {
         if isSticker {
             picture(fill: false).frame(width: 120, height: 120)
-        } else if let size = MessageContent.mediaSize(
-            width: file.width,
-            height: file.height,
-            maxWidth: Double(Theme.Size.mediaMaxWidth),
-            maxHeight: Double(MessageImageAttachment.maxHeight)
-        ) {
-            picture(fill: true)
-                .frame(width: CGFloat(size.width), height: CGFloat(size.height))
         } else {
-            picture(fill: false)
-                .frame(maxWidth: Theme.Size.mediaMaxWidth, maxHeight: MessageImageAttachment.maxHeight, alignment: .leading)
+            SizedMessageImage(file: file, picture: picture)
         }
     }
 

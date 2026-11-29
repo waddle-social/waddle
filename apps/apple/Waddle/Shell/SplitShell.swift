@@ -11,6 +11,8 @@ struct SplitShell: View {
     @CallPlatform private var callPlatform
     @State private var columnVisibility = NavigationSplitViewVisibility.all
 
+    var homeClock: Date?
+
     /// A full-screen call has the window to itself: no sidebar, toolbar or inspector.
     private var isCallFullScreen: Bool {
         callStage.surface(of: session.calls.state, open: navigation.selection, platform: callPlatform, in: layout) == .fullscreen
@@ -58,6 +60,7 @@ struct SplitShell: View {
             inspectorContent
                 .inspectorColumnWidth(min: 300, ideal: 360, max: 480)
         }
+        .modifier(InspectorEscapeShortcut(inspectorIsVisible: inspectorBinding.wrappedValue))
         .sheet(isPresented: $navigation.isQuickSwitcherPresented) {
             QuickSwitcher()
                 .carryingCallDock()
@@ -72,11 +75,7 @@ struct SplitShell: View {
         } else {
             switch navigation.splitSection {
             case .home:
-                EmptyStateView(
-                    title: "Pick a conversation",
-                    message: "Choose a room or a direct message to start reading.",
-                    symbol: "bubble.left.and.bubble.right"
-                )
+                HomeDashboardView(clock: homeClock)
             case .inbox:
                 InboxView(style: .sidebar)
             case .feed:
@@ -95,8 +94,9 @@ struct SplitShell: View {
 
     @ViewBuilder
     private var inspectorContent: some View {
+        @Bindable var navigation = navigation
         if let conversation = navigation.selection, let route = navigation.inspector {
-            NavigationStack {
+            NavigationStack(path: $navigation.inspectorDetailsPath) {
                 switch route {
                 case .details:
                     ConversationDetailsView(conversation: conversation)

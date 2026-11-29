@@ -2,6 +2,20 @@ typealias ComposerLineIndex = Int
 
 /// A scalar-indexed view of the draft shared by formatting and Return.
 struct ComposerDraftLines {
+    enum FenceClosing {
+        /// Draft commands accept a three-backtick closer even after a longer opener.
+        case draft
+        /// Web-authored Markdown uses a closer at least as long as the opener.
+        case markdown
+
+        func lengths(opening: Int) -> ClosedRange<Int> {
+            switch self {
+            case .draft: 3...3
+            case .markdown: opening...Int.max
+            }
+        }
+    }
+
     struct Line {
         let content: ComposerScalarRange
         let ending: ComposerScalarRange
@@ -23,19 +37,21 @@ struct ComposerDraftLines {
     let lines: [Line]
     let codeBlocks: [CodeBlock]
 
-    init(_ scalars: Scalars) {
+    init(_ scalars: Scalars, fenceClosing: FenceClosing = .draft) {
         self.scalars = scalars
         lines = Self.split(scalars)
         var blocks: [CodeBlock] = []
-        var opening: ComposerLineIndex?
+        var opening: (index: ComposerLineIndex, length: Int)?
         for (index, line) in lines.enumerated() {
-            if let start = opening {
-                if closesMarkdownFence(scalars[line.content]) {
-                    blocks.append(CodeBlock(opening: start, closing: index))
+            let text = scalars[line.content]
+            if let open = opening {
+                if closesMarkdownFence(text, lengths: fenceClosing.lengths(opening: open.length)) {
+                    blocks.append(CodeBlock(opening: open.index, closing: index))
                     opening = nil
                 }
-            } else if opensMarkdownFence(scalars[line.content]) {
-                opening = index
+            } else {
+                let length = fenceLength(text)
+                if length >= 3 { opening = (index, length) }
             }
         }
         codeBlocks = blocks
@@ -99,15 +115,14 @@ struct ComposerDraftLines {
     }
 }
 
-private let fence: Scalars = Array("```".unicodeScalars)
-
-private func opensMarkdownFence(_ line: ArraySlice<Unicode.Scalar>) -> Bool {
-    line.starts(with: fence)
+private func fenceLength(_ line: ArraySlice<Unicode.Scalar>) -> Int {
+    line.prefix(while: { $0 == "`" }).count
 }
 
-private func closesMarkdownFence(_ line: ArraySlice<Unicode.Scalar>) -> Bool {
+private func closesMarkdownFence(_ line: ArraySlice<Unicode.Scalar>, lengths: ClosedRange<Int>) -> Bool {
     let trimmed = line.drop(while: isKotlinWhitespace)
-    return opensMarkdownFence(trimmed) && trimmed.dropFirst(fence.count).allSatisfy(isKotlinWhitespace)
+    let length = fenceLength(trimmed)
+    return lengths.contains(length) && trimmed.dropFirst(length).allSatisfy(isKotlinWhitespace)
 }
 
 /// Kotlin `CharSequence.trim()`: `Character.isWhitespace || isSpaceChar`.

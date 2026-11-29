@@ -213,10 +213,9 @@ struct SubThreadTests {
             message("r1", id: "r1", at: 2, thread: "root"),
             message("s1", from: "dave", id: "s1", at: 4, thread: "r1", parent: "root"),
         ], first: "r1", isComplete: true)
-        let replies = UnreadOverview.threadMessages(
+        let replies = UnreadOverview.messages(
             from: page,
-            thread: ThreadKey(room: room, threadID: "r1"),
-            unread: 5,
+            for: .init(room: room, threadID: "r1", unread: 5, lastStanzaID: "s1", readRevision: 0, readCursor: nil),
             account: me
         )
         #expect(replies.map(\.body) == ["s1"])

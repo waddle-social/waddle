@@ -31,6 +31,21 @@
       "waddle.social"
     ]
   },
+  "rooms": [
+    {
+      "id": "chat",
+      "name": "Chat",
+      "description": "General member chat",
+      "kind": "text",
+      "default": true
+    },
+    {
+      "id": "announcements",
+      "name": "Announcements",
+      "description": "Owner-posted announcements",
+      "kind": "announcement"
+    }
+  ],
   "quotas": {
     "maxConcurrentConnections": 2000,
     "maxRooms": 1000,

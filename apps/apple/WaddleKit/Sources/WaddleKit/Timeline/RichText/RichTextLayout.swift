@@ -181,8 +181,14 @@ public enum RichTextLayout {
     ) -> [RichBlock] {
         let trimmed = trimmedNewlines(scalars, range)
         guard !trimmed.isEmpty else { return [] }
-        let segments = styledSegments(Array(scalars[trimmed]), styles: localStyles(inline, in: trimmed), detectLinks: detectLinks)
-        return segments.isEmpty ? [] : [.paragraph(segments)]
+        let inlineCode = inline.filter { $0.style == .code }.map(\.range)
+        let labelledMentions = inline.filter { $0.style.mentionLabel != nil }.map(\.range)
+        var styles = RichTextSegmenter.StyleCursor(inline)
+        return RichTextLists.blocks(scalars, in: trimmed, inlineCode: inlineCode, labelledMentions: labelledMentions) { ranges in
+            let coverage = ranges[0].lowerBound..<ranges[ranges.count - 1].upperBound
+            let text = RichTextSegmenter.join(scalars, ranges: ranges, styles: styles.intersecting(coverage))
+            return styledSegments(text.scalars, styles: text.styles, detectLinks: detectLinks)
+        }
     }
 
     /// Adds detected links outside code and existing links, then segments.

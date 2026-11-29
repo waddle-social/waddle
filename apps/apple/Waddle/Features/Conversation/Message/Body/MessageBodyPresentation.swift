@@ -37,15 +37,20 @@ final class MessageBodyPresentationMemo {
     private var inputs: Inputs?
     private var presentation: MessageBodyPresentation?
 
-    func presentation(
-        item: TimelineItem, account: AccountIdentity, channels: [Channel], actor: String,
-        mentionNames: [BareJID: String] = [:]
-    ) -> MessageBodyPresentation? {
-        let inputs = Inputs(item: item, account: account, channels: channels, actor: actor, mentionNames: mentionNames)
+    @MainActor
+    func presentation(for item: TimelineItem, authorName: String, in session: SessionCoordinator) -> MessageBodyPresentation? {
+        var mentionNames: [BareJID: String] = [:]
+        for jid in RichTextLayout.mentionedAccounts(in: item) {
+            mentionNames[jid] = session.names.displayName(of: jid)
+        }
+        let inputs = Inputs(
+            item: item, account: session.account, channels: session.directory.channels,
+            actor: authorName, mentionNames: mentionNames
+        )
         if inputs != self.inputs {
             self.inputs = inputs
             presentation = MessageBodyPresentation(
-                item: item, account: account, channels: channels, actor: actor, mentionNames: mentionNames
+                item: item, account: inputs.account, channels: inputs.channels, actor: authorName, mentionNames: mentionNames
             )
         }
         return presentation

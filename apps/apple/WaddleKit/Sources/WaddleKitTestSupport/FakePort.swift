@@ -116,7 +116,9 @@ final class FakePort: XmppPort {
     /// Every `<mark-read/>` with its thread, in order.
     var inboxReadRequests: [(partner: BareJID, threadID: String?)] = []
     var failingInboxReads = 0
+    let inboxReadResponses = HeldCalls()
     var failsInboxFetch = false
+    let inboxFetches = HeldCalls()
     var roomSettingsUpdates: [(room: BareJID, patch: RoomSettingsPatch)] = []
     var roomSettingsUpdateResult: Result<Void, PortError> = .success(())
     var roomDestructions: [(room: BareJID, reason: String?)] = []
@@ -318,12 +320,14 @@ final class FakePort: XmppPort {
     func fetchDisplayedCursors() async throws -> [DisplayedCursor] { cursors }
     func subscribeDisplayedCursors() async -> Bool { true }
     func fetchInbox() async throws -> [InboxEntry] {
-        if failsInboxFetch { throw PortError.failed }
-        return inbox
+        let result: Result<[InboxEntry], PortError> = failsInboxFetch ? .failure(.failed) : .success(inbox)
+        await inboxFetches.wait()
+        return try result.get()
     }
 
     func markInboxRead(partner: BareJID, threadID: String?) async throws {
         inboxReadRequests.append((partner, threadID))
+        await inboxReadResponses.wait()
         if failingInboxReads > 0 {
             failingInboxReads -= 1
             throw PortError.rejected
@@ -420,11 +424,6 @@ final class FakePort: XmppPort {
         membershipWrites.append(.init(room: room, membership: membership, name: name))
     }
     func listMembers(of room: BareJID) async throws -> [RoomMember] { roomMembers[room] ?? [] }
-    func listRoomBots(in room: BareJID) async throws -> [RoomBot] {
-        roomBotRequests.append(room)
-        if failsRoomBots { throw PortError.failed }
-        return roomBots[room] ?? []
-    }
     func setAffiliation(_ affiliation: RoomAffiliation, of user: BareJID, in room: BareJID, reason: String?) async throws {}
     func kick(nick: String, from room: BareJID, reason: String?) async throws {}
     func fetchContacts() async throws -> [Contact] { try contacts.get() }

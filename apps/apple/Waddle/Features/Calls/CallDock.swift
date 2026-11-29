@@ -83,7 +83,7 @@ struct CallDock: View {
                 stage: group,
                 roomName: session.directory.title(for: .room(group.room)),
                 roomSymbol: session.directory.channel(for: group.room).map(ChannelSymbol.name(for:)) ?? "number",
-                rows: session.callRoster(of: group, media: media, speaking: speaking.shown),
+                rows: session.callRoster(of: group, media: media?.callRoster, speaking: speaking.shown),
                 elapsed: elapsed,
                 isMicrophoneOn: media?.isMicrophoneOn ?? false,
                 isCameraOn: media?.isCameraOn ?? false,

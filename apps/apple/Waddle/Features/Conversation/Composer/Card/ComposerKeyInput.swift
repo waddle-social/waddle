@@ -4,6 +4,9 @@ import WaddleKit
 @MainActor
 struct ComposerKeyInput {
     let suggestion: (ComposerHardwareKey) -> Bool
+    #if os(macOS)
+    var navigateTimeline: (MessageFocus.Direction) -> Bool = { _ in false }
+    #endif
     let returnKey: (String, ComposerScalarRange?, Bool, ComposerReturnKey.Keyboard) -> Bool
     let format: (ComposerFormat) -> Void
     let submit: () -> Void
@@ -28,4 +31,10 @@ struct ComposerKeyInput {
             return true
         }
     }
+
+    #if os(macOS)
+    func arrow(_ direction: MessageFocus.Direction, text: String) -> Bool {
+        suggestion(direction == .up ? .up : .down) || (text.isEmpty && navigateTimeline(direction))
+    }
+    #endif
 }

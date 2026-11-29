@@ -1,5 +1,6 @@
 import CryptoKit
 import SwiftUI
+import WaddleKit
 
 /// The app's design vocabulary: Polar Huddle tokens (`WaddleTokens`,
 /// generated from `design/src/preset.ts`) under the names views use, plus
@@ -112,7 +113,7 @@ enum Theme {
     /// header.
     static let groupingWindow: TimeInterval = 5 * 60
 
-    static let quickReactions = ["👍", "❤️", "😂", "🎉", "👀", "🙏"]
+    static let quickReactions = EmojiCatalog.common
 }
 
 extension Color {
