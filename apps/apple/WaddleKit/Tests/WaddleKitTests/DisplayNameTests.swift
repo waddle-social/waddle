@@ -145,6 +145,7 @@ struct DisplayNameTests {
         #expect(coordinator.mentionsMe(rows["@Alice Liddell look"]!))
         #expect(!coordinator.mentionsMe(rows["@alice look"]!), "our nick in the room is the room's address, not us")
         #expect(!coordinator.mentionsMe(rows["@alice plain"]!))
+        #expect(coordinator.unread.mentionCount(for: roomConversation) == 1)
     }
 
     @Test func plainNickTextIsNoMentionAndAReferenceReadsAsTheDisplayName() {

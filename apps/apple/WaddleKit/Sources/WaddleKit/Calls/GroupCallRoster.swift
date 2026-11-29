@@ -37,6 +37,14 @@ public struct GroupCallRosterRow: Hashable, Sendable, Identifiable {
 /// Who the in-call surface lists, as Android's `mucRosterOf` and
 /// `rosterWithVoices` decide it.
 public enum GroupCallRoster {
+    /// The advertised roster for surfaces that only have room presence.
+    public static func presenceRows(
+        _ participants: [GroupCallParticipant], own: BareJID,
+        displayName: (BareJID) -> String? = { _ in nil }
+    ) -> [GroupCallRosterRow] {
+        rows(presence: participants, live: [], speaking: [], own: own, displayName: displayName)
+    }
+
     /// While we are in the call the SFU is the truth for who is there;
     /// otherwise the room's Muji presence is.
     ///

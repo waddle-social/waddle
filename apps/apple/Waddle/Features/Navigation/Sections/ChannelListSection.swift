@@ -1,23 +1,20 @@
 import SwiftUI
 import WaddleKit
 
-/// The "Rooms" section: loading, empty and populated states.
+/// The "Rooms" section on iPhone Home: loading, empty and populated states.
 struct ChannelListSection: View {
     @Environment(SessionCoordinator.self) private var session
     @Environment(NavigationModel.self) private var navigation
     let channels: [Channel]
-    let style: ConversationLinkStyle
     let isSearching: Bool
 
     var body: some View {
-        NavigationSectionHeader(title: "Rooms", addLabel: "New room") {
-            navigation.sheet = .newChannel
-        }
+        NavigationSectionHeader(title: "Rooms", addLabel: "New room", action: createRoom)
         if channels.isEmpty && !isSearching {
             emptyContent
         }
         ForEach(channels) { channel in
-            ChannelNavigationRow(channel: channel, style: style)
+            ChannelNavigationRow(channel: channel, style: .phone)
         }
         if !session.directory.leftRooms.isEmpty && !isSearching {
             NavigationEmptyAction(title: "Rooms you left", symbol: "arrow.uturn.backward") {
@@ -31,34 +28,34 @@ struct ChannelListSection: View {
         if !session.directory.hasLoadedTopology {
             NavigationLoadingRow(title: "Loading rooms…")
         } else {
-            switch style {
-            case .sidebar:
-                NavigationEmptyAction(title: "New room", symbol: "plus") {
-                    navigation.sheet = .newChannel
-                }
-            case .phone:
-                NoRoomsView {
-                    navigation.sheet = .newChannel
-                }
+            NoRoomsView(onCreate: createRoom)
                 .navigationListRow()
-            }
         }
+    }
+
+    private var createRoom: (() -> Void)? {
+        guard session.canCreateRooms else { return nil }
+        return { navigation.sheet = .newChannel }
     }
 }
 
 /// Empty state for a community without rooms.
 struct NoRoomsView: View {
-    let onCreate: () -> Void
+    let onCreate: (() -> Void)?
 
     var body: some View {
         VStack(spacing: Theme.Spacing.m) {
             EmptyStateView(
                 title: "No rooms yet",
-                message: "Rooms keep conversations together by topic. Start the first one.",
+                message: onCreate == nil
+                    ? "They show up here once a server owner creates one."
+                    : "Rooms keep conversations together by topic. Start the first one.",
                 symbol: "number"
             )
-            Button("New room", action: onCreate)
-                .buttonStyle(.huddle(.primary))
+            if let onCreate {
+                Button("New room", action: onCreate)
+                    .buttonStyle(.huddle(.primary))
+            }
         }
         .frame(maxWidth: .infinity)
         .padding(.vertical, Theme.Spacing.l)

@@ -9,8 +9,10 @@ import Observation
 @Observable
 public final class UnreadStore {
     public private(set) var counts: [ConversationID: Int] = [:]
+    private var mentionCounts: [ConversationID: Int] = [:]
+    private var roomActivity: Set<ConversationID> = []
     /// Conversations with an unread mention of the account.
-    public private(set) var mentions: Set<ConversationID> = []
+    public var mentions: Set<ConversationID> { Set(mentionCounts.keys) }
     public private(set) var activeConversation: ConversationID?
     /// Room-thread badges from the server inbox's thread rows. Kept apart
     /// from `counts`: the server counts a thread reply in both the room row
@@ -38,6 +40,14 @@ public final class UnreadStore {
         counts[conversation] ?? 0
     }
 
+    public func mentionCount(for conversation: ConversationID) -> Int {
+        mentionCounts[conversation] ?? 0
+    }
+
+    public func hasRoomActivity(in conversation: ConversationID) -> Bool {
+        roomActivity.contains(conversation)
+    }
+
     public var totalDirect: Int {
         counts.filter { $0.key.kind == .direct }.values.reduce(0, +)
     }
@@ -61,28 +71,33 @@ public final class UnreadStore {
         }
     }
 
-    public func liveMessage(in conversation: ConversationID, isMine: Bool, mentionsMe: Bool) {
-        guard !isMine, conversation != activeConversation, !isSilenced(conversation) else { return }
+    /// `countUnread` is false for a message the inbox already accounted
+    /// for: it marks room activity, and adds neither an unread nor a mention.
+    public func liveMessage(in conversation: ConversationID, isMine: Bool, mentionsMe: Bool, countUnread: Bool = true) {
+        guard conversation != activeConversation, !isSilenced(conversation) else { return }
+        if conversation.isRoom {
+            roomActivity.insert(conversation)
+        }
+        guard !isMine, countUnread else { return }
         counts[conversation, default: 0] += 1
         if mentionsMe {
-            mentions.insert(conversation)
+            mentionCounts[conversation, default: 0] += 1
         }
     }
 
     public func clear(_ conversation: ConversationID) {
         counts[conversation] = nil
-        mentions.remove(conversation)
+        mentionCounts[conversation] = nil
+        roomActivity.remove(conversation)
     }
 
     /// Absolute set from an authoritative source (inbox, read sync), unless
-    /// the conversation is on screen.
+    /// the conversation is on screen. Room activity clears when we read
+    /// or leave the room, separately from the server's unread total.
     public func set(_ count: Int, for conversation: ConversationID) {
         guard conversation != activeConversation, !isSilenced(conversation) else { return }
-        if count <= 0 {
-            clear(conversation)
-        } else {
-            counts[conversation] = count
-        }
+        counts[conversation] = count > 0 ? count : nil
+        if count <= 0 { mentionCounts[conversation] = nil }
     }
 
     public func threadCount(for thread: ThreadKey) -> Int {
@@ -120,7 +135,8 @@ public final class UnreadStore {
 
     public func clearAll() {
         counts.removeAll()
-        mentions.removeAll()
+        mentionCounts.removeAll()
+        roomActivity.removeAll()
         threadCounts.removeAll()
     }
 }

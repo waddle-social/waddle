@@ -4,8 +4,7 @@
         let room: BareJID
         let waiter: GroupCallWaiter<CallJoin>
     }
-    /// Each room's mixer, as its own deployment named it this session.
-    var mixers: [BareJID: BareJID] = [:]
+    var mixerLookups: [BareJID: Task<BareJID?, Error>] = [:]
     let echoTimeout: Duration
     let peersTimeout: Duration
     let acceptTimeout: Duration
@@ -30,7 +29,8 @@
         accepts.removeAll()
         abandonedAccepts.removeAll()
         abandonedOrder.removeAll()
-        mixers.removeAll()
+        for lookup in mixerLookups.values { lookup.cancel() }
+        mixerLookups.removeAll()
         for accept in pending { accept.waiter.cancel() }
         // Keep the tail: an already-written presence can still be in flight.
     }

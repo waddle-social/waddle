@@ -16,6 +16,8 @@ import Observation
     /// `isSelfMuteAdvertised` while a send is on its way or has failed.
     public private(set) var confirmedSelfMute = false
     @ObservationIgnored let groupControl: GroupCallControl
+    /// The mixer each room's own deployment advertises this session.
+    var groupCallMixers: [BareJID: BareJID] = [:]
     /// Rooms whose own deployment advertises no call mixer this session:
     /// their call cannot be started or joined from here.
     public internal(set) var roomsWithoutCallService: Set<BareJID> = []
@@ -273,6 +275,7 @@ import Observation
         acceptInFlight = nil
         generation += 1
         groupControl.clear()
+        groupCallMixers.removeAll()
         roomsWithoutCallService.removeAll()
         groupPresence.clear()
         elsewhere.clear()

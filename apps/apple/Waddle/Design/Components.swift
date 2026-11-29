@@ -161,12 +161,18 @@ struct CallBadge: View {
 struct UnreadBadge: View {
     let count: Int
     var isMention = false
+    var showsMentionCount = false
 
     private static var height: CGFloat { 20 }
 
+    private var label: String {
+        if showsMentionCount { return "@\(count)" }
+        return count > 99 ? "99+" : "\(count)"
+    }
+
     var body: some View {
         if count > 0 {
-            Text(count > 99 ? "99+" : "\(count)")
+            Text(label)
                 .huddleText(Theme.Typography.badge)
                 .monospacedDigit()
                 .foregroundStyle(isMention ? Theme.Colors.goldFg : Theme.Colors.fgMuted)
@@ -178,8 +184,13 @@ struct UnreadBadge: View {
                         Capsule().strokeBorder(Theme.Colors.border, lineWidth: WaddleTokens.BorderWidth.hair)
                     }
                 }
-                .accessibilityLabel(Text(isMention ? "\(count) unread, mentions you" : "\(count) unread"))
+                .accessibilityLabel(Text(accessibilityLabel))
         }
+    }
+
+    private var accessibilityLabel: String {
+        if showsMentionCount { return count == 1 ? "1 mention" : "\(count) mentions" }
+        return isMention ? "\(count) unread, mentions you" : "\(count) unread"
     }
 }
 

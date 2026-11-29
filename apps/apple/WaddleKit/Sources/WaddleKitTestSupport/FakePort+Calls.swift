@@ -60,6 +60,7 @@ extension FakePort {
     }
     func groupCallMixer(for room: BareJID) async throws -> BareJID? {
         groupCallMixerLookups.append(room)
+        await groupCallMixerRequests.wait()
         if groupCallMixerLookupFails { throw PortError.timeout }
         if let named = groupCallMixers[room] { return named }
         return defaultGroupCallMixer

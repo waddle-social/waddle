@@ -20,6 +20,9 @@ final class SampleSession {
 
     let port = FakePort()
     let coordinator: SessionCoordinator
+    var sidebarAccountKey: AccountKey {
+        AccountKey(origin: URL(string: "https://waddle.test")!, jid: coordinator.account.jid)
+    }
     let navigation = NavigationModel()
     let callStage: CallStageModel
     /// The one window a test draws.
@@ -179,5 +182,6 @@ final class SampleSession {
             .environment(navigation)
             .environment(callStage)
             .environment(callLayout)
+            .environment(\.sidebarAccountKey, sidebarAccountKey)
     }
 }

@@ -1,8 +1,7 @@
 import SwiftUI
 import WaddleKit
 
-/// Creates a channel: name, optional description and a live address
-/// preview.
+/// Creates a room with a name and an optional description.
 struct NewChannelSheet: View {
     @Environment(SessionCoordinator.self) private var session
     @Environment(NavigationModel.self) private var navigation
@@ -13,35 +12,55 @@ struct NewChannelSheet: View {
     @State private var errorMessage: String?
     @FocusState private var isNameFocused: Bool
 
-    init() {}
+    private let destination: RoomCreationDestination
+
+    init(space: Space? = nil) {
+        destination = space.map(RoomCreationDestination.space) ?? .standalone
+    }
 
     var body: some View {
         NavigationStack {
-            Form {
-                Section {
-                    TextField("Name", text: $name, prompt: Text("e.g. design reviews"))
-                        .focused($isNameFocused)
-                        .onSubmit { create() }
-                    TextField("Description", text: $summary, prompt: Text("What is it about? (optional)"), axis: .vertical)
-                        .lineLimit(2...4)
-                } footer: {
-                    ChannelAddressPreview(name: name)
-                }
-                if let errorMessage {
-                    Section {
-                        Label(errorMessage, systemImage: "exclamationmark.triangle")
-                            .foregroundStyle(Theme.Colors.dangerText)
-                    }
-                }
-            }
-            .formStyle(.grouped)
-            .disabled(isCreating)
-            .navigationTitle("New room")
-            .toolbar { sheetToolbar }
+            form
+                .huddleForm()
+                .disabled(isCreating)
+                .navigationTitle("New room")
+                .toolbar { sheetToolbar }
         }
         .interactiveDismissDisabled(isCreating)
         .onAppear { isNameFocused = true }
         .newChannelSheetFrame()
+    }
+
+    private var form: some View {
+        Form {
+            Section {
+                TextField("Name", text: $name, prompt: Text("e.g. design reviews"))
+                    .focused($isNameFocused)
+                    .onSubmit { create() }
+                    .huddleField()
+                TextField("Description", text: $summary, prompt: Text("What is it about? (optional)"), axis: .vertical)
+                    .lineLimit(2...4)
+                    .huddleField()
+            } footer: {
+                destinationFooter
+            }
+            if let errorMessage {
+                Section {
+                    Label(errorMessage, systemImage: "exclamationmark.triangle")
+                        .foregroundStyle(Theme.Colors.dangerText)
+                }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var destinationFooter: some View {
+        switch destination {
+        case .standalone:
+            ChannelAddressPreview(name: name)
+        case let .space(space):
+            FormSectionFooter("This room will appear in \(space.name).")
+        }
     }
 
     @ToolbarContentBuilder
@@ -56,27 +75,25 @@ struct NewChannelSheet: View {
                     .controlSize(.small)
             } else {
                 Button("Create") { create() }
-                    .disabled(slug == nil)
+                    .disabled(!canCreate)
             }
         }
     }
 
-    private var slug: String? {
-        RoomLocalpart.make(from: name.trimmingCharacters(in: .whitespacesAndNewlines))
+    private var canCreate: Bool {
+        session.canCreateRooms && destination.acceptsName(name)
     }
 
     private func create() {
-        guard slug != nil, !isCreating else { return }
+        guard canCreate, !isCreating else { return }
         let trimmedSummary = summary.trimmingCharacters(in: .whitespacesAndNewlines)
         let channelName = name
         isCreating = true
         errorMessage = nil
         Task {
             do {
-                let conversation = try await session.createChannel(
-                    name: channelName,
-                    summary: trimmedSummary.isEmpty ? nil : trimmedSummary
-                )
+                let description = trimmedSummary.isEmpty ? nil : trimmedSummary
+                let conversation = try await destination.create(name: channelName, summary: description, using: session)
                 navigation.open(conversation)
                 dismiss()
             } catch {
@@ -88,22 +105,24 @@ struct NewChannelSheet: View {
 }
 
 /// "#slug" preview of the address a channel name produces.
-struct ChannelAddressPreview: View {
+private struct ChannelAddressPreview: View {
     let name: String
 
     var body: some View {
-        if let slug = RoomLocalpart.make(from: name.trimmingCharacters(in: .whitespacesAndNewlines)) {
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let slug = RoomLocalpart.make(from: trimmed) {
             HStack(spacing: Theme.Spacing.xs) {
-                Text("Address")
+                FormSectionFooter("Address")
                 Text("#\(slug)")
                     .font(.footnote.monospaced())
                     .foregroundStyle(Theme.Colors.fg)
             }
             .accessibilityElement(children: .combine)
-        } else if name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            Text("The name becomes the room's address, like #design-reviews.")
+        } else if trimmed.isEmpty {
+            FormSectionFooter("The name becomes the room's address, like #design-reviews.")
         } else {
             Text("Use at least one letter or number.")
+                .huddleText(Theme.Typography.caption)
                 .foregroundStyle(Theme.Colors.dangerText)
         }
     }

@@ -27,17 +27,48 @@ extension CallStore {
     /// `roomsWithoutCallService`; a failed lookup is not, and throws.
     @discardableResult
     public func groupCallMixer(for room: BareJID) async throws -> BareJID? {
-        if let mixer = groupControl.mixers[room] { return mixer }
+        if let mixer = groupCallMixers[room] { return mixer }
         if roomsWithoutCallService.contains(room) { return nil }
+        return try await groupCallMixerLookup(for: room).value
+    }
+
+    func hasGroupCallService(in room: BareJID) -> Bool {
+        groupCallMixers[room] != nil
+    }
+
+    func prefetchGroupCallMixer(for room: BareJID) {
+        guard !hasGroupCallService(in: room), !roomsWithoutCallService.contains(room) else { return }
+        _ = groupCallMixerLookup(for: room)
+    }
+
+    /// Presence, room screens and incoming Join requests share the same lookup.
+    private func groupCallMixerLookup(for room: BareJID) -> Task<BareJID?, Error> {
+        if let lookup = groupControl.mixerLookups[room] { return lookup }
         let epoch = generation
-        let mixer = try await port.groupCallMixer(for: room)
-        guard generation == epoch else { return mixer }
-        if let mixer {
-            groupControl.mixers[room] = mixer
-        } else {
-            roomsWithoutCallService.insert(room)
+        let lookup = Task { [weak self, port] in
+            defer {
+                if let self, self.generation == epoch {
+                    self.groupControl.mixerLookups[room] = nil
+                }
+            }
+            let mixer = try await port.groupCallMixer(for: room)
+            guard let self, self.generation == epoch else { throw CancellationError() }
+            if let mixer {
+                self.groupCallMixers[room] = mixer
+            } else {
+                self.roomsWithoutCallService.insert(room)
+            }
+            return mixer
         }
-        return mixer
+        groupControl.mixerLookups[room] = lookup
+        return lookup
+    }
+
+    /// The advertised participants for a call list. A room's presence can
+    /// describe a call even when its host offers us no way into it.
+    func listedGroupCallParticipants(in room: BareJID) -> [GroupCallParticipant] {
+        guard !roomsWithoutCallService.contains(room) else { return [] }
+        return groupPresence.participants[room] ?? []
     }
 
     /// A join that cannot start ends where one that failed part-way does,
@@ -214,7 +245,7 @@ extension CallStore {
     func terminateGroup(in room: BareJID, sid: String, epoch: Int) async {
         guard generation == epoch else { return }
         // A session reached the mixer only after its room's mixer was known.
-        guard let mixer = groupControl.mixers[room] else {
+        guard let mixer = groupCallMixers[room] else {
             reportError("muji session terminate failed: no call service", epoch: epoch)
             return
         }
@@ -279,7 +310,8 @@ extension CallStore {
     /// unrelated 1:1 sends nor holds them up.
     func endGroupFromRemote(_ event: CallEvent) -> Bool {
         guard state.isGroupPhase, state.sid == event.sid, let room = groupSlotRoom,
-            event.from.bare == groupControl.mixers[room] else { return false }
+            event.from.bare == groupCallMixers[room]
+        else { return false }
         let reason: CallEndReason
         switch event.kind {
         case .sessionTerminate(let condition), .finish(let condition, _): reason = .finished(condition)

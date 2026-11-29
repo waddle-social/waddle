@@ -1,0 +1,179 @@
+import SwiftUI
+import WaddleKit
+
+/// One disclosure row and, while open, its rooms and discussions.
+struct SidebarSpaceSection: View {
+    @Environment(SessionCoordinator.self) private var session
+    @Environment(NavigationModel.self) private var navigation
+    let group: SidebarRoomGroups.Group
+    @Binding var isExpanded: Bool
+    let createRoom: (() -> Void)?
+
+    var body: some View {
+        header
+        if isExpanded {
+            if group.rooms.isEmpty {
+                SidebarEmptyRoomsRow(leadingIndent: Theme.Spacing.l)
+            }
+            ForEach(group.rooms) { room in
+                ChannelNavigationRow(
+                    channel: room.channel, style: .sidebar,
+                    huddleParticipantCount: room.huddleParticipantCount,
+                    leadingIndent: Theme.Spacing.s,
+                    onSidebarOpen: {
+                        if room.selectionAction(selected: navigation.selection, in: session) == .openAndJoin {
+                            Task { await session.joinLiveRoomCall(in: room.id, waitingForOccupancy: true) }
+                        }
+                    }
+                )
+                ForEach(room.threads) { thread in
+                    SidebarDiscussionRow(thread: thread)
+                }
+            }
+        }
+    }
+
+    private var header: some View {
+        HStack(spacing: Theme.Spacing.xxs) {
+            Button {
+                isExpanded.toggle()
+            } label: {
+                NavigationRowChrome {
+                    HStack(spacing: Theme.Spacing.s) {
+                        Image(systemName: isExpanded ? "chevron.down" : "chevron.right")
+                            .font(.caption.weight(.semibold))
+                            .frame(width: Theme.Spacing.m)
+                            .accessibilityHidden(true)
+                        Text(group.title)
+                            .huddleText(Theme.Typography.sidebarSection)
+                            .lineLimit(1)
+                        Spacer(minLength: 0)
+                        if !isExpanded {
+                            activity
+                        }
+                        Text(group.rooms.count.formatted())
+                            .huddleText(Theme.Typography.caption)
+                            .monospacedDigit()
+                            .fixedSize()
+                    }
+                    .foregroundStyle(Theme.Colors.fgMuted)
+                }
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(Text(group.title))
+            .accessibilityValue(Text(accessibilityValue))
+            .accessibilityAddTraits(.isHeader)
+            if let createRoom {
+                HuddleIconButton(
+                    group.space == nil ? "Create standalone room" : "Create room in \(group.title)",
+                    symbol: "plus", side: NavigationIconLabel.target, action: createRoom
+                )
+                .foregroundStyle(Theme.Colors.fgSoft)
+            }
+        }
+        .navigationListRow(top: Theme.Spacing.xs)
+    }
+
+    @ViewBuilder
+    private var activity: some View {
+        SidebarHuddleCount(count: group.activity.huddleParticipantCount)
+            .accessibilityHidden(true)
+        switch group.activity.badge {
+        case let .mentions(count):
+            UnreadBadge(count: count, isMention: true).accessibilityHidden(true)
+        case let .unread(count):
+            UnreadBadge(count: count).accessibilityHidden(true)
+        case .activity:
+            Circle()
+                .fill(Theme.Colors.gold)
+                .frame(width: Theme.Size.liveDot, height: Theme.Size.liveDot)
+                .accessibilityHidden(true)
+        case nil:
+            EmptyView()
+        }
+    }
+
+    private var accessibilityValue: String {
+        var parts = [isExpanded ? "Expanded" : "Collapsed", group.rooms.count == 1 ? "1 room" : "\(group.rooms.count) rooms"]
+        if !isExpanded {
+            let activity = group.activity
+            if activity.huddleParticipantCount > 0 {
+                parts.append(SidebarHuddleCount.description(for: activity.huddleParticipantCount))
+            }
+            switch activity.badge {
+            case let .mentions(count): parts.append(count == 1 ? "1 mention" : "\(count) mentions")
+            case let .unread(count): parts.append("\(count) unread")
+            case .activity: parts.append("Active")
+            case nil: break
+            }
+        }
+        return parts.joined(separator: ", ")
+    }
+}
+
+struct SidebarHuddleCount: View {
+    let count: Int
+
+    var body: some View {
+        if count > 0 {
+            HStack(spacing: Theme.Spacing.xxs) {
+                CallBadge()
+                Text(count.formatted())
+                    .huddleText(Theme.Typography.badge)
+                    .foregroundStyle(Theme.Colors.liveText)
+                    .monospacedDigit()
+            }
+            .fixedSize()
+        }
+    }
+
+    static func description(for count: Int) -> String {
+        count == 1 ? "1 person in a huddle" : "\(count) people in huddles"
+    }
+}
+
+private struct SidebarDiscussionRow: View {
+    @Environment(NavigationModel.self) private var navigation
+    let thread: SidebarRoomGroups.Thread
+
+    var body: some View {
+        Button {
+            let conversation = ConversationID.room(thread.key.room)
+            navigation.open(conversation)
+            navigation.openThread(thread.key.threadID, in: conversation, usesInspector: true)
+        } label: {
+            NavigationRowChrome {
+                NavigationRowLabel(title: title, isEmphasised: thread.unread > 0) {
+                    Image(systemName: "bubble.left.and.text.bubble.right")
+                        .font(.system(size: 12, weight: .medium))
+                        .foregroundStyle(Theme.Colors.fgSoft)
+                } trailing: {
+                    HStack(spacing: Theme.Spacing.xs) {
+                        if thread.replyCount > 0 {
+                            Text(thread.replyCount.formatted())
+                                .huddleText(Theme.Typography.caption)
+                                .foregroundStyle(Theme.Colors.fgMuted)
+                                .monospacedDigit()
+                        }
+                        UnreadBadge(count: thread.unread, isMention: true)
+                    }
+                    .accessibilityHidden(true)
+                }
+                .padding(.leading, Theme.Spacing.l + Theme.Spacing.m)
+            }
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(Text("Discussion \(thread.title)"))
+        .accessibilityValue(Text(accessibilityValue))
+        .navigationListRow()
+    }
+
+    private var title: String {
+        thread.title.count > 28 ? String(thread.title.prefix(28)) + "…" : thread.title
+    }
+
+    private var accessibilityValue: String {
+        let replies = thread.replyCount == 1 ? "1 reply" : "\(thread.replyCount) replies"
+        return thread.unread > 0 ? "\(replies), \(thread.unread) unread" : replies
+    }
+}

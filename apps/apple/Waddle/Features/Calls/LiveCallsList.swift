@@ -125,11 +125,12 @@ struct LiveCallsHost: View {
                 let list = LiveCallsList(calls: calls, choose: choose)
                     .padding(.horizontal, Theme.Spacing.m)
                     .padding(.vertical, Theme.Spacing.s)
-                ViewThatFits(in: .vertical) {
-                    list
-                    ScrollView { list }
+                HeightUpTo(limit: Self.maxHeight) {
+                    ViewThatFits(in: .vertical) {
+                        list.fixedSize(horizontal: false, vertical: true)
+                        ScrollView { list }
+                    }
                 }
-                .frame(maxHeight: Self.maxHeight)
                 .transition(reduceMotion ? .opacity : .move(edge: .bottom).combined(with: .opacity))
             }
         }
@@ -152,18 +153,8 @@ struct LiveCallsHost: View {
     }
 
     private var rooms: [LiveCalls.Room] {
-        let presence = session.calls.groupPresence
-        return presence.participants.map { room, participants in
-            LiveCalls.Room(
-                room: room,
-                title: ConversationHeaderText.make(for: .room(room), session: session).title,
-                people: GroupCallRoster.rows(
-                    presence: participants, live: [], speaking: [], own: session.account.jid,
-                    displayName: { session.names.displayName(of: $0) }
-                ),
-                hasVideo: presence.media[room]?.video ?? false,
-                canJoin: session.canJoinGroupCall(in: room)
-            )
+        LiveCalls.rooms(in: session) { room in
+            ConversationHeaderText.make(for: .room(room), session: session).title
         }
     }
 
@@ -175,9 +166,11 @@ struct LiveCallsHost: View {
     }
 
     private func choose(_ call: LiveCall) {
-        navigation.open(call.conversation)
-        guard call.action == .join, call.kind == .room else { return }
-        // As the room's own banner joins: with the microphone, and the camera for the person to turn on.
-        Task { await session.joinGroupCall(in: call.conversation.jid, video: false) }
+        switch call.action {
+        case .join:
+            Task { await session.joinLiveRoomCall(in: call.conversation.jid) }
+        case .open:
+            navigation.open(call.conversation)
+        }
     }
 }

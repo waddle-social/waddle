@@ -1,4 +1,5 @@
 import Foundation
+import Observation
 
 /// Server-authoritative XEP-0430 inbox state.
 ///
@@ -13,6 +14,7 @@ import Foundation
 /// It also remembers which newest-message ids the server already counted,
 /// so a live message the push covered does not increment unread twice.
 @MainActor
+@Observable
 public final class InboxStore {
     private struct Key: Hashable {
         let partner: BareJID
@@ -20,11 +22,11 @@ public final class InboxStore {
     }
 
     private var entries: [Key: InboxEntry] = [:]
-    private var barriers: [Key: String] = [:]
+    @ObservationIgnored private var barriers: [Key: String] = [:]
     /// Rows whose last server report counted unread, before any local
     /// read clamped them: the server still needs a `<mark-read/>`.
-    private var unreadOnServer: Set<Key> = []
-    private var accounted: [BareJID: [String]] = [:]
+    @ObservationIgnored private var unreadOnServer: Set<Key> = []
+    @ObservationIgnored private var accounted: [BareJID: [String]] = [:]
     private let accountedCap = 20
 
     public init() {}
@@ -48,6 +50,37 @@ public final class InboxStore {
 
     public func entry(for partner: BareJID, threadID: String? = nil) -> InboxEntry? {
         entries[Key(partner: partner, threadID: threadID)]
+    }
+
+    /// All room discussions, including read ones, newest first within each room.
+    func roomThreadEntries() -> [BareJID: [InboxEntry]] {
+        let rows = entries.values.filter { $0.kind == .room && $0.thread != nil }
+        return Dictionary(grouping: rows, by: \.partner).mapValues { threads in
+            threads.sorted {
+                let left = $0.lastUpdated ?? .min
+                let right = $1.lastUpdated ?? .min
+                if left != right { return left > right }
+                return ($0.threadID ?? "") < ($1.threadID ?? "")
+            }
+        }
+    }
+
+    /// Latest activity in each room, including its threads. On a tie the
+    /// room row comes first, then threads by ID.
+    func latestRoomEntries() -> [BareJID: InboxEntry] {
+        var latest: [BareJID: InboxEntry] = [:]
+        for entry in entries.values where entry.kind == .room {
+            if let previous = latest[entry.partner] {
+                let time = entry.lastUpdated ?? .min
+                let previousTime = previous.lastUpdated ?? .min
+                if time < previousTime { continue }
+                if time == previousTime, let thread = entry.threadID {
+                    guard let previousThread = previous.threadID, thread < previousThread else { continue }
+                }
+            }
+            latest[entry.partner] = entry
+        }
+        return latest
     }
 
     /// Local read: zero unread and arm the barrier. Returns the newest
@@ -97,11 +130,27 @@ public final class InboxStore {
         accounted.removeAll()
     }
 
+    func forgetRoom(_ room: BareJID) {
+        let keys = entries.keys.filter { $0.partner == room }
+        for key in keys {
+            entries[key] = nil
+            barriers[key] = nil
+            unreadOnServer.remove(key)
+        }
+        accounted[room] = nil
+    }
+
     private func isStale(_ incoming: InboxEntry, against existing: InboxEntry?) -> Bool {
         guard let existing else { return false }
         let incomingUpdated = incoming.lastUpdated ?? .min
         let existingUpdated = existing.lastUpdated ?? .min
         if incomingUpdated < existingUpdated { return true }
+        // Two replies may arrive in the same second with the same unread
+        // count. The reply total advances even when neither is unread.
+        if incomingUpdated == existingUpdated, let replies = incoming.thread?.replyCount,
+           let previous = existing.thread?.replyCount, replies != previous {
+            return replies < previous
+        }
         return incomingUpdated == existingUpdated
             && incoming.lastStanzaID != existing.lastStanzaID
             && incoming.unread <= existing.unread

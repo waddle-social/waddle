@@ -41,6 +41,7 @@ final class FakePort: XmppPort {
     var groupCallMixers: [BareJID: BareJID?] = [:]
     var defaultGroupCallMixer: BareJID? = BareJID(localpart: nil, domain: "calls.waddle.test")
     var groupCallMixerLookups: [BareJID] = []
+    let groupCallMixerRequests = HeldCalls()
     var groupCallMixerLookupFails = false
     /// The mixer each group session IQ was addressed to, in order.
     var groupMixersAddressed: [BareJID] = []

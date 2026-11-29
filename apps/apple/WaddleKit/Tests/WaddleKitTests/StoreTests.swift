@@ -34,6 +34,17 @@ struct StoreTests {
         #expect(!inbox.wasAccounted(bob, ids: ["x"]))
     }
 
+    /// A message the inbox already accounted for (read on another device,
+    /// say) still marks the room as active, but brings back no mention.
+    @Test func anAccountedMessageMarksRoomActivityWithoutAMention() {
+        let unread = UnreadStore()
+        unread.liveMessage(in: roomConversation, isMine: false, mentionsMe: true, countUnread: false)
+        #expect(unread.hasRoomActivity(in: roomConversation))
+        #expect(unread.count(for: roomConversation) == 0)
+        #expect(unread.mentionCount(for: roomConversation) == 0)
+        #expect(unread.mentions.isEmpty)
+    }
+
     @Test func unreadSkipsActiveConversationAndOwnMessages() {
         let unread = UnreadStore()
         unread.liveMessage(in: bobConversation, isMine: false, mentionsMe: false)

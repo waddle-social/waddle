@@ -6,9 +6,9 @@ import Foundation
 public struct LiveCall: Identifiable, Equatable, Sendable {
     /// What choosing the call does.
     public enum Action: Equatable, Sendable {
-        /// Joins the call and opens its room.
+        /// Joins the call from the sidebar.
         case join
-        /// Opens its room only: we are in another call, or offline.
+        /// Opens the conversation when this device cannot join the call.
         case open
 
         public var title: String {
@@ -109,7 +109,7 @@ public enum LiveCalls {
         public let title: String
         public let people: [GroupCallRosterRow]
         public let hasVideo: Bool
-        /// A call can be joined there now: we are online, in the room, and in no other call.
+        /// The room's mixer is known, we are online and in the room, and the call slot is free.
         public let canJoin: Bool
 
         public init(room: BareJID, title: String, people: [GroupCallRosterRow], hasVideo: Bool, canJoin: Bool) {
@@ -118,6 +118,24 @@ public enum LiveCalls {
             self.people = people
             self.hasVideo = hasVideo
             self.canJoin = canJoin
+        }
+    }
+
+    @MainActor
+    public static func rooms(in session: SessionCoordinator, title: (BareJID) -> String) -> [Room] {
+        let calls = session.calls
+        return calls.groupPresence.participants.keys.compactMap { room in
+            let participants = calls.listedGroupCallParticipants(in: room)
+            guard !participants.isEmpty else { return nil }
+            return Room(
+                room: room,
+                title: title(room),
+                people: GroupCallRoster.presenceRows(participants, own: session.account.jid) {
+                    session.names.displayName(of: $0)
+                },
+                hasVideo: calls.groupPresence.media[room]?.video ?? false,
+                canJoin: session.canJoinLiveRoomCall(in: room)
+            )
         }
     }
 

@@ -25,7 +25,7 @@ struct HomeList: View {
             if !isSearching {
                 HomeLinkRows()
             }
-            ChannelListSection(channels: sections.channels, style: .phone, isSearching: isSearching)
+            ChannelListSection(channels: sections.channels, isSearching: isSearching)
             GroupChatListSection(groups: sections.groupDMs, style: .phone)
             DirectListSection(directs: sections.directs, style: .phone, isSearching: isSearching, limit: directLimit)
         }
@@ -41,11 +41,13 @@ struct HomeList: View {
             ToolbarItem(placement: .primaryAction) {
                 NewMessageToolbarButton()
             }
-            ToolbarItem(placement: .secondaryAction) {
-                Button {
-                    navigation.sheet = .newChannel
-                } label: {
-                    Label("New room", systemImage: "number")
+            if session.canCreateRooms {
+                ToolbarItem(placement: .secondaryAction) {
+                    Button {
+                        navigation.sheet = .newChannel
+                    } label: {
+                        Label("New room", systemImage: "number")
+                    }
                 }
             }
         }
