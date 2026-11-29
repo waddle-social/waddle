@@ -3,15 +3,19 @@
 //! Waddle stores local identities in two tables that are populated by
 //! independent provisioning flows:
 //!
-//! - `users` — accounts created through OIDC/web login, keyed by
-//!   `xmpp_localpart`. These carry no password material and no `domain`
-//!   column; an OIDC account is always local to the server's own domain.
+//! - `users` — accounts created through OIDC/web login and the account rows
+//!   session creation writes, keyed by `(tenant_id, localpart_key)`. These
+//!   carry no password material and no `domain` column: `tenant_id` is the
+//!   account's domain, which names its tenant.
 //! - `native_users` — XEP-0077 / SCRAM accounts, keyed by
-//!   `(username, domain)`.
+//!   `(username, domain)` and by their bare JID (`jid_key`).
 //!
-//! A JID belongs to a real local account when it is present in *either*
-//! table. Callers that must recognise every registered identity — regardless
-//! of how it was provisioned — use [`local_account_exists`] rather than
+//! One server hosts several tenants in one database, so every lookup names
+//! the account's tenant: an account at one domain is never found under the
+//! same localpart at another. A JID belongs to a real local account when it
+//! is present in *either* table. Callers that must recognise every
+//! registered identity — regardless of how it was provisioned — use
+//! [`local_account_exists`] rather than
 //! [`crate::auth::NativeUserStore::user_exists`], which only sees native
 //! accounts and therefore reports every OIDC user as non-existent.
 //!
@@ -28,8 +32,8 @@ use kameo::actor::ActorRef;
 use tracing::warn;
 use waddle_xmpp::identity::{parse_bare_jid, CanonicalBareJid, CanonicalDomain};
 
-use crate::db::actor::{DbActor, DbExecute, DbQuery, DbQueryOne};
-use crate::db::{row_value, ValueExt};
+use crate::db::actor::{DbActor, DbExecute, DbQuery, DbQueryOne, GetDatabase};
+use crate::db::{row_value, DatabaseDriver, ValueExt};
 
 use super::AuthError;
 
@@ -67,8 +71,11 @@ pub(crate) fn exact_account_jid(name: &str, domain: &str) -> Option<CanonicalBar
     CanonicalBareJid::from_parts(name, &domain).ok()
 }
 
-/// Startup pass before the node serves: give every account row written
-/// without one its canonical lookup key, then drop roster items whose
+/// Startup pass before the node serves: move every account row written in
+/// the legacy `'default'` tenant to the tenant of its domain
+/// ([`backfill_account_tenants`]), give every account row written without
+/// one its canonical lookup key, make account keys unique per tenant
+/// ([`ensure_tenant_localpart_key_unique`]), then drop roster items whose
 /// contact is not an account on the owner's domain (rooms, extension bots,
 /// names nobody registered) by the same rule the roster set and subscription
 /// guards apply. `hosted` names the domains of each tenant this process
@@ -81,6 +88,7 @@ pub(crate) async fn reconcile_local_accounts(
     actor: &ActorRef<DbActor>,
     hosted: &[crate::destination::ServedDomains],
 ) -> Result<(), AuthError> {
+    backfill_account_tenants(actor).await?;
     // Nodes starting together can race to key case-variant twins; the
     // loser's UPDATE trips the unique key index. A second pass sees the
     // winner's key and leaves the twin unkeyed, as a lone node would.
@@ -88,17 +96,21 @@ pub(crate) async fn reconcile_local_accounts(
         warn!(%error, "account key backfill failed; retrying once");
         backfill_account_keys(actor).await?;
     }
+    ensure_tenant_localpart_key_unique(actor).await?;
     prune_roster_contacts(actor, hosted).await
 }
 
-/// How often a serving node keys account rows written without one. During
-/// a rolling upgrade, nodes predating the keys still write such rows, which
-/// key lookups miss until then.
+/// How often a serving node keys account rows written without one and
+/// moves rows written in the legacy tenant to their own. During a rolling
+/// upgrade, nodes predating the keys or the tenant column still write such
+/// rows, which lookups miss until then.
 pub(crate) const ACCOUNT_KEY_BACKFILL_INTERVAL: std::time::Duration =
     std::time::Duration::from_secs(300);
 
-/// Keys account rows written without one every `every`, after the startup
-/// pass. Two indexed `IS NULL` reads when every row has its key. Stops once
+/// Keys account rows written without one, and moves rows written in the
+/// legacy tenant to their own, every `every`, after the startup pass. When
+/// every row has its key and tenant that is four indexed reads and a read of
+/// `native_users`, which has no index leading with `tenant_id`. Stops once
 /// the database actor does.
 pub(crate) fn spawn_account_key_backfill(actor: &ActorRef<DbActor>, every: std::time::Duration) {
     let actor = actor.downgrade();
@@ -111,6 +123,9 @@ pub(crate) fn spawn_account_key_backfill(actor: &ActorRef<DbActor>, every: std::
             let Some(actor) = actor.upgrade() else {
                 break;
             };
+            if let Err(error) = backfill_account_tenants(&actor).await {
+                warn!(%error, "account tenant backfill failed; will retry next tick");
+            }
             if let Err(error) = backfill_account_keys(&actor).await {
                 warn!(%error, "account key backfill failed; will retry next tick");
             }
@@ -243,13 +258,200 @@ async fn backfill_account_keys(actor: &ActorRef<DbActor>) -> Result<(), AuthErro
             warn!(%user_jid, "account localpart is no JID localpart; it gets no lookup key");
             continue;
         };
-        execute(
+        // A key is unique within its tenant: a case-variant twin of an
+        // account keyed there stays unkeyed, as a native twin does.
+        let keyed = execute(
             actor,
-            "UPDATE users SET localpart_key = ? WHERE jid = ?",
-            vec![key.as_str().into(), user_jid.into()],
+            "UPDATE users SET localpart_key = ? \
+             WHERE jid = ? AND localpart_key IS NULL \
+             AND NOT EXISTS (SELECT 1 FROM users AS keyed \
+                 WHERE keyed.tenant_id = users.tenant_id AND keyed.localpart_key = ?)",
+            vec![
+                key.as_str().into(),
+                user_jid.as_str().into(),
+                key.as_str().into(),
+            ],
         )
         .await?;
+        if keyed == 0 {
+            warn!(%user_jid, "account shares its lookup key with another account of its tenant; it gets no lookup key");
+        }
     }
+    Ok(())
+}
+
+/// The tenant every account row was written in before rows named their own:
+/// the column's default, which session creation used to leave in place.
+const LEGACY_TENANT_ID: &str = "default";
+
+/// The tenant of the account `jid`: its domain, in canonical form. `None`
+/// when the stored text is no bare JID.
+pub(crate) fn tenant_of_account(jid: &str) -> Option<CanonicalDomain> {
+    let jid = jid.parse::<jid::BareJid>().ok()?;
+    CanonicalDomain::from_domain(jid.domain()).ok()
+}
+
+/// Move every account row written in the legacy tenant ([`LEGACY_TENANT_ID`])
+/// to the tenant of its domain: account rows and identity-provider links by
+/// the domain of their account's JID, native rows by their own domain.
+/// Lookups read only an account's own tenant, so a row left in the legacy
+/// tenant is no account to them. Idempotent: each pass changes only rows
+/// still in the legacy tenant.
+///
+/// A row whose JID or domain has no canonical form, or whose move would
+/// collide with another row of its tenant, stays where it is and is logged;
+/// the other rows move.
+pub(crate) async fn backfill_account_tenants(actor: &ActorRef<DbActor>) -> Result<(), AuthError> {
+    let users = query(
+        actor,
+        "SELECT jid FROM users WHERE tenant_id = ?",
+        vec![LEGACY_TENANT_ID.into()],
+    )
+    .await?;
+    for row in users {
+        let user_jid = text(&row, 0)?;
+        let Some(tenant) = tenant_of_account(&user_jid) else {
+            warn!(%user_jid, "account JID has no canonical domain; it stays in the legacy tenant");
+            continue;
+        };
+        move_to_tenant(
+            actor,
+            "UPDATE users SET tenant_id = ? WHERE jid = ? AND tenant_id = ?",
+            tenant.as_str(),
+            user_jid.as_str().into(),
+        )
+        .await;
+    }
+
+    let identities = query(
+        actor,
+        "SELECT id, user_jid FROM auth_identities WHERE tenant_id = ?",
+        vec![LEGACY_TENANT_ID.into()],
+    )
+    .await?;
+    for row in identities {
+        let id = text(&row, 0)?;
+        let user_jid = text(&row, 1)?;
+        let Some(tenant) = tenant_of_account(&user_jid) else {
+            warn!(%user_jid, "identity link's account JID has no canonical domain; it stays in the legacy tenant");
+            continue;
+        };
+        move_to_tenant(
+            actor,
+            "UPDATE auth_identities SET tenant_id = ? WHERE id = ? AND tenant_id = ?",
+            tenant.as_str(),
+            id.into(),
+        )
+        .await;
+    }
+
+    let native = query(
+        actor,
+        "SELECT id, username, domain FROM native_users WHERE tenant_id = ?",
+        vec![LEGACY_TENANT_ID.into()],
+    )
+    .await?;
+    for row in native {
+        let id = row_value(&row, 0)
+            .map_err(|error| AuthError::DatabaseError(error.to_string()))?
+            .clone();
+        let username = text(&row, 1)?;
+        let domain = text(&row, 2)?;
+        let Ok(tenant) = CanonicalDomain::prepare(&domain) else {
+            warn!(%username, %domain, "native account domain has no canonical form; it stays in the legacy tenant");
+            continue;
+        };
+        move_to_tenant(
+            actor,
+            "UPDATE native_users SET tenant_id = ? WHERE id = ? AND tenant_id = ?",
+            tenant.as_str(),
+            id,
+        )
+        .await;
+    }
+    Ok(())
+}
+
+/// Run one row's move out of the legacy tenant: `sql` sets `tenant_id` to
+/// its first parameter where the row named by the second is still in the
+/// legacy tenant. A failure leaves that row in place for the next pass and
+/// the other rows still move.
+async fn move_to_tenant(actor: &ActorRef<DbActor>, sql: &str, tenant: &str, row: Value) {
+    if let Err(error) = execute(
+        actor,
+        sql,
+        vec![tenant.into(), row, LEGACY_TENANT_ID.into()],
+    )
+    .await
+    {
+        warn!(%error, %tenant, "account row could not move to its tenant; it stays in the legacy tenant");
+    }
+}
+
+/// Name of the index that makes an account's lookup key unique within its
+/// tenant.
+const TENANT_LOCALPART_KEY_INDEX: &str = "idx_users_tenant_localpart_key";
+
+/// Make `users (tenant_id, localpart_key)` unique, so no two account rows of
+/// a tenant answer to one lookup key, on SQLite, the engine that holds the
+/// control database. The v1 schema files are checksummed against the
+/// migration ledger and stay as they are, so the index is created here,
+/// after the tenant and key backfills, like the other runtime-created
+/// indexes. Idempotent.
+///
+/// Rows an earlier key backfill keyed as case-variant twins in one tenant
+/// would make the index fail: every twin but one first loses its key, so it
+/// is no account to lookups, as an unkeyed native twin is. The row whose
+/// stored localpart is its key keeps it, else the oldest row.
+///
+/// On PostgreSQL the runtime role may not create indexes on the account
+/// tables; there the key backfill's twin guard keeps keys unique and the
+/// index waits for a catalog migration.
+async fn ensure_tenant_localpart_key_unique(actor: &ActorRef<DbActor>) -> Result<(), AuthError> {
+    let database = actor
+        .ask(GetDatabase)
+        .await
+        .map_err(|error| AuthError::DatabaseError(error.to_string()))?;
+    if database.driver() != DatabaseDriver::Sqlite {
+        return Ok(());
+    }
+    let twins = query(
+        actor,
+        "SELECT tenant_id, localpart_key FROM users WHERE localpart_key IS NOT NULL \
+         GROUP BY tenant_id, localpart_key HAVING COUNT(*) > 1",
+        vec![],
+    )
+    .await?;
+    for row in twins {
+        let tenant = text(&row, 0)?;
+        let key = text(&row, 1)?;
+        let holders = query(
+            actor,
+            "SELECT jid FROM users WHERE tenant_id = ? AND localpart_key = ? \
+             ORDER BY CASE WHEN xmpp_localpart = localpart_key THEN 0 ELSE 1 END, created_at, jid",
+            vec![tenant.as_str().into(), key.as_str().into()],
+        )
+        .await?;
+        for holder in holders.iter().skip(1) {
+            let user_jid = text(holder, 0)?;
+            warn!(%user_jid, %tenant, "account shares its lookup key with another account of its tenant; it loses its lookup key");
+            execute(
+                actor,
+                "UPDATE users SET localpart_key = NULL WHERE jid = ?",
+                vec![user_jid.into()],
+            )
+            .await?;
+        }
+    }
+    execute(
+        actor,
+        &format!(
+            "CREATE UNIQUE INDEX IF NOT EXISTS {TENANT_LOCALPART_KEY_INDEX} \
+             ON users (tenant_id, localpart_key)"
+        ),
+        vec![],
+    )
+    .await?;
     Ok(())
 }
 
@@ -287,11 +489,60 @@ fn text(row: &[Value], index: usize) -> Result<String, AuthError> {
         .map_err(|error| AuthError::DatabaseError(error.to_string()))
 }
 
-/// Exact matches on the indexed keys: (canonical localpart, canonical JID).
-const ACCOUNT_EXISTS_SQL: &str = "SELECT 1 FROM users WHERE localpart_key = ? \
+/// Exact matches on the indexed keys: (tenant, canonical localpart) for
+/// account rows, canonical JID for native rows.
+const ACCOUNT_EXISTS_SQL: &str = "SELECT 1 FROM users WHERE tenant_id = ? AND localpart_key = ? \
      UNION ALL \
      SELECT 1 FROM native_users WHERE jid_key = ? \
      LIMIT 1";
+
+/// The keys an existence check of one account compares with the stored
+/// lookup keys. Every check of whether an account exists reads these keys
+/// and nothing else, so that a read outside a transaction and one inside it
+/// agree.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct AccountLookupKeys {
+    /// `users.tenant_id`: the account's canonical domain, which names its
+    /// tenant. Account rows carry no domain column, so the tenant is what
+    /// keeps `alice` at one domain from answering for `alice` at another.
+    pub(crate) tenant: String,
+    /// `users.localpart_key`.
+    pub(crate) localpart: String,
+    /// `native_users.jid_key`: the canonical bare JID.
+    pub(crate) jid: String,
+}
+
+impl AccountLookupKeys {
+    fn of(jid: &CanonicalBareJid) -> Option<Self> {
+        Some(Self {
+            tenant: jid.domain().as_str().to_owned(),
+            localpart: jid.localpart()?.as_str().to_owned(),
+            jid: jid.as_str().to_owned(),
+        })
+    }
+
+    fn exists_params(&self) -> Vec<Value> {
+        vec![
+            self.tenant.as_str().into(),
+            self.localpart.as_str().into(),
+            self.jid.as_str().into(),
+        ]
+    }
+}
+
+async fn account_exists(
+    actor: &ActorRef<DbActor>,
+    keys: &AccountLookupKeys,
+) -> Result<bool, AuthError> {
+    let row = actor
+        .ask(DbQueryOne {
+            sql: ACCOUNT_EXISTS_SQL.to_string(),
+            params: keys.exists_params(),
+        })
+        .await
+        .map_err(|error| AuthError::DatabaseError(error.to_string()))?;
+    Ok(row.is_some())
+}
 
 /// Returns `true` when `localpart@domain` resolves to a registered local
 /// account through either the OIDC `users` table or the native `native_users`
@@ -301,52 +552,41 @@ const ACCOUNT_EXISTS_SQL: &str = "SELECT 1 FROM users WHERE localpart_key = ? \
 /// preparation would change (`Alice`, `straße`) names no account. It is then
 /// compared with the stored lookup keys, so an account registered before the
 /// profile is found under the spelling its key records. `users` rows carry
-/// no `domain` column — OIDC accounts are always local to the server's own
-/// domain — so they are matched on the localpart alone; native accounts on
-/// their bare JID. Callers are expected to have already constrained `domain`
-/// to the local server domain (group-DM validation, for example, rejects
-/// non-local members before reaching here).
+/// no `domain` column, so they are matched on the localpart within the
+/// tenant `domain` names; native accounts on their bare JID. An account of
+/// another tenant with the same localpart is never found.
 pub async fn local_account_exists(
     actor: &ActorRef<DbActor>,
     localpart: &str,
     domain: &str,
 ) -> Result<bool, AuthError> {
-    let Some(jid) = exact_account_jid(localpart, domain) else {
+    let Some(keys) = exact_account_jid(localpart, domain)
+        .as_ref()
+        .and_then(AccountLookupKeys::of)
+    else {
         return Ok(false);
     };
-    let row = actor
-        .ask(DbQueryOne {
-            sql: ACCOUNT_EXISTS_SQL.to_string(),
-            params: vec![localpart.into(), jid.as_str().into()],
-        })
-        .await
-        .map_err(|error| AuthError::DatabaseError(error.to_string()))?;
-
-    Ok(row.is_some())
+    account_exists(actor, &keys).await
 }
 
 /// The keys an existence check of the account `jid` names at
-/// `local_domain` compares with the stored lookup keys: its localpart, for
-/// `users.localpart_key` (account rows carry no domain), and its bare JID,
-/// for `native_users.jid_key`. `None` when `jid` is at another domain, has
-/// no localpart, or names a localpart preparation would change: such a JID
+/// `local_domain` compares with the stored lookup keys (see
+/// [`AccountLookupKeys`]). `None` when `jid` is at another domain, has no
+/// localpart, or names a localpart preparation would change: such a JID
 /// names no account.
 ///
-/// Every check of whether an account exists reads these keys and nothing
-/// else, so that a read outside a transaction and one inside it agree. A
-/// row written without a lookup key is no account to them; the startup
+/// A row written without a lookup key is no account to them; the startup
 /// pass keys every row but a case-variant twin of a keyed one, which
 /// retirement removes with the account it folds onto.
 pub(crate) fn account_lookup_keys(
     jid: &jid::BareJid,
     local_domain: &str,
-) -> Option<(String, String)> {
+) -> Option<AccountLookupKeys> {
     let node = jid.node()?;
     if jid.domain().as_str() != local_domain {
         return None;
     }
-    let exact = exact_account_jid(node.as_str(), local_domain)?;
-    Some((node.as_str().to_owned(), exact.as_str().to_owned()))
+    AccountLookupKeys::of(&exact_account_jid(node.as_str(), local_domain)?)
 }
 
 /// Returns `true` when `jid` is a registered account on `local_domain`,
@@ -358,21 +598,15 @@ pub async fn local_account_jid_exists(
     jid: &jid::BareJid,
     local_domain: &str,
 ) -> Result<bool, AuthError> {
-    let Some((localpart, jid_key)) = account_lookup_keys(jid, local_domain) else {
+    let Some(keys) = account_lookup_keys(jid, local_domain) else {
         return Ok(false);
     };
-    let row = actor
-        .ask(DbQueryOne {
-            sql: ACCOUNT_EXISTS_SQL.to_string(),
-            params: vec![localpart.into(), jid_key.into()],
-        })
-        .await
-        .map_err(|error| AuthError::DatabaseError(error.to_string()))?;
-    Ok(row.is_some())
+    account_exists(actor, &keys).await
 }
 
-/// XEP-0055 directory entries from both account stores. Prefer OIDC profile
-/// data for a shared JID, and rank exact identities before the result limit.
+/// XEP-0055 directory entries from both account stores, for the accounts
+/// of the tenant `domain` names only. Prefer OIDC profile data for a shared
+/// JID, and rank exact identities before the result limit.
 ///
 /// A query is free text matched case-insensitively against names. A query
 /// that is a canonical account address at `domain` matches by its localpart;
@@ -406,7 +640,7 @@ pub(crate) async fn search_local_accounts(
             sql: r#"
                 WITH accounts AS (
                     SELECT username, xmpp_localpart, display_name, avatar_url, 0 AS source
-                    FROM users
+                    FROM users WHERE tenant_id = ?
                     UNION ALL
                     SELECT username, username, NULL, NULL, 1
                     FROM native_users WHERE domain = ?
@@ -432,6 +666,7 @@ pub(crate) async fn search_local_accounts(
             "#
             .to_string(),
             params: vec![
+                domain.into(),
                 domain.into(),
                 pattern.as_str().into(),
                 pattern.as_str().into(),

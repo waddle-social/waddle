@@ -101,6 +101,11 @@ impl kameo::message::Message<DbExecute> for DbActor {
     }
 }
 
+/// Why [`CreateAuthSession`] refused: another account row of the tenant
+/// holds the session account's name or lookup key.
+pub(crate) const ACCOUNT_ROW_CONFLICT_REFUSAL: &str =
+    "another account of the tenant holds the session account's name";
+
 pub struct CreateAuthSession {
     pub session_id: String,
     pub user_jid: String,
@@ -108,6 +113,9 @@ pub struct CreateAuthSession {
     pub xmpp_localpart: String,
     /// Canonical form of `xmpp_localpart` (`users.localpart_key`).
     pub localpart_key: Option<jid::NodePart>,
+    /// The account's tenant (`users.tenant_id`): the canonical domain of
+    /// `user_jid`.
+    pub tenant_id: String,
     pub token_hash: String,
     pub auth_context_id: uuid::Uuid,
     pub auth_context_version: u64,
@@ -136,8 +144,8 @@ impl kameo::message::Message<CreateAuthSession> for DbActor {
         tx.execute(
             &format!(
                 r#"
-            INSERT INTO {users} (jid, username, xmpp_localpart, localpart_key, created_at, updated_at)
-            VALUES (?, ?, ?, ?, ?, ?)
+            INSERT INTO {users} (jid, username, xmpp_localpart, localpart_key, tenant_id, created_at, updated_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT DO NOTHING
             "#
             ),
@@ -146,11 +154,31 @@ impl kameo::message::Message<CreateAuthSession> for DbActor {
                 &msg.username,
                 &msg.xmpp_localpart,
                 msg.localpart_key.as_ref().map(|key| key.as_str()),
+                &msg.tenant_id,
                 &msg.created_at,
                 &msg.created_at
             ],
         )
         .await?;
+
+        // The insert does nothing for a JID that already has its row, and
+        // also where another account of the tenant already holds the name
+        // or its key. A session needs its own account's row: without one
+        // it would never resolve, so none is created.
+        let mut rows = tx
+            .query(
+                &format!("SELECT 1 FROM {users} WHERE jid = ?"),
+                crate::db_params![&msg.user_jid],
+            )
+            .await?;
+        let has_account_row = rows.next().await?.is_some();
+        drop(rows);
+        if !has_account_row {
+            tx.rollback().await?;
+            return Err(DatabaseError::QueryFailed(
+                ACCOUNT_ROW_CONFLICT_REFUSAL.to_owned(),
+            ));
+        }
 
         // The insert above creates the account row of a JID that has none.
         // A retired JID gets neither that row nor a session: the ledger is
