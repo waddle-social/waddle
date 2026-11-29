@@ -72,6 +72,23 @@ final class CallBackgroundProcessorTests: XCTestCase {
         XCTAssertEqual(made.first?.processed, 1)
     }
 
+    func testHeldBackFramesOnlyCountAsAStartupFailureUntilAFrameGetsThrough() {
+        let processor = makeProcessor(isBlurring: true, blurs: false)
+        XCTAssertFalse(processor.isHoldingBackFirstFrame, "the camera has not supplied a frame yet")
+        _ = processor.process(frame: Self.frame())
+        XCTAssertTrue(processor.isHoldingBackFirstFrame)
+
+        made.last?.blurs = true
+        _ = processor.process(frame: Self.frame(at: 33_000_000))
+        made.last?.blurs = false
+        _ = processor.process(frame: Self.frame(at: 66_000_000))
+        XCTAssertFalse(processor.isHoldingBackFirstFrame, "a later dropped frame cannot explain a startup failure")
+
+        processor.prepareToResume()
+        _ = processor.process(frame: Self.frame(at: 99_000_000))
+        XCTAssertTrue(processor.isHoldingBackFirstFrame, "resuming waits for a new first frame")
+    }
+
     func testTheBlurNotWorkingIsSaidOnceAndTakenBackWhenItWorksAgain() {
         let processor = makeProcessor(isBlurring: true, blurs: false)
         for index in 0..<(CallBackgroundProcessor.failureThreshold - 1) {
