@@ -246,8 +246,10 @@ export function useSessionAuth(
    * untouched; the last one leaving returns to the sign-in screen.
    */
   async function logout(key: string | null = activeAccountKey.value) {
-    const generation = ++sessionGeneration;
-    invalidateProviders();
+    // Another account's sign-out leaves what is on screen alone.
+    const onScreen = key === null || key === activeAccountKey.value;
+    const generation = onScreen ? ++sessionGeneration : sessionGeneration;
+    if (onScreen) invalidateProviders();
     try {
       if (key) {
         const snapshot = await readRegistry();
@@ -267,6 +269,10 @@ export function useSessionAuth(
           draft.credentials.set(key, null);
         }, credential ? { credential: { key, sessionId: credential } } : {});
         if (removed) purgeAccountStorage(key);
+        if (!onScreen) {
+          accounts.value = [...(await readRegistry()).accounts];
+          return;
+        }
       }
       if (generation !== sessionGeneration) return;
       // Re-evaluate from the registry: the next account, or sign-in when none is left.
@@ -289,6 +295,26 @@ export function useSessionAuth(
     await bootstrap();
   }
 
+  /**
+   * Show an account whose session is already live (its client is connected):
+   * no re-verification and no loading screen, just the URL, the pointer and
+   * the session the view binds to.
+   */
+  async function showLive(key: string, live: WaddleSession): Promise<boolean> {
+    const account = accounts.value.find((item) => item.key === key);
+    if (!account || account.needsSignIn) return false;
+    sessionGeneration += 1;
+    invalidateProviders();
+    window.history.pushState({ waddleRouteId: "home" }, "", withAccountPath(key, "/"));
+    activeServerUrl.value = account.origin;
+    addingAccount.value = false;
+    activeAccountKey.value = key;
+    session.value = { ...live, account_key: key };
+    appState.value = "ready";
+    await updateRegistry((draft) => { draft.activeKey = key; }).catch(() => false);
+    return true;
+  }
+
   function beginAddAccount() {
     addingAccount.value = true;
     void fetchProviders(activeServerUrl.value || defaultServerUrl);
@@ -302,7 +328,7 @@ export function useSessionAuth(
   return {
     appState, session, appError, isBootstrapping, defaultServerUrl, activeServerUrl,
     providers, accounts, activeAccountKey, addingAccount,
-    bootstrap, login, fetchProviders, invalidateProviders, logout, selectAccount,
+    bootstrap, login, fetchProviders, invalidateProviders, logout, selectAccount, showLive,
     beginAddAccount, cancelAddAccount,
   };
 }

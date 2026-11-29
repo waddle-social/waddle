@@ -354,4 +354,48 @@ describe("home selection", () => {
     expect((await readRegistry()).activeKey).toBe(second.key);
   });
 
+  test("showing a live account needs no round trip and never leaves the ready state", async () => {
+    const first = await seedAccount("https://a.example", "david@example", "a-token");
+    const second = await seedAccount("https://b.example", "david@example", "b-token", { active: false });
+    let requests = 0;
+    globalThis.fetch = ((input: string | URL | Request) => {
+      requests += 1;
+      return Promise.resolve(Response.json(session(String(input).includes("session_id=a-token") ? "a-token" : "b-token")));
+    }) as typeof fetch;
+    currentUrl = new URL(`https://chat.example/a/${first.key}/`);
+    const auth = useSessionAuth("https://a.example");
+    await auth.bootstrap();
+    const before = requests;
+    const states: string[] = [];
+    const pending = auth.showLive(second.key, { ...session("b-token"), account_key: second.key } as never);
+    states.push(auth.appState.value);
+    expect(await pending).toBe(true);
+    expect(states).toEqual(["ready"]);
+    expect(requests).toBe(before);
+    expect(auth.activeAccountKey.value).toBe(second.key);
+    expect(auth.session.value?.account_key).toBe(second.key);
+    expect(currentUrl.pathname).toBe(`/a/${second.key}/`);
+    expect((await readRegistry()).activeKey).toBe(second.key);
+  });
+
+  test("signing out an account that is not on screen leaves the one on screen alone", async () => {
+    const first = await seedAccount("https://a.example", "david@example", "a-token");
+    const second = await seedAccount("https://b.example", "david@example", "b-token", { active: false });
+    globalThis.fetch = ((input: string | URL | Request) => {
+      const url = String(input);
+      if (url.includes("/api/auth/logout")) return Promise.resolve(new Response(null, { status: 204 }));
+      return Promise.resolve(Response.json(session(url.includes("session_id=a-token") ? "a-token" : "b-token")));
+    }) as typeof fetch;
+    currentUrl = new URL(`https://chat.example/a/${first.key}/`);
+    const auth = useSessionAuth("https://a.example");
+    await auth.bootstrap();
+    const sessionBefore = auth.session.value;
+    await auth.logout(second.key);
+    expect(auth.appState.value).toBe("ready");
+    expect(auth.session.value).toBe(sessionBefore);
+    expect(auth.activeAccountKey.value).toBe(first.key);
+    expect(auth.accounts.value.map((account) => account.key)).toEqual([first.key]);
+    expect(await readCredential(second.key)).toBeNull();
+    expect(await readCredential(first.key)).toBe("a-token");
+  });
 });

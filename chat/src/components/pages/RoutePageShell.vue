@@ -22,5 +22,5 @@ const controller = computed(() => appController.value);
 </script>
 
 <template>
-  <ChatReadyShell v-if="controller" :controller="controller" />
+  <ChatReadyShell v-if="controller" :key="controller.accountKey ?? ''" :controller="controller" />
 </template>

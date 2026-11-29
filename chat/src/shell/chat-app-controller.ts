@@ -68,8 +68,17 @@ export function useChatAppController() {
     applyMatchToShellState(ui, matchLocation(window.location.pathname, window.location.search));
   }
 
-  const xmppClient = computed(() => connectionStore.client);
-  const session = computed(() => connectionStore.session);
+  // One controller serves one account. It sees only that account's client
+  // and session, so a switch in progress can never hand it another's.
+  const ownAccountKey = connectionStore.activeAccountKey;
+  const xmppClient = computed(() => {
+    const client = connectionStore.client;
+    return client && (ownAccountKey === null || client.accountKey === ownAccountKey) ? client : null;
+  });
+  const session = computed(() => {
+    const current = connectionStore.session;
+    return current && (ownAccountKey === null || sessionAccountKey(current) === ownAccountKey) ? current : null;
+  });
   // Per-controller XEP-0492 store. Constructed here (not a
   // module-level singleton) so unrelated consumers can't share
   // state implicitly — PR-review compliance. Exposed on the
@@ -510,6 +519,7 @@ export function useChatAppController() {
 
   return {
     connectionStore,
+    accountKey: ownAccountKey,
     ui,
     waddles,
     remoteCommunities,

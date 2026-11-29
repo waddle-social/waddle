@@ -3,7 +3,8 @@ import { computed, ref, useId, watch } from "vue";
 import { useStore } from "@nanostores/vue";
 import { Popover } from "@ark-ui/vue/popover";
 import type { PopoverOpenChangeDetails, PopoverRootProps } from "@ark-ui/vue/popover";
-import { Bell, BellOff, LogOut, Settings, SlidersHorizontal, Volume2, VolumeX } from "lucide-vue-next";
+import { Bell, BellOff, LogOut, Settings, SlidersHorizontal, UserPlus, Volume2, VolumeX } from "lucide-vue-next";
+import { connectionStore } from "@/lib/connection-store";
 import { css, cx } from "styled-system/css";
 import { iconbtn } from "styled-system/recipes";
 import UserAvatar from "@/components/ui/UserAvatar.vue";
@@ -105,6 +106,11 @@ function closeMenu() {
 function handleOpenSettings() {
   closeMenu();
   emit("open-settings");
+}
+
+function handleAddAccount() {
+  closeMenu();
+  connectionStore.beginAddAccount();
 }
 
 function handleLogout() {
@@ -226,6 +232,10 @@ const bellButton = cx(iconButton, css({ _disabled: { opacity: 0.4, cursor: "not-
             <button :class="row" type="button" @click="handleOpenSettings">
               <Settings aria-hidden="true" />
               <span>Settings</span>
+            </button>
+            <button :class="row" type="button" @click="handleAddAccount">
+              <UserPlus aria-hidden="true" />
+              <span>Add account</span>
             </button>
             <div :class="separator" aria-hidden="true" />
             <button :class="dangerRow" type="button" @click="handleLogout">
