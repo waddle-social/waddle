@@ -78,16 +78,16 @@ final class MessageActionModel {
         )
     }
 
-    func openThread(of item: TimelineItem, navigation: NavigationModel, placement: ConversationInspectorPlacement) {
-        guard let root = item.threadTarget(inside: thread) else { return }
-        navigation.openThread(root, in: item.conversation, usesInspector: placement.usesInspector)
-    }
-
     func focusComposer() {
         #if os(macOS)
         keyboard.clear()
         #endif
         focusRequest += 1
+    }
+
+    func openThread(of item: TimelineItem, navigation: NavigationModel, placement: ConversationInspectorPlacement) {
+        guard let root = item.threadTarget(inside: thread) else { return }
+        navigation.openThread(root, in: item.conversation, usesInspector: placement.usesInspector, from: thread)
     }
 
     /// Runs a row action from the toolbar, the menu or VoiceOver.

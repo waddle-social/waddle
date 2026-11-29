@@ -86,6 +86,11 @@ public struct TimelineItem: Hashable, Sendable, Identifiable {
         self.receivedAt = receivedAt
     }
 
+    public var safetyScoreMarkers: [SafetyScoreRow] {
+        guard tombstone == nil else { return [] }
+        return safetyScores?.markerRows ?? []
+    }
+
     func presented(as id: String) -> Self {
         var row = self
         row.presentationID = id

@@ -17,6 +17,10 @@ extension SafetyCategory {
 
     /// Community signals are listed apart from safety categories.
     public var isSafety: Bool { self != .isQuestion }
+
+    public var visibilityThreshold: Double {
+        isSafety ? SafetyScoreSeverity.noticeThreshold : 0.75
+    }
 }
 
 /// Probability band for a score. Below `noticeThreshold` it is not shown;
@@ -85,9 +89,8 @@ extension SafetyScores {
         safetyRows.compactMap(\.severity).max()
     }
 
-    /// Rows at or above the notice threshold, in category order. What the
-    /// breakdown shows; everything below the threshold stays hidden.
-    public var notableRows: [SafetyScoreRow] { rows.filter { $0.severity != nil } }
+    /// Rows at or above their category's visibility threshold, in category order.
+    public var notableRows: [SafetyScoreRow] { rows.filter { $0.probability >= $0.category.visibilityThreshold } }
 
     public var notableSignalRows: [SafetyScoreRow] { notableRows.filter { !$0.category.isSafety } }
 
@@ -100,6 +103,11 @@ extension SafetyScores {
             guard let current else { return row }
             return row.probability > current.probability ? row : current
         }
+    }
+
+    /// The strongest safety category and the question signal have separate visibility thresholds.
+    public var markerRows: [SafetyScoreRow] {
+        [markerRow, notableSignalRows.first].compactMap { $0 }
     }
 
     /// "Question 92%, Hate speech 3%, …" for VoiceOver.

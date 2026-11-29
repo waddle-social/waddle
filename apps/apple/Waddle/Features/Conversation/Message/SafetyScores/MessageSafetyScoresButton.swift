@@ -1,11 +1,7 @@
 import SwiftUI
 import WaddleKit
 
-/// The marker on a row whose scores crossed the notice threshold. Every
-/// participant sees it; it opens the per-category breakdown. It is an
-/// annotation, not a moderation action, so it stays small and reflects
-/// the strongest visible safety category, or a question signal when no
-/// safety category crosses the threshold.
+/// A visible signal on a message row opens the per-category breakdown.
 struct MessageSafetyScoresButton: View {
     static let title = "Content signals"
     @Environment(\.colorScheme) private var colorScheme
@@ -13,20 +9,20 @@ struct MessageSafetyScoresButton: View {
     let row: SafetyScoreRow
     let action: () -> Void
 
-    static func markerRow(for scores: SafetyScores?) -> SafetyScoreRow? {
-        scores?.markerRow ?? scores?.notableSignalRows.first { $0.category == .isQuestion }
+    static func disclosureTitle(for row: SafetyScoreRow) -> String {
+        row.category == .isQuestion ? "Show question score" : "Show \(row.title.lowercased()) scores"
     }
 
     var body: some View {
         Button(action: action) {
-            Image(systemName: MessageSafetyScoreStyle.symbol(for: row.category))
-                .huddleText(Theme.Typography.caption.sized(WaddleTokens.FontSize.xxs))
+            Label(row.title, systemImage: MessageSafetyScoreStyle.symbol(for: row.category))
+                .huddleText(Theme.Typography.caption)
                 .foregroundStyle(MessageSafetyScoreStyle.color(for: row.category, scheme: colorScheme))
                 .padding(Theme.Spacing.xs)
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .help("\(Self.title): \(row.title) \(row.percentText)")
+        .help(Self.disclosureTitle(for: row))
         // The row is one combined accessibility element; VoiceOver reaches
         // the breakdown through the row's custom action instead.
         .accessibilityHidden(true)

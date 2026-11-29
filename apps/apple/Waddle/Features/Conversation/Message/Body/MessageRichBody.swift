@@ -2,9 +2,9 @@ import SwiftUI
 import WaddleKit
 
 /// The message text: paragraphs with XEP-0394 styling, XEP-0372 mention
-/// highlights and detected links; quotes with a leading bar; code blocks
-/// in monospace. A XEP-0245 `/me` body renders as an action line,
-/// "* Author action".
+/// highlights and detected links; bulleted and numbered lists; quotes
+/// with a leading bar; code blocks in monospace. A XEP-0245 `/me` body
+/// renders as an action line, "* Author action".
 struct MessageRichBody: View {
     @Environment(\.openURL) private var openURL
     #if os(macOS)
@@ -50,12 +50,11 @@ struct MessageRichBody: View {
     private func blockView(_ block: RichBlock, isLast: Bool) -> some View {
         switch block {
         case let .paragraph(segments):
-            menuAnchor(
-                Text(attributed(segments, isLast: isLast))
-                    .huddleText(Theme.Typography.message)
-                    .foregroundStyle(Theme.Colors.fg)
-                    .fixedSize(horizontal: false, vertical: true)
-            )
+            menuAnchor(bodyText(segments, isLast: isLast))
+        case let .list(items):
+            MessageRichList(items: items) { item, index in
+                menuAnchor(bodyText(item.segments, isLast: isLast && index == items.count - 1))
+            }
         case let .quote(segments):
             HStack(alignment: .top, spacing: Theme.Spacing.s) {
                 Capsule()
@@ -83,6 +82,13 @@ struct MessageRichBody: View {
                     .fill(Theme.Colors.surfaceCode)
             )
         }
+    }
+
+    private func bodyText(_ segments: [RichSegment], isLast: Bool) -> some View {
+        Text(attributed(segments, isLast: isLast))
+            .huddleText(Theme.Typography.message)
+            .foregroundStyle(Theme.Colors.fg)
+            .fixedSize(horizontal: false, vertical: true)
     }
 
     @ViewBuilder

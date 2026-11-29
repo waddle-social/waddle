@@ -98,7 +98,13 @@ final class ComposerFormattingBubble: NSObject {
     func focusChanged(_ focused: Bool) { send(.focusChanged(focused)) }
     func markedTextChanged(_ marked: Bool) { send(.markedTextChanged(marked)) }
     func typed() { send(.typed) }
-    func escape() { send(.escape) }
+
+    func escape() -> Bool {
+        let wasPresented = panel != nil
+        send(.escape)
+        removePanel()
+        return wasPresented
+    }
 
     private var nativeSelection: ComposerScalarRange? {
         guard let editor, editor.isEditable, editor.selectedRanges.count == 1 else { return nil }

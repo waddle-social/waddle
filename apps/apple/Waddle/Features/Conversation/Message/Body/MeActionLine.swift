@@ -23,6 +23,10 @@ enum MeActionLine {
         switch block {
         case let .paragraph(segments):
             return .paragraph(segments.map(italicizedSegment))
+        case let .list(items):
+            return .list(items.map { item in
+                RichListItem(marker: item.marker, indentation: item.indentation, segments: item.segments.map(italicizedSegment))
+            })
         case let .quote(segments):
             return .quote(segments.map(italicizedSegment))
         case .code:
