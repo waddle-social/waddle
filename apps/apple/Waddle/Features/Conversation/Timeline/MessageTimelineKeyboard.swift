@@ -1,6 +1,20 @@
 import SwiftUI
 import WaddleKit
 
+extension View {
+    @ViewBuilder
+    func messageTimelineKeyboard(
+        entries: [TimelineFeedEntry], newestFirst: Bool, reveal: @escaping (String) -> Void
+    ) -> some View {
+        #if os(macOS)
+        modifier(MessageTimelineKeyboard(entries: entries, newestFirst: newestFirst, reveal: reveal))
+        #else
+        self
+        #endif
+    }
+}
+
+#if os(macOS)
 /// One focus target for the scroll view, independent of which lazy rows are mounted.
 struct MessageTimelineKeyboard: ViewModifier {
     @Environment(SessionCoordinator.self) private var session
@@ -24,46 +38,30 @@ struct MessageTimelineKeyboard: ViewModifier {
         rows = Rows(ids: entries.filter(\.acceptsKeyboardFocus).map(\.id), newestFirst: newestFirst)
     }
 
-    static var isAvailable: Bool {
-        #if os(macOS)
-        true
-        #else
-        UIDevice.current.userInterfaceIdiom == .pad
-        #endif
-    }
-
     func body(content: Content) -> some View {
-        if Self.isAvailable {
-            keyboardSurface(content)
-                .onChange(of: rows, initial: true) { _, rows in
-                    actions.keyboard.update(rows: rows.ids, newestFirst: rows.newestFirst)
+        keyboardSurface(content)
+            .onChange(of: rows, initial: true) { _, rows in
+                actions.keyboard.update(rows: rows.ids, newestFirst: rows.newestFirst)
+            }
+            .onChange(of: actions.keyboard.id, initial: true) { _, id in
+                if let id {
+                    hasKeyboard = true
+                    reveal(id)
                 }
-                .onChange(of: actions.keyboard.id, initial: true) { _, id in
-                    if let id {
-                        hasKeyboard = true
-                        reveal(id)
-                    }
-                }
-                .onChange(of: hasKeyboard) { _, focused in
-                    if !focused { actions.keyboard.clear() }
-                }
-        } else {
-            content
-        }
+            }
+            .onChange(of: hasKeyboard) { _, focused in
+                if !focused { actions.keyboard.clear() }
+            }
     }
 
     @ViewBuilder
     private func keyboardSurface(_ content: Content) -> some View {
-        #if os(macOS)
         // Opening the inspector leaves its composer unfocused.
         if actions.isThread {
             focusTarget(content)
         } else {
             content.background(alignment: .topLeading) { cursorTarget }
         }
-        #else
-        content.background(alignment: .topLeading) { cursorTarget }
-        #endif
     }
 
     @ViewBuilder
@@ -145,3 +143,4 @@ final class MessageKeyboardFocus {
 private extension TimelineFeedEntry {
     var acceptsKeyboardFocus: Bool { item.callAnchor == nil || item.tombstone != nil }
 }
+#endif

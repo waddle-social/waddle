@@ -13,7 +13,17 @@ final class MessageActionModel {
     /// thread "Reply in thread" opens a reply's sub-thread.
     let thread: String?
     var isThread: Bool { thread != nil }
+    #if os(macOS)
     let keyboard = MessageKeyboardFocus()
+    #endif
+
+    var keyboardFocusedMessageID: String? {
+        #if os(macOS)
+        keyboard.id
+        #else
+        nil
+        #endif
+    }
 
     var pendingDeletion: TimelineItem?
     var pendingRemoval: TimelineItem?
@@ -74,7 +84,9 @@ final class MessageActionModel {
     }
 
     func focusComposer() {
+        #if os(macOS)
         keyboard.clear()
+        #endif
         focusRequest += 1
     }
 

@@ -2,36 +2,25 @@
 import AppKit
 import SwiftUI
 
-/// SwiftUI owns text drawing, links and selection. This view only marks
-/// the area where the row's actions belong in the native text menu.
+/// Marks one selectable Text in SwiftUI's AppKit hierarchy.
 struct MessageTextContextMenu: NSViewRepresentable {
     let menu: MessageContextMenu
 
     func makeNSView(context: Context) -> Region {
-        let region = Region()
-        Monitor.shared.regions.add(region)
-        return region
+        _ = Monitor.shared
+        return Region()
     }
 
     func updateNSView(_ region: Region, context: Context) {
         region.appendActions = menu.appendItems(to:)
     }
 
-    static func dismantleNSView(_ region: Region, coordinator: ()) {
-        Monitor.shared.regions.remove(region)
-    }
-
     /// The text view may reuse its menu, so the row's items only live for the duration of `use`.
     static func withMergedMenu<Result>(for event: NSEvent, _ use: (NSMenu, NSView) -> Result) -> Result? {
-        guard event.type == .rightMouseDown || event.modifierFlags.contains(.control),
-              let window = event.window, let content = window.contentView,
-              let region = Monitor.shared.regions.allObjects.first(where: {
-                  $0.window === window
-                      && $0.bounds.intersection($0.visibleRect).contains($0.convert(event.locationInWindow, from: nil))
-              }),
-              let append = region.appendActions,
+        guard event.type == .rightMouseDown || (event.type == .leftMouseDown && event.modifierFlags.contains(.control)),
+              let content = event.window?.contentView,
               let hit = content.hitTest(content.superview?.convert(event.locationInWindow, from: nil) ?? event.locationInWindow),
-              hit.responds(to: #selector(NSText.copy(_:))),
+              let append = owner(of: hit)?.appendActions,
               let menu = hit.menu(for: event),
               menu.items.contains(where: { $0.action == #selector(NSText.copy(_:)) })
         else { return nil }
@@ -47,6 +36,23 @@ struct MessageTextContextMenu: NSViewRepresentable {
         return use(menu, hit)
     }
 
+    private static func owner(of hit: NSView) -> Region? {
+        guard let parent = hit.superview, isSelectionView(hit) else { return nil }
+        // SwiftUI mounts Text's selection view beside the platform host of its
+        // background marker. Pair them in their common parent, even while it scrolls.
+        let frame = hit.convert(hit.bounds, to: parent)
+        let peers = parent.subviews.filter { $0.frame == frame }
+        guard peers.filter(isSelectionView).count == 1 else { return nil }
+        let markers = peers.flatMap(\.subviews).compactMap { $0 as? Region }
+        guard markers.count == 1 else { return nil }
+        return markers.first
+    }
+
+    private static func isSelectionView(_ view: NSView) -> Bool {
+        // Native editors supply their own menus, including the composer.
+        !(view is NSText) && view.responds(to: #selector(NSText.copy(_:)))
+    }
+
     final class Region: NSView {
         var appendActions: ((NSMenu) -> Void)?
 
@@ -56,8 +62,7 @@ struct MessageTextContextMenu: NSViewRepresentable {
     @MainActor
     private final class Monitor {
         static let shared = Monitor()
-        let regions = NSHashTable<Region>.weakObjects()
-        private var token: Any?
+        private let token: Any?
 
         private init() {
             token = NSEvent.addLocalMonitorForEvents(matching: [.rightMouseDown, .leftMouseDown]) { event in

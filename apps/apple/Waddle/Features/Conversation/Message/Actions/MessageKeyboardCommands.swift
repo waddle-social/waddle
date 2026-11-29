@@ -1,3 +1,4 @@
+#if os(macOS)
 import SwiftUI
 import WaddleKit
 
@@ -49,3 +50,4 @@ struct MessageKeyboardCommands: Commands {
         }
     }
 }
+#endif

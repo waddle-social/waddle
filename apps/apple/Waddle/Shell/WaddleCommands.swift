@@ -50,7 +50,9 @@ struct WaddleCommands: Commands {
                 .disabled(navigation == nil)
         }
 
+        #if os(macOS)
         MessageKeyboardCommands()
+        #endif
     }
 
     private var navigation: NavigationModel? {

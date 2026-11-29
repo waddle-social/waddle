@@ -60,7 +60,7 @@ private struct MessageRowContent: View {
     }
 
     private var item: TimelineItem { entry.item }
-    private var isKeyboardFocused: Bool { actions.keyboard.id == item.presentationID }
+    private var isKeyboardFocused: Bool { actions.keyboardFocusedMessageID == item.presentationID }
     private var isCompact: Bool { app.preferences.compactMessages }
     private var avatarSize: CGFloat { isCompact ? Theme.Size.rowAvatar : Theme.Size.avatar }
 
@@ -157,7 +157,7 @@ private struct MessageRowContent: View {
                 openProfile: { openProfile(author) }, openImage: openImage, openEncryptedAttachment: openEncryptedAttachment,
                 roomActions: presentation?.roomLinks.actions ?? [], openRoom: openRoom
             ),
-            media: media, loadMedia: loadMedia,
+            media: media, loadMedia: loadMedia, isKeyboardFocused: isKeyboardFocused,
             hasInlineControls: media.attachments.contains { $0.presentation.hasInlineControls }
         ))
     }
@@ -332,11 +332,8 @@ private struct MessageRowBody: View {
             if let presentation {
                 MessageRichBody(
                     presentation: presentation, showsEditedMark: item.isEdited && !entry.startsGroup,
-                    openRoom: openRoom
+                    openRoom: openRoom, menu: menu
                 )
-                #if os(macOS)
-                .background { MessageTextContextMenu(menu: menu).opacity(0).accessibilityHidden(true) }
-                #endif
             }
         }
         if let withheld = media.withheld { WithheldMediaCard(media: withheld, load: loadMedia) }

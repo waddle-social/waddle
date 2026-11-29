@@ -133,9 +133,9 @@ private struct ThreadContent: View {
             }
             .defaultScrollAnchor(newestFirst ? UnitPoint.top : UnitPoint.bottom)
             .scrollDismissesKeyboard(.interactively)
-            .modifier(MessageTimelineKeyboard(entries: entries, newestFirst: newestFirst) { proxy.scrollTo($0) })
+            .messageTimelineKeyboard(entries: entries, newestFirst: newestFirst) { proxy.scrollTo($0) }
             .onChange(of: replies.last?.presentationID) { _, last in
-                guard let last, actions.keyboard.id == nil else { return }
+                guard let last, actions.keyboardFocusedMessageID == nil else { return }
                 withAnimation(reduceMotion ? nil : .easeOut(duration: 0.25)) {
                     proxy.scrollTo(last, anchor: newestFirst ? UnitPoint.top : UnitPoint.bottom)
                 }
