@@ -1,8 +1,8 @@
 //! The composer's "+" menu: photo or file, GIF, sticker.
 //!
-//! One popover with three pages. The GIF page searches the web app's
-//! GIPHY proxy (`gifs.rs`) and sends the picked GIF's address as the
-//! message body; the sticker page lists the account's packs
+//! One popover with three pages. The GIF page searches the account's
+//! tenant web app's GIPHY proxy (`gifs.rs`) and sends the picked GIF's
+//! address as the message body; the sticker page lists the account's packs
 //! (`stickers.rs`) and sends a sticker with its pack (XEP-0449).
 
 use std::cell::Cell;
@@ -11,6 +11,7 @@ use std::rc::Rc;
 use adw::prelude::{BoxExt, ButtonExt, EditableExt, ObjectExt, PopoverExt, WidgetExt};
 use adw::subclass::prelude::ObjectSubclassIsExt;
 use gtk::glib;
+use url::Url;
 use waddle_client_session::{Delivery, LocalEcho, ReplyTo};
 use waddle_xmpp_client_ffi::{WaddleSharedFile, WaddleStickerRef};
 
@@ -178,7 +179,6 @@ impl WaddleWindow {
         body.append(&status);
         body.append(&scroller);
 
-        let base = gifs::base_url(std::env::var(gifs::BASE_ENV).ok().as_deref());
         // Only the newest search may fill the grid.
         let latest = Rc::new(Cell::new(0u64));
         let run = {
@@ -196,17 +196,23 @@ impl WaddleWindow {
                 scroller.set_visible(false);
                 status.set_label("Loading…");
                 status.set_visible(true);
-                let (window, popover, status, grid, scroller, latest, base) = (
+                let (window, popover, status, grid, scroller, latest) = (
                     window.clone(),
                     popover.clone(),
                     status.clone(),
                     grid.clone(),
                     scroller.clone(),
                     latest.clone(),
-                    base.clone(),
                 );
                 glib::spawn_future_local(async move {
-                    let outcome = runtime::spawn(gifs::search(base, query)).await;
+                    let base = match window.upgrade() {
+                        Some(window) => window.gif_proxy_origin().await,
+                        None => None,
+                    };
+                    let outcome = match base {
+                        Some(base) => runtime::spawn(gifs::search(base, query)).await,
+                        None => Ok(Outcome::Unavailable(gifs::UNAVAILABLE.to_string())),
+                    };
                     if latest.get() != id {
                         return;
                     }
@@ -239,6 +245,34 @@ impl WaddleWindow {
         // Trending when the page opens, or the search left from before.
         let start = move || run(query());
         (page, start)
+    }
+
+    /// Where the signed-in account searches GIFs: the origin its session
+    /// names, asked of its server once and kept per account, or the
+    /// account's own server when the session cannot be read. `None` when
+    /// signed out.
+    async fn gif_proxy_origin(&self) -> Option<Url> {
+        let account = self.imp().account.borrow().clone()?;
+        let key = (account.server.to_string(), account.session.jid.to_string());
+        let cached = self.imp().gif_origins.borrow().get(&key).cloned();
+        if cached.is_some() {
+            return cached;
+        }
+        let (server, session_id) = (account.server.clone(), account.session.session_id.clone());
+        let asked =
+            runtime::spawn(async move { gifs::session_proxy_origin(&server, &session_id).await })
+                .await;
+        match asked {
+            Ok(Some(origin)) => {
+                self.imp()
+                    .gif_origins
+                    .borrow_mut()
+                    .insert(key, origin.clone());
+                Some(origin)
+            }
+            // Not kept: the next search asks again.
+            _ => Some(account.server.as_url().clone()),
+        }
     }
 
     fn sticker_page(
