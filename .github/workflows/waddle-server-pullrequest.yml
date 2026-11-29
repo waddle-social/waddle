@@ -38,18 +38,17 @@ jobs:
         run: |
           set -euo pipefail
           check_args() {
-            nix eval --option accept-flake-config true --json ".#checks.x86_64-linux.$1" \
-              --apply 'd: { inputs = map (x: x.outPath) d.nativeBuildInputs; preCheck = d.preCheck or ""; }'
+            nix eval --option accept-flake-config true --json "$1#checks.x86_64-linux.$2" \
+              --apply 'd: { inputs = map (x: x.outPath) d.nativeBuildInputs; preCheck = d.preCheck or ""; inherit (d) cargoExtraArgs cargoNextestExtraArgs CARGO_PROFILE; checkPhase = d.checkPhase or ""; }'
           }
-          check_args waddle-server-xmpp-server-sqlite-tests | jq -e '
+          check_args . waddle-server-xmpp-server-sqlite-tests | jq -e '
             (any(.inputs[]; contains("-postgresql-17")) | not) and
             (.preCheck | contains("WADDLE_TEST_POSTGRES_URL") | not)'
           for check in waddle-server-xmpp-server-tests waddle-server-test; do
-            check_args "$check" | jq -e '
+            check_args . "$check" > "$RUNNER_TEMP/candidate.json"
+            check_args "$RUNNER_TEMP/waddle-base" "$check" > "$RUNNER_TEMP/baseline.json"
+            diff -u "$RUNNER_TEMP/baseline.json" "$RUNNER_TEMP/candidate.json"
+            jq -e '
               any(.inputs[]; contains("-postgresql-17")) and
-              (.preCheck | contains("WADDLE_TEST_REQUIRE_POSTGRES"))'
-            candidate_drv="$(nix eval --option accept-flake-config true --raw ".#checks.x86_64-linux.$check.drvPath")"
-            baseline_drv="$(nix eval --option accept-flake-config true --raw "$RUNNER_TEMP/waddle-base#checks.x86_64-linux.$check.drvPath")"
-            printf '%s\n' "$check: $baseline_drv -> $candidate_drv"
-            test "$candidate_drv" = "$baseline_drv"
+              (.preCheck | contains("WADDLE_TEST_REQUIRE_POSTGRES"))' "$RUNNER_TEMP/candidate.json"
           done
