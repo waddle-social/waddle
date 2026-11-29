@@ -537,17 +537,17 @@ async fn group_dm_archive_visibility(
     }
     let channel_id = channel.id.as_str();
 
-    let allowed = state
-        .deps
-        .app_state
-        .permission_actor
-        .ask(CheckPermission {
-            subject: Subject::user(sender_bare.to_string()),
-            permission: Permission::Member,
-            object: Object::new(ObjectType::Channel, channel_id),
-        })
-        .await
-        .map(|response| response.allowed);
+    let allowed = match state.deps.app_state.room_permissions(room_jid) {
+        Ok(permissions) => permissions
+            .check(CheckPermission {
+                subject: Subject::user(sender_bare.to_string()),
+                permission: Permission::Member,
+                object: Object::new(ObjectType::Channel, channel_id),
+            })
+            .await
+            .map(|response| response.allowed),
+        Err(error) => Err(error),
+    };
     match allowed {
         Ok(true) => {}
         Ok(false) => return GroupDmArchiveVisibility::Denied,

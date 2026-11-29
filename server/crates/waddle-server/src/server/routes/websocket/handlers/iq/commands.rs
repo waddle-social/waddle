@@ -310,11 +310,11 @@ async fn room_command_available(
     if channel.channel_type != waddle_xmpp::admin::CHANNEL_TYPE_GROUP_DM {
         return false;
     }
-    if state
-        .deps
-        .app_state
-        .permission_actor
-        .ask(CheckPermission {
+    let Ok(permissions) = state.deps.app_state.room_permissions(room_jid) else {
+        return false;
+    };
+    if permissions
+        .check(CheckPermission {
             subject: Subject::user(requester_bare.to_string()),
             permission: Permission::Member,
             object: Object::new(ObjectType::Channel, &channel_id),

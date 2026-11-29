@@ -526,7 +526,7 @@ async fn channel_placement_allowed(
     if (link_here || parent_here) && !link_elsewhere && !parent_elsewhere {
         return Ok(true);
     }
-    if channel_authority(state, principal, channel_id, &parents).await? {
+    if channel_authority(state, principal, channel_jid, channel_id, &parents).await? {
         return Ok(true);
     }
     server_permission_allowed(state, principal, Permission::Owner).await
@@ -538,6 +538,7 @@ async fn channel_placement_allowed(
 async fn channel_authority(
     state: &WebSocketState,
     principal: Option<ResolvedPrincipal<'_>>,
+    channel_jid: &BareJid,
     channel_id: &str,
     parents: &[String],
 ) -> Result<bool, String> {
@@ -562,7 +563,24 @@ async fn channel_authority(
             })
             .map_err(|error| format!("relationship lookup failed: {error}"))
     };
-    let on_channel = relations(Object::new(ObjectType::Channel, channel_id)).await?;
+    // The channel's relations are the store of the room's tenant's.
+    let on_channel = state
+        .deps
+        .app_state
+        .room_permissions(channel_jid)
+        .map_err(|error| format!("relationship lookup failed: {error}"))?
+        .list_relations(ListRelations {
+            subject: Subject::user(&principal.user_jid),
+            object: Object::new(ObjectType::Channel, channel_id),
+        })
+        .await
+        .map(|relations| {
+            relations
+                .into_iter()
+                .map(|relation| relation.name)
+                .collect::<Vec<_>>()
+        })
+        .map_err(|error| format!("relationship lookup failed: {error}"))?;
     if on_channel.iter().any(|relation| relation == "outcast") {
         return Ok(false);
     }

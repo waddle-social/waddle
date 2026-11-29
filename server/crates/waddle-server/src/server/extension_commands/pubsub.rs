@@ -74,8 +74,9 @@ async fn authorize_extension_pubsub_publish(
     let subject = Subject::user(user_id);
     let outcast = context
         .app_state
-        .permission_actor
-        .ask(CheckPermission {
+        .room_permissions(&room_jid)
+        .map_err(|error| format!("permission check failed: {error}"))?
+        .check(CheckPermission {
             subject: subject.clone(),
             permission: Permission::Custom("outcast".into()),
             object: object.clone(),
@@ -88,7 +89,7 @@ async fn authorize_extension_pubsub_publish(
     if managed_channel_permission_allowed(
         &context.app_state,
         &subject,
-        channel_id.as_str(),
+        &room_jid,
         Permission::SendMessage,
     )
     .await?
@@ -112,12 +113,17 @@ async fn deployment_owner_allowed(app_state: &AppState, user_id: &str) -> Result
         .map_err(|error| format!("permission check failed: {error}"))
 }
 
+/// Whether `subject` holds `permission` on the channel of the managed room
+/// `room_jid`, whose relations the store of the room's tenant holds.
 pub(crate) async fn managed_channel_permission_allowed(
     app_state: &AppState,
     subject: &Subject,
-    channel_id: &str,
+    room_jid: &jid::BareJid,
     permission: Permission,
 ) -> Result<bool, String> {
+    let channel_id = waddle_xmpp::parse_managed_room_jid(room_jid)
+        .ok_or_else(|| format!("{room_jid} is not a managed room"))?;
+    let channel_id = channel_id.as_str();
     if let Some(allowed) = crate::server::managed_channel_policy::host_grant_channel_permission(
         &app_state.host_grants,
         &subject.id,
@@ -144,8 +150,9 @@ pub(crate) async fn managed_channel_permission_allowed(
     }
 
     let allowed = app_state
-        .permission_actor
-        .ask(CheckPermission {
+        .room_permissions(room_jid)
+        .map_err(|error| format!("permission check failed: {error}"))?
+        .check(CheckPermission {
             subject: subject.clone(),
             permission: permission.clone(),
             object: Object::new(ObjectType::Channel, channel_id),

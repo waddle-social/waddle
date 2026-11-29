@@ -95,6 +95,34 @@ pub(super) async fn permission_allowed(
     Ok(response.allowed)
 }
 
+/// Whether the principal holds `permission` on the channel of the managed
+/// room `room_jid`, as the store of the room's tenant holds its relations.
+pub(super) async fn channel_permission_allowed(
+    state: &WebSocketState,
+    principal: Option<ResolvedPrincipal<'_>>,
+    room_jid: &BareJid,
+    permission: Permission,
+) -> Result<bool, String> {
+    let Some(principal) = principal else {
+        return Ok(false);
+    };
+    let channel_id = waddle_xmpp::parse_managed_room_jid(room_jid)
+        .ok_or_else(|| format!("{room_jid} is not a managed room"))?;
+    let response = state
+        .deps
+        .app_state
+        .room_permissions(room_jid)
+        .map_err(|error| format!("permission check failed: {error}"))?
+        .check(CheckPermission {
+            subject: Subject::user(&principal.user_jid),
+            permission,
+            object: Object::new(ObjectType::Channel, channel_id),
+        })
+        .await
+        .map_err(|error| format!("permission check failed: {error}"))?;
+    Ok(response.allowed)
+}
+
 pub(super) async fn server_permission_allowed(
     state: &WebSocketState,
     principal: Option<ResolvedPrincipal<'_>>,
@@ -112,12 +140,15 @@ pub(super) async fn server_permission_allowed(
 pub(crate) async fn managed_channel_permission_allowed(
     state: &WebSocketState,
     principal: Option<ResolvedPrincipal<'_>>,
-    channel_id: &str,
+    room_jid: &BareJid,
     permission: Permission,
 ) -> Result<bool, String> {
     let Some(resolved) = principal else {
         return Ok(false);
     };
+    let channel_id = waddle_xmpp::parse_managed_room_jid(room_jid)
+        .ok_or_else(|| format!("{room_jid} is not a managed room"))?;
+    let channel_id = channel_id.as_str();
     if let Some(allowed) = crate::server::managed_channel_policy::host_grant_channel_permission(
         &state.deps.app_state.host_grants,
         &resolved.user_jid,
@@ -137,14 +168,7 @@ pub(crate) async fn managed_channel_permission_allowed(
         return server_permission_allowed(state, principal, Permission::Owner).await;
     }
 
-    if permission_allowed(
-        state,
-        principal,
-        Object::new(ObjectType::Channel, channel_id),
-        permission.clone(),
-    )
-    .await?
-    {
+    if channel_permission_allowed(state, principal, room_jid, permission.clone()).await? {
         return Ok(true);
     }
 
@@ -278,6 +302,27 @@ async fn write_tuple_if_absent_status(
         Err(kameo::error::SendError::HandlerError(PermissionError::TupleAlreadyExists)) => {
             Ok(false)
         }
+        Err(error) => Err(format!("permission actor failed writing tuple: {error}")),
+    }
+}
+
+/// Write a tuple about the channel of the managed room `room_jid` to the
+/// store of the room's tenant, where an existing tuple is left as it is.
+pub(super) async fn write_channel_tuple_if_absent(
+    state: &WebSocketState,
+    room_jid: &BareJid,
+    tuple: Tuple,
+) -> Result<(), String> {
+    match state
+        .deps
+        .app_state
+        .room_permissions(room_jid)
+        .map_err(|error| format!("permission actor failed writing tuple: {error}"))?
+        .write_tuple(WriteTuple { tuple })
+        .await
+    {
+        Ok(()) => Ok(()),
+        Err(kameo::error::SendError::HandlerError(PermissionError::TupleAlreadyExists)) => Ok(()),
         Err(error) => Err(format!("permission actor failed writing tuple: {error}")),
     }
 }

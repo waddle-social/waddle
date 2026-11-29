@@ -288,7 +288,7 @@ async fn wipe_destroyed_room_durable_state(
                 }
                 if let Err(error) = crate::admin::channels::remove_group_dm_member_tuple(
                     &state.deps.app_state,
-                    &channel_id,
+                    room_jid,
                     member,
                 )
                 .await

@@ -297,3 +297,181 @@ async fn affiliations_written_for_a_non_default_tenant_room_are_read_back() {
         ]
     );
 }
+
+fn members_only_channel(id: &str) -> crate::server::xmpp_channels::XmppChannelRecord {
+    crate::server::xmpp_channels::XmppChannelRecord {
+        id: id.to_owned(),
+        name: id.to_owned(),
+        description: None,
+        channel_type: "chat".to_owned(),
+        position: 0,
+        is_default: false,
+        pin_permission: waddle_xmpp::muc::PinPermission::Anyone,
+        members_only: true,
+        public_room: false,
+        federated: true,
+        created_at: "2026-06-21T00:00:00Z".to_owned(),
+        updated_at: None,
+    }
+}
+
+/// Whether `account` may enter the members-only room `room`, as the join and
+/// archive gates decide it.
+async fn may_enter(state: &WebSocketState, room: &str, account: &str) -> bool {
+    use crate::server::routes::websocket::handlers::presence::{
+        resolve_managed_channel_entry_access, RoomArchiveAccess,
+    };
+    let room: jid::BareJid = room.parse().expect("room");
+    let account: jid::BareJid = account.parse().expect("account");
+    match resolve_managed_channel_entry_access(
+        state,
+        &room,
+        &account,
+        &members_only_channel("chan"),
+        true,
+    )
+    .await
+    {
+        RoomArchiveAccess::Allowed => true,
+        RoomArchiveAccess::Denied => false,
+        RoomArchiveAccess::Error => panic!("{account} in {room}: the gate failed"),
+    }
+}
+
+async fn ban(state: &WebSocketState, room: &str, account: &str) {
+    super::super::super::iq::persist_managed_channel_affiliation(
+        state,
+        &room.parse().expect("room"),
+        &account.parse().expect("account"),
+        waddle_xmpp::Affiliation::Outcast,
+    )
+    .await
+    .expect("ban");
+}
+
+/// A grant lands in the store of the tenant running the room, so the join
+/// gate must read that store: an account of a federated tenant or of another
+/// server, invited under either of two tenants, enters exactly the room it
+/// was invited to, and a ban there is seen.
+#[tokio::test]
+async fn join_admission_reads_the_store_of_the_room_tenant() {
+    let state = tenant_stores_state().await;
+    grant(&state, "chan@muc.example.com", "bob@rawkode.chat")
+        .await
+        .expect("federated invite under the default tenant");
+    grant(&state, "chan@muc.rawkode.chat", "guest@remote.test")
+        .await
+        .expect("remote invite under the second tenant");
+
+    assert!(may_enter(&state, "chan@muc.example.com", "bob@rawkode.chat").await);
+    assert!(may_enter(&state, "chan@muc.rawkode.chat", "guest@remote.test").await);
+    // The channel of the same id at the other tenant never admits them.
+    assert!(!may_enter(&state, "chan@muc.rawkode.chat", "bob@rawkode.chat").await);
+    assert!(!may_enter(&state, "chan@muc.example.com", "guest@remote.test").await);
+    assert!(!may_enter(&state, "chan@muc.example.com", "nobody@remote.test").await);
+
+    ban(&state, "chan@muc.example.com", "bob@rawkode.chat").await;
+    ban(&state, "chan@muc.rawkode.chat", "guest@remote.test").await;
+    assert!(!may_enter(&state, "chan@muc.example.com", "bob@rawkode.chat").await);
+    assert!(!may_enter(&state, "chan@muc.rawkode.chat", "guest@remote.test").await);
+}
+
+/// The channel administration commands and the room's affiliation IQs both
+/// write the room tenant's store, and every reader sees what either wrote.
+#[tokio::test]
+async fn an_admin_command_ban_is_visible_to_durable_membership_and_the_join_gate() {
+    use waddle_xmpp::muc::affiliation::DurableMembershipSource;
+    let state = tenant_stores_state().await;
+    let room: jid::BareJid = "chan@muc.rawkode.chat".parse().expect("room");
+    let bob: jid::BareJid = "bob@rawkode.chat".parse().expect("bob");
+    let guest: jid::BareJid = "guest@remote.test".parse().expect("guest");
+    let source = crate::server::durable_membership::PermissionDurableMembershipSource::new(
+        state.deps.app_state.permission_actor.clone(),
+    );
+    source.attach_tenant_resolver(Arc::clone(&state.deps.app_state.tenant_resolver));
+    let durable = || async {
+        source
+            .list_durable_member_jids_for_room(&room, "w", "chan")
+            .await
+            .expect("durable members")
+    };
+
+    for account in [&bob, &guest] {
+        crate::admin::channels::persist_channel_affiliation(
+            &state.deps.app_state,
+            &room,
+            account,
+            waddle_xmpp::Affiliation::Member,
+        )
+        .await
+        .unwrap_or_else(|_| panic!("admin command member {account}"));
+    }
+    assert_eq!(durable().await, [bob.clone(), guest.clone()]);
+    assert_eq!(
+        holders(&state, "rawkode.chat", "member").await,
+        ["bob@rawkode.chat", "guest@remote.test"]
+    );
+    assert!(holders(&state, "example.com", "member").await.is_empty());
+    assert!(may_enter(&state, room.as_str(), "bob@rawkode.chat").await);
+    assert!(may_enter(&state, room.as_str(), "guest@remote.test").await);
+
+    crate::admin::channels::persist_channel_affiliation(
+        &state.deps.app_state,
+        &room,
+        &guest,
+        waddle_xmpp::Affiliation::Outcast,
+    )
+    .await
+    .unwrap_or_else(|_| panic!("admin command ban"));
+    assert_eq!(
+        durable().await,
+        std::slice::from_ref(&bob),
+        "the ban leaves the mirror"
+    );
+    assert!(!may_enter(&state, room.as_str(), "guest@remote.test").await);
+    assert_eq!(
+        crate::admin::channels::explicit_channel_affiliations_for_jids(
+            &state.deps.app_state,
+            &room,
+            [guest.clone()],
+        )
+        .await
+        .expect("explicit affiliations")[0]
+            .1,
+        waddle_xmpp::Affiliation::Outcast
+    );
+
+    // An affiliation IQ's write is read back the same way.
+    grant(&state, room.as_str(), "guest@remote.test")
+        .await
+        .expect("affiliation IQ member");
+    assert_eq!(durable().await, [bob, guest]);
+}
+
+/// A multi-tenant deployment with no tenant running the room's MUC service has
+/// no store for it, and nothing falls back to the default one.
+#[tokio::test]
+async fn a_room_no_tenant_runs_has_no_store_to_read() {
+    use waddle_xmpp::muc::affiliation::DurableMembershipSource;
+    let state = tenant_stores_state().await;
+    let room: jid::BareJid = "chan@muc.nowhere.test".parse().expect("room");
+    assert!(state.deps.app_state.room_permissions(&room).is_err());
+
+    let source = crate::server::durable_membership::PermissionDurableMembershipSource::new(
+        state.deps.app_state.permission_actor.clone(),
+    );
+    source.attach_tenant_resolver(Arc::clone(&state.deps.app_state.tenant_resolver));
+    assert!(source
+        .list_durable_member_jids_for_room(&room, "w", "chan")
+        .await
+        .is_err());
+    assert!(
+        crate::admin::channels::explicit_channel_affiliations_for_jids(
+            &state.deps.app_state,
+            &room,
+            ["bob@remote.test".parse().expect("bob")],
+        )
+        .await
+        .is_err()
+    );
+}

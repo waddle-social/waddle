@@ -74,10 +74,18 @@ impl PermissionDurableMembershipSource {
         let _ = self.tenant_resolver.set(resolver);
     }
 
-    fn room_tenant(&self, room_jid: &BareJid) -> Option<TenantId> {
-        self.tenant_resolver
-            .get()?
-            .permission_tenant_for_room(room_jid)
+    /// The store `room_jid`'s memberships are read from. A multi-tenant
+    /// deployment with no tenant running the room's MUC service has none, and
+    /// the read fails rather than answer from the default store.
+    fn room_tenant(&self, room_jid: &BareJid) -> Result<Option<TenantId>, XmppError> {
+        let Some(resolver) = self.tenant_resolver.get() else {
+            return Ok(None);
+        };
+        resolver
+            .permission_store_for_room(room_jid)
+            .map_err(|error| {
+                XmppError::internal(format!("durable membership lookup failed: {error}"))
+            })
     }
 
     /// Answer rooms that enrolled scopes manage from `host_grants`.
@@ -157,7 +165,10 @@ impl DurableMembershipSource for PermissionDurableMembershipSource {
         waddle_id: &str,
         channel_id: &str,
     ) -> DurableMembershipFuture<'_> {
-        self.list_members(self.room_tenant(room_jid), waddle_id, channel_id)
+        match self.room_tenant(room_jid) {
+            Ok(tenant) => self.list_members(tenant, waddle_id, channel_id),
+            Err(error) => Box::pin(async move { Err(error) }),
+        }
     }
 }
 

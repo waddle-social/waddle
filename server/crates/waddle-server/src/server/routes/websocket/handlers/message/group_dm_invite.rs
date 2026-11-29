@@ -579,9 +579,9 @@ pub(crate) async fn execute_group_dm_membership(
     let bound_jid = &mutation.sender;
     let room_jid = mutation.grant.room.clone();
     let invitee = mutation.grant.invitee.clone();
-    let Some(channel_id) = waddle_xmpp::parse_managed_room_jid(&room_jid) else {
+    if waddle_xmpp::parse_managed_room_jid(&room_jid).is_none() {
         return EffectOutcome::Unavailable;
-    };
+    }
     let mut room_actor = mutation.actor;
     let visible_after = match mutation.grant.history_visibility {
         GroupDmHistoryVisibility::Full => None,
@@ -617,7 +617,7 @@ pub(crate) async fn execute_group_dm_membership(
     }
     if crate::admin::channels::persist_group_dm_member_tuple(
         &state.deps.app_state,
-        &channel_id,
+        &room_jid,
         &invitee,
     )
     .await
@@ -679,7 +679,6 @@ pub(crate) async fn execute_group_dm_membership(
                     rollback_group_dm_invite_grant(
                         state,
                         recovered_actor,
-                        &channel_id,
                         &room_jid,
                         &invitee,
                         &bound_jid.to_bare(),
@@ -703,7 +702,7 @@ pub(crate) async fn execute_group_dm_membership(
                 let _ = delete_group_dm_archive_boundary(state, &room_jid, &invitee).await;
                 crate::admin::channels::rollback_group_dm_member_tuple(
                     &state.deps.app_state,
-                    &channel_id,
+                    &room_jid,
                     &invitee,
                 )
                 .await;
@@ -749,7 +748,6 @@ pub(crate) async fn execute_group_dm_membership(
         rollback_group_dm_invite_grant(
             state,
             room_actor,
-            &channel_id,
             &room_jid,
             &invitee,
             &bound_jid.to_bare(),
@@ -818,7 +816,6 @@ pub(crate) async fn rollback_group_dm_membership(
     rollback_group_dm_invite_grant(
         state,
         actor,
-        &channel_id,
         &grant.grant.room,
         &grant.grant.invitee,
         &grant.grant.inviter,
@@ -840,14 +837,13 @@ pub(crate) async fn rollback_group_dm_membership(
 async fn rollback_group_dm_invite_grant(
     state: &WebSocketState,
     room_actor: kameo::actor::ActorRef<waddle_xmpp::muc::room_actor::RoomActor>,
-    channel_id: &str,
     room_jid: &jid::BareJid,
     invitee: &jid::BareJid,
     inviter: &jid::BareJid,
 ) {
     crate::admin::channels::rollback_group_dm_member_tuple(
         &state.deps.app_state,
-        channel_id,
+        room_jid,
         invitee,
     )
     .await;
@@ -1007,7 +1003,7 @@ mod tests {
         // Invite path already persisted the member tuple.
         crate::admin::channels::persist_group_dm_member_tuple(
             &state.deps.app_state,
-            channel_id,
+            &room_jid,
             &invitee,
         )
         .await
@@ -1043,15 +1039,8 @@ mod tests {
         );
 
         let inviter: jid::BareJid = "inviter@example.com".parse().expect("inviter jid");
-        rollback_group_dm_invite_grant(
-            &state,
-            room_actor.clone(),
-            channel_id,
-            &room_jid,
-            &invitee,
-            &inviter,
-        )
-        .await;
+        rollback_group_dm_invite_grant(&state, room_actor.clone(), &room_jid, &invitee, &inviter)
+            .await;
 
         assert!(
             !durable_recipients(&room_actor).await.contains(&invitee),

@@ -14,7 +14,7 @@ use crate::admin::channels::{
 };
 use crate::permissions::host_grant::PrincipalEvidence;
 use crate::permissions::{
-    AuthzUserJid, ExclusiveRelationSwap, ForTenant, ReplaceExclusiveRelation, SwapExclusiveRelation,
+    AuthzUserJid, ExclusiveRelationSwap, ReplaceExclusiveRelation, SwapExclusiveRelation,
 };
 use crate::room_effect_outbox::drain::InlineRoomEffectDrainSummary;
 use crate::room_effect_outbox::RoomEffectOutboxError;
@@ -193,18 +193,14 @@ pub(in crate::server::routes::websocket::handlers) async fn persist_managed_chan
             .collect(),
         replacement: channel_affiliation_relation(affiliation).map(Relation::new),
     };
-    let permission_actor = &state.deps.app_state.permission_actor;
-    match tenant {
-        Some(tenant_id) => permission_actor
-            .ask(ForTenant::new(tenant_id, message))
-            .await
-            .map_err(|error| error.map_msg(|_| ())),
-        None => permission_actor
-            .ask(message)
-            .await
-            .map_err(|error| error.map_msg(|_| ())),
-    }
-    .map_err(|error| format!("replace affiliation tuple failed: {error}"))
+    state
+        .deps
+        .app_state
+        .room_permissions(room_jid)
+        .map_err(|error| format!("replace affiliation tuple failed: {error}"))?
+        .replace_exclusive_relation(message)
+        .await
+        .map_err(|error| format!("replace affiliation tuple failed: {error}"))
 }
 
 /// What a room an enrolled host-grant scope manages accepts of an
@@ -387,7 +383,10 @@ async fn rollback_admin_affiliations(
         return;
     };
     let channel_id = channel_id.as_str();
-    let tenant = managed_room_tenant(&state.deps.app_state.tenant_resolver, room_jid);
+    // A room with no authorization store has no tuple this attempt wrote.
+    let Ok(permissions) = state.deps.app_state.room_permissions(room_jid) else {
+        return;
+    };
     let object = Object::new(ObjectType::Channel, channel_id);
     for (previous_jid, previous_affiliation) in durable_previous_affiliations {
         let Some(optimistic) = final_affiliation_of(optimistic_affiliations, previous_jid) else {
@@ -407,17 +406,7 @@ async fn rollback_admin_affiliations(
             expected: channel_affiliation_relation(optimistic).map(Relation::new),
             replacement: channel_affiliation_relation(*previous_affiliation).map(Relation::new),
         };
-        let permission_actor = &state.deps.app_state.permission_actor;
-        let outcome = match tenant.clone() {
-            Some(tenant_id) => permission_actor
-                .ask(ForTenant::new(tenant_id, swap))
-                .await
-                .map_err(|error| error.map_msg(|_| ())),
-            None => permission_actor
-                .ask(swap)
-                .await
-                .map_err(|error| error.map_msg(|_| ())),
-        };
+        let outcome = permissions.swap_exclusive_relation(swap).await;
         match outcome {
             Ok(ExclusiveRelationSwap::Swapped) => {}
             Ok(ExclusiveRelationSwap::Mismatch) => {

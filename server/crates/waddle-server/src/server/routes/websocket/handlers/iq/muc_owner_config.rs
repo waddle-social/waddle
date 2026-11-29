@@ -1,4 +1,4 @@
-use super::permissions::write_tuple_if_absent;
+use super::permissions::write_channel_tuple_if_absent;
 use super::{
     chrono, get_room_actor, get_xmpp_channel, response_batch_from_inline_room_effect_frames, warn,
     BareJid, DbExecute, Element, EnforceMembersOnly, EnforceMembersOnlyAffiliations, FullJid,
@@ -835,8 +835,9 @@ async fn apply_muc_owner_config_form(
     if let (Some(channel_id), Some(session), false) =
         (channel_id.as_deref(), session, host_grant_managed)
     {
-        write_tuple_if_absent(
+        write_channel_tuple_if_absent(
             state,
+            room_jid,
             Tuple::new(
                 Object::new(ObjectType::Channel, channel_id),
                 Relation::new("owner"),
