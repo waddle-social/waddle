@@ -508,17 +508,39 @@ pub async fn start_with_config_and_owner_outbox(
         owner_config.owner_localparts().to_vec(),
     )?;
     let tenant_resolver = if server_config.tenancy.tenants_dir.is_some() {
-        Arc::new(
-            super::tenant_routing::TenantHostResolver::multi_tenant(
-                fallback_tenant,
-                &tenant_manifests,
-            )
-            .map_err(|err| anyhow::anyhow!("failed to build tenant routing table: {err}"))?,
+        if std::env::var("WADDLE_CORS_ORIGINS").is_ok_and(|value| !value.trim().is_empty()) {
+            tracing::warn!(
+                "WADDLE_CORS_ORIGINS is ignored on a multi-tenant server: each tenant trusts its own hosts and manifest corsOrigins"
+            );
+        }
+        let resolver = super::tenant_routing::TenantHostResolver::multi_tenant(
+            fallback_tenant.clone(),
+            &tenant_manifests,
         )
+        .map_err(|err| anyhow::anyhow!("failed to build tenant routing table: {err}"))?;
+        // The default host (from WADDLE_BASE_URL) must be served by a tenant
+        // manifest: otherwise it is routed with no corsOrigins of any tenant.
+        let default_host_covered = resolver
+            .snapshot()
+            .map_err(|err| anyhow::anyhow!("tenant routing table unavailable: {err}"))?
+            .get_by_host(&fallback_tenant.canonical_host)
+            .is_some_and(|tenant| *tenant != fallback_tenant);
+        if !default_host_covered {
+            return Err(anyhow::anyhow!(
+                "the default host '{}' (from WADDLE_BASE_URL) is not listed in the hostnames of any tenant manifest in WADDLE_TENANTS_DIR; add it to the hostnames of the default tenant '{}'",
+                fallback_tenant.canonical_host,
+                fallback_tenant.tenant_id
+            ));
+        }
+        Arc::new(resolver)
     } else {
-        Arc::new(super::tenant_routing::TenantHostResolver::single_tenant(
-            fallback_tenant,
-        ))
+        // The only tenant's `corsOrigins` are `WADDLE_CORS_ORIGINS`.
+        Arc::new(
+            super::tenant_routing::TenantHostResolver::single_tenant_trusting(
+                fallback_tenant,
+                &server_config.trusted_web_origins,
+            ),
+        )
     };
     state.host_grants = host_grants;
     state.broker_permission_backend = broker_permission_backend.clone();

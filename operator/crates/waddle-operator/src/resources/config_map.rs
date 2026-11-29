@@ -131,11 +131,6 @@ pub fn build_config_map(
         format!("0.0.0.0:{}", spec.service.http_port),
     );
     data.insert("RUST_LOG".to_owned(), spec.rust_log.clone());
-    if let Some(cors) = &spec.cors_origins {
-        if !cors.trim().is_empty() {
-            data.insert("WADDLE_CORS_ORIGINS".to_owned(), cors.clone());
-        }
-    }
 
     if let Some(s3) = &spec.s3 {
         data.insert("WADDLE_S3_ENDPOINT".to_owned(), s3.endpoint.clone());

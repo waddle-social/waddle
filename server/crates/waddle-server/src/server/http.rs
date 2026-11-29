@@ -50,8 +50,7 @@ use crate::server::extension_host_adapter;
 use crate::server::extension_host_tools::DeferredExtensionHostTools;
 use crate::server::extension_inference_host::DeferredExtensionInferenceHost;
 use crate::server::health::{
-    configure_cors_with_resolver, detailed_health_handler, health_handler, metrics_handler,
-    readiness_handler,
+    configure_cors, detailed_health_handler, health_handler, metrics_handler, readiness_handler,
 };
 use crate::server::liveness::spawn_runtime_progress_heartbeat;
 use crate::server::profile_publish_route::TestSeamAuth;
@@ -930,7 +929,7 @@ pub(crate) async fn create_router(deps: RouterDeps) -> Result<Router> {
     let router = router
         .merge(app_router)
         .layer(CompressionLayer::new())
-        .layer(configure_cors_with_resolver(tenant_resolver))
+        .layer(configure_cors(tenant_resolver))
         // These two observability layers stay outside CORS so preflight
         // responses are measured and receive the same span attributes as
         // requests that reach a route handler.

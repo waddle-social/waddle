@@ -97,6 +97,12 @@ impl ResolvedTenant {
         })
     }
 
+    /// This tenant trusting `cors_origins` as browser origins besides its own.
+    pub fn with_cors_origins(mut self, cors_origins: Vec<Origin>) -> Self {
+        self.cors_origins = cors_origins;
+        self
+    }
+
     /// Derive XMPP service component domains (`muc`, `spaces`, `upload`, etc.)
     /// for this tenant.
     pub fn service_domains(&self) -> XmppServiceDomains {
@@ -333,6 +339,15 @@ impl TenantHostResolver {
             })),
             table_generation: tokio::sync::watch::Sender::new(0),
         }
+    }
+
+    /// A single-tenant resolver whose only tenant trusts the origins
+    /// `trusted` lists (`WADDLE_CORS_ORIGINS`) as its `corsOrigins`.
+    pub fn single_tenant_trusting(
+        fallback: ResolvedTenant,
+        trusted: &crate::auth::redirect::TrustedWebOrigins,
+    ) -> Self {
+        Self::single_tenant(fallback.with_cors_origins(trusted.extra_origins()))
     }
 
     /// Create a strict multi-tenant resolver (`WADDLE_TENANTS_DIR` configured):

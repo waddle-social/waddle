@@ -19,9 +19,7 @@ pub(super) async fn callback_handler(
     Query(query): Query<CallbackQuery>,
 ) -> impl IntoResponse {
     let tenant = state.tenant_or_fallback(tenant);
-    let trusted_web_origins = state
-        .trusted_web_origins
-        .with_tenant(&tenant.public_base_url, &tenant.cors_origins);
+    let trusted_web_origins = state.trusted_web_origins_for(&tenant);
     if let Some(err) = query.error {
         let msg = query
             .error_description
