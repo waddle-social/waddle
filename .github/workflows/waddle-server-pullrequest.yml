@@ -12,5 +12,30 @@ jobs:
         with:
           persist-credentials: false
       - uses: DeterminateSystems/determinate-nix-action@021c8a1bd3570eb21f5c20a054812b0c4d9ca614
-      - name: Evaluate packages, checks and development shells on all supported systems
-        run: nix flake check --no-build --all-systems --no-write-lock-file --option accept-flake-config true
+      - name: Compare Intel Darwin evaluation with the baseline
+        env:
+          BASELINE: a9bb08147d31c3dc66a4ba6dc4db69d4be81aae8
+        shell: bash
+        run: |
+          set -euo pipefail
+          git fetch --no-tags --depth=1 origin "$BASELINE"
+          git worktree add --detach "$RUNNER_TEMP/waddle-base" "$BASELINE"
+          for tree in "$RUNNER_TEMP/waddle-base" "$GITHUB_WORKSPACE"; do
+            echo "Evaluating Intel Darwin at $(git -C "$tree" rev-parse HEAD)"
+            if nix eval --no-write-lock-file "$tree#devShells.x86_64-darwin.default.drvPath" > "$RUNNER_TEMP/intel-darwin.log" 2>&1; then
+              cat "$RUNNER_TEMP/intel-darwin.log"
+            else
+              grep -F 'Nixpkgs 26.11 has dropped support for x86_64-darwin' "$RUNNER_TEMP/intel-darwin.log"
+            fi
+          done
+      - name: Evaluate packages, checks and development shells
+        shell: bash
+        run: |
+          set -euo pipefail
+          for system in x86_64-linux aarch64-linux aarch64-darwin; do
+            for output in packages checks devShells; do
+              echo "Evaluating $output.$system"
+              nix eval --no-write-lock-file --json ".#$output.$system" \
+                --apply 'builtins.mapAttrs (_: value: value.drvPath)'
+            done
+          done
