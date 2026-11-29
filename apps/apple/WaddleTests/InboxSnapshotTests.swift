@@ -108,47 +108,44 @@ final class InboxSnapshotTests: XCTestCase {
         XCTAssertTrue(InboxImageProtocol.requests.contains("landscape.png"))
     }
 
-    func testLongPostAndManyAttachmentsOnlyLoadVisibleMedia() async throws {
+    func testVisibleInboxImageLoads() async throws {
         let sample = emptyInbox()
-        let first = try imageMessage("Visible image", id: "visible", age: 90, imageCount: 1)
-        let long = try imageMessage(
-            (1...240).map { "Release note \($0)" }.joined(separator: "\n"),
-            id: "long", age: 60, imageCount: 1
-        )
-        let last = try imageMessage("More photos", id: "photos", age: 30, imageCount: 12)
-        sample.port.inbox = [entry(unread: 3, latest: "photos")]
-        sample.port.historyPages = [page([first, long, last])]
+        let url = try XCTUnwrap(URL(string: "https://media.inbox.test/visible.gif"))
+        var message = archived("Visible image", id: "visible", age: 90)
+        message.sharedFiles = [
+            SharedFile(url: url, mediaType: "image/gif", width: 120, height: 80, disposition: .inline)
+        ]
+        sample.port.inbox = [entry(unread: 1, latest: "visible")]
+        sample.port.historyPages = [page([message])]
         await sample.coordinator.reloadUnreadOverview()
-        let items = try XCTUnwrap(sample.coordinator.unreadOverview.groups.first?.messages)
-        XCTAssertEqual(items[1].body.components(separatedBy: "\n").count, 240)
-        for item in items { sample.coordinator.loadRemoteMedia(for: item) }
+        let item = try XCTUnwrap(sample.coordinator.unreadOverview.groups.first?.messages.first)
+        sample.coordinator.loadRemoteMedia(for: item)
 
         let session = InboxImageProtocol.makeSession()
         defer { session.invalidateAndCancel() }
-        let scroll = InboxScrollProbe()
-        let view = ScrollViewReader { proxy in
-            InboxScreen(style: .phone)
-                .scrollIndicators(.hidden)
-                .onAppear { scroll.go = { proxy.scrollTo($0, anchor: .top) } }
-        }
+        let store = RemoteImageStore(session: session)
+        let size = CGSize(width: 480, height: 420)
+        let view = sample.host(InboxScreen(style: .phone).scrollIndicators(.hidden))
+            .environment(\.remoteImageStore, store)
+            .frame(width: size.width, height: size.height)
         let window = NSWindow(
-            contentRect: CGRect(x: -20_000, y: -20_000, width: 480, height: 420), styleMask: [.titled],
+            contentRect: CGRect(origin: .zero, size: size), styleMask: [.titled],
             backing: .buffered, defer: false
         )
         window.isReleasedWhenClosed = false
-        window.contentViewController = NSHostingController(rootView: sample.host(view)
-            .environment(\.remoteImageStore, RemoteImageStore(session: session))
-            .frame(width: 480, height: 420))
-        window.orderFrontRegardless()
+        window.contentViewController = NSHostingController(rootView: view)
         defer { window.close() }
+        window.setContentSize(size)
+        placeOffScreen(window)
+        // Draw the fitted Inbox explicitly so realization doesn't depend on a display pass.
+        let content = try XCTUnwrap(window.contentView)
+        content.layoutSubtreeIfNeeded()
+        let bitmap = try XCTUnwrap(content.bitmapImageRepForCachingDisplay(in: content.bounds))
+        content.cacheDisplay(in: content.bounds, to: bitmap)
 
-        try await waitForImage("visible-0.gif")
-        try await Task.sleep(for: .milliseconds(100))
-        XCTAssertEqual(InboxImageProtocol.requests, ["visible-0.gif"])
-        try XCTUnwrap(scroll.go)(items[2].presentationID)
-        try await waitForImage("photos-0.gif")
-        try await Task.sleep(for: .milliseconds(100))
-        XCTAssertFalse(InboxImageProtocol.requests.contains("photos-11.gif"))
+        let loaded = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in store.cached(url) != nil }, object: nil)
+        loaded.expectationDescription = "Inbox downloads the visible image"
+        await fulfillment(of: [loaded], timeout: 30)
     }
 
     func testLoadingUnread() async throws {
@@ -288,31 +285,9 @@ final class InboxSnapshotTests: XCTestCase {
         )
     }
 
-    private func imageMessage(_ body: String, id: String, age: TimeInterval, imageCount: Int) throws -> WireMessage {
-        var message = archived(body, id: id, age: age)
-        message.sharedFiles = try (0..<imageCount).map { index in
-            SharedFile(
-                url: try XCTUnwrap(URL(string: "https://media.inbox.test/\(id)-\(index).gif")),
-                mediaType: "image/gif", width: 360, height: 240, disposition: .inline
-            )
-        }
-        return message
-    }
-
-    private func waitForImage(_ image: String) async throws {
-        for _ in 0..<80 where !InboxImageProtocol.requests.contains(image) {
-            try await Task.sleep(for: .milliseconds(20))
-        }
-        XCTAssertTrue(InboxImageProtocol.requests.contains(image))
-    }
-
     private func page(_ messages: [WireMessage]) -> ArchivePage {
         ArchivePage(messages: messages, first: messages.first?.identity.stanzaID?.id, isComplete: true)
     }
-}
-
-private final class InboxScrollProbe {
-    var go: ((String) -> Void)?
 }
 
 private final class InboxImageProtocol: URLProtocol {

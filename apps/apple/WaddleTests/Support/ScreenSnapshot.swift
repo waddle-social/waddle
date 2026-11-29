@@ -121,7 +121,7 @@ private func renderScreen<V: View>(
 /// the scale of the display nearest to it; beside a 1x monitor its text
 /// would be drawn at 1x and scaled up, which no 2x golden matches.
 @MainActor
-private func placeOffScreen(_ window: NSWindow) {
+func placeOffScreen(_ window: NSWindow) {
     let far: CGFloat = 20_000
     let fallback = CGPoint(x: -far, y: -far)
     window.setFrameOrigin(fallback)

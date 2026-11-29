@@ -66,19 +66,23 @@ extension EnvironmentValues {
 /// viewport. Start each automatic media load when its own slot comes into view.
 struct MessageMediaLoadGate<Content: View>: View {
     @Environment(\.loadsOnlyVisibleMessageMedia) private var waitsForVisibility
-    @State private var hasBeenVisible = false
-    @ViewBuilder let content: (Bool) -> Content
+    @State private var canLoad = false
+    private let content: (Bool) -> Content
+
+    init(@ViewBuilder content: @escaping (Bool) -> Content) {
+        self.content = content
+    }
 
     var body: some View {
-        if waitsForVisibility, !hasBeenVisible {
+        if waitsForVisibility, !canLoad {
             content(false)
                 .onGeometryChange(for: Bool.self) { geometry in
                     let space = NamedCoordinateSpace.scrollView(axis: .vertical)
-                    let frame = geometry.frame(in: space)
-                    let size = geometry.bounds(of: space)?.size ?? .zero
-                    return !frame.intersection(CGRect(origin: .zero, size: size)).isEmpty
-                } action: { isVisible in
-                    if isVisible { hasBeenVisible = true }
+                    return MessageMediaVisibility.allowsLoad(
+                        frame: geometry.frame(in: space), viewportSize: geometry.bounds(of: space)?.size
+                    )
+                } action: { allowsLoad in
+                    if allowsLoad { canLoad = true }
                 }
         } else {
             content(true)
