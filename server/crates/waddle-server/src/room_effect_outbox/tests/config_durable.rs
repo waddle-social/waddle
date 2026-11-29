@@ -291,6 +291,7 @@ async fn uncommitted_members_only_enforcement_arms_and_delivers_its_staged_fallb
     let (actor, _) = actor_with_outbox(state.as_ref(), &room_jid, lifecycle).await;
     actor
         .ask(JoinWithAffiliation {
+            joiner_domain: waddle_xmpp::muc::room_actor::JoinerDomain::Unresolved,
             sender_jid: recipient.clone(),
             nick: "alice".to_owned(),
             affiliation_grant: JoinAffiliationGrant::Resolver(Affiliation::Member),
@@ -364,6 +365,7 @@ async fn zero_delta_members_only_enforcement_supersedes_fallback_and_delivers_on
     let (actor, _) = actor_with_outbox(state.as_ref(), &room_jid, lifecycle).await;
     actor
         .ask(JoinWithAffiliation {
+            joiner_domain: waddle_xmpp::muc::room_actor::JoinerDomain::Unresolved,
             sender_jid: recipient.clone(),
             nick: "alice".to_owned(),
             affiliation_grant: JoinAffiliationGrant::Resolver(Affiliation::Member),
@@ -723,6 +725,7 @@ async fn managed_members_only_enforcement_commits_after_interleaved_config_consu
     for (sender_jid, nick) in [(removed.clone(), "alice"), (remaining.clone(), "bob")] {
         actor
             .ask(JoinWithAffiliation {
+                joiner_domain: waddle_xmpp::muc::room_actor::JoinerDomain::Unresolved,
                 sender_jid,
                 nick: nick.to_owned(),
                 affiliation_grant: JoinAffiliationGrant::Resolver(Affiliation::Member),
@@ -909,6 +912,7 @@ async fn managed_members_only_removal_drains_322_before_full_config_to_remaining
     for (sender_jid, nick) in [(removed.clone(), "alice"), (remaining.clone(), "bob")] {
         actor
             .ask(JoinWithAffiliation {
+                joiner_domain: waddle_xmpp::muc::room_actor::JoinerDomain::Unresolved,
                 sender_jid,
                 nick: nick.to_owned(),
                 affiliation_grant: JoinAffiliationGrant::Resolver(Affiliation::Member),
@@ -1062,6 +1066,7 @@ async fn rollback_config_proceeds_after_staged_row_was_already_drained() {
     let (actor, _) = actor_with_outbox(state.as_ref(), &room_jid, lifecycle).await;
     actor
         .ask(JoinWithAffiliation {
+            joiner_domain: waddle_xmpp::muc::room_actor::JoinerDomain::Unresolved,
             sender_jid: recipient.clone(),
             nick: "alice".to_owned(),
             affiliation_grant: JoinAffiliationGrant::Resolver(Affiliation::Member),
@@ -1140,6 +1145,7 @@ async fn armed_config_effect_preserves_original_recipients_across_dormancy_and_s
     let (actor, durable_store) = actor_with_outbox(state.as_ref(), &room_jid, lifecycle).await;
     actor
         .ask(JoinWithAffiliation {
+            joiner_domain: waddle_xmpp::muc::room_actor::JoinerDomain::Unresolved,
             sender_jid: recipient.clone(),
             nick: "alice".to_owned(),
             affiliation_grant: JoinAffiliationGrant::Resolver(Affiliation::Member),
@@ -1308,6 +1314,7 @@ async fn join_processed_immediately_before_config_is_included_in_durable_config_
 
     actor
         .ask(JoinWithAffiliation {
+            joiner_domain: waddle_xmpp::muc::room_actor::JoinerDomain::Unresolved,
             sender_jid: alice.clone(),
             nick: "alice".to_owned(),
             affiliation_grant: JoinAffiliationGrant::Resolver(Affiliation::Member),
@@ -1319,6 +1326,7 @@ async fn join_processed_immediately_before_config_is_included_in_durable_config_
         .expect("first occupant joins");
     actor
         .ask(JoinWithAffiliation {
+            joiner_domain: waddle_xmpp::muc::room_actor::JoinerDomain::Unresolved,
             sender_jid: bob.clone(),
             nick: "bob".to_owned(),
             affiliation_grant: JoinAffiliationGrant::Resolver(Affiliation::Member),

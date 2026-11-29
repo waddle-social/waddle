@@ -611,6 +611,10 @@ pub struct JoinOutcome {
     /// the rest of the join outcome so the join path needs no second
     /// actor round-trip.
     pub subject_state: Option<SubjectState>,
+    /// The nick the joiner is seated under: the requested one, or the bare
+    /// JID the room assigned an account of another domain (XEP-0045
+    /// §7.2.9, status 210).
+    pub nick: String,
 }
 
 /// Whether a `Left` outcome removed the session NOW or replayed a retained
@@ -1061,6 +1065,11 @@ pub enum RoomActorError {
     RoomFull,
     #[error("nick '{0}' already in use")]
     NickAlreadyInUse(String),
+    /// A nick with `@` is the bare-JID nick the room seats other domains'
+    /// accounts under; the room's own accounts may not take one. Maps to
+    /// `<error type='cancel'><not-acceptable/></error>`.
+    #[error("nick '{0}' is reserved for accounts of other domains")]
+    NickReserved(String),
     #[error("no occupant with nick '{0}'")]
     OccupantNotFound(String),
     #[error("join is forbidden ({reason:?})")]

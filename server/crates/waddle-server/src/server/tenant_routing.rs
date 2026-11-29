@@ -447,6 +447,12 @@ impl TenantHostResolver {
             .cloned()
     }
 
+    /// The active tenant running the MUC service `muc_domain`. A
+    /// single-tenant deployment serves one tenant, the default.
+    pub fn tenant_for_muc_domain(&self, muc_domain: &str) -> Option<ResolvedTenant> {
+        self.find_active_tenant(|tenant| tenant.muc_domain.as_str() == muc_domain)
+    }
+
     /// The key of `tenant`, the state it owns is kept under.
     pub(crate) fn tenant_key(&self, tenant: &ResolvedTenant) -> TenantKey {
         TenantKey::new(tenant, tenant.tenant_id == self.fallback.tenant_id)

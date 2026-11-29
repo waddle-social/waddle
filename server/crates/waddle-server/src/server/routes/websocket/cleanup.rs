@@ -5387,6 +5387,7 @@ mod local_departure_cleanup_tests {
     async fn join_member(room_actor: &ActorRef<RoomActor>, jid: &FullJid, nick: &str) {
         room_actor
             .ask(JoinWithAffiliation {
+                joiner_domain: waddle_xmpp::muc::room_actor::JoinerDomain::Unresolved,
                 sender_jid: jid.clone(),
                 nick: nick.to_string(),
                 affiliation_grant: JoinAffiliationGrant::Resolver(Affiliation::Member),
@@ -5411,6 +5412,7 @@ mod local_departure_cleanup_tests {
             .admission_revision;
         room_actor
             .ask(JoinWithAffiliation {
+                joiner_domain: waddle_xmpp::muc::room_actor::JoinerDomain::Unresolved,
                 sender_jid: jid.clone(),
                 nick: nick.to_string(),
                 affiliation_grant: JoinAffiliationGrant::Resolver(Affiliation::Member),

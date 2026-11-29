@@ -103,7 +103,7 @@ fn row(owner: &str, room: &str, occupant: &str, updated_at_ms: i64) -> Seat {
     Seat {
         room: bare(room),
         occupant: full(occupant),
-        nick: "bob".to_owned(),
+        nick: "bob@home-b.test".to_owned(),
         session: OccupancySessionGeneration::mint(),
         evidence: StreamEvidence::for_test(
             AuthenticationStrength::Pkix,
@@ -120,7 +120,7 @@ fn row(owner: &str, room: &str, occupant: &str, updated_at_ms: i64) -> Seat {
 async fn with_bob(hosted: &Scripted) -> Seat {
     hosted
         .home_b
-        .send(remote_join(BOB, ROOM, "bob", "join-1"))
+        .send(remote_join(BOB, ROOM, "bob@home-b.test", "join-1"))
         .await;
     let seat = hosted.seated(ROOM, BOB).await;
     hosted
@@ -242,7 +242,12 @@ async fn a_room_whose_holder_does_not_answer_holds_back_no_other_room_or_domain(
     // A join for a room whose holder never answers.
     hosted
         .home_b
-        .send(remote_join(BOB, SILENT_ROOM, "bob", "join-silent"))
+        .send(remote_join(
+            BOB,
+            SILENT_ROOM,
+            "bob@home-b.test",
+            "join-silent",
+        ))
         .await;
     wait_for(ARRIVES, || (hosted.host.placed() >= 2).then_some(()))
         .await
@@ -284,7 +289,12 @@ async fn a_room_whose_holder_does_not_answer_holds_back_no_other_room_or_domain(
     let asked = hosted.host.placed();
     hosted
         .home_b
-        .send(remote_join(BOB, SILENT_ROOM, "bob", "join-silent-2"))
+        .send(remote_join(
+            BOB,
+            SILENT_ROOM,
+            "bob@home-b.test",
+            "join-silent-2",
+        ))
         .await;
     let refused = hosted.home_b.answered("join-silent-2").await;
     assert_eq!(
@@ -542,7 +552,7 @@ async fn an_occupant_that_enters_again_is_answered_before_the_rooms_traffic() {
     // XEP-0045 §7.2: presence with the `muc` element asks to enter.
     hosted
         .home_b
-        .send(remote_join(BOB, ROOM, "bob", "join-2"))
+        .send(remote_join(BOB, ROOM, "bob@home-b.test", "join-2"))
         .await;
     let second = wait_for(ARRIVES, || {
         hosted
@@ -697,7 +707,7 @@ async fn a_join_is_refused_where_no_queue_for_its_domain_can_be_opened() {
     hosted.seated(ROOM, CAROL).await;
     hosted
         .home_b
-        .send(remote_join(BOB, ROOM, "bob", "join-b"))
+        .send(remote_join(BOB, ROOM, "bob@home-b.test", "join-b"))
         .await;
     tokio::time::sleep(QUIET).await;
     // The join never reached the room: no seat was opened for it, so no
@@ -782,7 +792,7 @@ async fn a_carried_request_is_taken_only_for_a_room_of_the_muc_service() {
             trust_profile: Some(TrustProfileKind::PrivateCa),
             generation: uuid::Uuid::nil(),
         },
-        stanza: Stanza::Presence(remote_join(BOB, room, "bob", "carried-1")),
+        stanza: Stanza::Presence(remote_join(BOB, room, "bob@home-b.test", "carried-1")),
     };
     // An address with a localpart at the account domain, which this
     // deployment serves, names no room.
@@ -1264,14 +1274,14 @@ async fn a_join_beyond_its_accounts_share_is_answered_while_its_answers_last() {
         .await;
     hosted
         .home_b
-        .send(remote_join(BOB, ROOM, "bob", "join-1"))
+        .send(remote_join(BOB, ROOM, "bob@home-b.test", "join-1"))
         .await;
     hosted.seated(ROOM, BOB).await;
     // A second join at once is beyond its share of presence: it is
     // answered with error presence (XEP-0045 §7.2), not dropped.
     hosted
         .home_b
-        .send(remote_join(BOB, STUDY, "bob", "join-2"))
+        .send(remote_join(BOB, STUDY, "bob@home-b.test", "join-2"))
         .await;
     let refused = hosted.home_b.answered("join-2").await;
     assert_eq!(refused.name(), "presence", "{refused:?}");
@@ -1286,7 +1296,7 @@ async fn a_join_beyond_its_accounts_share_is_answered_while_its_answers_last() {
     // a third join at once is dropped, and its stream goes on.
     hosted
         .home_b
-        .send(remote_join(BOB, ATTIC, "bob", "join-3"))
+        .send(remote_join(BOB, ATTIC, "bob@home-b.test", "join-3"))
         .await;
     hosted
         .home_b
@@ -1318,7 +1328,7 @@ async fn one_accounts_joins_do_not_delay_another_account_of_its_domain() {
     let hosted = Scripted::start("inbound-router-join-flood", limits).await;
     hosted
         .home_b
-        .send(remote_join(BOB, ROOM, "bob", "flood-0"))
+        .send(remote_join(BOB, ROOM, "bob@home-b.test", "flood-0"))
         .await;
     hosted.seated(ROOM, BOB).await;
     // Twelve joins at once beyond the account's share of presence: had
@@ -1326,7 +1336,10 @@ async fn one_accounts_joins_do_not_delay_another_account_of_its_domain() {
     let flood: Vec<String> = (1..=12).map(|index| format!("flood-{index}")).collect();
     for (index, id) in flood.iter().enumerate() {
         let room = format!("room-{index}@{MUC}");
-        hosted.home_b.send(remote_join(BOB, &room, "bob", id)).await;
+        hosted
+            .home_b
+            .send(remote_join(BOB, &room, "bob@home-b.test", id))
+            .await;
     }
     let sent = tokio::time::Instant::now();
     hosted
@@ -1375,7 +1388,7 @@ async fn one_accounts_leaves_do_not_delay_another_account_of_its_domain() {
             .send(remote_leave(
                 BOB,
                 &format!("room-{index}@{MUC}"),
-                "bob",
+                "bob@home-b.test",
                 &id,
             ))
             .await;
@@ -1436,12 +1449,12 @@ async fn first_leave_taken_beyond_the_allowance(name: &str, carrying: bool) {
     // A leave for a room without a seat spends the account's allowance.
     hosted
         .home_b
-        .send(remote_leave(BOB, STUDY, "bob", "leave-study"))
+        .send(remote_leave(BOB, STUDY, "bob@home-b.test", "leave-study"))
         .await;
     // The leave for the seat it holds is taken all the same, once.
     hosted
         .home_b
-        .send(remote_leave(BOB, ROOM, "bob", "leave-1"))
+        .send(remote_leave(BOB, ROOM, "bob@home-b.test", "leave-1"))
         .await;
     assert!(hosted.unseated(ROOM, BOB).await);
     assert!(!hosted.host.handled_with("leave-1").is_empty());
@@ -1468,7 +1481,7 @@ async fn a_seat_whose_join_is_answered_gets_no_notice_when_the_replica_stops() {
     hosted.host.hold().await;
     hosted
         .home_b
-        .send(remote_join(BOB, ROOM, "bob", "join-pending"))
+        .send(remote_join(BOB, ROOM, "bob@home-b.test", "join-pending"))
         .await;
     hosted.seated(ROOM, BOB).await;
     wait_for(ARRIVES, || {
@@ -1509,7 +1522,7 @@ async fn a_join_whose_seat_opens_after_the_farewell_is_refused() {
     hosted.seats.hold().await;
     hosted
         .home_b
-        .send(remote_join(BOB, ROOM, "bob", "join-opening"))
+        .send(remote_join(BOB, ROOM, "bob@home-b.test", "join-opening"))
         .await;
     wait_for(ARRIVES, || (hosted.seats.arrived() >= 1).then_some(()))
         .await
@@ -1581,7 +1594,7 @@ async fn a_leave_for_a_room_whose_holder_is_silent_is_placed_once_it_answers() {
     hosted.host.silence(ROOM);
     hosted
         .home_b
-        .send(remote_leave(BOB, ROOM, "bob", "leave-silent"))
+        .send(remote_leave(BOB, ROOM, "bob@home-b.test", "leave-silent"))
         .await;
     wait_for(ARRIVES, || (hosted.host.placed() >= 2).then_some(()))
         .await
@@ -1622,7 +1635,7 @@ async fn a_kept_leave_does_not_end_the_occupancy_of_a_later_join() {
     hosted.host.silence(ROOM);
     hosted
         .home_b
-        .send(remote_leave(BOB, ROOM, "bob", "leave-kept"))
+        .send(remote_leave(BOB, ROOM, "bob@home-b.test", "leave-kept"))
         .await;
     wait_for(ARRIVES, || (hosted.host.placed() >= 2).then_some(()))
         .await
@@ -1633,7 +1646,7 @@ async fn a_kept_leave_does_not_end_the_occupancy_of_a_later_join() {
     hosted.host.unsilence(ROOM);
     hosted
         .home_b
-        .send(remote_join(BOB, ROOM, "bob", "join-again"))
+        .send(remote_join(BOB, ROOM, "bob@home-b.test", "join-again"))
         .await;
     wait_for(ARRIVES, || {
         (!hosted.host.handled_with("join-again").is_empty()).then_some(())

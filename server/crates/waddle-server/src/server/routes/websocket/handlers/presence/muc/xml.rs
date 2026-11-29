@@ -16,6 +16,9 @@ pub(crate) struct MucJoinPresence<'a> {
     pub(crate) include_self_status: bool,
     pub(crate) room_created: bool,
     pub(crate) warn_nonanonymous_join: bool,
+    /// The joiner's self-presence for a join the room seated under a nick
+    /// it assigned (XEP-0045 §7.2.9): adds status 210.
+    pub(crate) nick_assigned: bool,
     /// Optional XEP-0272 `<muji xmlns='urn:xmpp:jingle:muji:0'/>`
     /// payload to append to the resulting presence stanza. Used by
     /// the join-replay path to surface "in call" indicators for
@@ -62,6 +65,7 @@ pub(super) fn build_muc_join_presence_stanza(
             is_self: params.include_self_status,
             room_created: params.room_created,
             warn_nonanonymous_join: params.warn_nonanonymous_join,
+            nick_assigned: params.nick_assigned,
             // Availability presence, never a removal.
             removal: waddle_xmpp::muc::MucRemovalCause::Voluntary,
         },

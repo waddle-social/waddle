@@ -243,6 +243,7 @@ fn claim_fence(room_jid: &BareJid, node_epoch: &str, claim_epoch: i64) -> RoomCl
 
 fn resolver_join() -> JoinWithAffiliation {
     JoinWithAffiliation {
+        joiner_domain: waddle_xmpp::muc::room_actor::JoinerDomain::Unresolved,
         sender_jid: "member@example.com/web".parse().expect("full JID"),
         nick: "member".to_string(),
         affiliation_grant: JoinAffiliationGrant::Resolver(Affiliation::Member),
@@ -254,6 +255,7 @@ fn resolver_join() -> JoinWithAffiliation {
 
 fn creator_join() -> JoinWithAffiliation {
     JoinWithAffiliation {
+        joiner_domain: waddle_xmpp::muc::room_actor::JoinerDomain::Unresolved,
         sender_jid: "creator@example.com/web".parse().expect("full JID"),
         nick: "creator".to_string(),
         affiliation_grant: JoinAffiliationGrant::CreatorOwner,

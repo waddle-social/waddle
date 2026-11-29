@@ -290,6 +290,7 @@ mod tests {
         for (jid, generation) in [(&sender, generation), (&sibling, sibling_generation)] {
             actor
                 .ask(JoinWithAffiliation {
+                    joiner_domain: waddle_xmpp::muc::room_actor::JoinerDomain::Unresolved,
                     sender_jid: jid.clone(),
                     nick: "alice".to_owned(),
                     affiliation_grant: JoinAffiliationGrant::Resolver(Affiliation::Member),

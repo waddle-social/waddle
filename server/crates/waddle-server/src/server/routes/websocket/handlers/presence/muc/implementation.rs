@@ -1923,7 +1923,28 @@ pub(in crate::server::routes::websocket::handlers::presence::muc) async fn handl
             debug!(room = %room_jid, sender = %sender_jid, "MUC join abandoned: connection superseded before commit");
             return Vec::new();
         }
+        // Whether the joiner is an account of the tenant whose MUC service
+        // hosts the room decides the nick it is seated under. A
+        // single-tenant deployment's rooms are its account domain's, as
+        // are those of a service no tenant runs.
+        let joiner_domain = sender_jid.domain().as_str();
+        let deployment_domain = state.deps.auth_state.xmpp_domain.as_str();
+        let resolver = &state.deps.app_state.tenant_resolver;
+        let room_tenant_joins = if resolver.is_multi_tenant() {
+            resolver
+                .tenant_for_muc_domain(room_jid.domain().as_str())
+                .map_or(joiner_domain == deployment_domain, |tenant| {
+                    joiner_domain == tenant.xmpp_domain.as_str()
+                })
+        } else {
+            joiner_domain == deployment_domain
+        };
         let join = JoinWithAffiliation {
+            joiner_domain: if room_tenant_joins {
+                waddle_xmpp::muc::room_actor::JoinerDomain::RoomTenant
+            } else {
+                waddle_xmpp::muc::room_actor::JoinerDomain::Other
+            },
             sender_jid: sender_jid.clone(),
             nick: nick.clone(),
             affiliation_grant,
@@ -2032,6 +2053,26 @@ pub(in crate::server::routes::websocket::handlers::presence::muc) async fn handl
                         },
                     );
                     return vec![build_muc_conflict_presence_xml(room_jid, &nick, sender_jid)];
+                }
+                if let kameo::error::SendError::HandlerError(
+                    waddle_xmpp::muc::room_actor::RoomActorError::NickReserved(_),
+                ) = &error
+                {
+                    return deny_join_admission(
+                        room_jid,
+                        sender_jid,
+                        &nick,
+                        managed_channel.is_some(),
+                        JoinAdmissionDenial {
+                            condition:
+                                waddle_xmpp::telemetry::attributes::StanzaErrorCondition::NotAcceptable,
+                            deny_reason:
+                                waddle_xmpp::telemetry::attributes::MucJoinDenyReason::NickLocked,
+                            error_type: ErrorType::Cancel,
+                            resolver_outcome,
+                            message: "Nicknames with '@' name accounts of other servers.",
+                        },
+                    );
                 }
                 if let kameo::error::SendError::HandlerError(
                     waddle_xmpp::muc::room_actor::RoomActorError::OccupantAlreadyJoinedUnderDifferentNick {
@@ -2238,6 +2279,10 @@ pub(in crate::server::routes::websocket::handlers::presence::muc) async fn handl
                 );
             }
         };
+        // XEP-0045 §7.2.9: the room may have seated the joiner under the
+        // nick it assigned, which every presence of this join then names.
+        let nick_assigned = join_outcome.nick != nick;
+        let nick = join_outcome.nick.clone();
 
         // ADR-0020 D8 where the seat is taken: whatever the room held for a
         // remote principal, it holds an owner or admin affiliation or the
@@ -2385,6 +2430,7 @@ pub(in crate::server::routes::websocket::handlers::presence::muc) async fn handl
                 include_self_status: false,
                 room_created: false,
                 warn_nonanonymous_join: false,
+                nick_assigned: false,
                 muji: existing.muji.as_ref(),
                 in_call: existing.in_call,
                 display_name: display_name_of(&existing.jid),
@@ -2408,6 +2454,7 @@ pub(in crate::server::routes::websocket::handlers::presence::muc) async fn handl
                     include_self_status: false,
                     room_created: false,
                     warn_nonanonymous_join: false,
+                    nick_assigned: false,
                     muji: extra.muji.as_ref(),
                     in_call: extra.in_call,
                     display_name: display_name_of(&extra.jid),
@@ -2440,6 +2487,7 @@ pub(in crate::server::routes::websocket::handlers::presence::muc) async fn handl
                         include_self_status: false,
                         room_created: false,
                         warn_nonanonymous_join: false,
+                        nick_assigned: false,
                         muji: None,
                         in_call: waddle_xmpp::xep::InCallPresenceState::default(),
                         display_name: joiner_display_name,
@@ -2469,6 +2517,7 @@ pub(in crate::server::routes::websocket::handlers::presence::muc) async fn handl
             // XEP-0045 §7.2.3: status 100 rides ONLY on the joiner's
             // initial self-presence (#1265 item 4).
             warn_nonanonymous_join: true,
+            nick_assigned,
             muji: self_muji,
             in_call: self_in_call,
             display_name: joiner_display_name,
@@ -2519,6 +2568,7 @@ pub(in crate::server::routes::websocket::handlers::presence::muc) async fn handl
                 include_self_status: true,
                 room_created: false,
                 warn_nonanonymous_join: false,
+                nick_assigned: false,
                 muji: existing.muji.as_ref(),
                 in_call: existing.in_call,
                 display_name: joiner_display_name,

@@ -1069,6 +1069,7 @@ async fn xep_0317_extension_bot_hat_rides_join_replay_and_leave() {
     let session = OccupancySessionGeneration::mint();
     actor
         .ask(JoinWithAffiliation {
+            joiner_domain: waddle_xmpp::muc::room_actor::JoinerDomain::Unresolved,
             sender_jid: bot.clone(),
             nick: "helper".into(),
             affiliation_grant: JoinAffiliationGrant::HostOwned,
@@ -5295,6 +5296,144 @@ async fn muc_nick_collision_returns_conflict_presence() {
         ),
         Some(1)
     );
+}
+
+/// The joiner's own presence in a join answer (status 110): the nick of its
+/// occupant JID and its `muc#user` status codes.
+fn own_nick_and_statuses(responses: &[String]) -> (String, Vec<String>) {
+    responses
+        .iter()
+        .filter_map(|frame| Element::from_str(frame).ok())
+        .filter(|el| el.name() == "presence" && el.attr("type").is_none())
+        .find_map(|el| {
+            let user = el.get_child("x", "http://jabber.org/protocol/muc#user")?;
+            let statuses: Vec<String> = user
+                .children()
+                .filter(|child| child.name() == "status")
+                .filter_map(|child| child.attr("code").map(str::to_owned))
+                .collect();
+            if !statuses.iter().any(|code| code == "110") {
+                return None;
+            }
+            let from: jid::Jid = el.attr("from")?.parse().ok()?;
+            Some((from.resource()?.as_str().to_owned(), statuses))
+        })
+        .expect("the joiner's own presence")
+}
+
+#[tokio::test]
+async fn muc_join_of_another_domains_account_is_seated_under_its_bare_jid() {
+    // XEP-0045 §7.2.9: an account of a domain other than the room tenant's
+    // is seated under its bare JID whatever nick it asks for, so it never
+    // contends with the room tenant's accounts for a nick; its sessions
+    // share that nick.
+    let state = create_test_websocket_state().await;
+    let owner_session = create_test_server_owner_session(state.as_ref(), "rawkode").await;
+    let room_jid: BareJid = "bare-nick-channel@muc.example.com".parse().expect("room");
+    let home: FullJid = "rawkode@example.com/desktop".parse().expect("home");
+    let guest: FullJid = "rawkode@rawkode.chat/web".parse().expect("guest");
+    let guest_phone: FullJid = "rawkode@rawkode.chat/phone".parse().expect("guest phone");
+
+    let first = handle_muc_join(
+        state.as_ref(),
+        "example.com",
+        &room_jid,
+        &home,
+        "rawkode",
+        None,
+        Some(&owner_session),
+    )
+    .await;
+    let (nick, statuses) = own_nick_and_statuses(&first);
+    assert_eq!(nick, "rawkode");
+    assert!(!statuses.iter().any(|code| code == "210"), "{statuses:?}");
+
+    let assigned = handle_muc_join(
+        state.as_ref(),
+        "example.com",
+        &room_jid,
+        &guest,
+        "rawkode",
+        None,
+        None,
+    )
+    .await;
+    let (nick, statuses) = own_nick_and_statuses(&assigned);
+    assert_eq!(nick, "rawkode@rawkode.chat");
+    assert!(statuses.iter().any(|code| code == "210"), "{statuses:?}");
+
+    // Asking for the bare JID itself assigns nothing.
+    let asked = handle_muc_join(
+        state.as_ref(),
+        "example.com",
+        &room_jid,
+        &guest_phone,
+        "rawkode@rawkode.chat",
+        None,
+        None,
+    )
+    .await;
+    let (nick, statuses) = own_nick_and_statuses(&asked);
+    assert_eq!(nick, "rawkode@rawkode.chat");
+    assert!(!statuses.iter().any(|code| code == "210"), "{statuses:?}");
+
+    let room = snapshot_room(state.as_ref(), &room_jid).await.room;
+    assert_eq!(room.find_nick_by_real_jid(&home), Some("rawkode"));
+    assert_eq!(
+        room.find_nick_by_real_jid(&guest),
+        Some("rawkode@rawkode.chat")
+    );
+    assert_eq!(
+        room.find_nick_by_real_jid(&guest_phone),
+        Some("rawkode@rawkode.chat")
+    );
+}
+
+#[tokio::test]
+async fn muc_join_of_the_room_tenants_account_under_a_nick_with_at_is_not_acceptable() {
+    // A nick with `@` names an account of another domain; the room tenant's
+    // own accounts may not take one.
+    let state = create_test_websocket_state().await;
+    let owner_session = create_test_server_owner_session(state.as_ref(), "alice").await;
+    let room_jid: BareJid = "reserved-nick-channel@muc.example.com"
+        .parse()
+        .expect("room");
+    let alice: FullJid = "alice@example.com/desktop".parse().expect("alice");
+    let bob: FullJid = "bob@example.com/phone".parse().expect("bob");
+
+    let _ = handle_muc_join(
+        state.as_ref(),
+        "example.com",
+        &room_jid,
+        &alice,
+        "alice",
+        None,
+        Some(&owner_session),
+    )
+    .await;
+    let responses = handle_muc_join(
+        state.as_ref(),
+        "example.com",
+        &room_jid,
+        &bob,
+        "rawkode@rawkode.chat",
+        None,
+        None,
+    )
+    .await;
+
+    assert_eq!(responses.len(), 1, "exactly one error presence");
+    let el = Element::from_str(&responses[0]).expect("valid XML");
+    assert_eq!(el.attr("type"), Some("error"));
+    let err = el
+        .get_child("error", waddle_xmpp::ns::JABBER_CLIENT)
+        .expect("error element");
+    assert_eq!(err.attr("type"), Some("cancel"));
+    assert!(err
+        .get_child("not-acceptable", "urn:ietf:params:xml:ns:xmpp-stanzas")
+        .is_some());
+    let room = snapshot_room(state.as_ref(), &room_jid).await.room;
+    assert!(room.find_nick_by_real_jid(&bob).is_none());
 }
 
 #[tokio::test]
