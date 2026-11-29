@@ -21,33 +21,29 @@ fn xep_numbers_in(dir: &Path) -> BTreeSet<String> {
     numbers
 }
 
-fn suite_exists_for(number: &str, test_dirs: &[&Path]) -> bool {
-    test_dirs.iter().any(|dir| {
-        std::fs::read_dir(dir)
-            .map(|entries| {
-                entries.filter_map(Result::ok).any(|entry| {
-                    let name = entry.file_name();
-                    let name = name.to_string_lossy();
-                    // Exact `xepNNNN` prefix followed by a suite name or
-                    // extension — `name.contains(number)` would let a
-                    // future `xep04471_foo.rs` satisfy module `xep0447`.
-                    let Some(rest) = name
-                        .strip_prefix("xep")
-                        .and_then(|s| s.strip_prefix(number))
-                    else {
-                        return false;
-                    };
-                    let path = entry.path();
-                    if path.is_dir() {
-                        return (rest.is_empty() || rest.starts_with('_'))
-                            && directory_suite_has_tests(&path);
-                    }
-                    (rest == ".rs" || rest.starts_with('_'))
-                        && name.ends_with(".rs")
-                        && non_empty_suite(&path)
-                })
-            })
-            .unwrap_or(false)
+fn registered_test_suites(dir: &Path) -> BTreeSet<String> {
+    let harness = std::fs::read_to_string(dir.join("main.rs")).expect("read integration harness");
+    harness
+        .lines()
+        .filter_map(|line| {
+            line.strip_prefix("pub mod ")
+                .or_else(|| line.strip_prefix("mod "))?
+                .strip_suffix(';')
+        })
+        .filter(|module| {
+            non_empty_suite(&dir.join(module).with_extension("rs"))
+                || directory_suite_has_tests(&dir.join(module))
+        })
+        .map(str::to_owned)
+        .collect()
+}
+
+fn suite_exists_for(number: &str, suites: &BTreeSet<String>) -> bool {
+    suites.iter().any(|suite| {
+        suite
+            .strip_prefix("xep")
+            .and_then(|suffix| suffix.strip_prefix(number))
+            .is_some_and(|suffix| suffix.is_empty() || suffix.starts_with('_'))
     })
 }
 
@@ -79,11 +75,12 @@ fn every_numbered_xep_module_has_a_dedicated_test_suite() {
     let xep_src_dir = manifest_dir.join("src/xep");
     let waddle_xmpp_tests = manifest_dir.join("tests/it");
     let waddle_server_tests = manifest_dir.join("../waddle-server/tests/it");
-    let test_dirs = [waddle_xmpp_tests.as_path(), waddle_server_tests.as_path()];
+    let mut suites = registered_test_suites(&waddle_xmpp_tests);
+    suites.extend(registered_test_suites(&waddle_server_tests));
 
     let missing: Vec<String> = xep_numbers_in(&xep_src_dir)
         .into_iter()
-        .filter(|number| !suite_exists_for(number, &test_dirs))
+        .filter(|number| !suite_exists_for(number, &suites))
         .collect();
 
     assert!(

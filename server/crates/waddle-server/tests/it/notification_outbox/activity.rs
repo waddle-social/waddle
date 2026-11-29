@@ -551,7 +551,7 @@ fn active_mention_ttl_env_var_clamps_to_window() {
         command
             .args([
                 "--exact",
-                "activity::active_mention_ttl_env_var_clamps_to_window",
+                "notification_outbox::activity::active_mention_ttl_env_var_clamps_to_window",
                 "--nocapture",
             ])
             .env(TEST_CASE, case)

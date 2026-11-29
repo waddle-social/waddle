@@ -37,7 +37,7 @@ pub async fn ejabberd_receives_enrolled_space_deletion(h: &mut Harness) -> Resul
     let node = support::id("stock-enrolled-space");
     let mut seed = Command::new(binary);
     seed.args([
-        "provision_enrolled_space_for_stock_peer",
+        "stock_space_seed::provision_enrolled_space_for_stock_peer",
         "--exact",
         "--ignored",
         "--nocapture",

@@ -12,7 +12,7 @@ use super::{
 const SCHEMA_PREFIX: &str = "waddle_test_partial_fanout_";
 const CHILD_PROCESS: &str = "WADDLE_TEST_PARTIAL_FANOUT_CHILD";
 const TEST_NAME: &str =
-    "xep0045_partial_fanout::local_copy_precedes_blocked_remote_and_recovery_terminalizes";
+    "clustering_cluster_e2e::xep0045_partial_fanout::local_copy_precedes_blocked_remote_and_recovery_terminalizes";
 
 #[tokio::test(flavor = "multi_thread")]
 async fn local_copy_precedes_blocked_remote_and_recovery_terminalizes() {

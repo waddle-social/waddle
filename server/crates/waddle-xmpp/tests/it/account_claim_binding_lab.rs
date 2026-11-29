@@ -609,7 +609,12 @@ fn spawn_child(
     release: &Path,
 ) -> Child {
     Command::new(std::env::current_exe().unwrap())
-        .args(["--ignored", "--exact", "child_worker", "--nocapture"])
+        .args([
+            "--ignored",
+            "--exact",
+            "account_claim_binding_lab::child_worker",
+            "--nocapture",
+        ])
         .env(CHILD_SCHEMA, &fixture.schema)
         .env(CHILD_REQUEST, serde_json::to_string(request).unwrap())
         .env(CHILD_MODE, mode)

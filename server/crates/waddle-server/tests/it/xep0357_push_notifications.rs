@@ -215,8 +215,9 @@ fn run_in_subprocess(test_name: &str, key: Option<&str>) -> bool {
         return true;
     }
     let mut command = Command::new(env::current_exe().expect("test executable"));
+    let qualified_name = format!("xep0357_push_notifications::{test_name}");
     command
-        .args(["--exact", test_name, "--nocapture"])
+        .args(["--exact", &qualified_name, "--nocapture"])
         .env(CHILD_MARKER, test_name)
         .env_remove(VAPID_ENV_VAR);
     if let Some(key) = key {

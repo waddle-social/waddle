@@ -125,7 +125,11 @@ fn spawn_child_with_schema(
 ) -> Child {
     let mut command = Command::new(std::env::current_exe().expect("test executable"));
     command
-        .args(["--exact", "pg17_vapid_subprocess_entry", "--nocapture"])
+        .args([
+            "--exact",
+            "vapid_postgres_first_key::pg17_vapid_subprocess_entry",
+            "--nocapture",
+        ])
         .env(CHILD_MODE, mode)
         .env(CHILD_URL, url)
         .env_remove(ENV_KEY)

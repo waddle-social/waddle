@@ -2311,7 +2311,7 @@ async fn replica_process(live: &Live, role: &str, vars: &[(&str, String)]) -> st
     command
         .args([
             "--exact",
-            "live_spicedb_replica_process_entry",
+            "host_grant_projection::live_spicedb_replica_process_entry",
             "--ignored",
             "--nocapture",
         ])
