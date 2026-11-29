@@ -27,7 +27,8 @@ struct ConversationTimelineContainer: View {
             ConversationTimelineList(
                 conversation: conversation,
                 header: header,
-                unreadAnchorID: unreadAnchorID
+                unreadAnchorID: unreadAnchorID,
+                newestFirst: app.preferences.messageOrder.isNewestFirst
             )
         }
     }

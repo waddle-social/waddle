@@ -22,6 +22,10 @@ func renderHuddle<V: View>(_ view: V, theme: SnapshotTheme, width: CGFloat) -> C
         .frame(width: width, alignment: .leading)
         .background(Theme.Colors.bg)
         .environment(\.colorScheme, theme.colorScheme)
+        #if os(macOS)
+        // ImageRenderer draws a placeholder for the event-only AppKit overlay.
+        .environment(\.messageTextContextMenuEnabled, false)
+        #endif
     let renderer = ImageRenderer(content: content)
     renderer.scale = 2
     return renderer.cgImage

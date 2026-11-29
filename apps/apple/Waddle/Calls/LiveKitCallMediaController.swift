@@ -31,6 +31,7 @@ final class LiveKitCallMediaController: CallMediaController, CallMediaControls {
     var isScreenShareStarting: Bool { screenShare.isScreenShareStarting }
     var didScreenShareFail: Bool { screenShare.didScreenShareFail }
     var participants: [CallMediaParticipant] { picture.participants }
+    var participantIdentities: [String] { picture.participantIdentities }
     var activeSpeakersLoudestFirst: [String] { picture.activeSpeakersLoudestFirst }
     var connectionQuality: CallConnectionQuality { picture.connectionQuality }
     /// Holds back the rating of a connection that dropped (`CallConnectionRatingGate`).

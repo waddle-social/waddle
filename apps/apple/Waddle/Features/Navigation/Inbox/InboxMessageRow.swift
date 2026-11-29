@@ -25,7 +25,7 @@ struct InboxMessageRow: View {
                 header(author: author.name)
                 MessageReadOnlyContent(
                     item: item, presentation: presentation, media: media, showsEditedMark: item.isEdited,
-                    isSelectable: true, openImage: { openImage(.init(row: item.presentationID, source: $0)) },
+                    openImage: { openImage(.init(row: item.presentationID, source: $0)) },
                     openRoom: { MessageRoomLinks.open($0, using: navigation, channels: session.directory.channels) },
                     attachmentToOpen: .constant(nil), openStickerPack: { stickerPack = $0 }
                 )

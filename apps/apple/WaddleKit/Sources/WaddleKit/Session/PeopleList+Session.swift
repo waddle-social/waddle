@@ -1,9 +1,7 @@
-import WaddleKit
-
 extension PeopleList {
     /// The people `session` knows now, named as its lists name them.
     @MainActor
-    init(session: SessionCoordinator, query: String = "") {
+    public init(session: SessionCoordinator, query: String = "") {
         self = PeopleList.build(
             contacts: session.contacts ?? [],
             presence: session.presence.contacts,

@@ -11,6 +11,8 @@ struct SplitShell: View {
     @CallPlatform private var callPlatform
     @State private var columnVisibility = NavigationSplitViewVisibility.all
 
+    var homeClock: Date?
+
     /// A full-screen call has the window to itself: no sidebar, toolbar or inspector.
     private var isCallFullScreen: Bool {
         callStage.surface(of: session.calls.state, open: navigation.selection, platform: callPlatform, in: layout) == .fullscreen
@@ -72,11 +74,7 @@ struct SplitShell: View {
         } else {
             switch navigation.splitSection {
             case .home:
-                EmptyStateView(
-                    title: "Pick a conversation",
-                    message: "Choose a room or a direct message to start reading.",
-                    symbol: "bubble.left.and.bubble.right"
-                )
+                HomeDashboardView(clock: homeClock)
             case .inbox:
                 InboxView(style: .sidebar)
             case .feed:

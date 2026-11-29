@@ -12,6 +12,7 @@ struct MessageRowBody: View {
     let openThread: () -> Void
     let openImage: (MediaGallery.Source) -> Void
     let openRoom: (BareJID) -> Void
+    let menu: MessageContextMenu
     @Binding var attachmentToOpen: MessageMedia.Attachment.ID?
 
     private var item: TimelineItem { entry.item }
@@ -26,7 +27,7 @@ struct MessageRowBody: View {
         }
         MessageReadOnlyContent(
             item: item, presentation: presentation, media: media, showsEditedMark: item.isEdited && !entry.startsGroup,
-            isSelectable: isSelectable, openImage: openImage, openRoom: openRoom, attachmentToOpen: $attachmentToOpen,
+            menu: menu, openImage: openImage, openRoom: openRoom, attachmentToOpen: $attachmentToOpen,
             openStickerPack: actions.showStickerPack
         )
         if item.tombstone == nil {
@@ -43,14 +44,5 @@ struct MessageRowBody: View {
         if item.isMine {
             MessageDeliveryView(item: item)
         }
-    }
-
-    /// On Mac selectable text would take the right-click from the row's menu.
-    private var isSelectable: Bool {
-        #if os(iOS)
-        true
-        #else
-        actions.selectableRow == item.presentationID
-        #endif
     }
 }

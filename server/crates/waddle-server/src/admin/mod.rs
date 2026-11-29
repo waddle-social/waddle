@@ -73,6 +73,24 @@ pub(crate) async fn refuse_host_grant_room(
     }
 }
 
+/// Refuse an admin command that would delete, destroy or reconfigure a room
+/// its tenant's configuration declares
+/// ([`crate::server::declared_rooms`]). Such a room changes only with that
+/// configuration.
+pub(crate) fn refuse_declared_room(
+    state: &AppState,
+    room_jid: &BareJid,
+) -> Result<(), Box<waddle_xmpp::commands::CommandResult>> {
+    if state.declared_room(room_jid).is_none() {
+        return Ok(());
+    }
+    Err(Box::new(waddle_xmpp::commands::CommandResult::Error(
+        waddle_xmpp::XmppError::not_allowed(Some(
+            crate::server::declared_rooms::DECLARED_ROOM_REFUSAL.to_string(),
+        )),
+    )))
+}
+
 /// Refuse an admin command that would change the Space node of an enrolled
 /// host-grant scope, or place a channel in it.
 pub(crate) async fn refuse_host_grant_space(

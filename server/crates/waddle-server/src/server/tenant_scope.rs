@@ -43,6 +43,7 @@ use crate::permissions::{
     WriteTuple,
 };
 use crate::server::bootstrap_membership::BootstrapMembershipConfig;
+use crate::server::declared_rooms::{DeclaredRoom, DeclaredRooms};
 use crate::server::tenant_routing::ResolvedTenant;
 use crate::server::{resolve_server_owner_jids, AppState};
 
@@ -155,6 +156,8 @@ pub(crate) struct TenantScope {
     /// deployment's server owners for the default tenant, the manifest
     /// `owners` for another tenant.
     pub(crate) owners: Arc<[BareJid]>,
+    /// The rooms the tenant's configuration declares.
+    pub(crate) rooms: Arc<DeclaredRooms>,
 }
 
 impl TenantScope {
@@ -173,11 +176,14 @@ impl AppState {
     /// The deployment's default tenant, with the services and owners the
     /// deployment is configured with.
     pub(crate) fn default_tenant_scope(&self) -> TenantScope {
+        let tenant = self.default_tenant_key();
+        let rooms = self.tenant_resolver.declared_rooms(tenant.tenant_id());
         TenantScope {
-            tenant: self.default_tenant_key(),
+            tenant,
             muc_domain: self.muc_domain.clone(),
             spaces_jid: self.spaces_jid.clone(),
             owners: Arc::clone(&self.server_owner_jids),
+            rooms,
         }
     }
 
@@ -190,13 +196,14 @@ impl AppState {
             return self.default_tenant_scope();
         }
         TenantScope {
-            tenant: key,
             muc_domain: tenant.muc_domain.clone(),
             spaces_jid: tenant.spaces_jid.clone(),
             owners: resolve_server_owner_jids(
                 &BootstrapMembershipConfig::with_owners(tenant.owners.clone()),
                 tenant.xmpp_domain.as_str(),
             ),
+            rooms: self.tenant_resolver.declared_rooms(&tenant.tenant_id),
+            tenant: key,
         }
     }
 
@@ -213,6 +220,30 @@ impl AppState {
     pub(crate) fn tenant_key_for_room(&self, room: &BareJid) -> Option<TenantKey> {
         self.tenant_resolver
             .tenant_key_for_muc_domain(room.domain().as_str())
+    }
+
+    /// The declared room `room` is, when it is a room at an active tenant's
+    /// MUC service that the tenant's configuration declares.
+    pub(crate) fn declared_room(&self, room: &BareJid) -> Option<DeclaredRoom> {
+        let tenant = self.tenant_key_for_room(room)?;
+        self.tenant_resolver
+            .declared_rooms(tenant.tenant_id())
+            .for_room(room)
+            .cloned()
+    }
+
+    /// The rooms declared by the tenant of `account` (a bare JID string), or
+    /// by the default tenant when no active tenant serves its domain.
+    pub(crate) fn declared_rooms_for_account(&self, account: &str) -> Arc<DeclaredRooms> {
+        let tenant = account
+            .parse::<BareJid>()
+            .ok()
+            .and_then(|jid| {
+                self.tenant_resolver
+                    .tenant_for_account_domain(jid.domain().as_str())
+            })
+            .unwrap_or_else(|| self.tenant_resolver.fallback_tenant());
+        self.tenant_resolver.declared_rooms(&tenant.tenant_id)
     }
 
     /// The tenant whose Spaces service is `spaces_jid`, or `None` when no

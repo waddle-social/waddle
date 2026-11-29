@@ -70,6 +70,7 @@ fn tenant(tenant_id: &str, host: &str, peers: &[&str]) -> TenantManifestSpec {
         federation: TenantFederationSpec {
             peers: peers.iter().map(|peer| (*peer).to_owned()).collect(),
         },
+        rooms: None,
     }
 }
 

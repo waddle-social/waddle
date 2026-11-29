@@ -17,7 +17,7 @@ use serde::{Deserialize, Serialize};
 use waddle_operator_crd::{
     tenant_claims, validate_tenant_spec, TenantAuthProvider, TenantDeletionPolicy,
     TenantExtensionsSpec, TenantFederationSpec, TenantPlacementMode, TenantQuotasSpec,
-    WaddleServer, WaddleTenant, TENANT_COMPONENT_PREFIXES,
+    TenantRoomSpec, WaddleServer, WaddleTenant, TENANT_COMPONENT_PREFIXES,
 };
 
 use crate::error::OperatorError;
@@ -63,6 +63,10 @@ pub struct TenantProjectionSpec {
     /// `tenantId`s; they are not claims, so listing a peer never conflicts with it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub federation: Option<TenantFederationSpec>,
+    /// Rooms the tenant defines; the server seeds them and keeps them immutable
+    /// (omitted: the server's built-in rooms).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rooms: Option<Vec<TenantRoomSpec>>,
     /// Optional tenant quotas (not enforced by the server yet).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub quotas: Option<TenantQuotasSpec>,
@@ -98,6 +102,7 @@ impl TenantProjectionSpec {
                 .unwrap_or_default(),
             cors_origins: wt.spec.cors_origins.clone(),
             federation: wt.spec.federation.clone(),
+            rooms: wt.spec.rooms.clone(),
             quotas: wt.spec.quotas.clone(),
             extensions: wt.spec.extensions.clone(),
             hostnames,
@@ -914,6 +919,49 @@ mod tests {
         let manifest: serde_json::Value =
             serde_json::from_str(&data["rawkode.chat.json"]).expect("manifest");
         assert_eq!(manifest["federation"]["peers"], json!(["waddle.social"]));
+    }
+
+    #[test]
+    fn declared_rooms_are_projected_into_the_manifest() {
+        let mut waddle = spec("waddle.social", &[]);
+        waddle["rooms"] = json!([
+            { "id": "chat", "name": "Chat", "default": true },
+            { "id": "announcements", "name": "Announcements", "kind": "announcement" },
+            { "id": "github-actions", "posting": "owners" }
+        ]);
+        let wt = tenant("waddle-social", "uid-a", "2026-01-01T00:00:00Z", waddle);
+        let manifest = serde_json::to_value(TenantProjectionSpec::for_tenant(
+            &wt,
+            None,
+            None,
+            wt.spec.effective_hostnames(),
+        ))
+        .expect("manifest");
+        assert_eq!(
+            manifest["rooms"],
+            json!([
+                { "id": "chat", "name": "Chat", "kind": "text", "default": true },
+                { "id": "announcements", "name": "Announcements", "kind": "announcement" },
+                { "id": "github-actions", "kind": "text", "posting": "owners" }
+            ])
+        );
+
+        // A tenant that declares no rooms projects none: the server's built-in
+        // rooms apply.
+        let plain = tenant(
+            "rawkode-chat",
+            "uid-b",
+            "2026-01-01T00:00:00Z",
+            spec("rawkode.chat", &[]),
+        );
+        let manifest = serde_json::to_value(TenantProjectionSpec::for_tenant(
+            &plain,
+            None,
+            None,
+            plain.spec.effective_hostnames(),
+        ))
+        .expect("manifest");
+        assert!(manifest.get("rooms").is_none());
     }
 
     #[test]

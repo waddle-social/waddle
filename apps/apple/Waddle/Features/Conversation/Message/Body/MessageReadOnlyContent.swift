@@ -8,7 +8,7 @@ struct MessageReadOnlyContent: View {
     let presentation: MessageBodyPresentation?
     let media: MessageMedia
     let showsEditedMark: Bool
-    let isSelectable: Bool
+    var menu: MessageContextMenu?
     let openImage: (MediaGallery.Source) -> Void
     let openRoom: (BareJID) -> Void
     @Binding var attachmentToOpen: MessageMedia.Attachment.ID?
@@ -33,7 +33,7 @@ struct MessageReadOnlyContent: View {
             if let presentation {
                 MessageRichBody(
                     presentation: presentation, showsEditedMark: showsEditedMark,
-                    isSelectable: isSelectable, openRoom: openRoom
+                    openRoom: openRoom, menu: menu
                 )
             }
         }
