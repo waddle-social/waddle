@@ -10,19 +10,29 @@ struct MessageRow: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            if let day = entry.daySeparator {
-                TimelineDaySeparator(day: day)
-            }
-            if let edge = entry.unreadDivider {
-                TimelineUnreadDivider(edge: edge)
-            }
-            if entry.item.callAnchor != nil, entry.item.tombstone == nil {
-                // The room's announcement of a call is a card, not a message from anyone.
-                CallAnchorRow(item: entry.item)
-            } else {
-                MessageRowContent(entry: entry, showsThreadChip: showsThreadChip) { source in
-                    openImage(.init(row: entry.id, source: source))
-                }
+            separators
+            message
+        }
+    }
+
+    @ViewBuilder
+    var separators: some View {
+        if let day = entry.daySeparator {
+            TimelineDaySeparator(day: day)
+        }
+        if let edge = entry.unreadDivider {
+            TimelineUnreadDivider(edge: edge)
+        }
+    }
+
+    @ViewBuilder
+    var message: some View {
+        if entry.item.callAnchor != nil, entry.item.tombstone == nil {
+            // The room's announcement of a call is a card, not a message from anyone.
+            CallAnchorRow(item: entry.item)
+        } else {
+            MessageRowContent(entry: entry, showsThreadChip: showsThreadChip) { source in
+                openImage(.init(row: entry.id, source: source))
             }
         }
     }

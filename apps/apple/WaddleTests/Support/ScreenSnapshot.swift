@@ -132,7 +132,7 @@ private func renderScreen<V: View>(
 /// the scale of the display nearest to it; beside a 1x monitor its text
 /// would be drawn at 1x and scaled up, which no 2x golden matches.
 @MainActor
-private func placeOffScreen(_ window: NSWindow) {
+func placeOffScreen(_ window: NSWindow) {
     let far: CGFloat = 20_000
     let fallback = CGPoint(x: -far, y: -far)
     window.setFrameOrigin(fallback)
@@ -159,12 +159,22 @@ private func capture(_ captured: NSWindow?) throws -> NSImage {
     let captured = try XCTUnwrap(captured, "No sheet was presented")
     // The frame view includes the title bar and toolbar the content draws under.
     let target = try XCTUnwrap(captured.contentView?.superview)
+    let rep = try drawHostedView(target, scale: 2)
+    let image = NSImage(size: target.bounds.size)
+    image.addRepresentation(rep)
+    return image
+}
+
+/// Force offscreen SwiftUI hosts through both layout and drawing.
+@MainActor
+@discardableResult
+func drawHostedView(_ target: NSView, scale: CGFloat = 1) throws -> NSBitmapImageRep {
     target.layoutSubtreeIfNeeded()
     let bounds = target.bounds
     let rep = try XCTUnwrap(NSBitmapImageRep(
         bitmapDataPlanes: nil,
-        pixelsWide: Int(bounds.width * 2),
-        pixelsHigh: Int(bounds.height * 2),
+        pixelsWide: Int(bounds.width * scale),
+        pixelsHigh: Int(bounds.height * scale),
         bitsPerSample: 8,
         samplesPerPixel: 4,
         hasAlpha: true,
@@ -175,9 +185,7 @@ private func capture(_ captured: NSWindow?) throws -> NSImage {
     ))
     rep.size = bounds.size
     target.cacheDisplay(in: bounds, to: rep)
-    let image = NSImage(size: bounds.size)
-    image.addRepresentation(rep)
-    return image
+    return rep
 }
 #else
 @MainActor

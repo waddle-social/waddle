@@ -2,6 +2,8 @@ import SwiftUI
 import WaddleKit
 
 struct ThreadReplyTimeline: View {
+    static let olderControlID = "thread-older-replies"
+
     enum Root: Equatable {
         case missing
         case row(id: String)
@@ -11,11 +13,24 @@ struct ThreadReplyTimeline: View {
     @Environment(MessageActionModel.self) private var actions
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var viewportRequest: ThreadViewportRequest?
-    @State private var isAtLatest = true
-    @State private var isAtEarlier = false
-    @State private var leftLatestWithoutReplies = false
-    @State private var unseenCount = 0
-    @State private var visibleRows = ThreadVisibleRows()
+    @State private var viewport = ThreadViewport()
+    @State private var paging = ThreadPaging()
+    @State private var earlierControlVisible = false
+    @State private var measurements: ThreadViewportMeasurements
+
+    private struct PagingObservation: Equatable {
+        let visible: Bool
+        let history: ThreadHistoryStore.State
+    }
+
+    private struct ViewportContent: Equatable {
+        let replies: ThreadViewport.ReplyBounds
+        let olderControl: ThreadHistoryStore.State?
+    }
+
+    private struct RestoreTarget: Hashable {
+        let rowID: String
+    }
 
     let entries: [TimelineFeedEntry]
     let replies: [TimelineItem]
@@ -26,77 +41,99 @@ struct ThreadReplyTimeline: View {
     let loadOlder: () -> Void
     let openGallery: (MediaGallery.Image.ID) -> Void
 
+    init(
+        entries: [TimelineFeedEntry], replies: [TimelineItem], root: Root, replyCount: Int,
+        newestFirst: Bool, history: ThreadHistoryStore.State, loadOlder: @escaping () -> Void,
+        openGallery: @escaping (MediaGallery.Image.ID) -> Void, measurements: ThreadViewportMeasurements? = nil
+    ) {
+        self.entries = entries
+        self.replies = replies
+        self.root = root
+        self.replyCount = replyCount
+        self.newestFirst = newestFirst
+        self.history = history
+        self.loadOlder = loadOlder
+        self.openGallery = openGallery
+        _measurements = State(initialValue: measurements ?? ThreadViewportMeasurements())
+    }
+
     var body: some View {
-        let visibleBeforeUpdate = visibleRows.first
-        let trailingRoot = entries.last.flatMap { newestFirst && root == .row(id: $0.id) ? $0 : nil }
+        let visibleBeforeUpdate = measurements.rows
+        let wasAtLatest = measurements.isAtLatest
+        let rootEntry = (newestFirst ? entries.last : entries.first).flatMap { root == .row(id: $0.id) ? $0 : nil }
+        let replyEntries = newestFirst ? entries.dropLast(rootEntry == nil ? 0 : 1) : entries.dropFirst(rootEntry == nil ? 0 : 1)
+        let earlierPlacement = ThreadPaging.placement(newestFirst: newestFirst, hasRootRow: rootEntry != nil)
+        let viewportContent = ViewportContent(replies: .init(replies), olderControl: olderControl)
         ScrollViewReader { proxy in
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 0) {
                     if newestFirst {
-                        legacyLiveEdge
+                        latestEdge
                         replyStatus
                     } else {
-                        earlierReplies
+                        if earlierPlacement == .start { earlierReplies }
                         rootPlaceholder
+                        if let rootEntry {
+                            measuredRow(rootEntry)
+                            divider
+                        }
                     }
-                    ForEach(entries.dropLast(trailingRoot == nil ? 0 : 1)) { entry in
+                    ForEach(replyEntries) { entry in
                         measuredRow(entry)
-                            .id(entry.id)
                     }
                     if newestFirst {
-                        if let trailingRoot {
-                            earlierReplies
-                            row(trailingRoot).id(trailingRoot.id)
+                        if let rootEntry {
+                            if earlierPlacement == .beforeRoot { earlierReplies }
+                            divider
+                            measuredRow(rootEntry)
                         } else {
                             rootPlaceholder
-                            earlierReplies
+                            if earlierPlacement == .end { earlierReplies }
                         }
                     } else {
                         replyStatus
-                        legacyLiveEdge
+                        latestEdge
                     }
                 }
                 .scrollTargetLayout()
                 // Room above the first row for its hover toolbar.
-                .padding(.top, Theme.Spacing.l)
-                .padding(.bottom, Theme.Spacing.s)
+                .padding(.top, newestFirst ? 0 : Theme.Spacing.l)
+                .padding(.bottom, newestFirst ? Theme.Spacing.s : 0)
             }
             .modifier(ThreadScrollAnchor(
-                newestFirst: newestFirst, request: viewportRequest, isAtLatest: $isAtLatest
+                newestFirst: newestFirst, request: viewportRequest
             ))
             .scrollDismissesKeyboard(.interactively)
             .overlay(alignment: newestFirst ? .top : .bottom) {
-                if !isAtLatest, !replies.isEmpty {
-                    JumpToLatestPill(unseenCount: unseenCount, edge: newestFirst ? .top : .bottom) {
+                if viewport.showsJump(hasReplies: !replies.isEmpty) {
+                    JumpToLatestPill(unseenCount: viewport.unseenCount, edge: newestFirst ? .top : .bottom) {
                         scrollToLatest(animated: true)
                     }
                     .transition(.opacity.combined(with: .move(edge: newestFirst ? .top : .bottom)))
                 }
             }
-            .animation(reduceMotion ? nil : .easeOut(duration: 0.2), value: isAtLatest)
-            .onChange(of: isAtLatest) {
-                if isAtLatest { unseenCount = 0 }
-                if replies.isEmpty { leftLatestWithoutReplies = !isAtLatest }
-            }
-            .onChange(of: replies.last?.presentationID) { previous, current in
-                guard current != nil, actions.scrollRequest == nil else { return }
-                if isAtLatest || (previous == nil && !leftLatestWithoutReplies) {
-                    scrollToLatest(animated: previous != nil)
-                } else if previous == nil {
-                    unseenCount += replies.count { $0.message.source == .live && $0.countsAsUnread }
-                } else {
-                    unseenCount += TimelineUnreadAnchor.arrivals(after: previous, in: replies)
+            .animation(reduceMotion ? nil : .easeOut(duration: 0.2), value: viewport.isAtLatest)
+            .onChange(of: PagingObservation(visible: earlierControlVisible, history: history)) { _, observation in
+                if paging.shouldRequestOlder(visible: observation.visible, history: observation.history) {
+                    loadOlder()
                 }
             }
-            .onChange(of: replies.first?.presentationID) { previous, _ in
-                // At the absolute top SwiftUI can pin the scroll offset
-                // when the older control changes. Keep the visible row,
-                // including a partially visible root, at the same offset.
-                guard !newestFirst, isAtEarlier, actions.scrollRequest == nil,
-                      let previous, replies.contains(where: { $0.presentationID == previous }),
-                      let visibleBeforeUpdate, entries.contains(where: { $0.id == visibleBeforeUpdate.id })
-                else { return }
-                proxy.scrollTo(visibleBeforeUpdate.id, anchor: visibleBeforeUpdate.anchor)
+            .onChange(of: viewportContent) { previous, current in
+                viewport.setAtLatest(wasAtLatest)
+                let update = viewport.update(
+                    from: previous.replies, to: replies, visibleRows: visibleBeforeUpdate,
+                    retainedIDs: Set(entries.map(\.id)), olderControlChanged: previous.olderControl != current.olderControl,
+                    explicitScroll: actions.scrollRequest != nil
+                )
+                switch update {
+                case .none:
+                    break
+                case .latest(let animated):
+                    scrollToLatest(animated: animated)
+                case .restore(let row):
+                    guard let anchor = row.anchorFraction else { return }
+                    proxy.scrollTo(RestoreTarget(rowID: row.id), anchor: UnitPoint(x: 0.5, y: anchor))
+                }
             }
             .onChange(of: actions.scrollRequest) { _, target in
                 guard let target else { return }
@@ -109,26 +146,15 @@ struct ThreadReplyTimeline: View {
         }
     }
 
-    @ViewBuilder
     private func measuredRow(_ entry: TimelineFeedEntry) -> some View {
-        if newestFirst {
-            row(entry)
-        } else {
-            visibleRows.measure(row(entry), id: entry.id)
+        let row = MessageRow(entry: entry, showsThreadChip: false, openImage: openGallery)
+        return VStack(alignment: .leading, spacing: 0) {
+            // A new page can move the day separator to another row.
+            row.separators
+            measurements.measure(row.message, id: entry.id)
+                .id(RestoreTarget(rowID: entry.id))
         }
-    }
-
-    @ViewBuilder
-    private func row(_ entry: TimelineFeedEntry) -> some View {
-        if root == .row(id: entry.id) {
-            VStack(alignment: .leading, spacing: 0) {
-                if newestFirst { divider }
-                MessageRow(entry: entry, showsThreadChip: false, openImage: openGallery)
-                if !newestFirst { divider }
-            }
-        } else {
-            MessageRow(entry: entry, showsThreadChip: false, openImage: openGallery)
-        }
+        .id(entry.id)
     }
 
     @ViewBuilder
@@ -182,15 +208,22 @@ struct ThreadReplyTimeline: View {
             .padding(Theme.Spacing.l)
     }
 
+    private var olderControl: ThreadHistoryStore.State? {
+        switch history {
+        case .loadingOlder, .failedOlder, .ready(hasOlder: true): history
+        default: nil
+        }
+    }
+
     private var earlierReplies: some View {
         VStack(spacing: 0) {
             switch history {
             case .loadingOlder:
                 status("Loading earlier replies…")
             case .failedOlder:
-                ThreadHistoryRetry("Couldn't load earlier replies. Try again", action: loadOlder)
+                ThreadHistoryRetry("Couldn't load earlier replies. Try again", action: requestOlder)
             case .ready(hasOlder: true):
-                Button("Load earlier replies", action: loadOlder)
+                Button("Load earlier replies", action: requestOlder)
                     .buttonStyle(.borderless)
                     .huddleText(Theme.Typography.caption.weight(600))
                     .foregroundStyle(Theme.Colors.actionText)
@@ -200,25 +233,33 @@ struct ThreadReplyTimeline: View {
                 EmptyView()
             }
         }
-        .modifier(ThreadEdgeVisibility(isVisible: $isAtEarlier))
-        .onChange(of: isAtEarlier) {
-            if isAtEarlier, history == .ready(hasOlder: true) { loadOlder() }
-        }
+        .modifier(ThreadEdgeVisibility(isVisible: $earlierControlVisible))
+        .id(Self.olderControlID)
     }
 
-    @ViewBuilder
-    private var legacyLiveEdge: some View {
-        if #unavailable(iOS 18.0, macOS 15.0) {
-            Color.clear
-                .frame(height: 1)
-                .id(ThreadScrollAnchor.liveEdgeID)
-                .modifier(ThreadEdgeVisibility(isVisible: $isAtLatest))
-                .accessibilityHidden(true)
-        }
+    private func requestOlder() {
+        paging.requestedManually()
+        loadOlder()
+    }
+
+    private var latestEdge: some View {
+        Color.clear
+            .frame(height: newestFirst ? Theme.Spacing.l : Theme.Spacing.s)
+            .id(ThreadScrollAnchor.liveEdgeID)
+            .modifier(ThreadLatestEdge(newestFirst: newestFirst, report: updateLatestEdge))
+            .accessibilityHidden(true)
+    }
+
+    private func updateLatestEdge(_ atLatest: Bool) {
+        guard measurements.isAtLatest != atLatest else { return }
+        // The measurement must be available to an arriving page even if
+        // SwiftUI is still drawing and the UI state write has to wait.
+        measurements.isAtLatest = atLatest
+        Task { @MainActor in viewport.setAtLatest(measurements.isAtLatest) }
     }
 
     private func scrollToLatest(animated: Bool) {
-        unseenCount = 0
+        viewport.didJump()
         viewportRequest = ThreadViewportRequest(animated: animated && !reduceMotion)
     }
 }

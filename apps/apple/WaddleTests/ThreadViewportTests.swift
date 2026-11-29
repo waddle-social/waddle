@@ -7,325 +7,220 @@ import XCTest
 
 @MainActor
 final class ThreadViewportTests: XCTestCase {
-    func testChatOrderKeepsTheViewportWhenOlderAndNewerRepliesArrive() async throws {
-        try await checkViewport(order: .chat)
-    }
-
-    func testSocialOrderKeepsTheViewportWhenOlderAndNewerRepliesArrive() async throws {
-        try await checkViewport(order: .social)
-    }
-
-    func testChatOrderKeepsTheVisiblePartOfATallRootWhenAnOlderPageArrives() async throws {
+    func testChatOrderLoadsOlderRepliesAndKeepsTheVisiblePartOfTheRoot() async throws {
         let sample = SampleSession()
-        let conversation = ConversationID.room(SampleSession.releaseTrain)
-        sample.coordinator.timelines.ingest(tallRoot(lines: 32))
-        sample.coordinator.timelines.ingest(reply(1))
-        sample.coordinator.timelines.ingest(reply(2))
-        let timeline = sample.coordinator.timelines.timeline(for: conversation)
-        let root = try XCTUnwrap(timeline.item(withID: "viewport"))
-        let older = try XCTUnwrap(timeline.item(withID: "reply-1"))
-        let known = try XCTUnwrap(timeline.item(withID: "reply-2"))
-        let fixture = HostedReplyTimeline(root: root, latest: known)
-        let actions = MessageActionModel(conversation: conversation, composer: ComposerModel(), thread: "viewport")
+        let root = try ingest(tallRoot(), into: sample)
+        let older = try ingest(reply(1, body: "Older reply\nSecond line\nThird line"), into: sample)
+        let known = try ingest(reply(2), into: sample)
+        let timeline = HostedReplyTimeline(root: root, replies: [known], newestFirst: false)
+        timeline.history = .ready(hasOlder: true)
 
-        try await withWindow(sample.host(fixture.view.environment(actions))) { view, window, scroll in
-            try scrollBy(500, in: scroll)
-            try await settle()
-            if fixture.history != .loadingOlder {
-                let frame = view.convert(view.bounds, to: nil)
-                try click(at: CGPoint(x: frame.midX, y: frame.maxY - scroll.contentInsets.top - 38), in: window)
-                try await settle()
+        try await withTimeline(timeline, sample: sample) { host in
+            try await host.wait("the timeline starts with the older control beyond the viewport") {
+                timeline.measurements.rows.contains { $0.id == known.presentationID }
             }
-            if fixture.history != .loadingOlder {
-                let attachment = XCTAttachment(
-                    data: try viewportPixels(in: view, rect: view.bounds), uniformTypeIdentifier: "public.png"
-                )
-                attachment.name = "Older control and root"
-                attachment.lifetime = .keepAlways
-                add(attachment)
+            XCTAssertEqual(timeline.olderRequests, 0)
+
+            timeline.actions.scrollRequest = ThreadReplyTimeline.olderControlID
+            try await host.wait("scrolling to the older control starts the request") {
+                timeline.history == .loadingOlder
             }
-            XCTAssertEqual(fixture.history, .loadingOlder)
-            XCTAssertEqual(scroll.documentVisibleRect.minY + scroll.contentInsets.top, 0, accuracy: 8)
-            let visibleRoot = try viewportPixels(in: view)
+            XCTAssertEqual(timeline.olderRequests, 1)
 
-            fixture.finishOlderPage(with: older)
-            try await settle()
-
-            XCTAssertEqual(try viewportPixels(in: view), visibleRoot)
-        }
-    }
-
-    func testFirstLiveReplyKeepsTheViewportInARootOnlyThread() async throws {
-        try await checkFirstReply(archived: false)
-    }
-
-    func testInitialArchivePageKeepsTheViewportAfterTheReaderScrollsTheRoot() async throws {
-        try await checkFirstReply(archived: true)
-    }
-
-    private func checkFirstReply(archived: Bool) async throws {
-        let sample = SampleSession()
-        sample.coordinator.timelines.ingest(tallRoot())
-        let (waitForPage, releasePage) = AsyncStream<Void>.makeStream()
-        if archived {
-            let page = ArchivePage(messages: [reply(1)], first: "reply-1", isComplete: true)
-            sample.port.threadHistoryResponse = { _, _ in
-                for await _ in waitForPage {}
-                return page
+            let before = try await moveIntoRoot(timeline, host: host)
+            // The final page prepends a reply and removes the control
+            // above the root while the reader is in it.
+            timeline.replies = [older, known]
+            timeline.history = .ready(hasOlder: false)
+            try await host.wait("the older page is laid out without moving the root") {
+                timeline.presentedReplyIDs == [older.presentationID, known.presentationID] && timeline.isReadingSamePart(as: before)
             }
-        }
-        defer { releasePage.finish() }
-
-        try await withThread(sample, order: .chat) { view, window, scroll in
-            try scrollBy(900, in: scroll)
-            try await settle()
-            XCTAssertGreaterThan(distanceFromLatest(scroll, newestFirst: false), 200)
-            let visibleRoot = try viewportPixels(in: view)
-
-            if archived {
-                releasePage.finish()
-            } else {
-                var live = reply(1)
-                live.source = .live
-                sample.coordinator.timelines.ingest(live)
-            }
-            try await settle()
-
-            XCTAssertEqual(try viewportPixels(in: view), visibleRoot)
-            XCTAssertGreaterThan(distanceFromLatest(scroll, newestFirst: false), 200)
-            try clickJumpToLatest(in: view, window: window, scroll: scroll, newestFirst: false)
-            try await settle()
-            XCTAssertEqual(distanceFromLatest(scroll, newestFirst: false), 0, accuracy: 8)
         }
     }
 
     func testSocialOrderLoadsOlderRepliesBeforeCrossingATallRoot() async throws {
         let sample = SampleSession()
-        sample.coordinator.timelines.ingest(tallRoot())
-        let latest = ArchivePage(messages: [reply(2)], first: "reply-2", isComplete: false)
-        let older = ArchivePage(messages: [reply(1)], first: "reply-1", isComplete: true)
-        sample.port.threadHistoryResponse = { _, cursor in cursor == nil ? latest : older }
+        let root = try ingest(tallRoot(), into: sample)
+        let known = try ingest(reply(2), into: sample)
+        let timeline = HostedReplyTimeline(root: root, replies: [known], newestFirst: true)
+        // Even with a root taller than the viewport, the load control and
+        // the newest reply fit together at the top when arranged correctly.
+        try await withTimeline(timeline, sample: sample) { host in
+            try await host.wait("the viewport shows the beginning of a root too tall to fit") {
+                guard let root = timeline.visibleRoot else { return false }
+                return root.top >= 0 && root.height > root.viewportHeight
+            }
 
-        try await withThread(sample, order: .social) { _, _, scroll in
-            XCTAssertEqual(sample.port.threadRequests.map(\.cursor), [nil, "reply-2"])
-            XCTAssertLessThanOrEqual(distanceFromLatest(scroll, newestFirst: true), Theme.Spacing.l)
+            timeline.history = .ready(hasOlder: true)
+            try await host.wait("the older control is visible on the newest side of the tall root") {
+                timeline.history == .loadingOlder
+            }
+            XCTAssertEqual(timeline.olderRequests, 1)
         }
     }
 
-    private func checkViewport(order: Preferences.MessageOrder) async throws {
+    func testFirstLiveReplyKeepsTheVisiblePartOfTheRootInChatOrder() async throws {
+        try await checkFirstLiveReply(newestFirst: false)
+    }
+
+    func testFirstLiveReplyKeepsTheVisiblePartOfTheRootInSocialOrder() async throws {
+        try await checkFirstLiveReply(newestFirst: true)
+    }
+
+    private func checkFirstLiveReply(newestFirst: Bool) async throws {
         let sample = SampleSession()
-        let thread = ThreadKey(room: SampleSession.releaseTrain, threadID: "viewport")
-        let latest = ArchivePage(messages: (21...70).map(reply), first: "reply-21", isComplete: false)
-        let older = ArchivePage(messages: (1...20).map(reply), first: "reply-1", isComplete: true)
-        sample.port.threadHistoryResponse = { _, cursor in cursor == nil ? latest : older }
+        let root = try ingest(tallRoot(), into: sample)
+        var live = reply(1, body: (1...8).map { "Reply line \($0)" }.joined(separator: "\n"))
+        live.source = .live
+        let first = try ingest(live, into: sample)
+        let timeline = HostedReplyTimeline(root: root, replies: [], newestFirst: newestFirst)
+        timeline.history = .ready(hasOlder: false)
 
-        try await withThread(sample, order: order) { view, window, scroll in
-            let newestFirst = order.isNewestFirst
-            await waitForLayout(in: view, "Initial page is at the latest edge") {
-                sample.coordinator.threadHistory.state(for: thread) == .ready(hasOlder: true)
-                    && abs(self.distanceFromLatest(scroll, newestFirst: newestFirst)) <= 8
-            }
-
-            try scrollBy(newestFirst ? -900 : 900, in: scroll)
-            await waitForLayout(in: view, "Reader has scrolled away from the latest edge") {
-                self.distanceFromLatest(scroll, newestFirst: newestFirst) > 200
-            }
-            let beforeOlder = try viewportPixels(in: view)
-            let heightBeforeOlder = scroll.contentView.documentRect.height
-
-            await sample.coordinator.loadOlderThreadHistory(thread)
-            // The 20 additional rows occupy more than one viewport.
-            await waitForLayout(in: view, "Older page is in the scroll layout") {
-                scroll.contentView.documentRect.height > heightBeforeOlder + scroll.documentVisibleRect.height
-            }
-            XCTAssertEqual(sample.port.threadRequests.map(\.cursor), [nil, "reply-21"])
-            try assertViewport(in: view, matches: beforeOlder, after: "an older page arrived")
-
-            let beforeNewer = try viewportPixels(in: view)
-            let heightBeforeNewer = scroll.contentView.documentRect.height
-            var live = reply(71)
-            live.source = .live
-            sample.coordinator.timelines.ingest(live)
-            await waitForLayout(in: view, "Live reply is in the scroll layout") {
-                scroll.contentView.documentRect.height != heightBeforeNewer
-            }
-            try assertViewport(in: view, matches: beforeNewer, after: "a live reply arrived")
-
-            try clickJumpToLatest(in: view, window: window, scroll: scroll, newestFirst: newestFirst)
-            await waitForLayout(in: view, "Jump to latest reached the latest edge") {
-                abs(self.distanceFromLatest(scroll, newestFirst: newestFirst)) <= 8
+        try await withTimeline(timeline, sample: sample) { host in
+            let before = try await moveIntoRoot(timeline, host: host)
+            timeline.replies = [first]
+            try await host.wait(
+                "the first reply is laid out without moving the root (before: \(before.top), after: \(String(describing: timeline.visibleRoot?.top)))"
+            ) {
+                timeline.presentedReplyIDs == [first.presentationID] && timeline.isReadingSamePart(as: before)
             }
         }
     }
 
-    private func withThread(
-        _ sample: SampleSession,
-        order: Preferences.MessageOrder,
-        check: (NSView, NSWindow, NSScrollView) async throws -> Void
-    ) async throws {
-        let priorOrder = sample.app.preferences.messageOrder
-        sample.app.preferences.messageOrder = order
-        defer { sample.app.preferences.messageOrder = priorOrder }
-
-        try await withWindow(sample.host(
-            ThreadScreen(conversation: .room(SampleSession.releaseTrain), rootID: "viewport", clock: date(0))
-                .environment(\.isInInspector, true)
-        ), check: check)
+    private func moveIntoRoot(
+        _ timeline: HostedReplyTimeline, host: OffscreenThreadHost
+    ) async throws -> ThreadViewport.Row {
+        try await host.wait("the tall root is laid out") { timeline.visibleRoot != nil }
+        timeline.actions.scrollRequest = timeline.root.presentationID
+        try await host.wait("SwiftUI has scrolled inside the root, away from the latest edge") {
+            guard let root = timeline.visibleRoot else { return false }
+            let margin = root.viewportHeight / 4
+            return !timeline.measurements.isAtLatest && root.top < -margin
+                && root.top + root.height > root.viewportHeight + margin
+        }
+        return try XCTUnwrap(timeline.visibleRoot)
     }
 
-    private func withWindow(
-        _ content: some View,
-        check: (NSView, NSWindow, NSScrollView) async throws -> Void
+    private func withTimeline(
+        _ timeline: HostedReplyTimeline, sample: SampleSession, check: (OffscreenThreadHost) async throws -> Void
     ) async throws {
-        let window = NSWindow(
-            contentRect: CGRect(origin: .zero, size: CGSize(width: 420, height: 620)),
-            styleMask: [.titled, .fullSizeContentView], backing: .buffered, defer: false
-        )
+        let content = sample.host(HostedThreadContent(timeline: timeline).environment(timeline.actions))
+        let size = CGSize(width: 420, height: 620)
+        let window = NSWindow(contentRect: CGRect(origin: .zero, size: size), styleMask: [.borderless], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
-        let host = NSHostingController(rootView: content
-            .dynamicTypeSize(.accessibility1)
-            .frame(width: 420, height: 620)
-        )
-        window.contentViewController = host
-        window.setFrameOrigin(CGPoint(x: -20_000, y: -20_000))
-        window.makeKeyAndOrderFront(nil)
-        defer { window.close() }
-
-        try await settle()
-        let scroll = try XCTUnwrap(scrollViews(in: host.view).max { $0.frame.height < $1.frame.height })
-        try await check(host.view, window, scroll)
-    }
-
-    private func scrollBy(_ delta: Int32, in scroll: NSScrollView) throws {
-        let wheel = try XCTUnwrap(CGEvent(
-            scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 1,
-            wheel1: delta, wheel2: 0, wheel3: 0
-        ))
-        scroll.scrollWheel(with: try XCTUnwrap(NSEvent(cgEvent: wheel)))
-    }
-
-    private func clickJumpToLatest(
-        in view: NSView, window: NSWindow, scroll: NSScrollView, newestFirst: Bool
-    ) throws {
-        let frame = view.convert(view.bounds, to: nil)
-        let y = newestFirst ? frame.maxY - scroll.contentInsets.top - 28 : frame.minY + scroll.contentInsets.bottom + 28
-        try click(at: CGPoint(x: frame.midX, y: y), in: window)
-    }
-
-    private func viewportPixels(in view: NSView, rect: CGRect? = nil) throws -> Data {
-        // The center contains only message rows in either order. The lazy
-        // stack estimates offscreen heights, so document length can change
-        // even when the messages on screen hold still.
-        let rect = rect ?? view.bounds.insetBy(dx: 48, dy: 245)
-        let bitmap = try XCTUnwrap(view.bitmapImageRepForCachingDisplay(in: rect))
-        view.cacheDisplay(in: rect, to: bitmap)
-        return try XCTUnwrap(bitmap.representation(using: .png, properties: [:]))
-    }
-
-    private func assertViewport(in view: NSView, matches before: Data, after update: String) throws {
-        let after = try viewportPixels(in: view)
-        guard after != before else { return }
-        for (name, data) in [("Before", before), ("After", after)] {
-            let attachment = XCTAttachment(data: data, uniformTypeIdentifier: "public.png")
-            attachment.name = name
-            add(attachment)
-        }
-        XCTFail("The rows in view moved after \(update).")
-    }
-
-    private func waitForLayout(
-        in view: NSView, _ description: String, until ready: @escaping @MainActor () -> Bool
-    ) async {
-        let predicate = NSPredicate { _, _ in
-            MainActor.assumeIsolated {
-                view.layoutSubtreeIfNeeded()
-                return ready()
+        let controller = NSHostingController(rootView: content
+            .scrollIndicators(.hidden)
+            .transaction {
+                $0.animation = nil
+                $0.disablesAnimations = true
             }
-        }
-        let expectation = XCTNSPredicateExpectation(predicate: predicate, object: nil)
-        expectation.expectationDescription = description
-        await fulfillment(of: [expectation], timeout: 5)
+            .dynamicTypeSize(.accessibility1)
+            .frame(width: size.width, height: size.height)
+        )
+        window.contentViewController = controller
+        window.setContentSize(size)
+        placeOffScreen(window)
+        defer { window.close() }
+        try await check(OffscreenThreadHost(view: controller.view))
     }
 
-    private func click(at point: CGPoint, in window: NSWindow) throws {
-        for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
-            let event = try XCTUnwrap(NSEvent.mouseEvent(
-                with: type, location: point, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
-                windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1
-            ))
-            window.sendEvent(event)
-        }
+    private let thread = ThreadKey(room: SampleSession.releaseTrain, threadID: "viewport")
+
+    private func ingest(_ message: WireMessage, into sample: SampleSession) throws -> TimelineItem {
+        sample.coordinator.timelines.ingest(message)
+        let timeline = sample.coordinator.timelines.timeline(for: .room(thread.room))
+        return try XCTUnwrap(timeline.item(withID: try XCTUnwrap(message.identity.stanzaIDs.first?.id)))
     }
 
-    private func distanceFromLatest(_ scroll: NSScrollView, newestFirst: Bool) -> CGFloat {
-        let visible = scroll.documentVisibleRect
-        return newestFirst
-            ? visible.minY + scroll.contentInsets.top
-            : scroll.contentView.documentRect.maxY - visible.maxY + scroll.contentInsets.bottom
-    }
-
-    private func settle() async throws {
-        try await Task.sleep(for: .milliseconds(350))
-    }
-
-    private func scrollViews(in view: NSView) -> [NSScrollView] {
-        (view as? NSScrollView).map { [$0] } ?? view.subviews.flatMap(scrollViews(in:))
-    }
-
-    private func reply(_ number: Int) -> WireMessage {
+    private func reply(_ number: Int, body: String? = nil) -> WireMessage {
         let id = "reply-\(number)"
-        let room = SampleSession.releaseTrain
         return WireMessage(
-            source: .archive(mamID: id), type: .groupchat, from: room.with(resource: number.isMultiple(of: 2) ? "Jo" : "Mika"),
+            source: .archive(mamID: id), type: .groupchat, from: thread.room.with(resource: "Jo"),
             to: SampleSession.ana.jid.with(resource: "phone"),
-            identity: MessageIdentity(stanzaIDs: [StanzaID(id: id, by: room)]),
-            timestamp: date(-1_000 + Double(number)), body: "Reply \(number)", thread: "viewport"
+            identity: MessageIdentity(stanzaIDs: [StanzaID(id: id, by: thread.room)]),
+            timestamp: date(-1_000 + Double(number)), body: body ?? "Reply \(number)", thread: thread.threadID
         )
     }
 
-    private func tallRoot(lines: Int = 50) -> WireMessage {
-        let room = SampleSession.releaseTrain
-        return WireMessage(
-            source: .archive(mamID: "viewport"), type: .groupchat, from: room.with(resource: "Priya"),
+    private func tallRoot() -> WireMessage {
+        WireMessage(
+            source: .archive(mamID: thread.threadID), type: .groupchat, from: thread.room.with(resource: "Priya"),
             to: SampleSession.ana.jid.with(resource: "phone"),
-            identity: MessageIdentity(stanzaIDs: [StanzaID(id: "viewport", by: room)]),
-            timestamp: date(-2_000), body: (1...lines).map { "Release note \($0)" }.joined(separator: "\n")
+            identity: MessageIdentity(stanzaIDs: [StanzaID(id: thread.threadID, by: thread.room)]),
+            timestamp: date(-2_000), body: (1...60).map { "Release note \($0)" }.joined(separator: "\n")
         )
     }
+}
+
+@MainActor
+private struct OffscreenThreadHost {
+    let view: NSView
+
+    func wait(_ description: @autoclosure () -> String, until condition: () -> Bool) async throws {
+        let clock = ContinuousClock()
+        let deadline = clock.now + .seconds(20)
+        repeat {
+            try drawHostedView(view)
+            if condition() { return }
+            try await Task.sleep(for: .milliseconds(25))
+        } while clock.now < deadline
+        throw LayoutTimeout(condition: description())
+    }
+
+}
+
+private struct LayoutTimeout: LocalizedError {
+    let condition: String
+    var errorDescription: String? { "Timed out waiting for \(condition)" }
 }
 
 @MainActor
 @Observable
 private final class HostedReplyTimeline {
     let root: TimelineItem
-    private(set) var replies: [TimelineItem]
-    private(set) var history = ThreadHistoryStore.State.ready(hasOlder: true)
+    let newestFirst: Bool
+    let measurements = ThreadViewportMeasurements()
+    let actions: MessageActionModel
+    var replies: [TimelineItem]
+    var history = ThreadHistoryStore.State.loadingLatest
+    private(set) var olderRequests = 0
+    @ObservationIgnored var presentedReplyIDs: [String] = []
+    var visibleRoot: ThreadViewport.Row? { measurements.rows.first { $0.id == root.presentationID } }
 
-    init(root: TimelineItem, latest: TimelineItem) {
+    init(root: TimelineItem, replies: [TimelineItem], newestFirst: Bool) {
         self.root = root
-        replies = [latest]
+        self.replies = replies
+        self.newestFirst = newestFirst
+        actions = MessageActionModel(conversation: root.conversation, composer: ComposerModel(), thread: root.id)
     }
 
-    var view: some View { Content(fixture: self) }
+    func loadOlder() {
+        olderRequests += 1
+        history = .loadingOlder
+    }
 
-    private struct Content: View {
-        let fixture: HostedReplyTimeline
+    func isReadingSamePart(as row: ThreadViewport.Row) -> Bool {
+        guard let visibleRoot else { return false }
+        return visibleRoot.id == row.id && abs(visibleRoot.top - row.top) <= 2
+    }
+}
 
-        var body: some View {
-            ThreadReplyTimeline(
-                entries: TimelineFeedLayout.entries(
-                    for: [fixture.root] + fixture.replies, unreadAnchorID: nil, groupingWindow: Theme.groupingWindow
-                ),
-                replies: fixture.replies, root: .row(id: fixture.root.presentationID), replyCount: fixture.replies.count,
-                newestFirst: false, history: fixture.history,
-                loadOlder: { fixture.history = .loadingOlder }, openGallery: { _ in }
-            )
+private struct HostedThreadContent: View {
+    let timeline: HostedReplyTimeline
+
+    var body: some View {
+        ThreadReplyTimeline(
+            entries: TimelineFeedLayout.entries(
+                for: [timeline.root] + timeline.replies, unreadAnchorID: nil, groupingWindow: Theme.groupingWindow,
+                newestFirst: timeline.newestFirst
+            ),
+            replies: timeline.replies, root: .row(id: timeline.root.presentationID), replyCount: timeline.replies.count,
+            newestFirst: timeline.newestFirst, history: timeline.history, loadOlder: timeline.loadOlder,
+            openGallery: { _ in }, measurements: timeline.measurements
+        )
+        .onChange(of: timeline.replies.map(\.presentationID), initial: true) { _, ids in
+            timeline.presentedReplyIDs = ids
         }
-    }
-
-    func finishOlderPage(with reply: TimelineItem) {
-        replies.insert(reply, at: 0)
-        history = .ready(hasOlder: true)
     }
 }
 #endif
