@@ -11,9 +11,13 @@ extension FFIXmppPort {
     }
 
     func publishEvent(_ draft: EventDraft) async throws -> CommunityEvent {
+        try await publishCalendarEvent(FFIOutbound.event(draft))
+    }
+
+    func publishCalendarEvent(_ event: WaddleEvent) async throws -> CommunityEvent {
         let service = try await communityService()
         let published = try await mappingPortErrors {
-            try await client.publishCommunityEvent(communityJid: service, event: FFIOutbound.event(draft))
+            try await client.publishCommunityEvent(communityJid: service, event: event)
         }
         guard let event = FFIInbound.communityEvent(published) else { throw PortError.failed }
         return event

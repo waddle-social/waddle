@@ -62,6 +62,7 @@ public final class SessionCoordinator {
     public let stickers: StickerStore
     /// The community calendar.
     public let events: EventsStore
+    public let planning = PlanningStore()
     /// XEP-0050 extension commands, discovered once the session is ready.
     public internal(set) var extensionCommands: [ExtensionCommand] = []
 
@@ -301,6 +302,7 @@ public final class SessionCoordinator {
     public func stop() async {
         guard !isTerminating else { return }
         isStopped = true
+        planning.reset()
         cancelCallActivityRetry()
         roomManagementGeneration += 1
         callLifecycleOutbox?.stop()
@@ -504,6 +506,7 @@ public final class SessionCoordinator {
         community.reset()
         stickers.reset()
         events.reset()
+        planning.reset()
         onDemandRooms.removeAll()
         destroyedRooms.removeAll()
         lookupsBeforeDestruction.removeAll()
@@ -571,6 +574,7 @@ public final class SessionCoordinator {
             history.markAllStale()
             sentPresence = nil
             presence.clear()
+            planning.disconnect()
             calls.groupPresence.clear()
             calls.elsewhere.clear()
             mdsPublishSupported = nil
@@ -586,6 +590,7 @@ public final class SessionCoordinator {
         case let .presence(wirePresence):
             names.record(wirePresence.displayName, for: wirePresence.occupant?.realJID?.bare)
             let update = presence.apply(wirePresence)
+            applyPlanningPresence(wirePresence, update: update)
             if case let .joined(room) = update, directory.hasLeft(room) {
                 // A join sent before the room was found left on another
                 // device, and answered only now.
@@ -633,8 +638,11 @@ public final class SessionCoordinator {
             if !isStopped { blockList.apply(change) }
         case let .roomConfigurationChanged(room):
             readPinPermissionAgain(of: room)
+        case let .planningInvitation(invitation):
+            receivePlanningInvitation(invitation)
         case .authenticationFailed:
             guard !isTerminating else { return }
+            planning.reset()
             callLifecycleOutbox?.stop()
             cancelCallActivityRetry()
             connectionEpoch += 1

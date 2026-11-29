@@ -113,7 +113,7 @@ public final class PresenceStore {
     @discardableResult
     public func apply(_ presence: WirePresence) -> Update {
         let bare = presence.from.bare
-        if presence.occupant != nil || roomJIDs(bare) {
+        if presence.occupant != nil || roomJIDs(bare) || roomJoinWaiters[bare] != nil {
             return applyOccupant(presence, room: bare)
         }
         return applyContact(presence, bare: bare)
@@ -182,10 +182,11 @@ public final class PresenceStore {
         activityChangedAt.removeAll()
     }
 
-    func waitForRoomJoin(_ room: BareJID) async -> Bool {
+    func waitForRoomJoin(_ room: BareJID, sending join: (@MainActor () async -> Void)? = nil) async -> Bool {
         if joinedRooms.contains(room) { return true }
         let waiter = roomJoinWaiters[room] ?? GroupCallWaiter<Bool>()
         roomJoinWaiters[room] = waiter
+        await join?()
         let joined = await waiter.wait(timeout: .seconds(10)) == true
         if roomJoinWaiters[room] === waiter { roomJoinWaiters[room] = nil }
         return joined && !Task.isCancelled
@@ -234,7 +235,10 @@ public final class PresenceStore {
                 return .destroyed(room: room)
             }
             if isSelf {
-                markLeft(room)
+                // An earlier leave echo can arrive while the next join is pending.
+                if joinedRooms.contains(room) || presence.occupant?.removesAccess == true {
+                    markLeft(room)
+                }
                 return .left(room: room)
             }
             return .occupant(room: room)

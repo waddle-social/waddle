@@ -15,6 +15,7 @@ struct EventsView: View {
     @State private var month: EventsMonth?
     @State private var openEvent: OpenEvent?
     @State private var isAddingEvent = false
+    @State private var isShowingPlanning = false
     /// Room for the month and the agenda side by side.
     @State private var isWide = false
     /// A fixed clock, for snapshots; the app follows the real one.
@@ -44,6 +45,16 @@ struct EventsView: View {
             await session.refreshEvents()
         }
         .toolbar {
+            if PlanningSheet.isAvailable {
+                ToolbarItem(placement: .primaryAction) {
+                    Button {
+                        isShowingPlanning = true
+                    } label: {
+                        Label("Event planning", systemImage: "calendar.badge.clock")
+                    }
+                    .help("Event planning")
+                }
+            }
             if session.events.canManage {
                 ToolbarItem(placement: .primaryAction) {
                     Button {
@@ -71,6 +82,10 @@ struct EventsView: View {
         .sheet(isPresented: $isAddingEvent) {
             let day = mode == .week ? today : selection ?? today
             EventEditorSheet(form: EventForm(on: day, now: now, timeZone: calendar.timeZone))
+                .carryingCallDock()
+        }
+        .sheet(isPresented: $isShowingPlanning) {
+            PlanningSheet()
                 .carryingCallDock()
         }
     }

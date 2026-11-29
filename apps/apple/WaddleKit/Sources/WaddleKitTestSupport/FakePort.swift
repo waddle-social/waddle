@@ -138,6 +138,7 @@ final class FakePort: XmppPort {
     let community = FakeCommunity()
     let stickers = FakeStickers()
     let calendar = FakeEvents()
+    let planning = FakePlanning()
     let admin = FakeAdmin()
     /// When set, discovery fails with it.
     var topologyFailure: PortError?
@@ -403,6 +404,7 @@ final class FakePort: XmppPort {
     func joinRoom(_ room: BareJID, nick: String) async {
         await holdDirectoryVerb("joinRoom")
         joined.append(room)
+        planning.afterJoin?(room)
     }
 
     func leaveRoom(_ room: BareJID, nick: String) async {
@@ -421,7 +423,14 @@ final class FakePort: XmppPort {
         if failsRoomBots { throw PortError.failed }
         return roomBots[room] ?? []
     }
-    func setAffiliation(_ affiliation: RoomAffiliation, of user: BareJID, in room: BareJID, reason: String?) async throws {}
+    func setAffiliation(_ affiliation: RoomAffiliation, of user: BareJID, in room: BareJID, reason _: String?) async throws {
+        planning.affiliationWrites.append((room, user, affiliation))
+        try planning.affiliationResult.get()
+        roomMembers[room, default: []].removeAll { $0.jid == user }
+        if affiliation != .none {
+            roomMembers[room, default: []].append(RoomMember(jid: user, nick: nil, affiliation: affiliation))
+        }
+    }
     func kick(nick: String, from room: BareJID, reason: String?) async throws {}
     func fetchContacts() async throws -> [Contact] { try contacts.get() }
     func displayName(of jid: BareJID) -> String? {

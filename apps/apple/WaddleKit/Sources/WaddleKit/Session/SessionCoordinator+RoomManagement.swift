@@ -205,6 +205,8 @@ extension SessionCoordinator {
             }
             onDemandRooms.remove(room)
             presence.markLeft(room)
+            if forGood { revokePlanningAccess(to: room) }
+            else { clearPlanningOccupancy(in: room) }
             unread.clearRoom(room)
         }
     }
