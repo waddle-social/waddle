@@ -105,6 +105,11 @@ enum InspectorRoute: Hashable {
     case pins
 }
 
+enum RoomDetailsDestination: Hashable {
+    case members
+    case pinnedMessages
+}
+
 /// A request to scroll a conversation to one message.
 struct FocusRequest: Equatable {
     let conversation: ConversationID
@@ -121,14 +126,27 @@ final class NavigationModel {
         didSet {
             // A thread belongs to the conversation it was opened in; details
             // and pins follow the new selection.
-            if selection != oldValue, case .thread = inspector {
+            guard selection != oldValue else { return }
+            if case .thread = inspector {
                 inspector = nil
+            } else {
+                inspectorDetailsPath.removeAll()
             }
         }
     }
 
     var splitSection: SplitSection = .home
-    var inspector: InspectorRoute?
+    /// Assignments enter a panel directly. Drilling into a thread appends
+    /// to the panel history, independent of the messages' ancestry.
+    var inspector: InspectorRoute? {
+        get { inspectorHistory.last }
+        set {
+            inspectorHistory = newValue.map { [$0] } ?? []
+            inspectorDetailsPath.removeAll()
+        }
+    }
+    private var inspectorHistory: [InspectorRoute] = []
+    var inspectorDetailsPath: [RoomDetailsDestination] = []
     var sheet: SheetRoute?
 
     var tab: PhoneTab = .home
@@ -255,23 +273,42 @@ final class NavigationModel {
         focusRequest = FocusRequest(conversation: conversation, messageID: messageID)
     }
 
-    func openThread(_ rootID: String, in conversation: ConversationID, usesInspector: Bool) {
+    func openThread(_ rootID: String, in conversation: ConversationID, usesInspector: Bool, from parentThreadID: String? = nil) {
         if usesInspector {
-            inspector = .thread(rootID: rootID)
+            if let parentThreadID {
+                guard selection == conversation, inspector == .thread(rootID: parentThreadID), rootID != parentThreadID else { return }
+                inspectorHistory.append(.thread(rootID: rootID))
+            } else {
+                inspector = .thread(rootID: rootID)
+            }
             return
         }
         updateTabPath { $0.append(.thread(conversation, rootID: rootID)) }
     }
 
+    func dismissInspectorLevel() {
+        guard selection != nil, let inspector else { return }
+        if inspector == .details, !inspectorDetailsPath.isEmpty {
+            inspectorDetailsPath.removeLast()
+        } else {
+            inspectorHistory.removeLast()
+        }
+    }
+
     /// Goes from the thread at the end of `breadcrumb` (top-level thread
     /// first) up to `threadID`, one of the threads it hangs under. The
-    /// inspector shows that thread in its place. On the phone the stack
-    /// goes back to it when it is on the stack; else the sub-threads on top
-    /// of the stack make way for it, so Back never leads from a thread
-    /// down into one of its sub-threads.
+    /// stack goes back to it when it was visited. Otherwise the sub-threads
+    /// make way for it, so Back never leads down into a sub-thread.
     func openEnclosingThread(_ threadID: String, along breadcrumb: [String], in conversation: ConversationID, usesInspector: Bool) {
         if usesInspector {
-            inspector = .thread(rootID: threadID)
+            guard selection == conversation, let current = breadcrumb.last,
+                  inspector == .thread(rootID: current) else { return }
+            let target = InspectorRoute.thread(rootID: threadID)
+            if let index = inspectorHistory.lastIndex(of: target) {
+                inspectorHistory.removeSubrange((index + 1)...)
+            } else {
+                inspector = target
+            }
             return
         }
         updateTabPath { path in

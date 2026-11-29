@@ -74,6 +74,11 @@ final class MessageActionModel {
         }
     }
 
+    func openThread(of item: TimelineItem, navigation: NavigationModel, placement: ConversationInspectorPlacement) {
+        guard let root = item.threadTarget(inside: thread) else { return }
+        navigation.openThread(root, in: item.conversation, usesInspector: placement.usesInspector, from: thread)
+    }
+
     /// Runs a row action from the toolbar, the menu or VoiceOver.
     func perform(_ action: MessageAction, on item: TimelineItem, session: SessionCoordinator, openThread: () -> Void) {
         switch action {

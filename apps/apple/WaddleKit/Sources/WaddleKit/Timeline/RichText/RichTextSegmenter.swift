@@ -3,6 +3,38 @@ import Foundation
 /// Cuts scalar text into runs whose style set is constant. A labelled
 /// mention shows its label once, in place of the text it covers.
 enum RichTextSegmenter {
+    /// Project retained source ranges into one item, so a style that spans
+    /// a removed list prefix still has one continuous range.
+    static func join(
+        _ source: [Unicode.Scalar], ranges: [Range<Int>], styles: [RichStyledRange]
+    ) -> (scalars: [Unicode.Scalar], styles: [RichStyledRange]) {
+        let start = ranges[0].lowerBound
+        let end = ranges[ranges.count - 1].upperBound
+        func remap(_ offset: (Int) -> Int) -> [RichStyledRange] {
+            styles.compactMap { styled in
+                let lower = offset(min(max(styled.range.lowerBound, start), end))
+                let upper = offset(min(max(styled.range.upperBound, start), end))
+                return lower < upper ? RichStyledRange(style: styled.style, range: lower..<upper) : nil
+            }
+        }
+        if ranges.count == 1 {
+            return (Array(source[start..<end]), remap { $0 - start })
+        }
+
+        var scalars: [Unicode.Scalar] = []
+        var offsets: [Int] = []
+        offsets.reserveCapacity(end - start + 1)
+        for range in ranges {
+            while start + offsets.count < range.lowerBound { offsets.append(scalars.count) }
+            for scalar in source[range] {
+                offsets.append(scalars.count)
+                scalars.append(scalar)
+            }
+        }
+        offsets.append(scalars.count)
+        return (scalars, remap { offsets[$0 - start] })
+    }
+
     static func segments(_ scalars: [Unicode.Scalar], styles: [RichStyledRange]) -> [RichSegment] {
         guard !scalars.isEmpty else { return [] }
         let count = scalars.count

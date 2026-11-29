@@ -107,13 +107,13 @@ private struct MessageRowContent: View {
                     openThread: openThread,
                     openImage: openImage, openRoom: openRoom, attachmentToOpen: $attachmentToOpen
                 )
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            if let row = MessageSafetyScoresButton.markerRow(for: item.safetyScores) {
-                MessageSafetyScoresButton(row: row) {
-                    actions.showSafetyScores(for: item)
+                ForEach(item.safetyScoreMarkers) { row in
+                    MessageSafetyScoresButton(row: row) {
+                        actions.showSafetyScores(for: item)
+                    }
                 }
             }
+            .frame(maxWidth: .infinity, alignment: .leading)
         }
         .padding(.horizontal, Theme.Spacing.l)
         .padding(.top, topPadding)
@@ -270,8 +270,7 @@ private struct MessageRowContent: View {
     /// The row's thread from the feed; inside a thread, a reply's
     /// sub-thread.
     private func openThread() {
-        guard let root = item.threadTarget(inside: actions.thread) else { return }
-        navigation.openThread(root, in: item.conversation, usesInspector: placement.usesInspector)
+        actions.openThread(of: item, navigation: navigation, placement: placement)
     }
 
     private func openProfile(_ author: MessageAuthor) {
