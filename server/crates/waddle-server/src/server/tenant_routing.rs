@@ -97,6 +97,12 @@ impl ResolvedTenant {
         })
     }
 
+    /// This tenant trusting `cors_origins` as browser origins besides its own.
+    pub fn with_cors_origins(mut self, cors_origins: Vec<Origin>) -> Self {
+        self.cors_origins = cors_origins;
+        self
+    }
+
     /// Derive XMPP service component domains (`muc`, `spaces`, `upload`, etc.)
     /// for this tenant.
     pub fn service_domains(&self) -> XmppServiceDomains {

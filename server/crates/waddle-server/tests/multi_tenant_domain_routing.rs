@@ -342,10 +342,8 @@ async fn strict_host_routing_splits_operational_and_tenant_routes_and_derives_pe
         Some("https://waddle.rawkode.chat")
     );
 
-    // 6. Per-tenant TrustedWebOrigins extends return-URL allowlist cleanly.
-    let base_trusted =
-        TrustedWebOrigins::try_new("https://next.apps.waddle.chat", None).expect("trusted");
-    let example_trusted = base_trusted.with_tenant(
+    // 6. Per-tenant TrustedWebOrigins is the tenant's own origin only.
+    let example_trusted = TrustedWebOrigins::tenant_only(
         &Url::parse("https://example.waddle.social").expect("example base url"),
         &[],
     );
@@ -355,6 +353,12 @@ async fn strict_host_routing_splits_operational_and_tenant_routes_and_derives_pe
     assert!(example_trusted
         .resolve_return_url(Some("https://evil.example.com/steal"))
         .is_err());
+    assert!(
+        example_trusted
+            .resolve_return_url(Some("https://next.apps.waddle.chat/"))
+            .is_err(),
+        "the server's default tenant origin is not trusted by another tenant"
+    );
 }
 
 #[test]
@@ -400,16 +404,14 @@ fn tenant_cors_origins_are_allowed_and_trusted_only_for_that_tenant() {
         .expect("example host");
 
     // Sign-in return URLs: trusted for the declaring tenant only.
-    let base_trusted =
-        TrustedWebOrigins::try_new("https://next.apps.waddle.chat", None).expect("trusted");
-    let rawkode_trusted = base_trusted.with_tenant(
+    let rawkode_trusted = TrustedWebOrigins::tenant_only(
         &rawkode_tenant.public_base_url,
         &rawkode_tenant.cors_origins,
     );
     assert!(rawkode_trusted
         .resolve_return_url(Some("https://rawkode.chat/rooms"))
         .is_ok());
-    let example_trusted = base_trusted.with_tenant(
+    let example_trusted = TrustedWebOrigins::tenant_only(
         &example_tenant.public_base_url,
         &example_tenant.cors_origins,
     );

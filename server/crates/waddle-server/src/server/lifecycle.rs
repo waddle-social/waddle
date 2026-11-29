@@ -508,6 +508,11 @@ pub async fn start_with_config_and_owner_outbox(
         owner_config.owner_localparts().to_vec(),
     )?;
     let tenant_resolver = if server_config.tenancy.tenants_dir.is_some() {
+        if std::env::var("WADDLE_CORS_ORIGINS").is_ok_and(|value| !value.trim().is_empty()) {
+            tracing::warn!(
+                "WADDLE_CORS_ORIGINS is ignored on a multi-tenant server: each tenant trusts its own hosts and manifest corsOrigins"
+            );
+        }
         Arc::new(
             super::tenant_routing::TenantHostResolver::multi_tenant(
                 fallback_tenant,
@@ -516,8 +521,9 @@ pub async fn start_with_config_and_owner_outbox(
             .map_err(|err| anyhow::anyhow!("failed to build tenant routing table: {err}"))?,
         )
     } else {
+        // The only tenant's `corsOrigins` are `WADDLE_CORS_ORIGINS`.
         Arc::new(super::tenant_routing::TenantHostResolver::single_tenant(
-            fallback_tenant,
+            fallback_tenant.with_cors_origins(server_config.trusted_web_origins.extra_origins()),
         ))
     };
     state.host_grants = host_grants;
