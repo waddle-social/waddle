@@ -19,7 +19,7 @@ impl ExtensionManager {
         let path = Path::new(
             &std::env::var_os("CARGO_MANIFEST_DIR").expect("test runner sets CARGO_MANIFEST_DIR"),
         )
-        .join("../waddle-extensions/tests/fixtures/message_hook.wat");
+        .join("../waddle-extensions/tests/it/fixtures/message_hook.wat");
         let mut actors = Vec::new();
         for plugin in plugins {
             let loaded = LoadedExtension::load(&runtime, &path).expect("fixture component");

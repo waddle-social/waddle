@@ -84,7 +84,7 @@ assert_changed "rust source edit: waddle-server" "${base_server}" "$(pkg_drv wad
 assert_same "rust source edit: waddle-server-deps" "${base_server_deps}" "$(pkg_drv waddle-server-deps)"
 
 reset_work
-printf '\n// cache contract touch\n' >> "${work}/server/crates/waddle-xmpp/tests/xep0080_pep_geoloc.rs"
+printf '\n// cache contract touch\n' >> "${work}/server/crates/waddle-xmpp/tests/it/xep0080_pep_geoloc.rs"
 assert_same "test-only edit: waddle-server" "${base_server}" "$(pkg_drv waddle-server)"
 assert_same "test-only edit: waddle-server-deps" "${base_server_deps}" "$(pkg_drv waddle-server-deps)"
 assert_changed "test-only edit: xep integration check" "${base_xmpp_tests}" "$(check_drv waddle-server-xmpp-xep-integration)"

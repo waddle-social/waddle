@@ -185,7 +185,7 @@ From `server/`, use the repository toolchain:
 ```sh
 nix develop --command cargo test --locked -p waddle-xmpp --lib protocol::frame
 nix develop --command cargo test --locked -p waddle-server --bin waddle-identity-audit
-nix develop --command cargo test --locked -p waddle-server --test identity_audit_cli
+nix develop --command cargo test --locked -p waddle-server --test it identity_audit_cli::
 ```
 
 The PostgreSQL test requires native `initdb` and `postgres` on PATH and is

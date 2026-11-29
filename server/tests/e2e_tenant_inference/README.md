@@ -92,7 +92,7 @@ Exit code contract:
 ### 3.2 VM Environment & Resource Notes
 - **Hardware:** 2 CPU cores / 7.8 GiB RAM Linux VM.
 - **Rust Toolchain:** Cargo invocations automatically run with `cwd=server/`, `RUSTUP_TOOLCHAIN=1.98.1`, and `CARGO_BUILD_JOBS=2` (required for `turso_core 0.8.4` compatibility).
-- **Memory Cliff Guard:** `harness.py` explicitly forbids `cargo test -p waddle-server --lib` (which hits the ~6 GB RAM cliff on this VM). All server tests target `-p waddle-broker-core`, `-p waddle-broker`, `-p waddle-extensions`, or individual `waddle-server --test <binary>` targets.
+- **Memory Cliff Guard:** `harness.py` explicitly forbids `cargo test -p waddle-server --lib` (which hits the ~6 GB RAM cliff on this VM). All server tests target `-p waddle-broker-core`, `-p waddle-broker`, `-p waddle-extensions`, or a suite selected with `-p waddle-server --test it <suite>::`.
 - **Formal Tools (`$HOME/.local/bin`):**
   - `quint` (`$HOME/.local/bin/quint`)
   - `verus` (`$HOME/.local/bin/verus`, wrapper selects `RUSTUP_TOOLCHAIN=1.100.0` internally)

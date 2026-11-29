@@ -669,7 +669,7 @@ async fn wasm_delivery_resource_is_issued_borrowed_and_cannot_be_forged_or_retai
     let runtime = super::WasmRuntime::try_new().expect("runtime");
     let component = Component::new(
         runtime.engine(),
-        include_bytes!("../../tests/fixtures/delivery_resource.wat"),
+        include_bytes!("../../tests/it/fixtures/delivery_resource.wat"),
     )
     .expect("resource component");
     let mut linker = Linker::<HostState>::new(runtime.engine());
@@ -743,7 +743,7 @@ async fn wasm_observer_receives_delivery_without_claiming_provider_acceptance() 
         &runtime,
         std::path::Path::new(concat!(
             env!("CARGO_MANIFEST_DIR"),
-            "/tests/fixtures/message_hook.wat"
+            "/tests/it/fixtures/message_hook.wat"
         )),
     )
     .expect("load fixture");

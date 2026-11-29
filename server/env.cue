@@ -736,7 +736,7 @@ schema.#Project & {
 				"capabilities.toml",
 				"crates/**/tests/**",
 				"crates/waddle-server/src/server/routes/websocket/tests/**",
-				"crates/waddle-server/tests/server_capability_manifest.rs",
+				"crates/waddle-server/tests/it/server_capability_manifest.rs",
 				"env.cue",
 				schema.#ModuleFiles & {paths: [
 					"apps/apple/WaddleKit/Tests/**",
