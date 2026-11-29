@@ -60,7 +60,6 @@ private struct MessageRowContent: View {
     }
 
     private var item: TimelineItem { entry.item }
-    private var isKeyboardFocused: Bool { actions.keyboardFocusedMessageID == item.presentationID }
     private var isCompact: Bool { app.preferences.compactMessages }
     private var avatarSize: CGFloat { isCompact ? Theme.Size.rowAvatar : Theme.Size.avatar }
 
@@ -76,10 +75,6 @@ private struct MessageRowContent: View {
             name: session.names.authorName(of: item)
         )
         let available = MessageActions.available(for: item, in: actionContext)
-        let menu = MessageContextMenu(
-            item: item, media: media, available: available, session: session, actions: actions, perform: perform,
-            openURL: openURL, openEncryptedAttachment: openEncryptedAttachment
-        )
         let presentation: MessageBodyPresentation? = if media.inlineBody == .text {
             bodyLayout.presentation(
                 item: item, account: session.account, channels: session.directory.channels, actor: author.name,
@@ -110,7 +105,7 @@ private struct MessageRowContent: View {
                     media: media,
                     loadMedia: loadMedia,
                     openThread: openThread,
-                    openImage: openImage, openRoom: openRoom, menu: menu, attachmentToOpen: $attachmentToOpen
+                    openImage: openImage, openRoom: openRoom, attachmentToOpen: $attachmentToOpen
                 )
             }
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -126,10 +121,7 @@ private struct MessageRowContent: View {
         .background(rowSurface)
         .padding(.horizontal, Theme.Spacing.s)
         .overlay(alignment: .topTrailing) {
-            MessageRowToolbar(
-                item: item, context: actionContext, isRowHovered: isHovering,
-                isKeyboardFocused: isKeyboardFocused, perform: perform
-            )
+            MessageRowToolbar(item: item, context: actionContext, isRowHovered: isHovering, perform: perform)
         }
         .animation(reduceMotion ? nil : .easeOut(duration: 0.3), value: actions.highlightedID == item.presentationID)
         .contentShape(Rectangle())
@@ -142,9 +134,22 @@ private struct MessageRowContent: View {
         // long press never end a tap.
         .gesture(TapGesture().onEnded { openThread() }, including: opensThreadOnTap ? .all : .subviews)
         #endif
-        .onHover { isHovering = $0 }
-        .onDisappear { actions.releaseToolbar(of: item.presentationID) }
-        .contextMenu { menu }
+        .onHover { inside in
+            isHovering = inside
+            if !inside {
+                actions.endTextSelection(of: item.presentationID)
+            }
+        }
+        .onDisappear {
+            actions.releaseToolbar(of: item.presentationID)
+            actions.endTextSelection(of: item.presentationID)
+        }
+        .contextMenu {
+            MessageContextMenu(
+                item: item, media: media, available: available, session: session, actions: actions, perform: perform,
+                openURL: openURL, openEncryptedAttachment: openEncryptedAttachment
+            )
+        }
         .modifier(MessageRowAccessibility(
             label: MessageAccessibilityText.label(
                 for: item, media: media, authorName: author.name, thread: entry.thread, insideThread: actions.isThread,
@@ -157,7 +162,7 @@ private struct MessageRowContent: View {
                 openProfile: { openProfile(author) }, openImage: openImage, openEncryptedAttachment: openEncryptedAttachment,
                 roomActions: presentation?.roomLinks.actions ?? [], openRoom: openRoom
             ),
-            media: media, loadMedia: loadMedia, isKeyboardFocused: isKeyboardFocused,
+            media: media, loadMedia: loadMedia,
             hasInlineControls: media.attachments.contains { $0.presentation.hasInlineControls }
         ))
     }
@@ -167,7 +172,12 @@ private struct MessageRowContent: View {
     }
 
     private var actionContext: MessageActionContext {
-        actions.context(for: entry, session: session)
+        MessageActionContext(
+            thread: actions.thread,
+            replyCount: entry.replyCount,
+            isPinned: session.isPinned(item),
+            pinning: session.pinAccess(for: item)
+        )
     }
 
     private func perform(_ action: MessageAction) {
@@ -250,22 +260,18 @@ private struct MessageRowContent: View {
                 }
             }
             .clipShape(shape)
-            .overlay {
-                if isKeyboardFocused {
-                    shape.strokeBorder(Theme.Colors.borderStrong, lineWidth: WaddleTokens.BorderWidth.hair)
-                }
-            }
     }
 
     private var stateTint: Color {
-        if isKeyboardFocused || actions.highlightedID == item.presentationID { return Theme.State.selected }
+        if actions.highlightedID == item.presentationID { return Theme.State.selected }
         return isHovering ? Theme.State.hover : .clear
     }
 
     /// The row's thread from the feed; inside a thread, a reply's
     /// sub-thread.
     private func openThread() {
-        actions.openThread(of: item, navigation: navigation, placement: placement)
+        guard let root = item.threadTarget(inside: actions.thread) else { return }
+        navigation.openThread(root, in: item.conversation, usesInspector: placement.usesInspector)
     }
 
     private func openProfile(_ author: MessageAuthor) {
@@ -292,7 +298,6 @@ private struct MessageRowBody: View {
     let openThread: () -> Void
     let openImage: (MediaGallery.Source) -> Void
     let openRoom: (BareJID) -> Void
-    let menu: MessageContextMenu
     @Binding var attachmentToOpen: MessageMedia.Attachment.ID?
 
     private var item: TimelineItem { entry.item }
@@ -322,6 +327,16 @@ private struct MessageRowBody: View {
         }
     }
 
+    /// Always on iOS. On a Mac selectable words would take the right-click
+    /// for the text's own menu, so only the row chosen with "Select text".
+    private var isSelectable: Bool {
+        #if os(iOS)
+        true
+        #else
+        actions.selectableRow == item.presentationID
+        #endif
+    }
+
     @ViewBuilder
     private var content: some View {
         switch media.inlineBody {
@@ -332,7 +347,7 @@ private struct MessageRowBody: View {
             if let presentation {
                 MessageRichBody(
                     presentation: presentation, showsEditedMark: item.isEdited && !entry.startsGroup,
-                    openRoom: openRoom, menu: menu
+                    isSelectable: isSelectable, openRoom: openRoom
                 )
             }
         }

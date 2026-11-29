@@ -13,17 +13,6 @@ final class MessageActionModel {
     /// thread "Reply in thread" opens a reply's sub-thread.
     let thread: String?
     var isThread: Bool { thread != nil }
-    #if os(macOS)
-    let keyboard = MessageKeyboardFocus()
-    #endif
-
-    var keyboardFocusedMessageID: String? {
-        #if os(macOS)
-        keyboard.id
-        #else
-        nil
-        #endif
-    }
 
     var pendingDeletion: TimelineItem?
     var pendingRemoval: TimelineItem?
@@ -46,6 +35,10 @@ final class MessageActionModel {
     /// over the row above its own, so while it is held no other row shows
     /// one. Released when the pointer leaves it or the row goes away.
     private(set) var heldToolbarRow: String?
+    /// On a Mac, the row whose words are selectable ("Select text") until
+    /// the pointer leaves it or another row is chosen.
+    private(set) var selectableRow: String?
+
     @ObservationIgnored private var highlightTask: Task<Void, Never>?
 
     init(conversation: ConversationID, composer: ComposerModel, thread: String?) {
@@ -71,23 +64,14 @@ final class MessageActionModel {
         return heldToolbarRow == row
     }
 
-    func context(for entry: TimelineFeedEntry, session: SessionCoordinator) -> MessageActionContext {
-        MessageActionContext(
-            thread: thread, replyCount: entry.replyCount,
-            isPinned: session.isPinned(entry.item), pinning: session.pinAccess(for: entry.item)
-        )
+    func selectText(of row: String) {
+        selectableRow = row
     }
 
-    func openThread(of item: TimelineItem, navigation: NavigationModel, placement: ConversationInspectorPlacement) {
-        guard let root = item.threadTarget(inside: thread) else { return }
-        navigation.openThread(root, in: item.conversation, usesInspector: placement.usesInspector)
-    }
-
-    func focusComposer() {
-        #if os(macOS)
-        keyboard.clear()
-        #endif
-        focusRequest += 1
+    func endTextSelection(of row: String) {
+        if selectableRow == row {
+            selectableRow = nil
+        }
     }
 
     /// Runs a row action from the toolbar, the menu or VoiceOver.
@@ -98,6 +82,7 @@ final class MessageActionModel {
         case .reply: reply(to: item, authorName: session.names.authorName(of: item))
         case .startThread, .openThread: openThread()
         case .pin, .unpin: setPinned(action == .pin, item, session: session)
+        case .selectText: selectText(of: item.presentationID)
         case .edit: edit(item)
         case .delete: requestDeletion(of: item)
         }
@@ -105,12 +90,12 @@ final class MessageActionModel {
 
     func reply(to item: TimelineItem, authorName: String? = nil) {
         composer.beginReply(to: item, authorName: authorName)
-        focusComposer()
+        focusRequest += 1
     }
 
     func edit(_ item: TimelineItem) {
         composer.beginEdit(item)
-        focusComposer()
+        focusRequest += 1
     }
 
     func pickReaction(for item: TimelineItem) {

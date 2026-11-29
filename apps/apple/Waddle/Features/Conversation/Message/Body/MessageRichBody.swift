@@ -4,14 +4,17 @@ import WaddleKit
 /// The message text: paragraphs with XEP-0394 styling, XEP-0372 mention
 /// highlights and detected links; quotes with a leading bar; code blocks
 /// in monospace. A XEP-0245 `/me` body renders as an action line,
-/// "* Author action".
+/// "* Author action". Selectable when `isSelectable`: always on iOS, on a
+/// Mac only after "Select text", since there selectable text takes the
+/// secondary click for its own Cut/Copy/Paste menu and a right-click on
+/// the words would never reach the row's menu.
 struct MessageRichBody: View {
     @Environment(\.openURL) private var openURL
     let presentation: MessageBodyPresentation
     /// Compact rows show "(edited)" inline since they have no header.
     let showsEditedMark: Bool
+    let isSelectable: Bool
     let openRoom: (BareJID) -> Void
-    var menu: MessageContextMenu? = nil
     /// Dynamic Type's factor, for the faces runs pick for themselves.
     @ScaledMetric(relativeTo: .body) private var scale: CGFloat = 1
 
@@ -22,7 +25,7 @@ struct MessageRichBody: View {
                 blockView(block, isLast: index == blocks.count - 1)
             }
         }
-        .textSelection(.enabled)
+        .modifier(MessageTextSelection(isEnabled: isSelectable))
         .environment(\.openURL, OpenURLAction { url in
             switch presentation.roomLinks.destination(for: url) {
             case let .room(room): openRoom(room)
@@ -37,52 +40,33 @@ struct MessageRichBody: View {
     private func blockView(_ block: RichBlock, isLast: Bool) -> some View {
         switch block {
         case let .paragraph(segments):
-            menuAnchor(
-                Text(attributed(segments, isLast: isLast))
-                    .huddleText(Theme.Typography.message)
-                    .foregroundStyle(Theme.Colors.fg)
-                    .fixedSize(horizontal: false, vertical: true)
-            )
+            Text(attributed(segments, isLast: isLast))
+                .huddleText(Theme.Typography.message)
+                .foregroundStyle(Theme.Colors.fg)
+                .fixedSize(horizontal: false, vertical: true)
         case let .quote(segments):
             HStack(alignment: .top, spacing: Theme.Spacing.s) {
                 Capsule()
                     .fill(Theme.Colors.border)
                     .frame(width: Theme.Size.rail)
-                menuAnchor(
-                    Text(attributed(segments, isLast: isLast))
-                        .huddleText(Theme.Typography.message)
-                        .foregroundStyle(Theme.Colors.fgMuted)
-                        .fixedSize(horizontal: false, vertical: true)
-                )
+                Text(attributed(segments, isLast: isLast))
+                    .huddleText(Theme.Typography.message)
+                    .foregroundStyle(Theme.Colors.fgMuted)
+                    .fixedSize(horizontal: false, vertical: true)
             }
             .fixedSize(horizontal: false, vertical: true)
         case let .code(code):
             ScrollView(.horizontal, showsIndicators: false) {
-                menuAnchor(
-                    Text(code)
-                        .huddleText(Theme.Typography.code)
-                        .foregroundStyle(Theme.Colors.fg)
-                )
-                .padding(Theme.Spacing.m)
+                Text(code)
+                    .huddleText(Theme.Typography.code)
+                    .foregroundStyle(Theme.Colors.fg)
+                    .padding(Theme.Spacing.m)
             }
             .background(
                 RoundedRectangle(cornerRadius: WaddleTokens.Radius.sm, style: .continuous)
                     .fill(Theme.Colors.surfaceCode)
             )
         }
-    }
-
-    @ViewBuilder
-    private func menuAnchor(_ text: some View) -> some View {
-        #if os(macOS)
-        if let menu {
-            text.background { MessageTextContextMenu(menu: menu).opacity(0).accessibilityHidden(true) }
-        } else {
-            text
-        }
-        #else
-        text
-        #endif
     }
 
     private func attributed(_ segments: [RichSegment], isLast: Bool) -> AttributedString {
@@ -154,5 +138,17 @@ enum RichTextAttributes {
             piece.inlinePresentationIntent = intent
         }
         return piece
+    }
+}
+
+private struct MessageTextSelection: ViewModifier {
+    let isEnabled: Bool
+
+    func body(content: Content) -> some View {
+        if isEnabled {
+            content.textSelection(.enabled)
+        } else {
+            content.textSelection(.disabled)
+        }
     }
 }
