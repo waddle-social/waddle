@@ -499,6 +499,20 @@ impl TenantHostResolver {
             .map(|tenant| self.tenant_key(&tenant))
     }
 
+    /// The tenant whose authorization store holds the relations of the
+    /// managed room `room_jid`'s channel. A relation about a channel names no
+    /// tenant of its own, so a multi-tenant deployment routes it to the
+    /// tenant running the room's MUC service. `None` on a single-tenant
+    /// deployment, whose one store is the default, and when no active tenant
+    /// runs the service.
+    pub(crate) fn permission_tenant_for_room(&self, room_jid: &BareJid) -> Option<TenantId> {
+        if !self.is_multi_tenant() {
+            return None;
+        }
+        self.tenant_key_for_muc_domain(room_jid.domain().as_str())
+            .map(|key| key.tenant_id().clone())
+    }
+
     /// The tenant running the Spaces service `spaces_jid`, or `None` when no
     /// active tenant runs it.
     pub(crate) fn tenant_key_for_spaces_service(&self, spaces_jid: &BareJid) -> Option<TenantKey> {

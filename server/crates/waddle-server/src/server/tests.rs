@@ -34,6 +34,12 @@ fn test_xmpp_config() -> XmppConfig {
     }
 }
 
+/// The managed room of channel `id`; a single-tenant deployment's one store
+/// answers for it whatever its MUC service.
+fn room(id: &str) -> jid::BareJid {
+    format!("{id}@muc.example.com").parse().expect("room jid")
+}
+
 async fn create_test_state() -> Arc<AppState> {
     let config = DatabaseConfig::default();
     let pool_config = PoolConfig;
@@ -55,7 +61,7 @@ async fn extension_pubsub_permission_allows_bootstrap_chat_member() {
         !extension_commands::pubsub::managed_channel_permission_allowed(
             &state,
             &subject,
-            "chat",
+            &room("chat"),
             Permission::SendMessage,
         )
         .await
@@ -113,7 +119,7 @@ async fn extension_pubsub_permission_allows_bootstrap_chat_member() {
         extension_commands::pubsub::managed_channel_permission_allowed(
             &state,
             &subject,
-            "chat",
+            &room("chat"),
             Permission::SendMessage,
         )
         .await
@@ -124,7 +130,7 @@ async fn extension_pubsub_permission_allows_bootstrap_chat_member() {
         extension_commands::pubsub::managed_channel_permission_allowed(
             &state,
             &subject,
-            "github-actions",
+            &room("github-actions"),
             Permission::SendMessage,
         )
         .await
@@ -135,7 +141,7 @@ async fn extension_pubsub_permission_allows_bootstrap_chat_member() {
         extension_commands::pubsub::managed_channel_permission_allowed(
             &state,
             &owner_subject,
-            "github-actions",
+            &room("github-actions"),
             Permission::View,
         )
         .await
@@ -146,7 +152,7 @@ async fn extension_pubsub_permission_allows_bootstrap_chat_member() {
         extension_commands::pubsub::managed_channel_permission_allowed(
             &state,
             &admin_subject,
-            "github-actions",
+            &room("github-actions"),
             Permission::Read,
         )
         .await
@@ -157,7 +163,7 @@ async fn extension_pubsub_permission_allows_bootstrap_chat_member() {
         extension_commands::pubsub::managed_channel_permission_allowed(
             &state,
             &subject,
-            "announcements",
+            &room("announcements"),
             Permission::View,
         )
         .await
@@ -168,7 +174,7 @@ async fn extension_pubsub_permission_allows_bootstrap_chat_member() {
         extension_commands::pubsub::managed_channel_permission_allowed(
             &state,
             &owner_subject,
-            "chat",
+            &room("chat"),
             Permission::View,
         )
         .await
@@ -179,7 +185,7 @@ async fn extension_pubsub_permission_allows_bootstrap_chat_member() {
         extension_commands::pubsub::managed_channel_permission_allowed(
             &state,
             &owner_subject,
-            "announcements",
+            &room("announcements"),
             Permission::SendMessage,
         )
         .await
@@ -190,7 +196,7 @@ async fn extension_pubsub_permission_allows_bootstrap_chat_member() {
         !extension_commands::pubsub::managed_channel_permission_allowed(
             &state,
             &subject,
-            "announcements",
+            &room("announcements"),
             Permission::SendMessage,
         )
         .await
@@ -212,7 +218,7 @@ async fn extension_pubsub_permission_allows_bootstrap_chat_member() {
         !extension_commands::pubsub::managed_channel_permission_allowed(
             &state,
             &subject,
-            "announcements",
+            &room("announcements"),
             Permission::SendMessage,
         )
         .await
@@ -223,7 +229,7 @@ async fn extension_pubsub_permission_allows_bootstrap_chat_member() {
         !extension_commands::pubsub::managed_channel_permission_allowed(
             &state,
             &subject,
-            "random",
+            &room("random"),
             Permission::SendMessage,
         )
         .await

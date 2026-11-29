@@ -378,11 +378,12 @@ pub async fn start_with_config_and_owner_outbox(
     // canonical grants instead, and their actors keep a members-only
     // configuration. The gate is the one the server state holds, so the
     // attachment verified at startup reaches both.
+    let tenant_membership_source = Arc::new(
+        durable_membership::PermissionDurableMembershipSource::new(permission_actor.clone())
+            .with_host_grants(host_grants.clone()),
+    );
     let durable_membership_source: Arc<dyn waddle_xmpp::muc::affiliation::DurableMembershipSource> =
-        Arc::new(
-            durable_membership::PermissionDurableMembershipSource::new(permission_actor.clone())
-                .with_host_grants(host_grants.clone()),
-        );
+        tenant_membership_source.clone();
     let server_hats = waddle_xmpp::xep::xep0317::ServerHats::default();
     let room_registry_handle = waddle_xmpp::muc::RoomRegistry::spawn(
         xmpp_config.muc_domain.to_string(),
@@ -546,6 +547,7 @@ pub async fn start_with_config_and_owner_outbox(
     state.broker_permission_backend = broker_permission_backend.clone();
     state.tenant_registry = tenant_registry.clone();
     state.tenant_resolver = Arc::clone(&tenant_resolver);
+    tenant_membership_source.attach_tenant_resolver(Arc::clone(&tenant_resolver));
     state
         .permission_actor
         .ask(crate::permissions::AttachTenantResolver(Arc::clone(

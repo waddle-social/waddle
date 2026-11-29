@@ -84,25 +84,20 @@ async fn classify_room_command_target(
             let Some(channel_id) = waddle_xmpp::parse_managed_room_jid(room_jid) else {
                 return RoomCommandTarget::Missing;
             };
-            if requester_has_group_dm_membership_tuple(state, &requester_bare, &channel_id)
-                .await
-                .is_some_and(|allowed| allowed)
+            if requester_has_group_dm_membership_tuple(
+                state,
+                room_jid,
+                &requester_bare,
+                &channel_id,
+            )
+            .await
+            .is_some_and(|allowed| allowed)
                 || requester_has_durable_group_dm_membership(state, &requester_bare, &channel_id)
                     .await
             {
                 return RoomCommandTarget::GroupDm;
             }
-            match state
-                .deps
-                .app_state
-                .permission_actor
-                .ask(CheckPermission {
-                    subject: Subject::user(requester_bare.to_string()),
-                    permission: Permission::Member,
-                    object: Object::new(ObjectType::Channel, channel_id),
-                })
-                .await
-            {
+            match group_dm_member_check(state, room_jid, &requester_bare, channel_id).await {
                 Err(kameo::error::SendError::HandlerError(error)) => {
                     warn!(
                         room = %room_jid,
@@ -165,8 +160,9 @@ async fn room_bot_items(
         Some(channel) => state
             .deps
             .app_state
-            .permission_actor
-            .ask(ListSubjects {
+            .room_permissions(room)
+            .map_err(|error| warn!(%room, ?error, "No authorization store for room outcasts"))?
+            .list_subjects(ListSubjects {
                 object: Object::new(ObjectType::Channel, channel.id.as_str()),
                 relation: Relation::new("outcast"),
             })
@@ -195,20 +191,34 @@ async fn room_bot_items(
         .collect())
 }
 
-async fn requester_has_group_dm_membership_tuple(
+/// Whether the requester is a member of the group DM's channel, as the store
+/// of the room's tenant holds its relations.
+async fn group_dm_member_check(
     state: &WebSocketState,
+    room_jid: &BareJid,
     requester_bare: &BareJid,
-    channel_id: &str,
-) -> Option<bool> {
+    channel_id: String,
+) -> Result<crate::permissions::CheckResponse, crate::server::room_permissions::RoomPermissionError>
+{
     state
         .deps
         .app_state
-        .permission_actor
-        .ask(CheckPermission {
+        .room_permissions(room_jid)?
+        .check(CheckPermission {
             subject: Subject::user(requester_bare.to_string()),
             permission: Permission::Member,
             object: Object::new(ObjectType::Channel, channel_id),
         })
+        .await
+}
+
+async fn requester_has_group_dm_membership_tuple(
+    state: &WebSocketState,
+    room_jid: &BareJid,
+    requester_bare: &BareJid,
+    channel_id: &str,
+) -> Option<bool> {
+    group_dm_member_check(state, room_jid, requester_bare, channel_id.to_string())
         .await
         .ok()
         .map(|response| response.allowed)

@@ -1791,10 +1791,14 @@ fn channel_affiliation_relation(affiliation: Affiliation) -> Option<&'static str
 /// are effective. Elsewhere it is read from the channel's relations.
 pub(crate) async fn explicit_channel_affiliations_for_jids(
     state: &AppState,
-    channel_id: &str,
+    room_jid: &BareJid,
     jids: impl IntoIterator<Item = BareJid>,
 ) -> Result<Vec<(BareJid, Affiliation)>, String> {
     use crate::permissions::host_grant::{RoomAffiliation, RoomBinding, RoomGate};
+    let Some(channel_id) = waddle_xmpp::parse_managed_room_jid(room_jid) else {
+        return Err(format!("{room_jid} is not a managed channel"));
+    };
+    let channel_id = channel_id.as_str();
     match state
         .host_grants
         .room(RoomBinding::Channel(channel_id))
@@ -1823,6 +1827,11 @@ pub(crate) async fn explicit_channel_affiliations_for_jids(
                 .collect());
         }
     }
+    // The channel's relations are the store of the room's tenant's, and no
+    // other store answers for them.
+    let permissions = state
+        .room_permissions(room_jid)
+        .map_err(|error| format!("no authorization store for {room_jid}: {error}"))?;
     let object = Object::new(ObjectType::Channel, channel_id);
     let mut seen = BTreeSet::new();
     let mut affiliations = Vec::new();
@@ -1839,7 +1848,7 @@ pub(crate) async fn explicit_channel_affiliations_for_jids(
         }
         let subject = Subject::user(jid.to_string());
         let affiliation = if check_explicit_channel_permission(
-            state,
+            &permissions,
             object.clone(),
             subject.clone(),
             Permission::Custom("outcast".into()),
@@ -1848,7 +1857,7 @@ pub(crate) async fn explicit_channel_affiliations_for_jids(
         {
             Affiliation::Outcast
         } else if check_explicit_channel_permission(
-            state,
+            &permissions,
             object.clone(),
             subject.clone(),
             Permission::Owner,
@@ -1857,7 +1866,7 @@ pub(crate) async fn explicit_channel_affiliations_for_jids(
         {
             Affiliation::Owner
         } else if check_explicit_channel_permission(
-            state,
+            &permissions,
             object.clone(),
             subject.clone(),
             Permission::Admin,
@@ -1866,7 +1875,7 @@ pub(crate) async fn explicit_channel_affiliations_for_jids(
         {
             Affiliation::Admin
         } else if check_explicit_channel_permission(
-            state,
+            &permissions,
             object.clone(),
             subject,
             Permission::Member,
@@ -1883,14 +1892,13 @@ pub(crate) async fn explicit_channel_affiliations_for_jids(
 }
 
 async fn check_explicit_channel_permission(
-    state: &AppState,
+    permissions: &crate::server::room_permissions::RoomPermissions,
     object: Object,
     subject: Subject,
     permission: Permission,
 ) -> Result<bool, String> {
-    state
-        .permission_actor
-        .ask(CheckPermission {
+    permissions
+        .check(CheckPermission {
             object,
             subject,
             permission,
@@ -1900,18 +1908,28 @@ async fn check_explicit_channel_permission(
         .map_err(|error| format!("permission actor failed checking channel affiliation: {error}"))
 }
 
-async fn persist_channel_affiliation(
+/// Record `affiliation` for `jid` in the authorization store of the tenant
+/// running the managed room `channel_jid`, where every relation of the
+/// room's channel lives.
+pub(crate) async fn persist_channel_affiliation(
     state: &AppState,
-    channel_id: &str,
+    channel_jid: &BareJid,
     jid: &BareJid,
     affiliation: Affiliation,
 ) -> Result<(), AdminErr> {
+    let channel_id = waddle_xmpp::parse_managed_room_jid(channel_jid)
+        .ok_or_else(|| internal_err(format!("{channel_jid} is not a managed channel")))?;
+    let permissions = state.room_permissions(channel_jid).map_err(|error| {
+        internal_err(format!(
+            "no authorization store for channel affiliation tuple: {error}"
+        ))
+    })?;
     let object = Object::new(ObjectType::Channel, channel_id);
     let subject = Subject::user(jid.to_string());
 
     for relation in ["owner", "admin", "member", "outcast"] {
         let tuple = Tuple::new(object.clone(), Relation::new(relation), subject.clone());
-        match state.permission_actor.ask(DeleteTuple { tuple }).await {
+        match permissions.delete_tuple(DeleteTuple { tuple }).await {
             Ok(()) | Err(kameo::error::SendError::HandlerError(PermissionError::TupleNotFound)) => {
             }
             Err(error) => {
@@ -1926,7 +1944,7 @@ async fn persist_channel_affiliation(
         return Ok(());
     };
     let tuple = Tuple::new(object, Relation::new(relation), subject);
-    match state.permission_actor.ask(WriteTuple { tuple }).await {
+    match permissions.write_tuple(WriteTuple { tuple }).await {
         Ok(())
         | Err(kameo::error::SendError::HandlerError(PermissionError::TupleAlreadyExists)) => Ok(()),
         Err(error) => Err(internal_err(format!(
@@ -1937,20 +1955,20 @@ async fn persist_channel_affiliation(
 
 async fn persist_channel_affiliation_or_restore(
     state: &AppState,
-    channel_id: &str,
+    channel_jid: &BareJid,
     jid: &BareJid,
     previous_affiliation: Affiliation,
     next_affiliation: Affiliation,
 ) -> Result<(), AdminErr> {
-    match persist_channel_affiliation(state, channel_id, jid, next_affiliation).await {
+    match persist_channel_affiliation(state, channel_jid, jid, next_affiliation).await {
         Ok(()) => Ok(()),
         Err(error) => {
-            if persist_channel_affiliation(state, channel_id, jid, previous_affiliation)
+            if persist_channel_affiliation(state, channel_jid, jid, previous_affiliation)
                 .await
                 .is_err()
             {
                 tracing::warn!(
-                    channel_id = channel_id,
+                    channel = %channel_jid,
                     jid = %jid,
                     "failed to restore channel affiliation after persistence error"
                 );
@@ -2483,7 +2501,7 @@ async fn run_group_dm_create(
 
     let mut persisted_members: Vec<BareJid> = Vec::with_capacity(members.len());
     for member_jid in members {
-        if let Err(error) = persist_group_dm_member_tuple(state, &localpart, &member_jid).await {
+        if let Err(error) = persist_group_dm_member_tuple(state, &room_jid, &member_jid).await {
             rollback_group_dm_create(state, scope, &localpart, &room_jid, &persisted_members)
                 .await?;
             return Err(Box::new(CommandResult::Error(error)));
@@ -2593,11 +2611,11 @@ async fn run_group_dm_leave(
     }
     resources.sort();
     resources.dedup();
-    delete_group_dm_member_tuple(state, &channel_id, &caller_bare)
+    delete_group_dm_member_tuple(state, &args.room_jid, &caller_bare)
         .await
         .map_err(|error| Box::new(CommandResult::Error(error)))?;
     if let Err(error) = retract_group_dm_bookmark(state, &caller_bare, &args.room_jid).await {
-        let _ = persist_group_dm_member_tuple(state, &channel_id, &caller_bare).await;
+        let _ = persist_group_dm_member_tuple(state, &args.room_jid, &caller_bare).await;
         return Err(error);
     }
     if let Err(error) = actor
@@ -2635,7 +2653,7 @@ async fn run_group_dm_leave(
             _ => true,
         };
         if should_restore_membership {
-            let _ = persist_group_dm_member_tuple(state, &channel_id, &caller_bare).await;
+            let _ = persist_group_dm_member_tuple(state, &args.room_jid, &caller_bare).await;
             let _ = publish_group_dm_bookmark(
                 state,
                 &caller_bare,
@@ -4225,7 +4243,7 @@ async fn rollback_group_dm_create(
     destroy_room_for_rollback(state, room_jid, "group-DM creation failed").await?;
     for persisted_member in persisted_members {
         let _ = retract_group_dm_bookmark(state, persisted_member, room_jid).await;
-        let _ = delete_group_dm_member_tuple(state, group_dm_id, persisted_member).await;
+        let _ = delete_group_dm_member_tuple(state, room_jid, persisted_member).await;
     }
     let _ = delete_xmpp_channel(
         state.db_pool.global_actor().clone(),
@@ -4236,16 +4254,27 @@ async fn rollback_group_dm_create(
     Ok(())
 }
 
+/// The identifier of the group DM behind the managed room `room_jid`.
+fn group_dm_id_of_room(room_jid: &BareJid) -> Result<String, XmppError> {
+    waddle_xmpp::parse_managed_room_jid(room_jid)
+        .ok_or_else(|| XmppError::bad_request(Some(format!("{room_jid} is not a group DM room"))))
+}
+
+/// Record `member_jid` as a member of the group DM in the managed room
+/// `room_jid`: the relation in the authorization store of the tenant running
+/// the room's MUC service, and its durable mirror.
 pub(crate) async fn persist_group_dm_member_tuple(
     state: &AppState,
-    group_dm_id: &str,
+    room_jid: &BareJid,
     member_jid: &BareJid,
 ) -> Result<(), XmppError> {
+    let group_dm_id = group_dm_id_of_room(room_jid)?;
+    let group_dm_id = group_dm_id.as_str();
     refuse_enrolled_group_dm(state, group_dm_id).await?;
-    persist_group_dm_member_actor_tuple(state, group_dm_id, member_jid).await?;
+    persist_group_dm_member_actor_tuple(state, room_jid, member_jid).await?;
     if let Err(error) = persist_durable_group_dm_member_tuple(state, group_dm_id, member_jid).await
     {
-        let _ = delete_group_dm_member_actor_tuple(state, group_dm_id, member_jid).await;
+        let _ = delete_group_dm_member_actor_tuple(state, room_jid, member_jid).await;
         return Err(error);
     }
     Ok(())
@@ -4253,15 +4282,18 @@ pub(crate) async fn persist_group_dm_member_tuple(
 
 async fn persist_group_dm_member_actor_tuple(
     state: &AppState,
-    group_dm_id: &str,
+    room_jid: &BareJid,
     member_jid: &BareJid,
 ) -> Result<(), XmppError> {
     let tuple = Tuple::new(
-        Object::new(ObjectType::Channel, group_dm_id),
+        Object::new(ObjectType::Channel, group_dm_id_of_room(room_jid)?),
         Relation::new("member"),
         Subject::user(member_jid.to_string()),
     );
-    match state.permission_actor.ask(WriteTuple { tuple }).await {
+    let permissions = state.room_permissions(room_jid).map_err(|error| {
+        XmppError::internal(format!("Failed to persist group-DM member: {error}"))
+    })?;
+    match permissions.write_tuple(WriteTuple { tuple }).await {
         Ok(()) => {}
         Err(kameo::error::SendError::HandlerError(PermissionError::TupleAlreadyExists)) => {}
         Err(error) => {
@@ -4335,15 +4367,17 @@ async fn persist_durable_group_dm_member_tuple(
 
 async fn delete_group_dm_member_tuple(
     state: &AppState,
-    group_dm_id: &str,
+    room_jid: &BareJid,
     member_jid: &BareJid,
 ) -> Result<(), XmppError> {
+    let group_dm_id = group_dm_id_of_room(room_jid)?;
+    let group_dm_id = group_dm_id.as_str();
     refuse_enrolled_group_dm(state, group_dm_id).await?;
-    delete_group_dm_member_actor_tuple(state, group_dm_id, member_jid).await?;
+    delete_group_dm_member_actor_tuple(state, room_jid, member_jid).await?;
     match delete_durable_group_dm_member_tuple(state, group_dm_id, member_jid).await {
         Ok(()) => Ok(()),
         Err(error) => {
-            let _ = persist_group_dm_member_actor_tuple(state, group_dm_id, member_jid).await;
+            let _ = persist_group_dm_member_actor_tuple(state, room_jid, member_jid).await;
             Err(error)
         }
     }
@@ -4351,15 +4385,18 @@ async fn delete_group_dm_member_tuple(
 
 async fn delete_group_dm_member_actor_tuple(
     state: &AppState,
-    group_dm_id: &str,
+    room_jid: &BareJid,
     member_jid: &BareJid,
 ) -> Result<(), XmppError> {
     let tuple = Tuple::new(
-        Object::new(ObjectType::Channel, group_dm_id),
+        Object::new(ObjectType::Channel, group_dm_id_of_room(room_jid)?),
         Relation::new("member"),
         Subject::user(member_jid.to_string()),
     );
-    match state.permission_actor.ask(DeleteTuple { tuple }).await {
+    let permissions = state.room_permissions(room_jid).map_err(|error| {
+        XmppError::internal(format!("Failed to roll back group-DM member: {error}"))
+    })?;
+    match permissions.delete_tuple(DeleteTuple { tuple }).await {
         Ok(()) => {}
         Err(kameo::error::SendError::HandlerError(PermissionError::TupleNotFound)) => {}
         Err(error) => {
@@ -4401,10 +4438,10 @@ async fn delete_durable_group_dm_member_tuple(
 
 pub(crate) async fn rollback_group_dm_member_tuple(
     state: &AppState,
-    group_dm_id: &str,
+    room_jid: &BareJid,
     member_jid: &BareJid,
 ) {
-    let _ = delete_group_dm_member_tuple(state, group_dm_id, member_jid).await;
+    let _ = delete_group_dm_member_tuple(state, room_jid, member_jid).await;
 }
 
 /// Fallible group-DM member-tuple removal for callers that must
@@ -4413,10 +4450,10 @@ pub(crate) async fn rollback_group_dm_member_tuple(
 /// survived.
 pub(crate) async fn remove_group_dm_member_tuple(
     state: &AppState,
-    group_dm_id: &str,
+    room_jid: &BareJid,
     member_jid: &BareJid,
 ) -> Result<(), XmppError> {
-    delete_group_dm_member_tuple(state, group_dm_id, member_jid).await
+    delete_group_dm_member_tuple(state, room_jid, member_jid).await
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -4583,7 +4620,7 @@ async fn run_update(
                 .map(|occupant| occupant.real_jid.to_bare())
                 .collect();
             Some(
-                explicit_channel_affiliations_for_jids(state, &channel_id, occupant_jids)
+                explicit_channel_affiliations_for_jids(state, &args.channel_jid, occupant_jids)
                     .await
                     .map_err(internal_err)?,
             )
@@ -5435,8 +5472,9 @@ async fn run_set_affiliation(
     sfu: Option<&Arc<dyn waddle_sfu::SfuService>>,
 ) -> Result<ChannelsSetAffiliationResult, AdminErr> {
     super::refuse_host_grant_room(state, &args.channel_jid).await?;
-    let channel_id = waddle_xmpp::parse_managed_room_jid(&args.channel_jid)
-        .ok_or_else(|| bad_request("channel_jid must be a managed MUC room JID"))?;
+    if waddle_xmpp::parse_managed_room_jid(&args.channel_jid).is_none() {
+        return Err(bad_request("channel_jid must be a managed MUC room JID"));
+    }
     let _config_guard = acquire_room_config_lock(&args.channel_jid).await;
     let actor = state
         .room_registry
@@ -5540,7 +5578,7 @@ async fn run_set_affiliation(
         }
     }
     let durable_previous_affiliation =
-        explicit_channel_affiliations_for_jids(state, &channel_id, [args.member_jid.clone()])
+        explicit_channel_affiliations_for_jids(state, &args.channel_jid, [args.member_jid.clone()])
             .await
             .map_err(internal_err)?
             .into_iter()
@@ -5549,7 +5587,7 @@ async fn run_set_affiliation(
             .unwrap_or(Affiliation::None);
     persist_channel_affiliation_or_restore(
         state,
-        &channel_id,
+        &args.channel_jid,
         &args.member_jid,
         durable_previous_affiliation,
         next_affiliation,
@@ -5569,7 +5607,7 @@ async fn run_set_affiliation(
         )) => {
             let _ = persist_channel_affiliation(
                 state,
-                &channel_id,
+                &args.channel_jid,
                 &args.member_jid,
                 durable_previous_affiliation,
             )
@@ -5581,7 +5619,7 @@ async fn run_set_affiliation(
         Err(error) => {
             let _ = persist_channel_affiliation(
                 state,
-                &channel_id,
+                &args.channel_jid,
                 &args.member_jid,
                 durable_previous_affiliation,
             )
@@ -5628,7 +5666,6 @@ async fn run_set_affiliation(
 /// affiliation, on whose authority, and what durable affiliation to restore
 /// if the in-room revocation fails.
 struct PrivateKickRevocation<'a> {
-    channel_id: &'a str,
     caller_bare: &'a BareJid,
     occupant_jid: &'a BareJid,
     durable_previous_affiliation: Affiliation,
@@ -5643,7 +5680,6 @@ async fn sync_private_kick_affiliation_revocation(
     revocation: PrivateKickRevocation<'_>,
 ) -> Result<(), AdminErr> {
     let PrivateKickRevocation {
-        channel_id,
         caller_bare,
         occupant_jid,
         durable_previous_affiliation,
@@ -5670,7 +5706,7 @@ async fn sync_private_kick_affiliation_revocation(
         Err(error) => {
             let _ = persist_channel_affiliation(
                 state,
-                channel_id,
+                room_jid,
                 occupant_jid,
                 durable_previous_affiliation,
             )
@@ -5698,8 +5734,9 @@ async fn run_kick(
     // occupant presence stanzas via `build_kick_presence`. Admin V2
     // reuses the same actor message so the broadcast shape is
     // exactly identical to the IQ path.
-    let channel_id = waddle_xmpp::parse_managed_room_jid(&args.channel_jid)
-        .ok_or_else(|| bad_request("channel_jid must be a managed MUC room JID"))?;
+    if waddle_xmpp::parse_managed_room_jid(&args.channel_jid).is_none() {
+        return Err(bad_request("channel_jid must be a managed MUC room JID"));
+    }
     let _config_guard = acquire_room_config_lock(&args.channel_jid).await;
     let actor = state
         .room_registry
@@ -5719,13 +5756,17 @@ async fn run_kick(
         .map_err(send_err("room actor GetConfig"))?;
     let caller_bare = caller_full.to_bare();
     let durable_previous_affiliation = if config.members_only {
-        explicit_channel_affiliations_for_jids(state, &channel_id, [args.occupant_jid.clone()])
-            .await
-            .map_err(internal_err)?
-            .into_iter()
-            .next()
-            .map(|(_, affiliation)| affiliation)
-            .unwrap_or(Affiliation::None)
+        explicit_channel_affiliations_for_jids(
+            state,
+            &args.channel_jid,
+            [args.occupant_jid.clone()],
+        )
+        .await
+        .map_err(internal_err)?
+        .into_iter()
+        .next()
+        .map(|(_, affiliation)| affiliation)
+        .unwrap_or(Affiliation::None)
     } else {
         Affiliation::None
     };
@@ -5734,7 +5775,7 @@ async fn run_kick(
     if revoke_members_only_member {
         persist_channel_affiliation_or_restore(
             state,
-            &channel_id,
+            &args.channel_jid,
             &args.occupant_jid,
             durable_previous_affiliation,
             Affiliation::None,
@@ -5765,7 +5806,6 @@ async fn run_kick(
                 &args.channel_jid,
                 &actor,
                 PrivateKickRevocation {
-                    channel_id: &channel_id,
                     caller_bare: &caller_bare,
                     occupant_jid: &args.occupant_jid,
                     durable_previous_affiliation,
@@ -5814,7 +5854,6 @@ async fn run_kick(
                 &args.channel_jid,
                 &actor,
                 PrivateKickRevocation {
-                    channel_id: &channel_id,
                     caller_bare: &caller_bare,
                     occupant_jid: &args.occupant_jid,
                     durable_previous_affiliation,
@@ -5829,7 +5868,7 @@ async fn run_kick(
             if revoke_members_only_member {
                 let _ = persist_channel_affiliation(
                     state,
-                    &channel_id,
+                    &args.channel_jid,
                     &args.occupant_jid,
                     durable_previous_affiliation,
                 )
@@ -5843,7 +5882,7 @@ async fn run_kick(
             if revoke_members_only_member {
                 let _ = persist_channel_affiliation(
                     state,
-                    &channel_id,
+                    &args.channel_jid,
                     &args.occupant_jid,
                     durable_previous_affiliation,
                 )
@@ -5883,7 +5922,6 @@ async fn run_kick(
             &args.channel_jid,
             &actor,
             PrivateKickRevocation {
-                channel_id: &channel_id,
                 caller_bare: &caller_bare,
                 occupant_jid: &args.occupant_jid,
                 durable_previous_affiliation,
@@ -7275,7 +7313,7 @@ mod group_dm_durable_reconciliation_tests {
             .await
             .unwrap_or_else(|_| panic!("catalog row"));
         for member in members {
-            persist_group_dm_member_tuple(state, &channel_id, member)
+            persist_group_dm_member_tuple(state, room_jid, member)
                 .await
                 .expect("member tuple");
             publish_group_dm_bookmark(state, member, room_jid, Some(name))

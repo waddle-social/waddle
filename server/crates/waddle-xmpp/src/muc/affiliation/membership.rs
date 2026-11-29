@@ -40,6 +40,19 @@ pub trait DurableMembershipSource: Send + Sync {
         channel_id: &str,
     ) -> DurableMembershipFuture<'_>;
 
+    /// List the bare JIDs durably affiliated at `Member`+ with the channel of
+    /// the room at `room_jid`. A deployment that keeps each tenant's
+    /// memberships in its own store resolves the store from the room's
+    /// service domain; the default is [`Self::list_durable_member_jids`].
+    fn list_durable_member_jids_for_room(
+        &self,
+        _room_jid: &BareJid,
+        waddle_id: &str,
+        channel_id: &str,
+    ) -> DurableMembershipFuture<'_> {
+        self.list_durable_member_jids(waddle_id, channel_id)
+    }
+
     /// Whether the room at `room_jid` is bound members-only: its admission
     /// belongs to an authority outside the room actor that admits members
     /// only, so the actor spawned for it keeps a members-only configuration
