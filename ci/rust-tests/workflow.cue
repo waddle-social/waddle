@@ -28,9 +28,12 @@ let _setupSteps = [
 
 workflow: {
 	name: "waddle-server-rustTests"
-	// Manual only: the shards run after merge as nixTestLocal in the server
-	// default pipeline. Dispatch this workflow to run them on a branch.
-	on: workflow_dispatch: {}
+	// A published GitHub release checks the tagged revision. Dispatch is
+	// also available to qualify a candidate before publishing it.
+	on: {
+		release: types: ["published"]
+		workflow_dispatch: {}
+	}
 	concurrency: {
 		group:                "${{ github.workflow }}-${{ github.head_ref || github.ref }}"
 		"cancel-in-progress": true

@@ -3,6 +3,9 @@
 
 name: waddle-server-rustTests
 "on":
+  release:
+    types:
+      - published
   workflow_dispatch: {}
 concurrency:
   group: ${{ github.workflow }}-${{ github.head_ref || github.ref }}
