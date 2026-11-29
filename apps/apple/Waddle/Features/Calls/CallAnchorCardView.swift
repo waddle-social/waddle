@@ -130,6 +130,10 @@ struct CallAnchorRow: View {
     private var placement = ConversationInspectorPlacement()
     let item: TimelineItem
 
+    init(item: TimelineItem) {
+        self.item = item
+    }
+
     var body: some View {
         // At the head of its own thread the card has nowhere further to lead.
         let thread = actions.isThread ? nil : item.message.thread
