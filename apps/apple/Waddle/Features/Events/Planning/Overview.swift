@@ -5,9 +5,19 @@ struct PlanningOverview: View {
     @Environment(SessionCoordinator.self) private var session
     let room: BareJID
     let workspace: PlanningWorkspace?
-    let onOpenChat: (ConversationID) -> Void
-    var openError: String? = nil
+    let openError: String?
+    let onRetry: () async throws -> Void
     @State private var actions = PlanningActions()
+
+    init(
+        room: BareJID, workspace: PlanningWorkspace?, openError: String? = nil,
+        onRetry: @escaping () async throws -> Void
+    ) {
+        self.room = room
+        self.workspace = workspace
+        self.openError = openError
+        self.onRetry = onRetry
+    }
 
     var body: some View {
         ScrollView {
@@ -17,10 +27,15 @@ struct PlanningOverview: View {
                     PlanningActionNotice(message: actions.errorMessage)
                     if let event = workspace.event {
                         PlanningDetails(room: room, event: event, canOrganise: workspace.canOrganise, actions: actions)
+                        PlanningAttendanceSection(room: room, attendance: workspace.attendance, actions: actions)
+                        PlanningPeople(workspace: workspace)
+                    } else {
+                        EmptyStateView(
+                            title: "No event details yet",
+                            message: "The organiser hasn't added an overview.",
+                            symbol: "calendar"
+                        )
                     }
-                    PlanningAttendanceSection(room: room, attendance: workspace.attendance, actions: actions)
-                    PlanningPeople(room: room, workspace: workspace, actions: actions)
-                    PlanningNotifications(room: room, mode: workspace.notifyMode, actions: actions)
                 } else if openError != nil || workspace?.phase == .failed || session.connection != .online {
                     failure
                 } else {
@@ -54,34 +69,9 @@ struct PlanningOverview: View {
                     .foregroundStyle(Theme.Colors.fgMuted)
                     .textSelection(.enabled)
             }
-            ViewThatFits(in: .horizontal) {
-                HStack(spacing: Theme.Spacing.s) { commands }
-                VStack(alignment: .leading, spacing: Theme.Spacing.s) { commands }
+            if workspace.event != nil {
+                PlanningExport(room: room, actions: actions)
             }
-        }
-    }
-
-    private var commands: some View {
-        Group {
-            Button {
-                actions.run("Couldn't open the conversation. Try again.") {
-                    let chat = try await session.openPlanningChat(room)
-                    try Task.checkCancellation()
-                    onOpenChat(chat)
-                }
-            } label: {
-                Label("Open chat", systemImage: "bubble")
-            }
-            .buttonStyle(.huddle(.primary))
-            if !session.planning.bookmarks.contains(where: { $0.room == room }) {
-                Button("Save event") {
-                    actions.run("Couldn't save the event. Try again.") {
-                        try await session.savePlanningSpace(room)
-                    }
-                }
-                .buttonStyle(.huddle())
-            }
-            PlanningExport(room: room, actions: actions)
         }
     }
 
@@ -96,9 +86,7 @@ struct PlanningOverview: View {
             )
             PlanningActionNotice(message: actions.errorMessage ?? openError)
             Button("Retry") {
-                actions.run("Couldn't load the event. Try again.") {
-                    try await session.openPlanning(room)
-                }
+                actions.run("Couldn't load the event. Try again.", action: onRetry)
             }
             .buttonStyle(.huddle())
         }

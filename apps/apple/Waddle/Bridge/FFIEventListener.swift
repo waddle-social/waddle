@@ -37,14 +37,8 @@ final class FFIEventListener: WaddleEventListener {
         case .mamResult:
             // Pages come back from the fetch and search calls.
             return nil
-        case let .mucInvitation(.invited(invitation)):
-            guard let room = FFIInbound.bareJID(invitation.room),
-                  let inviter = FFIInbound.jid(invitation.inviter) else { return nil }
-            return .roomInvitation(RoomInvitation(
-                room: room, inviter: inviter, reason: invitation.reason, password: invitation.password,
-                continuation: invitation.continuation.map { .init(thread: $0.thread) }
-            ))
-        case .mucInvitation(.declined):
+        case .mucInvitation:
+            // Room invitations have no screen yet (#2461).
             return nil
         case let .blockListChanged(change):
             switch change {

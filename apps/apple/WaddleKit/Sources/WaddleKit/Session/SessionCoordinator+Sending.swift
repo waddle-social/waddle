@@ -22,7 +22,7 @@ extension SessionCoordinator {
         in conversation: ConversationID,
         onQueued: @MainActor @Sendable () -> Void = { /* the caller keeps no draft to clear */ }
     ) async -> String? {
-        guard !isStopped, canReadConversation(conversation) else { return nil }
+        guard !isStopped else { return nil }
         // A room the account left takes nothing from this device until it
         // is joined again; the room would refuse the message.
         if conversation.isRoom, directory.hasLeft(conversation.jid) { return nil }

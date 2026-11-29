@@ -1,4 +1,5 @@
 import Observation
+import SwiftUI
 import WaddleKit
 
 @MainActor
@@ -17,10 +18,22 @@ final class PlanningActions {
                 try await action()
             } catch is CancellationError {
             } catch {
-                errorMessage = ActionErrorCopy.message(for: error, fallback: fallback, notificationSettingsFor: .room)
+                errorMessage = ActionErrorCopy.message(for: error, fallback: fallback)
             }
         }
     }
 
     func cancel() { task?.cancel() }
+}
+
+struct PlanningActionNotice: View {
+    let message: String?
+
+    var body: some View {
+        if let message {
+            Label(message, systemImage: "exclamationmark.triangle")
+                .huddleText(Theme.Typography.caption)
+                .foregroundStyle(Theme.Colors.dangerText)
+        }
+    }
 }

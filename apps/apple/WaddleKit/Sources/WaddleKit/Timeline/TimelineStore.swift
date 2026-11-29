@@ -191,13 +191,6 @@ public final class TimelineStore {
         apply(mutation, in: conversation, timestamp: nil)
     }
 
-    func forget(_ conversation: ConversationID) {
-        entries[conversation] = nil
-        parked[conversation] = nil
-        newestWireDate[conversation] = nil
-        timelines[conversation]?.publish([])
-    }
-
     public func clear() {
         entries.removeAll()
         parked.removeAll()

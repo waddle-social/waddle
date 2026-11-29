@@ -23,14 +23,13 @@ extension SessionCoordinator {
     /// timeline's live-trim capacity, so a revealed row survives the live
     /// messages that follow instead of being trimmed from under the reader.
     public func reveal(messageID: String, in conversation: ConversationID, pageBudget: Int? = nil) async -> RevealOutcome {
-        guard canReadConversation(conversation) else { return .failed }
-        let generation = history.generation(of: conversation)
+        let generation = history.generation
         var pagesLeft = pageBudget ?? defaultRevealPageBudget
         while true {
-            guard history.generation(of: conversation) == generation else { return .failed }
             if let item = timelines.timeline(for: conversation).item(withID: messageID) {
                 return .found(itemID: item.id)
             }
+            guard history.generation == generation else { return .failed }
             guard !Task.isCancelled else { return .gaveUp }
             let state = history.state(of: conversation)
             if state.isLoading {

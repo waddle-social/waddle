@@ -1,4 +1,6 @@
 #if os(macOS)
+import AppKit
+import SnapshotTesting
 import SwiftUI
 import XCTest
 @testable import Waddle
@@ -9,32 +11,18 @@ final class PlanningSnapshotTests: XCTestCase {
     private let room = BareJID(parsing: "event-london@muc.waddle.test")!
 
     func testEventWithPlanningSpace() async throws {
-        try await assertEntry(room: room, canManage: false)
-    }
-
-    func testEventWithoutPlanningSpaceAsEditor() async throws {
-        try await assertEntry(room: nil, canManage: true)
-    }
-
-    func testEventWithoutPlanningSpaceAsNonEditor() async throws {
-        try await assertEntry(room: nil, canManage: false)
-    }
-
-    func testPlanningSpaces() async throws {
         let sample = SampleSession()
-        sample.port.planning.bookmarks = [
-            PlanningBookmark(room: room, name: "Waddle maintainers · London", mode: .onMention)
-        ]
-        sample.port.planning.items[room] = [
-            PlanningItem(id: "event", kind: .event, title: "Waddle maintainers · London")
-        ]
-        sample.coordinator.planning.record(
-            PlanningInvitation(
-                room: BareJID(parsing: "event-offsite@muc.waddle.test")!,
-                inviter: JID(parsing: SampleSession.priya.description)!
-            ))
+        let event = CommunityEvent(
+            id: "london", uid: "london", title: "Waddle maintainers · London",
+            details: "A few days together to work on Waddle, share ideas and explore London.",
+            location: "London, United Kingdom", organizer: SampleSession.ana.jid, workspaceRoom: room
+        )
+        let store = sample.coordinator.events
+        store.publish(events: [event], refresh: store.begin())
+        store.finish(failed: false, canManage: false)
+        let sheet = EventDetailSheet(opened: OpenEvent(eventID: event.id, occurrence: nil))
         try await assertScreenSnapshot(
-            of: pinned(sample.host(PlanningSheet())), size: CGSize(width: 560, height: 700), asSheet: true
+            of: pinned(sample.host(sheet)), size: CGSize(width: 440, height: 680), asSheet: true
         )
     }
 
@@ -66,7 +54,7 @@ final class PlanningSnapshotTests: XCTestCase {
         )
         assertHuddleSnapshot(
             precision: 0.9995,
-            of: pinned(sample.host(PlanningPeople(room: room, workspace: workspace, actions: PlanningActions())))
+            of: pinned(sample.host(PlanningPeople(workspace: workspace)))
         )
     }
 
@@ -78,36 +66,46 @@ final class PlanningSnapshotTests: XCTestCase {
         try await assertOverview(PlanningWorkspace(phase: .loading), precision: 0.998)
     }
 
-    func testFailedOverview() async throws {
-        try await assertOverview(PlanningWorkspace(phase: .failed))
+    func testEmptyOverview() throws {
+        try XCTSkipUnless(
+            ProcessInfo.processInfo.operatingSystemVersion.majorVersion == screenGoldenOSVersion,
+            "Screen goldens are recorded on OS \(screenGoldenOSVersion)"
+        )
+        let sample = SampleSession()
+        let workspace = PlanningWorkspace(phase: .ready, affiliation: .member)
+        let overview = PlanningOverview(room: room, workspace: workspace) {
+            try await sample.coordinator.openPlanning(self.room)
+        }
+        .scrollIndicators(.hidden)
+        let size = CGSize(width: 560, height: 360)
+        for theme in SnapshotTheme.allCases {
+            let root = pinned(sample.host(overview))
+                .environment(\.colorScheme, theme.colorScheme)
+                .frame(width: size.width, height: size.height)
+            let host = NSHostingView(rootView: root)
+            host.appearance = NSAppearance(named: theme == .night ? .darkAqua : .aqua)
+            host.frame = CGRect(origin: .zero, size: size)
+            assertSnapshot(
+                of: try captureView(host), as: .image(precision: 0.9995, perceptualPrecision: 0.98),
+                named: "\(theme.rawValue)-macOS"
+            )
+        }
     }
 
-    private func assertEntry(room: BareJID?, canManage: Bool, testName: String = #function) async throws {
-        let sample = SampleSession()
-        let event = CommunityEvent(
-            id: "london", uid: "london", title: "Waddle maintainers · London",
-            details: "A few days together to work on Waddle, share ideas and explore London.",
-            location: "London, United Kingdom", organizer: SampleSession.ana.jid, workspaceRoom: room
-        )
-        let store = sample.coordinator.events
-        store.publish(events: [event], refresh: store.begin())
-        store.finish(failed: false, canManage: canManage)
-        let sheet = EventDetailSheet(opened: OpenEvent(eventID: event.id, occurrence: nil))
-        try await assertScreenSnapshot(
-            of: pinned(sample.host(sheet)), size: CGSize(width: 440, height: 680),
-            asSheet: true, testName: testName
-        )
+    func testFailedOverview() async throws {
+        try await assertOverview(PlanningWorkspace(phase: .failed))
     }
 
     private func assertOverview(
         _ workspace: PlanningWorkspace, precision: Float = 0.9995, testName: String = #function
     ) async throws {
         let sample = SampleSession()
-        // Fit every section of the populated overview in both macOS scroller styles.
-        let size = CGSize(width: 560, height: workspace.canAccess ? 1000 : 700)
+        let size = CGSize(width: 560, height: workspace.event == nil ? 700 : 1000)
         let overview = NavigationStack {
-            PlanningOverview(room: room, workspace: workspace, onOpenChat: { _ in })
-                .scrollIndicators(workspace.canOrganise ? .hidden : .automatic)
+            PlanningOverview(room: room, workspace: workspace) {
+                try await sample.coordinator.openPlanning(self.room)
+            }
+                .scrollIndicators(.hidden)
                 .navigationTitle("Overview")
         }
         .frame(width: size.width, height: size.height)
@@ -138,7 +136,7 @@ final class PlanningSnapshotTests: XCTestCase {
             members: [
                 RoomMember(jid: selfJID, nick: nil, affiliation: affiliation),
                 RoomMember(jid: SampleSession.priya, nick: nil, affiliation: .member),
-            ], affiliation: affiliation, notifyMode: .onMention)
+            ], affiliation: affiliation)
     }
 
     private func pinned<V: View>(_ view: V) -> some View {

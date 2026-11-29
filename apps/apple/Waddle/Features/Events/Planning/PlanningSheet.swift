@@ -4,23 +4,16 @@ import WaddleKit
 import UIKit
 #endif
 
-struct PlanningDestination: Identifiable {
-    let room: BareJID
-    var id: BareJID { room }
-}
-
 struct PlanningSheet: View {
     @Environment(SessionCoordinator.self) private var session
-    @Environment(NavigationModel.self) private var navigation
     @Environment(\.dismiss) private var dismiss
     @Environment(\.scenePhase) private var scenePhase
-    @State private var room: BareJID?
     @State private var openError: String?
-    var onOpenChat: () -> Void = {}
+    @State private var hasRequestedOverview = false
+    let room: BareJID
 
-    init(room: BareJID? = nil, onOpenChat: @escaping () -> Void = {}) {
-        _room = State(initialValue: room)
-        self.onOpenChat = onOpenChat
+    init(room: BareJID) {
+        self.room = room
     }
 
     static var isAvailable: Bool {
@@ -33,63 +26,54 @@ struct PlanningSheet: View {
 
     var body: some View {
         NavigationStack {
-            Group {
-                if let room {
-                    PlanningOverview(
-                        room: room, workspace: session.planning.workspaces[room], onOpenChat: openChat,
-                        openError: openError
-                    )
-                    .id(room)
-                    .task(id: session.connection == .online) {
-                        guard session.connection == .online else { return }
-                        openError = nil
-                        do {
-                            try await session.openPlanning(room)
-                        } catch {
-                            guard !Task.isCancelled else { return }
-                            if session.planning.workspaces[room] == nil {
-                                openError = ActionErrorCopy.message(for: error, fallback: "Couldn't load the event.")
-                            }
-                        }
-                        while !Task.isCancelled {
-                            do { try await Task.sleep(for: .seconds(20)) } catch { return }
-                            if scenePhase == .active, session.planning.workspaces[room]?.canAccess == true {
-                                try? await session.refreshPlanning(room)
-                            }
-                        }
-                    }
-                } else {
-                    PlanningAccess { room = $0 }
+            PlanningOverview(room: room, workspace: workspace, openError: openError, onRetry: requestOverview)
+                .task(id: session.connection == .online) {
+                    hasRequestedOverview = false
+                    if session.connection == .online { await loadOverview() }
                 }
-            }
-            .background(Theme.Colors.bg)
-            .navigationTitle(room == nil ? "Event planning" : "Overview")
-            #if os(iOS)
-            .navigationBarTitleDisplayMode(.inline)
-            #endif
-            .toolbar {
-                if room != nil {
-                    ToolbarItem(placement: .automatic) {
-                        Button {
-                            room = nil
-                        } label: {
-                            Label("Planning spaces", systemImage: "chevron.left")
-                        }
+                .navigationTitle("Overview")
+                #if os(iOS)
+                .navigationBarTitleDisplayMode(.inline)
+                #endif
+                .toolbar {
+                    ToolbarItem(placement: .cancellationAction) {
+                        Button("Done") { dismiss() }
                     }
                 }
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("Done") { dismiss() }
-                }
-            }
         }
         #if os(macOS)
         .frame(width: 560, height: 700)
         #endif
     }
 
-    private func openChat(_ conversation: ConversationID) {
-        navigation.open(conversation, returningTo: .calendar)
-        dismiss()
-        onOpenChat()
+    private var workspace: PlanningWorkspace? {
+        guard hasRequestedOverview, session.connection == .online, openError == nil else { return nil }
+        return session.planning.workspaces[room]
+    }
+
+    private func requestOverview() async throws {
+        hasRequestedOverview = false
+        openError = nil
+        defer {
+            if !Task.isCancelled { hasRequestedOverview = true }
+        }
+        do {
+            try await session.openPlanning(room)
+        } catch {
+            if !Task.isCancelled, session.planning.workspaces[room]?.phase != .failed {
+                openError = ActionErrorCopy.message(for: error, fallback: "Couldn't load the event.")
+            }
+            throw error
+        }
+    }
+
+    private func loadOverview() async {
+        try? await requestOverview()
+        while !Task.isCancelled {
+            do { try await Task.sleep(for: .seconds(20)) } catch { return }
+            if scenePhase == .active, session.planning.workspaces[room]?.canAccess == true {
+                try? await session.refreshPlanning(room)
+            }
+        }
     }
 }

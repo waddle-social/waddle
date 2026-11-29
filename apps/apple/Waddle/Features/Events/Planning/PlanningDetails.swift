@@ -11,6 +11,13 @@ struct PlanningDetails: View {
     let actions: PlanningActions
     @State private var isEditing = false
 
+    init(room: BareJID, event: PlanningItem, canOrganise: Bool, actions: PlanningActions) {
+        self.room = room
+        self.event = event
+        self.canOrganise = canOrganise
+        self.actions = actions
+    }
+
     private var status: PlanningStatus { event.status ?? .proposed }
 
     var body: some View {

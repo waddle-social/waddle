@@ -147,7 +147,11 @@ private func placeOffScreen(_ window: NSWindow) {
 private func capture(_ captured: NSWindow?) throws -> NSImage {
     let captured = try XCTUnwrap(captured, "No sheet was presented")
     // The frame view includes the title bar and toolbar the content draws under.
-    let target = try XCTUnwrap(captured.contentView?.superview)
+    return try captureView(XCTUnwrap(captured.contentView?.superview))
+}
+
+@MainActor
+func captureView(_ target: NSView) throws -> NSImage {
     target.layoutSubtreeIfNeeded()
     let bounds = target.bounds
     let rep = try XCTUnwrap(NSBitmapImageRep(

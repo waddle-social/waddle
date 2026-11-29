@@ -42,11 +42,6 @@ public final class PinStore {
         pins[room] = list
     }
 
-    func forgetRoom(_ room: BareJID) {
-        version[room, default: 0] += 1
-        pins[room] = nil
-    }
-
     public func clear() {
         pins.removeAll()
         version.removeAll()

@@ -86,10 +86,6 @@ public final class ThreadHistoryStore {
         histories[thread] = history
     }
 
-    func forgetRoom(_ room: BareJID) {
-        histories = histories.filter { $0.key.room != room }
-    }
-
     func clear() {
         histories.removeAll()
     }

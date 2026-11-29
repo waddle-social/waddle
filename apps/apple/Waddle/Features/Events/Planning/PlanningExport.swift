@@ -10,6 +10,11 @@ struct PlanningExport: View {
     @State private var isExporting = false
     @State private var saveFailed = false
 
+    init(room: BareJID, actions: PlanningActions) {
+        self.room = room
+        self.actions = actions
+    }
+
     var body: some View {
         Button {
             actions.run("Add a date to the event or an itinerary entry before exporting.") {

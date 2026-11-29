@@ -124,10 +124,6 @@ public struct WirePresence: Hashable, Sendable {
         }
 
         public var isSelf: Bool { statusCodes.contains(110) }
-
-        var removesAccess: Bool {
-            roomDestroyed || !statusCodes.isDisjoint(with: [301, 307, 321, 322, 332])
-        }
     }
 
     public let from: JID

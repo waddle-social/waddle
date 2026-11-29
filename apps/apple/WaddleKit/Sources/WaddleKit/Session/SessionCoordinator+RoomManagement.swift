@@ -205,8 +205,6 @@ extension SessionCoordinator {
             }
             onDemandRooms.remove(room)
             presence.markLeft(room)
-            if forGood { revokePlanningAccess(to: room) }
-            else { clearPlanningOccupancy(in: room, suspendChat: false) }
             unread.clearRoom(room)
         }
     }
@@ -220,13 +218,10 @@ extension SessionCoordinator {
         fenceDestroyed(room)
         unconfirmedDeletions.remove(room)
         onDemandRooms.remove(room)
+        calls.sealedGroupRooms.insert(room)
         directory.remove(room)
         directoryMutations.append(.remove(room))
-        endHuddleInUnavailableRoom(room)
-    }
-
-    func endHuddleInUnavailableRoom(_ room: BareJID) {
-        calls.sealedGroupRooms.insert(room)
+        unread.clearRoom(room)
         // The huddle in this room, not whatever call holds the slot by the
         // time the hang-up runs: the check and the hang-up's claim of the
         // slot run with no wait between them.
@@ -241,10 +236,10 @@ extension SessionCoordinator {
     /// Drops the deleted room's inbox and keeps it from being joined.
     /// Lookups that began before the deletion cannot say it was made again.
     func fenceDestroyed(_ room: BareJID) {
+        planning.invalidate(room)
         destroyedRooms.insert(room)
-        planning.existingRoomJoins[room] = nil
         lookupsBeforeDestruction[room] = lookupsBegun
-        forgetRoomContents(room)
+        inbox.forgetRoom(room)
     }
 
     /// A deleted room made again at the same address (addresses come from
@@ -254,17 +249,10 @@ extension SessionCoordinator {
         for channel in topology.channels where channel.membersOnly != nil {
             let room = channel.roomJID
             guard let before = lookupsBeforeDestruction[room], before < lookup else { continue }
-            resetRemadeRoom(room)
+            destroyedRooms.remove(room)
+            lookupsBeforeDestruction[room] = nil
+            calls.sealedGroupRooms.remove(room)
         }
-    }
-
-    func resetRemadeRoom(_ room: BareJID) {
-        destroyedRooms.remove(room)
-        planning.forgetDestroyed(room)
-        lookupsBeforeDestruction[room] = nil
-        unconfirmedDeletions.remove(room)
-        roomsOfDeletedSpaces.remove(room)
-        calls.sealedGroupRooms.remove(room)
     }
 
     /// False once the session that started an action has stopped.

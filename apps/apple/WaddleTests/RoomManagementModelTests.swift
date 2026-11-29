@@ -1,8 +1,4 @@
 import XCTest
-#if os(macOS)
-import AppKit
-import SwiftUI
-#endif
 @testable import Waddle
 @testable import WaddleKit
 
@@ -42,79 +38,6 @@ final class RoomManagementModelTests: XCTestCase {
         XCTAssertNil(model.pendingExit)
         XCTAssertNil(model.exiting)
     }
-
-    #if os(macOS)
-    func testRevokingPlanningMembershipClosesAnOpenChat() async throws {
-        let sample = SampleSession()
-        let room = try XCTUnwrap(BareJID(parsing: "event-private@muc.waddle.test"))
-        let chat = ConversationID.room(room)
-        let occupant = try XCTUnwrap(room.with(resource: sample.coordinator.account.nick))
-        sample.port.planning.items[room] = [PlanningItem(id: "event", kind: .event, title: "Private trip")]
-        sample.port.topology = Topology(spaces: [], channels: [
-            Channel(roomJID: room, name: "Private trip", autojoin: false, membersOnly: true)
-        ])
-        sample.coordinator.handle(.presence(WirePresence(
-            from: occupant, kind: .available,
-            occupant: .init(affiliation: .member, role: .participant, realJID: nil, statusCodes: [110])
-        )))
-        try await sample.coordinator.openPlanning(room)
-        _ = try await sample.coordinator.openPlanningChat(room)
-        sample.coordinator.handle(.message(WireMessage(
-            type: .groupchat, from: room.with(resource: "jo"), to: nil,
-            identity: .init(messageID: "private-message"), body: "Private discussion"
-        )))
-        sample.navigation.open(chat)
-        sample.navigation.inspector = .details
-        let opened = expectation(description: "Private chat is visible")
-        let closed = expectation(description: "Private chat is removed")
-        let view = sample.host(
-            PlanningChatHost(conversation: chat, opened: opened, closed: closed)
-                .environment(MessageActionModel(conversation: chat, composer: ComposerModel(), thread: nil))
-                .closingUnavailableRooms(using: sample.coordinator, navigation: sample.navigation)
-        )
-        let window = NSWindow(
-            contentRect: CGRect(x: -20_000, y: -20_000, width: 500, height: 400),
-            styleMask: [.titled], backing: .buffered, defer: false
-        )
-        window.isReleasedWhenClosed = false
-        window.contentViewController = NSHostingController(rootView: view)
-        window.orderFront(nil)
-        defer { window.close() }
-        await fulfillment(of: [opened], timeout: 2)
-        XCTAssertEqual(sample.navigation.selection, chat)
-        XCTAssertEqual(sample.coordinator.timelines.timeline(for: chat).feedItems.map(\.body), ["Private discussion"])
-
-        sample.coordinator.handle(.presence(WirePresence(
-            from: occupant, kind: .unavailable,
-            occupant: .init(affiliation: .none, role: .none, realJID: nil, statusCodes: [110, 321])
-        )))
-
-        XCTAssertTrue(sample.coordinator.unavailableRooms.contains(room))
-        await fulfillment(of: [closed], timeout: 2)
-        XCTAssertNil(sample.navigation.selection)
-        XCTAssertNil(sample.navigation.inspector)
-        XCTAssertTrue(sample.coordinator.timelines.timeline(for: chat).items.isEmpty)
-    }
-
-    private struct PlanningChatHost: View {
-        @Environment(NavigationModel.self) private var navigation
-        let conversation: ConversationID
-        let opened: XCTestExpectation
-        let closed: XCTestExpectation
-
-        var body: some View {
-            if navigation.selection == conversation {
-                ConversationTimelineContainer(
-                    conversation: conversation,
-                    header: ConversationHeaderText(name: "Private trip", isChannel: true), unreadAnchorID: nil
-                )
-                .onAppear { opened.fulfill() }
-            } else {
-                Color.clear.onAppear { closed.fulfill() }
-            }
-        }
-    }
-    #endif
 
     func testARefusedLeaveStaysAndSaysWhy() async {
         let sample = SampleSession()

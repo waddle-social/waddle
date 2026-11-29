@@ -67,7 +67,6 @@ public enum XmppEvent: Sendable {
     /// The room's configuration changed in a way that is not
     /// privacy-related (XEP-0045 §10.2.1, status 104).
     case roomConfigurationChanged(BareJID)
-    case roomInvitation(RoomInvitation)
     /// SASL failure: the presented credential is dead.
     case authenticationFailed
 }

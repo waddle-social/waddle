@@ -81,8 +81,8 @@ public final class DirectoryStore {
     /// Rooms whose access is open or unknown default to mentions.
     func defaultNotifyMode(for conversation: ConversationID) -> NotifyMode {
         guard conversation.isRoom else { return .always }
-        let channel = channel(for: conversation.jid)
-        return .roomDefault(isPrivate: channel?.isGroupDM == true || channel?.membersOnly == true)
+        guard let channel = channel(for: conversation.jid) else { return .onMention }
+        return channel.isGroupDM || channel.membersOnly == true ? .always : .onMention
     }
 
     /// Whether push notifications for the conversation show who wrote and

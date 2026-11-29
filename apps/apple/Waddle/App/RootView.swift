@@ -91,7 +91,14 @@ private struct SignedInRoot: View {
         .onChange(of: session.coordinator.unread.total, initial: true) { _, total in
             app.notifications.setBadge(total)
         }
-        .closingUnavailableRooms(using: session.coordinator, navigation: session.navigation)
+        .onChange(of: session.coordinator.directory.leftRooms.map(\.roomJID), initial: true) { _, left in
+            // Also a room left on another device while it is open here.
+            session.navigation.closeRooms(left)
+        }
+        .onChange(of: session.coordinator.destroyedRooms, initial: true) { _, deleted in
+            // Also a room deleted on another device while it is open here.
+            session.navigation.closeRooms(deleted)
+        }
         .onChange(of: app.preferences.sendsReadReceipts) { _, sends in
             session.coordinator.sendsReadReceipts = sends
         }
@@ -146,24 +153,6 @@ private struct SheetHost: View {
             SearchSheet(conversation: conversation)
         case let .peer(profile):
             PeerProfileSheet(profile: profile)
-        }
-    }
-}
-
-extension View {
-    @MainActor
-    func closingUnavailableRooms(using coordinator: SessionCoordinator, navigation: NavigationModel) -> some View {
-        modifier(CloseUnavailableRooms(coordinator: coordinator, navigation: navigation))
-    }
-}
-
-private struct CloseUnavailableRooms: ViewModifier {
-    let coordinator: SessionCoordinator
-    let navigation: NavigationModel
-
-    func body(content: Content) -> some View {
-        content.onChange(of: coordinator.unavailableRooms, initial: true) { _, rooms in
-            navigation.closeRooms(rooms)
         }
     }
 }

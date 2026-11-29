@@ -31,11 +31,9 @@ extension SessionCoordinator {
     @discardableResult
     func hydrateInbox() async -> Bool {
         let epoch = connectionEpoch
-        let revisions = history.roomRevisions
         guard let entries = try? await port.fetchInbox() else { return false }
         guard epoch == connectionEpoch else { return false }
         for entry in entries.sorted(by: { ($0.lastUpdated ?? .min) < ($1.lastUpdated ?? .min) }) {
-            guard entry.kind != .room || revisions[entry.partner] == history.roomRevisions[entry.partner] else { continue }
             applyInbox(entry)
         }
         await drainPendingInboxReads()
@@ -124,7 +122,6 @@ extension SessionCoordinator {
     /// newest visible message. Offline, both are parked for the next
     /// session.
     public func markDisplayed(_ conversation: ConversationID) async {
-        guard canReadConversation(conversation) else { return }
         // `open` clears the badge and the local row before calling here, so
         // the decision rests on what the server last reported.
         let needsServerRead = inbox.isUnreadOnServer(conversation.jid) || unread.count(for: conversation) > 0
@@ -138,7 +135,6 @@ extension SessionCoordinator {
 
     /// Marks one room thread read on the server inbox's thread row.
     public func markThreadRead(_ thread: ThreadKey) async {
-        guard canReadConversation(.room(thread.room)) else { return }
         let needsServerRead = inbox.isUnreadOnServer(thread.room, threadID: thread.threadID)
             || unread.threadCount(for: thread) > 0
         unread.clearThread(thread)
@@ -154,10 +150,6 @@ extension SessionCoordinator {
     /// barrier and re-fetches the inbox, so the badge shows the server's
     /// count instead of a local zero the server never took.
     func sendInboxRead(_ key: InboxReadKey, covering covered: String?) async {
-        let conversation: ConversationID = inbox.entry(for: key.partner, threadID: key.threadID)?.kind == .room
-            || key.threadID != nil || directory.isRoom(key.partner) ? .room(key.partner) : .direct(key.partner)
-        guard canReadConversation(conversation) else { return }
-        let generation = history.generation(of: conversation)
         guard connection == .online else {
             pendingInboxReads[key] = PendingInboxRead(covered: covered)
             return
@@ -165,11 +157,11 @@ extension SessionCoordinator {
         let epoch = connectionEpoch
         do {
             try await port.markInboxRead(partner: key.partner, threadID: key.threadID)
-            guard epoch == connectionEpoch, generation == history.generation(of: conversation) else { return }
+            guard epoch == connectionEpoch else { return }
             inbox.serverTookRead(key.partner, threadID: key.threadID)
             refusedInboxReads[key] = nil
         } catch {
-            guard epoch == connectionEpoch, generation == history.generation(of: conversation) else { return }
+            guard epoch == connectionEpoch else { return }
             inbox.forgetBarrier(key.partner, threadID: key.threadID)
             // The re-fetch brings the count back. The row on screen must not
             // read that same state again automatically, or a server that
@@ -201,8 +193,7 @@ extension SessionCoordinator {
     /// XEP-0333 marker and XEP-0490 cursor for the newest visible message,
     /// skipped when the cursor already names it.
     func dispatchDisplayed(_ conversation: ConversationID) async {
-        guard canReadConversation(conversation), let target = newestDisplayedTarget(in: conversation) else { return }
-        let generation = history.generation(of: conversation)
+        guard let target = newestDisplayedTarget(in: conversation) else { return }
         let before = readCursors.cursor(conversation)
         guard before != target.markerID else { return }
         guard connection == .online else {
@@ -214,10 +205,9 @@ extension SessionCoordinator {
             succeeded = await port.sendDisplayed(stanzaID: target.markerID, in: conversation) && succeeded
         }
         if let cursor = target.cursor, await supportsCursorPublish() {
-            guard generation == history.generation(of: conversation) else { return }
             succeeded = await port.publishDisplayedCursor(cursor) && succeeded
         }
-        if succeeded, generation == history.generation(of: conversation) {
+        if succeeded {
             readCursors.advance(conversation, from: before, to: target.markerID)
         }
     }

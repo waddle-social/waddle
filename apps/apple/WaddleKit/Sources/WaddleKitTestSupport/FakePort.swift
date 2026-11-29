@@ -404,7 +404,6 @@ final class FakePort: XmppPort {
     func joinRoom(_ room: BareJID, nick: String) async {
         await holdDirectoryVerb("joinRoom")
         joined.append(room)
-        planning.afterJoin?(room)
     }
 
     func leaveRoom(_ room: BareJID, nick: String) async {
@@ -416,19 +415,6 @@ final class FakePort: XmppPort {
         await holdDirectoryVerb("setRoomMembership")
         try membershipWriteResult.get()
         membershipWrites.append(.init(room: room, membership: membership, name: name))
-        if let index = planning.bookmarks.firstIndex(where: { $0.room == room }) {
-            let bookmark = planning.bookmarks[index]
-            let mode: NotifyMode
-            let autojoin: Bool
-            switch membership {
-            case .left: (mode, autojoin) = (.never, false)
-            case let .joined(notifyMode): (mode, autojoin) = (notifyMode, true)
-            }
-            planning.bookmarks[index] = PlanningBookmark(
-                room: room, name: bookmark.name ?? name, mode: mode,
-                showsMessagesInPush: bookmark.showsMessagesInPush, autojoin: autojoin
-            )
-        }
     }
     func listMembers(of room: BareJID) async throws -> [RoomMember] { roomMembers[room] ?? [] }
     func listRoomBots(in room: BareJID) async throws -> [RoomBot] {
@@ -436,14 +422,7 @@ final class FakePort: XmppPort {
         if failsRoomBots { throw PortError.failed }
         return roomBots[room] ?? []
     }
-    func setAffiliation(_ affiliation: RoomAffiliation, of user: BareJID, in room: BareJID, reason _: String?) async throws {
-        planning.affiliationWrites.append((room, user, affiliation))
-        try planning.affiliationResult.get()
-        roomMembers[room, default: []].removeAll { $0.jid == user }
-        if affiliation != .none {
-            roomMembers[room, default: []].append(RoomMember(jid: user, nick: nil, affiliation: affiliation))
-        }
-    }
+    func setAffiliation(_ affiliation: RoomAffiliation, of user: BareJID, in room: BareJID, reason: String?) async throws {}
     func kick(nick: String, from room: BareJID, reason: String?) async throws {}
     func fetchContacts() async throws -> [Contact] { try contacts.get() }
     func displayName(of jid: BareJID) -> String? {

@@ -1,8 +1,8 @@
 import SwiftUI
 import WaddleKit
 
-/// One event: when and where, the user's reply and everyone else's, and
-/// for owners, Edit and Cancel.
+/// One event: when and where, replies, its linked planning overview, and
+/// the owner's Edit and Cancel actions.
 struct EventDetailSheet: View {
     @Environment(SessionCoordinator.self) private var session
     @Environment(\.dismiss) private var dismiss
@@ -13,7 +13,10 @@ struct EventDetailSheet: View {
     @State private var isCancelling = false
     @State private var errorMessage: String?
     @State private var planning: PlanningDestination?
-    @State private var planningActions = PlanningActions()
+
+    init(opened: OpenEvent) {
+        self.opened = opened
+    }
 
     var body: some View {
         NavigationStack {
@@ -49,7 +52,7 @@ struct EventDetailSheet: View {
             }
         }
         .sheet(item: $planning) { destination in
-            PlanningSheet(room: destination.room, onOpenChat: { dismiss() })
+            PlanningSheet(room: destination.room)
                 .carryingCallDock()
         }
     }
@@ -68,8 +71,8 @@ struct EventDetailSheet: View {
                 EventReplyCard(event: event)
                 if session.events.canManage {
                     ownerActions(event)
-                } else {
-                    planningEntry(event)
+                } else if PlanningSheet.isAvailable, let room = event.workspaceRoom {
+                    planningEntry(room)
                 }
             }
             .padding(Theme.Spacing.l)
@@ -78,15 +81,15 @@ struct EventDetailSheet: View {
 
     private func ownerActions(_ event: CommunityEvent) -> some View {
         VStack(alignment: .leading, spacing: Theme.Spacing.s) {
-            if PlanningSheet.isAvailable {
+            if PlanningSheet.isAvailable, let room = event.workspaceRoom {
                 ViewThatFits(in: .horizontal) {
                     HStack(alignment: .top, spacing: Theme.Spacing.s) {
                         editAndCancelButtons
-                        planningEntry(event)
+                        planningEntry(room)
                     }
                     VStack(alignment: .leading, spacing: Theme.Spacing.s) {
                         editAndCancelButtons
-                        planningEntry(event)
+                        planningEntry(room)
                     }
                 }
             } else {
@@ -129,8 +132,18 @@ struct EventDetailSheet: View {
         }
     }
 
-    private func planningEntry(_ event: CommunityEvent) -> some View {
-        EventPlanningEntry(event: event, actions: planningActions) { planning = PlanningDestination(room: $0) }
+    private func planningEntry(_ room: BareJID) -> some View {
+        Button {
+            planning = PlanningDestination(room: room)
+        } label: {
+            Label("Open planning", systemImage: "calendar.badge.clock")
+        }
+        .buttonStyle(.huddle())
+    }
+
+    private struct PlanningDestination: Identifiable {
+        let room: BareJID
+        var id: BareJID { room }
     }
 
     private func cancel(_ action: @escaping () async throws -> Void) {

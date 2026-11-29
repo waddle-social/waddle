@@ -59,16 +59,6 @@ public final class UnreadOverviewStore {
         self.didFail = didFail
     }
 
-    func forgetRoom(_ room: BareJID) {
-        guard groups.contains(where: { $0.room == room }) || cache.keys.contains(where: { $0.room == room }) else {
-            return
-        }
-        serial += 1
-        groups.removeAll { $0.room == room }
-        cache = cache.filter { $0.key.room != room }
-        isLoading = false
-    }
-
     /// Sign-out or a fresh session: drop everything, including answers
     /// still in flight.
     func reset() {
