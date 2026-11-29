@@ -292,6 +292,14 @@ pub struct WaddleTenantSpec {
     #[x_kube(validation = r#"self.all(o, o.matches('^https?://[^/?#@]+$'))"#)]
     pub cors_origins: Vec<String>,
 
+    /// Origin (`https://host[:port]`) of the web app whose `/api/giphy`
+    /// proxy serves this tenant's GIF search, advertised to clients in the
+    /// session. Unset, clients use the tenant's own server.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(length(max = 262))]
+    #[x_kube(validation = r#"self.matches('^https?://[^/?#@]+$')"#)]
+    pub gif_proxy_origin: Option<String>,
+
     /// Federation with other tenants of the same `WaddleServer`. Two tenants
     /// federate only when each lists the other: their accounts then join
     /// each other's rooms whose `federated` setting is on, as remote
@@ -629,6 +637,8 @@ pub enum TenantValidationViolation {
     DuplicateAuthProviderId,
     /// A `corsOrigins` entry is not a bare http(s) origin.
     InvalidCorsOrigin,
+    /// `gifProxyOrigin` is not a bare http(s) origin.
+    InvalidGifProxyOrigin,
     /// A `federation.peers` entry is not a canonical tenant id, names the
     /// tenant itself, or is repeated.
     InvalidFederationPeer,
@@ -677,6 +687,10 @@ impl fmt::Display for TenantValidationViolation {
             Self::InvalidCorsOrigin => write!(
                 f,
                 "spec.corsOrigins entries must be bare http(s) origins (scheme://host[:port])"
+            ),
+            Self::InvalidGifProxyOrigin => write!(
+                f,
+                "spec.gifProxyOrigin must be a bare http(s) origin (scheme://host[:port])"
             ),
             Self::InvalidFederationPeer => write!(
                 f,
@@ -775,6 +789,14 @@ pub fn validate_tenant_spec(spec: &WaddleTenantSpec) -> Result<XmppDomain, Tenan
         .any(|origin| !is_bare_http_origin(origin))
     {
         violations.push(TenantValidationViolation::InvalidCorsOrigin);
+    }
+
+    if spec
+        .gif_proxy_origin
+        .as_deref()
+        .is_some_and(|origin| !is_bare_http_origin(origin))
+    {
+        violations.push(TenantValidationViolation::InvalidGifProxyOrigin);
     }
 
     if let Some(federation) = &spec.federation {
@@ -1081,6 +1103,7 @@ mod tests {
                 providers: vec![rka_provider()],
             }),
             cors_origins: vec!["https://waddle.chat".to_owned()],
+            gif_proxy_origin: Some("https://waddle.chat".to_owned()),
             federation: None,
             rooms: None,
             quotas: Some(TenantQuotasSpec {
@@ -1268,6 +1291,32 @@ mod tests {
                 "{rooms:?} must report {violation:?}"
             );
         }
+    }
+
+    #[test]
+    fn tenant_gif_proxy_origin_must_be_a_bare_http_origin() {
+        for bad in [
+            "rawkode.chat",
+            "https://rawkode.chat/api/giphy",
+            "ftp://rawkode.chat",
+        ] {
+            let mut spec = sample_tenant_spec();
+            spec.gif_proxy_origin = Some(bad.to_owned());
+            let report = validate_tenant_spec(&spec).expect_err("bad gif proxy origin must fail");
+            assert!(
+                report
+                    .violations()
+                    .contains(&TenantValidationViolation::InvalidGifProxyOrigin),
+                "{bad} must report InvalidGifProxyOrigin"
+            );
+            assert!(
+                WaddleTenant::new("gif-bad", spec).validate_cel().is_err(),
+                "{bad} must be rejected by CEL"
+            );
+        }
+        let mut unset = sample_tenant_spec();
+        unset.gif_proxy_origin = None;
+        assert!(validate_tenant_spec(&unset).is_ok());
     }
 
     #[test]
