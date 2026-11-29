@@ -1,9 +1,7 @@
 //! Historical errors must never act as live rejections or incoming content.
-#[path = "rejection_support/mod.rs"]
-mod rejection_support;
 
+use crate::rejection_support::{rejection, runtime};
 use minidom::Element;
-use rejection_support::{rejection, runtime};
 use waddle_xmpp_client::mam;
 
 #[test]

@@ -2,6 +2,7 @@
 
 pub mod message_rejection;
 pub mod register_push_device_against_fake_service;
+mod rejection_support;
 pub mod xep0045_config_change;
 pub mod xep0045_private_messages;
 pub mod xep0045_rejoin_before_retry;

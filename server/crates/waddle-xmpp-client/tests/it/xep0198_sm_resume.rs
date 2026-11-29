@@ -4,6 +4,7 @@
 //! `Element`s. These tests pin the XEP-0198 rule that only countable
 //! `jabber:client` stanzas may be restored and replayed.
 
+use crate::rejection_support;
 use chrono::{TimeZone, Utc};
 use minidom::Element;
 use waddle_xmpp_client::stream_management::{
@@ -156,9 +157,6 @@ fn xep0198_failed_accepts_only_the_schema_stanza_error_group() {
         "an application condition after err:text is invalid because err:text is not in the group",
     );
 }
-
-#[path = "rejection_support/mod.rs"]
-mod rejection_support;
 
 #[test]
 fn rejection_preserves_sm_ordinals_but_is_excluded_from_fresh_stream_retry() {

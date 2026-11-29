@@ -1,9 +1,7 @@
 //! XEP-0280 §6.1 and §11: received errors are eligible, envelope trust is mandatory.
-#[path = "rejection_support/mod.rs"]
-mod rejection_support;
 
+use crate::rejection_support::{rejection, runtime};
 use minidom::Element;
-use rejection_support::{rejection, runtime};
 use waddle_xmpp_client::ClientEvent;
 
 fn carbon(direction: &str, from: &str) -> Element {
