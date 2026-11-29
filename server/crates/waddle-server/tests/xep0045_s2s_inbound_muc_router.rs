@@ -103,7 +103,7 @@ fn row(owner: &str, room: &str, occupant: &str, updated_at_ms: i64) -> Seat {
     Seat {
         room: bare(room),
         occupant: full(occupant),
-        nick: "bob".to_owned(),
+        nick: "bob@home-b.test".to_owned(),
         session: OccupancySessionGeneration::mint(),
         evidence: StreamEvidence::for_test(
             AuthenticationStrength::Pkix,

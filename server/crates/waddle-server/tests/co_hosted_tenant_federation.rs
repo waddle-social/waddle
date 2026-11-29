@@ -205,6 +205,7 @@ impl Client {
             .receives(ARRIVES, |stanza| {
                 stanza.name() == "presence"
                     && (stanza.attr("from") == Some(occupant.as_str())
+                        && stanza.attr("type") == Some("error")
                         || stanza
                             .attr("from")
                             .is_some_and(|from| from.starts_with(occupants.as_str()))

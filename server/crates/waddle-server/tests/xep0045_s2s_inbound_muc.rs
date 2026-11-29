@@ -2185,7 +2185,7 @@ fn seat_of(owner: &str, occupant: &str, updated_at_ms: i64) -> Seat {
     Seat {
         room: jid(ROOM).to_bare(),
         occupant: full(occupant),
-        nick: "bob".to_owned(),
+        nick: "bob@home-b.test".to_owned(),
         session: OccupancySessionGeneration::mint(),
         evidence: StreamEvidence::for_test(AuthenticationStrength::Dialback, None),
         snapshot: uuid::Uuid::new_v4(),
