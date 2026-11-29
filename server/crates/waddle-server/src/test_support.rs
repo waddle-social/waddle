@@ -701,6 +701,19 @@ pub async fn websocket_state_with_federation(
 pub async fn websocket_state_with_tenants(
     manifests: &[crate::server::tenancy_bootstrap::TenantManifestSpec],
 ) -> Arc<WebSocketState> {
+    websocket_state_with_tenants_and_route(manifests, None).await
+}
+
+/// [`websocket_state_with_tenants`] whose remote route is `route`, which
+/// every stanza for a domain no tenant of the process serves is offered to.
+/// `None` leaves S2S off.
+///
+/// # Panics
+/// Panics if a manifest is invalid or the fixture cannot be built.
+pub async fn websocket_state_with_tenants_and_route(
+    manifests: &[crate::server::tenancy_bootstrap::TenantManifestSpec],
+    route: Option<Arc<dyn crate::destination::RemoteRoute>>,
+) -> Arc<WebSocketState> {
     use std::str::FromStr;
     let db_pool = Arc::new(
         DatabasePool::try_new(crate::db::DatabaseConfig::default(), crate::db::PoolConfig)
@@ -727,6 +740,7 @@ pub async fn websocket_state_with_tenants(
         TestStateOverrides {
             db_pool: Some(db_pool),
             app_state: Some(Arc::new(app_state)),
+            remote_route: route,
             ..TestStateOverrides::default()
         },
         || std::future::ready(None),
@@ -734,6 +748,21 @@ pub async fn websocket_state_with_tenants(
     .await;
     crate::server::routes::websocket::co_hosted_rooms::CoHostedRooms::attach(&state);
     state
+}
+
+/// Reload the tenants `state` serves from `manifests`, as a change to the
+/// tenants directory does: the next stanza is handled against the new set,
+/// while connections already open keep the tenant they were upgraded for.
+///
+/// # Panics
+/// Panics if a manifest is invalid.
+pub fn reload_tenants(
+    state: &WebSocketState,
+    manifests: &[crate::server::tenancy_bootstrap::TenantManifestSpec],
+) {
+    let resolver = &state.deps.app_state.tenant_resolver;
+    let table = resolver.build_table(manifests).expect("tenant manifests");
+    resolver.replace_table(table);
 }
 
 /// [`websocket_state_with_federation`] whose PubSub service is the

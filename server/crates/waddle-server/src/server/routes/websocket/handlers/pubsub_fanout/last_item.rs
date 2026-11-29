@@ -85,6 +85,7 @@ pub(crate) async fn replay_last_published_items(
         for contact in contacts {
             if contact == recipient_bare
                 || !state.serves(&contact)
+                || state.at_different_tenants(&recipient_bare, &contact)
                 || recipient_blocklist.contains_jid(&Jid::from(contact.clone()))
             {
                 continue;

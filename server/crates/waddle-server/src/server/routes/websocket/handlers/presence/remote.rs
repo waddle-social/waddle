@@ -514,7 +514,7 @@ pub(crate) async fn forget_request(
 /// The remote destination of `to`, when it is at a domain this deployment
 /// does not serve.
 fn remote_destination(state: &WebSocketState, to: &Jid) -> Option<RemoteDestination> {
-    match unserved_destination(Some(to), state.deps.auth_state.xmpp_domain.as_str(), state)? {
+    match unserved_destination(Some(to), &state.default_tenant(), state)? {
         UnservedDestination::Remote(remote) => Some(remote),
         UnservedDestination::Invalid(_) => None,
     }

@@ -31,6 +31,7 @@ use waddle_xmpp::Stanza;
 use xmpp_parsers::message::Message;
 
 use super::super::interpret_loop::build_interpret_deps;
+use super::super::tenancy::TenantContext;
 use super::super::transport_xml::stanza_to_xml;
 use super::super::WebSocketState;
 use crate::destination::{
@@ -38,8 +39,11 @@ use crate::destination::{
     UnservedDestination, REMOTE_ROUTE_OFFER_TIMEOUT,
 };
 
-/// The unserved destination of a client stanza a session of the tenant
-/// whose account domain is `domain` addressed to `to`, or `None` when that
+/// The unserved destination of a client stanza a session of `tenant`
+/// addressed to `to`. `tenant` is the connection's own pinned tenant, never
+/// looked up again by domain: a tenant a hot reload removed still classifies
+/// its own sessions' stanzas against its own domains, never the default
+/// tenant's, or `None` when that
 /// tenant serves it (or the home domain is unusable, which startup refuses).
 ///
 /// A session is served by its own tenant's domains alone. A domain of
@@ -53,17 +57,14 @@ use crate::destination::{
 /// without preparing it; any other spelling is classified in full.
 pub(crate) fn unserved_destination(
     to: Option<&Jid>,
-    domain: &str,
+    tenant: &TenantContext,
     state: &WebSocketState,
 ) -> Option<UnservedDestination> {
     let to = to?;
-    let tenant = state
-        .tenant_for_domain(domain)
-        .unwrap_or_else(|| state.default_tenant());
     if tenant.serves_domain(to.domain()) {
         return None;
     }
-    state.classify_destination(&tenant, Some(to))?.unserved()
+    state.classify_destination(tenant, Some(to))?.unserved()
 }
 
 /// Route a bound client's message to an unserved domain, and copy it to

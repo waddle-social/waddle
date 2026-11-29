@@ -24,10 +24,14 @@ use std::time::Duration;
 use minidom::Element;
 use waddle_server::auth::{NativeUserStore, RegisterRequest};
 use waddle_server::db::actor::DbExecute;
+use waddle_server::destination::{
+    RemoteOutbound, RemoteRoute, RemoteRouteOutcome, UnroutableReason,
+};
 use waddle_server::server::tenancy_bootstrap::{TenantFederationSpec, TenantManifestSpec};
 use waddle_server::server::tenant_routing::resolve_tenant_host;
 use waddle_server::test_support::{
-    make_server_owner, router, websocket_state_with_tenants, WebSocketState,
+    make_server_owner, reload_tenants, router, websocket_state_with_tenants_and_route,
+    WebSocketState,
 };
 use waddle_ws_test_support::WsXmppClient;
 use waddle_xmpp::pending_delivery::{PendingPayload, PendingRow, PendingRowId};
@@ -89,14 +93,53 @@ impl Drop for Server {
     }
 }
 
+/// A remote route that records every domain it is offered a stanza for
+/// and refuses the stanza, as a deployment with S2S off does.
+#[derive(Default)]
+struct RecordingRoute {
+    offered: std::sync::Mutex<Vec<String>>,
+}
+
+impl RecordingRoute {
+    fn offered(&self) -> Vec<String> {
+        self.offered.lock().expect("recorded offers").clone()
+    }
+}
+
+#[async_trait::async_trait]
+impl RemoteRoute for RecordingRoute {
+    async fn route(&self, outbound: RemoteOutbound) -> RemoteRouteOutcome {
+        self.offered.lock().expect("recorded offers").push(
+            outbound
+                .destination()
+                .address()
+                .domain()
+                .as_str()
+                .to_owned(),
+        );
+        RemoteRouteOutcome::Unroutable {
+            reason: UnroutableReason::FederationDisabled,
+            outbound: Box::new(outbound),
+        }
+    }
+}
+
+fn three_tenants() -> Vec<TenantManifestSpec> {
+    vec![
+        tenant("example.com", "example.com"),
+        tenant(TENANT, TENANT_HOST),
+        tenant("other.test", "other.test"),
+    ]
+}
+
 impl Server {
     async fn start() -> Self {
-        let state = websocket_state_with_tenants(&[
-            tenant("example.com", "example.com"),
-            tenant(TENANT, TENANT_HOST),
-            tenant("other.test", "other.test"),
-        ])
-        .await;
+        Self::start_with_route(None).await
+    }
+
+    /// The server whose remote route is `route`.
+    async fn start_with_route(route: Option<Arc<dyn RemoteRoute>>) -> Self {
+        let state = websocket_state_with_tenants_and_route(&three_tenants(), route).await;
         let resolver = Arc::clone(&state.deps.app_state.tenant_resolver);
         let app = router(Arc::clone(&state)).layer(axum::middleware::from_fn_with_state(
             resolver,
@@ -1090,5 +1133,163 @@ async fn reconciliation_keeps_contacts_at_other_tenants() {
         contacts(&roster),
         vec!["bob@rawkode.chat".to_owned()],
         "{roster:?}"
+    );
+}
+
+/// A refusal of a stanza for another tenant is the process's own: nothing
+/// of it is offered to the remote route, which a peer server would receive.
+/// A stanza for a domain no tenant serves is offered, so the route is wired.
+#[tokio::test]
+async fn nothing_for_another_tenant_is_offered_to_the_remote_route() {
+    let route = Arc::new(RecordingRoute::default());
+    let server = Server::start_with_route(Some(Arc::clone(&route) as Arc<dyn RemoteRoute>)).await;
+    server.owner(TENANT, "bob").await;
+    let mut bob = server.tenant_client("bob", "desk").await;
+    let own = bob.join(ROOM, "bob").await;
+    assert_eq!(own.attr("type"), None, "{own:?}");
+    let mut alice = server
+        .client("example.com", "example.com", "alice", "desk")
+        .await;
+
+    for (id, to, payload) in [
+        ("o-items", TENANT_MUC, query(NS_DISCO_ITEMS)),
+        ("o-room", ROOM, query(NS_DISCO_INFO)),
+        ("o-spaces", "spaces.rawkode.chat", query(NS_DISCO_ITEMS)),
+        ("o-upload", "upload.rawkode.chat", query(NS_DISCO_INFO)),
+        ("o-account", "bob@rawkode.chat", query(NS_DISCO_INFO)),
+    ] {
+        let answer = alice.iq("get", Some(to), id, payload).await;
+        assert_eq!(
+            error_condition(&answer).as_deref(),
+            Some("remote-server-not-found"),
+            "{to}: {answer:?}"
+        );
+    }
+    alice
+        .message("bob@rawkode.chat", "chat", "o-dm", "hello bob")
+        .await;
+    alice
+        .receives(ARRIVES, |stanza| {
+            stanza.name() == "message" && stanza.attr("id") == Some("o-dm")
+        })
+        .await
+        .expect("the message is refused");
+    alice
+        .send(
+            Element::builder("presence", "jabber:client")
+                .attr(attr!("to"), "bob@rawkode.chat")
+                .attr(attr!("type"), "subscribe")
+                .build(),
+        )
+        .await;
+    alice
+        .send(
+            Element::builder("presence", "jabber:client")
+                .attr(attr!("to"), ROOM)
+                .build(),
+        )
+        .await;
+    // Bob's own stanzas for the default tenant are refused the same way.
+    bob.message("alice@example.com", "chat", "o-back", "hello alice")
+        .await;
+    bob.receives(ARRIVES, |stanza| {
+        stanza.name() == "message" && stanza.attr("id") == Some("o-back")
+    })
+    .await
+    .expect("the message is refused");
+
+    // The control: a domain no tenant serves is the route's.
+    alice
+        .message("carol@remote.test", "chat", "o-remote", "hello remote")
+        .await;
+    alice
+        .receives(ARRIVES, |stanza| {
+            stanza.name() == "message" && stanza.attr("id") == Some("o-remote")
+        })
+        .await
+        .expect("the message is refused");
+    assert_eq!(
+        route.offered(),
+        vec!["remote.test".to_owned()],
+        "only the domain no tenant serves is offered"
+    );
+}
+
+/// A session of a tenant a reload removed keeps classifying its stanzas
+/// for that tenant: it never acts for the default tenant, so an account of
+/// another tenant is not reached in-process, and nothing is offered to the
+/// remote route for it.
+#[tokio::test]
+async fn a_removed_tenants_session_is_not_served_as_the_default_tenant() {
+    let route = Arc::new(RecordingRoute::default());
+    let server = Server::start_with_route(Some(Arc::clone(&route) as Arc<dyn RemoteRoute>)).await;
+    let mut bob = server.tenant_client("bob", "desk").await;
+    let mut alice = server
+        .client("example.com", "example.com", "alice", "desk")
+        .await;
+
+    reload_tenants(
+        &server.state,
+        &[
+            tenant("example.com", "example.com"),
+            tenant("other.test", "other.test"),
+        ],
+    );
+
+    bob.message("alice@example.com", "chat", "gone-dm", "still there?")
+        .await;
+    let refused = bob
+        .receives(ARRIVES, |stanza| {
+            stanza.name() == "message" && stanza.attr("id") == Some("gone-dm")
+        })
+        .await
+        .expect("the message is refused");
+    assert_eq!(refused.attr("type"), Some("error"), "{refused:?}");
+    assert_eq!(
+        error_condition(&refused).as_deref(),
+        Some("remote-server-not-found"),
+        "{refused:?}"
+    );
+    let leaked = alice.receives(QUIET, |stanza| body(stanza).is_some()).await;
+    assert!(leaked.is_none(), "nothing reaches alice: {leaked:?}");
+    assert!(route.offered().is_empty(), "{:?}", route.offered());
+}
+
+/// A roster row that names an account of another tenant of the process
+/// does not make that account a local contact: presence is not delivered
+/// across tenants in-process, whatever an earlier deployment recorded.
+#[tokio::test]
+async fn a_cross_tenant_roster_row_is_not_delivered_to() {
+    let server = Server::start().await;
+    server.register("example.com", "alice").await;
+    let mut bob = server.tenant_client("bob", "desk").await;
+    let mut alice = server
+        .client("example.com", "example.com", "alice", "desk")
+        .await;
+    // What an earlier deployment recorded: bob's presence goes to alice.
+    server
+        .state
+        .deps
+        .app_state
+        .db_pool
+        .global_actor()
+        .ask(DbExecute {
+            sql: "INSERT INTO roster_items (user_jid, contact_jid, subscription) \
+                  VALUES (?, ?, 'both')"
+                .to_owned(),
+            params: vec!["bob@rawkode.chat".into(), "alice@example.com".into()],
+        })
+        .await
+        .expect("seed a roster item");
+
+    bob.presence().await;
+    let leaked = alice
+        .receives(QUIET, |stanza| {
+            stanza.name() == "presence" && stanza.attr("from") == Some("bob@rawkode.chat/desk")
+        })
+        .await;
+    assert!(
+        leaked.is_none(),
+        "bob's presence stays in his tenant: {leaked:?}"
     );
 }

@@ -85,9 +85,12 @@ impl From<StanzaError> for RichTargetValidationError {
 /// server, which chooses its nickname and so can hold one that somebody
 /// else's archived messages carry. Such a sender revises only a row that
 /// records its account as the author. A row without a recorded author
-/// keeps the address comparison for an address this deployment serves.
+/// keeps the address comparison for an address the room's own tenant
+/// serves: a guest of another tenant of this process is as much a remote
+/// principal as an occupant at another server.
 fn recorded_author_admits(
     deps: &Deps<'_>,
+    room: &BareJid,
     sender: &RichTargetSender<'_>,
     original: &MamArchivedMessage,
 ) -> bool {
@@ -98,9 +101,54 @@ fn recorded_author_admits(
         .rich
         .as_ref()
         .and_then(|rich| rich.muc_sender.as_ref());
+    author_admitted(
+        recorded.map(|author| author.jid.to_bare()).as_ref(),
+        &real.to_bare(),
+        || deps.room_tenant_serves(room, &real.to_bare()),
+    )
+}
+
+/// [`recorded_author_admits`] for a sender at `real`: the row's recorded
+/// author must be `real`; a row without one is admitted when
+/// `room_tenant_serves` says the room's own tenant serves `real`.
+fn author_admitted(
+    recorded: Option<&BareJid>,
+    real: &BareJid,
+    room_tenant_serves: impl FnOnce() -> bool,
+) -> bool {
     match recorded {
-        Some(author) => author.jid.to_bare() == real.to_bare(),
-        None => deps.serves(&real.to_bare()),
+        Some(author) => author == real,
+        None => room_tenant_serves(),
+    }
+}
+
+#[cfg(test)]
+mod author_admitted_tests {
+    use super::author_admitted;
+    use jid::BareJid;
+
+    fn jid(raw: &str) -> BareJid {
+        raw.parse().expect("bare JID")
+    }
+
+    #[test]
+    fn a_recorded_author_alone_admits_its_own_account() {
+        let author = jid("alice@example.com");
+        assert!(author_admitted(Some(&author), &author, || false));
+        assert!(!author_admitted(
+            Some(&author),
+            &jid("bob@rawkode.chat"),
+            || true
+        ));
+    }
+
+    #[test]
+    fn a_row_without_an_author_admits_only_the_rooms_own_tenant() {
+        let guest = jid("bob@rawkode.chat");
+        assert!(author_admitted(None, &jid("alice@example.com"), || true));
+        // A guest of another tenant of this process is a remote principal in
+        // the room, however it came by a departed occupant's nickname.
+        assert!(!author_admitted(None, &guest, || false));
     }
 }
 
@@ -164,7 +212,7 @@ async fn validate_groupchat_rich_targets_inner(
             Err(error) => return Err(RichTargetValidationError::Archive(error)),
         };
         if !sender_matches_groupchat_from(sender_archive_view, &original.from)
-            || !recorded_author_admits(deps, sender, &original)
+            || !recorded_author_admits(deps, room, sender, &original)
         {
             return Err(forbidden_error("Only the original sender may correct a message.").into());
         }
@@ -202,7 +250,7 @@ async fn validate_groupchat_rich_targets_inner(
                 Err(error) => return Err(RichTargetValidationError::Archive(error)),
             };
         if !sender_matches_groupchat_from(sender_archive_view, &original.from)
-            || !recorded_author_admits(deps, sender, &original)
+            || !recorded_author_admits(deps, room, sender, &original)
         {
             return Err(forbidden_error("Only the original sender may retract a message.").into());
         }

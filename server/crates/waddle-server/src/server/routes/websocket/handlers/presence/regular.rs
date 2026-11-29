@@ -812,6 +812,13 @@ async fn broadcast_presence_to_subscribers(
         .into_iter()
         .partition(|subscriber| super::remote::is_remote_contact(state, subscriber));
 
+    // A subscriber that is an account of another tenant of this process is
+    // not a local contact: its roster row, kept from an earlier deployment,
+    // is never delivered to in-process.
+    let local_candidates: Vec<BareJid> = local_candidates
+        .into_iter()
+        .filter(|subscriber| !state.at_different_tenants(&sender_bare, subscriber))
+        .collect();
     let mut targets = remote_candidates;
     if !local_candidates.is_empty() {
         let sender_full_jid = Jid::from(sender_jid.clone());

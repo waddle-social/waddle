@@ -321,6 +321,17 @@ impl WebSocketState {
         self.tenant_for_domain(address.domain().as_str()).is_some()
     }
 
+    /// Whether `a` and `b` are accounts of two different tenants of this
+    /// process. Accounts of different tenants reach one another only as
+    /// remote principals, never in-process: a roster row naming one is not
+    /// a local contact to deliver to (see `co_hosted_rooms`).
+    pub(crate) fn at_different_tenants(&self, a: &BareJid, b: &BareJid) -> bool {
+        match (self.tenant_for_address(a), self.tenant_for_address(b)) {
+            (Some(a), Some(b)) => a.tenant_id() != b.tenant_id(),
+            _ => false,
+        }
+    }
+
     /// Whether the address written `address` is at a domain of any tenant
     /// of this process.
     pub(crate) fn serves_jid_str(&self, address: &str) -> bool {

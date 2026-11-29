@@ -1389,7 +1389,7 @@ async fn handle_xmpp_frame_impl(
                 (Stanza::Message(message), Some(sender)) => {
                     handlers::unserved_route::unserved_destination(
                         message.to.as_ref(),
-                        domain,
+                        &tenant,
                         state,
                     )
                     .map(|destination| (destination, sender.clone()))
@@ -1457,6 +1457,7 @@ async fn handle_xmpp_frame_impl(
                             handlers::presence::PresenceHandlerContext {
                                 domain,
                                 muc_domain: &muc_domain,
+                                tenant: &tenant,
                                 state,
                                 phase,
                                 authenticated_session: authenticated_session.as_ref(),
