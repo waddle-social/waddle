@@ -2,19 +2,34 @@ import Foundation
 
 /// Draft for one overview window, whose workspace is revalidated when it resumes.
 public struct PlanningOverviewEditing {
+    public enum Suspension: Equatable {
+        case offline, checking, unconfirmed
+    }
+
     public var draft: PlanningOverviewDraft?
 
     public init() {}
 
     public func visibleDraft(in workspace: PlanningWorkspace?) -> PlanningOverviewDraft? {
-        guard workspace?.canOrganise == true, workspace?.event != nil else { return nil }
+        guard let workspace, draft?.canResume(in: workspace) == true else { return nil }
         return draft
     }
 
+    public static func suspension(
+        connection: ConnectionStatus, workspace: PlanningWorkspace?, loadFailed: Bool
+    ) -> Suspension {
+        if connection != .online { return .offline }
+        return loadFailed || workspace?.phase == .failed || workspace?.canAccess == true ? .unconfirmed : .checking
+    }
+
+    public mutating func discardExpiredDraft(generation: UUID?) {
+        if let draft, draft.accessGeneration != generation { self.draft = nil }
+    }
+
     public mutating func updateAccess(_ workspace: PlanningWorkspace?) {
-        guard let workspace, workspace.canAccess else { return }
-        if workspace.event == nil || workspace.affiliation?.isPlanningOrganiser == false {
-            draft = nil
+        guard let draft, let workspace, workspace.canAccess else { return }
+        if draft.accessGeneration != workspace.accessGeneration || !draft.matchesOverview(in: workspace) {
+            self.draft = nil
         }
     }
 }
@@ -22,11 +37,23 @@ public struct PlanningOverviewEditing {
 /// A snapshot and its edits, so saving can keep other organisers' changes to untouched fields.
 public struct PlanningOverviewDraft: Sendable {
     private let original: PlanningItem
+    let accessGeneration: UUID
+    public let isNew: Bool
     public var event: PlanningItem
 
-    public init(_ event: PlanningItem) {
+    init(_ event: PlanningItem, accessGeneration: UUID, isNew: Bool) {
         original = event
         self.event = event
+        self.accessGeneration = accessGeneration
+        self.isNew = isNew
+    }
+
+    func canResume(in workspace: PlanningWorkspace) -> Bool {
+        workspace.canOrganise && accessGeneration == workspace.accessGeneration && matchesOverview(in: workspace)
+    }
+
+    fileprivate func matchesOverview(in workspace: PlanningWorkspace) -> Bool {
+        isNew ? !workspace.hasOverviewItem : workspace.event != nil
     }
 
     /// The date pickers keep their wall-clock values while the zone field is edited.
@@ -45,8 +72,9 @@ public struct PlanningOverviewDraft: Sendable {
         return value
     }
 
-    func apply(to latest: inout PlanningItem) throws {
+    func applying(to current: PlanningItem?) throws -> PlanningItem {
         guard event.id == "event", event.kind == .event, hasValidTimeZone else { throw PortError.invalidRequest }
+        var latest = current ?? original
         let title = event.title.trimmingCharacters(in: .whitespacesAndNewlines)
         if title != original.title.trimmingCharacters(in: .whitespacesAndNewlines) { latest.title = title }
         if event.description != original.description { latest.description = event.description }
@@ -68,6 +96,7 @@ public struct PlanningOverviewDraft: Sendable {
             if changedStart { latest.startsAt = event.startsAt }
             if changedEnd { latest.endsAt = event.endsAt }
         }
+        return latest
     }
 
     private func resolve(_ date: Date?, from source: TimeZone, in timeZone: TimeZone) throws -> Date? {

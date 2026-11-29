@@ -5,16 +5,16 @@ struct PlanningPeople: View {
     let workspace: PlanningWorkspace
 
     @ViewBuilder var body: some View {
-        let roster = Set(workspace.members.map(\.jid))
-        if !roster.isEmpty || !workspace.attendance.isEmpty {
+        let otherReplies = workspace.attendanceOutsideRoster
+        if !workspace.members.isEmpty || !otherReplies.isEmpty {
             HuddleCard {
                 VStack(alignment: .leading, spacing: Theme.Spacing.m) {
-                    FormSectionHeader("Members")
+                    FormSectionHeader(workspace.peopleSectionTitle)
                     ForEach(workspace.members) { member in
                         memberRow(member)
                     }
-                    ForEach(workspace.attendance) { item in
-                        if let author = item.author, let reply = item.attendance, !roster.contains(author) {
+                    ForEach(otherReplies) { item in
+                        if let author = item.author, let reply = item.attendance {
                             personLabel(author, attendance: reply.title)
                         }
                     }

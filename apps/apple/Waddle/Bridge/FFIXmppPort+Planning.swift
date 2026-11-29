@@ -7,8 +7,14 @@ extension FFIXmppPort {
     }
 
     func fetchPlanningItems(in room: BareJID) async throws -> [PlanningItem] {
-        try await mappingPortErrors {
-            try await client.eventPlanningItems(roomJid: room.description).map(FFIInbound.planningItem)
+        do {
+            return try await client.eventPlanningItems(roomJid: room.description).map(FFIInbound.planningItem)
+        } catch let WaddleError.Stanza(condition, _) {
+            // The protected read denies outsiders and rejects a missing room.
+            // Other stanza errors can be transient, including storage failures.
+            throw condition == "forbidden" || condition == "item-not-found" ? PortError.rejected : PortError.failed
+        } catch {
+            throw FFIOutbound.portError(error)
         }
     }
 

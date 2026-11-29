@@ -5,6 +5,14 @@ public enum ActionErrorCopy {
         fallback: String,
         notificationSettingsFor kind: ConversationKind? = nil
     ) -> String {
+        switch error {
+        case PlanningWorkspace.OperationError.busy:
+            return "Another action is in progress. Try again."
+        case PlanningCalendar.ExportError.noScheduledItems:
+            return "Add a date to the event or an itinerary entry before exporting."
+        default:
+            break
+        }
         guard let port = error as? PortError else { return fallback }
         switch port {
         case .notConnected: return "You're offline. Try again when you're connected."

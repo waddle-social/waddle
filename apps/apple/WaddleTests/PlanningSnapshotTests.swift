@@ -67,11 +67,6 @@ final class PlanningSnapshotTests: XCTestCase {
     }
 
     func testEmptyOverview() throws {
-        try XCTSkipUnless(
-            ProcessInfo.processInfo.operatingSystemVersion.majorVersion == screenGoldenOSVersion,
-            "Screen goldens are recorded on OS \(screenGoldenOSVersion)"
-        )
-        let sample = SampleSession()
         let attendee = SampleSession.ana.jid
         let workspace = PlanningWorkspace(
             phase: .ready,
@@ -87,8 +82,29 @@ final class PlanningSnapshotTests: XCTestCase {
             members: [RoomMember(jid: attendee, nick: nil, affiliation: .member)],
             affiliation: .member
         )
+        try assertWindowlessOverview(workspace)
+    }
+
+    func testEmptyOverviewAsOrganiser() throws {
+        try assertWindowlessOverview(PlanningWorkspace(phase: .ready, affiliation: .owner))
+    }
+
+    func testOfflineEditor() {
+        assertHuddleSnapshot(
+            of: pinned(PlanningSuspendedEditor(state: .offline, onRetry: {}, onCancel: {}))
+        )
+    }
+
+    private func assertWindowlessOverview(
+        _ workspace: PlanningWorkspace, testName: String = #function
+    ) throws {
+        try XCTSkipUnless(
+            ProcessInfo.processInfo.operatingSystemVersion.majorVersion == screenGoldenOSVersion,
+            "Screen goldens are recorded on OS \(screenGoldenOSVersion)"
+        )
+        let sample = SampleSession()
         let overview = PlanningOverview(room: room, workspace: workspace) {}
-        .scrollIndicators(.hidden)
+            .scrollIndicators(.hidden)
         let size = CGSize(width: 560, height: 600)
         for theme in SnapshotTheme.allCases {
             let root = pinned(sample.host(overview))
@@ -99,7 +115,7 @@ final class PlanningSnapshotTests: XCTestCase {
             host.frame = CGRect(origin: .zero, size: size)
             assertSnapshot(
                 of: try captureView(host), as: .image(precision: 0.9995, perceptualPrecision: 0.98),
-                named: "\(theme.rawValue)-macOS"
+                named: "\(theme.rawValue)-macOS", testName: testName
             )
         }
     }

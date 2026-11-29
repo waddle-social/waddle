@@ -590,6 +590,7 @@ public final class SessionCoordinator {
             route(message)
         case let .presence(wirePresence):
             names.record(wirePresence.displayName, for: wirePresence.occupant?.realJID?.bare)
+            updatePlanningAccess(from: wirePresence)
             let update = presence.apply(wirePresence)
             if case let .joined(room) = update, directory.hasLeft(room) {
                 // A join sent before the room was found left on another
@@ -597,9 +598,6 @@ public final class SessionCoordinator {
                 Task { await self.departIfLeft(room) }
             }
             if case let .destroyed(room) = update { forgetDestroyedRoom(room) }
-            if case let .left(room) = update, wirePresence.occupant?.revokesSelfAccess == true {
-                planning.invalidate(room)
-            }
             if handlesCalls, !isStopped {
                 switch update {
                 case .left(let room), .destroyed(let room), .joinFailed(let room, _):

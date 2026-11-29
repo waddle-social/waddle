@@ -28,7 +28,7 @@ struct PlanningOverview: View {
                     PlanningActionNotice(message: actions.errorMessage)
                     if let event = workspace.event {
                         PlanningDetails(room: room, event: event, canOrganise: workspace.canOrganise, actions: actions) {
-                            editing.draft = PlanningOverviewDraft(event)
+                            beginEditing(adding: false)
                         }
                     } else {
                         EmptyStateView(
@@ -36,6 +36,10 @@ struct PlanningOverview: View {
                             message: "The organiser hasn't added an overview.",
                             symbol: "calendar"
                         )
+                        if workspace.canAddOverview {
+                            Button("Add event details") { beginEditing(adding: true) }
+                                .buttonStyle(.huddle(size: .small))
+                        }
                     }
                     PlanningAttendanceSection(room: room, attendance: workspace.attendance, actions: actions)
                     PlanningPeople(workspace: workspace)
@@ -62,8 +66,16 @@ struct PlanningOverview: View {
                 PlanningDetailsEditor(room: room, draft: draft)
                     .carryingCallDock()
             } else {
-                suspendedEditor
+                PlanningSuspendedEditor(
+                    state: PlanningOverviewEditing.suspension(
+                        connection: session.connection, workspace: workspace, loadFailed: openError != nil
+                    ),
+                    onRetry: onRetry, onCancel: { editing.draft = nil }
+                )
             }
+        }
+        .onChange(of: session.planning.accessGeneration(in: room)) { _, generation in
+            editing.discardExpiredDraft(generation: generation)
         }
         .onChange(of: workspace) { _, workspace in
             editing.updateAccess(workspace)
@@ -79,21 +91,10 @@ struct PlanningOverview: View {
         )
     }
 
-    private var suspendedEditor: some View {
-        VStack(spacing: Theme.Spacing.m) {
-            if openError != nil || workspace?.phase == .failed || workspace?.canAccess == true {
-                Text("Couldn’t confirm organiser access.")
-                    .huddleText(Theme.Typography.body)
-                Button("Retry", action: onRetry)
-                    .buttonStyle(.huddle())
-            } else {
-                ProgressView("Checking organiser access…")
-            }
-            Button("Cancel") { editing.draft = nil }
-                .buttonStyle(.huddle())
+    private func beginEditing(adding: Bool) {
+        actions.run("Couldn't open the event editor. Try again.") {
+            editing.draft = try await session.beginPlanningOverviewDraft(in: room, adding: adding)
         }
-        .padding(Theme.Spacing.xl)
-        .background(Theme.Colors.bg)
     }
 
     private func header(_ workspace: PlanningWorkspace) -> some View {

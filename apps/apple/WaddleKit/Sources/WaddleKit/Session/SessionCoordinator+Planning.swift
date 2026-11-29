@@ -5,10 +5,12 @@ extension SessionCoordinator {
         try requirePlanningConnection()
         guard room.localpart != nil else { throw PortError.invalidRequest }
         let epoch = connectionEpoch
+        let generation = planning.trackAccess(in: room)
         await planning.waitForWrite(in: room)
         try Task.checkCancellation()
         guard epoch == connectionEpoch else { throw PortError.notConnected }
         try requirePlanningConnection()
+        guard generation == planning.accessGeneration(in: room) else { throw CancellationError() }
 
         let ticket = try planning.begin(room)
         planning.load(PlanningWorkspace(phase: .loading), in: room)
@@ -54,13 +56,22 @@ extension SessionCoordinator {
             let members = roster?.members.filter { $0.affiliation.allowsPlanningAccess }
             let affiliation = members?.first { $0.jid == account.jid }?.affiliation
                 ?? (roster?.hasOrganiserTiers == true ? .member : nil)
-            let workspace = PlanningWorkspace(
+            var workspace = PlanningWorkspace(
                 phase: .ready, items: items,
                 members: members?.sorted { $0.jid < $1.jid } ?? [],
                 affiliation: affiliation
             )
+            workspace.accessGeneration = planning.confirmAccess(affiliation, in: room)
             planning.load(workspace, in: room)
             return workspace
+        } catch PortError.rejected {
+            // A window can close while its request is in flight. A denial
+            // still applies to the other windows sharing this workspace.
+            try requirePlanningConnection()
+            guard planning.isCurrent(ticket, in: room) else { throw CancellationError() }
+            planning.revokeAccess(in: room)
+            try Task.checkCancellation()
+            throw PortError.rejected
         } catch {
             try failPlanningRead(error, in: room, ticket: ticket)
         }
@@ -80,5 +91,22 @@ extension SessionCoordinator {
 
     func requirePlanningConnection() throws {
         guard !isStopped, connection == .online, !isConnectResetting else { throw PortError.notConnected }
+    }
+
+    func updatePlanningAccess(from wirePresence: WirePresence) {
+        guard wirePresence.from.resource != nil, let occupant = wirePresence.occupant, occupant.isSelf else { return }
+        let room = wirePresence.from.bare
+        switch wirePresence.kind {
+        case .available:
+            guard let affiliation = occupant.affiliation, let nick = presence.selfNicks[room],
+                  let prior = presence.occupant(named: nick, in: room)?.affiliation else { return }
+            let lostReadAccess = prior.allowsPlanningAccess && !affiliation.allowsPlanningAccess
+            let lostOrganiserAccess = prior.isPlanningOrganiser && !affiliation.isPlanningOrganiser
+            if lostReadAccess || lostOrganiserAccess { planning.revokeAccess(in: room) }
+        case .unavailable:
+            if occupant.revokesSelfAccess { planning.revokeAccess(in: room) }
+        case .error, .other:
+            break
+        }
     }
 }

@@ -33,7 +33,7 @@ struct PlanningDetailsEditor: View {
                 .disabled(actions.isBusy)
             }
             .background(Theme.Colors.bg)
-            .navigationTitle("Edit event details")
+            .navigationTitle(draft.isNew ? "Add event details" : "Edit event details")
             #if os(iOS)
             .navigationBarTitleDisplayMode(.inline)
             #endif
@@ -119,5 +119,33 @@ struct PlanningDetailsEditor: View {
             try await session.savePlanningOverview(draft, in: room)
             dismiss()
         }
+    }
+}
+
+struct PlanningSuspendedEditor: View {
+    let state: PlanningOverviewEditing.Suspension
+    let onRetry: () -> Void
+    let onCancel: () -> Void
+
+    var body: some View {
+        VStack(spacing: Theme.Spacing.m) {
+            switch state {
+            case .offline:
+                Text("You're offline. Reconnect to continue editing.")
+                    .huddleText(Theme.Typography.body)
+                    .multilineTextAlignment(.center)
+            case .unconfirmed:
+                Text("Couldn’t confirm organiser access.")
+                    .huddleText(Theme.Typography.body)
+                Button("Retry", action: onRetry)
+                    .buttonStyle(.huddle())
+            case .checking:
+                ProgressView("Checking organiser access…")
+            }
+            Button("Cancel", action: onCancel)
+                .buttonStyle(.huddle())
+        }
+        .padding(Theme.Spacing.xl)
+        .background(Theme.Colors.bg)
     }
 }

@@ -63,7 +63,7 @@ struct PlanningAccessTests {
             occupant: .init(affiliation: .member, role: .participant, realJID: nil, statusCodes: [110])
         )))
         try await session.openPlanning(room)
-        #expect(throws: Never.self) { try session.planningMapURL(in: room) }
+        await #expect(throws: Never.self) { try await session.planningMapURL(in: room) }
         port.planning.fetches.isHolding = true
         let refresh = Task { try await session.refreshPlanning(room) }
         await eventually { port.planning.fetches.count == 1 }
@@ -76,7 +76,7 @@ struct PlanningAccessTests {
         )))
 
         #expect(session.planning.workspaces[room] == PlanningWorkspace(phase: .failed))
-        #expect(throws: PortError.rejected) { try session.planningMapURL(in: room) }
+        await #expect(throws: PortError.rejected) { try await session.planningMapURL(in: room) }
         port.planning.fetches.release()
         await #expect(throws: CancellationError.self) { try await refresh.value }
         #expect(session.planning.workspaces[room] == PlanningWorkspace(phase: .failed))
@@ -98,6 +98,122 @@ struct PlanningAccessTests {
             occupant: .init(affiliation: .member, role: RoomRole.none, realJID: nil, statusCodes: [110])
         )))
         #expect(session.planning.workspaces[room]?.canAccess == true)
+    }
+
+    @Test func availableSelfDemotionClearsTheOverviewAndFencesAnOutstandingRead() async throws {
+        let (session, port) = online()
+        port.planning.items[room] = [PlanningItem(id: "event", kind: .event, title: "Private plans")]
+        let occupant = JID(parsing: "\(room)/me")!
+        session.handle(.presence(WirePresence(
+            from: occupant, kind: .available,
+            occupant: .init(affiliation: .member, role: .participant, realJID: nil, statusCodes: [110])
+        )))
+        try await session.openPlanning(room)
+        port.planning.fetches.isHolding = true
+        let refresh = Task { try await session.refreshPlanning(room) }
+        await eventually { port.planning.fetches.count == 1 }
+
+        session.handle(.presence(WirePresence(
+            from: occupant, kind: .available,
+            occupant: .init(affiliation: RoomAffiliation.none, role: .participant, realJID: nil, statusCodes: [110])
+        )))
+
+        #expect(session.presence.joinedRooms.contains(room))
+        #expect(session.planning.workspaces[room]?.event == nil)
+        port.planning.fetches.release()
+        await #expect(throws: CancellationError.self) { try await refresh.value }
+        #expect(session.planning.workspaces[room]?.event == nil)
+    }
+
+    @Test func unchangedNonmemberPresenceDoesNotInvalidateAProtectedRead() async throws {
+        let (session, port) = online()
+        port.roomMembers[room] = [RoomMember(jid: me.jid, nick: nil, affiliation: .owner)]
+        let presence = WirePresence(
+            from: JID(parsing: "\(room)/me")!, kind: .available,
+            occupant: .init(affiliation: RoomAffiliation.none, role: .participant, realJID: nil, statusCodes: [110])
+        )
+        session.handle(.presence(presence))
+        try await session.openPlanning(room)
+
+        session.handle(.presence(presence))
+
+        #expect(session.planning.workspaces[room]?.canOrganise == true)
+    }
+
+    @Test func mapChecksReadAccessEvenWithoutRoomPresence() async throws {
+        let (session, port) = online()
+        port.planning.items[room] = [
+            PlanningItem(id: "event", kind: .event, title: "Private plans", location: "Private venue")
+        ]
+        try await session.openPlanning(room)
+        port.planning.fetchResult = .failure(.rejected)
+
+        await #expect(throws: PortError.rejected) { try await session.planningMapURL(in: room) }
+        #expect(session.planning.workspaces[room]?.event == nil)
+        #expect(port.joined.isEmpty)
+    }
+
+    @Test func mapUsesTheVenueFromTheProtectedRead() async throws {
+        let (session, port) = online()
+        port.planning.items[room] = [
+            PlanningItem(id: "event", kind: .event, title: "Private plans", location: "Previous venue")
+        ]
+        try await session.openPlanning(room)
+        port.planning.items[room]?[0].location = "New + different venue"
+
+        let url = try await session.planningMapURL(in: room)
+
+        #expect(url.absoluteString == "https://www.openstreetmap.org/search?query=New%20%2B%20different%20venue")
+    }
+
+    @Test func aCancelledMapsReadStillClearsTheOverviewOnConfirmedDenial() async throws {
+        let (session, port) = online()
+        port.planning.items[room] = [
+            PlanningItem(id: "event", kind: .event, title: "Private plans", location: "Private venue")
+        ]
+        try await session.openPlanning(room)
+        port.planning.fetches.isHolding = true
+        let map = Task { try await session.planningMapURL(in: room) }
+        await eventually { port.planning.fetches.count == 1 }
+
+        map.cancel()
+        port.planning.fetchResult = .failure(.rejected)
+        port.planning.fetches.release()
+
+        await #expect(throws: CancellationError.self) { try await map.value }
+        #expect(session.planning.workspaces[room]?.phase == .failed)
+    }
+
+    @Test func destructionDiscardsAnOpenDraftEvenIfTheRoomIsRecreatedAtTheSameAddress() async throws {
+        let (session, port) = online()
+        port.roomMembers[room] = [RoomMember(jid: me.jid, nick: nil, affiliation: .owner)]
+        let event = PlanningItem(id: "event", kind: .event, title: "Old plans")
+        port.planning.items[room] = [event]
+        let occupant = JID(parsing: "\(room)/me")!
+        session.handle(.presence(WirePresence(
+            from: occupant, kind: .available,
+            occupant: .init(affiliation: .owner, role: .moderator, realJID: nil, statusCodes: [110])
+        )))
+        try await session.openPlanning(room)
+        var editor = PlanningOverviewEditing()
+        var draft = try await session.beginPlanningOverviewDraft(in: room)
+        draft.event.description = "Old private details"
+        editor.draft = draft
+
+        session.handle(.presence(WirePresence(
+            from: occupant, kind: .unavailable,
+            occupant: .init(affiliation: RoomAffiliation.none, role: RoomRole.none, realJID: nil,
+                            statusCodes: [], roomDestroyed: true)
+        )))
+        editor.discardExpiredDraft(generation: session.planning.accessGeneration(in: room))
+        #expect(editor.draft == nil)
+        port.planning.items[room] = [PlanningItem(id: "event", kind: .event, title: "New plans")]
+        try await session.openPlanning(room)
+
+        editor.updateAccess(session.planning.workspaces[room])
+        #expect(editor.draft == nil)
+        await #expect(throws: PortError.rejected) { try await session.savePlanningOverview(draft, in: room) }
+        #expect(port.planning.published.isEmpty)
     }
 
     @Test func exportRechecksAccessBeforeReturningPrivateDetails() async throws {
@@ -237,19 +353,22 @@ struct PlanningAccessTests {
         #expect(session.planning.workspaces[room] == PlanningWorkspace(phase: .failed))
     }
 
-    @Test func anOpenEditorResumesItsDraftOnlyAfterOrganiserAccessIsConfirmed() {
+    @Test func anOpenEditorResumesItsDraftOnlyAfterOrganiserAccessIsConfirmed() async throws {
+        let (session, port) = online()
         let event = PlanningItem(id: "event", kind: .event, title: "Private plans")
-        let organised = PlanningWorkspace(phase: .ready, items: [event], affiliation: .owner)
+        port.roomMembers[room] = [RoomMember(jid: me.jid, nick: nil, affiliation: .owner)]
+        port.planning.items[room] = [event]
+        try await session.openPlanning(room)
         var editor = PlanningOverviewEditing()
-        editor.draft = PlanningOverviewDraft(event)
+        editor.draft = try await session.beginPlanningOverviewDraft(in: room)
+        let organised = session.planning.workspaces[room]
         editor.draft?.event.description = "Unsaved description"
 
         // The scene hides the workspace, then awaits a protected read.
+        var unknownAffiliation = PlanningWorkspace(phase: .ready, items: [event])
+        unknownAffiliation.accessGeneration = organised?.accessGeneration
         let pending: [PlanningWorkspace?] = [
-            nil,
-            PlanningWorkspace(phase: .loading),
-            PlanningWorkspace(phase: .failed),
-            PlanningWorkspace(phase: .ready, items: [event]),
+            nil, PlanningWorkspace(phase: .loading), PlanningWorkspace(phase: .failed), unknownAffiliation,
         ]
         for workspace in pending {
             editor.updateAccess(workspace)
@@ -259,7 +378,9 @@ struct PlanningAccessTests {
         editor.updateAccess(organised)
         #expect(editor.visibleDraft(in: organised)?.event.description == "Unsaved description")
 
-        let demoted = PlanningWorkspace(phase: .ready, items: [event], affiliation: .member)
+        port.roomMembers[room] = [RoomMember(jid: me.jid, nick: nil, affiliation: .member)]
+        try await session.refreshPlanning(room)
+        let demoted = session.planning.workspaces[room]
         editor.updateAccess(demoted)
         #expect(editor.visibleDraft(in: demoted) == nil)
         #expect(editor.draft == nil)
@@ -280,6 +401,56 @@ struct PlanningAccessTests {
         await #expect(throws: PortError.notConnected) { try await refresh.value }
         #expect(session.planning.workspaces.isEmpty)
         await session.stop()
+    }
+
+    @Test func aDisconnectedEditorShowsOfflineAndResumesAfterAProtectedRead() async throws {
+        let (session, port) = online()
+        port.roomMembers[room] = [RoomMember(jid: me.jid, nick: nil, affiliation: .owner)]
+        port.planning.items[room] = [PlanningItem(id: "event", kind: .event, title: "Private plans")]
+        try await session.openPlanning(room)
+        var editor = PlanningOverviewEditing()
+        editor.draft = try await session.beginPlanningOverviewDraft(in: room)
+        editor.draft?.event.description = "Unsaved description"
+
+        session.handle(.disconnected)
+        editor.discardExpiredDraft(generation: session.planning.accessGeneration(in: room))
+        let offline = session.planning.workspaces[room]
+        #expect(PlanningOverviewEditing.suspension(connection: session.connection, workspace: offline, loadFailed: false)
+                == .offline)
+        #expect(editor.visibleDraft(in: offline) == nil)
+
+        session.status.connection = .online
+        port.planning.fetchResult = .failure(.timeout)
+        await #expect(throws: PortError.timeout) { try await session.openPlanning(room) }
+        editor.updateAccess(session.planning.workspaces[room])
+        #expect(editor.visibleDraft(in: session.planning.workspaces[room]) == nil)
+
+        port.planning.fetchResult = .success(())
+        try await session.openPlanning(room)
+        #expect(editor.visibleDraft(in: session.planning.workspaces[room])?.event.description == "Unsaved description")
+        await session.stop()
+    }
+
+    @Test func aConfirmedDemotionExpiresDraftsEvenWhileTheirWindowsAreSuspended() async throws {
+        let (session, port) = online()
+        let owner = RoomMember(jid: me.jid, nick: nil, affiliation: .owner)
+        port.roomMembers[room] = [owner]
+        port.planning.items[room] = [PlanningItem(id: "event", kind: .event, title: "Private plans")]
+        try await session.openPlanning(room)
+        var draft = try await session.beginPlanningOverviewDraft(in: room)
+        draft.event.location = "An organiser's venue"
+
+        port.roomMembers[room] = [RoomMember(jid: me.jid, nick: nil, affiliation: .member)]
+        try await session.refreshPlanning(room)
+        #expect(session.planning.workspaces[room]?.canOrganise == false)
+        port.roomMembers[room] = [owner]
+        try await session.openPlanning(room)
+
+        var editor = PlanningOverviewEditing()
+        editor.draft = draft
+        #expect(editor.visibleDraft(in: session.planning.workspaces[room]) == nil)
+        await #expect(throws: PortError.rejected) { try await session.savePlanningOverview(draft, in: room) }
+        #expect(port.planning.published.isEmpty)
     }
 
     @Test func aTransientReadFailureCanBeRetriedWithoutChangingRoomState() async throws {

@@ -2,31 +2,47 @@ import Foundation
 
 extension SessionCoordinator {
     public func savePlanningStatus(_ status: PlanningStatus, in room: BareJID) async throws {
-        try await updatePlanningOverview(in: room) { $0.status = status }
+        try await withFreshPlanningWorkspace(in: room) { fresh, ticket in
+            guard fresh.canOrganise, var event = fresh.event else { throw PortError.rejected }
+            event.status = status
+            try await saveOverviewItem(event, replacing: fresh.event, in: room, ticket: ticket)
+        }
+    }
+
+    public func beginPlanningOverviewDraft(in room: BareJID, adding: Bool = false) async throws -> PlanningOverviewDraft {
+        try await withFreshPlanningWorkspace(in: room) { fresh, _ in
+            guard fresh.canOrganise, let generation = fresh.accessGeneration else { throw PortError.rejected }
+            let event: PlanningItem
+            if adding {
+                guard fresh.canAddOverview else { throw PortError.rejected }
+                event = PlanningItem(id: "event", kind: .event, title: "Event planning", status: .proposed)
+            } else {
+                guard let current = fresh.event else { throw PortError.rejected }
+                event = current
+            }
+            return PlanningOverviewDraft(event, accessGeneration: generation, isNew: adding)
+        }
     }
 
     public func savePlanningOverview(_ draft: PlanningOverviewDraft, in room: BareJID) async throws {
-        try await updatePlanningOverview(in: room) { try draft.apply(to: &$0) }
+        try await withFreshPlanningWorkspace(in: room) { fresh, ticket in
+            guard draft.canResume(in: fresh) else { throw PortError.rejected }
+            let event = try draft.applying(to: fresh.event)
+            try await saveOverviewItem(event, replacing: fresh.event, in: room, ticket: ticket)
+        }
     }
 
-    private func updatePlanningOverview(
-        in room: BareJID, change: (inout PlanningItem) throws -> Void
+    private func saveOverviewItem(
+        _ event: PlanningItem, replacing previous: PlanningItem?, in room: BareJID, ticket: UUID
     ) async throws {
-        try await withPlanningWorkspace(in: room) { workspace, ticket in
-            guard workspace.canOrganise else { throw PortError.rejected }
-            let fresh = try await readPlanning(in: room, ticket: ticket)
-            guard fresh.canOrganise, var event = fresh.event else { throw PortError.rejected }
-            try change(&event)
-            guard event != fresh.event else { return }
-            try event.validateOverview()
-            try await publishOverviewItem(event, in: room, ticket: ticket)
-        }
+        guard event != previous else { return }
+        try event.validateOverview()
+        try await publishOverviewItem(event, in: room, ticket: ticket)
     }
 
     public func replyToPlanning(_ attendance: PlanningAttendance, in room: BareJID) async throws {
         guard attendance != .invited else { throw PortError.invalidRequest }
-        try await withPlanningWorkspace(in: room) { _, ticket in
-            _ = try await readPlanning(in: room, ticket: ticket)
+        try await withFreshPlanningWorkspace(in: room) { _, ticket in
             let jid = account.jid.description
             let item = PlanningItem(id: "attendance:\(jid)", kind: .attendance, title: jid, attendance: attendance)
             try await publishOverviewItem(item, in: room, ticket: ticket)
@@ -46,38 +62,35 @@ extension SessionCoordinator {
     }
 
     public func exportPlanningCalendar(_ room: BareJID) async throws -> String {
-        try await withPlanningWorkspace(in: room) { _, ticket in
-            let fresh = try await readPlanning(in: room, ticket: ticket)
+        try await withFreshPlanningWorkspace(in: room) { fresh, _ in
             return try PlanningCalendar.text(items: fresh.items, room: room)
         }
     }
 
-    public func planningMapURL(in room: BareJID) throws -> URL {
-        let workspace = try currentPlanningWorkspace(in: room)
-        guard let location = workspace.event?.location, !location.isEmpty else { throw PortError.invalidRequest }
-        var url = URLComponents()
-        url.scheme = "https"
-        url.host = "www.openstreetmap.org"
-        url.path = "/search"
-        url.queryItems = [URLQueryItem(name: "query", value: location)]
-        url.percentEncodedQuery = url.percentEncodedQuery?.replacingOccurrences(of: "+", with: "%2B")
-        guard let address = url.url else { throw PortError.invalidRequest }
-        return address
+    public func planningMapURL(in room: BareJID) async throws -> URL {
+        try await withFreshPlanningWorkspace(in: room) { fresh, _ in
+            guard let location = fresh.event?.location, !location.isEmpty else { throw PortError.invalidRequest }
+            var url = URLComponents()
+            url.scheme = "https"
+            url.host = "www.openstreetmap.org"
+            url.path = "/search"
+            url.queryItems = [URLQueryItem(name: "query", value: location)]
+            url.percentEncodedQuery = url.percentEncodedQuery?.replacingOccurrences(of: "+", with: "%2B")
+            guard let address = url.url else { throw PortError.invalidRequest }
+            return address
+        }
     }
 
-    private func currentPlanningWorkspace(in room: BareJID) throws -> PlanningWorkspace {
-        try requirePlanningConnection()
-        guard let workspace = planning.workspaces[room], workspace.canAccess else { throw PortError.rejected }
-        return workspace
-    }
-
-    private func withPlanningWorkspace<Value>(
+    private func withFreshPlanningWorkspace<Value>(
         in room: BareJID,
         _ operation: (PlanningWorkspace, UUID) async throws -> Value
     ) async throws -> Value {
-        let workspace = try currentPlanningWorkspace(in: room)
+        try requirePlanningConnection()
+        guard planning.workspaces[room]?.canAccess == true else { throw PortError.rejected }
         let ticket = try planning.begin(room, writing: true)
         defer { planning.end(ticket, in: room) }
-        return try await operation(workspace, ticket)
+        let fresh = try await readPlanning(in: room, ticket: ticket)
+        try requirePlanningOperation(ticket, in: room)
+        return try await operation(fresh, ticket)
     }
 }

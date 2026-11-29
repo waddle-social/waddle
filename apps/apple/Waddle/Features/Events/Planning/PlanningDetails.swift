@@ -48,7 +48,7 @@ struct PlanningDetails: View {
                 if let location = event.location, !location.isEmpty {
                     Button {
                         actions.run("Couldn't open the map.") {
-                            openURL(try session.planningMapURL(in: room))
+                            openURL(try await session.planningMapURL(in: room))
                         }
                     } label: {
                         Label(location, systemImage: "arrow.up.right.square")

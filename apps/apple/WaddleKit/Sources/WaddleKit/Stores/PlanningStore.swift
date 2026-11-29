@@ -6,6 +6,9 @@ import Observation
 @Observable
 public final class PlanningStore {
     public private(set) var workspaces: [BareJID: PlanningWorkspace] = [:]
+    // Drafts can survive reconnecting, but cannot survive a confirmed loss
+    // of access to the room that supplied their contents.
+    private var access: [BareJID: Access] = [:]
     @ObservationIgnored private var operations: [BareJID: Operation] = [:]
     @ObservationIgnored private var writeWaiters: [BareJID: [CheckedContinuation<Void, Never>]] = [:]
 
@@ -14,8 +17,13 @@ public final class PlanningStore {
         let writing: Bool
     }
 
+    private struct Access: Equatable {
+        var generation = UUID()
+        var isOrganiser = false
+    }
+
     func begin(_ room: BareJID, writing: Bool = false) throws -> UUID {
-        guard operations[room]?.writing != true else { throw PortError.failed }
+        guard operations[room]?.writing != true else { throw PlanningWorkspace.OperationError.busy }
         // Opening again or making an edit supersedes an earlier read.
         let operation = Operation(writing: writing)
         operations[room] = operation
@@ -37,6 +45,25 @@ public final class PlanningStore {
 
     func isCurrent(_ ticket: UUID, in room: BareJID) -> Bool { operations[room]?.ticket == ticket }
 
+    public func accessGeneration(in room: BareJID) -> UUID? { access[room]?.generation }
+
+    func trackAccess(in room: BareJID) -> UUID {
+        if let generation = accessGeneration(in: room) { return generation }
+        let tracked = Access()
+        access[room] = tracked
+        return tracked.generation
+    }
+
+    func confirmAccess(_ affiliation: RoomAffiliation?, in room: BareJID) -> UUID {
+        var confirmed = access[room] ?? Access()
+        if let affiliation {
+            if confirmed.isOrganiser, !affiliation.isPlanningOrganiser { confirmed.generation = UUID() }
+            confirmed.isOrganiser = affiliation.isPlanningOrganiser
+        }
+        if access[room] != confirmed { access[room] = confirmed }
+        return confirmed.generation
+    }
+
     func end(_ ticket: UUID, in room: BareJID) {
         if isCurrent(ticket, in: room) { finishOperation(in: room) }
     }
@@ -53,6 +80,12 @@ public final class PlanningStore {
     func invalidate(_ room: BareJID) {
         finishOperation(in: room)
         if workspaces[room] != nil { load(PlanningWorkspace(phase: .failed), in: room) }
+    }
+
+    func revokeAccess(in room: BareJID) {
+        guard access[room] != nil else { return }
+        access[room] = Access()
+        invalidate(room)
     }
 
     func reset() {

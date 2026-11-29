@@ -12,7 +12,7 @@ struct PlanningTests {
         let (session, port) = try await opened(as: affiliation)
         #expect(session.planning.workspaces[room]?.canOrganise == true)
 
-        var draft = PlanningOverviewDraft(try #require(session.planning.workspaces[room]?.event))
+        var draft = try await session.beginPlanningOverviewDraft(in: room)
         draft.event.location = "New venue"
         try await session.savePlanningOverview(draft, in: room)
         try await session.savePlanningStatus(.confirmed, in: room)
@@ -35,11 +35,68 @@ struct PlanningTests {
         #expect(saved.location == "Venue changed on another device")
     }
 
+    @Test func anOrganiserCanSaveTheFirstOverview() async throws {
+        let (session, port) = try await opened(as: .owner)
+        port.planning.items[room] = []
+        try await session.refreshPlanning(room)
+
+        var draft = try await session.beginPlanningOverviewDraft(in: room, adding: true)
+        draft.event.location = "A new venue"
+        try await session.savePlanningOverview(draft, in: room)
+
+        #expect(port.planning.published.last?.item.id == "event")
+        #expect(session.planning.workspaces[room]?.event?.location == "A new venue")
+    }
+
+    @Test(arguments: [PlanningKind.event, .itinerary])
+    func creatingAnOverviewDoesNotReplaceAnOccupiedEventID(kind: PlanningKind) async throws {
+        let (session, port) = try await opened(as: .owner)
+        port.planning.items[room] = []
+        try await session.refreshPlanning(room)
+        var draft = try await session.beginPlanningOverviewDraft(in: room, adding: true)
+        draft.event.title = "My event"
+        port.planning.items[room] = [PlanningItem(id: "event", kind: kind, title: "Other organiser's item")]
+
+        await #expect(throws: PortError.rejected) { try await session.savePlanningOverview(draft, in: room) }
+        #expect(port.planning.published.isEmpty)
+        #expect(session.planning.workspaces[room]?.canAddOverview == false)
+    }
+
+    @Test func aMemberCannotStartAnOverview() async throws {
+        let (session, port) = try await opened(as: .member)
+        port.planning.items[room] = []
+        try await session.refreshPlanning(room)
+
+        #expect(session.planning.workspaces[room]?.canAddOverview == false)
+        await #expect(throws: PortError.rejected) { try await session.beginPlanningOverviewDraft(in: room, adding: true) }
+        #expect(port.planning.published.isEmpty)
+    }
+
+    @Test func exportWhileAnotherWindowSavesOffersARetry() async throws {
+        let (session, port) = try await opened(as: .owner)
+        port.planning.items[room]?[0].startsAt = Date(timeIntervalSince1970: 3_600)
+        port.planning.publishes.isHolding = true
+        let save = Task { try await session.savePlanningStatus(.confirmed, in: room) }
+        await eventually { port.planning.publishes.count == 1 }
+
+        do {
+            _ = try await session.exportPlanningCalendar(room)
+            Issue.record("Export unexpectedly ran during a save")
+        } catch {
+            let message = ActionErrorCopy.message(
+                for: error, fallback: "Add a date to the event or an itinerary entry before exporting."
+            )
+            #expect(message == "Another action is in progress. Try again.")
+        }
+        port.planning.publishes.release()
+        try await save.value
+    }
+
     @Test func editingTheTitlePreservesAnotherOrganisersVenueChange() async throws {
         let (session, port) = try await opened(as: .owner)
         port.planning.items[room]?[0].location = "Hall A"
         try await session.refreshPlanning(room)
-        var draft = PlanningOverviewDraft(try #require(session.planning.workspaces[room]?.event))
+        var draft = try await session.beginPlanningOverviewDraft(in: room)
         draft.event.title = "Summer plans"
         port.planning.items[room]?[0].location = "Hall B"
 
@@ -52,7 +109,7 @@ struct PlanningTests {
 
     @Test func editingTheSameFieldUsesTheOrganisersDraft() async throws {
         let (session, port) = try await opened(as: .owner)
-        var draft = PlanningOverviewDraft(try #require(session.planning.workspaces[room]?.event))
+        var draft = try await session.beginPlanningOverviewDraft(in: room)
         draft.event.title = "Local title"
         port.planning.items[room]?[0].title = "Remote title"
 
@@ -66,7 +123,7 @@ struct PlanningTests {
         let start = Date(timeIntervalSince1970: 36_000)
         port.planning.items[room]?[0].startsAt = start
         try await session.refreshPlanning(room)
-        var draft = PlanningOverviewDraft(try #require(session.planning.workspaces[room]?.event))
+        var draft = try await session.beginPlanningOverviewDraft(in: room)
         draft.event.title = "Summer plans"
         #expect(draft.datePickerTimeZone == .gmt)
 
@@ -81,7 +138,7 @@ struct PlanningTests {
         let (session, port) = try await opened(as: .owner)
         port.planning.items[room]?[0].startsAt = Date(timeIntervalSince1970: 36_000)
         try await session.refreshPlanning(room)
-        var draft = PlanningOverviewDraft(try #require(session.planning.workspaces[room]?.event))
+        var draft = try await session.beginPlanningOverviewDraft(in: room)
         draft.event.timezone = "America/New_York"
 
         try await session.savePlanningOverview(draft, in: room)
@@ -97,7 +154,7 @@ struct PlanningTests {
         port.planning.items[room]?[0].startsAt = try Date("2027-01-10T10:00:00Z", strategy: .iso8601)
         port.planning.items[room]?[0].endsAt = try Date("2027-01-10T11:00:00Z", strategy: .iso8601)
         try await session.refreshPlanning(room)
-        var draft = PlanningOverviewDraft(try #require(session.planning.workspaces[room]?.event))
+        var draft = try await session.beginPlanningOverviewDraft(in: room)
         draft.event.timezone = "America/New_York"
 
         port.planning.items[room]?[0].startsAt = try Date("2027-01-11T10:00:00Z", strategy: .iso8601)
@@ -117,7 +174,7 @@ struct PlanningTests {
         let (session, port) = try await opened(as: .owner)
         port.planning.items[room]?[0].startsAt = try Date(wallClock, strategy: .iso8601)
         try await session.refreshPlanning(room)
-        var draft = PlanningOverviewDraft(try #require(session.planning.workspaces[room]?.event))
+        var draft = try await session.beginPlanningOverviewDraft(in: room)
         draft.event.timezone = "America/New_York"
 
         await #expect(throws: PortError.invalidRequest) { try await session.savePlanningOverview(draft, in: room) }
@@ -129,6 +186,20 @@ struct PlanningTests {
 
         await #expect(throws: PortError.rejected) { try await session.savePlanningStatus(.confirmed, in: room) }
         #expect(port.planning.published.isEmpty)
+    }
+
+    @Test func aFormerMembersAttendanceDoesNotMakeThemAMember() async throws {
+        let (session, port) = try await opened(as: .owner)
+        let formerMember = BareJID(parsing: "former@waddle.test")!
+        port.planning.items[room]?.append(PlanningItem(
+            id: "attendance:\(formerMember)", kind: .attendance, author: formerMember,
+            title: "Former member", attendance: .going
+        ))
+        try await session.refreshPlanning(room)
+
+        let workspace = try #require(session.planning.workspaces[room])
+        #expect(workspace.members.map(\.jid) == [me.jid])
+        #expect(workspace.peopleSectionTitle == "People")
     }
 
     @Test func losingOrganiserRightsPreventsAnEditWhileTheOverviewIsOpen() async throws {
@@ -201,6 +272,8 @@ struct PlanningTests {
         await #expect(throws: PlanningCalendar.ExportError.noScheduledItems) {
             try await session.exportPlanningCalendar(room)
         }
+        #expect(ActionErrorCopy.message(for: PlanningCalendar.ExportError.noScheduledItems, fallback: "Retry")
+                == "Add a date to the event or an itinerary entry before exporting.")
         port.planning.items[room]?.append(
             PlanningItem(id: "walk", kind: .itinerary, title: "Night walk", startsAt: Date(timeIntervalSince1970: 3_600))
         )
