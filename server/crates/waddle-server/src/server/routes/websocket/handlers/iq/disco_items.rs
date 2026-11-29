@@ -1607,7 +1607,7 @@ impl RoomListings {
         let mut services = self
             .services
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+            .unwrap_or_else(waddle_xmpp_core::sync::abort_on_poison);
         Arc::clone(
             services
                 .entry(muc_domain.to_owned())
