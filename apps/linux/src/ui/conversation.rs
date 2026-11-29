@@ -6,9 +6,8 @@
 //! actions (react, reply, edit, delete) are in `ui/actions.rs`.
 
 use adw::prelude::{
-    ActionExt, ActionMapExt, ActionRowExt, AdjustmentExt, ApplicationExt, BoxExt, ButtonExt, Cast,
-    CastNone, GestureExt, GtkWindowExt, ListBoxRowExt, ListItemExt, ListModelExt,
-    NavigationPageExt, ObjectExt, TextureExt, WidgetExt,
+    ActionRowExt, AdjustmentExt, BoxExt, ButtonExt, Cast, CastNone, GestureExt, GtkWindowExt,
+    ListBoxRowExt, ListItemExt, ListModelExt, NavigationPageExt, ObjectExt, TextureExt, WidgetExt,
 };
 use adw::subclass::prelude::ObjectSubclassIsExt;
 use gtk::gio::prelude::FileExtManual;
@@ -22,8 +21,7 @@ use std::time::Instant;
 use super::images::{self, ImageState};
 use super::{avatar, WaddleWindow};
 use crate::attachments;
-use crate::auth::store::StoredAccount;
-use crate::session::{self, Arrival, Conversation, Flavor, Kind, Session, SessionEvent};
+use crate::session::{self, Arrival, Conversation, Flavor, Kind, SessionEvent};
 use crate::settings::MessageOrder;
 
 /// One row in the list: the core's item plus where it sits.
@@ -175,48 +173,17 @@ impl WaddleWindow {
         self.setup_link();
     }
 
-    pub(super) fn start_session(&self, account: &StoredAccount) {
-        let imp = self.imp();
-        imp.generation.set(imp.generation.get().wrapping_add(1));
-        let generation = imp.generation.get();
-        imp.account_status.set_title("Connecting…");
-        imp.content_stack.set_visible_child_name("empty");
-
-        let transfers = match attachments::Transfers::try_new(account.server.as_url()) {
-            Ok(transfers) => transfers,
-            Err(error) => {
-                tracing::warn!(%error, "could not set up HTTP for file sharing");
-                return self.toast("Could not start the session.");
-            }
-        };
-        imp.connected.set(false);
-        self.clear_membership();
-        self.clear_directory_search();
-        let (session, events) = Session::start(account, transfers);
-        self.begin_calls(&session, generation);
-        imp.session.replace(Some(session));
-        self.link_begin(generation);
-
-        let window = self.clone();
-        glib::spawn_future_local(async move {
-            while let Ok(event) = events.recv().await {
-                if window.imp().generation.get() != generation {
-                    break;
-                }
-                window.handle(event, generation).await;
-            }
-        });
-    }
-
-    pub(super) async fn stop_session(&self) {
+    /// The selected account's view starts over: switching to another
+    /// account, or signing out. The account's own session, controller and
+    /// stored state are the runtime's (`ui/accounts.rs`) and are not
+    /// touched here.
+    pub(super) fn reset_view(&self) {
         let imp = self.imp();
         imp.generation.set(imp.generation.get().wrapping_add(1));
         self.end_calls();
-        if let Some(session) = imp.session.take() {
-            session.disconnect().await;
-        }
+        imp.session.take();
         imp.connected.set(false);
-        self.link_stop();
+        self.link_reset_view();
         self.clear_membership();
         self.clear_directory_search();
         imp.conversations.replace(Vec::new());
@@ -227,8 +194,10 @@ impl WaddleWindow {
         imp.notifications.borrow_mut().clear();
         imp.live_unread_keys.borrow_mut().clear();
         imp.current.replace(None);
+        imp.pending_open.replace(None);
         imp.read_pending.replace(Default::default());
         imp.images.replace(Default::default());
+        imp.extension_commands.take();
         imp.uploading.set(false);
         imp.loading_history.replace(Default::default());
         self.reset_message_tools();
@@ -248,20 +217,25 @@ impl WaddleWindow {
         imp.composer.set_sensitive(false);
     }
 
-    async fn handle(&self, event: SessionEvent, generation: u64) {
+    /// The selected account's connection came up (or it was already up when
+    /// it was selected): load what the view shows.
+    pub(super) fn view_connected(&self, generation: u64) {
+        let imp = self.imp();
+        let connect_epoch = imp.connect_epoch.get().wrapping_add(1);
+        imp.connect_epoch.set(connect_epoch);
+        imp.connected.set(true);
+        self.refresh_banner();
+        imp.live_unread_keys.borrow_mut().clear();
+        self.spawn_on_connected(generation, connect_epoch);
+        self.probe_admin(generation);
+        self.refresh_message_tools();
+        self.discover_extension_commands(generation, connect_epoch);
+    }
+
+    pub(super) async fn handle(&self, event: SessionEvent, generation: u64) {
         let imp = self.imp();
         match event {
-            SessionEvent::Connected => {
-                let connect_epoch = imp.connect_epoch.get().wrapping_add(1);
-                imp.connect_epoch.set(connect_epoch);
-                imp.connected.set(true);
-                self.link_connected();
-                imp.live_unread_keys.borrow_mut().clear();
-                self.spawn_on_connected(generation, connect_epoch);
-                self.probe_admin(generation);
-                self.refresh_message_tools();
-                self.discover_extension_commands(generation, connect_epoch);
-            }
+            SessionEvent::Connected => self.view_connected(generation),
             SessionEvent::Disconnected => {
                 imp.connect_epoch
                     .set(imp.connect_epoch.get().wrapping_add(1));
@@ -271,12 +245,11 @@ impl WaddleWindow {
                 imp.extension_commands.take();
                 self.clear_membership();
                 self.reset_message_tools();
-                self.link_disconnected(generation);
+                self.link_view_disconnected();
             }
-            SessionEvent::AuthenticationFailed => {
-                self.toast("Your session has expired. Sign in again.");
-                self.sign_out_now();
-            }
+            // The account's runtime handles a rejected session
+            // (`ui/accounts.rs`); the view never sees it.
+            SessionEvent::AuthenticationFailed => {}
             SessionEvent::Message(message) => {
                 let Some(me) = imp
                     .session
@@ -554,6 +527,7 @@ impl WaddleWindow {
         }
         self.withdraw_read_notifications();
         self.inbox_changed();
+        self.refresh_rail();
     }
 
     pub(super) fn conversation_at(&self, index: i32) -> Option<Conversation> {
@@ -641,7 +615,7 @@ impl WaddleWindow {
             return;
         }
         if let Some(app) = self.application() {
-            app.withdraw_notification(&notification_id(&jid));
+            self.withdraw_conversation_notification(&app, &jid);
         }
         let had_unread = imp
             .unread
@@ -848,12 +822,6 @@ impl WaddleWindow {
         self.apply(&current_diffs);
     }
 
-    fn sign_out_now(&self) {
-        if let Some(action) = self.lookup_action("sign-out") {
-            action.activate(None);
-        }
-    }
-
     /// Run `edit` on this conversation's timeline, and show its diffs if
     /// the conversation is open. Async results name the conversation they
     /// started in, so a switch meanwhile cannot misdirect them.
@@ -995,12 +963,6 @@ impl WaddleWindow {
             view.scroll_to(index, gtk::ListScrollFlags::NONE, None);
         });
     }
-}
-
-/// The GNotification id for a conversation, so a newer message replaces
-/// the older notification and opening the conversation withdraws it.
-pub fn notification_id(jid: &str) -> String {
-    format!("conversation:{jid}")
 }
 
 pub(super) fn is_fastening(message: &waddle_client_session::IncomingMessage) -> bool {

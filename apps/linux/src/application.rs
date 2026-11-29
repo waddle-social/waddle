@@ -1,5 +1,6 @@
 use adw::prelude::{
     ActionMapExtManual, AdwDialogExt, ApplicationExt, Cast, GtkApplicationExt, GtkWindowExt,
+    StaticVariantType,
 };
 use adw::subclass::prelude::{
     AdwApplicationImpl, ApplicationImpl, ApplicationImplExt, GtkApplicationImpl, ObjectImpl,
@@ -7,7 +8,7 @@ use adw::subclass::prelude::{
 };
 use gtk::{gio, glib};
 
-use crate::ui::WaddleWindow;
+use crate::ui::{read_notification_target, WaddleWindow};
 
 /// Load the Night tokens when `dark`, and nothing when light.
 fn load_night(provider: &gtk::CssProvider, dark: bool) {
@@ -112,31 +113,33 @@ impl WaddleApplication {
         let quit = gio::ActionEntry::builder("quit")
             .activate(|app: &Self, _, _| app.quit())
             .build();
+        // A notification's actions carry (account key, conversation key), so
+        // each acts on the account that received the message, whichever
+        // account is showing.
+        let target_type = <(String, String)>::static_variant_type();
         // A notification's default action: show that conversation.
         let open = gio::ActionEntry::builder("open-conversation")
-            .parameter_type(Some(glib::VariantTy::STRING))
+            .parameter_type(Some(&target_type))
             .activate(|app: &Self, _, target| {
-                let Some(jid) = target.and_then(|target| target.get::<String>()) else {
+                let Some((account, key)) = target.and_then(read_notification_target) else {
                     return;
                 };
-                let window = app.window();
-                window.present();
-                window.open_conversation(&jid);
+                app.window().open_account_conversation(&account, &key);
             })
             .build();
         let reply = gio::ActionEntry::builder("reply-conversation")
-            .parameter_type(Some(glib::VariantTy::STRING))
+            .parameter_type(Some(&target_type))
             .activate(|app: &Self, _, target| {
-                if let Some(key) = target.and_then(|target| target.get::<String>()) {
-                    app.window().reply_in_conversation(&key);
+                if let Some((account, key)) = target.and_then(read_notification_target) {
+                    app.window().reply_in_conversation(&account, &key);
                 }
             })
             .build();
         let mark_read = gio::ActionEntry::builder("mark-conversation-read")
-            .parameter_type(Some(glib::VariantTy::STRING))
+            .parameter_type(Some(&target_type))
             .activate(|app: &Self, _, target| {
-                if let Some(key) = target.and_then(|target| target.get::<String>()) {
-                    app.window().mark_conversation_read(&key);
+                if let Some((account, key)) = target.and_then(read_notification_target) {
+                    app.window().mark_conversation_read(&account, &key);
                 }
             })
             .build();
