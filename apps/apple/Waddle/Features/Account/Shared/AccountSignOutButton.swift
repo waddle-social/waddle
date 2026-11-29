@@ -1,13 +1,13 @@
 import SwiftUI
 
-/// Destructive sign-out with a confirmation step.
+/// Destructive logout with a confirmation step.
 struct AccountSignOutButton: View {
     @Environment(AppState.self) private var app
     @State private var isConfirming = false
     @State private var isSigningOut = false
 
     var body: some View {
-        FormActionButton(title: "Sign out", symbol: "rectangle.portrait.and.arrow.right", isDestructive: true) {
+        FormActionButton(title: "Log out", symbol: "rectangle.portrait.and.arrow.right", isDestructive: true) {
             isConfirming = true
         } trailing: {
             if isSigningOut {
@@ -15,11 +15,11 @@ struct AccountSignOutButton: View {
             }
         }
         .disabled(isSigningOut)
-        .confirmationDialog("Sign out of Waddle?", isPresented: $isConfirming, titleVisibility: .visible) {
-            Button("Sign out", role: .destructive, action: signOut)
+        .confirmationDialog("Log out of Waddle?", isPresented: $isConfirming, titleVisibility: .visible) {
+            Button("Log out", role: .destructive, action: signOut)
             Button("Cancel", role: .cancel) {}
         } message: {
-            Text("You will stop receiving messages on this device until you sign in again.")
+            Text("You will stop receiving messages for this account on this device until you sign in again.")
         }
     }
 

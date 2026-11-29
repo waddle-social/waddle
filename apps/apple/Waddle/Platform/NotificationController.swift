@@ -15,18 +15,23 @@ final class NotificationController: NSObject {
     var onAnswerCall: ((AccountTarget, String) async -> Void)?
     var onDeclineCall: ((AccountTarget, String) async -> Void)?
     var showsPreviews = true
+    var isDoNotDisturb: (AccountTarget?) -> Bool = { _ in false }
 
     /// Whether the app is frontmost. Set by the scene phase.
     var isAppActive = true
     /// Only a live session for the push's account can replace its alert with
     /// the richer local XMPP notification.
-    var hasLiveSession: ((BareJID) -> Bool)?
-    var onAuthorizationResult: ((Bool) -> Void)?
-    var hasLivePushSession: (@MainActor (PushRegistrationStore.Owner) -> Bool)?
+    var hasLiveSession: ((AccountTarget) -> Bool)?
+    var onAuthorizationResult: ((NotificationControl.Permission) -> Void)?
     var onPushAction: (@MainActor (PushRegistrationStore.Owner, AppState.NotificationAction) async -> Void)?
 
     private let center = UNUserNotificationCenter.current()
-    private var hasRequestedAuthorization = false
+    private let preferences: Preferences
+    private var authorizationRequest: Task<NotificationControl.Permission, Never>?
+
+    typealias Target = (
+        account: BareJID, conversation: ConversationID, owner: PushRegistrationStore.Owner?, route: AccountTarget
+    )
 
     private enum Identifier {
         static let category = "waddle.message"
@@ -45,7 +50,8 @@ final class NotificationController: NSObject {
         static let pushRoutingKey = "waddle"
     }
 
-    override init() {
+    init(preferences: Preferences) {
+        self.preferences = preferences
         super.init()
         center.delegate = self
         // Foreground: the app must be running with a live session to send;
@@ -102,32 +108,46 @@ final class NotificationController: NSObject {
         }
     }
 
-    func requestAuthorizationIfNeeded() {
-        guard !hasRequestedAuthorization else { return }
-        hasRequestedAuthorization = true
-        Task {
+    func requestAuthorization() async -> NotificationControl.Permission {
+        if let authorizationRequest { return await authorizationRequest.value }
+        let request = Task {
+            let permission = await currentPermission()
+            guard permission == .undetermined else { return permission }
             _ = try? await center.requestAuthorization(options: [.alert, .badge, .sound])
-            await updateAuthorizationStatus()
+            return await currentPermission()
         }
+        authorizationRequest = request
+        let permission = await request.value
+        authorizationRequest = nil
+        onAuthorizationResult?(permission)
+        return permission
     }
 
     func refreshAuthorizationStatus() {
-        Task { await updateAuthorizationStatus() }
+        Task {
+            let permission = await currentPermission()
+            guard authorizationRequest == nil else { return }
+            onAuthorizationResult?(permission)
+        }
     }
 
-    private func updateAuthorizationStatus() async {
+    private func currentPermission() async -> NotificationControl.Permission {
         let settings = await center.notificationSettings()
-        var isGranted = settings.authorizationStatus == .authorized
-            || settings.authorizationStatus == .provisional
+        switch settings.authorizationStatus {
+        case .notDetermined: return .undetermined
+        case .authorized, .provisional: return .granted
         #if os(iOS)
-        isGranted = isGranted || settings.authorizationStatus == .ephemeral
+        case .ephemeral: return .granted
         #endif
-        onAuthorizationResult?(isGranted)
+        default: return .denied
+        }
     }
 
     /// Posts `alert` for `account` unless the user is already looking at it.
     func post(_ alert: IncomingAlert, for account: Account, isVisible: Bool) {
         guard !isVisible else { return }
+        let policy = policy(for: .message, account: .key(account.key))
+        guard policy.showAlert else { return }
         let content = UNMutableNotificationContent()
         if alert.conversation.isRoom {
             content.title = "#\(alert.conversationTitle)"
@@ -136,7 +156,7 @@ final class NotificationController: NSObject {
             content.title = alert.senderName
         }
         content.body = showsPreviews ? alert.body : Self.hiddenPreview(mentionsMe: alert.mentionsMe)
-        content.sound = .default
+        content.sound = policy.playSound ? .default : nil
         content.threadIdentifier = alert.conversation.description
         content.categoryIdentifier = Identifier.category
         content.userInfo = [
@@ -191,6 +211,15 @@ final class NotificationController: NSObject {
         center.setBadgeCount(count)
     }
 
+    private func policy(for kind: NotificationPolicy.Kind, account: AccountTarget?) -> NotificationPolicy {
+        NotificationPolicy(
+            kind: kind,
+            isDoNotDisturb: isDoNotDisturb(account),
+            notificationsEnabled: preferences.notificationsEnabled,
+            messageSoundsEnabled: preferences.messageSounds.isEnabled
+        )
+    }
+
     private static func hiddenPreview(mentionsMe: Bool) -> String {
         mentionsMe ? "Mentioned you" : "New message"
     }
@@ -216,25 +245,33 @@ final class NotificationController: NSObject {
 
     /// The account and conversation a tapped notification leads to: the
     /// keys a local alert carries, else the routing object of an APNs push.
-    nonisolated static func target(from userInfo: [AnyHashable: Any]) -> (account: BareJID, conversation: ConversationID, owner: PushRegistrationStore.Owner?, route: AccountTarget)? {
+    nonisolated static func target(from userInfo: [AnyHashable: Any]) -> Target? {
+        target(from: userInfo, pushRoute: push(from: userInfo)?.route)
+    }
+
+    nonisolated private static func target(from userInfo: [AnyHashable: Any], pushRoute: PushRoute?) -> Target? {
         if let account = account(from: userInfo), let route = localAccount(from: userInfo),
            let conversation = conversation(from: userInfo) {
             return (account, conversation, nil, route)
         }
-        guard let route = pushRoute(from: userInfo),
-              let owner = PushRegistrationStore.account(forNode: route.node)
+        guard let pushRoute,
+              let owner = PushRegistrationStore.account(forNode: pushRoute.node)
         else { return nil }
-        return (owner.account, route.conversation, owner, .origin(owner.server, owner.account))
+        return (owner.account, pushRoute.conversation, owner, .origin(owner.server, owner.account))
     }
 
-    nonisolated private static func pushRoute(from userInfo: [AnyHashable: Any]) -> PushRoute? {
+    nonisolated private static func push(
+        from userInfo: [AnyHashable: Any]
+    ) -> (route: PushRoute?, kind: NotificationPolicy.Kind)? {
         guard let object = userInfo[Identifier.pushRoutingKey] as? [String: Any] else { return nil }
-        return PushRoute(
+        let notificationClass = object["class"] as? String
+        let route = PushRoute(
             version: object["v"] as? Int,
             node: object["node"] as? String,
             conversation: object["conversation"] as? String,
-            notificationClass: object["class"] as? String
+            notificationClass: notificationClass
         )
+        return (route, NotificationPolicy.Kind(notificationClass: notificationClass))
     }
 
     nonisolated private static func conversation(from userInfo: [AnyHashable: Any]) -> ConversationID? {
@@ -250,19 +287,27 @@ extension NotificationController: UNUserNotificationCenterDelegate {
         _ center: UNUserNotificationCenter,
         willPresent notification: UNNotification
     ) async -> UNNotificationPresentationOptions {
-        if notification.request.trigger is UNPushNotificationTrigger {
-            let target = Self.target(from: notification.request.content.userInfo)
-            let hasLiveSession = await MainActor.run {
-                guard self.isAppActive, let target else { return false }
-                if let owner = target.owner { return self.hasLivePushSession?(owner) == true }
-                return self.hasLiveSession?(target.account) == true
-            }
-            // The matching live XMPP session posts a richer local alert for
-            // messages it receives. When that session is absent, keep the
-            // APNs banner visible instead of suppressing the only alert.
-            return hasLiveSession ? [] : [.banner, .sound, .list]
+        let content = notification.request.content
+        let isPush = notification.request.trigger is UNPushNotificationTrigger
+        let userInfo = content.userInfo
+        let push = isPush ? Self.push(from: userInfo) : nil
+        let target = isPush ? Self.target(from: userInfo, pushRoute: push?.route) : nil
+        let account = isPush ? target?.route : Self.localAccount(from: userInfo)
+        let hasSound = content.sound != nil
+        let kind: NotificationPolicy.Kind = if isPush {
+            push?.kind ?? .message
+        } else {
+            content.categoryIdentifier == Identifier.callCategory ? .incomingCall : .message
         }
-        return [.banner, .sound, .list]
+        return await MainActor.run {
+            // A matching live session posts a richer local message alert.
+            if self.isAppActive, let target, self.hasLiveSession?(target.route) == true {
+                return []
+            }
+            let policy = self.policy(for: kind, account: account)
+            guard policy.showAlert else { return [] }
+            return policy.playSound && hasSound ? [.banner, .sound, .list] : [.banner, .list]
+        }
     }
 
     nonisolated func userNotificationCenter(
