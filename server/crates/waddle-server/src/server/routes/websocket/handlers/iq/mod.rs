@@ -112,7 +112,9 @@ mod muc_avatar;
 // XEP-0045 §7.8.2 (#1248): the members-only mediated-invite auto-add in
 // `handlers::message::muc_invite` persists the granted membership with
 // the exact same tuple write the admin affiliation path uses.
-pub(in crate::server::routes::websocket::handlers) use muc_admin::persist_managed_channel_affiliation;
+pub(in crate::server::routes::websocket::handlers) use muc_admin::{
+    managed_affiliation_target_allowed, persist_managed_channel_affiliation,
+};
 mod muc_occupant_disco;
 mod muc_remote_admin;
 pub(crate) use muc_remote_admin::{muc_admin_for_remote, muc_owner_or_moderation_for_remote};
