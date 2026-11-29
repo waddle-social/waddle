@@ -159,14 +159,10 @@ struct PersonRow: View {
     }
 
     private var accessibilityText: String {
-        ([person.name, statusLine] + (person.isInCall ? ["In a call"] : [])).joined(separator: ", ")
+        ([person.name, statusLine] + (person.isInCall ? [PeerStatusText.inACall] : [])).joined(separator: ", ")
     }
 
     private var statusLine: String {
-        let availability = AvailabilityTitle.title(person.availability)
-        guard let status = person.status?.trimmingCharacters(in: .whitespacesAndNewlines), !status.isEmpty else {
-            return availability
-        }
-        return "\(availability) · \(status)"
+        PeerStatusText(availability: person.availability, status: person.status).presenceLine
     }
 }

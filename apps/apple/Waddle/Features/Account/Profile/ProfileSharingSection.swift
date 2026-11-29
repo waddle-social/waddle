@@ -23,7 +23,7 @@ struct ProfileSharingSection: View {
                 // The call owns the activity until it ends (ADR-010).
                 ProfileSharingLabel(
                     emoji: "📞", symbol: "phone",
-                    title: "In a call",
+                    title: PeerStatusText.inACall,
                     detail: "Shown while you're in a call on another device."
                 )
                 .checkingOwnCallEnds(while: true, session: session)
