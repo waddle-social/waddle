@@ -34,6 +34,7 @@ public final class EventsStore {
     @ObservationIgnored private var repliesSentHere: [(id: String, reply: EventReply, during: Int)] = []
     /// The newest reply write of each event; the next one waits for it.
     @ObservationIgnored private var replyWrites: [String: Task<Void, any Error>] = [:]
+    @ObservationIgnored var homeEventSelection: HomeEvent.Selection?
 
     public init(account: BareJID) {
         self.account = account
@@ -190,6 +191,7 @@ public final class EventsStore {
     func reset() {
         serial += 1
         events = []
+        homeEventSelection = nil
         changedHere = []
         replyEdits = [:]
         unsentReplies = [:]

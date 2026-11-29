@@ -4,7 +4,7 @@ import WaddleKit
 struct HomeActivity: View {
     let cards: [HomeActivityCard]
     let liveCount: Int
-    let now: Date
+    let clock: Date?
     let width: CGFloat
     let perform: (HomeDashboard.Action) -> Void
     let end: (HomeActivityCard.EndAction) -> Void
@@ -22,7 +22,7 @@ struct HomeActivity: View {
             }
             LazyVGrid(columns: columns, alignment: .leading, spacing: Theme.Spacing.m) {
                 ForEach(cards) { card in
-                    HomeActivityTile(card: card, now: now, perform: perform, end: end)
+                    HomeActivityTile(card: card, clock: clock, perform: perform, end: end)
                 }
             }
         }
@@ -36,7 +36,7 @@ struct HomeActivity: View {
 
 private struct HomeActivityTile: View {
     let card: HomeActivityCard
-    let now: Date
+    let clock: Date?
     let perform: (HomeDashboard.Action) -> Void
     let end: (HomeActivityCard.EndAction) -> Void
 
@@ -77,9 +77,7 @@ private struct HomeActivityTile: View {
                 controls
                 if let lastActivity = card.lastActivity {
                     Spacer(minLength: Theme.Spacing.xs)
-                    Text(ListTimestamp.string(for: lastActivity, now: now))
-                        .huddleText(Theme.Typography.timestamp)
-                        .foregroundStyle(Theme.Colors.fgSoft)
+                    HomeTimestamp(date: lastActivity, clock: clock)
                 }
             }
             .padding(.top, Theme.Spacing.xs)

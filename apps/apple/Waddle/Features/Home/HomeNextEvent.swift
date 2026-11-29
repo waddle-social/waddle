@@ -2,10 +2,21 @@ import SwiftUI
 import WaddleKit
 
 struct HomeNextEvent: View {
-    let event: HomeEvent
+    @Environment(SessionCoordinator.self) private var session
+    @Environment(\.eventsCalendar) private var calendar
+    @Environment(\.locale) private var locale
+
+    let clock: Date?
     let openCalendar: () -> Void
 
     var body: some View {
+        TimelineView(.everyMinute) { timeline in
+            let event = HomeEvent.next(in: session, at: clock ?? timeline.date, timeZone: calendar.timeZone, locale: locale)
+            card(event)
+        }
+    }
+
+    private func card(_ event: HomeEvent) -> some View {
         HuddleCard {
             HomeSectionTitle(title: "Next event")
             switch event {

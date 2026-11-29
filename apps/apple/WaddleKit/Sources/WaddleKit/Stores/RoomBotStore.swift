@@ -5,39 +5,88 @@ import Observation
 @MainActor
 @Observable
 public final class RoomBotStore {
-    /// Room → its declared bots, sorted by display name.
-    public private(set) var bots: [BareJID: [RoomBot]] = [:]
+    typealias Lookup = @MainActor (BareJID) async -> [RoomBot]?
 
-    @ObservationIgnored private var issued = 0
-    /// Room → the newest refresh begun; an older answer is dropped.
-    @ObservationIgnored private var latest: [BareJID: Int] = [:]
+    private struct Request {
+        let room: BareJID
+        let epoch: Int
+        let id: UUID
+        let task: Task<Void, Never>
+    }
+
+    private struct Listing {
+        let bots: [RoomBot]
+        let epoch: Int
+    }
+
+    private var listings: [BareJID: Listing] = [:]
+    @ObservationIgnored private var pending: [BareJID: Request] = [:]
+    @ObservationIgnored private var homeRequest: Request?
 
     public init() {}
 
     public func bots(in room: BareJID) -> [RoomBot] {
-        bots[room] ?? []
+        listings[room]?.bots ?? []
     }
 
     /// Whether `jid` is one of the bots `room` declares.
     public func isDeclared(_ jid: BareJID, in room: BareJID) -> Bool {
-        bots[room]?.contains { $0.jid == jid } ?? false
+        bots(in: room).contains { $0.jid == jid }
     }
 
-    /// Starts a refresh of `room`. Answers can arrive out of order, so
-    /// only the newest refresh may `replace`.
-    func beginRefresh(in room: BareJID) -> Int {
-        issued += 1
-        latest[room] = issued
-        return issued
+    func refresh(in room: BareJID, epoch: Int, lookup: @escaping Lookup) async {
+        await request(in: room, epoch: epoch, lookup: lookup).task.value
     }
 
-    func replace(_ listed: [RoomBot], in room: BareJID, ticket: Int) {
-        guard latest[room] == ticket else { return }
-        bots[room] = listed.sorted { $0.displayName.localizedCaseInsensitiveCompare($1.displayName) == .orderedAscending }
+    func pendingRefresh(in room: BareJID, epoch: Int) -> Task<Void, Never>? {
+        guard let request = pending[room], request.epoch == epoch else { return nil }
+        return request.task
+    }
+
+    /// Discover one room at a time, even if a new Home task starts while the old
+    /// task is waiting. A cancelled scan stops after its shared request settles.
+    func discoverForHome(_ rooms: [BareJID], epoch: Int, canLoad: (BareJID) -> Bool, lookup: @escaping Lookup) async {
+        var attempted: Set<BareJID> = []
+        for room in rooms {
+            while let active = homeRequest, active.epoch == epoch {
+                guard !Task.isCancelled else { return }
+                attempted.insert(active.room)
+                await finishHomeRequest(active)
+            }
+            guard !Task.isCancelled else { return }
+            guard attempted.insert(room).inserted, listings[room]?.epoch != epoch, canLoad(room) else { continue }
+            let next = request(in: room, epoch: epoch, lookup: lookup)
+            homeRequest = next
+            await finishHomeRequest(next)
+        }
+    }
+
+    private func finishHomeRequest(_ request: Request) async {
+        await request.task.value
+        if homeRequest?.id == request.id { homeRequest = nil }
+    }
+
+    private func request(in room: BareJID, epoch: Int, lookup: @escaping Lookup) -> Request {
+        if let running = pending[room], running.epoch == epoch { return running }
+        pending[room]?.task.cancel()
+        let id = UUID()
+        let task = Task { [weak self] in
+            let listed = await lookup(room)
+            guard let self, pending[room]?.id == id else { return }
+            pending[room] = nil
+            guard let listed else { return }
+            let sorted = listed.sorted { $0.displayName.localizedCaseInsensitiveCompare($1.displayName) == .orderedAscending }
+            listings[room] = Listing(bots: sorted, epoch: epoch)
+        }
+        let request = Request(room: room, epoch: epoch, id: id, task: task)
+        pending[room] = request
+        return request
     }
 
     public func clear() {
-        bots.removeAll()
-        latest.removeAll()
+        for request in pending.values { request.task.cancel() }
+        homeRequest = nil
+        pending.removeAll()
+        listings.removeAll()
     }
 }

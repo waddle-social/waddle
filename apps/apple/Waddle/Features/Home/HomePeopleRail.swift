@@ -9,7 +9,7 @@ struct HomePeopleRail: View {
 
     var body: some View {
         let groups = people.matching(query)
-        VStack(alignment: .leading, spacing: Theme.Spacing.m) {
+        LazyVStack(alignment: .leading, spacing: Theme.Spacing.m) {
             TextField("Find people", text: $query)
                 .textFieldStyle(.plain)
                 .huddleField()
@@ -24,10 +24,24 @@ struct HomePeopleRail: View {
             rows(groups.huddle, empty: "Nobody is in a huddle right now. Start one.")
             HomeSectionTitle(title: "Around · \(groups.around.count)")
             rows(groups.around, empty: "Nobody around right now.")
-            DisclosureGroup(isExpanded: $showsAway) {
-                ForEach(groups.away) { person in personRow(person) }
+            Button {
+                showsAway.toggle()
             } label: {
-                HomeSectionTitle(title: "Away and offline · \(groups.away.count)")
+                HStack(spacing: Theme.Spacing.xs) {
+                    Image(systemName: showsAway ? "chevron.down" : "chevron.right")
+                        .huddleText(Theme.Typography.sidebarSection)
+                        .foregroundStyle(Theme.Colors.fgSoft)
+                        .accessibilityHidden(true)
+                    HomeSectionTitle(title: "Away and offline · \(groups.away.count)")
+                    Spacer(minLength: 0)
+                }
+                .contentShape(Rectangle())
+                .huddleTouchTarget()
+            }
+            .buttonStyle(.plain)
+            .accessibilityValue(showsAway ? "Expanded" : "Collapsed")
+            if showsAway {
+                ForEach(groups.away) { person in personRow(person) }
             }
             if !groups.bots.isEmpty {
                 HomeSectionTitle(title: "Bots · \(groups.bots.count)")
@@ -51,7 +65,7 @@ struct HomePeopleRail: View {
                 .huddleText(Theme.Typography.caption)
                 .foregroundStyle(Theme.Colors.fgMuted)
         } else {
-            VStack(alignment: .leading, spacing: Theme.Spacing.xxs) {
+            LazyVStack(alignment: .leading, spacing: Theme.Spacing.xxs) {
                 ForEach(people) { person in personRow(person) }
             }
         }

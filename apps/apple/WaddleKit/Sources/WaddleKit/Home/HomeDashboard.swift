@@ -16,9 +16,15 @@ public struct HomeDashboard {
         case noRooms
     }
 
-    public let greeting: String
-    public let kicker: String
-    public let summary: String
+    public struct Copy {
+        public let greeting: String
+        public let kicker: String
+        public let summary: String
+    }
+
+    private let name: String
+    private let huddleHeadcount: Int
+    private let summaryParts: [String]
     public let nextAction: Action
     public let nextActionTitle: String
     public let roomGuidance: RoomGuidance?
@@ -26,17 +32,16 @@ public struct HomeDashboard {
     public let liveCount: Int
     public let attention: [HomeRoom]
     public let directMessages: [HomeDirectMessage]
-    public let event: HomeEvent
     public let people: HomePeople
 
     @MainActor
-    public init(session: SessionCoordinator, now: Date, timeZone: TimeZone, locale: Locale = .current) {
-        let directory = session.directory
-        let rooms = HomeRoom.list(in: session)
-        let currentCall = HomeActivityCard.current(in: session)
+    public init(session: SessionCoordinator, now: Date, callMediaRoster: CallMediaRoster? = nil) {
+        let currentCall = HomeActivityCard.current(in: session, media: callMediaRoster)
         let liveCalls = LiveCalls.list(in: session, now: now)
-        let callConversations = Set(liveCalls.map(\.conversation) + [currentCall?.conversation].compactMap { $0 })
         let calls = [currentCall].compactMap { $0 } + liveCalls.map(HomeActivityCard.init)
+        let callConversations = Set(calls.map(\.conversation))
+        let roomCalls = calls.filter { $0.conversation.isRoom }
+        let rooms = HomeRoom.list(in: session, calls: Dictionary(uniqueKeysWithValues: roomCalls.map { ($0.conversation, $0) }))
         let activeRooms = rooms.filter {
             !$0.needsAttention && $0.hasActivity && !callConversations.contains($0.conversation)
         }
@@ -46,10 +51,25 @@ public struct HomeDashboard {
         liveCount = calls.count
         activity = calls + activeRooms.prefix(max(0, 3 - calls.count)).map(HomeActivityCard.init)
         attention = rooms.filter(\.needsAttention)
-        directMessages = HomeDirectMessage.recent(in: session, excluding: callConversations)
+        let messages = HomeDirectMessage.recent(in: session, excluding: callConversations)
+        directMessages = messages.rows
         people = HomePeople(session: session, participants: calls.flatMap(\.people))
-        event = HomeEvent.next(in: session, at: now, timeZone: timeZone, locale: locale)
-        roomGuidance = directory.channels.isEmpty ? (directory.hasLoadedTopology ? .noRooms : .loading) : nil
+        name = session.ownName
+        huddleHeadcount = calls.reduce(0) { $0 + $1.huddleHeadcount }
+        summaryParts = HomeGreeting.summaryParts(
+            mentions: rooms.reduce(0) { $0 + $1.mentions },
+            unread: rooms.reduce(messages.unread) { $0 + $1.unread },
+            replies: rooms.reduce(0) { $0 + $1.threadReplies },
+            calls: liveCount,
+            friends: people.onlineCount
+        )
+        if !rooms.isEmpty {
+            roomGuidance = nil
+        } else if !session.directory.hasLoadedTopology {
+            roomGuidance = .loading
+        } else {
+            roomGuidance = summaryParts.isEmpty && calls.isEmpty ? .noRooms : nil
+        }
 
         if let primaryCall {
             nextAction = primaryCall.action
@@ -61,19 +81,14 @@ public struct HomeDashboard {
             nextAction = .browseRooms
             nextActionTitle = "Browse rooms"
         }
+    }
 
-        let hero = HomeGreeting(now: now, timeZone: timeZone, locale: locale, name: session.ownName)
-        greeting = hero.title
-        kicker = hero.kicker(around: people.around.count, inHuddle: people.huddle.count)
-        let dmUnread = directory.directConversations.reduce(0) {
-            $0 + session.unread.count(for: $1.conversation)
-        }
-        summary = hero.summary(
-            mentions: rooms.reduce(0) { $0 + $1.mentions },
-            unread: rooms.reduce(dmUnread) { $0 + $1.unread },
-            replies: rooms.reduce(0) { $0 + $1.threadReplies },
-            calls: liveCount,
-            friends: people.around.count
+    public func copy(at now: Date, timeZone: TimeZone, locale: Locale) -> Copy {
+        let hero = HomeGreeting(now: now, timeZone: timeZone, locale: locale, name: name)
+        return Copy(
+            greeting: hero.title,
+            kicker: hero.kicker(around: people.around.count, inHuddle: huddleHeadcount),
+            summary: hero.summary(for: summaryParts)
         )
     }
 }

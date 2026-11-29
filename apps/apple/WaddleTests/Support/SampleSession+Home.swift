@@ -32,10 +32,8 @@ extension SampleSession {
         setRoomPreview("First pass of the icon drafts is ready.", in: Self.design)
         seedEvents()
 
-        let ticket = session.roomBots.beginRefresh(in: Self.general)
-        session.roomBots.replace(
-            [.init(jid: BareJID(parsing: "build@waddle.test")!, name: "Build Bot")], in: Self.general, ticket: ticket
-        )
+        port.roomBots[Self.general] = [.init(jid: BareJID(parsing: "build@waddle.test")!, name: "Build Bot")]
+        await session.refreshRoomBots(in: Self.general)
     }
 
     private func setRoomPreview(_ text: String, in room: BareJID) {

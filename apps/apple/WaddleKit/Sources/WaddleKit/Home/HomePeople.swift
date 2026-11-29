@@ -4,6 +4,8 @@ public struct HomePeople {
     public let huddle: [Person]
     public let around: [Person]
     public let away: [Person]
+    /// Online people before assigning huddle members to their own group or applying a search.
+    public let onlineCount: Int
     /// Extension bots belong to rooms and refuse direct messages.
     public let bots: [RoomBot]
 
@@ -19,16 +21,18 @@ public struct HomePeople {
         }
         let known = people.here + people.away
         let knownByJID = Dictionary(uniqueKeysWithValues: known.map { ($0.jid, $0) })
-        var inCall = Dictionary(uniqueKeysWithValues: known.filter(\.isInCall).map { ($0.jid, $0) })
+        onlineCount = people.here.count { byJID[$0.jid] == nil }
+        var inCall: [BareJID: Person] = [:]
         for participant in participants {
-            guard let jid = participant.jid, jid != session.account.jid, inCall[jid] == nil else { continue }
+            guard let jid = participant.jid, jid != session.account.jid,
+                  byJID[jid] == nil, inCall[jid] == nil else { continue }
             let person = knownByJID[jid]
             inCall[jid] = Person(
                 jid: jid, name: person?.name ?? participant.name,
                 availability: person?.availability ?? .available, status: person?.status, isInCall: true
             )
         }
-        huddle = inCall.values.filter { byJID[$0.jid] == nil }.sorted {
+        huddle = inCall.values.sorted {
             let order = $0.name.localizedStandardCompare($1.name)
             if order != .orderedSame { return order == .orderedAscending }
             return $0.jid.description < $1.jid.description
@@ -47,14 +51,16 @@ public struct HomePeople {
             huddle: huddle.filter(matches),
             around: around.filter(matches),
             away: away.filter(matches),
-            bots: bots.filter { PeopleList.matches(name: $0.displayName, jid: $0.jid, query: query) }
+            bots: bots.filter { PeopleList.matches(name: $0.displayName, jid: $0.jid, query: query) },
+            onlineCount: onlineCount
         )
     }
 
-    private init(huddle: [Person], around: [Person], away: [Person], bots: [RoomBot]) {
+    private init(huddle: [Person], around: [Person], away: [Person], bots: [RoomBot], onlineCount: Int) {
         self.huddle = huddle
         self.around = around
         self.away = away
         self.bots = bots
+        self.onlineCount = onlineCount
     }
 }

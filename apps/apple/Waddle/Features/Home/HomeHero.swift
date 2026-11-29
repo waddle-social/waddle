@@ -2,24 +2,31 @@ import SwiftUI
 import WaddleKit
 
 struct HomeHero: View {
+    @Environment(\.eventsCalendar) private var calendar
+    @Environment(\.locale) private var locale
+
     let home: HomeDashboard
+    let clock: Date?
     let perform: () -> Void
 
     var body: some View {
-        ViewThatFits(in: .horizontal) {
-            HStack(alignment: .bottom, spacing: Theme.Spacing.l) {
-                greeting
-                Spacer(minLength: 0)
-                next
-            }
-            VStack(alignment: .leading, spacing: Theme.Spacing.m) {
-                greeting
-                next
+        TimelineView(.everyMinute) { timeline in
+            let copy = home.copy(at: clock ?? timeline.date, timeZone: calendar.timeZone, locale: locale)
+            ViewThatFits(in: .horizontal) {
+                HStack(alignment: .bottom, spacing: Theme.Spacing.l) {
+                    greeting(copy)
+                    Spacer(minLength: 0)
+                    next
+                }
+                VStack(alignment: .leading, spacing: Theme.Spacing.m) {
+                    greeting(copy)
+                    next
+                }
             }
         }
     }
 
-    private var greeting: some View {
+    private func greeting(_ copy: HomeDashboard.Copy) -> some View {
         VStack(alignment: .leading, spacing: Theme.Spacing.s) {
             HStack(spacing: Theme.Spacing.s) {
                 if home.liveCount > 0 {
@@ -28,13 +35,13 @@ struct HomeHero: View {
                         .frame(width: Theme.Size.liveDot, height: Theme.Size.liveDot)
                         .accessibilityHidden(true)
                 }
-                HomeSectionTitle(title: home.kicker)
+                HomeSectionTitle(title: copy.kicker)
             }
-            Text(home.greeting)
+            Text(copy.greeting)
                 .huddleText(Theme.Typography.display.sized(30))
                 .foregroundStyle(Theme.Colors.fg)
                 .accessibilityAddTraits(.isHeader)
-            Text(home.summary)
+            Text(copy.summary)
                 .huddleText(Theme.Typography.body)
                 .foregroundStyle(Theme.Colors.fgMuted)
         }

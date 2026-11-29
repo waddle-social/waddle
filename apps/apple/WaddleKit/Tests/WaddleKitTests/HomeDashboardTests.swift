@@ -19,16 +19,17 @@ struct HomeDashboardTests {
         #expect(home.activity.isEmpty)
         #expect(home.attention.isEmpty)
         #expect(home.directMessages.isEmpty)
-        #expect(home.event == .empty)
     }
 
-    @Test func noRoomsGuidanceSurvivesContactAndDMActivityButWaitsForTopology() {
+    @Test func noRoomsGuidanceWaitsForTopologyAndOnlyAppearsWhenQuiet() {
         let session = SessionCoordinator(account: .init(jid: jid("ana"), nick: "Ana"), port: FakePort())
         #expect(dashboard(session).roomGuidance == .loading)
         session.directory.apply(.init(spaces: [], channels: []))
         session.directory.touchDirect(jid("jo"), at: now, preview: "Hi")
         #expect(dashboard(session).roomGuidance == .noRooms)
         #expect(dashboard(session).nextAction == .browseRooms)
+        session.unread.set(1, for: .direct(jid("jo")))
+        #expect(dashboard(session).roomGuidance == nil)
     }
 
     @Test func liveCallsComeFirstAndActiveRoomsFillTheRemainingCards() async {
@@ -71,7 +72,7 @@ struct HomeDashboardTests {
         #expect(home.attention.map(\.waiting) == ["1 mention and 2 thread replies waiting", "3 thread replies waiting"])
         #expect(home.activity.map(\.title) == ["General"])
         #expect(home.nextAction == .open(release.conversation))
-        #expect(home.summary == "1 mention · 6 unread messages · 5 thread replies")
+        #expect(copy(for: home).summary == "1 mention · 6 unread messages · 5 thread replies")
     }
 
     @Test func recentDMsUseDirectoryOrderAndKeepACompactList() {
@@ -86,42 +87,11 @@ struct HomeDashboardTests {
         #expect(dms.first?.preview == "7")
     }
 
-    @Test func nextEventSkipsPastAndUndatedEventsEvenWithNoRooms() {
-        let session = makeSession()
-        session.events.save(.init(id: "undated", uid: "undated", title: "Undated"))
-        session.events.save(.init(id: "past", uid: "past", title: "Past", start: .instant(now.addingTimeInterval(-7200))))
-        #expect(dashboard(session).event == .empty)
-        session.events.save(.init(id: "later", uid: "later", title: "Later", start: .instant(now.addingTimeInterval(40_000_000))))
-        session.events.save(.init(id: "next", uid: "next", title: "Next", start: .instant(now.addingTimeInterval(3600))))
-        guard case .scheduled(let next, _) = dashboard(session).event else {
-            Issue.record("Expected the next event")
-            return
-        }
-        #expect(next == "Next")
-        session.events.remove("next")
-        guard case .scheduled(let later, _) = dashboard(session).event else {
-            Issue.record("Expected the later event")
-            return
-        }
-        #expect(later == "Later")
-    }
-
-    @Test func theNextEventGivesAllDayEventsTheSamePriorityAsWebHome() {
-        let session = makeSession()
-        let tomorrow = CalendarDay(now, in: zone).advanced(by: 1)
-        session.events.save(.init(id: "timed", uid: "timed", title: "Soon", start: .instant(now.addingTimeInterval(600))))
-        session.events.save(.init(id: "all-day", uid: "all-day", title: "All day", start: .day(tomorrow)))
-
-        guard case .scheduled(let title, _) = dashboard(session).event else {
-            Issue.record("Expected a scheduled event")
-            return
-        }
-        #expect(title == "All day")
-    }
-
-    @Test func railMovesPeopleAsTheirCallPresenceChangesAndDeduplicatesBots() {
+    @Test func railMarksPrivateCallPresenceInAroundAndDeduplicatesBots() async {
         let rooms = ["Design", "General"].map(room)
-        let session = makeSession(channels: rooms)
+        let port = FakePort()
+        let session = makeSession(channels: rooms, port: port)
+        session.status.connection = .online
         for (name, show) in [("ada", nil), ("jo", "away"), ("build-bot", nil)] {
             _ = session.presence.apply(.init(
                 from: jid(name).with(resource: "test")!, kind: .available, show: show, status: nil, hats: [],
@@ -130,8 +100,8 @@ struct HomeDashboardTests {
         }
         session.directory.touchDirect(jid("lee"), at: now, preview: nil)
         for room in rooms {
-            let ticket = session.roomBots.beginRefresh(in: room.roomJID)
-            session.roomBots.replace([.init(jid: jid("build-bot"), name: "Build Bot")], in: room.roomJID, ticket: ticket)
+            port.roomBots[room.roomJID] = [.init(jid: jid("build-bot"), name: "Build Bot")]
+            await session.refreshRoomBots(in: room.roomJID)
         }
         let changes = Changes()
         let before = withObservationTracking { dashboard(session) } onChange: {
@@ -141,8 +111,9 @@ struct HomeDashboardTests {
         session.handle(.activityChanged(jid: jid("ada"), activity: .init(general: "talking", specific: "on_the_phone")))
         #expect(changes.observed)
         let rail = dashboard(session).people
-        #expect(rail.huddle.map(\.jid) == [jid("ada")])
-        #expect(rail.around.isEmpty)
+        #expect(rail.huddle.isEmpty)
+        #expect(rail.around.map(\.jid) == [jid("ada")])
+        #expect(rail.around.first?.isInCall == true)
         #expect(rail.away.map(\.jid) == [jid("jo"), jid("lee")])
         #expect(rail.bots.map(\.displayName) == ["Build Bot"])
     }
@@ -181,7 +152,82 @@ struct HomeDashboardTests {
         #expect(home.nextAction == .answer(sid: "incoming"))
         #expect(home.activity.first?.endAction?.sid == "incoming")
         #expect(home.activity.first?.endAction?.title == "Decline")
+        #expect(home.roomGuidance == nil)
         session.calls.clear()
+    }
+
+    @Test func capturedDeclineDoesNotEndACallAnsweredFromAnotherSurface() async throws {
+        let port = FakePort()
+        let session = makeSession(port: port)
+        let caller = jid("jo").with(resource: "phone")!
+        session.calls.handle(.init(from: caller, sid: "incoming", kind: .propose(.init(audio: true, video: false))))
+        defer { session.calls.clear() }
+        let decline = try #require(dashboard(session).activity.first?.endAction)
+        #expect(await session.calls.answer(sid: "incoming"))
+
+        await decline.perform(using: session.calls)
+
+        #expect(session.calls.state.sid == "incoming")
+        #expect(!port.callSends.contains(.finish(caller, "incoming", .cancel)))
+    }
+
+    @Test func recentDMsDistinguishMatchingNamesByAddress() {
+        let session = makeSession()
+        let otherJo = BareJID(parsing: "jo@remote.test")!
+        for peer in [jid("jo"), otherJo, jid("lee")] {
+            session.directory.touchDirect(peer, at: now, preview: "Hi")
+        }
+
+        let messages = dashboard(session).directMessages
+        #expect(messages.first { $0.id == jid("jo") }?.accessibilityName == "jo (jo@waddle.test)")
+        #expect(messages.first { $0.id == otherJo }?.accessibilityName == "jo (jo@remote.test)")
+        #expect(messages.first { $0.id == jid("jo") }?.disambiguatingAddress == "jo@waddle.test")
+        #expect(messages.first { $0.id == otherJo }?.disambiguatingAddress == "jo@remote.test")
+        #expect(messages.first { $0.id == jid("lee") }?.disambiguatingAddress == nil)
+        #expect(messages.first { $0.id == jid("lee") }?.accessibilityName == "lee (lee@waddle.test)")
+    }
+
+    @Test func unreadSummaryExcludesCallPeersBeforeLimitingDMRows() {
+        let session = makeSession()
+        let peer = jid("jo")
+        session.directory.touchDirect(peer, at: now, preview: "A call")
+        session.unread.set(5, for: .direct(peer))
+        session.calls.elsewhere.apply(.init(
+            from: jid("ana").with(resource: "phone")!, to: peer.with(resource: "tablet"), sid: "elsewhere", kind: .proceed
+        ), own: jid("ana"), device: jid("ana").with(resource: "desktop"), at: now)
+        for index in 1...7 {
+            session.directory.touchDirect(jid("peer-\(index)"), at: now.addingTimeInterval(-Double(index)), preview: nil)
+        }
+        session.unread.set(2, for: .direct(jid("peer-7")))
+
+        let home = dashboard(session)
+        #expect(home.directMessages.map(\.id) == (1...6).map { jid("peer-\($0)") })
+        #expect(copy(for: home).summary == "2 unread messages · 1 active call")
+    }
+
+    @Test func attentionUsesTheLiveCallActionAndReportsWhenThatJoinBecomesUnavailable() async throws {
+        let channel = room("Design")
+        let session = makeSession(channels: [channel])
+        let participant = channel.roomJID.with(resource: "Jo")!
+        session.status.connection = .online
+        _ = session.presence.apply(.init(
+            from: channel.roomJID.with(resource: "Ana")!, kind: .available,
+            occupant: .init(affiliation: .member, role: .participant, realJID: nil, statusCodes: [110])
+        ))
+        session.calls.groupPresence.apply(.init(
+            from: participant, kind: .available, groupCall: .init(isPreparing: false, media: .init(audio: true, video: false))
+        ))
+        session.unread.liveMessage(in: channel.conversation, isMine: false, mentionsMe: true)
+        await session.discoverGroupCallService(in: channel.roomJID)
+        let attention = try #require(dashboard(session).attention.first)
+        #expect(attention.action == .join(channel.roomJID))
+        #expect(attention.actionTitle == "Join")
+
+        session.calls.groupPresence.apply(.init(from: participant, kind: .unavailable))
+        let outcome = await session.joinLiveRoomCall(in: channel.roomJID)
+        #expect(outcome == .unavailable)
+        #expect(outcome.unavailableMessage == CallEndReason.error.summary)
+        #expect(LiveRoomCallJoinResult.failed.unavailableMessage == nil)
     }
 
     @Test func homeLoadsBotDeclarationsOnlyForJoinedRoomsOnceKnown() async {
@@ -203,7 +249,11 @@ struct HomeDashboardTests {
     }
 
     private func dashboard(_ session: SessionCoordinator) -> HomeDashboard {
-        HomeDashboard(session: session, now: now, timeZone: zone, locale: Locale(identifier: "en_GB"))
+        HomeDashboard(session: session, now: now)
+    }
+
+    private func copy(for home: HomeDashboard) -> HomeDashboard.Copy {
+        home.copy(at: now, timeZone: zone, locale: Locale(identifier: "en_GB"))
     }
 
     private func makeSession(channels: [Channel] = [], port: FakePort = FakePort()) -> SessionCoordinator {

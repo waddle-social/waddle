@@ -34,15 +34,16 @@ struct RoomBotTests {
 
     // MARK: Store
 
-    @Test func storeKeepsBotsPerRoomSortedByName() {
-        let store = RoomBotStore()
+    @Test func storeKeepsBotsPerRoomSortedByName() async {
+        let port = FakePort()
+        let session = coordinator(port)
+        let store = session.roomBots
         let other = bare("random@muc.waddle.test")
-        let ticket = store.beginRefresh(in: room)
-        store.replace(
-            [RoomBot(jid: scribe, name: "scribe"), RoomBot(jid: helper, name: "Archivist"), RoomBot(jid: bare("zed@extensions.waddle.test"), name: nil)],
-            in: room,
-            ticket: ticket
-        )
+        port.roomBots[room] = [
+            RoomBot(jid: scribe, name: "scribe"), RoomBot(jid: helper, name: "Archivist"),
+            RoomBot(jid: bare("zed@extensions.waddle.test"), name: nil),
+        ]
+        await session.refreshRoomBots(in: room)
         #expect(store.bots(in: room).map(\.displayName) == ["Archivist", "scribe", "zed"])
         #expect(store.bots(in: other).isEmpty)
         #expect(store.isDeclared(helper, in: room))
@@ -54,23 +55,6 @@ struct RoomBotTests {
         #expect(RoomBot(jid: helper, name: nil).displayName == "helper")
         #expect(RoomBot(jid: helper, name: "  ").displayName == "helper")
         #expect(RoomBot(jid: helper, name: " Helper Bot ").displayName == "Helper Bot")
-    }
-
-    @Test func storeDropsAnAnswerSupersededByANewerRefresh() {
-        let store = RoomBotStore()
-        let older = store.beginRefresh(in: room)
-        let newer = store.beginRefresh(in: room)
-        store.replace([RoomBot(jid: helper, name: "helper")], in: room, ticket: newer)
-        store.replace([], in: room, ticket: older)
-        #expect(store.isDeclared(helper, in: room))
-    }
-
-    @Test func clearForgetsBotsAndInFlightRefreshes() {
-        let store = RoomBotStore()
-        let ticket = store.beginRefresh(in: room)
-        store.clear()
-        store.replace([RoomBot(jid: helper, name: "helper")], in: room, ticket: ticket)
-        #expect(store.bots(in: room).isEmpty)
     }
 
     // MARK: Loading
@@ -108,12 +92,19 @@ struct RoomBotTests {
         #expect(port.roomBotRequests.isEmpty)
     }
 
-    @Test func signOutForgetsDeclaredBots() async {
+    @Test func signOutForgetsDeclaredBotsAndIgnoresInFlightRefreshes() async {
         let port = FakePort()
         port.roomBots[room] = [RoomBot(jid: helper, name: "helper")]
         let coordinator = coordinator(port)
         await coordinator.refreshRoomBots(in: room)
+
+        port.heldDirectoryVerbs = ["listRoomBots"]
+        let pending = Task { await coordinator.refreshRoomBots(in: room) }
+        await eventually { port.heldDirectoryRequests.count == 1 }
         await coordinator.stop()
+        port.releaseDirectoryRequests()
+        await pending.value
+
         #expect(coordinator.roomBots.bots(in: room).isEmpty)
     }
 
@@ -138,6 +129,23 @@ struct RoomBotTests {
         coordinator.handle(.presence(botPresence("helper", jid: helper, kind: .unavailable)))
         await eventually { coordinator.roomBots.isDeclared(helper, in: room) }
         #expect(coordinator.roomBots.isDeclared(helper, in: room))
+    }
+
+    @Test func botDepartureCanRefreshAListingThatIsAlreadyInFlight() async {
+        let port = FakePort()
+        let coordinator = coordinator(port)
+        port.heldDirectoryVerbs = ["listRoomBots"]
+        coordinator.handle(.presence(botPresence("helper", jid: helper)))
+        await eventually { port.heldDirectoryRequests.count == 1 }
+
+        port.roomBots[room] = [RoomBot(jid: helper, name: "helper")]
+        coordinator.handle(.presence(botPresence("helper", jid: helper, kind: .unavailable)))
+        port.heldDirectoryVerbs = []
+        port.releaseDirectoryRequests()
+
+        await eventually { coordinator.roomBots.isDeclared(helper, in: room) }
+        #expect(coordinator.roomBots.isDeclared(helper, in: room))
+        #expect(port.roomBotRequests == [room, room])
     }
 
     @Test func botHattedPresenceForAListedJIDDoesNotRefetch() async {

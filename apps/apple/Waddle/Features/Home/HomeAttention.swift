@@ -3,13 +3,13 @@ import WaddleKit
 
 struct HomeAttention: View {
     let rooms: [HomeRoom]
-    let open: (ConversationID) -> Void
+    let perform: (HomeDashboard.Action) -> Void
 
     var body: some View {
         VStack(alignment: .leading, spacing: Theme.Spacing.s) {
             HomeSectionTitle(title: "Needs someone like you")
             ForEach(rooms) { room in
-                Button { open(room.conversation) } label: {
+                Button { perform(room.action) } label: {
                     HStack(spacing: Theme.Spacing.m) {
                         AvatarView(name: room.title, size: Theme.Size.avatar)
                         VStack(alignment: .leading, spacing: Theme.Spacing.xxs) {
@@ -28,15 +28,13 @@ struct HomeAttention: View {
                                 .foregroundStyle(Theme.Colors.goldText)
                         }
                         Spacer(minLength: 0)
-                        Text("Open")
+                        Text(room.actionTitle)
                             .huddleText(Theme.Typography.button)
                             .foregroundStyle(Theme.Colors.actionText)
-                            .accessibilityHidden(true)
                     }
                 }
                 .buttonStyle(HomeRowStyle(accent: Theme.Colors.gold))
                 .accessibilityElement(children: .combine)
-                .accessibilityHint("Opens the room")
             }
         }
     }

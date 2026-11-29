@@ -48,15 +48,18 @@ struct HomeGreeting {
         ].compactMap { $0 }).joined(separator: " · ")
     }
 
-    func summary(mentions: Int, unread: Int, replies: Int, calls: Int, friends: Int) -> String {
-        let parts = [
+    func summary(for parts: [String]) -> String {
+        parts.isEmpty ? timeOfDay.quietMessage : parts.joined(separator: " · ")
+    }
+
+    static func summaryParts(mentions: Int, unread: Int, replies: Int, calls: Int, friends: Int) -> [String] {
+        [
             Self.count(mentions, "mention", "mentions"),
             Self.count(unread, "unread message", "unread messages"),
             Self.count(replies, "thread reply", "thread replies"),
             Self.count(calls, "active call", "active calls"),
             Self.count(friends, "friend online", "friends online"),
         ].compactMap { $0 }
-        return parts.isEmpty ? timeOfDay.quietMessage : parts.joined(separator: " · ")
     }
 
     static func count(_ value: Int, _ singular: String, _ plural: String) -> String? {

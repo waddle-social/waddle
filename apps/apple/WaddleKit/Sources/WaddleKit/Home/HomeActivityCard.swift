@@ -14,17 +14,17 @@ public struct HomeActivityCard: Identifiable {
     public let hasVideo: Bool
     public let endAction: EndAction?
 
-    public struct EndAction {
-        public let sid: String
-        public let title: String
-    }
-
     var heroActionTitle: String {
         switch action {
         case .join, .answer: "\(actionTitle) \(title) call"
         case .open: "Open \(title) \(conversation.isRoom ? "channel" : "conversation")"
         case .returnToCall, .browseRooms: actionTitle
         }
+    }
+
+    var huddleHeadcount: Int {
+        guard isLive else { return 0 }
+        return conversation.isRoom ? max(1, people.count) : people.count
     }
 
     init(_ room: HomeRoom) {
@@ -58,31 +58,45 @@ public struct HomeActivityCard: Identifiable {
     }
 
     @MainActor
-    static func current(in session: SessionCoordinator) -> Self? {
+    static func current(in session: SessionCoordinator, media: CallMediaRoster?) -> Self? {
         let state = session.calls.state
+        let stage = GroupCallStage(state: state, media: media?.phase ?? .idle)
+        let roster = stage.map { session.callRoster(of: $0, media: media) }
         switch state {
         case .active(let call):
             let peer = ConversationID.direct(call.peer.bare)
             return .init(
                 peer, sid: call.sid, video: call.media.video, session: session,
                 kicker: "You're here", detail: call.media.video ? "Video call" : "Voice call",
-                action: .returnToCall(peer, sid: call.sid), actionTitle: "Return", endTitle: "End call"
+                people: [.init(nick: session.directory.title(for: peer), jid: peer.jid)],
+                action: .returnToCall(peer, sid: call.sid), actionTitle: "Return",
+                endAction: .end(sid: call.sid, title: "End call")
             )
         case .inGroup(let call):
             let room = ConversationID.room(call.room)
             return .init(
                 room, sid: call.sid, video: call.media.video, session: session,
                 kicker: "You're here", detail: call.media.video ? "Group video call" : "Group call",
-                action: .returnToCall(room, sid: call.sid), actionTitle: "Return", endTitle: "Leave call"
+                people: roster ?? [],
+                action: .returnToCall(room, sid: call.sid), actionTitle: "Return",
+                endAction: .end(sid: call.sid, title: "Leave call")
+            )
+        case .joiningGroup(let call):
+            let room = ConversationID.room(call.room)
+            return .init(
+                room, sid: call.sid, video: call.media.video, session: session,
+                kicker: "Connecting", detail: call.media.video ? "Group video call" : "Group call",
+                people: roster ?? [], action: .open(room), actionTitle: "Open", endAction: nil
             )
         case .incoming(let call) where !call.isAccepting:
             let peer = ConversationID.direct(call.from.bare)
             return .init(
                 peer, sid: call.sid, video: call.media.video, session: session,
                 kicker: "Incoming call", detail: call.media.video ? "Video call" : "Voice call",
-                action: .answer(sid: call.sid), actionTitle: "Answer", endTitle: "Decline"
+                people: [], action: .answer(sid: call.sid), actionTitle: "Answer",
+                endAction: .decline(sid: call.sid)
             )
-        case .idle, .outgoing, .incoming, .joiningGroup, .ended:
+        case .idle, .outgoing, .incoming, .ended:
             // Setup progress and cancellation are shown by the call dock.
             return nil
         }
@@ -91,7 +105,8 @@ public struct HomeActivityCard: Identifiable {
     @MainActor
     private init(
         _ conversation: ConversationID, sid: String, video: Bool, session: SessionCoordinator,
-        kicker: String, detail: String, action: HomeDashboard.Action, actionTitle: String, endTitle: String
+        kicker: String, detail: String, people: [GroupCallRosterRow],
+        action: HomeDashboard.Action, actionTitle: String, endAction: EndAction?
     ) {
         id = "local:\(sid)"
         self.conversation = conversation
@@ -99,20 +114,11 @@ public struct HomeActivityCard: Identifiable {
         self.kicker = kicker
         self.detail = detail
         lastActivity = nil
-        if conversation.isRoom {
-            people = GroupCallRoster.presenceRows(
-                session.calls.listedGroupCallParticipants(in: conversation.jid), own: session.account.jid,
-                displayName: { session.names.displayName(of: $0) }
-            )
-        } else if case .returnToCall = action {
-            people = [.init(nick: title, jid: conversation.jid)]
-        } else {
-            people = []
-        }
+        self.people = people
         self.action = action
         self.actionTitle = actionTitle
         if case .answer = action { isLive = false } else { isLive = true }
         hasVideo = video
-        endAction = EndAction(sid: sid, title: endTitle)
+        self.endAction = endAction
     }
 }

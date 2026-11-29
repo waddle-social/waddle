@@ -5,55 +5,72 @@ struct HomeDashboardView: View {
     @Environment(SessionCoordinator.self) private var session
     @Environment(NavigationModel.self) private var navigation
     @Environment(CallStageModel.self) private var callStage
-    @Environment(\.eventsCalendar) private var calendar
-    @Environment(\.locale) private var locale
+    @Environment(\.callMediaControls) private var media
     @State private var peopleSearch = ""
     @State private var showsAway = false
+    @State private var callListAsOf = Date()
+    @State private var joinFailure: String?
 
     var clock: Date?
 
     var body: some View {
-        TimelineView(.everyMinute) { timeline in
-            let now = clock ?? timeline.date
-            let home = HomeDashboard(session: session, now: now, timeZone: calendar.timeZone, locale: locale)
-            GeometryReader { pane in
-                let width = min(pane.size.width, 1200)
-                let insets = 2 * Theme.Spacing.xl
-                if width >= Self.minDashboardWidth + Self.railWidth + insets {
-                    HStack(spacing: 0) {
-                        ScrollView {
-                            dashboard(home, now: now, width: width - Self.railWidth - insets)
-                                .padding(Theme.Spacing.xl)
-                        }
-                        ScrollView {
-                            context(home)
-                                .padding(Theme.Spacing.l)
-                        }
-                        .frame(width: Self.railWidth)
-                        .background(Theme.Colors.bgRail)
-                        .overlay(alignment: .leading) {
-                            Rectangle().fill(Theme.Colors.borderSoft).frame(width: WaddleTokens.BorderWidth.hair)
-                        }
-                    }
-                    .frame(width: width)
-                    .frame(maxWidth: .infinity)
-                } else {
+        let now = clock ?? max(callListAsOf, Date())
+        let roster = session.calls.state.isGroupPhase ? media?.callRoster : nil
+        let home = HomeDashboard(session: session, now: now, callMediaRoster: roster)
+        let callExpiry = LiveCalls.nextExpiry(of: session.calls.elsewhere.calls, after: now)
+        GeometryReader { pane in
+            let width = min(pane.size.width, 1200)
+            let insets = 2 * Theme.Spacing.xl
+            if width >= Self.minDashboardWidth + Self.railWidth + insets {
+                HStack(spacing: 0) {
                     ScrollView {
-                        VStack(alignment: .leading, spacing: Theme.Spacing.xl) {
-                            dashboard(home, now: now, width: max(0, width - insets))
-                            context(home)
-                        }
-                        .padding(Theme.Spacing.xl)
+                        dashboard(home, width: width - Self.railWidth - insets)
+                            .padding(Theme.Spacing.xl)
                     }
+                    ScrollView {
+                        context(home)
+                            .padding(Theme.Spacing.l)
+                    }
+                    .frame(width: Self.railWidth)
+                    .background(Theme.Colors.bgRail)
+                    .overlay(alignment: .leading) {
+                        Rectangle().fill(Theme.Colors.borderSoft).frame(width: WaddleTokens.BorderWidth.hair)
+                    }
+                }
+                .frame(width: width)
+                .frame(maxWidth: .infinity)
+            } else {
+                ScrollView {
+                    LazyVStack(alignment: .leading, spacing: Theme.Spacing.xl) {
+                        dashboard(home, width: max(0, width - insets))
+                        context(home)
+                    }
+                    .padding(Theme.Spacing.xl)
                 }
             }
         }
+        .safeAreaInset(edge: .top, spacing: 0) {
+            if let joinFailure {
+                Label(joinFailure, systemImage: "exclamationmark.triangle")
+                    .huddleText(Theme.Typography.body)
+                    .foregroundStyle(Theme.Colors.dangerText)
+                    .padding(.horizontal, Theme.Spacing.xl)
+                    .padding(.vertical, Theme.Spacing.s)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(Theme.Colors.bg)
+            }
+        }
         .background(Theme.Colors.bg)
+        .task(id: callExpiry) {
+            guard clock == nil, let callExpiry else { return }
+            try? await Task.sleep(for: .seconds(max(0, callExpiry.timeIntervalSinceNow)))
+            if !Task.isCancelled { callListAsOf = Date() }
+        }
         .task(id: session.connection == .online) {
             guard clock == nil, session.connection == .online, session.events.needsRefresh() else { return }
             await session.refreshEvents()
         }
-        .task(id: session.homeBotRooms) {
+        .task(id: session.homeBotDiscovery) {
             guard clock == nil else { return }
             await session.loadHomeRoomBots()
         }
@@ -62,28 +79,28 @@ struct HomeDashboardView: View {
     private static let railWidth: CGFloat = 240
     private static let minDashboardWidth: CGFloat = 424
 
-    private func dashboard(_ home: HomeDashboard, now: Date, width: CGFloat) -> some View {
+    private func dashboard(_ home: HomeDashboard, width: CGFloat) -> some View {
         VStack(alignment: .leading, spacing: Theme.Spacing.xl) {
-            HomeHero(home: home) { perform(home.nextAction) }
+            HomeHero(home: home, clock: clock) { perform(home.nextAction) }
             if let guidance = home.roomGuidance {
                 HomeRoomGuidance(guidance: guidance)
             }
             if !home.activity.isEmpty {
                 HomeActivity(
-                    cards: home.activity, liveCount: home.liveCount, now: now, width: width, perform: perform, end: end
+                    cards: home.activity, liveCount: home.liveCount, clock: clock, width: width, perform: perform, end: end
                 )
             }
             if !home.attention.isEmpty {
-                HomeAttention(rooms: home.attention) { navigation.open($0) }
+                HomeAttention(rooms: home.attention, perform: perform)
             }
-            HomeDirectMessages(messages: home.directMessages, now: now, columns: width >= 440 ? 2 : 1) { navigation.open($0) }
+            HomeDirectMessages(messages: home.directMessages, clock: clock, columns: width >= 440 ? 2 : 1) { navigation.open($0) }
         }
         .frame(width: width, alignment: .leading)
     }
 
     private func context(_ home: HomeDashboard) -> some View {
-        VStack(alignment: .leading, spacing: Theme.Spacing.l) {
-            HomeNextEvent(event: home.event) { navigation.show(.events) }
+        LazyVStack(alignment: .leading, spacing: Theme.Spacing.l) {
+            HomeNextEvent(clock: clock) { navigation.show(.events) }
             HomePeopleRail(people: home.people, query: $peopleSearch, showsAway: $showsAway) {
                 navigation.open(session.directConversation(with: $0))
             }
@@ -97,7 +114,13 @@ struct HomeDashboardView: View {
         case .open(let conversation):
             navigation.open(conversation)
         case .join(let room):
-            Task { await session.joinLiveRoomCall(in: room) }
+            Task {
+                joinFailure = nil
+                if let failure = await session.joinLiveRoomCall(in: room).unavailableMessage {
+                    joinFailure = failure
+                    AccessibilityNotification.Announcement(failure).post()
+                }
+            }
         case .answer(let sid):
             Task { await session.calls.answer(sid: sid) }
         case .returnToCall(let conversation, let sid):
@@ -108,6 +131,6 @@ struct HomeDashboardView: View {
     }
 
     private func end(_ action: HomeActivityCard.EndAction) {
-        Task { await session.calls.end(sid: action.sid) }
+        Task { await action.perform(using: session.calls) }
     }
 }

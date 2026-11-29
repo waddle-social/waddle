@@ -3,7 +3,7 @@ import WaddleKit
 
 struct HomeDirectMessages: View {
     let messages: [HomeDirectMessage]
-    let now: Date
+    let clock: Date?
     let columns: Int
     let open: (ConversationID) -> Void
 
@@ -40,6 +40,14 @@ struct HomeDirectMessages: View {
                     .huddleText(Theme.Typography.label.weight(dm.unread > 0 ? 700 : 600))
                     .foregroundStyle(Theme.Colors.fg)
                     .lineLimit(1)
+                    .accessibilityLabel(Text(dm.accessibilityName))
+                if let address = dm.disambiguatingAddress {
+                    Text(address)
+                        .huddleText(Theme.Typography.caption)
+                        .foregroundStyle(Theme.Colors.fgSoft)
+                        .lineLimit(1)
+                        .accessibilityHidden(true)
+                }
                 if let preview = dm.preview, !preview.isEmpty {
                     Text(preview)
                         .huddleText(Theme.Typography.caption)
@@ -53,7 +61,7 @@ struct HomeDirectMessages: View {
             }
             Spacer(minLength: 0)
             VStack(alignment: .trailing, spacing: Theme.Spacing.xs) {
-                Text(ListTimestamp.string(for: dm.lastActivity, now: now))
+                HomeTimestamp(date: dm.lastActivity, clock: clock)
                     .huddleText(Theme.Typography.timestamp)
                     .foregroundStyle(Theme.Colors.fgSoft)
                 if dm.unread > 0 {

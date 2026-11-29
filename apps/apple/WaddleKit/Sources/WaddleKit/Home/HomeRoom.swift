@@ -3,6 +3,7 @@ import Foundation
 public struct HomeRoom: Identifiable {
     public let channel: Channel
     private let activity: RoomActivity
+    private let call: HomeActivityCard?
 
     public var id: BareJID { channel.roomJID }
     public var title: String { channel.name }
@@ -14,6 +15,8 @@ public struct HomeRoom: Identifiable {
     var hasActivity: Bool { needsAttention || unread > 0 || activity.isActive }
     public var lastActivity: Date? { activity.lastUpdated.map { Date(timeIntervalSince1970: TimeInterval($0)) } }
     public var preview: String? { activity.preview }
+    public var action: HomeDashboard.Action { call?.action ?? .open(conversation) }
+    public var actionTitle: String { call?.actionTitle ?? "Open" }
 
     public var waiting: String {
         let counts = [
@@ -30,16 +33,18 @@ public struct HomeRoom: Identifiable {
     }
 
     @MainActor
-    static func list(in session: SessionCoordinator) -> [HomeRoom] {
+    static func list(in session: SessionCoordinator, calls: [ConversationID: HomeActivityCard]) -> [HomeRoom] {
         let latest = session.inbox.latestRoomEntries()
         let replies = session.unread.threadCounts.reduce(into: [BareJID: Int]()) {
             $0[$1.key.room, default: 0] += $1.value
         }
         return session.directory.channels.map { channel in
-            HomeRoom(channel: channel, activity: RoomActivity(
-                for: channel, latest: latest[channel.roomJID], threadReplies: replies[channel.roomJID, default: 0],
-                unread: session.unread
-            ))
+            HomeRoom(
+                channel: channel, activity: RoomActivity(
+                    for: channel, latest: latest[channel.roomJID], threadReplies: replies[channel.roomJID, default: 0],
+                    unread: session.unread
+                ), call: calls[channel.conversation]
+            )
         }.sorted {
             if $0.mentions != $1.mentions { return $0.mentions > $1.mentions }
             let left = $0.unread + $0.threadReplies

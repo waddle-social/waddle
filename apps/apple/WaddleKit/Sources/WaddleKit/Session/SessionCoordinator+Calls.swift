@@ -4,6 +4,10 @@ public enum LiveRoomCallJoinResult: Equatable, Sendable {
     case unavailable
     /// The call store owns feedback once it handles an attempt.
     case failed
+
+    public var unavailableMessage: String? {
+        self == .unavailable ? CallEndReason.error.summary : nil
+    }
 }
 
 extension SessionCoordinator {
