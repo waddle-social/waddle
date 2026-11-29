@@ -163,12 +163,22 @@ struct ConversationComposer: View {
     }
 
     private var cardActions: ComposerActions {
-        ComposerActions(
+        let defaultKeys = ComposerKeyInput(
+            suggestion: handleSuggestionKey, edit: apply, format: applyFormat, submit: submit, cancel: cancelContext
+        )
+        #if os(macOS)
+        var keys = defaultKeys
+        keys.navigateTimeline = { direction in
+            guard !model.isEditing, model.reply == nil, model.attachments.isEmpty else { return false }
+            return actions.keyboard.move(direction)
+        }
+        #else
+        let keys = defaultKeys
+        #endif
+        return ComposerActions(
             submit: submit,
             changeText: fieldDidChange,
-            keys: ComposerKeyInput(
-                suggestion: handleSuggestionKey, edit: apply, format: applyFormat, submit: submit, cancel: cancelContext
-            ),
+            keys: keys,
             requestLink: { linkPrompt = ComposerLinkPrompt(isPresented: true) },
             insertEmoji: insertEmoji,
             startMention: startMention,

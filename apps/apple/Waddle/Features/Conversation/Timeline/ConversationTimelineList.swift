@@ -8,6 +8,7 @@ import WaddleKit
 /// sits there.
 struct ConversationTimelineList: View {
     @Environment(AppState.self) private var app
+    @Environment(MessageActionModel.self) private var actions
 
     let conversation: ConversationID
     let header: ConversationHeaderText
@@ -23,6 +24,9 @@ struct ConversationTimelineList: View {
             newestFirst: newestFirst
         )
         .id(newestFirst)
+        #if os(macOS)
+        .onDisappear { actions.keyboard.update(rows: [], newestFirst: newestFirst) }
+        #endif
     }
 }
 
@@ -77,6 +81,7 @@ private struct TimelineScroller: View {
             }
             .defaultScrollAnchor(newestFirst ? UnitPoint.top : UnitPoint.bottom)
             .scrollDismissesKeyboard(.interactively)
+            .messageTimelineKeyboard(entries: entries, newestFirst: newestFirst) { proxy.scrollTo($0) }
             .modifier(TopRowTracking(isActive: newestFirst, topRowID: $topRowID))
             .overlay(alignment: newestFirst ? .top : .bottom) {
                 if !isAtLiveEdge {
@@ -147,28 +152,28 @@ private struct TimelineScroller: View {
     private func followNewest(oldNewest: String?, newNewest: String?, items: [TimelineItem], proxy: ScrollViewProxy) {
         guard let newNewest, newNewest != oldNewest else { return }
         let sentByMe = items.last?.isMine == true
-        if isAtLiveEdge || sentByMe {
+        if actions.keyboardFocusedMessageID == nil, isAtLiveEdge || sentByMe {
             scrollToLiveEdge(proxy, animated: oldNewest != nil)
             return
         }
         unseenCount += TimelineUnreadAnchor.arrivals(after: oldNewest, in: items)
     }
 
-    /// Chat order: older rows were inserted above, so put the previously
-    /// first row back at the top. The social order adds them below the
-    /// reader, where nothing moves.
+    /// In chat order, reveal the keyboard target after a prepend. When
+    /// reading without a target, put the former first row back at the top.
+    /// The social order adds older rows below the reader.
     private func keepPlaceAfterOlderPage(oldOldest: String?, items: [TimelineItem], proxy: ScrollViewProxy) {
         guard !newestFirst, actions.scrollRequest == nil,
               let oldOldest, items.first?.presentationID != oldOldest, items.contains(where: { $0.presentationID == oldOldest })
         else { return }
-        restore(oldOldest, proxy: proxy)
-    }
-
-    private func restore(_ id: String, proxy: ScrollViewProxy) {
         var transaction = Transaction()
         transaction.disablesAnimations = true
         withTransaction(transaction) {
-            proxy.scrollTo(id, anchor: .top)
+            if let focused = actions.keyboardFocusedMessageID, items.contains(where: { $0.presentationID == focused }) {
+                proxy.scrollTo(focused)
+            } else {
+                proxy.scrollTo(oldOldest, anchor: .top)
+            }
         }
     }
 
