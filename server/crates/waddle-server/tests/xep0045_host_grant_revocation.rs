@@ -476,6 +476,7 @@ async fn stale_join(
     let ticket = decided.fence.clone();
     JoinWithAffiliationIfAdmitted {
         join: JoinWithAffiliation {
+            joiner_domain: waddle_xmpp::muc::room_actor::JoinerDomain::Unresolved,
             sender_jid: joiner
                 .to_bare()
                 .with_resource_str("tablet")
@@ -668,6 +669,7 @@ async fn seat_member(state: &WebSocketState, room: &jid::BareJid, account: &str,
     let snapshot = actor.ask(GetSnapshot).await.expect("room snapshot");
     actor
         .ask(JoinWithAffiliation {
+            joiner_domain: waddle_xmpp::muc::room_actor::JoinerDomain::Unresolved,
             sender_jid: format!("{account}/laptop").parse().expect("occupant JID"),
             nick: nick.to_owned(),
             affiliation_grant: JoinAffiliationGrant::Resolver(Affiliation::Member),

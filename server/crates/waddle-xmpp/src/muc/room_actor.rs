@@ -59,8 +59,8 @@ pub use mediated_invites::{
 pub use occupancy_handlers::{
     next_occupancy_order, AdmissionCheck, ClearMujiPresence, ClearMujiPresenceOutcome,
     GetActiveMujiSessions, InCallPresenceUpdateOutcome, JoinAffiliationGrant, JoinWithAffiliation,
-    JoinWithAffiliationIfAdmitted, LeaveAttemptId, LeaveByRealJid, LeaveDisposition, LeaveOrigin,
-    LeaveSessionSelector, MujiPresenceUpdateOutcome, OccupancyOrder, PingSelfCheck,
+    JoinWithAffiliationIfAdmitted, JoinerDomain, LeaveAttemptId, LeaveByRealJid, LeaveDisposition,
+    LeaveOrigin, LeaveSessionSelector, MujiPresenceUpdateOutcome, OccupancyOrder, PingSelfCheck,
     PresenceUpdateData, ReconcileChannelBackedRoom, RecoveredOccupant, RecoveredSeating,
     ResolverAffiliationSyncOutcome, SeedRecoveredOccupants, SyncResolverAffiliation,
     UpsertInCallState, UpsertMujiPresence,

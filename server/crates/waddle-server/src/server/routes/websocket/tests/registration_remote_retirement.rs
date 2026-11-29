@@ -89,6 +89,7 @@ where
         .await
         .unwrap();
     room.ask(JoinWithAffiliation {
+        joiner_domain: waddle_xmpp::muc::room_actor::JoinerDomain::Unresolved,
         sender_jid: jid.clone(),
         nick: "alice".to_owned(),
         affiliation_grant: JoinAffiliationGrant::Resolver(waddle_xmpp_core::Affiliation::Member),
@@ -234,6 +235,7 @@ where
         "fresh binding must not resume the old stream"
     );
     room.ask(JoinWithAffiliation {
+        joiner_domain: waddle_xmpp::muc::room_actor::JoinerDomain::Unresolved,
         sender_jid: jid.clone(),
         nick: "alice".to_owned(),
         affiliation_grant: JoinAffiliationGrant::Resolver(waddle_xmpp_core::Affiliation::Member),

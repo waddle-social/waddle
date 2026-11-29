@@ -1575,6 +1575,7 @@ async fn groupchat_personal_mention_pushes_affiliated_non_live_member() {
         .expect("affiliate recipient");
     room_actor
         .ask(JoinWithAffiliation {
+            joiner_domain: waddle_xmpp::muc::room_actor::JoinerDomain::Unresolved,
             sender_jid: alice_jid.clone(),
             nick: "alice".to_string(),
             affiliation_grant: JoinAffiliationGrant::Resolver(Affiliation::Member),
@@ -1664,6 +1665,7 @@ async fn groupchat_xep0513_occupant_id_mention_pushes_affiliated_member() {
         .expect("affiliate recipient");
     room_actor
         .ask(JoinWithAffiliation {
+            joiner_domain: waddle_xmpp::muc::room_actor::JoinerDomain::Unresolved,
             sender_jid: alice_jid.clone(),
             nick: "alice".to_string(),
             affiliation_grant: JoinAffiliationGrant::Resolver(Affiliation::Member),
@@ -1754,6 +1756,7 @@ async fn groupchat_xep0492_never_suppresses_personal_mentions_and_plain_messages
             .expect("affiliate recipient");
         room_actor
             .ask(JoinWithAffiliation {
+                joiner_domain: waddle_xmpp::muc::room_actor::JoinerDomain::Unresolved,
                 sender_jid: alice_jid.clone(),
                 nick: "alice".to_string(),
                 affiliation_grant: JoinAffiliationGrant::Resolver(Affiliation::Member),
@@ -2007,6 +2010,7 @@ async fn groupchat_public_default_suppresses_plain_push_until_always() {
             .expect("affiliate recipient");
         room_actor
             .ask(JoinWithAffiliation {
+                joiner_domain: waddle_xmpp::muc::room_actor::JoinerDomain::Unresolved,
                 sender_jid: alice_jid.clone(),
                 nick: "alice".to_string(),
                 affiliation_grant: JoinAffiliationGrant::Resolver(Affiliation::Member),
@@ -2118,6 +2122,7 @@ async fn groupchat_channel_mention_for_foreign_room_does_not_ping_current_room()
         .expect("affiliate recipient");
     room_actor
         .ask(JoinWithAffiliation {
+            joiner_domain: waddle_xmpp::muc::room_actor::JoinerDomain::Unresolved,
             sender_jid: alice_jid.clone(),
             nick: "alice".to_string(),
             affiliation_grant: JoinAffiliationGrant::Resolver(Affiliation::Member),
@@ -2209,6 +2214,7 @@ async fn groupchat_active_channel_mention_pushes_live_occupants_only() {
         .expect("affiliate non-live recipient");
     room_actor
         .ask(JoinWithAffiliation {
+            joiner_domain: waddle_xmpp::muc::room_actor::JoinerDomain::Unresolved,
             sender_jid: alice_jid.clone(),
             nick: "alice".to_string(),
             // XEP-0513 §"Multi-User Chats Permissions" §304: alice
@@ -2227,6 +2233,7 @@ async fn groupchat_active_channel_mention_pushes_live_occupants_only() {
         .expect("join alice");
     room_actor
         .ask(JoinWithAffiliation {
+            joiner_domain: waddle_xmpp::muc::room_actor::JoinerDomain::Unresolved,
             sender_jid: bob_jid,
             nick: "bob".to_string(),
             affiliation_grant: JoinAffiliationGrant::Resolver(Affiliation::Member),
@@ -2310,6 +2317,7 @@ async fn groupchat_active_channel_mention_does_not_expand_to_live_unaffiliated_o
     .actor_ref;
     room_actor
         .ask(JoinWithAffiliation {
+            joiner_domain: waddle_xmpp::muc::room_actor::JoinerDomain::Unresolved,
             sender_jid: alice_jid.clone(),
             nick: "alice".to_string(),
             // XEP-0513 §"Multi-User Chats Permissions" §304: this test
@@ -2328,6 +2336,7 @@ async fn groupchat_active_channel_mention_does_not_expand_to_live_unaffiliated_o
         .expect("join alice");
     room_actor
         .ask(JoinWithAffiliation {
+            joiner_domain: waddle_xmpp::muc::room_actor::JoinerDomain::Unresolved,
             sender_jid: bob_jid,
             nick: "bob".to_string(),
             affiliation_grant: JoinAffiliationGrant::Unaffiliated,
@@ -2417,6 +2426,7 @@ async fn groupchat_active_channel_mention_preserves_notify_all_for_non_live_alwa
         .expect("affiliate non-live recipient");
     room_actor
         .ask(JoinWithAffiliation {
+            joiner_domain: waddle_xmpp::muc::room_actor::JoinerDomain::Unresolved,
             sender_jid: alice_jid.clone(),
             nick: "alice".to_string(),
             // XEP-0513 §"Multi-User Chats Permissions" §304: alice
@@ -2433,6 +2443,7 @@ async fn groupchat_active_channel_mention_preserves_notify_all_for_non_live_alwa
         .expect("join alice");
     room_actor
         .ask(JoinWithAffiliation {
+            joiner_domain: waddle_xmpp::muc::room_actor::JoinerDomain::Unresolved,
             sender_jid: bob_jid,
             nick: "bob".to_string(),
             affiliation_grant: JoinAffiliationGrant::Resolver(Affiliation::Member),
@@ -3748,6 +3759,7 @@ async fn handle_message_groupchat_rejects_client_authored_extension_envelope() {
     .actor_ref;
     room_actor
         .ask(JoinWithAffiliation {
+            joiner_domain: waddle_xmpp::muc::room_actor::JoinerDomain::Unresolved,
             sender_jid: sender_jid.clone(),
             nick: "alice".to_string(),
             affiliation_grant: JoinAffiliationGrant::Resolver(Affiliation::Member),
@@ -3826,6 +3838,7 @@ async fn handle_message_groupchat_extension_envelope_preserves_non_occupant_erro
     .actor_ref;
     room_actor
         .ask(JoinWithAffiliation {
+            joiner_domain: waddle_xmpp::muc::room_actor::JoinerDomain::Unresolved,
             sender_jid: bob_jid,
             nick: "bob".to_string(),
             affiliation_grant: JoinAffiliationGrant::Resolver(Affiliation::Member),
@@ -5360,6 +5373,7 @@ async fn groupchat_messages_are_archived_and_returned_via_mam() {
     .actor_ref;
     room_actor
         .ask(JoinWithAffiliation {
+            joiner_domain: waddle_xmpp::muc::room_actor::JoinerDomain::Unresolved,
             sender_jid: sender_jid.clone(),
             nick: "alice".to_string(),
             affiliation_grant: JoinAffiliationGrant::Resolver(Affiliation::Member),
@@ -5454,6 +5468,7 @@ async fn groupchat_preview_request_is_stamped_and_archived_without_private_paylo
     .actor_ref;
     room_actor
         .ask(JoinWithAffiliation {
+            joiner_domain: waddle_xmpp::muc::room_actor::JoinerDomain::Unresolved,
             sender_jid: sender_jid.clone(),
             nick: "alice".to_string(),
             affiliation_grant: JoinAffiliationGrant::Resolver(Affiliation::Member),

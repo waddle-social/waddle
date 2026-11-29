@@ -362,6 +362,7 @@ mod tests {
             .admission_revision;
         actor
             .ask(JoinWithAffiliation {
+                joiner_domain: waddle_xmpp::muc::room_actor::JoinerDomain::Unresolved,
                 sender_jid: jid.clone(),
                 nick: nick.to_string(),
                 affiliation_grant: JoinAffiliationGrant::Resolver(Affiliation::Member),
