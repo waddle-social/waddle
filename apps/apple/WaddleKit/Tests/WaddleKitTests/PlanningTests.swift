@@ -201,6 +201,45 @@ struct PlanningTests {
         #expect(session.planning.workspaces[room]?.attendance.first?.attendance == .going)
     }
 
+    @Test func foregroundAttendanceCannotSupersedeAReadDenial() async throws {
+        let (session, port) = try await opened(as: .member)
+        port.planning.items[room]?.append(PlanningItem(
+            id: "walk", kind: .itinerary, title: "Private walk", startsAt: Date(timeIntervalSince1970: 3_600)
+        ))
+        try await session.refreshPlanning(room)
+        #expect(try session.exportPlanningCalendar(room).contains("Private walk"))
+
+        port.planning.fetches.isHolding = true
+        let refresh = Task { try await session.refreshPlanning(room) }
+        await eventually { port.planning.fetches.count == 1 }
+        try await session.replyToPlanning(.going, in: room)
+        port.planning.readErrors[room] = .accessDenied
+        port.planning.fetches.release()
+
+        await #expect(throws: PortError.rejected) { try await refresh.value }
+        #expect(session.planning.workspaces[room]?.items.isEmpty == true)
+        #expect(throws: PortError.rejected) { try session.exportPlanningCalendar(room) }
+    }
+
+    @Test func aDenialFromBeforeRevocationCannotClearAReopenedWorkspace() async throws {
+        let (session, port) = try await opened(as: .member)
+        port.planning.fetches.isHolding = true
+        let oldRefresh = Task { try await session.refreshPlanning(room) }
+        await eventually { port.planning.fetches.count == 1 }
+
+        reportAffiliation(.none, to: session, kind: .unavailable)
+        port.planning.fetches.isHolding = false
+        port.planning.afterJoin = { [weak session] _ in
+            if let session { reportAffiliation(.member, to: session) }
+        }
+        try await session.openPlanning(room)
+
+        port.planning.readErrors[room] = .accessDenied
+        port.planning.fetches.release()
+        await #expect(throws: PortError.rejected) { try await oldRefresh.value }
+        #expect(session.planning.workspaces[room]?.event?.title == "Private plans")
+    }
+
     @Test func privateBookmarkWithoutAnExtensionUsesThePrivateRoomDefault() async throws {
         let (session, port) = try await opened(as: .member)
         port.planning.bookmarks = [PlanningBookmark(room: room, name: "Private plans", mode: nil)]
@@ -225,6 +264,17 @@ struct PlanningTests {
         try await session.setPlanningNotifications(.onMention, in: room)
         #expect(port.planning.bookmarkWrites.map(\.showsMessagesInPush) == [false])
         #expect(session.planning.bookmarks.first?.showsMessagesInPush == false)
+    }
+
+    @Test func changingAlertsRequiresAnExplicitReopenAfterAnotherDeviceLeaves() async throws {
+        let (session, port) = try await opened(as: .member)
+        port.planning.bookmarks = [PlanningBookmark(room: room, name: "Private plans", mode: .never)]
+
+        await #expect(throws: PortError.rejected) {
+            try await session.setPlanningNotifications(.always, in: room)
+        }
+        #expect(port.planning.bookmarkWrites.isEmpty)
+        #expect(port.membershipWrites.isEmpty)
     }
 
     @Test func unlistedOrForeignInvitationsNeverRequestAJoin() async throws {
@@ -299,6 +349,34 @@ struct PlanningTests {
         await #expect(throws: PortError.rejected) { try await session.refreshPlanning(room) }
         #expect(session.planning.workspaces[room]?.items.isEmpty == true)
         #expect(session.planning.bookmarks.isEmpty)
+    }
+
+    @Test func aFreshBookmarkReadShowsRegrantedAccessWithoutOpeningChat() async throws {
+        let (session, port) = try await opened(as: .member)
+        port.planning.bookmarks = [PlanningBookmark(room: room, name: "Private plans", mode: .onMention)]
+        try await session.refreshPlanningBookmarks()
+        reportAffiliation(.none, to: session, kind: .unavailable)
+        await eventually { port.membershipWrites.map(\.membership) == [.left] }
+        #expect(session.planning.bookmarks.isEmpty)
+
+        try await session.refreshPlanningBookmarks()
+
+        #expect(session.planning.bookmarks.map(\.name) == ["Private plans"])
+        #expect(session.planning.workspaces[room]?.phase == .failed)
+        #expect(!session.canReadConversation(.room(room)))
+        #expect(port.joined.isEmpty)
+    }
+
+    @Test func anOrdinaryChannelCanReuseTheAddressOfADestroyedPlanningRoom() async throws {
+        let (session, port) = try await opened(as: .owner)
+        session.isCommunityOwner = true
+        session.directory.upsert(Channel(roomJID: room, name: "Private plans", membersOnly: true))
+        try await session.deleteRoom(room)
+
+        let conversation = try await session.createChannel(name: "Event A", summary: nil)
+        #expect(conversation == .room(room))
+        #expect(port.joined == [room])
+        #expect(session.canReadConversation(conversation))
     }
 
     @Test func accountSwitchDropsAnOldLookupAndItsPrivateData() async throws {

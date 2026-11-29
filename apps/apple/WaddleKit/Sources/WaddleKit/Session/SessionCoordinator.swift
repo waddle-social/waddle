@@ -580,10 +580,6 @@ public final class SessionCoordinator {
             // no longer known to be current.
             history.markAllStale()
             sentPresence = nil
-            for room in planning.verifiedRooms where presence.joinedRooms.contains(room)
-                || planning.workspaces[room]?.phase == .ready || onDemandRooms.contains(room) {
-                clearPlanningOccupancy(in: room, sendLeave: false)
-            }
             presence.clear()
             planning.disconnect()
             calls.groupPresence.clear()
@@ -599,6 +595,7 @@ public final class SessionCoordinator {
         case let .message(message):
             route(message)
         case let .presence(wirePresence):
+            guard !rejectAccidentalPlanningCreation(wirePresence) else { return }
             names.record(wirePresence.displayName, for: wirePresence.occupant?.realJID?.bare)
             let update = presence.apply(wirePresence)
             applyPlanningPresence(wirePresence, update: update)
@@ -682,6 +679,7 @@ public final class SessionCoordinator {
     private func sessionReady() async {
         // Every bind needs a fresh fetch to receive subsequent pushes.
         async let blockListBootstrap: Void = loadBlockList()
+        async let invitationBootstrap: Void = retryPendingPlanningInvitations()
         await refreshOwnPresence()
         guard !Task.isCancelled else { return }
         // Start loading the roster in parallel with topology discovery, room
@@ -731,6 +729,7 @@ public final class SessionCoordinator {
         guard !Task.isCancelled else { return }
         // Last: discovery is several round-trips and nothing above needs it.
         await refreshExtensionCommands()
+        await invitationBootstrap
     }
 
     // MARK: - Message routing

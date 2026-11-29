@@ -31,7 +31,7 @@ extension SessionCoordinator {
     /// connection made it stale. A lookup answered after a newer one was
     /// applied returns what the newer one found.
     @discardableResult
-    func refreshDirectory(joiningOnlyNewRooms: Bool = false) async -> DirectoryLookup? {
+    func refreshDirectory(joiningOnlyNewRooms: Bool = false, planningFollowUp: Bool = false) async -> DirectoryLookup? {
         let mutationStart = directoryMutations.count
         directoryRefreshesInFlight += 1
         defer {
@@ -56,7 +56,10 @@ extension SessionCoordinator {
             lookup = newest.found
         } else if case let .success(topology) = result {
             let found = DirectoryLookup(
-                rooms: Set(topology.channels.map(\.roomJID)), readOwnBookmarks: topology.ownBookmarksLoaded)
+                rooms: Set(topology.channels.map(\.roomJID)),
+                roomsWithDiscoInfo: Set(topology.channels.lazy.filter { $0.membersOnly != nil }.map(\.roomJID)),
+                readOwnBookmarks: topology.ownBookmarksLoaded
+            )
             lookup = found
             directory.apply(topology)
             newestLookupApplied = (lookupNumber, found)
@@ -85,11 +88,15 @@ extension SessionCoordinator {
         for room in destroyedRooms { directory.remove(room) }
         for room in planning.suspendedChats { directory.remove(room) }
         silenceLeftRooms()
-        if lookup?.readOwnBookmarks == false { scheduleDirectoryRetry() }
+        let retainedPlanningChats = lookup == nil && (
+            onDemandRooms.contains(where: planning.hasVerified)
+                || directory.channels.contains { planning.hasVerified($0.roomJID) }
+        )
+        if lookup?.readOwnBookmarks == false || retainedPlanningChats { scheduleDirectoryRetry() }
         // After the local changes above: a rejoin made here while the
         // lookup was on its way must not be answered with a leave.
         var settingsReads: [Task<Void, Never>] = []
-        if lookup?.readOwnBookmarks == true {
+        if let lookup, lookup.readOwnBookmarks {
             await leaveRoomsLeftOnAnotherDevice()
             // The connection may have dropped during that wait. Then the
             // new connection's lookup joins the rooms, not this one.
@@ -98,6 +105,7 @@ extension SessionCoordinator {
             // find its settings restored.
             settingsReads = loadNotifySettings(
                 ofRejoined: leftBefore.filter { directory.isRoom($0) && !directory.hasLeft($0) })
+            verifyUnconfirmedPlanningChats(after: lookup, epoch: epoch, allowFollowUp: !planningFollowUp)
         }
         // Until the account's bookmarks have been read, any space room may
         // be one it left, and joining that would show it there again. The
@@ -108,9 +116,15 @@ extension SessionCoordinator {
             .map(\.roomJID)
         var seen: Set<BareJID> = []
         let roomsToJoin = (listed + onDemandRooms.sorted(by: { $0.description < $1.description })).filter { room in
-            seen.insert(room).inserted && (directory.isRoom(room) || onDemandRooms.contains(room))
-                && !directory.hasLeft(room) && !planning.suspendedChats.contains(room)
-                && !(joiningOnlyNewRooms && presence.joinedRooms.contains(room))
+            guard seen.insert(room).inserted, !directory.hasLeft(room), !planning.suspendedChats.contains(room),
+                  !(joiningOnlyNewRooms && presence.joinedRooms.contains(room))
+            else { return false }
+            if planning.hasVerified(room) {
+                // Rejoin a known planning chat after discovery confirms it still exists.
+                return directory.isRoom(room) && lookup?.readOwnBookmarks == true
+                    && lookup?.roomsWithDiscoInfo.contains(room) == true
+            }
+            return directory.isRoom(room) || onDemandRooms.contains(room)
         }
         await withTaskGroup(of: Void.self) { group in
             var pending = roomsToJoin[...]
@@ -133,13 +147,10 @@ extension SessionCoordinator {
         return lookup
     }
 
-    /// Reads the directory again when a lookup could not read the
-    /// account's bookmarks: after each of `directoryRetryDelays`, then
-    /// after the last of them again and again, until one reads them.
-    /// Until then no space room is joined, so it gives up only when the
-    /// stream changes. Off the ready pipeline, so sends are not held
-    /// behind it.
-    func scheduleDirectoryRetry(delays: [TimeInterval]? = nil) {
+    /// Repeats discovery after each of `directoryRetryDelays`, using the last
+    /// one until the account's bookmarks can be read or the stream changes.
+    /// Runs beside the ready pipeline.
+    func scheduleDirectoryRetry(delays: [TimeInterval]? = nil, planningFollowUp: Bool = false) {
         guard directoryRetryTask == nil else { return }
         let delays = delays ?? directoryRetryDelays
         guard let longest = delays.last else { return }
@@ -151,7 +162,8 @@ extension SessionCoordinator {
                 // Cancelled when the stream changes, which also frees the slot.
                 guard let self, !Task.isCancelled else { return }
                 guard epoch == self.connectionEpoch, self.connection == .online else { break }
-                if await self.refreshDirectory(joiningOnlyNewRooms: true)?.readOwnBookmarks == true { break }
+                let lookup = await self.refreshDirectory(joiningOnlyNewRooms: true, planningFollowUp: planningFollowUp)
+                if lookup?.readOwnBookmarks == true { break }
             }
             guard let self, !Task.isCancelled else { return }
             self.directoryRetryTask = nil
@@ -163,6 +175,29 @@ extension SessionCoordinator {
     func cancelDirectoryRetry() {
         directoryRetryTask?.cancel()
         directoryRetryTask = nil
+    }
+
+    /// A hidden chat can disappear from discovery after loss of membership.
+    /// Let the gated read handle any authoritative denial off the ready pipeline.
+    private func verifyUnconfirmedPlanningChats(after lookup: DirectoryLookup, epoch: Int, allowFollowUp: Bool) {
+        let activeRetry = directoryRetryTask
+        let appliedLookup = newestLookupApplied?.number
+        for room in onDemandRooms.subtracting(lookup.roomsWithDiscoInfo)
+            where planning.hasVerified(room) && !presence.joinedRooms.contains(room) {
+            Task { [weak self] in
+                guard let self, epoch == connectionEpoch, onDemandRooms.contains(room),
+                      !presence.joinedRooms.contains(room),
+                      newestLookupApplied?.found.roomsWithDiscoInfo.contains(room) == false
+                else { return }
+                guard (try? await verifiedPlanningItems(in: room)) != nil, allowFollowUp else { return }
+                // The completed lookup may itself have been a retry for missing bookmarks.
+                await activeRetry?.value
+                guard epoch == connectionEpoch, newestLookupApplied?.number == appliedLookup,
+                      onDemandRooms.contains(room), !presence.joinedRooms.contains(room)
+                else { return }
+                scheduleDirectoryRetry(planningFollowUp: true)
+            }
+        }
     }
 
     /// Counts nothing for the rooms the account left.
@@ -202,6 +237,10 @@ extension SessionCoordinator {
                 guard planning.isCurrent(planningTicket, in: room) else { return }
             } else {
                 guard canReadConversation(.room(room)) else { return }
+            }
+            if planning.hasVerified(room) {
+                guard planning.existingRoomJoins[room] != .cancellingCreation else { return }
+                planning.existingRoomJoins[room] = .awaitingPresence
             }
             await port.joinRoom(room, nick: account.nick)
         }
@@ -348,11 +387,7 @@ extension SessionCoordinator {
         guard let localpart = RoomLocalpart.make(from: trimmed) else { throw PortError.invalidRequest }
         let room = try await port.createRoom(localpart: localpart, name: trimmed, summary: summary, nick: account.nick)
         // A room deleted earlier in the session exists again.
-        destroyedRooms.remove(room)
-        lookupsBeforeDestruction[room] = nil
-        unconfirmedDeletions.remove(room)
-        roomsOfDeletedSpaces.remove(room)
-        calls.sealedGroupRooms.remove(room)
+        resetRemadeRoom(room)
         upsertChannel(Channel(roomJID: room, name: trimmed, summary: summary, position: directory.channels.count))
         // create_room joined, configured and then left the room. Its
         // self-presence may already have marked the room joined while the
@@ -456,6 +491,8 @@ extension SessionCoordinator {
 struct DirectoryLookup: Equatable {
     /// The rooms it listed.
     let rooms: Set<BareJID>
+    /// Rooms whose own disco#info response arrived.
+    let roomsWithDiscoInfo: Set<BareJID>
     /// False when the account's bookmarks could not be read: then the
     /// rooms it left are those known from before, not found afresh.
     let readOwnBookmarks: Bool

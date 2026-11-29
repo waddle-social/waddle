@@ -27,12 +27,13 @@ extension SessionCoordinator {
         do {
             try await verifyPlanningService(of: room)
             try requirePlanningOperation(ticket, in: room)
-            let items = try await verifiedPlanningItems(in: room)
+            var items = try await verifiedPlanningItems(in: room)
             try requirePlanningOperation(ticket, in: room)
-            planning.recordVerification(of: room)
+            let wasRevoked = planning.isRevoked(room)
+            planning.restoreAccess(to: room)
             var bookmark = planning.bookmarks.first { $0.room == room }
             if reopening {
-                if directory.hasLeft(room) || planning.isRevoked(room) || bookmark?.hasLeft == true {
+                if directory.hasLeft(room) || wasRevoked || bookmark?.hasLeft == true {
                     bookmark = try await planningBookmarkRestoringMembership(in: room, ticket: ticket)
                 } else {
                     bookmark = (try? await planningBookmarkRestoringMembership(in: room, ticket: ticket)) ?? bookmark
@@ -42,6 +43,10 @@ extension SessionCoordinator {
             requestedJoin = !presence.joinedRooms.contains(room)
             try await joinPlanningRoom(room, ticket: ticket)
             try requirePlanningOperation(ticket, in: room)
+            if requestedJoin {
+                items = try await verifiedPlanningItems(in: room)
+                try requirePlanningOperation(ticket, in: room)
+            }
             let members = (try? await port.listMembers(of: room)) ?? []
             try requirePlanningOperation(ticket, in: room)
             let affiliation = try planningAffiliation(in: room)
@@ -66,8 +71,9 @@ extension SessionCoordinator {
         if planning.isCurrent(ticket, in: room) {
             switch error {
             case is PlanningReadError:
-                planning.dismissInvitation(to: room)
-                revokePlanningAccess(to: room)
+                break // The gated read already handled any current denial.
+            case PortError.notConnected:
+                break // The chat follows the normal stream reconnect path.
             case is CancellationError where !joinRequested:
                 if planning.workspaces[room]?.phase == .loading { planning.fail(room) }
                 return error
@@ -91,22 +97,49 @@ extension SessionCoordinator {
     }
 
     func receivePlanningInvitation(_ invitation: RoomInvitation) {
-        guard invitation.room.isPlanningRoom, invitation.password == nil, invitation.continuation == nil else { return }
+        let isCandidate = invitation.room.isPlanningRoom && invitation.password == nil && invitation.continuation == nil
+        planning.stageInvitation(to: invitation.room, eligible: isCandidate)
+        guard isCandidate else { return }
+        Task { [weak self] in await self?.verifyPlanningInvitation(invitation) }
+    }
+
+    func retryPendingPlanningInvitations() async {
+        for invitation in roomInvitations {
+            guard !Task.isCancelled else { return }
+            await verifyPlanningInvitation(invitation)
+        }
+    }
+
+    private func verifyPlanningInvitation(_ invitation: RoomInvitation) async {
+        let room = invitation.room
         let epoch = connectionEpoch
-        let generation = history.generation(of: .room(invitation.room))
-        Task { [weak self] in
-            guard let self else { return }
-            do {
-                try await verifyPlanningService(of: invitation.room)
-                _ = try await verifiedPlanningItems(in: invitation.room)
-                guard !isStopped, epoch == connectionEpoch,
-                      generation == history.generation(of: .room(invitation.room)),
-                      roomInvitations.contains(invitation)
-                else { return }
-                planning.recordVerification(of: invitation.room)
-                planning.record(PlanningInvitation(room: invitation.room, inviter: invitation.inviter, reason: invitation.reason))
-            } catch {
-                // The invitation remains available to generic room invitation handling.
+        guard !isStopped, connection == .online, roomInvitations.contains(invitation),
+              let ticket = planning.beginInvitationCheck(in: room, epoch: epoch)
+        else { return }
+        let generation = history.generation(of: .room(room))
+        var retry = true
+        defer { planning.endInvitationCheck(ticket, epoch: epoch, in: room, retry: retry) }
+
+        func isCurrent() -> Bool {
+            !Task.isCancelled && !isStopped && epoch == connectionEpoch
+                && generation == history.generation(of: .room(room))
+                && planning.isCurrentInvitationCheck(ticket, epoch: epoch, in: room)
+                && roomInvitations.contains(invitation)
+        }
+
+        do {
+            try await verifyPlanningService(of: room)
+            guard isCurrent() else { return }
+            _ = try await verifiedPlanningItems(in: room)
+            guard isCurrent() else { return }
+            retry = false
+            planning.recordVerification(of: room)
+            planning.record(PlanningInvitation(room: room, inviter: invitation.inviter, reason: invitation.reason))
+        } catch {
+            // A verified denial or a non-planning room is definitive for this invitation.
+            if isCurrent(), error is PlanningReadError || error is PlanningVerificationError
+                || error as? PortError == .invalidRequest {
+                retry = false
             }
         }
     }
@@ -119,7 +152,18 @@ extension SessionCoordinator {
     }
 
     func verifiedPlanningItems(in room: BareJID) async throws -> [PlanningItem] {
-        let items = try await whileOnline { try await port.fetchPlanningItems(in: room) }
+        let epoch = connectionEpoch
+        let access = planning.accessGeneration(of: room)
+        let items: [PlanningItem]
+        do {
+            items = try await whileOnline { try await port.fetchPlanningItems(in: room) }
+        } catch let error as PlanningReadError {
+            // Foreground actions replace operation tickets without changing access.
+            if !isStopped, epoch == connectionEpoch, access == planning.accessGeneration(of: room) {
+                revokePlanningAccess(to: room)
+            }
+            throw error
+        }
         guard items.contains(where: { $0.id == "event" && $0.kind == .event }) else {
             throw PlanningVerificationError.missingOverview
         }
@@ -153,6 +197,34 @@ extension SessionCoordinator {
         guard planning.isCurrent(ticket, in: room) else { throw PortError.rejected }
     }
 
+    /// An existing-room join must not create a room (XEP-0045 §10.1).
+    func rejectAccidentalPlanningCreation(_ stanza: WirePresence) -> Bool {
+        let room = stanza.from.bare
+        guard !isStopped, let join = planning.existingRoomJoins[room] else { return false }
+        let occupant = stanza.occupant
+        if join == .cancellingCreation {
+            // Joins already on the wire may still answer before the leave takes effect.
+            if stanza.kind == .unavailable, occupant?.isSelf == true || occupant?.roomDestroyed == true {
+                planning.existingRoomJoins[room] = nil
+            }
+            return stanza.kind == .available && occupant?.isSelf == true
+        }
+        if case .error = stanza.kind {
+            planning.existingRoomJoins[room] = nil
+            return false
+        }
+        guard stanza.kind == .available, let nick = stanza.from.resource,
+              let occupant, occupant.isSelf else { return false }
+        guard occupant.statusCodes.contains(201) else {
+            planning.existingRoomJoins[room] = nil
+            return false
+        }
+        // Leaving before initial configuration cancels the new, still locked room.
+        planning.existingRoomJoins[room] = .cancellingCreation
+        revokePlanningAccess(to: room, occupantNick: nick)
+        return true
+    }
+
     func applyPlanningPresence(_ stanza: WirePresence, update: PresenceStore.Update) {
         let room = stanza.from.bare
         guard !isStopped, planning.hasVerified(room) else { return }
@@ -167,7 +239,9 @@ extension SessionCoordinator {
             let statuses = stanza.occupant?.statusCodes ?? []
             if !statuses.isDisjoint(with: [301, 321, 322]) {
                 revokePlanningAccess(to: room)
-            } else if !statuses.isDisjoint(with: [307, 332, 333]) || planning.workspaces[room]?.phase == .ready {
+            } else if !statuses.isDisjoint(with: [332, 333]) {
+                planning.clearOccupancy(in: room, suspendChat: false)
+            } else if statuses.contains(307) || planning.workspaces[room]?.phase == .ready {
                 clearPlanningOccupancy(in: room)
             }
         case .joined, .occupant:
@@ -184,10 +258,10 @@ extension SessionCoordinator {
     }
 
     func clearPlanningOccupancy(
-        in room: BareJID, joinRequested: Bool = false, suspendChat: Bool = true, sendLeave: Bool = true
+        in room: BareJID, joinRequested: Bool = false, suspendChat: Bool = true, occupantNick: String? = nil
     ) {
         guard planning.hasVerified(room) else { return }
-        let nick = presence.selfNicks[room] ?? (joinRequested ? account.nick : nil)
+        let nick = occupantNick ?? presence.selfNicks[room] ?? (joinRequested ? account.nick : nil)
         planning.clearOccupancy(in: room, suspendChat: suspendChat)
         presence.markLeft(room)
         onDemandRooms.remove(room)
@@ -197,7 +271,7 @@ extension SessionCoordinator {
             directoryMutations.append(.remove(room))
         }
         forgetRoomContents(room)
-        guard sendLeave, let nick, !isStopped, connection == .online else { return }
+        guard let nick, !isStopped, connection == .online else { return }
         let epoch = connectionEpoch
         let generation = history.generation(of: .room(room))
         Task {
@@ -208,10 +282,10 @@ extension SessionCoordinator {
         }
     }
 
-    func revokePlanningAccess(to room: BareJID) {
+    func revokePlanningAccess(to room: BareJID, occupantNick: String? = nil) {
         guard planning.hasVerified(room) else { return }
-        if !planning.isRevoked(room) {
-            clearPlanningOccupancy(in: room)
+        if !planning.isRevoked(room) || occupantNick != nil {
+            clearPlanningOccupancy(in: room, occupantNick: occupantNick)
             roomInvitations.removeAll { $0.room == room }
             planning.revoke(room)
         }

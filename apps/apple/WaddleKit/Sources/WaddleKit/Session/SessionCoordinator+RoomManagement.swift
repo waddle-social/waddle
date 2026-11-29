@@ -242,6 +242,7 @@ extension SessionCoordinator {
     /// Lookups that began before the deletion cannot say it was made again.
     func fenceDestroyed(_ room: BareJID) {
         destroyedRooms.insert(room)
+        planning.existingRoomJoins[room] = nil
         lookupsBeforeDestruction[room] = lookupsBegun
         forgetRoomContents(room)
     }
@@ -253,11 +254,17 @@ extension SessionCoordinator {
         for channel in topology.channels where channel.membersOnly != nil {
             let room = channel.roomJID
             guard let before = lookupsBeforeDestruction[room], before < lookup else { continue }
-            destroyedRooms.remove(room)
-            planning.forgetDestroyed(room)
-            lookupsBeforeDestruction[room] = nil
-            calls.sealedGroupRooms.remove(room)
+            resetRemadeRoom(room)
         }
+    }
+
+    func resetRemadeRoom(_ room: BareJID) {
+        destroyedRooms.remove(room)
+        planning.forgetDestroyed(room)
+        lookupsBeforeDestruction[room] = nil
+        unconfirmedDeletions.remove(room)
+        roomsOfDeletedSpaces.remove(room)
+        calls.sealedGroupRooms.remove(room)
     }
 
     /// False once the session that started an action has stopped.

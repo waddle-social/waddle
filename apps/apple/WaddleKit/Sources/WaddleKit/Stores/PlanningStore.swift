@@ -13,9 +13,22 @@ public final class PlanningStore {
     @ObservationIgnored private var pendingCreations: [Creation: PendingRoom] = [:]
     @ObservationIgnored private var creating: [Creation: UUID] = [:]
     @ObservationIgnored private var revoked: Set<BareJID> = []
+    @ObservationIgnored private var accessGenerations: [BareJID: Int] = [:]
     @ObservationIgnored private(set) var verifiedRooms: Set<BareJID> = []
+    @ObservationIgnored var existingRoomJoins: [BareJID: ExistingRoomJoin] = [:]
     private(set) var suspendedChats: Set<BareJID> = []
     @ObservationIgnored private var bookmarkRefresh = 0
+    @ObservationIgnored private var invitationChecks: [BareJID: InvitationCheck] = [:]
+
+    enum ExistingRoomJoin: Equatable {
+        case awaitingPresence
+        case cancellingCreation
+    }
+
+    private enum InvitationCheck: Equatable {
+        case pending
+        case checking(epoch: Int, ticket: UUID)
+    }
 
     private struct RoomOperation {
         let ticket = UUID()
@@ -74,7 +87,7 @@ public final class PlanningStore {
     }
 
     func load(_ workspace: PlanningWorkspace, in room: BareJID) {
-        revoked.remove(room)
+        restoreAccess(to: room)
         suspendedChats.remove(room)
         workspaces[room] = workspace
     }
@@ -86,9 +99,20 @@ public final class PlanningStore {
     func recordVerification(of room: BareJID) { verifiedRooms.insert(room) }
     func hasVerified(_ room: BareJID) -> Bool { verifiedRooms.contains(room) }
     func isRevoked(_ room: BareJID) -> Bool { revoked.contains(room) }
+    func accessGeneration(of room: BareJID) -> Int { accessGenerations[room, default: 0] }
+
+    /// A gated overview read establishes access. Joining and reopening chat are separate.
+    func restoreAccess(to room: BareJID) {
+        recordVerification(of: room)
+        if revoked.remove(room) != nil {
+            accessGenerations[room, default: 0] += 1
+            if existingRoomJoins[room] == .cancellingCreation { existingRoomJoins[room] = nil }
+        }
+    }
 
     func forgetDestroyed(_ room: BareJID) {
-        verifiedRooms.remove(room)
+        if verifiedRooms.remove(room) != nil { accessGenerations[room, default: 0] += 1 }
+        existingRoomJoins[room] = nil
         suspendedChats.remove(room)
         revoked.remove(room)
     }
@@ -106,9 +130,10 @@ public final class PlanningStore {
 
     func revoke(_ room: BareJID) {
         pendingCreations = pendingCreations.filter { $0.value.room != room }
+        accessGenerations[room, default: 0] += 1
         revoked.insert(room)
         bookmarks.removeAll { $0.room == room }
-        invitations.removeAll { $0.room == room }
+        dismissInvitation(to: room)
     }
 
     func setAffiliation(_ affiliation: RoomAffiliation, in room: BareJID) {
@@ -166,10 +191,33 @@ public final class PlanningStore {
     }
 
     func dismissInvitation(to room: BareJID) {
+        invitationChecks[room] = nil
         invitations.removeAll { $0.room == room }
     }
 
+    func stageInvitation(to room: BareJID, eligible: Bool) {
+        invitationChecks[room] = eligible ? .pending : nil
+    }
+
+    func beginInvitationCheck(in room: BareJID, epoch: Int) -> UUID? {
+        guard let check = invitationChecks[room] else { return nil }
+        if case .checking(let currentEpoch, _) = check, currentEpoch == epoch { return nil }
+        let ticket = UUID()
+        invitationChecks[room] = .checking(epoch: epoch, ticket: ticket)
+        return ticket
+    }
+
+    func isCurrentInvitationCheck(_ ticket: UUID, epoch: Int, in room: BareJID) -> Bool {
+        invitationChecks[room] == .checking(epoch: epoch, ticket: ticket)
+    }
+
+    func endInvitationCheck(_ ticket: UUID, epoch: Int, in room: BareJID, retry: Bool) {
+        guard isCurrentInvitationCheck(ticket, epoch: epoch, in: room) else { return }
+        invitationChecks[room] = retry ? .pending : nil
+    }
+
     func disconnect() {
+        existingRoomJoins.removeAll()
         workspaces = workspaces.mapValues { _ in PlanningWorkspace(phase: .failed) }
         bookmarks = bookmarks.map { $0.withoutPrivateTitle() }
         operations.removeAll()
@@ -182,8 +230,10 @@ public final class PlanningStore {
         workspaces.removeAll()
         bookmarks.removeAll()
         invitations.removeAll()
+        invitationChecks.removeAll()
         pendingCreations.removeAll()
         revoked.removeAll()
+        accessGenerations.removeAll()
         verifiedRooms.removeAll()
         suspendedChats.removeAll()
     }

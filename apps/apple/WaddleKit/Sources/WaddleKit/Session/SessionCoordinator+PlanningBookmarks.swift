@@ -2,6 +2,17 @@ import Foundation
 
 extension SessionCoordinator {
     public func refreshPlanningBookmarks() async throws {
+        async let invitations: Void = retryPendingPlanningInvitations()
+        do {
+            try await loadPlanningBookmarks()
+        } catch {
+            await invitations
+            throw error
+        }
+        await invitations
+    }
+
+    private func loadPlanningBookmarks() async throws {
         let ticket = planning.beginBookmarkRefresh()
         let epoch = connectionEpoch
         let revisions = history.roomRevisions
@@ -16,13 +27,10 @@ extension SessionCoordinator {
                 _ = try await verifiedPlanningItems(in: room)
                 guard !Task.isCancelled, epoch == connectionEpoch, planning.isCurrentBookmarkRefresh(ticket) else { return }
                 guard revisions[room] == history.roomRevisions[room] else { continue }
-                planning.recordVerification(of: room)
+                planning.restoreAccess(to: room)
                 readable.append(bookmark)
             } catch is PlanningReadError {
-                if !Task.isCancelled, epoch == connectionEpoch,
-                   planning.isCurrentBookmarkRefresh(ticket), revisions[room] == history.roomRevisions[room] {
-                    revokePlanningAccess(to: room)
-                }
+                continue // The gated read already handled any current denial.
             } catch {
                 // Keep a route back to a known workspace while its metadata cannot be read.
                 if planning.bookmarks.contains(where: { $0.room == room }) {
@@ -98,15 +106,15 @@ extension SessionCoordinator {
                 throw handlingPlanningReadFailure(error, in: room, ticket: ticket)
             }
             try requirePlanningOperation(ticket, in: room)
-            try await storePlanningBookmark(in: room, ticket: ticket)
-            try requirePlanningOperation(ticket, in: room)
-            // A saved, hidden room is included only once it answers disco#info.
-            // Read its current admission policy rather than trusting the cached directory.
+            // A hidden room needs an existing bookmark for topology to query its disco#info.
+            // Require fresh admission before creating an autojoin bookmark here.
             let topology = try await whileOnline { try await port.discoverTopology().get() }
             try requirePlanningOperation(ticket, in: room)
             guard let channel = topology.channels.first(where: { $0.roomJID == room }),
                   channel.membersOnly == true, !channel.isGroupDM, !channel.hasLeft
             else { throw PortError.rejected }
+            try await storePlanningBookmark(in: room, ticket: ticket)
+            try requirePlanningOperation(ticket, in: room)
             _ = try planningAffiliation(in: room)
             upsertChannel(channel)
             onDemandRooms.insert(room)
@@ -122,6 +130,7 @@ extension SessionCoordinator {
             try requirePlanningOperation(ticket, in: room)
             let workspace = try currentPlanningWorkspace(in: room)
             let bookmark = known.first { $0.room == room }
+            guard bookmark?.hasLeft != true else { throw PortError.rejected }
             if mode == nil, let bookmark {
                 planning.storeBookmark(bookmark)
                 directory.setStoredNotifyMode(bookmark.mode, for: conversation)

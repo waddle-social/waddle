@@ -8,6 +8,7 @@ final class FakePlanning {
     var bookmarks: [PlanningBookmark] = []
     var inviteResult: Result<Void, PortError> = .success(())
     var affiliationResult: Result<Void, PortError> = .success(())
+    var serviceResult: Result<Void, PortError> = .success(())
     var fetchResult: Result<Void, PortError> = .success(())
     var readErrors: [BareJID: PlanningReadError] = [:]
     var publishResult: Result<Void, PortError> = .success(())
@@ -17,6 +18,7 @@ final class FakePlanning {
     var linkedEvents: [(room: BareJID, event: CommunityEvent)] = []
     var bookmarkWrites: [PlanningBookmark] = []
     var serviceLookups = 0
+    var itemFetches = 0
     var inviteRequests: [(room: BareJID, invitee: BareJID)] = []
     var affiliationWrites: [(room: BareJID, target: BareJID, affiliation: RoomAffiliation)] = []
     var afterJoin: ((BareJID) -> Void)?
@@ -26,6 +28,7 @@ final class FakePlanning {
 extension FakePort {
     func planningRoomService() async throws -> BareJID {
         planning.serviceLookups += 1
+        try planning.serviceResult.get()
         return planning.service
     }
 
@@ -37,6 +40,7 @@ extension FakePort {
     }
 
     func fetchPlanningItems(in room: BareJID) async throws -> [PlanningItem] {
+        planning.itemFetches += 1
         let items = planning.items[room] ?? []
         await planning.fetches.wait()
         try planning.fetchResult.get()
