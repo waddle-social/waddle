@@ -49,6 +49,10 @@ struct WaddleCommands: Commands {
             Button("Profile & Status…") { navigation?.sheet = .profile }
                 .disabled(navigation == nil)
         }
+
+        #if os(macOS)
+        MessageKeyboardCommands()
+        #endif
     }
 
     private var navigation: NavigationModel? {
