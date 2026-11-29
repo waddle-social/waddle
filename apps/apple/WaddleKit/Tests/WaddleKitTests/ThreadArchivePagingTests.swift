@@ -167,6 +167,40 @@ struct ThreadArchivePagingTests {
         #expect(roomTimeline.threadReplies(threadID: thread.threadID).map(\.body) == ["Reply 1"])
     }
 
+    @Test(arguments: [false, true])
+    func pagingTheOriginalRoomStanzaKeepsTheCorrectionFoundByTheThread(roomPageFirst: Bool) async {
+        let (session, port) = online()
+        let original = reply(1)
+        var live = original
+        live.source = .live
+        session.route(live)
+        let beforeGap = roomMessage("Before gap", from: "bob", stanzaID: "before-gap", at: date(3), source: .archive(mamID: "archive-3"))
+        port.historyPages = [page([beforeGap])]
+        await session.loadLatest(roomConversation)
+        port.threadPages[thread.threadID] = page([original], complete: true)
+        await session.openThread(thread)
+
+        session.handle(.disconnected)
+        session.reconnectTask?.cancel()
+        session.status.connection = .online
+        let afterGap = roomMessage("After gap", from: "bob", stanzaID: "after-gap", at: date(4), source: .archive(mamID: "archive-4"))
+        port.historyPages = [page([afterGap]), page([original], complete: true)]
+        await session.loadLatest(roomConversation)
+        #expect(session.history.state(of: roomConversation).olderCursor == "archive-3")
+        if roomPageFirst { await session.loadOlder(roomConversation) }
+        port.threadPages[thread.threadID] = page([original, correction(2, target: 1, body: "Edited offline")], complete: true)
+        await session.reloadActiveConversation()
+        let timeline = session.timelines.timeline(for: roomConversation)
+        if !roomPageFirst {
+            #expect(timeline.threadItem(withID: "reply-1")?.body == "Edited offline")
+            await session.loadOlder(roomConversation)
+        }
+
+        let history = session.threadHistory.history(for: thread)
+        let roomReplies = timeline.threadReplies(threadID: thread.threadID)
+        #expect(history?.merging(live: roomReplies).first?.body == "Edited offline")
+    }
+
     @Test func confirmedArchiveReplySuppliesTheSubThreadRootAndOutboundParentAfterReconnect() async {
         let (session, port) = online()
         await reconnectWithReplyOutsideTheRoomPage(session, port)
@@ -187,6 +221,46 @@ struct ThreadArchivePagingTests {
         let root = try #require(timeline.feedItems.first { $0.id == "root" })
         #expect(timeline.threadSummary(for: root)?.replyCount == 1)
         #expect(timeline.threadDescendants(of: root).map(\.body) == ["Fresh archive reply"])
+    }
+
+    @Test(arguments: [false, true])
+    func evictingAClosedThreadKeepsItsConfirmedResidentReplyUntilTheNextGap(roomDeparture: Bool) async throws {
+        let (session, port) = online()
+        await reconnectWithReplyOutsideTheRoomPage(session, port)
+        let timeline = session.timelines.timeline(for: roomConversation)
+        let root = try #require(timeline.item(withID: "root"))
+        #expect(timeline.replyCount(for: root) == 1)
+
+        session.closeThread(thread)
+        let other = ThreadKey(room: room, threadID: "other")
+        await session.openThread(other)
+        session.closeThread(other)
+
+        #expect(session.threadHistory.history(for: thread) == nil)
+        #expect(timeline.threadDescendants(of: root).map(\.body) == ["Fresh archive reply"])
+        var edit = correction(3, target: 1, body: "Edited after eviction")
+        edit.source = .live
+        session.route(edit)
+        #expect(timeline.threadDescendants(of: root).map(\.body) == ["Edited after eviction"])
+
+        var tombstone = reply(1)
+        tombstone.body = nil
+        tombstone.thread = nil
+        tombstone.isRetracted = true
+        port.historyPages = [page([tombstone], complete: true)]
+        await session.loadLatest(roomConversation)
+        #expect(timeline.threadItem(withID: "reply-1")?.tombstone == .retracted)
+
+        if roomDeparture {
+            session.handle(.presence(WirePresence(
+                from: room.with(resource: me.nick)!, kind: .unavailable,
+                occupant: .init(affiliation: nil, role: nil, realJID: me.fullJID, statusCodes: [110])
+            )))
+        } else {
+            session.handle(.disconnected)
+            session.reconnectTask?.cancel()
+        }
+        #expect(timeline.replyCount(for: root) == 0)
     }
 
     private func reconnectWithReplyOutsideTheRoomPage(_ session: SessionCoordinator, _ port: FakePort) async {
@@ -283,6 +357,36 @@ struct ThreadArchivePagingTests {
 
         let target = session.threadHistory.history(for: thread)?.replies.first { $0.id == "reply-1" }
         #expect(target?.reactions.map(\.emoji) == ["👍"])
+    }
+
+    @Test func aReactionToAResidentReplySurvivesIdleTimeAndAnIntermediateThreadPage() async {
+        let (session, port) = online()
+        var resident = reply(1)
+        resident.source = .live
+        session.route(resident)
+        port.threadPages[thread.threadID] = page([reply(1), reply(2), reply(3)], complete: true)
+        await session.openThread(thread)
+
+        session.handle(.disconnected)
+        session.reconnectTask?.cancel()
+        session.status.connection = .online
+        port.threadHistoryResponse = { _, cursor in
+            switch cursor {
+            case nil: self.page([self.reply(3)])
+            case "archive-3": self.page([self.reply(2)])
+            default: self.page([self.reply(1)], complete: true)
+            }
+        }
+        await session.reloadActiveConversation()
+        #expect(session.threadHistory.state(for: thread) == .ready(hasOlder: true))
+        session.route(reaction(["👍"], to: "reply-1", from: "carol"))
+        let timeline = session.timelines.timeline(for: roomConversation)
+        #expect(timeline.item(withID: "reply-1")?.reactions.map(\.emoji) == ["👍"])
+
+        await session.loadOlderThreadHistory(thread)
+        await session.loadOlderThreadHistory(thread)
+
+        #expect(timeline.threadItem(withID: "reply-1")?.reactions.map(\.emoji) == ["👍"])
     }
 
     @Test func earlierParkedModerationWinsOverAnInFlightRetraction() async {

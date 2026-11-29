@@ -34,7 +34,7 @@ struct ThreadArchive {
         }
         if let first { cursors.insert(first) }
         let conversation = ConversationID.room(thread.room)
-        replayPendingMutations(in: conversation, roomTimeline: roomTimeline)
+        replayPendingMutations(in: thread, roomTimeline: roomTimeline)
         if olderCursor == nil { roomTimeline.reconcileCompleteThread(messages, in: thread) }
         return ThreadHistory.read(from: timeline.timeline(for: conversation), thread: thread)
     }
@@ -62,6 +62,10 @@ struct ThreadArchive {
         let conversation = ConversationID.room(thread.room)
         let history = ThreadHistory.read(from: timeline.timeline(for: conversation), thread: thread)
         roomTimeline.unverifyThreadReplies(history.replies, in: thread)
+    }
+
+    func retainResidentReplies(_ replies: [TimelineItem], in thread: ThreadKey, roomTimeline: TimelineStore) {
+        roomTimeline.retainThreadReplacements(from: timeline, replies: replies, in: thread)
     }
 
     private mutating func refresh(
@@ -126,12 +130,13 @@ struct ThreadArchive {
         }
     }
 
-    private mutating func replayPendingMutations(in conversation: ConversationID, roomTimeline: TimelineStore) {
-        // The room keeps mutations for unloaded targets even between page
-        // requests. Keep them in the thread's journal once their target loads.
-        let pending = pendingMutations + roomTimeline.parkedThreadMutations(in: conversation)
+    private mutating func replayPendingMutations(in thread: ThreadKey, roomTimeline: TimelineStore) {
+        // The room keeps current mutations even between page requests.
+        // Keep them in the thread's journal once their target loads.
+        let pending = pendingMutations + roomTimeline.threadMutations(in: thread)
         discardPendingMutations()
         guard !pending.isEmpty else { return }
+        let conversation = ConversationID.room(thread.room)
         var applied = Set(mutationsOutsideWindow)
         var knownUIDs = Set(mutationsOutsideWindow.compactMap(\.archiveUID))
         knownUIDs.formUnion(messages.lazy.compactMap(\.archiveUID))
@@ -156,11 +161,6 @@ struct ThreadArchive {
 }
 
 private extension RankedMutation {
-    func isSameRecord(as other: Self) -> Bool {
-        self == other || (roomStanzaID != nil && roomStanzaID == other.roomStanzaID)
-            || (archiveUID != nil && archiveUID == other.archiveUID)
-    }
-
     func matches(_ record: WireMessage, in room: BareJID) -> Bool {
         (roomStanzaID != nil && roomStanzaID == record.identity.stanzaID(assignedBy: room))
             || (archiveUID != nil && archiveUID == record.archiveUID)

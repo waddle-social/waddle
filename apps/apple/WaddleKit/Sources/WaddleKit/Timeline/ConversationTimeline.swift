@@ -39,7 +39,12 @@ public final class ConversationTimeline {
 
     private func threadItem(at index: Int) -> TimelineItem? {
         let item = items[index]
-        return item.threadCopySuppression == nil ? item : archiveCopies[index]
+        switch item.threadCopySuppression {
+        case nil: return item
+        case .removed: return nil
+        case .unverified: return archiveCopies[index]
+        case .roomOriginalConfirmed: return archiveCopies[index] ?? item
+        }
     }
 
     /// Resolves a local row key independently of its potentially colliding
@@ -103,9 +108,30 @@ public final class ConversationTimeline {
         items.last(where: { $0.isFeedVisible && $0.tombstone == nil })
     }
 
-    func publish(_ items: [TimelineItem], archivedReplies: (String) -> [TimelineItem] = { _ in [] }) {
+    func publish(
+        _ items: [TimelineItem], retainedReplies: [String: TimelineItem] = [:],
+        archivedReplies: (String) -> [TimelineItem] = { _ in [] }
+    ) {
         self.items = items
-        archiveCopies = Self.archiveCopies(in: items, archivedReplies: archivedReplies)
+        archiveCopies = [:]
+        let threads = Set(items.lazy.filter { $0.threadCopySuppression?.prefersArchiveCopy(isEdited: true) == true }
+            .compactMap(\.wireContainingThreadID))
+        for thread in threads {
+            let matches = archiveMatches(for: thread, replies: archivedReplies(thread))
+            for index in items.indices where items[index].wireContainingThreadID == thread {
+                let roomRow = items[index]
+                guard var copy = matches[index] ?? retainedReplies[roomRow.presentationID],
+                      roomRow.threadCopySuppression?.prefersArchiveCopy(isEdited: copy.isEdited) == true else { continue }
+                if copy.roomStanzaID == nil, let roomID = roomRow.roomStanzaID {
+                    copy.message.identity.stanzaIDs.append(StanzaID(id: roomID, by: roomRow.conversation.jid))
+                }
+                if let tombstone = roomRow.tombstone, copy.tombstone == nil {
+                    copy.tombstone = tombstone
+                    copy.safetyScores = nil
+                }
+                archiveCopies[index] = copy.presented(as: roomRow.presentationID)
+            }
+        }
         // A room's canonical id wins over sender-chosen primary ids. A
         // colliding authored primary is ambiguous and resolves to nothing.
         var byID: [String: Int] = [:]
@@ -151,26 +177,15 @@ public final class ConversationTimeline {
 
     /// Only replace rows already in the room window. Match against all
     /// their peers so a reused authored alias cannot select a stale twin.
-    private static func archiveCopies(
-        in items: [TimelineItem], archivedReplies: (String) -> [TimelineItem]
-    ) -> [Int: TimelineItem] {
-        let threads = Set(items.lazy.filter { $0.threadCopySuppression == .unverified }.compactMap(\.wireContainingThreadID))
+    func archiveMatches(for thread: String, replies: [TimelineItem]) -> [Int: TimelineItem] {
+        guard !replies.isEmpty else { return [:] }
+        let indices = items.indices.filter { items[$0].wireContainingThreadID == thread }
+        let roomRows = indices.map { items[$0] }
         var copies: [Int: TimelineItem] = [:]
-        for thread in threads {
-            let archive = archivedReplies(thread)
-            guard !archive.isEmpty else { continue }
-            let indices = items.indices.filter { items[$0].wireContainingThreadID == thread }
-            let roomRows = indices.map { items[$0] }
-            for (index, reply) in archive.enumerated() {
-                guard let match = ThreadHistory.roomMatch(for: reply, at: index, in: roomRows, among: archive),
-                      roomRows[match].threadCopySuppression == .unverified else { continue }
-                let roomRow = roomRows[match]
-                var copy = reply.presented(as: roomRow.presentationID)
-                if copy.roomStanzaID == nil, let roomID = roomRow.roomStanzaID {
-                    copy.message.identity.stanzaIDs.append(StanzaID(id: roomID, by: roomRow.conversation.jid))
-                }
-                copies[indices[match]] = copy
-            }
+        for (index, reply) in replies.enumerated() {
+            guard let match = ThreadHistory.roomMatch(for: reply, at: index, in: roomRows, among: replies),
+                  roomRows[match].threadCopySuppression?.prefersArchiveCopy(isEdited: reply.isEdited) == true else { continue }
+            copies[indices[match]] = reply
         }
         return copies
     }

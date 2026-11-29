@@ -52,6 +52,8 @@ public final class TimelineStore {
     private var newestWireDate: [ConversationID: Date] = [:]
     private var removedThreadReplies: [ThreadKey: RoomThreadReplyIDs] = [:]
     private var unverifiedThreadReplies: [ThreadKey: RoomThreadReplyIDs] = [:]
+    private var confirmedRoomOriginals: [ThreadKey: RoomThreadReplyIDs] = [:]
+    private var residentThreadEvidence: [ConversationID: [String: ResidentThreadEvidence]] = [:]
     private var insertionCounter: Int64 = 0
     private var firstArchiveOrder: Int64 = 0
     /// Conversations a batch changed, published when it ends; nil outside
@@ -252,6 +254,8 @@ public final class TimelineStore {
         newestWireDate.removeAll()
         removedThreadReplies.removeAll()
         unverifiedThreadReplies.removeAll()
+        confirmedRoomOriginals.removeAll()
+        residentThreadEvidence.removeAll()
         insertionCounter = 0
         firstArchiveOrder = 0
         for timeline in timelines.values {
@@ -277,13 +281,19 @@ public final class TimelineStore {
         guard !replies.isEmpty else { return }
         let conversation = ConversationID.room(thread.room)
         let roomRows = timeline(for: conversation).items.filter { $0.wireContainingThreadID == thread.threadID }
+        var newlyUnverified = RoomThreadReplyIDs()
         for (index, reply) in replies.enumerated() {
             let twin = ThreadHistory.roomMatch(for: reply, at: index, in: roomRows, among: replies).map { roomRows[$0] }
             let stanzaID = reply.roomStanzaID ?? twin?.roomStanzaID
             let aliases = stanzaID == nil && reply.roomAuthoredMatch(in: replies) == index ? reply.roomAuthorAliases : nil
-            unverifiedThreadReplies[thread, default: RoomThreadReplyIDs()].insert(
+            newlyUnverified.insert(
                 stanzaID: stanzaID, archiveUID: reply.roomArchiveUID, aliases: aliases
             )
+        }
+        unverifiedThreadReplies[thread, default: RoomThreadReplyIDs()].formUnion(newlyUnverified)
+        if var confirmed = confirmedRoomOriginals[thread] {
+            confirmed.subtract(newlyUnverified)
+            confirmedRoomOriginals[thread] = confirmed.isEmpty ? nil : confirmed
         }
         publish(conversation)
     }
@@ -292,8 +302,30 @@ public final class TimelineStore {
         if unverifiedThreadReplies[thread] != nil { publish(.room(thread.room)) }
     }
 
+    /// Keep only archive rows that replace a resident room copy. Keeping the
+    /// reduced entry lets subsequent mutations use the same rank rules.
+    func retainThreadReplacements(from archive: TimelineStore, replies: [TimelineItem], in thread: ThreadKey) {
+        let conversation = ConversationID.room(thread.room)
+        let room = timeline(for: conversation)
+        let matches = room.archiveMatches(for: thread.threadID, replies: replies)
+        guard !matches.isEmpty else { return }
+        let archiveEntries = Dictionary(uniqueKeysWithValues: (archive.entries[conversation] ?? []).map {
+            ($0.item.presentationID, $0)
+        })
+        for (index, reply) in matches {
+            let row = room.items[index]
+            guard var replacement = archiveEntries[reply.presentationID] else { continue }
+            if replacement.item.roomStanzaID == nil, let roomID = row.roomStanzaID {
+                replacement.item.message.identity.stanzaIDs.append(StanzaID(id: roomID, by: thread.room))
+            }
+            residentThreadEvidence[conversation, default: [:]][row.presentationID, default: .init(threadID: thread.threadID)]
+                .replacement = replacement
+        }
+    }
+
     func reconcileCompleteThread(_ records: [WireMessage], in thread: ThreadKey) {
         guard var missing = unverifiedThreadReplies[thread] else { return }
+        if let confirmed = confirmedRoomOriginals[thread] { missing.subtract(confirmed) }
         missing.subtract(records, in: thread.room)
         guard !missing.isEmpty else { return }
         removedThreadReplies[thread, default: RoomThreadReplyIDs()].formUnion(missing)
@@ -304,21 +336,32 @@ public final class TimelineStore {
         publish(.room(thread.room))
     }
 
-    /// A fresh room archive can corroborate its own copies independently.
+    /// Room pages can corroborate the original without covering a later
+    /// correction. Keep both facts so either page can arrive first.
     func revalidateRoomThreadReplies(_ records: [WireMessage], in room: BareJID) {
         for (threadID, replies) in Dictionary(grouping: records, by: \.thread) {
             guard let threadID else { continue }
             let thread = ThreadKey(room: room, threadID: threadID)
-            guard var unverified = unverifiedThreadReplies[thread] else { continue }
-            unverified.subtract(replies, in: room)
-            unverifiedThreadReplies[thread] = unverified.isEmpty ? nil : unverified
+            guard var confirmed = unverifiedThreadReplies[thread] else { continue }
+            var missing = confirmed
+            missing.subtract(replies, in: room)
+            confirmed.subtract(missing)
+            if !confirmed.isEmpty { confirmedRoomOriginals[thread, default: .init()].formUnion(confirmed) }
         }
         publish(.room(room))
     }
 
-    /// A pre-gap unstamped mutation has no wire time to compare against
-    /// history observed after the gap.
-    func invalidateThreadMutationEvidence(in room: BareJID?) {
+    func invalidateThreadEvidence(in room: BareJID?) {
+        let confirmed = confirmedRoomOriginals.keys.filter { room == nil || $0.room == room }
+        var affected = Set(confirmed.map { ConversationID.room($0.room) })
+        for thread in confirmed { confirmedRoomOriginals[thread] = nil }
+        for conversation in residentThreadEvidence.keys where room == nil || conversation.jid == room {
+            residentThreadEvidence[conversation] = nil
+            affected.insert(conversation)
+        }
+        for conversation in affected { publish(conversation) }
+        // A pre-gap unstamped mutation has no wire time to compare against
+        // history observed after the gap.
         for conversation in parked.keys where conversation.isRoom && (room == nil || conversation.jid == room) {
             guard var mutations = parked[conversation] else { continue }
             for index in mutations.indices where mutations[index].threadDate == nil {
@@ -504,9 +547,32 @@ public final class TimelineStore {
         )
     }
 
-    /// A thread page may supply a target that the room has not loaded.
-    func parkedThreadMutations(in conversation: ConversationID) -> [RankedMutation] {
-        (parked[conversation] ?? []).filter(\.canReplayInThread).map(\.forThread)
+    /// A mutation can arrive before the thread loads its target, even if
+    /// the room already applied it to an unverified copy.
+    func threadMutations(in thread: ThreadKey) -> [RankedMutation] {
+        let conversation = ConversationID.room(thread.room)
+        let resident = residentThreadEvidence[conversation]?.values
+            .filter { $0.threadID == thread.threadID }.flatMap(\.mutations) ?? []
+        let unloaded = (parked[conversation] ?? []).filter(\.canReplayInThread).map(\.forThread)
+        return resident + unloaded
+    }
+
+    func recordResidentThreadMutation(_ ranked: RankedMutation, in conversation: ConversationID) {
+        guard !unverifiedThreadReplies.isEmpty, let list = entries[conversation],
+              let index = resolveTarget(in: list, mutation: ranked.mutation, isGroupchat: true),
+              let threadID = list[index].item.wireContainingThreadID else { return }
+        let thread = ThreadKey(room: conversation.jid, threadID: threadID)
+        guard unverifiedThreadReplies[thread]?.contains(list[index], among: list) == true,
+              removedThreadReplies[thread]?.contains(list[index], among: list) != true else { return }
+        let id = list[index].item.presentationID
+        var evidence = residentThreadEvidence[conversation]?[id] ?? ResidentThreadEvidence(threadID: threadID)
+        guard !evidence.mutations.contains(where: { $0.isSameRecord(as: ranked) }) else { return }
+        evidence.mutations.append(ranked)
+        if let replacement = evidence.replacement {
+            evidence.replacement = replacement.applying(ranked, conversation: conversation)
+        }
+        residentThreadEvidence[conversation, default: [:]][id] = evidence
+        if evidence.replacement != nil { publish(conversation) }
     }
 
     @discardableResult
@@ -636,12 +702,23 @@ public final class TimelineStore {
             return
         }
         let list = entries[conversation] ?? []
-        timeline(for: conversation).publish(list.map { enriched($0, among: list) }) { threadID in
+        let items = list.map { enriched($0, among: list) }
+        var retained: [String: TimelineItem] = [:]
+        if let evidence = residentThreadEvidence[conversation] {
+            let resident = Set(items.lazy.filter { $0.threadCopySuppression?.prefersArchiveCopy(isEdited: true) == true }
+                .map(\.presentationID))
+            let remaining = evidence.filter { resident.contains($0.key) }
+            residentThreadEvidence[conversation] = remaining.isEmpty ? nil : remaining
+            retained = remaining.compactMapValues {
+                $0.replacement.map { enriched($0, among: [], applyThreadSuppression: false) }
+            }
+        }
+        timeline(for: conversation).publish(items, retainedReplies: retained) { threadID in
             archivedThreadReplies?(ThreadKey(room: conversation.jid, threadID: threadID)) ?? []
         }
     }
 
-    private func enriched(_ entry: Entry, among list: [Entry]) -> TimelineItem {
+    private func enriched(_ entry: Entry, among list: [Entry], applyThreadSuppression: Bool = true) -> TimelineItem {
         var item = entry.item
         let state = entry.mutations
         item.isLocalEcho = entry.isLocalEcho
@@ -663,13 +740,14 @@ public final class TimelineStore {
             }
         }
         item.tombstone = state.tombstone
-        if item.conversation.isRoom, let threadID = item.wireContainingThreadID {
+        if applyThreadSuppression, item.conversation.isRoom, let threadID = item.wireContainingThreadID {
             let key = ThreadKey(room: item.conversation.jid, threadID: threadID)
             if removedThreadReplies[key]?.contains(entry, among: list) == true {
                 item.threadCopySuppression = .removed
                 if item.tombstone == nil { item.tombstone = .retracted }
             } else if unverifiedThreadReplies[key]?.contains(entry, among: list) == true {
-                item.threadCopySuppression = .unverified
+                item.threadCopySuppression = confirmedRoomOriginals[key]?.contains(entry, among: list) == true
+                    ? .roomOriginalConfirmed : .unverified
             }
         }
         item.reactions = aggregate(state.reactionsBySender, isGroupchat: item.conversation.isRoom)
@@ -756,6 +834,11 @@ struct RankedMutation: Hashable {
     }
 
     static func precedes(_ lhs: Self, _ rhs: Self) -> Bool { lhs.rank < rhs.rank }
+
+    func isSameRecord(as other: Self) -> Bool {
+        self == other || (roomStanzaID != nil && roomStanzaID == other.roomStanzaID)
+            || (archiveUID != nil && archiveUID == other.archiveUID)
+    }
 }
 
 private struct SenderReactions: Hashable {
@@ -775,6 +858,12 @@ private struct MutationState: Hashable {
     var safetyScoresRevisionID: String?
     var callEnded: CallThreadEnded?
     var callEndedRank: Rank?
+}
+
+private struct ResidentThreadEvidence {
+    let threadID: String
+    var replacement: Entry?
+    var mutations: [RankedMutation] = []
 }
 
 /// Room-assigned identities only. A MAM UID cannot join conflicting stanza IDs.

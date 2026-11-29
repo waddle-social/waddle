@@ -140,6 +140,34 @@ struct ThreadPagingTests {
         #expect(port.threadRequests.count == 3)
     }
 
+    @Test func rejectedPresenceUpdateKeepsTheOccupantAndOpenThread() async {
+        let port = FakePort()
+        let session = SessionCoordinator(account: me, port: port, handlesCalls: true)
+        session.status.connection = .online
+        let own = WirePresence(
+            from: room.with(resource: me.nick)!, kind: .available,
+            occupant: .init(affiliation: nil, role: nil, realJID: me.fullJID, statusCodes: [110])
+        )
+        let other = WirePresence(
+            from: room.with(resource: "bob")!, kind: .available,
+            occupant: .init(affiliation: nil, role: nil, realJID: nil, statusCodes: []),
+            groupCall: .init(isPreparing: false, media: .init(audio: true, video: false))
+        )
+        session.handle(.presence(own))
+        session.handle(.presence(other))
+        #expect(session.calls.groupPresence.participants[room]?.map(\.nick) == ["bob"])
+        port.threadPages[thread.threadID] = page([reply(5)], first: "archive-5")
+        await session.openThread(thread)
+
+        session.handle(.presence(WirePresence(from: own.from, kind: .error(condition: "forbidden"))))
+
+        #expect(session.presence.joinedRooms.contains(room))
+        #expect(session.presence.occupant(named: "bob", in: room) != nil)
+        #expect(session.calls.groupPresence.participants[room]?.map(\.nick) == ["bob"])
+        #expect(session.threadHistory.state(for: thread) == .ready(hasOlder: true))
+        #expect(session.threadHistory.history(for: thread)?.replies.map(\.body) == ["Reply 5"])
+    }
+
     @Test func closingOneOfTwoOpeningsKeepsTheQueuedReconnectRefresh() async {
         let (session, port) = online()
         let firstScreen = ConversationScreenID()

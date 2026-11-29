@@ -605,7 +605,7 @@ public final class SessionCoordinator {
             if case let .destroyed(room) = update { forgetDestroyedRoom(room) }
             if handlesCalls, !isStopped {
                 switch update {
-                case .left, .destroyed, .joinFailed:
+                case .left, .destroyed, .joinFailed, .updateRejected:
                     break
                 case .contact, .occupant, .ignored:
                     updateRoomCallPresence(wirePresence)

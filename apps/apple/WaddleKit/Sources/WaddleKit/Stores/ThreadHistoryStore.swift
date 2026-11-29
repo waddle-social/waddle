@@ -191,6 +191,9 @@ public final class ThreadHistoryStore {
         retainBreadcrumbRoots(from: lastClosed, along: Set(openScreens.keys).union([thread]), parentOf: parentOf)
         if let evicted = lastClosed {
             queuedLatest.remove(evicted)
+            if let replies = histories[evicted]?.replies {
+                archives[evicted]?.retainResidentReplies(replies, in: evicted, roomTimeline: roomTimeline)
+            }
             setHistory(nil, for: evicted)
             archives[evicted] = nil
             rejectedCursors[evicted] = nil
@@ -264,6 +267,7 @@ public final class ThreadHistoryStore {
 
     func routeMutation(_ ranked: RankedMutation, in room: BareJID) {
         invalidateBreadcrumbs(for: ranked.mutation, in: room)
+        roomTimeline.recordResidentThreadMutation(ranked, in: .room(room))
         for thread in Array(archives.keys) where thread.room == room {
             guard var archive = archives[thread] else { continue }
             let state = state(for: thread)
@@ -379,7 +383,7 @@ public final class ThreadHistoryStore {
             streamObservation = UUID()
             roomObservations.removeAll()
         }
-        roomTimeline.invalidateThreadMutationEvidence(in: room)
+        roomTimeline.invalidateThreadEvidence(in: room)
         for thread in breadcrumbRoots.keys where room == nil || thread.room == room {
             breadcrumbRoots[thread]?.title = nil
         }

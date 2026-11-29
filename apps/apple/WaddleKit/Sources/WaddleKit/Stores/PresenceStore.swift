@@ -107,13 +107,15 @@ public final class PresenceStore {
         case destroyed(room: BareJID)
         /// The room rejected the join.
         case joinFailed(room: BareJID, condition: String?)
+        /// The room rejected a presence update while we were seated.
+        case updateRejected
         case ignored
     }
 
     @discardableResult
     public func apply(_ presence: WirePresence, knownRoom: Bool = false) -> Update {
         let bare = presence.from.bare
-        if presence.occupant != nil || knownRoom || roomJIDs(bare) {
+        if presence.occupant != nil || knownRoom || joinedRooms.contains(bare) || roomJIDs(bare) {
             return applyOccupant(presence, room: bare)
         }
         return applyContact(presence, bare: bare)
@@ -193,6 +195,7 @@ public final class PresenceStore {
 
     private func applyOccupant(_ presence: WirePresence, room: BareJID) -> Update {
         if case let .error(condition) = presence.kind {
+            guard !joinedRooms.contains(room) else { return .updateRejected }
             markLeft(room)
             return .joinFailed(room: room, condition: condition)
         }
