@@ -8,6 +8,7 @@ struct PlanningOverview: View {
     let openError: String?
     let onRetry: () -> Void
     @State private var actions = PlanningActions()
+    @State private var editing = PlanningOverviewEditing()
 
     init(
         room: BareJID, workspace: PlanningWorkspace?, openError: String? = nil,
@@ -26,8 +27,9 @@ struct PlanningOverview: View {
                     header(workspace)
                     PlanningActionNotice(message: actions.errorMessage)
                     if let event = workspace.event {
-                        PlanningDetails(room: room, event: event, affiliation: workspace.affiliation, actions: actions)
-                        PlanningAttendanceSection(room: room, attendance: workspace.attendance, actions: actions)
+                        PlanningDetails(room: room, event: event, canOrganise: workspace.canOrganise, actions: actions) {
+                            editing.draft = PlanningOverviewDraft(event)
+                        }
                     } else {
                         EmptyStateView(
                             title: "No event details yet",
@@ -35,6 +37,7 @@ struct PlanningOverview: View {
                             symbol: "calendar"
                         )
                     }
+                    PlanningAttendanceSection(room: room, attendance: workspace.attendance, actions: actions)
                     PlanningPeople(workspace: workspace)
                 } else if openError != nil || workspace?.phase == .failed || session.connection != .online {
                     failure
@@ -54,7 +57,43 @@ struct PlanningOverview: View {
             .disabled(actions.isBusy)
         }
         .background(Theme.Colors.bg)
+        .sheet(isPresented: isEditing) {
+            if editing.visibleDraft(in: workspace) != nil, let draft = Binding($editing.draft) {
+                PlanningDetailsEditor(room: room, draft: draft)
+                    .carryingCallDock()
+            } else {
+                suspendedEditor
+            }
+        }
+        .onChange(of: workspace) { _, workspace in
+            editing.updateAccess(workspace)
+            if workspace?.canAccess != true { actions.cancel() }
+        }
         .onDisappear(perform: actions.cancel)
+    }
+
+    private var isEditing: Binding<Bool> {
+        Binding(
+            get: { editing.draft != nil },
+            set: { if !$0 { editing.draft = nil } }
+        )
+    }
+
+    private var suspendedEditor: some View {
+        VStack(spacing: Theme.Spacing.m) {
+            if openError != nil || workspace?.phase == .failed || workspace?.canAccess == true {
+                Text("Couldn’t confirm organiser access.")
+                    .huddleText(Theme.Typography.body)
+                Button("Retry", action: onRetry)
+                    .buttonStyle(.huddle())
+            } else {
+                ProgressView("Checking organiser access…")
+            }
+            Button("Cancel") { editing.draft = nil }
+                .buttonStyle(.huddle())
+        }
+        .padding(Theme.Spacing.xl)
+        .background(Theme.Colors.bg)
     }
 
     private func header(_ workspace: PlanningWorkspace) -> some View {

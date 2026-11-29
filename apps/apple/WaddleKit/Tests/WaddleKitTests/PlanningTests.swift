@@ -91,6 +91,27 @@ struct PlanningTests {
         #expect(saved.startsAt == Date(timeIntervalSince1970: 54_000))
     }
 
+    @Test func changingOnlyTheTimeZoneKeepsTheLatestSchedule() async throws {
+        let (session, port) = try await opened(as: .owner)
+        port.planning.items[room]?[0].timezone = "UTC"
+        port.planning.items[room]?[0].startsAt = try Date("2027-01-10T10:00:00Z", strategy: .iso8601)
+        port.planning.items[room]?[0].endsAt = try Date("2027-01-10T11:00:00Z", strategy: .iso8601)
+        try await session.refreshPlanning(room)
+        var draft = PlanningOverviewDraft(try #require(session.planning.workspaces[room]?.event))
+        draft.event.timezone = "America/New_York"
+
+        port.planning.items[room]?[0].startsAt = try Date("2027-01-11T10:00:00Z", strategy: .iso8601)
+        port.planning.items[room]?[0].endsAt = try Date("2027-01-11T11:00:00Z", strategy: .iso8601)
+        try await session.savePlanningOverview(draft, in: room)
+
+        let saved = try #require(port.planning.published.last?.item)
+        #expect(saved.timezone == "America/New_York")
+        let expectedStart = try Date("2027-01-11T15:00:00Z", strategy: .iso8601)
+        let expectedEnd = try Date("2027-01-11T16:00:00Z", strategy: .iso8601)
+        #expect(saved.startsAt == expectedStart)
+        #expect(saved.endsAt == expectedEnd)
+    }
+
     @Test(arguments: ["2024-03-10T02:30:00Z", "2024-11-03T01:30:00Z"])
     func changingTheTimeZoneRejectsSkippedOrRepeatedWallClockTimes(wallClock: String) async throws {
         let (session, port) = try await opened(as: .owner)
@@ -142,13 +163,23 @@ struct PlanningTests {
         #expect(session.planning.workspaces[room] == PlanningWorkspace(phase: .failed))
     }
 
-    @Test func anEmptyOverviewCannotAcceptAttendance() async throws {
+    @Test func aMemberCanChangeAttendanceAfterEventDetailsAreRetracted() async throws {
         let (session, port) = try await opened(as: .member)
-        port.planning.items[room] = []
-
-        await #expect(throws: PortError.rejected) { try await session.replyToPlanning(.going, in: room) }
-        #expect(port.planning.published.isEmpty)
+        try await session.replyToPlanning(.going, in: room)
+        port.planning.items[room]?.removeAll { $0.id == "event" }
+        try await session.refreshPlanning(room)
         #expect(session.planning.workspaces[room]?.event == nil)
+        #expect(session.planning.workspaces[room]?.attendance.first?.attendance == .going)
+
+        try await session.replyToPlanning(.declined, in: room)
+
+        #expect(session.planning.workspaces[room]?.event == nil)
+        #expect(session.planning.workspaces[room]?.attendance.map(\.attendance) == [.declined])
+        #expect(port.planning.published.last?.item.attendance == .declined)
+
+        port.planning.fetchResult = .failure(.rejected)
+        await #expect(throws: PortError.rejected) { try await session.replyToPlanning(.interested, in: room) }
+        #expect(port.planning.published.count == 2)
     }
 
     @Test func attendanceUsesTheAccountKeyAndLeavesThePublicCalendarAlone() async throws {

@@ -124,6 +124,9 @@ public struct WirePresence: Hashable, Sendable {
         }
 
         public var isSelf: Bool { statusCodes.contains(110) }
+
+        /// XEP-0045 ban (301) or removal after an affiliation change (321).
+        var revokesSelfAccess: Bool { isSelf && (statusCodes.contains(301) || statusCodes.contains(321)) }
     }
 
     public let from: JID

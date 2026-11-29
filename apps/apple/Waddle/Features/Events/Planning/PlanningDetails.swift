@@ -7,18 +7,21 @@ struct PlanningDetails: View {
     @Environment(\.openURL) private var openURL
     let room: BareJID
     let event: PlanningItem
-    let affiliation: RoomAffiliation?
+    let canOrganise: Bool
     let actions: PlanningActions
-    @State private var editingEvent: PlanningItem?
+    let onEdit: () -> Void
 
-    init(room: BareJID, event: PlanningItem, affiliation: RoomAffiliation?, actions: PlanningActions) {
+    init(
+        room: BareJID, event: PlanningItem, canOrganise: Bool, actions: PlanningActions,
+        onEdit: @escaping () -> Void
+    ) {
         self.room = room
         self.event = event
-        self.affiliation = affiliation
+        self.canOrganise = canOrganise
         self.actions = actions
+        self.onEdit = onEdit
     }
 
-    private var canOrganise: Bool { affiliation == .owner || affiliation == .admin }
     private var status: PlanningStatus { event.status ?? .proposed }
 
     var body: some View {
@@ -56,17 +59,10 @@ struct PlanningDetails: View {
                     .accessibilityHint(Text("Opens an OpenStreetMap search"))
                 }
                 if canOrganise {
-                    Button("Edit event details") { editingEvent = event }
+                    Button("Edit event details", action: onEdit)
                         .buttonStyle(.huddle(size: .small))
                 }
             }
-        }
-        .sheet(item: $editingEvent) { openingEvent in
-            PlanningDetailsEditor(room: room, event: openingEvent)
-                .carryingCallDock()
-        }
-        .onChange(of: affiliation) { _, affiliation in
-            if let affiliation, affiliation != .owner, affiliation != .admin { editingEvent = nil }
         }
     }
 

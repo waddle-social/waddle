@@ -56,7 +56,7 @@ extension SessionCoordinator {
                 ?? (roster?.hasOrganiserTiers == true ? .member : nil)
             let workspace = PlanningWorkspace(
                 phase: .ready, items: items,
-                members: members?.sorted { $0.jid < $1.jid } ?? planning.workspaces[room]?.members ?? [],
+                members: members?.sorted { $0.jid < $1.jid } ?? [],
                 affiliation: affiliation
             )
             planning.load(workspace, in: room)

@@ -51,6 +51,55 @@ struct PlanningAccessTests {
         #expect(port.membershipWrites.isEmpty)
     }
 
+    @Test(arguments: [301, 321])
+    func selfRevocationClearsTheOverviewAndFencesAnOutstandingRead(status: Int) async throws {
+        let (session, port) = online()
+        port.planning.items[room] = [
+            PlanningItem(id: "event", kind: .event, title: "Private plans", location: "Private venue")
+        ]
+        let occupant = JID(parsing: "\(room)/me")!
+        session.handle(.presence(WirePresence(
+            from: occupant, kind: .available,
+            occupant: .init(affiliation: .member, role: .participant, realJID: nil, statusCodes: [110])
+        )))
+        try await session.openPlanning(room)
+        #expect(throws: Never.self) { try session.planningMapURL(in: room) }
+        port.planning.fetches.isHolding = true
+        let refresh = Task { try await session.refreshPlanning(room) }
+        await eventually { port.planning.fetches.count == 1 }
+
+        session.handle(.presence(WirePresence(
+            from: occupant, kind: .unavailable,
+            occupant: .init(affiliation: status == 301 ? .outcast : RoomAffiliation.none,
+                            role: RoomRole.none, realJID: nil,
+                            statusCodes: [110, status])
+        )))
+
+        #expect(session.planning.workspaces[room] == PlanningWorkspace(phase: .failed))
+        #expect(throws: PortError.rejected) { try session.planningMapURL(in: room) }
+        port.planning.fetches.release()
+        await #expect(throws: CancellationError.self) { try await refresh.value }
+        #expect(session.planning.workspaces[room] == PlanningWorkspace(phase: .failed))
+        await #expect(throws: PortError.rejected) { try await session.exportPlanningCalendar(room) }
+    }
+
+    @Test func anotherOccupantsBanAndOrdinarySelfDepartureKeepPlanningReadable() async throws {
+        let (session, _) = online()
+        try await session.openPlanning(room)
+
+        session.handle(.presence(WirePresence(
+            from: JID(parsing: "\(room)/other")!, kind: .unavailable,
+            occupant: .init(affiliation: .outcast, role: RoomRole.none, realJID: nil, statusCodes: [301])
+        )))
+        #expect(session.planning.workspaces[room]?.canAccess == true)
+
+        session.handle(.presence(WirePresence(
+            from: JID(parsing: "\(room)/me")!, kind: .unavailable,
+            occupant: .init(affiliation: .member, role: RoomRole.none, realJID: nil, statusCodes: [110])
+        )))
+        #expect(session.planning.workspaces[room]?.canAccess == true)
+    }
+
     @Test func exportRechecksAccessBeforeReturningPrivateDetails() async throws {
         let (session, port) = online()
         port.planning.items[room] = [
@@ -63,25 +112,31 @@ struct PlanningAccessTests {
         #expect(session.planning.workspaces[room]?.phase == .failed)
     }
 
-    @Test func aRosterTimeoutLeavesOrganiserRightsUnknownUntilRevalidated() async throws {
+    @Test func aFailedRosterReadDropsPreviouslyVisibleOrganiserTiers() async throws {
         let (session, port) = online()
         let organiser = RoomMember(jid: me.jid, nick: nil, affiliation: .owner)
-        port.roomMembers[room] = [organiser]
+        let other = RoomMember(jid: BareJID(parsing: "other@waddle.test")!, nick: nil, affiliation: .admin)
+        port.roomMembers[room] = [organiser, other]
+        port.planning.items[room] = [PlanningItem(id: "event", kind: .event, title: "Private plans")]
         try await session.openPlanning(room)
+        #expect(session.planning.workspaces[room]?.members.count == 2)
 
-        port.planning.rosterError = .timeout
+        // After demotion the privileged tiers are denied and the member
+        // request times out. The bridge throws the first tier's error.
+        port.planning.hasOrganiserTiers = false
+        port.planning.rosterError = .rejected
         try await session.refreshPlanning(room)
 
         let workspace = try #require(session.planning.workspaces[room])
         #expect(workspace.canAccess)
+        #expect(workspace.event?.title == "Private plans")
         #expect(workspace.affiliation == nil)
-        #expect(workspace.members == [organiser])
+        #expect(workspace.members.isEmpty)
         #expect(!workspace.canOrganise)
         await #expect(throws: PortError.rejected) { try await session.savePlanningStatus(.confirmed, in: room) }
         #expect(port.planning.published.isEmpty)
 
         port.planning.rosterError = nil
-        port.planning.hasOrganiserTiers = false
         port.roomMembers[room] = []
         try await session.refreshPlanning(room)
         #expect(session.planning.workspaces[room]?.affiliation == nil)
@@ -180,6 +235,34 @@ struct PlanningAccessTests {
 
         await #expect(throws: PortError.rejected) { try await open.value }
         #expect(session.planning.workspaces[room] == PlanningWorkspace(phase: .failed))
+    }
+
+    @Test func anOpenEditorResumesItsDraftOnlyAfterOrganiserAccessIsConfirmed() {
+        let event = PlanningItem(id: "event", kind: .event, title: "Private plans")
+        let organised = PlanningWorkspace(phase: .ready, items: [event], affiliation: .owner)
+        var editor = PlanningOverviewEditing()
+        editor.draft = PlanningOverviewDraft(event)
+        editor.draft?.event.description = "Unsaved description"
+
+        // The scene hides the workspace, then awaits a protected read.
+        let pending: [PlanningWorkspace?] = [
+            nil,
+            PlanningWorkspace(phase: .loading),
+            PlanningWorkspace(phase: .failed),
+            PlanningWorkspace(phase: .ready, items: [event]),
+        ]
+        for workspace in pending {
+            editor.updateAccess(workspace)
+            #expect(editor.visibleDraft(in: workspace) == nil)
+        }
+
+        editor.updateAccess(organised)
+        #expect(editor.visibleDraft(in: organised)?.event.description == "Unsaved description")
+
+        let demoted = PlanningWorkspace(phase: .ready, items: [event], affiliation: .member)
+        editor.updateAccess(demoted)
+        #expect(editor.visibleDraft(in: demoted) == nil)
+        #expect(editor.draft == nil)
     }
 
     @Test func aLateReadCannotRestoreTheOverviewAfterDisconnect() async throws {

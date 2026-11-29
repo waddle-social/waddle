@@ -26,8 +26,7 @@ extension SessionCoordinator {
     public func replyToPlanning(_ attendance: PlanningAttendance, in room: BareJID) async throws {
         guard attendance != .invited else { throw PortError.invalidRequest }
         try await withPlanningWorkspace(in: room) { _, ticket in
-            let fresh = try await readPlanning(in: room, ticket: ticket)
-            guard fresh.event != nil else { throw PortError.rejected }
+            _ = try await readPlanning(in: room, ticket: ticket)
             let jid = account.jid.description
             let item = PlanningItem(id: "attendance:\(jid)", kind: .attendance, title: jid, attendance: attendance)
             try await publishOverviewItem(item, in: room, ticket: ticket)

@@ -597,6 +597,9 @@ public final class SessionCoordinator {
                 Task { await self.departIfLeft(room) }
             }
             if case let .destroyed(room) = update { forgetDestroyedRoom(room) }
+            if case let .left(room) = update, wirePresence.occupant?.revokesSelfAccess == true {
+                planning.invalidate(room)
+            }
             if handlesCalls, !isStopped {
                 switch update {
                 case .left(let room), .destroyed(let room), .joinFailed(let room, _):

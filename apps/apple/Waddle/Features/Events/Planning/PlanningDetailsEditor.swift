@@ -5,12 +5,12 @@ struct PlanningDetailsEditor: View {
     @Environment(SessionCoordinator.self) private var session
     @Environment(\.dismiss) private var dismiss
     let room: BareJID
-    @State private var draft: PlanningOverviewDraft
+    @Binding private var draft: PlanningOverviewDraft
     @State private var actions = PlanningActions()
 
-    init(room: BareJID, event: PlanningItem) {
+    init(room: BareJID, draft: Binding<PlanningOverviewDraft>) {
         self.room = room
-        _draft = State(initialValue: PlanningOverviewDraft(event))
+        _draft = draft
     }
 
     var body: some View {
@@ -49,6 +49,7 @@ struct PlanningDetailsEditor: View {
             }
             .interactiveDismissDisabled(actions.isBusy)
         }
+        .onDisappear(perform: actions.cancel)
         #if os(macOS)
         .frame(width: 480, height: 490)
         #endif

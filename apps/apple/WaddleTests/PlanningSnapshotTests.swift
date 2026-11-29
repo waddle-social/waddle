@@ -72,6 +72,7 @@ final class PlanningSnapshotTests: XCTestCase {
             "Screen goldens are recorded on OS \(screenGoldenOSVersion)"
         )
         let sample = SampleSession()
+        let attendee = SampleSession.ana.jid
         let workspace = PlanningWorkspace(
             phase: .ready,
             items: [
@@ -79,13 +80,16 @@ final class PlanningSnapshotTests: XCTestCase {
                     id: "walk", kind: .itinerary, title: "Night walk",
                     startsAt: SampleSession.instant("2027-02-12T19:00:00Z")
                 ),
+                PlanningItem(
+                    id: "attendance:\(attendee)", kind: .attendance, author: attendee, title: "Ana", attendance: .going
+                ),
             ],
-            members: [RoomMember(jid: SampleSession.ana.jid, nick: nil, affiliation: .member)],
+            members: [RoomMember(jid: attendee, nick: nil, affiliation: .member)],
             affiliation: .member
         )
         let overview = PlanningOverview(room: room, workspace: workspace) {}
         .scrollIndicators(.hidden)
-        let size = CGSize(width: 560, height: 480)
+        let size = CGSize(width: 560, height: 600)
         for theme in SnapshotTheme.allCases {
             let root = pinned(sample.host(overview))
                 .environment(\.colorScheme, theme.colorScheme)

@@ -1,5 +1,24 @@
 import Foundation
 
+/// Draft for one overview window, whose workspace is revalidated when it resumes.
+public struct PlanningOverviewEditing {
+    public var draft: PlanningOverviewDraft?
+
+    public init() {}
+
+    public func visibleDraft(in workspace: PlanningWorkspace?) -> PlanningOverviewDraft? {
+        guard workspace?.canOrganise == true, workspace?.event != nil else { return nil }
+        return draft
+    }
+
+    public mutating func updateAccess(_ workspace: PlanningWorkspace?) {
+        guard let workspace, workspace.canAccess else { return }
+        if workspace.event == nil || workspace.affiliation?.isPlanningOrganiser == false {
+            draft = nil
+        }
+    }
+}
+
 /// A snapshot and its edits, so saving can keep other organisers' changes to untouched fields.
 public struct PlanningOverviewDraft: Sendable {
     private let original: PlanningItem
@@ -33,21 +52,27 @@ public struct PlanningOverviewDraft: Sendable {
         if event.description != original.description { latest.description = event.description }
         if event.location != original.location { latest.location = event.location }
         let zone = editedZone
-        var start = event.startsAt
-        var end = event.endsAt
+        let changedStart = event.startsAt != original.startsAt
+        let changedEnd = event.endsAt != original.endsAt
         if zone != original.timezone {
-            latest.timezone = zone
+            let latestZone = latest.timezone.flatMap(TimeZone.init(identifier:)) ?? .gmt
             let timeZone = zone.flatMap(TimeZone.init(identifier:)) ?? .gmt
-            start = try resolve(start, in: timeZone)
-            end = try resolve(end, in: timeZone)
+            latest.startsAt = try resolve(
+                changedStart ? event.startsAt : latest.startsAt,
+                from: changedStart ? datePickerTimeZone : latestZone, in: timeZone)
+            latest.endsAt = try resolve(
+                changedEnd ? event.endsAt : latest.endsAt,
+                from: changedEnd ? datePickerTimeZone : latestZone, in: timeZone)
+            latest.timezone = zone
+        } else {
+            if changedStart { latest.startsAt = event.startsAt }
+            if changedEnd { latest.endsAt = event.endsAt }
         }
-        if start != original.startsAt { latest.startsAt = start }
-        if end != original.endsAt { latest.endsAt = end }
     }
 
-    private func resolve(_ date: Date?, in timeZone: TimeZone) throws -> Date? {
-        guard let date, timeZone != datePickerTimeZone else { return date }
-        let wallClock = CalendarDay.gregorian(datePickerTimeZone)
+    private func resolve(_ date: Date?, from source: TimeZone, in timeZone: TimeZone) throws -> Date? {
+        guard let date, timeZone != source else { return date }
+        let wallClock = CalendarDay.gregorian(source)
             .dateComponents([.year, .month, .day, .hour, .minute, .second], from: date)
         let calendar = CalendarDay.gregorian(timeZone)
         // Start before the matching wall time in any IANA zone. A skipped or
