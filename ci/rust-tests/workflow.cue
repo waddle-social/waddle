@@ -85,7 +85,10 @@ workflow: {
 		"xmpp-postgres": {
 			name: "Server XMPP (standalone PostgreSQL)"
 			if: "${{ \(_serverReleaseOrDispatch) }}"
-			"runs-on": "ubuntu-24.04"
+			"runs-on": [
+				"nscloud-ubuntu-24.04-amd64-32x64-with-features",
+				"namespace-features:container.privileged=true",
+			]
 			"timeout-minutes": 60
 			permissions: {contents: "read", "id-token": "write"}
 			steps: list.Concat([_setupSteps, [{

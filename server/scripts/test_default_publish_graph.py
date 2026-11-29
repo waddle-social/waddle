@@ -364,6 +364,35 @@ class PublishGraphTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.check(tasks=tasks)
 
+    def test_legacy_publication_runs_only_for_exact_main_branch(self):
+        with tempfile.TemporaryDirectory() as directory:
+            for executable in ("docker", "oras", "helm", "nix", "git"):
+                stub = Path(directory) / executable
+                stub.write_text("#!/bin/sh\nexit 71\n")
+                stub.chmod(0o755)
+            environment = dict(os.environ)
+            environment.update(
+                PATH=f"{directory}{os.pathsep}{environment['PATH']}",
+                CI_GITHUB_TOKEN="fixture-token",
+                CI_GITHUB_ACTOR="fixture-actor",
+                CUENV_ARCH="amd64",
+            )
+            for kind, ref, expected in (
+                ("branch", "main", 71),
+                ("branch", "Main", 0),
+                ("branch", "feature/example", 0),
+                ("tag", "waddle-server-v1.0.0", 0),
+            ):
+                with self.subTest(kind=kind, ref=ref):
+                    result = subprocess.run(
+                        ["bash", *self.tasks[PUBLISH]["args"]],
+                        cwd=directory,
+                        env={**environment, "CI_GITHUB_REF_TYPE": kind, "CI_GITHUB_REF_NAME": ref},
+                        capture_output=True,
+                        check=False,
+                    )
+                    self.assertEqual(result.returncode, expected, result.stderr.decode())
+
     def test_removing_either_contract_invocation_is_rejected(self):
         tasks = copy.deepcopy(self.tasks)
         tasks["checkCiDrift"]["args"] = [

@@ -375,7 +375,11 @@ schema.#Project & {
 				manual:        true
 			}
 			provider: github: {
-				runner:      "ubuntu-24.04"
+				// Linking this suite can exhaust standard GitHub runner storage.
+				runner: [
+					"nscloud-ubuntu-24.04-amd64-32x64-with-features",
+					"namespace-features:container.privileged=true",
+				]
 				permissions: ci.pipelines.xmppCompliance.provider.github.permissions
 			}
 			tasks: [_t.nixXmppServerTests]
@@ -1492,11 +1496,13 @@ schema.#Project & {
 			}
 			args: ["-c", #"""
 					set -euo pipefail
+					if [ "${CI_GITHUB_REF_TYPE:?missing GITHUB_REF_TYPE}" != "branch" ] || [ "${CI_GITHUB_REF_NAME:?missing GITHUB_REF_NAME}" != "main" ]; then
+					  echo "Production publishing requires the main branch."
+					  exit 0
+					fi
 					placeholder_digest="sha256:0000000000000000000000000000000000000000000000000000000000000000"
 					GITHUB_TOKEN="${CI_GITHUB_TOKEN:?missing GITHUB_TOKEN}"
 					GITHUB_ACTOR="${CI_GITHUB_ACTOR:?missing GITHUB_ACTOR}"
-					GITHUB_REF_TYPE="${CI_GITHUB_REF_TYPE:?missing GITHUB_REF_TYPE}"
-					GITHUB_REF_NAME="${CI_GITHUB_REF_NAME:?missing GITHUB_REF_NAME}"
 					case "${CUENV_ARCH}" in
 					  amd64) ;;
 					  *) echo "unsupported CUENV_ARCH=${CUENV_ARCH}" >&2; exit 1 ;;
@@ -1538,25 +1544,9 @@ schema.#Project & {
 					fi
 					printf '%s\n' "${digest}" > "../target/digests/${CUENV_ARCH}.txt"
 
-					TAG_ARGS=()
-					TAG_ARGS+=("-t" "ghcr.io/waddle-social/waddle:sha-${SHORT_SHA}")
-					if [ "${GITHUB_REF_TYPE:-}" = "tag" ]; then
-					  VERSION="${GITHUB_REF_NAME}"
-					  TAG_ARGS+=("-t" "ghcr.io/waddle-social/waddle:${VERSION}")
-					  if [[ "${VERSION}" =~ ^v?([0-9]+)\.([0-9]+)\.([0-9]+)$ ]]; then
-					    MAJOR="${BASH_REMATCH[1]}"
-					    MINOR="${BASH_REMATCH[2]}"
-					    PATCH="${BASH_REMATCH[3]}"
-					    TAG_ARGS+=("-t" "ghcr.io/waddle-social/waddle:${MAJOR}.${MINOR}.${PATCH}")
-					    TAG_ARGS+=("-t" "ghcr.io/waddle-social/waddle:${MAJOR}.${MINOR}")
-					    TAG_ARGS+=("-t" "ghcr.io/waddle-social/waddle:${MAJOR}")
-					  fi
-					else
-					  TAG_ARGS+=("-t" "ghcr.io/waddle-social/waddle:main")
-					fi
-
-					docker buildx imagetools create "${TAG_ARGS[@]}" "ghcr.io/waddle-social/waddle@${digest}"
-					docker buildx imagetools inspect "${TAG_ARGS[1]}"
+					image="ghcr.io/waddle-social/waddle"
+					docker buildx imagetools create -t "${image}:sha-${SHORT_SHA}" -t "${image}:main" "${image}@${digest}"
+					docker buildx imagetools inspect "${image}:sha-${SHORT_SHA}"
 
 					echo "${GITHUB_TOKEN}" | helm registry login ghcr.io --username "${GITHUB_ACTOR}" --password-stdin
 					chart_package="$(helm package charts/waddle-server -d target/charts | awk '{print $NF}')"

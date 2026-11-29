@@ -61,6 +61,7 @@ Routine server CI and automatic rollouts from `main` use the **default-feature
 Turso/SQLite suite**. The namespace `test` task runs `cargo nextest run
 --workspace --all-targets --profile ci`. PostgreSQL-backed tests skip when
 no database is available. The default features leave `clustering` disabled.
+Manual runs of the main workflow on other refs perform verification only.
 
 The `waddle-server-rustTests` workflow runs on published GitHub releases
 tagged `waddle-server-v*` and by manual dispatch. Its `--all-features` shards
