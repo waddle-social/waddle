@@ -4,14 +4,13 @@ import WaddleKit
 struct PlanningDetailsEditor: View {
     @Environment(SessionCoordinator.self) private var session
     @Environment(\.dismiss) private var dismiss
-    @Environment(\.timeZone) private var timeZone
     let room: BareJID
-    @State private var event: PlanningItem
+    @State private var draft: PlanningOverviewDraft
     @State private var actions = PlanningActions()
 
     init(room: BareJID, event: PlanningItem) {
         self.room = room
-        _event = State(initialValue: event)
+        _draft = State(initialValue: PlanningOverviewDraft(event))
     }
 
     var body: some View {
@@ -19,7 +18,7 @@ struct PlanningDetailsEditor: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: Theme.Spacing.l) {
                     HuddleCard {
-                        TextField("Event title", text: $event.title)
+                        TextField("Event title", text: $draft.event.title)
                             .huddleField()
                         TextField("Location", text: text(\.location))
                             .huddleField()
@@ -45,7 +44,7 @@ struct PlanningDetailsEditor: View {
                 }
                 ToolbarItem(placement: .confirmationAction) {
                     Button(actions.isBusy ? "Saving…" : "Save", action: save)
-                        .disabled(!isValid || actions.isBusy)
+                        .disabled(!isValid || actions.isBusy || session.planning.workspaces[room]?.canOrganise != true)
                 }
             }
             .interactiveDismissDisabled(actions.isBusy)
@@ -57,11 +56,17 @@ struct PlanningDetailsEditor: View {
 
     private var dates: some View {
         HuddleCard {
+            TextField("Time zone", text: text(\.timezone), prompt: Text("Time zone (UTC by default)"))
+                .autocorrectionDisabled()
+                .huddleField()
+            if !draft.hasValidTimeZone {
+                PlanningActionNotice(message: "Enter a time zone such as Europe/London.")
+            }
             FormToggle("Set a start time", caption: nil, isOn: hasStart)
-            if let start = event.startsAt {
+            if let start = draft.event.startsAt {
                 DatePicker("Starts", selection: date(\.startsAt, fallback: start))
                 FormToggle("Set an end time", caption: nil, isOn: hasEnd)
-                if let end = event.endsAt {
+                if let end = draft.event.endsAt {
                     DatePicker("Ends", selection: date(\.endsAt, fallback: end))
                     if end <= start {
                         PlanningActionNotice(message: "End time must be after start time.")
@@ -69,44 +74,47 @@ struct PlanningDetailsEditor: View {
                 }
             }
         }
-        .environment(\.timeZone, event.timezone.flatMap(TimeZone.init(identifier:)) ?? timeZone)
+        .environment(\.timeZone, draft.datePickerTimeZone)
     }
 
     private var hasStart: Binding<Bool> {
         Binding(
-            get: { event.startsAt != nil },
+            get: { draft.event.startsAt != nil },
             set: { hasDate in
-                event.startsAt = hasDate ? Date() : nil
-                if !hasDate { event.endsAt = nil }
+                draft.event.startsAt = hasDate ? Date() : nil
+                if !hasDate { draft.event.endsAt = nil }
             })
     }
 
     private var hasEnd: Binding<Bool> {
         Binding(
-            get: { event.endsAt != nil },
+            get: { draft.event.endsAt != nil },
             set: { hasDate in
-                event.endsAt = hasDate ? event.startsAt?.addingTimeInterval(3600) : nil
+                draft.event.endsAt = hasDate ? draft.event.startsAt?.addingTimeInterval(3600) : nil
             })
     }
 
     private func date(_ keyPath: WritableKeyPath<PlanningItem, Date?>, fallback: Date) -> Binding<Date> {
-        Binding(get: { event[keyPath: keyPath] ?? fallback }, set: { event[keyPath: keyPath] = $0 })
+        Binding(get: { draft.event[keyPath: keyPath] ?? fallback }, set: { draft.event[keyPath: keyPath] = $0 })
     }
 
     private func text(_ keyPath: WritableKeyPath<PlanningItem, String?>) -> Binding<String> {
-        Binding(get: { event[keyPath: keyPath] ?? "" }, set: { event[keyPath: keyPath] = $0 })
+        Binding(
+            get: { draft.event[keyPath: keyPath] ?? "" },
+            set: { draft.event[keyPath: keyPath] = $0.isEmpty ? nil : $0 }
+        )
     }
 
     private var isValid: Bool {
-        guard !event.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return false }
+        let event = draft.event
+        guard draft.hasValidTimeZone,
+              !event.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return false }
         if let start = event.startsAt, let end = event.endsAt { return start < end }
         return true
     }
 
     private func save() {
         actions.run("Couldn't save the event details. Try again.") {
-            var draft = event
-            draft.timezone = event.timezone ?? timeZone.identifier
             try await session.savePlanningOverview(draft, in: room)
             dismiss()
         }

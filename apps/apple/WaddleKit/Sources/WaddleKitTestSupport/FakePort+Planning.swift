@@ -3,6 +3,8 @@ import WaddleKit
 @MainActor
 final class FakePlanning {
     var service = BareJID(parsing: "muc.waddle.test")!
+    var rosterError: PortError?
+    var hasOrganiserTiers = true
     var items: [BareJID: [PlanningItem]] = [:]
     var fetchResult: Result<Void, PortError> = .success(())
     var publishResult: Result<Void, PortError> = .success(())
@@ -14,6 +16,11 @@ final class FakePlanning {
 
 extension FakePort {
     func planningRoomService() async throws -> BareJID { planning.service }
+
+    func fetchPlanningRoster(in room: BareJID) async throws -> (members: [RoomMember], hasOrganiserTiers: Bool) {
+        if let error = planning.rosterError { throw error }
+        return (try await listMembers(of: room), planning.hasOrganiserTiers)
+    }
 
     func fetchPlanningItems(in room: BareJID) async throws -> [PlanningItem] {
         planning.itemFetches += 1

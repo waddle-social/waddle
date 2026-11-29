@@ -18,7 +18,7 @@ struct PlanningExport: View {
     var body: some View {
         Button {
             actions.run("Add a date to the event or an itinerary entry before exporting.") {
-                document = PlanningCalendarDocument(text: try session.exportPlanningCalendar(room))
+                document = PlanningCalendarDocument(text: try await session.exportPlanningCalendar(room))
                 isExporting = true
             }
         } label: {

@@ -12,9 +12,9 @@ struct PlanningTests {
         let (session, port) = try await opened(as: affiliation)
         #expect(session.planning.workspaces[room]?.canOrganise == true)
 
-        var event = try #require(session.planning.workspaces[room]?.event)
-        event.location = "New venue"
-        try await session.savePlanningOverview(event, in: room)
+        var draft = PlanningOverviewDraft(try #require(session.planning.workspaces[room]?.event))
+        draft.event.location = "New venue"
+        try await session.savePlanningOverview(draft, in: room)
         try await session.savePlanningStatus(.confirmed, in: room)
 
         let saved = try #require(session.planning.workspaces[room]?.event)
@@ -33,6 +33,74 @@ struct PlanningTests {
 
         let saved = try #require(port.planning.published.last?.item)
         #expect(saved.location == "Venue changed on another device")
+    }
+
+    @Test func editingTheTitlePreservesAnotherOrganisersVenueChange() async throws {
+        let (session, port) = try await opened(as: .owner)
+        port.planning.items[room]?[0].location = "Hall A"
+        try await session.refreshPlanning(room)
+        var draft = PlanningOverviewDraft(try #require(session.planning.workspaces[room]?.event))
+        draft.event.title = "Summer plans"
+        port.planning.items[room]?[0].location = "Hall B"
+
+        try await session.savePlanningOverview(draft, in: room)
+
+        let saved = try #require(port.planning.published.last?.item)
+        #expect(saved.title == "Summer plans")
+        #expect(saved.location == "Hall B")
+    }
+
+    @Test func editingTheSameFieldUsesTheOrganisersDraft() async throws {
+        let (session, port) = try await opened(as: .owner)
+        var draft = PlanningOverviewDraft(try #require(session.planning.workspaces[room]?.event))
+        draft.event.title = "Local title"
+        port.planning.items[room]?[0].title = "Remote title"
+
+        try await session.savePlanningOverview(draft, in: room)
+
+        #expect(port.planning.published.last?.item.title == "Local title")
+    }
+
+    @Test func editingTheTitleKeepsAnUnspecifiedTimeZone() async throws {
+        let (session, port) = try await opened(as: .owner)
+        let start = Date(timeIntervalSince1970: 36_000)
+        port.planning.items[room]?[0].startsAt = start
+        try await session.refreshPlanning(room)
+        var draft = PlanningOverviewDraft(try #require(session.planning.workspaces[room]?.event))
+        draft.event.title = "Summer plans"
+        #expect(draft.datePickerTimeZone == .gmt)
+
+        try await session.savePlanningOverview(draft, in: room)
+
+        let saved = try #require(port.planning.published.last?.item)
+        #expect(saved.timezone == nil)
+        #expect(saved.startsAt == start)
+    }
+
+    @Test func changingTheTimeZoneKeepsTheWallClockTime() async throws {
+        let (session, port) = try await opened(as: .owner)
+        port.planning.items[room]?[0].startsAt = Date(timeIntervalSince1970: 36_000)
+        try await session.refreshPlanning(room)
+        var draft = PlanningOverviewDraft(try #require(session.planning.workspaces[room]?.event))
+        draft.event.timezone = "America/New_York"
+
+        try await session.savePlanningOverview(draft, in: room)
+
+        let saved = try #require(port.planning.published.last?.item)
+        #expect(saved.timezone == "America/New_York")
+        #expect(saved.startsAt == Date(timeIntervalSince1970: 54_000))
+    }
+
+    @Test(arguments: ["2024-03-10T02:30:00Z", "2024-11-03T01:30:00Z"])
+    func changingTheTimeZoneRejectsSkippedOrRepeatedWallClockTimes(wallClock: String) async throws {
+        let (session, port) = try await opened(as: .owner)
+        port.planning.items[room]?[0].startsAt = try Date(wallClock, strategy: .iso8601)
+        try await session.refreshPlanning(room)
+        var draft = PlanningOverviewDraft(try #require(session.planning.workspaces[room]?.event))
+        draft.event.timezone = "America/New_York"
+
+        await #expect(throws: PortError.invalidRequest) { try await session.savePlanningOverview(draft, in: room) }
+        #expect(port.planning.published.isEmpty)
     }
 
     @Test func aMemberCannotEditAnOverviewTheyAuthored() async throws {
@@ -99,14 +167,16 @@ struct PlanningTests {
 
     @Test func exportIncludesDatedItineraryAndRejectsUndatedWorkspaces() async throws {
         let (session, port) = try await opened(as: .member)
-        #expect(throws: PlanningCalendar.ExportError.noScheduledItems) { try session.exportPlanningCalendar(room) }
+        await #expect(throws: PlanningCalendar.ExportError.noScheduledItems) {
+            try await session.exportPlanningCalendar(room)
+        }
         port.planning.items[room]?.append(
             PlanningItem(id: "walk", kind: .itinerary, title: "Night walk", startsAt: Date(timeIntervalSince1970: 3_600))
         )
 
         try await session.refreshPlanning(room)
 
-        let text = try session.exportPlanningCalendar(room)
+        let text = try await session.exportPlanningCalendar(room)
         #expect(text.contains("DTSTART:19700101T010000Z\r\nSUMMARY:Night walk\r\n"))
         #expect(!text.contains("SUMMARY:Private plans"))
     }

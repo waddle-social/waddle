@@ -5,29 +5,19 @@ extension SessionCoordinator {
         try await updatePlanningOverview(in: room) { $0.status = status }
     }
 
-    public func savePlanningOverview(_ event: PlanningItem, in room: BareJID) async throws {
-        let title = event.title.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard event.id == "event", event.kind == .event else {
-            throw PortError.invalidRequest
-        }
-        try await updatePlanningOverview(in: room) { overview in
-            overview.title = title
-            overview.description = event.description
-            overview.location = event.location
-            overview.timezone = event.timezone
-            overview.startsAt = event.startsAt
-            overview.endsAt = event.endsAt
-        }
+    public func savePlanningOverview(_ draft: PlanningOverviewDraft, in room: BareJID) async throws {
+        try await updatePlanningOverview(in: room) { try draft.apply(to: &$0) }
     }
 
     private func updatePlanningOverview(
-        in room: BareJID, change: (inout PlanningItem) -> Void
+        in room: BareJID, change: (inout PlanningItem) throws -> Void
     ) async throws {
         try await withPlanningWorkspace(in: room) { workspace, ticket in
             guard workspace.canOrganise else { throw PortError.rejected }
             let fresh = try await readPlanning(in: room, ticket: ticket)
             guard fresh.canOrganise, var event = fresh.event else { throw PortError.rejected }
-            change(&event)
+            try change(&event)
+            guard event != fresh.event else { return }
             try event.validateOverview()
             try await publishOverviewItem(event, in: room, ticket: ticket)
         }
@@ -56,10 +46,11 @@ extension SessionCoordinator {
         }
     }
 
-    public func exportPlanningCalendar(_ room: BareJID) throws -> String {
-        let workspace = try currentPlanningWorkspace(in: room)
-        guard workspace.event != nil else { throw PortError.rejected }
-        return try PlanningCalendar.text(items: workspace.items, room: room)
+    public func exportPlanningCalendar(_ room: BareJID) async throws -> String {
+        try await withPlanningWorkspace(in: room) { _, ticket in
+            let fresh = try await readPlanning(in: room, ticket: ticket)
+            return try PlanningCalendar.text(items: fresh.items, room: room)
+        }
     }
 
     public func planningMapURL(in room: BareJID) throws -> URL {

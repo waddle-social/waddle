@@ -6,12 +6,12 @@ struct PlanningOverview: View {
     let room: BareJID
     let workspace: PlanningWorkspace?
     let openError: String?
-    let onRetry: () async throws -> Void
+    let onRetry: () -> Void
     @State private var actions = PlanningActions()
 
     init(
         room: BareJID, workspace: PlanningWorkspace?, openError: String? = nil,
-        onRetry: @escaping () async throws -> Void
+        onRetry: @escaping () -> Void
     ) {
         self.room = room
         self.workspace = workspace
@@ -26,9 +26,8 @@ struct PlanningOverview: View {
                     header(workspace)
                     PlanningActionNotice(message: actions.errorMessage)
                     if let event = workspace.event {
-                        PlanningDetails(room: room, event: event, canOrganise: workspace.canOrganise, actions: actions)
+                        PlanningDetails(room: room, event: event, affiliation: workspace.affiliation, actions: actions)
                         PlanningAttendanceSection(room: room, attendance: workspace.attendance, actions: actions)
-                        PlanningPeople(workspace: workspace)
                     } else {
                         EmptyStateView(
                             title: "No event details yet",
@@ -36,6 +35,7 @@ struct PlanningOverview: View {
                             symbol: "calendar"
                         )
                     }
+                    PlanningPeople(workspace: workspace)
                 } else if openError != nil || workspace?.phase == .failed || session.connection != .online {
                     failure
                 } else {
@@ -69,9 +69,7 @@ struct PlanningOverview: View {
                     .foregroundStyle(Theme.Colors.fgMuted)
                     .textSelection(.enabled)
             }
-            if workspace.event != nil {
-                PlanningExport(room: room, actions: actions)
-            }
+            PlanningExport(room: room, actions: actions)
         }
     }
 
@@ -85,9 +83,7 @@ struct PlanningOverview: View {
                 symbol: "calendar.badge.exclamationmark"
             )
             PlanningActionNotice(message: actions.errorMessage ?? openError)
-            Button("Retry") {
-                actions.run("Couldn't load the event. Try again.", action: onRetry)
-            }
+            Button("Retry", action: onRetry)
             .buttonStyle(.huddle())
         }
         .frame(maxWidth: .infinity)

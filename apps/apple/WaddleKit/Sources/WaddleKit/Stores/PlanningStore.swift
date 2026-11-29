@@ -7,6 +7,7 @@ import Observation
 public final class PlanningStore {
     public private(set) var workspaces: [BareJID: PlanningWorkspace] = [:]
     @ObservationIgnored private var operations: [BareJID: Operation] = [:]
+    @ObservationIgnored private var writeWaiters: [BareJID: [CheckedContinuation<Void, Never>]] = [:]
 
     private struct Operation {
         let ticket = UUID()
@@ -28,10 +29,16 @@ public final class PlanningStore {
         return operation.ticket
     }
 
+    func waitForWrite(in room: BareJID) async {
+        while operations[room]?.writing == true, !Task.isCancelled {
+            await withCheckedContinuation { writeWaiters[room, default: []].append($0) }
+        }
+    }
+
     func isCurrent(_ ticket: UUID, in room: BareJID) -> Bool { operations[room]?.ticket == ticket }
 
     func end(_ ticket: UUID, in room: BareJID) {
-        if isCurrent(ticket, in: room) { operations[room] = nil }
+        if isCurrent(ticket, in: room) { finishOperation(in: room) }
     }
 
     func load(_ workspace: PlanningWorkspace, in room: BareJID) {
@@ -44,12 +51,18 @@ public final class PlanningStore {
     }
 
     func invalidate(_ room: BareJID) {
-        operations[room] = nil
+        finishOperation(in: room)
         if workspaces[room] != nil { load(PlanningWorkspace(phase: .failed), in: room) }
     }
 
     func reset() {
         operations.removeAll()
         workspaces.removeAll()
+        for room in Array(writeWaiters.keys) { finishOperation(in: room) }
+    }
+
+    private func finishOperation(in room: BareJID) {
+        operations[room] = nil
+        writeWaiters.removeValue(forKey: room)?.forEach { $0.resume() }
     }
 }

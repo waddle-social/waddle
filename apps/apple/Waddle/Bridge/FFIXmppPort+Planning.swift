@@ -2,6 +2,10 @@ import Foundation
 import WaddleKit
 
 extension FFIXmppPort {
+    func fetchPlanningRoster(in room: BareJID) async throws -> (members: [RoomMember], hasOrganiserTiers: Bool) {
+        try await readMemberTiers(in: room)
+    }
+
     func fetchPlanningItems(in room: BareJID) async throws -> [PlanningItem] {
         try await mappingPortErrors {
             try await client.eventPlanningItems(roomJid: room.description).map(FFIInbound.planningItem)
