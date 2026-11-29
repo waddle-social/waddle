@@ -566,6 +566,20 @@ fn owner_config_admitted(
     })
 }
 
+/// Whether `next` changes a setting a declared room's configuration fixes:
+/// its name, description, kind (forum or moderated) or membership mode.
+fn declared_settings_changed(
+    previous: &waddle_xmpp::muc::RoomConfig,
+    next: &waddle_xmpp::muc::RoomConfig,
+) -> bool {
+    previous.name != next.name
+        || previous.description != next.description
+        || previous.members_only != next.members_only
+        || previous.public_room != next.public_room
+        || previous.forum != next.forum
+        || previous.moderated != next.moderated
+}
+
 /// Why an owner's configuration change was not applied.
 #[derive(Debug)]
 pub(super) enum OwnerConfigError {
@@ -576,6 +590,9 @@ pub(super) enum OwnerConfigError {
     /// The room's configuration lock was not free within
     /// [`ROOM_CONFIG_LOCK_WAIT`].
     Busy,
+    /// The change would rename the room, change its description, kind or
+    /// membership mode, and its tenant's configuration declares it.
+    DeclaredRoom,
     Failed(String),
 }
 
@@ -590,6 +607,7 @@ impl std::fmt::Display for OwnerConfigError {
         match self {
             Self::Forbidden => f.write_str("the initiator may no longer configure the room"),
             Self::Busy => f.write_str("the room's configuration lock is held"),
+            Self::DeclaredRoom => f.write_str(crate::server::declared_rooms::DECLARED_ROOM_REFUSAL),
             Self::Failed(error) => f.write_str(error),
         }
     }
@@ -776,6 +794,14 @@ async fn apply_muc_owner_config_form(
     let existing_channel_type = managed_channel_type_for_room(state, room_jid).await?;
     if let Some(channel_type) = existing_channel_type {
         project_channel_type_to_config(&mut config, channel_type);
+    }
+    // A room its tenant's configuration declares keeps the name,
+    // description, kind and membership mode it declares; its other settings
+    // stay its owners'.
+    if state.deps.app_state.declared_room(room_jid).is_some()
+        && declared_settings_changed(&previous_config, &config)
+    {
+        return Err(OwnerConfigError::DeclaredRoom);
     }
     // A room an enrolled host-grant scope manages stays members-only (its
     // binding's access model) and its owners are its canonical grants, so

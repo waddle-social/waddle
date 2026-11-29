@@ -10,7 +10,7 @@ use super::{
     bad_request_error, build_message_error_reply, debug, default_room_pipeline_dispatcher,
     extract_correction_from_message, extract_forum_action, extract_retraction_from_message,
     info_span, interpret_with_depth, item_not_found_error, message_has_framework_envelope,
-    parse_managed_room_jid, remove_framework_envelopes, remove_stanza_ids_by, set_thread_id,
+    remove_framework_envelopes, remove_stanza_ids_by, set_thread_id,
     validate_groupchat_rich_targets_of, waddle_id_for_room_jid, warn, BareJid, CheckPermission,
     Deps, ForumAction, GetRoom, GetRoomSnapshot, Instrument, InterpretOutcome, Jid,
     MamArchivedMessage, Message, Object, ObjectType, OccupantSnapshot, OutboundEvent, Permission,
@@ -568,16 +568,21 @@ pub(super) async fn dispatch_to_room(
         }
     }
 
-    // 3. Managed-room owner override (announcements room admits
-    //    server owners only). Pre-derived synchronously here so the
-    //    chain's `OccupancyValidationHandler` can read
-    //    `managed_room_forbidden` without an async permission call.
-    let managed_room_forbidden =
-        if parse_managed_room_jid(&room_jid).as_deref() == Some("announcements") {
-            !session_is_server_owner(state, deps.authenticated_principal).await
-        } else {
-            false
-        };
+    // 3. Managed-room owner override (a room its tenant declares for
+    //    owners' posts, such as an announcement room, admits server owners
+    //    only). Pre-derived synchronously here so the chain's
+    //    `OccupancyValidationHandler` can read `managed_room_forbidden`
+    //    without an async permission call.
+    let managed_room_forbidden = if state
+        .deps
+        .app_state
+        .declared_room(&room_jid)
+        .is_some_and(|room| room.owners_post())
+    {
+        !session_is_server_owner(state, deps.authenticated_principal).await
+    } else {
+        false
+    };
 
     // 4. Run the chain's occupancy / managed-room gate FIRST, BEFORE
     //    rich-target validation (Copilot review on PR #279). Otherwise

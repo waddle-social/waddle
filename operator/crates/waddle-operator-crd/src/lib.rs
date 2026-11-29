@@ -46,7 +46,8 @@ pub use waddle_tenant::{
     validate_tenant_spec, ResolvedIngressMode, ResolvedTenantIngress, TenantAuthProvider,
     TenantAuthProviderKind, TenantAuthSpec, TenantDeletionPolicy, TenantDnsRecord,
     TenantDnsRecordManagement, TenantExtensionsSpec, TenantFederationSpec, TenantIngressError,
-    TenantIngressMode, TenantIngressSpec, TenantPlacementMode, TenantQuotasSpec,
-    TenantValidationReport, TenantValidationViolation, WaddleTenant, WaddleTenantPhase,
-    WaddleTenantSpec, WaddleTenantStatus, BUILTIN_RESERVED_SUBDOMAINS,
+    TenantIngressMode, TenantIngressSpec, TenantPlacementMode, TenantQuotasSpec, TenantRoomKind,
+    TenantRoomPosting, TenantRoomSpec, TenantValidationReport, TenantValidationViolation,
+    WaddleTenant, WaddleTenantPhase, WaddleTenantSpec, WaddleTenantStatus,
+    BUILTIN_RESERVED_SUBDOMAINS,
 };

@@ -128,7 +128,11 @@ pub(crate) async fn managed_channel_permission_allowed(
     {
         return Ok(allowed);
     }
-    let policy = server_policy_for_managed_channel(channel_id, &permission);
+    let rooms = state
+        .deps
+        .app_state
+        .declared_rooms_for_account(&resolved.user_jid);
+    let policy = server_policy_for_managed_channel(&rooms, channel_id, &permission);
     if policy == ManagedChannelServerPolicy::DeploymentOwnerOnly {
         return server_permission_allowed(state, principal, Permission::Owner).await;
     }

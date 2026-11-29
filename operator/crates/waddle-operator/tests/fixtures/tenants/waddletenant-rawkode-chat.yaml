@@ -17,6 +17,19 @@ spec:
   deletionPolicy: Retain
   owners:
     - rawkode
+  # Rooms this tenant's configuration defines: seeded by the server and
+  # immutable to admins (no delete, destroy, rename or reconfigure). Admins
+  # still create and manage every other room and Space. A room removed from
+  # this list is not deleted; it becomes an ordinary admin-managed room.
+  rooms:
+    - id: chat
+      name: Chat
+      description: General member chat
+      default: true
+    - id: announcements
+      name: Announcements
+      description: Owner-posted announcements
+      kind: announcement
   auth:
     providers:
       - id: rawkode-academy

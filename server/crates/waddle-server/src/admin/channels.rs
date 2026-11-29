@@ -4501,6 +4501,7 @@ async fn run_update(
     sfu: Option<&Arc<dyn waddle_sfu::SfuService>>,
 ) -> Result<ChannelRef, AdminErr> {
     super::refuse_host_grant_room(state, &args.channel_jid).await?;
+    super::refuse_declared_room(state, &args.channel_jid)?;
     let mut actor = state
         .room_registry
         .ask(GetRoom {
@@ -4891,6 +4892,7 @@ async fn run_delete(
     args: &ChannelsDeleteArgs,
 ) -> Result<(), AdminErr> {
     super::refuse_host_grant_room(state, &args.channel_jid).await?;
+    super::refuse_declared_room(state, &args.channel_jid)?;
     let link = state
         .channel_space_link_store
         .get(&args.channel_jid)
@@ -10161,3 +10163,7 @@ mod channel_inventory_tests;
 #[cfg(test)]
 #[path = "tenant_isolation_tests.rs"]
 mod tenant_isolation_tests;
+
+#[cfg(test)]
+#[path = "declared_rooms_tests.rs"]
+mod declared_rooms_tests;

@@ -1,6 +1,7 @@
-//! The baseline XMPP topology of each tenant: its managed rooms (`chat`,
-//! `announcements`, `github-actions`), their bookmarks in the General Space,
-//! its community nodes and its owners' affiliations.
+//! The baseline XMPP topology of each tenant: the rooms its configuration
+//! declares ([`crate::server::declared_rooms`]; `chat`, `announcements` and
+//! `github-actions` when it declares none), their bookmarks in the General
+//! Space, its community nodes and its owners' affiliations.
 //!
 //! Every tenant is seeded with its own domains, channel catalog,
 //! authorization store and owners: the default tenant at startup
@@ -13,6 +14,7 @@ use crate::permissions::{
     Object, ObjectType, PermissionError, Relation, Subject, SubjectType, Tuple,
 };
 use crate::server::bootstrap_membership::{reconcile_tenant_accounts, BootstrapMembershipConfig};
+use crate::server::declared_rooms::DeclaredRooms;
 use crate::server::routes::websocket::XmppServiceDomains;
 use crate::server::tenant_routing::ResolvedTenant;
 use crate::server::tenant_scope::TenantKey;
@@ -32,50 +34,6 @@ use waddle_xmpp::identity::CanonicalDomain;
 use waddle_xmpp::muc::room_registry_actor::{GetOrCreateRoom, RoomRegistryActor};
 use waddle_xmpp::muc::RoomConfig;
 use waddle_xmpp::pubsub::{NodeConfig, PubSubItem, PubSubStorage};
-
-struct ManagedChannelSeed {
-    id: &'static str,
-    name: &'static str,
-    description: &'static str,
-    position: i64,
-    is_default: i64,
-    channel_type: &'static str,
-    members_only: bool,
-    public_room: bool,
-}
-
-const INITIAL_MANAGED_CHANNELS: &[ManagedChannelSeed] = &[
-    ManagedChannelSeed {
-        id: "chat",
-        name: "Chat",
-        description: "General member chat",
-        position: 0,
-        is_default: 1,
-        channel_type: "text",
-        members_only: false,
-        public_room: true,
-    },
-    ManagedChannelSeed {
-        id: "announcements",
-        name: "Announcements",
-        description: "Owner-posted announcements",
-        position: 1,
-        is_default: 0,
-        channel_type: "announcement",
-        members_only: false,
-        public_room: true,
-    },
-    ManagedChannelSeed {
-        id: "github-actions",
-        name: "GitHub Actions",
-        description: "GitHub Actions alerts",
-        position: 2,
-        is_default: 0,
-        channel_type: "text",
-        members_only: false,
-        public_room: true,
-    },
-];
 
 /// One tenant's topology as the seed writes it.
 pub(crate) struct TenantTopology {
@@ -183,10 +141,8 @@ async fn seed_initial_xmpp_topology(
     // canonical authority: the bootstrap neither rewrites their catalog
     // rows, nor places them in the General Space, nor opens their actors
     // other than members-only.
-    let initial_ids: Vec<&str> = INITIAL_MANAGED_CHANNELS
-        .iter()
-        .map(|channel| channel.id)
-        .collect();
+    let declared = &topology.scope.rooms;
+    let initial_ids = declared.ids();
     let enrolled_initial = state
         .host_grants
         .enrolled_channels(&initial_ids)
@@ -197,8 +153,11 @@ async fn seed_initial_xmpp_topology(
         .space_enrolled("general")
         .await
         .map_err(|error| anyhow::anyhow!("{error}"))?;
-    for channel in INITIAL_MANAGED_CHANNELS {
-        if enrolled_initial.contains(channel.id) {
+    // A declared room's name, description, kind and default flag are its
+    // declaration's: seeding again restores them. Its position is set when
+    // it is first seeded only.
+    for (position, channel) in declared.iter().enumerate() {
+        if enrolled_initial.contains(&channel.id) {
             continue;
         }
         actor
@@ -210,6 +169,9 @@ async fn seed_initial_xmpp_topology(
                     )
                     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     ON CONFLICT(tenant_id, id) DO UPDATE SET
+                        name = excluded.name,
+                        description = excluded.description,
+                        is_default = excluded.is_default,
                         channel_type = excluded.channel_type,
                         members_only = excluded.members_only,
                         public_room = excluded.public_room,
@@ -218,14 +180,15 @@ async fn seed_initial_xmpp_topology(
                 .to_string(),
                 params: vec![
                     catalog.as_str().into(),
-                    channel.id.into(),
-                    channel.name.into(),
-                    channel.description.into(),
-                    channel.channel_type.into(),
-                    channel.position.into(),
-                    channel.is_default.into(),
-                    channel.members_only.into(),
-                    channel.public_room.into(),
+                    channel.id.clone().into(),
+                    channel.name.clone().into(),
+                    channel.description.clone().into(),
+                    channel.kind.channel_type().into(),
+                    i64::try_from(position).unwrap_or(i64::MAX).into(),
+                    i64::from(channel.is_default).into(),
+                    // Declared rooms are public and open.
+                    false.into(),
+                    true.into(),
                     now.clone().into(),
                     now.clone().into(),
                 ],
@@ -377,15 +340,15 @@ async fn seed_initial_xmpp_topology(
         }
     }
 
-    for channel in INITIAL_MANAGED_CHANNELS {
-        if general_enrolled || enrolled_initial.contains(channel.id) {
+    for channel in declared.iter() {
+        if general_enrolled || enrolled_initial.contains(&channel.id) {
             continue;
         }
-        let channel_record = get_xmpp_channel(actor.clone(), catalog, channel.id)
+        let channel_record = get_xmpp_channel(actor.clone(), catalog, &channel.id)
             .await
             .map_err(|error| anyhow::anyhow!("failed to load channel {}: {error}", channel.id))?
             .ok_or_else(|| anyhow::anyhow!("seeded channel {} is missing", channel.id))?;
-        let room_jid = waddle_xmpp::managed_room_jid(channel.id, &services.muc)
+        let room_jid = waddle_xmpp::managed_room_jid(&channel.id, &services.muc)
             .map_err(|error| anyhow::anyhow!("invalid seeded room JID: {error}"))?;
         let item_id = room_jid.to_string();
         // XEP-0503 single-space-membership: only seed the channel
@@ -408,7 +371,7 @@ async fn seed_initial_xmpp_topology(
         if existing_space.is_empty() {
             let bookmark = waddle_xmpp::xep::xep0402::Bookmark::new(room_jid)
                 .with_name(channel_record.name)
-                .with_autojoin(channel.id == "chat");
+                .with_autojoin(channel.is_default);
             let item = PubSubItem {
                 id: Some(bookmark.jid.to_string()),
                 publisher: None,
@@ -420,7 +383,7 @@ async fn seed_initial_xmpp_topology(
                 .map_err(|error| {
                     anyhow::anyhow!("failed to publish {} bookmark: {error}", channel.name)
                 })?;
-            write_channel_parent_tuple(state, catalog, channel.id, "general").await?;
+            write_channel_parent_tuple(state, catalog, &channel.id, "general").await?;
         }
     }
 
@@ -483,14 +446,22 @@ pub(crate) async fn provision_tenant(
 /// again, when no tenants-directory reload comes first.
 const TENANT_PROVISIONING_RETRY: Duration = Duration::from_secs(30);
 
+/// What a tenant was provisioned for: its manifest `owners` and the rooms
+/// it declares.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ProvisionedTenant {
+    pub(crate) owners: Vec<String>,
+    pub(crate) rooms: Arc<DeclaredRooms>,
+}
+
 /// The tenants other than the default that have been provisioned, each with
-/// the manifest `owners` it was provisioned for.
-pub(crate) type ProvisionedTenants = HashMap<TenantId, Vec<String>>;
+/// what it was provisioned for.
+pub(crate) type ProvisionedTenants = HashMap<TenantId, ProvisionedTenant>;
 
 /// Provision every active tenant other than the default that `provisioned`
-/// does not record with its current manifest `owners`, and record each that
-/// succeeds. A tenant whose owners changed is provisioned again, which seeds
-/// its new owners. A tenant that is no longer active leaves `provisioned`,
+/// does not record with its current manifest `owners` and declared rooms,
+/// and record each that succeeds. A tenant whose owners or rooms changed is
+/// provisioned again, which seeds its new owners and rooms. A tenant that is no longer active leaves `provisioned`,
 /// so it is provisioned again should a reload bring it back. A failure is
 /// logged and left for the next pass.
 pub(crate) async fn provision_new_tenants(
@@ -508,12 +479,16 @@ pub(crate) async fn provision_new_tenants(
         .collect();
     provisioned.retain(|tenant_id, _| active.iter().any(|tenant| &tenant.tenant_id == tenant_id));
     for tenant in active {
-        if provisioned.get(&tenant.tenant_id) == Some(&tenant.owners) {
+        let current = ProvisionedTenant {
+            owners: tenant.owners.clone(),
+            rooms: state.tenant_resolver.declared_rooms(&tenant.tenant_id),
+        };
+        if provisioned.get(&tenant.tenant_id) == Some(&current) {
             continue;
         }
         match provision_tenant(state, Arc::clone(pubsub_storage), room_registry, &tenant).await {
             Ok(()) => {
-                provisioned.insert(tenant.tenant_id, tenant.owners);
+                provisioned.insert(tenant.tenant_id, current);
             }
             Err(error) => warn!(
                 tenant_id = %tenant.tenant_id,
@@ -525,7 +500,7 @@ pub(crate) async fn provision_new_tenants(
 }
 
 /// Provision the active tenants other than the default now, then each one a
-/// tenants-directory reload activates or changes the owners of, until
+/// tenants-directory reload activates or changes the owners or rooms of, until
 /// `stop` is cancelled. A tenant whose provisioning failed is retried every
 /// [`TENANT_PROVISIONING_RETRY`].
 pub(crate) async fn start_tenant_provisioning(
@@ -602,9 +577,7 @@ async fn seed_spaces_admin_affiliations(
 
 #[cfg(test)]
 mod tests {
-    use super::{
-        bootstrap_fresh_xmpp_topology, AppState, XmppServiceDomains, INITIAL_MANAGED_CHANNELS,
-    };
+    use super::{bootstrap_fresh_xmpp_topology, AppState, XmppServiceDomains};
     use crate::db::{DatabaseConfig, DatabasePool, MigrationRunner, PoolConfig};
     use std::sync::Arc;
     use waddle_xmpp::muc::room_registry_actor::WireClusteringClaims;
@@ -711,33 +684,17 @@ mod tests {
     }
 
     #[test]
-    fn initial_managed_channels_include_github_actions_alert_room() {
-        let channel = INITIAL_MANAGED_CHANNELS
-            .iter()
-            .find(|channel| channel.id == "github-actions")
+    fn builtin_rooms_include_github_actions_alert_room() {
+        let rooms = crate::server::declared_rooms::DeclaredRooms::builtin();
+        let channel = rooms
+            .get("github-actions")
             .expect("github-actions managed channel is seeded");
 
-        let room_jid = waddle_xmpp::managed_room_jid(channel.id, "muc.waddle.social")
+        let room_jid = waddle_xmpp::managed_room_jid(&channel.id, "muc.waddle.social")
             .expect("managed room jid is valid");
 
         assert_eq!(channel.name, "GitHub Actions");
         assert_eq!(room_jid.to_string(), "github-actions@muc.waddle.social");
-    }
-
-    #[test]
-    fn initial_managed_channels_are_public_and_open() {
-        for channel in INITIAL_MANAGED_CHANNELS {
-            assert!(
-                !channel.members_only,
-                "seeded channel {} must be open",
-                channel.id
-            );
-            assert!(
-                channel.public_room,
-                "seeded channel {} must be public",
-                channel.id
-            );
-        }
     }
 }
 

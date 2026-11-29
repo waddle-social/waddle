@@ -2,6 +2,7 @@ pub mod account_session_endings;
 mod acme;
 pub(crate) mod caps_resolution;
 mod config;
+pub mod declared_rooms;
 pub(crate) mod dual_registration;
 pub(crate) mod durable_membership;
 pub(crate) mod extension_bot;

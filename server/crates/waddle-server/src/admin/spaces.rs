@@ -1494,6 +1494,14 @@ async fn cascade_delete(
     for room_jid in &targets {
         super::refuse_host_grant_room(state, room_jid).await?;
     }
+    // A room its tenant's configuration declares is never destroyed with
+    // a Space; such a Space's deletion is refused before anything changes.
+    // Unlinked, it stands alone.
+    if rooms == SpaceRooms::Destroy {
+        for room_jid in &targets {
+            super::refuse_declared_room(state, room_jid)?;
+        }
+    }
     // A Space being deleted is closed to other servers first: its
     // `federated` setting and the subscriptions remote accounts made to it
     // go in one transaction, and nothing is subscribed to it after; then
