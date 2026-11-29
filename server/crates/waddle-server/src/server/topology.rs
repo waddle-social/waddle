@@ -1,15 +1,34 @@
+//! The baseline XMPP topology of each tenant: its managed rooms (`chat`,
+//! `announcements`, `github-actions`), their bookmarks in the General Space,
+//! its community nodes and its owners' affiliations.
+//!
+//! Every tenant is seeded with its own domains, channel catalog,
+//! authorization store and owners: the default tenant at startup
+//! ([`bootstrap_fresh_xmpp_topology`]), every other tenant at startup and
+//! whenever a tenants-directory reload activates it
+//! ([`start_tenant_provisioning`]). Seeding is idempotent.
+
 use crate::db::actor::{DbActor, DbExecute};
 use crate::permissions::{
-    Object, ObjectType, PermissionError, Relation, Subject, SubjectType, Tuple, WriteTuple,
+    Object, ObjectType, PermissionError, Relation, Subject, SubjectType, Tuple,
 };
+use crate::server::bootstrap_membership::{reconcile_tenant_accounts, BootstrapMembershipConfig};
 use crate::server::routes::websocket::XmppServiceDomains;
+use crate::server::tenant_routing::ResolvedTenant;
+use crate::server::tenant_scope::TenantKey;
+use crate::server::tenant_scope::TenantScope;
 use crate::server::xmpp_channels::{get_xmpp_channel, list_xmpp_channels};
 use crate::server::AppState;
 use anyhow::Result;
 use jid::BareJid;
 use kameo::actor::ActorRef;
+use std::collections::HashMap;
 use std::sync::Arc;
+use std::time::Duration;
+use tokio_util::sync::CancellationToken;
 use tracing::{info, warn};
+use waddle_broker_core::identity::TenantId;
+use waddle_xmpp::identity::CanonicalDomain;
 use waddle_xmpp::muc::room_registry_actor::{GetOrCreateRoom, RoomRegistryActor};
 use waddle_xmpp::muc::RoomConfig;
 use waddle_xmpp::pubsub::{NodeConfig, PubSubItem, PubSubStorage};
@@ -58,19 +77,60 @@ const INITIAL_MANAGED_CHANNELS: &[ManagedChannelSeed] = &[
     },
 ];
 
+/// One tenant's topology as the seed writes it.
+pub(crate) struct TenantTopology {
+    /// The tenant's catalog, authorization store, rooms' and Spaces'
+    /// services, and owners.
+    pub(crate) scope: TenantScope,
+    /// The tenant's XMPP services.
+    pub(crate) services: XmppServiceDomains,
+    /// The domain of the tenant's accounts.
+    pub(crate) account_domain: CanonicalDomain,
+}
+
+impl TenantTopology {
+    /// The topology of `tenant`, a tenant other than the default, from its
+    /// routing entry.
+    pub(crate) fn for_tenant(state: &AppState, tenant: &ResolvedTenant) -> Result<Self> {
+        let account_domain = CanonicalDomain::parse_canonical(tenant.xmpp_domain.as_str())
+            .map_err(|error| anyhow::anyhow!("tenant account domain is not canonical: {error}"))?;
+        Ok(Self {
+            scope: state.tenant_scope(tenant),
+            services: tenant.service_domains(),
+            account_domain,
+        })
+    }
+}
+
+/// Seed the default tenant's topology with the deployment's services.
 pub(crate) async fn bootstrap_fresh_xmpp_topology(
     state: &Arc<AppState>,
     pubsub_storage: Arc<dyn PubSubStorage>,
     services: &XmppServiceDomains,
-    account_domain: &waddle_xmpp::identity::CanonicalDomain,
+    account_domain: &CanonicalDomain,
     room_registry: &ActorRef<RoomRegistryActor>,
 ) -> Result<()> {
-    // The bootstrap writes Owner affiliations for the configured server
-    // owners only; a privileged seed names an account of this deployment's
+    let topology = TenantTopology {
+        scope: state.default_tenant_scope(),
+        services: services.clone(),
+        account_domain: account_domain.clone(),
+    };
+    bootstrap_tenant_xmpp_topology(state, pubsub_storage, &topology, room_registry).await
+}
+
+/// Seed one tenant's topology. Idempotent.
+pub(crate) async fn bootstrap_tenant_xmpp_topology(
+    state: &Arc<AppState>,
+    pubsub_storage: Arc<dyn PubSubStorage>,
+    topology: &TenantTopology,
+    room_registry: &ActorRef<RoomRegistryActor>,
+) -> Result<()> {
+    // The bootstrap writes Owner affiliations for the tenant's configured
+    // owners only; a privileged seed names an account of the tenant's
     // account domain or of a trusted home of the S2S snapshot it runs
     // (ADR-0020 D8), from the value admission decides from.
     let issuance = crate::permissions::host_grant::IssuancePolicy::for_principals(
-        &state.grant_principals(account_domain.clone()),
+        &state.grant_principals(topology.account_domain.clone()),
         [],
     )
     .map_err(|error| anyhow::anyhow!("invalid bootstrap issuance policy: {error}"))?;
@@ -78,7 +138,8 @@ pub(crate) async fn bootstrap_fresh_xmpp_topology(
         issuance: &issuance,
         host_grants: &state.host_grants,
     };
-    let spaces_jid: jid::BareJid = services
+    let spaces_jid: jid::BareJid = topology
+        .services
         .spaces
         .parse()
         .map_err(|error| anyhow::anyhow!("invalid spaces service JID: {error}"))?;
@@ -88,7 +149,7 @@ pub(crate) async fn bootstrap_fresh_xmpp_topology(
         &actor,
         state,
         &pubsub_storage,
-        services,
+        topology,
         &spaces_jid,
         room_registry,
         seed_policy,
@@ -98,7 +159,7 @@ pub(crate) async fn bootstrap_fresh_xmpp_topology(
     seed_spaces_admin_affiliations(
         &pubsub_storage,
         &spaces_jid,
-        &state.server_owner_jids,
+        &topology.scope.owners,
         seed_policy,
     )
     .await;
@@ -110,11 +171,13 @@ async fn seed_initial_xmpp_topology(
     actor: &ActorRef<DbActor>,
     state: &Arc<AppState>,
     pubsub_storage: &Arc<dyn PubSubStorage>,
-    services: &XmppServiceDomains,
+    topology: &TenantTopology,
     spaces_jid: &BareJid,
     room_registry: &ActorRef<RoomRegistryActor>,
     seed_policy: crate::spaces_pubsub_seed::OwnerSeedPolicy<'_>,
 ) -> Result<()> {
+    let services = &topology.services;
+    let catalog = &topology.scope.tenant;
     let now = chrono::Utc::now().to_rfc3339();
     // Rooms and Space nodes of enrolled host-grant scopes belong to their
     // canonical authority: the bootstrap neither rewrites their catalog
@@ -142,11 +205,11 @@ async fn seed_initial_xmpp_topology(
             .ask(DbExecute {
                 sql: r#"
                     INSERT INTO channels (
-                        id, name, description, channel_type, position, is_default,
+                        tenant_id, id, name, description, channel_type, position, is_default,
                         members_only, public_room, created_at, updated_at
                     )
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                    ON CONFLICT(id) DO UPDATE SET
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    ON CONFLICT(tenant_id, id) DO UPDATE SET
                         channel_type = excluded.channel_type,
                         members_only = excluded.members_only,
                         public_room = excluded.public_room,
@@ -154,6 +217,7 @@ async fn seed_initial_xmpp_topology(
                 "#
                 .to_string(),
                 params: vec![
+                    catalog.as_str().into(),
                     channel.id.into(),
                     channel.name.into(),
                     channel.description.into(),
@@ -229,7 +293,7 @@ async fn seed_initial_xmpp_topology(
     // Server owners get Owner affiliation on the community nodes so
     // the existing publisher gates accept their publishes. Mirrors
     // the spaces seed below but scoped to the community service.
-    for owner in state.server_owner_jids.iter() {
+    for owner in topology.scope.owners.iter() {
         crate::spaces_pubsub_seed::seed_owner_on_all_nodes(
             pubsub_storage,
             &community_jid,
@@ -242,7 +306,7 @@ async fn seed_initial_xmpp_topology(
         })?;
     }
 
-    let persisted_channels = list_xmpp_channels(actor.clone(), 10_000, 0)
+    let persisted_channels = list_xmpp_channels(actor.clone(), catalog, 10_000, 0)
         .await
         .map_err(|error| anyhow::anyhow!("failed to load persisted channels: {error}"))?;
     let persisted_ids: Vec<&str> = persisted_channels
@@ -317,7 +381,7 @@ async fn seed_initial_xmpp_topology(
         if general_enrolled || enrolled_initial.contains(channel.id) {
             continue;
         }
-        let channel_record = get_xmpp_channel(actor.clone(), channel.id)
+        let channel_record = get_xmpp_channel(actor.clone(), catalog, channel.id)
             .await
             .map_err(|error| anyhow::anyhow!("failed to load channel {}: {error}", channel.id))?
             .ok_or_else(|| anyhow::anyhow!("seeded channel {} is missing", channel.id))?;
@@ -356,7 +420,7 @@ async fn seed_initial_xmpp_topology(
                 .map_err(|error| {
                     anyhow::anyhow!("failed to publish {} bookmark: {error}", channel.name)
                 })?;
-            write_channel_parent_tuple(state, channel.id, "general").await?;
+            write_channel_parent_tuple(state, catalog, channel.id, "general").await?;
         }
     }
 
@@ -368,8 +432,11 @@ async fn seed_initial_xmpp_topology(
     Ok(())
 }
 
+/// Write the parent tuple of one of `catalog`'s tenant's channels to that
+/// tenant's authorization store.
 async fn write_channel_parent_tuple(
     state: &Arc<AppState>,
+    catalog: &TenantKey,
     channel_id: &str,
     space_node: &str,
 ) -> Result<()> {
@@ -378,13 +445,122 @@ async fn write_channel_parent_tuple(
         Relation::new("parent"),
         Subject::userset(SubjectType::Space, space_node, ""),
     );
-    match state.permission_actor.ask(WriteTuple { tuple }).await {
+    match catalog.write_tuple(&state.permission_actor, tuple).await {
         Ok(())
         | Err(kameo::error::SendError::HandlerError(PermissionError::TupleAlreadyExists)) => Ok(()),
         Err(error) => Err(anyhow::anyhow!(
             "failed to write channel parent tuple for {channel_id}: {error}"
         )),
     }
+}
+
+/// Provision `tenant`, a tenant other than the default: reconcile the
+/// deployment roles of its existing accounts in its authorization store, its
+/// manifest `owners` as owners, then seed its topology. Idempotent.
+pub(crate) async fn provision_tenant(
+    state: &Arc<AppState>,
+    pubsub_storage: Arc<dyn PubSubStorage>,
+    room_registry: &ActorRef<RoomRegistryActor>,
+    tenant: &ResolvedTenant,
+) -> Result<()> {
+    let topology = TenantTopology::for_tenant(state, tenant)?;
+    let membership = BootstrapMembershipConfig::with_owners(tenant.owners.clone())
+        .serving(tenant.xmpp_domain.as_str());
+    reconcile_tenant_accounts(
+        state.db_pool.global_actor(),
+        &state.permission_actor,
+        &tenant.tenant_id,
+        &membership,
+    )
+    .await
+    .map_err(|error| anyhow::anyhow!("failed to reconcile tenant memberships: {error}"))?;
+    bootstrap_tenant_xmpp_topology(state, pubsub_storage, &topology, room_registry).await?;
+    info!(tenant_id = %tenant.tenant_id, "Provisioned tenant XMPP topology");
+    Ok(())
+}
+
+/// How long a tenant whose provisioning failed waits before it is tried
+/// again, when no tenants-directory reload comes first.
+const TENANT_PROVISIONING_RETRY: Duration = Duration::from_secs(30);
+
+/// The tenants other than the default that have been provisioned, each with
+/// the manifest `owners` it was provisioned for.
+pub(crate) type ProvisionedTenants = HashMap<TenantId, Vec<String>>;
+
+/// Provision every active tenant other than the default that `provisioned`
+/// does not record with its current manifest `owners`, and record each that
+/// succeeds. A tenant whose owners changed is provisioned again, which seeds
+/// its new owners. A tenant that is no longer active leaves `provisioned`,
+/// so it is provisioned again should a reload bring it back. A failure is
+/// logged and left for the next pass.
+pub(crate) async fn provision_new_tenants(
+    state: &Arc<AppState>,
+    pubsub_storage: &Arc<dyn PubSubStorage>,
+    room_registry: &ActorRef<RoomRegistryActor>,
+    provisioned: &mut ProvisionedTenants,
+) {
+    let default_tenant = state.tenant_resolver.fallback().tenant_id;
+    let active: Vec<ResolvedTenant> = state
+        .tenant_resolver
+        .active_tenants()
+        .into_iter()
+        .filter(|tenant| tenant.tenant_id != default_tenant)
+        .collect();
+    provisioned.retain(|tenant_id, _| active.iter().any(|tenant| &tenant.tenant_id == tenant_id));
+    for tenant in active {
+        if provisioned.get(&tenant.tenant_id) == Some(&tenant.owners) {
+            continue;
+        }
+        match provision_tenant(state, Arc::clone(pubsub_storage), room_registry, &tenant).await {
+            Ok(()) => {
+                provisioned.insert(tenant.tenant_id, tenant.owners);
+            }
+            Err(error) => warn!(
+                tenant_id = %tenant.tenant_id,
+                error = %error,
+                "Failed to provision tenant XMPP topology; it is retried"
+            ),
+        }
+    }
+}
+
+/// Provision the active tenants other than the default now, then each one a
+/// tenants-directory reload activates or changes the owners of, until
+/// `stop` is cancelled. A tenant whose provisioning failed is retried every
+/// [`TENANT_PROVISIONING_RETRY`].
+pub(crate) async fn start_tenant_provisioning(
+    state: Arc<AppState>,
+    pubsub_storage: Arc<dyn PubSubStorage>,
+    room_registry: ActorRef<RoomRegistryActor>,
+    stop: CancellationToken,
+) {
+    // Subscribed before the first pass, so a table published during it is
+    // seen afterwards.
+    let mut updates = state.tenant_resolver.subscribe_table_updates();
+    updates.mark_unchanged();
+    let mut provisioned = ProvisionedTenants::new();
+    provision_new_tenants(&state, &pubsub_storage, &room_registry, &mut provisioned).await;
+    if !state.tenant_resolver.is_multi_tenant() {
+        return;
+    }
+    tokio::spawn(async move {
+        let mut retry = tokio::time::interval(TENANT_PROVISIONING_RETRY);
+        retry.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        // The first tick is immediate; the first pass already ran.
+        retry.tick().await;
+        loop {
+            tokio::select! {
+                () = stop.cancelled() => break,
+                changed = updates.changed() => {
+                    if changed.is_err() {
+                        break;
+                    }
+                }
+                _ = retry.tick() => {}
+            }
+            provision_new_tenants(&state, &pubsub_storage, &room_registry, &mut provisioned).await;
+        }
+    });
 }
 
 /// Mirror server-owner permissions into `Affiliation::Owner` rows on every
@@ -564,3 +740,7 @@ mod tests {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "topology_tenant_tests.rs"]
+pub(crate) mod tenant_tests;

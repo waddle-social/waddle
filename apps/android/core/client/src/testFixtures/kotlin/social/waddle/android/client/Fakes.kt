@@ -910,6 +910,15 @@ class FakeWaddleClient : FakeRoomAndAdminClient() {
         push = "push.waddle.test",
         community = "community.waddle.test",
         calls = FAKE_CALL_SERVICE,
+        discoveredMuc = "muc.waddle.test",
+        discoveredSpaces = "spaces.waddle.test",
+        components = listOf(
+            "muc.waddle.test",
+            "spaces.waddle.test",
+            "push.waddle.test",
+            "community.waddle.test",
+            FAKE_CALL_SERVICE,
+        ),
     )
     val accountServicesLookups = java.util.concurrent.atomic.AtomicInteger()
 
@@ -1630,6 +1639,8 @@ class FakeWaddleClient : FakeRoomAndAdminClient() {
     override suspend fun blockJids(jids: List<String>): Unit = unused()
     override suspend fun unblockJids(jids: List<String>): Unit = unused()
     override suspend fun unblockAll(): Unit = unused()
+    override suspend fun inviteToRoom(roomJid: String, inviteeJid: String, reason: String?): Unit = unused()
+    override suspend fun declineRoomInvitation(roomJid: String, inviterJid: String, reason: String?): Unit = unused()
     override suspend fun disablePushDevice(pushServiceJid: String, node: String, deviceId: String): Boolean =
         push.disable(RecordedPushDisable(pushServiceJid, node, deviceId))
 

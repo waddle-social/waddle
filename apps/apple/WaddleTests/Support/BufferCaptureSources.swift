@@ -12,6 +12,7 @@ final class BufferCaptureSources: CallCaptureSources {
     var allows: [AVMediaType: Bool] = [.audio: true, .video: true]
     private(set) var asked: [AVMediaType] = []
     private(set) var cameras: [LocalVideoTrack] = []
+    var cameraDevices = [CallDevice(id: "buffer-camera", name: "Test camera")]
 
     var isScreenCaptureAllowed = true
     private(set) var screenPrompts = 0
@@ -21,8 +22,9 @@ final class BufferCaptureSources: CallCaptureSources {
     /// How long a screen takes to start being captured, as a real one does.
     var screenStartDelay: Duration = .zero
 
-    /// A camera made while this is off gets no frame, as one whose blur gives no picture.
+    /// A camera made while this is off gets no frames from capture.
     var feedsCameras = true
+    var cameraFrameInterval: Duration = .milliseconds(100)
     /// The person has not answered the prompt yet; `answerPrompts` is their answer.
     var holdsAnswers = false
     private var waitingForAnAnswer: [CheckedContinuation<Void, Never>] = []
@@ -40,6 +42,8 @@ final class BufferCaptureSources: CallCaptureSources {
         waitingForAnAnswer.forEach { $0.resume() }
         waitingForAnAnswer = []
     }
+
+    func listCameras() async throws -> [CallDevice] { cameraDevices }
 
     func makeCamera(options: CameraCaptureOptions?, processor: any VideoProcessor) async -> LocalVideoTrack {
         let track = await fedTrack(source: .camera)
@@ -77,18 +81,20 @@ final class BufferCaptureSources: CallCaptureSources {
 
     private func fedTrack(source: Track.Source) async -> LocalVideoTrack {
         let track = await LocalVideoTrack.createBufferTrack(name: Track.cameraName, source: source)
-        if feedsCameras { feed(track) }
+        if feedsCameras { feed(track, every: cameraFrameInterval) }
         return track
     }
 
-    /// A track is published once it has had a frame: ten a second until told to stop.
-    private func feed(_ track: LocalVideoTrack) {
+    /// A track can publish after its first frame. Feed only while it is capturing.
+    private func feed(_ track: LocalVideoTrack, every interval: Duration = .milliseconds(100)) {
         feeds.append(Task {
             var buffer: CVPixelBuffer?
             CVPixelBufferCreate(nil, 640, 360, kCVPixelFormatType_32BGRA, nil, &buffer)
             while !Task.isCancelled, let buffer {
-                (track.capturer as? BufferCapturer)?.capture(buffer)
-                try? await Task.sleep(for: .milliseconds(100))
+                if track.capturer.captureState == .started {
+                    (track.capturer as? BufferCapturer)?.capture(buffer)
+                }
+                try? await Task.sleep(for: interval)
             }
         })
     }

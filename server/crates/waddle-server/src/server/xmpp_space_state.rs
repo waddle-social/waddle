@@ -5,8 +5,10 @@ use waddle_xmpp::{ChannelInfo, ChannelRoomInfo, SpaceAccessModel, SpaceDetails, 
 use crate::db::actor::{DbActor, DbQuery, DbQueryOne};
 use crate::db::{row_value, Value, ValueExt};
 
+/// The channels of the tenant whose XMPP domain is `tenant_domain`.
 pub(crate) async fn list_space_channels(
     space_db_actor: Option<&ActorRef<DbActor>>,
+    tenant_domain: &str,
 ) -> Result<Vec<ChannelInfo>, XmppError> {
     debug!("Listing space channels for auto-join");
 
@@ -25,11 +27,16 @@ pub(crate) async fn list_space_channels(
                 sql: r#"
                         SELECT id, name, channel_type
                         FROM channels
+                        WHERE tenant_id = ?
                         ORDER BY position ASC, created_at ASC
                         LIMIT ? OFFSET ?
                     "#
                 .to_string(),
-                params: vec![Value::from(PAGE_SIZE as i64), Value::from(offset as i64)],
+                params: vec![
+                    Value::from(tenant_domain),
+                    Value::from(PAGE_SIZE as i64),
+                    Value::from(offset as i64),
+                ],
             })
             .await
             .map_err(|e| {
@@ -65,8 +72,11 @@ pub(crate) async fn list_space_channels(
     Ok(result)
 }
 
+/// The channel-backed room `channel_id` of the tenant whose XMPP domain is
+/// `tenant_domain`.
 pub(crate) async fn get_channel_room_info(
     space_db_actor: Option<&ActorRef<DbActor>>,
+    tenant_domain: &str,
     channel_id: &str,
 ) -> Result<Option<ChannelRoomInfo>, XmppError> {
     debug!(
@@ -84,10 +94,13 @@ pub(crate) async fn get_channel_room_info(
             sql: r#"
                     SELECT id, name, channel_type
                     FROM channels
-                    WHERE id = ?
+                    WHERE tenant_id = ? AND id = ?
                 "#
             .to_string(),
-            params: vec![Value::from(channel_id.to_string())],
+            params: vec![
+                Value::from(tenant_domain),
+                Value::from(channel_id.to_string()),
+            ],
         })
         .await
     {

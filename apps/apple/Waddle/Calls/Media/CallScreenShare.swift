@@ -30,7 +30,7 @@ final class CallScreenShare {
     @ObservationIgnored private var wantsScreenShare = false
     #endif
 
-    func resetRefusals() {
+    func roomDidClose() {
         // What was said about sharing the screen was said about that call.
         if isScreenShareBlocked { isScreenShareBlocked = false }
         if didScreenShareFail { didScreenShareFail = false }
@@ -65,7 +65,7 @@ final class CallScreenShare {
         guard let found = await capture.screenContent() else {
             // Refused, or not yet answered: either way there is nothing to pick from.
             isScreenShareBlocked = !capture.isScreenCaptureAllowed
-            if isScreenShareBlocked { roomAccess.recordRefusal(.screen) }
+            if isScreenShareBlocked { roomAccess.recordFailure(.screen) }
             return isScreenShareBlocked ? nil : CallScreenSources(CallScreenCandidates(), ownBundleID: nil)
         }
         if isScreenShareBlocked { isScreenShareBlocked = false }
@@ -113,7 +113,7 @@ final class CallScreenShare {
             if roomAccess.holds(room), generation == screenShareGeneration {
                 wantsScreenShare = false
                 didScreenShareFail = true
-                roomAccess.recordRefusal(.screen)
+                roomAccess.recordFailure(.screen)
             }
             return
         }
@@ -156,7 +156,7 @@ final class CallScreenShare {
             if screenCaptureWatcher === watcher { screenCaptureWatcher = nil }
             wantsScreenShare = false
             didScreenShareFail = true
-            roomAccess.recordRefusal(.screen)
+            roomAccess.recordFailure(.screen)
             if let publication { try? await room.localParticipant.unpublish(publication: publication) }
             _ = try? await track.stop()
             if roomAccess.holds(room) { roomAccess.tracksChanged() }

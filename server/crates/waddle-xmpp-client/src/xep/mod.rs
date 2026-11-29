@@ -12,6 +12,7 @@ pub mod reply;
 pub mod safety_scores;
 pub mod thread;
 pub mod threads;
+pub(crate) mod xep0030;
 pub mod xep0045_owner;
 pub mod xep0050;
 pub mod xep0156;

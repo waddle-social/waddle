@@ -12,9 +12,15 @@
 //! clients share them; the walks take the IQ round-trip as a closure so
 //! both transports drive the same code.
 
+use std::collections::HashSet;
+
 use jid::BareJid;
 
-use super::types::{DiscoInfoResult, DiscoveredComponentServices};
+use crate::xep::xep0030::{
+    CATEGORY_CONFERENCE, CATEGORY_PUBSUB, TYPE_AUDIO_VIDEO, TYPE_PUSH, TYPE_TEXT,
+};
+
+use super::types::{DiscoInfoResult, DiscoveredComponentServices, DiscoveredHomeServices};
 use super::{MUC_NS, SPACES_NS};
 
 /// XEP-0272 Muji: the feature a group-call mixer advertises.
@@ -37,20 +43,20 @@ fn has_identity(info: &DiscoInfoResult, category: &str, identity_type: &str) -> 
 /// `conference/audio-video` mixer is never the MUC service.
 #[must_use]
 pub fn is_muc_service(info: &DiscoInfoResult) -> bool {
-    info.has_feature(MUC_NS) && !has_identity(info, "conference", "audio-video")
+    info.has_feature(MUC_NS) && !has_identity(info, CATEGORY_CONFERENCE, TYPE_AUDIO_VIDEO)
 }
 
 /// A group-call mixer: the `conference/audio-video` identity with the
 /// XEP-0272 Muji feature.
 #[must_use]
 pub fn is_call_service(info: &DiscoInfoResult) -> bool {
-    has_identity(info, "conference", "audio-video") && info.has_feature(MUJI_NS)
+    has_identity(info, CATEGORY_CONFERENCE, TYPE_AUDIO_VIDEO) && info.has_feature(MUJI_NS)
 }
 
 /// A XEP-0357 App Server: the `pubsub/push` identity (§5).
 #[must_use]
 pub fn is_push_service(info: &DiscoInfoResult) -> bool {
-    has_identity(info, "pubsub", "push")
+    has_identity(info, CATEGORY_PUBSUB, TYPE_PUSH)
 }
 
 /// The community pubsub service: it advertises the XEP-0472 feed.
@@ -105,6 +111,21 @@ pub fn resolve_component_services(
     domain: &str,
     listed: Option<&[ListedService]>,
 ) -> Result<DiscoveredComponentServices, jid::Error> {
+    let mut seen = HashSet::new();
+    let components = listed
+        .unwrap_or_default()
+        .iter()
+        .filter(|(jid, _)| seen.insert(jid))
+        .map(|(jid, _)| jid.clone())
+        .collect();
+    resolve_services(domain, listed, components)
+}
+
+fn resolve_services(
+    domain: &str,
+    listed: Option<&[ListedService]>,
+    components: Vec<BareJid>,
+) -> Result<DiscoveredComponentServices, jid::Error> {
     let entries = listed.unwrap_or_default();
     let find = |matches: &dyn Fn(&DiscoInfoResult) -> bool| {
         entries
@@ -112,22 +133,25 @@ pub fn resolve_component_services(
             .find(|(_, info)| info.as_ref().is_some_and(matches))
             .map(|(jid, _)| jid.clone())
     };
-    let muc = match find(&is_muc_service)
-        .or_else(|| find(&|info| has_identity(info, "conference", "text")))
-    {
-        Some(muc) => muc,
-        None => conventional("muc", domain)?,
-    };
-    let spaces = match find(&|info| info.has_feature(SPACES_NS)) {
-        Some(spaces) => spaces,
-        None => conventional("spaces", domain)?,
+    let home_services = DiscoveredHomeServices {
+        muc: find(&is_muc_service)
+            .or_else(|| find(&|info| has_identity(info, CATEGORY_CONFERENCE, TYPE_TEXT))),
+        spaces: find(&|info| info.has_feature(SPACES_NS)),
+        components,
     };
     Ok(DiscoveredComponentServices {
-        muc,
-        spaces,
+        muc: home_services
+            .muc
+            .clone()
+            .map_or_else(|| conventional("muc", domain), Ok)?,
+        spaces: home_services
+            .spaces
+            .clone()
+            .map_or_else(|| conventional("spaces", domain), Ok)?,
         push: optional_service(listed, domain, "push", is_push_service)?,
         community: optional_service(listed, domain, "community", is_community_service)?,
         calls: optional_service(listed, domain, "calls", is_call_service)?,
+        home_services,
     })
 }
 
@@ -165,54 +189,86 @@ mod walk {
     use std::future::Future;
 
     use futures::stream::{self, StreamExt};
-    use jid::BareJid;
+    use jid::{BareJid, Jid};
     use minidom::Element;
 
     use super::{
-        lists_room_service, resolve_component_services, resolve_room_call_service,
-        room_service_host, ListedService,
+        lists_room_service, resolve_room_call_service, resolve_services, room_service_host,
+        ListedService,
     };
     use crate::discovery::iq::{build_disco_info_iq, build_disco_items_iq};
     use crate::discovery::parsing::{parse_disco_info_result, parse_disco_items_result};
     use crate::discovery::types::DiscoveredComponentServices;
+    use crate::discovery::{DISCO_INFO_NS, DISCO_ITEMS_NS};
 
     const DISCO_CONCURRENCY: usize = 8;
 
-    /// The service JIDs `domain` lists (items without a node), deduplicated
-    /// in listing order. `None` when the listing failed or was empty.
-    async fn list_services<S, F, E>(domain: &str, send: &S) -> Option<Vec<BareJid>>
+    #[derive(Default)]
+    struct ServiceListing {
+        components: Vec<BareJid>,
+        candidates: Vec<BareJid>,
+    }
+
+    fn is_root_reply(
+        reply: &Element,
+        target: &BareJid,
+        namespace: &str,
+        allow_implicit_sender: bool,
+    ) -> bool {
+        reply.attr("from").map_or(allow_implicit_sender, |from| {
+            from.parse::<BareJid>().is_ok_and(|from| from == *target)
+        }) && reply
+            .get_child("query", namespace)
+            .is_some_and(|query| query.attr("node").is_none())
+    }
+
+    /// The domain's listed bare JIDs and the subset eligible for service
+    /// classification. Both are deduplicated in their own listing order.
+    async fn list_services<S, F, E>(domain: &BareJid, send: &S) -> Option<ServiceListing>
     where
         S: Fn(Element) -> F,
         F: Future<Output = Result<Element, E>>,
     {
-        let reply = send(build_disco_items_iq(domain, None)).await.ok()?;
-        let mut services: Vec<BareJid> = Vec::new();
+        let reply = send(build_disco_items_iq(domain.as_str(), None))
+            .await
+            .ok()?;
+        if !is_root_reply(&reply, domain, DISCO_ITEMS_NS, true) {
+            return None;
+        }
+        let mut listing = ServiceListing::default();
         for item in parse_disco_items_result(&reply)? {
-            if item.node.is_some() {
-                continue;
-            }
-            let Ok(jid) = item.jid.parse::<BareJid>() else {
+            let Ok(jid) = item.jid.parse::<Jid>() else {
                 continue;
             };
-            if !services.contains(&jid) {
-                services.push(jid);
+            let classifiable = item.node.is_none() && jid.is_bare();
+            let bare = jid.into_bare();
+            if classifiable && !listing.candidates.contains(&bare) {
+                listing.candidates.push(bare.clone());
+            }
+            if !listing.components.contains(&bare) {
+                listing.components.push(bare);
             }
         }
-        (!services.is_empty()).then_some(services)
+        Some(listing)
     }
 
-    async fn with_info<S, F, E>(services: Vec<BareJid>, send: &S) -> Vec<ListedService>
+    async fn with_info<S, F, E>(
+        services: Vec<BareJid>,
+        domain: &BareJid,
+        send: &S,
+    ) -> Vec<ListedService>
     where
         S: Fn(Element) -> F,
         F: Future<Output = Result<Element, E>>,
     {
         stream::iter(services)
             .map(|jid| async move {
-                let raw = jid.to_string();
-                let info = send(build_disco_info_iq(&raw, None))
+                let info = send(build_disco_info_iq(jid.as_str(), None))
                     .await
                     .ok()
-                    .and_then(|reply| parse_disco_info_result(&reply, &raw));
+                    // A reply from the server itself can omit `from`.
+                    .filter(|reply| is_root_reply(reply, &jid, DISCO_INFO_NS, jid == *domain))
+                    .and_then(|reply| parse_disco_info_result(&reply, jid.as_str()));
                 (jid, info)
             })
             .buffered(DISCO_CONCURRENCY)
@@ -221,7 +277,7 @@ mod walk {
     }
 
     /// Walk `domain`'s `disco#items` and each item's `disco#info`, then
-    /// resolve the account's services ([`resolve_component_services`]).
+    /// resolve the account's services ([`super::resolve_component_services`]).
     /// `send` is one IQ round-trip; a failed query only narrows what
     /// discovery can say.
     ///
@@ -236,11 +292,11 @@ mod walk {
         S: Fn(Element) -> F,
         F: Future<Output = Result<Element, E>>,
     {
-        let listed = match list_services(domain, &send).await {
-            Some(services) => Some(with_info(services, &send).await),
-            None => None,
-        };
-        resolve_component_services(domain, listed.as_deref())
+        let target = domain.parse::<BareJid>()?;
+        let listing = list_services(&target, &send).await.unwrap_or_default();
+        let classified = with_info(listing.candidates, &target, &send).await;
+        let listed = (!classified.is_empty()).then_some(classified.as_slice());
+        resolve_services(domain, listed, listing.components)
     }
 
     /// The call mixer serving `room`'s group calls. A room on the account's
@@ -260,12 +316,12 @@ mod walk {
         if room.domain() == account.muc.domain() {
             return account.calls.clone();
         }
-        let host = room_service_host(room)?;
-        let services = list_services(&host, &send).await?;
+        let host = room_service_host(room)?.parse::<BareJid>().ok()?;
+        let services = list_services(&host, &send).await?.candidates;
         if !lists_room_service(&services, room) {
             return None;
         }
-        resolve_room_call_service(&with_info(services, &send).await)
+        resolve_room_call_service(&with_info(services, &host, &send).await)
     }
 }
 

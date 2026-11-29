@@ -44,6 +44,7 @@ private struct ConversationContent: View {
     /// A focus request whose row is not loaded yet, while history pages in.
     @State private var pendingFocus: FocusRequest?
     @State private var showsRevealMiss = false
+    @State private var lastCallExpiry = Date.distantPast
     private var placement = ConversationInspectorPlacement()
 
     let conversation: ConversationID
@@ -57,6 +58,7 @@ private struct ConversationContent: View {
 
     var body: some View {
         let header = ConversationHeaderText.make(for: conversation, session: session)
+        let subtitle = ConversationHeaderText.subtitle(for: conversation, session: session, now: max(.now, lastCallExpiry))
         ConversationTimelineContainer(
             conversation: conversation, header: header, unreadAnchorID: session.unreadAnchor(for: conversation))
             // Opposite the jump-to-latest pill, which sits at the newest
@@ -93,11 +95,12 @@ private struct ConversationContent: View {
             .navigationBarTitleDisplayMode(.inline)
             #endif
             #if os(macOS)
-            .navigationSubtitle(ConversationHeaderText.subtitle(for: conversation, session: session) ?? "")
+            .navigationSubtitle(subtitle?.text ?? "")
             #endif
             .toolbar {
                 ConversationToolbar(
                     conversation: conversation,
+                    subtitle: subtitle?.text,
                     isCompact: !placement.usesInspector,
                     canCall: conversation.isRoom
                         ? session.canJoinGroupCall(in: conversation.jid)
@@ -108,6 +111,11 @@ private struct ConversationContent: View {
                     onPins: showPins,
                     onDetails: { navigation.showDetails(of: conversation, usesInspector: placement.usesInspector) }
                 )
+            }
+            .task(id: subtitle?.expiresAt) {
+                guard let due = subtitle?.expiresAt else { return }
+                try? await Task.sleep(for: .seconds(max(0, due.timeIntervalSinceNow)))
+                if !Task.isCancelled { lastCallExpiry = due }
             }
             .environment(actions)
             .modifier(MessageActionDialogs(actions: actions))

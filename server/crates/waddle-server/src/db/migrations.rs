@@ -1,8 +1,8 @@
 //! Database migration system for Waddle Server.
 //!
 //! The migration catalog starts at version 1 (`initial schema v1`, embedded
-//! from `sql/v1/`). The ledger table `_migrations` records each applied
-//! version with its checksum.
+//! from `sql/v1/`); later versions follow it (`sql/v2/`). The ledger table
+//! `_migrations` records each applied version with its checksum.
 
 mod baseline;
 mod checksum;
@@ -11,6 +11,7 @@ mod owner;
 mod postgres_ledger;
 mod runner;
 mod sql;
+mod tenant_scoped_channels;
 #[cfg(test)]
 mod tests;
 mod types;
@@ -48,4 +49,5 @@ pub(crate) use owner::{
 };
 pub use runner::MigrationRunner;
 pub(crate) use runner::MIGRATION_LEDGER_ADVISORY_LOCK_KEY;
+pub use tenant_scoped_channels::TENANT_SCOPED_CHANNELS_VERSION;
 pub use types::Migration;

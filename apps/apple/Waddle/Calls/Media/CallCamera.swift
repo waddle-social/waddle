@@ -18,6 +18,7 @@ final class CallCamera {
     @ObservationIgnored private let roomAccess: CallRoomAccess
     @ObservationIgnored private let capture: any CallCaptureSources
     @ObservationIgnored private let defaults: UserDefaults
+    @ObservationIgnored private let makeBackgroundBlur: @Sendable () -> any VideoProcessor
     @ObservationIgnored private let chosenCameraID: @MainActor () -> String?
     private static let backgroundKey = "callBackground"
     private(set) var background = CallBackground.off
@@ -28,9 +29,8 @@ final class CallCamera {
     /// The processors that say their blur is not working. Each speaks for
     /// itself, so one that is replaced takes its word with it.
     @ObservationIgnored private var failingBackgrounds: Set<ObjectIdentifier> = []
-    /// A camera asked for with blur on never got as far as being
-    /// published: there is no camera, and no processor left to say so.
-    @ObservationIgnored private var cameraFailedToStartBlurred = false
+    /// A failed first frame still needs a notice after capture has stopped.
+    @ObservationIgnored private var blurPreventedCameraStart = false
     /// The processors of a room that has been forgotten and is still being
     /// taken down. Its cameras go on capturing until the SDK has stopped
     /// them, and a capturer whose processor has been let go sends its
@@ -39,11 +39,13 @@ final class CallCamera {
 
     init(
         roomAccess: CallRoomAccess, capture: any CallCaptureSources, defaults: UserDefaults,
+        makeBackgroundBlur: @escaping @Sendable () -> any VideoProcessor,
         chosenCameraID: @escaping @MainActor () -> String?
     ) {
         self.roomAccess = roomAccess
         self.capture = capture
         self.defaults = defaults
+        self.makeBackgroundBlur = makeBackgroundBlur
         self.chosenCameraID = chosenCameraID
         background = CallBackground(stored: defaults.string(forKey: Self.backgroundKey))
     }
@@ -55,7 +57,7 @@ final class CallCamera {
         for processor in backgroundProcessors.values { processor.setBlurring(background == .blur) }
         if background == .off {
             failingBackgrounds = []
-            cameraFailedToStartBlurred = false
+            blurPreventedCameraStart = false
             refreshBackgroundFailing()
         }
     }
@@ -63,15 +65,14 @@ final class CallCamera {
     func restartBackground(
         wantsCamera: @MainActor () -> Bool, startCamera: @MainActor (Room) async -> Void
     ) async {
-        for processor in backgroundProcessors.values { processor.restart() }
-        // A blur that gave no picture while the camera was starting leaves no
-        // camera at all: the SDK gives up on a track it gets no frames from.
-        // Checking again then means starting the camera again, if it is still wanted.
-        // And not while one is still starting: a blur says it is failing
-        // well before the SDK gives up on the track, and a second camera
-        // started then would be published beside the first.
-        guard let room = roomAccess.room, camerasStarting == 0, cameraPublications(in: room).isEmpty, wantsCamera() else { return }
-        await startCamera(room)
+        guard let room = roomAccess.room, wantsCamera() else { return }
+        if cameraPublications(in: room).contains(where: { !$0.isMuted }) {
+            for processor in backgroundProcessors.values { processor.restart() }
+        } else {
+            // A new attempt starts with a fresh blur. Joining an existing
+            // attempt leaves the frames it has held back accounted for.
+            await startCamera(room)
+        }
     }
 
     /// The processor a new camera is made with (`CallBackgroundProcessor`),
@@ -79,7 +80,7 @@ final class CallCamera {
     private func makeBackgroundProcessor() -> CallBackgroundProcessor {
         // The processor's word is filed under the processor, which does not exist until this returns.
         let made = MadeProcessor()
-        let processor = CallBackgroundProcessor(isBlurring: background == .blur) { [weak self] isFailing in
+        let processor = CallBackgroundProcessor(isBlurring: background == .blur, makeBlur: makeBackgroundBlur) { [weak self] isFailing in
             Task { @MainActor in
                 guard let self, let processor = made.processor else { return }
                 self.backgroundFailureChanged(isFailing, for: processor)
@@ -115,7 +116,6 @@ final class CallCamera {
         if let processor = backgroundProcessors.removeValue(forKey: capturer) {
             failingBackgrounds.remove(ObjectIdentifier(processor))
         }
-        refreshBackgroundFailing()
     }
 
     /// A camera publication we took down on purpose, as a duplicate left by
@@ -133,16 +133,17 @@ final class CallCamera {
         _ = try? await track.stop()
         if roomAccess.holds(room), capturer.captureState != .started {
             discardBackgroundProcessor(of: ObjectIdentifier(capturer))
+            refreshBackgroundFailing()
         }
     }
 
     /// The one thing the stage is told: the blur is on and no picture is getting out.
     private func refreshBackgroundFailing() {
-        let isFailing = roomAccess.room != nil && background == .blur && (!failingBackgrounds.isEmpty || cameraFailedToStartBlurred)
+        let isFailing = roomAccess.room != nil && background == .blur && (!failingBackgrounds.isEmpty || blurPreventedCameraStart)
         guard isBackgroundFailing != isFailing else { return }
         isBackgroundFailing = isFailing
-        // Said again each time it happens, as a refused device is.
-        if isFailing { roomAccess.recordRefusal(.background) }
+        // Bring the notice back when the blur fails again.
+        if isFailing { roomAccess.recordFailure(.background) }
     }
 
     /// The safety net under `publishCamera`: a camera of ours that somehow
@@ -174,27 +175,40 @@ final class CallCamera {
     /// background processor, whose frames go out as they are. A
     /// camera of ours is unmuted here, and one that is not there is
     /// made by `publishCamera`, with its processor on it from the start.
-    func turnCameraOn(in room: Room) async {
+    func turnCameraOn(in room: Room, while isCurrent: () -> Bool) async -> CallCaptureAttempt.Outcome {
         // A change of camera drops a camera that is off. Unmuting it while
         // it is being dropped would capture for a publication on its way out.
         await cameraChoiceWork?.value
-        guard roomAccess.holds(room) else { return }
+        guard isCurrent() else { return .superseded }
+        defer { if roomAccess.holds(room) { refreshBackgroundFailing() } }
+        var failure = CallCaptureAttempt.Outcome.failed(.failed)
         for publication in cameraPublications(in: room) where publication.isMuted {
-            try? await publication.unmute()
+            let resumed = await CallCameraStartMonitor.resume(publication, while: isCurrent)
+            if resumed != .started { failure = resumed }
         }
-        // None to unmute, or it went away while we were at it, as a muted
-        // track does in a full reconnect: a new one, made our way.
-        if roomAccess.holds(room), !cameraPublications(in: room).contains(where: { !$0.isMuted }) {
-            await publishCamera(in: room)
+        guard isCurrent() else { return .superseded }
+        // A reconnect can take away the publication while we are unmuting it.
+        let current = cameraPublications(in: room)
+        let outcome: CallCaptureAttempt.Outcome
+        if current.isEmpty {
+            outcome = await publishCamera(in: room, while: isCurrent)
+        } else {
+            outcome = current.contains(where: { !$0.isMuted }) ? .started : failure
         }
+        guard isCurrent() else { return .superseded }
+        if outcome == .backgroundFailed {
+            // Blur can be turned off while the failed capture is stopping.
+            guard background == .blur else { return .superseded }
+            if blurPreventedCameraStart, isBackgroundFailing { roomAccess.recordFailure(.background) }
+        }
+        blurPreventedCameraStart = outcome == .backgroundFailed
+        return outcome
     }
 
     /// Makes and publishes a camera of our own making. The SDK's own way
     /// makes the track without a processor and sends frames before one can
     /// be attached; ours has it from before the first frame.
-    private func publishCamera(in room: Room) async {
-        camerasStarting += 1
-        defer { camerasStarting -= 1 }
+    private func publishCamera(in room: Room, while isCurrent: () -> Bool) async -> CallCaptureAttempt.Outcome {
         let processor = makeBackgroundProcessor()
         let track = await capture.makeCamera(options: cameraCaptureOptions(), processor: processor)
         let id = ObjectIdentifier(track.capturer)
@@ -203,40 +217,24 @@ final class CallCamera {
             // takes the room down next; the processor is held until then
             // and never counted among those of a later call.
             departingBackgroundProcessors[ObjectIdentifier(room), default: []].append(processor)
-            _ = try? await track.stop()
-            return
+            await CallCameraStartMonitor.stop(track)
+            return .superseded
         }
         backgroundProcessors[id] = processor
         // The choice may have changed while the track was being made, when
         // this processor was not yet among those `setBackground` reaches.
         processor.setBlurring(background == .blur)
-        guard (try? await room.localParticipant.publish(videoTrack: track)) != nil else {
-            // Not published, as when the blur gave it no frame to start
-            // with: nothing of it is left running, and "Check again" starts
-            // another. Its processor goes, so the failure is kept here.
+        let outcome = await CallCameraStartMonitor.publish(track, in: room, while: isCurrent)
+        if outcome != .started, roomAccess.holds(room) {
             discardBackgroundProcessor(of: id)
-            _ = try? await track.stop()
-            if roomAccess.holds(room), background == .blur {
-                cameraFailedToStartBlurred = true
-                refreshBackgroundFailing()
-            }
-            return
         }
-        // A camera that came up puts an earlier failed start behind us,
-        // in the call it came up in.
-        if roomAccess.holds(room), cameraFailedToStartBlurred {
-            cameraFailedToStartBlurred = false
-            refreshBackgroundFailing()
-        }
+        return outcome
     }
 
-    /// The cameras being made and published now, not yet among the publications.
-    @ObservationIgnored private var camerasStarting = 0
-
     func cameraNoLongerWanted() {
-        // A camera they no longer want is not a camera that failed to start.
-        guard cameraFailedToStartBlurred else { return }
-        cameraFailedToStartBlurred = false
+        for processor in backgroundProcessors.values { processor.restart() }
+        failingBackgrounds = []
+        blurPreventedCameraStart = false
         refreshBackgroundFailing()
     }
 
@@ -247,7 +245,7 @@ final class CallCamera {
         }
         backgroundProcessors = [:]
         failingBackgrounds = []
-        cameraFailedToStartBlurred = false
+        blurPreventedCameraStart = false
         if isBackgroundFailing { isBackgroundFailing = false }
     }
 
@@ -288,7 +286,10 @@ final class CallCamera {
                     // publication was still coming down would send frames as they are.
                     let capturer = (publication.track as? LocalVideoTrack)?.capturer
                     try? await room.localParticipant.unpublish(publication: publication)
-                    if let capturer, roomAccess.holds(room) { discardBackgroundProcessor(of: ObjectIdentifier(capturer)) }
+                    if let capturer, roomAccess.holds(room) {
+                        discardBackgroundProcessor(of: ObjectIdentifier(capturer))
+                        refreshBackgroundFailing()
+                    }
                 }
             } else if let capturer = (publication.track as? LocalVideoTrack)?.capturer as? CameraCapturer,
                       capturer.options.device?.uniqueID != wanted?.device?.uniqueID {
