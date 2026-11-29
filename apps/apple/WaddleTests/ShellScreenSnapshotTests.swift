@@ -1,6 +1,7 @@
 import SwiftUI
 import XCTest
 @testable import Waddle
+@testable import WaddleKit
 
 /// Night and Daylight goldens for the signed-in shell: the phone tabs on
 /// iOS, the split view on macOS. Compared on the OS the goldens were
@@ -28,7 +29,23 @@ final class ShellScreenSnapshotTests: XCTestCase {
     #else
     func testSplitHome() async throws {
         let sample = SampleSession()
-        try await assertScreenSnapshot(of: sample.host(SplitShell()), size: .desktop)
+        await sample.seedHome()
+        try await assertScreenSnapshot(of: home(sample), size: .desktop)
+    }
+
+    func testSplitHomeWithNoRooms() async throws {
+        let sample = SampleSession()
+        sample.coordinator.directory.clear()
+        sample.coordinator.directory.apply(.empty)
+        sample.coordinator.presence.clear()
+        sample.coordinator.unread.clearAll()
+        try await assertScreenSnapshot(of: home(sample), size: .desktop)
+    }
+
+    private func home(_ sample: SampleSession) -> some View {
+        sample.host(SplitShell(homeClock: SampleSession.eventsClock))
+            .environment(\.timeZone, SampleSession.oslo)
+            .environment(\.locale, Locale(identifier: "en_GB"))
     }
 
     func testSplitInbox() async throws {
@@ -73,7 +90,7 @@ final class ShellScreenSnapshotTests: XCTestCase {
         sample.navigation.selection = nil
         let screen = VStack(spacing: 0) {
             CallDock()
-            SplitShell()
+            home(sample)
         }
         try await assertScreenSnapshot(of: sample.host(screen), size: .callDesktop)
     }

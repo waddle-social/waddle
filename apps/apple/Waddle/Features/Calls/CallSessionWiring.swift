@@ -65,6 +65,14 @@ struct CallCommands {
 }
 
 extension CallMediaControls {
+    var callRoster: CallMediaRoster {
+        let phase = phase
+        return CallMediaRoster(
+            phase: phase,
+            participantIdentities: CallSessionStatus(phase).hasMedia ? participantIdentities : []
+        )
+    }
+
     /// A share is on, or on its way: either way it is ours to stop.
     var isSharingOrStartingScreen: Bool { isScreenShareOn || isScreenShareStarting }
 
@@ -95,18 +103,6 @@ extension CallControls.Devices {
             isCameraOn: media?.isCameraOn ?? false,
             hasMedia: status.hasMedia,
             isSharingScreen: media.flatMap { $0.canShareScreen ? $0.isSharingOrStartingScreen : nil }
-        )
-    }
-}
-
-extension SessionCoordinator {
-    /// Who a room's call surface lists (`GroupCallRoster`). The SFU's list is
-    /// the truth only while its media is up; until then the room's presence is.
-    func callRoster(of stage: GroupCallStage, media: (any CallMediaControls)?, speaking: Set<BareJID>) -> [GroupCallRosterRow] {
-        let live = stage.hasMedia ? (media?.participants ?? []).compactMap { JID(parsing: $0.identity) } : []
-        return GroupCallRoster.rows(
-            presence: calls.groupPresence.participants[stage.room] ?? [], live: live, speaking: speaking, own: account.jid,
-            displayName: { self.names.displayName(of: $0) }
         )
     }
 }

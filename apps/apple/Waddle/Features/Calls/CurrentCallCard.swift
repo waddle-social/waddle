@@ -225,7 +225,7 @@ struct CurrentCallCardHost: View {
         } else {
             // The roster the stage and the dock count by: one row per person, however many devices they joined from.
             .room(count: GroupCallStage(state: state, media: media?.phase ?? .idle)
-                .map { session.callRoster(of: $0, media: media, speaking: []).count } ?? 0)
+                .map { session.callRoster(of: $0, media: media?.callRoster).count } ?? 0)
         }
         let commands = CallCommands(calls: session.calls, media: media)
         let devices = CallControls.Devices(

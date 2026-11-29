@@ -15,9 +15,7 @@ final class BrowseRoomsModel {
 
     func joinCall(in room: BareJID, using session: SessionCoordinator) async {
         failure = nil
-        if await session.joinLiveRoomCall(in: room) == .unavailable {
-            failure = CallEndReason.error.summary
-        }
+        failure = await session.joinLiveRoomCall(in: room).unavailableMessage
     }
 
     func open(_ room: BareJID, using session: SessionCoordinator, navigation: NavigationModel) async {

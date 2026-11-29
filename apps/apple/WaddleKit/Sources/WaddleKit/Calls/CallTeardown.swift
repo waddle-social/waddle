@@ -103,6 +103,12 @@ extension CallStore {
         }
     }
 
+    /// Declines the call `sid` only while it is still ringing here.
+    public func decline(sid: String) async {
+        guard case .incoming(let call) = state, call.sid == sid, !call.isAccepting else { return }
+        _ = await declineIncoming()
+    }
+
     /// Ends the call `sid` if the slot still holds it live: a ringing call
     /// is declined, any other is hung up.
     public func end(sid: String) async {

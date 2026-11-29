@@ -416,11 +416,6 @@ final class FakePort: XmppPort {
         membershipWrites.append(.init(room: room, membership: membership, name: name))
     }
     func listMembers(of room: BareJID) async throws -> [RoomMember] { roomMembers[room] ?? [] }
-    func listRoomBots(in room: BareJID) async throws -> [RoomBot] {
-        roomBotRequests.append(room)
-        if failsRoomBots { throw PortError.failed }
-        return roomBots[room] ?? []
-    }
     func setAffiliation(_ affiliation: RoomAffiliation, of user: BareJID, in room: BareJID, reason: String?) async throws {}
     func kick(nick: String, from room: BareJID, reason: String?) async throws {}
     func fetchContacts() async throws -> [Contact] { try contacts.get() }

@@ -15,6 +15,7 @@ final class FakeEvents {
     var occurrences: [String: [EventOccurrence]] = [:]
 
     var fetchRequests = 0
+    var occurrenceRequests = 0
     var ownerRequests = 0
     var published: [EventDraft] = []
     var retracted: [String] = []
@@ -99,6 +100,7 @@ extension FakePort {
     }
 
     func occurrences(of event: CommunityEvent, in _: Range<Date>) -> [EventOccurrence] {
+        calendar.occurrenceRequests += 1
         if let scripted = calendar.occurrences[event.id] { return scripted }
         guard let start = event.start, event.recurrence == nil else { return [] }
         return [EventOccurrence(

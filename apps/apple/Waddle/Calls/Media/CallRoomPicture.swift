@@ -16,6 +16,7 @@ final class CallRoomPicture {
     private(set) var isCameraOn = false
     private(set) var isScreenShareOn = false
     private(set) var participants: [CallMediaParticipant] = []
+    private(set) var participantIdentities: [String] = []
     private(set) var activeSpeakersLoudestFirst: [String] = []
     private(set) var connectionQuality = CallConnectionQuality.unknown
     private(set) var dockCameraIdentities = CallDockCameraIdentities()
@@ -133,6 +134,7 @@ final class CallRoomPicture {
     ) {
         guard let room, phase == .connected else {
             if !participants.isEmpty { participants = [] }
+            if !participantIdentities.isEmpty { participantIdentities = [] }
             if !activeSpeakersLoudestFirst.isEmpty { activeSpeakersLoudestFirst = [] }
             // What was measured belonged to a connection that is gone or being remade.
             if connectionQuality != .unknown { connectionQuality = .unknown }
@@ -171,7 +173,11 @@ final class CallRoomPicture {
                 isSpeaking: participant.isSpeaking, volume: isLocal ? 1 : gain(identity)
             )
         }
-        if participants != rows { participants = rows }
+        if participants != rows {
+            participants = rows
+            let identities = rows.map(\.identity)
+            if participantIdentities != identities { participantIdentities = identities }
+        }
         // Levels change many times a second; only a change of who speaks,
         // or of their order, is published.
         let speakers = SpeakerPromotion.activeLoudestFirst(everyone.compactMap { participant in
