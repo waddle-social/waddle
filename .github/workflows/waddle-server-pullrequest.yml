@@ -39,7 +39,7 @@ jobs:
           set -euo pipefail
           check_args() {
             nix eval --option accept-flake-config true --json "$1#checks.x86_64-linux.$2" \
-              --apply 'd: { inputs = map (x: x.outPath) d.nativeBuildInputs; preCheck = d.preCheck or ""; inherit (d) cargoExtraArgs cargoNextestExtraArgs CARGO_PROFILE; checkPhase = d.checkPhase or ""; }'
+              --apply 'd: { inputs = map (x: x.outPath) d.nativeBuildInputs; preCheck = d.preCheck or ""; checkPhase = d.checkPhase or ""; }'
           }
           check_args . waddle-server-xmpp-server-sqlite-tests | jq -e '
             (any(.inputs[]; contains("-postgresql-17")) | not) and
