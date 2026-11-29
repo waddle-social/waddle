@@ -507,6 +507,14 @@ function fallbackUuid(randomBytes?: Uint8Array): string {
 }
 
 
+/** Events a view owns through `set*Handler`; the client's own and observe-only listeners are not among them. */
+const VIEW_OWNED_EVENTS = [
+  "activity", "authority", "catchupFailure", "chatState", "directMessage", "displayed", "dmChatState",
+  "dmDisplayed", "dmReaction", "dmSafetyScores", "hats", "inboxPush", "lastSeen", "mdsDisplayed", "memberJid",
+  "message", "messageAck", "messageDeliveryFailure", "pinEvent", "presence", "presenceUpdate", "pubsubEvent",
+  "queuedMessageStatus", "reaction", "roomAvatar", "rosterPush", "sessionLifecycle", "status",
+] as const satisfies ReadonlyArray<keyof ClientEvents>;
+
 export class BrowserXmppClient {
   private session: WaddleSession;
   private get queueScope() { return barePeerJid(this.session.jid); }
@@ -1234,7 +1242,19 @@ export class BrowserXmppClient {
   onMessageAcked(hook: (meta: { kind: "room" | "dm"; latencyMs: number }) => void) { this.events.on("messageAcked", hook); }
   onMessageDeliveryFailed(hook: (meta: { kind: "room" | "dm" }) => void) { this.events.on("messageDeliveryFailed", hook); }
   onSessionLifecycle(hook: (event: SessionLifecycleEvent) => void) { this.events.on("sessionLifecycleHook", hook); }
-  onStatus(hook: (status: XmppStatusSnapshot, meta: { reconnectDurationMs?: number }) => void) { this.events.on("statusHook", hook); }
+  onStatus(hook: (status: XmppStatusSnapshot, meta: { reconnectDurationMs?: number }) => void) { return this.events.on("statusHook", hook); }
+  onInboxPush(hook: (entry: InboxEntry) => void) { return this.events.on("inboxPushHook", hook); }
+  /** The latest connection status, for a view that attaches to an already-running client. */
+  get statusSnapshot(): XmppStatusSnapshot { return this.currentStatusSnapshot; }
+  /**
+   * Release every handler a view registered through a `set*Handler` call: the
+   * account keeps running (and its observe-only hooks keep counting) while no
+   * view owns it, and a late stanza cannot reach a view that has moved on to
+   * another account.
+   */
+  detachView(): void {
+    for (const event of VIEW_OWNED_EVENTS) this.events.set(event, null);
+  }
   onSendEnqueued(hook: (info: {
     kind: "room" | "dm";
     reason: "offline" | "disposed" | "destroying" | "no-client" | "reconnecting" | "not-ready";
@@ -4204,7 +4224,7 @@ export class BrowserXmppClient {
   private handleMessage(message: InboundWasmMessage) {
     if (message.message_type === "error") return;
     const inboxPush = message.inboxPush ?? (message.inbox_push ? inboxEntryFromWasm(message.inbox_push) : undefined);
-    if (inboxPush) { this.events.emit("inboxPush", inboxPush); return; }
+    if (inboxPush) { this.events.emitSafe("inboxPushHook", inboxPush); this.events.emit("inboxPush", inboxPush); return; }
     // The marker is sender-controlled. Unknown room PM copies may be ignored
     // (XEP-0280 §6.1); never use them to invent an account or occupant identity.
     if (message.muc_pm && !this.mucPmOccupant(message)) return;
