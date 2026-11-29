@@ -140,6 +140,7 @@ final class FakePort: XmppPort {
     let community = FakeCommunity()
     let stickers = FakeStickers()
     let calendar = FakeEvents()
+    let planning = FakePlanning()
     let admin = FakeAdmin()
     /// When set, discovery fails with it.
     var topologyFailure: PortError?

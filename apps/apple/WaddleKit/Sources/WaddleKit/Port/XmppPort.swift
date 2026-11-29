@@ -390,4 +390,4 @@ public protocol AdminPort: AnyObject, Sendable {
 }
 
 /// The full surface the session coordinator drives.
-public typealias XmppPort = ConnectionPort & MessagingPort & BlockingPort & ArchivePort & ReadStatePort & DirectoryPort & ProfilePort & UploadPort & PushPort & CommandPort & CallPort & CommunityPort & EventsPort & StickerPort & AdminPort
+public typealias XmppPort = ConnectionPort & MessagingPort & BlockingPort & ArchivePort & ReadStatePort & DirectoryPort & ProfilePort & UploadPort & PushPort & CommandPort & CallPort & CommunityPort & EventsPort & PlanningPort & StickerPort & AdminPort
