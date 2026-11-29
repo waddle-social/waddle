@@ -37,11 +37,19 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          check_drv() {
-            nix derivation show --option accept-flake-config true ".#checks.x86_64-linux.$1" | jq -r 'to_entries[0].value.env.nativeBuildInputs'
+          check_args() {
+            nix eval --option accept-flake-config true --json ".#checks.x86_64-linux.$1" \
+              --apply 'd: { inputs = map (x: x.outPath) d.nativeBuildInputs; preCheck = d.preCheck or ""; }'
           }
-          if check_drv waddle-server-xmpp-server-tests | grep -E '/[^ ]*postgresql-17'; then
-            echo 'PostgreSQL leaked into routine server XMPP checks' >&2
-            exit 1
-          fi
-          check_drv waddle-server-test | grep -E '/[^ ]*postgresql-17'
+          check_args waddle-server-xmpp-server-sqlite-tests | jq -e '
+            (any(.inputs[]; contains("-postgresql-17")) | not) and
+            (.preCheck | contains("WADDLE_TEST_POSTGRES_URL") | not)'
+          for check in waddle-server-xmpp-server-tests waddle-server-test; do
+            check_args "$check" | jq -e '
+              any(.inputs[]; contains("-postgresql-17")) and
+              (.preCheck | contains("WADDLE_TEST_REQUIRE_POSTGRES"))'
+            candidate_drv="$(nix eval --option accept-flake-config true --raw ".#checks.x86_64-linux.$check.drvPath")"
+            baseline_drv="$(nix eval --option accept-flake-config true --raw "$RUNNER_TEMP/waddle-base#checks.x86_64-linux.$check.drvPath")"
+            printf '%s\n' "$check: $baseline_drv -> $candidate_drv"
+            test "$candidate_drv" = "$baseline_drv"
+          done
