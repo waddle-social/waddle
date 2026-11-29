@@ -62,6 +62,7 @@ public final class UnreadOverviewStore {
     @ObservationIgnored private var request: Request?
     @ObservationIgnored private var task: Task<Void, Never>?
     @ObservationIgnored private var visibleInboxes: Set<UUID> = []
+    @ObservationIgnored private var needsReloadAfterDeparture = false
     @ObservationIgnored private var cache: [UnreadOverviewSection.ID: Preview] = [:]
 
     var reloadEpoch: Int? {
@@ -70,14 +71,14 @@ public final class UnreadOverviewStore {
 
     var hasVisibleInbox: Bool { !visibleInboxes.isEmpty }
 
+    var needsReload: Bool { !hasLoaded || didFail || needsReloadAfterDeparture }
+
     public func setInboxVisible(_ visible: Bool, id: UUID) {
         if visible {
             visibleInboxes.insert(id)
-        } else {
-            visibleInboxes.remove(id)
-            if !hasVisibleInbox, case .followUp? = request {
-                cancelRequest()
-            }
+        } else if visibleInboxes.remove(id) != nil, !hasVisibleInbox, request != nil {
+            needsReloadAfterDeparture = true
+            cancelRequest()
         }
     }
 
@@ -133,7 +134,10 @@ public final class UnreadOverviewStore {
             current[id]?.hasSameReadState(as: preview.section) == true
         }
         hasLoaded = true
-        if isReloading { didFail = false }
+        if isReloading {
+            didFail = false
+            needsReloadAfterDeparture = false
+        }
     }
 
     func fail(refresh: Int) {
@@ -163,5 +167,6 @@ public final class UnreadOverviewStore {
         cache = [:]
         hasLoaded = false
         didFail = false
+        needsReloadAfterDeparture = false
     }
 }

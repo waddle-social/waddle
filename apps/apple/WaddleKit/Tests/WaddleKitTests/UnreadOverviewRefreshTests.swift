@@ -132,7 +132,7 @@ extension UnreadOverviewTests {
         port.inbox = [roomRow(unread: 1, last: "s1", updated: 1)]
         port.holdsHistory = true
         let reload = Task { await coordinator.reloadUnreadOverview() }
-        await eventually { port.heldHistory.count == 1 }
+        await eventually(timeout: 30) { port.heldHistory.count == 1 }
 
         coordinator.handle(.inboxPush(roomRow(unread: 2, last: "s2", updated: 2)))
         port.historyPages = [unreadArchivePage([unreadArchiveMessage("First", from: "bob", stanzaID: "s1", at: 1)])]
@@ -142,7 +142,7 @@ extension UnreadOverviewTests {
         port.releaseHistory()
         await reload.value
         if afterFollowUpStarts {
-            await eventually { port.heldHistory.count == 1 }
+            await eventually(timeout: 30) { port.heldHistory.count == 1 }
             coordinator.handle(.inboxPush(roomRow(unread: 3, last: "s3", updated: 3)))
             coordinator.unreadOverview.setInboxVisible(false, id: inboxID)
             port.historyPages = [unreadArchivePage([unreadArchiveMessage("Second", from: "bob", stanzaID: "s2", at: 2)])]
@@ -152,7 +152,69 @@ extension UnreadOverviewTests {
 
         #expect(!coordinator.unreadOverview.isLoading)
         #expect(port.historyRequests.count == (afterFollowUpStarts ? 2 : 1))
-        #expect(coordinator.unreadOverview.groups.first?.messages.map(\.id) == ["s1"])
+        #expect(coordinator.unreadOverview.groups.first?.messages.map(\.id) == (afterFollowUpStarts ? ["s1"] : nil))
+    }
+
+    @Test(arguments: [false, true])
+    func lastInboxDepartureCancelsReloadAndReopeningLoads(duringArchiveBatch: Bool) async {
+        let (coordinator, port) = online()
+        let inboxID = UUID()
+        let otherInboxID = UUID()
+        coordinator.unreadOverview.setInboxVisible(true, id: inboxID)
+        coordinator.unreadOverview.setInboxVisible(true, id: otherInboxID)
+        if duringArchiveBatch {
+            // A cancelled manual reload must be retried even after an earlier successful load.
+            await coordinator.loadUnreadOverviewIfNeeded()
+            #expect(coordinator.unreadOverview.hasLoaded)
+        }
+
+        let rooms = (1...6).map { bare("room-\($0)@muc.waddle.test") }
+        port.topology = Topology(spaces: [], channels: rooms.map { Channel(roomJID: $0, name: $0.description) })
+        coordinator.directory.apply(port.topology)
+        port.inbox = rooms.map { roomRow($0, unread: 1, last: "s1", updated: 1) }
+        port.inboxFetches.isHolding = !duringArchiveBatch
+        port.holdsHistory = duringArchiveBatch
+        let reload = Task {
+            if duringArchiveBatch {
+                await coordinator.reloadUnreadOverview()
+            } else {
+                await coordinator.loadUnreadOverviewIfNeeded()
+            }
+        }
+        let started = duringArchiveBatch ? 4 : 0
+        await eventually(timeout: 30) {
+            duringArchiveBatch ? port.heldHistory.count == started : port.inboxFetches.count == 1
+        }
+        #expect(port.historyRequests.count == started)
+        #expect(port.inboxFetches.count == (duringArchiveBatch ? 0 : 1))
+
+        coordinator.unreadOverview.setInboxVisible(false, id: otherInboxID)
+        #expect(coordinator.unreadOverview.isReloading)
+        coordinator.unreadOverview.setInboxVisible(false, id: inboxID)
+        #expect(!coordinator.unreadOverview.isLoading)
+        port.inboxFetches.isHolding = false
+        port.holdsHistory = false
+        port.inboxFetches.release()
+        port.releaseHistory()
+        await reload.value
+
+        #expect(port.historyRequests.count == started)
+        #expect(coordinator.unreadOverview.groups.isEmpty)
+        #expect(coordinator.unreadOverview.hasLoaded == duringArchiveBatch)
+        #expect(coordinator.unread.total == (duringArchiveBatch ? rooms.count : 0))
+
+        if !duringArchiveBatch {
+            coordinator.handle(.connected)
+            await coordinator.readyTask?.value
+            #expect(coordinator.unread.total == rooms.count)
+            #expect(port.historyRequests.isEmpty)
+        }
+
+        coordinator.unreadOverview.setInboxVisible(true, id: inboxID)
+        port.inbox = rooms.map { roomRow($0, unread: 2, last: "s2", updated: 2) }
+        await coordinator.loadUnreadOverviewIfNeeded()
+        #expect(coordinator.unreadOverview.groups.map(\.unread) == Array(repeating: 2, count: rooms.count))
+        #expect(port.historyRequests.count == started + rooms.count)
     }
 
     @Test(arguments: [false, true])

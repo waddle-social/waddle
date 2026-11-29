@@ -36,7 +36,7 @@ extension SessionCoordinator {
     public func loadUnreadOverviewIfNeeded() async {
         let reloadEpoch = unreadOverview.reloadEpoch
         guard reloadEpoch != connectionEpoch,
-              reloadEpoch != nil || !unreadOverview.hasLoaded || unreadOverview.didFail
+              reloadEpoch != nil || unreadOverview.needsReload
         else { return }
         await reloadUnreadOverview()
     }
