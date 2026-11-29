@@ -71,14 +71,17 @@ public enum MessageActions {
     /// Web's quick reactions, on the toolbar and the menu.
     public static let quickReactions = ["👍", "❤️", "😂", "🎉", "👀"]
 
+    static func canReact(to item: TimelineItem) -> Bool {
+        item.tombstone == nil && item.actionTargetID != nil
+    }
+
     /// Every action the row offers, in web's toolbar order: quick
     /// reactions, add reaction, reply, the thread, pin, then
     /// edit and delete for one's own message. A deleted message has none.
     public static func available(for item: TimelineItem, in context: MessageActionContext) -> [MessageAction] {
         guard item.tombstone == nil else { return [] }
-        let canTarget = item.actionTargetID != nil
         var actions: [MessageAction] = []
-        if canTarget {
+        if canReact(to: item) {
             actions += quickReactions.map(MessageAction.react)
             actions += [.addReaction, .reply]
         }

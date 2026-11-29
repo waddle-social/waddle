@@ -37,12 +37,11 @@ struct MessageRichBody: View {
     private func blockView(_ block: RichBlock, isLast: Bool) -> some View {
         switch block {
         case let .paragraph(segments):
-            menuAnchor(
-                Text(attributed(segments, isLast: isLast))
-                    .huddleText(Theme.Typography.message)
-                    .foregroundStyle(Theme.Colors.fg)
-                    .fixedSize(horizontal: false, vertical: true)
-            )
+            bodyText(segments, isLast: isLast)
+        case let .list(items):
+            MessageRichList(items: items) { item, index in
+                bodyText(item.segments, isLast: isLast && index == items.count - 1)
+            }
         case let .quote(segments):
             HStack(alignment: .top, spacing: Theme.Spacing.s) {
                 Capsule()
@@ -70,6 +69,15 @@ struct MessageRichBody: View {
                     .fill(Theme.Colors.surfaceCode)
             )
         }
+    }
+
+    private func bodyText(_ segments: [RichSegment], isLast: Bool) -> some View {
+        menuAnchor(
+            Text(attributed(segments, isLast: isLast))
+                .huddleText(Theme.Typography.message)
+                .foregroundStyle(Theme.Colors.fg)
+                .fixedSize(horizontal: false, vertical: true)
+        )
     }
 
     @ViewBuilder

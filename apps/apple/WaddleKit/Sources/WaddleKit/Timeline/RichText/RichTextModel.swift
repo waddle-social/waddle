@@ -46,10 +46,28 @@ public struct RichSegment: Hashable, Sendable {
 /// A block of the rendered body.
 public enum RichBlock: Hashable, Sendable {
     case paragraph([RichSegment])
+    case list([RichListItem])
     /// A XEP-0394 blockquote with its `>` markers removed.
     case quote([RichSegment])
     /// A XEP-0394 code block, verbatim.
     case code(String)
+}
+
+public struct RichListItem: Hashable, Sendable {
+    public enum Marker: Hashable, Sendable {
+        case bullet
+        case number(String)
+    }
+
+    public let marker: Marker
+    public let indentation: Int
+    public let segments: [RichSegment]
+
+    public init(marker: Marker, indentation: Int, segments: [RichSegment]) {
+        self.marker = marker
+        self.indentation = indentation
+        self.segments = segments
+    }
 }
 
 /// A styled scalar range over a block's text.

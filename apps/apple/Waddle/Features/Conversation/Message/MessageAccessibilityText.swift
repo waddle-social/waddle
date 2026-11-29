@@ -28,11 +28,9 @@ enum MessageAccessibilityText {
                 ? MessageSubThreadText.count(thread.replyCount)
                 : MessageThreadCardText.rowSummary(thread))
         }
-        if item.safetyScores?.notableSignalRows.contains(where: { $0.category == .isQuestion }) == true {
-            parts.append("Question signal")
-        }
-        if let row = item.safetyScores?.markerRow {
-            parts.append("Content signal: \(row.title) \(row.percentText)")
+        for row in item.safetyScoreMarkers {
+            let label = row.category == .isQuestion ? "Question signal" : "Content signal: \(row.title)"
+            parts.append("\(label) \(row.percentText)")
         }
         return parts.filter { !$0.isEmpty }.joined(separator: ", ")
     }

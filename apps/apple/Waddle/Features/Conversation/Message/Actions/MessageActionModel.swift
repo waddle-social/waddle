@@ -19,7 +19,7 @@ final class MessageActionModel {
 
     var keyboardFocusedMessageID: String? {
         #if os(macOS)
-        keyboard.id
+        keyboard.selectedID
         #else
         nil
         #endif
@@ -78,6 +78,12 @@ final class MessageActionModel {
         )
     }
 
+    func hasBlockingPresentation(in navigation: NavigationModel) -> Bool {
+        navigation.sheet != nil || navigation.isQuickSwitcherPresented
+            || pendingDeletion != nil || pendingRemoval != nil || errorMessage != nil
+            || reactionTarget != nil || safetyScoresTarget != nil || stickerPackTarget != nil
+    }
+
     func openThread(of item: TimelineItem, navigation: NavigationModel, placement: ConversationInspectorPlacement) {
         guard let root = item.threadTarget(inside: thread) else { return }
         navigation.openThread(root, in: item.conversation, usesInspector: placement.usesInspector)
@@ -92,6 +98,9 @@ final class MessageActionModel {
 
     /// Runs a row action from the toolbar, the menu or VoiceOver.
     func perform(_ action: MessageAction, on item: TimelineItem, session: SessionCoordinator, openThread: () -> Void) {
+        #if os(macOS)
+        keyboard.cancelReactions()
+        #endif
         switch action {
         case let .react(emoji): react(emoji, to: item, session: session)
         case .addReaction: pickReaction(for: item)

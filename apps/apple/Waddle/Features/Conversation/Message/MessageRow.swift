@@ -112,13 +112,13 @@ private struct MessageRowContent: View {
                     openThread: openThread,
                     openImage: openImage, openRoom: openRoom, menu: menu, attachmentToOpen: $attachmentToOpen
                 )
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            if let row = MessageSafetyScoresButton.markerRow(for: item.safetyScores) {
-                MessageSafetyScoresButton(row: row) {
-                    actions.showSafetyScores(for: item)
+                ForEach(item.safetyScoreMarkers) { row in
+                    MessageSafetyScoresButton(row: row) {
+                        actions.showSafetyScores(for: item)
+                    }
                 }
             }
+            .frame(maxWidth: .infinity, alignment: .leading)
         }
         .padding(.horizontal, Theme.Spacing.l)
         .padding(.top, topPadding)
@@ -146,6 +146,7 @@ private struct MessageRowContent: View {
         .onDisappear { actions.releaseToolbar(of: item.presentationID) }
         .contextMenu { menu }
         .modifier(MessageRowAccessibility(
+            id: entry.id,
             label: MessageAccessibilityText.label(
                 for: item, media: media, authorName: author.name, thread: entry.thread, insideThread: actions.isThread,
                 time: item.sentAt.formatted(date: .omitted, time: .shortened)

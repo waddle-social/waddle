@@ -13,18 +13,22 @@ struct MessageRowToolbar: View {
     let isKeyboardFocused: Bool
     let perform: (MessageAction) -> Void
 
+    private var showsReactionKeys: Bool {
+        #if os(macOS)
+        actions.keyboard.reactions.selectedID == item.presentationID
+        #else
+        false
+        #endif
+    }
+
     var body: some View {
         let row = item.presentationID
         if isKeyboardFocused || actions.showsToolbar(of: row, isRowHovered: isRowHovered) {
             GeometryReader { geometry in
-                let buttons = MessageActions.toolbar(
-                    for: item,
-                    in: context,
-                    isBeingEdited: actions.composer.editing?.presentationID == row,
-                    maxButtons: MessageHoverToolbar.buttonsFitting(geometry.size.width - 2 * Theme.Spacing.l)
-                )
+                let capacity = MessageHoverToolbar.buttonsFitting(geometry.size.width - 2 * Theme.Spacing.l)
+                let buttons = buttonsFitting(capacity)
                 if !buttons.isEmpty {
-                    MessageHoverToolbar(actions: buttons, perform: perform)
+                    MessageHoverToolbar(actions: buttons, showsReactionKeys: showsReactionKeys, perform: perform)
                         .onHover { inside in
                             if inside {
                                 actions.holdToolbar(of: row)
@@ -40,6 +44,16 @@ struct MessageRowToolbar: View {
             }
         }
     }
+
+    private func buttonsFitting(_ capacity: Int) -> [MessageAction] {
+        let buttons = MessageActions.toolbar(
+            for: item, in: context,
+            isBeingEdited: actions.composer.editing?.presentationID == item.presentationID,
+            maxButtons: showsReactionKeys ? .max : capacity
+        )
+        guard showsReactionKeys else { return buttons }
+        return Array(buttons.prefix(max(capacity, MessageActions.quickReactions.count)))
+    }
 }
 
 /// The toolbar (web `MessageHoverToolbar`): quick reactions, add
@@ -47,6 +61,7 @@ struct MessageRowToolbar: View {
 /// message, each with its tooltip.
 struct MessageHoverToolbar: View {
     let actions: [MessageAction]
+    var showsReactionKeys = false
     let perform: (MessageAction) -> Void
 
     private static let spacing = Theme.Spacing.xxs
@@ -79,11 +94,43 @@ struct MessageHoverToolbar: View {
                     }
                 }
                 .buttonStyle(HuddleToolbarButtonStyle(isDanger: action == .delete))
+                .overlay(alignment: .topTrailing) {
+                    if showsReactionKeys, case .react = action {
+                        MessageReactionKeycap(number: index + 1)
+                    }
+                }
                 .help(action.title)
                 .accessibilityLabel(Text(action.accessibilityLabel))
             }
         }
         .padding(Self.spacing)
-        .huddleSurface(.raised, radius: Theme.Radius.medium)
+        .huddleSurface(
+            .raised, radius: Theme.Radius.medium,
+            fill: showsReactionKeys ? Theme.Colors.actionSubtle : Theme.Colors.surface
+        )
+        .overlay {
+            if showsReactionKeys {
+                RoundedRectangle(cornerRadius: Theme.Radius.medium)
+                    .strokeBorder(Theme.Colors.actionText, lineWidth: WaddleTokens.BorderWidth.hair)
+                    .allowsHitTesting(false)
+            }
+        }
+    }
+}
+
+private struct MessageReactionKeycap: View {
+    let number: Int
+
+    var body: some View {
+        Text(verbatim: String(number))
+            .huddleText(Theme.Typography.label.sized(WaddleTokens.FontSize.xxs))
+            .monospacedDigit()
+            .foregroundStyle(Theme.Colors.actionText)
+            .frame(width: Theme.Spacing.l, height: Theme.Spacing.l)
+            .background(Theme.Colors.surface, in: Circle())
+            .overlay { Circle().strokeBorder(Theme.Colors.actionText, lineWidth: WaddleTokens.BorderWidth.hair) }
+            .offset(x: Theme.Spacing.xs, y: -Theme.Spacing.xs)
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
     }
 }

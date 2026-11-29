@@ -196,6 +196,90 @@ final class MessageTimelineKeyboardTests: XCTestCase {
         try await settle()
         XCTAssertEqual(actions.keyboard.id, newest.presentationID)
         XCTAssertLessThan(try distanceFromBottom(of: scroll), 60, "Prepending history scrolled the keyboard target out of view")
+
+        let reactionTarget = try XCTUnwrap(timeline.item(withID: "history-40"))
+        actions.keyboard.beginReactions(at: reactionTarget.presentationID)
+        try await settle()
+        let reactionPosition = try distanceFromBottom(of: scroll)
+        XCTAssertGreaterThan(reactionPosition, 150)
+        load(-20..<0)
+        try await settle()
+        XCTAssertEqual(actions.keyboard.reactions.selectedID, reactionTarget.presentationID)
+        let afterPrepend = try distanceFromBottom(of: scroll)
+        XCTAssertGreaterThan(afterPrepend, 150, "Prepending history returned to the ordinary keyboard focus")
+        XCTAssertEqual(afterPrepend, reactionPosition, accuracy: scroll.documentVisibleRect.height)
+    }
+
+    func testScrollingAFocusedRowAwayAndBackDoesNotRepeatItsAnnouncement() async throws {
+        let sample = SampleSession()
+        sample.seedThreadWithSubThread()
+        let conversation = ConversationID.room(SampleSession.releaseTrain)
+        let timeline = sample.coordinator.timelines.timeline(for: conversation)
+        let item = try XCTUnwrap(timeline.item(withID: "reply-1"))
+        let entry = TimelineFeedEntry(
+            item: item, daySeparator: nil, unreadDivider: nil, startsGroup: true, thread: nil, replyParent: nil
+        )
+        let composer = ComposerModel()
+        let actions = MessageActionModel(conversation: conversation, composer: composer, thread: nil)
+        var announcements: [String] = []
+        var rowIsVisible = false
+        var scrollTo: ((String) -> Void)?
+        let host = NSHostingView(rootView: sample.host(VStack {
+            ScrollViewReader { proxy in
+                ScrollView {
+                    LazyVStack {
+                        Color.clear.frame(height: 1).id("older")
+                        ForEach(0..<200) { _ in Color.clear.frame(height: 44) }
+                        MessageRow(entry: entry) { _ in }
+                            .id(entry.id)
+                            .onAppear { rowIsVisible = true }
+                            .onDisappear { rowIsVisible = false }
+                    }
+                }
+                .defaultScrollAnchor(.bottom)
+                .messageTimelineKeyboard(entries: [entry], newestFirst: false) { proxy.scrollTo($0) }
+                .onAppear { scrollTo = { proxy.scrollTo($0) } }
+            }
+            ConversationComposer(model: composer, conversation: conversation, thread: nil, placeholder: "Message")
+        }
+        .environment(actions)
+        .environment(\.announceMessageFocus) { announcements.append($0) }))
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 450, height: 340), styleMask: [.titled], backing: .buffered, defer: false
+        )
+        window.isReleasedWhenClosed = false
+        defer { window.close() }
+        window.contentView = host
+        window.makeKeyAndOrderFront(nil)
+        host.layoutSubtreeIfNeeded()
+        try await settle()
+        actions.focusComposer()
+        try await settle()
+        press(NSUpArrowFunctionKey, code: 126, in: window)
+        try await settle()
+        XCTAssertEqual(actions.keyboard.id, entry.id)
+        let label = try XCTUnwrap(announcements.first)
+        XCTAssertEqual(announcements, [label])
+        XCTAssertTrue(rowIsVisible)
+
+        let scroll = try XCTUnwrap(scrollTo)
+        scroll("older")
+        try await settle()
+        XCTAssertFalse(rowIsVisible, "The focused row must leave the lazy stack's visible range")
+        XCTAssertEqual(actions.keyboard.id, entry.id)
+        scroll(entry.id)
+        try await settle()
+        XCTAssertTrue(rowIsVisible, "The focused row must return")
+        XCTAssertEqual(actions.keyboard.id, entry.id)
+        XCTAssertEqual(announcements, [label])
+
+        press(27, code: 53, in: window)
+        try await settle()
+        XCTAssertNil(actions.keyboard.id)
+        press(NSUpArrowFunctionKey, code: 126, in: window)
+        try await settle()
+        XCTAssertEqual(actions.keyboard.id, entry.id)
+        XCTAssertEqual(announcements, [label, label])
     }
 
     private func scrollView(in view: NSView) -> NSScrollView? {

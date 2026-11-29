@@ -102,6 +102,12 @@ extension SafetyScores {
         }
     }
 
+    /// The strongest safety category and the question signal have separate visibility thresholds.
+    public var markerRows: [SafetyScoreRow] {
+        let question = signalRows.first { $0.category == .isQuestion && $0.probability >= 0.75 }
+        return [markerRow, question].compactMap { $0 }
+    }
+
     /// "Question 92%, Hate speech 3%, …" for VoiceOver.
     public var spokenSummary: String {
         rows.map { "\($0.title) \($0.percentText)" }.joined(separator: ", ")

@@ -46,7 +46,7 @@ struct MessageContextMenu: View {
             }))
         }
         entries += items([.pin, .unpin])
-        if let row = MessageSafetyScoresButton.markerRow(for: item.safetyScores) {
+        if let row = item.safetyScoreMarkers.first {
             entries.append(.item(Item(
                 title: MessageSafetyScoresButton.title + "…", symbol: MessageSafetyScoreStyle.symbol(for: row.category)
             ) { actions.showSafetyScores(for: item) }))
@@ -198,8 +198,8 @@ struct MessageAccessibilityActions: ViewModifier {
                 Button("Open thread", action: openThread)
             }
             Button("\(authorName), open profile", action: openProfile)
-            if let row = MessageSafetyScoresButton.markerRow(for: item.safetyScores) {
-                Button("Show \(row.title.lowercased()) content signal") { actions.showSafetyScores(for: item) }
+            ForEach(item.safetyScoreMarkers) { row in
+                Button(MessageSafetyScoresButton.disclosureTitle(for: row)) { actions.showSafetyScores(for: item) }
             }
             if let pack = media.stickerPackLocation {
                 Button("View sticker pack") { actions.showStickerPack(pack) }

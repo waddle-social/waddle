@@ -351,4 +351,25 @@ struct SafetyScoresSeverityTests {
         ])
         #expect(scores.markerRow?.category == .hateSpeech)
     }
+
+    @Test(arguments: [
+        (0.49, 0.74, [SafetyCategory]()),
+        (0.5, 0.74, [.harassment]),
+        (0.49, 0.75, [.isQuestion]),
+        (0.5, 0.75, [.harassment, .isQuestion]),
+    ])
+    func rowMarkersUseIndependentInclusiveThresholds(safety: Double, question: Double, expected: [SafetyCategory]) {
+        let scores = SafetyScores(modelVersion: "m1", scores: [score(.isQuestion, question), score(.harassment, safety)])
+        #expect(scores.markerRows.map(\.category) == expected)
+    }
+
+    @Test func removedRowsHaveNoMarkers() {
+        let scores = SafetyScores(modelVersion: "m1", scores: [score(.isQuestion, 0.8), score(.harassment, 0.75)])
+        let item = TimelineItem(
+            id: "removed", conversation: .room(room), isMine: false,
+            message: scoredRoomMessage("A message", from: "bob", stanzaID: "removed"), body: "",
+            tombstone: .retracted, safetyScores: scores
+        )
+        #expect(item.safetyScoreMarkers.isEmpty)
+    }
 }

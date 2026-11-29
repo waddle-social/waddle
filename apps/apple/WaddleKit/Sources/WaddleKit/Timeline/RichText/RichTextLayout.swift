@@ -181,8 +181,10 @@ public enum RichTextLayout {
     ) -> [RichBlock] {
         let trimmed = trimmedNewlines(scalars, range)
         guard !trimmed.isEmpty else { return [] }
-        let segments = styledSegments(Array(scalars[trimmed]), styles: localStyles(inline, in: trimmed), detectLinks: detectLinks)
-        return segments.isEmpty ? [] : [.paragraph(segments)]
+        let inlineCode = inline.filter { $0.style == .code }.map(\.range)
+        return RichTextLists.blocks(scalars, in: trimmed, inlineCode: inlineCode) { text in
+            styledSegments(Array(scalars[text]), styles: localStyles(inline, in: text), detectLinks: detectLinks)
+        }
     }
 
     /// Adds detected links outside code and existing links, then segments.

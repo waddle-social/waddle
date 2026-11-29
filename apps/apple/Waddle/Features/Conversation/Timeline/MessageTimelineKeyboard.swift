@@ -8,6 +8,7 @@ extension View {
     ) -> some View {
         #if os(macOS)
         modifier(MessageTimelineKeyboard(entries: entries, newestFirst: newestFirst, reveal: reveal))
+            .modifier(MessageReactionKeyboard(items: entries.map(\.item)))
         #else
         self
         #endif
@@ -44,13 +45,13 @@ struct MessageTimelineKeyboard: ViewModifier {
                 actions.keyboard.update(rows: rows.ids, newestFirst: rows.newestFirst)
             }
             .onChange(of: actions.keyboard.id, initial: true) { _, id in
-                if let id {
-                    hasKeyboard = true
-                    reveal(id)
-                }
+                if id != nil { hasKeyboard = true }
+            }
+            .onChange(of: actions.keyboard.selectedID, initial: true) { _, id in
+                if let id { reveal(id) }
             }
             .onChange(of: hasKeyboard) { _, focused in
-                if !focused { actions.keyboard.clear() }
+                if !focused { actions.keyboard.clearMessageFocus() }
             }
     }
 
@@ -79,64 +80,43 @@ struct MessageTimelineKeyboard: ViewModifier {
             .focusEffectDisabled()
             .focused($hasKeyboard)
             .focusedValue(\.messageCommands, commands)
+            .focusedValue(\.hasTimelineMessageFocus, actions.keyboard.id != nil)
             .onKeyPress(keys: [.upArrow, .downArrow, .escape], phases: [.down, .repeat], action: handle)
     }
 
     private func handle(_ press: KeyPress) -> KeyPress.Result {
-        guard press.modifiers.intersection([.shift, .control, .option, .command]).isEmpty else { return .ignored }
-        if press.key == .escape {
-            guard actions.keyboard.id != nil else { return .ignored }
-            actions.focusComposer()
-        } else {
-            let previous = actions.keyboard.id
-            guard actions.keyboard.move(press.key == .upArrow ? .up : .down) else { return .ignored }
-            if let previous, previous == actions.keyboard.id { reveal(previous) }
+        guard press.modifiers.isDisjoint(with: [.shift, .control, .option, .command]),
+              !actions.hasBlockingPresentation(in: navigation) else {
+            return .ignored
         }
+        if press.key == .escape, actions.keyboard.id != nil {
+            if press.phase != .repeat { actions.focusComposer() }
+            return .handled
+        }
+        guard press.key == .upArrow || press.key == .downArrow else { return .ignored }
+        let previous = actions.keyboard.id
+        guard actions.keyboard.move(press.key == .upArrow ? .up : .down) else { return .ignored }
+        if let previous, previous == actions.keyboard.id { reveal(previous) }
         return .handled
     }
 
+    private var focusedEntry: TimelineFeedEntry? {
+        guard let id = actions.keyboard.id else { return nil }
+        return entries.first { $0.id == id }
+    }
+
     private var commands: FocusedMessageCommands? {
-        guard let id = actions.keyboard.id, let entry = entries.first(where: { $0.id == id }),
-              entry.item.tombstone == nil
-        else { return nil }
+        guard let entry = focusedEntry, entry.item.tombstone == nil else { return nil }
         let item = entry.item
         let available = MessageActions.toolbar(
             for: item, in: actions.context(for: entry, session: session),
-            isBeingEdited: actions.composer.editing?.presentationID == id, maxButtons: .max
+            isBeingEdited: actions.composer.editing?.presentationID == entry.id, maxButtons: .max
         )
         return FocusedMessageCommands(available: available, text: MessageContent.visibleBody(of: item)) { action in
             actions.perform(action, on: item, session: session) {
                 actions.openThread(of: item, navigation: navigation, placement: placement)
             }
         }
-    }
-}
-
-@MainActor
-@Observable
-final class MessageKeyboardFocus {
-    @ObservationIgnored private var cursor = MessageFocus()
-    private(set) var id: String?
-
-    func update(rows: [String], newestFirst: Bool) {
-        cursor.update(rows: rows, newestFirst: newestFirst)
-        publish()
-    }
-
-    @discardableResult
-    func move(_ direction: MessageFocus.Direction) -> Bool {
-        cursor.move(direction)
-        publish()
-        return id != nil
-    }
-
-    func clear() {
-        cursor.clear()
-        publish()
-    }
-
-    private func publish() {
-        if cursor.id != id { id = cursor.id }
     }
 }
 

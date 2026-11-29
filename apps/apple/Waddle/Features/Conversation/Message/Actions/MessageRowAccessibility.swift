@@ -18,7 +18,9 @@ extension EnvironmentValues {
 struct MessageRowAccessibility: ViewModifier {
     #if os(macOS)
     @Environment(\.announceMessageFocus) private var announceMessageFocus
+    @Environment(MessageActionModel.self) private var actionModel
     #endif
+    let id: String
     let label: String
     let actions: MessageAccessibilityActions
     let media: MessageMedia
@@ -30,7 +32,7 @@ struct MessageRowAccessibility: ViewModifier {
         messageAccessibility(content)
             #if os(macOS)
             .onChange(of: isKeyboardFocused, initial: true) { _, focused in
-                if focused { announceMessageFocus(label) }
+                if focused, actionModel.keyboard.takeAnnouncement(for: id) { announceMessageFocus(label) }
             }
             #endif
     }

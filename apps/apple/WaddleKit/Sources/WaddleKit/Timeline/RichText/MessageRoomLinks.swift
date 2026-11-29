@@ -58,16 +58,16 @@ public struct MessageRoomLinks {
     }
 
     private static func linkedRooms(in block: RichBlock) -> [BareJID] {
-        switch block {
-        case let .paragraph(segments), let .quote(segments):
-            return segments.flatMap { segment in
-                segment.styles.compactMap {
-                    if case let .roomLink(room) = $0 { return room }
-                    return nil
-                }
+        let segments: [RichSegment] = switch block {
+        case let .paragraph(text), let .quote(text): text
+        case let .list(items): items.flatMap(\.segments)
+        case .code: []
+        }
+        return segments.flatMap { segment in
+            segment.styles.compactMap {
+                if case let .roomLink(room) = $0 { return room }
+                return nil
             }
-        case .code:
-            return []
         }
     }
 

@@ -58,6 +58,7 @@ struct SplitShell: View {
             inspectorContent
                 .inspectorColumnWidth(min: 300, ideal: 360, max: 480)
         }
+        .modifier(InspectorEscapeShortcut(inspectorIsVisible: inspectorBinding.wrappedValue))
         .sheet(isPresented: $navigation.isQuickSwitcherPresented) {
             QuickSwitcher()
                 .carryingCallDock()

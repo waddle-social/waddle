@@ -263,6 +263,16 @@ final class NavigationModel {
         updateTabPath { $0.append(.thread(conversation, rootID: rootID)) }
     }
 
+    func dismissInspectorLevel(threadParent: (String, ConversationID) -> String?) {
+        guard let selection, let inspector else { return }
+        switch inspector {
+        case let .thread(rootID):
+            self.inspector = threadParent(rootID, selection).map { .thread(rootID: $0) }
+        case .details, .pins:
+            self.inspector = nil
+        }
+    }
+
     /// Goes from the thread at the end of `breadcrumb` (top-level thread
     /// first) up to `threadID`, one of the threads it hangs under. The
     /// inspector shows that thread in its place. On the phone the stack

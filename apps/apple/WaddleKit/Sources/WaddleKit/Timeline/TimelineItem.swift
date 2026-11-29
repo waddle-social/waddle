@@ -86,6 +86,11 @@ public struct TimelineItem: Hashable, Sendable, Identifiable {
         self.receivedAt = receivedAt
     }
 
+    public var safetyScoreMarkers: [SafetyScoreRow] {
+        guard tombstone == nil else { return [] }
+        return safetyScores?.markerRows ?? []
+    }
+
     /// Display time: the wire timestamp, else first sight.
     public var sentAt: Date { message.timestamp ?? receivedAt }
 
