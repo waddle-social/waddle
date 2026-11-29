@@ -102,8 +102,9 @@ impl AuthState {
                 spaces_jid,
                 bootstrap_membership.owner_localparts().to_vec(),
             ) {
-                Ok(fallback) => Arc::new(TenantHostResolver::single_tenant(
-                    fallback.with_cors_origins(server_config.trusted_web_origins.extra_origins()),
+                Ok(fallback) => Arc::new(TenantHostResolver::single_tenant_trusting(
+                    fallback,
+                    &server_config.trusted_web_origins,
                 )),
                 Err(_) => app_state.tenant_resolver.clone(),
             }

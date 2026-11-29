@@ -944,3 +944,50 @@ async fn permission_actor_with_tenant_resolver_routes_bare_ops_admits_tenant_pri
         kameo::error::SendError::HandlerError(PermissionError::UntrustedPrivilegedSubject)
     ));
 }
+
+#[test]
+fn single_tenant_server_trusts_waddle_cors_origins_for_cors_and_return_urls() {
+    let trusted = TrustedWebOrigins::try_new(
+        "http://localhost:3000",
+        Some("https://waddle.chat,http://localhost:4321"),
+    )
+    .expect("trusted origins");
+    let resolver = TenantHostResolver::single_tenant_trusting(
+        ResolvedTenant::from_static_defaults(
+            TenantId::parse("localhost").expect("tenant id"),
+            "http://localhost:3000",
+            &Url::parse("ws://localhost:3000/ws").expect("ws url"),
+            DomainPart::from_str("localhost").expect("domain"),
+            DomainPart::from_str("muc.localhost").expect("muc"),
+            BareJid::from_str("spaces.localhost").expect("spaces"),
+            Vec::new(),
+        )
+        .expect("tenant"),
+        &trusted,
+    );
+
+    for origin in [
+        "https://waddle.chat",
+        "http://localhost:4321",
+        "http://localhost:3000",
+    ] {
+        assert!(
+            allows_origin(&resolver, "localhost:3000", origin),
+            "{origin}"
+        );
+    }
+    assert!(!allows_origin(
+        &resolver,
+        "localhost:3000",
+        "https://evil.example.com"
+    ));
+
+    let tenant = resolver.fallback_tenant();
+    let origins = TrustedWebOrigins::tenant_only(&tenant.public_base_url, &tenant.cors_origins);
+    assert!(origins
+        .resolve_return_url(Some("https://waddle.chat/rooms"))
+        .is_ok());
+    assert!(origins
+        .resolve_return_url(Some("https://evil.example.com/"))
+        .is_err());
+}

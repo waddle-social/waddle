@@ -940,6 +940,54 @@ async fn test_tenant_cors_refuses_another_tenants_origin() {
 }
 
 #[tokio::test]
+async fn test_single_tenant_cors_origins_env_list_allows_credentialed_cors() {
+    use super::tenant_routing::{ResolvedTenant, TenantHostResolver};
+    use std::str::FromStr;
+
+    let trusted = crate::auth::redirect::TrustedWebOrigins::try_new(
+        "http://localhost:3000",
+        Some("https://waddle.chat"),
+    )
+    .unwrap();
+    let fallback = ResolvedTenant::from_static_defaults(
+        waddle_broker_core::identity::TenantId::parse("localhost").unwrap(),
+        "http://localhost:3000",
+        &url::Url::parse("ws://localhost:3000/ws").unwrap(),
+        jid::DomainPart::from_str("localhost").unwrap(),
+        jid::DomainPart::from_str("muc.localhost").unwrap(),
+        jid::BareJid::from_str("spaces.localhost").unwrap(),
+        Vec::new(),
+    )
+    .unwrap();
+    let resolver = Arc::new(TenantHostResolver::single_tenant_trusting(
+        fallback, &trusted,
+    ));
+    let preflight = |origin: &'static str| {
+        let app = Router::new()
+            .route("/health", get(|| async { StatusCode::OK }))
+            .layer(health::configure_cors(Arc::clone(&resolver)));
+        async move {
+            app.oneshot(
+                Request::builder()
+                    .method("OPTIONS")
+                    .uri("/health")
+                    .header(header::HOST, "localhost:3000")
+                    .header(header::ORIGIN, origin)
+                    .header(header::ACCESS_CONTROL_REQUEST_METHOD, "GET")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap()
+        }
+    };
+    let allowed = preflight("https://waddle.chat").await;
+    assert_eq!(allowed_origin(&allowed), Some("https://waddle.chat"));
+    let refused = preflight("https://evil.example.com").await;
+    assert_eq!(allowed_origin(&refused), None);
+}
+
+#[tokio::test]
 async fn test_cors_is_never_permissive() {
     for (host, origin) in [
         ("next.apps.waddle.chat", "https://evil.example.com"),

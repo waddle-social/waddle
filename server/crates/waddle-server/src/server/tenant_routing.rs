@@ -322,6 +322,15 @@ impl TenantHostResolver {
         }
     }
 
+    /// A single-tenant resolver whose only tenant trusts the origins
+    /// `trusted` lists (`WADDLE_CORS_ORIGINS`) as its `corsOrigins`.
+    pub fn single_tenant_trusting(
+        fallback: ResolvedTenant,
+        trusted: &crate::auth::redirect::TrustedWebOrigins,
+    ) -> Self {
+        Self::single_tenant(fallback.with_cors_origins(trusted.extra_origins()))
+    }
+
     /// Create a strict multi-tenant resolver (`WADDLE_TENANTS_DIR` configured):
     /// unknown or IP-literal `Host` headers fail closed with HTTP 421.
     pub fn multi_tenant(
