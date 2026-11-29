@@ -3,7 +3,10 @@ import { IDBFactory } from "fake-indexeddb";
 import { createStorageMock } from "./helpers/mock-browser-storage";
 import { useSessionAuth } from "../src/auth/session";
 import { normalizeHomeServer } from "../src/auth/home-server";
-import { consumeRedirectSession, readSessionSnapshot, replaceSession } from "../src/auth/redirect-session";
+import { consumeRedirectSession } from "../src/auth/redirect-session";
+import { seedAccount, seedLegacySession } from "./helpers/account-registry";
+import { readCredential, readRegistry } from "../src/accounts/registry-store";
+import { createAccount } from "../src/accounts/account";
 
 const originalWindow = globalThis.window;
 const originalIndexedDB = globalThis.indexedDB;
@@ -24,7 +27,11 @@ beforeEach(() => {
       get search() { return currentUrl.search; },
       get hash() { return currentUrl.hash; },
     },
-    history: { replaceState(_state: unknown, _title: string, url: string) { currentUrl = new URL(url, currentUrl.origin); } },
+    history: {
+      state: null,
+      replaceState(_state: unknown, _title: string, url: string) { currentUrl = new URL(url, currentUrl.origin); },
+      pushState(_state: unknown, _title: string, url: string) { currentUrl = new URL(url, currentUrl.origin); },
+    },
     localStorage, sessionStorage,
     addEventListener() {}, removeEventListener() {},
   } as unknown as Window & typeof globalThis;
@@ -128,7 +135,7 @@ describe("home selection", () => {
   });
 
   test("late logout cannot delete or send a newer home's credential to the old home", async () => {
-    expect(await replaceSession(await readSessionSnapshot(), { serverUrl: "https://a.example", sessionId: "a-token" })).toBe(true);
+    const accountA = await seedAccount("https://a.example", "david@example", "a-token");
     const requests: Array<{ url: string; init?: RequestInit }> = [];
     const logout = deferred<Response>();
     globalThis.fetch = ((input: string | URL | Request, init?: RequestInit) => {
@@ -144,11 +151,16 @@ describe("home selection", () => {
     expect(auth.appState.value).toBe("ready");
     const loggingOut = auth.logout();
     await Promise.resolve();
-    const snapshot = await readSessionSnapshot();
-    expect(await replaceSession(snapshot, { serverUrl: "https://b.example", sessionId: "b-token" })).toBe(true);
+    // Another tab signs in to a different server while the logout is in flight.
+    const accountB = await seedAccount("https://b.example", "david@example", "b-token");
     logout.resolve(new Response(null, { status: 204 }));
     await loggingOut;
-    expect((await readSessionSnapshot()).session).toEqual({ serverUrl: "https://b.example", sessionId: "b-token" });
+    const registry = await readRegistry();
+    expect(registry.accounts.map((account) => account.key)).toEqual([accountB.key]);
+    expect(await readCredential(accountA.key)).toBeNull();
+    expect(await readCredential(accountB.key)).toBe("b-token");
+    expect(auth.appState.value).toBe("ready");
+    expect(auth.session.value?.account_key).toBe(accountB.key);
     expect(requests.some(({ url }) => url.startsWith("https://a.example") && url.includes("b-token"))).toBe(false);
     for (const request of requests.filter(({ url }) => url.includes("/api/auth/session") || url.includes("/api/auth/logout"))) {
       expect(request.init?.redirect).toBe("error");
@@ -156,7 +168,7 @@ describe("home selection", () => {
   });
 
   test("an explicit logout cannot be revived by a still-valid cookie", async () => {
-    expect(await replaceSession(await readSessionSnapshot(), { serverUrl: "https://chat.example", sessionId: "a-token" })).toBe(true);
+    await seedAccount("https://chat.example", "david@example", "a-token");
     let sessionRequests = 0;
     globalThis.fetch = ((input: string | URL | Request) => {
       const url = String(input);
@@ -171,7 +183,7 @@ describe("home selection", () => {
     await firstTab.bootstrap();
     expect(firstTab.appState.value).toBe("ready");
     await firstTab.logout();
-    expect((await readSessionSnapshot()).session).toBeNull();
+    expect((await readRegistry()).accounts).toEqual([]);
     const reloadedTab = useSessionAuth("https://chat.example");
     await reloadedTab.bootstrap();
     expect(reloadedTab.appState.value).toBe("signed-out");
@@ -179,7 +191,7 @@ describe("home selection", () => {
   });
 
   test("same-origin login survives a delayed logout clearing the shared cookie", async () => {
-    expect(await replaceSession(await readSessionSnapshot(), { serverUrl: "https://chat.example", sessionId: "old" })).toBe(true);
+    await seedAccount("https://chat.example", "david@example", "old");
     const logoutStarted = deferred<void>();
     const logoutResponse = deferred<Response>();
     const requests: string[] = [];
@@ -218,4 +230,128 @@ describe("home selection", () => {
     expect(newTab.session.value?.session_id).toBe("new");
     expect(requests.some((url) => url.includes("/api/auth/session?session_id=new"))).toBe(true);
   });
+
+  test("the first launch after the upgrade keeps the existing single session", async () => {
+    await seedLegacySession("https://chat.example", "legacy-token");
+    globalThis.fetch = ((input: string | URL | Request) => {
+      const url = new URL(String(input));
+      if (url.pathname === "/api/auth/session" && url.searchParams.get("session_id") === "legacy-token") {
+        return Promise.resolve(Response.json(session("legacy-token")));
+      }
+      return Promise.resolve(new Response(null, { status: 401 }));
+    }) as typeof fetch;
+    const auth = useSessionAuth("https://chat.example");
+    await auth.bootstrap();
+    const key = createAccount("https://chat.example", "david@example").key;
+    expect(auth.appState.value).toBe("ready");
+    expect(auth.session.value?.account_key).toBe(key);
+    expect(auth.activeAccountKey.value).toBe(key);
+    expect(currentUrl.pathname).toBe(`/a/${key}/`);
+    expect(await readCredential(key)).toBe("legacy-token");
+    // Migrated once: a second launch reads the registry, not the legacy record.
+    const again = useSessionAuth("https://chat.example");
+    await again.bootstrap();
+    expect(again.session.value?.account_key).toBe(key);
+  });
+
+  test("an unreachable server on the first launch leaves the legacy session for the next try", async () => {
+    await seedLegacySession("https://chat.example", "legacy-token");
+    globalThis.fetch = (() => Promise.reject(new Error("offline"))) as typeof fetch;
+    const auth = useSessionAuth("https://chat.example");
+    await auth.bootstrap();
+    expect(auth.appState.value).toBe("error");
+    globalThis.fetch = (async () => Response.json(session("legacy-token"))) as typeof fetch;
+    const retry = useSessionAuth("https://chat.example");
+    await retry.bootstrap();
+    expect(retry.appState.value).toBe("ready");
+  });
+
+  test("the URL names the account a tab shows; the registry only holds the last used", async () => {
+    const first = await seedAccount("https://a.example", "david@example", "a-token", { active: false });
+    const second = await seedAccount("https://b.example", "david@example", "b-token");
+    globalThis.fetch = ((input: string | URL | Request) => {
+      const url = String(input);
+      return Promise.resolve(Response.json(session(url.includes("session_id=a-token") ? "a-token" : "b-token")));
+    }) as typeof fetch;
+    currentUrl = new URL(`https://chat.example/a/${first.key}/r/general`);
+    const tabA = useSessionAuth("https://a.example");
+    await tabA.bootstrap();
+    expect(tabA.session.value?.account_key).toBe(first.key);
+    expect(currentUrl.pathname).toBe(`/a/${first.key}/r/general`);
+    currentUrl = new URL(`https://chat.example/a/${second.key}/dm`);
+    const tabB = useSessionAuth("https://a.example");
+    await tabB.bootstrap();
+    expect(tabB.session.value?.account_key).toBe(second.key);
+    expect(currentUrl.pathname).toBe(`/a/${second.key}/dm`);
+    // A tab without a prefix opens the account used last.
+    currentUrl = new URL("https://chat.example/dm");
+    const tabC = useSessionAuth("https://a.example");
+    await tabC.bootstrap();
+    expect(tabC.session.value?.account_key).toBe(second.key);
+    expect(tabA.accounts.value.map((account) => account.key).sort()).toEqual([first.key, second.key].sort());
+  });
+
+  test("a server that refuses a stored session marks the account needs-sign-in and keeps it", async () => {
+    const account = await seedAccount("https://a.example", "david@example", "stale");
+    window.localStorage.setItem(`waddle.chat.outbound-queue.${account.key}`, "[]");
+    globalThis.fetch = ((input: string | URL | Request) => {
+      const url = String(input);
+      if (url.includes("/api/auth/session")) return Promise.resolve(new Response(null, { status: 401 }));
+      return Promise.resolve(Response.json([{ id: "oidc" }]));
+    }) as typeof fetch;
+    const auth = useSessionAuth("https://a.example");
+    await auth.bootstrap();
+    expect(auth.appState.value).toBe("signed-out");
+    expect(auth.activeServerUrl.value).toBe("https://a.example");
+    expect(auth.appError.value).toContain("Sign in again");
+    const registry = await readRegistry();
+    expect(registry.accounts).toHaveLength(1);
+    expect(registry.accounts[0]?.needsSignIn).toBe(true);
+    expect(await readCredential(account.key)).toBeNull();
+    expect(window.localStorage.getItem(`waddle.chat.outbound-queue.${account.key}`)).toBe("[]");
+  });
+
+  test("signing out one account keeps the other signed in and wipes only its data", async () => {
+    const first = await seedAccount("https://a.example", "david@example", "a-token");
+    const second = await seedAccount("https://b.example", "david@example", "b-token", { active: false });
+    window.localStorage.setItem(`waddle.chat.outbound-queue.${first.key}`, "[1]");
+    window.localStorage.setItem(`waddle.chat.outbound-queue.${second.key}`, "[2]");
+    globalThis.fetch = ((input: string | URL | Request) => {
+      const url = String(input);
+      if (url.includes("/api/auth/logout")) return Promise.resolve(new Response(null, { status: 204 }));
+      return Promise.resolve(Response.json(session(url.includes("session_id=a-token") ? "a-token" : "b-token")));
+    }) as typeof fetch;
+    currentUrl = new URL(`https://chat.example/a/${first.key}/`);
+    const auth = useSessionAuth("https://a.example");
+    await auth.bootstrap();
+    await auth.logout();
+    expect(auth.appState.value).toBe("ready");
+    expect(auth.session.value?.account_key).toBe(second.key);
+    expect(auth.accounts.value.map((account) => account.key)).toEqual([second.key]);
+    expect(window.localStorage.getItem(`waddle.chat.outbound-queue.${first.key}`)).toBeNull();
+    expect(window.localStorage.getItem(`waddle.chat.outbound-queue.${second.key}`)).toBe("[2]");
+  });
+
+  test("selecting another account establishes its session under its own URL", async () => {
+    const first = await seedAccount("https://a.example", "david@example", "a-token");
+    const second = await seedAccount("https://b.example", "david@example", "b-token", { active: false });
+    const pushed: string[] = [];
+    window.history.pushState = (_state: unknown, _title: string, url: string) => {
+      pushed.push(url);
+      currentUrl = new URL(url, currentUrl.origin);
+    };
+    globalThis.fetch = ((input: string | URL | Request) => {
+      const url = String(input);
+      return Promise.resolve(Response.json(session(url.includes("session_id=a-token") ? "a-token" : "b-token")));
+    }) as typeof fetch;
+    currentUrl = new URL(`https://chat.example/a/${first.key}/`);
+    const auth = useSessionAuth("https://a.example");
+    await auth.bootstrap();
+    await auth.selectAccount(second.key);
+    expect(pushed).toEqual([`/a/${second.key}/`]);
+    expect(auth.session.value?.account_key).toBe(second.key);
+    expect(auth.activeAccountKey.value).toBe(second.key);
+    expect((await readRegistry()).activeKey).toBe(second.key);
+  });
+
 });

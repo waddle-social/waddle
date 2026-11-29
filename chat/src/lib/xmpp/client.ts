@@ -1,3 +1,4 @@
+import { sessionAccountKey } from "@/accounts/session-scope";
 import type { PlanningItem, EventPlanningWasmClient } from "./event-planning";
 import { RoomIdBindings } from "./room-id-bindings";
 import { RoomJoinError } from "./room-join-error";
@@ -509,6 +510,12 @@ function fallbackUuid(randomBytes?: Uint8Array): string {
 export class BrowserXmppClient {
   private session: WaddleSession;
   private get queueScope() { return barePeerJid(this.session.jid); }
+  /**
+   * The account (origin + JID) this client belongs to: every persisted
+   * queue, cursor and anchor is scoped by it. A session without the key
+   * (a raw wire response in a test) falls back to its bare JID.
+   */
+  get accountKey(): string { return sessionAccountKey(this.session); }
   private resource: string;
   private readonly events = new TypedEventBus<ClientEvents>();
   private xmpp: XmppClientInstance | null = null;
@@ -759,7 +766,7 @@ export class BrowserXmppClient {
     // same bare JID on another homeserver, never mixes cursors or resumes
     // the other server's stream.
     this.resumePersistence = persistence ?? createLocalStorageResumePersistence(session.jid, undefined, {
-      server: resumeServerKey(session.xmpp_websocket_url),
+      server: session.account_key ?? resumeServerKey(session.xmpp_websocket_url),
     });
     this.catchup = new ReconnectCatchup(this.resumePersistence);
     this.resume = new ResumeStateStore(this.resumePersistence);
@@ -772,6 +779,7 @@ export class BrowserXmppClient {
     this.resource = restored?.resource || createXmppResource();
     this.outboundQueue = new OfflineSendQueue({
       queueScope: () => this.queueScope,
+      storageScope: () => this.accountKey,
       events: this.events,
       canUseConnectedSession: () => this.canUseConnectedSession(),
       roomIsReady: (roomJid) => this.roomIsReady(roomJid),

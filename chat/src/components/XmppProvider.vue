@@ -1,10 +1,10 @@
 <script setup lang="ts">
 import { onMounted, onUnmounted } from "vue";
 import { useSessionAuth } from "@/auth/session";
-import { subscribeSessionChanges } from "@/auth/redirect-session";
+import { readCredential, readRegistry, subscribeRegistryChanges } from "@/accounts/registry-store";
+import { navigate } from "@/router";
 import { BrowserXmppClient } from "@/lib/xmpp-client";
 import { createXmppBootstrapCoordinator } from "@/lib/xmpp/bootstrap-coordinator";
-import { clearMissingRemoteRooms } from "@/lib/xmpp/resume-persistence";
 import { connectionStore } from "@/lib/connection-store";
 import { $xmppStatus, OFFLINE_SNAPSHOT } from "@/stores/xmpp-status";
 import { installInstrumentation } from "@/lib/xmpp/xmpp-instrumentation";
@@ -35,6 +35,9 @@ function syncStoreFromAuth() {
   connectionStore.appError = auth.appError.value;
   connectionStore.defaultServerUrl = auth.defaultServerUrl;
   connectionStore.activeServerUrl = auth.activeServerUrl.value;
+  connectionStore.accounts = auth.accounts.value;
+  connectionStore.activeAccountKey = auth.activeAccountKey.value;
+  connectionStore.addingAccount = auth.addingAccount.value;
   connectionStore.providers = auth.providers.value;
   // The homeserver this page is signed in to is a backend it talks to,
   // like the configured one: its requests may carry W3C trace context. A
@@ -44,9 +47,9 @@ function syncStoreFromAuth() {
   }
 }
 
-async function bootstrap() {
+async function bootstrap(authStep: () => Promise<void> = () => auth.bootstrap()) {
   const generation = bootstrapCoordinator.begin();
-  const pending = auth.bootstrap();
+  const pending = authStep();
   syncStoreFromAuth();
   await pending;
   if (!bootstrapCoordinator.isCurrent(generation)) return;
@@ -104,26 +107,63 @@ connectionStore.invalidateProviders = () => {
   syncStoreFromAuth();
 };
 
-connectionStore.logout = async () => {
-  const signedOutJid = auth.session.value?.jid ?? null;
-  // Logical ownership releases before the first await in `dispose`; retain
-  // best-effort physical close without letting a stalled socket delay logout.
+connectionStore.selectAccount = async (key: string) => {
+  if (key === auth.activeAccountKey.value) return;
   bootstrapCoordinator.detach();
-  // After the client's storage is released, so its teardown cannot record
-  // a room again: the next person on this browser must not learn which
-  // rooms elsewhere this account found missing.
-  if (signedOutJid) clearMissingRemoteRooms(signedOutJid);
   connectionStore.selfFullJid = null;
   $xmppStatus.set(OFFLINE_SNAPSHOT);
-  await auth.logout();
-  if (auth.appState.value === "ready") {
-    await bootstrap();
-    return;
-  }
+  await bootstrap(() => auth.selectAccount(key));
+  // The account's own home is on screen: settle the shared route match.
+  navigate({ id: "home" }, { replace: true });
+};
+
+connectionStore.beginAddAccount = () => {
+  auth.beginAddAccount();
   syncStoreFromAuth();
 };
 
-connectionStore.bootstrap = bootstrap;
+connectionStore.cancelAddAccount = () => {
+  auth.cancelAddAccount();
+  syncStoreFromAuth();
+};
+
+connectionStore.logout = async () => {
+  // Logical ownership releases before the first await in `dispose`; retain
+  // best-effort physical close without letting a stalled socket delay logout.
+  // The sign-out purges the account's local data (including its missing-room
+  // record) only after the client's storage is released, so its teardown
+  // cannot write it again.
+  bootstrapCoordinator.detach();
+  connectionStore.selfFullJid = null;
+  $xmppStatus.set(OFFLINE_SNAPSHOT);
+  await bootstrap(() => auth.logout());
+};
+
+connectionStore.bootstrap = () => bootstrap();
+
+/**
+ * Another tab changed the registry. Re-establish this page only when the
+ * account on screen was touched (removed, signed out, re-signed in); an
+ * account added or removed elsewhere just refreshes the list.
+ */
+async function reactToRegistryChange() {
+  const key = auth.activeAccountKey.value;
+  const snapshot = await readRegistry();
+  const account = key ? snapshot.accounts.find((item) => item.key === key) : undefined;
+  const credential = key && account ? await readCredential(key) : null;
+  const unchanged = key === null
+    ? snapshot.accounts.length === 0
+    : !!account && !account.needsSignIn && credential !== null && credential === auth.session.value?.session_id;
+  if (unchanged) {
+    auth.accounts.value = [...snapshot.accounts];
+    syncStoreFromAuth();
+    return;
+  }
+  bootstrapCoordinator.detach();
+  connectionStore.selfFullJid = null;
+  $xmppStatus.set(OFFLINE_SNAPSHOT);
+  await bootstrap();
+}
 
 function resumeXmppWhenVisible() {
   if (document.visibilityState === "visible") connectionStore.client?.resumeAfterVisible();
@@ -131,11 +171,10 @@ function resumeXmppWhenVisible() {
 
 onMounted(() => {
   if (typeof window !== "undefined") {
-    disposeSessionChanges = subscribeSessionChanges(() => {
-      bootstrapCoordinator.detach();
-      connectionStore.selfFullJid = null;
-      $xmppStatus.set(OFFLINE_SNAPSHOT);
-      void bootstrap();
+    disposeSessionChanges = subscribeRegistryChanges((scope) => {
+      // Another tab only moved its own active pointer: nothing here changed.
+      if (scope === "active") return;
+      void reactToRegistryChange();
     });
     disposePageLifecycle = installXmppPagehideLifecycle(
       window,
