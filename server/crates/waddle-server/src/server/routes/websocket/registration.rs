@@ -180,6 +180,8 @@ pub(crate) async fn complete_bind_retirements(
             // Enter promotion's cancellation-safe custody guard before any
             // other await. Never accumulate handed-off batches across another
             // generation's storage operation.
+            // The account's own tenant stamps what its sessions held.
+            let tenant = state.tenant_of(&jid.to_bare());
             crate::sm_promotion::promote_displaced_sessions(
                 removed.clone(),
                 DisplacedPromotionDeps {
@@ -188,7 +190,7 @@ pub(crate) async fn complete_bind_retirements(
                     user_registry: &state.deps.protocol.user_registry,
                     pending_storage: &state.deps.protocol.pending_delivery_storage,
                     blocking_storage: state.deps.protocol.blocking_storage.as_ref(),
-                    server_domain: state.deps.auth_state.xmpp_domain.as_str(),
+                    server_domain: tenant.domain(),
                 },
             )
             .await;

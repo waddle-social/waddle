@@ -244,7 +244,10 @@ pub(super) async fn handle_muc_mediated_invite(
         return None;
     }
     let room_jid = incoming.to.as_ref()?.to_bare();
-    if room_jid.domain().as_str() != state.deps.service_domains.muc {
+    if !state
+        .tenant_of(&bound_jid.to_bare())
+        .is_muc(room_jid.domain())
+    {
         return None;
     }
     let (invitee, inbound_invite) = mediated_invitee(incoming)?;

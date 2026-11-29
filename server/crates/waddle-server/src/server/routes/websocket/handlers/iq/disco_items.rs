@@ -174,7 +174,7 @@ async fn room_bot_items(
             .map_err(|error| warn!(%room, ?error, "Failed to list room outcasts"))?,
         None => Vec::new(),
     };
-    let domains = &state.deps.service_domains;
+    let domains = &state.deps.default_services;
     let manager = &state.deps.protocol.extension_manager;
     Ok(plugins
         .iter()
@@ -739,10 +739,10 @@ pub(super) async fn handle_disco_items_iq(
         if let Some(target) = target_to
             .filter(|target| *target != extensions_domain)
             .and_then(|target| target.parse::<jid::Jid>().ok())
-            .filter(|target| state.deps.service_domains.is_extensions_address(target))
+            .filter(|target| state.deps.default_services.is_extensions_address(target))
         {
             let is_bot = crate::server::extension_bot::installed_bot(
-                &state.deps.service_domains,
+                &state.deps.default_services,
                 &state.deps.protocol.extension_manager,
                 &target,
             )
@@ -1564,9 +1564,10 @@ pub(crate) async fn muc_rooms_for_remote(
     deadline: Instant,
 ) -> Result<(Vec<Item>, Omission), RoomListingError> {
     let read_by = deadline.min(Instant::now() + CANDIDATES_LIMIT);
+    // Accounts at other servers reach the default tenant's MUC service.
     let candidates = state
         .room_listings
-        .service(&state.deps.service_domains.muc)
+        .service(&state.deps.default_services.muc)
         .remote
         .rooms(state, Fresh::Within(REMOTE_CANDIDATES_TTL), read_by)
         .await?;
@@ -1606,7 +1607,7 @@ impl RoomListings {
         let mut services = self
             .services
             .lock()
-            .expect("disco items cache lock poisoned");
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         Arc::clone(
             services
                 .entry(muc_domain.to_owned())
@@ -1906,7 +1907,9 @@ async fn space_children_for_session(
             warn!(node, error = %error, "Failed to read a Space's items for its listing");
             SpaceListingRefusal::Unavailable
         })?;
-    let muc_domain = state.deps.service_domains.muc.as_str();
+    // The Space's own tenant's rooms are its rooms.
+    let tenant = state.tenant_of(&spaces_jid);
+    let muc_domain = tenant.services().muc.as_str();
     let mut elsewhere = Vec::new();
     let mut here = Vec::new();
     for item in &stored {

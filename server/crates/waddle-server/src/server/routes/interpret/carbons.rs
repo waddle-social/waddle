@@ -70,7 +70,7 @@ fn is_received_room_private_message(deps: &Deps<'_>, message: &Message, kind: Ca
     let Some(from) = message.from.as_ref() else {
         return false;
     };
-    if from.resource().is_none() || from.domain().as_str() == deps.local_domain {
+    if from.resource().is_none() || deps.hosts_account_domain(from.domain()) {
         return false;
     }
     message

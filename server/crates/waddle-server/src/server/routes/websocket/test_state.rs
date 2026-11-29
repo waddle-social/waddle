@@ -79,6 +79,9 @@ pub(crate) struct TestStateOverrides {
     /// enabled. Unset, the state runs with S2S off. Ignored with an explicit
     /// `app_state`, which carries its own.
     pub(crate) s2s_federation: Option<crate::permissions::host_grant::FederationSnapshot>,
+    /// The route stanzas for unserved domains are offered to. Unset, S2S is
+    /// disabled and the route refuses every stanza.
+    pub(crate) remote_route: Option<Arc<dyn crate::destination::RemoteRoute>>,
 }
 
 /// Push-service signing secret shared by every test state in this process, so
@@ -141,6 +144,7 @@ where
         share_app_room_registry,
         without_durable_sm,
         s2s_federation,
+        remote_route,
     } = overrides;
     let db_pool = match db_pool_override {
         Some(db_pool) => db_pool,
@@ -373,12 +377,13 @@ where
             room_listings: Default::default(),
             muji_session_rooms: Default::default(),
             co_hosted_rooms: Default::default(),
+        tenants: Default::default(),
         local_space_publications: Arc::new(tokio::sync::Semaphore::new(8)),
             deps: WebSocketDeps {
                 app_state: Arc::clone(&app_state),
                 auth_state,
-                service_domains,
-                remote_route: Arc::new(FederationDisabled),
+                default_services: service_domains,
+                remote_route: remote_route.unwrap_or_else(|| Arc::new(FederationDisabled)),
                 protocol: ProtocolServices {
                     connection_registry: Arc::new(ConnectionRegistry::new()),
                     user_registry: waddle_xmpp::registry::UserRegistryActor::spawn(

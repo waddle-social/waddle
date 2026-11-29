@@ -404,13 +404,11 @@ fn spawn_session_recovery_delivery(
     let registry = std::sync::Arc::clone(&state.deps.protocol.connection_registry);
     let blocking_storage = std::sync::Arc::clone(&state.deps.protocol.blocking_storage);
     let mam_storage = std::sync::Arc::clone(&state.deps.protocol.mam_storage);
-    let server_domain = state.deps.auth_state.xmpp_domain.clone();
-    let app_state = std::sync::Arc::clone(&state.deps.app_state);
-    let served = state
-        .deps
-        .service_domains
-        .served_domains(server_domain.as_str());
     let recipient = resource.to_bare();
+    // The recipient's own tenant stamps the messages it is handed.
+    let server_domain = state.tenant_of(&recipient).domain().to_owned();
+    let app_state = std::sync::Arc::clone(&state.deps.app_state);
+    let hosted = state.hosted();
     let resource = resource.clone();
     let owner = *owner;
     // Carry the current tracing span into the spawned task (issue #1220): the
@@ -440,7 +438,7 @@ fn spawn_session_recovery_delivery(
                 // domain is still admitted (ADR-0020 D1; gate G18).
                 crate::server::routes::websocket::s2s_accounts::forget_unadmitted_remote_messages(
                     &app_state,
-                    served.as_ref(),
+                    &hosted,
                     &storage,
                     &mam_storage,
                     &recipient,
@@ -512,7 +510,7 @@ struct InitialProbeDeps {
     app_state: std::sync::Arc<crate::server::AppState>,
     connection_registry: std::sync::Arc<waddle_xmpp::registry::ConnectionRegistry>,
     sm_session_registry: std::sync::Arc<waddle_xmpp::stream_management::InMemorySmSessionRegistry>,
-    served: Option<crate::destination::ServedDomains>,
+    hosted: crate::server::routes::websocket::tenancy::HostedDomains,
 }
 
 /// RFC 6121 §4.2.2 & §4.3.1: on a resource's initial available presence
@@ -530,10 +528,7 @@ fn spawn_initial_presence_probes(
         app_state: std::sync::Arc::clone(&state.deps.app_state),
         connection_registry: std::sync::Arc::clone(&state.deps.protocol.connection_registry),
         sm_session_registry: std::sync::Arc::clone(&state.deps.protocol.sm_session_registry),
-        served: state
-            .deps
-            .service_domains
-            .served_domains(state.deps.auth_state.xmpp_domain.as_str()),
+        hosted: state.hosted(),
     };
     let sender_jid = sender_jid.clone();
     let owner = *owner;
@@ -604,13 +599,14 @@ async fn run_initial_presence_probes(
             }
             let contact_jid = Jid::from(contact.clone());
             // Remote contacts are probed over S2S by `spawn_probe_remote_contacts`.
-            let is_remote = deps.served.as_ref().is_some_and(|served| {
-                matches!(
-                    served.classify(Some(&contact_jid)).unserved(),
-                    Some(crate::destination::UnservedDestination::Remote(_))
-                )
-            });
-            !is_remote && !sender_blocklist.contains_jid(&contact_jid)
+            // Only a contact of the account's own tenant is probed here:
+            // a remote one is probed over S2S, and one of another tenant of
+            // this process is reached by neither.
+            let own_tenant = deps
+                .hosted
+                .tenant_for_domain(contact.domain())
+                .is_some_and(|tenant| tenant.domain() == sender_bare.domain().as_str());
+            own_tenant && !sender_blocklist.contains_jid(&contact_jid)
         })
         .collect();
     if candidates.is_empty() {
@@ -816,6 +812,13 @@ async fn broadcast_presence_to_subscribers(
         .into_iter()
         .partition(|subscriber| super::remote::is_remote_contact(state, subscriber));
 
+    // A subscriber that is an account of another tenant of this process is
+    // not a local contact: its roster row, kept from an earlier deployment,
+    // is never delivered to in-process.
+    let local_candidates: Vec<BareJid> = local_candidates
+        .into_iter()
+        .filter(|subscriber| !state.at_different_tenants(&sender_bare, subscriber))
+        .collect();
     let mut targets = remote_candidates;
     if !local_candidates.is_empty() {
         let sender_full_jid = Jid::from(sender_jid.clone());
@@ -966,13 +969,15 @@ async fn resolve_caps_for_presence(
         );
         return;
     }
+    // XEP-0115 §6.2: the query comes from the client's own server, the
+    // domain of its tenant, which its answer is addressed back to.
+    let Ok(server_domain) = crate::server::caps_resolution::ServerDomainJid::parse(
+        state.tenant_of(&sender_jid.to_bare()).domain(),
+    ) else {
+        return;
+    };
     let iq_id = format!("waddle-caps-disco-{}", uuid::Uuid::new_v4());
-    let iq = build_caps_disco_info_query(
-        &state.deps.auth_state.caps_server_domain,
-        sender_jid,
-        &caps,
-        &iq_id,
-    );
+    let iq = build_caps_disco_info_query(&server_domain, sender_jid, &caps, &iq_id);
     resolver.begin_pending(iq_id.clone(), sender_jid.clone(), caps);
     let send_outcome = state
         .deps

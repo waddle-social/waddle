@@ -158,7 +158,7 @@ async fn dispatch_early_handlers(
             && incoming
                 .to
                 .as_ref()
-                .is_some_and(|to| state.deps.service_domains.is_extensions_address(to))
+                .is_some_and(|to| state.deps.default_services.is_extensions_address(to))
         {
             return Some(vec![muc_direct::message_error_frame(
                 incoming,

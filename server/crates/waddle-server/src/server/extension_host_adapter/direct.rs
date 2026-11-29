@@ -48,13 +48,12 @@ impl ExtensionHostAdapter {
             Err(bare) => NormalizedTarget::Bare(bare.clone()),
         };
         let message = direct_message(target, request);
-        let muc: jid::BareJid = self
-            .state
-            .deps
-            .service_domains
-            .muc
-            .parse()
-            .map_err(|error: jid::Error| ExtensionHostAdapterError::Protocol(error.to_string()))?;
+        // The requester's own tenant's MUC service and domain.
+        let tenant = self.state.tenant_of(&requester);
+        let muc: jid::BareJid =
+            tenant.services().muc.parse().map_err(|error: jid::Error| {
+                ExtensionHostAdapterError::Protocol(error.to_string())
+            })?;
         let digest = digest_input(
             &message,
             &DigestContext {
@@ -65,7 +64,7 @@ impl ExtensionHostAdapter {
         )
         .map_err(|error| ExtensionHostAdapterError::Unsupported(error.to_string()))?;
         let mut machine = XmppStateMachine::new(
-            self.state.deps.auth_state.xmpp_domain.clone(),
+            tenant.domain().to_owned(),
             (*self.state.deps.protocol.dispatcher).clone(),
         );
         machine.transition_to_ready(sender.clone(), false);

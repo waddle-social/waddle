@@ -71,14 +71,15 @@ pub(crate) fn exact_account_jid(name: &str, domain: &str) -> Option<CanonicalBar
 /// without one its canonical lookup key, then drop roster items whose
 /// contact is not an account on the owner's domain (rooms, extension bots,
 /// names nobody registered) by the same rule the roster set and subscription
-/// guards apply. `served` names the domains this deployment serves; a
-/// contact at any other domain is a remote contact, which the roster keeps
-/// whether S2S is enabled or not (ADR-0020 D7, gate G18): while S2S is off
-/// it is unreachable, and it is reachable again once S2S is enabled.
-/// Idempotent.
+/// guards apply. `hosted` names the domains of each tenant this process
+/// hosts: a contact that is an account of any of them stays while that
+/// account exists, whichever tenant the owner is of. A contact at any other
+/// domain is a remote contact, which the roster keeps whether S2S is enabled
+/// or not (ADR-0020 D7, gate G18): while S2S is off it is unreachable, and
+/// it is reachable again once S2S is enabled. Idempotent.
 pub(crate) async fn reconcile_local_accounts(
     actor: &ActorRef<DbActor>,
-    served: Option<&crate::destination::ServedDomains>,
+    hosted: &[crate::destination::ServedDomains],
 ) -> Result<(), AuthError> {
     // Nodes starting together can race to key case-variant twins; the
     // loser's UPDATE trips the unique key index. A second pass sees the
@@ -87,7 +88,7 @@ pub(crate) async fn reconcile_local_accounts(
         warn!(%error, "account key backfill failed; retrying once");
         backfill_account_keys(actor).await?;
     }
-    prune_roster_contacts(actor, served).await
+    prune_roster_contacts(actor, hosted).await
 }
 
 /// How often a serving node keys account rows written without one. During
@@ -117,12 +118,25 @@ pub(crate) fn spawn_account_key_backfill(actor: &ActorRef<DbActor>, every: std::
     });
 }
 
+/// Whether `contact` is at a domain no tenant of `hosted` serves and that a
+/// federation route could reach.
+fn is_remote_contact(hosted: &[crate::destination::ServedDomains], contact: &jid::BareJid) -> bool {
+    let Some(first) = hosted.first() else {
+        return false;
+    };
+    !hosted.iter().any(|served| served.serves(contact.domain()))
+        && matches!(
+            first.classify(Some(&jid::Jid::from(contact.clone()))),
+            crate::destination::Destination::Remote(_)
+        )
+}
+
 /// Each pruned owner also loses its XEP-0237 version, so a cached roster no
 /// longer matches and is refetched.
 // ponytail: reads every roster row each startup; page by owner if rosters grow large.
 async fn prune_roster_contacts(
     actor: &ActorRef<DbActor>,
-    served: Option<&crate::destination::ServedDomains>,
+    hosted: &[crate::destination::ServedDomains],
 ) -> Result<(), AuthError> {
     let items = query(
         actor,
@@ -138,17 +152,14 @@ async fn prune_roster_contacts(
             owner.parse::<jid::BareJid>(),
             contact.parse::<jid::BareJid>(),
         ) {
+            (Ok(_), Ok(contact)) if is_remote_contact(hosted, &contact) => true,
+            // A contact at an account domain this process hosts is an
+            // account of that tenant: it stays while the account exists.
             (Ok(_), Ok(contact))
-                if served.is_some_and(|served| {
-                    matches!(
-                        served.classify(Some(&jid::Jid::from(contact.clone()))),
-                        crate::destination::Destination::Remote(_)
-                    )
-                }) =>
+                if hosted
+                    .iter()
+                    .any(|served| *served.local() == *contact.domain()) =>
             {
-                true
-            }
-            (Ok(owner), Ok(contact)) if owner.domain() == contact.domain() => {
                 match accounts.get(&contact) {
                     Some(exists) => *exists,
                     None => {

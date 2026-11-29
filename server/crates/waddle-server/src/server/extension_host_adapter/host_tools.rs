@@ -254,15 +254,15 @@ impl ext_host::ExtensionHostTools for ExtensionHostAdapter {
             ));
         }
 
-        let owner: BareJid =
-            self.state
-                .deps
-                .service_domains
-                .extensions
-                .parse()
-                .map_err(|error: jid::Error| {
-                    host_tool_error(ExtensionHostAdapterError::Protocol(error.to_string()))
-                })?;
+        let owner: BareJid = self
+            .state
+            .deps
+            .default_services
+            .extensions
+            .parse()
+            .map_err(|error: jid::Error| {
+                host_tool_error(ExtensionHostAdapterError::Protocol(error.to_string()))
+            })?;
         // A node bound to a room serves only a room that serves extension
         // state: never a room an enrolled host-grant scope manages, nor one
         // whose management cannot be told now.

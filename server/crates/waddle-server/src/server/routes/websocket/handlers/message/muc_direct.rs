@@ -36,7 +36,9 @@ pub(super) async fn handle_muc_direct_message(
     let target = incoming.to.as_ref()?;
     if target.node().is_some()
         && target.resource().is_none()
-        && target.domain().as_str() == state.deps.service_domains.muc
+        && state
+            .tenant_of(&bound_jid.to_bare())
+            .is_muc(target.domain())
         && matches!(incoming.type_, MessageType::Chat | MessageType::Normal)
     {
         // XEP-0045 message business rules permit bad-request for an improperly
@@ -63,7 +65,10 @@ async fn handle_muc_private_message(
     let ingress_effect_capture = deps.ingress_effect_capture.as_ref();
     let target_occupant_jid = incoming.to.as_ref()?.clone().try_into_full().ok()?;
     let room_jid = target_occupant_jid.to_bare();
-    if room_jid.domain().as_str() != state.deps.service_domains.muc {
+    if !state
+        .tenant_of(&bound_jid.to_bare())
+        .is_muc(room_jid.domain())
+    {
         return None;
     }
     if incoming.type_ == MessageType::Groupchat {
@@ -170,7 +175,7 @@ async fn handle_muc_private_message(
     // room relays its refusal back from the occupant JID (XEP-0045 §7.5).
     if state
         .deps
-        .service_domains
+        .default_services
         .extension_bot(&jid::Jid::from(target_occupant.real_jid.clone()))
         .is_some()
     {
@@ -473,7 +478,10 @@ async fn handle_muc_mediated_decline(
         return None;
     }
     let room_jid = incoming.to.as_ref()?.to_bare();
-    if room_jid.domain().as_str() != state.deps.service_domains.muc {
+    if !state
+        .tenant_of(&bound_jid.to_bare())
+        .is_muc(room_jid.domain())
+    {
         return None;
     }
     let inbound_decline = mediated_decline(incoming)?;
