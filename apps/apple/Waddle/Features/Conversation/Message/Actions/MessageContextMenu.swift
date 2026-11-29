@@ -1,12 +1,7 @@
 import SwiftUI
 import WaddleKit
 
-/// Row context menu: the row's actions from `MessageActions` (quick
-/// reactions, add reaction, reply, the thread, pin, select text on a Mac,
-/// edit, delete), with copy text, the sticker pack, safety scores and
-/// moderator removal between them. Dependencies are passed in rather than
-/// read from the environment, which menu content does not reliably
-/// inherit.
+/// The message actions shared by the row menu and the Mac text menu.
 struct MessageContextMenu: View {
     let item: TimelineItem
     let media: MessageMedia
@@ -17,10 +12,69 @@ struct MessageContextMenu: View {
     let openURL: OpenURLAction
     let openEncryptedAttachment: (MessageMedia.Attachment.ID) -> Void
 
+    private struct Item {
+        let title: String
+        let symbol: String
+        var isDestructive = false
+        let perform: () -> Void
+    }
+
+    private enum Entry {
+        case reactions([MessageAction])
+        case item(Item)
+        case divider
+        case timestamp(String)
+    }
+
+    private var entries: [Entry] {
+        let timestamp = Entry.timestamp(item.sentAt.formatted(date: .abbreviated, time: .shortened))
+        guard item.tombstone == nil else { return [timestamp] }
+        let reactions = available.filter { if case .react = $0 { true } else { false } }
+        var entries: [Entry] = reactions.isEmpty ? [] : [.reactions(reactions)]
+        entries += items([.addReaction, .reply, .startThread, .openThread])
+        if let text = MessageContent.visibleBody(of: item) {
+            entries.append(.item(Item(title: "Copy text", symbol: "doc.on.doc") { MessagePasteboard.copy(text) }))
+        }
+        for attachment in media.attachments {
+            entries.append(.item(Item(title: attachmentTitle(attachment, in: media), symbol: "") {
+                openAttachment(attachment, openURL: openURL, openEncryptedAttachment: openEncryptedAttachment)
+            }))
+        }
+        if let pack = media.stickerPackLocation {
+            entries.append(.item(Item(title: "View sticker pack", symbol: "face.smiling") {
+                actions.showStickerPack(pack)
+            }))
+        }
+        entries += items([.pin, .unpin])
+        if let row = MessageSafetyScoresButton.markerRow(for: item.safetyScores) {
+            entries.append(.item(Item(
+                title: MessageSafetyScoresButton.title + "…", symbol: MessageSafetyScoreStyle.symbol(for: row.category)
+            ) { actions.showSafetyScores(for: item) }))
+        }
+        if available.contains(where: \.isOwn) {
+            entries.append(.divider)
+            entries += items([.edit, .delete])
+        }
+        if !item.isMine, item.actionTargetID != nil, session.canModerate(in: item.conversation) {
+            entries.append(.divider)
+            entries.append(.item(Item(title: "Remove message", symbol: "shield.lefthalf.filled", isDestructive: true) {
+                actions.requestRemoval(of: item)
+            }))
+        }
+        entries.append(timestamp)
+        return entries
+    }
+
+    private func items(_ wanted: [MessageAction]) -> [Entry] {
+        available.filter(wanted.contains).map { action in
+            .item(Item(title: action.title, symbol: action.symbol, isDestructive: action == .delete) { perform(action) })
+        }
+    }
+
     var body: some View {
-        if item.tombstone == nil {
-            let reactions = available.filter { if case .react = $0 { true } else { false } }
-            if !reactions.isEmpty {
+        ForEach(Array(entries.enumerated()), id: \.offset) { _, entry in
+            switch entry {
+            case let .reactions(reactions):
                 ControlGroup {
                     ForEach(reactions, id: \.self) { action in
                         Button {
@@ -32,66 +86,47 @@ struct MessageContextMenu: View {
                     }
                 }
                 .controlGroupStyle(.palette)
-            }
-            items([.addReaction, .reply, .startThread, .openThread])
-            if let text = MessageContent.visibleBody(of: item) {
-                Button {
-                    MessagePasteboard.copy(text)
-                } label: {
-                    Label("Copy text", systemImage: "doc.on.doc")
+            case let .item(item):
+                Button(role: item.isDestructive ? .destructive : nil, action: item.perform) {
+                    if item.symbol.isEmpty {
+                        Text(item.title)
+                    } else {
+                        Label(item.title, systemImage: item.symbol)
+                    }
                 }
-            }
-            attachmentOpenActions(media: media, openURL: openURL, openEncryptedAttachment: openEncryptedAttachment)
-            if let pack = media.stickerPackLocation {
-                Button {
-                    actions.showStickerPack(pack)
-                } label: {
-                    Label("View sticker pack", systemImage: "face.smiling")
-                }
-            }
-            items([.pin, .unpin])
-            if let row = MessageSafetyScoresButton.markerRow(for: item.safetyScores) {
-                Button {
-                    actions.showSafetyScores(for: item)
-                } label: {
-                    Label(MessageSafetyScoresButton.title + "…", systemImage: MessageSafetyScoreStyle.symbol(for: row.category))
-                }
-            }
-            #if os(macOS)
-            items([.selectText])
-            #endif
-            if available.contains(where: \.isOwn) {
+            case .divider:
                 Divider()
-                items([.edit, .delete])
-            }
-            moderatorActions
-        }
-        Text(item.sentAt.formatted(date: .abbreviated, time: .shortened))
-    }
-
-    /// The available ones of `wanted`, in the model's order.
-    @ViewBuilder
-    private func items(_ wanted: [MessageAction]) -> some View {
-        ForEach(available.filter(wanted.contains), id: \.self) { action in
-            Button(role: action == .delete ? .destructive : nil) {
-                perform(action)
-            } label: {
-                Label(action.title, systemImage: action.symbol)
+            case let .timestamp(text):
+                Text(text)
             }
         }
     }
 
-    @ViewBuilder
-    private var moderatorActions: some View {
-        if !item.isMine, item.actionTargetID != nil, session.canModerate(in: item.conversation) {
-            Divider()
-            Button(role: .destructive) {
-                actions.requestRemoval(of: item)
-            } label: {
-                Label("Remove message", systemImage: "shield.lefthalf.filled")
+    #if os(macOS)
+    func appendItems(to menu: NSMenu) {
+        if !menu.items.isEmpty { menu.addItem(.separator()) }
+        for entry in entries {
+            switch entry {
+            case let .reactions(reactions):
+                let item = NSMenuItem(title: "Quick reactions", action: nil, keyEquivalent: "")
+                let submenu = NSMenu(title: item.title)
+                for action in reactions {
+                    submenu.addItem(MessageNativeMenuItem(title: action.title) { perform(action) })
+                }
+                item.submenu = submenu
+                menu.addItem(item)
+            case let .item(item):
+                menu.addItem(MessageNativeMenuItem(title: item.title, symbol: item.symbol, perform: item.perform))
+            case .divider:
+                menu.addItem(.separator())
+            case let .timestamp(text):
+                let timestamp = NSMenuItem(title: text, action: nil, keyEquivalent: "")
+                timestamp.isEnabled = false
+                menu.addItem(timestamp)
             }
         }
     }
+    #endif
 }
 
 extension MessageAction {
@@ -104,7 +139,6 @@ extension MessageAction {
         case .startThread, .openThread: "bubble.left.and.bubble.right"
         case .pin: "pin"
         case .unpin: "pin.slash"
-        case .selectText: "character.cursor.ibeam"
         case .edit: "pencil"
         case .delete: "trash"
         }
@@ -121,8 +155,7 @@ struct MessageAccessibilityActions: ViewModifier {
     @Environment(\.openURL) private var openURL
     let item: TimelineItem
     let media: MessageMedia
-    /// The row's actions; VoiceOver gets every one but the quick
-    /// reactions and select text.
+    /// The row's actions. VoiceOver gets every one but the quick reactions.
     let available: [MessageAction]
     let perform: (MessageAction) -> Void
     let opensThreadOnActivate: Bool
@@ -150,7 +183,7 @@ struct MessageAccessibilityActions: ViewModifier {
     private var spoken: [MessageAction] {
         available.filter { action in
             switch action {
-            case .react, .selectText: false
+            case .react: false
             default: true
             }
         }
@@ -196,21 +229,28 @@ struct MessageAccessibilityActions: ViewModifier {
 private func attachmentOpenActions(
     media: MessageMedia, openURL: OpenURLAction, openEncryptedAttachment: @escaping (MessageMedia.Attachment.ID) -> Void
 ) -> some View {
-    let attachments = media.attachments
-    return ForEach(attachments) { attachment in
-        Button {
-            if case .encrypted = attachment.presentation {
-                openEncryptedAttachment(attachment.id)
-            } else {
-                openURL(attachment.file.url)
-            }
-        } label: {
-            if attachments.count > 1, !attachment.file.displayName.isEmpty {
-                Text("Open attachment \(attachment.file.displayName)")
-            } else {
-                Text("Open attachment")
-            }
+    ForEach(media.attachments) { attachment in
+        Button(attachmentTitle(attachment, in: media)) {
+            openAttachment(attachment, openURL: openURL, openEncryptedAttachment: openEncryptedAttachment)
         }
+    }
+}
+
+private func attachmentTitle(_ attachment: MessageMedia.Attachment, in media: MessageMedia) -> String {
+    if media.attachments.count > 1, !attachment.file.displayName.isEmpty {
+        return "Open attachment \(attachment.file.displayName)"
+    }
+    return "Open attachment"
+}
+
+@MainActor
+private func openAttachment(
+    _ attachment: MessageMedia.Attachment, openURL: OpenURLAction, openEncryptedAttachment: (MessageMedia.Attachment.ID) -> Void
+) {
+    if case .encrypted = attachment.presentation {
+        openEncryptedAttachment(attachment.id)
+    } else {
+        openURL(attachment.file.url)
     }
 }
 

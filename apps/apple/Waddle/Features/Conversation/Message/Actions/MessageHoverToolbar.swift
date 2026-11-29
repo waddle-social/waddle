@@ -10,11 +10,12 @@ struct MessageRowToolbar: View {
     let item: TimelineItem
     let context: MessageActionContext
     let isRowHovered: Bool
+    let isKeyboardFocused: Bool
     let perform: (MessageAction) -> Void
 
     var body: some View {
         let row = item.presentationID
-        if actions.showsToolbar(of: row, isRowHovered: isRowHovered) {
+        if isKeyboardFocused || actions.showsToolbar(of: row, isRowHovered: isRowHovered) {
             GeometryReader { geometry in
                 let buttons = MessageActions.toolbar(
                     for: item,
