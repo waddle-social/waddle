@@ -6,20 +6,8 @@ import Observation
 /// matches the thread id only, so a page holds no sub-thread messages;
 /// should one arrive, it stays out of `replies`.
 public struct ThreadHistory: Equatable, Sendable {
-    struct RemovedReplies: Equatable, Sendable {
-        var room: BareJID?
-        var archiveUIDs: Set<String> = []
-        var stanzaIDs: Set<String> = []
-
-        func contains(_ item: TimelineItem) -> Bool {
-            guard let room, item.conversation == .room(room) else { return false }
-            return item.roomArchiveUID.map(archiveUIDs.contains) == true || item.roomStanzaID.map(stanzaIDs.contains) == true
-        }
-    }
-
     public var root: TimelineItem?
     public var replies: [TimelineItem]
-    var removedReplies = RemovedReplies()
 
     public init(root: TimelineItem?, replies: [TimelineItem]) {
         self.root = root
@@ -43,14 +31,14 @@ public struct ThreadHistory: Equatable, Sendable {
         return ThreadHistory(root: root, replies: timeline.threadReplies(threadID: thread.threadID))
     }
 
-    /// Merge the room's local rows after applying removals confirmed by
-    /// this thread's latest archive page.
+    /// Merge with the room timeline's current replies.
     public func merging(live: [TimelineItem]) -> [TimelineItem] {
-        Self.merged(live: live.filter { !removedReplies.contains($0) }, fetched: replies)
+        Self.merged(live: live, fetched: replies)
     }
 
     /// Live replies from the conversation timeline plus fetched ones it
-    /// does not have, oldest first. A live row wins over its fetched copy,
+    /// does not have, oldest first. The room row owns the displayed identity
+    /// and payload. A tombstone on either copy removes the content. Copies are
     /// matched by room stanza ID, by the room archive's ID, or by an
     /// unambiguous verified author alias. Matching rows keep their place
     /// in the archive's order among replies with the same timestamp.
@@ -65,6 +53,10 @@ public struct ThreadHistory: Equatable, Sendable {
             guard sharedRows[liveIndex] == nil else { return nil }
             var item = live[liveIndex]
             if item.timestamp == nil { item.message.timestamp = archived.timestamp }
+            if let tombstone = archived.tombstone, item.tombstone == nil {
+                item.tombstone = tombstone
+                item.safetyScores = nil
+            }
             let positioned = (item, index)
             sharedRows[liveIndex] = positioned
             return positioned
@@ -120,11 +112,18 @@ public final class ThreadHistoryStore {
 
     private var histories: [ThreadKey: ThreadHistory] = [:]
     private var states: [ThreadKey: State] = [:]
+    private let account: AccountIdentity
+    private let roomTimeline: TimelineStore
     @ObservationIgnored private var archives: [ThreadKey: ThreadArchive] = [:]
     @ObservationIgnored private var queuedLatest: Set<ThreadKey> = []
     @ObservationIgnored private var rejectedCursors: [ThreadKey: String] = [:]
     @ObservationIgnored private var lastClosed: ThreadKey?
     @ObservationIgnored private var evictedLoads: Set<ThreadKey> = []
+
+    init(account: AccountIdentity, roomTimeline: TimelineStore) {
+        self.account = account
+        self.roomTimeline = roomTimeline
+    }
 
     public func state(for thread: ThreadKey) -> State {
         states[thread] ?? .idle
@@ -136,15 +135,19 @@ public final class ThreadHistoryStore {
 
     func open(_ thread: ThreadKey) {
         if lastClosed == thread { lastClosed = nil }
-        evictedLoads.remove(thread)
+        if evictedLoads.remove(thread) != nil, state(for: thread) == .loadingLatest {
+            archives[thread] = ThreadArchive(account: account)
+        }
     }
 
     /// Keep the most recently closed thread for quick reopening and for
     /// sub-threads whose root is only in their parent's fetched history.
     func close(_ thread: ThreadKey) {
-        queuedLatest.remove(thread)
         guard lastClosed != thread else { return }
         if let evicted = lastClosed {
+            // A reconnect refresh belongs to the cached request. Closing a
+            // screen doesn't tell us whether another screen is using it.
+            queuedLatest.remove(evicted)
             histories[evicted] = nil
             archives[evicted] = nil
             rejectedCursors[evicted] = nil
@@ -173,11 +176,14 @@ public final class ThreadHistoryStore {
         return nil
     }
 
-    func routeLiveMutation(_ mutation: MessageMutation, from message: WireMessage, in room: BareJID) {
+    func routeLiveMutation(_ ranked: RankedMutation, stanzaID: String?, in room: BareJID) {
         for thread in Array(archives.keys) where thread.room == room {
-            guard var archive = archives[thread], let history = archive.ingest(mutation, from: message, for: thread) else { continue }
+            guard var archive = archives[thread] else { continue }
+            let state = state(for: thread)
+            let history = archive.ingest(ranked, stanzaID: stanzaID, for: thread,
+                isLoading: state == .loadingLatest || state == .loadingOlder)
             archives[thread] = archive
-            histories[thread] = history
+            if let history { histories[thread] = history }
         }
     }
 
@@ -196,6 +202,7 @@ public final class ThreadHistoryStore {
             return false
         default:
             queuedLatest.remove(thread)
+            if archives[thread] == nil { archives[thread] = ThreadArchive(account: account) }
             states[thread] = .loadingLatest
             return true
         }
@@ -223,19 +230,20 @@ public final class ThreadHistoryStore {
         states[thread] = .failedLatest
     }
 
-    func finish(_ page: ArchivePage, before cursor: String?, for thread: ThreadKey, account: AccountIdentity) {
+    func finish(_ page: ArchivePage, before cursor: String?, for thread: ThreadKey) {
         guard !discardEvictedLoad(thread) else { return }
         let rejected = rejectedCursors[thread]
-        guard cursor == nil || archives[thread] != nil,
-              page.isComplete || rejected == nil || page.first != rejected else {
+        guard page.isComplete || rejected == nil || page.first != rejected,
+              var archive = archives[thread] else {
             fail(thread)
             return
         }
-        var archive = archives[thread] ?? ThreadArchive(account: account)
-        guard let history = archive.ingest(page, before: cursor, thread: thread, resetWindow: rejected != nil) else {
+        guard let history = archive.ingest(page, before: cursor, thread: thread, resetWindow: rejected != nil,
+                                           roomTimeline: roomTimeline) else {
             fail(thread)
             return
         }
+        roomTimeline.recordWireDate(page.messages.lazy.compactMap(\.timestamp).max(), in: .room(thread.room))
         archives[thread] = archive
         histories[thread] = history
         rejectedCursors[thread] = nil
@@ -244,6 +252,7 @@ public final class ThreadHistoryStore {
 
     func fail(_ thread: ThreadKey) {
         guard !discardEvictedLoad(thread) else { return }
+        archives[thread]?.discardPendingMutations()
         switch state(for: thread) {
         case .loadingLatest: states[thread] = .failedLatest
         case .loadingOlder: states[thread] = .failedOlder

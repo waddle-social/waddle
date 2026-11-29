@@ -49,6 +49,7 @@ public final class TimelineStore {
     private var entries: [ConversationID: [Entry]] = [:]
     private var parked: [ConversationID: [RankedMutation]] = [:]
     private var newestWireDate: [ConversationID: Date] = [:]
+    private var removedThreadReplies: [ThreadKey: RemovedThreadReplies] = [:]
     private var insertionCounter: Int64 = 0
     private var firstArchiveOrder: Int64 = 0
     /// Conversations a batch changed, published when it ends; nil outside
@@ -120,6 +121,12 @@ public final class TimelineStore {
     /// Ingests a stanza whose route is already known.
     @discardableResult
     public func ingest(_ message: WireMessage, route: MessageRoute, receivedAt: Date = Date()) -> TimelineIngestResult {
+        ingest(message, route: route, receivedAt: receivedAt, onMutation: { _ in })
+    }
+
+    func ingest(
+        _ message: WireMessage, route: MessageRoute, receivedAt: Date = Date(), onMutation: (RankedMutation) -> Void
+    ) -> TimelineIngestResult {
         let conversation = route.conversation
         // In a conversation of two a notice that something was pinned is
         // never a row, though it has a body: live it changes the pins, and
@@ -128,7 +135,9 @@ public final class TimelineStore {
         if message.pinEvent != nil, !conversation.isRoom { return .ignored }
         let message = named(message, isMine: route.isMine, in: conversation)
         if let mutation = MessageMutation.of(message, isMine: route.isMine) {
-            apply(mutation, in: conversation, timestamp: message.timestamp)
+            let ranked = rankMutation(mutation, in: conversation, timestamp: message.timestamp)
+            apply(ranked, in: conversation)
+            onMutation(ranked)
             return .mutation
         }
         // An archived XEP-0424 tombstone may carry no body; it still takes
@@ -218,18 +227,48 @@ public final class TimelineStore {
     /// mutation is never reflected back to the sending client; a room
     /// reflection re-applies idempotently. Same checks as wire mutations.
     public func applyLocalMutation(_ mutation: MessageMutation, in conversation: ConversationID) {
-        apply(mutation, in: conversation, timestamp: nil)
+        apply(rankMutation(mutation, in: conversation, timestamp: nil), in: conversation)
     }
 
     public func clear() {
         entries.removeAll()
         parked.removeAll()
+        removedThreadReplies.removeAll()
         newestWireDate.removeAll()
         insertionCounter = 0
         firstArchiveOrder = 0
         for timeline in timelines.values {
             timeline.publish([])
         }
+    }
+
+    /// A covering thread page proved that these replies lost their thread
+    /// fields. The room owns that identity evidence, including for stanzas
+    /// that a request or replay may still deliver after the thread cache closes.
+    func confirmThreadRemovals(_ removed: [WireMessage], in thread: ThreadKey) {
+        guard !removed.isEmpty else { return }
+        removedThreadReplies[thread, default: RemovedThreadReplies()].insert(contentsOf: removed, room: thread.room)
+        let conversation = ConversationID.room(thread.room)
+        guard var list = entries[conversation] else { return }
+        var changed = false
+        for index in list.indices {
+            guard let removed = omittingRemovedReply(list[index]) else { continue }
+            list[index] = removed
+            changed = true
+        }
+        guard changed else { return }
+        entries[conversation] = list
+        publish(conversation)
+    }
+
+    private func omittingRemovedReply(_ entry: Entry) -> Entry? {
+        guard !entry.mutations.isOmittedFromThread, let threadID = entry.item.containingThreadID,
+              let removed = removedThreadReplies[ThreadKey(room: entry.item.conversation.jid, threadID: threadID)],
+              removed.contains(entry) else { return nil }
+        var updated = entry
+        updated.mutations.isOmittedFromThread = true
+        if updated.mutations.tombstone == nil { updated.mutations.tombstone = .retracted }
+        return updated
     }
 
     // MARK: - Insert
@@ -282,6 +321,7 @@ public final class TimelineStore {
                 marked.mutations.tombstone = tombstone
                 updated = marked
             }
+            updated = omittingRemovedReply(updated ?? existing) ?? updated
             if let replaced = updated {
                 list[index] = drainParked(into: replaced, conversation: conversation)
                 list.sort(by: Entry.precedes)
@@ -302,6 +342,7 @@ public final class TimelineStore {
             roomArchiveUID: item.roomArchiveUID
         )
         entry = drainParked(into: entry, conversation: conversation)
+        entry = omittingRemovedReply(entry) ?? entry
         // Into place rather than append-and-sort: the list is already sorted.
         let position = list.lastIndex { !Entry.precedes(entry, $0) }.map { $0 + 1 } ?? list.startIndex
         list.insert(entry, at: position)
@@ -396,24 +437,20 @@ public final class TimelineStore {
 
     // MARK: - Mutations
 
-    /// Uses the usual target and author checks without parking a live
-    /// mutation in an archive that never loaded its target.
-    func applyMutationToLoadedTarget(_ mutation: MessageMutation, in conversation: ConversationID, timestamp: Date?) -> Bool {
-        apply(mutation, in: conversation, timestamp: timestamp, onlyLoaded: true)
-    }
-
-    @discardableResult
-    private func apply(
-        _ mutation: MessageMutation, in conversation: ConversationID, timestamp: Date?, onlyLoaded: Bool = false
-    ) -> Bool {
-        var list = entries[conversation] ?? []
-        let target = resolveTarget(in: list, mutation: mutation, isGroupchat: conversation.isRoom)
-        if onlyLoaded, target == nil { return false }
+    private func rankMutation(_ mutation: MessageMutation, in conversation: ConversationID, timestamp: Date?) -> RankedMutation {
         recordWireDate(timestamp, in: conversation)
-        let ranked = RankedMutation(
+        return RankedMutation(
             mutation: mutation,
             rank: Rank(date: timestamp ?? newestWireDate[conversation], order: nextOrder())
         )
+    }
+
+    @discardableResult
+    func apply(_ ranked: RankedMutation, in conversation: ConversationID, parkIfUnloaded: Bool = true) -> Bool {
+        let mutation = ranked.mutation
+        var list = entries[conversation] ?? []
+        let target = resolveTarget(in: list, mutation: mutation, isGroupchat: conversation.isRoom)
+        if !parkIfUnloaded, target == nil { return false }
         guard let index = target, mutationReady(list[index], mutation) else {
             var queue = parked[conversation] ?? []
             queue.append(ranked)
@@ -559,6 +596,7 @@ public final class TimelineStore {
             }
         }
         item.tombstone = state.tombstone
+        item.isOmittedFromThread = state.isOmittedFromThread
         item.reactions = aggregate(state.reactionsBySender, isGroupchat: item.conversation.isRoom)
         // Scores annotate content; a removed message shows none.
         item.safetyScores = state.tombstone == nil ? state.safetyScores : nil
@@ -604,7 +642,8 @@ public final class TimelineStore {
         return insertionCounter
     }
 
-    private func recordWireDate(_ date: Date?, in conversation: ConversationID) {
+    /// A thread page can advance the room's wire clock without adding rows.
+    func recordWireDate(_ date: Date?, in conversation: ConversationID) {
         guard let date else { return }
         if let current = newestWireDate[conversation], current >= date { return }
         newestWireDate[conversation] = date
@@ -630,9 +669,9 @@ private struct Rank: Comparable, Hashable {
     }
 }
 
-private struct RankedMutation {
-    let mutation: MessageMutation
-    let rank: Rank
+struct RankedMutation {
+    fileprivate let mutation: MessageMutation
+    fileprivate let rank: Rank
 }
 
 private struct SenderReactions: Hashable {
@@ -647,11 +686,33 @@ private struct MutationState: Hashable {
     var correction: CorrectedContent?
     var correctionRank: Rank?
     var tombstone: Tombstone?
+    var isOmittedFromThread = false
     var safetyScores: SafetyScores?
     var safetyScoresRank: Rank?
     var safetyScoresRevisionID: String?
     var callEnded: CallThreadEnded?
     var callEndedRank: Rank?
+}
+
+/// Room-assigned identities only. A MAM UID cannot join conflicting stanza IDs.
+private struct RemovedThreadReplies {
+    private var stanzaIDs: Set<String> = []
+    private var archiveStanzaIDs: [String: String?] = [:]
+
+    mutating func insert(contentsOf messages: [WireMessage], room: BareJID) {
+        for message in messages {
+            let roomID = message.identity.stanzaID(assignedBy: room)
+            if let roomID { stanzaIDs.insert(roomID) }
+            if let uid = message.archiveUID { archiveStanzaIDs.updateValue(roomID, forKey: uid) }
+        }
+    }
+
+    func contains(_ entry: Entry) -> Bool {
+        let roomID = entry.item.roomStanzaID
+        if let roomID, stanzaIDs.contains(roomID) { return true }
+        guard let uid = entry.roomArchiveUID, let archivedRoomID = archiveStanzaIDs[uid] else { return false }
+        return roomID == nil || archivedRoomID == nil || roomID == archivedRoomID
+    }
 }
 
 private struct Entry: Hashable {

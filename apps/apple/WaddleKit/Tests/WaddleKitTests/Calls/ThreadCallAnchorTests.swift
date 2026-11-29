@@ -7,6 +7,7 @@ import Testing
 struct ThreadCallAnchorTests {
     private let bob = jid("bob@example.test/phone")
     private let first = ThreadKey(room: room, threadID: "first-call")
+    private let account = AccountIdentity(jid: me.jid, nick: me.nick, resource: "phone")
 
     @Test func aHistoricalFetchedAnchorCannotJoinTheUnannouncedCurrentCall() async throws {
         let (session, port) = fixture()
@@ -73,6 +74,21 @@ struct ThreadCallAnchorTests {
         let currentRoot = try #require(session.threadRoot(of: second.threadID, in: roomConversation))
         #expect(session.callAnchorCard(for: oldRoot)?.action == nil)
         #expect(session.callAnchorCard(for: currentRoot)?.action == nil)
+    }
+
+    @Test func anUnheardAnnouncementDoesNotBlockTheInitiatorsNextCallAfterRejoining() throws {
+        let (session, _) = fixture()
+        let own = ownPresence()
+        session.handle(.presence(WirePresence(from: own.from, kind: .unavailable, occupant: own.occupant)))
+        #expect(!session.presence.joinedRooms.contains(room))
+
+        session.handle(.presence(ownPresence()))
+        session.handle(.presence(activePresence))
+        let second = ThreadKey(room: room, threadID: "second-call")
+        announce(second, in: session)
+
+        let root = try #require(session.threadRoot(of: second.threadID, in: roomConversation))
+        #expect(session.callAnchorCard(for: root)?.action == .join)
     }
 
     @Test(arguments: [false, true])
@@ -166,10 +182,46 @@ struct ThreadCallAnchorTests {
         #expect(!port.callSends.contains { $0.verb == "groupInitiate" })
     }
 
+    @Test func aMixerAcceptAfterTheSelectedCallEndsLeavesAndTerminatesTheSession() async throws {
+        let (session, port) = fixture()
+        announce(first, in: session)
+        let root = try #require(session.threadRoot(of: first.threadID, in: roomConversation))
+        let anchorID = try #require(root.identity.originID)
+
+        let joining = Task { await session.joinCall(at: root) }
+        let preparing = CallSend.groupPresence(room, me.nick, .init(state: .preparing))
+        await eventually { port.callSends.first == preparing }
+        session.handle(.presence(ownPresence(.init(isPreparing: true, media: nil))))
+        await eventually { port.callSends.last?.verb == "groupInitiate" }
+        try #require(port.callSends.last?.verb == "groupInitiate")
+        let sid = try #require(session.calls.state.sid)
+
+        // Hold the accept until the room has ended the selected call.
+        session.handle(.presence(WirePresence(from: activePresence.from, kind: .unavailable)))
+        var end = WireMessage(source: .live, type: .groupchat, from: jid(room.description),
+            to: account.fullJID, identity: MessageIdentity(messageID: "ended"))
+        end.callThreadEnded = CallThreadEnded(anchorID: anchorID, duration: 14)
+        session.handle(.message(end))
+        #expect(session.callAnchorCard(for: root)?.title == "Call ended · 14s")
+
+        let identity = try #require(account.fullJID?.description)
+        let token = callToken("""
+            {"sub":"\(identity)","video":{"roomJoin":true,"room":"\(room)"}}
+            """)
+        let join = CallJoin(url: groupJoin.url, room: room.description, identity: identity, token: token)
+        session.handle(.call(CallEvent(from: groupMixer, sid: sid, kind: .sessionAccept(join: join, media: callAudio))))
+        await joining.value
+
+        #expect(!session.calls.state.isInGroupCall(in: room))
+        #expect(Array(port.callSends.suffix(2)) == [
+            .groupPresence(room, me.nick, .init(state: .left)), .groupTerminate(room, sid),
+        ])
+    }
+
     private func fixture(holdMixer: Bool = false) -> (SessionCoordinator, FakePort) {
         let port = FakePort()
         port.groupCallMixerRequests.isHolding = holdMixer
-        let session = SessionCoordinator(account: me, port: port, handlesCalls: true)
+        let session = SessionCoordinator(account: account, port: port, handlesCalls: true)
         session.status.connection = .online
         session.handle(.presence(ownPresence()))
         session.handle(.presence(activePresence))
@@ -179,7 +231,7 @@ struct ThreadCallAnchorTests {
     private func ownPresence(_ groupCall: GroupCallMarker? = nil) -> WirePresence {
         WirePresence(
             from: room.with(resource: me.nick)!, kind: .available,
-            occupant: .init(affiliation: nil, role: nil, realJID: me.fullJID, statusCodes: [110]),
+            occupant: .init(affiliation: nil, role: nil, realJID: account.fullJID, statusCodes: [110]),
             groupCall: groupCall
         )
     }

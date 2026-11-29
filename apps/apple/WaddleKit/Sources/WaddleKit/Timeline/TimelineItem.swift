@@ -44,6 +44,7 @@ public struct TimelineItem: Hashable, Sendable, Identifiable {
     /// Provenance of the currently applied wire correction.
     var mediaCorrection: MediaCorrection?
     public var tombstone: Tombstone?
+    var isOmittedFromThread = false
     public var reactions: [ReactionGroup]
     /// Scores the room fastened to this message (XEP-0422,
     /// `urn:waddle:safety-scores:1`), visible to every participant. Nil
@@ -266,7 +267,7 @@ public struct TimelineItem: Hashable, Sendable, Identifiable {
 
     /// The thread this row is a reply in; nil for a row of the main feed.
     public var containingThreadID: String? {
-        isFeedVisible ? nil : message.thread
+        isFeedVisible || isOmittedFromThread ? nil : message.thread
     }
 
     /// The thread "Reply in thread" opens from this row. In the main feed

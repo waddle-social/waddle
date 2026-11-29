@@ -21,15 +21,132 @@ struct ThreadArchivePagingTests {
         session.route(roomCopy)
 
         // The archive clears the tombstone's thread fields, leaving it out of this query.
-        port.threadHistoryResponse = { _, _ in self.page((50...100).filter { $0 != 75 }.map(self.reply)) }
+        port.threadHistoryResponse = { requested, _ in
+            if requested != self.thread { return self.page([], complete: true) }
+            return self.page((50...100).filter { $0 != 75 }.map(self.reply))
+        }
         await session.loadThreadHistory(thread)
 
         let expected = (1...100).filter { $0 != 75 }.map { "Reply \($0)" }
         let history = session.threadHistory.history(for: thread)
         let live = session.timelines.timeline(for: roomConversation).threadReplies(threadID: thread.threadID)
         #expect(history?.replies.map(\.body) == expected)
-        #expect(live.map(\.body) == ["Reply 75"])
         #expect(history?.merging(live: live).map(\.body) == expected)
+
+        session.closeThread(thread)
+        let other = ThreadKey(room: room, threadID: "other")
+        await session.openThread(other)
+        session.closeThread(other)
+        #expect(session.threadHistory.history(for: thread) == nil)
+
+        session.route(roomCopy) // A replay cannot resurrect the room copy either.
+        await session.openThread(thread)
+        let reopened = session.threadHistory.history(for: thread)
+        let roomReplies = session.timelines.timeline(for: roomConversation).threadReplies(threadID: thread.threadID)
+        #expect(reopened?.merging(live: roomReplies).map(\.body) == (50...100).filter { $0 != 75 }.map { "Reply \($0)" })
+    }
+
+    @Test func aLateRoomPageCannotRestoreAReplyTheThreadArchiveRemoved() async {
+        let (session, port) = online()
+        let original = page([reply(1), reply(2)], complete: true)
+        port.threadPages[thread.threadID] = original
+        await session.loadThreadHistory(thread)
+
+        port.historyPages = [original]
+        port.holdsHistory = true
+        let roomLoad = Task { await session.loadLatest(roomConversation) }
+        await eventually { !port.heldHistory.isEmpty }
+        port.threadPages[thread.threadID] = page([reply(2)], complete: true)
+        await session.loadThreadHistory(thread)
+        port.releaseHistory()
+        await roomLoad.value
+
+        let roomReplies = session.timelines.timeline(for: roomConversation).threadReplies(threadID: thread.threadID)
+        #expect(session.threadHistory.history(for: thread)?.merging(live: roomReplies).map(\.body) == ["Reply 2"])
+    }
+
+    @Test(arguments: [false, true])
+    func liveRetractionReachesAReplyOnAnInFlightPage(older: Bool) async {
+        let (session, port) = online()
+        if older {
+            port.threadPages[thread.threadID] = page([reply(2)])
+            await session.loadThreadHistory(thread)
+        }
+        let (gate, release) = AsyncStream<Void>.makeStream()
+        port.threadHistoryResponse = { _, _ in
+            for await _ in gate {}
+            return self.page([self.reply(1)], complete: true)
+        }
+        let loading = Task {
+            if older { await session.loadOlderThreadHistory(thread) }
+            else { await session.loadThreadHistory(thread) }
+        }
+        await eventually { port.threadRequests.count == (older ? 2 : 1) }
+        var retraction = roomMessage(nil, from: "bob", stanzaID: "retraction")
+        retraction.retractsID = "reply-1"
+        session.route(retraction)
+        release.finish()
+        await loading.value
+
+        #expect(session.threadHistory.history(for: thread)?.replies.first?.tombstone == .retracted)
+    }
+
+    @Test func unstampedCorrectionsKeepTheirWireTimeRankAcrossARefresh() async {
+        let (session, port) = online()
+        var archivedEdit = correction(2, target: 1, body: "Archived edit")
+        // Model a device clock behind the server without changing the system clock.
+        archivedEdit.timestamp = .distantFuture.addingTimeInterval(-10)
+        let original = reply(1)
+        port.threadPages[thread.threadID] = page([original, archivedEdit], complete: true)
+        await session.loadThreadHistory(thread)
+
+        for number in 3...4 {
+            var liveEdit = correction(number, target: 1, body: "Live edit \(number)")
+            liveEdit.source = .live
+            liveEdit.timestamp = nil
+            session.route(liveEdit)
+        }
+        #expect(session.threadHistory.history(for: thread)?.replies.first?.body == "Live edit 4")
+
+        var newest = reply(6)
+        newest.timestamp = .distantFuture
+        port.threadPages[thread.threadID] = page([original, archivedEdit, newest], complete: true)
+        await session.loadThreadHistory(thread)
+        #expect(session.threadHistory.history(for: thread)?.replies.first?.body == "Live edit 4")
+
+        var delayedEdit = correction(5, target: 1, body: "Later wire edit")
+        delayedEdit.timestamp = .distantFuture.addingTimeInterval(-5)
+        port.threadPages[thread.threadID] = page([original, archivedEdit, delayedEdit, newest], complete: true)
+        await session.loadThreadHistory(thread)
+        #expect(session.threadHistory.history(for: thread)?.replies.first?.body == "Later wire edit")
+    }
+
+    @Test func pendingCorrectionsUseWireTimeAlreadySeenByTheRoom() async {
+        let (session, port) = online()
+        session.route(roomMessage("Room message", from: "alice", stanzaID: "room-time", at: date(105)))
+        var archivedEdit = correction(2, target: 1, body: "Archived edit")
+        archivedEdit.timestamp = date(100)
+        let snapshot = page([reply(1), archivedEdit], complete: true)
+        let (gate, release) = AsyncStream<Void>.makeStream()
+        port.threadHistoryResponse = { _, _ in
+            for await _ in gate {}
+            return snapshot
+        }
+        let loading = Task { await session.loadThreadHistory(thread) }
+        await eventually { port.threadRequests.count == 1 }
+
+        var liveEdit = correction(3, target: 1, body: "Live edit")
+        liveEdit.source = .live
+        liveEdit.timestamp = nil
+        session.route(liveEdit)
+        var delayedEdit = correction(4, target: 1, body: "Older edit delivered later")
+        delayedEdit.source = .live
+        delayedEdit.timestamp = date(103)
+        session.route(delayedEdit)
+        release.finish()
+        await loading.value
+
+        #expect(session.threadHistory.history(for: thread)?.replies.first?.body == "Live edit")
     }
 
     @Test func liveRetractionReachesAnOlderReplyAfterItHasRendered() async {
@@ -51,6 +168,24 @@ struct ThreadArchivePagingTests {
         let after = session.threadHistory.history(for: thread)?.replies.first
         #expect(after?.presentationID == before?.presentationID)
         #expect(after?.tombstone == .retracted)
+    }
+
+    @Test func anArchivedTombstoneWinsOverItsRoomTwinWithoutChangingItsIdentity() async throws {
+        let (session, port) = online()
+        var live = reply(1)
+        live.source = .live
+        session.route(live)
+
+        var tombstone = reply(1)
+        tombstone.body = nil
+        tombstone.isRetracted = true
+        port.threadPages[thread.threadID] = page([tombstone], complete: true)
+        await session.loadThreadHistory(thread)
+
+        let roomReplies = session.timelines.timeline(for: roomConversation).threadReplies(threadID: thread.threadID)
+        let merged = try #require(session.threadHistory.history(for: thread)?.merging(live: roomReplies).first)
+        #expect(merged.tombstone == .retracted)
+        #expect(merged.presentationID == roomReplies.first?.presentationID)
     }
 
     @Test func pendingCorrectionsSurvivePagingAndOverlappingRefresh() async {

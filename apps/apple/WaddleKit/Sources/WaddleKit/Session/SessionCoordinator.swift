@@ -245,7 +245,8 @@ public final class SessionCoordinator {
         self.names = names
         let directory = DirectoryStore(names: names)
         self.directory = directory
-        self.timelines = TimelineStore(maxItemsPerConversation: timelineCapacity)
+        let timelines = TimelineStore(maxItemsPerConversation: timelineCapacity)
+        self.timelines = timelines
         self.presence = PresenceStore(isRoom: { directory.isRoom($0) })
         self.roomBots = RoomBotStore()
         self.typing = TypingStore()
@@ -256,7 +257,7 @@ public final class SessionCoordinator {
         self.history = HistoryStore()
         self.inbox = InboxStore()
         self.readCursors = ReadCursorStore()
-        self.threadHistory = ThreadHistoryStore()
+        self.threadHistory = ThreadHistoryStore(account: account, roomTimeline: timelines)
         self.unreadOverview = UnreadOverviewStore()
         self.community = CommunityStore()
         self.stickers = StickerStore()
@@ -765,10 +766,10 @@ public final class SessionCoordinator {
         }
         recordName(of: message, route: route)
         calls.groupPresence.observeAnnouncement(message, in: route.conversation)
-        let result = timelines.ingest(message, route: route)
-        if result == .mutation, message.isLive, route.conversation.isRoom,
-           let mutation = MessageMutation.of(message, isMine: route.isMine) {
-            threadHistory.routeLiveMutation(mutation, from: message, in: route.conversation.jid)
+        let result = timelines.ingest(message, route: route) { ranked in
+            let room = route.conversation.jid
+            guard message.isLive, route.conversation.isRoom else { return }
+            threadHistory.routeLiveMutation(ranked, stanzaID: message.identity.stanzaID(assignedBy: room), in: room)
         }
         if route.isMine {
             // Our own copy back from the server confirms an unacked send,

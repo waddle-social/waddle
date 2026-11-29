@@ -98,6 +98,29 @@ struct ThreadPagingTests {
         #expect(session.threadHistory.history(for: thread)?.replies.map(\.body) == ["Reply 4", "Reply 5", "Reply 6"])
     }
 
+    @Test func closingOneOfTwoOpeningsKeepsTheQueuedReconnectRefresh() async {
+        let (session, port) = online()
+        port.threadPages[thread.threadID] = page([reply(5)], first: "archive-5")
+        await session.openThread(thread)
+        await session.openThread(thread)
+
+        let (release, gate) = makeGate()
+        port.threadHistoryResponse = { _, cursor in
+            if cursor == nil { return page([reply(5), reply(6)], first: "archive-5") }
+            await gate()
+            return page([reply(4)], complete: true)
+        }
+        let older = Task { await session.loadOlderThreadHistory(thread) }
+        await eventually { port.threadRequests.count == 3 }
+        await session.reloadActiveConversation()
+        session.closeThread(thread)
+        release()
+        await older.value
+
+        #expect(port.threadRequests.map(\.cursor) == [nil, nil, "archive-5", nil])
+        #expect(session.threadHistory.history(for: thread)?.replies.map(\.body) == ["Reply 4", "Reply 5", "Reply 6"])
+    }
+
     @Test func reopeningAnEvictedThreadFetchesTheNewestPageAndCanPageOlder() async {
         let (session, port) = online()
         port.threadHistoryResponse = { _, cursor in

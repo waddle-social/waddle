@@ -28,7 +28,7 @@ extension SessionCoordinator {
             )
             try Task.checkCancellation()
             guard epoch == connectionEpoch else { return }
-            threadHistory.finish(page, before: cursor, for: thread, account: account)
+            threadHistory.finish(page, before: cursor, for: thread)
         } catch ArchiveCursorError.expired {
             guard epoch == connectionEpoch else { return }
             guard let cursor else {

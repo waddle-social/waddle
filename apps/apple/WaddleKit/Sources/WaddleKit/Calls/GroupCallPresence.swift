@@ -106,7 +106,7 @@ struct GroupCallPreparationKey: Hashable {
     func expectAnnouncement(in room: BareJID, from initiator: BareJID) {
         var announcement = announcements[room] ?? Announcement()
         // An undelayed announcement from this initiator could still be in
-        // flight from a previous, unverified call on this stream.
+        // flight from a previous, unverified call heard during this occupancy.
         guard !announcement.unresolvedInitiators.contains(initiator) else { return }
         announcement.expectedInitiator = initiator
         announcements[room] = announcement
@@ -211,6 +211,9 @@ struct GroupCallPreparationKey: Hashable {
         for key in awaited.keys where key.room == room { awaited[key] = nil }
         preparing[room] = nil
         active[room] = nil
+        // Keep the replay watermark. Expectations and uncertainty belong to
+        // the occupancy that observed the participant's active presence.
+        announcements[room] = announcements[room]?.latest.map { Announcement(latest: $0) }
         publish(room)
     }
 

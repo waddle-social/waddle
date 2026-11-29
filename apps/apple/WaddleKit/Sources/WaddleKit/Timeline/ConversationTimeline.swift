@@ -101,7 +101,7 @@ public final class ConversationTimeline {
             for alias in item.targetableIDs where alias != item.id {
                 aliasOwners[alias, default: []].append(index)
             }
-            if let thread = item.message.thread, !item.isFeedVisible {
+            if let thread = item.containingThreadID {
                 replies[thread, default: []].append(index)
             }
         }

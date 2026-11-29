@@ -152,13 +152,13 @@ extension CallStore {
         guard let join else {
             return await rollbackGroup(attempt, identity: identity, message: "muji session initiate failed", epoch: epoch)
         }
-        if Task.isCancelled, groupStillPending(attempt, epoch: epoch) {
-            return await rollbackGroup(attempt, identity: identity, message: "muji session initiate failed", epoch: epoch)
-        }
         guard groupStillPending(attempt, epoch: epoch) else {
             // Accept won its resolver race, but teardown claimed the slot before promotion.
             await terminateAbandonedGroup(in: attempt.room, sid: attempt.sid, epoch: epoch)
             return false
+        }
+        guard !Task.isCancelled, whileAvailable() else {
+            return await rollbackGroup(attempt, identity: identity, message: "muji session initiate failed", epoch: epoch)
         }
         transition(.inGroup(GroupCall(room: attempt.room, sid: attempt.sid, media: attempt.media, join: join, nick: attempt.nick)))
         return true
