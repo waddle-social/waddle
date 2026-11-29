@@ -18,58 +18,62 @@ struct MessageTextContextMenu: NSViewRepresentable {
     }
 
     final class Region: NSView {
+        // Start one monitor when the first overlay joins a window. It serves all message overlays.
+        private static let monitor = NSEvent.addLocalMonitorForEvents(matching: [.rightMouseDown, .leftMouseDown]) { event in
+            handleSecondaryClick(event)
+        }
+        private static var hitTestEvent: NSEvent?
+
         var appendActions: ((NSMenu) -> Void)?
+        var presentMenu: (NSMenu, NSEvent, NSView) -> Void = NSMenu.popUpContextMenu(_:with:for:)
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            if window != nil { _ = Self.monitor }
+        }
+
+        private static func handleSecondaryClick(_ event: NSEvent) -> NSEvent? {
+            guard isSecondaryClick(event), let window = event.window, !window.ignoresMouseEvents,
+                  window.attachedSheet == nil, NSApp.modalWindow.map({ $0 === window }) ?? true,
+                  let region = hitView(for: event, in: window) as? Region,
+                  let menu = region.menu(for: event) else { return event }
+            region.presentMenu(menu, event, region)
+            return nil
+        }
+
+        static func hitView(for event: NSEvent, in window: NSWindow) -> NSView? {
+            guard event.window === window, let content = window.contentView else { return nil }
+            let root = content.superview ?? content
+            let point = root.superview?.convert(event.locationInWindow, from: nil) ?? event.locationInWindow
+            // Only this hit test can see the overlays. Menu tracking may start a nested event loop.
+            let previous = hitTestEvent
+            hitTestEvent = isSecondaryClick(event) ? event : nil
+            defer { hitTestEvent = previous }
+            return root.hitTest(point)
+        }
 
         override func hitTest(_ point: NSPoint) -> NSView? {
-            guard let window, let event = window.currentEvent, isSecondaryClick(event), event.window === window else {
-                return nil
-            }
+            guard let window, let event = Self.hitTestEvent, event.window === window else { return nil }
+            let windowPoint = superview?.convert(point, to: nil) ?? point
+            // Allow for rounding when hit-testing through multiple coordinate spaces.
+            guard abs(windowPoint.x - event.locationInWindow.x) < 0.001,
+                  abs(windowPoint.y - event.locationInWindow.y) < 0.001 else { return nil }
             return super.hitTest(point)
         }
 
-        // A secondary click opens a menu without transferring text focus to the overlay.
         override var acceptsFirstResponder: Bool { false }
 
-        override func acceptsFirstMouse(for event: NSEvent?) -> Bool {
-            event.map(isSecondaryClick) ?? false
-        }
-
         override func menu(for event: NSEvent) -> NSMenu? {
-            guard isSecondaryClick(event), let appendActions else { return nil }
+            guard Self.isSecondaryClick(event), let appendActions else { return nil }
             let menu = NSMenu()
             menu.autoenablesItems = false
-            appendSelectionItems(to: menu, at: convert(event.locationInWindow, from: nil))
+            // SwiftUI's selectable Text doesn't expose which view owns the selection, so there
+            // is no Copy for the selection here: ⌘C copies it, and Copy text copies the message.
             appendActions(menu)
             return menu
         }
 
-        override func mouseDown(with event: NSEvent) {
-            guard let menu = menu(for: event) else { return super.mouseDown(with: event) }
-            NSMenu.popUpContextMenu(menu, with: event, for: self)
-        }
-
-        private func appendSelectionItems(to menu: NSMenu, at location: NSPoint) {
-            let action = #selector(NSText.copy(_:))
-            let copy = NSMenuItem(title: "Copy", action: action, keyEquivalent: "")
-            copy.isEnabled = false
-            menu.addItem(copy)
-            // Copy goes to the active selection's responder, even if the click is on a different message.
-            guard let responder = window?.firstResponder as? NSView, (responder as? NSTextView)?.isEditable != true,
-                  NSApp.target(forAction: action, to: responder, from: copy) != nil
-            else { return }
-            copy.target = responder
-            let validated = (responder as? NSMenuItemValidation)?.validateMenuItem(copy)
-                ?? (responder as? NSUserInterfaceValidations)?.validateUserInterfaceItem(copy)
-            let selected = responder.accessibilitySelectedText()
-            copy.isEnabled = validated != false && selected?.isEmpty != true
-            if copy.isEnabled, let selected, !selected.isEmpty {
-                menu.addItem(MessageNativeMenuItem(title: "Look Up") { [weak self] in
-                    self?.showDefinition(for: NSAttributedString(string: selected), at: location)
-                })
-            }
-        }
-
-        private func isSecondaryClick(_ event: NSEvent) -> Bool {
+        private static func isSecondaryClick(_ event: NSEvent) -> Bool {
             event.type == .rightMouseDown || (event.type == .leftMouseDown && event.modifierFlags.contains(.control))
         }
     }
