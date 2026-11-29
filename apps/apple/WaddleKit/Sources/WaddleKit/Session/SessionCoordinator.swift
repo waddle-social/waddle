@@ -62,6 +62,7 @@ public final class SessionCoordinator {
     public let stickers: StickerStore
     /// The community calendar.
     public let events: EventsStore
+    public let planning = PlanningStore()
     /// XEP-0050 extension commands, discovered once the session is ready.
     public internal(set) var extensionCommands: [ExtensionCommand] = []
 
@@ -301,6 +302,7 @@ public final class SessionCoordinator {
     public func stop() async {
         guard !isTerminating else { return }
         isStopped = true
+        planning.reset()
         cancelCallActivityRetry()
         roomManagementGeneration += 1
         callLifecycleOutbox?.stop()
@@ -369,6 +371,7 @@ public final class SessionCoordinator {
     func resetStaleConnection() async {
         guard !isStopped, !isTerminating, status.connection == .online, !isConnectResetting else { return }
         isConnectResetting = true
+        planning.reset()
         cancelCallActivityRetry()
         callLifecycleOutbox?.setOnline(false)
         foregroundProbeTask?.cancel()
@@ -504,6 +507,7 @@ public final class SessionCoordinator {
         community.reset()
         stickers.reset()
         events.reset()
+        planning.reset()
         onDemandRooms.removeAll()
         destroyedRooms.removeAll()
         lookupsBeforeDestruction.removeAll()
@@ -569,6 +573,7 @@ public final class SessionCoordinator {
             // Messages may have been missed while offline: loaded pages are
             // no longer known to be current.
             history.markAllStale()
+            planning.reset()
             sentPresence = nil
             presence.clear()
             calls.groupPresence.clear()
@@ -585,6 +590,7 @@ public final class SessionCoordinator {
             route(message)
         case let .presence(wirePresence):
             names.record(wirePresence.displayName, for: wirePresence.occupant?.realJID?.bare)
+            updatePlanningAccess(from: wirePresence)
             let update = presence.apply(wirePresence)
             if case let .joined(room) = update, directory.hasLeft(room) {
                 // A join sent before the room was found left on another
@@ -635,6 +641,7 @@ public final class SessionCoordinator {
             readPinPermissionAgain(of: room)
         case .authenticationFailed:
             guard !isTerminating else { return }
+            planning.reset()
             callLifecycleOutbox?.stop()
             cancelCallActivityRetry()
             connectionEpoch += 1
