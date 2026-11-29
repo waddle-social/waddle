@@ -19,7 +19,7 @@ async fn host_owned_progress(fixture: IngressFixture) {
     let room: jid::BareJid = "host-owned-progress@muc.example.com".parse().expect("room");
     let a: jid::FullJid = "alice@example.com/phone".parse().expect("A");
     let b: jid::FullJid = "ben@example.com/phone".parse().expect("B");
-    let bot_bare: jid::BareJid = format!("observer@{}", state.deps.service_domains.extensions)
+    let bot_bare: jid::BareJid = format!("observer@{}", state.deps.default_services.extensions)
         .parse()
         .expect("configured extension actor");
     let bot = bot_bare.with_resource_str("bot").expect("bot resource");

@@ -194,7 +194,9 @@ public final class SessionCoordinator {
     /// A retry was due while the FFI connect call was still running.
     @ObservationIgnored private var retryWhenConnectSettles = false
     @ObservationIgnored private var attempt = 0
-    @ObservationIgnored var connectionEpoch = 0
+    @ObservationIgnored var connectionEpoch = 0 {
+        didSet { threadHistory.interruptLoads() }
+    }
 
     /// The clock presence reads; tests set it.
     @ObservationIgnored var now: () -> Date = Date.init
@@ -244,7 +246,8 @@ public final class SessionCoordinator {
         self.names = names
         let directory = DirectoryStore(names: names)
         self.directory = directory
-        self.timelines = TimelineStore(maxItemsPerConversation: timelineCapacity)
+        let timelines = TimelineStore(maxItemsPerConversation: timelineCapacity)
+        self.timelines = timelines
         self.presence = PresenceStore(isRoom: { directory.isRoom($0) })
         self.roomBots = RoomBotStore()
         self.typing = TypingStore()
@@ -255,7 +258,7 @@ public final class SessionCoordinator {
         self.history = HistoryStore()
         self.inbox = InboxStore()
         self.readCursors = ReadCursorStore()
-        self.threadHistory = ThreadHistoryStore()
+        self.threadHistory = ThreadHistoryStore(account: account, roomTimeline: timelines)
         self.unreadOverview = UnreadOverviewStore()
         self.community = CommunityStore()
         self.stickers = StickerStore()
@@ -573,10 +576,11 @@ public final class SessionCoordinator {
             // Messages may have been missed while offline: loaded pages are
             // no longer known to be current.
             history.markAllStale()
+            threadHistory.invalidateArchives()
             planning.reset()
             sentPresence = nil
             presence.clear()
-            calls.groupPresence.clear()
+            calls.clearGroupPresenceForStreamLoss()
             calls.elsewhere.clear()
             mdsPublishSupported = nil
             if isTerminating {
@@ -591,18 +595,24 @@ public final class SessionCoordinator {
         case let .presence(wirePresence):
             names.record(wirePresence.displayName, for: wirePresence.occupant?.realJID?.bare)
             updatePlanningAccess(from: wirePresence)
-            let update = presence.apply(wirePresence)
+            let update = presence.apply(wirePresence, knownRoom: onDemandRooms.contains(wirePresence.from.bare))
             if case let .joined(room) = update, directory.hasLeft(room) {
                 // A join sent before the room was found left on another
                 // device, and answered only now.
                 Task { await self.departIfLeft(room) }
             }
+            switch update {
+            case .left(let room), .destroyed(let room), .joinFailed(let room, _):
+                lostRoomOccupancy(room)
+            case .joined(let room):
+                refreshThreadsAfterJoining(room)
+            default: break
+            }
             if case let .destroyed(room) = update { forgetDestroyedRoom(room) }
             if handlesCalls, !isStopped {
                 switch update {
-                case .left(let room), .destroyed(let room), .joinFailed(let room, _):
-                    // Out of the room, so out of earshot of its call.
-                    calls.groupPresence.clearRoom(room)
+                case .left, .destroyed, .joinFailed, .updateRejected:
+                    break
                 case .contact, .occupant, .ignored:
                     updateRoomCallPresence(wirePresence)
                 case .joined(let room):
@@ -769,7 +779,12 @@ public final class SessionCoordinator {
                 ?? (presence.selfNicks[room] == nick ? account.jid : nil)
         }
         recordName(of: message, route: route)
-        let result = timelines.ingest(message, route: route)
+        calls.groupPresence.observeAnnouncement(message, in: route.conversation)
+        let result = timelines.ingest(message, route: route) { ranked in
+            let room = route.conversation.jid
+            guard message.isLive, route.conversation.isRoom else { return }
+            threadHistory.routeMutation(ranked, in: room)
+        }
         if route.isMine {
             // Our own copy back from the server confirms an unacked send,
             // and delivers one the core had reported failed and replayed.

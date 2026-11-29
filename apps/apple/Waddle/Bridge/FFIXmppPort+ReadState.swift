@@ -14,15 +14,19 @@ extension FFIXmppPort {
     }
 
     func fetchThreadHistory(in room: BareJID, threadID: String, before cursor: String?, max: Int) async throws -> ArchivePage {
-        let page = try await mappingPortErrors {
-            try await client.fetchRoomThreadHistory(
+        do {
+            let page = try await client.fetchRoomThreadHistory(
                 roomJid: room.description,
                 threadId: threadID,
                 maxMessages: UInt32(clamping: max),
                 beforeId: cursor
             )
+            return FFIInbound.archivePage(page, mediaOrigin: linkPreviewMediaOrigin)
+        } catch WaddleError.Stanza(condition: "item-not-found", text: _) where cursor != nil {
+            throw ArchiveCursorError.expired
+        } catch {
+            throw FFIOutbound.portError(error)
         }
-        return FFIInbound.archivePage(page, mediaOrigin: linkPreviewMediaOrigin)
     }
 
     func searchHistory(of conversation: ConversationID, query: String, max: Int) async throws -> ArchivePage {

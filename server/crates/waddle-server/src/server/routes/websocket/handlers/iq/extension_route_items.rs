@@ -90,7 +90,8 @@ pub(crate) async fn extension_route_room(
     owner: &BareJid,
     node: &str,
 ) -> ExtensionRouteRoom {
-    if owner.as_str() != state.deps.service_domains.extensions {
+    // Extension routes are the default tenant's (extension tenancy follows).
+    if owner.as_str() != state.deps.default_services.extensions {
         return ExtensionRouteRoom::NotRoomBound;
     }
     let room_jid = match extension_route_room_for_node(state, node) {
@@ -98,7 +99,7 @@ pub(crate) async fn extension_route_room(
         Some(Err(())) => return ExtensionRouteRoom::Denied,
         Some(Ok(room_jid)) => room_jid,
     };
-    if room_jid.domain().as_str() != state.deps.service_domains.muc {
+    if room_jid.domain().as_str() != state.deps.default_services.muc {
         return ExtensionRouteRoom::Denied;
     }
     let Some(channel_id) = waddle_xmpp::parse_managed_room_jid(&room_jid) else {

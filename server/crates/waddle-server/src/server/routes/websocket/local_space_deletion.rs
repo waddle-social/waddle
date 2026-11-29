@@ -138,7 +138,10 @@ pub(crate) async fn offer_on_socket(
 ) -> Option<SpaceDeletionSocketOutcome> {
     use SpaceDeletionSocketOutcome::RetryBeforeStage;
     let retry = Some(RetryBeforeStage);
-    if target.service.as_str() != state.deps.service_domains.spaces.as_str() {
+    if !state
+        .tenant_for_address(&target.service)
+        .is_some_and(|tenant| target.service.as_str() == tenant.services().spaces)
+    {
         return retry;
     }
     let Ok(key) = ScopeKey::new(target.service, target.node) else {

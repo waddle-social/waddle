@@ -5,16 +5,13 @@
 //! directory); sessions stay in the Secret Service, which the accounts list
 //! reads through the same `CredentialStore` the window signs in with.
 
-use std::cell::RefCell;
-use std::rc::Rc;
-
 use adw::prelude::*;
 use adw::subclass::prelude::ObjectSubclassIsExt;
 use gtk::glib;
 
+use super::accounts::AccountSummary;
 use super::WaddleWindow;
-use crate::auth::store::{CredentialStore, StoredAccount};
-use crate::runtime;
+use crate::accounts::Status;
 use crate::settings::{self, Appearance, MessageOrder, Settings};
 
 const APPEARANCES: [(Appearance, &str); 3] = [
@@ -213,10 +210,16 @@ impl WaddleWindow {
     fn accounts_group(&self, dialog: &adw::PreferencesDialog) -> adw::PreferencesGroup {
         let group = adw::PreferencesGroup::builder()
             .title("Accounts")
-            .description("One account for each community you are signed in to.")
+            .description(
+                "Every account stays connected while the window is open, up to five. \
+                 The first stays connected when the window is closed.",
+            )
             .build();
+        for summary in self.account_summaries() {
+            group.add(&self.account_row(dialog, &summary));
+        }
         let add = adw::ActionRow::builder()
-            .title("Add Account…")
+            .title("Add Account\u{2026}")
             .activatable(true)
             .build();
         add.add_prefix(&gtk::Image::from_icon_name("list-add-symbolic"));
@@ -226,94 +229,68 @@ impl WaddleWindow {
             if let Some(dialog) = weak.upgrade() {
                 dialog.close();
             }
-            let window = window.clone();
-            glib::spawn_future_local(async move { window.add_account().await });
+            window.show_sign_in();
         });
         group.add(&add);
-
-        let rows = Rc::new(RefCell::new(Vec::new()));
-        self.fill_accounts(dialog, &group, &rows);
         group
-    }
-
-    /// Replace the account rows with what the keyring holds now.
-    fn fill_accounts(
-        &self,
-        dialog: &adw::PreferencesDialog,
-        group: &adw::PreferencesGroup,
-        rows: &Rc<RefCell<Vec<adw::ActionRow>>>,
-    ) {
-        let window = self.clone();
-        let dialog = dialog.clone();
-        let group = group.clone();
-        let rows = rows.clone();
-        glib::spawn_future_local(async move {
-            let stored = runtime::spawn(async {
-                let store = CredentialStore::open().await?;
-                store.accounts().await
-            })
-            .await;
-            for row in rows.borrow_mut().drain(..) {
-                group.remove(&row);
-            }
-            let active = window.imp().account.borrow().clone();
-            let mut shown = Vec::new();
-            match stored {
-                Ok(Ok(accounts)) => {
-                    for account in accounts {
-                        let is_active = active.as_ref().is_some_and(|active| {
-                            active.server == account.server
-                                && active.session.jid == account.session.jid
-                        });
-                        shown.push(window.account_row(&dialog, &group, &rows, account, is_active));
-                    }
-                }
-                Ok(Err(error)) => shown.push(note_row(&format!("Accounts unavailable: {error}"))),
-                Err(_) => shown.push(note_row("Accounts unavailable.")),
-            }
-            for row in &shown {
-                group.add(row);
-            }
-            *rows.borrow_mut() = shown;
-        });
     }
 
     fn account_row(
         &self,
         dialog: &adw::PreferencesDialog,
-        group: &adw::PreferencesGroup,
-        rows: &Rc<RefCell<Vec<adw::ActionRow>>>,
-        account: StoredAccount,
-        is_active: bool,
+        summary: &AccountSummary,
     ) -> adw::ActionRow {
-        let jid = account.session.jid.to_string();
-        let name = jid.split('@').next().unwrap_or(&jid).to_string();
         let row = adw::ActionRow::builder()
-            .title(glib::markup_escape_text(&jid))
+            .title(glib::markup_escape_text(&summary.jid))
             .subtitle(glib::markup_escape_text(&format!(
-                "{}{}",
-                account.server,
-                if is_active { " · Signed in" } else { "" }
+                "{} \u{b7} {}{}",
+                summary.server,
+                summary.status.label(),
+                if summary.selected {
+                    " \u{b7} shown"
+                } else {
+                    ""
+                }
             )))
             .build();
-        let avatar = adw::Avatar::new(32, Some(&name), true);
-        super::avatar::set_name(&avatar, &name);
+        let avatar = adw::Avatar::new(32, Some(&summary.name), true);
+        super::avatar::set_name(&avatar, &summary.name);
         row.add_prefix(&avatar);
 
-        if !is_active {
+        // Stay connected while the window is closed.
+        let stay = gtk::Switch::builder()
+            .active(summary.stays_connected)
+            .valign(gtk::Align::Center)
+            .tooltip_text("Stay connected while the window is closed")
+            .build();
+        super::a11y::label(
+            &stay,
+            &format!("Stay connected while the window is closed: {}", summary.jid),
+        );
+        let (window, key) = (self.downgrade(), summary.key.clone());
+        stay.connect_active_notify(move |switch| {
+            if let Some(window) = window.upgrade() {
+                window.set_stay_connected(&key, switch.is_active());
+            }
+        });
+        row.add_suffix(&stay);
+
+        if !summary.selected {
+            let label = if summary.status == Status::NeedsSignIn {
+                "Sign In Again"
+            } else {
+                "Switch"
+            };
             let switch = gtk::Button::builder()
-                .label("Switch")
+                .label(label)
                 .valign(gtk::Align::Center)
                 .build();
-            let window = self.clone();
-            let weak = dialog.downgrade();
-            let target = account.clone();
+            let (window, weak, key) = (self.clone(), dialog.downgrade(), summary.key.clone());
             switch.connect_clicked(move |_| {
                 if let Some(dialog) = weak.upgrade() {
                     dialog.close();
                 }
-                let (window, target) = (window.clone(), target.clone());
-                glib::spawn_future_local(async move { window.switch_account(target).await });
+                window.select_account(&key, None);
             });
             row.add_suffix(&switch);
         }
@@ -323,33 +300,13 @@ impl WaddleWindow {
             .valign(gtk::Align::Center)
             .build();
         sign_out.add_css_class("destructive-action");
-        let window = self.clone();
-        let (dialog, group, rows) = (dialog.clone(), group.clone(), rows.clone());
-        sign_out.connect_clicked(move |button| {
-            button.set_sensitive(false);
-            let (window, dialog, group, rows, account) = (
-                window.clone(),
-                dialog.clone(),
-                group.clone(),
-                rows.clone(),
-                account.clone(),
-            );
-            glib::spawn_future_local(async move {
-                if is_active {
-                    dialog.close();
-                    window.sign_out().await;
-                    return;
-                }
-                let removed = runtime::spawn(async move {
-                    let store = CredentialStore::open().await?;
-                    store.remove(&account).await
-                })
-                .await;
-                if !matches!(removed, Ok(Ok(()))) {
-                    dialog.add_toast(adw::Toast::new("Could not sign out of that account."));
-                }
-                window.fill_accounts(&dialog, &group, &rows);
-            });
+        let (window, weak, key) = (self.clone(), dialog.downgrade(), summary.key.clone());
+        sign_out.connect_clicked(move |_| {
+            if let Some(dialog) = weak.upgrade() {
+                dialog.close();
+            }
+            let (window, key) = (window.clone(), key.clone());
+            glib::spawn_future_local(async move { window.sign_out_account(&key).await });
         });
         row.add_suffix(&sign_out);
         row
@@ -392,12 +349,6 @@ impl WaddleWindow {
         group.add(&about);
         group
     }
-}
-
-fn note_row(message: &str) -> adw::ActionRow {
-    adw::ActionRow::builder()
-        .title(glib::markup_escape_text(message))
-        .build()
 }
 
 /// Save a change; the dialog says so when it cannot be kept.

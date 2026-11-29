@@ -68,7 +68,9 @@ pub(super) async fn run_selected_headless_recipient_pass(
         None => Blocklist::empty(),
     };
 
-    let mut transient = XmppStateMachine::new(deps.local_domain, (**dispatcher).clone());
+    // The recipient's own tenant hosts the pass.
+    let mut transient =
+        XmppStateMachine::new(deps.home_domain_of(recipient_bare), (**dispatcher).clone());
     transient.set_has_live_transport(false);
     transient.transition_to_ready(synthetic_full, false);
     transient.set_blocklist(blocklist);
@@ -277,7 +279,9 @@ pub(super) async fn run_selected_recipient_pass(
         None => Blocklist::empty(),
     };
 
-    let mut transient = XmppStateMachine::new(deps.local_domain, (**dispatcher).clone());
+    // The recipient's own tenant hosts the pass.
+    let mut transient =
+        XmppStateMachine::new(deps.home_domain_of(recipient_bare), (**dispatcher).clone());
     // Deliberately NOT `set_has_live_transport(false)`: unlike the
     // offline headless pass, this pass acts for a recipient with live
     // resources, so delivery-only behaviour must match the old

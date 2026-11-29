@@ -47,6 +47,8 @@ const MAX_CONCURRENT_TARGET_CHECKS: usize = DEFAULT_MENTIONS_COUNT as usize;
 /// Frozen room facts shared by every audience resolution in one dispatch.
 pub(crate) struct AudienceScope<'a> {
     pub state: &'a WebSocketState,
+    /// The account domain of the room's tenant: only its accounts are
+    /// mentioned non-members the room reaches.
     pub local_domain: &'a str,
     pub blocking_storage: Option<&'a Arc<dyn BlockingStorage>>,
     pub room: &'a BareJid,
@@ -266,9 +268,11 @@ pub(crate) async fn project_moderation_to_mentioned_non_members(
             return;
         }
     };
+    // The room's own tenant's accounts are its audience.
+    let room_tenant = state.tenant_of(room);
     let mut deps = Deps::new(
         &state.deps.protocol.connection_registry,
-        state.deps.auth_state.xmpp_domain.as_str(),
+        room_tenant.domain(),
     );
     deps.user_registry = Some(&state.deps.protocol.user_registry);
     deps.mam_storage = Some(&state.deps.protocol.mam_storage);

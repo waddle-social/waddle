@@ -432,13 +432,14 @@ pub(super) async fn settle_terminal_session(
         ) else {
             return false;
         };
+        let tenant = state.tenant_of(&recipient);
         let summary = crate::sm_promotion::promote_session_unacked(
             &detached,
             &state.deps.protocol.connection_registry,
             &state.deps.protocol.user_registry,
             &state.deps.protocol.pending_delivery_storage,
             &blocklist,
-            state.deps.auth_state.xmpp_domain.as_str(),
+            tenant.domain(),
             &tombstones,
         )
         .await;

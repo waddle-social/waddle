@@ -105,6 +105,7 @@ mod session_init;
 mod state;
 mod stream_management;
 pub mod supervised_io;
+pub(crate) mod tenancy;
 #[cfg(any(test, feature = "test-support"))]
 pub(crate) mod test_bindings;
 #[cfg(any(test, feature = "test-support"))]

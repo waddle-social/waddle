@@ -168,7 +168,7 @@ async fn configured_service_domains_are_owned_and_replaced_defaults_are_foreign(
     let services = &mut Arc::get_mut(&mut state)
         .expect("exclusive test state")
         .deps
-        .service_domains;
+        .default_services;
     services.muc = "rooms.custom.test".into();
     services.spaces = "spaces.custom.test".into();
     services.upload = "upload.custom.test".into();

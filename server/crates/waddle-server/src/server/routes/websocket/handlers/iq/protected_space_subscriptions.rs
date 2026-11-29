@@ -19,7 +19,8 @@ pub(super) async fn reply(
     let Iq::Set { payload, .. } = iq else {
         return None;
     };
-    let service = state.deps.service_domains.spaces.as_str();
+    let tenant = state.session_tenant(requester);
+    let service = tenant.services().spaces.as_str();
     if iq.to()?.as_str() != service || !payload.is("pubsub", NS_PUBSUB) {
         return None;
     }

@@ -34,8 +34,9 @@ impl ExtensionHostAdapter {
 
         let mut out = Vec::new();
         for row in rows {
-            let room = waddle_xmpp::managed_room_jid(&row.id, &self.state.deps.service_domains.muc)
-                .map_err(|error| ExtensionHostAdapterError::Protocol(error.to_string()))?;
+            let room =
+                waddle_xmpp::managed_room_jid(&row.id, &self.state.deps.default_services.muc)
+                    .map_err(|error| ExtensionHostAdapterError::Protocol(error.to_string()))?;
             // A channel the account may not view is left out, as is a
             // managed room whose grants cannot be read now.
             match self

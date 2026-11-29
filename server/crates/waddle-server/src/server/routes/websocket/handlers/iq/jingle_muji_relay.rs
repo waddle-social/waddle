@@ -211,9 +211,10 @@ pub(crate) async fn handle_relayed_muji_initiate(
         None
     };
 
+    let tenant = state.tenant_of(&sender.to_bare());
     let ctx = ProtocolStanzaContext {
         participant_registration,
-        domain: state.deps.auth_state.xmpp_domain.as_str(),
+        domain: tenant.domain(),
         full_jid: &sender,
         media_capabilities,
         occupant_session: Some(occupancy_session),

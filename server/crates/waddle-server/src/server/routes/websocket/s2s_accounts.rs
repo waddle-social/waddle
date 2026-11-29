@@ -64,7 +64,6 @@ use crate::db::s2s_accounts::{
     OfflineAdmission, RemoteOfflineAdmissions, RemotePubSubSubscriptions, SubscriptionOutcome,
 };
 use crate::db::Database;
-use crate::destination::{ServedDomains, UnservedDestination};
 use crate::permissions::host_grant::PrincipalEvidence;
 use crate::s2s::remote_content::{sanitize_message, RemoteSource};
 use crate::s2s::route::{AccountWork, LocalAccounts, RemotePrincipal};
@@ -314,7 +313,8 @@ fn snapshot_admits(app_state: &crate::server::AppState, domain: &jid::DomainRef)
 /// before the store is flushed to a session of the account: a domain
 /// removed from the allowlist or denylisted after its senders' messages
 /// were stored gets none of them delivered. A sender is remote when its
-/// domain is not one this deployment serves (`served`). The sender of a
+/// domain is not one any tenant of this process serves (`hosted`): the
+/// accounts of another tenant of the process are never remote senders. The sender of a
 /// row that refers to the account's archive, as the ingress acceptance of
 /// a remote sender's message stores it, is read from `archive`, a local
 /// sender's row included: such a row names no sender, and only the read
@@ -329,7 +329,7 @@ fn snapshot_admits(app_state: &crate::server::AppState, domain: &jid::DomainRef)
 /// login. A store that cannot be read leaves every row in place.
 pub(crate) async fn forget_unadmitted_remote_messages(
     app_state: &crate::server::AppState,
-    served: Option<&ServedDomains>,
+    hosted: &super::tenancy::HostedDomains,
     storage: &Arc<dyn PendingDeliveryStorage>,
     archive: &Arc<dyn MamStorage>,
     account: &BareJid,
@@ -337,9 +337,6 @@ pub(crate) async fn forget_unadmitted_remote_messages(
     if app_state.s2s_federation.is_none() {
         return;
     }
-    let Some(served) = served else {
-        return;
-    };
     let rows = match storage.list(account).await {
         Ok(rows) => rows,
         Err(error) => {
@@ -355,11 +352,7 @@ pub(crate) async fn forget_unadmitted_remote_messages(
             continue;
         };
         let sender = &sender;
-        let remote = matches!(
-            served.classify(Some(sender)).unserved(),
-            Some(UnservedDestination::Remote(_))
-        );
-        if !remote || snapshot_admits(app_state, sender.domain()) {
+        if hosted.serves_jid(sender) || snapshot_admits(app_state, sender.domain()) {
             continue;
         }
         // A flush may claim the row after it was read: only a row still
@@ -657,10 +650,9 @@ async fn receive_message(
     }
     let sender = principal.account().as_bare_jid().clone();
     let full = to.clone().try_into_full().ok();
-    let served = state
-        .deps
-        .service_domains
-        .served_domains(state.deps.auth_state.xmpp_domain.as_str());
+    // The recipient's own tenant's domains.
+    let tenant = state.tenant_of(&account);
+    let served = tenant.served_domains().cloned();
     // An event notification passes its gate before anything else; one
     // carried by an error is never a notification the account asked for.
     if let Some(nodes) = event_nodes(&message) {

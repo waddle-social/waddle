@@ -154,55 +154,116 @@ fn parse_manifest(path: &Path, raw: &[u8]) -> Result<TenantManifestSpec, Manifes
     Ok(spec)
 }
 
-/// Parses one manifest file's bytes, or logs and counts why this tenant's
-/// manifest cannot be used. A bad manifest disables only its own tenant.
-fn parse_or_reject(
-    path: &Path,
-    raw: Result<Vec<u8>, std::io::Error>,
-) -> Option<TenantManifestSpec> {
-    let raw = match raw {
-        Ok(raw) => raw,
-        Err(err) => {
-            warn!(path = %path.display(), %err, "tenant manifest is unreadable; its tenant is disabled");
-            add_tenant_manifest_rejected(TenantManifestRejection::Unreadable);
-            return None;
-        }
-    };
-    match parse_manifest(path, &raw) {
-        Ok(spec) => Some(spec),
-        Err(err) => {
-            warn!(path = %path.display(), %err, "tenant manifest is invalid; its tenant is disabled");
-            add_tenant_manifest_rejected(err.rejection());
-            None
-        }
+/// A manifest file that could not be turned into a [`TenantManifestSpec`].
+#[derive(Debug, Clone)]
+pub struct RejectedManifestFile {
+    pub path: PathBuf,
+    /// The tenant the file is for: the `tenantId` it declares when it is
+    /// JSON that names one, otherwise its file stem.
+    pub tenant_hint: String,
+    /// The file could not be read (as opposed to being invalid). The tenant
+    /// it belongs to keeps serving its previous manifest while this lasts.
+    pub unreadable: bool,
+}
+
+/// Every `*.json` manifest of a tenants directory, each handled on its own.
+#[derive(Debug)]
+pub struct ManifestSet {
+    /// Digest over all files, including the rejected ones, so fixing a file
+    /// triggers a reload.
+    pub digest: [u8; 32],
+    pub manifests: Vec<TenantManifestSpec>,
+    pub rejected_files: Vec<RejectedManifestFile>,
+}
+
+impl ManifestSet {
+    /// The rejected files that belong to `tenant_id`.
+    pub fn rejected_files_of<'a>(
+        &'a self,
+        tenant_id: &'a TenantId,
+    ) -> impl Iterator<Item = &'a RejectedManifestFile> {
+        self.rejected_files
+            .iter()
+            .filter(move |file| file.tenant_hint == tenant_id.as_str())
     }
 }
 
-/// Computes a deterministic SHA-256 digest over all sorted `*.json` files in
-/// `dir` and returns the parsed manifests alongside that digest.
-///
-/// Each manifest stands alone: an unreadable or invalid file is logged,
-/// counted (`xmpp.tenancy.manifest.rejected`) and left out, so one bad
-/// manifest never takes the other tenants down. The digest still covers it,
-/// so correcting the file triggers a reload.
+/// The `tenantId` a manifest declares, when it is JSON that names one.
+fn declared_tenant_id(raw: &[u8]) -> Option<String> {
+    serde_json::from_slice::<serde_json::Value>(raw)
+        .ok()?
+        .get("tenantId")?
+        .as_str()
+        .map(str::to_owned)
+}
+
+fn tenant_hint(path: &Path, raw: &[u8]) -> String {
+    declared_tenant_id(raw)
+        .or_else(|| {
+            path.file_stem()
+                .and_then(|stem| stem.to_str())
+                .map(str::to_owned)
+        })
+        .unwrap_or_default()
+}
+
+/// Loads every `*.json` manifest of `dir`. Each manifest stands alone: an
+/// unreadable or invalid file is logged, counted
+/// (`xmpp.tenancy.manifest.rejected`) and reported in
+/// [`ManifestSet::rejected_files`], so one bad manifest never takes the
+/// other tenants down.
 ///
 /// Returns `Ok(None)` when `dir` does not exist yet.
-pub async fn load_tenant_manifests_with_digest(
-    dir: &Path,
-) -> anyhow::Result<Option<([u8; 32], Vec<TenantManifestSpec>)>> {
+pub async fn load_tenant_manifest_set(dir: &Path) -> anyhow::Result<Option<ManifestSet>> {
     let Some(paths) = manifest_paths(dir).await? else {
         return Ok(None);
     };
     let mut hasher = Sha256::new();
-    let mut specs = Vec::with_capacity(paths.len());
+    let mut manifests = Vec::with_capacity(paths.len());
+    let mut rejected_files = Vec::new();
     for path in paths {
         let raw = read_manifest(&path).await;
         hash_manifest(&mut hasher, &path, raw.as_deref().unwrap_or_default());
-        if let Some(spec) = parse_or_reject(&path, raw) {
-            specs.push(spec);
+        match raw {
+            Err(err) => {
+                warn!(path = %path.display(), %err, "tenant manifest is unreadable; its tenant is disabled unless it is already serving");
+                add_tenant_manifest_rejected(TenantManifestRejection::Unreadable);
+                let tenant_hint = tenant_hint(&path, &[]);
+                rejected_files.push(RejectedManifestFile {
+                    path,
+                    tenant_hint,
+                    unreadable: true,
+                });
+            }
+            Ok(raw) => match parse_manifest(&path, &raw) {
+                Ok(spec) => manifests.push(spec),
+                Err(err) => {
+                    warn!(path = %path.display(), %err, "tenant manifest is invalid; its tenant is disabled");
+                    add_tenant_manifest_rejected(err.rejection());
+                    let tenant_hint = tenant_hint(&path, &raw);
+                    rejected_files.push(RejectedManifestFile {
+                        path,
+                        tenant_hint,
+                        unreadable: false,
+                    });
+                }
+            },
         }
     }
-    Ok(Some((hasher.finalize().into(), specs)))
+    Ok(Some(ManifestSet {
+        digest: hasher.finalize().into(),
+        manifests,
+        rejected_files,
+    }))
+}
+
+/// [`load_tenant_manifest_set`] as a digest and the parsed manifests.
+pub async fn load_tenant_manifests_with_digest(
+    dir: &Path,
+) -> anyhow::Result<Option<([u8; 32], Vec<TenantManifestSpec>)>> {
+    Ok(load_tenant_manifest_set(dir)
+        .await?
+        .map(|set| (set.digest, set.manifests)))
 }
 
 /// Computes the same digest as [`load_tenant_manifests_with_digest`] without

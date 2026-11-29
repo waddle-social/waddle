@@ -26,6 +26,9 @@
       "emailClaim": "email"
     }
   ],
+  "corsOrigins": [
+    "https://waddle.chat"
+  ],
   "federation": {
     "peers": [
       "rawkode.chat"

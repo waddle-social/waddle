@@ -4299,12 +4299,13 @@ async fn run_notification_outbox_sweep_inner(
                 }
             }
         }
-        let first_party_service_jid = match state.deps.service_domains.push.parse() {
+        // The first-party Push Service is the default tenant's.
+        let first_party_service_jid = match state.deps.default_services.push.parse() {
             Ok(jid) => jid,
             Err(error) => {
                 warn!(
                     error = %error,
-                    push_service = %state.deps.service_domains.push,
+                    push_service = %state.deps.default_services.push,
                     "Notification outbox janitor cannot parse first-party Push Service JID"
                 );
                 waddle_xmpp::telemetry::reliability::record_janitor_sweep(
@@ -5041,6 +5042,7 @@ pub(crate) async fn run_graceful_shutdown_drain(
                     .clustering_claims
                     .node_identity
                     .is_some();
+                let tenant = websocket_state.tenant_of(&session.jid.to_bare());
                 let summary = crate::sm_promotion::promote_session_with_custody(
                     &session,
                     TerminalOverflowPromotionDeps {
@@ -5049,7 +5051,7 @@ pub(crate) async fn run_graceful_shutdown_drain(
                         user_registry: &websocket_state.deps.protocol.user_registry,
                         pending_storage: &websocket_state.deps.protocol.pending_delivery_storage,
                         blocklist: &blocklist,
-                        server_domain: websocket_state.deps.auth_state.xmpp_domain.as_str(),
+                        server_domain: tenant.domain(),
                         recent_tombstones: &recent_tombstones,
                         allow_unfenced_effects: !clustered_handoff,
                     },

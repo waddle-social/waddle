@@ -14,6 +14,11 @@ public enum PortError: Error, Equatable, Sendable {
     case failed
 }
 
+/// An RSM bookmark no longer present in the archive.
+public enum ArchiveCursorError: Error, Equatable, Sendable {
+    case expired
+}
+
 /// Whether the account is in a room, as recorded for all its devices.
 public enum RoomMembership: Hashable, Sendable {
     /// Left: no device joins the room, and it sends no notifications.

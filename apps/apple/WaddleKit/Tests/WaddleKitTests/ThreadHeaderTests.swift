@@ -63,6 +63,46 @@ struct ThreadHeaderTests {
         #expect(crumbs.map(\.title) == [.text("Shall we move the release?"), .text("Android needs a day"), .text("I can pair")])
     }
 
+    @Test(arguments: [false, true])
+    func aGrandchildKeepsTheArchiveOnlyAncestorTitleUnlessAStreamGapMakesItStale(streamGap: Bool) async {
+        let port = FakePort()
+        let coordinator = SessionCoordinator(account: me, port: port)
+        coordinator.status.connection = .online
+        let ancestor = ThreadKey(room: room, threadID: "root")
+        let child = ThreadKey(room: room, threadID: "r2")
+        let grandchild = ThreadKey(room: room, threadID: "s1")
+        let childRoot = archived("Android needs a day", id: "r2", at: 2, thread: "root")
+        let grandchildRoot = archived("I can pair", id: "s1", at: 3, thread: "r2", parent: "root")
+        port.threadPages[ancestor.threadID] = ArchivePage(
+            messages: [archived("Shall we move the release?", id: "root", at: 1), childRoot],
+            first: nil, isComplete: true
+        )
+        port.threadPages[child.threadID] = ArchivePage(
+            messages: [childRoot, grandchildRoot], first: nil, isComplete: true
+        )
+        port.threadPages[grandchild.threadID] = ArchivePage(
+            messages: [grandchildRoot], first: nil, isComplete: true
+        )
+
+        await coordinator.openThread(ancestor)
+        coordinator.closeThread(ancestor)
+        await coordinator.openThread(child)
+        if streamGap {
+            coordinator.handle(.disconnected)
+            coordinator.reconnectTask?.cancel()
+            coordinator.status.connection = .online
+            await coordinator.reloadActiveConversation()
+        }
+        coordinator.closeThread(child)
+        await coordinator.openThread(grandchild)
+
+        #expect(coordinator.threadHistory.history(for: ancestor) == nil)
+        let crumbs = coordinator.threadBreadcrumb(of: grandchild.threadID, in: roomConversation)
+        #expect(crumbs.map(\.threadID) == ["root", "r2", "s1"])
+        let ancestorTitle: ThreadSummary.Snippet? = streamGap ? nil : .text("Shall we move the release?")
+        #expect(crumbs.map(\.title) == [ancestorTitle, .text("Android needs a day"), .text("I can pair")])
+    }
+
     @Test func aSubThreadsHeaderIsItsReply() {
         let coordinator = session()
         let timeline = coordinator.timelines.timeline(for: roomConversation)

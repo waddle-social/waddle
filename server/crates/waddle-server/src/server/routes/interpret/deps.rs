@@ -195,7 +195,7 @@ impl HostOwnedResources {
         target.resource().as_str() == RESOURCE
             && state
                 .deps
-                .service_domains
+                .default_services
                 .extension_bot(&jid::Jid::from(target.clone()))
                 .is_some()
     }
@@ -289,11 +289,11 @@ pub struct Deps<'a> {
     /// owners only) without re-querying. `None` for unauthenticated
     /// flows (early connection lifecycle, unit tests).
     pub(crate) authenticated_principal: Option<ResolvedPrincipal<'a>>,
-    /// Authoritative local XMPP domain. Used by the
-    /// [`OutboundEvent::RouteToConnection`] arm to gate the
-    /// headless offline-recipient pass (#229 PR15) to local-domain
-    /// bare JIDs only — cross-domain bare JIDs (future s2s) drop
-    /// without the recipient pass.
+    /// The account domain of the tenant the interpreted events were
+    /// emitted for: the connection's tenant for a connection's events, the
+    /// default tenant otherwise. Whether an address is a local account is
+    /// decided for every tenant of the process
+    /// ([`Self::hosts_account_domain`]), never by this domain alone.
     pub local_domain: &'a str,
     /// XEP-0191 blocklist persistence backend. Used by the headless
     /// recipient-pass runner to seed a transient
@@ -336,6 +336,46 @@ impl<'a> Deps<'a> {
     pub(crate) fn serves(&self, address: &jid::BareJid) -> bool {
         self.web_socket_state
             .is_none_or(|state| state.serves(address))
+    }
+
+    /// Whether `address` is an account of the tenant of `room`: a guest of
+    /// another tenant of this process is a remote principal in `room`, as
+    /// an occupant at another server is. Fixtures without a WebSocket state
+    /// serve every address.
+    pub(crate) fn room_tenant_serves(&self, room: &jid::BareJid, address: &jid::BareJid) -> bool {
+        self.web_socket_state
+            .is_none_or(|state| state.tenant_of(room).serves(address))
+    }
+
+    /// Whether `domain` is the account domain of a tenant this process
+    /// hosts: an address there is a local account, whichever tenant it is
+    /// of. Fixtures without a WebSocket state host [`Self::local_domain`]
+    /// alone.
+    pub(crate) fn hosts_account_domain(&self, domain: &jid::DomainRef) -> bool {
+        match self.web_socket_state {
+            Some(state) => state.hosts_account_domain(domain),
+            None => domain.as_str() == self.local_domain,
+        }
+    }
+
+    /// Whether `message` comes from an address at no tenant of this process.
+    pub(crate) fn is_remote_sender(&self, message: &xmpp_parsers::message::Message) -> bool {
+        match (self.web_socket_state, message.from.as_ref()) {
+            (_, None) => false,
+            (Some(state), Some(from)) => !state.serves_jid(from),
+            (None, Some(_)) => crate::sm_promotion::is_remote_sender(message, self.local_domain),
+        }
+    }
+
+    /// The account domain of the tenant `address` is at, for what is done
+    /// on its behalf: [`Self::local_domain`] for an address at no tenant of
+    /// this process.
+    pub(crate) fn home_domain_of<'b>(&'b self, address: &'b jid::BareJid) -> &'b str {
+        if self.hosts_account_domain(address.domain()) {
+            address.domain().as_str()
+        } else {
+            self.local_domain
+        }
     }
 
     pub(crate) fn owns_host_resource(&self, target: &FullJid) -> bool {

@@ -1,5 +1,10 @@
-//! The window's side of staying connected: the reconnect controller's
-//! timers, the offline banner, and the focus and network triggers.
+//! The window's side of staying connected: the timers that drive each
+//! account's reconnect controller, the offline banner, and the focus and
+//! network triggers.
+//!
+//! Every account has its own controller (`AccountRuntime::controller`), so one
+//! that is offline retries on its own schedule and never holds another back.
+//! The banner shows the selected account's.
 //!
 //! `LinkState` is also where the delivery, typing and read-marker state of
 //! the window lives (`delivery.rs`, `typing.rs` and `read_markers.rs` in
@@ -14,17 +19,18 @@ use adw::prelude::*;
 use adw::subclass::prelude::ObjectSubclassIsExt;
 use gtk::{gio, glib};
 
+use super::accounts::AccountRuntime;
 use super::WaddleWindow;
 use crate::delivery::Outbox;
 use crate::read_sync::ReadMarks;
-use crate::reconnect::{Action, Controller};
+use crate::reconnect::Action;
 use crate::typing;
+use std::rc::Rc;
 
 #[derive(Default)]
 pub struct LinkState {
-    pub controller: RefCell<Controller>,
     pub banner: RefCell<Option<adw::Banner>>,
-    /// Unsent messages of the signed-in account (see `delivery.rs`).
+    /// Unsent messages of the selected account (see `delivery.rs`).
     pub outbox: RefCell<Outbox>,
     pub flushing: Cell<bool>,
     /// Origin ids of messages the user discarded; their rows stay in the
@@ -51,7 +57,7 @@ impl WaddleWindow {
         let window = self.downgrade();
         banner.connect_button_clicked(move |_| {
             if let Some(window) = window.upgrade() {
-                window.link_resume();
+                window.link_resume_all();
             }
         });
         // The banner sits above everything the toast overlay holds.
@@ -68,46 +74,24 @@ impl WaddleWindow {
         // Back in front of the user: do not leave them waiting out a backoff.
         self.connect_is_active_notify(|window| {
             if window.is_active() {
-                window.link_resume();
+                window.link_resume_all();
             }
         });
         let monitor = gio::NetworkMonitor::default();
         let window = self.downgrade();
         monitor.connect_network_available_notify(move |monitor| {
             if let Some(window) = window.upgrade() {
-                window.link_network(monitor.is_network_available());
+                window.link_network_all(monitor.is_network_available());
             }
         });
         self.setup_typing();
     }
 
-    /// A session was just started (and has already begun connecting).
-    pub(super) fn link_begin(&self, generation: u64) {
+    /// The selected account's view starts over (switching away, signing
+    /// out): what the window held for it goes, the account's controller
+    /// is not touched.
+    pub(super) fn link_reset_view(&self) {
         let imp = self.imp();
-        let monitor = gio::NetworkMonitor::default();
-        {
-            let mut controller = imp.link.controller.borrow_mut();
-            *controller = Controller::default();
-            if !monitor.is_network_available() {
-                controller.network_changed(false);
-            }
-        }
-        let actions = imp.link.controller.borrow_mut().start();
-        // `Session::start` already made the first attempt.
-        self.link_perform(
-            actions
-                .into_iter()
-                .filter(|action| *action != Action::Connect)
-                .collect(),
-            generation,
-        );
-        self.link_load_outbox();
-        self.refresh_banner();
-    }
-
-    pub(super) fn link_stop(&self) {
-        let imp = self.imp();
-        imp.link.controller.borrow_mut().stop();
         imp.link.typing_sender.borrow_mut().reset();
         imp.link.typing_book.borrow_mut().clear();
         imp.link.marks.borrow_mut().clear();
@@ -119,83 +103,81 @@ impl WaddleWindow {
         self.refresh_banner();
     }
 
-    pub(super) fn link_connected(&self) {
-        self.imp().link.controller.borrow_mut().connected();
-        self.refresh_banner();
-    }
-
-    pub(super) fn link_disconnected(&self, generation: u64) {
+    /// The selected account's connection was lost: its view waits.
+    pub(super) fn link_view_disconnected(&self) {
         let imp = self.imp();
         imp.link.outbox.borrow_mut().connection_lost();
         imp.link.typing_sender.borrow_mut().reset();
-        let actions = imp
-            .link
-            .controller
-            .borrow_mut()
-            .disconnected(glib::random_double());
         imp.account_status.set_title("Reconnecting…");
         imp.composer.set_sensitive(false);
-        self.link_perform(actions, generation);
         self.refresh_banner();
         self.refresh_delivery_rows();
     }
 
-    fn link_resume(&self) {
-        let imp = self.imp();
-        let generation = imp.generation.get();
-        let actions = imp.link.controller.borrow_mut().resume();
-        self.link_perform(actions, generation);
-        self.refresh_banner();
-    }
-
-    fn link_network(&self, available: bool) {
-        let imp = self.imp();
-        let generation = imp.generation.get();
-        let actions = imp.link.controller.borrow_mut().network_changed(available);
-        self.link_perform(actions, generation);
-        self.refresh_banner();
-    }
-
-    fn link_timer(&self, generation: u64, token: u64) {
-        let imp = self.imp();
-        if imp.generation.get() != generation {
-            return;
-        }
-        let actions = imp
-            .link
-            .controller
-            .borrow_mut()
-            .timer(token, glib::random_double());
-        if !actions.is_empty() {
-            imp.account_status.set_title("Reconnecting…");
-            imp.composer.set_sensitive(false);
-        }
-        self.link_perform(actions, generation);
-        self.refresh_banner();
-    }
-
-    /// Carry out what the controller asked for.
-    fn link_perform(&self, actions: Vec<Action>, generation: u64) {
+    /// Carry out what an account's controller asked for.
+    pub(super) fn link_perform(&self, rt: &Rc<AccountRuntime>, run: u64, actions: Vec<Action>) {
         for action in actions {
             match action {
                 Action::Connect => {
-                    if let Some(session) = self.imp().session.borrow().as_ref() {
+                    if let Some(session) = rt.session.borrow().as_ref() {
                         session.connect();
                     }
                 }
                 Action::Arm { token, after } => {
                     let window = self.clone();
+                    let rt = rt.clone();
                     glib::timeout_add_local_once(after.max(Duration::from_millis(1)), move || {
-                        window.link_timer(generation, token);
+                        window.link_timer(&rt, run, token);
                     });
                 }
             }
         }
     }
 
+    /// A timer an account's controller armed fired. One from an earlier run
+    /// of the session (it was stopped or restarted since) is ignored.
+    fn link_timer(&self, rt: &Rc<AccountRuntime>, run: u64, token: u64) {
+        if rt.run.get() != run {
+            return;
+        }
+        let actions = rt
+            .controller
+            .borrow_mut()
+            .timer(token, glib::random_double());
+        if !actions.is_empty() && self.shows(rt) {
+            let imp = self.imp();
+            imp.account_status.set_title("Reconnecting…");
+            imp.composer.set_sensitive(false);
+        }
+        self.link_perform(rt, run, actions);
+        self.refresh_banner();
+        self.refresh_rail();
+    }
+
+    /// The window is in front again: no account waits out its backoff.
+    pub(super) fn link_resume_all(&self) {
+        for rt in self.all_runtimes() {
+            let actions = rt.controller.borrow_mut().resume();
+            self.link_perform(&rt, rt.run.get(), actions);
+        }
+        self.refresh_banner();
+        self.refresh_rail();
+    }
+
+    fn link_network_all(&self, available: bool) {
+        for rt in self.all_runtimes() {
+            let actions = rt.controller.borrow_mut().network_changed(available);
+            self.link_perform(&rt, rt.run.get(), actions);
+        }
+        self.refresh_banner();
+        self.refresh_rail();
+    }
+
     pub(super) fn refresh_banner(&self) {
         let imp = self.imp();
-        let text = imp.link.controller.borrow().banner();
+        let text = self
+            .active_runtime()
+            .and_then(|rt| rt.controller.borrow().banner());
         if let Some(banner) = imp.link.banner.borrow().as_ref() {
             if let Some(text) = text {
                 banner.set_title(text);

@@ -65,6 +65,23 @@ pub const GROUPS: &[Group] = &[
         ],
     },
     Group {
+        title: "Accounts",
+        shortcuts: &[
+            // Installed through `ACCOUNT_JUMPS`, one accelerator for each of the nine.
+            local("Jump to Account 1 to 9", "<Control>1"),
+            bound(
+                "Next Account",
+                "<Control><Shift>bracketright",
+                "win.next-account",
+            ),
+            bound(
+                "Previous Account",
+                "<Control><Shift>bracketleft",
+                "win.previous-account",
+            ),
+        ],
+    },
+    Group {
         title: "Composer",
         shortcuts: &[
             bound("Focus the Composer", "<Control>l", "win.focus-composer"),
@@ -78,12 +95,27 @@ pub const GROUPS: &[Group] = &[
     },
 ];
 
+/// Ctrl+1 to Ctrl+9 select the account at that place in the rail. The
+/// action's parameter is the zero-based index.
+pub const ACCOUNT_JUMPS: [(&str, &str); 9] = [
+    ("win.switch-account(0)", "<Control>1"),
+    ("win.switch-account(1)", "<Control>2"),
+    ("win.switch-account(2)", "<Control>3"),
+    ("win.switch-account(3)", "<Control>4"),
+    ("win.switch-account(4)", "<Control>5"),
+    ("win.switch-account(5)", "<Control>6"),
+    ("win.switch-account(6)", "<Control>7"),
+    ("win.switch-account(7)", "<Control>8"),
+    ("win.switch-account(8)", "<Control>9"),
+];
+
 /// Every entry that installs an accelerator.
 pub fn bindings() -> impl Iterator<Item = (&'static str, &'static str)> {
     GROUPS
         .iter()
         .flat_map(|group| group.shortcuts)
         .filter_map(|shortcut| Some((shortcut.action?, shortcut.accel)))
+        .chain(ACCOUNT_JUMPS)
 }
 
 #[cfg(test)]
@@ -143,6 +175,22 @@ mod tests {
                 "{} is bound twice",
                 shortcut.accel
             );
+        }
+    }
+
+    #[test]
+    fn every_installed_accelerator_is_unique() {
+        let mut seen = HashSet::new();
+        for (action, accel) in bindings() {
+            assert!(seen.insert(accel), "{accel} ({action}) is bound twice");
+        }
+    }
+
+    #[test]
+    fn the_account_jumps_cover_nine_places_in_order() {
+        for (at, (action, accel)) in ACCOUNT_JUMPS.iter().enumerate() {
+            assert_eq!(*action, format!("win.switch-account({at})"));
+            assert_eq!(*accel, format!("<Control>{}", at + 1));
         }
     }
 

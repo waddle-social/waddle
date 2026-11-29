@@ -465,6 +465,43 @@ struct UnreadOverviewTests {
         ])
     }
 
+    @Test func mergedThreadRepliesUseArchiveOrderForEqualTimestampsWithARoomCopy() {
+        let live = threadReply("live second", at: 2, roomID: "second")
+        let fetched = [
+            threadReply("archived first", at: 2, roomID: "first", source: .archive(mamID: "uid-z")),
+            threadReply("archived second", at: 2, roomID: "second", source: .archive(mamID: "uid-a")),
+        ]
+
+        #expect(ThreadHistory.merged(live: [live], fetched: fetched).map(\.body) == ["archived first", "live second"])
+    }
+
+    @Test func mergedThreadRepliesUseTheArchiveTimestampForAnUndatedRoomCopy() {
+        var live = threadReply("live first", at: 2, roomID: "first")
+        live.message.timestamp = nil
+        let fetched = [
+            threadReply("archived first", at: 2, roomID: "first", source: .archive(mamID: "uid-z")),
+            threadReply("archived second", at: 2, roomID: "second", source: .archive(mamID: "uid-a")),
+        ]
+
+        #expect(ThreadHistory.merged(live: [live], fetched: fetched).map(\.body) == ["live first", "archived second"])
+    }
+
+    @Test func mergedThreadRepliesKeepRoomOnlyRepliesAroundASharedArchiveRow() {
+        let live = [
+            threadReply("before shared", at: 2, roomID: "before"),
+            threadReply("live shared", at: 2, roomID: "shared"),
+            threadReply("after shared", at: 2, roomID: "after"),
+        ]
+        let fetched = [
+            threadReply("archived first", at: 2, roomID: "first", source: .archive(mamID: "uid-z")),
+            threadReply("archived shared", at: 2, roomID: "shared", source: .archive(mamID: "uid-a")),
+        ]
+
+        #expect(ThreadHistory.merged(live: live, fetched: fetched).map(\.body) == [
+            "archived first", "before shared", "live shared", "after shared",
+        ])
+    }
+
     @Test func mergedThreadRepliesIgnoreAStanzaIDFromAForeignAuthority() {
         let live = threadReply("room-assigned reply", at: 2, roomID: "room-id", author: "sam@example.test")
         var fetched = threadReply(

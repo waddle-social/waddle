@@ -1506,6 +1506,8 @@ pub struct WebSocketState {
     /// The room host through which the accounts of the other tenants this
     /// process hosts reach its rooms, as remote occupants.
     pub(crate) co_hosted_rooms: super::co_hosted_rooms::CoHostedRooms,
+    /// The tenants of the live routing table, by every domain they serve.
+    pub(crate) tenants: super::tenancy::TenantContexts,
     /// Explicit SASL2 negotiation switch for isolated protocol fixtures.
     /// Production builds cannot set this field, and test fixtures default it
     /// off unless they opt into the dedicated SASL2 helper.
@@ -1524,18 +1526,6 @@ impl WebSocketState {
             false
         }
     }
-
-    /// Whether `address` is at a domain this deployment serves: its
-    /// account domain or one of its services, such as an extension's bot.
-    /// Any other address is an entity at another server: it holds no
-    /// account, inbox or device here.
-    pub(crate) fn serves(&self, address: &jid::BareJid) -> bool {
-        let local = self.deps.auth_state.xmpp_domain.as_str();
-        match self.deps.service_domains.served_domains(local) {
-            Some(served) => served.serves(address.domain()),
-            None => address.domain().as_str() == local,
-        }
-    }
 }
 
 pub struct WebSocketDeps {
@@ -1543,8 +1533,12 @@ pub struct WebSocketDeps {
     pub app_state: Arc<AppState>,
     /// Authentication state for session validation.
     pub auth_state: Arc<AuthState>,
-    /// Authoritative XMPP component/service JIDs used by this deployment.
-    pub service_domains: XmppServiceDomains,
+    /// The default tenant's service domains, as configured
+    /// (`WADDLE_MUC_DOMAIN`, `WADDLE_SPACES_JID`). A runtime path uses the
+    /// services of the tenant it acts for
+    /// ([`super::tenancy::TenantContext`]); this is that context's source for
+    /// the default tenant only.
+    pub(crate) default_services: XmppServiceDomains,
     /// Egress for client stanzas addressed to unserved domains. Production
     /// wires [`FederationDisabled`] until server-to-server transport exists.
     ///
@@ -2058,6 +2052,9 @@ pub(crate) struct WsConnState {
     /// Tenant resolved from the HTTP `Host` header during WebSocket upgrade,
     /// pinned for the entire lifetime of this XMPP connection.
     pub(crate) tenant: Option<crate::server::tenant_routing::ResolvedTenant>,
+    /// The domains of [`Self::tenant`] (the default tenant's on a
+    /// single-tenant server), resolved once for the connection.
+    tenant_context: Option<super::tenancy::TenantContext>,
 }
 
 impl WsConnState {
@@ -2143,7 +2140,19 @@ impl WsConnState {
             keepalive_config: waddle_xmpp::protocol::KeepaliveConfig::default(),
             active_inference_sessions: Vec::new(),
             tenant: None,
+            tenant_context: None,
         }
+    }
+
+    /// The tenant this connection acts for: every stanza it handles uses
+    /// this tenant's domains and services.
+    pub(crate) fn tenant_context(
+        &mut self,
+        state: &WebSocketState,
+    ) -> super::tenancy::TenantContext {
+        self.tenant_context
+            .get_or_insert_with(|| state.connection_tenant(self.tenant.as_ref()))
+            .clone()
     }
 
     pub(crate) fn with_tenant(
@@ -2151,6 +2160,7 @@ impl WsConnState {
         tenant: crate::server::tenant_routing::ResolvedTenant,
     ) -> Self {
         self.tenant = Some(tenant);
+        self.tenant_context = None;
         self
     }
 

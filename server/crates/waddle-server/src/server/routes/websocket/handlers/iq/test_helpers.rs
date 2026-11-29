@@ -50,6 +50,9 @@ pub async fn handle_iq(
         state_machine: None,
         ordered_relay_origin: None,
         active_inference_sessions: None,
+        tenant: &state
+            .tenant_for_domain(domain)
+            .unwrap_or_else(|| state.default_tenant()),
     };
     handle_iq_with_conn_state(
         *iq,

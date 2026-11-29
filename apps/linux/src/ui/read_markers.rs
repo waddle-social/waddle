@@ -7,8 +7,8 @@ use adw::subclass::prelude::ObjectSubclassIsExt;
 use gtk::glib;
 use waddle_xmpp_client_ffi::WaddleMessage;
 
-use super::conversation::notification_id;
 use super::WaddleWindow;
+use crate::accounts::notification_id;
 use crate::read_sync::{self, Cursor, Signal};
 use crate::session::Conversation;
 
@@ -163,8 +163,8 @@ impl WaddleWindow {
             }
         }
         if remaining == 0 {
-            if let Some(app) = self.application() {
-                app.withdraw_notification(&notification_id(&conversation.key()));
+            if let (Some(app), Some(account)) = (self.application(), self.active_key()) {
+                app.withdraw_notification(&notification_id(&account, &conversation.key()));
             }
         }
         self.render_conversations();
