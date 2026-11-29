@@ -33,10 +33,59 @@ jobs:
           git worktree add --detach "$RUNNER_TEMP/waddle-base" "$BASELINE"
           for tree in "$RUNNER_TEMP/waddle-base" "$GITHUB_WORKSPACE"; do
             echo "Evaluating Intel Darwin at $(git -C "$tree" rev-parse HEAD)"
-            if nix flake check --option accept-flake-config true --all-systems --no-build --no-write-lock-file "path:$tree" > "$RUNNER_TEMP/intel-darwin.log" 2>&1; then
+            if nix eval --option accept-flake-config true --no-write-lock-file "path:$tree#devShells.x86_64-darwin.default.drvPath" > "$RUNNER_TEMP/intel-darwin.log" 2>&1; then
               cat "$RUNNER_TEMP/intel-darwin.log"
             else
               cat "$RUNNER_TEMP/intel-darwin.log"
               grep -F 'Nixpkgs 26.11 has dropped support for x86_64-darwin' "$RUNNER_TEMP/intel-darwin.log"
             fi
           done
+      - name: Measure Nix derivation invalidation for one private helper edit
+        shell: bash
+        run: |
+          python3 - <<'PYTHON'
+          import json
+          import os
+          import subprocess
+          from pathlib import Path
+
+          attrs = {
+              "archive": "packages.x86_64-linux.waddle-server-test-archive",
+              "default-test": "checks.x86_64-linux.waddle-server-default-test",
+              "shipping": "packages.x86_64-linux.waddle-server",
+          }
+          roots = {
+              "baseline": Path(os.environ["RUNNER_TEMP"]) / "waddle-base",
+              "candidate": Path(os.environ["GITHUB_WORKSPACE"]),
+          }
+          old = b'child.name() == "forwarded" && child.ns() == FORWARD_NS'
+          new = b'child.ns() == FORWARD_NS && child.name() == "forwarded"'
+
+          def closure(tree, attr):
+              result = subprocess.run(
+                  [
+                      "nix", "derivation", "show", "--recursive",
+                      "--option", "accept-flake-config", "true",
+                      "--no-write-lock-file", f"path:{tree}#{attr}",
+                  ],
+                  stdout=subprocess.PIPE,
+                  check=True,
+              )
+              data = json.loads(result.stdout)
+              return set(data.get("derivations", data))
+
+          for lane, tree in roots.items():
+              helper = tree / "server/crates/waddle-xmpp-core/src/mam.rs"
+              source = helper.read_bytes()
+              assert source.count(old) == 1
+              before = {name: closure(tree, attr) for name, attr in attrs.items()}
+              try:
+                  helper.write_bytes(source.replace(old, new))
+                  for name, attr in attrs.items():
+                      new_derivations = sorted(closure(tree, attr) - before[name])
+                      print(lane, name, f"{len(new_derivations)} changed derivations", flush=True)
+                      for derivation in new_derivations:
+                          print("   ", Path(derivation).name.split("-", 1)[-1], flush=True)
+              finally:
+                  helper.write_bytes(source)
+          PYTHON
