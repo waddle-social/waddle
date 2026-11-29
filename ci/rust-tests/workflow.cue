@@ -12,6 +12,9 @@ import (
 // existing CUE definitions while generating this focused workflow directly.
 let _testTask = server.tasks.nixTestShards
 
+// Client releases share the repository. Only server tags qualify PostgreSQL.
+let _serverReleaseOrDispatch = "github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/waddle-server-v')"
+
 let _setupSteps = [
 	{
 		name: "Checkout"
@@ -45,6 +48,7 @@ workflow: {
 	jobs: {
 		"nixTest-builder": {
 			name: "nixTest (compile and four isolated shards)"
+			if: "${{ \(_serverReleaseOrDispatch) }}"
 			// Namespace documents privileged runner containers for Nix mount
 			// and user namespaces. Each job still has its own ephemeral VM.
 			"runs-on": [
@@ -82,7 +86,7 @@ workflow: {
 			name:              "nixTest"
 			"runs-on":         "ubuntu-24.04"
 			"timeout-minutes": 5
-			if:                "${{ always() }}"
+			if:                "${{ always() && (\(_serverReleaseOrDispatch)) }}"
 			needs: ["nixTest-builder"]
 			steps: [{
 				name:  "Require compilation and all four isolated test shards"

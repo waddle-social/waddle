@@ -1,5 +1,4 @@
 import { describe, expect, test } from "bun:test";
-import { readFileSync } from "node:fs";
 import { applicable, candidateBase, generate, jobIds, readLanes, selectLanes, verifyGate, type Lane } from "./integration-ci";
 
 const lane = (paths?: string[]): Lane => ({ id: "example", file: "example.yml", workflow: {
@@ -117,6 +116,11 @@ describe("graph parity", () => {
     const workflow = Bun.YAML.parse(readFileSync(`.github/workflows/${releaseSuite}`, "utf8")) as any;
     expect(Object.keys(workflow.on).sort()).toEqual(["release", "workflow_dispatch"]);
     expect(workflow.on.release.types).toEqual(["published"]);
+    const checkout = workflow.jobs["nixTest-builder"].steps[0];
+    expect(checkout.with.ref).toBe("${{ github.sha }}");
+    for (const job of Object.values(workflow.jobs) as { if: string }[]) {
+      expect(job.if).toContain("github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/waddle-server-v')");
+    }
   });
 
   test("main covers ordinary namespace tests and keeps fixture, graph and ambiguous changes on the queue", () => {

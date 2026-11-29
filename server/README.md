@@ -59,7 +59,9 @@ cargo test --doc
 
 CI runs two workspace-wide test lanes, plus the Nix XMPP lanes
 (`xmppCompliance`; `xmppServerCompliance` on `main` only) and the same shard lane on manual dispatch
-(`waddle-server-rustTests`, not run on PRs). The namespace `test` task (`namespace.cue`, PR
+(`waddle-server-rustTests`, run on published GitHub releases tagged
+`waddle-server-v*` and by manual dispatch).
+The namespace `test` task (`namespace.cue`, PR
 and `main`) is the **no-Postgres, default-feature lane**: it runs
 `cargo nextest run --workspace --all-targets --profile ci` without a database,
 so every Postgres-backed test returns early there and no `clustering` test is
@@ -68,6 +70,11 @@ built. The Postgres + all-features shard lane (`nixTestLocal`,
 against a real Postgres, with `WADDLE_TEST_REQUIRE_POSTGRES=1` so a missing
 database fails instead of skipping, and must pass, including every test in
 `.config/required-cluster-tests.txt`, before an image is published.
+
+The standalone server XMPP checks use the SQLite test backend and enable
+`test-support`. The native PostgreSQL proofs for room children, space fanout,
+parent moves, and federation grant fencing are available by manual dispatch
+when qualifying a release candidate.
 
 ### Local Development
 
