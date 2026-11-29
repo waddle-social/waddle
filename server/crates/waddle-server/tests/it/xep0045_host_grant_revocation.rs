@@ -1220,7 +1220,11 @@ impl ReplicaProcess {
         let endpoint_file = directory.path().join("endpoint");
         let process =
             tokio::process::Command::new(std::env::current_exe().expect("test executable"))
-                .args(["--exact", "second_replica_process_entry", "--nocapture"])
+                .args([
+                    "--exact",
+                    "xep0045_host_grant_revocation::second_replica_process_entry",
+                    "--nocapture",
+                ])
                 .env(
                     REPLICA_DATABASE,
                     deployment.grants.ingress.db.database_url(),
