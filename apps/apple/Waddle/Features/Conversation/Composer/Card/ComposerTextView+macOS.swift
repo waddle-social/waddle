@@ -263,9 +263,9 @@ struct ComposerTextView: NSViewRepresentable {
             guard !view.hasMarkedText() else { return false }
             switch selector {
             case #selector(NSResponder.moveUp(_:)):
-                return unmodified && parent.keys.arrow(.up, text: view.string)
+                return unmodified && parent.keys.suggestion(.up)
             case #selector(NSResponder.moveDown(_:)):
-                return unmodified && parent.keys.arrow(.down, text: view.string)
+                return unmodified && parent.keys.suggestion(.down)
             case #selector(NSResponder.insertNewline(_:)):
                 if !modifiers.isDisjoint(with: [.shift, .option]) {
                     view.insertNewlineIgnoringFieldEditor(nil)

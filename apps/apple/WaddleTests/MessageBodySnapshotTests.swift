@@ -26,7 +26,7 @@ final class MessageBodySnapshotTests: XCTestCase {
         ))
         assertHuddleSnapshot(
             of: sample.host(MessageRichBody(
-                presentation: presentation, showsEditedMark: false, openRoom: { _ in /* drawn only */ }
+                presentation: presentation, showsEditedMark: false, isSelectable: false, openRoom: { _ in /* drawn only */ }
             ))
             .padding(Theme.Spacing.m),
             width: 360

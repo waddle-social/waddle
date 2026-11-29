@@ -40,20 +40,20 @@ struct MessageActionsTests {
     @Test func anotherPersonsMessageInTheFeed() throws {
         let item = try #require(timeline().item(withID: "root"))
         #expect(MessageActions.available(for: item, in: context())
-            == reactions + [.addReaction, .reply, .startThread, .pin])
+            == reactions + [.addReaction, .reply, .startThread, .pin, .selectText])
     }
 
     @Test func aMessageWithRepliesOpensItsThreadAndAPinnedOneUnpins() throws {
         let item = try #require(timeline().item(withID: "root"))
         #expect(MessageActions.available(for: item, in: context(replyCount: 1, isPinned: true))
-            == reactions + [.addReaction, .reply, .openThread, .unpin])
+            == reactions + [.addReaction, .reply, .openThread, .unpin, .selectText])
     }
 
     @Test func myOwnMessageAddsEditAndDelete() throws {
         let item = try #require(timeline().item(withID: "m1"))
         #expect(item.isMine)
         #expect(MessageActions.available(for: item, in: context())
-            == reactions + [.addReaction, .reply, .startThread, .pin, .edit, .delete])
+            == reactions + [.addReaction, .reply, .startThread, .pin, .selectText, .edit, .delete])
     }
 
     @Test func insideAThreadAReplyStartsOrOpensItsSubThread() throws {
@@ -76,6 +76,16 @@ struct MessageActionsTests {
         #expect(MessageActions.toolbar(for: item, in: context(pinning: .allowed), isBeingEdited: false, maxButtons: 20).contains(.pin))
     }
 
+    @Test func selectTextNeedsWords() throws {
+        let store = TimelineStore()
+        store.account = me
+        var image = roomMessage("https://media.giphy.com/media/abc/giphy.gif", from: "bob", stanzaID: "g1")
+        image.thread = nil
+        store.ingest(image)
+        let item = try #require(store.timeline(for: roomConversation).item(withID: "g1"))
+        #expect(!MessageActions.available(for: item, in: context()).contains(.selectText))
+    }
+
     @Test func aDeletedMessageHasNoActions() throws {
         var item = try #require(timeline().item(withID: "r1"))
         item.tombstone = .retracted
@@ -93,12 +103,12 @@ struct MessageActionsTests {
         // has not seen it.
         #expect(coordinator.pinAccess(for: echo) == .denied)
         #expect(MessageActions.available(for: echo, in: context(pinning: coordinator.pinAccess(for: echo)))
-            == reactions + [.addReaction, .reply, .startThread, .delete])
+            == reactions + [.addReaction, .reply, .startThread, .selectText, .delete])
     }
 
     // MARK: Toolbar
 
-    @Test func aWideToolbarShowsAllAvailableActions() throws {
+    @Test func theToolbarLeavesOutSelectText() throws {
         let item = try #require(timeline().item(withID: "m1"))
         #expect(MessageActions.toolbar(for: item, in: context(), isBeingEdited: false, maxButtons: 20)
             == reactions + [.addReaction, .reply, .startThread, .pin, .edit, .delete])
