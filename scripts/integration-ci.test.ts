@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+import { readFileSync } from "node:fs";
 import { applicable, candidateBase, generate, jobIds, readLanes, selectLanes, verifyGate, type Lane } from "./integration-ci";
 
 const lane = (paths?: string[]): Lane => ({ id: "example", file: "example.yml", workflow: {
@@ -84,7 +85,6 @@ describe("graph parity", () => {
       ["waddle-server-queuechecks", "server/crates/waddle-server/src/lib.rs"],
       ["waddle-server-namespacerustchecks", "server/crates/waddle-server/src/lib.rs"],
       ["waddle-server-xmppcompliance", "server/crates/waddle-xmpp/src/lib.rs"],
-      ["waddle-server-federationgrantfence", "server/experiments/grant-fence/src/lib.rs"],
     ];
     for (const [name, changed] of cases) {
       const matches = lanes.filter(lane => lane.file === name + ".yml");
@@ -102,6 +102,21 @@ describe("graph parity", () => {
     const serverPr = lanes.find(lane => lane.file === "waddle-server-pullrequest.yml")!;
     expect(Object.keys(serverPr.workflow.jobs)).toEqual(["pullRequestChecks"]);
     expect(lanes.some(lane => Object.hasOwn(lane.workflow.jobs, "publishContainerImage"))).toBe(false);
+  });
+
+  test("PostgreSQL qualification and native proofs stay out of the merge queue", () => {
+    const queueWorkflows = readLanes().map(lane => lane.file);
+    for (const suite of ["roomchildcontract", "spacefanoutcontract", "parentmovenative", "federationgrantfence"]) {
+      const file = `waddle-server-${suite}.yml`;
+      expect(queueWorkflows).not.toContain(file);
+      const workflow = Bun.YAML.parse(readFileSync(`.github/workflows/${file}`, "utf8")) as any;
+      expect(Object.keys(workflow.on)).toEqual(["workflow_dispatch"]);
+    }
+    const releaseSuite = "waddle-server-rusttests.yml";
+    expect(queueWorkflows).not.toContain(releaseSuite);
+    const workflow = Bun.YAML.parse(readFileSync(`.github/workflows/${releaseSuite}`, "utf8")) as any;
+    expect(Object.keys(workflow.on).sort()).toEqual(["release", "workflow_dispatch"]);
+    expect(workflow.on.release.types).toEqual(["published"]);
   });
 
   test("main covers ordinary namespace tests and keeps fixture, graph and ambiguous changes on the queue", () => {
@@ -155,11 +170,9 @@ describe("graph parity", () => {
   test("discovers PR and deferred verification lanes", () => {
     const lanes = readLanes();
     const workflow = Bun.YAML.parse(generate(lanes)) as any;
-    for (const name of ["apple", "android", "chat", "federationgrantfence", "namespacerustchecks", "xmppcompliance"]) {
+    for (const name of ["apple", "android", "chat", "namespacerustchecks", "xmppcompliance"]) {
       expect(lanes.some(lane => lane.file.includes(name))).toBe(true);
     }
-    // The shard workflow is dispatch-only (no pull_request trigger), so it is not a lane.
-    expect(lanes.some(lane => lane.file.includes("rusttests"))).toBe(false);
     expect(Object.keys(workflow.jobs).sort()).toEqual(["plan", "integration", ...lanes.flatMap(jobIds)].sort());
     for (const lane of lanes) {
       for (const [id, source] of Object.entries(lane.workflow.jobs) as [string, any][]) {

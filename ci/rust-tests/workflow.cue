@@ -16,7 +16,10 @@ let _setupSteps = [
 	{
 		name: "Checkout"
 		uses: "actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5"
-		with: "fetch-depth": 0
+		with: {
+			"fetch-depth": 0
+			ref: "${{ github.sha }}"
+		}
 	},
 	for contributor in [wc.#Nix, wc.#FlakeHubCache, wc.#Hestia]
 	for task in contributor.tasks {

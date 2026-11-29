@@ -37,7 +37,6 @@ const queueScopes: Record<string, string[]> = {
   "waddle-server-authzidcodec": ["waddle-server-authzidcodec"],
   "waddle-server-rootsync": ["waddle-server-rootsync"],
   "waddle-apple-default": ["waddle-apple-default"],
-  "waddle-server-federationgrantfence": ["waddle-server-federationgrantfence"],
   ...Object.fromEntries(["chat", "operator"].map(project => [
     `waddle-${project}-queuechecks`, [`waddle-${project}-queuechecks`, `waddle-${project}-default`],
   ])),

@@ -1196,12 +1196,10 @@
             inherit craneLib lib;
             pname = "waddle-server-xmpp-server-tests";
             cargoArtifacts = serverTestArtifacts;
-            # The lane's environment, including PostgreSQL on PATH; its
-            # database starts in preCheck, which the layers never run.
-            args = builtins.removeAttrs serverPostgresTestArgs [ "preCheck" ] // {
+            args = serverTestArgs // {
               CARGO_PROFILE = "ci-test";
               CARGO_BUILD_JOBS = "1";
-              nativeBuildInputs = serverPostgresTestArgs.nativeBuildInputs ++ [ pkgs.cargo-nextest ];
+              nativeBuildInputs = serverTestArgs.nativeBuildInputs ++ [ pkgs.cargo-nextest ];
             };
             buildPhaseCargoCommand = ''
               ${testLinkerSetup}
@@ -1417,7 +1415,7 @@
             }
           );
           waddle-server-xmpp-server-tests = craneLib.cargoNextest (
-            serverPostgresTestArgs
+            serverTestArgs
             // {
               pname = "waddle-server-xmpp-server-tests";
               doInstallCargoArtifacts = false;

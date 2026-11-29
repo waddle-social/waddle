@@ -261,17 +261,10 @@ schema.#Project & {
 				_t.nixBuildExtensionModules, _t.nixBuildCi, _t.nixBuildImageStream,
 			]
 		}
-		// Native PostgreSQL characterization is independent of image publishing.
-		// It gates nothing, so it runs after merge and on request, on a
-		// GitHub runner: Namespace capacity is left to the lanes that gate
-		// pull requests and publishing.
+		// Dispatch the native PostgreSQL characterization when qualifying a release.
 		roomChildContract: {
 			mode: "expanded"
-			when: {
-				branch: ["main"]
-				defaultBranch: true
-				manual:        true
-			}
+			when: manual: true
 			provider: github: runner: "ubuntu-24.04"
 			provider: github: permissions: {
 				"id-token":      "write"
@@ -286,11 +279,7 @@ schema.#Project & {
 		// publishing pipeline or its deployment-revision authority.
 		federationGrantFence: {
 			mode: "expanded"
-			when: {
-				branch: ["main"]
-				defaultBranch: true
-				manual:        true
-			}
+			when: manual: true
 			provider: github: runner: "ubuntu-24.04"
 			provider: github: permissions: {
 				"id-token":      "write"
@@ -301,16 +290,10 @@ schema.#Project & {
 			}
 			tasks: [_t.federationGrantFenceProof]
 		}
-		// Runs after merge and on request. Its build closure repeats the
-		// pull-request image, clippy and fmt builds, and the proof gates
-		// nothing, so pull requests do not run it.
+		// The native proof and its build closure run on request.
 		parentMoveNative: {
 			mode: "expanded"
-			when: {
-				branch: ["main"]
-				defaultBranch: true
-				manual:        true
-			}
+			when: manual: true
 			provider: github: runner: "ubuntu-24.04"
 			provider: github: permissions: {
 				"id-token":      "write"
@@ -325,11 +308,7 @@ schema.#Project & {
 		// Scheduled like roomChildContract, for the same reason.
 		spaceFanoutContract: {
 			mode: "expanded"
-			when: {
-				branch: ["main"]
-				defaultBranch: true
-				manual:        true
-			}
+			when: manual: true
 			provider: github: runner: "ubuntu-24.04"
 			provider: github: permissions: {
 				"id-token": "write"
@@ -394,12 +373,8 @@ schema.#Project & {
 			]
 		}
 		xmppServerCompliance: {
-			// The Postgres, all-features shards (nixTestLocal in the default
-			// pipeline) run these server tests after merge and gate image
-			// publishing, so this lane runs after merge and on request. The measured source compile is
-			// 4m13 on Namespace versus 12m47 on GitHub's standard runner;
-			// nothing waits for this lane, so it takes the slower runner
-			// and leaves Namespace capacity to the publishing pipeline.
+			// Keep default-feature server XMPP coverage with SQLite after merge.
+			// The PostgreSQL release shards exercise the all-features variant.
 			mode: "expanded"
 			when: {
 				branch: ["main"]
