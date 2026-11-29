@@ -167,7 +167,10 @@ struct ConversationComposer: View {
             submit: submit,
             changeText: fieldDidChange,
             keys: ComposerKeyInput(
-                suggestion: handleSuggestionKey, edit: apply, format: applyFormat, submit: submit, cancel: cancelContext
+                suggestion: handleSuggestionKey, edit: apply, format: applyFormat, submit: submit, cancel: cancelContext,
+                navigateTimeline: { direction in
+                    MessageTimelineKeyboard.isAvailable && !model.isEditing && actions.keyboard.move(direction)
+                }
             ),
             requestLink: { linkPrompt = ComposerLinkPrompt(isPresented: true) },
             insertEmoji: insertEmoji,

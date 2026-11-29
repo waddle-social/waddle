@@ -8,6 +8,7 @@ import WaddleKit
 /// sits there.
 struct ConversationTimelineList: View {
     @Environment(AppState.self) private var app
+    @Environment(MessageActionModel.self) private var actions
 
     let conversation: ConversationID
     let header: ConversationHeaderText
@@ -23,6 +24,7 @@ struct ConversationTimelineList: View {
             newestFirst: newestFirst
         )
         .id(newestFirst)
+        .onDisappear { actions.keyboard.update(rows: [], newestFirst: newestFirst) }
     }
 }
 
@@ -77,6 +79,7 @@ private struct TimelineScroller: View {
             }
             .defaultScrollAnchor(newestFirst ? UnitPoint.top : UnitPoint.bottom)
             .scrollDismissesKeyboard(.interactively)
+            .modifier(MessageTimelineKeyboard(entries: entries, newestFirst: newestFirst) { proxy.scrollTo($0) })
             .modifier(TopRowTracking(isActive: newestFirst, topRowID: $topRowID))
             .overlay(alignment: newestFirst ? .top : .bottom) {
                 if !isAtLiveEdge {
@@ -147,7 +150,7 @@ private struct TimelineScroller: View {
     private func followNewest(oldNewest: String?, newNewest: String?, items: [TimelineItem], proxy: ScrollViewProxy) {
         guard let newNewest, newNewest != oldNewest else { return }
         let sentByMe = items.last?.isMine == true
-        if isAtLiveEdge || sentByMe {
+        if actions.keyboard.id == nil, isAtLiveEdge || sentByMe {
             scrollToLiveEdge(proxy, animated: oldNewest != nil)
             return
         }

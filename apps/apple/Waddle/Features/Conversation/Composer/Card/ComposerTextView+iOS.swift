@@ -243,6 +243,8 @@ struct ComposerTextView: UIViewRepresentable {
                 let selection = ComposerUTF16Selection.scalarRange(of: view.selectedRange, in: view.text)
                 return parent.keys.returnKey(view.text, selection, view.markedTextRange != nil, .hardware)
             }
+            if key == .up { return parent.keys.arrow(.up, text: view.text) }
+            if key == .down { return parent.keys.arrow(.down, text: view.text) }
             return parent.keys.suggestion(key) || (key == .escape && parent.keys.cancel())
         }
     }

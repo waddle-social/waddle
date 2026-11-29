@@ -4,16 +4,12 @@ import WaddleKit
 /// The message text: paragraphs with XEP-0394 styling, XEP-0372 mention
 /// highlights and detected links; quotes with a leading bar; code blocks
 /// in monospace. A XEP-0245 `/me` body renders as an action line,
-/// "* Author action". Selectable when `isSelectable`: always on iOS, on a
-/// Mac only after "Select text", since there selectable text takes the
-/// secondary click for its own Cut/Copy/Paste menu and a right-click on
-/// the words would never reach the row's menu.
+/// "* Author action".
 struct MessageRichBody: View {
     @Environment(\.openURL) private var openURL
     let presentation: MessageBodyPresentation
     /// Compact rows show "(edited)" inline since they have no header.
     let showsEditedMark: Bool
-    let isSelectable: Bool
     let openRoom: (BareJID) -> Void
     /// Dynamic Type's factor, for the faces runs pick for themselves.
     @ScaledMetric(relativeTo: .body) private var scale: CGFloat = 1
@@ -25,7 +21,7 @@ struct MessageRichBody: View {
                 blockView(block, isLast: index == blocks.count - 1)
             }
         }
-        .modifier(MessageTextSelection(isEnabled: isSelectable))
+        .textSelection(.enabled)
         .environment(\.openURL, OpenURLAction { url in
             switch presentation.roomLinks.destination(for: url) {
             case let .room(room): openRoom(room)
@@ -138,17 +134,5 @@ enum RichTextAttributes {
             piece.inlinePresentationIntent = intent
         }
         return piece
-    }
-}
-
-private struct MessageTextSelection: ViewModifier {
-    let isEnabled: Bool
-
-    func body(content: Content) -> some View {
-        if isEnabled {
-            content.textSelection(.enabled)
-        } else {
-            content.textSelection(.disabled)
-        }
     }
 }
