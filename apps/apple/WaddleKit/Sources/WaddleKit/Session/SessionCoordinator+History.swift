@@ -87,6 +87,7 @@ extension SessionCoordinator {
     /// and loads its newest replies.
     public func openThread(_ thread: ThreadKey) async {
         visibleThread = thread
+        threadHistory.open(thread)
         unread.setActiveThread(isAppActive ? thread : nil)
         await ensureJoined(thread.room)
         await markThreadReadIfVisible(thread)
@@ -99,6 +100,7 @@ extension SessionCoordinator {
             visibleThread = nil
         }
         unread.clearActiveThread(ifMatches: thread)
+        threadHistory.close(thread)
     }
 
     /// Fetches the newest page and merges it. A failed fetch leaves the

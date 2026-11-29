@@ -71,6 +71,84 @@ struct ThreadPagingTests {
         #expect(session.threadHistory.history(for: thread)?.replies.map(\.body) == ["Reply 1"])
     }
 
+    @Test func reconnectRefreshWaitsForOlderPagingAndCoalescesRequests() async {
+        let (session, port) = online()
+        port.threadPages[thread.threadID] = page([reply(5)], first: "archive-5")
+        await session.openThread(thread)
+        session.handle(.disconnected)
+        session.reconnectTask?.cancel()
+        session.status.connection = .online
+
+        let (release, gate) = makeGate()
+        port.threadHistoryResponse = { _, cursor in
+            if cursor == nil { return page([reply(5), reply(6)], first: "archive-5") }
+            await gate()
+            return page([root(), reply(4)], complete: true)
+        }
+        let older = Task { await session.loadOlderThreadHistory(thread) }
+        await eventually { port.threadRequests.count == 2 }
+        await session.reloadActiveConversation()
+        await session.reloadActiveConversation()
+        #expect(port.threadRequests.map(\.cursor) == [nil, "archive-5"])
+
+        release()
+        await older.value
+
+        #expect(port.threadRequests.map(\.cursor) == [nil, "archive-5", nil])
+        #expect(session.threadHistory.history(for: thread)?.replies.map(\.body) == ["Reply 4", "Reply 5", "Reply 6"])
+    }
+
+    @Test func reopeningAnEvictedThreadFetchesTheNewestPageAndCanPageOlder() async {
+        let (session, port) = online()
+        port.threadHistoryResponse = { _, cursor in
+            cursor == nil ? page([reply(5)], first: "archive-5") : page([root(), reply(4)], complete: true)
+        }
+        await session.openThread(thread)
+        await session.loadOlderThreadHistory(thread)
+        #expect(session.threadHistory.history(for: thread)?.replies.map(\.body) == ["Reply 4", "Reply 5"])
+        session.closeThread(thread)
+        #expect(session.threadRoot(of: "reply-4", in: roomConversation)?.body == "Reply 4")
+
+        let other = ThreadKey(room: room, threadID: "other")
+        port.threadHistoryResponse = { _, _ in page([], complete: true) }
+        await session.openThread(other)
+        session.closeThread(other)
+        #expect(session.threadHistory.history(for: thread) == nil)
+        #expect(session.threadHistory.state(for: thread) == .idle)
+
+        port.threadHistoryResponse = { _, cursor in
+            cursor == nil ? page([reply(6)], first: "archive-6") : page([root(), reply(5)], complete: true)
+        }
+        await session.openThread(thread)
+        #expect(session.threadHistory.history(for: thread)?.replies.map(\.body) == ["Reply 6"])
+        #expect(session.threadHistory.state(for: thread) == .ready(hasOlder: true))
+        await session.loadOlderThreadHistory(thread)
+        #expect(port.threadRequests.map(\.cursor) == [nil, "archive-5", nil, nil, "archive-6"])
+        #expect(session.threadHistory.history(for: thread)?.replies.map(\.body) == ["Reply 5", "Reply 6"])
+    }
+
+    @Test func anEvictedLoadCannotRepopulateTheClosedThreadCache() async {
+        let (session, port) = online()
+        let (release, gate) = makeGate()
+        port.threadHistoryResponse = { requested, _ in
+            if requested != thread { return page([], complete: true) }
+            await gate()
+            return page([reply(5)], first: "archive-5")
+        }
+
+        let opening = Task { await session.openThread(thread) }
+        await eventually { port.threadRequests.count == 1 }
+        session.closeThread(thread)
+        let other = ThreadKey(room: room, threadID: "other")
+        await session.openThread(other)
+        session.closeThread(other)
+        release()
+        await opening.value
+
+        #expect(session.threadHistory.history(for: thread) == nil)
+        #expect(session.threadHistory.state(for: thread) == .idle)
+    }
+
     @Test func aFailedFetchRetriesTheSameCursorAndRejectsAStalledPage() async {
         let (session, port) = online()
         port.failingThreads.insert(thread.threadID)
@@ -99,12 +177,15 @@ struct ThreadPagingTests {
 
     @Test func anExpiredCursorRestartsFromLatestAndCanPageAgain() async {
         let (session, port) = online()
-        port.threadPages[thread.threadID] = page([reply(5)], first: "archive-5")
-        await session.loadThreadHistory(thread)
+        port.threadHistoryResponse = { _, cursor in
+            cursor == nil ? page([reply(5)], first: "archive-5") : page([reply(4)], first: "archive-4")
+        }
+        await session.openThread(thread)
+        await session.loadOlderThreadHistory(thread)
 
         port.threadHistoryResponse = { _, cursor in
             switch cursor {
-            case "archive-5": throw ArchiveCursorError.expired
+            case "archive-4": throw ArchiveCursorError.expired
             case nil: throw PortError.timeout
             default:
                 Issue.record("Unexpected cursor: \(cursor ?? "")")
@@ -113,15 +194,66 @@ struct ThreadPagingTests {
         }
         await session.loadOlderThreadHistory(thread)
         #expect(session.threadHistory.state(for: thread) == .failedLatest)
-        #expect(session.threadHistory.history(for: thread)?.replies.map(\.body) == ["Reply 5"])
+        #expect(session.threadHistory.history(for: thread)?.replies.map(\.body) == ["Reply 4", "Reply 5"])
+        var retraction = roomMessage(nil, from: "bob", stanzaID: "retraction")
+        retraction.retractsID = "reply-5"
+        session.route(retraction)
+        #expect(session.threadHistory.history(for: thread)?.replies.last?.tombstone == .retracted)
 
         port.threadHistoryResponse = { _, cursor in
-            cursor == nil ? page([reply(6)], first: "archive-6") : page([root(), reply(4)], complete: true)
+            cursor == nil ? page([reply(5), reply(6)], first: "archive-5") : page([root(), reply(3)], complete: true)
         }
         await session.loadThreadHistory(thread)
+        #expect(session.threadHistory.history(for: thread)?.replies.map(\.id) == ["reply-5", "reply-6"])
+        #expect(session.threadHistory.history(for: thread)?.replies.first?.tombstone == .retracted)
         await session.loadOlderThreadHistory(thread)
-        #expect(port.threadRequests.map(\.cursor) == [nil, "archive-5", nil, nil, "archive-6"])
-        #expect(session.threadHistory.history(for: thread)?.replies.map(\.body) == ["Reply 4", "Reply 6"])
+        #expect(port.threadRequests.map(\.cursor) == [nil, "archive-5", "archive-4", nil, nil, "archive-5"])
+        #expect(session.threadHistory.history(for: thread)?.replies.map(\.id) == ["reply-3", "reply-5", "reply-6"])
+    }
+
+    @Test func recoveryDoesNotAdvertiseTheRejectedCursor() async {
+        let (session, port) = online()
+        port.threadPages[thread.threadID] = page([reply(5)], first: "archive-5")
+        await session.openThread(thread)
+        port.threadHistoryResponse = { _, cursor in
+            if cursor != nil { throw ArchiveCursorError.expired }
+            return page([reply(5)], first: "archive-5")
+        }
+
+        await session.loadOlderThreadHistory(thread)
+        #expect(session.threadHistory.state(for: thread) == .failedLatest)
+        await session.loadOlderThreadHistory(thread)
+        #expect(port.threadRequests.map(\.cursor) == [nil, "archive-5", nil])
+        await session.loadThreadHistory(thread)
+        #expect(session.threadHistory.state(for: thread) == .failedLatest)
+
+        port.threadHistoryResponse = { _, cursor in
+            cursor == nil ? page([reply(6)], first: "archive-6") : page([root(), reply(5)], complete: true)
+        }
+        await session.loadThreadHistory(thread)
+        #expect(session.threadHistory.state(for: thread) == .ready(hasOlder: true))
+        await session.loadOlderThreadHistory(thread)
+        #expect(port.threadRequests.map(\.cursor) == [nil, "archive-5", nil, nil, nil, "archive-6"])
+    }
+
+    @Test func closingTheThreadBeforeCursorFailureSkipsRecovery() async {
+        let (session, port) = online()
+        port.threadPages[thread.threadID] = page([reply(5)], first: "archive-5")
+        await session.openThread(thread)
+        let (release, gate) = makeGate()
+        port.threadHistoryResponse = { _, cursor in
+            if cursor == nil { return page([reply(6)], first: "archive-6") }
+            await gate()
+            throw ArchiveCursorError.expired
+        }
+
+        let older = Task { await session.loadOlderThreadHistory(thread) }
+        await eventually { port.threadRequests.count == 2 }
+        session.closeThread(thread)
+        release()
+        await older.value
+
+        #expect(port.threadRequests.map(\.cursor) == [nil, "archive-5"])
     }
 
     @Test func aLatePageFromThePreviousStreamCannotReplaceReconnectedHistory() async {
@@ -137,6 +269,7 @@ struct ThreadPagingTests {
 
         let older = Task { await session.loadOlderThreadHistory(thread) }
         await eventually { port.threadRequests.count == 2 }
+        await session.reloadActiveConversation()
         session.handle(.disconnected)
         session.reconnectTask?.cancel()
         session.status.connection = .online

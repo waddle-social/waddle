@@ -133,7 +133,7 @@ struct CallAnchorRow: View {
     var body: some View {
         // At the head of its own thread the card has nowhere further to lead.
         let thread = actions.isThread ? nil : item.message.thread
-        if let card = session.callAnchorCard(for: item) {
+        if let card = session.callAnchorCard(for: item, inThread: actions.isThread) {
             CallAnchorCardView(
                 card: card,
                 time: item.sentAt.formatted(date: .omitted, time: .shortened),
@@ -143,7 +143,7 @@ struct CallAnchorRow: View {
                     navigation.openThread(thread, in: item.conversation, usesInspector: placement.usesInspector)
                 }
             ) {
-                Task { await session.joinCall(at: item) }
+                Task { await session.joinCall(at: item, inThread: actions.isThread) }
             }
             // In the column the messages' words are in, past the avatars (`MessageRowContent`).
             .padding(.leading, avatarColumn)

@@ -80,7 +80,7 @@ final class ThreadScreenSnapshotTests: XCTestCase {
     func testLiveCallHeaderWithFetchedRoot() async throws {
         let sample = SampleSession()
         sample.seedCallThread()
-        try await assertScreenSnapshot(of: sample.host(Self.thread("call-chat")), size: Self.size, clearsKeyboardFocus: Self.clearsKeyboardFocus)
+        try await assertFetchedCallThreadSnapshot(sample)
         XCTAssertEqual(sampleCallStatus(sample)?.action, .join)
     }
 
@@ -93,8 +93,10 @@ final class ThreadScreenSnapshotTests: XCTestCase {
         XCTAssertTrue(started)
         defer { sample.coordinator.calls.clear() }
 
-        try await assertScreenSnapshot(of: sample.host(Self.thread("call-chat")), size: Self.size, clearsKeyboardFocus: Self.clearsKeyboardFocus)
-        XCTAssertEqual(sampleCallStatus(sample)?.action, .busy)
+        try await assertFetchedCallThreadSnapshot(sample)
+        let card = try XCTUnwrap(sampleCallStatus(sample))
+        XCTAssertEqual(card.action, .busy)
+        XCTAssertTrue(card.spoken.contains("In another call"))
     }
 
     func testEndedCallHeaderWithDuration() async throws {
@@ -112,6 +114,23 @@ final class ThreadScreenSnapshotTests: XCTestCase {
         sample.coordinator.timelines.ingest(fastening)
         try await assertScreenSnapshot(of: sample.host(Self.thread("call-chat")), size: Self.size, clearsKeyboardFocus: Self.clearsKeyboardFocus)
         XCTAssertEqual(sampleCallStatus(sample)?.title, "Call ended · 5m")
+    }
+
+    private func assertFetchedCallThreadSnapshot(
+        _ sample: SampleSession, testName: String = #function, line: UInt = #line
+    ) async throws {
+        let thread = ThreadKey(room: SampleSession.releaseTrain, threadID: "call-chat")
+        XCTAssertNil(sample.coordinator.threadRoot(of: thread.threadID, in: .room(thread.room)), line: line)
+        // Both themes start with the same archive-backed root and reply.
+        await sample.coordinator.loadThreadHistory(thread)
+        _ = try XCTUnwrap(sample.coordinator.threadHistory.history(for: thread)?.root, line: line)
+
+        try await assertScreenSnapshot(
+            // The single reply fits without scrolling. Keep the width
+            // independent of the host's preferred macOS scroller style.
+            of: sample.host(Self.thread(thread.threadID).scrollIndicators(.hidden, axes: .vertical)),
+            size: Self.size, clearsKeyboardFocus: Self.clearsKeyboardFocus, testName: testName, line: line
+        )
     }
 
     private func sampleCallStatus(_ sample: SampleSession) -> CallAnchorCard? {
@@ -188,7 +207,7 @@ extension SampleSession {
             identity: MessageIdentity(originID: "call-origin", stanzaIDs: [StanzaID(id: "call-stanza", by: room)]),
             timestamp: date(-900), body: "Priya started a call", thread: "call-chat"
         )
-        announcement.callThread = CallThreadAnchor(kind: .room, hasVideo: true, started: date(-900))
+        announcement.callThread = CallThreadAnchor(kind: .room, hasVideo: true, initiator: Self.priya, started: date(-900))
         let reply = WireMessage(
             source: .archive(mamID: "call-reply"), type: .groupchat, from: room.with(resource: "Jo"),
             to: Self.ana.jid.with(resource: "phone"),
@@ -200,9 +219,16 @@ extension SampleSession {
             from: room.with(resource: Self.ana.nick)!, kind: .available,
             occupant: .init(affiliation: nil, role: nil, realJID: Self.ana.fullJID, statusCodes: [110])
         ))
-        coordinator.calls.groupPresence.apply(WirePresence(
+        coordinator.updateRoomCallPresence(WirePresence(
             from: room.with(resource: "Priya")!, kind: .available,
+            occupant: .init(affiliation: nil, role: nil, realJID: Self.priya.with(resource: "phone"), statusCodes: []),
             groupCall: .init(isPreparing: false, media: .init(audio: true, video: true))
         ))
+        var live = announcement
+        live.source = .live
+        live.timestamp = nil
+        coordinator.route(live)
+        // The client saw the call start, but the thread must load its root.
+        coordinator.timelines.clear()
     }
 }

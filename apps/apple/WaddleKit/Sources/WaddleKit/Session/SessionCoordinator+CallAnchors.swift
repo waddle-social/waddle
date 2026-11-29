@@ -1,24 +1,61 @@
 extension SessionCoordinator {
     /// The room feed may have the call end fastening even when thread MAM did not return it.
-    public func callAnchorCard(for item: TimelineItem) -> CallAnchorCard? {
+    public func callAnchorCard(for item: TimelineItem, inThread: Bool = true) -> CallAnchorCard? {
         guard item.callAnchor != nil else { return nil }
         let feed = timelines.timeline(for: item.conversation).items
-        let announcement = feed.first { $0.id == item.id && $0.callAnchor != nil } ?? item
+        let announcement = latestCallAnnouncement(for: item, in: feed, includingFetched: inThread)
         guard let anchor = announcement.callAnchor, announcement.tombstone == nil else { return nil }
 
         let room = item.conversation.jid
-        let knownAnchors = threadHistory.callAnchors(in: room) + feed
-        let newest = CallAnchorCard.newestAnnouncementID(in: knownAnchors) ?? item.id
+        let isCurrent = inThread
+            ? calls.groupPresence.matchesCurrentAnnouncement(announcement)
+            : (CallAnchorCard.newestAnnouncementID(in: threadHistory.callAnchors(in: room) + feed) ?? item.id) == item.id
+        let live = liveCallAnchor(in: room, anchor: anchor)
+        if inThread, live != nil, !isCurrent, announcement.callEnded == nil,
+           !calls.groupPresence.predatesCurrentAnnouncement(announcement) {
+            return CallAnchorCard.unverified(anchor: anchor, said: announcement.body)
+        }
         return CallAnchorCard.make(
             anchor: anchor, said: announcement.body, ended: announcement.callEnded,
-            live: liveCallAnchor(in: room, anchor: anchor), isNewest: item.id == newest
+            live: live, isNewest: isCurrent
         )
     }
 
     /// Recheck the card after the tap so an old card cannot join a later call.
-    public func joinCall(at announcement: TimelineItem) async {
-        guard callAnchorCard(for: announcement)?.action == .join else { return }
-        await joinGroupCall(in: announcement.conversation.jid, video: false)
+    public func joinCall(at announcement: TimelineItem, inThread: Bool = true) async {
+        guard callAnchorCard(for: announcement, inThread: inThread)?.action == .join else { return }
+        let room = announcement.conversation.jid
+        if inThread {
+            _ = await joinLiveRoomCall(in: room) {
+                let feed = self.timelines.timeline(for: announcement.conversation).items
+                let current = self.latestCallAnnouncement(for: announcement, in: feed, includingFetched: true)
+                return current.callEnded == nil && current.tombstone == nil
+                    && self.calls.groupPresence.matchesCurrentAnnouncement(current)
+            }
+        } else {
+            await joinGroupCall(in: room, video: false)
+        }
+    }
+
+    private func latestCallAnnouncement(
+        for item: TimelineItem, in feed: [TimelineItem], includingFetched: Bool
+    ) -> TimelineItem {
+        func isSameAnnouncement(_ candidate: TimelineItem) -> Bool {
+            if let stanzaID = item.roomStanzaID, candidate.roomStanzaID == stanzaID { return true }
+            guard candidate.callAnchor != nil else { return false }
+            return candidate.id == item.id
+                || item.identity.originID.map { $0 == candidate.identity.originID } == true
+        }
+
+        let roomCopy = feed.first(where: isSameAnnouncement)
+        guard includingFetched else { return roomCopy ?? item }
+        let fetched = item.message.thread.flatMap {
+            threadHistory.fetchedRoot(of: ThreadKey(room: item.conversation.jid, threadID: $0))
+        }
+        let versions = [roomCopy, fetched.flatMap { isSameAnnouncement($0) ? $0 : nil }, item].compactMap { $0 }
+        return versions.first { $0.tombstone != nil }
+            ?? versions.first { $0.callEnded != nil }
+            ?? roomCopy ?? item
     }
 
     private func liveCallAnchor(in room: BareJID, anchor: CallThreadAnchor) -> CallAnchorCard.Live? {

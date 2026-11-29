@@ -25,7 +25,8 @@ public enum TimelineIngestResult: Equatable, Sendable {
 ///   timestamp; a live mutation ranks at the newest wire timestamp seen in
 ///   the conversation, with insertion order breaking ties. Mutations that
 ///   arrive before their target (backwards MAM paging loads a reaction
-///   before its message) are parked, bounded, and applied on insert.
+///   before its message) are parked and applied on insert. The thread
+///   archive retains all of its pending mutations until the window changes.
 /// - Only live inserts trim to `maxItemsPerConversation`, from the oldest
 ///   end; explicitly requested history is never evicted as it merges. A
 ///   trim that drops archived rows reports the oldest archived row left, so
@@ -42,12 +43,14 @@ public final class TimelineStore {
     var onArchiveTrimmed: (@MainActor (ConversationID, String?) -> Void)?
 
     private let maxItemsPerConversation: Int
-    private let maxPendingMutations: Int
+    private let maxPendingMutations: Int?
+    private let usesArchivePresentationIDs: Bool
     private var timelines: [ConversationID: ConversationTimeline] = [:]
     private var entries: [ConversationID: [Entry]] = [:]
     private var parked: [ConversationID: [RankedMutation]] = [:]
     private var newestWireDate: [ConversationID: Date] = [:]
     private var insertionCounter: Int64 = 0
+    private var firstArchiveOrder: Int64 = 0
     /// Conversations a batch changed, published when it ends; nil outside
     /// a batch.
     private var conversationsChangedInBatch: Set<ConversationID>?
@@ -58,6 +61,14 @@ public final class TimelineStore {
     public init(maxItemsPerConversation: Int = 500, maxPendingMutations: Int = 200) {
         self.maxItemsPerConversation = maxItemsPerConversation
         self.maxPendingMutations = maxPendingMutations
+        usesArchivePresentationIDs = false
+    }
+
+    init(threadArchiveFor account: AccountIdentity) {
+        self.account = account
+        maxItemsPerConversation = .max
+        maxPendingMutations = nil
+        usesArchivePresentationIDs = true
     }
 
     /// The observable timeline for `conversation`, created on first use.
@@ -96,6 +107,16 @@ public final class TimelineStore {
         return results
     }
 
+    /// Gives a backwards page ranks preceding the retained window, while
+    /// preserving the server's order within the page.
+    func prependArchive(contentsOf messages: [WireMessage]) {
+        let previousOrder = insertionCounter
+        firstArchiveOrder -= Int64(messages.count)
+        insertionCounter = firstArchiveOrder
+        ingest(contentsOf: messages)
+        insertionCounter = previousOrder
+    }
+
     /// Ingests a stanza whose route is already known.
     @discardableResult
     public func ingest(_ message: WireMessage, route: MessageRoute, receivedAt: Date = Date()) -> TimelineIngestResult {
@@ -119,6 +140,7 @@ public final class TimelineStore {
         }
         let item = TimelineItem(
             id: id,
+            presentationID: presentationID(of: message, in: conversation),
             conversation: conversation,
             isMine: route.isMine,
             message: message,
@@ -127,6 +149,14 @@ public final class TimelineStore {
         )
         let tombstone: Tombstone? = message.isRetracted ? .retracted : nil
         return insert(item, tombstone: tombstone, isLocalEcho: false)
+    }
+
+    private func presentationID(of message: WireMessage, in conversation: ConversationID) -> String {
+        if usesArchivePresentationIDs, case let .archive(uid) = message.source, !uid.isEmpty {
+            // A refreshed thread archive can rebuild the reducer while the row stays visible.
+            return "\(conversation.jid)\u{0}\(uid)"
+        }
+        return UUID().uuidString
     }
 
     /// Inserts the optimistic row for an own send. The id must be the
@@ -196,6 +226,7 @@ public final class TimelineStore {
         parked.removeAll()
         newestWireDate.removeAll()
         insertionCounter = 0
+        firstArchiveOrder = 0
         for timeline in timelines.values {
             timeline.publish([])
         }
@@ -365,40 +396,42 @@ public final class TimelineStore {
 
     // MARK: - Mutations
 
-    private func apply(_ mutation: MessageMutation, in conversation: ConversationID, timestamp: Date?) {
+    /// Uses the usual target and author checks without parking a live
+    /// mutation in an archive that never loaded its target.
+    func applyMutationToLoadedTarget(_ mutation: MessageMutation, in conversation: ConversationID, timestamp: Date?) -> Bool {
+        apply(mutation, in: conversation, timestamp: timestamp, onlyLoaded: true)
+    }
+
+    @discardableResult
+    private func apply(
+        _ mutation: MessageMutation, in conversation: ConversationID, timestamp: Date?, onlyLoaded: Bool = false
+    ) -> Bool {
+        var list = entries[conversation] ?? []
+        let target = resolveTarget(in: list, mutation: mutation, isGroupchat: conversation.isRoom)
+        if onlyLoaded, target == nil { return false }
         recordWireDate(timestamp, in: conversation)
         let ranked = RankedMutation(
             mutation: mutation,
             rank: Rank(date: timestamp ?? newestWireDate[conversation], order: nextOrder())
         )
-        guard var list = entries[conversation],
-              let index = resolveTarget(in: list, mutation: mutation, isGroupchat: conversation.isRoom)
-        else {
+        guard let index = target, mutationReady(list[index], mutation) else {
             var queue = parked[conversation] ?? []
             queue.append(ranked)
-            if queue.count > maxPendingMutations {
+            if let maxPendingMutations, queue.count > maxPendingMutations {
                 queue.removeFirst(queue.count - maxPendingMutations)
             }
             parked[conversation] = queue
-            return
-        }
-        if !mutationReady(list[index], mutation) {
-            var queue = parked[conversation] ?? []
-            queue.append(ranked)
-            if queue.count > maxPendingMutations {
-                queue.removeFirst(queue.count - maxPendingMutations)
-            }
-            parked[conversation] = queue
-            return
+            return true
         }
         var updated = list[index].applying(ranked, conversation: conversation)
-        guard updated != list[index] else { return }
+        guard updated != list[index] else { return false }
         if case .correction = mutation {
             updated = drainParked(into: updated, conversation: conversation)
         }
         list[index] = updated
         entries[conversation] = list
         publish(conversation)
+        return true
     }
 
     /// Room rows resolve only through the room-assigned stanza id, except

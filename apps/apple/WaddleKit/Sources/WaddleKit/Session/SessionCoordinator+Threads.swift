@@ -20,8 +20,8 @@ extension SessionCoordinator {
         if let key, let root = threadHistory.fetchedRoot(of: key) {
             return root.containingThreadID
         }
-        let fetched = key.flatMap { threadHistory.history(for: $0)?.replies } ?? []
-        let messages = ThreadHistory.merged(live: timeline.threadReplies(threadID: threadID), fetched: fetched)
+        let live = timeline.threadReplies(threadID: threadID)
+        let messages = key.flatMap { threadHistory.history(for: $0) }?.merging(live: live) ?? live
         return Self.claimedParent(of: threadID, in: messages)
     }
 
@@ -35,8 +35,8 @@ extension SessionCoordinator {
             return root
         }
         // A call's announcement heads its thread without sharing its id. The
-        // feed's own copy is preferred to a fetched one: the room's word that
-        // the call ended is no part of the thread, so only the feed's has it.
+        // feed's own copy is preferred to a fetched one: it may already
+        // hold the room's word that the call ended, outside the thread filter.
         if let anchor = timeline.items.first(where: { $0.callAnchor != nil && $0.message.thread == threadID }) {
             return anchor
         }

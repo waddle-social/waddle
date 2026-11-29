@@ -5,46 +5,219 @@ import Testing
 
 @MainActor
 struct ThreadCallAnchorTests {
-    @Test func aFetchedAnchorCanBeLiveButNoOlderKnownAnchorCanJoin() async throws {
-        let port = FakePort()
-        let session = SessionCoordinator(account: me, port: port, handlesCalls: true)
-        session.status.connection = .online
-        _ = session.presence.apply(WirePresence(
-            from: room.with(resource: me.nick)!, kind: .available,
-            occupant: .init(affiliation: nil, role: nil, realJID: me.fullJID, statusCodes: [110])
-        ))
-        session.calls.groupPresence.apply(WirePresence(
-            from: room.with(resource: "Bob")!, kind: .available,
-            groupCall: .init(isPreparing: false, media: .init(audio: true, video: true))
-        ))
+    private let bob = jid("bob@example.test/phone")
+    private let first = ThreadKey(room: room, threadID: "first-call")
 
-        let first = ThreadKey(room: room, threadID: "first-call")
-        let second = ThreadKey(room: room, threadID: "second-call")
-        port.threadPages[first.threadID] = archive(first, at: 1)
-        port.threadPages[second.threadID] = archive(second, at: 2)
-        await session.loadThreadHistory(first)
+    @Test func aHistoricalFetchedAnchorCannotJoinTheUnannouncedCurrentCall() async throws {
+        let (session, port) = fixture()
+        await load(first, in: session, port: port)
 
         let root = try #require(session.threadRoot(of: first.threadID, in: roomConversation))
-        #expect(session.callAnchorCard(for: root)?.action == .join)
+        #expect(session.calls.groupPresence.hasCall(in: room))
+        #expect(session.timelines.timeline(for: roomConversation).items.isEmpty)
+        #expect(session.callAnchorCard(for: root)?.title == "Video call")
+        #expect(session.callAnchorCard(for: root)?.action == nil)
+        await session.joinCall(at: root)
+        #expect(port.callSends.isEmpty)
+    }
 
-        await session.loadThreadHistory(second)
-        #expect(session.callAnchorCard(for: root)?.title == "Call ended")
+    @Test func theIndependentlyObservedLiveAnnouncementCanBeJoinedFromItsFetchedRoot() async throws {
+        let (session, port) = fixture()
+        port.callResults["groupPresence"] = false
+        announce(first, in: session)
+        session.timelines.clear()
+        await load(first, in: session, port: port)
+
+        let root = try #require(session.threadRoot(of: first.threadID, in: roomConversation))
+        #expect(session.timelines.timeline(for: roomConversation).items.isEmpty)
+        #expect(session.callAnchorCard(for: root)?.action == .join)
+        await session.joinCall(at: root)
+        #expect(port.callSends.first == .groupPresence(room, me.nick, .init(state: .preparing)))
+    }
+
+    @Test func aDelayedRoomAnnouncementCannotIdentifyTheCurrentCall() async throws {
+        let (session, _) = fixture()
+        var delayed = archive(first).messages[0]
+        delayed.source = .live
+        session.handle(.message(delayed))
+
+        let root = try #require(session.threadRoot(of: first.threadID, in: roomConversation))
         #expect(session.callAnchorCard(for: root)?.action == nil)
     }
 
-    private func archive(_ thread: ThreadKey, at seconds: TimeInterval) -> ArchivePage {
+    @Test func aReplayedLiveAnnouncementCannotIdentifyASuccessorCallByTheSamePerson() async throws {
+        let (session, _) = fixture()
+        announce(first, in: session)
+        let root = try #require(session.threadRoot(of: first.threadID, in: roomConversation))
+        #expect(session.callAnchorCard(for: root)?.action == .join)
+
+        session.handle(.presence(WirePresence(from: activePresence.from, kind: .unavailable)))
+        session.handle(.presence(activePresence))
+        announce(first, in: session)
+        #expect(session.callAnchorCard(for: root)?.action == nil)
+        announce(ThreadKey(room: room, threadID: "second-call"), in: session)
+        #expect(session.callAnchorCard(for: root)?.title == "Call ended")
+    }
+
+    @Test func aLateAnnouncementFromAnUnobservedCallCannotIdentifyTheNextCall() async throws {
+        let (session, _) = fixture()
+        session.handle(.presence(WirePresence(from: activePresence.from, kind: .unavailable)))
+        session.handle(.presence(activePresence))
+        announce(first, in: session)
+
+        let oldRoot = try #require(session.threadRoot(of: first.threadID, in: roomConversation))
+        #expect(session.callAnchorCard(for: oldRoot)?.action == nil)
+        let second = ThreadKey(room: room, threadID: "second-call")
+        announce(second, in: session)
+
+        let currentRoot = try #require(session.threadRoot(of: second.threadID, in: roomConversation))
+        #expect(session.callAnchorCard(for: oldRoot)?.action == nil)
+        #expect(session.callAnchorCard(for: currentRoot)?.action == nil)
+    }
+
+    @Test(arguments: [false, true])
+    func aCallEndingOrBeingReplacedDuringDiscoveryNeverStartsGroupSetup(replaced: Bool) async throws {
+        let (session, port) = fixture(holdMixer: true)
+        port.callResults["groupPresence"] = false
+        announce(first, in: session)
+        let root = try #require(session.threadRoot(of: first.threadID, in: roomConversation))
+        #expect(session.callAnchorCard(for: root)?.action == .join)
+
+        let joining = Task { await session.joinCall(at: root) }
+        await eventually { port.groupCallMixerLookups == [room] }
+        session.handle(.presence(WirePresence(from: activePresence.from, kind: .unavailable)))
+        if replaced {
+            session.handle(.presence(activePresence))
+            announce(ThreadKey(room: room, threadID: "second-call"), in: session)
+        }
+        port.groupCallMixerRequests.isHolding = false
+        port.groupCallMixerRequests.release()
+
+        await joining.value
+        #expect(port.groupCallMixerLookups == [room])
+        #expect(port.callSends.isEmpty)
+        #expect(session.calls.state == .idle)
+    }
+
+    @Test func aCallMarkedEndedByRoomHistoryDuringDiscoveryDoesNotStartGroupSetup() async throws {
+        let (session, port) = fixture(holdMixer: true)
+        port.callResults["groupPresence"] = false
+        announce(first, in: session)
+        let root = try #require(session.threadRoot(of: first.threadID, in: roomConversation))
+        let anchorID = try #require(root.identity.originID)
+
+        let joining = Task { await session.joinCall(at: root) }
+        await eventually { port.groupCallMixerLookups == [room] }
+        var fastening = WireMessage(
+            source: .archive(mamID: "ended-fastening"),
+            type: .groupchat,
+            from: jid(room.description),
+            to: me.fullJID,
+            identity: MessageIdentity(messageID: "ended"),
+            timestamp: date(15)
+        )
+        fastening.callThreadEnded = CallThreadEnded(anchorID: anchorID, duration: 14)
+        session.timelines.ingest(fastening)
+        #expect(session.calls.groupPresence.hasCall(in: room))
+        #expect(session.callAnchorCard(for: root)?.title == "Call ended · 14s")
+
+        port.groupCallMixerRequests.isHolding = false
+        port.groupCallMixerRequests.release()
+        await joining.value
+        #expect(port.callSends.isEmpty)
+    }
+
+    @Test func aCallThatEndsWhilePreparingIsNeverAdvertisedAgain() async throws {
+        let (session, port) = fixture()
+        port.callResults["groupInitiate"] = false
+        announce(first, in: session)
+        let root = try #require(session.threadRoot(of: first.threadID, in: roomConversation))
+
+        let joining = Task { await session.joinCall(at: root) }
+        let preparing = CallSend.groupPresence(room, me.nick, .init(state: .preparing))
+        await eventually { port.callSends.first == preparing }
+        session.handle(.presence(WirePresence(from: activePresence.from, kind: .unavailable)))
+        session.handle(.presence(ownPresence(.init(isPreparing: true, media: nil))))
+
+        await joining.value
+        #expect(port.callSends == [preparing, .groupPresence(room, me.nick, .init(state: .left))])
+    }
+
+    @Test func aCallThatEndsWhilePublishingPresenceDoesNotReachTheMixer() async throws {
+        let (session, port) = fixture()
+        port.heldCallVerbs = ["groupPresence"]
+        port.callResults["groupInitiate"] = false
+        announce(first, in: session)
+        let root = try #require(session.threadRoot(of: first.threadID, in: roomConversation))
+
+        let joining = Task { await session.joinCall(at: root) }
+        let preparing = CallSend.groupPresence(room, me.nick, .init(state: .preparing))
+        await eventually { port.callSends.first == preparing }
+        session.handle(.presence(ownPresence(.init(isPreparing: true, media: nil))))
+        port.releaseCallSends()
+
+        let active = CallSend.groupPresence(room, me.nick, .init(state: .active(video: false)))
+        await eventually { port.callSends.last == active }
+        session.handle(.presence(WirePresence(from: activePresence.from, kind: .unavailable)))
+        port.heldCallVerbs = []
+        port.releaseCallSends()
+
+        await joining.value
+        #expect(!port.callSends.contains { $0.verb == "groupInitiate" })
+    }
+
+    private func fixture(holdMixer: Bool = false) -> (SessionCoordinator, FakePort) {
+        let port = FakePort()
+        port.groupCallMixerRequests.isHolding = holdMixer
+        let session = SessionCoordinator(account: me, port: port, handlesCalls: true)
+        session.status.connection = .online
+        session.handle(.presence(ownPresence()))
+        session.handle(.presence(activePresence))
+        return (session, port)
+    }
+
+    private func ownPresence(_ groupCall: GroupCallMarker? = nil) -> WirePresence {
+        WirePresence(
+            from: room.with(resource: me.nick)!, kind: .available,
+            occupant: .init(affiliation: nil, role: nil, realJID: me.fullJID, statusCodes: [110]),
+            groupCall: groupCall
+        )
+    }
+
+    private var activePresence: WirePresence {
+        WirePresence(
+            from: room.with(resource: "Bob")!, kind: .available,
+            occupant: .init(affiliation: nil, role: nil, realJID: bob, statusCodes: []),
+            groupCall: .init(isPreparing: false, media: .init(audio: true, video: true))
+        )
+    }
+
+    private func load(_ thread: ThreadKey, in session: SessionCoordinator, port: FakePort) async {
+        port.threadPages[thread.threadID] = archive(thread)
+        await session.loadThreadHistory(thread)
+    }
+
+    private func announce(_ thread: ThreadKey, in session: SessionCoordinator) {
+        var live = archive(thread).messages[0]
+        live.source = .live
+        live.timestamp = nil
+        session.handle(.message(live))
+    }
+
+    private func archive(_ thread: ThreadKey) -> ArchivePage {
         let id = "anchor-\(thread.threadID)"
+        let started = date(thread == first ? 1 : 2)
         var message = WireMessage(
             source: .archive(mamID: id),
             type: .groupchat,
             from: jid(room.description),
             to: me.jid.with(resource: "phone"),
-            identity: MessageIdentity(messageID: id, stanzaIDs: [StanzaID(id: id, by: room)]),
-            timestamp: date(seconds),
+            identity: MessageIdentity(originID: id, stanzaIDs: [StanzaID(id: id, by: room)]),
+            timestamp: started,
             body: "Bob started a call",
             thread: thread.threadID
         )
-        message.callThread = CallThreadAnchor(kind: .room, hasVideo: true, started: date(seconds))
+        message.callThread = CallThreadAnchor(kind: .room, hasVideo: true, initiator: bob.bare, started: started)
         return ArchivePage(messages: [message], first: id, isComplete: true)
     }
 }

@@ -153,9 +153,7 @@ public struct TimelineItem: Hashable, Sendable, Identifiable {
     /// server writes the announcement from the room's bare JID, and an
     /// occupant who marks a message of their own as one is not believed.
     public var callAnchor: CallThreadAnchor? {
-        guard let anchor = message.callThread, anchor.kind == .room, conversation.isRoom, message.isGroupchat,
-              let from = message.from, from.resource == nil, from.bare == conversation.jid else { return nil }
-        return anchor
+        message.roomCallAnchor(in: conversation)
     }
 
     /// The XEP-0359 stanza id the room assigned (`by` is the room). In a

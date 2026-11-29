@@ -1,3 +1,4 @@
+import Foundation
 import Observation
 
 struct GroupCallParticipantKey: Hashable {
@@ -20,10 +21,25 @@ struct GroupCallPreparationKey: Hashable {
 
 /// Room-call membership follows active Muji contents, never room membership alone.
 @MainActor @Observable public final class GroupCallPresence {
+    private struct Announcement {
+        struct Start {
+            let originID: String
+            let date: Date
+        }
+
+        var expectedInitiator: BareJID?
+        var latest: Start?
+        var isBound = false
+        var unresolvedInitiators: Set<BareJID> = []
+
+        var activeOriginID: String? { isBound ? latest?.originID : nil }
+    }
+
     /// One entry per nick, in first-advertised order; the last identity owns the nick.
     public private(set) var participants: [BareJID: [GroupCallParticipant]] = [:]
     /// Active contents imply audio, even when every participant joins muted.
     public private(set) var media: [BareJID: CallMedia] = [:]
+    private var announcements: [BareJID: Announcement] = [:]
     @ObservationIgnored private var active: [BareJID: [GroupCallParticipant]] = [:]
     @ObservationIgnored private var preparing: [BareJID: Set<GroupCallParticipantKey>] = [:]
     @ObservationIgnored private var echoes: [GroupCallPreparationKey: GroupCallPreparingWaiter] = [:]
@@ -83,6 +99,59 @@ struct GroupCallPreparationKey: Hashable {
     /// Someone in `room` is advertising a call.
     public func hasCall(in room: BareJID) -> Bool {
         participants[room]?.isEmpty == false
+    }
+
+    /// A joined room just went from empty to active. The server follows
+    /// that participant's reflected presence with the room's call anchor.
+    func expectAnnouncement(in room: BareJID, from initiator: BareJID) {
+        var announcement = announcements[room] ?? Announcement()
+        // An undelayed announcement from this initiator could still be in
+        // flight from a previous, unverified call on this stream.
+        guard !announcement.unresolvedInitiators.contains(initiator) else { return }
+        announcement.expectedInitiator = initiator
+        announcements[room] = announcement
+    }
+
+    /// Presence carries no call ID. Bind its lifetime to a live,
+    /// room-authored announcement, never to an older copy read from history.
+    func observeAnnouncement(_ message: WireMessage, in conversation: ConversationID) {
+        let room = conversation.jid
+        guard message.isLive, message.isRoomSystemMessage(in: conversation),
+              var announcement = announcements[room] else { return }
+        if let ended = message.callThreadEnded, announcement.activeOriginID == ended.anchorID {
+            announcement.isBound = false
+            announcement.expectedInitiator = nil
+            announcements[room] = announcement
+            return
+        }
+        guard message.timestamp == nil, let anchor = message.roomCallAnchor(in: conversation),
+              let initiator = announcement.expectedInitiator,
+              let originID = message.identity.originID, !originID.isEmpty,
+              let started = anchor.started, announcement.latest.map({ started >= $0.date }) ?? true,
+              originID != announcement.latest?.originID
+        else { return }
+        // A newer start from someone else or two distinct starts in the
+        // same server second make the observed presence ambiguous.
+        if anchor.initiator != initiator || started == announcement.latest?.date {
+            if !announcement.isBound { announcement.unresolvedInitiators.insert(initiator) }
+            announcement.expectedInitiator = nil
+            announcement.isBound = false
+        } else {
+            announcement.isBound = true
+        }
+        announcement.latest = Announcement.Start(originID: originID, date: started)
+        announcements[room] = announcement
+    }
+
+    func matchesCurrentAnnouncement(_ item: TimelineItem) -> Bool {
+        guard item.callAnchor != nil, let originID = item.identity.originID else { return false }
+        return announcements[item.conversation.jid]?.activeOriginID == originID
+    }
+
+    func predatesCurrentAnnouncement(_ item: TimelineItem) -> Bool {
+        guard let observed = announcements[item.conversation.jid], observed.isBound,
+              let currentStarted = observed.latest?.date, let started = item.callAnchor?.started else { return false }
+        return started < currentStarted
     }
 
     /// A local leave drops its exact resource and an identity-less aggregate entry.
@@ -156,6 +225,7 @@ struct GroupCallPreparationKey: Hashable {
         active.removeAll()
         participants.removeAll()
         media.removeAll()
+        announcements.removeAll()
     }
 
     private func hasOtherPreparing(_ key: GroupCallPreparationKey) -> Bool {
@@ -179,6 +249,12 @@ struct GroupCallPreparationKey: Hashable {
             active[room] = nil
             if participants[room] != nil { participants[room] = nil }
             if media[room] != nil { media[room] = nil }
+            if var announcement = announcements[room], let initiator = announcement.expectedInitiator {
+                if !announcement.isBound { announcement.unresolvedInitiators.insert(initiator) }
+                announcement.expectedInitiator = nil
+                announcement.isBound = false
+                announcements[room] = announcement
+            }
             return
         }
         var projected: [GroupCallParticipant] = []

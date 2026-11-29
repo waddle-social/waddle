@@ -764,7 +764,12 @@ public final class SessionCoordinator {
                 ?? (presence.selfNicks[room] == nick ? account.jid : nil)
         }
         recordName(of: message, route: route)
+        calls.groupPresence.observeAnnouncement(message, in: route.conversation)
         let result = timelines.ingest(message, route: route)
+        if result == .mutation, message.isLive, route.conversation.isRoom,
+           let mutation = MessageMutation.of(message, isMine: route.isMine) {
+            threadHistory.routeLiveMutation(mutation, from: message, in: route.conversation.jid)
+        }
         if route.isMine {
             // Our own copy back from the server confirms an unacked send,
             // and delivers one the core had reported failed and replayed.

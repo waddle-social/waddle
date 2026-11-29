@@ -1,14 +1,45 @@
 import SwiftUI
 
 struct ThreadViewportRequest: Equatable {
-    enum Target: Equatable {
-        case latest
-        case reply(String)
+    private let id = UUID()
+    let animated: Bool
+}
+
+/// Non-observable layout measurements for the visible rows. The timeline
+/// can read these during a page update without rebuilding on every scroll.
+@MainActor
+final class ThreadVisibleRows {
+    private struct Position: Equatable, Sendable {
+        let offset: CGFloat
+        let heightDifference: CGFloat
+
+        init?(_ geometry: GeometryProxy) {
+            guard let viewport = geometry.bounds(of: .scrollView),
+                  viewport.minY < geometry.size.height, viewport.maxY > 0 else { return nil }
+            offset = -viewport.minY
+            heightDifference = viewport.height - geometry.size.height
+        }
+
+        var anchor: UnitPoint? {
+            // scrollTo aligns the same fraction of the row and viewport.
+            // This fraction leaves the row at its measured top offset.
+            guard heightDifference != 0 || offset == 0 else { return nil }
+            return UnitPoint(x: 0.5, y: offset == 0 ? 0 : offset / heightDifference)
+        }
     }
 
-    private let id = UUID()
-    let target: Target
-    let animated: Bool
+    private var positions: [String: Position] = [:]
+
+    var first: (id: String, anchor: UnitPoint)? {
+        guard let first = positions.min(by: { $0.value.offset < $1.value.offset }),
+              let anchor = first.value.anchor else { return nil }
+        return (first.key, anchor)
+    }
+
+    func measure(_ row: some View, id: String) -> some View {
+        row.onGeometryChange(for: Position?.self) { Position($0) } action: { self.positions[id] = $0 }
+            .onDisappear { self.positions[id] = nil }
+    }
 }
 
 struct ThreadScrollAnchor: ViewModifier {
@@ -31,10 +62,7 @@ struct ThreadScrollAnchor: ViewModifier {
                 .onChange(of: request) {
                     guard let request else { return }
                     withAnimation(request.animated ? .easeOut(duration: 0.25) : nil) {
-                        switch request.target {
-                        case .latest: topRowID = Self.liveEdgeID
-                        case .reply(let id): topRowID = id
-                        }
+                        topRowID = Self.liveEdgeID
                     }
                 }
         }
@@ -65,10 +93,7 @@ private struct ThreadEdgeScroll: ViewModifier {
             .onChange(of: request) {
                 guard let request else { return }
                 withAnimation(request.animated ? .easeOut(duration: 0.25) : nil) {
-                    switch request.target {
-                    case .latest: position.scrollTo(edge: newestFirst ? .top : .bottom)
-                    case .reply(let id): position.scrollTo(id: id, anchor: .top)
-                    }
+                    position.scrollTo(edge: newestFirst ? .top : .bottom)
                 }
             }
     }

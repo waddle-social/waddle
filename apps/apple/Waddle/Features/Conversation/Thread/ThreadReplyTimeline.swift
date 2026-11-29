@@ -13,7 +13,9 @@ struct ThreadReplyTimeline: View {
     @State private var viewportRequest: ThreadViewportRequest?
     @State private var isAtLatest = true
     @State private var isAtEarlier = false
+    @State private var leftLatestWithoutReplies = false
     @State private var unseenCount = 0
+    @State private var visibleRows = ThreadVisibleRows()
 
     let entries: [TimelineFeedEntry]
     let replies: [TimelineItem]
@@ -25,6 +27,8 @@ struct ThreadReplyTimeline: View {
     let openGallery: (MediaGallery.Image.ID) -> Void
 
     var body: some View {
+        let visibleBeforeUpdate = visibleRows.first
+        let trailingRoot = entries.last.flatMap { newestFirst && root == .row(id: $0.id) ? $0 : nil }
         ScrollViewReader { proxy in
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 0) {
@@ -35,13 +39,18 @@ struct ThreadReplyTimeline: View {
                         earlierReplies
                         rootPlaceholder
                     }
-                    ForEach(entries) { entry in
-                        row(entry)
+                    ForEach(entries.dropLast(trailingRoot == nil ? 0 : 1)) { entry in
+                        measuredRow(entry)
                             .id(entry.id)
                     }
                     if newestFirst {
-                        rootPlaceholder
-                        earlierReplies
+                        if let trailingRoot {
+                            earlierReplies
+                            row(trailingRoot).id(trailingRoot.id)
+                        } else {
+                            rootPlaceholder
+                            earlierReplies
+                        }
                     } else {
                         replyStatus
                         legacyLiveEdge
@@ -67,22 +76,27 @@ struct ThreadReplyTimeline: View {
             .animation(reduceMotion ? nil : .easeOut(duration: 0.2), value: isAtLatest)
             .onChange(of: isAtLatest) {
                 if isAtLatest { unseenCount = 0 }
+                if replies.isEmpty { leftLatestWithoutReplies = !isAtLatest }
             }
             .onChange(of: replies.last?.presentationID) { previous, current in
                 guard current != nil, actions.scrollRequest == nil else { return }
-                if previous == nil || isAtLatest {
+                if isAtLatest || (previous == nil && !leftLatestWithoutReplies) {
                     scrollToLatest(animated: previous != nil)
-                } else if let previous, replies.contains(where: { $0.presentationID == previous }) {
+                } else if previous == nil {
+                    unseenCount += replies.count { $0.message.source == .live && $0.countsAsUnread }
+                } else {
                     unseenCount += TimelineUnreadAnchor.arrivals(after: previous, in: replies)
                 }
             }
             .onChange(of: replies.first?.presentationID) { previous, _ in
                 // At the absolute top SwiftUI can pin the scroll offset
-                // instead of the first reply when the older control changes.
+                // when the older control changes. Keep the visible row,
+                // including a partially visible root, at the same offset.
                 guard !newestFirst, isAtEarlier, actions.scrollRequest == nil,
-                      let previous, replies.contains(where: { $0.presentationID == previous })
+                      let previous, replies.contains(where: { $0.presentationID == previous }),
+                      let visibleBeforeUpdate, entries.contains(where: { $0.id == visibleBeforeUpdate.id })
                 else { return }
-                viewportRequest = ThreadViewportRequest(target: .reply(previous), animated: false)
+                proxy.scrollTo(visibleBeforeUpdate.id, anchor: visibleBeforeUpdate.anchor)
             }
             .onChange(of: actions.scrollRequest) { _, target in
                 guard let target else { return }
@@ -92,6 +106,15 @@ struct ThreadReplyTimeline: View {
                 }
                 actions.highlight(target)
             }
+        }
+    }
+
+    @ViewBuilder
+    private func measuredRow(_ entry: TimelineFeedEntry) -> some View {
+        if newestFirst {
+            row(entry)
+        } else {
+            visibleRows.measure(row(entry), id: entry.id)
         }
     }
 
@@ -196,7 +219,7 @@ struct ThreadReplyTimeline: View {
 
     private func scrollToLatest(animated: Bool) {
         unseenCount = 0
-        viewportRequest = ThreadViewportRequest(target: .latest, animated: animated && !reduceMotion)
+        viewportRequest = ThreadViewportRequest(animated: animated && !reduceMotion)
     }
 }
 

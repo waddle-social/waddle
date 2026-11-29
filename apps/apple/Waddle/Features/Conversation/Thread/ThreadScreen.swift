@@ -80,17 +80,18 @@ private struct ThreadContent: View {
             item.message.thread == rootID && item.callAnchor != nil && item.tombstone == nil ? item : nil
         }
         let rowRoot = callAnchor == nil ? root : nil
-        let replies = ThreadHistory.merged(live: timeline.threadReplies(threadID: rootID), fetched: fetched?.replies ?? [])
+        let liveReplies = timeline.threadReplies(threadID: rootID)
+        let replies = fetched?.merging(live: liveReplies) ?? liveReplies
         // Under the root, as on the feed's card and on web: every message
         // in the thread, its sub-threads' included.
         // Merged with the fetched replies only: `replies` already holds the
         // live ones, and a 1:1 merge does not match copies.
         // A call's announcement heads a thread whose id is not its own, so
         // its replies are not found under it: the rows shown are the count.
-        let replyCount = root.flatMap {
-            $0.callAnchor == nil
-                ? ThreadHistory.merged(live: timeline.threadDescendants(of: $0), fetched: fetched?.replies ?? []).count
-                : nil
+        let replyCount = root.flatMap { root -> Int? in
+            guard root.callAnchor == nil else { return nil }
+            let descendants = timeline.threadDescendants(of: root)
+            return (fetched?.merging(live: descendants) ?? descendants).count
         }
             ?? replies.count
         let header = ThreadHeader(
@@ -183,8 +184,8 @@ private struct ThreadContent: View {
     /// fetched when that sub-thread was last open. Nil for the root.
     private func subThread(of item: TimelineItem, in timeline: ConversationTimeline) -> ThreadSummary? {
         guard let id = item.threadTarget(inside: rootID) else { return nil }
-        let fetched = fetchedThread(id)?.replies ?? []
-        return ThreadSummary.of(replies: ThreadHistory.merged(live: timeline.threadDescendants(of: item), fetched: fetched))
+        let descendants = timeline.threadDescendants(of: item)
+        return ThreadSummary.of(replies: fetchedThread(id)?.merging(live: descendants) ?? descendants)
     }
 
     /// Room threads have their own inbox row and a MAM thread filter;
