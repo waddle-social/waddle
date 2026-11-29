@@ -11,4 +11,10 @@ struct ConversationEscapeTests {
         #expect(ConversationEscape.target(hasPresentation: false, hasInspector: true) == .inspector)
         #expect(ConversationEscape.target(hasPresentation: false, hasInspector: false) == nil)
     }
+
+    @Test func escapePopsAChildOfDetailsBeforeClosingTheInspector() {
+        #expect(ConversationEscape.inspectorDismissal(hasInspector: true, hasDetailsDestination: true) == .detailsDestination)
+        #expect(ConversationEscape.inspectorDismissal(hasInspector: true, hasDetailsDestination: false) == .route)
+        #expect(ConversationEscape.inspectorDismissal(hasInspector: false, hasDetailsDestination: false) == nil)
+    }
 }

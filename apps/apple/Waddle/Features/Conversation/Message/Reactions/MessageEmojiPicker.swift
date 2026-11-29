@@ -50,19 +50,27 @@ struct MessageEmojiPicker: View {
                 #if os(macOS)
                 .focused($searchIsFocused)
                 #endif
-            Button {
-                dismiss()
-            } label: {
-                Image(systemName: "xmark")
-                    .foregroundStyle(Theme.Colors.fgSoft)
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel(Text("Close emoji picker"))
-            #if os(iOS)
-            .keyboardShortcut(.cancelAction)
-            #endif
+            closeButton
         }
         .huddleField()
+    }
+
+    var closeButton: some View {
+        Button {
+            dismiss()
+        } label: {
+            Image(systemName: "xmark")
+                .foregroundStyle(Theme.Colors.fgSoft)
+                #if os(iOS)
+                .frame(minWidth: Theme.Size.minHitTarget)
+                .huddleTouchTarget()
+                #endif
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(Text("Close emoji picker"))
+        #if os(iOS)
+        .keyboardShortcut(.cancelAction)
+        #endif
     }
 
     @ViewBuilder

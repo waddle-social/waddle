@@ -15,9 +15,14 @@ public final class RecentEmojiStore {
     public init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
         var seen = Set<String>()
-        let saved = defaults.stringArray(forKey: Self.key) ?? []
-        glyphs = Array(saved.filter { EmojiCatalog.pickerGlyphs.contains($0) && seen.insert($0).inserted }
-            .prefix(Self.capacity))
+        var valid: [String] = []
+        for entry in defaults.array(forKey: Self.key) ?? [] {
+            guard let emoji = entry as? String, EmojiCatalog.pickerGlyphs.contains(emoji),
+                  seen.insert(emoji).inserted else { continue }
+            valid.append(emoji)
+            if valid.count == Self.capacity { break }
+        }
+        glyphs = valid
     }
 
     public func record(_ emoji: String) {

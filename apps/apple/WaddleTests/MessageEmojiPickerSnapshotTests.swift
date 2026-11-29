@@ -30,4 +30,20 @@ final class MessageEmojiPickerSnapshotTests: XCTestCase {
         )
     }
 }
+#elseif os(iOS)
+import SwiftUI
+import XCTest
+@testable import Waddle
+
+@MainActor
+final class MessageEmojiPickerLayoutTests: XCTestCase {
+    func testCloseButtonFitsTheMinimumTouchTarget() {
+        let picker = MessageEmojiPicker { _ in }
+        let host = UIHostingController(rootView: picker.closeButton)
+        let size = host.sizeThatFits(in: CGSize(width: 100, height: 100))
+
+        XCTAssertGreaterThanOrEqual(size.width, Theme.Size.minHitTarget)
+        XCTAssertGreaterThanOrEqual(size.height, Theme.Size.minHitTarget)
+    }
+}
 #endif

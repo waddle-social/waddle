@@ -4,9 +4,11 @@ import WaddleKit
 
 struct RichTextListTests {
     @Test func plainMarkersMakeAListBlockBetweenParagraphs() {
-        let blocks = layout("Bring these:\n\n- Gloves\n- Boots\n\nSee you outside.")
+        let heading = "Bring these:"
+        let bold = MarkupSpan(kind: .bold, start: 0, end: heading.unicodeScalars.count)
+        let blocks = layout("\(heading)\n\n- Gloves\n- Boots\n\nSee you outside.", spans: [bold])
         #expect(blocks == [
-            .paragraph([text("Bring these:")]),
+            .paragraph([RichSegment(text: heading, styles: [.bold])]),
             .list([item("Gloves"), item("Boots")]),
             .paragraph([text("See you outside.")]),
         ])
@@ -18,6 +20,45 @@ struct RichTextListTests {
             item("Long first line\nthat continues here."),
             item("Second item"),
         ])])
+    }
+
+    @Test func consecutiveWebHardBreaksStayInTheirListItem() {
+        #expect(layout("- first\n  \n  more\n- second") == [
+            .list([item("first\n\nmore"), item("second")]),
+        ])
+        #expect(layout("- first\n  \n  \n  more") == [
+            .list([item("first\n\n\nmore")]),
+        ])
+        #expect(layout("- first\n  \n- second") == [
+            .paragraph([text("- first\n  \n- second")]),
+        ])
+    }
+
+    @Test func manyListMarkersAndInlineSpansKeepTheirOwnStyles() throws {
+        let count = 5_000
+        let line = "- code 😀\n"
+        let stride = line.unicodeScalars.count
+        let body = String(repeating: line, count: count) + "- last"
+        var spans = (0..<count).reversed().map {
+            let start = $0 * stride + 2
+            return MarkupSpan(kind: .code, start: start, end: start + 4)
+        }
+        // An overlapping range stays active past the shorter code spans.
+        spans.append(MarkupSpan(kind: .bold, start: 2, end: 2 * stride + 8))
+        let blocks = layout(body, spans: spans)
+        guard case let .list(items) = try #require(blocks.first) else {
+            Issue.record("Expected a list block")
+            return
+        }
+        #expect(blocks.count == 1)
+        #expect(items.count == count + 1)
+        #expect(items.prefix(3).allSatisfy {
+            $0.segments == [RichSegment(text: "code", styles: [.code, .bold]), RichSegment(text: " 😀", styles: [.bold])]
+        })
+        #expect(items.dropFirst(3).dropLast().allSatisfy {
+            $0.segments == [RichSegment(text: "code", styles: [.code]), text(" 😀")]
+        })
+        #expect(items.last == item("last"))
     }
 
     @Test func thousandsOfContinuationsStayInOneItem() throws {
@@ -55,6 +96,17 @@ struct RichTextListTests {
         ])
     }
 
+    @Test func aMentionAcrossListItemsRendersOncePerReference() {
+        let ada = bare("ada@waddle.test")
+        let body = "- @Ada\n- Lovelace"
+        let mention = Reference(kind: .mention, uri: "xmpp:\(ada)", begin: 2, end: body.unicodeScalars.count)
+        let blocks = layout(body, references: [mention], names: [ada: "Ada Lovelace"])
+        let label = RichSegment(text: "@Ada Lovelace", styles: [.mention(.someone, label: "@Ada Lovelace")])
+        #expect(blocks == [
+            .list([RichListItem(marker: .bullet, indentation: 0, segments: [label])]),
+        ])
+    }
+
     @Test func nestedTextKeepsItsIndentationAndInlineStyles() {
         let body = "- Parent\n  + 🧤 child\n  * Other child\n- Sibling"
         let childStart = "- Parent\n  + ".unicodeScalars.count
@@ -76,13 +128,22 @@ struct RichTextListTests {
             .code(code),
             .paragraph([text("- After")]),
         ])
-        let inlineCode = MarkupSpan(kind: .code, start: 0, end: 5)
-        #expect(layout("- arg", spans: [inlineCode]) == [.paragraph([RichSegment(text: "- arg", styles: [.code])])])
+        let flags = "- arg\n- another"
+        let inlineCode = MarkupSpan(kind: .code, start: 0, end: flags.unicodeScalars.count)
+        #expect(layout(flags, spans: [inlineCode]) == [.paragraph([RichSegment(text: flags, styles: [.code])])])
     }
 
     @Test func literalFencesDoNotCreateListsInsideThem() {
         let fence = "```sh\n- shell-flag\n12. literal\n```"
         #expect(layout("\(fence)\n\n- After\n- Again") == [.paragraph([text(fence)]), .list([item("After"), item("Again")])])
+    }
+
+    @Test func aLongerWebFenceIgnoresAShorterBacktickLine() {
+        let fence = "````sh\n- x\n- y\n```\n- z\n- w\n````"
+        #expect(layout("\(fence)\n\n- After\n- Again") == [
+            .paragraph([text(fence)]),
+            .list([item("After"), item("Again")]),
+        ])
     }
 
     @Test func numbersKeepTheirAuthoredValuesAndMayBeNonconsecutive() {

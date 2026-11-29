@@ -3,6 +3,28 @@ import Foundation
 /// Cuts scalar text into runs whose style set is constant. A labelled
 /// mention shows its label once, in place of the text it covers.
 enum RichTextSegmenter {
+    /// Visits source chunks in order, retaining spans that reach the next chunk.
+    struct StyleCursor {
+        private let ordered: [(offset: Int, element: RichStyledRange)]
+        private var active: [(offset: Int, element: RichStyledRange)] = []
+        private var next = 0
+
+        init(_ styles: [RichStyledRange]) {
+            ordered = styles.enumerated().sorted { $0.element.range.lowerBound < $1.element.range.lowerBound }
+        }
+
+        mutating func intersecting(_ range: Range<Int>) -> [RichStyledRange] {
+            active.removeAll { $0.element.range.upperBound <= range.lowerBound }
+            while next < ordered.count, ordered[next].element.range.lowerBound < range.upperBound {
+                let entry = ordered[next]
+                if entry.element.range.upperBound > range.lowerBound { active.append(entry) }
+                next += 1
+            }
+            // Overlapping labelled mentions keep their original precedence.
+            return active.sorted { $0.offset < $1.offset }.map(\.element)
+        }
+    }
+
     /// Project retained source ranges into one item, so a style that spans
     /// a removed list prefix still has one continuous range.
     static func join(

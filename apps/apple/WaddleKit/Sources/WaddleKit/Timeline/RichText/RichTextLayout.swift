@@ -182,8 +182,11 @@ public enum RichTextLayout {
         let trimmed = trimmedNewlines(scalars, range)
         guard !trimmed.isEmpty else { return [] }
         let inlineCode = inline.filter { $0.style == .code }.map(\.range)
-        return RichTextLists.blocks(scalars, in: trimmed, inlineCode: inlineCode) { ranges in
-            let text = RichTextSegmenter.join(scalars, ranges: ranges, styles: inline)
+        let labelledMentions = inline.filter { $0.style.mentionLabel != nil }.map(\.range)
+        var styles = RichTextSegmenter.StyleCursor(inline)
+        return RichTextLists.blocks(scalars, in: trimmed, inlineCode: inlineCode, labelledMentions: labelledMentions) { ranges in
+            let coverage = ranges[0].lowerBound..<ranges[ranges.count - 1].upperBound
+            let text = RichTextSegmenter.join(scalars, ranges: ranges, styles: styles.intersecting(coverage))
             return styledSegments(text.scalars, styles: text.styles, detectLinks: detectLinks)
         }
     }

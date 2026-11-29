@@ -1,9 +1,10 @@
-#if os(macOS)
-import AppKit
 import SwiftUI
 import WaddleKit
 import XCTest
 @testable import Waddle
+
+#if os(macOS)
+import AppKit
 
 @MainActor
 final class InspectorEscapeKeyboardTests: XCTestCase {
@@ -13,13 +14,12 @@ final class InspectorEscapeKeyboardTests: XCTestCase {
         sample.seedThreadWithSubThread()
         sample.navigation.open(room)
         sample.navigation.openThread("reply-2", in: room, usesInspector: true)
-        let window = host(sample.host(SplitShell()))
+        let (window, inspector) = hostShell(sample)
         defer { window.close() }
-        try await settle()
+        try await inspector.waitFor(.thread(rootID: "reply-2"))
 
         pressEscape(in: window)
-        try await settle()
-        XCTAssertNil(sample.navigation.inspector)
+        try await waitUntil("the inspector closed") { sample.navigation.inspector == nil }
     }
 
     func testEscapePopsOneLevelAfterDrillingIntoASubthread() async throws {
@@ -28,22 +28,19 @@ final class InspectorEscapeKeyboardTests: XCTestCase {
         sample.seedThreadWithSubThread()
         sample.navigation.open(room)
         sample.navigation.openThread("root", in: room, usesInspector: true)
-        let window = host(sample.host(SplitShell()))
+        let (window, inspector) = hostShell(sample)
         defer { window.close() }
-        try await settle()
+        try await inspector.waitFor(.thread(rootID: "root"))
         let reply = try XCTUnwrap(sample.coordinator.timelines.timeline(for: room).item(withID: "reply-2"))
         let actions = MessageActionModel(conversation: room, composer: ComposerModel(), thread: "root")
         actions.openThread(of: reply, navigation: sample.navigation, placement: ConversationInspectorPlacement())
-        try await settle()
-        XCTAssertEqual(sample.navigation.inspector, .thread(rootID: "reply-2"))
+        try await inspector.waitFor(.thread(rootID: "reply-2"))
 
         pressEscape(in: window)
-        try await settle()
-        XCTAssertEqual(sample.navigation.inspector, .thread(rootID: "root"))
+        try await inspector.waitFor(.thread(rootID: "root"))
 
         pressEscape(in: window)
-        try await settle()
-        XCTAssertNil(sample.navigation.inspector)
+        try await waitUntil("the inspector closed") { sample.navigation.inspector == nil }
     }
 
     func testEscapePopsPinnedMessagesToDetailsBeforeClosingTheInspector() async throws {
@@ -55,17 +52,16 @@ final class InspectorEscapeKeyboardTests: XCTestCase {
     }
 
     func testEscapeClosesPinsAndDetails() async throws {
-        let sample = SampleSession()
-        sample.navigation.open(.room(SampleSession.releaseTrain))
-        let window = host(sample.host(SplitShell()))
-        defer { window.close() }
-
         for route: InspectorRoute in [.pins, .details] {
+            let sample = SampleSession()
+            sample.navigation.open(.room(SampleSession.releaseTrain))
             sample.navigation.inspector = route
-            try await settle()
+            let (window, inspector) = hostShell(sample)
+            defer { window.close() }
+            try await inspector.waitFor(route)
+
             pressEscape(in: window)
-            try await settle()
-            XCTAssertNil(sample.navigation.inspector)
+            try await waitUntil("the inspector closed") { sample.navigation.inspector == nil }
         }
     }
 
@@ -73,21 +69,21 @@ final class InspectorEscapeKeyboardTests: XCTestCase {
         let sample = SampleSession()
         sample.navigation.open(.room(SampleSession.releaseTrain))
         sample.navigation.inspector = .pins
-        let window = host(sample.host(SplitShell()))
+        let (window, inspector) = hostShell(sample)
         defer { window.close() }
-        try await settle()
+        try await inspector.waitFor(.pins)
 
         sample.navigation.isQuickSwitcherPresented = true
-        try await settle()
-        let sheet = try XCTUnwrap(window.attachedSheet)
+        let sheet = try await waitFor("Quick Switcher sheet") { window.attachedSheet }
         pressEscape(in: sheet)
-        try await settle()
+        try await waitUntil("Quick Switcher closed") {
+            !sample.navigation.isQuickSwitcherPresented && window.attachedSheet == nil
+        }
         XCTAssertFalse(sample.navigation.isQuickSwitcherPresented)
         XCTAssertEqual(sample.navigation.inspector, .pins)
 
         pressEscape(in: window)
-        try await settle()
-        XCTAssertNil(sample.navigation.inspector)
+        try await waitUntil("the inspector closed") { sample.navigation.inspector == nil }
     }
 
     func testAPopoverTakesEscapeBeforeTheInspector() async throws {
@@ -95,23 +91,26 @@ final class InspectorEscapeKeyboardTests: XCTestCase {
         sample.navigation.open(.room(SampleSession.releaseTrain))
         sample.navigation.inspector = .pins
         let presentation = PickerPresentation()
-        let window = host(sample.host(SplitShell().overlay(alignment: .topLeading) {
+        let (window, inspector) = hostShell(sample, SplitShell().overlay(alignment: .topLeading) {
             PickerAnchor(presentation: presentation)
-        }))
+        })
         defer { window.close() }
-        try await settle()
+        try await inspector.waitFor(.pins)
 
         presentation.isOpen = true
-        try await settle()
-        let popoverWindow = try XCTUnwrap(window.childWindows?.first)
+        let popoverWindow: NSWindow = try await waitFor("emoji picker window") {
+            guard let pickerWindow = presentation.pickerView?.window,
+                  pickerWindow.parent === window, pickerWindow.firstResponder != nil else { return nil }
+            return pickerWindow
+        }
         pressEscape(in: popoverWindow)
-        try await settle()
-        XCTAssertFalse(presentation.isOpen)
+        try await waitUntil("emoji picker closed and detached") {
+            !presentation.isOpen && popoverWindow.parent !== window
+        }
         XCTAssertEqual(sample.navigation.inspector, .pins)
 
         pressEscape(in: window)
-        try await settle()
-        XCTAssertNil(sample.navigation.inspector)
+        try await waitUntil("the inspector closed") { sample.navigation.inspector == nil }
     }
 
     func testComposerCancelsAReplyBeforeClosingTheInspector() async throws {
@@ -129,27 +128,65 @@ final class InspectorEscapeKeyboardTests: XCTestCase {
                 .modifier(InspectorEscapeShortcut(inspectorIsVisible: true))
         ))
         defer { window.close() }
-        try await settle()
+        _ = try await waitFor("composer text view") { composerEditor(in: window.contentView) }
         actions.reply(to: reply)
-        try await settle()
-        XCTAssertTrue(window.firstResponder is ComposerNSTextView)
+        _ = try await waitFor("focused reply composer") { window.firstResponder as? ComposerNSTextView }
 
         pressEscape(in: window)
-        try await settle()
-        XCTAssertNil(composer.reply)
+        try await waitUntil("the reply canceled") { composer.reply == nil }
         XCTAssertEqual(sample.navigation.inspector, .pins)
 
         pressEscape(in: window)
-        try await settle()
-        XCTAssertNil(sample.navigation.inspector)
+        try await waitUntil("the inspector closed") { sample.navigation.inspector == nil }
     }
 
-    private func host(_ root: some View) -> NSWindow {
+    func testEscapeClosesFormattingBeforeClosingPins() async throws {
+        let sample = SampleSession()
+        let conversation = ConversationID.room(SampleSession.releaseTrain)
+        sample.navigation.open(conversation)
+        sample.navigation.inspector = .pins
+        let composer = ComposerModel()
+        composer.replaceText(ComposerTextReplacement("Words to format"))
+        let actions = MessageActionModel(conversation: conversation, composer: composer, thread: nil)
+        let window = host(sample.host(
+            ConversationComposer(model: composer, conversation: conversation, thread: nil, placeholder: "Message")
+                .environment(actions)
+                .modifier(InspectorEscapeShortcut(inspectorIsVisible: true))
+        ), simulatingFormattingGeometry: true)
+        defer { window.close() }
+
+        let editor = try await waitFor("composer text view") {
+            composerEditor(in: window.contentView)
+        }
+        XCTAssertTrue(window.makeFirstResponder(editor))
+        editor.setSelectedRange(NSRange(location: 0, length: 5))
+        _ = try await waitFor("Formatting toolbar") {
+            formattingWindow(in: window)
+        }
+
+        pressEscape(in: window)
+        try await waitUntil("Formatting toolbar closed") { formattingWindow(in: window) == nil }
+        XCTAssertEqual(sample.navigation.inspector, .pins)
+
+        pressEscape(in: window)
+        try await waitUntil("Pins closed") { sample.navigation.inspector == nil }
+    }
+
+    private func composerEditor(in view: NSView?) -> ComposerNSTextView? {
+        if let editor = view as? ComposerNSTextView { return editor }
+        return view?.subviews.lazy.compactMap { self.composerEditor(in: $0) }.first
+    }
+
+    private func formattingWindow(in window: NSWindow) -> NSWindow? {
+        window.childWindows?.first { $0.contentView?.accessibilityLabel() == "Formatting" }
+    }
+
+    private func host(_ root: some View, simulatingFormattingGeometry: Bool = false) -> NSWindow {
         let host = NSHostingView(rootView: root)
-        let window = NSWindow(
-            contentRect: NSRect(x: 0, y: 0, width: 1100, height: 600),
-            styleMask: [.titled, .resizable], backing: .buffered, defer: false
-        )
+        let frame = NSRect(x: 0, y: 0, width: 1100, height: 600)
+        let window = simulatingFormattingGeometry
+            ? FormattingTestWindow(contentRect: frame, styleMask: [.titled, .resizable], backing: .buffered, defer: false)
+            : NSWindow(contentRect: frame, styleMask: [.titled, .resizable], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
         window.contentView = host
         window.makeKeyAndOrderFront(nil)
@@ -157,26 +194,27 @@ final class InspectorEscapeKeyboardTests: XCTestCase {
         return window
     }
 
+    private func hostShell(_ sample: SampleSession, _ root: some View = SplitShell()) -> (NSWindow, InspectorPresentation) {
+        let presentation = InspectorPresentation()
+        return (host(sample.host(root.modifier(InspectorPresentationProbe(presentation: presentation)))), presentation)
+    }
+
     private func assertEscapePopsDetailsDestination(_ destination: RoomDetailsDestination) async throws {
         let sample = SampleSession()
         sample.navigation.open(.room(SampleSession.releaseTrain))
         sample.navigation.inspector = .details
-        let window = host(sample.host(SplitShell()))
+        let (window, inspector) = hostShell(sample)
         defer { window.close() }
-        try await settle()
+        try await inspector.waitFor(.details)
 
         sample.navigation.inspectorDetailsPath.append(destination)
-        try await settle()
-        XCTAssertEqual(sample.navigation.inspectorDetailsPath, [destination])
+        try await inspector.waitFor(.details, path: [destination])
 
         pressEscape(in: window)
-        try await settle()
-        XCTAssertEqual(sample.navigation.inspector, .details)
-        XCTAssertTrue(sample.navigation.inspectorDetailsPath.isEmpty)
+        try await inspector.waitFor(.details)
 
         pressEscape(in: window)
-        try await settle()
-        XCTAssertNil(sample.navigation.inspector)
+        try await waitUntil("the inspector closed") { sample.navigation.inspector == nil }
     }
 
     private func pressEscape(in window: NSWindow) {
@@ -185,16 +223,52 @@ final class InspectorEscapeKeyboardTests: XCTestCase {
             windowNumber: window.windowNumber, context: nil, characters: "\u{1b}", charactersIgnoringModifiers: "\u{1b}",
             isARepeat: false, keyCode: 53
         )!
-        NSApp.sendEvent(event)
+        window.sendEvent(event)
+    }
+}
+
+@MainActor
+private final class InspectorPresentation {
+    struct Level: Equatable {
+        let route: InspectorRoute?
+        let path: [RoomDetailsDestination]
     }
 
-    private func settle() async throws {
-        try await Task.sleep(for: .milliseconds(100))
+    var mountedLevel: Level?
+
+    func waitFor(_ route: InspectorRoute, path: [RoomDetailsDestination] = []) async throws {
+        try await waitUntil("shell inspector \(route), path \(path)") {
+            mountedLevel == Level(route: route, path: path)
+        }
     }
+}
+
+/// Observe the mounted shell's navigation transaction before sending another key.
+private struct InspectorPresentationProbe: ViewModifier {
+    @Environment(NavigationModel.self) private var navigation
+    private let presentation: InspectorPresentation
+
+    init(presentation: InspectorPresentation) {
+        self.presentation = presentation
+    }
+
+    func body(content: Content) -> some View {
+        let level = InspectorPresentation.Level(route: navigation.inspector, path: navigation.inspectorDetailsPath)
+        content.task(id: level) {
+            presentation.mountedLevel = level
+        }
+    }
+}
+
+/// Supply selection-toolbar geometry without depending on display-server focus or placement.
+private final class FormattingTestWindow: NSWindow {
+    override var isKeyWindow: Bool { true }
+    override var screen: NSScreen? { super.screen ?? NSScreen.screens.first }
 }
 @Observable
 private final class PickerPresentation {
     var isOpen = false
+    @ObservationIgnored weak var pickerView: NSView?
 }
 
 private struct PickerAnchor: View {
@@ -204,21 +278,32 @@ private struct PickerAnchor: View {
         Button("Open picker") { presentation.isOpen = true }
             .popover(isPresented: $presentation.isOpen) {
                 MessageEmojiPicker { _ in presentation.isOpen = false }
+                    .background(PickerWindowProbe(presentation: presentation))
             }
     }
 }
+
+private struct PickerWindowProbe: NSViewRepresentable {
+    let presentation: PickerPresentation
+
+    func makeNSView(context: Context) -> NSView {
+        let view = NSView()
+        presentation.pickerView = view
+        return view
+    }
+
+    func updateNSView(_: NSView, context: Context) {}
+}
 #elseif os(iOS)
-import SwiftUI
 import UIKit
-import WaddleKit
-import XCTest
-@testable import Waddle
 
 @MainActor
 final class InspectorDetailsNavigationTests: XCTestCase {
-    func testRegularWidthIPadPopsMembersAndPinnedMessagesToDetails() async throws {
+    func testRegularWidthIPadShowsRoomDetailsInTheInspector() async throws {
         try XCTSkipUnless(UIDevice.current.userInterfaceIdiom == .pad)
-        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let scene = try await waitFor("window scene") {
+            UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first
+        }
         let sample = SampleSession()
         let room = ConversationID.room(SampleSession.releaseTrain)
         sample.navigation.open(room)
@@ -228,33 +313,33 @@ final class InspectorDetailsNavigationTests: XCTestCase {
         window.rootViewController = host
         window.makeKeyAndVisible()
         defer { window.isHidden = true }
-        try await Task.sleep(for: .milliseconds(400))
-        try XCTSkipUnless(host.traitCollection.horizontalSizeClass == .regular)
-        XCTAssertTrue(showsTitle("Details", in: host))
-
-        for (destination, title): (RoomDetailsDestination, String) in [
-            (.members, "Members"), (.pinnedMessages, "Pinned messages"),
-        ] {
-            sample.navigation.inspectorDetailsPath.append(destination)
-            try await Task.sleep(for: .milliseconds(400))
-            XCTAssertTrue(showsTitle(title, in: host))
-
-            sample.navigation.dismissInspectorLevel()
-            try await Task.sleep(for: .milliseconds(400))
-            XCTAssertTrue(showsTitle("Details", in: host))
-            XCTAssertFalse(showsTitle(title, in: host))
+        try await waitUntil("sized shell window") {
+            host.view.window === window && host.traitCollection.horizontalSizeClass != .unspecified
         }
-
-        sample.navigation.dismissInspectorLevel()
-        try await Task.sleep(for: .milliseconds(400))
-        XCTAssertNil(sample.navigation.inspector)
+        try XCTSkipUnless(host.traitCollection.horizontalSizeClass == .regular)
+        try await waitUntil("Details inspector") { showsTitle("Details", in: host) }
     }
 
     private func showsTitle(_ title: String, in controller: UIViewController) -> Bool {
-        if let top = (controller as? UINavigationController)?.topViewController {
+        if let top = (controller as? UINavigationController)?.visibleViewController {
             return top.navigationItem.title == title || showsTitle(title, in: top)
         }
         return controller.children.contains { showsTitle(title, in: $0) }
     }
 }
 #endif
+
+@MainActor
+private func waitUntil(_ description: String, _ condition: () -> Bool) async throws {
+    _ = try await waitFor(description) { condition() ? true : nil }
+}
+
+@MainActor
+private func waitFor<Value>(_ description: String, _ value: () -> Value?) async throws -> Value {
+    let deadline = ContinuousClock.now + .seconds(10)
+    while ContinuousClock.now < deadline {
+        if let result = value() { return result }
+        try await Task.sleep(for: .milliseconds(20))
+    }
+    return try XCTUnwrap(value(), "Timed out waiting for \(description)")
+}

@@ -285,7 +285,7 @@ struct ComposerTextView: NSViewRepresentable {
                 return true
             case #selector(NSResponder.cancelOperation(_:)):
                 if parent.keys.suggestion(.escape) { return true }
-                formattingBubble.escape()
+                if formattingBubble.escape() { return true }
                 // Escape otherwise opens the text view's completion list;
                 // pass it on so a sheet or panel can close instead.
                 if !parent.keys.cancel() {

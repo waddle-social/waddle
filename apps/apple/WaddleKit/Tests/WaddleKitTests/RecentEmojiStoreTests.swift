@@ -43,4 +43,17 @@ struct RecentEmojiStoreTests {
 
         #expect(RecentEmojiStore(defaults: defaults).glyphs == ["👍", "🇳🇴", "👨‍👩‍👧", "1️⃣", "📷"])
     }
+
+    @Test func mixedStoredTypesPreserveValidPicksWhenRecordingAgain() throws {
+        let suite = "RecentEmojiStoreTests.\(UUID())"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let stored: [Any] = ["👍", true, "🎉", "👍"]
+        defaults.set(stored, forKey: "waddle.apple.recent-emojis")
+
+        let recent = RecentEmojiStore(defaults: defaults)
+        #expect(recent.glyphs == ["👍", "🎉"])
+        recent.record("👀")
+        #expect(RecentEmojiStore(defaults: defaults).glyphs == ["👀", "👍", "🎉"])
+    }
 }

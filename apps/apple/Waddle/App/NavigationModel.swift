@@ -287,11 +287,17 @@ final class NavigationModel {
     }
 
     func dismissInspectorLevel() {
-        guard selection != nil, let inspector else { return }
-        if inspector == .details, !inspectorDetailsPath.isEmpty {
+        guard selection != nil else { return }
+        switch ConversationEscape.inspectorDismissal(
+            hasInspector: inspector != nil,
+            hasDetailsDestination: inspector == .details && !inspectorDetailsPath.isEmpty
+        ) {
+        case .detailsDestination:
             inspectorDetailsPath.removeLast()
-        } else {
+        case .route:
             inspectorHistory.removeLast()
+        case nil:
+            break
         }
     }
 
