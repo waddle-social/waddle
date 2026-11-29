@@ -10,6 +10,12 @@ export interface WaddleSession {
   link_preview_media_origin?: string;
   is_expired: boolean;
   expires_at: string | null;
+  /**
+   * The account this session belongs to (`accountKey(origin, jid)`), set by
+   * the account layer after the server answers. Every account-scoped store,
+   * queue, cursor and tag keys on it; only a raw wire response lacks it.
+   */
+  account_key?: string;
 }
 
 function trimTrailingSlash(value: string) {

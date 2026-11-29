@@ -1,3 +1,4 @@
+import { sessionAccountKey } from "@/accounts/session-scope";
 import { computed, ref, watch } from "vue";
 import { useWaddleDirectory } from "@/waddles/directory";
 import { useWaddleMembers } from "@/waddles/members";
@@ -109,7 +110,7 @@ export function useChatAppController() {
   const channelUnread = useChannelInbox(xmppClient);
   const rosterContacts = useXmppRosterContacts(
     xmppClient,
-    computed(() => (session.value ? barePeerJid(session.value.jid) : null)),
+    computed(() => (session.value ? sessionAccountKey(session.value) : null)),
   );
 
   // The community service hosts the XEP-0472 social feed and the
@@ -239,7 +240,7 @@ export function useChatAppController() {
     }),
   );
 
-  const notifications = usePushNotifications();
+  const notifications = usePushNotifications(() => (session.value ? sessionAccountKey(session.value) : null));
   const messageSound = createBrowserMessageTonePlayer();
 
   const presence = usePresenceSync({

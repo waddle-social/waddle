@@ -1,3 +1,4 @@
+import { sessionAccountKey } from "@/accounts/session-scope";
 import { computed, ref, watch, type ComputedRef, type Ref } from "vue";
 import type { BrowserXmppClient } from "@/lib/xmpp-client";
 import type { WaddleSession } from "@/lib/server-auth";
@@ -151,7 +152,9 @@ export function useRemoteCommunities(deps: RemoteCommunitiesDeps) {
   const now = deps.now ?? (() => Date.now());
   const random = deps.random ?? Math.random;
   const createStore = deps.createStore ?? pepJoinedSpaceStore;
-  const createIntentStore = deps.createIntentStore ?? ((own: string) => localSpaceUnfollowIntentStore(own));
+  const createIntentStore = deps.createIntentStore ?? ((own: string) =>
+    // Scoped to the account (origin + JID), not the JID alone.
+    localSpaceUnfollowIntentStore(deps.session.value ? sessionAccountKey(deps.session.value) : own));
 
   const lookup = ref<RemoteLookup>({ state: "idle" });
   const rooms = ref<RemoteRoomEntry[]>([]);

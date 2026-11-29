@@ -8,6 +8,7 @@
  */
 export function handlerStubs() {
   return {
+    accountKey: "0123456789abcdef",
     setMessageHandler: () => {},
     setChatStateHandler: () => {},
     setReactionHandler: () => {},

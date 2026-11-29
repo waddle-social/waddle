@@ -3,16 +3,24 @@ import { createServerAuth, type WaddleSession, type AuthProvider } from "@/lib/s
 import type { AppState } from "@/lib/chat-ui";
 import { discoverHomeServer, normalizeHomeServer } from "@/auth/home-server";
 import { rememberTenantDomain } from "@/auth/tenant-domain";
-import {
-  beginLoginRedirect,
-  consumeRedirectSession,
-  readSessionSnapshot,
-  replaceSession,
-} from "@/auth/redirect-session";
+import { beginLoginRedirect, consumeRedirectSession, takeSignedInAccountKey } from "@/auth/redirect-session";
+import { createAccount, type Account } from "@/accounts/account";
+import { locationAccountKey, replaceLocationAccount, withAccountPath } from "@/accounts/account-route";
+import { purgeAccountStorage } from "@/accounts/purge";
+import { readCredential, readRegistry, updateRegistry, type RegistrySnapshot } from "@/accounts/registry-store";
+
+/** What the signed-out screen says about an account whose session the server refused. */
+function reauthenticationMessage(account: Account): string {
+  return `Your session on ${account.label} ended. Sign in again to continue.`;
+}
 
 /**
  * `discover` resolves what the person typed (a domain, an address or a URL)
  * to a server origin; tests replace the WASM-backed XEP-0156 lookup.
+ *
+ * One account is live per page here: the URL names it (`/a/<key>/...`), the
+ * registry holds every signed-in account, and switching re-establishes the
+ * session for the chosen one.
  */
 export function useSessionAuth(
   configuredServerUrl: string,
@@ -25,12 +33,15 @@ export function useSessionAuth(
   const session: Ref<WaddleSession | null> = ref(null);
   const appError = ref("");
   const isBootstrapping = ref(false);
+  const accounts = ref<Account[]>([]);
+  const activeAccountKey = ref<string | null>(null);
+  /** The sign-in screen is open to add another account beside the signed-in ones. */
+  const addingAccount = ref(false);
   let providerGeneration = 0;
   let sessionGeneration = 0;
   let providerServer = "";
   // What was typed for `providerServer`, so login can match the field.
   let providerInput = "";
-  let authenticatedBinding: { serverUrl: string; sessionId: string } | null = null;
 
   function invalidateProviders() {
     providerGeneration += 1;
@@ -62,54 +73,116 @@ export function useSessionAuth(
     }
   }
 
+  /** The signed-out screen for `origin`, optionally explaining why. */
+  async function showSignedOut(generation: number, origin: string, message = "") {
+    activeAccountKey.value = null;
+    session.value = null;
+    await loadProviders(origin);
+    if (generation !== sessionGeneration) return;
+    if (message && !appError.value) appError.value = message;
+    appState.value = "signed-out";
+  }
+
+  /** Bring a pre-registry `current` binding into the registry, once. */
+  async function migrateLegacy(snapshot: RegistrySnapshot): Promise<RegistrySnapshot> {
+    const legacy = snapshot.legacy;
+    if (!legacy) return snapshot;
+    // A network failure here throws and leaves the legacy record untouched,
+    // so the next launch retries: the person's session is never dropped.
+    const loaded = await createServerAuth(legacy.serverUrl).getSession(legacy.sessionId);
+    if (loaded && !loaded.is_expired && loaded.jid) {
+      const created = createAccount(legacy.serverUrl, loaded.jid);
+      await updateRegistry((draft) => {
+        if (!draft.accounts.some((account) => account.key === created.key)) draft.accounts.push(created);
+        draft.credentials.set(created.key, loaded.session_id || legacy.sessionId);
+        draft.activeKey = created.key;
+        draft.dropLegacy = true;
+      }, { expectRevision: null });
+    } else {
+      await updateRegistry((draft) => { draft.dropLegacy = true; }, { expectRevision: null });
+    }
+    return readRegistry();
+  }
+
   async function bootstrap() {
     const generation = ++sessionGeneration;
     invalidateProviders();
     isBootstrapping.value = true;
     appState.value = "loading";
     appError.value = "";
+    addingAccount.value = false;
     try {
       await consumeRedirectSession();
-      const snapshot = await readSessionSnapshot();
+      const signedIn = takeSignedInAccountKey();
+      let snapshot = await migrateLegacy(await readRegistry());
       if (generation !== sessionGeneration) return;
-      const serverUrl = snapshot.session?.serverUrl ?? defaultServerUrl;
-      if (!serverUrl) throw new Error("No valid homeserver is configured.");
-      activeServerUrl.value = serverUrl;
-      // A tombstone records an explicit logout. Do not revive it from a
-      // cookie that may remain valid after a failed or concurrent logout.
-      if (!snapshot.session && snapshot.revision !== null) {
-        authenticatedBinding = null;
+      accounts.value = [...snapshot.accounts];
+
+      if (snapshot.accounts.length === 0) {
+        activeAccountKey.value = null;
         session.value = null;
-        await loadProviders(serverUrl);
-        if (generation === sessionGeneration) appState.value = "signed-out";
-        return;
-      }
-      const loaded = await createServerAuth(serverUrl).getSession(snapshot.session?.sessionId);
-      if (generation !== sessionGeneration) return;
-      const current = await readSessionSnapshot();
-      if (generation !== sessionGeneration) return;
-      if (current.revision !== snapshot.revision) return bootstrap();
-      // Even an expired session names the tenant the homeserver serves.
-      if (loaded?.jid) rememberTenantDomain(serverUrl, loaded.jid);
-      if (!loaded || loaded.is_expired) {
-        if (snapshot.session && !await replaceSession(snapshot, null)) return bootstrap();
+        // A tombstone records an explicit sign-out. Do not revive it from a
+        // cookie that may remain valid after a failed or concurrent logout.
+        if (snapshot.revision !== null) return await showSignedOut(generation, defaultServerUrl);
+        if (!defaultServerUrl) throw new Error("No valid homeserver is configured.");
+        // First launch: a cookie session on the configured server is adopted.
+        const loaded = await createServerAuth(defaultServerUrl).getSession();
         if (generation !== sessionGeneration) return;
-        authenticatedBinding = null;
-        session.value = null;
-        await loadProviders(serverUrl);
-        if (generation === sessionGeneration) appState.value = "signed-out";
-        return;
+        if (loaded && !loaded.is_expired && loaded.jid) {
+          const created = createAccount(defaultServerUrl, loaded.jid);
+          await updateRegistry((draft) => {
+            draft.accounts.push(created);
+            draft.credentials.set(created.key, loaded.session_id);
+            draft.activeKey = created.key;
+          }, { expectRevision: null });
+          snapshot = await readRegistry();
+          accounts.value = [...snapshot.accounts];
+        } else {
+          return await showSignedOut(generation, defaultServerUrl);
+        }
       }
-      if (!snapshot.session || snapshot.session.sessionId !== loaded.session_id) {
-        if (!await replaceSession(snapshot, { serverUrl, sessionId: loaded.session_id })) return bootstrap();
-      }
+
+      // The URL decides what this tab shows; a fresh sign-in beats it; the
+      // last-used account is the fallback.
+      const known = (key: string | null) => (key && snapshot.accounts.some((account) => account.key === key) ? key : null);
+      const key = known(signedIn) ?? known(locationAccountKey()) ?? known(snapshot.activeKey) ?? snapshot.accounts[0]!.key;
+      const account = snapshot.accounts.find((item) => item.key === key)!;
+      activeServerUrl.value = account.origin;
+      const credential = await readCredential(key);
       if (generation !== sessionGeneration) return;
-      authenticatedBinding = { serverUrl, sessionId: loaded.session_id };
-      session.value = loaded;
+      if (account.needsSignIn || !credential) {
+        replaceLocationAccount(key);
+        return await showSignedOut(generation, account.origin, reauthenticationMessage(account));
+      }
+      const loaded = await createServerAuth(account.origin).getSession(credential);
+      if (generation !== sessionGeneration) return;
+      // Even an expired session names the tenant the homeserver serves.
+      if (loaded?.jid) rememberTenantDomain(account.origin, loaded.jid);
+      const sameIdentity = loaded?.jid
+        && createAccount(account.origin, loaded.jid).key === account.key;
+      if (!loaded || loaded.is_expired || !sameIdentity) {
+        // The server refused the session: keep the account and its data,
+        // drop only the credential, and ask to sign in again.
+        await updateRegistry((draft) => {
+          draft.accounts = draft.accounts.map((item) => (item.key === key ? { ...item, needsSignIn: true } : item));
+          draft.credentials.set(key, null);
+        });
+        const refreshed = await readRegistry();
+        accounts.value = [...refreshed.accounts];
+        replaceLocationAccount(key);
+        return await showSignedOut(generation, account.origin, reauthenticationMessage(account));
+      }
+      if (loaded.session_id !== credential) {
+        await updateRegistry((draft) => { draft.credentials.set(key, loaded.session_id); });
+      }
+      if (snapshot.activeKey !== key) await updateRegistry((draft) => { draft.activeKey = key; });
+      if (generation !== sessionGeneration) return;
+      replaceLocationAccount(key);
+      activeAccountKey.value = key;
+      session.value = { ...loaded, account_key: key };
       appState.value = "ready";
     } catch (error) {
       if (generation !== sessionGeneration) return;
-      authenticatedBinding = null;
       session.value = null;
       appError.value = error instanceof Error ? error.message : "Something went wrong.";
       appState.value = "error";
@@ -128,13 +201,17 @@ export function useSessionAuth(
       return;
     }
     const generation = providerGeneration;
+    const add = addingAccount.value;
     const nextUrl = new URL(window.location.href);
     nextUrl.searchParams.delete("waddle_server");
+    // An added account starts at its own home, not on the page of the
+    // account the person is leaving.
+    if (add) { nextUrl.pathname = "/"; nextUrl.search = ""; }
     const hashParams = new URLSearchParams(nextUrl.hash.replace(/^#/, ""));
     hashParams.delete("waddle_session_id");
     const hash = hashParams.toString();
     nextUrl.hash = hash ? `#${hash}` : "";
-    if (!await beginLoginRedirect(serverUrl, nextUrl)) {
+    if (!await beginLoginRedirect(serverUrl, nextUrl, add)) {
       appError.value = "Cannot start sign-in because browser storage is unavailable.";
       return;
     }
@@ -163,42 +240,69 @@ export function useSessionAuth(
     await loadProviders(serverUrl, input);
   }
 
-  async function logout() {
+  /**
+   * Sign out `key` (default: the account on screen): revoke it on its
+   * server, then forget it and its local data. Other accounts are
+   * untouched; the last one leaving returns to the sign-in screen.
+   */
+  async function logout(key: string | null = activeAccountKey.value) {
     const generation = ++sessionGeneration;
     invalidateProviders();
     try {
-      const snapshot = await readSessionSnapshot();
-      if (generation !== sessionGeneration) return;
-      if (authenticatedBinding && (snapshot.session?.serverUrl !== authenticatedBinding.serverUrl
-        || snapshot.session.sessionId !== authenticatedBinding.sessionId)) return bootstrap();
-      if (snapshot.session) {
-        try {
-          await createServerAuth(snapshot.session.serverUrl).logout(snapshot.session.sessionId ?? undefined);
-        } catch {
-          // Logout remains best effort; local state must still be retired.
+      if (key) {
+        const snapshot = await readRegistry();
+        const account = snapshot.accounts.find((item) => item.key === key);
+        const credential = account ? await readCredential(key) : null;
+        if (account && credential) {
+          try {
+            await createServerAuth(account.origin).logout(credential);
+          } catch {
+            // Logout remains best effort; local state must still be retired.
+          }
         }
+        // Only while the credential is still the one revoked: another tab
+        // may have signed this account in again while the server answered.
+        const removed = await updateRegistry((draft) => {
+          draft.accounts = draft.accounts.filter((item) => item.key !== key);
+          draft.credentials.set(key, null);
+        }, credential ? { credential: { key, sessionId: credential } } : {});
+        if (removed) purgeAccountStorage(key);
       }
       if (generation !== sessionGeneration) return;
-      if (!await replaceSession(snapshot, null)) return bootstrap();
-      if (generation !== sessionGeneration) return;
-      authenticatedBinding = null;
-      session.value = null;
-      await loadProviders(activeServerUrl.value || defaultServerUrl);
-      if (generation === sessionGeneration) {
-        appState.value = "signed-out";
-        appError.value = "";
+      // Re-evaluate from the registry: the next account, or sign-in when none is left.
+      if (typeof window !== "undefined") {
+        window.history.replaceState(null, "", withAccountPath(null, "/"));
       }
+      await bootstrap();
     } catch (error) {
       if (generation !== sessionGeneration) return;
-      authenticatedBinding = null;
       session.value = null;
       appError.value = error instanceof Error ? error.message : "Cannot clear the session.";
       appState.value = "error";
     }
   }
 
+  /** Show another signed-in account: the URL names it, then its session is established. */
+  async function selectAccount(key: string) {
+    if (!accounts.value.some((account) => account.key === key) || key === activeAccountKey.value) return;
+    window.history.pushState({ waddleRouteId: "home" }, "", withAccountPath(key, "/"));
+    await bootstrap();
+  }
+
+  function beginAddAccount() {
+    addingAccount.value = true;
+    void fetchProviders(activeServerUrl.value || defaultServerUrl);
+  }
+
+  function cancelAddAccount() {
+    addingAccount.value = false;
+    invalidateProviders();
+  }
+
   return {
     appState, session, appError, isBootstrapping, defaultServerUrl, activeServerUrl,
-    providers, bootstrap, login, fetchProviders, invalidateProviders, logout,
+    providers, accounts, activeAccountKey, addingAccount,
+    bootstrap, login, fetchProviders, invalidateProviders, logout, selectAccount,
+    beginAddAccount, cancelAddAccount,
   };
 }

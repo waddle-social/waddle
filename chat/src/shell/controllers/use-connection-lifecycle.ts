@@ -205,7 +205,7 @@ export function useConnectionLifecycle(deps: ConnectionLifecycleDeps) {
       const accepted = isActiveDirectDmSurface()
         ? dmMessaging.applyMdsDisplayed(chatId, displayed)
         : messaging.applyMdsDisplayed(chatId, displayed);
-      const key = mdsChatKey(chatId);
+      const key = mdsChatKey(client.accountKey, chatId);
       if (accepted) setMdsDisplayed(key, displayed);
       else queueMdsDisplayed(key, displayed);
     });
