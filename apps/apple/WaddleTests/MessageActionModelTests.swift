@@ -72,6 +72,7 @@ final class MessageTimelineKeyboardTests: XCTestCase {
                     MessageRow(entry: entry) { _ in }
                 }
             }
+            .scrollIndicators(.hidden)
             .modifier(MessageTimelineKeyboard(entries: entries, newestFirst: false) { _ in })
             ConversationComposer(model: composer, conversation: conversation, thread: nil, placeholder: "Message")
         }
@@ -83,15 +84,13 @@ final class MessageTimelineKeyboardTests: XCTestCase {
         window.isReleasedWhenClosed = false
         defer { window.close() }
         window.contentView = host
-        window.makeKeyAndOrderFront(nil)
         host.layoutSubtreeIfNeeded()
-        try await settle()
         actions.focusComposer()
-        try await settle()
+        try await waitForHostedCondition("The composer has focus") { window.firstResponder is ComposerNSTextView }
         let field = try XCTUnwrap(window.firstResponder as? ComposerNSTextView)
 
         composer.replaceText(ComposerTextReplacement("draft"))
-        try await settle()
+        try await waitForHostedCondition("The draft reached the composer field") { field.string == "draft" }
         press(NSUpArrowFunctionKey, code: 126, in: window)
         XCTAssertTrue(window.firstResponder === field)
         XCTAssertNil(actions.keyboard.id)
@@ -99,7 +98,7 @@ final class MessageTimelineKeyboardTests: XCTestCase {
         composer.clearText()
         composer.beginReply(to: root)
         XCTAssertNotNil(composer.reply)
-        try await settle()
+        try await waitForHostedCondition("The composer field is empty") { field.string.isEmpty }
         press(NSUpArrowFunctionKey, code: 126, in: window)
         XCTAssertTrue(window.firstResponder === field)
         XCTAssertNil(actions.keyboard.id)
@@ -111,45 +110,39 @@ final class MessageTimelineKeyboardTests: XCTestCase {
             thumbnail: nil, uploader: AttachmentUploader(session: sample.coordinator, protection: .encrypted)
         )
         let attachment = try XCTUnwrap(composer.attachments.first)
-        try await settle()
         press(NSDownArrowFunctionKey, code: 125, in: window)
         XCTAssertTrue(window.firstResponder === field)
         XCTAssertNil(actions.keyboard.id)
         composer.removeAttachment(attachment.id)
         actions.focusComposer()
 
-        try await settle()
         press(NSUpArrowFunctionKey, code: 126, in: window)
-        try await settle()
-        XCTAssertEqual(actions.keyboard.id, reply.presentationID)
-        XCTAssertFalse(window.firstResponder === field)
-        XCTAssertEqual(announcements.count, 1)
+        try await waitForHostedCondition("Focus and announcement reached the reply") {
+            actions.keyboard.id == reply.presentationID && window.firstResponder !== field
+                && window.firstResponder !== window && announcements.count == 1
+        }
         XCTAssertTrue(announcements.last?.contains("Jo,") == true)
         XCTAssertTrue(announcements.last?.contains("Thursday works for me.") == true)
 
         press(NSUpArrowFunctionKey, code: 126, in: window)
-        try await settle()
-        XCTAssertEqual(actions.keyboard.id, root.presentationID)
-        XCTAssertEqual(announcements.count, 2)
+        try await waitForHostedCondition("Focus and announcement reached the thread root") {
+            actions.keyboard.id == root.presentationID && announcements.count == 2
+        }
         XCTAssertTrue(announcements.last?.contains("Priya,") == true)
         XCTAssertTrue(announcements.last?.contains("Shall we move the release to Thursday?") == true)
         press(NSDownArrowFunctionKey, code: 125, in: window)
-        try await settle()
-        XCTAssertEqual(actions.keyboard.id, reply.presentationID)
-        XCTAssertEqual(announcements.count, 3)
+        try await waitForHostedCondition("Focus and announcement returned to the reply") {
+            actions.keyboard.id == reply.presentationID && announcements.count == 3
+        }
         XCTAssertEqual(announcements.last, announcements.first)
 
         press(27, code: 53, in: window)
-        try await settle()
+        try await waitForHostedCondition("Escape returned focus to the composer") { window.firstResponder === field }
         XCTAssertNil(actions.keyboard.id)
-        XCTAssertTrue(window.firstResponder === field)
     }
 
     func testOlderHistoryKeepsTheKeyboardTargetInView() async throws {
         let sample = SampleSession()
-        let previousOrder = sample.app.preferences.messageOrder
-        sample.app.preferences.messageOrder = .chat
-        defer { sample.app.preferences.messageOrder = previousOrder }
         let room = SampleSession.releaseTrain
         let conversation = ConversationID.room(room)
         let composer = ComposerModel()
@@ -171,7 +164,8 @@ final class MessageTimelineKeyboardTests: XCTestCase {
         load(20..<60)
         let newest = try XCTUnwrap(timeline.items.last)
         let host = NSHostingView(rootView: sample.host(VStack {
-            ConversationTimelineList(conversation: conversation, header: header, unreadAnchorID: nil)
+            ConversationTimelineList(conversation: conversation, header: header, unreadAnchorID: nil, newestFirst: false)
+                .scrollIndicators(.hidden)
             ConversationComposer(model: composer, conversation: conversation, thread: nil, placeholder: "Message")
         }.environment(actions)))
         let window = NSWindow(
@@ -180,22 +174,26 @@ final class MessageTimelineKeyboardTests: XCTestCase {
         window.isReleasedWhenClosed = false
         defer { window.close() }
         window.contentView = host
-        window.makeKeyAndOrderFront(nil)
         host.layoutSubtreeIfNeeded()
-        try await settle()
         actions.focusComposer()
-        try await settle()
+        try await waitForHostedCondition("The composer has focus") { window.firstResponder is ComposerNSTextView }
         press(NSUpArrowFunctionKey, code: 126, in: window)
-        try await settle()
-        XCTAssertEqual(actions.keyboard.id, newest.presentationID)
+        try await waitForHostedCondition("Message focus is at the newest message") {
+            actions.keyboard.id == newest.presentationID
+        }
         let scroll = try XCTUnwrap(scrollView(in: host))
-        let before = try distanceFromBottom(of: scroll)
-        XCTAssertLessThan(before, 60, "The test must start at the newest end")
+        let document = try XCTUnwrap(scroll.documentView)
+        try await waitForHostedCondition("The test starts at the newest end") {
+            distanceFromBottom(of: scroll, document: document) < 60
+        }
+        let originalHeight = document.bounds.height
 
         load(0..<20)
-        try await settle()
+        try await waitForHostedCondition("The older page is laid out and the keyboard target stays visible") {
+            document.bounds.height > originalHeight
+                && distanceFromBottom(of: scroll, document: document) < 60
+        }
         XCTAssertEqual(actions.keyboard.id, newest.presentationID)
-        XCTAssertLessThan(try distanceFromBottom(of: scroll), 60, "Prepending history scrolled the keyboard target out of view")
     }
 
     private func scrollView(in view: NSView) -> NSScrollView? {
@@ -203,14 +201,9 @@ final class MessageTimelineKeyboardTests: XCTestCase {
         return view.subviews.lazy.compactMap { self.scrollView(in: $0) }.first
     }
 
-    private func distanceFromBottom(of scroll: NSScrollView) throws -> CGFloat {
-        let document = try XCTUnwrap(scroll.documentView)
+    private func distanceFromBottom(of scroll: NSScrollView, document: NSView) -> CGFloat {
         let visible = scroll.documentVisibleRect
         return document.isFlipped ? document.bounds.maxY - visible.maxY : visible.minY - document.bounds.minY
-    }
-
-    private func settle() async throws {
-        try await Task.sleep(for: .milliseconds(100))
     }
 
     private func press(_ scalar: Int, code: UInt16, in window: NSWindow) {
@@ -220,7 +213,7 @@ final class MessageTimelineKeyboardTests: XCTestCase {
             windowNumber: window.windowNumber, context: nil, characters: characters, charactersIgnoringModifiers: characters,
             isARepeat: false, keyCode: code
         )!
-        NSApp.sendEvent(event)
+        window.sendEvent(event)
     }
 }
 #endif

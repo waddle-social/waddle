@@ -120,7 +120,9 @@ struct MessageContextMenu: View {
             case .divider:
                 menu.addItem(.separator())
             case let .timestamp(text):
-                menu.addItem(NSMenuItem(title: text, action: nil, keyEquivalent: ""))
+                let timestamp = NSMenuItem(title: text, action: nil, keyEquivalent: "")
+                timestamp.isEnabled = false
+                menu.addItem(timestamp)
             }
         }
     }

@@ -7,13 +7,26 @@ import WaddleKit
 /// "* Author action".
 struct MessageRichBody: View {
     @Environment(\.openURL) private var openURL
+    #if os(macOS)
+    @Environment(\.messageTextContextMenuEnabled) private var messageTextContextMenuEnabled
+    #endif
     let presentation: MessageBodyPresentation
     /// Compact rows show "(edited)" inline since they have no header.
     let showsEditedMark: Bool
     let openRoom: (BareJID) -> Void
-    var menu: MessageContextMenu? = nil
+    let menu: MessageContextMenu?
     /// Dynamic Type's factor, for the faces runs pick for themselves.
     @ScaledMetric(relativeTo: .body) private var scale: CGFloat = 1
+
+    init(
+        presentation: MessageBodyPresentation, showsEditedMark: Bool, openRoom: @escaping (BareJID) -> Void,
+        menu: MessageContextMenu? = nil
+    ) {
+        self.presentation = presentation
+        self.showsEditedMark = showsEditedMark
+        self.openRoom = openRoom
+        self.menu = menu
+    }
 
     var body: some View {
         let blocks = presentation.blocks
@@ -75,8 +88,8 @@ struct MessageRichBody: View {
     @ViewBuilder
     private func menuAnchor(_ text: some View) -> some View {
         #if os(macOS)
-        if let menu {
-            text.background { MessageTextContextMenu(menu: menu).opacity(0).accessibilityHidden(true) }
+        if let menu, messageTextContextMenuEnabled {
+            text.overlay { MessageTextContextMenu(menu: menu).accessibilityHidden(true) }
         } else {
             text
         }
