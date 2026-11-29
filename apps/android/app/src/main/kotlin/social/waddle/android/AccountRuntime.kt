@@ -21,12 +21,15 @@ import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import okhttp3.OkHttpClient
 import social.waddle.android.client.ClientFactory
+import social.waddle.android.client.GifSearchGateway
+import social.waddle.android.client.GiphyProxyGateway
 import social.waddle.android.client.NetworkSignal
 import social.waddle.android.client.XmppSessionManager
 import social.waddle.android.client.account.Account
 import social.waddle.android.client.auth.WaddleAuthApi
 import social.waddle.android.client.auth.WaddleSessionInfo
 import social.waddle.android.client.calls.CallState
+import social.waddle.android.client.gifProxyOriginOf
 import social.waddle.android.client.prefs.PushEndpointKind
 import social.waddle.android.client.prefs.SessionPrefs
 import social.waddle.android.client.prefs.UserPrefs
@@ -183,6 +186,15 @@ class AccountRuntime(
         httpClient = env.services.okHttpClient,
         sessionManager = sessionManager,
     )
+
+    /**
+     * Where this account's GIF search goes: the tenant's advertised web
+     * client (`gif_proxy_origin`), else this account's own server.
+     */
+    val gifProxyOrigin: String get() = gifProxyOriginOf(currentSession.value?.gifProxyOrigin, origin)
+
+    /** GIF search over this account's `/api/giphy` proxy; the API key stays in the proxy. */
+    val gifSearchGateway: GifSearchGateway = GiphyProxyGateway(env.services.okHttpClient) { gifProxyOrigin }
 
     /** LiveKit-fed roster projection for the room this account is in a call with. */
     val mucCallLiveParticipants: MucCallLiveParticipantsStore = MucCallLiveParticipantsStore()
