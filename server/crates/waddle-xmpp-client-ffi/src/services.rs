@@ -13,14 +13,14 @@ use waddle_xmpp_client::discovery::{
 use crate::messaging_verbs::send_iq_with_timeout;
 use crate::{WaddleClient, WaddleError};
 
-/// The services the account's own domain lists. `push`, `community` and
-/// `calls` are `None` when the deployment lists no such service; each is
-/// the conventional `<name>.<domain>` only when discovery could not say.
+/// Routing addresses and discovery evidence for the account's own domain.
+/// `push`, `community` and `calls` are `None` when the deployment lists no
+/// such service and use conventional addresses when discovery could not say.
 #[derive(uniffi::Record, Clone, Debug, PartialEq, Eq)]
 pub struct WaddleAccountServices {
-    /// XEP-0045 MUC service hosting the account's home rooms.
+    /// XEP-0045 MUC routing address, with the conventional fallback.
     pub muc: String,
-    /// XEP-0503 Spaces service.
+    /// XEP-0503 Spaces routing address, with the conventional fallback.
     pub spaces: String,
     /// XEP-0357 App Server that registers push devices.
     pub push: Option<String>,
@@ -28,6 +28,15 @@ pub struct WaddleAccountServices {
     pub community: Option<String>,
     /// XEP-0272 group-call mixer for rooms on the account's MUC service.
     pub calls: Option<String>,
+    /// Listed MUC service confirmed by `disco#info`, if known.
+    #[uniffi(default = None)]
+    pub discovered_muc: Option<String>,
+    /// Listed Spaces service confirmed by `disco#info`, if known.
+    #[uniffi(default = None)]
+    pub discovered_spaces: Option<String>,
+    /// Bare JIDs from the account domain's `disco#items`, unique and in listing order.
+    #[uniffi(default = [])]
+    pub components: Vec<String>,
 }
 
 impl From<&DiscoveredComponentServices> for WaddleAccountServices {
@@ -38,6 +47,18 @@ impl From<&DiscoveredComponentServices> for WaddleAccountServices {
             push: services.push.as_ref().map(ToString::to_string),
             community: services.community.as_ref().map(ToString::to_string),
             calls: services.calls.as_ref().map(ToString::to_string),
+            discovered_muc: services.home_services.muc.as_ref().map(ToString::to_string),
+            discovered_spaces: services
+                .home_services
+                .spaces
+                .as_ref()
+                .map(ToString::to_string),
+            components: services
+                .home_services
+                .components
+                .iter()
+                .map(ToString::to_string)
+                .collect(),
         }
     }
 }
@@ -93,8 +114,8 @@ impl WaddleClient {
 
 #[uniffi::export(async_runtime = "tokio")]
 impl WaddleClient {
-    /// The services the account's own domain lists in `disco#items`,
-    /// classified by their `disco#info`; discovered once per session.
+    /// Routing addresses and confirmed services and components for the
+    /// account's own domain, discovered once per session.
     pub async fn account_services(&self) -> Result<WaddleAccountServices, WaddleError> {
         self.discovered_account_services()
             .await

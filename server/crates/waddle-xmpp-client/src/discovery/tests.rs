@@ -782,6 +782,11 @@ fn resolve_component_services_picks_each_advertised_service() {
     assert_eq!(resolved.push, Some(bare("push.rawkode.chat")));
     assert_eq!(resolved.community, Some(bare("community.rawkode.chat")));
     assert_eq!(resolved.calls, Some(bare("calls.rawkode.chat")));
+    assert_eq!(resolved.home_services.muc, Some(bare("muc.rawkode.chat")));
+    assert_eq!(
+        resolved.home_services.spaces,
+        Some(bare("spaces.rawkode.chat"))
+    );
 }
 
 #[test]
@@ -828,6 +833,9 @@ fn resolve_component_services_falls_back_only_when_discovery_says_nothing() {
     assert_eq!(resolved.push, Some(bare("push.waddle.test")));
     assert_eq!(resolved.community, Some(bare("community.waddle.test")));
     assert_eq!(resolved.calls, Some(bare("calls.waddle.test")));
+    assert_eq!(resolved.home_services.muc, None);
+    assert_eq!(resolved.home_services.spaces, None);
+    assert!(resolved.home_services.components.is_empty());
 }
 
 #[test]
@@ -872,6 +880,21 @@ fn resolve_component_services_accepts_conference_identity_as_muc_fallback() {
     )]);
     let resolved = resolve_component_services("legacy.test", Some(&items)).expect("resolves");
     assert_eq!(resolved.muc, bare("rooms.legacy.test"));
+    assert_eq!(resolved.home_services.muc, Some(bare("rooms.legacy.test")));
+}
+
+#[test]
+fn resolve_component_services_does_not_confirm_a_mixer_with_the_muc_feature() {
+    let items = listed(&[(
+        "calls.waddle.test",
+        Some(info(
+            "calls.waddle.test",
+            &[MUC_NS],
+            &[("conference", "audio-video")],
+        )),
+    )]);
+    let resolved = resolve_component_services("waddle.test", Some(&items)).expect("resolves");
+    assert_eq!(resolved.home_services.muc, None);
 }
 
 #[test]
@@ -983,7 +1006,7 @@ mod walks {
     /// Answers disco#items / disco#info from a fixed table keyed by `to`,
     /// recording every queried address.
     struct FakeDisco {
-        items: HashMap<String, Vec<String>>,
+        items: HashMap<String, Vec<DiscoItem>>,
         infos: HashMap<String, DiscoInfoResult>,
         queried: RefCell<Vec<(String, &'static str)>>,
     }
@@ -994,7 +1017,14 @@ mod walks {
             Self {
                 items: HashMap::from([(
                     domain.to_string(),
-                    listing.iter().map(|(jid, _)| jid.to_string()).collect(),
+                    listing
+                        .iter()
+                        .map(|(jid, _)| DiscoItem {
+                            jid: jid.to_string(),
+                            node: None,
+                            name: None,
+                        })
+                        .collect(),
                 )]),
                 infos: listing
                     .into_iter()
@@ -1014,12 +1044,19 @@ mod walks {
             let to = iq.attr("to").unwrap_or_default().to_string();
             if iq.get_child("query", DISCO_ITEMS_NS).is_some() {
                 self.queried.borrow_mut().push((to.clone(), "items"));
-                let jids = self.items.get(&to).ok_or(())?;
+                let items = self.items.get(&to).ok_or(())?;
                 let mut query = Element::builder("query", DISCO_ITEMS_NS);
-                for jid in jids {
+                for item in items {
                     query = query.append(
                         Element::builder("item", DISCO_ITEMS_NS)
-                            .attr(minidom::rxml::xml_ncname!("jid").to_owned(), jid.as_str())
+                            .attr(
+                                minidom::rxml::xml_ncname!("jid").to_owned(),
+                                item.jid.as_str(),
+                            )
+                            .attr(
+                                minidom::rxml::xml_ncname!("node").to_owned(),
+                                item.node.as_deref(),
+                            )
                             .build(),
                     );
                 }
@@ -1055,6 +1092,7 @@ mod walks {
                 );
             }
             Ok(Element::builder("iq", CLIENT_NS)
+                .attr(minidom::rxml::xml_ncname!("from").to_owned(), to.as_str())
                 .append(query.build())
                 .build())
         }
@@ -1091,6 +1129,90 @@ mod walks {
         .expect("resolves");
         assert_eq!(services.push, Some(bare("push.rawkode.chat")));
         assert_eq!(services.community, Some(bare("community.rawkode.chat")));
+    }
+
+    #[test]
+    fn account_walk_keeps_the_entire_listing_in_bare_jid_order() {
+        let domain = "waddle.test";
+        let mut disco = FakeDisco::deployment(domain);
+        disco.items.insert(
+            domain.to_string(),
+            [
+                ("spaces.waddle.test", Some("directory")),
+                ("files.waddle.test", None), // No disco#info response.
+                ("muc.waddle.test/desktop", None),
+                ("community.waddle.test", Some("feed")),
+                ("muc.waddle.test/mobile", Some("rooms")),
+                ("spaces.waddle.test", None),
+                ("files.waddle.test", None),
+                ("spaces.waddle.test", None),
+            ]
+            .map(|(jid, node)| DiscoItem {
+                jid: jid.to_string(),
+                node: node.map(str::to_string),
+                name: None,
+            })
+            .into(),
+        );
+        let services = block_on(discover_component_services_with(domain, |iq| {
+            let reply = disco.answer(iq);
+            async move { reply }
+        }))
+        .expect("resolves");
+        assert_eq!(
+            services.home_services.components,
+            [
+                bare("spaces.waddle.test"),
+                bare("files.waddle.test"),
+                bare("muc.waddle.test"),
+                bare("community.waddle.test"),
+            ]
+        );
+        assert_eq!(
+            services.home_services.spaces,
+            Some(bare("spaces.waddle.test"))
+        );
+        assert_eq!(services.home_services.muc, None);
+        assert_eq!(services.community, None);
+    }
+
+    #[test]
+    fn account_walk_checks_the_sender_of_discovery_replies() {
+        let domain = "waddle.test";
+        let disco = FakeDisco::deployment(domain);
+        for (target, from) in [
+            (domain, Some("other.test")),
+            ("muc.waddle.test", Some("other.test")),
+            ("muc.waddle.test", None),
+        ] {
+            let services = block_on(discover_component_services_with(domain, |iq| {
+                let change_sender = iq.attr("to") == Some(target);
+                let reply = disco.answer(iq).map(|mut reply| {
+                    if change_sender {
+                        let ns = minidom::rxml::Namespace::NONE;
+                        let attr = minidom::rxml::xml_ncname!("from");
+                        if let Some(from) = from {
+                            reply.set_attr(ns, attr.to_owned(), from);
+                        } else {
+                            reply.attrs_mut().remove(&ns, attr);
+                        }
+                    }
+                    reply
+                });
+                async move { reply }
+            }))
+            .expect("resolves");
+
+            assert_eq!(services.home_services.muc, None);
+            if target == domain {
+                assert!(services.home_services.components.is_empty());
+            } else {
+                assert!(services
+                    .home_services
+                    .components
+                    .contains(&bare("muc.waddle.test")));
+            }
+        }
     }
 
     #[test]
@@ -1168,7 +1290,11 @@ mod walks {
         let mut disco = FakeDisco::deployment("waddle.social");
         disco.items.insert(
             "waddle.social".to_string(),
-            vec!["muc.waddle.social".to_string()],
+            vec![DiscoItem {
+                jid: "muc.waddle.social".to_string(),
+                node: None,
+                name: None,
+            }],
         );
         let mixer = block_on(discover_room_call_service_with(
             &bare("chat@muc.waddle.social"),

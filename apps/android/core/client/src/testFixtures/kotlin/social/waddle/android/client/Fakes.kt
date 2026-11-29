@@ -910,6 +910,15 @@ class FakeWaddleClient : FakeRoomAndAdminClient() {
         push = "push.waddle.test",
         community = "community.waddle.test",
         calls = FAKE_CALL_SERVICE,
+        discoveredMuc = "muc.waddle.test",
+        discoveredSpaces = "spaces.waddle.test",
+        components = listOf(
+            "muc.waddle.test",
+            "spaces.waddle.test",
+            "push.waddle.test",
+            "community.waddle.test",
+            FAKE_CALL_SERVICE,
+        ),
     )
     val accountServicesLookups = java.util.concurrent.atomic.AtomicInteger()
 
