@@ -12,6 +12,7 @@ use crate::channel_space_links::ChannelSpaceLink;
 use crate::permissions::{ListRelations, Subject};
 use crate::server::routes::websocket::handlers::pubsub_fanout;
 use crate::server::routes::websocket::ResolvedPrincipal;
+use crate::server::tenant_scope::TenantKey;
 use crate::space_identity::{space_jid_for_node, SpaceNode};
 use minidom::Element;
 use waddle_xmpp::pubsub::NS_PUBSUB;
@@ -74,8 +75,11 @@ pub(super) async fn handle_spaces_publish(
     let Some(channel_id) = waddle_xmpp::parse_managed_room_jid(&bookmark.jid) else {
         return vec![build_pubsub_error(iq, PubSubError::InvalidJid)];
     };
+    let Some(catalog) = state.deps.app_state.tenant_key_for_room(&bookmark.jid) else {
+        return vec![build_pubsub_error(iq, PubSubError::ItemNotFound)];
+    };
     let db_actor = state.deps.app_state.db_pool.global_actor().clone();
-    match get_xmpp_channel(db_actor, &channel_id).await {
+    match get_xmpp_channel(db_actor, &catalog, &channel_id).await {
         Ok(Some(_)) => {}
         Ok(None) => return vec![build_pubsub_error(iq, PubSubError::ItemNotFound)],
         Err(error) => {
@@ -86,6 +90,7 @@ pub(super) async fn handle_spaces_publish(
     match channel_placement_allowed(
         state,
         principal,
+        &catalog,
         &spaces_jid,
         node,
         &bookmark.jid,
@@ -184,6 +189,7 @@ pub(super) async fn handle_spaces_publish(
                     if let Err(rollback_error) = rollback_spaces_publish(
                         state,
                         SpacesPublishRollback {
+                            catalog: &catalog,
                             spaces_jid: &spaces_jid,
                             node,
                             item_id: &result.item_id,
@@ -228,6 +234,7 @@ pub(super) async fn handle_spaces_publish(
                     if let Err(rollback_error) = rollback_spaces_publish(
                         state,
                         SpacesPublishRollback {
+                            catalog: &catalog,
                             spaces_jid: &spaces_jid,
                             node,
                             item_id: &result.item_id,
@@ -250,46 +257,54 @@ pub(super) async fn handle_spaces_publish(
                     return vec![build_pubsub_error(iq, PubSubError::InternalServerError)];
                 }
             }
-            let parent_tuple_created =
-                match write_channel_parent_tuple_if_absent(state, &channel_id, node).await {
-                    Ok(created) => created,
-                    Err(error) => {
+            let parent_tuple_created = match write_channel_parent_tuple_if_absent(
+                state,
+                &catalog,
+                &channel_id,
+                node,
+            )
+            .await
+            {
+                Ok(created) => created,
+                Err(error) => {
+                    warn!(
+                        channel_id = %channel_id,
+                        node,
+                        error = %error,
+                        "Published Spaces item but failed to sync channel parent tuple; \
+                         rolling back to keep PubSub and permission graph consistent"
+                    );
+                    if let Err(rollback_error) = rollback_spaces_publish(
+                        state,
+                        SpacesPublishRollback {
+                            catalog: &catalog,
+                            spaces_jid: &spaces_jid,
+                            node,
+                            item_id: &result.item_id,
+                            previous_item: previous_item.as_ref(),
+                            channel_id: &channel_id,
+                            channel_jid: &bookmark.jid,
+                            previous_link: previous_link.as_ref(),
+                            parent_tuple_created: false,
+                        },
+                    )
+                    .await
+                    {
                         warn!(
                             channel_id = %channel_id,
                             node,
-                            error = %error,
-                            "Published Spaces item but failed to sync channel parent tuple; \
-                             rolling back to keep PubSub and permission graph consistent"
+                            error = %rollback_error,
+                            "Failed to roll back Spaces publish after parent tuple failure"
                         );
-                        if let Err(rollback_error) = rollback_spaces_publish(
-                            state,
-                            SpacesPublishRollback {
-                                spaces_jid: &spaces_jid,
-                                node,
-                                item_id: &result.item_id,
-                                previous_item: previous_item.as_ref(),
-                                channel_id: &channel_id,
-                                channel_jid: &bookmark.jid,
-                                previous_link: previous_link.as_ref(),
-                                parent_tuple_created: false,
-                            },
-                        )
-                        .await
-                        {
-                            warn!(
-                                channel_id = %channel_id,
-                                node,
-                                error = %rollback_error,
-                                "Failed to roll back Spaces publish after parent tuple failure"
-                            );
-                        }
-                        return vec![build_pubsub_error(iq, PubSubError::InternalServerError)];
                     }
-                };
+                    return vec![build_pubsub_error(iq, PubSubError::InternalServerError)];
+                }
+            };
             // A placement moves the channel: every other Space stops being
             // its parent, whether or not that Space listed a bookmark of it.
             let moved_from = match cleanup_stale_space_bookmarks(
                 state,
+                &catalog,
                 &spaces_jid,
                 &channel_id,
                 node,
@@ -310,6 +325,7 @@ pub(super) async fn handle_spaces_publish(
                     if let Err(rollback_error) = rollback_spaces_publish(
                         state,
                         SpacesPublishRollback {
+                            catalog: &catalog,
                             spaces_jid: &spaces_jid,
                             node,
                             item_id: &result.item_id,
@@ -477,6 +493,7 @@ fn published_item(iq: &xmpp_parsers::iq::Iq) -> Option<&Element> {
 async fn channel_placement_allowed(
     state: &WebSocketState,
     principal: Option<ResolvedPrincipal<'_>>,
+    catalog: &TenantKey,
     spaces_jid: &BareJid,
     node: &str,
     channel_jid: &BareJid,
@@ -499,7 +516,7 @@ async fn channel_placement_allowed(
         .get(channel_jid)
         .await
         .map_err(|error| format!("channel-space link lookup failed: {error}"))?;
-    let parents = channel_parent_spaces(state, channel_id).await?;
+    let parents = channel_parent_spaces(state, catalog, channel_id).await?;
     let link_here = link.as_ref().is_some_and(|link| {
         link.space_node.as_str() == node && link.space_jid.domain() == spaces_jid.domain()
     });
@@ -593,6 +610,7 @@ async fn restore_channel_space_link_projection(
 }
 
 struct SpacesPublishRollback<'a> {
+    catalog: &'a TenantKey,
     spaces_jid: &'a BareJid,
     node: &'a str,
     item_id: &'a str,
@@ -608,7 +626,7 @@ async fn rollback_spaces_publish(
     rollback: SpacesPublishRollback<'_>,
 ) -> Result<(), String> {
     if rollback.parent_tuple_created {
-        delete_channel_parent_tuple(state, rollback.channel_id, rollback.node)
+        delete_channel_parent_tuple(state, rollback.catalog, rollback.channel_id, rollback.node)
             .await
             .map_err(|error| format!("parent tuple rollback failed: {error}"))?;
     }
@@ -621,7 +639,13 @@ async fn rollback_spaces_publish(
             .await
         {
             if rollback.parent_tuple_created {
-                let _ = write_channel_parent_tuple(state, rollback.channel_id, rollback.node).await;
+                let _ = write_channel_parent_tuple(
+                    state,
+                    rollback.catalog,
+                    rollback.channel_id,
+                    rollback.node,
+                )
+                .await;
             }
             return Err(format!("pubsub restore Spaces item failed: {error}"));
         }
@@ -634,7 +658,13 @@ async fn rollback_spaces_publish(
             .await
         {
             if rollback.parent_tuple_created {
-                let _ = write_channel_parent_tuple(state, rollback.channel_id, rollback.node).await;
+                let _ = write_channel_parent_tuple(
+                    state,
+                    rollback.catalog,
+                    rollback.channel_id,
+                    rollback.node,
+                )
+                .await;
             }
             return Err(format!("pubsub rollback Spaces item failed: {error}"));
         }

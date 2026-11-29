@@ -29,6 +29,7 @@ async fn catalog_channel(
 ) -> BareJid {
     upsert_xmpp_channel(
         state.db_pool.global_actor().clone(),
+        &crate::server::xmpp_state::TenantKey::localhost(),
         &XmppChannelUpsert {
             id: id.to_owned(),
             name: name.to_owned(),
@@ -48,7 +49,7 @@ async fn catalog_channel(
 
 async fn list(state: &AppState, args: &ChannelsListArgs) -> ChannelsListResult {
     let caller: BareJid = "owner@localhost".parse().expect("caller JID");
-    run_list(state, args, &caller)
+    run_list(state, &state.default_tenant_scope(), args, &caller)
         .await
         .unwrap_or_else(|_| panic!("channel inventory"))
 }

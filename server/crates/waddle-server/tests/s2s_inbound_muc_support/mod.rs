@@ -440,12 +440,13 @@ impl Hosted {
             .db_pool
             .global_actor()
             .ask(waddle_server::db::actor::DbExecute {
-                sql: "INSERT INTO channels (id, name, description, channel_type, position, \
+                sql: "INSERT INTO channels (tenant_id, id, name, description, channel_type, position, \
                       is_default, pin_permission, members_only, public_room, federated, \
                       created_at, updated_at) \
-                      VALUES (?, ?, ?, ?, 0, ?, 'anyone', ?, ?, ?, ?, ?)"
+                      VALUES (?, ?, ?, ?, ?, 0, ?, 'anyone', ?, ?, ?, ?, ?)"
                     .to_owned(),
                 params: vec![
+                    self.state.deps.app_state.tenant_resolver.fallback().xmpp_domain.as_str().into(),
                     id.into(),
                     id.into(),
                     None::<String>.into(),

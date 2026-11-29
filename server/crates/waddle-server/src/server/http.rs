@@ -1595,12 +1595,45 @@ async fn create_websocket_state(
             Ok(report) => crate::auth::identity_profile::log_bookmark_item_report(&report),
             Err(error) => warn!(%error, "bookmark item id reconciliation failed"),
         }
-        crate::server::bootstrap_membership::reconcile_existing_accounts_or_warn(
-            state.db_pool.global_actor(),
-            &state.permission_actor,
-            &BootstrapMembershipConfig::from_env().serving(account_domain.as_str()),
+        // Catalog rows that name no tenant (written before the catalog was
+        // tenant-scoped) are the default tenant's; they are assigned to it
+        // before anything reads the catalog.
+        let adopted = crate::server::xmpp_channels::adopt_unassigned_channels(
+            state.db_pool.global_actor().clone(),
+            &state.default_tenant_key(),
         )
-        .await;
+        .await
+        .map_err(|error| anyhow::anyhow!("{error}"))?;
+        if adopted > 0 {
+            info!(
+                channels = adopted,
+                "Assigned unscoped channel catalog rows to the default tenant"
+            );
+        }
+        let default_membership =
+            BootstrapMembershipConfig::from_env().serving(account_domain.as_str());
+        if state.tenant_resolver.is_multi_tenant() {
+            // Each tenant reconciles its own accounts in its own store; the
+            // default tenant's are those of its account domain. The other
+            // tenants are reconciled by their provisioning below.
+            if let Err(error) = crate::server::bootstrap_membership::reconcile_tenant_accounts(
+                state.db_pool.global_actor(),
+                &state.permission_actor,
+                state.default_tenant_key().tenant_id(),
+                &default_membership,
+            )
+            .await
+            {
+                warn!(error = %error, "Failed to reconcile the default tenant's memberships");
+            }
+        } else {
+            crate::server::bootstrap_membership::reconcile_existing_accounts_or_warn(
+                state.db_pool.global_actor(),
+                &state.permission_actor,
+                &default_membership,
+            )
+            .await;
+        }
         if let Err(error) = bootstrap_fresh_xmpp_topology(
             &state,
             Arc::clone(&pubsub_storage),
@@ -1612,6 +1645,15 @@ async fn create_websocket_state(
         {
             warn!(error = %error, "Failed to bootstrap fresh XMPP topology");
         }
+        // Every other tenant gets its own topology and owners, now and
+        // whenever a tenants-directory reload activates one.
+        crate::server::topology::start_tenant_provisioning(
+            Arc::clone(&state),
+            Arc::clone(&pubsub_storage),
+            room_registry.clone(),
+            shutdown_handle.stop_token(),
+        )
+        .await;
     } else {
         warn!(
             "skipping membership reconciliation and XMPP topology bootstrap: lineage attestation failed"

@@ -252,9 +252,13 @@ async fn wipe_destroyed_room_durable_state(
     if !destroyed_lifecycle_is_current(state, room_jid, lifecycle).await? {
         return Ok(false);
     }
-    if let Some(channel_id) = waddle_xmpp::parse_managed_room_jid(room_jid) {
+    if let (Some(channel_id), Some(catalog)) = (
+        waddle_xmpp::parse_managed_room_jid(room_jid),
+        state.deps.app_state.tenant_key_for_room(room_jid),
+    ) {
         let channel = match crate::server::xmpp_state::get_xmpp_channel(
             db_actor.clone(),
+            &catalog,
             &channel_id,
         )
         .await
@@ -344,8 +348,12 @@ async fn wipe_destroyed_room_durable_state(
             warn!(room = %room_jid, %error, "Failed to delete extension bot rows for destroyed room");
             return Err(());
         }
-        if let Err(error) =
-            crate::server::xmpp_channels::delete_xmpp_channel(db_actor.clone(), &channel_id).await
+        if let Err(error) = crate::server::xmpp_channels::delete_xmpp_channel(
+            db_actor.clone(),
+            &catalog,
+            &channel_id,
+        )
+        .await
         {
             warn!(
                 room = %room_jid,

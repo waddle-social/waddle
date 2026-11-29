@@ -4239,8 +4239,8 @@ async fn spaces_publish_and_retract_sync_channel_space_link_projection() {
         .await
         .expect("db connection");
     conn.execute(
-        "INSERT INTO channels (id, name, description, channel_type, position, is_default) VALUES (?, ?, ?, 'text', 0, 0)",
-        crate::db_params!["linked", "Linked", "Linked channel description"],
+        "INSERT INTO channels (tenant_id, id, name, description, channel_type, position, is_default) VALUES (?, ?, ?, ?, 'text', 0, 0)",
+        crate::db_params!["localhost", "linked", "Linked", "Linked channel description"],
     )
     .await
     .expect("insert channel");
@@ -4338,8 +4338,8 @@ async fn spaces_publish_accepts_escaped_space_node_and_syncs_link_projection() {
         .await
         .expect("db connection");
     conn.execute(
-        "INSERT INTO channels (id, name, description, channel_type, position, is_default) VALUES (?, ?, ?, 'text', 0, 0)",
-        crate::db_params!["hierarchical", "Hierarchical", "Hierarchical channel description"],
+        "INSERT INTO channels (tenant_id, id, name, description, channel_type, position, is_default) VALUES (?, ?, ?, ?, 'text', 0, 0)",
+        crate::db_params!["localhost", "hierarchical", "Hierarchical", "Hierarchical channel description"],
     )
     .await
     .expect("insert channel");
@@ -5568,6 +5568,7 @@ fn mam_room_query_frame(id: &str, room_jid: &str) -> String {
 async fn upsert_test_channel(state: &WebSocketState, id: &str, members_only: bool) {
     crate::server::xmpp_state::upsert_xmpp_channel(
         state.deps.app_state.db_pool.global_actor().clone(),
+        &crate::server::xmpp_state::TenantKey::localhost(),
         &crate::server::xmpp_state::XmppChannelUpsert {
             id: id.to_string(),
             name: id.to_string(),

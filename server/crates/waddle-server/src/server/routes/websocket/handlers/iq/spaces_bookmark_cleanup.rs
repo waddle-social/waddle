@@ -2,6 +2,7 @@ use super::permissions::{
     channel_parent_spaces, delete_channel_parent_tuple, write_channel_parent_tuple,
 };
 use super::{warn, BareJid, PubSubItem, WebSocketState};
+use crate::server::tenant_scope::TenantKey;
 
 /// Move a placed channel out of every Space other than `keep_node`: retract
 /// its bookmark `item_id` from each of `stale_nodes`, and remove each other
@@ -12,6 +13,7 @@ use super::{warn, BareJid, PubSubItem, WebSocketState};
 /// error is returned.
 pub(super) async fn cleanup_stale_space_bookmarks(
     state: &WebSocketState,
+    catalog: &TenantKey,
     spaces_jid: &BareJid,
     channel_id: &str,
     keep_node: &str,
@@ -22,7 +24,8 @@ pub(super) async fn cleanup_stale_space_bookmarks(
     let mut removed_stale: Vec<RemovedStaleSpaceBookmark> = Vec::new();
     for stale in stale_nodes.iter().filter(|name| name.as_str() != keep_node) {
         if state.deps.app_state.host_grants.space_enrolled(stale).await != Ok(false) {
-            restore_stale_space_bookmarks(state, spaces_jid, channel_id, &removed_stale).await;
+            restore_stale_space_bookmarks(state, catalog, spaces_jid, channel_id, &removed_stale)
+                .await;
             return Err("could not authorize cleanup of a prior Space bookmark".to_owned());
         }
         let item_filter = [item_id.to_string()];
@@ -38,20 +41,34 @@ pub(super) async fn cleanup_stale_space_bookmarks(
                 .next()
                 .map(|stored| stored.to_pubsub_item()),
             Err(error) => {
-                restore_stale_space_bookmarks(state, spaces_jid, channel_id, &removed_stale).await;
+                restore_stale_space_bookmarks(
+                    state,
+                    catalog,
+                    spaces_jid,
+                    channel_id,
+                    &removed_stale,
+                )
+                .await;
                 return Err(format!(
                     "pubsub read stale channel bookmark from {stale} failed: {error}"
                 ));
             }
         };
-        let parent_tuple_deleted = match delete_channel_parent_tuple(state, channel_id, stale).await
-        {
-            Ok(deleted) => deleted,
-            Err(error) => {
-                restore_stale_space_bookmarks(state, spaces_jid, channel_id, &removed_stale).await;
-                return Err(error);
-            }
-        };
+        let parent_tuple_deleted =
+            match delete_channel_parent_tuple(state, catalog, channel_id, stale).await {
+                Ok(deleted) => deleted,
+                Err(error) => {
+                    restore_stale_space_bookmarks(
+                        state,
+                        catalog,
+                        spaces_jid,
+                        channel_id,
+                        &removed_stale,
+                    )
+                    .await;
+                    return Err(error);
+                }
+            };
         match state
             .deps
             .protocol
@@ -68,7 +85,7 @@ pub(super) async fn cleanup_stale_space_bookmarks(
                     item: previous_item,
                     parent_tuple_deleted,
                 });
-                match delete_channel_parent_tuple(state, channel_id, stale).await {
+                match delete_channel_parent_tuple(state, catalog, channel_id, stale).await {
                     Ok(deleted) => {
                         if deleted {
                             if let Some(removed) = removed_stale.last_mut() {
@@ -79,6 +96,7 @@ pub(super) async fn cleanup_stale_space_bookmarks(
                     Err(error) => {
                         restore_stale_space_bookmarks(
                             state,
+                            catalog,
                             spaces_jid,
                             channel_id,
                             &removed_stale,
@@ -90,19 +108,27 @@ pub(super) async fn cleanup_stale_space_bookmarks(
             }
             Err(error) => {
                 if parent_tuple_deleted {
-                    let _ = write_channel_parent_tuple(state, channel_id, stale).await;
+                    let _ = write_channel_parent_tuple(state, catalog, channel_id, stale).await;
                 }
-                restore_stale_space_bookmarks(state, spaces_jid, channel_id, &removed_stale).await;
+                restore_stale_space_bookmarks(
+                    state,
+                    catalog,
+                    spaces_jid,
+                    channel_id,
+                    &removed_stale,
+                )
+                .await;
                 return Err(format!(
                     "pubsub retract stale channel bookmark from {stale} failed: {error}"
                 ));
             }
         }
     }
-    let parents = match channel_parent_spaces(state, channel_id).await {
+    let parents = match channel_parent_spaces(state, catalog, channel_id).await {
         Ok(parents) => parents,
         Err(error) => {
-            restore_stale_space_bookmarks(state, spaces_jid, channel_id, &removed_stale).await;
+            restore_stale_space_bookmarks(state, catalog, spaces_jid, channel_id, &removed_stale)
+                .await;
             return Err(error);
         }
     };
@@ -115,10 +141,11 @@ pub(super) async fn cleanup_stale_space_bookmarks(
             .await
             != Ok(false)
         {
-            restore_stale_space_bookmarks(state, spaces_jid, channel_id, &removed_stale).await;
+            restore_stale_space_bookmarks(state, catalog, spaces_jid, channel_id, &removed_stale)
+                .await;
             return Err("could not authorize cleanup of a prior Space placement".to_owned());
         }
-        match delete_channel_parent_tuple(state, channel_id, parent).await {
+        match delete_channel_parent_tuple(state, catalog, channel_id, parent).await {
             Ok(true) => removed_stale.push(RemovedStaleSpaceBookmark {
                 node: parent.clone(),
                 item: None,
@@ -126,7 +153,14 @@ pub(super) async fn cleanup_stale_space_bookmarks(
             }),
             Ok(false) => {}
             Err(error) => {
-                restore_stale_space_bookmarks(state, spaces_jid, channel_id, &removed_stale).await;
+                restore_stale_space_bookmarks(
+                    state,
+                    catalog,
+                    spaces_jid,
+                    channel_id,
+                    &removed_stale,
+                )
+                .await;
                 return Err(error);
             }
         }
@@ -142,6 +176,7 @@ struct RemovedStaleSpaceBookmark {
 
 async fn restore_stale_space_bookmarks(
     state: &WebSocketState,
+    catalog: &TenantKey,
     spaces_jid: &BareJid,
     channel_id: &str,
     removed_stale: &[RemovedStaleSpaceBookmark],
@@ -160,7 +195,7 @@ async fn restore_stale_space_bookmarks(
         }
         let Some(item) = removed.item.as_ref() else {
             if removed.parent_tuple_deleted {
-                let _ = write_channel_parent_tuple(state, channel_id, &removed.node).await;
+                let _ = write_channel_parent_tuple(state, catalog, channel_id, &removed.node).await;
             }
             continue;
         };
@@ -173,7 +208,8 @@ async fn restore_stale_space_bookmarks(
         {
             Ok(_) => {
                 if removed.parent_tuple_deleted {
-                    let _ = write_channel_parent_tuple(state, channel_id, &removed.node).await;
+                    let _ =
+                        write_channel_parent_tuple(state, catalog, channel_id, &removed.node).await;
                 }
             }
             Err(error) => {
