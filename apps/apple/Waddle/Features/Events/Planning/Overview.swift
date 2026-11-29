@@ -33,7 +33,9 @@ struct PlanningOverview: View {
                     } else {
                         EmptyStateView(
                             title: "No event details yet",
-                            message: "The organiser hasn't added an overview.",
+                            message: workspace.canAddOverview
+                                ? "Add the date, place and description people need."
+                                : "The organiser hasn't added an overview.",
                             symbol: "calendar"
                         )
                         if workspace.canAddOverview {
