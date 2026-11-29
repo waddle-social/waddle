@@ -22,7 +22,7 @@ settings:
     CURRENT_PROJECT_VERSION: 3
     # Xcode Cloud signs with cloud-managed certificates for this team and
     # overrides CURRENT_PROJECT_VERSION with its own build number.
-    DEVELOPMENT_TEAM: 6KXCJGJ45W
+    DEVELOPMENT_TEAM: F469T889XJ
     CODE_SIGN_STYLE: Automatic
     GENERATE_INFOPLIST_FILE: YES
     ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: AccentColor
@@ -70,7 +70,7 @@ targets:
         PRODUCT_NAME: Waddle-iOS
         # Both apps share a module name so one test source imports either.
         PRODUCT_MODULE_NAME: Waddle
-        PRODUCT_BUNDLE_IDENTIFIER: p4x.waddle.social
+        PRODUCT_BUNDLE_IDENTIFIER: social.waddle.app
         INFOPLIST_KEY_CFBundleDisplayName: Waddle
         INFOPLIST_KEY_CFBundleIconName: AppIcon
         INFOPLIST_KEY_UILaunchStoryboardName: LaunchScreen
@@ -124,10 +124,13 @@ targets:
       base:
         PRODUCT_NAME: Waddle-macOS
         PRODUCT_MODULE_NAME: Waddle
-        PRODUCT_BUNDLE_IDENTIFIER: p4x.waddle.social
+        PRODUCT_BUNDLE_IDENTIFIER: social.waddle.app
         INFOPLIST_KEY_CFBundleDisplayName: Waddle
         INFOPLIST_KEY_CFBundleIconName: AppIcon
         INFOPLIST_KEY_LSApplicationCategoryType: public.app-category.social-networking
+        # Notarization of the Developer ID build requires it; the App Store
+        # build is unaffected.
+        ENABLE_HARDENED_RUNTIME: YES
         INFOPLIST_KEY_NSMicrophoneUsageDescription: "Waddle uses the microphone so people on a call can hear you."
         INFOPLIST_KEY_NSCameraUsageDescription: "Waddle uses the camera so people on a video call can see you."
         SWIFT_OBJC_BRIDGING_HEADER: "Waddle/Waddle-Bridging-Header.h"
@@ -151,7 +154,7 @@ targets:
       - package: SnapshotTesting
     settings:
       base:
-        PRODUCT_BUNDLE_IDENTIFIER: p4x.waddle.social.tests
+        PRODUCT_BUNDLE_IDENTIFIER: social.waddle.app.tests
         # `@testable import Waddle` re-imports the Rust FFI clang module.
         HEADER_SEARCH_PATHS: "$(inherited) $(SRCROOT)/Waddle/RustClient"
         OTHER_SWIFT_FLAGS: "$(inherited) -Xcc -fmodule-map-file=$(SRCROOT)/Waddle/RustClient/module.modulemap"
@@ -171,7 +174,7 @@ targets:
       - package: SnapshotTesting
     settings:
       base:
-        PRODUCT_BUNDLE_IDENTIFIER: p4x.waddle.social.tests
+        PRODUCT_BUNDLE_IDENTIFIER: social.waddle.app.tests
         # `@testable import Waddle` re-imports the Rust FFI clang module.
         HEADER_SEARCH_PATHS: "$(inherited) $(SRCROOT)/Waddle/RustClient"
         OTHER_SWIFT_FLAGS: "$(inherited) -Xcc -fmodule-map-file=$(SRCROOT)/Waddle/RustClient/module.modulemap"

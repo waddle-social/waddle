@@ -285,18 +285,24 @@ Xcode Cloud does not resolve packages itself, so the project carries its own
 When WaddleKit's dependencies change, update it to the same pins as
 `WaddleKit/Package.resolved`. It also pins the test-only snapshot library.
 
-Signing is automatic for team `6KXCJGJ45W`; Xcode Cloud uses cloud-managed
+Signing is automatic for team `F469T889XJ`; Xcode Cloud uses cloud-managed
 certificates and replaces `CURRENT_PROJECT_VERSION` with its own build number.
 The macOS app is sandboxed (App Store requirement) with network access in
 both directions (call media receives on the sockets it opens), the
-microphone and camera, and read access to files the user picks.
+microphone and camera, and read access to files the user picks. It also
+enables the hardened runtime, which notarization of a Developer ID build
+requires.
+
+The app ID prefix is the team ID, and the keychain's default access group
+starts with it. A build signed for another team cannot read a session an
+earlier build saved, so its user signs in again.
 
 ### One-time setup
 
 1. **App ID.** In Certificates, Identifiers & Profiles, enable Push
-   Notifications on `p4x.waddle.social`.
+   Notifications on `social.waddle.app`.
 2. **App record.** In App Store Connect, the Waddle app (bundle ID
-   `p4x.waddle.social`) needs both the iOS and the macOS platform.
+   `social.waddle.app`) needs both the iOS and the macOS platform.
 3. **Workflow.** In Xcode, *Integrate → Create Workflow…* (the first time
    Xcode Cloud is set up for Waddle) or *Integrate → Manage Workflows…*, and
    create a workflow on the Waddle product:

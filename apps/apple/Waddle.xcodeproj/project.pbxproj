@@ -2921,19 +2921,19 @@
 				LastUpgradeCheck = 1600;
 				TargetAttributes = {
 					155E59D68C9994C3F5815724 = {
-						DevelopmentTeam = 6KXCJGJ45W;
+						DevelopmentTeam = F469T889XJ;
 						ProvisioningStyle = Automatic;
 					};
 					559E3F574767EB98D57EF138 = {
-						DevelopmentTeam = 6KXCJGJ45W;
+						DevelopmentTeam = F469T889XJ;
 						ProvisioningStyle = Automatic;
 					};
 					659509CA2E2884AECCB3126D = {
-						DevelopmentTeam = 6KXCJGJ45W;
+						DevelopmentTeam = F469T889XJ;
 						ProvisioningStyle = Automatic;
 					};
 					D1537FCAB55E21CDA0F3F836 = {
-						DevelopmentTeam = 6KXCJGJ45W;
+						DevelopmentTeam = F469T889XJ;
 						ProvisioningStyle = Automatic;
 					};
 				};
@@ -4180,7 +4180,7 @@
 				COPY_PHASE_STRIP = NO;
 				CURRENT_PROJECT_VERSION = 3;
 				DEBUG_INFORMATION_FORMAT = dwarf;
-				DEVELOPMENT_TEAM = 6KXCJGJ45W;
+				DEVELOPMENT_TEAM = F469T889XJ;
 				ENABLE_STRICT_OBJC_MSGSEND = YES;
 				ENABLE_TESTABILITY = YES;
 				FRAMEWORK_SEARCH_PATHS = (
@@ -4226,7 +4226,7 @@
 				);
 				MACOSX_DEPLOYMENT_TARGET = 14.0;
 				OTHER_SWIFT_FLAGS = "$(inherited) -Xcc -fmodule-map-file=$(SRCROOT)/Waddle/RustClient/module.modulemap";
-				PRODUCT_BUNDLE_IDENTIFIER = p4x.waddle.social.tests;
+				PRODUCT_BUNDLE_IDENTIFIER = social.waddle.app.tests;
 				SDKROOT = macosx;
 				TEST_HOST = "$(BUILT_PRODUCTS_DIR)/Waddle-macOS.app/Contents/MacOS/Waddle-macOS";
 			};
@@ -4257,7 +4257,7 @@
 					"@executable_path/Frameworks",
 				);
 				MODULEMAP_FILE = "$(SRCROOT)/Waddle/RustClient/module.modulemap";
-				PRODUCT_BUNDLE_IDENTIFIER = p4x.waddle.social;
+				PRODUCT_BUNDLE_IDENTIFIER = social.waddle.app;
 				PRODUCT_MODULE_NAME = Waddle;
 				PRODUCT_NAME = "Waddle-iOS";
 				SDKROOT = iphoneos;
@@ -4279,7 +4279,7 @@
 					"@loader_path/Frameworks",
 				);
 				OTHER_SWIFT_FLAGS = "$(inherited) -Xcc -fmodule-map-file=$(SRCROOT)/Waddle/RustClient/module.modulemap";
-				PRODUCT_BUNDLE_IDENTIFIER = p4x.waddle.social.tests;
+				PRODUCT_BUNDLE_IDENTIFIER = social.waddle.app.tests;
 				SDKROOT = iphoneos;
 				TARGETED_DEVICE_FAMILY = "1,2";
 				TEST_HOST = "$(BUILT_PRODUCTS_DIR)/Waddle-iOS.app/Waddle-iOS";
@@ -4292,6 +4292,7 @@
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CODE_SIGN_ENTITLEMENTS = "Waddle/Platform/Waddle-macOS.entitlements";
 				COMBINE_HIDPI_IMAGES = YES;
+				ENABLE_HARDENED_RUNTIME = YES;
 				FRAMEWORK_SEARCH_PATHS = (
 					"$(inherited)",
 					"\"$(SRCROOT)/Generated\"",
@@ -4308,7 +4309,7 @@
 				);
 				MACOSX_DEPLOYMENT_TARGET = 14.0;
 				MODULEMAP_FILE = "$(SRCROOT)/Waddle/RustClient/module.modulemap";
-				PRODUCT_BUNDLE_IDENTIFIER = p4x.waddle.social;
+				PRODUCT_BUNDLE_IDENTIFIER = social.waddle.app;
 				PRODUCT_MODULE_NAME = Waddle;
 				PRODUCT_NAME = "Waddle-macOS";
 				SDKROOT = macosx;
@@ -4341,7 +4342,7 @@
 					"@executable_path/Frameworks",
 				);
 				MODULEMAP_FILE = "$(SRCROOT)/Waddle/RustClient/module.modulemap";
-				PRODUCT_BUNDLE_IDENTIFIER = p4x.waddle.social;
+				PRODUCT_BUNDLE_IDENTIFIER = social.waddle.app;
 				PRODUCT_MODULE_NAME = Waddle;
 				PRODUCT_NAME = "Waddle-iOS";
 				SDKROOT = iphoneos;
@@ -4357,6 +4358,7 @@
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CODE_SIGN_ENTITLEMENTS = "Waddle/Platform/Waddle-macOS.entitlements";
 				COMBINE_HIDPI_IMAGES = YES;
+				ENABLE_HARDENED_RUNTIME = YES;
 				FRAMEWORK_SEARCH_PATHS = (
 					"$(inherited)",
 					"\"$(SRCROOT)/Generated\"",
@@ -4373,7 +4375,7 @@
 				);
 				MACOSX_DEPLOYMENT_TARGET = 14.0;
 				MODULEMAP_FILE = "$(SRCROOT)/Waddle/RustClient/module.modulemap";
-				PRODUCT_BUNDLE_IDENTIFIER = p4x.waddle.social;
+				PRODUCT_BUNDLE_IDENTIFIER = social.waddle.app;
 				PRODUCT_MODULE_NAME = Waddle;
 				PRODUCT_NAME = "Waddle-macOS";
 				SDKROOT = macosx;
@@ -4393,7 +4395,7 @@
 					"@loader_path/Frameworks",
 				);
 				OTHER_SWIFT_FLAGS = "$(inherited) -Xcc -fmodule-map-file=$(SRCROOT)/Waddle/RustClient/module.modulemap";
-				PRODUCT_BUNDLE_IDENTIFIER = p4x.waddle.social.tests;
+				PRODUCT_BUNDLE_IDENTIFIER = social.waddle.app.tests;
 				SDKROOT = iphoneos;
 				TARGETED_DEVICE_FAMILY = "1,2";
 				TEST_HOST = "$(BUILT_PRODUCTS_DIR)/Waddle-iOS.app/Waddle-iOS";
@@ -4413,7 +4415,7 @@
 				);
 				MACOSX_DEPLOYMENT_TARGET = 14.0;
 				OTHER_SWIFT_FLAGS = "$(inherited) -Xcc -fmodule-map-file=$(SRCROOT)/Waddle/RustClient/module.modulemap";
-				PRODUCT_BUNDLE_IDENTIFIER = p4x.waddle.social.tests;
+				PRODUCT_BUNDLE_IDENTIFIER = social.waddle.app.tests;
 				SDKROOT = macosx;
 				TEST_HOST = "$(BUILT_PRODUCTS_DIR)/Waddle-macOS.app/Contents/MacOS/Waddle-macOS";
 			};
@@ -4457,7 +4459,7 @@
 				COPY_PHASE_STRIP = NO;
 				CURRENT_PROJECT_VERSION = 3;
 				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
-				DEVELOPMENT_TEAM = 6KXCJGJ45W;
+				DEVELOPMENT_TEAM = F469T889XJ;
 				ENABLE_NS_ASSERTIONS = NO;
 				ENABLE_STRICT_OBJC_MSGSEND = YES;
 				FRAMEWORK_SEARCH_PATHS = (
