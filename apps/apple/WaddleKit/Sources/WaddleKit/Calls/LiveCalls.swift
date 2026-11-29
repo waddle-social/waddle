@@ -139,6 +139,17 @@ public enum LiveCalls {
         }
     }
 
+    @MainActor
+    public static func list(
+        in session: SessionCoordinator, now: Date, roomTitle: ((BareJID) -> String)? = nil
+    ) -> [LiveCall] {
+        let rooms = rooms(in: session) { roomTitle?($0) ?? session.directory.title(for: .room($0)) }
+        let elsewhere = session.calls.elsewhere.calls.map {
+            (call: $0, name: session.directory.title(for: .direct($0.peer)))
+        }
+        return list(rooms, elsewhere: elsewhere, state: session.calls.state, now: now)
+    }
+
     /// The calls to list while the call slot is in `state`: every room's
     /// call but our own, which has its own card, with those we can walk
     /// into first and then by name.

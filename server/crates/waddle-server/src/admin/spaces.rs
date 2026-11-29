@@ -759,6 +759,28 @@ async fn counts_for_space(state: &AppState, node: &SpaceNode) -> Result<(u32, u3
     Ok((channel_count, member_count))
 }
 
+/// Whether the Space `space_node` is the parent of the channel `channel_id`,
+/// read without changing anything.
+async fn space_is_channel_parent(
+    state: &AppState,
+    channel_id: &str,
+    space_node: &str,
+) -> Result<bool, AdminErr> {
+    state
+        .permission_actor
+        .ask(crate::permissions::ListRelations {
+            subject: Subject::userset(SubjectType::Space, space_node, ""),
+            object: Object::new(ObjectType::Channel, channel_id),
+        })
+        .await
+        .map(|relations| relations.iter().any(|relation| relation.name == "parent"))
+        .map_err(|error| {
+            internal_err(format!(
+                "permission actor failed reading channel parent tuple: {error}"
+            ))
+        })
+}
+
 async fn delete_channel_parent_tuple(
     state: &AppState,
     channel_id: &str,
@@ -1493,6 +1515,36 @@ async fn cascade_delete(
     // retired. The whole deletion is refused before anything changes.
     for room_jid in &targets {
         super::refuse_host_grant_room(state, room_jid).await?;
+    }
+    // A room its tenant's configuration declares is never destroyed with
+    // a Space; such a Space's deletion is refused before anything changes.
+    // Unlinked, it stands alone.
+    // Only a room the Space is the parent of is destroyed with it (see
+    // below), so only such a room is refused here.
+    if rooms == SpaceRooms::Destroy {
+        for room_jid in &targets {
+            let Some(channel_id) = waddle_xmpp::parse_managed_room_jid(room_jid) else {
+                continue;
+            };
+            let canonically_named = items.iter().any(|stored| {
+                CanonicalBareJid::parse_exact(&stored.id)
+                    .is_ok_and(|canonical| canonical.into_bare_jid() == *room_jid)
+            });
+            let folded_only = !canonically_named
+                && items.iter().any(|stored| {
+                    CanonicalBareJid::parse_exact(&stored.id).is_err()
+                        && stored
+                            .id
+                            .parse::<BareJid>()
+                            .is_ok_and(|jid| jid == *room_jid)
+                });
+            if folded_only {
+                continue;
+            }
+            if space_is_channel_parent(state, &channel_id, &node_name).await? {
+                super::refuse_declared_room(state, room_jid)?;
+            }
+        }
     }
     // A Space being deleted is closed to other servers first: its
     // `federated` setting and the subscriptions remote accounts made to it

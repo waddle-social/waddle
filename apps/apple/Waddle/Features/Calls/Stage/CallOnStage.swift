@@ -65,7 +65,7 @@ struct CallOnStage {
                 subtitle: CallStageSubtitle.direct(media), isRosterAvailable: !live.isEmpty
             )
         case .room(let stage):
-            let rows = session.callRoster(of: stage, media: controls, speaking: speaking)
+            let rows = session.callRoster(of: stage, media: controls?.callRoster, speaking: speaking)
             return Cast(
                 tiles: CallStageTiles.room(
                     live: live, own: own, rows: rows, isSelfMuted: isSelfMuted,

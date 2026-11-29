@@ -6,7 +6,7 @@ import Testing
 private let other = bare("random@muc.waddle.test")
 private let thread = ThreadKey(room: room, threadID: "root-1")
 
-private func roomRow(_ partner: BareJID = room, unread: Int, last: String, updated: Int64, preview: String? = nil) -> InboxEntry {
+func roomRow(_ partner: BareJID = room, unread: Int, last: String, updated: Int64, preview: String? = nil) -> InboxEntry {
     InboxEntry(partner: partner, kind: .room, lastStanzaID: last, lastUpdated: updated, unread: unread, preview: preview)
 }
 
@@ -31,20 +31,20 @@ private func threadRow(
 }
 
 /// An archived room message, optionally a reply in `thread`.
-private func archived(_ body: String, from nick: String, stanzaID: String, at seconds: TimeInterval, thread: String? = nil) -> WireMessage {
+func unreadArchiveMessage(_ body: String, from nick: String, stanzaID: String, at seconds: TimeInterval, thread: String? = nil) -> WireMessage {
     var message = roomMessage(body, from: nick, stanzaID: stanzaID, at: date(seconds), source: .archive(mamID: stanzaID))
     message.thread = thread
     return message
 }
 
-private func page(_ messages: [WireMessage]) -> ArchivePage {
+func unreadArchivePage(_ messages: [WireMessage]) -> ArchivePage {
     ArchivePage(messages: messages, first: messages.first.flatMap { $0.identity.stanzaID?.id }, isComplete: true)
 }
 
 @MainActor
 @Suite("Unread overview")
 struct UnreadOverviewTests {
-    private func online(_ port: FakePort = FakePort()) -> (SessionCoordinator, FakePort) {
+    func online(_ port: FakePort = FakePort()) -> (SessionCoordinator, FakePort) {
         let coordinator = SessionCoordinator(account: me, port: port)
         coordinator.status.connection = .online
         coordinator.isSendReady = true
@@ -101,16 +101,16 @@ struct UnreadOverviewTests {
         let (coordinator, port) = online()
         coordinator.handle(.inboxPush(roomRow(unread: 2, last: "s3", updated: 10)))
         coordinator.handle(.inboxPush(threadRow(unread: 1, last: "r2", updated: 11, title: "Root")))
-        port.historyPages = [page([
-            archived("old", from: "bob", stanzaID: "s1", at: 1),
-            archived("new one", from: "bob", stanzaID: "s2", at: 2),
-            archived("mine", from: me.nick, stanzaID: "sm", at: 3),
-            archived("newer", from: "carol", stanzaID: "s3", at: 4),
+        port.historyPages = [unreadArchivePage([
+            unreadArchiveMessage("old", from: "bob", stanzaID: "s1", at: 1),
+            unreadArchiveMessage("new one", from: "bob", stanzaID: "s2", at: 2),
+            unreadArchiveMessage("mine", from: me.nick, stanzaID: "sm", at: 3),
+            unreadArchiveMessage("newer", from: "carol", stanzaID: "s3", at: 4),
         ])]
-        port.threadPages[thread.threadID] = page([
-            archived("Root", from: "bob", stanzaID: "root-1", at: 1),
-            archived("reply a", from: "carol", stanzaID: "r1", at: 5, thread: "root-1"),
-            archived("reply b", from: "dave", stanzaID: "r2", at: 6, thread: "root-1"),
+        port.threadPages[thread.threadID] = unreadArchivePage([
+            unreadArchiveMessage("Root", from: "bob", stanzaID: "root-1", at: 1),
+            unreadArchiveMessage("reply a", from: "carol", stanzaID: "r1", at: 5, thread: "root-1"),
+            unreadArchiveMessage("reply b", from: "dave", stanzaID: "r2", at: 6, thread: "root-1"),
         ])
 
         await coordinator.refreshUnreadOverview()
@@ -123,7 +123,7 @@ struct UnreadOverviewTests {
         #expect(groups[0].threads.map(\.title) == ["Root"])
         // The root the thread filter returns is not an unread reply.
         #expect(groups[0].threads[0].messages.map(\.body) == ["reply b"])
-        #expect(!groups[0].isIncomplete)
+        #expect(groups[0].preview == .available)
         #expect(coordinator.unreadOverview.hasLoaded)
         #expect(port.historyRequests.map(\.0) == [roomConversation])
         #expect(port.threadRequests.map(\.threadID) == [thread.threadID])
@@ -138,9 +138,9 @@ struct UnreadOverviewTests {
         // The server count also includes a thread reply, so it exceeds the
         // feed rows after the cursor.
         coordinator.handle(.inboxPush(roomRow(unread: 3, last: "s2", updated: 20)))
-        port.historyPages = [page([
-            archived("seen", from: "bob", stanzaID: "s1", at: 1),
-            archived("fresh", from: "bob", stanzaID: "s2", at: 2),
+        port.historyPages = [unreadArchivePage([
+            unreadArchiveMessage("seen", from: "bob", stanzaID: "s1", at: 1),
+            unreadArchiveMessage("fresh", from: "bob", stanzaID: "s2", at: 2),
         ])]
 
         await coordinator.refreshUnreadOverview()
@@ -151,7 +151,7 @@ struct UnreadOverviewTests {
     @Test func unchangedSectionsAreNotRefetched() async {
         let (coordinator, port) = online()
         coordinator.handle(.inboxPush(roomRow(unread: 1, last: "s1", updated: 10)))
-        port.historyPages = [page([archived("hi", from: "bob", stanzaID: "s1", at: 1)])]
+        port.historyPages = [unreadArchivePage([unreadArchiveMessage("hi", from: "bob", stanzaID: "s1", at: 1)])]
         await coordinator.refreshUnreadOverview()
         await coordinator.refreshUnreadOverview()
         #expect(port.historyRequests.count == 1)
@@ -163,7 +163,7 @@ struct UnreadOverviewTests {
         #expect(port.historyRequests.count == 2)
     }
 
-    @Test func failedSectionKeepsTheGroupAndFlagsIt() async {
+    @Test func failedSectionKeepsTheGroupWithAnUnavailablePreview() async {
         let (coordinator, port) = online()
         coordinator.handle(.inboxPush(threadRow(unread: 2, last: "r2", updated: 10)))
         port.failingThreads = [thread.threadID]
@@ -173,8 +173,8 @@ struct UnreadOverviewTests {
         let group = coordinator.unreadOverview.groups.first
         #expect(group?.threads.first?.unread == 2)
         #expect(group?.threads.first?.messages.isEmpty == true)
-        #expect(group?.isIncomplete == true)
-        #expect(coordinator.unreadOverview.didFail)
+        #expect(group?.threads.first?.preview == .unavailable)
+        #expect(!coordinator.unreadOverview.didFail)
     }
 
     @Test func offlineRefreshShowsCountsWithoutFetching() async {
@@ -190,7 +190,7 @@ struct UnreadOverviewTests {
     @Test func signOutDropsTheOverview() async {
         let (coordinator, port) = online()
         coordinator.handle(.inboxPush(roomRow(unread: 1, last: "s1", updated: 10)))
-        port.historyPages = [page([archived("hi", from: "bob", stanzaID: "s1", at: 1)])]
+        port.historyPages = [unreadArchivePage([unreadArchiveMessage("hi", from: "bob", stanzaID: "s1", at: 1)])]
         await coordinator.refreshUnreadOverview()
         #expect(!coordinator.unreadOverview.groups.isEmpty)
         coordinator.unreadOverview.reset()
@@ -233,7 +233,7 @@ struct UnreadOverviewTests {
 
     @Test func archivedRowIsNotAMarkerTargetBeforeTheNewestPageLoads() {
         let (coordinator, _) = online()
-        coordinator.ingestArchive(page([archived("old", from: "bob", stanzaID: "s1", at: 1)]))
+        coordinator.ingestArchive(unreadArchivePage([unreadArchiveMessage("old", from: "bob", stanzaID: "s1", at: 1)]))
         #expect(coordinator.newestDisplayedTarget(in: roomConversation) == nil)
     }
 
@@ -357,9 +357,9 @@ struct UnreadOverviewTests {
     @Test func openThreadJoinsReadsAndLoadsReplies() async {
         let (coordinator, port) = online()
         coordinator.handle(.inboxPush(threadRow(unread: 1, last: "r1", updated: 10)))
-        port.threadPages[thread.threadID] = page([
-            archived("Root", from: "bob", stanzaID: "root-1", at: 1),
-            archived("reply", from: "carol", stanzaID: "r1", at: 2, thread: "root-1"),
+        port.threadPages[thread.threadID] = unreadArchivePage([
+            unreadArchiveMessage("Root", from: "bob", stanzaID: "root-1", at: 1),
+            unreadArchiveMessage("reply", from: "carol", stanzaID: "r1", at: 2, thread: "root-1"),
         ])
 
         await coordinator.openThread(thread)
@@ -387,14 +387,14 @@ struct UnreadOverviewTests {
     @Test func mergedThreadRepliesPreferLiveRowsAndSortByTime() {
         let store = TimelineStore()
         store.account = me
-        store.ingest(archived("a", from: "bob", stanzaID: "r1", at: 1, thread: "root-1"))
-        store.ingest(archived("c", from: "bob", stanzaID: "r3", at: 3, thread: "root-1"))
+        store.ingest(unreadArchiveMessage("a", from: "bob", stanzaID: "r1", at: 1, thread: "root-1"))
+        store.ingest(unreadArchiveMessage("c", from: "bob", stanzaID: "r3", at: 3, thread: "root-1"))
         let live = store.timeline(for: roomConversation).threadReplies(threadID: "root-1")
 
         let fetchedStore = TimelineStore()
         fetchedStore.account = me
-        fetchedStore.ingest(archived("a (fetched copy)", from: "bob", stanzaID: "r1", at: 1, thread: "root-1"))
-        fetchedStore.ingest(archived("b", from: "bob", stanzaID: "r2", at: 2, thread: "root-1"))
+        fetchedStore.ingest(unreadArchiveMessage("a (fetched copy)", from: "bob", stanzaID: "r1", at: 1, thread: "root-1"))
+        fetchedStore.ingest(unreadArchiveMessage("b", from: "bob", stanzaID: "r2", at: 2, thread: "root-1"))
         let fetched = fetchedStore.timeline(for: roomConversation).threadReplies(threadID: "root-1")
 
         #expect(ThreadHistory.merged(live: live, fetched: fetched).map(\.body) == ["a", "b", "c"])

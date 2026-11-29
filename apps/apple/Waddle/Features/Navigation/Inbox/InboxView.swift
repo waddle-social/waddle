@@ -6,40 +6,80 @@ import WaddleKit
 /// client's Inbox.
 struct InboxView: View {
     @Environment(SessionCoordinator.self) private var session
-    @Environment(NavigationModel.self) private var navigation
+    @State private var visibilityID = UUID()
     /// How this Inbox opens a room: pushed on the phone tab's stack, or
     /// selected in the split view.
     let style: ConversationLinkStyle
 
     var body: some View {
+        InboxScreen(style: style)
+            .onAppear { session.unreadOverview.setInboxVisible(true, id: visibilityID) }
+            .onDisappear { session.unreadOverview.setInboxVisible(false, id: visibilityID) }
+            .refreshable { await session.reloadUnreadOverview() }
+            .task(id: session.connection == .online) {
+                await session.loadUnreadOverviewIfNeeded()
+            }
+            .task(id: session.unreadOverviewRefreshKey) {
+                // Coalesce a burst of inbox pushes.
+                try? await Task.sleep(for: .milliseconds(300))
+                guard !Task.isCancelled, session.unreadOverview.hasLoaded else { return }
+                await session.refreshUnreadOverview()
+            }
+    }
+}
+
+struct InboxScreen: View {
+    @Environment(SessionCoordinator.self) private var session
+    @Environment(NavigationModel.self) private var navigation
+    @State private var gallerySelection: MediaGallery.Image.ID?
+    let style: ConversationLinkStyle
+
+    var body: some View {
         let overview = session.unreadOverview
         ScrollView {
-            LazyVStack(spacing: Theme.Spacing.l) {
+            LazyVStack(spacing: 0) {
+                if overview.didFail, !overview.isReloading, !overview.groups.isEmpty {
+                    Label("Couldn't load unread", systemImage: "exclamationmark.triangle")
+                        .huddleText(Theme.Typography.body)
+                        .foregroundStyle(Theme.Colors.dangerText)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.bottom, Theme.Spacing.l)
+                }
                 ForEach(overview.groups) { group in
                     InboxRoomCard(
                         group: group,
                         onOpenRoom: { open(group.conversation) },
-                        onOpenThread: { open($0) }
+                        onOpenThread: { open($0) },
+                        openImage: { gallerySelection = $0 }
                     )
                 }
             }
-            .padding(Theme.Spacing.l)
+            .padding([.top, .horizontal], Theme.Spacing.l)
             .frame(maxWidth: Self.readableWidth)
             .frame(maxWidth: .infinity)
         }
+        .environment(\.loadsOnlyVisibleMessageMedia, true)
         .background(Theme.Colors.bg)
         .navigationTitle("Inbox")
-        .overlay { placeholder(overview) }
-        .refreshable {
-            await session.refreshInbox()
-            await session.refreshUnreadOverview()
-        }
-        // Re-runs when a count changes; the short sleep coalesces a burst
-        // of inbox pushes into one refresh, since a newer key cancels it.
-        .task(id: InboxRefreshKey(session: session)) {
-            try? await Task.sleep(for: .milliseconds(300))
-            guard !Task.isCancelled else { return }
-            await session.refreshUnreadOverview()
+        .overlay { placeholder(overview).allowsHitTesting(false) }
+        .modifier(MediaGalleryPresentation(
+            selection: $gallerySelection,
+            items: overview.galleryItems
+        ))
+        .toolbar {
+            if case .sidebar = style {
+                ToolbarItem(placement: .primaryAction) {
+                    Button {
+                        Task { await session.reloadUnreadOverview() }
+                    } label: {
+                        Label("Refresh", systemImage: "arrow.clockwise")
+                            .labelStyle(.titleAndIcon)
+                    }
+                    .disabled(overview.isReloading)
+                    .accessibilityLabel("Refresh unread")
+                    .help("Refresh unread")
+                }
+            }
         }
         .toolbar {
             ToolbarItem(placement: .primaryAction) {
@@ -48,7 +88,7 @@ struct InboxView: View {
                 } label: {
                     Label("Mark all as read", systemImage: "checkmark.circle")
                 }
-                .disabled(overview.groups.isEmpty)
+                .disabled(overview.groups.isEmpty || overview.isReloading)
                 .help("Mark all as read")
             }
         }
@@ -60,8 +100,20 @@ struct InboxView: View {
     @ViewBuilder
     private func placeholder(_ overview: UnreadOverviewStore) -> some View {
         if overview.groups.isEmpty {
-            if overview.isLoading, !overview.hasLoaded {
-                ProgressView()
+            if overview.isReloading || !overview.hasLoaded || (overview.isLoading && !overview.didFail) {
+                VStack(spacing: Theme.Spacing.s) {
+                    ProgressView()
+                        .accessibilityHidden(true)
+                    Text("Loading unread…")
+                        .huddleText(Theme.Typography.body)
+                        .foregroundStyle(Theme.Colors.fgMuted)
+                }
+            } else if overview.didFail {
+                EmptyStateView(
+                    title: "Couldn't load unread",
+                    message: "Try refreshing again.",
+                    symbol: "exclamationmark.triangle"
+                )
             } else {
                 EmptyStateView(
                     title: "You're all caught up",
@@ -93,9 +145,6 @@ struct InboxView: View {
 
     private func markAllRead() {
         let session = self.session
-        Task {
-            await session.markOverviewRead()
-            await session.refreshUnreadOverview()
-        }
+        Task { await session.markOverviewRead() }
     }
 }

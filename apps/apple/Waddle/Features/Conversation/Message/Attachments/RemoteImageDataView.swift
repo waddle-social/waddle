@@ -1,5 +1,9 @@
 import SwiftUI
 
+extension EnvironmentValues {
+    @Entry var remoteImageStore = RemoteImageStore.shared
+}
+
 /// Where a `RemoteImageDataView` load is, like `AsyncImagePhase` but with
 /// the bytes, which `AnimatedImageView` plays.
 enum RemoteImageDataPhase {
@@ -13,6 +17,7 @@ enum RemoteImageDataPhase {
 struct RemoteImageDataView<Content: View>: View {
     let url: URL
     private let content: (RemoteImageDataPhase) -> Content
+    @Environment(\.remoteImageStore) private var store
     @State private var loaded: Loaded?
 
     /// A finished load; `data` is nil when it failed.
@@ -35,7 +40,7 @@ struct RemoteImageDataView<Content: View>: View {
         if let loaded, loaded.url == url {
             return loaded.data.map(RemoteImageDataPhase.success) ?? .failure
         }
-        if let cached = RemoteImageStore.shared.cached(url) {
+        if let cached = store.cached(url) {
             return .success(cached)
         }
         return .empty
@@ -43,7 +48,7 @@ struct RemoteImageDataView<Content: View>: View {
 
     private func load(_ url: URL) async {
         do {
-            let data = try await RemoteImageStore.shared.load(url)
+            let data = try await store.load(url)
             guard !Task.isCancelled else { return }
             loaded = Loaded(url: url, data: data)
         } catch {

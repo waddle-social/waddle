@@ -2,11 +2,12 @@ use super::{
     add_stanza_id_xep0359, bad_request_iq_error, build_iq_error_xml_typed, build_iq_result_xml,
     build_moderation_result_message, build_muc_owner_config_response, chrono, debug,
     forbidden_iq_error, get_room_actor_result, internal_server_error_iq_error, is_muc_room_jid,
-    item_not_found_iq_error, jid_malformed_iq_error, not_authorized_iq_error, parse_moderation_iq,
-    response_batch_from_inline_room_effect_frames, room_action_authorized, stanza_to_xml, warn,
-    ArchivedMessage, ArchivedModeration, ArchivedRichMessage, ArchivedRichPayload, BareJid,
-    ConnectionPhase, FullJid, GetAdminContext, GetSnapshot, IqHandlerContext, Jid, ResponseBatch,
-    RichMessageId, RichText, Session, Stanza, WebSocketState, Xep0359StanzaId,
+    item_not_found_iq_error, jid_malformed_iq_error, not_allowed_iq_error, not_authorized_iq_error,
+    parse_moderation_iq, response_batch_from_inline_room_effect_frames, room_action_authorized,
+    stanza_to_xml, warn, ArchivedMessage, ArchivedModeration, ArchivedRichMessage,
+    ArchivedRichPayload, BareJid, ConnectionPhase, FullJid, GetAdminContext, GetSnapshot,
+    IqHandlerContext, Jid, ResponseBatch, RichMessageId, RichText, Session, Stanza, WebSocketState,
+    Xep0359StanzaId,
 };
 use crate::db::actor::DbExecute;
 use crate::db::actor::DbQuery;
@@ -1440,6 +1441,19 @@ pub(super) async fn handle_muc_owner_and_moderation_iq_as(
             }
         }
 
+        // A room its tenant's configuration declares is never destroyed
+        // through XEP-0045; its configuration is checked under the room's
+        // configuration lock below.
+        if has_destroy && state.deps.app_state.declared_room(&room_jid).is_some() {
+            return vec![build_iq_error_xml_typed(
+                id,
+                response_from,
+                response_to,
+                not_allowed_iq_error(crate::server::declared_rooms::DECLARED_ROOM_REFUSAL),
+            )]
+            .into();
+        }
+
         // XEP-0045 §10.1.3: a cancelled form while the room awaits its
         // initial configuration destroys the room. Cancelling a later
         // configuration leaves the room as it is (§10.2).
@@ -1768,6 +1782,15 @@ pub(super) async fn handle_muc_owner_and_moderation_iq_as(
                     response_from,
                     response_to,
                     forbidden_iq_error("Operation not permitted."),
+                )]
+                .into();
+            }
+            Err(super::muc_owner_config::OwnerConfigError::DeclaredRoom) => {
+                return vec![build_iq_error_xml_typed(
+                    id,
+                    response_from,
+                    response_to,
+                    not_allowed_iq_error(crate::server::declared_rooms::DECLARED_ROOM_REFUSAL),
                 )]
                 .into();
             }

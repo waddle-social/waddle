@@ -32,6 +32,7 @@ use waddle_xmpp::identity::CanonicalDomain;
 
 use crate::auth::ProviderRegistry;
 use crate::db::tenant_registry::ServerTenantRegistry;
+use crate::server::declared_rooms::DeclaredRooms;
 use crate::server::routes::websocket::XmppServiceDomains;
 use crate::server::tenancy_bootstrap::{
     extract_openfga_store_refs, hash_tenants_dir, load_tenant_manifests_with_digest,
@@ -209,6 +210,8 @@ pub enum TenantRoutingError {
     InvalidAuthProviders { tenant_id: String, reason: String },
     #[error("invalid cors origin for tenant '{tenant_id}': {reason}")]
     InvalidCorsOrigin { tenant_id: String, reason: String },
+    #[error("invalid rooms for tenant '{tenant_id}': {reason}")]
+    InvalidRooms { tenant_id: String, reason: String },
     #[error("invalid federation peer '{peer}' for tenant '{tenant_id}': {reason}")]
     InvalidFederationPeer {
         tenant_id: String,
@@ -238,6 +241,9 @@ pub struct TenantRoutingTable {
     /// (`federation.peers`). Two tenants federate only when each lists the
     /// other; see [`TenantHostResolver::co_hosted_federation`].
     federation_peers: HashMap<TenantId, HashSet<TenantId>>,
+    /// The rooms each tenant's manifest declares (`rooms`). A tenant absent
+    /// here declares none and has [`DeclaredRooms::builtin`].
+    declared_rooms: HashMap<TenantId, Arc<DeclaredRooms>>,
 }
 
 impl TenantRoutingTable {
@@ -257,6 +263,14 @@ impl TenantRoutingTable {
     /// manifest declares none.
     pub fn auth_providers(&self, tenant_id: &TenantId) -> Option<Arc<ProviderRegistry>> {
         self.auth_providers.get(tenant_id).map(Arc::clone)
+    }
+
+    /// The rooms `tenant_id`'s manifest declares, or the built-in rooms
+    /// when it declares none.
+    pub fn declared_rooms(&self, tenant_id: &TenantId) -> Arc<DeclaredRooms> {
+        self.declared_rooms
+            .get(tenant_id)
+            .map_or_else(DeclaredRooms::builtin, Arc::clone)
     }
 
     fn lists_federation_peer(&self, from: &TenantId, to: &TenantId) -> bool {
@@ -296,6 +310,7 @@ impl TenantHostResolver {
                 tenants,
                 auth_providers: HashMap::new(),
                 federation_peers: HashMap::new(),
+                declared_rooms: HashMap::new(),
             })),
             table_generation: tokio::sync::watch::Sender::new(0),
         }
@@ -315,6 +330,7 @@ impl TenantHostResolver {
                 tenants: HashSet::new(),
                 auth_providers: HashMap::new(),
                 federation_peers: HashMap::new(),
+                declared_rooms: HashMap::new(),
             })),
             table_generation: tokio::sync::watch::Sender::new(0),
         };
@@ -349,6 +365,16 @@ impl TenantHostResolver {
         }
         self.table_generation
             .send_modify(|generation| *generation = generation.wrapping_add(1));
+    }
+
+    /// The rooms `tenant_id` declares in the active routing table, or the
+    /// built-in rooms when it declares none (always in a single-tenant
+    /// deployment).
+    pub fn declared_rooms(&self, tenant_id: &TenantId) -> Arc<DeclaredRooms> {
+        self.snapshot().map_or_else(
+            |_| DeclaredRooms::builtin(),
+            |table| table.declared_rooms(tenant_id),
+        )
     }
 
     /// Notified each time [`Self::replace_table`] publishes a routing table.
@@ -548,6 +574,7 @@ impl TenantHostResolver {
         let mut tenants: HashSet<TenantId> = HashSet::new();
         let mut auth_providers: HashMap<TenantId, Arc<ProviderRegistry>> = HashMap::new();
         let mut federation_peers: HashMap<TenantId, HashSet<TenantId>> = HashMap::new();
+        let mut declared_rooms: HashMap<TenantId, Arc<DeclaredRooms>> = HashMap::new();
 
         for spec in manifests {
             let tenant_id = TenantId::parse(&spec.tenant_id).map_err(|err| {
@@ -618,6 +645,16 @@ impl TenantHostResolver {
                 federation_peers.insert(tenant_id.clone(), peers);
             }
 
+            if let Some(rooms) = &spec.rooms {
+                let rooms = DeclaredRooms::from_specs(rooms).map_err(|reason| {
+                    TenantRoutingError::InvalidRooms {
+                        tenant_id: spec.tenant_id.clone(),
+                        reason,
+                    }
+                })?;
+                declared_rooms.insert(tenant_id.clone(), Arc::new(rooms));
+            }
+
             for raw_host in raw_hosts {
                 let canonical_host = normalize_manifest_hostname(raw_host).map_err(|reason| {
                     TenantRoutingError::InvalidHostname {
@@ -668,6 +705,7 @@ impl TenantHostResolver {
             tenants,
             auth_providers,
             federation_peers,
+            declared_rooms,
         })
     }
 }

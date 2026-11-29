@@ -76,8 +76,7 @@ public struct PeopleList: Equatable, Sendable {
                 )
             }
             .filter { person in
-                query.isEmpty || person.name.localizedStandardContains(query)
-                    || person.jid.description.localizedStandardContains(query)
+                matches(name: person.name, jid: person.jid, query: query)
             }
             .sorted(by: inOrder)
         return PeopleList(here: people.filter(\.availability.isHere), away: people.filter { !$0.availability.isHere })
@@ -87,6 +86,10 @@ public struct PeopleList: Equatable, Sendable {
     /// badge that is drawn far more often than the list is opened.
     public static func hereCount(presence: [BareJID: PresenceStore.ContactPresence], own: BareJID) -> Int {
         presence.count { $0.key != own && $0.value.availability.isHere }
+    }
+
+    static func matches(name: String, jid: BareJID, query: String) -> Bool {
+        query.isEmpty || name.localizedStandardContains(query) || jid.description.localizedStandardContains(query)
     }
 
     private static func inOrder(_ a: Person, _ b: Person) -> Bool {

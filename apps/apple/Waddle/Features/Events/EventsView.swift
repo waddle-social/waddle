@@ -40,7 +40,7 @@ struct EventsView: View {
         .navigationTitle("Calendar")
         .refreshable { await session.refreshEvents() }
         .task(id: session.connection == .online) {
-            guard clock == nil, session.connection == .online, isStale else { return }
+            guard clock == nil, session.connection == .online, session.events.needsRefresh() else { return }
             await session.refreshEvents()
         }
         .toolbar {
@@ -122,12 +122,6 @@ struct EventsView: View {
             .init(value: .month, title: "Month", systemImage: "calendar"),
         ])
         .accessibilityLabel(Text("Calendar view"))
-    }
-
-    /// Coming back within a minute shows what is there; after that, or
-    /// after a reconnect that cleared it, it reloads.
-    private var isStale: Bool {
-        session.events.loadedAt.map { Date().timeIntervalSince($0) > 60 } ?? true
     }
 
     /// The month, the gap and an agenda at least 320pt wide, with margins.

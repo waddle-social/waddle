@@ -279,6 +279,58 @@ spec:
                     nullable: true
                     type: integer
                 type: object
+              rooms:
+                description: |-
+                  Rooms this tenant's configuration defines. The server seeds them and
+                  keeps them immutable: administrators can neither delete, destroy,
+                  rename nor reconfigure them (affiliations and moderation inside them
+                  still work), while other rooms and Spaces stay theirs to create and
+                  manage. A room removed from this list is not deleted: it becomes an
+                  ordinary administrator-managed room. When omitted, the server's
+                  built-in rooms (`chat`, `announcements`, `github-actions`) apply.
+                items:
+                  description: A room a `WaddleTenant` defines.
+                  properties:
+                    default:
+                      description: Whether members join this room automatically. At most one room.
+                      type: boolean
+                    description:
+                      description: Room description.
+                      maxLength: 1024
+                      nullable: true
+                      type: string
+                    id:
+                      description: |-
+                        Room localpart at the tenant's MUC service (`chat` is
+                        `chat@muc.<tenantId>`): a canonical XMPP localpart.
+                      maxLength: 1023
+                      minLength: 1
+                      type: string
+                    kind:
+                      default: text
+                      description: '`text` (default) or `announcement`.'
+                      enum:
+                      - text
+                      - announcement
+                      type: string
+                    name:
+                      description: Display name (the id when omitted).
+                      maxLength: 128
+                      nullable: true
+                      type: string
+                    posting:
+                      description: Who may post in a declared room.
+                      enum:
+                      - members
+                      - owners
+                      nullable: true
+                      type: string
+                  required:
+                  - id
+                  type: object
+                maxItems: 64
+                nullable: true
+                type: array
               serverRef:
                 description: Reference to the `WaddleServer` hosting this tenant in the same namespace. Immutable.
                 properties:

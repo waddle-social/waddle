@@ -224,3 +224,39 @@ async fn old_space_bookmark_does_not_destroy_channel_linked_to_another_space() {
         current_space.space_node
     );
 }
+
+#[tokio::test]
+async fn a_space_holding_a_declared_room_is_not_deleted() {
+    let state = fresh_state().await;
+    let space = space(&state, "Holds chat").await;
+    let chat = waddle_xmpp::managed_room_jid("chat", state.muc_domain.as_str()).expect("room JID");
+    state
+        .channel_space_link_store
+        .set(&ChannelSpaceLink {
+            channel_jid: chat.clone(),
+            space_jid: space.space_jid.clone(),
+            space_node: space.space_node.clone(),
+            created_at: 0,
+        })
+        .await
+        .expect("link");
+    super::write_channel_parent_tuple(&state, "chat", &space.space_node)
+        .await
+        .unwrap_or_else(|_| panic!("the Space is chat's parent"));
+    match run_delete(&state, &delete_args(&space), "localhost").await {
+        Err(result) => match *result {
+            waddle_xmpp::commands::CommandResult::Error(waddle_xmpp::XmppError::Stanza {
+                condition,
+                ..
+            }) => assert_eq!(condition, waddle_xmpp::StanzaErrorCondition::NotAllowed),
+            _ => panic!("spaces:delete of a Space holding a declared room is not-allowed"),
+        },
+        Ok(()) => panic!("spaces:delete of a Space holding a declared room is refused"),
+    }
+    assert!(state
+        .channel_space_link_store
+        .get(&chat)
+        .await
+        .expect("link")
+        .is_some());
+}
