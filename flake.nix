@@ -1215,6 +1215,7 @@
           defaultTestNextestArgs = "--profile ci --all-targets";
           defaultTestArgs = serverTestArgs // {
             CARGO_PROFILE = "test";
+            CARGO_INCREMENTAL = "0";
             # The main profile runner has 16 GB; one waddle-server test
             # compile can use most of it.
             CARGO_BUILD_JOBS = "1";
@@ -1223,6 +1224,7 @@
             baseArgs
             // {
               CARGO_PROFILE = "test";
+              CARGO_INCREMENTAL = "0";
               cargoExtraArgs = defaultTestCargoArgs;
               cargoCheckExtraArgs = "--all-targets";
               cargoBuildExtraArgs = "--all-targets";
