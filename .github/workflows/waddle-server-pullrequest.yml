@@ -18,8 +18,19 @@ jobs:
           set -euo pipefail
           for system in x86_64-linux aarch64-linux aarch64-darwin; do
             for output in packages checks devShells; do
-              nix eval --option accept-flake-config true --no-write-lock-file --json ".#$output.$system" \
-                --apply 'builtins.mapAttrs (_: value: value.drvPath)'
+              selector='builtins.mapAttrs (_: value: value.drvPath)'
+              if [[ "$output.$system" == devShells.aarch64-darwin ]]; then
+                selector='outputs: builtins.mapAttrs (_: value: value.drvPath) (builtins.removeAttrs outputs ["linux"])'
+                git worktree add --detach "$RUNNER_TEMP/waddle-base" a9bb08147d31c3dc66a4ba6dc4db69d4be81aae8
+                for tree in "$RUNNER_TEMP/waddle-base" "$GITHUB_WORKSPACE"; do
+                  if nix eval --option accept-flake-config true --no-write-lock-file "$tree#devShells.aarch64-darwin.linux.drvPath" > "$RUNNER_TEMP/linux-shell.log" 2>&1; then
+                    echo "Unexpected Linux desktop shell on Darwin at $tree" >&2
+                    exit 1
+                  fi
+                  grep -F "Refusing to evaluate package 'alsa-lib-" "$RUNNER_TEMP/linux-shell.log"
+                done
+              fi
+              nix eval --option accept-flake-config true --no-write-lock-file --json ".#$output.$system" --apply "$selector"
             done
           done
       - name: Check routine and release database inputs
