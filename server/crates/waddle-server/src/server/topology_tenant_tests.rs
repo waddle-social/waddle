@@ -65,8 +65,9 @@ pub(crate) async fn multi_tenant_state(
         .expect("migrations");
     let mut state = AppState::new(Arc::new(db_pool));
     state.server_owner_jids = Arc::from(default_owners);
-    let resolver = TenantHostResolver::multi_tenant(state.tenant_resolver.fallback_tenant(), manifests)
-        .expect("tenant resolver");
+    let resolver =
+        TenantHostResolver::multi_tenant(state.tenant_resolver.fallback_tenant(), manifests)
+            .expect("tenant resolver");
     state.tenant_resolver = Arc::new(resolver);
     Arc::new(state)
 }
