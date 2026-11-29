@@ -64,7 +64,7 @@ final class InboxSnapshotTests: XCTestCase {
         XCTAssertGreaterThan(projections, 0)
     }
 
-    func testDimensionedAttachmentFitsTheProposedColumn() {
+    func testDimensionedAttachmentFitsTheProposedColumn() throws {
         let file = SharedFile(
             url: URL(fileURLWithPath: "/dev/null"),
             mediaType: "image/jpeg", width: 1200, height: 600, disposition: .inline
@@ -73,6 +73,14 @@ final class InboxSnapshotTests: XCTestCase {
         let view = MessageImageAttachment(file: file, open: {})
         XCTAssertNotNil(renderHuddle(MeasureAttachment(probe: probe) { view }, theme: .daylight, width: 375))
         XCTAssertEqual(probe.size, CGSize(width: 253, height: 126.5))
+
+        let image = try XCTUnwrap(NSImage(data: InboxImageProtocol.landscape))
+        let decrypted = DecryptedImageAttachment(
+            file: file, image: Image(nsImage: image), animatedData: nil, isSticker: false, open: {}
+        )
+        let decryptedProbe = AttachmentSizeProbe()
+        XCTAssertNotNil(renderHuddle(MeasureAttachment(probe: decryptedProbe) { decrypted }, theme: .daylight, width: 375))
+        XCTAssertEqual(decryptedProbe.size, CGSize(width: 253, height: 126.5))
     }
 
     func testCompactThreadLandscape() async throws {
@@ -339,7 +347,7 @@ private final class InboxImageProtocol: URLProtocol {
     override func stopLoading() {}
 
     private static let pixel = Data(base64Encoded: "R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7")!
-    private static let landscape = Data(base64Encoded: """
+    static let landscape = Data(base64Encoded: """
         iVBORw0KGgoAAAANSUhEUgAAAGAAAAAwCAIAAABhdOiYAAABcElEQVR42u3QR07EQBCF4XcVthyGJQdAYsWaG5CHnAaGdAtyzjnc4N0E
         LLVkoWFUuO3utlUq6ZNmNq6q/jG2TyPA+AGNABOHNAJMHtEIMHVMI8D0CdX7Zrv0t5g5pVZZl798h6B1RpV61nG85mD2nCoJgbzmYO6
         CKgmBvOZg/pL6CHWc4qOwcEWVhDpec7B4TZWEQF5zsHRDlYRAXnOwfEutetbxHYKVO2o1MNpysi7uT4khWL2nMnkXQfFpWHtgbL8vS7

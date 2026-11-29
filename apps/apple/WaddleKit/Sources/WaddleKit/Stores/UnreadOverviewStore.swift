@@ -2,8 +2,8 @@ import Foundation
 import Observation
 
 /// One fetchable overview section: a room's feed or one of its threads, at
-/// a given unread state. A fetched section is reused until its count or
-/// newest stanza id changes, so a refresh refetches only what moved.
+/// a given unread state. A preview is reused until the count, newest stanza
+/// ID or read state changes.
 struct UnreadOverviewSection: Hashable, Sendable {
     struct ID: Hashable {
         let room: BareJID
@@ -14,8 +14,14 @@ struct UnreadOverviewSection: Hashable, Sendable {
     let threadID: String?
     let unread: Int
     let lastStanzaID: String?
+    let readRevision: Int
+    let readCursor: String?
 
     var id: ID { ID(room: room, threadID: threadID) }
+
+    func hasSameReadState(as other: Self) -> Bool {
+        readRevision == other.readRevision && readCursor == other.readCursor
+    }
 }
 
 /// Observable state of the Activity overview.
@@ -25,10 +31,11 @@ public final class UnreadOverviewStore {
     enum Request {
         case update(epoch: Int)
         case reload(epoch: Int)
+        case followUp(epoch: Int)
 
         var epoch: Int {
             switch self {
-            case let .update(epoch), let .reload(epoch): epoch
+            case let .update(epoch), let .reload(epoch), let .followUp(epoch): epoch
             }
         }
 
@@ -38,7 +45,7 @@ public final class UnreadOverviewStore {
         }
     }
 
-    private struct CachedPreview {
+    struct Preview {
         let section: UnreadOverviewSection
         let messages: [TimelineItem]
     }
@@ -50,30 +57,37 @@ public final class UnreadOverviewStore {
     public private(set) var hasLoaded = false
     /// The latest inbox reload failed before it could update the overview.
     public private(set) var didFail = false
-    private var awaitingPreviews: Set<UnreadOverviewSection.ID> = []
 
     @ObservationIgnored private var serial = 0
     @ObservationIgnored private var request: Request?
     @ObservationIgnored private var task: Task<Void, Never>?
-    @ObservationIgnored private var updateQueued = false
-    @ObservationIgnored private var cache: [UnreadOverviewSection.ID: CachedPreview] = [:]
+    @ObservationIgnored private var visibleInboxes: Set<UUID> = []
+    @ObservationIgnored private var cache: [UnreadOverviewSection.ID: Preview] = [:]
 
     var reloadEpoch: Int? {
         isReloading ? request?.epoch : nil
     }
 
-    func queueUpdate(ifBusyIn epoch: Int) -> Bool {
-        guard request?.epoch == epoch else { return false }
-        updateQueued = true
-        return true
+    var hasVisibleInbox: Bool { !visibleInboxes.isEmpty }
+
+    public func setInboxVisible(_ visible: Bool, id: UUID) {
+        if visible {
+            visibleInboxes.insert(id)
+        } else {
+            visibleInboxes.remove(id)
+            if !hasVisibleInbox, case .followUp? = request {
+                cancelRequest()
+            }
+        }
     }
 
+    func isBusy(in epoch: Int) -> Bool { request?.epoch == epoch }
+
     /// Starts a refresh; results carrying an older serial are dropped.
-    func begin(_ request: Request = .update(epoch: 0)) -> Int {
+    func begin(_ request: Request) -> Int {
         task?.cancel()
         serial += 1
         self.request = request
-        updateQueued = false
         isLoading = true
         isReloading = request.isReload
         return serial
@@ -87,42 +101,37 @@ public final class UnreadOverviewStore {
         refresh == serial
     }
 
-    func publish(_ groups: [UnreadOverviewGroup], awaiting sections: [UnreadOverviewSection] = [], refresh: Int) {
+    func publish(_ groups: [UnreadOverviewGroup], refresh: Int) {
         guard isCurrent(refresh) else { return }
         self.groups = groups
-        awaitingPreviews = Set(sections.map(\.id))
     }
 
-    /// An open gallery can keep its image while an updated preview is pending.
-    /// The Inbox rows themselves always use the current section's preview.
     public var galleryItems: [TimelineItem] {
-        groups.flatMap { group in
-            let feed = galleryItems(in: .init(room: group.room, threadID: nil), current: group.messages)
-            return feed + group.threads.flatMap {
-                galleryItems(in: .init(room: group.room, threadID: $0.key.threadID), current: $0.messages)
-            }
-        }
+        groups.flatMap { $0.messages + $0.threads.flatMap(\.messages) }
     }
 
-    private func galleryItems(in section: UnreadOverviewSection.ID, current: [TimelineItem]) -> [TimelineItem] {
-        awaitingPreviews.contains(section) ? cache[section]?.messages ?? current : current
-    }
-
-    func cached(_ section: UnreadOverviewSection) -> [TimelineItem]? {
-        guard let preview = cache[section.id], preview.section == section else { return nil }
-        return preview.messages
+    /// A completed batch can be shown while its newer snapshot is fetched.
+    /// A read invalidates a preview even when the unread count recovered.
+    func preview(for section: UnreadOverviewSection, completed: UnreadOverviewSection? = nil) -> Preview? {
+        guard let preview = cache[section.id],
+              preview.section.hasSameReadState(as: section),
+              preview.section == section || preview.section == completed
+        else { return nil }
+        return preview
     }
 
     func remember(_ messages: [TimelineItem], for section: UnreadOverviewSection, refresh: Int) {
         guard isCurrent(refresh) else { return }
-        cache[section.id] = CachedPreview(section: section, messages: messages)
+        cache[section.id] = Preview(section: section, messages: messages)
     }
 
     /// Records a successful refresh and forgets sections no longer shown.
     func finish(refresh: Int, keeping sections: [UnreadOverviewSection]) {
         guard isCurrent(refresh) else { return }
-        let ids = Set(sections.map(\.id))
-        cache = cache.filter { ids.contains($0.key) }
+        let current = Dictionary(uniqueKeysWithValues: sections.map { ($0.id, $0) })
+        cache = cache.filter { id, preview in
+            current[id]?.hasSameReadState(as: preview.section) == true
+        }
         hasLoaded = true
         if isReloading { didFail = false }
     }
@@ -133,25 +142,23 @@ public final class UnreadOverviewStore {
         didFail = true
     }
 
-    @discardableResult
-    func end(refresh: Int, continuing: Bool = true) -> Bool {
-        guard isCurrent(refresh) else { return false }
-        let queued = continuing && updateQueued
-        if !queued { awaitingPreviews = [] }
+    func end(refresh: Int) {
+        guard isCurrent(refresh) else { return }
         request = nil
         task = nil
-        updateQueued = false
         isLoading = false
         isReloading = false
-        return queued
     }
 
-    /// Sign-out or a fresh session: drop everything, including answers
-    /// still in flight.
-    func reset() {
+    private func cancelRequest() {
         task?.cancel()
         serial += 1
         end(refresh: serial)
+    }
+
+    /// Sign-out or a fresh session: drop answers still in flight and all previews.
+    func reset() {
+        cancelRequest()
         groups = []
         cache = [:]
         hasLoaded = false

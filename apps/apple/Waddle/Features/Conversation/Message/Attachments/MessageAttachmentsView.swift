@@ -52,15 +52,13 @@ struct MessageImageAttachment: View {
     let file: SharedFile
     let open: () -> Void
 
-    static let maxHeight: CGFloat = 320
-
     private var isGIF: Bool {
         GifMedia.isGIF(mediaType: file.mediaType, url: file.url)
     }
 
     var body: some View {
         Button(action: open) {
-            image
+            SizedMessageImage(file: file, picture: picture)
                 .clipShape(RoundedRectangle(cornerRadius: Theme.Radius.medium, style: .continuous))
                 .contentShape(Rectangle())
         }
@@ -68,23 +66,6 @@ struct MessageImageAttachment: View {
         .accessibilityLabel(Text(file.description ?? file.displayName))
         .accessibilityAddTraits(.isImage)
         .accessibilityHint(Text("Opens the image gallery"))
-    }
-
-    @ViewBuilder
-    private var image: some View {
-        if let size = MessageContent.mediaSize(
-            width: file.width,
-            height: file.height,
-            maxWidth: Double(Theme.Size.mediaMaxWidth),
-            maxHeight: Double(Self.maxHeight)
-        ) {
-            MessageImageFrame(ideal: CGSize(width: size.width, height: size.height)) {
-                Color.clear.overlay { picture(fill: true) }
-            }
-        } else {
-            picture(fill: false)
-                .frame(maxWidth: Theme.Size.mediaMaxWidth, maxHeight: Self.maxHeight, alignment: .leading)
-        }
     }
 
     private func picture(fill: Bool) -> some View {
@@ -146,6 +127,29 @@ struct MessageImageAttachment: View {
             }
         }
         .frame(minWidth: usesDeclaredSize ? nil : 160, minHeight: usesDeclaredSize ? nil : 120)
+    }
+}
+
+/// Sizes both downloaded and decrypted photos within the proposed column.
+struct SizedMessageImage<Picture: View>: View {
+    let file: SharedFile
+    let picture: (_ fill: Bool) -> Picture
+
+    var body: some View {
+        let maxHeight: CGFloat = 320
+        if let size = MessageContent.mediaSize(
+            width: file.width,
+            height: file.height,
+            maxWidth: Double(Theme.Size.mediaMaxWidth),
+            maxHeight: Double(maxHeight)
+        ) {
+            MessageImageFrame(ideal: CGSize(width: size.width, height: size.height)) {
+                Color.clear.overlay { picture(true) }
+            }
+        } else {
+            picture(false)
+                .frame(maxWidth: Theme.Size.mediaMaxWidth, maxHeight: maxHeight, alignment: .leading)
+        }
     }
 }
 

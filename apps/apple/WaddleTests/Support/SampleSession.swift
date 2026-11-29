@@ -87,14 +87,16 @@ final class SampleSession {
             ],
         ]
         let store = coordinator.unreadOverview
-        let refresh = store.begin()
+        let refresh = store.begin(.update(epoch: coordinator.connectionEpoch))
         var sections: [UnreadOverviewSection] = []
         for candidate in coordinator.overviewCandidates() {
             let section = UnreadOverviewSection(
                 room: candidate.room,
                 threadID: nil,
                 unread: candidate.unread,
-                lastStanzaID: candidate.lastStanzaID
+                lastStanzaID: candidate.lastStanzaID,
+                readRevision: 0,
+                readCursor: nil
             )
             let items = (messages[candidate.room] ?? []).enumerated().map { index, entry in
                 let wire = WireMessage(

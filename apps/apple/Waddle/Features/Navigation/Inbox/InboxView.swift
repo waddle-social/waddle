@@ -6,12 +6,15 @@ import WaddleKit
 /// client's Inbox.
 struct InboxView: View {
     @Environment(SessionCoordinator.self) private var session
+    @State private var visibilityID = UUID()
     /// How this Inbox opens a room: pushed on the phone tab's stack, or
     /// selected in the split view.
     let style: ConversationLinkStyle
 
     var body: some View {
         InboxScreen(style: style)
+            .onAppear { session.unreadOverview.setInboxVisible(true, id: visibilityID) }
+            .onDisappear { session.unreadOverview.setInboxVisible(false, id: visibilityID) }
             .refreshable { await session.reloadUnreadOverview() }
             .task(id: session.connection == .online) {
                 await session.loadUnreadOverviewIfNeeded()
@@ -142,9 +145,6 @@ struct InboxScreen: View {
 
     private func markAllRead() {
         let session = self.session
-        Task {
-            await session.markOverviewRead()
-            await session.refreshUnreadOverview()
-        }
+        Task { await session.markOverviewRead() }
     }
 }

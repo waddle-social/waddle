@@ -4,8 +4,50 @@ import Testing
 @testable import WaddleKitTestSupport
 
 extension UnreadOverviewTests {
+    @Test func sharedArchiveUIDDoesNotCollideInInboxRowsOrGallery() async throws {
+        let (coordinator, port) = online()
+        let url = try #require(URL(string: "https://waddle.test/photo.png"))
+        let messages = [
+            ("One", "room-1", "mam-1"),
+            ("Two", "room-2", "mam-1"),
+            ("Unstamped", nil, "room-1"),
+            ("Ambiguous one", nil, "mam-1"),
+            ("Ambiguous two", nil, "mam-1"),
+        ].enumerated().map { index, row in
+            let (body, stanzaID, uid) = row
+            var message = unreadArchiveMessage(body, from: "sam", stanzaID: stanzaID ?? "unused", at: TimeInterval(index))
+            message.source = .archive(mamID: uid)
+            if stanzaID == nil { message.identity = MessageIdentity() }
+            message.sharedFiles = [SharedFile(url: url, mediaType: "image/png", disposition: .inline)]
+            return message
+        }
+        port.inbox = [roomRow(unread: messages.count, last: "mam-1", updated: 1)]
+        port.historyPages = [unreadArchivePage(messages)]
+        await coordinator.reloadUnreadOverview()
+
+        let items = try #require(coordinator.unreadOverview.groups.first?.messages)
+        #expect(items.map(\.body) == ["One", "Two", "Unstamped", "Ambiguous one", "Ambiguous two"])
+        #expect(Set(items.map(\.presentationID)).count == items.count)
+        let second = try #require(items.first { $0.body == "Two" })
+        let selected = try #require(MediaGallery.images(in: second, media: MessageMedia(item: second, decision: .allowed)).first?.id)
+        let gallery = try #require(MediaGallery(items: coordinator.unreadOverview.galleryItems, selected: selected) { _ in .allowed })
+        #expect(gallery.position == 2)
+        #expect(gallery.neighbor(.previous) != selected)
+        let first = try #require(gallery.images.first?.id)
+        #expect(first.source == selected.source)
+        #expect(MediaGallery(items: items, selected: first) { _ in .allowed }?.neighbor(.next) == selected)
+        #expect(first != selected)
+
+        var refetched = messages
+        refetched[1].source = .archive(mamID: "different-uid")
+        port.historyPages = [unreadArchivePage(refetched)]
+        await coordinator.reloadUnreadOverview()
+        #expect(MediaGallery(items: coordinator.unreadOverview.galleryItems, selected: selected) { _ in .allowed }?.position == 2)
+    }
+
     @Test func sameRoomPushKeepsTheOpenGalleryImage() async throws {
         let (coordinator, port) = online()
+        coordinator.unreadOverview.setInboxVisible(true, id: UUID())
         let url = try #require(URL(string: "https://waddle.test/photo.png"))
         var photo = unreadArchiveMessage("An image", from: "bob", stanzaID: "s1", at: 1)
         photo.sharedFiles = [SharedFile(url: url, mediaType: "image/png", disposition: .inline)]
@@ -24,7 +66,7 @@ extension UnreadOverviewTests {
         port.releaseHistory()
         await reload.value
         await eventually { port.heldHistory.count == 1 }
-        #expect(coordinator.unreadOverview.groups.first?.messages.isEmpty == true)
+        #expect(coordinator.unreadOverview.groups.first?.messages.map(\.id) == ["s1"])
         #expect(MediaGallery(items: coordinator.unreadOverview.galleryItems, selected: selected) { _ in .allowed }?.current.file.url == url)
 
         port.historyPages = [unreadArchivePage([photo, unreadArchiveMessage("New", from: "bob", stanzaID: "s2", at: 2)])]
@@ -44,6 +86,7 @@ extension UnreadOverviewTests {
 
     @Test func reloadPublishesWhileNewPushesKeepChangingItsSection() async {
         let (coordinator, port) = online()
+        coordinator.unreadOverview.setInboxVisible(true, id: UUID())
         port.inbox = [roomRow(unread: 1, last: "s1", updated: 1)]
         port.holdsHistory = true
         var reloadFinished = false
@@ -57,19 +100,80 @@ extension UnreadOverviewTests {
             coordinator.handle(.inboxPush(roomRow(unread: version, last: "s\(version)", updated: Int64(version))))
             await coordinator.refreshUnreadOverview()
             await coordinator.refreshUnreadOverview()
+            let completed = 1..<version
+            port.historyPages = [unreadArchivePage((1...version).map {
+                unreadArchiveMessage("Message \($0)", from: "bob", stanzaID: "s\($0)", at: TimeInterval($0))
+            })]
             port.releaseHistory()
             await eventually { reloadFinished && port.heldHistory.count == 1 }
             #expect(reloadFinished)
             #expect(!coordinator.unreadOverview.isReloading)
-            #expect(coordinator.unreadOverview.groups.first?.unread == version)
+            #expect(coordinator.unreadOverview.groups.first?.unread == version - 1)
+            #expect(coordinator.unreadOverview.groups.first?.messages.map(\.id) == completed.map { "s\($0)" })
             #expect(port.historyRequests.count == version)
         }
 
+        port.historyPages = [unreadArchivePage((1...3).map {
+            unreadArchiveMessage("Message \($0)", from: "bob", stanzaID: "s\($0)", at: TimeInterval($0))
+        })]
         port.holdsHistory = false
         port.releaseHistory()
         await reload.value
         await eventually { !coordinator.unreadOverview.isLoading }
         #expect(port.historyRequests.count == 3)
+        #expect(coordinator.unreadOverview.groups.first?.messages.map(\.id) == ["s1", "s2", "s3"])
+    }
+
+    @Test(arguments: [false, true])
+    func leavingInboxStopsAutomaticFollowUps(afterFollowUpStarts: Bool) async {
+        let (coordinator, port) = online()
+        let inboxID = UUID()
+        coordinator.unreadOverview.setInboxVisible(true, id: inboxID)
+        port.inbox = [roomRow(unread: 1, last: "s1", updated: 1)]
+        port.holdsHistory = true
+        let reload = Task { await coordinator.reloadUnreadOverview() }
+        await eventually { port.heldHistory.count == 1 }
+
+        coordinator.handle(.inboxPush(roomRow(unread: 2, last: "s2", updated: 2)))
+        port.historyPages = [unreadArchivePage([unreadArchiveMessage("First", from: "bob", stanzaID: "s1", at: 1)])]
+        if !afterFollowUpStarts {
+            coordinator.unreadOverview.setInboxVisible(false, id: inboxID)
+        }
+        port.releaseHistory()
+        await reload.value
+        if afterFollowUpStarts {
+            await eventually { port.heldHistory.count == 1 }
+            coordinator.handle(.inboxPush(roomRow(unread: 3, last: "s3", updated: 3)))
+            coordinator.unreadOverview.setInboxVisible(false, id: inboxID)
+            port.historyPages = [unreadArchivePage([unreadArchiveMessage("Second", from: "bob", stanzaID: "s2", at: 2)])]
+        }
+        port.holdsHistory = false
+        port.releaseHistory()
+
+        #expect(!coordinator.unreadOverview.isLoading)
+        #expect(port.historyRequests.count == (afterFollowUpStarts ? 2 : 1))
+        #expect(coordinator.unreadOverview.groups.first?.messages.map(\.id) == ["s1"])
+    }
+
+    @Test(arguments: [false, true])
+    func reloadDoesNotRestoreMessagesReadDuringFetch(newMessageArrives: Bool) async {
+        let (coordinator, port) = online()
+        port.inbox = [roomRow(unread: 1, last: "s1", updated: 1)]
+        port.holdsHistory = true
+        let reload = Task { await coordinator.reloadUnreadOverview() }
+        await eventually { port.heldHistory.count == 1 }
+
+        await coordinator.markDisplayed(roomConversation)
+        if newMessageArrives {
+            coordinator.handle(.inboxPush(roomRow(unread: 1, last: "s2", updated: 2)))
+        }
+        port.historyPages = [unreadArchivePage([unreadArchiveMessage("Read", from: "bob", stanzaID: "s1", at: 1)])]
+        port.holdsHistory = false
+        port.releaseHistory()
+        await reload.value
+
+        #expect(coordinator.unreadOverview.groups.first?.unread == (newMessageArrives ? 1 : nil))
+        #expect(coordinator.unreadOverview.groups.flatMap(\.messages).isEmpty)
     }
 
     @Test func failedPreviewDoesNotReuseAnotherMessageWithTheSameUnreadCount() async {
@@ -116,6 +220,31 @@ extension UnreadOverviewTests {
         #expect(coordinator.unread.count(for: roomConversation) == 0)
         #expect(coordinator.unreadOverview.groups.isEmpty)
         #expect(coordinator.unreadOverview.didFail)
+    }
+
+    @Test func failedHydrateStillRefreshesPreviewsChangedByAPush() async {
+        let (coordinator, port) = online()
+        coordinator.unreadOverview.setInboxVisible(true, id: UUID())
+        port.inbox = [roomRow(unread: 1, last: "s1", updated: 1)]
+        port.historyPages = [unreadArchivePage([unreadArchiveMessage("First", from: "bob", stanzaID: "s1", at: 1)])]
+        await coordinator.reloadUnreadOverview()
+
+        port.failsInboxFetch = true
+        port.inboxFetches.isHolding = true
+        let reload = Task { await coordinator.reloadUnreadOverview() }
+        await eventually { port.inboxFetches.count == 1 }
+        coordinator.handle(.inboxPush(roomRow(unread: 2, last: "s2", updated: 2)))
+        await coordinator.refreshUnreadOverview()
+        port.historyPages = [unreadArchivePage([
+            unreadArchiveMessage("First", from: "bob", stanzaID: "s1", at: 1),
+            unreadArchiveMessage("Second", from: "bob", stanzaID: "s2", at: 2),
+        ])]
+        port.inboxFetches.release()
+        await reload.value
+        await eventually { !coordinator.unreadOverview.isLoading }
+
+        #expect(coordinator.unreadOverview.didFail)
+        #expect(coordinator.unreadOverview.groups.first?.messages.map(\.id) == ["s1", "s2"])
     }
 
     @Test(arguments: [false, true])
@@ -224,9 +353,10 @@ extension UnreadOverviewTests {
         #expect(!coordinator.unreadOverview.didFail)
     }
 
-    @Test func archivedRetractionShowsItsTombstone() async {
+    @Test(arguments: ["s1", "s2"])
+    func archivedRetractionShowsItsTombstone(latestInboxStanza: String) async {
         let (coordinator, port) = online()
-        coordinator.handle(.inboxPush(roomRow(unread: 1, last: "s2", updated: 10)))
+        coordinator.handle(.inboxPush(roomRow(unread: 1, last: latestInboxStanza, updated: 10)))
         var retract = unreadArchiveMessage("", from: "bob", stanzaID: "s2", at: 2)
         retract.retractsID = "s1"
         port.historyPages = [unreadArchivePage([unreadArchiveMessage("removed body", from: "bob", stanzaID: "s1", at: 1), retract])]
