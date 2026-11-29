@@ -19,8 +19,9 @@ struct EncryptedAttachmentView: View {
     }
 
     var body: some View {
-        content
-            .task { await model.loadImage() }
+        MessageMediaLoadGate { canLoad in
+            content.task { if canLoad { await model.loadImage() } }
+        }
             .onChange(of: openRequested, initial: true) { _, requested in
                 guard requested else { return }
                 openRequested = false

@@ -57,3 +57,31 @@ struct MessageReadOnlyContent: View {
         }
     }
 }
+
+extension EnvironmentValues {
+    @Entry var loadsOnlyVisibleMessageMedia = false
+}
+
+/// A lazy stack can prefetch rows, and a visible row can extend below its
+/// viewport. Start each automatic media load when its own slot comes into view.
+struct MessageMediaLoadGate<Content: View>: View {
+    @Environment(\.loadsOnlyVisibleMessageMedia) private var waitsForVisibility
+    @State private var hasBeenVisible = false
+    @ViewBuilder let content: (Bool) -> Content
+
+    var body: some View {
+        if waitsForVisibility, !hasBeenVisible {
+            content(false)
+                .onGeometryChange(for: Bool.self) { geometry in
+                    let space = NamedCoordinateSpace.scrollView(axis: .vertical)
+                    let frame = geometry.frame(in: space)
+                    let size = geometry.bounds(of: space)?.size ?? .zero
+                    return !frame.intersection(CGRect(origin: .zero, size: size)).isEmpty
+                } action: { isVisible in
+                    if isVisible { hasBeenVisible = true }
+                }
+        } else {
+            content(true)
+        }
+    }
+}

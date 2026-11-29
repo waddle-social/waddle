@@ -78,36 +78,41 @@ struct MessageImageAttachment: View {
             maxWidth: Double(Theme.Size.mediaMaxWidth),
             maxHeight: Double(Self.maxHeight)
         ) {
-            picture(fill: true)
-                .frame(width: CGFloat(size.width), height: CGFloat(size.height))
+            MessageImageFrame(ideal: CGSize(width: size.width, height: size.height)) {
+                Color.clear.overlay { picture(fill: true) }
+            }
         } else {
             picture(fill: false)
                 .frame(maxWidth: Theme.Size.mediaMaxWidth, maxHeight: Self.maxHeight, alignment: .leading)
         }
     }
 
-    @ViewBuilder
     private func picture(fill: Bool) -> some View {
-        if isGIF {
-            RemoteImageDataView(url: file.url) { phase in
-                gifPhaseView(phase)
-            }
-        } else {
-            AsyncImage(url: file.url) { phase in
-                phaseView(phase, fill: fill)
+        MessageMediaLoadGate { canLoad in
+            if !canLoad {
+                placeholder(symbol: nil, usesDeclaredSize: fill)
+            } else if isGIF {
+                RemoteImageDataView(url: file.url) { phase in
+                    gifPhaseView(phase, usesDeclaredSize: fill)
+                }
+            } else {
+                AsyncImage(url: file.url) { phase in
+                    phaseView(phase, fill: fill)
+                }
             }
         }
+        .id(file.url)
     }
 
     @ViewBuilder
-    private func gifPhaseView(_ phase: RemoteImageDataPhase) -> some View {
+    private func gifPhaseView(_ phase: RemoteImageDataPhase, usesDeclaredSize: Bool) -> some View {
         switch phase {
         case let .success(data):
             AnimatedImageView(data: data)
         case .failure:
-            placeholder(symbol: "photo.badge.exclamationmark")
+            placeholder(symbol: "photo.badge.exclamationmark", usesDeclaredSize: usesDeclaredSize)
         case .empty:
-            placeholder(symbol: nil)
+            placeholder(symbol: nil, usesDeclaredSize: usesDeclaredSize)
         }
     }
 
@@ -121,15 +126,15 @@ struct MessageImageAttachment: View {
                 image.resizable().scaledToFit()
             }
         case .failure:
-            placeholder(symbol: "photo.badge.exclamationmark")
+            placeholder(symbol: "photo.badge.exclamationmark", usesDeclaredSize: fill)
         case .empty:
-            placeholder(symbol: nil)
+            placeholder(symbol: nil, usesDeclaredSize: fill)
         @unknown default:
-            placeholder(symbol: nil)
+            placeholder(symbol: nil, usesDeclaredSize: fill)
         }
     }
 
-    private func placeholder(symbol: String?) -> some View {
+    private func placeholder(symbol: String?, usesDeclaredSize: Bool) -> some View {
         ZStack {
             Theme.Colors.surface2
             if let symbol {
@@ -140,7 +145,21 @@ struct MessageImageAttachment: View {
                 ProgressView()
             }
         }
-        .frame(minWidth: 160, minHeight: 120)
+        .frame(minWidth: usesDeclaredSize ? nil : 160, minHeight: usesDeclaredSize ? nil : 120)
+    }
+}
+
+/// Fits a declared image size to the column's width, keeping its aspect ratio.
+private struct MessageImageFrame: Layout {
+    let ideal: CGSize
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        let width = min(proposal.width ?? ideal.width, ideal.width)
+        return CGSize(width: width, height: ideal.height * width / ideal.width)
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        subviews[0].place(at: bounds.origin, anchor: .topLeading, proposal: ProposedViewSize(bounds.size))
     }
 }
 
@@ -169,8 +188,19 @@ struct MessageStickerView: View {
         }
     }
 
-    @ViewBuilder
     private var sticker: some View {
+        MessageMediaLoadGate { canLoad in
+            if canLoad {
+                stickerImage
+            } else {
+                Color.clear.frame(width: 120, height: 120)
+            }
+        }
+        .id(file.url)
+    }
+
+    @ViewBuilder
+    private var stickerImage: some View {
         if GifMedia.isGIF(mediaType: file.mediaType, url: file.url) {
             RemoteImageDataView(url: file.url) { phase in
                 switch phase {

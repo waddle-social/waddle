@@ -11,31 +11,47 @@ struct InboxRoomCard: View {
     let openImage: (MediaGallery.Image.ID) -> Void
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            header
+        // Section lets the scroll view's lazy stack lay out each message
+        // independently, even when one room spans several screens.
+        Section {
             if group.unread > 0, group.preview == .unavailable {
-                HuddleDivider()
-                unavailablePreview
+                cardRow(isLast: group.threads.isEmpty) { unavailablePreview }
             }
             ForEach(group.messages, id: \.presentationID) { item in
-                HuddleDivider()
-                InboxMessageRow(item: item, onOpen: onOpenRoom, openImage: openImage)
+                cardRow(isLast: group.threads.isEmpty && item.presentationID == group.messages.last?.presentationID) {
+                    InboxMessageRow(item: item, onOpen: onOpenRoom, openImage: openImage)
+                }
+                .id(item.presentationID)
             }
             ForEach(group.threads) { thread in
-                HuddleDivider()
-                InboxThreadRow(thread: thread) { onOpenThread(thread.key) }
+                cardRow {
+                    InboxThreadRow(thread: thread) { onOpenThread(thread.key) }
+                }
+                let lastThread = thread.key == group.threads.last?.key
                 if thread.preview == .unavailable {
                     unavailablePreview
                         .padding(.leading, Theme.Spacing.xl)
+                        .modifier(InboxCardSurface(bottom: lastThread))
                 }
                 ForEach(thread.messages, id: \.presentationID) { item in
                     InboxMessageRow(item: item, isThreadReply: true, onOpen: { onOpenThread(thread.key) }, openImage: openImage)
+                        .modifier(InboxCardSurface(bottom: lastThread && item.presentationID == thread.messages.last?.presentationID))
+                        .id(item.presentationID)
                 }
             }
+        } header: {
+            header.modifier(InboxCardSurface(top: true, bottom: group.unread == 0 && group.threads.isEmpty))
+        } footer: {
+            Color.clear.frame(height: Theme.Spacing.l)
         }
-        .huddleSurface(.card, radius: Theme.Radius.card)
-        .clipShape(RoundedRectangle(cornerRadius: Theme.Radius.card, style: .continuous))
-        .environment(\.huddleGround, Theme.Colors.surface)
+    }
+
+    private func cardRow(isLast: Bool = false, @ViewBuilder content: () -> some View) -> some View {
+        VStack(alignment: .leading, spacing: 0) {
+            HuddleDivider()
+            content()
+        }
+        .modifier(InboxCardSurface(bottom: isLast))
     }
 
     private var unavailablePreview: some View {
@@ -67,6 +83,32 @@ struct InboxRoomCard: View {
         .padding(.vertical, Theme.Spacing.xs)
         .accessibilityElement(children: .contain)
         .accessibilityLabel(Text(InboxCopy.groupLabel(group)))
+    }
+}
+
+/// Joins independently laid-out rows into one card without drawing borders
+/// or shadows along the edges where two rows meet.
+private struct InboxCardSurface: ViewModifier {
+    var top = false
+    var bottom = false
+
+    func body(content: Content) -> some View {
+        let radius = Theme.Radius.card
+        let shape = UnevenRoundedRectangle(
+            topLeadingRadius: top ? radius : 0, bottomLeadingRadius: bottom ? radius : 0,
+            bottomTrailingRadius: bottom ? radius : 0, topTrailingRadius: top ? radius : 0
+        )
+        let bleed: CGFloat = 4
+        content
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background {
+                Color.clear
+                    .huddleSurface(.card, in: shape)
+                    .padding(.top, top ? 0 : -bleed)
+                    .padding(.bottom, bottom ? 0 : -bleed)
+            }
+            .clipShape(shape)
+            .environment(\.huddleGround, Theme.Colors.surface)
     }
 }
 

@@ -116,6 +116,7 @@ final class FakePort: XmppPort {
     /// Every `<mark-read/>` with its thread, in order.
     var inboxReadRequests: [(partner: BareJID, threadID: String?)] = []
     var failingInboxReads = 0
+    let inboxReadResponses = HeldCalls()
     var failsInboxFetch = false
     let inboxFetches = HeldCalls()
     var roomSettingsUpdates: [(room: BareJID, patch: RoomSettingsPatch)] = []
@@ -322,6 +323,7 @@ final class FakePort: XmppPort {
 
     func markInboxRead(partner: BareJID, threadID: String?) async throws {
         inboxReadRequests.append((partner, threadID))
+        await inboxReadResponses.wait()
         if failingInboxReads > 0 {
             failingInboxReads -= 1
             throw PortError.rejected

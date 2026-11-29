@@ -37,7 +37,7 @@ public final class DirectoryStore {
     /// says which rooms it left. Until then no room is known to be left.
     public private(set) var knowsLeftRooms = false
 
-    @ObservationIgnored private var roomJIDs: Set<BareJID> = []
+    private var roomJIDs: Set<BareJID> = []
     /// Names the peer of a 1:1.
     @ObservationIgnored public let names: DisplayNameStore
 

@@ -131,7 +131,7 @@ enum UnreadOverview {
         if let readCursor, let index = rows.lastIndex(where: { $0.id == readCursor || $0.identity.all.contains(readCursor) }) {
             rows = Array(rows[(index + 1)...])
         }
-        return Array(rows.filter(isUnreadCandidate).suffix(unread))
+        return rows.filter(isUnreadCandidate).suffix(unread).map(overviewRow)
     }
 
     /// The thread's unread replies: others' replies carrying the thread,
@@ -140,8 +140,18 @@ enum UnreadOverview {
     @MainActor
     static func threadMessages(from page: ArchivePage, thread: ThreadKey, unread: Int, account: AccountIdentity) -> [TimelineItem] {
         let timeline = scratchTimeline(page, conversation: .room(thread.room), account: account)
-        let replies = timeline.items.filter { $0.message.thread == thread.threadID && $0.id != thread.threadID }
-        return Array(replies.filter(isUnreadCandidate).suffix(unread))
+        let replies = timeline.items.filter {
+            $0.message.thread == thread.threadID && $0.id != thread.threadID && !$0.identity.all.contains(thread.threadID)
+        }
+        return replies.filter(isUnreadCandidate).suffix(unread).map(overviewRow)
+    }
+
+    /// A scratch timeline makes new local IDs on every fetch. Use the
+    /// room archive's ID so rows and gallery selection survive a refetch.
+    private static func overviewRow(_ item: TimelineItem) -> TimelineItem {
+        guard let id = item.roomArchiveUID else { return item }
+        let room = item.conversation.jid.description
+        return item.presented(as: "\(room.utf8.count):\(room)\(id)")
     }
 
     private static func isUnreadCandidate(_ item: TimelineItem) -> Bool {

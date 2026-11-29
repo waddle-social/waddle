@@ -16,7 +16,7 @@ struct InboxView: View {
             .task(id: session.connection == .online) {
                 await session.loadUnreadOverviewIfNeeded()
             }
-            .task(id: InboxRefreshKey(session: session)) {
+            .task(id: session.unreadOverviewRefreshKey) {
                 // Coalesce a burst of inbox pushes.
                 try? await Task.sleep(for: .milliseconds(300))
                 guard !Task.isCancelled, session.unreadOverview.hasLoaded else { return }
@@ -34,12 +34,13 @@ struct InboxScreen: View {
     var body: some View {
         let overview = session.unreadOverview
         ScrollView {
-            LazyVStack(spacing: Theme.Spacing.l) {
-                if overview.didFail, !overview.isLoading, !overview.groups.isEmpty {
+            LazyVStack(spacing: 0) {
+                if overview.didFail, !overview.isReloading, !overview.groups.isEmpty {
                     Label("Couldn't load unread", systemImage: "exclamationmark.triangle")
                         .huddleText(Theme.Typography.body)
                         .foregroundStyle(Theme.Colors.dangerText)
                         .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.bottom, Theme.Spacing.l)
                 }
                 ForEach(overview.groups) { group in
                     InboxRoomCard(
@@ -50,16 +51,17 @@ struct InboxScreen: View {
                     )
                 }
             }
-            .padding(Theme.Spacing.l)
+            .padding([.top, .horizontal], Theme.Spacing.l)
             .frame(maxWidth: Self.readableWidth)
             .frame(maxWidth: .infinity)
         }
+        .environment(\.loadsOnlyVisibleMessageMedia, true)
         .background(Theme.Colors.bg)
         .navigationTitle("Inbox")
         .overlay { placeholder(overview).allowsHitTesting(false) }
         .modifier(MediaGalleryPresentation(
             selection: $gallerySelection,
-            items: overview.groups.flatMap { $0.messages + $0.threads.flatMap(\.messages) }
+            items: overview.galleryItems
         ))
         .toolbar {
             if case .sidebar = style {
@@ -70,7 +72,7 @@ struct InboxScreen: View {
                         Label("Refresh", systemImage: "arrow.clockwise")
                             .labelStyle(.titleAndIcon)
                     }
-                    .disabled(overview.isLoading)
+                    .disabled(overview.isReloading)
                     .accessibilityLabel("Refresh unread")
                     .help("Refresh unread")
                 }
@@ -83,7 +85,7 @@ struct InboxScreen: View {
                 } label: {
                     Label("Mark all as read", systemImage: "checkmark.circle")
                 }
-                .disabled(overview.groups.isEmpty || overview.isLoading)
+                .disabled(overview.groups.isEmpty || overview.isReloading)
                 .help("Mark all as read")
             }
         }
@@ -95,7 +97,7 @@ struct InboxScreen: View {
     @ViewBuilder
     private func placeholder(_ overview: UnreadOverviewStore) -> some View {
         if overview.groups.isEmpty {
-            if overview.isLoading || !overview.hasLoaded {
+            if overview.isReloading || !overview.hasLoaded || (overview.isLoading && !overview.didFail) {
                 VStack(spacing: Theme.Spacing.s) {
                     ProgressView()
                         .accessibilityHidden(true)
