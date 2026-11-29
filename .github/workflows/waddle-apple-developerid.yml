@@ -1,0 +1,72 @@
+name: waddle-apple-developerid
+
+# Builds the Mac app signed for Developer ID distribution and notarized, and
+# keeps it as a workflow artifact. It holds an account-wide App Store Connect
+# key, so it runs only on main: never add a pull_request or merge_group
+# trigger, and keep it out of scripts/integration-ci.ts.
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - .cargo/**
+      - .github/workflows/waddle-apple-developerid.yml
+      - apps/apple/**
+      - scripts/build-xcframework.sh
+      - server/.cargo/**
+      - server/Cargo.lock
+      - server/Cargo.toml
+      - server/crates/**/.cargo/**
+      - server/crates/waddle-xmpp-client-ffi/**
+      - server/crates/waddle-xmpp-client/**
+      - server/crates/waddle-xmpp-core/**
+      - server/rust-toolchain.toml
+      - server/vendor/**
+  workflow_dispatch: {}
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  # Only the newest main is worth a notarized build.
+  cancel-in-progress: true
+
+jobs:
+  mac-developer-id:
+    name: mac-developer-id
+    if: github.ref == 'refs/heads/main'
+    runs-on: namespace-profile-darwin-arm64
+    # Holds the App Store Connect key; the environment admits main only.
+    environment: apple-signing
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+      - name: Install pinned Rust toolchain
+        working-directory: server
+        run: rustup toolchain install
+      - name: Build XMPP client XCFramework
+        run: bash scripts/build-xcframework.sh --platform macos
+      - name: Sign, notarize and package
+        id: package
+        env:
+          ASC_KEY_ID: ${{ secrets.APP_STORE_CONNECT_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.APP_STORE_CONNECT_ISSUER_ID }}
+          ASC_KEY_P8: ${{ secrets.APP_STORE_CONNECT_KEY_P8 }}
+          BUILD_NUMBER: ${{ github.run_number }}
+          COMMIT: ${{ github.sha }}
+        run: |
+          export ASC_KEY_PATH="$RUNNER_TEMP/AuthKey_${ASC_KEY_ID}.p8"
+          trap 'rm -f "$ASC_KEY_PATH"' EXIT
+          (umask 077 && printf '%s\n' "$ASC_KEY_P8" > "$ASC_KEY_PATH")
+          dmg="$(bash apps/apple/scripts/developer-id-dmg.sh "$RUNNER_TEMP/dmg")"
+          echo "path=$dmg" >> "$GITHUB_OUTPUT"
+          echo "name=$(basename "$dmg" .dmg)" >> "$GITHUB_OUTPUT"
+      - name: Upload disk image
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ steps.package.outputs.name }}
+          path: ${{ steps.package.outputs.path }}
+          if-no-files-found: error
+          # A disk image is already compressed.
+          compression-level: 0
