@@ -31,13 +31,15 @@ public struct ThreadViewport {
     }
 
     public struct ReplyIDs: Equatable {
-        let ids: [String]
-        let roomStanzaIDs: Set<String>
+        fileprivate let replies: [TimelineItem]
+        fileprivate let ids: [String]
 
         public init(_ replies: [TimelineItem]) {
+            self.replies = replies
             ids = replies.map(\.presentationID)
-            roomStanzaIDs = Set(replies.compactMap(\.roomStanzaID))
         }
+
+        public static func == (lhs: Self, rhs: Self) -> Bool { lhs.ids == rhs.ids }
     }
 
     public enum Update: Equatable {
@@ -79,9 +81,9 @@ public struct ThreadViewport {
         }
         if !isAtLatest, current != previous {
             let knownIDs = Set(previous.ids)
-            unseenCount += replies.count {
-                !knownIDs.contains($0.presentationID) && $0.message.source == .live && $0.countsAsUnread
-                    && $0.roomStanzaID.map(previous.roomStanzaIDs.contains) != true
+            unseenCount += replies.enumerated().count { index, reply in
+                !knownIDs.contains(reply.presentationID) && reply.message.isLive && reply.countsAsUnread
+                    && ThreadHistory.roomMatch(for: reply, at: index, in: previous.replies, among: replies) == nil
             }
         }
         // The uppermost surviving row is the reader's reference point, including when

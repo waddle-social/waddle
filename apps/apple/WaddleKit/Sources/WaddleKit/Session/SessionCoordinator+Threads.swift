@@ -34,7 +34,7 @@ extension SessionCoordinator {
     /// XEP-0201 thread.
     public func threadRoot(of threadID: String, in conversation: ConversationID) -> TimelineItem? {
         let timeline = timelines.timeline(for: conversation)
-        if let root = timeline.item(withID: threadID) {
+        if let root = timeline.item(withID: threadID), !root.isOmittedFromThread {
             return root
         }
         // A call's announcement heads its thread without sharing its id. The

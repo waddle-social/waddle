@@ -71,14 +71,10 @@ struct ThreadPagingTests {
         #expect(session.threadHistory.history(for: thread)?.replies.map(\.body) == ["Reply 1"])
     }
 
-    @Test func reconnectRefreshWaitsForOlderPagingAndCoalescesRequests() async {
+    @Test func reconnectRefreshDiscardsAnOlderPageFromBeforeTheGap() async {
         let (session, port) = online()
         port.threadPages[thread.threadID] = page([reply(5)], first: "archive-5")
         await session.openThread(thread)
-        session.handle(.disconnected)
-        session.reconnectTask?.cancel()
-        session.status.connection = .online
-
         let (release, gate) = makeGate()
         port.threadHistoryResponse = { _, cursor in
             if cursor == nil { return page([reply(5), reply(6)], first: "archive-5") }
@@ -87,15 +83,18 @@ struct ThreadPagingTests {
         }
         let older = Task { await session.loadOlderThreadHistory(thread) }
         await eventually { port.threadRequests.count == 2 }
+
+        session.handle(.disconnected)
+        session.reconnectTask?.cancel()
+        #expect(session.threadHistory.history(for: thread) == nil)
+        session.status.connection = .online
         await session.reloadActiveConversation()
-        await session.reloadActiveConversation()
-        #expect(port.threadRequests.map(\.cursor) == [nil, "archive-5"])
 
         release()
         await older.value
-
         #expect(port.threadRequests.map(\.cursor) == [nil, "archive-5", nil])
-        #expect(session.threadHistory.history(for: thread)?.replies.map(\.body) == ["Reply 4", "Reply 5", "Reply 6"])
+        #expect(session.threadHistory.state(for: thread) == .ready(hasOlder: true))
+        #expect(session.threadHistory.history(for: thread)?.replies.map(\.body) == ["Reply 5", "Reply 6"])
     }
 
     @Test func closingOneOfTwoOpeningsKeepsTheQueuedReconnectRefresh() async {

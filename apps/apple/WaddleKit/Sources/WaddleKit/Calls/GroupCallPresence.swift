@@ -27,12 +27,91 @@ struct GroupCallPreparationKey: Hashable {
             let date: Date
         }
 
-        var expectedInitiator: BareJID?
-        var latest: Start?
-        var isBound = false
-        var unresolvedInitiators: Set<BareJID> = []
+        private struct ClosedPeriod {
+            let watermark: Start?
+            var candidate: Start?
+        }
 
-        var activeOriginID: String? { isBound ? latest?.originID : nil }
+        enum Activity {
+            case awaiting(initiator: BareJID, candidate: Start? = nil)
+            case bound(Start)
+            case reconnecting(Start, localSID: String)
+        }
+
+        var activity: Activity?
+        private var latest: Start?
+        private var endedThrough: Date?
+        private var unresolved: ClosedPeriod?
+
+        init() {}
+
+        var activeStart: Start? {
+            guard case .bound(let start) = activity else { return nil }
+            return start
+        }
+
+        mutating func endActivity() {
+            if case .awaiting(_, let candidate) = activity {
+                // A candidate for a closed period is independent of later
+                // starts and of the watermark used to reject replays.
+                unresolved = ClosedPeriod(watermark: latest, candidate: candidate)
+            }
+            activity = nil
+        }
+
+        mutating func resetOccupancy() {
+            activity = nil
+            unresolved = nil
+        }
+
+        mutating func observeStart(_ start: Start, initiator: BareJID?) {
+            guard latest.map({ start.date >= $0.date && start.originID != $0.originID }) ?? true,
+                  endedThrough.map({ start.date > $0 }) ?? true else { return }
+
+            let isLater = start.date != latest?.date
+            latest = start
+            switch activity {
+            case .awaiting(let expected, _) where unresolved != nil:
+                if unresolved?.candidate == nil {
+                    unresolved?.candidate = start
+                } else if expected == initiator, isLater {
+                    activity = .awaiting(initiator: expected, candidate: start)
+                }
+            case .awaiting(let expected, _) where expected == initiator && isLater:
+                activity = .bound(start)
+            case .awaiting, .bound, .reconnecting:
+                // A conflicting or superseding start makes the observed
+                // roster ambiguous until the next activity period.
+                activity = nil
+            case nil:
+                break
+            }
+        }
+
+        mutating func observeEnd(_ end: CallThreadEnded, live: Bool, hasParticipants: Bool) {
+            switch activity {
+            case .bound(let start) where start.originID == end.anchorID,
+                 .reconnecting(let start, _) where start.originID == end.anchorID:
+                activity = nil
+            case .awaiting(let initiator, let candidate) where candidate?.originID == end.anchorID:
+                activity = .awaiting(initiator: initiator)
+            default: break
+            }
+            if let ended = end.ended, endedThrough.map({ ended > $0 }) ?? true {
+                endedThrough = ended
+            }
+            guard let unresolved else { return }
+            let closesUnidentifiedPeriod = unresolved.candidate == nil && live && !hasParticipants
+                && end.anchorID != unresolved.watermark?.originID && end.ended.map { ended in
+                    unresolved.watermark.map { ended > $0.date } ?? true
+                } == true
+            guard unresolved.candidate?.originID == end.anchorID || closesUnidentifiedPeriod else { return }
+            self.unresolved = nil
+            if case .awaiting(_, let candidate?) = activity,
+               let endedThrough, candidate.date > endedThrough {
+                activity = .bound(candidate)
+            }
+        }
     }
 
     /// One entry per nick, in first-advertised order; the last identity owns the nick.
@@ -101,59 +180,57 @@ struct GroupCallPreparationKey: Hashable {
         participants[room]?.isEmpty == false
     }
 
-    /// A joined room just went from empty to active. The server follows
-    /// that participant's reflected presence with the room's call anchor.
+    /// A joined room went from empty to active. The room follows the
+    /// reflected presence with its announcement when this is a new call.
     func expectAnnouncement(in room: BareJID, from initiator: BareJID) {
         var announcement = announcements[room] ?? Announcement()
-        // An undelayed announcement from this initiator could still be in
-        // flight from a previous, unverified call heard during this occupancy.
-        guard !announcement.unresolvedInitiators.contains(initiator) else { return }
-        announcement.expectedInitiator = initiator
+        guard announcement.activity == nil else { return }
+        announcement.activity = .awaiting(initiator: initiator)
         announcements[room] = announcement
     }
 
-    /// Presence carries no call ID. Bind its lifetime to a live,
-    /// room-authored announcement, never to an older copy read from history.
+    /// Muji presence carries no call ID. Only an undelayed, room-authored
+    /// start can establish a binding. Exact ends can also come from MAM.
     func observeAnnouncement(_ message: WireMessage, in conversation: ConversationID) {
         let room = conversation.jid
-        guard message.isLive, message.isRoomSystemMessage(in: conversation),
-              var announcement = announcements[room] else { return }
-        if let ended = message.callThreadEnded, announcement.activeOriginID == ended.anchorID {
-            announcement.isBound = false
-            announcement.expectedInitiator = nil
+        guard message.isRoomSystemMessage(in: conversation), var announcement = announcements[room] else { return }
+        if let end = message.callThreadEnded {
+            announcement.observeEnd(end, live: message.isLive && message.timestamp == nil, hasParticipants: hasCall(in: room))
             announcements[room] = announcement
             return
         }
-        guard message.timestamp == nil, let anchor = message.roomCallAnchor(in: conversation),
-              let initiator = announcement.expectedInitiator,
-              let originID = message.identity.originID, !originID.isEmpty,
-              let started = anchor.started, announcement.latest.map({ started >= $0.date }) ?? true,
-              originID != announcement.latest?.originID
-        else { return }
-        // A newer start from someone else or two distinct starts in the
-        // same server second make the observed presence ambiguous.
-        if anchor.initiator != initiator || started == announcement.latest?.date {
-            if !announcement.isBound { announcement.unresolvedInitiators.insert(initiator) }
-            announcement.expectedInitiator = nil
-            announcement.isBound = false
-        } else {
-            announcement.isBound = true
-        }
-        announcement.latest = Announcement.Start(originID: originID, date: started)
+        guard message.isLive, message.timestamp == nil, let anchor = message.roomCallAnchor(in: conversation),
+              let originID = message.identity.originID, !originID.isEmpty, let started = anchor.started else { return }
+        announcement.observeStart(.init(originID: originID, date: started), initiator: anchor.initiator)
         announcements[room] = announcement
     }
 
-    func matchesCurrentAnnouncement(_ item: TimelineItem) -> Bool {
+    func matchesCurrentAnnouncement(_ item: TimelineItem, reconnectingLocalSID: String? = nil) -> Bool {
         guard item.callAnchor != nil, let originID = item.identity.originID else { return false }
-        return currentAnnouncementOriginID(in: item.conversation.jid) == originID
+        switch announcements[item.conversation.jid]?.activity {
+        case .bound(let start):
+            return start.originID == originID
+        case .reconnecting(let start, let localSID):
+            return start.originID == originID && localSID == reconnectingLocalSID
+        default:
+            return false
+        }
     }
 
-    func currentAnnouncementOriginID(in room: BareJID) -> String? { announcements[room]?.activeOriginID }
-
     func predatesCurrentAnnouncement(_ item: TimelineItem) -> Bool {
-        guard let observed = announcements[item.conversation.jid], observed.isBound,
-              let currentStarted = observed.latest?.date, let started = item.callAnchor?.started else { return false }
-        return started < currentStarted
+        guard let current = announcements[item.conversation.jid]?.activeStart,
+              let started = item.callAnchor?.started else { return false }
+        return started < current.date
+    }
+
+    func confirmContinuity(in room: BareJID, localSID: String) {
+        guard case .reconnecting(let start, let sid) = announcements[room]?.activity, sid == localSID else { return }
+        announcements[room]?.activity = .bound(start)
+    }
+
+    func discardContinuity(in room: BareJID, localSID: String) {
+        guard case .reconnecting(_, let sid) = announcements[room]?.activity, sid == localSID else { return }
+        announcements[room]?.activity = nil
     }
 
     /// A local leave drops its exact resource and an identity-less aggregate entry.
@@ -215,12 +292,35 @@ struct GroupCallPreparationKey: Hashable {
         active[room] = nil
         // Keep the replay watermark. Expectations and uncertainty belong to
         // the occupancy that observed the participant's active presence.
-        announcements[room] = announcements[room]?.latest.map { Announcement(latest: $0) }
+        announcements[room]?.resetOccupancy()
         publish(room)
     }
 
     /// Stream loss forgets room advertisements and completes every pending waiter.
     public func clear() {
+        resetMembership()
+        announcements.removeAll()
+    }
+
+    /// A verified local mixer session can bridge a stream gap. Only its
+    /// own active echo promotes the binding back to the room's lifetime.
+    func streamLost(retaining localCall: (room: BareJID, sid: String)?) {
+        resetMembership()
+        for room in announcements.keys {
+            let activity = announcements[room]?.activity
+            announcements[room]?.resetOccupancy()
+            guard let localCall, localCall.room == room else { continue }
+            switch activity {
+            case .bound(let start):
+                announcements[room]?.activity = .reconnecting(start, localSID: localCall.sid)
+            case .reconnecting(_, let sid) where sid == localCall.sid:
+                announcements[room]?.activity = activity
+            default: break
+            }
+        }
+    }
+
+    private func resetMembership() {
         for waiter in echoes.values { waiter.result.cancel() }
         for waiter in peers.values { waiter.cancel() }
         echoes.removeAll()
@@ -230,7 +330,6 @@ struct GroupCallPreparationKey: Hashable {
         active.removeAll()
         participants.removeAll()
         media.removeAll()
-        announcements.removeAll()
     }
 
     private func hasOtherPreparing(_ key: GroupCallPreparationKey) -> Bool {
@@ -252,14 +351,10 @@ struct GroupCallPreparationKey: Hashable {
     private func publish(_ room: BareJID) {
         guard let entries = active[room], !entries.isEmpty else {
             active[room] = nil
-            if participants[room] != nil { participants[room] = nil }
-            if media[room] != nil { media[room] = nil }
-            if var announcement = announcements[room], let initiator = announcement.expectedInitiator {
-                if !announcement.isBound { announcement.unresolvedInitiators.insert(initiator) }
-                announcement.expectedInitiator = nil
-                announcement.isBound = false
-                announcements[room] = announcement
+            if participants.removeValue(forKey: room) != nil {
+                announcements[room]?.endActivity()
             }
+            if media[room] != nil { media[room] = nil }
             return
         }
         var projected: [GroupCallParticipant] = []

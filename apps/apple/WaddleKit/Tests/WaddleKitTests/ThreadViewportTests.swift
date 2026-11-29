@@ -160,6 +160,22 @@ struct ThreadViewportTests {
         #expect(viewport.unseenCount == 0)
     }
 
+    @Test func aVerifiedAuthoredCopyWithoutASharedStanzaIDIsNotUnseen() {
+        var viewport = ThreadViewport()
+        viewport.setAtLatest(false)
+        var archived = reply("known")
+        archived.message.identity = .init(originID: "authored")
+        archived.message.authorRealJID = bare("jo@example.test")
+        var live = reply("room-id", live: true)
+        live.message.identity.originID = "authored"
+        live.message.authorRealJID = archived.message.authorRealJID
+        let merged = ThreadHistory.merged(live: [live], fetched: [archived])
+        #expect(merged.map(\.presentationID) == [live.presentationID])
+
+        _ = viewport.update(from: .init([archived]), to: merged, visibleRows: [], retainedIDs: [])
+        #expect(viewport.unseenCount == 0)
+    }
+
     @Test func anExplicitScrollTakesPrecedenceOverAnArrival() {
         var viewport = ThreadViewport()
         viewport.setAtLatest(false)

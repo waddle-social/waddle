@@ -60,7 +60,9 @@ struct ThreadArchivePagingTests {
         await session.loadOlderThreadHistory(thread)
         #expect(session.threadHistory.state(for: thread) == .ready(hasOlder: false))
         #expect(session.threadHistory.history(for: thread)?.replies.contains { $0.body == "Reply 10" } == true)
-        #expect(session.timelines.timeline(for: roomConversation).item(withID: "reply-10") == nil)
+        var roomCopy = reply(10)
+        roomCopy.source = .live
+        session.route(roomCopy)
         if anotherThreadIsFocused {
             await session.openThread(ThreadKey(room: room, threadID: "other"))
         }
@@ -78,12 +80,144 @@ struct ThreadArchivePagingTests {
 
         #expect(session.threadHistory.state(for: thread) == .ready(hasOlder: true))
         #expect(session.threadHistory.history(for: thread)?.replies.map(\.body) == (51...100).map { "Reply \($0)" })
+        let beforeOlder = session.timelines.timeline(for: roomConversation).threadReplies(threadID: thread.threadID)
+        #expect(session.threadHistory.history(for: thread)?.merging(live: beforeOlder).contains { $0.body == "Reply 10" } == false)
         await session.loadOlderThreadHistory(thread)
         let cursors = port.threadRequests.filter { $0.threadID == thread.threadID }.map(\.cursor)
         #expect(cursors == [nil, "archive-51", nil, "archive-51"])
         #expect(session.threadHistory.state(for: thread) == .ready(hasOlder: false))
         #expect(session.threadHistory.history(for: thread)?.replies.map(\.body) ==
             (1...100).filter { $0 != 10 }.map { "Reply \($0)" })
+        let roomReplies = session.timelines.timeline(for: roomConversation).threadReplies(threadID: thread.threadID)
+        #expect(session.threadHistory.history(for: thread)?.merging(live: roomReplies).contains { $0.body == "Reply 10" } == false)
+    }
+
+    @Test func leavingAndRejoiningRestartsPagingForArchiveOnlyReplies() async {
+        let (session, port) = online()
+        let selfPresence = WirePresence(
+            from: room.with(resource: me.nick)!, kind: .available,
+            occupant: .init(affiliation: nil, role: nil, realJID: me.fullJID, statusCodes: [110])
+        )
+        session.handle(.presence(selfPresence))
+        let newest = page((51...100).map(reply))
+        let older = page((1...50).map(reply), complete: true)
+        port.threadHistoryResponse = { _, cursor in cursor == nil ? newest : older }
+        await session.openThread(thread)
+        await session.loadOlderThreadHistory(thread)
+        session.closeThread(thread)
+        session.handle(.presence(WirePresence(from: selfPresence.from, kind: .unavailable, occupant: selfPresence.occupant)))
+        #expect(!session.presence.joinedRooms.contains(room))
+        session.handle(.presence(selfPresence))
+        let replacement = page((1...50).filter { $0 != 10 }.map(reply), complete: true)
+        port.threadHistoryResponse = { _, cursor in cursor == nil ? newest : replacement }
+
+        await session.openThread(thread)
+        #expect(session.threadHistory.state(for: thread) == .ready(hasOlder: true))
+        #expect(session.threadHistory.history(for: thread)?.replies.map(\.body) == (51...100).map { "Reply \($0)" })
+        await session.loadOlderThreadHistory(thread)
+        #expect(session.threadHistory.history(for: thread)?.replies.map(\.body) ==
+            (1...100).filter { $0 != 10 }.map { "Reply \($0)" })
+    }
+
+    @Test func anOldRoomCopyReplayedByVerifiedAliasCannotFillAnArchiveGap() async {
+        let (session, port) = online()
+        var original = reply(1)
+        original.identity = .init(originID: "client-1")
+        original.authorRealJID = bare("bob@example.test")
+        port.threadPages[thread.threadID] = page([original, reply(2)], complete: true)
+        await session.openThread(thread)
+
+        session.handle(.disconnected)
+        session.reconnectTask?.cancel()
+        session.status.connection = .online
+        var lateCopy = reply(1)
+        lateCopy.source = .live
+        lateCopy.authorRealJID = original.authorRealJID
+        session.route(lateCopy)
+        port.threadPages[thread.threadID] = page([reply(2)], complete: true)
+        await session.reloadActiveConversation()
+
+        let roomReplies = session.timelines.timeline(for: roomConversation).threadReplies(threadID: thread.threadID)
+        #expect(session.threadHistory.history(for: thread)?.merging(live: roomReplies).map(\.body) == ["Reply 2"])
+    }
+
+    @Test func freshRoomHistoryCanCorroborateACopyQuarantinedByAStreamGap() async {
+        let (session, port) = online()
+        let original = reply(1)
+        var roomCopy = original
+        roomCopy.source = .live
+        session.route(roomCopy)
+        port.threadPages[thread.threadID] = page([original], complete: true)
+        await session.openThread(thread)
+
+        session.handle(.disconnected)
+        session.reconnectTask?.cancel()
+        session.status.connection = .online
+        await session.reloadActiveConversation()
+        let roomTimeline = session.timelines.timeline(for: roomConversation)
+        #expect(roomTimeline.threadReplies(threadID: thread.threadID).isEmpty)
+
+        port.historyPages = [page([original], complete: true)]
+        await session.loadLatest(roomConversation)
+        #expect(roomTimeline.threadReplies(threadID: thread.threadID).map(\.body) == ["Reply 1"])
+    }
+
+    @Test func anUnstampedEditDuringTheFirstFetchFollowsTheArchiveSnapshot() async {
+        let (session, port) = online()
+        let snapshot = page([reply(1), correction(2, target: 1, body: "Archived edit")], complete: true)
+        let (gate, release) = AsyncStream<Void>.makeStream()
+        port.threadHistoryResponse = { _, _ in
+            for await _ in gate {}
+            return snapshot
+        }
+        let loading = Task { await session.loadThreadHistory(thread) }
+        await eventually { port.threadRequests.count == 1 }
+        var liveEdit = correction(3, target: 1, body: "Live edit")
+        liveEdit.source = .live
+        liveEdit.timestamp = nil
+        session.route(liveEdit)
+        release.finish()
+        await loading.value
+
+        #expect(session.threadHistory.history(for: thread)?.replies.first?.body == "Live edit")
+    }
+
+    @Test func anUnstampedReplyFollowsStampedHistoryDespiteClockSkew() throws {
+        let (session, _) = online()
+        let stamped = reply(1)
+        var live = reply(2)
+        live.source = .live
+        live.timestamp = nil
+        session.timelines.ingest(stamped)
+        session.timelines.ingest(live, receivedAt: date(0))
+        let archived = ThreadHistory.build(from: page([stamped]), thread: thread, account: me)
+        let roomReplies = session.timelines.timeline(for: roomConversation).threadReplies(threadID: thread.threadID)
+
+        #expect(archived.merging(live: roomReplies).map(\.body) == ["Reply 1", "Reply 2"])
+    }
+
+    @Test func navigatingBackRestoresTheRetainedRootFromAnEvictedParent() async {
+        let (session, port) = online()
+        let child = ThreadKey(room: room, threadID: "reply-1")
+        let grandchild = ThreadKey(room: room, threadID: "reply-2")
+        var childReply = reply(2)
+        childReply.thread = child.threadID
+        childReply.parentThread = thread.threadID
+        port.threadPages[thread.threadID] = page([reply(1)], complete: true)
+        port.threadPages[child.threadID] = page([childReply])
+        port.threadPages[grandchild.threadID] = page([], complete: true)
+
+        await session.openThread(thread)
+        await session.openThread(child)
+        session.closeThread(thread)
+        #expect(session.threadRoot(of: child.threadID, in: roomConversation)?.id == child.threadID)
+        await session.openThread(grandchild)
+        session.closeThread(child)
+        #expect(session.threadHistory.history(for: thread) == nil)
+        await session.openThread(child)
+        session.closeThread(grandchild)
+
+        #expect(session.threadRoot(of: child.threadID, in: roomConversation)?.id == child.threadID)
     }
 
     @Test func anUnthreadedLiveReactionReachesTheOlderReplyWhenItLoads() async {
@@ -175,7 +309,7 @@ struct ThreadArchivePagingTests {
         #expect(session.threadHistory.history(for: thread)?.replies.first?.tombstone == .retracted)
     }
 
-    @Test func unstampedCorrectionsKeepTheirWireTimeRankAcrossARefresh() async {
+    @Test func unstampedCorrectionsStayInArrivalOrderUntilTheyHaveArchiveStamps() async {
         let (session, port) = online()
         var archivedEdit = correction(2, target: 1, body: "Archived edit")
         // Model a device clock behind the server without changing the system clock.
@@ -200,14 +334,20 @@ struct ThreadArchivePagingTests {
 
         var delayedEdit = correction(5, target: 1, body: "Later wire edit")
         delayedEdit.timestamp = .distantFuture.addingTimeInterval(-5)
-        port.threadPages[thread.threadID] = page([original, archivedEdit, delayedEdit, newest], complete: true)
+        var firstEcho = correction(3, target: 1, body: "Live edit 3")
+        firstEcho.timestamp = .distantFuture.addingTimeInterval(-9)
+        var secondEcho = correction(4, target: 1, body: "Live edit 4")
+        secondEcho.timestamp = .distantFuture.addingTimeInterval(-8)
+        port.threadPages[thread.threadID] = page(
+            [original, archivedEdit, firstEcho, secondEcho, delayedEdit, newest], complete: true
+        )
         await session.loadThreadHistory(thread)
         #expect(session.threadHistory.history(for: thread)?.replies.first?.body == "Later wire edit")
     }
 
-    @Test func pendingCorrectionsUseWireTimeAlreadySeenByTheRoom() async {
+    @Test func unstampedCorrectionsStayAheadOfDelayedStampedLiveEdits() async {
         let (session, port) = online()
-        session.route(roomMessage("Room message", from: "alice", stanzaID: "room-time", at: date(105)))
+        session.route(roomMessage("Room message", from: "alice", stanzaID: "room-time", at: date(50)))
         var archivedEdit = correction(2, target: 1, body: "Archived edit")
         archivedEdit.timestamp = date(100)
         let snapshot = page([reply(1), archivedEdit], complete: true)

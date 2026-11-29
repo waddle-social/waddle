@@ -21,14 +21,13 @@ import Observation
     /// Rooms whose own deployment advertises no call mixer this session:
     /// their call cannot be started or joined from here.
     public internal(set) var roomsWithoutCallService: Set<BareJID> = []
-    private var retainedGroupAnnouncementOriginID: String?
 
     /// The one call slot; terminal states remain until dismissed or replaced.
     public private(set) var state: CallState = .idle {
         didSet {
             if case .inGroup(let previous) = oldValue,
                state.sid != previous.sid || !state.isInGroupCall(in: previous.room) {
-                retainedGroupAnnouncementOriginID = nil
+                groupPresence.discardContinuity(in: previous.room, localSID: previous.sid)
             }
             let cause = exitCause
             exitCause = nil
@@ -294,19 +293,19 @@ import Observation
         lastError = nil
     }
 
-    /// The mixer session outlives the XMPP stream, which owns room presence.
+    /// The local mixer session may outlive the stream that owns presence.
     func clearGroupPresenceForStreamLoss() {
-        if case .inGroup(let call) = state, retainedGroupAnnouncementOriginID == nil {
-            retainedGroupAnnouncementOriginID = groupPresence.currentAnnouncementOriginID(in: call.room)
+        let retained: (room: BareJID, sid: String)? = if case .inGroup(let call) = state {
+            (call.room, call.sid)
+        } else {
+            nil
         }
-        groupPresence.clear()
+        groupPresence.streamLost(retaining: retained)
     }
 
     func matchesGroupAnnouncementForCard(_ item: TimelineItem) -> Bool {
-        guard let originID = item.identity.originID else { return false }
-        let room = item.conversation.jid
-        if let current = groupPresence.currentAnnouncementOriginID(in: room) { return current == originID }
-        return state.isInGroupCall(in: room) && retainedGroupAnnouncementOriginID == originID
+        let localSID = state.isInGroupCall(in: item.conversation.jid) ? state.sid : nil
+        return groupPresence.matchesCurrentAnnouncement(item, reconnectingLocalSID: localSID)
     }
 
     func nextGroupSid() -> String { newSid() }

@@ -105,6 +105,10 @@ struct ThreadReplyTimeline: View {
                 newestFirst: newestFirst, request: viewportRequest
             ))
             .scrollDismissesKeyboard(.interactively)
+            .messageTimelineKeyboard(entries: entries, newestFirst: newestFirst) {
+                restoration = nil
+                proxy.scrollTo($0)
+            }
             .overlay(alignment: newestFirst ? .top : .bottom) {
                 if viewport.showsJump(hasReplies: !replies.isEmpty) {
                     JumpToLatestPill(unseenCount: viewport.unseenCount, edge: newestFirst ? .top : .bottom) {
@@ -134,6 +138,7 @@ struct ThreadReplyTimeline: View {
                 case .none:
                     break
                 case .latest(let animated):
+                    guard actions.keyboardFocusedMessageID == nil else { return }
                     scrollToLatest(animated: animated)
                 case .restore(let rows):
                     restore(rows, proxy: proxy)

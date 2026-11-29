@@ -36,7 +36,7 @@ struct ThreadCallAnchorTests {
         #expect(port.callSends.first == .groupPresence(room, me.nick, .init(state: .preparing)))
     }
 
-    @Test func aJoinedAnnouncementKeepsItsLiveCardAcrossReconnectUntilTheLocalCallEnds() async throws {
+    @Test func aJoinedAnnouncementCanBeRejoinedAfterReconnectAndLocalHangUp() async throws {
         let (session, port) = fixture()
         announce(first, in: session)
         let root = try #require(session.threadRoot(of: first.threadID, in: roomConversation))
@@ -74,8 +74,71 @@ struct ThreadCallAnchorTests {
 
         await session.calls.hangUp()
         #expect(session.calls.groupPresence.hasCall(in: room))
-        #expect(session.callAnchorCard(for: root)?.isLive == false)
+        #expect(session.callAnchorCard(for: root)?.isLive == true)
+        #expect(session.callAnchorCard(for: root)?.action == .join)
+        session.handle(.presence(WirePresence(from: activePresence.from, kind: .unavailable)))
         #expect(session.callAnchorCard(for: root)?.action == nil)
+    }
+
+    @Test func anEndForTheUnheardCallLetsTheSameInitiatorStartAgain() throws {
+        let (session, _) = fixture()
+        session.handle(.presence(WirePresence(from: activePresence.from, kind: .unavailable)))
+        session.handle(.message(end(first, at: date(1.5))))
+        session.handle(.presence(activePresence))
+
+        let second = ThreadKey(room: room, threadID: "second-call")
+        announce(second, in: session)
+        let root = try #require(session.threadRoot(of: second.threadID, in: roomConversation))
+        #expect(session.callAnchorCard(for: root)?.action == .join)
+    }
+
+    @Test func aLateEndForThePredecessorCanIdentifyTheAlreadyAnnouncedSuccessor() throws {
+        let (session, _) = fixture()
+        session.handle(.presence(WirePresence(from: activePresence.from, kind: .unavailable)))
+        session.handle(.presence(activePresence))
+        announce(first, in: session)
+        let second = ThreadKey(room: room, threadID: "second-call")
+        announce(second, in: session)
+        let root = try #require(session.threadRoot(of: second.threadID, in: roomConversation))
+        #expect(session.callAnchorCard(for: root)?.action == nil)
+
+        session.handle(.message(end(first, at: date(1.5))))
+
+        #expect(session.callAnchorCard(for: root)?.action == .join)
+    }
+
+    @Test func replayingAnEarlierCallsEndDoesNotResolveAnUnheardSuccessor() throws {
+        let (session, _) = fixture()
+        announce(first, in: session)
+        let departed = WirePresence(from: activePresence.from, kind: .unavailable)
+        session.handle(.presence(departed))
+        session.handle(.presence(activePresence))
+        session.handle(.presence(departed))
+        session.handle(.presence(activePresence))
+        session.handle(.message(end(first, at: date(1.5))))
+        let second = ThreadKey(room: room, threadID: "second-call")
+        announce(second, in: session)
+
+        let root = try #require(session.threadRoot(of: second.threadID, in: roomConversation))
+        #expect(session.callAnchorCard(for: root)?.action == nil)
+    }
+
+    @Test func roomHistoryEndsAnAlreadyLoadedArchiveOnlyCallHeader() async throws {
+        let (session, port) = fixture()
+        await load(first, in: session, port: port)
+        let root = try #require(session.threadRoot(of: first.threadID, in: roomConversation))
+        #expect(session.callAnchorCard(for: root)?.title == "Video call")
+        var end = archive(first).messages[0]
+        end.source = .archive(mamID: "end-first")
+        end.identity = .init(messageID: "end-first")
+        end.body = nil
+        end.callThread = nil
+        end.callThreadEnded = .init(anchorID: "anchor-first-call", duration: 14)
+        port.historyPages = [ArchivePage(messages: [end], first: "end-first", isComplete: true)]
+
+        await session.loadLatest(roomConversation)
+
+        #expect(session.callAnchorCard(for: root)?.title == "Call ended · 14s")
     }
 
     @Test func aDelayedRoomAnnouncementCannotIdentifyTheCurrentCall() async throws {
@@ -296,6 +359,17 @@ struct ThreadCallAnchorTests {
         live.source = .live
         live.timestamp = nil
         session.handle(.message(live))
+    }
+
+    private func end(_ thread: ThreadKey, at date: Date) -> WireMessage {
+        var message = archive(thread).messages[0]
+        message.source = .live
+        message.identity = .init(messageID: "end-\(thread.threadID)")
+        message.body = nil
+        message.callThread = nil
+        message.callThreadEnded = .init(anchorID: "anchor-\(thread.threadID)", ended: date)
+        message.timestamp = nil
+        return message
     }
 
     private func archive(_ thread: ThreadKey) -> ArchivePage {

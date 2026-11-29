@@ -94,6 +94,10 @@ extension CallStore {
     /// someone else as far as this goes.
     public func handleGroupPresence(_ presence: WirePresence) {
         groupPresence.apply(presence, ignoringCallMarker: isLateOwnEcho(presence))
+        if case .inGroup(let call) = state, call.room == presence.from.bare, presence.kind == .available,
+           presence.groupCall?.media != nil, let realJID = presence.occupant?.realJID, realJID == ownJID() {
+            groupPresence.confirmContinuity(in: call.room, localSID: call.sid)
+        }
     }
 
     private func isLateOwnEcho(_ presence: WirePresence) -> Bool {

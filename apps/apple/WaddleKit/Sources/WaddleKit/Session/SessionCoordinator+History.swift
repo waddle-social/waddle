@@ -110,9 +110,10 @@ extension SessionCoordinator {
     /// paging state untouched and marks the conversation for retry.
     public func loadLatest(_ conversation: ConversationID) async {
         guard history.begin(conversation) else { return }
+        let observation = threadHistory.roomObservation(in: conversation.jid)
         do {
             let page = try await port.fetchHistory(of: conversation, before: nil, max: Self.historyPageSize)
-            ingestArchive(page)
+            ingestArchive(page, forCurrentObservation: observation == threadHistory.roomObservation(in: conversation.jid))
             history.finish(conversation, page: page, wasLatest: true)
         } catch {
             history.fail(conversation)
@@ -130,9 +131,10 @@ extension SessionCoordinator {
         }
         guard state.hasLoadedLatest, state.hasMoreOlder, let cursor = state.olderCursor else { return }
         guard history.begin(conversation) else { return }
+        let observation = threadHistory.roomObservation(in: conversation.jid)
         do {
             let page = try await port.fetchHistory(of: conversation, before: cursor, max: Self.historyPageSize)
-            ingestArchive(page)
+            ingestArchive(page, forCurrentObservation: observation == threadHistory.roomObservation(in: conversation.jid))
             history.finish(conversation, page: page, wasLatest: false)
         } catch {
             history.fail(conversation)
@@ -185,8 +187,26 @@ extension SessionCoordinator {
         }
     }
 
-    func ingestArchive(_ page: ArchivePage) {
-        for result in timelines.ingest(contentsOf: page.messages) {
+    func ingestArchive(_ page: ArchivePage, forCurrentObservation: Bool = true) {
+        if forCurrentObservation {
+            var roomRecords: [BareJID: [WireMessage]] = [:]
+            for message in page.messages {
+                guard let conversation = account.route(message)?.conversation, conversation.isRoom else { continue }
+                if message.callThreadEnded != nil {
+                    calls.groupPresence.observeAnnouncement(message, in: conversation)
+                }
+                roomRecords[conversation.jid, default: []].append(message)
+            }
+            for (room, records) in roomRecords {
+                timelines.revalidateRoomThreadReplies(records, in: room)
+            }
+        }
+        let results = timelines.ingest(contentsOf: page.messages) { conversation, ranked in
+            if forCurrentObservation, conversation.isRoom {
+                threadHistory.routeMutation(ranked, in: conversation.jid)
+            }
+        }
+        for result in results {
             if case let .inserted(item) = result,
                !item.conversation.isRoom,
                item.tombstone == nil {

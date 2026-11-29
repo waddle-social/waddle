@@ -57,6 +57,11 @@ struct ThreadScrollAnchor: ViewModifier {
 
     static let liveEdgeID = "thread-live-edge"
 
+    init(newestFirst: Bool, request: ThreadViewportRequest?) {
+        self.newestFirst = newestFirst
+        self.request = request
+    }
+
     func body(content: Content) -> some View {
         if #available(iOS 18.0, macOS 15.0, *) {
             content.modifier(ThreadEdgeScroll(
@@ -81,6 +86,11 @@ private struct ThreadEdgeScroll: ViewModifier {
     let newestFirst: Bool
     let request: ThreadViewportRequest?
     @State private var position = ScrollPosition(idType: String.self)
+
+    init(newestFirst: Bool, request: ThreadViewportRequest?) {
+        self.newestFirst = newestFirst
+        self.request = request
+    }
 
     func body(content: Content) -> some View {
         let anchor: UnitPoint = newestFirst ? .top : .bottom

@@ -48,48 +48,6 @@ final class ThreadViewportTests: XCTestCase {
         }
     }
 
-    func testFirstLiveReplyKeepsTheVisiblePartOfTheRootInChatOrder() async throws {
-        try await checkFirstLiveReply(newestFirst: false)
-    }
-
-    func testFirstLiveReplyKeepsTheVisiblePartOfTheRootInSocialOrder() async throws {
-        try await checkFirstLiveReply(newestFirst: true)
-    }
-
-    private func checkFirstLiveReply(newestFirst: Bool) async throws {
-        let sample = SampleSession()
-        let root = try ingest(tallRoot(), into: sample)
-        var live = reply(1, body: (1...8).map { "Reply line \($0)" }.joined(separator: "\n"))
-        live.source = .live
-        let first = try ingest(live, into: sample)
-        let timeline = HostedReplyTimeline(root: root, replies: [], newestFirst: newestFirst)
-        timeline.history = .ready(hasOlder: false)
-
-        try await withTimeline(timeline, sample: sample) { host in
-            let before = try await moveIntoRoot(timeline, host: host)
-            timeline.replies = [first]
-            try await host.wait(
-                "the first reply is laid out without moving the root (before: \(before.top), after: \(String(describing: timeline.visibleRoot?.top)))"
-            ) {
-                timeline.presentedReplyIDs == [first.presentationID] && timeline.isReadingSamePart(as: before)
-            }
-        }
-    }
-
-    private func moveIntoRoot(
-        _ timeline: HostedReplyTimeline, host: OffscreenThreadHost
-    ) async throws -> ThreadViewport.Row {
-        try await host.wait("the tall root is laid out") { timeline.visibleRoot != nil }
-        timeline.actions.scrollRequest = timeline.root.presentationID
-        try await host.wait("SwiftUI has scrolled inside the root, away from the latest edge") {
-            guard let root = timeline.visibleRoot else { return false }
-            let margin = root.viewportHeight / 4
-            return !timeline.measurements.isAtLatest && root.top < -margin
-                && root.top + root.height > root.viewportHeight + margin
-        }
-        return try XCTUnwrap(timeline.visibleRoot)
-    }
-
     private func withTimeline(
         _ timeline: HostedReplyTimeline, sample: SampleSession, check: (OffscreenThreadHost) async throws -> Void
     ) async throws {
@@ -155,7 +113,6 @@ private struct OffscreenThreadHost {
         } while clock.now < deadline
         throw LayoutTimeout(condition: description())
     }
-
 }
 
 private struct LayoutTimeout: LocalizedError {
@@ -173,7 +130,6 @@ private final class HostedReplyTimeline {
     var replies: [TimelineItem]
     var history = ThreadHistoryStore.State.loadingLatest
     private(set) var olderRequests = 0
-    @ObservationIgnored var presentedReplyIDs: [String] = []
     var visibleRoot: ThreadViewport.Row? { measurements.rows.first { $0.id == root.presentationID } }
 
     init(root: TimelineItem, replies: [TimelineItem], newestFirst: Bool) {
@@ -186,11 +142,6 @@ private final class HostedReplyTimeline {
     func loadOlder() {
         olderRequests += 1
         history = .loadingOlder
-    }
-
-    func isReadingSamePart(as row: ThreadViewport.Row) -> Bool {
-        guard let visibleRoot else { return false }
-        return visibleRoot.id == row.id && abs(visibleRoot.top - row.top) <= 2
     }
 }
 
@@ -207,9 +158,6 @@ private struct HostedThreadContent: View {
             newestFirst: timeline.newestFirst, history: timeline.history, loadOlder: timeline.loadOlder,
             openGallery: { _ in }, measurements: timeline.measurements
         )
-        .onChange(of: timeline.replies.map(\.presentationID), initial: true) { _, ids in
-            timeline.presentedReplyIDs = ids
-        }
     }
 }
 #endif

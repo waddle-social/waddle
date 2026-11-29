@@ -572,7 +572,7 @@ public final class SessionCoordinator {
             // Messages may have been missed while offline: loaded pages are
             // no longer known to be current.
             history.markAllStale()
-            threadHistory.markArchivesStale()
+            threadHistory.invalidateArchives()
             sentPresence = nil
             presence.clear()
             calls.clearGroupPresenceForStreamLoss()
@@ -595,12 +595,18 @@ public final class SessionCoordinator {
                 // device, and answered only now.
                 Task { await self.departIfLeft(room) }
             }
+            switch update {
+            case .left(let room), .destroyed(let room), .joinFailed(let room, _):
+                lostRoomOccupancy(room)
+            case .joined(let room):
+                refreshThreadsAfterJoining(room)
+            default: break
+            }
             if case let .destroyed(room) = update { forgetDestroyedRoom(room) }
             if handlesCalls, !isStopped {
                 switch update {
-                case .left(let room), .destroyed(let room), .joinFailed(let room, _):
-                    // Out of the room, so out of earshot of its call.
-                    calls.groupPresence.clearRoom(room)
+                case .left, .destroyed, .joinFailed:
+                    break
                 case .contact, .occupant, .ignored:
                     updateRoomCallPresence(wirePresence)
                 case .joined(let room):
@@ -770,7 +776,7 @@ public final class SessionCoordinator {
         let result = timelines.ingest(message, route: route) { ranked in
             let room = route.conversation.jid
             guard message.isLive, route.conversation.isRoom else { return }
-            threadHistory.routeLiveMutation(ranked, in: room)
+            threadHistory.routeMutation(ranked, in: room)
         }
         if route.isMine {
             // Our own copy back from the server confirms an unacked send,
