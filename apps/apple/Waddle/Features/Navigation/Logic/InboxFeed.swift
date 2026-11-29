@@ -37,11 +37,4 @@ enum InboxCopy {
         let replies = thread.unread == 1 ? "1 unread reply" : "\(thread.unread) unread replies"
         return "Thread \(thread.title), \(replies)"
     }
-
-    static func messageLabel(_ item: TimelineItem, isThreadReply: Bool) -> String {
-        let content = RowPreview.content(of: item) ?? ""
-        let time = ListTimestamp.string(for: item.sentAt)
-        let prefix = isThreadReply ? "Reply from" : "From"
-        return "\(prefix) \(item.authorName), \(time): \(content)"
-    }
 }

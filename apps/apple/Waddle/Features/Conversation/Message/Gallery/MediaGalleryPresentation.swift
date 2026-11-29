@@ -5,15 +5,24 @@ import WaddleKit
 struct MediaGalleryPresentation: ViewModifier {
     @Environment(SessionCoordinator.self) private var session
     @Binding var selection: MediaGallery.Image.ID?
-    let entries: [TimelineFeedEntry]
+    let items: [TimelineItem]
     #if os(macOS)
     @Environment(MacMediaGallery.self) private var window: MacMediaGallery?
     @State private var source = UUID()
     #endif
 
+    init(selection: Binding<MediaGallery.Image.ID?>, items: [TimelineItem]) {
+        _selection = selection
+        self.items = items
+    }
+
+    init(selection: Binding<MediaGallery.Image.ID?>, entries: [TimelineFeedEntry]) {
+        self.init(selection: selection, items: entries.map(\.item))
+    }
+
     func body(content: Content) -> some View {
         let gallery = selection.flatMap { selected in
-            MediaGallery(items: entries.map(\.item), selected: selected) { session.remoteMediaDecision(for: $0) }
+            MediaGallery(items: items, selected: selected) { session.remoteMediaDecision(for: $0) }
         }
         let content = content.onChange(of: selection != nil && gallery == nil) { _, invalid in
             // A removed or newly withheld image cannot reopen when it returns.

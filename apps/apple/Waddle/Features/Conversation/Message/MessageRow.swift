@@ -75,14 +75,7 @@ private struct MessageRowContent: View {
             name: session.names.authorName(of: item)
         )
         let available = MessageActions.available(for: item, in: actionContext)
-        let presentation: MessageBodyPresentation? = if media.inlineBody == .text {
-            bodyLayout.presentation(
-                item: item, account: session.account, channels: session.directory.channels, actor: author.name,
-                mentionNames: mentionNames
-            )
-        } else {
-            nil
-        }
+        let presentation = bodyLayout.presentation(for: item, authorName: author.name, in: session)
         let openRoom: (BareJID) -> Void = { MessageRoomLinks.open($0, using: navigation, channels: session.directory.channels) }
         HStack(alignment: .top, spacing: isCompact ? Theme.Spacing.s : Theme.Spacing.m) {
             gutter(author: author)
@@ -103,7 +96,6 @@ private struct MessageRowContent: View {
                     presentation: presentation,
                     showsThreadChip: showsThreadChip,
                     media: media,
-                    loadMedia: loadMedia,
                     openThread: openThread,
                     openImage: openImage, openRoom: openRoom, attachmentToOpen: $attachmentToOpen
                 )
@@ -182,15 +174,6 @@ private struct MessageRowContent: View {
 
     private func perform(_ action: MessageAction) {
         actions.perform(action, on: item, session: session, openThread: openThread)
-    }
-
-    /// The display names of the people the body mentions, by bare JID.
-    private var mentionNames: [BareJID: String] {
-        var names: [BareJID: String] = [:]
-        for jid in RichTextLayout.mentionedAccounts(in: item) {
-            names[jid] = session.names.displayName(of: jid)
-        }
-        return names
     }
 
     private var occupant: Occupant? {
@@ -282,96 +265,5 @@ private struct MessageRowContent: View {
             room: nick == nil ? nil : item.conversation.jid,
             nick: nick
         ))
-    }
-}
-
-/// Everything under the header: reply quote, body or tombstone, files,
-/// link cards, reactions, the attached reply card and delivery state.
-private struct MessageRowBody: View {
-    @Environment(MessageActionModel.self) private var actions
-    @Environment(SessionCoordinator.self) private var session
-    let entry: TimelineFeedEntry
-    let presentation: MessageBodyPresentation?
-    let showsThreadChip: Bool
-    let media: MessageMedia
-    let loadMedia: () -> Void
-    let openThread: () -> Void
-    let openImage: (MediaGallery.Source) -> Void
-    let openRoom: (BareJID) -> Void
-    @Binding var attachmentToOpen: MessageMedia.Attachment.ID?
-
-    private var item: TimelineItem { entry.item }
-
-    var body: some View {
-        // Inside a thread the quote only repeats the thread's own messages,
-        // most often its first one, on every reply.
-        if !actions.isThread, let target = item.message.reply {
-            MessageReplyPreview(target: target, parent: entry.replyParent, isRoom: item.conversation.isRoom, names: session.names) {
-                if let parent = entry.replyParent {
-                    actions.showMessage(parent.presentationID)
-                }
-            }
-        }
-        if let tombstone = item.tombstone {
-            MessageTombstoneView(tombstone: tombstone)
-        } else {
-            content
-        }
-        // A deleted reply cannot start a sub-thread, but one it has stays
-        // reachable.
-        if actions.isThread, let thread = entry.thread, thread.replyCount > 0 {
-            MessageSubThreadLink(count: thread.replyCount, action: openThread)
-        }
-        if item.isMine {
-            MessageDeliveryView(item: item)
-        }
-    }
-
-    /// Always on iOS. On a Mac selectable words would take the right-click
-    /// for the text's own menu, so only the row chosen with "Select text".
-    private var isSelectable: Bool {
-        #if os(iOS)
-        true
-        #else
-        actions.selectableRow == item.presentationID
-        #endif
-    }
-
-    @ViewBuilder
-    private var content: some View {
-        switch media.inlineBody {
-        case .withheld: EmptyView()
-        case let .image(url):
-            MessageImageAttachment(file: MessageContent.inlineImageFile(url)) { openImage(.inline(url)) }
-        case .text:
-            if let presentation {
-                MessageRichBody(
-                    presentation: presentation, showsEditedMark: item.isEdited && !entry.startsGroup,
-                    isSelectable: isSelectable, openRoom: openRoom
-                )
-            }
-        }
-        if let withheld = media.withheld { WithheldMediaCard(media: withheld, load: loadMedia) }
-        if !media.visibleAttachments.isEmpty {
-            MessageAttachmentsView(
-                attachments: media.attachments,
-                isSticker: item.message.isSticker,
-                openImage: openImage,
-                attachmentToOpen: $attachmentToOpen,
-                openStickerPack: media.stickerPackLocation.map { pack in
-                    { actions.showStickerPack(pack) }
-                }
-            )
-        }
-        ForEach(Array(media.linkPreviews.enumerated()), id: \.offset) { _, preview in
-            MessageLinkPreviewCard(preview: preview) { session.calls.state.isLive }
-                .id(preview)
-        }
-        if !item.reactions.isEmpty {
-            MessageReactionsBar(item: item)
-        }
-        if showsThreadChip, !actions.isThread, let thread = entry.thread, thread.replyCount > 0 {
-            MessageThreadCard(summary: thread, action: openThread)
-        }
     }
 }

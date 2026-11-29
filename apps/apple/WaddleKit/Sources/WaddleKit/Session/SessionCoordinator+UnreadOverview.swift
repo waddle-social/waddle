@@ -15,30 +15,71 @@ extension SessionCoordinator {
     /// Waddle thread filter for each thread). Sections whose unread state
     /// is unchanged since the last refresh are not refetched.
     public func refreshUnreadOverview() async {
+        guard unreadOverview.reloadEpoch == nil else { return }
         let refresh = unreadOverview.begin()
-        let epoch = connectionEpoch
-        let candidates = overviewCandidates()
-        unreadOverview.publish(overviewGroups(candidates, failed: []), refresh: refresh)
+        defer { unreadOverview.end(refresh: refresh) }
+        let sections = overviewCandidates().flatMap(Self.sections(of:))
+        await loadOverview(refresh, fetching: sections.filter { unreadOverview.cached($0) == nil })
+    }
 
-        let sections = candidates.flatMap(Self.sections(of:))
-        let missing = sections.filter { unreadOverview.cached($0) == nil }
-        guard connection == .online, !missing.isEmpty else {
-            unreadOverview.finish(refresh: refresh, keeping: Set(sections), didFail: false)
+    public func loadUnreadOverviewIfNeeded() async {
+        let reloadEpoch = unreadOverview.reloadEpoch
+        guard reloadEpoch != connectionEpoch,
+              reloadEpoch != nil || !unreadOverview.hasLoaded || unreadOverview.didFail
+        else { return }
+        await reloadUnreadOverview()
+    }
+
+    /// Reloads the inbox and every visible preview, even when counts are unchanged.
+    public func reloadUnreadOverview() async {
+        guard !Task.isCancelled else { return }
+        let epoch = connectionEpoch
+        let refresh = unreadOverview.begin(.reload(epoch: epoch))
+        // A reload can finish after its Inbox view has been dismissed.
+        await Task { await reloadOverview(refresh, epoch: epoch) }.value
+    }
+
+    private func reloadOverview(_ refresh: Int, epoch: Int) async {
+        defer { unreadOverview.end(refresh: refresh) }
+        guard unreadOverview.isCurrent(refresh) else { return }
+        guard epoch == connectionEpoch, connection == .online,
+              await hydrateInbox(while: { unreadOverview.isCurrent(refresh) }),
+              epoch == connectionEpoch
+        else {
+            unreadOverview.fail(refresh: refresh)
             return
         }
+        guard unreadOverview.isCurrent(refresh) else { return }
+        await loadOverview(refresh, fetching: overviewCandidates().flatMap(Self.sections(of:)))
+    }
 
-        let results = await fetchOverviewSections(missing)
-        guard epoch == connectionEpoch, unreadOverview.isCurrent(refresh) else { return }
-        var failed = Set<UnreadOverviewSection>()
-        for section in missing {
-            guard case let .success(page)? = results[section] else {
-                failed.insert(section)
-                continue
+    private func loadOverview(_ refresh: Int, fetching sections: [UnreadOverviewSection]) async {
+        let epoch = connectionEpoch
+        var pending = sections
+        var attempted = Set<UnreadOverviewSection>()
+        var candidates = overviewCandidates()
+        while connection == .online, !pending.isEmpty {
+            let results = await fetchOverviewSections(pending)
+            guard !Task.isCancelled, unreadOverview.isCurrent(refresh) else { return }
+            guard epoch == connectionEpoch else {
+                unreadOverview.fail(refresh: refresh)
+                return
             }
-            unreadOverview.remember(overviewMessages(in: page, for: section), for: section, refresh: refresh)
+            for (section, result) in results {
+                if case let .success(page) = result {
+                    unreadOverview.remember(overviewMessages(in: page, for: section), for: section, refresh: refresh)
+                }
+            }
+            attempted.formUnion(pending)
+            // A push can change the needed sections while its archive requests are in flight.
+            candidates = overviewCandidates()
+            pending = candidates.flatMap(Self.sections(of:)).filter {
+                !attempted.contains($0) && unreadOverview.cached($0) == nil
+            }
         }
-        unreadOverview.publish(overviewGroups(candidates, failed: failed), refresh: refresh)
-        unreadOverview.finish(refresh: refresh, keeping: Set(sections), didFail: failed.count == missing.count)
+        guard !Task.isCancelled else { return }
+        unreadOverview.publish(overviewGroups(candidates), refresh: refresh)
+        unreadOverview.finish(refresh: refresh, keeping: candidates.flatMap(Self.sections(of:)))
     }
 
     /// Marks every room and thread in the overview read.
@@ -84,7 +125,7 @@ extension SessionCoordinator {
         return sections
     }
 
-    private func overviewGroups(_ candidates: [UnreadOverviewCandidate], failed: Set<UnreadOverviewSection>) -> [UnreadOverviewGroup] {
+    private func overviewGroups(_ candidates: [UnreadOverviewCandidate]) -> [UnreadOverviewGroup] {
         candidates.map { candidate in
             let sections = Self.sections(of: candidate)
             let feed = sections.first { $0.threadID == nil }
@@ -94,7 +135,7 @@ extension SessionCoordinator {
                     title: thread.title,
                     unread: thread.unread,
                     lastUpdated: thread.lastUpdated,
-                    messages: unreadOverview.cached(section) ?? []
+                    messages: unreadOverview.lastPreview(for: section)
                 )
             }
             return UnreadOverviewGroup(
@@ -103,9 +144,8 @@ extension SessionCoordinator {
                 unread: candidate.unread,
                 mentionsMe: unread.mentions.contains(.room(candidate.room)),
                 lastUpdated: candidate.lastUpdated,
-                messages: feed.flatMap { unreadOverview.cached($0) } ?? [],
-                threads: threads,
-                isIncomplete: !failed.isDisjoint(with: sections)
+                messages: feed.map { unreadOverview.lastPreview(for: $0) } ?? [],
+                threads: threads
             )
         }
     }

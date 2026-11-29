@@ -117,6 +117,7 @@ final class FakePort: XmppPort {
     var inboxReadRequests: [(partner: BareJID, threadID: String?)] = []
     var failingInboxReads = 0
     var failsInboxFetch = false
+    let inboxFetches = HeldCalls()
     var roomSettingsUpdates: [(room: BareJID, patch: RoomSettingsPatch)] = []
     var roomSettingsUpdateResult: Result<Void, PortError> = .success(())
     var roomDestructions: [(room: BareJID, reason: String?)] = []
@@ -314,8 +315,9 @@ final class FakePort: XmppPort {
     func fetchDisplayedCursors() async throws -> [DisplayedCursor] { cursors }
     func subscribeDisplayedCursors() async -> Bool { true }
     func fetchInbox() async throws -> [InboxEntry] {
-        if failsInboxFetch { throw PortError.failed }
-        return inbox
+        let result: Result<[InboxEntry], PortError> = failsInboxFetch ? .failure(.failed) : .success(inbox)
+        await inboxFetches.wait()
+        return try result.get()
     }
 
     func markInboxRead(partner: BareJID, threadID: String?) async throws {

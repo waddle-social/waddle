@@ -88,7 +88,7 @@ final class SampleSession {
         ]
         let store = coordinator.unreadOverview
         let refresh = store.begin()
-        var sections: Set<UnreadOverviewSection> = []
+        var sections: [UnreadOverviewSection] = []
         for candidate in coordinator.overviewCandidates() {
             let section = UnreadOverviewSection(
                 room: candidate.room,
@@ -115,9 +115,10 @@ final class SampleSession {
                 )
             }
             store.remember(items, for: section, refresh: refresh)
-            sections.insert(section)
+            sections.append(section)
         }
-        store.finish(refresh: refresh, keeping: sections, didFail: false)
+        store.finish(refresh: refresh, keeping: sections)
+        store.end(refresh: refresh)
     }
 
     static let rink = Story(

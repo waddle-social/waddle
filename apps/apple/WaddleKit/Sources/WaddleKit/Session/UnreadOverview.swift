@@ -1,5 +1,9 @@
 import Foundation
 
+public enum UnreadOverviewPreview: Sendable {
+    case available, unavailable
+}
+
 /// A room with unread activity, as the Activity overview shows it: its
 /// unread feed messages, then each unread thread with its unread replies.
 /// The native counterpart of the web client's unread view.
@@ -14,8 +18,7 @@ public struct UnreadOverviewGroup: Identifiable, Equatable, Sendable {
     public var lastUpdated: Int64?
     public var messages: [TimelineItem]
     public var threads: [UnreadOverviewThread]
-    /// A section's fetch failed; its messages may be missing.
-    public var isIncomplete: Bool
+    public var preview: UnreadOverviewPreview { messages.isEmpty ? .unavailable : .available }
 
     public var id: BareJID { room }
     public var conversation: ConversationID { .room(room) }
@@ -28,6 +31,7 @@ public struct UnreadOverviewThread: Identifiable, Equatable, Sendable {
     public var lastUpdated: Int64?
     public var messages: [TimelineItem]
 
+    public var preview: UnreadOverviewPreview { messages.isEmpty ? .unavailable : .available }
     public var id: ThreadKey { key }
 }
 
@@ -141,7 +145,7 @@ enum UnreadOverview {
     }
 
     private static func isUnreadCandidate(_ item: TimelineItem) -> Bool {
-        item.countsAsUnread && !item.isLocalEcho
+        !item.isMine && item.callAnchor == nil && !item.isLocalEcho
     }
 
     @MainActor
