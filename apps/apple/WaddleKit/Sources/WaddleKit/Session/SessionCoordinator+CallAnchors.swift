@@ -15,7 +15,7 @@ extension SessionCoordinator {
         }
         return CallAnchorCard.make(
             anchor: anchor, said: announcement.body, ended: announcement.callEnded,
-            live: isCurrent ? liveCallAnchor(in: room, anchor: anchor) : nil, isNewest: isCurrent
+            live: isCurrent ? liveCallAnchor(in: room, anchor: anchor, verifiedThread: inThread) : nil, isNewest: isCurrent
         )
     }
 
@@ -56,8 +56,8 @@ extension SessionCoordinator {
             ?? roomCopy ?? item
     }
 
-    private func liveCallAnchor(in room: BareJID, anchor: CallThreadAnchor) -> CallAnchorCard.Live? {
-        let isOurs = calls.state.isInGroupCall(in: room)
+    private func liveCallAnchor(in room: BareJID, anchor: CallThreadAnchor, verifiedThread: Bool) -> CallAnchorCard.Live? {
+        let isOurs = calls.state.isInGroupCall(in: room) || (verifiedThread && calls.groupSlotHolds(room))
         guard isOurs || calls.groupPresence.hasCall(in: room) else { return nil }
         let rows = GroupCallRoster.rows(
             presence: calls.groupPresence.participants[room] ?? [], live: [], speaking: [], own: account.jid,

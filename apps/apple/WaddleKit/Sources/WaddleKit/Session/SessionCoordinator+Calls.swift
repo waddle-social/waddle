@@ -36,11 +36,12 @@ extension SessionCoordinator {
             presence.occupant != nil || directory.isRoom(room),
             presence.groupCall?.media != nil, calls.groupPresence.hasCall(in: room)
         else { return }
-        // Own re-advertisements and same-account join snapshots do not
-        // witness the first participant of a new room call.
-        if !wasActive, self.presence.joinedRooms.contains(room), let occupant = presence.occupant,
-           !occupant.isSelf, occupant.realJID?.bare != account.jid {
-            calls.groupPresence.observeActivityStart(in: room, from: occupant.realJID?.bare)
+        if self.presence.joinedRooms.contains(room), let occupant = presence.occupant {
+            if occupant.isSelf, occupant.realJID.map({ $0 == calls.ownJID() }) ?? true {
+                calls.groupPresence.observeLocalActivityEcho(in: room, wasActive: wasActive)
+            } else if !wasActive, !occupant.isSelf, occupant.realJID?.bare != account.jid {
+                calls.groupPresence.observeActivityStart(in: room, from: occupant.realJID?.bare)
+            }
         }
         calls.prefetchGroupCallMixer(for: room)
     }
@@ -133,8 +134,13 @@ extension SessionCoordinator {
     private func startGroupCall(in room: BareJID, video: Bool, whileAvailable: @escaping @MainActor () -> Bool) async -> Bool {
         guard canJoinGroupCall(in: room) else { return false }
         let nick = presence.selfNicks[room] ?? account.nick
+        let observation = threadHistory.roomObservation(in: room)
+        let epoch = connectionEpoch
         return await calls.joinGroupCall(
             in: room, media: CallMedia(audio: true, video: video), nick: nick, whileAvailable: whileAvailable
-        )
+        ) {
+            self.connection == .online && self.connectionEpoch == epoch && self.presence.joinedRooms.contains(room)
+                && self.threadHistory.roomObservation(in: room) == observation
+        }
     }
 }

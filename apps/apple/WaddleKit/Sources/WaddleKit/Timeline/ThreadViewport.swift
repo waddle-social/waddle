@@ -54,6 +54,8 @@ public struct ThreadViewport {
 
     public private(set) var isAtLatest = true
     private var unseenReplyIDs: Set<String> = []
+    private var seenPresentations: Set<String> = []
+    private var seenRoomStanzas: [BareJID: Set<String>] = [:]
     public var unseenCount: Int { unseenReplyIDs.count }
 
     public init() {}
@@ -81,9 +83,11 @@ public struct ThreadViewport {
     ) -> Update {
         let current = ReplyIDs(replies)
         let rowsChanged = current.ids != previous.ids
+        remember(previous.replies)
         if !isAtLatest, current != previous {
             updateUnseen(from: previous, to: current, countArrivals: !explicitScroll)
         }
+        remember(replies)
         guard !explicitScroll, rowsChanged || olderControlChanged else { return .none }
         if isAtLatest {
             guard !current.ids.isEmpty else { return .none }
@@ -108,9 +112,18 @@ public struct ThreadViewport {
             guard isLiveArrival || !missingUnseen.isEmpty else { continue }
             // A room row and its archived copy can have different presentation IDs.
             let previousIndex = ThreadHistory.roomMatch(for: reply, at: index, in: previous.replies, among: current.replies)
-            if previousIndex.map({ missingUnseen.contains(previous.ids[$0]) }) ?? isLiveArrival {
+            let seenStanza = reply.roomStanzaID.map { seenRoomStanzas[reply.conversation.jid]?.contains($0) == true } ?? false
+            let isNew = isLiveArrival && !seenPresentations.contains(id) && !seenStanza
+            if previousIndex.map({ missingUnseen.contains(previous.ids[$0]) }) ?? isNew {
                 unseenReplyIDs.insert(id)
             }
+        }
+    }
+
+    private mutating func remember(_ replies: [TimelineItem]) {
+        for reply in replies {
+            seenPresentations.insert(reply.presentationID)
+            if let id = reply.roomStanzaID { seenRoomStanzas[reply.conversation.jid, default: []].insert(id) }
         }
     }
 }

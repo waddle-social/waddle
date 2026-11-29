@@ -50,7 +50,6 @@ public final class TimelineStore {
     private var entries: [ConversationID: [Entry]] = [:]
     private var parked: [ConversationID: [RankedMutation]] = [:]
     private var newestWireDate: [ConversationID: Date] = [:]
-    private var removedThreadReplies: [ThreadKey: RoomThreadReplyIDs] = [:]
     private var unverifiedThreadReplies: [ThreadKey: RoomThreadReplyIDs] = [:]
     private var confirmedRoomOriginals: [ThreadKey: RoomThreadReplyIDs] = [:]
     private var residentThreadEvidence: [ConversationID: [String: ResidentThreadEvidence]] = [:]
@@ -252,7 +251,6 @@ public final class TimelineStore {
         entries.removeAll()
         parked.removeAll()
         newestWireDate.removeAll()
-        removedThreadReplies.removeAll()
         unverifiedThreadReplies.removeAll()
         confirmedRoomOriginals.removeAll()
         residentThreadEvidence.removeAll()
@@ -261,18 +259,6 @@ public final class TimelineStore {
         for timeline in timelines.values {
             timeline.publish([])
         }
-    }
-
-    /// A covering thread page proved these rows lost their thread fields.
-    /// Keep that identity evidence even when the thread archive is evicted.
-    func confirmThreadRemovals(_ removed: [WireMessage], in thread: ThreadKey) {
-        guard !removed.isEmpty else { return }
-        for message in removed {
-            removedThreadReplies[thread, default: RoomThreadReplyIDs()].insert(
-                stanzaID: message.identity.stanzaID(assignedBy: thread.room), archiveUID: message.archiveUID
-            )
-        }
-        publish(.room(thread.room))
     }
 
     /// Preserve identities across an observation gap. Until a replacement
@@ -321,19 +307,6 @@ public final class TimelineStore {
             residentThreadEvidence[conversation, default: [:]][row.presentationID, default: .init(threadID: thread.threadID)]
                 .replacement = replacement
         }
-    }
-
-    func reconcileCompleteThread(_ records: [WireMessage], in thread: ThreadKey) {
-        guard var missing = unverifiedThreadReplies[thread] else { return }
-        if let confirmed = confirmedRoomOriginals[thread] { missing.subtract(confirmed) }
-        missing.subtract(records, in: thread.room)
-        guard !missing.isEmpty else { return }
-        removedThreadReplies[thread, default: RoomThreadReplyIDs()].formUnion(missing)
-        // The fresh archive owns the payload of corroborated rows. Their
-        // room copies still belong to the previous observation period.
-        unverifiedThreadReplies[thread]?.subtract(missing)
-        if unverifiedThreadReplies[thread]?.isEmpty == true { unverifiedThreadReplies[thread] = nil }
-        publish(.room(thread.room))
     }
 
     /// Room pages can corroborate the original without covering a later
@@ -562,8 +535,7 @@ public final class TimelineStore {
               let index = resolveTarget(in: list, mutation: ranked.mutation, isGroupchat: true),
               let threadID = list[index].item.wireContainingThreadID else { return }
         let thread = ThreadKey(room: conversation.jid, threadID: threadID)
-        guard unverifiedThreadReplies[thread]?.contains(list[index], among: list) == true,
-              removedThreadReplies[thread]?.contains(list[index], among: list) != true else { return }
+        guard unverifiedThreadReplies[thread]?.contains(list[index], among: list) == true else { return }
         let id = list[index].item.presentationID
         var evidence = residentThreadEvidence[conversation]?[id] ?? ResidentThreadEvidence(threadID: threadID)
         guard !evidence.mutations.contains(where: { $0.isSameRecord(as: ranked) }) else { return }
@@ -742,10 +714,7 @@ public final class TimelineStore {
         item.tombstone = state.tombstone
         if applyThreadSuppression, item.conversation.isRoom, let threadID = item.wireContainingThreadID {
             let key = ThreadKey(room: item.conversation.jid, threadID: threadID)
-            if removedThreadReplies[key]?.contains(entry, among: list) == true {
-                item.threadCopySuppression = .removed
-                if item.tombstone == nil { item.tombstone = .retracted }
-            } else if unverifiedThreadReplies[key]?.contains(entry, among: list) == true {
+            if unverifiedThreadReplies[key]?.contains(entry, among: list) == true {
                 item.threadCopySuppression = confirmedRoomOriginals[key]?.contains(entry, among: list) == true
                     ? .roomOriginalConfirmed : .unverified
             }

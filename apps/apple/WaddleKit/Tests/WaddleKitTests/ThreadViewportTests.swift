@@ -201,6 +201,21 @@ struct ThreadViewportTests {
         #expect(viewport.unseenCount == 0)
     }
 
+    @Test(arguments: [false, true])
+    func revalidatedRepliesAlreadySeenAtLatestDoNotCountAgain(changedPresentationID: Bool) {
+        var viewport = ThreadViewport()
+        let seen = reply("seen", live: true)
+        let root = ThreadViewport.Row(id: "root", top: -150, height: 900, viewportHeight: 600)
+        _ = viewport.update(from: .init([]), to: [seen], visibleRows: [], retainedIDs: ["root"])
+        viewport.setAtLatest(false)
+        _ = viewport.update(from: .init([seen]), to: [], visibleRows: [root], retainedIDs: ["root"])
+
+        let revalidated = reply("seen", live: true, presentationID: changedPresentationID ? "new-copy" : nil)
+        let arrival = reply("new", live: true)
+        _ = viewport.update(from: .init([]), to: [revalidated, arrival], visibleRows: [root], retainedIDs: ["root"])
+        #expect(viewport.unseenCount == 1)
+    }
+
     @Test func aVerifiedAuthoredCopyWithoutASharedStanzaIDIsNotUnseen() {
         var viewport = ThreadViewport()
         viewport.setAtLatest(false)

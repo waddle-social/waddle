@@ -30,7 +30,6 @@ enum ThreadCopySuppression: Hashable, Sendable {
     case unverified
     /// The room page confirms membership and the original stanza.
     case roomOriginalConfirmed
-    case removed
 
     func prefersArchiveCopy(isEdited: Bool) -> Bool {
         self == .unverified || (self == .roomOriginalConfirmed && isEdited)
@@ -297,7 +296,7 @@ public struct TimelineItem: Hashable, Sendable, Identifiable {
 
     /// The thread this row is a reply in; nil for a row of the main feed.
     public var containingThreadID: String? {
-        threadCopySuppression == .unverified || threadCopySuppression == .removed ? nil : wireContainingThreadID
+        threadCopySuppression == .unverified ? nil : wireContainingThreadID
     }
 
     /// Used by the store to reconcile the identity of a suppressed copy.

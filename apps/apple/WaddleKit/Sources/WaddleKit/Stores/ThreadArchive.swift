@@ -1,7 +1,6 @@
 import Foundation
 
-/// One contiguous MAM window, kept in server order so a fresh suffix can
-/// remove rows and mutations that no longer match the thread filter.
+/// One MAM window, kept in server order and refreshed from its newest end.
 @MainActor
 struct ThreadArchive {
     private let timeline: TimelineStore
@@ -24,7 +23,7 @@ struct ThreadArchive {
         }
 
         if cursor == nil {
-            refresh(page, first: first, thread: thread, resetWindow: resetWindow, roomTimeline: roomTimeline)
+            refresh(page, first: first, room: thread.room, resetWindow: resetWindow)
         } else {
             var knownUIDs = Set(messages.compactMap(\.archiveUID))
             let older = uniqueRecords(page.messages, knownUIDs: &knownUIDs)
@@ -35,7 +34,6 @@ struct ThreadArchive {
         if let first { cursors.insert(first) }
         let conversation = ConversationID.room(thread.room)
         replayPendingMutations(in: thread, roomTimeline: roomTimeline)
-        if olderCursor == nil { roomTimeline.reconcileCompleteThread(messages, in: thread) }
         return ThreadHistory.read(from: timeline.timeline(for: conversation), thread: thread)
     }
 
@@ -69,16 +67,14 @@ struct ThreadArchive {
     }
 
     private mutating func refresh(
-        _ page: ArchivePage, first: String?, thread: ThreadKey, resetWindow: Bool, roomTimeline: TimelineStore
+        _ page: ArchivePage, first: String?, room: BareJID, resetWindow: Bool
     ) {
         var incomingUIDs: Set<String> = []
         let fresh = uniqueRecords(page.messages, knownUIDs: &incomingUIDs)
         let firstShared = messages.firstIndex { $0.archiveUID.map(incomingUIDs.contains) == true }
-        // A complete page covers the whole archive. For an overlapping
-        // incomplete page, keep the confirmed prefix before its first UID.
-        // If the fresh start precedes the retained window, it covers it all:
-        // Waddle appends new UIDs and scrubs existing rows in place. If the
-        // bridge skipped the first result, the first shared UID is all we can prove.
+        // A complete page ends pagination at the start of the archive.
+        // For an overlapping incomplete page, keep the prefix before its
+        // first UID. Use the first shared UID if the bridge skipped that result.
         let start = if page.isComplete {
             0
         } else if let knownFirst = messages.firstIndex(where: { $0.archiveUID == first }) {
@@ -88,25 +84,18 @@ struct ThreadArchive {
         } else {
             0
         }
-        if page.isComplete || firstShared != nil {
-            let removed = messages.dropFirst(start).filter { previous in
-                previous.thread == thread.threadID && previous.archiveUID.map { !incomingUIDs.contains($0) } == true
-            }
-            roomTimeline.confirmThreadRemovals(removed, in: thread)
-        }
         let prefixCount = resetWindow ? 0 : start
         if prefixCount == 0 {
-            if !page.isComplete, firstShared == nil || resetWindow {
-                invalidate(in: thread, roomTimeline: roomTimeline)
-            }
             olderCursor = page.isComplete ? nil : first
             cursors.removeAll()
         }
 
+        // The native collector can lose results even when the server says
+        // the query is complete. A refresh only updates this fetched window.
         let reconciled = Array(messages.prefix(prefixCount)) + fresh
         let changed = messages != reconciled
         messages = reconciled
-        reduce(changed ? reconciled : [], in: thread.room, replacesWindow: changed)
+        reduce(changed ? reconciled : [], in: room, replacesWindow: changed)
     }
 
     private mutating func reduce(_ records: [WireMessage], in room: BareJID, replacesWindow: Bool) {

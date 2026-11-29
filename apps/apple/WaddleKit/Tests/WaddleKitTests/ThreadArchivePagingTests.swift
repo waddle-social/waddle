@@ -8,7 +8,7 @@ import Testing
 struct ThreadArchivePagingTests {
     private let thread = ThreadKey(room: room, threadID: "root")
 
-    @Test func overlappingRefreshDropsTheRetractedReplyAndKeepsTheOlderPrefix() async {
+    @Test func overlappingRefreshKeepsTheResidentReplyAndTheOlderPrefix() async {
         let (session, port) = online()
         port.threadHistoryResponse = { _, cursor in
             cursor == nil ? self.page((51...100).map(self.reply)) : self.page((1...50).map(self.reply))
@@ -20,7 +20,7 @@ struct ThreadArchivePagingTests {
         roomCopy.source = .live
         session.route(roomCopy)
 
-        // The archive clears the tombstone's thread fields, leaving it out of this query.
+        // A missing result can be a dropped stanza, even inside the returned range.
         port.threadHistoryResponse = { requested, _ in
             if requested != self.thread { return self.page([], complete: true) }
             return self.page((50...100).filter { $0 != 75 }.map(self.reply))
@@ -31,7 +31,7 @@ struct ThreadArchivePagingTests {
         let history = session.threadHistory.history(for: thread)
         let live = session.timelines.timeline(for: roomConversation).threadReplies(threadID: thread.threadID)
         #expect(history?.replies.map(\.body) == expected)
-        #expect(history?.merging(live: live).map(\.body) == expected)
+        #expect(history?.merging(live: live).map(\.body) == (1...100).map { "Reply \($0)" })
 
         session.closeThread(thread)
         let other = ThreadKey(room: room, threadID: "other")
@@ -39,11 +39,29 @@ struct ThreadArchivePagingTests {
         session.closeThread(other)
         #expect(session.threadHistory.history(for: thread) == nil)
 
-        session.route(roomCopy) // A replay cannot resurrect the room copy either.
+        session.route(roomCopy)
         await session.openThread(thread)
         let reopened = session.threadHistory.history(for: thread)
         let roomReplies = session.timelines.timeline(for: roomConversation).threadReplies(threadID: thread.threadID)
-        #expect(reopened?.merging(live: roomReplies).map(\.body) == (50...100).filter { $0 != 75 }.map { "Reply \($0)" })
+        #expect(reopened?.merging(live: roomReplies).map(\.body) == (50...100).map { "Reply \($0)" })
+    }
+
+    @Test func aCompleteThreadPageCanOmitAResidentReplyWithoutRetractingIt() async {
+        let (session, port) = online()
+        var resident = reply(1)
+        resident.source = .live
+        session.route(resident)
+        port.threadPages[thread.threadID] = page([reply(1), reply(2)], complete: true)
+        await session.openThread(thread)
+        session.closeThread(thread)
+
+        port.threadPages[thread.threadID] = page([reply(2)], complete: true)
+        await session.openThread(thread)
+
+        let timeline = session.timelines.timeline(for: roomConversation)
+        #expect(timeline.item(withID: "reply-1")?.tombstone == nil)
+        let replies = timeline.threadReplies(threadID: thread.threadID)
+        #expect(session.threadHistory.history(for: thread)?.merging(live: replies).map(\.body) == ["Reply 1", "Reply 2"])
     }
 
     @Test(arguments: [false, true])
@@ -417,23 +435,67 @@ struct ThreadArchivePagingTests {
         #expect(target?.tombstone == .moderated(by: nil, reason: "spam"))
     }
 
-    @Test func aLateRoomPageCannotRestoreAReplyTheThreadArchiveRemoved() async {
+    @Test func aLateRoomPageCanConfirmAReplyMissingFromTheThreadArchive() async {
         let (session, port) = online()
         let original = page([reply(1), reply(2)], complete: true)
+        var resident = reply(1)
+        resident.source = .live
+        session.route(resident)
         port.threadPages[thread.threadID] = original
         await session.loadThreadHistory(thread)
 
+        session.handle(.disconnected)
+        session.reconnectTask?.cancel()
+        session.status.connection = .online
         port.historyPages = [original]
         port.holdsHistory = true
         let roomLoad = Task { await session.loadLatest(roomConversation) }
         await eventually { !port.heldHistory.isEmpty }
         port.threadPages[thread.threadID] = page([reply(2)], complete: true)
         await session.loadThreadHistory(thread)
+        let timeline = session.timelines.timeline(for: roomConversation)
+        #expect(timeline.item(withID: "reply-1")?.tombstone == nil)
+        #expect(timeline.threadReplies(threadID: thread.threadID).isEmpty)
         port.releaseHistory()
         await roomLoad.value
 
-        let roomReplies = session.timelines.timeline(for: roomConversation).threadReplies(threadID: thread.threadID)
-        #expect(session.threadHistory.history(for: thread)?.merging(live: roomReplies).map(\.body) == ["Reply 2"])
+        let roomReplies = timeline.threadReplies(threadID: thread.threadID)
+        #expect(session.threadHistory.history(for: thread)?.merging(live: roomReplies).map(\.body) == ["Reply 1", "Reply 2"])
+    }
+
+    @Test func pagingBackInTheSameOccupancyKeepsTheResidentEditAndReaction() async {
+        let (session, port) = online()
+        var resident = reply(1)
+        resident.source = .live
+        session.route(resident)
+        var edit = correction(2, target: 1, body: "Edited before opening")
+        edit.source = .live
+        edit.thread = nil
+        session.route(edit)
+        session.route(reaction(["👍"], to: "reply-1", from: "carol"))
+        port.threadPages[thread.threadID] = page([reply(1)], complete: true)
+        await session.openThread(thread)
+
+        let timeline = session.timelines.timeline(for: roomConversation)
+        func displayedReply() -> TimelineItem? {
+            let replies = timeline.threadReplies(threadID: thread.threadID)
+            return session.threadHistory.history(for: thread)?.merging(live: replies).first { $0.id == "reply-1" }
+        }
+        #expect(displayedReply()?.body == "Edited before opening")
+        #expect(displayedReply()?.reactions.map(\.emoji) == ["👍"])
+        session.closeThread(thread)
+        var latest = reply(3)
+        latest.source = .live
+        session.route(latest)
+        port.threadHistoryResponse = { _, cursor in
+            cursor == nil ? self.page([self.reply(3)]) : self.page([self.reply(1)], complete: true)
+        }
+        await session.openThread(thread)
+
+        #expect(displayedReply()?.body == "Edited before opening")
+        await session.loadOlderThreadHistory(thread)
+        #expect(displayedReply()?.body == "Edited before opening")
+        #expect(displayedReply()?.reactions.map(\.emoji) == ["👍"])
     }
 
     @Test(arguments: [false, true])

@@ -41,7 +41,6 @@ public final class ConversationTimeline {
         let item = items[index]
         switch item.threadCopySuppression {
         case nil: return item
-        case .removed: return nil
         case .unverified: return archiveCopies[index]
         case .roomOriginalConfirmed: return archiveCopies[index] ?? item
         }

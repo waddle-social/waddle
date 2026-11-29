@@ -64,10 +64,14 @@ struct ThreadCallAnchorTests {
         #expect(session.callAnchorCard(for: root)?.isLive == false)
         session.handle(.connected)
         session.handle(.presence(ownPresence()))
+        session.handle(.presence(ownPresence(.init(isPreparing: false, media: callAudio))))
+        let replayed = ThreadKey(room: room, threadID: "unseen-self-announcement")
+        announce(replayed, in: session, initiator: account.jid)
+        let replayedRoot = try #require(session.threadRoot(of: replayed.threadID, in: roomConversation))
+        #expect(session.callAnchorCard(for: replayedRoot)?.isLive == false)
         // A ended during the gap. B's occupant has the same nick and JID.
         session.handle(.presence(activePresence))
         #expect(session.callAnchorCard(for: root)?.isLive == false)
-        session.handle(.presence(ownPresence(.init(isPreparing: false, media: callAudio))))
 
         let card = try #require(session.callAnchorCard(for: root))
         #expect(card.title == "Video call")
@@ -334,18 +338,123 @@ struct ThreadCallAnchorTests {
         #expect(session.callAnchorCard(for: currentRoot)?.action == nil)
     }
 
-    @Test func anUnheardAnnouncementDoesNotBlockTheInitiatorsNextCallAfterRejoining() throws {
-        let (session, _) = fixture()
+    @Test func aDelayedAnnouncementCannotBindItsSuccessorAfterRejoiningTheRoom() async throws {
+        let (session, port) = fixture()
         let own = ownPresence()
         session.handle(.presence(WirePresence(from: own.from, kind: .unavailable, occupant: own.occupant)))
         #expect(!session.presence.joinedRooms.contains(room))
 
         session.handle(.presence(ownPresence()))
         session.handle(.presence(activePresence))
+        announce(first, in: session)
+        let oldRoot = try #require(session.threadRoot(of: first.threadID, in: roomConversation))
+        #expect(session.callAnchorCard(for: oldRoot)?.isLive == false)
+        port.callResults["groupPresence"] = false
+        await session.joinCall(at: oldRoot)
+        #expect(port.callSends.isEmpty)
+
         let second = ThreadKey(room: room, threadID: "second-call")
         announce(second, in: session)
-
         let root = try #require(session.threadRoot(of: second.threadID, in: roomConversation))
+        #expect(session.callAnchorCard(for: root)?.isLive == false)
+    }
+
+    @Test func aCallStartedByThisDeviceKeepsItsLiveHeaderWhileAPeerRemains() async throws {
+        let (session, port) = fixture(peerPresent: false)
+        port.heldCallVerbs = ["groupPresence"]
+        let joining = Task { await session.joinGroupCall(in: room, video: false) }
+        let preparing = CallSend.groupPresence(room, me.nick, .init(state: .preparing))
+        await eventually { port.callSends.first == preparing }
+        session.handle(.presence(ownPresence(.init(isPreparing: true, media: nil))))
+        port.releaseCallSends()
+        let active = CallSend.groupPresence(room, me.nick, .init(state: .active(video: false)))
+        await eventually { port.callSends.last == active }
+
+        // The room broadcasts the announcement before returning the sender's echo.
+        announce(first, in: session, initiator: account.jid)
+        let cardBeforeEcho = session.threadRoot(of: first.threadID, in: roomConversation).flatMap { session.callAnchorCard(for: $0) }
+        #expect(cardBeforeEcho?.isLive == true)
+        #expect(cardBeforeEcho?.action == nil)
+        session.handle(.presence(activePresence))
+        session.handle(.presence(WirePresence(from: activePresence.from, kind: .unavailable)))
+        session.handle(.presence(ownPresence(.init(isPreparing: false, media: callAudio))))
+        port.heldCallVerbs = []
+        port.releaseCallSends()
+        await eventually { port.callSends.last?.verb == "groupInitiate" }
+        try #require(port.callSends.last?.verb == "groupInitiate")
+        let root = try #require(session.threadRoot(of: first.threadID, in: roomConversation))
+        #expect(session.callAnchorCard(for: root)?.isLive == true)
+
+        let sid = try #require(session.calls.state.sid)
+        let identity = try #require(account.fullJID?.description)
+        let token = callToken("""
+            {"sub":"\(identity)","video":{"roomJoin":true,"room":"\(room)"}}
+            """)
+        let join = CallJoin(url: groupJoin.url, room: room.description, identity: identity, token: token)
+        session.handle(.call(CallEvent(from: groupMixer, sid: sid, kind: .sessionAccept(join: join, media: callAudio))))
+        #expect(await joining.value)
+        session.handle(.presence(activePresence))
+        #expect(session.callAnchorCard(for: root)?.headcount == 2)
+
+        await session.calls.hangUp()
+        #expect(session.callAnchorCard(for: root)?.headcount == 1)
+        #expect(session.callAnchorCard(for: root)?.action == .join)
+
+        session.handle(.disconnected)
+        session.reconnectTask?.cancel()
+        session.handle(.connected)
+        session.handle(.presence(activePresence))
+        session.handle(.presence(ownPresence()))
+        #expect(session.callAnchorCard(for: root)?.isLive == false)
+    }
+
+    @Test(arguments: [false, true])
+    func aRejectedInitialAdvertisementDoesNotPreventTheNextCallFromBinding(leftWhileSending: Bool) async throws {
+        let (session, port) = fixture(peerPresent: false)
+        port.heldCallVerbs = ["groupPresence"]
+        let rejected = Task { await session.joinGroupCall(in: room, video: false) }
+        let preparing = CallSend.groupPresence(room, me.nick, .init(state: .preparing))
+        await eventually { port.callSends.last == preparing }
+        port.callResults["groupPresence"] = false
+        session.handle(.presence(ownPresence(.init(isPreparing: true, media: nil))))
+        port.releaseCallSends()
+        let active = CallSend.groupPresence(room, me.nick, .init(state: .active(video: false)))
+        await eventually { port.callSends.last == active }
+        if leftWhileSending {
+            let own = ownPresence()
+            session.handle(.presence(WirePresence(from: own.from, kind: .unavailable, occupant: own.occupant)))
+            session.handle(.presence(own))
+        }
+        port.heldCallVerbs = []
+        port.releaseCallSends()
+        #expect(await rejected.value == false)
+
+        let call = ThreadKey(room: room, threadID: "peer-start-after-rejected-send")
+        session.handle(.presence(activePresence))
+        announce(call, in: session)
+        let root = try #require(session.threadRoot(of: call.threadID, in: roomConversation))
+        #expect(session.callAnchorCard(for: root)?.action == .join)
+    }
+
+    @Test func aPeerCanWinTheStartWhileThisDevicePublishesActivePresence() async throws {
+        let (session, port) = fixture(peerPresent: false)
+        port.heldCallVerbs = ["groupPresence"]
+        port.callResults["groupInitiate"] = false
+        let joining = Task { await session.joinGroupCall(in: room, video: false) }
+        let preparing = CallSend.groupPresence(room, me.nick, .init(state: .preparing))
+        await eventually { port.callSends.last == preparing }
+        session.handle(.presence(ownPresence(.init(isPreparing: true, media: nil))))
+        port.releaseCallSends()
+        let active = CallSend.groupPresence(room, me.nick, .init(state: .active(video: false)))
+        await eventually { port.callSends.last == active }
+
+        session.handle(.presence(activePresence))
+        announce(first, in: session)
+        let root = try #require(session.threadRoot(of: first.threadID, in: roomConversation))
+        #expect(session.callAnchorCard(for: root)?.isLive == true)
+        port.heldCallVerbs = []
+        port.releaseCallSends()
+        #expect(await joining.value == false)
         #expect(session.callAnchorCard(for: root)?.action == .join)
     }
 
@@ -476,13 +585,13 @@ struct ThreadCallAnchorTests {
         ])
     }
 
-    private func fixture(holdMixer: Bool = false) -> (SessionCoordinator, FakePort) {
+    private func fixture(holdMixer: Bool = false, peerPresent: Bool = true) -> (SessionCoordinator, FakePort) {
         let port = FakePort()
         port.groupCallMixerRequests.isHolding = holdMixer
         let session = SessionCoordinator(account: account, port: port, handlesCalls: true)
         session.status.connection = .online
         session.handle(.presence(ownPresence()))
-        session.handle(.presence(activePresence))
+        if peerPresent { session.handle(.presence(activePresence)) }
         return (session, port)
     }
 

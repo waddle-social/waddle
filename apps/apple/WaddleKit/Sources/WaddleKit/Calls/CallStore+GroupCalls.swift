@@ -5,7 +5,8 @@ extension CallStore {
     }
 
     func joinGroupCall(
-        in room: BareJID, media: CallMedia, nick: String, whileAvailable: @escaping @MainActor () -> Bool
+        in room: BareJID, media: CallMedia, nick: String, whileAvailable: @escaping @MainActor () -> Bool,
+        canWitnessLocalStart: @escaping @MainActor () -> Bool = { false }
     ) async -> Bool {
         guard !state.isLive, whileAvailable() else { return false }
         guard !nick.isEmpty else {
@@ -25,7 +26,10 @@ extension CallStore {
         groupControl.advertisedHand = false
         let identity = ownJID()
         guard groupStillPending(attempt, epoch: epoch) else { return false }
-        return await runGroupSetup(attempt, mixer: mixer, identity: identity, epoch: epoch, whileAvailable: whileAvailable)
+        return await runGroupSetup(
+            attempt, mixer: mixer, identity: identity, epoch: epoch, whileAvailable: whileAvailable,
+            canWitnessLocalStart: canWitnessLocalStart
+        )
     }
 
     /// The mixer of the deployment hosting `room`, asked once per session.
@@ -103,7 +107,8 @@ extension CallStore {
     }
 
     private func runGroupSetup(
-        _ attempt: GroupCallAttempt, mixer: BareJID, identity: JID?, epoch: Int, whileAvailable: @escaping @MainActor () -> Bool
+        _ attempt: GroupCallAttempt, mixer: BareJID, identity: JID?, epoch: Int, whileAvailable: @escaping @MainActor () -> Bool,
+        canWitnessLocalStart: @escaping @MainActor () -> Bool
     ) async -> Bool {
         guard await prepareGroup(attempt, identity: identity, epoch: epoch, whileAvailable: whileAvailable) else {
             return await rollbackGroup(attempt, identity: identity, message: "muc call preparation failed", epoch: epoch)
@@ -111,8 +116,16 @@ extension CallStore {
         let published = await groupControl.serializePresence { [self] in
             // Joining an existing call must still target it after preparation suspends.
             guard groupStillPending(attempt, epoch: epoch), !Task.isCancelled, whileAvailable() else { return nil }
-            return await sendGroupPresence(
-                .init(state: .active(video: attempt.media.video), isMuted: !attempt.media.audio), in: attempt.room, nick: attempt.nick)
+            guard !sealedGroupRooms.contains(attempt.room) else { return false }
+            if canWitnessLocalStart(), let identity {
+                groupPresence.observeLocalActivityStart(in: attempt.room, from: identity.bare, sid: attempt.sid)
+            }
+            let sent = await sendGroupPresence(
+                .init(state: .active(video: attempt.media.video), isMuted: !attempt.media.audio), in: attempt.room,
+                nick: attempt.nick
+            )
+            groupPresence.settleLocalActivityStart(in: attempt.room, sid: attempt.sid, sent: sent)
+            return sent
         }
         guard generation == epoch else { return false }
         guard published == true else {
