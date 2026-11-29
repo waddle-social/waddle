@@ -317,6 +317,7 @@ impl AppState {
                     spaces_jid: spaces_jid.clone(),
                     owners: Vec::new(),
                     cors_origins: Vec::new(),
+                    gif_proxy_origin: None,
                 },
             ),
         );

@@ -506,7 +506,8 @@ pub async fn start_with_config_and_owner_outbox(
         xmpp_config.muc_domain.clone(),
         xmpp_config.spaces_jid.clone(),
         owner_config.owner_localparts().to_vec(),
-    )?;
+    )?
+    .with_gif_proxy_origin(server_config.gif_proxy_origin.clone());
     let tenant_resolver = if server_config.tenancy.tenants_dir.is_some() {
         Arc::new(
             super::tenant_routing::TenantHostResolver::multi_tenant(

@@ -199,6 +199,10 @@ pub struct SessionResponse {
     pub jid: String,
     pub xmpp_websocket_url: String,
     pub link_preview_media_origin: String,
+    /// Origin of the web app whose `/api/giphy` proxy serves this tenant's
+    /// GIF search; omitted when the tenant names none.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub gif_proxy_origin: Option<String>,
     pub is_expired: bool,
     pub expires_at: Option<String>,
 }
@@ -496,6 +500,10 @@ pub async fn session_handler(
                     jid,
                     xmpp_websocket_url: tenant.public_ws_url.as_str().to_owned(),
                     link_preview_media_origin: tenant.base_url_str(),
+                    gif_proxy_origin: tenant
+                        .gif_proxy_origin
+                        .as_ref()
+                        .map(url::Origin::ascii_serialization),
                     is_expired,
                     expires_at,
                 }),

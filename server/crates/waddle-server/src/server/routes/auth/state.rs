@@ -105,7 +105,9 @@ impl AuthState {
                 spaces_jid,
                 bootstrap_membership.owner_localparts().to_vec(),
             ) {
-                Ok(fallback) => Arc::new(TenantHostResolver::single_tenant(fallback)),
+                Ok(fallback) => Arc::new(TenantHostResolver::single_tenant(
+                    fallback.with_gif_proxy_origin(server_config.gif_proxy_origin.clone()),
+                )),
                 Err(_) => app_state.tenant_resolver.clone(),
             }
         };

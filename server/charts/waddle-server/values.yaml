@@ -280,6 +280,10 @@ config:
   mode: homeserver
   baseUrl: https://waddle.local
   corsOrigins: ""
+  # Origin of the web app whose /api/giphy proxy serves this server's GIF
+  # search (e.g. https://waddle.chat). Advertised to clients as the session's
+  # gif_proxy_origin; when empty, clients use this server's own origin.
+  gifProxyOrigin: ""
   serverOwnerLocalparts: []
   # Optional non-sensitive provider JSON (usually keep this empty and use secret.authProvidersJson).
   authProvidersJson: ""

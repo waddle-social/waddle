@@ -79,6 +79,7 @@ fn manifest(tenant_id: &str, hostnames: &[&str], owners: &[&str]) -> TenantManif
         hostnames: hostnames.iter().map(|s| (*s).to_owned()).collect(),
         auth_providers: Vec::new(),
         cors_origins: Vec::new(),
+        gif_proxy_origin: None,
         federation: Default::default(),
         rooms: None,
     }
@@ -126,6 +127,7 @@ fn make_openfga_server_config(
         fcm: None,
         trusted_web_origins: TrustedWebOrigins::try_new("https://next.apps.waddle.chat", None)
             .expect("trusted origins"),
+        gif_proxy_origin: None,
         host_grant_restore_epoch: RestoreEpoch::INITIAL,
     }
 }
@@ -427,6 +429,54 @@ fn tenant_cors_origins_reject_non_origin_entries() {
     ] {
         let spec = TenantManifestSpec {
             cors_origins: vec![bad.to_owned()],
+            ..manifest("rawkode.chat", &["waddle.rawkode.chat"], &[])
+        };
+        assert!(
+            TenantHostResolver::multi_tenant(default_fallback_tenant(), &[spec]).is_err(),
+            "{bad} must be rejected"
+        );
+    }
+}
+
+#[test]
+fn each_tenant_advertises_its_own_gif_proxy_origin() {
+    let rawkode = TenantManifestSpec {
+        gif_proxy_origin: Some("https://rawkode.chat".to_owned()),
+        ..manifest("rawkode.chat", &["waddle.rawkode.chat"], &[])
+    };
+    let fallback = default_fallback_tenant().with_gif_proxy_origin(Some(
+        Url::parse("https://waddle.chat").expect("origin").origin(),
+    ));
+    let resolver = TenantHostResolver::multi_tenant(
+        fallback,
+        &[rawkode, manifest("example.waddle.social", &[], &[])],
+    )
+    .expect("resolver");
+    let table = resolver.snapshot().expect("table");
+
+    let origin_of = |host: &str| {
+        table
+            .get_by_host(host)
+            .expect("tenant host")
+            .gif_proxy_origin
+            .as_ref()
+            .map(url::Origin::ascii_serialization)
+    };
+    assert_eq!(
+        origin_of("waddle.rawkode.chat").as_deref(),
+        Some("https://rawkode.chat")
+    );
+    // A tenant that names none is not given another tenant's proxy.
+    assert_eq!(origin_of("example.waddle.social"), None);
+    // The default tenant's fallback host keeps the server-wide setting.
+    assert_eq!(
+        origin_of("next.apps.waddle.chat").as_deref(),
+        Some("https://waddle.chat")
+    );
+
+    for bad in ["https://rawkode.chat/api/giphy", "rawkode.chat"] {
+        let spec = TenantManifestSpec {
+            gif_proxy_origin: Some(bad.to_owned()),
             ..manifest("rawkode.chat", &["waddle.rawkode.chat"], &[])
         };
         assert!(
