@@ -8,9 +8,20 @@ extension FocusedValues {
 
 /// Menu-bar commands apply to the feed or thread that owns keyboard focus.
 struct FocusedMessageCommands {
-    let available: [MessageAction]
-    let text: String?
-    let perform: (MessageAction) -> Void
+    struct Target {
+        let available: [MessageAction]
+        let text: String?
+        let perform: (MessageAction) -> Void
+    }
+
+    let resolve: () -> Target?
+    var available: [MessageAction] { resolve()?.available ?? [] }
+    var text: String? { resolve()?.text }
+
+    func perform(_ action: MessageAction) {
+        guard let target = resolve(), target.available.contains(action) else { return }
+        target.perform(action)
+    }
 }
 
 struct MessageKeyboardCommands: Commands {
@@ -33,9 +44,10 @@ struct MessageKeyboardCommands: Commands {
     private static let modifiers: EventModifiers = [.command, .shift]
 
     var body: some Commands {
+        let available = message?.available ?? []
         CommandMenu("Message") {
             ForEach(Self.shortcuts, id: \.key) { shortcut in
-                let action = message?.available.first { $0 == shortcut.action || $0 == shortcut.alternate }
+                let action = available.first { $0 == shortcut.action || $0 == shortcut.alternate }
                 Button(action?.title ?? shortcut.action.title) {
                     if let action { message?.perform(action) }
                 }

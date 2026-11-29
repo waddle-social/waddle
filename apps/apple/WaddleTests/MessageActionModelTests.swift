@@ -93,6 +93,7 @@ final class MessageTimelineKeyboardTests: XCTestCase {
         composer.replaceText(ComposerTextReplacement("draft"))
         try await settle()
         press(NSUpArrowFunctionKey, code: 126, in: window)
+        try await settle()
         XCTAssertTrue(window.firstResponder === field)
         XCTAssertNil(actions.keyboard.id)
 
@@ -101,6 +102,7 @@ final class MessageTimelineKeyboardTests: XCTestCase {
         XCTAssertNotNil(composer.reply)
         try await settle()
         press(NSUpArrowFunctionKey, code: 126, in: window)
+        try await settle()
         XCTAssertTrue(window.firstResponder === field)
         XCTAssertNil(actions.keyboard.id)
         composer.cancelReply()
@@ -113,6 +115,7 @@ final class MessageTimelineKeyboardTests: XCTestCase {
         let attachment = try XCTUnwrap(composer.attachments.first)
         try await settle()
         press(NSDownArrowFunctionKey, code: 125, in: window)
+        try await settle()
         XCTAssertTrue(window.firstResponder === field)
         XCTAssertNil(actions.keyboard.id)
         composer.removeAttachment(attachment.id)
@@ -304,7 +307,7 @@ final class MessageTimelineKeyboardTests: XCTestCase {
             windowNumber: window.windowNumber, context: nil, characters: characters, charactersIgnoringModifiers: characters,
             isARepeat: false, keyCode: code
         )!
-        NSApp.sendEvent(event)
+        NSApp.postEvent(event, atStart: false)
     }
 }
 #endif

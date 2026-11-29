@@ -1,6 +1,26 @@
 import Foundation
 
 extension SessionCoordinator {
+    /// Rows of a thread's loaded conversation timeline and MAM page.
+    public func threadReplies(of threadID: String, in conversation: ConversationID) -> [TimelineItem] {
+        let live = timelines.timeline(for: conversation).threadReplies(threadID: threadID)
+        guard conversation.isRoom else { return live }
+        let key = ThreadKey(room: conversation.jid, threadID: threadID)
+        return ThreadHistory.merged(live: live, fetched: threadHistory.history(for: key)?.replies ?? [])
+    }
+
+    /// Resolve the same presentation row at action dispatch, including fetched
+    /// replies and a sub-thread root loaded in its parent's fetched page.
+    public func currentMessage(withPresentationID id: String, in conversation: ConversationID, thread: String?) -> TimelineItem? {
+        let timeline = timelines.timeline(for: conversation)
+        if let live = timeline.item(withPresentationID: id) { return live }
+        guard let thread, conversation.isRoom else { return nil }
+        let root = threadRoot(of: thread, in: conversation)
+        let item = root?.presentationID == id ? root : threadReplies(of: thread, in: conversation).first { $0.presentationID == id }
+        guard let item, !timelines.hasPendingRemoval(for: item) else { return nil }
+        return item
+    }
+
     /// The thread `threadID` hangs off, as the thread screen shows its way
     /// back and as a send in it names its XEP-0201 `parent`; nil for a
     /// top-level thread.

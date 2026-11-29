@@ -302,6 +302,7 @@ struct ComposerTextView: NSViewRepresentable {
 /// The text view behind the Mac `ComposerTextView`, on TextKit 1 so
 /// `ComposerTextMeasure` sizes the field with the same layout.
 final class ComposerNSTextView: NSTextView {
+    var composerID: ObjectIdentifier? { (delegate as? ComposerTextView.Coordinator)?.parent.draft.model }
     var onPasteAttachments: (() -> Void)?
     var onFocusChange: ((NSTextView, Bool) -> Void)?
     var onFormat: ((ComposerFormat) -> Void)?

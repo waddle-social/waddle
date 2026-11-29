@@ -182,8 +182,9 @@ public enum RichTextLayout {
         let trimmed = trimmedNewlines(scalars, range)
         guard !trimmed.isEmpty else { return [] }
         let inlineCode = inline.filter { $0.style == .code }.map(\.range)
-        return RichTextLists.blocks(scalars, in: trimmed, inlineCode: inlineCode) { text in
-            styledSegments(Array(scalars[text]), styles: localStyles(inline, in: text), detectLinks: detectLinks)
+        return RichTextLists.blocks(scalars, in: trimmed, inlineCode: inlineCode) { ranges in
+            let text = RichTextSegmenter.join(scalars, ranges: ranges, styles: inline)
+            return styledSegments(text.scalars, styles: text.styles, detectLinks: detectLinks)
         }
     }
 

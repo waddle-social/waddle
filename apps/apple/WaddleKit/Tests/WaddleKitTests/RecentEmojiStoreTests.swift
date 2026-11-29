@@ -31,4 +31,15 @@ struct RecentEmojiStoreTests {
         #expect(recent.glyphs == Array(picks.suffix(24).reversed()))
         #expect(RecentEmojiStore(defaults: defaults).glyphs == recent.glyphs)
     }
+
+    @Test func malformedStoredEntriesDoNotCrowdOutValidEmoji() throws {
+        let suite = "RecentEmojiStoreTests.\(UUID())"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let invalid = ["", "not an emoji", "1", "1\u{FE0F}", "👍👍", "😀\u{FE0E}", "😀\u{0301}"]
+            + (0..<24).map { "invalid \($0)" }
+        defaults.set(invalid + ["👍", "🇳🇴", "👨‍👩‍👧", "1️⃣", "👍"], forKey: "waddle.apple.recent-emojis")
+
+        #expect(RecentEmojiStore(defaults: defaults).glyphs == ["👍", "🇳🇴", "👨‍👩‍👧", "1️⃣"])
+    }
 }

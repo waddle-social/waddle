@@ -10,7 +10,7 @@ public struct MessageReactionTargets: Equatable, Sendable {
         deliveryState: (String) -> DeliveryState? = { _ in nil }
     ) {
         var eligible = items.filter {
-            Self.canSelect($0, editingID: editingID, deliveryState: deliveryState)
+            Self.isEligible($0, editingID: editingID, deliveryState: deliveryState)
         }
         // The root comes before its replies in either scroll order.
         if let threadRootID, let index = eligible.firstIndex(where: { $0.targetableIDs.contains(threadRootID) }) {
@@ -22,7 +22,7 @@ public struct MessageReactionTargets: Equatable, Sendable {
         newestID = eligible.last { $0.sentAt == newestTime }?.presentationID
     }
 
-    private static func canSelect(
+    public static func isEligible(
         _ item: TimelineItem, editingID: String?, deliveryState: (String) -> DeliveryState?
     ) -> Bool {
         guard item.callAnchor == nil, MessageActions.canReact(to: item), editingID != item.presentationID else {

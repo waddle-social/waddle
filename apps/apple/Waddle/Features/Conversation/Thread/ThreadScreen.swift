@@ -76,7 +76,7 @@ private struct ThreadContent: View {
         // A sub-thread just started on a reply that only its parent's fetched
         // page holds has no page of its own yet; that reply is its root.
         let root = session.threadRoot(of: rootID, in: conversation)
-        let replies = ThreadHistory.merged(live: timeline.threadReplies(threadID: rootID), fetched: fetched?.replies ?? [])
+        let replies = session.threadReplies(of: rootID, in: conversation)
         // Under the root, as on the feed's card and on web: every message
         // in the thread, its sub-threads' included.
         // Merged with the fetched replies only: `replies` already holds the

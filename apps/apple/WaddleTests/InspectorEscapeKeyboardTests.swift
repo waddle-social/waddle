@@ -7,7 +7,7 @@ import XCTest
 
 @MainActor
 final class InspectorEscapeKeyboardTests: XCTestCase {
-    func testEscapePopsOneThreadLevelAndThenClosesTheInspector() async throws {
+    func testEscapeClosesADirectlyOpenedNestedThread() async throws {
         let sample = SampleSession()
         let room = ConversationID.room(SampleSession.releaseTrain)
         sample.seedThreadWithSubThread()
@@ -19,11 +19,39 @@ final class InspectorEscapeKeyboardTests: XCTestCase {
 
         pressEscape(in: window)
         try await settle()
+        XCTAssertNil(sample.navigation.inspector)
+    }
+
+    func testEscapePopsOneLevelAfterDrillingIntoASubthread() async throws {
+        let sample = SampleSession()
+        let room = ConversationID.room(SampleSession.releaseTrain)
+        sample.seedThreadWithSubThread()
+        sample.navigation.open(room)
+        sample.navigation.openThread("root", in: room, usesInspector: true)
+        let window = host(sample.host(SplitShell()))
+        defer { window.close() }
+        try await settle()
+        let reply = try XCTUnwrap(sample.coordinator.timelines.timeline(for: room).item(withID: "reply-2"))
+        let actions = MessageActionModel(conversation: room, composer: ComposerModel(), thread: "root")
+        actions.openThread(of: reply, navigation: sample.navigation, placement: ConversationInspectorPlacement())
+        try await settle()
+        XCTAssertEqual(sample.navigation.inspector, .thread(rootID: "reply-2"))
+
+        pressEscape(in: window)
+        try await settle()
         XCTAssertEqual(sample.navigation.inspector, .thread(rootID: "root"))
 
         pressEscape(in: window)
         try await settle()
         XCTAssertNil(sample.navigation.inspector)
+    }
+
+    func testEscapePopsPinnedMessagesToDetailsBeforeClosingTheInspector() async throws {
+        try await assertEscapePopsDetailsDestination(.pinnedMessages)
+    }
+
+    func testEscapePopsMembersToDetailsBeforeClosingTheInspector() async throws {
+        try await assertEscapePopsDetailsDestination(.members)
     }
 
     func testEscapeClosesPinsAndDetails() async throws {
@@ -130,6 +158,28 @@ final class InspectorEscapeKeyboardTests: XCTestCase {
         return window
     }
 
+    private func assertEscapePopsDetailsDestination(_ destination: RoomDetailsDestination) async throws {
+        let sample = SampleSession()
+        sample.navigation.open(.room(SampleSession.releaseTrain))
+        sample.navigation.inspector = .details
+        let window = host(sample.host(SplitShell()))
+        defer { window.close() }
+        try await settle()
+
+        sample.navigation.inspectorDetailsPath.append(destination)
+        try await settle()
+        XCTAssertEqual(sample.navigation.inspectorDetailsPath, [destination])
+
+        pressEscape(in: window)
+        try await settle()
+        XCTAssertEqual(sample.navigation.inspector, .details)
+        XCTAssertTrue(sample.navigation.inspectorDetailsPath.isEmpty)
+
+        pressEscape(in: window)
+        try await settle()
+        XCTAssertNil(sample.navigation.inspector)
+    }
+
     private func pressEscape(in window: NSWindow) {
         let event = NSEvent.keyEvent(
             with: .keyDown, location: .zero, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
@@ -156,6 +206,56 @@ private struct PickerAnchor: View {
             .popover(isPresented: $presentation.isOpen) {
                 MessageEmojiPicker { _ in presentation.isOpen = false }
             }
+    }
+}
+#elseif os(iOS)
+import SwiftUI
+import UIKit
+import WaddleKit
+import XCTest
+@testable import Waddle
+
+@MainActor
+final class InspectorDetailsNavigationTests: XCTestCase {
+    func testRegularWidthIPadPopsMembersAndPinnedMessagesToDetails() async throws {
+        try XCTSkipUnless(UIDevice.current.userInterfaceIdiom == .pad)
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let sample = SampleSession()
+        let room = ConversationID.room(SampleSession.releaseTrain)
+        sample.navigation.open(room)
+        sample.navigation.showDetails(of: room, usesInspector: true)
+        let host = UIHostingController(rootView: sample.host(SplitShell()))
+        let window = UIWindow(windowScene: scene)
+        window.rootViewController = host
+        window.makeKeyAndVisible()
+        defer { window.isHidden = true }
+        try await Task.sleep(for: .milliseconds(400))
+        try XCTSkipUnless(host.traitCollection.horizontalSizeClass == .regular)
+        XCTAssertTrue(showsTitle("Details", in: host))
+
+        for (destination, title): (RoomDetailsDestination, String) in [
+            (.members, "Members"), (.pinnedMessages, "Pinned messages"),
+        ] {
+            sample.navigation.inspectorDetailsPath.append(destination)
+            try await Task.sleep(for: .milliseconds(400))
+            XCTAssertTrue(showsTitle(title, in: host))
+
+            sample.navigation.dismissInspectorLevel()
+            try await Task.sleep(for: .milliseconds(400))
+            XCTAssertTrue(showsTitle("Details", in: host))
+            XCTAssertFalse(showsTitle(title, in: host))
+        }
+
+        sample.navigation.dismissInspectorLevel()
+        try await Task.sleep(for: .milliseconds(400))
+        XCTAssertNil(sample.navigation.inspector)
+    }
+
+    private func showsTitle(_ title: String, in controller: UIViewController) -> Bool {
+        if let top = (controller as? UINavigationController)?.topViewController {
+            return top.navigationItem.title == title || showsTitle(title, in: top)
+        }
+        return controller.children.contains { showsTitle(title, in: $0) }
     }
 }
 #endif

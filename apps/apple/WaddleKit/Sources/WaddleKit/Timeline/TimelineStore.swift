@@ -365,6 +365,24 @@ public final class TimelineStore {
 
     // MARK: - Mutations
 
+    /// A fetched thread row can be absent from this conversation's paging
+    /// window. Check removals parked for it without draining those stanzas.
+    func hasPendingRemoval(for item: TimelineItem) -> Bool {
+        guard let pending = parked[item.conversation] else { return false }
+        let entry = Entry(
+            item: item, sortDate: item.timestamp, order: 0, mutations: MutationState(),
+            isLocalEcho: item.isLocalEcho, isArchived: false, roomArchiveUID: item.roomArchiveUID
+        )
+        return pending.contains { mutation in
+            switch mutation.mutation {
+            case .retraction, .moderation:
+                mutationTargets(item, mutation.mutation)
+                    && entry.applying(mutation, conversation: item.conversation).mutations.tombstone != nil
+            default: false
+            }
+        }
+    }
+
     private func apply(_ mutation: MessageMutation, in conversation: ConversationID, timestamp: Date?) {
         recordWireDate(timestamp, in: conversation)
         let ranked = RankedMutation(

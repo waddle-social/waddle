@@ -8,7 +8,6 @@ extension FocusedValues {
 /// Handles Escape after focused controls and their native presentations.
 struct InspectorEscapeShortcut: ViewModifier {
     @Environment(\.isEnabled) private var isEnabled
-    @Environment(SessionCoordinator.self) private var session
     @Environment(NavigationModel.self) private var navigation
     @FocusedValue(\.hasTimelineMessageFocus) private var hasMessageFocus
 
@@ -43,8 +42,6 @@ struct InspectorEscapeShortcut: ViewModifier {
         if let event = NSApp.currentEvent, event.type == .keyDown, event.isARepeat { return }
         #endif
         guard canDismiss else { return }
-        navigation.dismissInspectorLevel { rootID, conversation in
-            session.threadBreadcrumb(of: rootID, in: conversation).dropLast().last?.threadID
-        }
+        navigation.dismissInspectorLevel()
     }
 }

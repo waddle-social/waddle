@@ -86,7 +86,7 @@ final class MessageActionModel {
 
     func openThread(of item: TimelineItem, navigation: NavigationModel, placement: ConversationInspectorPlacement) {
         guard let root = item.threadTarget(inside: thread) else { return }
-        navigation.openThread(root, in: item.conversation, usesInspector: placement.usesInspector)
+        navigation.openThread(root, in: item.conversation, usesInspector: placement.usesInspector, from: thread)
     }
 
     func focusComposer() {
@@ -146,8 +146,36 @@ final class MessageActionModel {
     /// XEP-0444 sends our full set, so toggle against the freshest row, not
     /// a snapshot a picker may have held while other reactions arrived.
     func react(_ emoji: String, to item: TimelineItem, session: SessionCoordinator) {
-        let current = session.timelines.timeline(for: item.conversation).item(withPresentationID: item.presentationID) ?? item
+        react(emoji, to: item.presentationID, session: session)
+    }
+
+    #if os(macOS)
+    func ownsReactionKeyboard(in navigation: NavigationModel) -> Bool {
+        guard navigation.selection == conversation else { return false }
+        if conversation.isRoom, case let .thread(rootID) = navigation.inspector {
+            return thread == rootID
+        }
+        return !isThread
+    }
+
+    func react(
+        _ emoji: String, toKeyboardSelection id: String, session: SessionCoordinator, navigation: NavigationModel
+    ) {
+        react(emoji, to: id, session: session) { item in
+            self.ownsReactionKeyboard(in: navigation) && !self.hasBlockingPresentation(in: navigation)
+                && MessageReactionTargets.isEligible(
+                    item, editingID: self.composer.editing?.presentationID, deliveryState: session.deliveries.state(of:)
+                )
+        }
+    }
+    #endif
+
+    private func react(
+        _ emoji: String, to id: String, session: SessionCoordinator, canDispatch: @escaping (TimelineItem) -> Bool = { _ in true }
+    ) {
         Task {
+            guard let current = session.currentMessage(withPresentationID: id, in: conversation, thread: thread),
+                  current.tombstone == nil, canDispatch(current) else { return }
             let succeeded = await session.toggleReaction(emoji, on: current)
             if !succeeded {
                 errorMessage = "Couldn't update the reaction. Try again."

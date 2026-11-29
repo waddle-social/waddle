@@ -15,9 +15,44 @@ struct RichTextListTests {
     @Test func indentedContinuationsStayInTheirItems() {
         let blocks = layout("- Long first line\r\n  that continues here.\r\n- Second item")
         #expect(blocks == [.list([
-            RichListItem(marker: .bullet, indentation: 0, segments: [text("Long first line"), text("\n"), text("that continues here.")]),
+            item("Long first line\nthat continues here."),
             item("Second item"),
         ])])
+    }
+
+    @Test func thousandsOfContinuationsStayInOneItem() throws {
+        let continuations = String(repeating: "\n  x", count: 5_000)
+        let blocks = layout("- x\(continuations)\n- Next item")
+        #expect(blocks.count == 1)
+        guard case let .list(items) = try #require(blocks.first) else {
+            Issue.record("Expected a list block")
+            return
+        }
+        let first = try #require(items.first)
+        #expect(first.segments.count == 1)
+        #expect(first.segments.map(\.text).joined() == "x" + String(repeating: "\nx", count: 5_000))
+        #expect(Array(items.dropFirst()) == [item("Next item")])
+    }
+
+    @Test(arguments: ["2024. A year in review", "- 5 °C"])
+    func singleLineProseKeepsItsLiteralPrefix(body: String) {
+        #expect(layout(body) == [.paragraph([text(body)])])
+    }
+
+    @Test func aMentionAcrossAContinuationRendersOncePerReference() {
+        let ada = bare("ada@waddle.test")
+        let first = "@Ada\r\n  Lovelace"
+        let second = "@Ada"
+        let body = "- \(first) met \(second)."
+        let next = "- \(first) met ".unicodeScalars.count
+        let references = [
+            Reference(kind: .mention, uri: "xmpp:\(ada)", begin: 2, end: 2 + first.unicodeScalars.count),
+            Reference(kind: .mention, uri: "xmpp:\(ada)", begin: next, end: next + second.unicodeScalars.count),
+        ]
+        let mention = RichSegment(text: "@Ada Lovelace", styles: [.mention(.someone, label: "@Ada Lovelace")])
+        #expect(layout(body, references: references, names: [ada: "Ada Lovelace"]) == [
+            .list([RichListItem(marker: .bullet, indentation: 0, segments: [mention, text(" met "), mention, text(".")])]),
+        ])
     }
 
     @Test func nestedTextKeepsItsIndentationAndInlineStyles() {
@@ -37,9 +72,9 @@ struct RichTextListTests {
         let codeStart = "- Before\n\n".unicodeScalars.count
         let codeSpan = MarkupSpan(kind: .codeBlock, start: codeStart, end: codeStart + code.unicodeScalars.count)
         #expect(layout("- Before\n\n\(code)\n\n- After", spans: [codeSpan]) == [
-            .list([item("Before")]),
+            .paragraph([text("- Before")]),
             .code(code),
-            .list([item("After")]),
+            .paragraph([text("- After")]),
         ])
         let inlineCode = MarkupSpan(kind: .code, start: 0, end: 5)
         #expect(layout("- arg", spans: [inlineCode]) == [.paragraph([RichSegment(text: "- arg", styles: [.code])])])
@@ -47,7 +82,7 @@ struct RichTextListTests {
 
     @Test func literalFencesDoNotCreateListsInsideThem() {
         let fence = "```sh\n- shell-flag\n12. literal\n```"
-        #expect(layout("\(fence)\n\n- After") == [.paragraph([text(fence)]), .list([item("After")])])
+        #expect(layout("\(fence)\n\n- After\n- Again") == [.paragraph([text(fence)]), .list([item("After"), item("Again")])])
     }
 
     @Test func numbersKeepTheirAuthoredValuesAndMayBeNonconsecutive() {
@@ -71,14 +106,17 @@ struct RichTextListTests {
         RichSegment(text: value, styles: [])
     }
 
-    private func layout(_ body: String, spans: [MarkupSpan] = []) -> [RichBlock] {
+    private func layout(
+        _ body: String, spans: [MarkupSpan] = [], references: [Reference] = [], names: [BareJID: String] = [:]
+    ) -> [RichBlock] {
         let room = bare("general@rooms.waddle.test")
         var message = WireMessage(
             type: .groupchat, from: room.with(resource: "jo"), to: nil,
             identity: MessageIdentity(messageID: "lists", originID: nil, stanzaID: nil, stanzaIDs: []), body: body
         )
         message.markupSpans = spans
+        message.references = references
         let item = TimelineItem(id: "lists", conversation: .room(room), isMine: false, message: message, body: body)
-        return RichTextLayout.blocks(for: item, account: me)
+        return RichTextLayout.blocks(for: item, account: me, mentionNames: names)
     }
 }

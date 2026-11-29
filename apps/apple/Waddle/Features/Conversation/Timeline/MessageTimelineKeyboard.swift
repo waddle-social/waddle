@@ -8,7 +8,6 @@ extension View {
     ) -> some View {
         #if os(macOS)
         modifier(MessageTimelineKeyboard(entries: entries, newestFirst: newestFirst, reveal: reveal))
-            .modifier(MessageReactionKeyboard(items: entries.map(\.item)))
         #else
         self
         #endif
@@ -21,7 +20,9 @@ struct MessageTimelineKeyboard: ViewModifier {
     @Environment(SessionCoordinator.self) private var session
     @Environment(NavigationModel.self) private var navigation
     @Environment(MessageActionModel.self) private var actions
+    @Environment(\.isEnabled) private var isEnabled
     @FocusState private var hasKeyboard: Bool
+    @State private var focusOwner = ReactionKeyMonitor.FocusOwner()
     private var placement = ConversationInspectorPlacement()
 
     let entries: [TimelineFeedEntry]
@@ -41,6 +42,7 @@ struct MessageTimelineKeyboard: ViewModifier {
 
     func body(content: Content) -> some View {
         keyboardSurface(content)
+            .modifier(MessageReactionKeyboard(items: entries.map(\.item), hasTimelineFocus: hasKeyboard, focusOwner: focusOwner))
             .onChange(of: rows, initial: true) { _, rows in
                 actions.keyboard.update(rows: rows.ids, newestFirst: rows.newestFirst)
             }
@@ -79,7 +81,7 @@ struct MessageTimelineKeyboard: ViewModifier {
             .focusable(interactions: .edit)
             .focusEffectDisabled()
             .focused($hasKeyboard)
-            .focusedValue(\.messageCommands, commands)
+            .focusedValue(\.messageCommands, FocusedMessageCommands(resolve: commandTarget))
             .focusedValue(\.hasTimelineMessageFocus, actions.keyboard.id != nil)
             .onKeyPress(keys: [.upArrow, .downArrow, .escape], phases: [.down, .repeat], action: handle)
     }
@@ -100,19 +102,17 @@ struct MessageTimelineKeyboard: ViewModifier {
         return .handled
     }
 
-    private var focusedEntry: TimelineFeedEntry? {
-        guard let id = actions.keyboard.id else { return nil }
-        return entries.first { $0.id == id }
-    }
-
-    private var commands: FocusedMessageCommands? {
-        guard let entry = focusedEntry, entry.item.tombstone == nil else { return nil }
-        let item = entry.item
+    private func commandTarget() -> FocusedMessageCommands.Target? {
+        guard hasKeyboard, focusOwner.ownsFirstResponder, isEnabled, navigation.selection == actions.conversation,
+              !actions.hasBlockingPresentation(in: navigation),
+              let id = actions.keyboard.selectedID, let entry = entries.first(where: { $0.id == id }),
+              let item = session.currentMessage(withPresentationID: id, in: actions.conversation, thread: actions.thread),
+              item.tombstone == nil else { return nil }
         let available = MessageActions.toolbar(
             for: item, in: actions.context(for: entry, session: session),
             isBeingEdited: actions.composer.editing?.presentationID == entry.id, maxButtons: .max
         )
-        return FocusedMessageCommands(available: available, text: MessageContent.visibleBody(of: item)) { action in
+        return FocusedMessageCommands.Target(available: available, text: MessageContent.visibleBody(of: item)) { action in
             actions.perform(action, on: item, session: session) {
                 actions.openThread(of: item, navigation: navigation, placement: placement)
             }

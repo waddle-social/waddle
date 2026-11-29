@@ -96,8 +96,9 @@ struct SplitShell: View {
 
     @ViewBuilder
     private var inspectorContent: some View {
+        @Bindable var navigation = navigation
         if let conversation = navigation.selection, let route = navigation.inspector {
-            NavigationStack {
+            NavigationStack(path: $navigation.inspectorDetailsPath) {
                 switch route {
                 case .details:
                     ConversationDetailsView(conversation: conversation)
