@@ -44,7 +44,6 @@ private struct ThreadContent: View {
     @Environment(SessionCoordinator.self) private var session
     @Environment(AppState.self) private var app
     @Environment(NavigationModel.self) private var navigation
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     /// In the iPad or Mac inspector rather than pushed on a stack.
     @Environment(\.isInInspector) private var isInInspector
     @State private var actions: MessageActionModel
@@ -73,9 +72,14 @@ private struct ThreadContent: View {
         // filter, so a thread opened from Activity is complete even when
         // the room's loaded page does not reach back to it.
         let fetched = fetchedThread(rootID)
+        let historyState = roomThread.map { session.threadHistory.state(for: $0) } ?? .ready(hasOlder: false)
         // A sub-thread just started on a reply that only its parent's fetched
         // page holds has no page of its own yet; that reply is its root.
         let root = session.threadRoot(of: rootID, in: conversation)
+        let callAnchor = root.flatMap { item -> TimelineItem? in
+            item.message.thread == rootID && item.callAnchor != nil && item.tombstone == nil ? item : nil
+        }
+        let rowRoot = callAnchor == nil ? root : nil
         let replies = ThreadHistory.merged(live: timeline.threadReplies(threadID: rootID), fetched: fetched?.replies ?? [])
         // Under the root, as on the feed's card and on web: every message
         // in the thread, its sub-threads' included.
@@ -99,60 +103,30 @@ private struct ThreadContent: View {
         // the oldest message, last.
         let newestFirst = app.preferences.messageOrder.isNewestFirst
         let entries = TimelineFeedLayout.entries(
-            for: (root.map { [$0] } ?? []) + replies,
+            for: (rowRoot.map { [$0] } ?? []) + replies,
             unreadAnchorID: nil,
             groupingWindow: Theme.groupingWindow,
             newestFirst: newestFirst,
             thread: { subThread(of: $0, in: timeline) },
             replyParent: { timeline.item(withID: $0) }
         )
-        ScrollViewReader { proxy in
-            ScrollView {
-                LazyVStack(alignment: .leading, spacing: 0) {
-                    if root == nil, !newestFirst {
-                        missingRoot
-                    }
-                    ForEach(entries) { entry in
-                        let isRoot = entry.id == root?.presentationID
-                        if isRoot, newestFirst {
-                            ThreadRepliesDivider(count: replyCount)
-                        }
-                        MessageRow(entry: entry, showsThreadChip: false) { gallerySelection = $0 }
-                            .id(entry.id)
-                        if isRoot, !newestFirst {
-                            ThreadRepliesDivider(count: replyCount)
-                        }
-                    }
-                    if root == nil, newestFirst {
-                        missingRoot
-                    }
-                }
-                // Room above the first row for its hover toolbar.
-                .padding(.top, Theme.Spacing.l)
-                .padding(.bottom, Theme.Spacing.s)
-            }
-            .defaultScrollAnchor(newestFirst ? UnitPoint.top : UnitPoint.bottom)
-            .scrollDismissesKeyboard(.interactively)
-            .onChange(of: replies.last?.presentationID) { _, last in
-                guard let last else { return }
-                withAnimation(reduceMotion ? nil : .easeOut(duration: 0.25)) {
-                    proxy.scrollTo(last, anchor: newestFirst ? UnitPoint.top : UnitPoint.bottom)
-                }
-            }
-            .onChange(of: actions.scrollRequest) { _, target in
-                guard let target else { return }
-                actions.scrollRequest = nil
-                withAnimation(reduceMotion ? nil : .easeInOut) {
-                    proxy.scrollTo(target, anchor: .center)
-                }
-                actions.highlight(target)
-            }
-        }
+        ThreadReplyTimeline(
+            entries: entries,
+            replies: replies,
+            root: rowRoot.map { .row(id: $0.presentationID) } ?? (callAnchor == nil ? .missing : .header),
+            replyCount: replyCount,
+            newestFirst: newestFirst,
+            history: historyState,
+            loadOlder: loadOlder,
+            openGallery: { gallerySelection = $0 }
+        )
+        .id(newestFirst)
         .modifier(MediaGalleryPresentation(selection: $gallerySelection, entries: entries))
         .safeAreaInset(edge: .top, spacing: 0) {
             VStack(spacing: 0) {
                 ThreadHeaderView(
                     header: header,
+                    callAnchor: callAnchor,
                     clock: clock,
                     // On a phone stack whose Back already goes to the
                     // parent, the header needs no second way there.
@@ -167,6 +141,9 @@ private struct ThreadContent: View {
                     },
                     close: isInInspector ? { navigation.inspector = nil } : nil
                 )
+                if historyState == .failedLatest {
+                    ThreadHistoryRetry("Couldn't load thread. Try again", action: retryLatest)
+                }
                 if app.preferences.messageOrder.isNewestFirst {
                     replyComposer(isSubThread: header.isSubThread)
                 }
@@ -225,11 +202,14 @@ private struct ThreadContent: View {
         roomThread(id).flatMap { session.threadHistory.history(for: $0) }
     }
 
-    private var missingRoot: some View {
-        Label("The original message isn't loaded", systemImage: "text.bubble")
-            .huddleText(Theme.Typography.caption)
-            .foregroundStyle(Theme.Colors.fgMuted)
-            .padding(Theme.Spacing.l)
+    private func retryLatest() {
+        guard let roomThread else { return }
+        Task { await session.loadThreadHistory(roomThread) }
+    }
+
+    private func loadOlder() {
+        guard let roomThread else { return }
+        Task { await session.loadOlderThreadHistory(roomThread) }
     }
 }
 
@@ -252,25 +232,5 @@ private struct ThreadNavigationChrome: ViewModifier {
         #else
         content
         #endif
-    }
-}
-
-/// "3 replies" rule between the root and its replies.
-private struct ThreadRepliesDivider: View {
-    let count: Int
-
-    var body: some View {
-        HStack(spacing: Theme.Spacing.s) {
-            Text(count == 1 ? "1 reply" : "\(count) replies")
-                .huddleText(Theme.Typography.caption.weight(700))
-                .foregroundStyle(Theme.Colors.fgMuted)
-                .fixedSize()
-            Rectangle()
-                .fill(Theme.Colors.borderSoft)
-                .frame(height: 1)
-        }
-        .padding(.horizontal, Theme.Spacing.l)
-        .padding(.vertical, Theme.Spacing.s)
-        .accessibilityElement(children: .combine)
     }
 }

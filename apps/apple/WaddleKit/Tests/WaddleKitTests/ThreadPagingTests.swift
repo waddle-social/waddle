@@ -1,0 +1,220 @@
+import Foundation
+import Testing
+@testable import WaddleKit
+@testable import WaddleKitTestSupport
+
+@MainActor
+@Suite("Room thread paging")
+struct ThreadPagingTests {
+    private let thread = ThreadKey(room: room, threadID: "root")
+
+    @Test func pagesFromTheArchiveCursorUntilComplete() async throws {
+        let (session, port) = online()
+        let latest = page((6...55).map(reply), first: "archive-6")
+        let older = page([root()] + (1...5).map(reply), complete: true)
+        port.threadHistoryResponse = { _, cursor in cursor == nil ? latest : older }
+
+        await session.loadThreadHistory(thread)
+        let previous = try #require(session.threadHistory.history(for: thread)?.replies.first)
+        await session.loadOlderThreadHistory(thread)
+        await session.loadOlderThreadHistory(thread)
+
+        #expect(port.threadRequests.map(\.cursor) == [nil, "archive-6"])
+        #expect(port.threadRequests.allSatisfy { $0.max == 50 })
+        let history = try #require(session.threadHistory.history(for: thread))
+        #expect(history.root?.body == "Root")
+        #expect(history.replies.map(\.body) == (1...55).map { "Reply \($0)" })
+        #expect(history.replies[5].presentationID == previous.presentationID)
+    }
+
+    @Test func aLoadInFlightKeepsCachedRepliesAndSerializesRequests() async {
+        let (session, port) = online()
+        port.threadPages[thread.threadID] = page([reply(5)], first: "archive-5")
+        await session.loadThreadHistory(thread)
+
+        let (release, gate) = makeGate()
+        port.threadHistoryResponse = { _, _ in
+            await gate()
+            return page([reply(5), reply(6)], first: "archive-5")
+        }
+        let refresh = Task { await session.loadThreadHistory(thread) }
+        await eventually { port.threadRequests.count == 2 }
+        #expect(session.threadHistory.state(for: thread) == .loadingLatest)
+        #expect(session.threadHistory.history(for: thread)?.replies.map(\.body) == ["Reply 5"])
+        await session.loadOlderThreadHistory(thread)
+        await session.loadThreadHistory(thread)
+        #expect(port.threadRequests.count == 2)
+        release()
+        await refresh.value
+        #expect(session.threadHistory.history(for: thread)?.replies.map(\.body) == ["Reply 5", "Reply 6"])
+    }
+
+    @Test func closingAndReopeningKeepsTheFirstPageRequest() async {
+        let (session, port) = online()
+        var held: CheckedContinuation<Void, Never>?
+        port.threadHistoryResponse = { _, _ in
+            await withCheckedContinuation { held = $0 }
+            try Task.checkCancellation()
+            return page([root(), reply(1)], complete: true)
+        }
+
+        let firstOpen = Task { await session.openThread(thread) }
+        await eventually { held != nil }
+        firstOpen.cancel()
+        session.closeThread(thread)
+        await session.openThread(thread)
+        held?.resume()
+        await firstOpen.value
+
+        #expect(port.threadRequests.count == 1)
+        #expect(session.threadHistory.state(for: thread) == .ready(hasOlder: false))
+        #expect(session.threadHistory.history(for: thread)?.replies.map(\.body) == ["Reply 1"])
+    }
+
+    @Test func aFailedFetchRetriesTheSameCursorAndRejectsAStalledPage() async {
+        let (session, port) = online()
+        port.failingThreads.insert(thread.threadID)
+        await session.loadThreadHistory(thread)
+        #expect(session.threadHistory.state(for: thread) == .failedLatest)
+        #expect(session.threadHistory.history(for: thread) == nil)
+
+        port.failingThreads.removeAll()
+        port.threadPages[thread.threadID] = page([reply(5)], first: "archive-5")
+        await session.loadThreadHistory(thread)
+        port.threadHistoryResponse = { _, _ in throw PortError.timeout }
+        await session.loadOlderThreadHistory(thread)
+        #expect(session.threadHistory.state(for: thread) == .failedOlder)
+        #expect(session.threadHistory.history(for: thread)?.replies.map(\.body) == ["Reply 5"])
+
+        port.threadHistoryResponse = { _, _ in page([reply(4)], first: "archive-5") }
+        await session.loadOlderThreadHistory(thread)
+        #expect(session.threadHistory.state(for: thread) == .failedOlder)
+        #expect(session.threadHistory.history(for: thread)?.replies.map(\.body) == ["Reply 5"])
+
+        port.threadHistoryResponse = { _, _ in page([root(), reply(4)], complete: true) }
+        await session.loadOlderThreadHistory(thread)
+        #expect(port.threadRequests.map(\.cursor) == [nil, nil, "archive-5", "archive-5", "archive-5"])
+        #expect(session.threadHistory.state(for: thread) == .ready(hasOlder: false))
+    }
+
+    @Test func anExpiredCursorRestartsFromLatestAndCanPageAgain() async {
+        let (session, port) = online()
+        port.threadPages[thread.threadID] = page([reply(5)], first: "archive-5")
+        await session.loadThreadHistory(thread)
+
+        port.threadHistoryResponse = { _, cursor in
+            switch cursor {
+            case "archive-5": throw ArchiveCursorError.expired
+            case nil: throw PortError.timeout
+            default:
+                Issue.record("Unexpected cursor: \(cursor ?? "")")
+                throw PortError.failed
+            }
+        }
+        await session.loadOlderThreadHistory(thread)
+        #expect(session.threadHistory.state(for: thread) == .failedLatest)
+        #expect(session.threadHistory.history(for: thread)?.replies.map(\.body) == ["Reply 5"])
+
+        port.threadHistoryResponse = { _, cursor in
+            cursor == nil ? page([reply(6)], first: "archive-6") : page([root(), reply(4)], complete: true)
+        }
+        await session.loadThreadHistory(thread)
+        await session.loadOlderThreadHistory(thread)
+        #expect(port.threadRequests.map(\.cursor) == [nil, "archive-5", nil, nil, "archive-6"])
+        #expect(session.threadHistory.history(for: thread)?.replies.map(\.body) == ["Reply 4", "Reply 6"])
+    }
+
+    @Test func aLatePageFromThePreviousStreamCannotReplaceReconnectedHistory() async {
+        let (session, port) = online()
+        port.threadPages[thread.threadID] = page([reply(5)], first: "archive-5")
+        await session.openThread(thread)
+        let (release, gate) = makeGate()
+        port.threadHistoryResponse = { _, cursor in
+            if cursor == nil { return page([reply(60)], first: "archive-60") }
+            await gate()
+            return page([root(), reply(4)], complete: true)
+        }
+
+        let older = Task { await session.loadOlderThreadHistory(thread) }
+        await eventually { port.threadRequests.count == 2 }
+        session.handle(.disconnected)
+        session.reconnectTask?.cancel()
+        session.status.connection = .online
+        await session.reloadActiveConversation()
+        release()
+        await older.value
+
+        #expect(port.threadRequests.map(\.cursor) == [nil, "archive-5", nil])
+        #expect(session.threadHistory.state(for: thread) == .ready(hasOlder: true))
+        #expect(session.threadHistory.history(for: thread)?.replies.map(\.body) == ["Reply 60"])
+    }
+
+    @Test func overlappingRefreshKeepsTheLoadedOlderWindow() async throws {
+        let (session, port) = online()
+        port.threadHistoryResponse = { _, cursor in
+            cursor == nil ? page([reply(5)], first: "archive-5") : page([reply(4)], first: "archive-4")
+        }
+        await session.loadThreadHistory(thread)
+        await session.loadOlderThreadHistory(thread)
+        let previous = try #require(session.threadHistory.history(for: thread)?.replies.first)
+        port.threadHistoryResponse = { _, cursor in
+            cursor == nil ? page([reply(5), reply(6)], first: "archive-5") : page([root()], complete: true)
+        }
+        await session.loadThreadHistory(thread)
+        #expect(session.threadHistory.history(for: thread)?.replies.first?.presentationID == previous.presentationID)
+        await session.loadOlderThreadHistory(thread)
+        #expect(port.threadRequests.map(\.cursor) == [nil, "archive-5", nil, "archive-4"])
+    }
+
+    @Test func anOlderReplyReceivesItsNewerCorrectionAndLiveCopiesAreDeduplicated() async throws {
+        let (session, port) = online()
+        var correction = reply(6)
+        correction.body = "Corrected"
+        correction.replacesID = "client-4"
+        port.threadHistoryResponse = { _, cursor in
+            cursor == nil
+                ? page([reply(5), correction], first: "archive-5")
+                : page([root(), reply(4), reply(5)], complete: true)
+        }
+        var live = reply(5)
+        live.source = .live
+        live.body = "Live reply"
+        session.route(live)
+
+        await session.loadThreadHistory(thread)
+        await session.loadOlderThreadHistory(thread)
+
+        let history = try #require(session.threadHistory.history(for: thread))
+        let liveReplies = session.timelines.timeline(for: roomConversation).threadReplies(threadID: thread.threadID)
+        #expect(ThreadHistory.merged(live: liveReplies, fetched: history.replies).map(\.body) == ["Corrected", "Live reply"])
+    }
+
+    private func makeGate() -> (() -> Void, () async -> Void) {
+        let (stream, continuation) = AsyncStream<Void>.makeStream()
+        return ({ continuation.finish() }, { for await _ in stream {} })
+    }
+
+    private func online() -> (SessionCoordinator, FakePort) {
+        let port = FakePort()
+        let session = SessionCoordinator(account: me, port: port)
+        session.status.connection = .online
+        return (session, port)
+    }
+
+    private func root() -> WireMessage {
+        roomMessage("Root", from: "bob", stanzaID: thread.threadID, at: date(0), source: .archive(mamID: "archive-root"))
+    }
+
+    private func reply(_ number: Int) -> WireMessage {
+        var message = roomMessage(
+            "Reply \(number)", from: "bob", stanzaID: "reply-\(number)", originID: "client-\(number)",
+            at: date(TimeInterval(number)), source: .archive(mamID: "archive-\(number)")
+        )
+        message.thread = thread.threadID
+        return message
+    }
+
+    private func page(_ messages: [WireMessage], first: String? = nil, complete: Bool = false) -> ArchivePage {
+        ArchivePage(messages: messages, first: first, isComplete: complete)
+    }
+}

@@ -193,7 +193,9 @@ public final class SessionCoordinator {
     /// A retry was due while the FFI connect call was still running.
     @ObservationIgnored private var retryWhenConnectSettles = false
     @ObservationIgnored private var attempt = 0
-    @ObservationIgnored var connectionEpoch = 0
+    @ObservationIgnored var connectionEpoch = 0 {
+        didSet { threadHistory.interruptLoads() }
+    }
 
     /// The clock presence reads; tests set it.
     @ObservationIgnored var now: () -> Date = Date.init

@@ -27,6 +27,9 @@ let screenGoldenOSVersion = 27
 /// gets the app's tint, as both shells give it, so system controls draw in
 /// the action colour rather than system blue.
 ///
+/// `clearsKeyboardFocus` releases first responder before capturing a screen
+/// whose text field can receive focus as the window is mounted.
+///
 /// `precision` is the share of pixels that must match; lower it only for
 /// what moves on its own, such as a spinner.
 @MainActor
@@ -34,6 +37,7 @@ func assertScreenSnapshot<V: View>(
     of view: V,
     size: CGSize,
     asSheet: Bool = false,
+    clearsKeyboardFocus: Bool = false,
     precision: Float = 0.9995,
     file: StaticString = #filePath,
     testName: String = #function,
@@ -44,10 +48,13 @@ func assertScreenSnapshot<V: View>(
         "Screen goldens are recorded on OS \(screenGoldenOSVersion)"
     )
     let view = view.tint(Theme.Colors.action)
+        .transaction { transaction in
+            if clearsKeyboardFocus { transaction.disablesAnimations = true }
+        }
     for theme in SnapshotTheme.allCases {
         let image = asSheet
             ? try await renderScreen(SheetPresenter(sheet: view), theme: theme, size: size, capturesSheet: true)
-            : try await renderScreen(view, theme: theme, size: size)
+            : try await renderScreen(view, theme: theme, size: size, clearsKeyboardFocus: clearsKeyboardFocus)
         // A whole screen is mostly ground, so a missing badge is a tiny
         // share of its pixels: demand a near-exact match.
         assertSnapshot(
@@ -83,7 +90,7 @@ private struct SheetPresenter<Sheet: View>: View {
 #if os(macOS)
 @MainActor
 private func renderScreen<V: View>(
-    _ view: V, theme: SnapshotTheme, size: CGSize, capturesSheet: Bool = false
+    _ view: V, theme: SnapshotTheme, size: CGSize, capturesSheet: Bool = false, clearsKeyboardFocus: Bool = false
 ) async throws -> NSImage {
     let window = NSWindow(
         contentRect: CGRect(origin: .zero, size: size),
@@ -98,6 +105,10 @@ private func renderScreen<V: View>(
     placeOffScreen(window)
     defer { window.close() }
     try await Task.sleep(for: settleTime)
+    if clearsKeyboardFocus {
+        window.makeFirstResponder(nil)
+        try await Task.sleep(for: .milliseconds(250))
+    }
     if capturesSheet {
         // Another window takes key, so the sheet's controls, selection and
         // caret draw the same whether or not the test app is active.
@@ -171,7 +182,7 @@ private func capture(_ captured: NSWindow?) throws -> NSImage {
 #else
 @MainActor
 private func renderScreen<V: View>(
-    _ view: V, theme: SnapshotTheme, size: CGSize, capturesSheet: Bool = false
+    _ view: V, theme: SnapshotTheme, size: CGSize, capturesSheet: Bool = false, clearsKeyboardFocus: Bool = false
 ) async throws -> UIImage {
     let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
     let window = UIWindow(windowScene: scene)
@@ -182,7 +193,7 @@ private func renderScreen<V: View>(
     defer { window.isHidden = true }
     window.layoutIfNeeded()
     try await Task.sleep(for: settleTime)
-    if capturesSheet {
+    if capturesSheet || clearsKeyboardFocus {
         // Without focus no caret blinks and no keyboard moves the sheet.
         window.endEditing(true)
         try await Task.sleep(for: settleTime)

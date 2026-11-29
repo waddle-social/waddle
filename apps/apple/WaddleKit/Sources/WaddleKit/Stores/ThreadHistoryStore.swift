@@ -21,7 +21,11 @@ public struct ThreadHistory: Equatable, Sendable {
         let scratch = TimelineStore()
         scratch.account = account
         scratch.ingest(contentsOf: page.messages)
-        let timeline = scratch.timeline(for: .room(thread.room))
+        return read(from: scratch.timeline(for: .room(thread.room)), thread: thread)
+    }
+
+    @MainActor
+    static func read(from timeline: ConversationTimeline, thread: ThreadKey) -> ThreadHistory {
         let root = timeline.item(withID: thread.threadID)
             ?? timeline.items.first { $0.isFeedVisible && $0.message.thread == thread.threadID }
         return ThreadHistory(root: root, replies: timeline.threadReplies(threadID: thread.threadID))
@@ -61,7 +65,22 @@ public struct ThreadHistory: Equatable, Sendable {
 @MainActor
 @Observable
 public final class ThreadHistoryStore {
-    public private(set) var histories: [ThreadKey: ThreadHistory] = [:]
+    public enum State: Equatable, Sendable {
+        case idle
+        case loadingLatest
+        case loadingOlder
+        case ready(hasOlder: Bool)
+        case failedLatest
+        case failedOlder
+    }
+
+    private var histories: [ThreadKey: ThreadHistory] = [:]
+    private var states: [ThreadKey: State] = [:]
+    @ObservationIgnored private var archives: [ThreadKey: ThreadArchive] = [:]
+
+    public func state(for thread: ThreadKey) -> State {
+        states[thread] ?? .idle
+    }
 
     public func history(for thread: ThreadKey) -> ThreadHistory? {
         histories[thread]
@@ -82,11 +101,65 @@ public final class ThreadHistoryStore {
         return nil
     }
 
-    func store(_ history: ThreadHistory, for thread: ThreadKey) {
+    func callAnchors(in room: BareJID) -> [TimelineItem] {
+        histories.compactMap { key, history in
+            guard key.room == room, let root = history.root, root.callAnchor != nil else { return nil }
+            return root
+        }.sorted { $0.id < $1.id }
+    }
+
+    func beginLatest(_ thread: ThreadKey) -> Bool {
+        switch state(for: thread) {
+        case .loadingLatest, .loadingOlder: return false
+        default:
+            states[thread] = .loadingLatest
+            return true
+        }
+    }
+
+    func beginOlder(_ thread: ThreadKey) -> String? {
+        switch state(for: thread) {
+        case .ready(hasOlder: true), .failedOlder:
+            guard let cursor = archives[thread]?.olderCursor else { return nil }
+            states[thread] = .loadingOlder
+            return cursor
+        default: return nil
+        }
+    }
+
+    func restartAfterExpiredCursor(_ thread: ThreadKey) {
+        archives[thread] = nil
+        states[thread] = .loadingLatest
+    }
+
+    func finish(_ page: ArchivePage, before cursor: String?, for thread: ThreadKey, account: AccountIdentity) {
+        var archive = archives[thread] ?? ThreadArchive(account: account)
+        guard let history = archive.ingest(page, before: cursor, thread: thread) else {
+            fail(thread)
+            return
+        }
+        archives[thread] = archive
         histories[thread] = history
+        states[thread] = .ready(hasOlder: archive.olderCursor != nil)
+    }
+
+    func fail(_ thread: ThreadKey) {
+        switch state(for: thread) {
+        case .loadingLatest: states[thread] = .failedLatest
+        case .loadingOlder: states[thread] = .failedOlder
+        default: break
+        }
+    }
+
+    func interruptLoads() {
+        for thread in Array(states.keys) {
+            fail(thread)
+        }
     }
 
     func clear() {
         histories.removeAll()
+        states.removeAll()
+        archives.removeAll()
     }
 }

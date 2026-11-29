@@ -129,33 +129,28 @@ struct CallAnchorRow: View {
     @Environment(MessageActionModel.self) private var actions
     private var placement = ConversationInspectorPlacement()
     let item: TimelineItem
-    let anchor: CallThreadAnchor
-
-    init(item: TimelineItem, anchor: CallThreadAnchor) {
-        self.item = item
-        self.anchor = anchor
-    }
 
     var body: some View {
         // At the head of its own thread the card has nowhere further to lead.
         let thread = actions.isThread ? nil : item.message.thread
-        CallAnchorCardView(
-            card: CallAnchorCard.make(anchor: anchor, said: item.body, ended: item.callEnded, live: live, isNewest: isNewest),
-            time: item.sentAt.formatted(date: .omitted, time: .shortened),
-            chatLink: thread.map { CallChat.linkTitle(messages: chatMessages(in: $0)) },
-            openChat: {
-                guard let thread else { return }
-                navigation.openThread(thread, in: item.conversation, usesInspector: placement.usesInspector)
+        if let card = session.callAnchorCard(for: item) {
+            CallAnchorCardView(
+                card: card,
+                time: item.sentAt.formatted(date: .omitted, time: .shortened),
+                chatLink: thread.map { CallChat.linkTitle(messages: chatMessages(in: $0)) },
+                openChat: {
+                    guard let thread else { return }
+                    navigation.openThread(thread, in: item.conversation, usesInspector: placement.usesInspector)
+                }
+            ) {
+                Task { await session.joinCall(at: item) }
             }
-        ) {
-            // As the room's banner joins: with the microphone, and the camera for the person to turn on.
-            Task { await session.joinGroupCall(in: item.conversation.jid, video: false) }
+            // In the column the messages' words are in, past the avatars (`MessageRowContent`).
+            .padding(.leading, avatarColumn)
+            .padding(.horizontal, Theme.Spacing.l + Theme.Spacing.s)
+            .padding(.vertical, Theme.Spacing.xs)
+            .frame(maxWidth: .infinity, alignment: .leading)
         }
-        // In the column the messages' words are in, past the avatars (`MessageRowContent`).
-        .padding(.leading, avatarColumn)
-        .padding(.horizontal, Theme.Spacing.l + Theme.Spacing.s)
-        .padding(.vertical, Theme.Spacing.xs)
-        .frame(maxWidth: .infinity, alignment: .leading)
     }
 
     private var avatarColumn: CGFloat {
@@ -163,34 +158,8 @@ struct CallAnchorRow: View {
         return (isCompact ? Theme.Size.rowAvatar : Theme.Size.avatar) + (isCompact ? Theme.Spacing.s : Theme.Spacing.m)
     }
 
-    /// The call going on in the room now, as the banner and "Live now" read it.
-    private var live: CallAnchorCard.Live? {
-        let room = item.conversation.jid
-        let calls = session.calls
-        // The call we are in is going on, whatever a room we are still
-        // coming back into has had time to tell us of it.
-        let isOurs = calls.state.isInGroupCall(in: room)
-        guard isOurs || calls.groupPresence.hasCall(in: room) else { return nil }
-        let rows = GroupCallRoster.rows(
-            presence: calls.groupPresence.participants[room] ?? [], live: [], speaking: [], own: session.account.jid,
-            displayName: { session.names.displayName(of: $0) }
-        )
-        return CallAnchorCard.Live(
-            people: rows.isEmpty && isOurs ? ["You"] : rows.map { $0.isSelf ? "You" : $0.name },
-            hasVideo: calls.groupPresence.media[room]?.video ?? anchor.hasVideo,
-            isOurs: isOurs,
-            isBusy: calls.state.isLive,
-            canJoin: session.canJoinGroupCall(in: room)
-        )
-    }
-
     /// The messages of the call's chat that are loaded and still there.
     private func chatMessages(in thread: String) -> Int {
         session.timelines.timeline(for: item.conversation).threadReplies(threadID: thread).count { $0.tombstone == nil }
-    }
-
-    /// No announcement of a later call in what is loaded of the room.
-    private var isNewest: Bool {
-        CallAnchorCard.newestAnnouncementID(in: session.timelines.timeline(for: item.conversation).items) == item.id
     }
 }

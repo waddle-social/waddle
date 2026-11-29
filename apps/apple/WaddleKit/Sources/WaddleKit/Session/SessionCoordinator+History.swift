@@ -101,23 +101,6 @@ extension SessionCoordinator {
         unread.clearActiveThread(ifMatches: thread)
     }
 
-    /// Fetches the thread's newest replies (and its root, which the thread
-    /// filter includes) into `threadHistory`. A failed fetch keeps what was
-    /// loaded before.
-    public func loadThreadHistory(_ thread: ThreadKey) async {
-        let epoch = connectionEpoch
-        guard connection == .online,
-              let page = try? await port.fetchThreadHistory(
-                  in: thread.room,
-                  threadID: thread.threadID,
-                  before: nil,
-                  max: Self.historyPageSize
-              ),
-              epoch == connectionEpoch
-        else { return }
-        threadHistory.store(ThreadHistory.build(from: page, thread: thread, account: account), for: thread)
-    }
-
     /// Fetches the newest page and merges it. A failed fetch leaves the
     /// paging state untouched and marks the conversation for retry.
     public func loadLatest(_ conversation: ConversationID) async {

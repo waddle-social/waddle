@@ -16,9 +16,9 @@ struct MessageRow: View {
             if let edge = entry.unreadDivider {
                 TimelineUnreadDivider(edge: edge)
             }
-            if let anchor = entry.item.callAnchor, entry.item.tombstone == nil {
+            if entry.item.callAnchor != nil, entry.item.tombstone == nil {
                 // The room's announcement of a call is a card, not a message from anyone.
-                CallAnchorRow(item: entry.item, anchor: anchor)
+                CallAnchorRow(item: entry.item)
             } else {
                 MessageRowContent(entry: entry, showsThreadChip: showsThreadChip) { source in
                     openImage(.init(row: entry.id, source: source))
