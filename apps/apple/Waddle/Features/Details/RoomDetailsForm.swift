@@ -6,6 +6,7 @@ import WaddleKit
 struct RoomDetailsForm: View {
     @Environment(SessionCoordinator.self) private var session
     @Environment(NavigationModel.self) private var navigation
+    @Environment(\.isInInspector) private var isInInspector
     let room: BareJID
     @State private var model: RoomMembersModel
     @State private var management: RoomManagementModel
@@ -28,16 +29,12 @@ struct RoomDetailsForm: View {
                 NotificationModeSection(conversation: .room(room))
             }
             Section {
-                NavigationLink {
-                    RoomMembersView(room: room, model: model)
-                } label: {
+                detailsLink(.members) {
                     FormRowLabel(title: "Members", symbol: "person.2") {
                         Text("\(hereCount) here")
                     }
                 }
-                NavigationLink {
-                    PinnedMessagesView(conversation: .room(room))
-                } label: {
+                detailsLink(.pinnedMessages) {
                     FormRowLabel(title: "Pinned messages", symbol: "pin") {
                         Text("\(session.pins.pins(in: room).count)")
                     }
@@ -49,7 +46,27 @@ struct RoomDetailsForm: View {
             RoomExitSection(actions: actions, exiting: management.exiting, onSelect: management.select)
         }
         .huddleForm()
+        .navigationDestination(for: RoomDetailsDestination.self, destination: detailsDestination)
         .roomManagementDialogs(management, name: session.directory.title(for: .room(room)), groupMembers: groupMembers)
+    }
+
+    @ViewBuilder
+    private func detailsLink<Label: View>(_ destination: RoomDetailsDestination, @ViewBuilder label: () -> Label) -> some View {
+        if isInInspector {
+            NavigationLink(value: destination, label: label)
+        } else {
+            NavigationLink(destination: { detailsDestination(destination) }, label: label)
+        }
+    }
+
+    @ViewBuilder
+    private func detailsDestination(_ destination: RoomDetailsDestination) -> some View {
+        switch destination {
+        case .members:
+            RoomMembersView(room: room, model: model)
+        case .pinnedMessages:
+            PinnedMessagesView(conversation: .room(room))
+        }
     }
 
     /// People in the room now, as Members counts them.

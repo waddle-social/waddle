@@ -1,15 +1,15 @@
-import Foundation
-
 /// The reaction picker's emoji, grouped. XEP-0444 reactions are free-form
 /// emoji, so this is only a convenient starting set.
-enum EmojiCatalog {
-    struct Group: Hashable, Identifiable {
-        var id: String { title }
-        let title: String
-        let emoji: [String]
+public enum EmojiCatalog {
+    public struct Group: Hashable, Identifiable, Sendable {
+        public var id: String { title }
+        public let title: String
+        public let emoji: [String]
     }
 
-    static let groups: [Group] = [
+    public static let common = ["👍", "❤️", "😂", "🎉", "👀", "🙏"]
+
+    public static let groups: [Group] = [
         Group(title: "Smileys", emoji: [
             "😀", "😃", "😄", "😁", "😆", "😅", "🤣", "😂", "🙂", "🙃", "😉", "😊",
             "😇", "🥰", "😍", "🤩", "😘", "😋", "😛", "😜", "🤪", "🤔", "🤨", "😐",
@@ -29,4 +29,6 @@ enum EmojiCatalog {
             "🌈", "☀️", "🌙", "⚡", "🌊", "🌱",
         ]),
     ]
+
+    static let pickerGlyphs = EmojiShortcodes.glyphs.union(common).union(groups.flatMap(\.emoji))
 }
