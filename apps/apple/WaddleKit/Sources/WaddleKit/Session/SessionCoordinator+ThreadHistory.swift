@@ -5,6 +5,15 @@ extension SessionCoordinator {
         await fetchLatestThreadPage(thread, request: request)
     }
 
+    public func retryThreadHistory(_ thread: ThreadKey) async {
+        if threadHistory.state(for: thread) == .unavailable {
+            // The join echo reloads every open thread in this room.
+            await ensureJoined(thread.room)
+        } else {
+            await loadThreadHistory(thread)
+        }
+    }
+
     public func loadOlderThreadHistory(_ thread: ThreadKey) async {
         guard !isStopped, !Task.isCancelled, let request = threadHistory.beginOlder(thread) else { return }
         await fetchThreadPage(thread, request: request)

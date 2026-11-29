@@ -97,6 +97,49 @@ struct ThreadPagingTests {
         #expect(session.threadHistory.history(for: thread)?.replies.map(\.body) == ["Reply 5", "Reply 6"])
     }
 
+    @Test func joinFailureAndOccupancyLossLeaveAnOpenThreadRetryableUntilRejoin() async {
+        let (session, port) = online()
+        let selfPresence = WirePresence(
+            from: room.with(resource: me.nick)!, kind: .available,
+            occupant: .init(affiliation: nil, role: nil, realJID: me.fullJID, statusCodes: [110])
+        )
+        let (release, gate) = makeGate()
+        port.threadHistoryResponse = { _, _ in
+            await gate()
+            return page([reply(1)], complete: true)
+        }
+        let opening = Task { await session.openThread(thread) }
+        await eventually { port.threadRequests.count == 1 }
+
+        // The room may be absent from the directory, and a join error need
+        // not include the MUC user payload that identifies self-presence.
+        session.handle(.presence(WirePresence(from: selfPresence.from, kind: .error(condition: "forbidden"))))
+        #expect(session.threadHistory.state(for: thread) == .unavailable)
+        release()
+        await opening.value
+        #expect(session.threadHistory.history(for: thread) == nil)
+        #expect(session.threadHistory.state(for: thread) == .unavailable)
+        await session.retryThreadHistory(thread)
+        #expect(port.joined == [room, room])
+        #expect(port.threadRequests.count == 1)
+
+        port.threadHistoryResponse = { _, _ in page([reply(2)], complete: true) }
+        session.handle(.presence(selfPresence))
+        await eventually { session.threadHistory.state(for: thread) == .ready(hasOlder: false) }
+        #expect(session.threadHistory.history(for: thread)?.replies.map(\.body) == ["Reply 2"])
+
+        session.handle(.presence(WirePresence(
+            from: selfPresence.from, kind: .unavailable, occupant: selfPresence.occupant
+        )))
+        #expect(session.threadHistory.state(for: thread) == .unavailable)
+        #expect(session.threadHistory.history(for: thread) == nil)
+        port.threadHistoryResponse = { _, _ in page([reply(3)], complete: true) }
+        session.handle(.presence(selfPresence))
+        await eventually { session.threadHistory.state(for: thread) == .ready(hasOlder: false) }
+        #expect(session.threadHistory.history(for: thread)?.replies.map(\.body) == ["Reply 3"])
+        #expect(port.threadRequests.count == 3)
+    }
+
     @Test func closingOneOfTwoOpeningsKeepsTheQueuedReconnectRefresh() async {
         let (session, port) = online()
         let firstScreen = ConversationScreenID()

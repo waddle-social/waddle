@@ -107,6 +107,49 @@ struct ThreadCallAnchorTests {
         #expect(session.callAnchorCard(for: root)?.action == .join)
     }
 
+    @Test func delayedAnnouncementsFromTwoUnresolvedCallsCannotBindTheCurrentRoster() async throws {
+        let (session, port) = fixture()
+        port.callResults["groupPresence"] = false
+        let departed = WirePresence(from: activePresence.from, kind: .unavailable)
+        session.handle(.presence(departed))
+        session.handle(.presence(activePresence))
+        session.handle(.presence(departed))
+        session.handle(.presence(activePresence))
+
+        announce(first, in: session)
+        let second = ThreadKey(room: room, threadID: "second-call")
+        announce(second, in: session)
+        session.handle(.message(end(first, at: date(1))))
+
+        let root = try #require(session.threadRoot(of: second.threadID, in: roomConversation))
+        let card = try #require(session.callAnchorCard(for: root))
+        #expect(card.title == "Video call")
+        #expect(card.headcount == nil)
+        #expect(card.action == nil)
+        await session.joinCall(at: root)
+        #expect(port.callSends.isEmpty)
+    }
+
+    @Test func aDistinctAnnouncementCanBindAfterAnEndInTheSameSecond() throws {
+        let (session, _) = fixture()
+        announce(first, in: session, started: date(2))
+        session.handle(.presence(WirePresence(from: activePresence.from, kind: .unavailable)))
+        session.handle(.message(end(first, at: date(2))))
+        session.handle(.presence(activePresence))
+
+        announce(first, in: session, started: date(2))
+        let oldRoot = try #require(session.threadRoot(of: first.threadID, in: roomConversation))
+        #expect(session.callAnchorCard(for: oldRoot)?.action == nil)
+
+        let second = ThreadKey(room: room, threadID: "second-call")
+        announce(second, in: session)
+        let root = try #require(session.threadRoot(of: second.threadID, in: roomConversation))
+        let card = try #require(session.callAnchorCard(for: root))
+        #expect(card.title == "Live video call")
+        #expect(card.headcount == 1)
+        #expect(card.action == .join)
+    }
+
     @Test func replayingAnEarlierCallsEndDoesNotResolveAnUnheardSuccessor() throws {
         let (session, _) = fixture()
         announce(first, in: session)
@@ -354,8 +397,8 @@ struct ThreadCallAnchorTests {
         await session.loadThreadHistory(thread)
     }
 
-    private func announce(_ thread: ThreadKey, in session: SessionCoordinator) {
-        var live = archive(thread).messages[0]
+    private func announce(_ thread: ThreadKey, in session: SessionCoordinator, started: Date? = nil) {
+        var live = archive(thread, started: started).messages[0]
         live.source = .live
         live.timestamp = nil
         session.handle(.message(live))
@@ -372,9 +415,9 @@ struct ThreadCallAnchorTests {
         return message
     }
 
-    private func archive(_ thread: ThreadKey) -> ArchivePage {
+    private func archive(_ thread: ThreadKey, started: Date? = nil) -> ArchivePage {
         let id = "anchor-\(thread.threadID)"
-        let started = date(thread == first ? 1 : 2)
+        let started = started ?? date(thread == first ? 1 : 2)
         var message = WireMessage(
             source: .archive(mamID: id),
             type: .groupchat,

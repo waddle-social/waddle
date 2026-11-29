@@ -26,6 +26,11 @@ public enum Tombstone: Hashable, Sendable {
     case moderated(by: String?, reason: String?)
 }
 
+enum ThreadCopySuppression: Hashable, Sendable {
+    case unverified
+    case removed
+}
+
 /// A rendered timeline row.
 public struct TimelineItem: Hashable, Sendable, Identifiable {
     /// Dedupe identity: stanza id, else origin id, else message id.
@@ -44,7 +49,7 @@ public struct TimelineItem: Hashable, Sendable, Identifiable {
     /// Provenance of the currently applied wire correction.
     var mediaCorrection: MediaCorrection?
     public var tombstone: Tombstone?
-    var isOmittedFromThread = false
+    var threadCopySuppression: ThreadCopySuppression?
     public var reactions: [ReactionGroup]
     /// Scores the room fastened to this message (XEP-0422,
     /// `urn:waddle:safety-scores:1`), visible to every participant. Nil
@@ -286,7 +291,12 @@ public struct TimelineItem: Hashable, Sendable, Identifiable {
 
     /// The thread this row is a reply in; nil for a row of the main feed.
     public var containingThreadID: String? {
-        isFeedVisible || isOmittedFromThread ? nil : message.thread
+        threadCopySuppression == nil ? wireContainingThreadID : nil
+    }
+
+    /// Used by the store to reconcile the identity of a suppressed copy.
+    var wireContainingThreadID: String? {
+        isFeedVisible ? nil : message.thread
     }
 
     /// The thread "Reply in thread" opens from this row. In the main feed

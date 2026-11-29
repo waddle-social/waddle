@@ -153,13 +153,62 @@ struct ThreadArchivePagingTests {
         session.handle(.disconnected)
         session.reconnectTask?.cancel()
         session.status.connection = .online
-        await session.reloadActiveConversation()
         let roomTimeline = session.timelines.timeline(for: roomConversation)
         #expect(roomTimeline.threadReplies(threadID: thread.threadID).isEmpty)
+
+        var freshThreadCopy = original
+        freshThreadCopy.body = "Fresh thread reply"
+        port.threadPages[thread.threadID] = page([freshThreadCopy], complete: true)
+        await session.reloadActiveConversation()
+        #expect(roomTimeline.threadReplies(threadID: thread.threadID).map(\.body) == ["Fresh thread reply"])
 
         port.historyPages = [page([original], complete: true)]
         await session.loadLatest(roomConversation)
         #expect(roomTimeline.threadReplies(threadID: thread.threadID).map(\.body) == ["Reply 1"])
+    }
+
+    @Test func confirmedArchiveReplySuppliesTheSubThreadRootAndOutboundParentAfterReconnect() async {
+        let (session, port) = online()
+        await reconnectWithReplyOutsideTheRoomPage(session, port)
+        session.isSendReady = true
+        session.directory.apply(Topology(spaces: [], channels: [Channel(roomJID: room, name: "general")]))
+
+        #expect(session.threadRoot(of: "reply-1", in: roomConversation)?.body == "Fresh archive reply")
+        #expect(session.threadBreadcrumb(of: "reply-1", in: roomConversation).map(\.threadID) == ["root", "reply-1"])
+        await session.send(Draft(text: "Sub-thread reply", thread: "reply-1"), in: roomConversation)
+        #expect(port.sent.last?.options.thread == ThreadTarget(id: "reply-1", parent: "root"))
+    }
+
+    @Test func confirmedArchiveReplyKeepsTheRoomFeedsReplyChipAfterReconnect() async throws {
+        let (session, port) = online()
+        await reconnectWithReplyOutsideTheRoomPage(session, port)
+
+        let timeline = session.timelines.timeline(for: roomConversation)
+        let root = try #require(timeline.feedItems.first { $0.id == "root" })
+        #expect(timeline.threadSummary(for: root)?.replyCount == 1)
+        #expect(timeline.threadDescendants(of: root).map(\.body) == ["Fresh archive reply"])
+    }
+
+    private func reconnectWithReplyOutsideTheRoomPage(_ session: SessionCoordinator, _ port: FakePort) async {
+        let root = roomMessage("Root", from: "bob", stanzaID: thread.threadID, at: date(0))
+        var roomCopy = reply(1)
+        roomCopy.source = .live
+        session.route(root)
+        session.route(roomCopy)
+        port.threadPages[thread.threadID] = page([reply(1)], complete: true)
+        await session.openThread(thread)
+
+        session.handle(.disconnected)
+        session.reconnectTask?.cancel()
+        session.status.connection = .online
+        let newerRoomRow = roomMessage("Recent", from: "bob", stanzaID: "recent", at: date(2), source: .archive(mamID: "recent"))
+        port.historyPages = [page([newerRoomRow])]
+        await session.loadLatest(roomConversation)
+
+        var confirmed = reply(1)
+        confirmed.body = "Fresh archive reply"
+        port.threadPages[thread.threadID] = page([confirmed], complete: true)
+        await session.reloadActiveConversation()
     }
 
     @Test func anUnstampedEditDuringTheFirstFetchFollowsTheArchiveSnapshot() async {

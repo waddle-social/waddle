@@ -10,6 +10,7 @@ public final class ConversationTimeline {
     public private(set) var items: [TimelineItem] = []
 
     @ObservationIgnored private var indexByAnyID: [String: Int] = [:]
+    @ObservationIgnored private var archiveCopies: [Int: TimelineItem] = [:]
     @ObservationIgnored private var repliesByThread: [String: [Int]] = [:]
     /// XEP-0201 sub-threads by the thread their root is a reply in.
     @ObservationIgnored private var childThreads: [String: [String]] = [:]
@@ -29,6 +30,18 @@ public final class ConversationTimeline {
         indexByAnyID[id].map { items[$0] }
     }
 
+    /// Resolves a thread row using the current archive in place of an
+    /// unverified room copy. A suppressed copy cannot supply membership
+    /// or content by itself.
+    func threadItem(withID id: String) -> TimelineItem? {
+        indexByAnyID[id].flatMap { threadItem(at: $0) }
+    }
+
+    private func threadItem(at index: Int) -> TimelineItem? {
+        let item = items[index]
+        return item.threadCopySuppression == nil ? item : archiveCopies[index]
+    }
+
     /// Resolves a local row key independently of its potentially colliding
     /// sender-chosen wire ids.
     public func item(withPresentationID id: String) -> TimelineItem? {
@@ -37,7 +50,7 @@ public final class ConversationTimeline {
 
     /// Replies inside the thread rooted at `threadID`, oldest first.
     public func threadReplies(threadID: String) -> [TimelineItem] {
-        (repliesByThread[threadID] ?? []).map { items[$0] }
+        (repliesByThread[threadID] ?? []).compactMap { threadItem(at: $0) }
     }
 
     /// Every message in the thread rooted at `item` and in the sub-threads
@@ -53,7 +66,7 @@ public final class ConversationTimeline {
             indices.formUnion(repliesByThread[thread] ?? [])
             pending.append(contentsOf: childThreads[thread] ?? [])
         }
-        return indices.sorted().map { items[$0] }
+        return indices.sorted().compactMap { threadItem(at: $0) }
     }
 
     /// Number of messages under `item`, its sub-threads' included.
@@ -72,7 +85,17 @@ public final class ConversationTimeline {
     /// top-level thread, a thread whose root is not loaded, and a thread
     /// whose parents loop back to it.
     public func parentThread(of threadID: String) -> String? {
-        Self.parent(of: threadID, items: items, byID: indexByAnyID)
+        func link(_ thread: String) -> String? {
+            guard let root = threadItem(withID: thread), root.targetableIDs.contains(thread) else { return nil }
+            return root.containingThreadID
+        }
+        guard let parent = link(threadID) else { return nil }
+        var seen: Set<String> = [threadID]
+        var cursor: String? = parent
+        while let ancestor = cursor, seen.insert(ancestor).inserted {
+            cursor = link(ancestor)
+        }
+        return cursor == threadID ? nil : parent
     }
 
     /// Newest content row, used for previews and recency.
@@ -80,8 +103,9 @@ public final class ConversationTimeline {
         items.last(where: { $0.isFeedVisible && $0.tombstone == nil })
     }
 
-    func publish(_ items: [TimelineItem]) {
+    func publish(_ items: [TimelineItem], archivedReplies: (String) -> [TimelineItem] = { _ in [] }) {
         self.items = items
+        archiveCopies = Self.archiveCopies(in: items, archivedReplies: archivedReplies)
         // A room's canonical id wins over sender-chosen primary ids. A
         // colliding authored primary is ambiguous and resolves to nothing.
         var byID: [String: Int] = [:]
@@ -92,7 +116,7 @@ public final class ConversationTimeline {
         for (index, item) in items.enumerated() {
             if conversation.isRoom {
                 primaryOwners[item.id, default: []].append(index)
-                if let roomID = item.roomStanzaID {
+                if let roomID = item.roomStanzaID ?? archiveCopies[index]?.roomStanzaID {
                     roomOwners[roomID, default: []].append(index)
                 }
             } else {
@@ -101,7 +125,7 @@ public final class ConversationTimeline {
             for alias in item.targetableIDs where alias != item.id {
                 aliasOwners[alias, default: []].append(index)
             }
-            if let thread = item.containingThreadID {
+            if let thread = threadItem(at: index)?.containingThreadID {
                 replies[thread, default: []].append(index)
             }
         }
@@ -118,30 +142,36 @@ public final class ConversationTimeline {
         repliesByThread = replies
         var children: [String: [String]] = [:]
         for thread in replies.keys {
-            if let parent = Self.parent(of: thread, items: items, byID: byID) {
+            if let parent = parentThread(of: thread) {
                 children[parent, default: []].append(thread)
             }
         }
         childThreads = children
     }
 
-    /// A thread's parent is the thread its root lives in, read from the
-    /// root itself: the `parent` a sender writes is not trusted, so a
-    /// claim cannot move messages under a thread they are not in. The root
-    /// must be named by an id others can target (in a room, the room's
-    /// stanza id). A thread whose parents loop back to it has none.
-    private static func parent(of thread: String, items: [TimelineItem], byID: [String: Int]) -> String? {
-        func link(_ thread: String) -> String? {
-            guard let index = byID[thread] else { return nil }
-            let root = items[index]
-            return root.targetableIDs.contains(thread) ? root.containingThreadID : nil
+    /// Only replace rows already in the room window. Match against all
+    /// their peers so a reused authored alias cannot select a stale twin.
+    private static func archiveCopies(
+        in items: [TimelineItem], archivedReplies: (String) -> [TimelineItem]
+    ) -> [Int: TimelineItem] {
+        let threads = Set(items.lazy.filter { $0.threadCopySuppression == .unverified }.compactMap(\.wireContainingThreadID))
+        var copies: [Int: TimelineItem] = [:]
+        for thread in threads {
+            let archive = archivedReplies(thread)
+            guard !archive.isEmpty else { continue }
+            let indices = items.indices.filter { items[$0].wireContainingThreadID == thread }
+            let roomRows = indices.map { items[$0] }
+            for (index, reply) in archive.enumerated() {
+                guard let match = ThreadHistory.roomMatch(for: reply, at: index, in: roomRows, among: archive),
+                      roomRows[match].threadCopySuppression == .unverified else { continue }
+                let roomRow = roomRows[match]
+                var copy = reply.presented(as: roomRow.presentationID)
+                if copy.roomStanzaID == nil, let roomID = roomRow.roomStanzaID {
+                    copy.message.identity.stanzaIDs.append(StanzaID(id: roomID, by: roomRow.conversation.jid))
+                }
+                copies[indices[match]] = copy
+            }
         }
-        guard let parent = link(thread) else { return nil }
-        var seen: Set<String> = [thread]
-        var cursor: String? = parent
-        while let ancestor = cursor, seen.insert(ancestor).inserted {
-            cursor = link(ancestor)
-        }
-        return cursor == thread ? nil : parent
+        return copies
     }
 }

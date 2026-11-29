@@ -33,13 +33,17 @@ public struct ThreadViewport {
     public struct ReplyIDs: Equatable {
         fileprivate let replies: [TimelineItem]
         fileprivate let ids: [String]
+        fileprivate let countableIDs: Set<String>
 
         public init(_ replies: [TimelineItem]) {
             self.replies = replies
             ids = replies.map(\.presentationID)
+            countableIDs = Set(replies.lazy.filter(\.countsAsUnread).map(\.presentationID))
         }
 
-        public static func == (lhs: Self, rhs: Self) -> Bool { lhs.ids == rhs.ids }
+        public static func == (lhs: Self, rhs: Self) -> Bool {
+            lhs.ids == rhs.ids && lhs.countableIDs == rhs.countableIDs
+        }
     }
 
     public enum Update: Equatable {
@@ -49,7 +53,8 @@ public struct ThreadViewport {
     }
 
     public private(set) var isAtLatest = true
-    public private(set) var unseenCount = 0
+    private var unseenReplyIDs: Set<String> = []
+    public var unseenCount: Int { unseenReplyIDs.count }
 
     public init() {}
 
@@ -63,7 +68,7 @@ public struct ThreadViewport {
     }
 
     public mutating func didJump() {
-        unseenCount = 0
+        unseenReplyIDs.removeAll()
     }
 
     public mutating func update(
@@ -75,16 +80,14 @@ public struct ThreadViewport {
         explicitScroll: Bool = false
     ) -> Update {
         let current = ReplyIDs(replies)
-        guard !explicitScroll, current != previous || olderControlChanged else { return .none }
-        if isAtLatest, current.ids.last != nil, current.ids.last != previous.ids.last {
-            return .latest(animated: !previous.ids.isEmpty)
-        }
+        let rowsChanged = current.ids != previous.ids
         if !isAtLatest, current != previous {
-            let knownIDs = Set(previous.ids)
-            unseenCount += replies.enumerated().count { index, reply in
-                !knownIDs.contains(reply.presentationID) && reply.message.isLive && reply.countsAsUnread
-                    && ThreadHistory.roomMatch(for: reply, at: index, in: previous.replies, among: replies) == nil
-            }
+            updateUnseen(from: previous, to: current, countArrivals: !explicitScroll)
+        }
+        guard !explicitScroll, rowsChanged || olderControlChanged else { return .none }
+        if isAtLatest {
+            guard !current.ids.isEmpty else { return .none }
+            return .latest(animated: !previous.ids.isEmpty && current.ids.last != previous.ids.last)
         }
         // The uppermost surviving row is the reader's reference point, including when
         // its top is above the viewport. Skip rows with no usable alignment.
@@ -92,5 +95,22 @@ public struct ThreadViewport {
             retainedIDs.contains($0.id) && $0.visibleFraction > 0 && $0.anchorFraction(in: $0) != nil
         }.sorted { $0.top < $1.top }
         return rows.isEmpty ? .none : .restore(rows)
+    }
+
+    private mutating func updateUnseen(from previous: ReplyIDs, to current: ReplyIDs, countArrivals: Bool) {
+        let missingUnseen = unseenReplyIDs.subtracting(current.ids)
+        unseenReplyIDs.formIntersection(current.countableIDs)
+        let knownIDs = Set(previous.ids)
+        for (index, reply) in current.replies.enumerated() {
+            let id = reply.presentationID
+            guard !knownIDs.contains(id), current.countableIDs.contains(id) else { continue }
+            let isLiveArrival = countArrivals && reply.message.isLive
+            guard isLiveArrival || !missingUnseen.isEmpty else { continue }
+            // A room row and its archived copy can have different presentation IDs.
+            let previousIndex = ThreadHistory.roomMatch(for: reply, at: index, in: previous.replies, among: current.replies)
+            if previousIndex.map({ missingUnseen.contains(previous.ids[$0]) }) ?? isLiveArrival {
+                unseenReplyIDs.insert(id)
+            }
+        }
     }
 }

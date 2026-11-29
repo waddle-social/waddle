@@ -41,6 +41,7 @@ public final class TimelineStore {
     /// row's stanza-id is no cursor: live rows sort after all archived
     /// ones, so one can be older than archived rows that were trimmed.)
     var onArchiveTrimmed: (@MainActor (ConversationID, String?) -> Void)?
+    var archivedThreadReplies: ((ThreadKey) -> [TimelineItem])?
 
     private let maxItemsPerConversation: Int
     private let maxPendingMutations: Int?
@@ -275,7 +276,7 @@ public final class TimelineStore {
     func unverifyThreadReplies(_ replies: [TimelineItem], in thread: ThreadKey) {
         guard !replies.isEmpty else { return }
         let conversation = ConversationID.room(thread.room)
-        let roomRows = timeline(for: conversation).threadReplies(threadID: thread.threadID)
+        let roomRows = timeline(for: conversation).items.filter { $0.wireContainingThreadID == thread.threadID }
         for (index, reply) in replies.enumerated() {
             let twin = ThreadHistory.roomMatch(for: reply, at: index, in: roomRows, among: replies).map { roomRows[$0] }
             let stanzaID = reply.roomStanzaID ?? twin?.roomStanzaID
@@ -285,6 +286,10 @@ public final class TimelineStore {
             )
         }
         publish(conversation)
+    }
+
+    func threadHistoryChanged(for thread: ThreadKey) {
+        if unverifiedThreadReplies[thread] != nil { publish(.room(thread.room)) }
     }
 
     func reconcileCompleteThread(_ records: [WireMessage], in thread: ThreadKey) {
@@ -631,7 +636,9 @@ public final class TimelineStore {
             return
         }
         let list = entries[conversation] ?? []
-        timeline(for: conversation).publish(list.map { enriched($0, among: list) })
+        timeline(for: conversation).publish(list.map { enriched($0, among: list) }) { threadID in
+            archivedThreadReplies?(ThreadKey(room: conversation.jid, threadID: threadID)) ?? []
+        }
     }
 
     private func enriched(_ entry: Entry, among list: [Entry]) -> TimelineItem {
@@ -656,13 +663,13 @@ public final class TimelineStore {
             }
         }
         item.tombstone = state.tombstone
-        if item.conversation.isRoom, let threadID = item.containingThreadID {
+        if item.conversation.isRoom, let threadID = item.wireContainingThreadID {
             let key = ThreadKey(room: item.conversation.jid, threadID: threadID)
             if removedThreadReplies[key]?.contains(entry, among: list) == true {
-                item.isOmittedFromThread = true
+                item.threadCopySuppression = .removed
                 if item.tombstone == nil { item.tombstone = .retracted }
-            } else {
-                item.isOmittedFromThread = unverifiedThreadReplies[key]?.contains(entry, among: list) == true
+            } else if unverifiedThreadReplies[key]?.contains(entry, among: list) == true {
+                item.threadCopySuppression = .unverified
             }
         }
         item.reactions = aggregate(state.reactionsBySender, isGroupchat: item.conversation.isRoom)
@@ -827,7 +834,7 @@ private struct RoomThreadReplyIDs {
         let matchingAliases = aliasesByUID.values.lazy.filter { $0.overlaps(author) }.prefix(2)
         guard matchingAliases.count == 1, let alias = matchingAliases.first else { return false }
         return list.lazy.filter {
-            $0.item.containingThreadID == entry.item.containingThreadID
+            $0.item.wireContainingThreadID == entry.item.wireContainingThreadID
                 && $0.item.roomAuthorAliases.map(alias.overlaps) == true
         }.prefix(2).count == 1
     }

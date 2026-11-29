@@ -147,6 +147,9 @@ private struct ThreadContent: View {
                 if historyState == .failedLatest {
                     ThreadHistoryRetry("Couldn't load thread. Try again", action: retryLatest)
                 }
+                if historyState == .unavailable {
+                    ThreadHistoryRetry("Room unavailable. Try again", action: retryLatest)
+                }
                 if app.preferences.messageOrder.isNewestFirst {
                     replyComposer(isSubThread: header.isSubThread)
                 }
@@ -207,7 +210,7 @@ private struct ThreadContent: View {
 
     private func retryLatest() {
         guard let roomThread else { return }
-        Task { await session.loadThreadHistory(roomThread) }
+        Task { await session.retryThreadHistory(roomThread) }
     }
 
     private func loadOlder() {

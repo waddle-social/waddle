@@ -26,8 +26,8 @@ public struct ThreadHistory: Equatable, Sendable {
 
     @MainActor
     static func read(from timeline: ConversationTimeline, thread: ThreadKey) -> ThreadHistory {
-        let root = timeline.item(withID: thread.threadID)
-            ?? timeline.items.first { $0.isFeedVisible && $0.message.thread == thread.threadID }
+        let root = timeline.threadItem(withID: thread.threadID)
+            ?? timeline.feedItems.first { $0.message.thread == thread.threadID }
         return ThreadHistory(root: root, replies: timeline.threadReplies(threadID: thread.threadID))
     }
 
@@ -111,6 +111,7 @@ public final class ThreadHistoryStore {
         case ready(hasOlder: Bool)
         case failedLatest
         case failedOlder
+        case unavailable
     }
 
     private var histories: [ThreadKey: ThreadHistory] = [:]
@@ -149,6 +150,12 @@ public final class ThreadHistoryStore {
     init(account: AccountIdentity, roomTimeline: TimelineStore) {
         self.account = account
         self.roomTimeline = roomTimeline
+        roomTimeline.archivedThreadReplies = { [weak self] in self?.histories[$0]?.replies ?? [] }
+    }
+
+    private func setHistory(_ history: ThreadHistory?, for thread: ThreadKey) {
+        histories[thread] = history
+        roomTimeline.threadHistoryChanged(for: thread)
     }
 
     public func state(for thread: ThreadKey) -> State {
@@ -184,7 +191,7 @@ public final class ThreadHistoryStore {
         retainBreadcrumbRoots(from: lastClosed, along: Set(openScreens.keys).union([thread]), parentOf: parentOf)
         if let evicted = lastClosed {
             queuedLatest.remove(evicted)
-            histories[evicted] = nil
+            setHistory(nil, for: evicted)
             archives[evicted] = nil
             rejectedCursors[evicted] = nil
             // Keep the loading state until the request settles so reopening
@@ -263,7 +270,7 @@ public final class ThreadHistoryStore {
             let history = archive.ingest(ranked, for: thread,
                 isLoading: state == .loadingLatest || state == .loadingOlder)
             archives[thread] = archive
-            if let history { histories[thread] = history }
+            if let history { setHistory(history, for: thread) }
         }
     }
 
@@ -276,7 +283,7 @@ public final class ThreadHistoryStore {
 
     func beginLatest(_ thread: ThreadKey) -> Request? {
         switch state(for: thread) {
-        case .loadingLatest: return nil
+        case .loadingLatest, .unavailable: return nil
         case .loadingOlder:
             queuedLatest.insert(thread)
             return nil
@@ -338,7 +345,7 @@ public final class ThreadHistoryStore {
         }
         roomTimeline.recordWireDate(page.messages.lazy.compactMap(\.timestamp).max(), in: .room(thread.room))
         archives[thread] = archive
-        histories[thread] = history
+        setHistory(history, for: thread)
         rejectedCursors[thread] = nil
         states[thread] = .ready(hasOlder: archive.olderCursor != nil)
     }
@@ -365,7 +372,7 @@ public final class ThreadHistoryStore {
 
     /// The next request starts from newest. Keep only identity evidence in
     /// the room timeline so an old room copy cannot fill an unverified gap.
-    func invalidateArchives(in room: BareJID? = nil) {
+    func invalidateArchives(in room: BareJID? = nil, openState: State = .failedLatest) {
         if let room {
             roomObservations[room] = UUID()
         } else {
@@ -376,12 +383,12 @@ public final class ThreadHistoryStore {
         for thread in breadcrumbRoots.keys where room == nil || thread.room == room {
             breadcrumbRoots[thread]?.title = nil
         }
-        let affected = Set(states.keys).union(archives.keys)
+        let affected = Set(states.keys).union(archives.keys).union(openScreens.keys)
         for thread in affected where room == nil || thread.room == room {
             archives[thread]?.invalidate(in: thread, roomTimeline: roomTimeline)
-            histories[thread] = nil
+            setHistory(nil, for: thread)
             archives[thread] = nil
-            states[thread] = nil
+            states[thread] = isOpen(thread) ? openState : nil
             requests[thread] = nil
             queuedLatest.remove(thread)
             rejectedCursors[thread] = nil

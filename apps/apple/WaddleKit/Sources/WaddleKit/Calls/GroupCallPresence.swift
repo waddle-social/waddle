@@ -27,21 +27,26 @@ struct GroupCallPreparationKey: Hashable {
             let date: Date
         }
 
-        private struct ClosedPeriod {
-            let watermark: Start?
-            var candidate: Start?
+        private enum Unresolved {
+            case one(watermark: Start?, candidate: Start?)
+            // Without call IDs on presence, more delayed announcements cannot
+            // distinguish two closed periods from the live period.
+            case multiple
         }
 
         enum Activity {
-            case awaiting(initiator: BareJID, candidate: Start? = nil)
+            case awaiting(initiator: BareJID, followsEndAt: Date?, candidate: Start? = nil)
             case bound(Start)
             case reconnecting(Start, localSID: String)
         }
 
         var activity: Activity?
         private var latest: Start?
-        private var endedThrough: Date?
-        private var unresolved: ClosedPeriod?
+        // Keep every identity in the latest second so a replay that is not
+        // the last start observed cannot masquerade as a tied successor.
+        private var latestIDs: Set<String> = []
+        private var endedThrough: (date: Date, anchorIDs: Set<String>)?
+        private var unresolved: Unresolved?
 
         init() {}
 
@@ -50,11 +55,18 @@ struct GroupCallPreparationKey: Hashable {
             return start
         }
 
+        mutating func expectActivity(from initiator: BareJID) {
+            guard activity == nil else { return }
+            let followsEndAt = endedThrough.flatMap { end -> Date? in
+                if let latest, latest.date >= end.date, !end.anchorIDs.contains(latest.originID) { return nil }
+                return end.date
+            }
+            activity = .awaiting(initiator: initiator, followsEndAt: followsEndAt)
+        }
+
         mutating func endActivity() {
-            if case .awaiting(_, let candidate) = activity {
-                // A candidate for a closed period is independent of later
-                // starts and of the watermark used to reject replays.
-                unresolved = ClosedPeriod(watermark: latest, candidate: candidate)
+            if case .awaiting(_, _, let candidate) = activity {
+                unresolved = unresolved == nil ? .one(watermark: latest, candidate: candidate) : .multiple
             }
             activity = nil
         }
@@ -65,19 +77,24 @@ struct GroupCallPreparationKey: Hashable {
         }
 
         mutating func observeStart(_ start: Start, initiator: BareJID?) {
-            guard latest.map({ start.date >= $0.date && start.originID != $0.originID }) ?? true,
-                  endedThrough.map({ start.date > $0 }) ?? true else { return }
-
+            guard !latestIDs.contains(start.originID), latest.map({ start.date >= $0.date }) ?? true,
+                  endedThrough.map({ start.date >= $0.date && !$0.anchorIDs.contains(start.originID) }) ?? true else { return }
             let isLater = start.date != latest?.date
+            if isLater { latestIDs.removeAll(keepingCapacity: true) }
+            latestIDs.insert(start.originID)
             latest = start
             switch activity {
-            case .awaiting(let expected, _) where unresolved != nil:
-                if unresolved?.candidate == nil {
-                    unresolved?.candidate = start
+            case .awaiting(let expected, let followsEndAt, _) where unresolved != nil:
+                guard case .one(let watermark, let predecessor) = unresolved else { return }
+                if predecessor == nil {
+                    unresolved = .one(watermark: watermark, candidate: start)
                 } else if expected == initiator, isLater {
-                    activity = .awaiting(initiator: expected, candidate: start)
+                    activity = .awaiting(initiator: expected, followsEndAt: followsEndAt, candidate: start)
                 }
-            case .awaiting(let expected, _) where expected == initiator && isLater:
+            // A tied start needs an end already observed at the new period's
+            // first presence. Replayed identities were rejected above.
+            case .awaiting(let expected, let followsEndAt, _)
+                where expected == initiator && (endedThrough?.date == start.date ? followsEndAt == start.date : isLater):
                 activity = .bound(start)
             case .awaiting, .bound, .reconnecting:
                 // A conflicting or superseding start makes the observed
@@ -93,22 +110,26 @@ struct GroupCallPreparationKey: Hashable {
             case .bound(let start) where start.originID == end.anchorID,
                  .reconnecting(let start, _) where start.originID == end.anchorID:
                 activity = nil
-            case .awaiting(let initiator, let candidate) where candidate?.originID == end.anchorID:
-                activity = .awaiting(initiator: initiator)
+            case .awaiting(let initiator, let followsEndAt, let candidate) where candidate?.originID == end.anchorID:
+                activity = .awaiting(initiator: initiator, followsEndAt: followsEndAt)
             default: break
             }
-            if let ended = end.ended, endedThrough.map({ ended > $0 }) ?? true {
-                endedThrough = ended
+            if let ended = end.ended {
+                if ended == endedThrough?.date {
+                    endedThrough?.anchorIDs.insert(end.anchorID)
+                } else if endedThrough.map({ ended > $0.date }) ?? true {
+                    endedThrough = (ended, [end.anchorID])
+                }
             }
-            guard let unresolved else { return }
-            let closesUnidentifiedPeriod = unresolved.candidate == nil && live && !hasParticipants
-                && end.anchorID != unresolved.watermark?.originID && end.ended.map { ended in
-                    unresolved.watermark.map { ended > $0.date } ?? true
+            guard case .one(let watermark, let predecessor) = unresolved else { return }
+            let closesUnidentifiedPeriod = predecessor == nil && live && !hasParticipants
+                && end.anchorID != watermark?.originID && end.ended.map { ended in
+                    watermark.map { ended > $0.date } ?? true
                 } == true
-            guard unresolved.candidate?.originID == end.anchorID || closesUnidentifiedPeriod else { return }
-            self.unresolved = nil
-            if case .awaiting(_, let candidate?) = activity,
-               let endedThrough, candidate.date > endedThrough {
+            guard predecessor?.originID == end.anchorID || closesUnidentifiedPeriod else { return }
+            unresolved = nil
+            if case .awaiting(_, _, let candidate?) = activity,
+               let endedThrough, candidate.date > endedThrough.date {
                 activity = .bound(candidate)
             }
         }
@@ -183,10 +204,7 @@ struct GroupCallPreparationKey: Hashable {
     /// A joined room went from empty to active. The room follows the
     /// reflected presence with its announcement when this is a new call.
     func expectAnnouncement(in room: BareJID, from initiator: BareJID) {
-        var announcement = announcements[room] ?? Announcement()
-        guard announcement.activity == nil else { return }
-        announcement.activity = .awaiting(initiator: initiator)
-        announcements[room] = announcement
+        announcements[room, default: Announcement()].expectActivity(from: initiator)
     }
 
     /// Muji presence carries no call ID. Only an undelayed, room-authored

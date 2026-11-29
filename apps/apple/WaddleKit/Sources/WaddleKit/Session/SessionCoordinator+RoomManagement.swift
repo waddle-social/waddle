@@ -211,7 +211,7 @@ extension SessionCoordinator {
     }
 
     func lostRoomOccupancy(_ room: BareJID) {
-        threadHistory.invalidateArchives(in: room)
+        threadHistory.invalidateArchives(in: room, openState: .unavailable)
         calls.groupPresence.clearRoom(room)
     }
 

@@ -589,7 +589,7 @@ public final class SessionCoordinator {
             route(message)
         case let .presence(wirePresence):
             names.record(wirePresence.displayName, for: wirePresence.occupant?.realJID?.bare)
-            let update = presence.apply(wirePresence)
+            let update = presence.apply(wirePresence, knownRoom: onDemandRooms.contains(wirePresence.from.bare))
             if case let .joined(room) = update, directory.hasLeft(room) {
                 // A join sent before the room was found left on another
                 // device, and answered only now.

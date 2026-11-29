@@ -111,9 +111,9 @@ public final class PresenceStore {
     }
 
     @discardableResult
-    public func apply(_ presence: WirePresence) -> Update {
+    public func apply(_ presence: WirePresence, knownRoom: Bool = false) -> Update {
         let bare = presence.from.bare
-        if presence.occupant != nil || roomJIDs(bare) {
+        if presence.occupant != nil || knownRoom || roomJIDs(bare) {
             return applyOccupant(presence, room: bare)
         }
         return applyContact(presence, bare: bare)
@@ -193,7 +193,7 @@ public final class PresenceStore {
 
     private func applyOccupant(_ presence: WirePresence, room: BareJID) -> Update {
         if case let .error(condition) = presence.kind {
-            roomJoinWaiters.removeValue(forKey: room)?.cancel()
+            markLeft(room)
             return .joinFailed(room: room, condition: condition)
         }
         guard let nick = presence.from.resource else { return .ignored }

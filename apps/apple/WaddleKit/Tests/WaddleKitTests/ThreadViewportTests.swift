@@ -53,6 +53,19 @@ struct ThreadViewportTests {
         #expect(viewport.unseenCount == 0)
     }
 
+    @Test func olderPageKeepsTheLatestEdgeWhenTheRootAndRepliesPreviouslyFit() {
+        var viewport = ThreadViewport()
+        let root = ThreadViewport.Row(id: "root", top: 30, height: 150, viewportHeight: 600)
+        let known = reply("known")
+        let update = viewport.update(
+            from: .init([known]), to: [reply("older"), known], visibleRows: [root], retainedIDs: ["root", "known"],
+            olderControlChanged: true
+        )
+
+        #expect(update == .latest(animated: false))
+        #expect(viewport.unseenCount == 0)
+    }
+
     @Test func aShorterRowKeepsItsSignedTopOffsetAfterPaging() throws {
         let before = ThreadViewport.Row(id: "reply", top: -200, height: 580, viewportHeight: 600)
         let after = ThreadViewport.Row(id: "reply", top: 30, height: 550, viewportHeight: 600)
@@ -146,6 +159,34 @@ struct ThreadViewportTests {
             from: .init(replies), to: replies, visibleRows: [row], retainedIDs: [row.id]
         ) == .none)
         #expect(viewport.unseenCount == 1)
+    }
+
+    @Test func retractedAndRemovedRepliesStopCountingAsUnseen() {
+        var viewport = ThreadViewport()
+        viewport.setAtLatest(false)
+        let first = reply("first")
+        let removed = reply("removed", live: true)
+        let retracted = reply("retracted", live: true)
+        let replies = [first, removed, retracted]
+        _ = viewport.update(from: .init([first]), to: replies, visibleRows: [], retainedIDs: [])
+        #expect(viewport.unseenCount == 2)
+
+        var tombstone = retracted
+        tombstone.tombstone = .retracted
+        let afterRetraction = [first, removed, tombstone]
+        #expect(ThreadViewport.ReplyIDs(replies) != ThreadViewport.ReplyIDs(afterRetraction))
+        _ = viewport.update(from: .init(replies), to: afterRetraction, visibleRows: [], retainedIDs: [])
+        #expect(viewport.unseenCount == 1)
+
+        let archiveCopy = reply(removed.id, presentationID: "archive-copy")
+        let archived = [first, archiveCopy, tombstone]
+        _ = viewport.update(from: .init(afterRetraction), to: archived, visibleRows: [], retainedIDs: [])
+        #expect(viewport.unseenCount == 1)
+
+        _ = viewport.update(
+            from: .init(archived), to: [first, tombstone], visibleRows: [], retainedIDs: [], explicitScroll: true
+        )
+        #expect(viewport.unseenCount == 0)
     }
 
     @Test func aLiveCopyOfAnAlreadyVisibleArchivedReplyIsNotUnseen() {
