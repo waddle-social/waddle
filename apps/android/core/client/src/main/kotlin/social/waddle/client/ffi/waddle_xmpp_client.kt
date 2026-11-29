@@ -1833,7 +1833,7 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if (lib.uniffi_waddle_xmpp_client_ffi_checksum_method_waddleclient_fetch_roster_contacts() != 38928) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if (lib.uniffi_waddle_xmpp_client_ffi_checksum_method_waddleclient_account_services() != 58584) {
+    if (lib.uniffi_waddle_xmpp_client_ffi_checksum_method_waddleclient_account_services() != 46714) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_waddle_xmpp_client_ffi_checksum_method_waddleclient_room_call_service() != 37954) {
@@ -3381,8 +3381,8 @@ public interface WaddleClientInterface {
     suspend fun `fetchRosterContacts`(): List<WaddleRosterContact>
 
     /**
-     * The services the account's own domain lists in `disco#items`,
-     * classified by their `disco#info`; discovered once per session.
+     * Routing addresses and confirmed services and components for the
+     * account's own domain, discovered once per session.
      */
     suspend fun `accountServices`(): WaddleAccountServices
 
@@ -6933,8 +6933,8 @@ open class WaddleClient: Disposable, AutoCloseable, WaddleClientInterface
 
 
     /**
-     * The services the account's own domain lists in `disco#items`,
-     * classified by their `disco#info`; discovered once per session.
+     * Routing addresses and confirmed services and components for the
+     * account's own domain, discovered once per session.
      */
     @Throws(WaddleException::class)
     @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
@@ -7774,18 +7774,18 @@ public object FfiConverterTypeWaddleHomeServerLookup: FfiConverter<WaddleHomeSer
 
 
 /**
- * The services the account's own domain lists. `push`, `community` and
- * `calls` are `None` when the deployment lists no such service; each is
- * the conventional `<name>.<domain>` only when discovery could not say.
+ * Routing addresses and discovery evidence for the account's own domain.
+ * `push`, `community` and `calls` are `None` when the deployment lists no
+ * such service and use conventional addresses when discovery could not say.
  */
 data class WaddleAccountServices (
     /**
-     * XEP-0045 MUC service hosting the account's home rooms.
+     * XEP-0045 MUC routing address, with the conventional fallback.
      */
     var `muc`: kotlin.String
     ,
     /**
-     * XEP-0503 Spaces service.
+     * XEP-0503 Spaces routing address, with the conventional fallback.
      */
     var `spaces`: kotlin.String
     ,
@@ -7803,6 +7803,21 @@ data class WaddleAccountServices (
      * XEP-0272 group-call mixer for rooms on the account's MUC service.
      */
     var `calls`: kotlin.String?
+    ,
+    /**
+     * Listed MUC service confirmed by `disco#info`, if known.
+     */
+    var `discoveredMuc`: kotlin.String? = null
+    ,
+    /**
+     * Listed Spaces service confirmed by `disco#info`, if known.
+     */
+    var `discoveredSpaces`: kotlin.String? = null
+    ,
+    /**
+     * Bare JIDs from the account domain's `disco#items`, unique and in listing order.
+     */
+    var `components`: List<kotlin.String> = listOf()
 
 ){
 
@@ -7824,6 +7839,9 @@ public object FfiConverterTypeWaddleAccountServices: FfiConverterRustBuffer<Wadd
             FfiConverterOptionalString.read(buf),
             FfiConverterOptionalString.read(buf),
             FfiConverterOptionalString.read(buf),
+            FfiConverterOptionalString.read(buf),
+            FfiConverterOptionalString.read(buf),
+            FfiConverterSequenceString.read(buf),
         )
     }
 
@@ -7832,7 +7850,10 @@ public object FfiConverterTypeWaddleAccountServices: FfiConverterRustBuffer<Wadd
             FfiConverterString.allocationSize(value.`spaces`) +
             FfiConverterOptionalString.allocationSize(value.`push`) +
             FfiConverterOptionalString.allocationSize(value.`community`) +
-            FfiConverterOptionalString.allocationSize(value.`calls`)
+            FfiConverterOptionalString.allocationSize(value.`calls`) +
+            FfiConverterOptionalString.allocationSize(value.`discoveredMuc`) +
+            FfiConverterOptionalString.allocationSize(value.`discoveredSpaces`) +
+            FfiConverterSequenceString.allocationSize(value.`components`)
     )
 
     override fun write(value: WaddleAccountServices, buf: ByteBuffer) {
@@ -7841,6 +7862,9 @@ public object FfiConverterTypeWaddleAccountServices: FfiConverterRustBuffer<Wadd
             FfiConverterOptionalString.write(value.`push`, buf)
             FfiConverterOptionalString.write(value.`community`, buf)
             FfiConverterOptionalString.write(value.`calls`, buf)
+            FfiConverterOptionalString.write(value.`discoveredMuc`, buf)
+            FfiConverterOptionalString.write(value.`discoveredSpaces`, buf)
+            FfiConverterSequenceString.write(value.`components`, buf)
     }
 }
 

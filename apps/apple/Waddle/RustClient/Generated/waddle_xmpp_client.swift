@@ -1509,8 +1509,8 @@ public protocol WaddleClientProtocol: AnyObject, Sendable {
     func fetchRosterContacts() async throws  -> [WaddleRosterContact]
 
     /**
-     * The services the account's own domain lists in `disco#items`,
-     * classified by their `disco#info`; discovered once per session.
+     * Routing addresses and confirmed services and components for the
+     * account's own domain, discovered once per session.
      */
     func accountServices() async throws  -> WaddleAccountServices
 
@@ -4565,8 +4565,8 @@ open func fetchRosterContacts()async throws  -> [WaddleRosterContact]  {
 }
 
     /**
-     * The services the account's own domain lists in `disco#items`,
-     * classified by their `disco#info`; discovered once per session.
+     * Routing addresses and confirmed services and components for the
+     * account's own domain, discovered once per session.
      */
 open func accountServices()async throws  -> WaddleAccountServices  {
     return
@@ -5199,17 +5199,17 @@ public func FfiConverterTypeWaddleHomeServerLookup_lower(_ value: WaddleHomeServ
 
 
 /**
- * The services the account's own domain lists. `push`, `community` and
- * `calls` are `None` when the deployment lists no such service; each is
- * the conventional `<name>.<domain>` only when discovery could not say.
+ * Routing addresses and discovery evidence for the account's own domain.
+ * `push`, `community` and `calls` are `None` when the deployment lists no
+ * such service and use conventional addresses when discovery could not say.
  */
 public struct WaddleAccountServices: Equatable, Hashable {
     /**
-     * XEP-0045 MUC service hosting the account's home rooms.
+     * XEP-0045 MUC routing address, with the conventional fallback.
      */
     public var muc: String
     /**
-     * XEP-0503 Spaces service.
+     * XEP-0503 Spaces routing address, with the conventional fallback.
      */
     public var spaces: String
     /**
@@ -5224,15 +5224,27 @@ public struct WaddleAccountServices: Equatable, Hashable {
      * XEP-0272 group-call mixer for rooms on the account's MUC service.
      */
     public var calls: String?
+    /**
+     * Listed MUC service confirmed by `disco#info`, if known.
+     */
+    public var discoveredMuc: String?
+    /**
+     * Listed Spaces service confirmed by `disco#info`, if known.
+     */
+    public var discoveredSpaces: String?
+    /**
+     * Bare JIDs from the account domain's `disco#items`, unique and in listing order.
+     */
+    public var components: [String]
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
     public init(
         /**
-         * XEP-0045 MUC service hosting the account's home rooms.
+         * XEP-0045 MUC routing address, with the conventional fallback.
          */muc: String,
         /**
-         * XEP-0503 Spaces service.
+         * XEP-0503 Spaces routing address, with the conventional fallback.
          */spaces: String,
         /**
          * XEP-0357 App Server that registers push devices.
@@ -5242,12 +5254,24 @@ public struct WaddleAccountServices: Equatable, Hashable {
          */community: String?,
         /**
          * XEP-0272 group-call mixer for rooms on the account's MUC service.
-         */calls: String?) {
+         */calls: String?,
+        /**
+         * Listed MUC service confirmed by `disco#info`, if known.
+         */discoveredMuc: String? = nil,
+        /**
+         * Listed Spaces service confirmed by `disco#info`, if known.
+         */discoveredSpaces: String? = nil,
+        /**
+         * Bare JIDs from the account domain's `disco#items`, unique and in listing order.
+         */components: [String] = []) {
         self.muc = muc
         self.spaces = spaces
         self.push = push
         self.community = community
         self.calls = calls
+        self.discoveredMuc = discoveredMuc
+        self.discoveredSpaces = discoveredSpaces
+        self.components = components
     }
 
 
@@ -5270,7 +5294,10 @@ public struct FfiConverterTypeWaddleAccountServices: FfiConverterRustBuffer {
                 spaces: FfiConverterString.read(from: &buf),
                 push: FfiConverterOptionString.read(from: &buf),
                 community: FfiConverterOptionString.read(from: &buf),
-                calls: FfiConverterOptionString.read(from: &buf)
+                calls: FfiConverterOptionString.read(from: &buf),
+                discoveredMuc: FfiConverterOptionString.read(from: &buf),
+                discoveredSpaces: FfiConverterOptionString.read(from: &buf),
+                components: FfiConverterSequenceString.read(from: &buf)
         )
     }
 
@@ -5280,6 +5307,9 @@ public struct FfiConverterTypeWaddleAccountServices: FfiConverterRustBuffer {
         FfiConverterOptionString.write(value.push, into: &buf)
         FfiConverterOptionString.write(value.community, into: &buf)
         FfiConverterOptionString.write(value.calls, into: &buf)
+        FfiConverterOptionString.write(value.discoveredMuc, into: &buf)
+        FfiConverterOptionString.write(value.discoveredSpaces, into: &buf)
+        FfiConverterSequenceString.write(value.components, into: &buf)
     }
 }
 
@@ -24388,7 +24418,7 @@ private let initializationResult: InitializationResult = {
     if (uniffi_waddle_xmpp_client_ffi_checksum_method_waddleclient_fetch_roster_contacts() != 38928) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_waddle_xmpp_client_ffi_checksum_method_waddleclient_account_services() != 58584) {
+    if (uniffi_waddle_xmpp_client_ffi_checksum_method_waddleclient_account_services() != 46714) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_waddle_xmpp_client_ffi_checksum_method_waddleclient_room_call_service() != 37954) {
