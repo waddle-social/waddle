@@ -1526,6 +1526,21 @@ async fn cascade_delete(
             let Some(channel_id) = waddle_xmpp::parse_managed_room_jid(room_jid) else {
                 continue;
             };
+            let canonically_named = items.iter().any(|stored| {
+                CanonicalBareJid::parse_exact(&stored.id)
+                    .is_ok_and(|canonical| canonical.into_bare_jid() == *room_jid)
+            });
+            let folded_only = !canonically_named
+                && items.iter().any(|stored| {
+                    CanonicalBareJid::parse_exact(&stored.id).is_err()
+                        && stored
+                            .id
+                            .parse::<BareJid>()
+                            .is_ok_and(|jid| jid == *room_jid)
+                });
+            if folded_only {
+                continue;
+            }
             if space_is_channel_parent(state, &channel_id, &node_name).await? {
                 super::refuse_declared_room(state, room_jid)?;
             }
