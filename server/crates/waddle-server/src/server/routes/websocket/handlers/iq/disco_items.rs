@@ -1606,7 +1606,7 @@ impl RoomListings {
         let mut services = self
             .services
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+            .expect("disco items cache lock poisoned");
         Arc::clone(
             services
                 .entry(muc_domain.to_owned())
