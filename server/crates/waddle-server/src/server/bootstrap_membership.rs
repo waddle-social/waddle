@@ -375,6 +375,89 @@ pub async fn reconcile_existing_accounts(
     Ok(())
 }
 
+/// Reconcile, in the authorization store of the tenant `tenant_id`, the
+/// deployment roles of every existing account at the account domain
+/// `config` serves: a configured owner is provisioned as owner, any other
+/// account keeps a role it holds or is provisioned as member. Accounts of
+/// other domains belong to other tenants and are left alone.
+pub async fn reconcile_tenant_accounts(
+    db_actor: &ActorRef<DbActor>,
+    permission_actor: &ActorRef<PermissionActor>,
+    tenant_id: &TenantId,
+    config: &BootstrapMembershipConfig,
+) -> Result<(), String> {
+    let Some(account_domain) = config.account_domain.as_deref() else {
+        return Err("a tenant's membership reconciliation needs its account domain".to_string());
+    };
+    let users = db_actor
+        .ask(DbQuery {
+            sql: "SELECT jid, xmpp_localpart FROM users".to_string(),
+            params: vec![],
+        })
+        .await
+        .map_err(|err| format!("failed listing users for membership bootstrap: {err}"))?;
+    let mut accounts = Vec::new();
+    let mut skipped = 0_u64;
+    for row in users {
+        let user_jid = row_value(&row, 0)
+            .and_then(ValueExt::as_string)
+            .map_err(|err| format!("failed decoding user jid: {err}"))?;
+        let localpart = row_value(&row, 1)
+            .and_then(ValueExt::as_string)
+            .map_err(|err| format!("failed decoding user localpart: {err}"))?;
+        match AuthzUserJid::parse_exact(&user_jid) {
+            Ok(subject) => accounts.push((subject, localpart)),
+            Err(error) => {
+                skipped += 1;
+                warn_unrepresentable_account("users", error);
+            }
+        }
+    }
+    let native_users = db_actor
+        .ask(DbQuery {
+            sql: "SELECT username, domain FROM native_users WHERE domain = ?".to_string(),
+            params: vec![account_domain.into()],
+        })
+        .await
+        .map_err(|err| format!("failed listing native users for membership bootstrap: {err}"))?;
+    for row in native_users {
+        let username = row_value(&row, 0)
+            .and_then(ValueExt::as_string)
+            .map_err(|err| format!("failed decoding native username: {err}"))?;
+        let domain = row_value(&row, 1)
+            .and_then(ValueExt::as_string)
+            .map_err(|err| format!("failed decoding native domain: {err}"))?;
+        match AuthzUserJid::from_account_parts(&username, &domain) {
+            Ok(subject) => accounts.push((subject, username)),
+            Err(error) => {
+                skipped += 1;
+                warn_unrepresentable_account("native_users", error);
+            }
+        }
+    }
+
+    for (subject, localpart) in accounts
+        .iter()
+        .filter(|(subject, _)| subject.jid().domain().as_str() == account_domain)
+    {
+        reconcile_user_membership_for_tenant(
+            permission_actor,
+            tenant_id,
+            config,
+            subject.jid().as_str(),
+            localpart,
+        )
+        .await?;
+    }
+
+    info!(
+        tenant_id = %tenant_id,
+        skipped_accounts = skipped,
+        "Reconciled bootstrap memberships for a tenant's existing accounts"
+    );
+    Ok(())
+}
+
 /// An account whose address cannot be an authorization subject (for example
 /// a stored username that the JID parser would rewrite) gets no bootstrap
 /// membership. It is skipped so that the remaining accounts are still

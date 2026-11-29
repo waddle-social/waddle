@@ -66,11 +66,11 @@ public struct SharedStatus: Hashable, Sendable {
 
     /// What to show of someone else's status. The mark of a call is shown
     /// only while they are online: a device that goes away without ending
-    /// its call leaves the mark behind (ADR-010). A tune with nothing in
-    /// it says the music stopped (XEP-0118 §3.2).
-    public func shown(isOnline: Bool) -> SharedStatus {
+    /// its call leaves the mark behind (ADR-010). A call already shown in
+    /// the header is omitted here. An empty tune says the music stopped (XEP-0118 §3.2).
+    public func shown(isOnline: Bool, showsCallInHeader: Bool = false) -> SharedStatus {
         var shown = self
-        if !isOnline, activity?.showsACall == true { shown.activity = nil }
+        if (!isOnline || showsCallInHeader), activity?.showsACall == true { shown.activity = nil }
         if tune?.isEmpty == true { shown.tune = nil }
         return shown
     }

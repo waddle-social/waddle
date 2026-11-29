@@ -6,9 +6,9 @@ use super::{
     Subject, SubjectType, Tuple, WebSocketState, WriteTuple, XmppError,
     DEPLOYMENT_MEMBERSHIP_PERMISSIONS, DEPLOYMENT_SERVER_ID,
 };
-use crate::permissions::DeleteTuple;
 use crate::server::routes::websocket::cleanup::get_room_actor_result;
 use crate::server::routes::websocket::ResolvedPrincipal;
+use crate::server::tenant_scope::TenantKey;
 use std::collections::BTreeMap;
 
 pub(super) fn build_xmpp_error_response(
@@ -369,45 +369,56 @@ pub(super) async fn seed_spaces_node_owners(
 /// of the Space gain access to the channel via the permission arrow.
 /// Per XEP-0503 §4, a room bookmarked inside a Space node is considered part of
 /// that Space; this tuple propagates Space membership into channel access checks.
+/// The tuple belongs to `catalog`'s tenant, whose channel and Space it names.
 pub(super) async fn write_channel_parent_tuple(
     state: &WebSocketState,
+    catalog: &TenantKey,
     channel_id: &str,
     space_node: &str,
 ) -> Result<(), String> {
-    write_channel_parent_tuple_if_absent(state, channel_id, space_node)
+    write_channel_parent_tuple_if_absent(state, catalog, channel_id, space_node)
         .await
         .map(|_| ())
 }
 
 pub(super) async fn write_channel_parent_tuple_if_absent(
     state: &WebSocketState,
+    catalog: &TenantKey,
     channel_id: &str,
     space_node: &str,
 ) -> Result<bool, String> {
-    write_tuple_if_absent_status(
-        state,
-        Tuple::new(
-            Object::new(ObjectType::Channel, channel_id),
-            Relation::new("parent"),
-            Subject::userset(SubjectType::Space, space_node, ""),
-        ),
-    )
-    .await
+    let tuple = Tuple::new(
+        Object::new(ObjectType::Channel, channel_id),
+        Relation::new("parent"),
+        Subject::userset(SubjectType::Space, space_node, ""),
+    );
+    match catalog
+        .write_tuple(&state.deps.app_state.permission_actor, tuple)
+        .await
+    {
+        Ok(()) => Ok(true),
+        Err(kameo::error::SendError::HandlerError(PermissionError::TupleAlreadyExists)) => {
+            Ok(false)
+        }
+        Err(error) => Err(format!("permission actor failed writing tuple: {error}")),
+    }
 }
 
-/// The Space nodes the channel's parent relationships name.
+/// The Space nodes the channel's parent relationships name, in `catalog`'s
+/// tenant.
 pub(super) async fn channel_parent_spaces(
     state: &WebSocketState,
+    catalog: &TenantKey,
     channel_id: &str,
 ) -> Result<Vec<String>, String> {
-    state
-        .deps
-        .app_state
-        .permission_actor
-        .ask(crate::permissions::ListSubjects {
-            object: Object::new(ObjectType::Channel, channel_id),
-            relation: Relation::new("parent"),
-        })
+    catalog
+        .list_subjects(
+            &state.deps.app_state.permission_actor,
+            crate::permissions::ListSubjects {
+                object: Object::new(ObjectType::Channel, channel_id),
+                relation: Relation::new("parent"),
+            },
+        )
         .await
         .map(|parents| {
             parents
@@ -421,6 +432,7 @@ pub(super) async fn channel_parent_spaces(
 
 pub(super) async fn delete_channel_parent_tuple(
     state: &WebSocketState,
+    catalog: &TenantKey,
     channel_id: &str,
     space_node: &str,
 ) -> Result<bool, String> {
@@ -429,11 +441,8 @@ pub(super) async fn delete_channel_parent_tuple(
         Relation::new("parent"),
         Subject::userset(SubjectType::Space, space_node, ""),
     );
-    match state
-        .deps
-        .app_state
-        .permission_actor
-        .ask(DeleteTuple { tuple })
+    match catalog
+        .delete_tuple(&state.deps.app_state.permission_actor, tuple)
         .await
     {
         Ok(()) => Ok(true),

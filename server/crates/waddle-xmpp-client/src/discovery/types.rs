@@ -321,9 +321,9 @@ pub struct DiscoveredTopology {
 /// and the call mixer are `None` when the deployment lists none.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DiscoveredComponentServices {
-    /// Discovered multi-user chat service address.
+    /// Multi-user chat routing address, with the conventional fallback.
     pub muc: BareJid,
-    /// Spaces returned by the discovery or listing operation.
+    /// Spaces routing address, with the conventional fallback.
     pub spaces: BareJid,
     /// XEP-0357 App Server that registers this account's push devices.
     pub push: Option<BareJid>,
@@ -331,6 +331,19 @@ pub struct DiscoveredComponentServices {
     pub community: Option<BareJid>,
     /// XEP-0272 group-call mixer for rooms on the account's MUC service.
     pub calls: Option<BareJid>,
+    /// Home services and components confirmed by discovery.
+    pub home_services: DiscoveredHomeServices,
+}
+
+/// Evidence from the account domain's XEP-0030 service discovery.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DiscoveredHomeServices {
+    /// Listed MUC service confirmed by `disco#info`, if known.
+    pub muc: Option<BareJid>,
+    /// Listed Spaces service confirmed by `disco#info`, if known.
+    pub spaces: Option<BareJid>,
+    /// Bare JIDs from `disco#items`, unique and in listing order.
+    pub components: Vec<BareJid>,
 }
 
 /// Waddle-private `<mark-read/>` IQ-set parameters carried under

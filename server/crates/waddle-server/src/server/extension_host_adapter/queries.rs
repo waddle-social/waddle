@@ -21,8 +21,11 @@ impl ExtensionHostAdapter {
         limit: usize,
         offset: usize,
     ) -> Result<Vec<HostChannel>, ExtensionHostAdapterError> {
+        // Extensions are hosted for the deployment's default tenant, whose
+        // MUC service the rooms are addressed at below.
         let rows = super::super::xmpp_state::list_xmpp_channels(
             self.state.deps.app_state.db_pool.global_actor().clone(),
+            &self.state.deps.app_state.default_tenant_key(),
             limit,
             offset,
         )

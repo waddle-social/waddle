@@ -62,7 +62,7 @@ enum AccountStatusLine {
         case .offline, .signedOut, .authenticationFailed: return "Offline"
         case .online:
             if let statusText, !statusText.isEmpty { return statusText }
-            return AvailabilityTitle.title(availability)
+            return PeerStatusText.availabilityTitle(availability)
         }
     }
 

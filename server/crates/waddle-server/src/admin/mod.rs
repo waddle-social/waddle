@@ -45,6 +45,7 @@ use jid::BareJid;
 use tracing::warn;
 use waddle_xmpp::pubsub::Affiliation;
 
+use crate::server::tenant_scope::TenantScope;
 use crate::server::AppState;
 
 /// Refuse an admin command that would read or change a room an enrolled
@@ -131,6 +132,45 @@ pub async fn is_community_owner(state: &AppState, jid: &BareJid) -> bool {
                 spaces_jid = %state.spaces_jid,
                 error = %error,
                 "dynamic community-owner lookup failed; denying admin access",
+            );
+            false
+        }
+    }
+}
+
+/// `true` iff `jid` is a community owner of the tenant `scope` names, the
+/// gate of the commands that administer that tenant's rooms. The default
+/// tenant's owners are [`is_community_owner`]'s. Another tenant's are its
+/// configured owners ([`TenantScope::owners`]) and the holders of an
+/// [`Affiliation::Owner`] row on a node of its own Spaces service; the
+/// default tenant's owners hold no authority over it.
+///
+/// Closed by default like [`is_community_owner`]: a storage error denies.
+pub(crate) async fn is_tenant_community_owner(
+    state: &AppState,
+    scope: &TenantScope,
+    jid: &BareJid,
+) -> bool {
+    if scope.tenant.is_deployment_default() {
+        return is_community_owner(state, jid).await;
+    }
+    if is_owner_in(&scope.owners, jid) {
+        return true;
+    }
+    match state
+        .pubsub_storage
+        .list_entity_affiliations(&scope.spaces_jid, jid)
+        .await
+    {
+        Ok(rows) => rows
+            .iter()
+            .any(|(_, affiliation)| matches!(affiliation, Affiliation::Owner)),
+        Err(error) => {
+            warn!(
+                jid = %jid,
+                spaces_jid = %scope.spaces_jid,
+                error = %error,
+                "dynamic tenant community-owner lookup failed; denying admin access",
             );
             false
         }

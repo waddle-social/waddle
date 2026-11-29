@@ -213,7 +213,7 @@ impl Harness {
             .guard()
             .await
             .expect("PG connection");
-        connection.execute("INSERT INTO channels (id, name, description, channel_type, position, is_default) VALUES (?, ?, ?, 'text', 0, 0)", crate::db_params![&channel, "Moving", "test-only"]).await.expect("actual channel catalog row");
+        connection.execute("INSERT INTO channels (tenant_id, id, name, description, channel_type, position, is_default) VALUES (?, ?, ?, ?, 'text', 0, 0)", crate::db_params!["localhost", &channel, "Moving", "test-only"]).await.expect("actual channel catalog row");
         drop(connection);
         // Placing a channel in a Space is the channel's decision: owning the
         // Space alone does not authorise the first publish that places it.

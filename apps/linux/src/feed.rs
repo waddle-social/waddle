@@ -264,6 +264,9 @@ mod tests {
             push: None,
             community: community.map(str::to_string),
             calls: None,
+            discovered_muc: None,
+            discovered_spaces: None,
+            components: Vec::new(),
         }
     }
 

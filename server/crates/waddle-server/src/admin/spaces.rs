@@ -314,7 +314,13 @@ type AdminErr = Box<CommandResult>;
 
 async fn caller_or_forbidden(ctx: &CommandContext, state: &AppState) -> Result<BareJid, AdminErr> {
     let bare = ctx.from.to_bare();
-    if !is_community_owner(state, &bare).await {
+    // Space administration covers the default tenant's Spaces, whose
+    // metadata is not yet kept per tenant. Another tenant's account is
+    // refused rather than handed the default tenant's Spaces.
+    let default_tenant_account = state
+        .tenant_scope_for_account(&bare)
+        .is_some_and(|scope| scope.tenant.is_deployment_default());
+    if !default_tenant_account || !is_community_owner(state, &bare).await {
         return Err(Box::new(CommandResult::Error(XmppError::forbidden(Some(
             "Admin commands require the community owner role".to_string(),
         )))));
@@ -901,8 +907,12 @@ async fn rollback_channel_bookmark_item(
     room_jid: &BareJid,
     channel_id: &str,
 ) -> Option<PubSubItem> {
-    let catalog_snapshot = match get_xmpp_channel(state.db_pool.global_actor().clone(), channel_id)
-        .await
+    let catalog_snapshot = match get_xmpp_channel(
+        state.db_pool.global_actor().clone(),
+        &state.default_tenant_key(),
+        channel_id,
+    )
+    .await
     {
         Ok(snapshot) => snapshot,
         Err(error) => {
@@ -1455,8 +1465,13 @@ async fn cascade_delete(
         .list_channels_in_space_node(&node_name)
         .await
         .map_err(|e| internal_err(format!("channel-space link storage: {e}")))?;
+    // Links are keyed by room and listed by node name, which every tenant's
+    // Spaces may use; only this Spaces service's tenant's rooms are its.
+    let space_tenant = state.tenant_key_for_spaces_service(service.spaces_jid);
     for jid in linked {
-        targets.insert(jid);
+        if space_tenant.is_some() && state.tenant_key_for_room(&jid) == space_tenant {
+            targets.insert(jid);
+        }
     }
 
     let items = service
@@ -1762,19 +1777,23 @@ async fn destroy_space_channel(
         None
     };
     let catalog_snapshot = match channel_id.as_deref() {
-        Some(channel_id) => get_xmpp_channel(state.db_pool.global_actor().clone(), channel_id)
-            .await
-            .map_err(|error| {
-                internal_err(format!("cascade channel catalog lookup failed: {error}"))
-            })?,
+        Some(channel_id) => get_xmpp_channel(
+            state.db_pool.global_actor().clone(),
+            &state.default_tenant_key(),
+            channel_id,
+        )
+        .await
+        .map_err(|error| internal_err(format!("cascade channel catalog lookup failed: {error}")))?,
         None => None,
     };
     if let Some(channel_id) = channel_id.as_deref() {
-        delete_xmpp_channel(state.db_pool.global_actor().clone(), channel_id)
-            .await
-            .map_err(|error| {
-                internal_err(format!("cascade channel catalog delete failed: {error}"))
-            })?;
+        delete_xmpp_channel(
+            state.db_pool.global_actor().clone(),
+            &state.default_tenant_key(),
+            channel_id,
+        )
+        .await
+        .map_err(|error| internal_err(format!("cascade channel catalog delete failed: {error}")))?;
     }
     let failure = match state
             .room_registry
@@ -1803,7 +1822,7 @@ async fn destroy_space_channel(
 
     if let Some(message) = failure {
         if let Some(snapshot) = catalog_snapshot.as_ref() {
-            restore_channel_catalog_record(state, snapshot).await;
+            restore_channel_catalog_record(state, &state.default_tenant_scope(), snapshot).await;
         }
         return Err(internal_err(message));
     }

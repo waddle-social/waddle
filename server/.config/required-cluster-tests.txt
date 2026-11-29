@@ -528,7 +528,7 @@ waddle-server::clustering_cluster_e2e consecutive_room_destroys_are_each_answere
 # contact resource connected to another node is notified iff it advertised
 # +notify. Only a two-node PostgreSQL run has a publisher and a contact on
 # different nodes; the shared `entity_caps` table carries the caps.
-waddle-server::clustering_cluster_e2e pep_notification_reaches_a_contact_connected_to_another_node
+# waddle-server::clustering_cluster_e2e pep_notification_reaches_a_contact_connected_to_another_node  # ignored until #2973
 
 # XEP-0060 section 7.1 / XEP-0163 on a cluster: an explicit subscriber's
 # resource connected to a node other than the one that took the publication

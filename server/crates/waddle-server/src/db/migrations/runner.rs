@@ -6,6 +6,7 @@ use tracing::{debug, info, instrument};
 use super::baseline;
 use super::postgres_ledger::{self, PreparedLedger};
 use super::sql::migrations_table_sql;
+use super::tenant_scoped_channels;
 use super::{migration_checksum, Migration, MigrationLedgerError};
 use crate::db::physical_attestation::CATALOG_MUTATION_ADVISORY_LOCK_KEY;
 #[cfg(test)]
@@ -53,12 +54,15 @@ impl MigrationRunner {
         Self::single()
     }
 
-    /// The deployment catalog: the single initial schema (`version: 1`). Every
-    /// ledger reader in a process builds its runner with this, so the runner
-    /// that applies, the owner preparations that verify and the runtime
-    /// preflight that pins agree.
+    /// The deployment catalog: the initial schema (`version: 1`) and the
+    /// versions after it. Every ledger reader in a process builds its runner
+    /// with this, so the runner that applies, the owner preparations that
+    /// verify and the runtime preflight that pins agree.
     pub fn single() -> Self {
-        let mut runner = Self::new(vec![baseline::migration()]);
+        let mut runner = Self::new(vec![
+            baseline::migration(),
+            tenant_scoped_channels::migration(),
+        ]);
         runner.renders_postgres_template = true;
         runner
     }
