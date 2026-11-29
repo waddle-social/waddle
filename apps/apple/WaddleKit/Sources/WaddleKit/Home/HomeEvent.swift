@@ -44,8 +44,10 @@ public enum HomeEvent: Equatable {
         let week = today.start(in: timeZone)..<today.advanced(by: 7).start(in: timeZone)
         // Move the recurrence search horizon at the local day boundary, so
         // a cached empty result is valid while that horizon stays in place.
-        let horizon = CalendarDay.gregorian(timeZone).date(byAdding: .year, value: 1, to: week.lowerBound)
-            ?? week.upperBound
+        // A year from tomorrow, so a yearly event that ended earlier today
+        // still finds its next date.
+        let horizon = CalendarDay.gregorian(timeZone)
+            .date(byAdding: .year, value: 1, to: today.advanced(by: 1).start(in: timeZone)) ?? week.upperBound
 
         // Web Home's calendar puts all-day occurrences first, even across days.
         let allDay = events.filter { event in
