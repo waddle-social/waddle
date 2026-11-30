@@ -1357,6 +1357,7 @@ CREATE TABLE pending_delivery_startup_migrations (
 
 CREATE TABLE permission_tuples (
     id text NOT NULL,
+    tenant_id text NOT NULL,
     object_type text NOT NULL,
     object_id text NOT NULL,
     relation text NOT NULL,
@@ -1365,7 +1366,7 @@ CREATE TABLE permission_tuples (
     subject_relation text,
     created_at text DEFAULT (CURRENT_TIMESTAMP)::text NOT NULL,
     CONSTRAINT permission_tuples_pkey PRIMARY KEY (id),
-    CONSTRAINT permission_tuples_object_type_object_id_relation_subject_ty_key UNIQUE (object_type, object_id, relation, subject_type, subject_id, subject_relation)
+    CONSTRAINT permission_tuples_tenant_id_object_type_object_id_relation_su_key UNIQUE (tenant_id, object_type, object_id, relation, subject_type, subject_id, subject_relation)
 );
 
 CREATE TABLE private_xml_storage (
@@ -2637,9 +2638,9 @@ CREATE INDEX idx_spaces_metadata_created_at ON spaces_metadata USING btree (serv
 CREATE INDEX idx_spaces_metadata_space_jid ON spaces_metadata USING btree (space_jid);
 
 
-CREATE INDEX idx_tuples_check ON permission_tuples USING btree (object_type, object_id, relation, subject_type, subject_id);
+CREATE INDEX idx_tuples_check ON permission_tuples USING btree (tenant_id, object_type, object_id, relation, subject_type, subject_id);
 
-CREATE INDEX idx_tuples_object ON permission_tuples USING btree (object_type, object_id);
+CREATE INDEX idx_tuples_object ON permission_tuples USING btree (tenant_id, object_type, object_id);
 
 CREATE INDEX idx_tuples_relation ON permission_tuples USING btree (object_type, relation);
 

@@ -5,10 +5,11 @@ use super::{
     internal_server_error_iq_error, iq_to_xml, item_not_found_iq_error, list_xmpp_channels,
     muc_occupant_disco, parse_disco_items_query, resolve_muc_room_archive_access,
     space_details_from_node, spaces_service_bare_jid, warn, Affiliation, BareJid, CheckPermission,
-    CommandBoundary, ConnectionPhase, DbQuery, DbQueryOne, DiscoItem, FullJid, GetSnapshot,
-    IqHandlerContext, Jid, Object, ObjectType, Permission, Relation, RoomArchiveAccess, RsmRequest,
-    RsmResponse, Subject, SubjectType, WebSocketState, NODE_COMMANDS,
+    CommandBoundary, ConnectionPhase, DbQuery, DiscoItem, FullJid, GetSnapshot, IqHandlerContext,
+    Jid, Object, ObjectType, Permission, Relation, RoomArchiveAccess, RsmRequest, RsmResponse,
+    Subject, SubjectType, WebSocketState, NODE_COMMANDS,
 };
+use crate::admin::channels::has_durable_group_dm_membership;
 use crate::permissions::host_grant::{
     HostGrantAction, HostGrantGate, ManagedRoomGrants, PrincipalEvidence, RoomBinding, RoomGate,
 };
@@ -63,10 +64,7 @@ async fn classify_room_command_target(
             if snapshot.affiliation(&requester_bare) >= Affiliation::Member {
                 RoomCommandTarget::GroupDm
             } else {
-                let Some(channel_id) = waddle_xmpp::parse_managed_room_jid(room_jid) else {
-                    return RoomCommandTarget::NotMember;
-                };
-                if requester_has_durable_group_dm_membership(state, &requester_bare, &channel_id)
+                if has_durable_group_dm_membership(&state.deps.app_state, room_jid, &requester_bare)
                     .await
                 {
                     RoomCommandTarget::GroupDm
@@ -92,7 +90,7 @@ async fn classify_room_command_target(
             )
             .await
             .is_some_and(|allowed| allowed)
-                || requester_has_durable_group_dm_membership(state, &requester_bare, &channel_id)
+                || has_durable_group_dm_membership(&state.deps.app_state, room_jid, &requester_bare)
                     .await
             {
                 return RoomCommandTarget::GroupDm;
@@ -222,34 +220,6 @@ async fn requester_has_group_dm_membership_tuple(
         .await
         .ok()
         .map(|response| response.allowed)
-}
-
-async fn requester_has_durable_group_dm_membership(
-    state: &WebSocketState,
-    requester_bare: &BareJid,
-    channel_id: &str,
-) -> bool {
-    state
-        .deps
-        .app_state
-        .db_pool
-        .global_actor()
-        .ask(DbQueryOne {
-            sql: r#"
-                SELECT 1 FROM permission_tuples
-                WHERE object_type = 'channel'
-                  AND object_id = ?
-                  AND relation = 'member'
-                  AND subject_type = 'user'
-                  AND subject_id = ?
-                  AND subject_relation IS NULL
-                LIMIT 1
-            "#
-            .to_string(),
-            params: vec![channel_id.into(), requester_bare.to_string().into()],
-        })
-        .await
-        .is_ok_and(|row| row.is_some())
 }
 
 pub(super) async fn handle_disco_items_iq(

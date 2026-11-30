@@ -3,10 +3,11 @@ use super::permissions::stanza_error_from_parts;
 use super::{
     build_command_result, build_xmpp_error_response, get_managed_channel_for_room, get_room_actor,
     iq_to_xml, parse_command_from_iq, AdHocCommandCondition, Affiliation, BareJid, CheckPermission,
-    Command, CommandContext, CommandError, CommandResult, CommandStatus, DbQueryOne, FullJid,
-    GetSnapshot, Jid, Object, ObjectType, Permission, StanzaErrorCondition, StanzaErrorType,
-    Subject, WebSocketState, XmppError,
+    Command, CommandContext, CommandError, CommandResult, CommandStatus, FullJid, GetSnapshot, Jid,
+    Object, ObjectType, Permission, StanzaErrorCondition, StanzaErrorType, Subject, WebSocketState,
+    XmppError,
 };
+use crate::admin::channels::has_durable_group_dm_membership;
 use crate::server::routes::interpret::{deliver_direct_to_full, FullJidDeliveryOutcome};
 use crate::server::routes::websocket::frame_backstop::{
     spawn_tracked_decoupled_streaming_inference, StreamingInferenceSession,
@@ -294,10 +295,7 @@ async fn room_command_available(
         if snapshot.room.affiliation(&requester_bare) >= Affiliation::Member {
             return true;
         }
-        let Some(channel_id) = waddle_xmpp::parse_managed_room_jid(room_jid) else {
-            return false;
-        };
-        return requester_has_durable_group_dm_membership(state, &requester_bare, &channel_id)
+        return has_durable_group_dm_membership(&state.deps.app_state, room_jid, &requester_bare)
             .await;
     }
 
@@ -325,33 +323,5 @@ async fn room_command_available(
     {
         return true;
     }
-    requester_has_durable_group_dm_membership(state, &requester_bare, &channel_id).await
-}
-
-async fn requester_has_durable_group_dm_membership(
-    state: &WebSocketState,
-    requester_bare: &BareJid,
-    channel_id: &str,
-) -> bool {
-    state
-        .deps
-        .app_state
-        .db_pool
-        .global_actor()
-        .ask(DbQueryOne {
-            sql: r#"
-                SELECT 1 FROM permission_tuples
-                WHERE object_type = 'channel'
-                  AND object_id = ?
-                  AND relation = 'member'
-                  AND subject_type = 'user'
-                  AND subject_id = ?
-                  AND subject_relation IS NULL
-                LIMIT 1
-            "#
-            .to_string(),
-            params: vec![channel_id.into(), requester_bare.to_string().into()],
-        })
-        .await
-        .is_ok_and(|row| row.is_some())
+    has_durable_group_dm_membership(&state.deps.app_state, room_jid, &requester_bare).await
 }
