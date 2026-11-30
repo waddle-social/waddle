@@ -1336,11 +1336,10 @@ async fn room_candidates(
     deadline: Instant,
 ) -> CandidatesBuild {
     // A MUC service that no active tenant runs lists no rooms.
-    let Some(catalog) = state
-        .deps
-        .app_state
-        .tenant_resolver
-        .tenant_key_for_muc_domain(muc_domain)
+    let resolver = &state.deps.app_state.tenant_resolver;
+    let Some(catalog) = resolver
+        .tenant_for_muc_domain(muc_domain)
+        .map(|tenant| resolver.tenant_key(&tenant))
     else {
         return Ok(Candidates {
             rooms: Arc::from(Vec::new()),

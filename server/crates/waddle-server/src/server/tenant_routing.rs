@@ -558,23 +558,17 @@ impl TenantHostResolver {
         self.table_generation.subscribe()
     }
 
-    /// Every active tenant once, the default tenant as [`Self::fallback`]
-    /// describes it. The hosts of one tenant share its domains and owners,
-    /// so any of them describes the tenant.
+    /// Every active tenant once, ordered by tenant id: the default tenant
+    /// as [`Self::fallback`] describes it unless a manifest names its hosts.
+    /// A single-tenant server hosts the default tenant only.
     pub fn active_tenants(&self) -> Vec<ResolvedTenant> {
-        let mut tenants = vec![self.fallback.clone()];
-        let Ok(table) = self.snapshot() else {
-            return tenants;
-        };
-        let mut seen = HashSet::from([self.fallback.tenant_id.clone()]);
-        let mut others: Vec<&ResolvedTenant> = table
-            .by_host
-            .values()
-            .filter(|tenant| seen.insert(tenant.tenant_id.clone()))
-            .collect();
-        others.sort_by(|a, b| a.tenant_id.as_str().cmp(b.tenant_id.as_str()));
-        tenants.extend(others.into_iter().cloned());
-        tenants
+        if !self.multi_tenant {
+            return vec![self.fallback.clone()];
+        }
+        match self.snapshot() {
+            Ok(table) => table.served_tenants(&self.fallback),
+            Err(_) => vec![self.fallback.clone()],
+        }
     }
 
     /// The active tenant `tenant_id`, as it is served now, or `None` when no
@@ -637,37 +631,15 @@ impl TenantHostResolver {
         self.find_active_tenant(|tenant| tenant.muc_domain.as_str() == muc_domain)
     }
 
+    /// The active tenant running the Spaces service `spaces_jid`. A
+    /// single-tenant deployment serves one tenant, the default.
+    pub fn tenant_for_spaces_service(&self, spaces_jid: &BareJid) -> Option<ResolvedTenant> {
+        self.find_active_tenant(|tenant| tenant.spaces_jid == *spaces_jid)
+    }
+
     /// The key of `tenant`, the state it owns is kept under.
     pub(crate) fn tenant_key(&self, tenant: &ResolvedTenant) -> TenantKey {
         TenantKey::new(tenant, tenant.tenant_id == self.fallback.tenant_id)
-    }
-
-    /// The tenant running the MUC service `muc_domain`, whose catalog holds
-    /// its managed rooms, or `None` when no active tenant runs it.
-    pub(crate) fn tenant_key_for_muc_domain(&self, muc_domain: &str) -> Option<TenantKey> {
-        self.find_active_tenant(|tenant| tenant.muc_domain.as_str() == muc_domain)
-            .map(|tenant| self.tenant_key(&tenant))
-    }
-
-    /// The tenant whose authorization store holds the relations of the
-    /// managed room `room_jid`'s channel. A relation about a channel names no
-    /// tenant of its own, so a multi-tenant deployment routes it to the
-    /// tenant running the room's MUC service. `None` on a single-tenant
-    /// deployment, whose one store is the default, and when no active tenant
-    /// runs the service.
-    pub(crate) fn permission_tenant_for_room(&self, room_jid: &BareJid) -> Option<TenantId> {
-        if !self.is_multi_tenant() {
-            return None;
-        }
-        self.tenant_key_for_muc_domain(room_jid.domain().as_str())
-            .map(|key| key.tenant_id().clone())
-    }
-
-    /// The tenant running the Spaces service `spaces_jid`, or `None` when no
-    /// active tenant runs it.
-    pub(crate) fn tenant_key_for_spaces_service(&self, spaces_jid: &BareJid) -> Option<TenantKey> {
-        self.find_active_tenant(|tenant| tenant.spaces_jid == *spaces_jid)
-            .map(|tenant| self.tenant_key(&tenant))
     }
 
     /// Whether a browser on `origin_header` may make credentialed requests
@@ -684,68 +656,6 @@ impl TenantHostResolver {
         };
         self.resolve_request(headers, uri)
             .is_ok_and(|tenant| tenant.allows_origin(&origin))
-    }
-
-    /// Return the primary public base URL (without trailing slash) for a
-    /// tenant's XMPP domain, if registered in the active routing table.
-    pub fn base_url_for_domain(&self, xmpp_domain: &str) -> Option<String> {
-        let table = self.snapshot().ok()?;
-        if let Some(tenant) = table.by_host.get(xmpp_domain) {
-            if tenant.xmpp_domain.as_str() == xmpp_domain {
-                return Some(tenant.base_url_str());
-            }
-        }
-        table
-            .by_host
-            .values()
-            .find(|tenant| tenant.xmpp_domain.as_str() == xmpp_domain)
-            .map(ResolvedTenant::base_url_str)
-    }
-
-    /// Returns `true` if `domain` is an active tenant XMPP domain in the
-    /// current routing table (updates automatically on `/etc/waddle/tenants`
-    /// hot-reload).
-    pub fn contains_tenant_domain(&self, domain: &str) -> bool {
-        let Ok(table) = self.snapshot() else {
-            return false;
-        };
-        table.tenants.iter().any(|tid| tid.as_str() == domain)
-    }
-
-    /// Infer the active [`TenantId`] from a bare JID or component address
-    /// (`alice@example.waddle.social`, `room@muc.example.waddle.social`,
-    /// `spaces.example.waddle.social`, or `example.waddle.social`).
-    ///
-    /// Returns `None` if `raw` does not identify a currently active tenant.
-    pub fn infer_tenant_id_from_jid(&self, raw: &str) -> Option<TenantId> {
-        let table = self.snapshot().ok()?;
-        let domain_candidate = if let Ok(bare) = BareJid::from_str(raw) {
-            bare.domain().as_str().to_owned()
-        } else {
-            raw.trim().to_ascii_lowercase()
-        };
-        if let Some(tid) = table
-            .tenants
-            .iter()
-            .find(|tid| tid.as_str() == domain_candidate)
-        {
-            return Some(tid.clone());
-        }
-        for prefix in [
-            "muc.",
-            "spaces.",
-            "upload.",
-            "community.",
-            "extensions.",
-            "push.",
-        ] {
-            if let Some(stripped) = domain_candidate.strip_prefix(prefix) {
-                if let Some(tid) = table.tenants.iter().find(|tid| tid.as_str() == stripped) {
-                    return Some(tid.clone());
-                }
-            }
-        }
-        None
     }
 
     /// Resolve a request's [`ResolvedTenant`] strictly from HTTP `Host` (or
@@ -1106,32 +1016,6 @@ impl TenantHostResolver {
 /// remote principals of that tenant, never as its accounts: see
 /// `server::routes::websocket::co_hosted_rooms`.
 impl TenantHostResolver {
-    /// Every active tenant once, the default tenant as [`Self::fallback_tenant`]
-    /// describes it unless a manifest names its hosts. A single-tenant
-    /// server hosts no other tenant.
-    fn co_hosted_tenants(&self) -> Vec<ResolvedTenant> {
-        let Ok(table) = self.snapshot() else {
-            return Vec::new();
-        };
-        table.served_tenants(&self.fallback)
-    }
-
-    /// The active tenant whose accounts live at `domain`, on a multi-tenant
-    /// server.
-    pub fn co_hosted_tenant_for_domain(&self, domain: &str) -> Option<ResolvedTenant> {
-        self.multi_tenant
-            .then(|| self.tenant_for_account_domain(domain))
-            .flatten()
-    }
-
-    /// The active tenant whose MUC service is `muc_domain`, on a
-    /// multi-tenant server.
-    pub fn co_hosted_tenant_for_muc(&self, muc_domain: &str) -> Option<ResolvedTenant> {
-        self.multi_tenant
-            .then(|| self.tenant_for_muc_domain(muc_domain))
-            .flatten()
-    }
-
     /// Whether the tenants `a` and `b` federate: they are distinct active
     /// tenants of this multi-tenant server and each lists the other in its
     /// manifest's `federation.peers`.
@@ -1167,7 +1051,7 @@ impl TenantHostResolver {
         if !self.multi_tenant {
             return Vec::new();
         }
-        self.co_hosted_tenants()
+        self.active_tenants()
             .into_iter()
             .filter(|peer| self.co_hosted_federation(tenant, &peer.tenant_id))
             .collect()

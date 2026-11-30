@@ -430,7 +430,7 @@ impl AppState {
     ) -> Vec<CanonicalDomain> {
         let Some(tenant) = self
             .tenant_resolver
-            .co_hosted_tenant_for_domain(account_domain.as_str())
+            .tenant_for_account_domain(account_domain.as_str())
         else {
             return Vec::new();
         };

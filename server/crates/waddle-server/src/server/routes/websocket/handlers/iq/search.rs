@@ -64,11 +64,10 @@ pub(super) async fn handle_channel_search_iq(
     }
     let default_limit = request.max.unwrap_or(50).clamp(1, 200);
     // The service holds the rooms of its own tenant's catalog only.
-    let Some(catalog) = state
-        .deps
-        .app_state
-        .tenant_resolver
-        .tenant_key_for_muc_domain(muc_domain)
+    let resolver = &state.deps.app_state.tenant_resolver;
+    let Some(catalog) = resolver
+        .tenant_for_muc_domain(muc_domain)
+        .map(|tenant| resolver.tenant_key(&tenant))
     else {
         let empty = RsmResponse::new().with_count(0);
         return vec![iq_to_xml(build_search_response_with_rsm(iq, &[], &empty))];
