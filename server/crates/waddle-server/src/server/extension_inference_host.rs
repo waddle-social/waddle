@@ -58,6 +58,10 @@ use crate::config::{BrokerKmsProviderConfig, BrokerRuntimeConfig};
 use crate::db::actor::{DbActor, DbQueryOne};
 use crate::db::{row_value, ValueExt};
 use crate::server::routes::websocket::WebSocketState;
+use crate::server::tenant_inference_policy::{
+    InProcessTenantSpendGate, RoutingTenantInferencePolicySource, SpendSettlement,
+    TenantInferencePolicy, TenantInferencePolicySource, TenantSpendGate,
+};
 
 #[derive(Default)]
 pub(crate) struct DeferredExtensionInferenceHost {
@@ -232,6 +236,8 @@ pub struct BrokerExtensionInferenceHost<L> {
     channel_binding: [u8; TLS_EXPORTER_CHANNEL_BINDING_LEN],
     credential_resolver: Arc<dyn BrokerCredentialResolver>,
     disclosure_emitter: Arc<dyn RoomDisclosureEmitter>,
+    tenants: Arc<dyn TenantInferencePolicySource>,
+    spend_gate: Arc<dyn TenantSpendGate>,
     default_budget: BudgetLimits,
     default_deployment: String,
     default_reserved_spend_microcents: u64,
@@ -242,11 +248,14 @@ where
     L: AdmissionLedgerStore + Send + Sync + 'static,
 {
     /// Construct a brokered inference host backed by `admission` and `egress`.
+    /// `tenants` is the only source of which tenant may use which provider
+    /// and model; a tenant it has no policy for is denied.
     pub fn new(
         config: BrokerExtensionInferenceHostConfig,
         admission: Arc<BrokerAdmissionService<L>>,
         egress: Arc<BrokerEgressClient>,
         credential_resolver: Arc<dyn BrokerCredentialResolver>,
+        tenants: Arc<dyn TenantInferencePolicySource>,
     ) -> Self {
         Self {
             trust_domain: config.trust_domain,
@@ -257,6 +266,8 @@ where
             channel_binding: config.channel_binding,
             credential_resolver,
             disclosure_emitter: Arc::new(NoopRoomDisclosureEmitter),
+            tenants,
+            spend_gate: Arc::new(InProcessTenantSpendGate::new()),
             default_budget: config.default_budget,
             default_deployment: config.default_deployment,
             default_reserved_spend_microcents: config.default_reserved_spend_microcents,
@@ -270,6 +281,67 @@ where
     ) -> Self {
         self.disclosure_emitter = disclosure_emitter;
         self
+    }
+
+    /// Replace the per-tenant spend gate.
+    pub fn with_spend_gate(mut self, spend_gate: Arc<dyn TenantSpendGate>) -> Self {
+        self.spend_gate = spend_gate;
+        self
+    }
+}
+
+impl<L> BrokerExtensionInferenceHost<L>
+where
+    L: AdmissionLedgerStore + Send + Sync + 'static,
+{
+    /// Admit the invoking tenant before any credential is resolved and
+    /// before any admission row or reservation exists: the tenant must be
+    /// active, an interactive requester must belong to it, and its policy
+    /// must approve the requested provider and model.
+    fn authorize_tenant(
+        &self,
+        tenant_id: &TenantId,
+        context: &InvocationContext,
+        request: &HostInferenceRequest,
+    ) -> Result<Arc<TenantInferencePolicy>, HostInferenceError> {
+        let Some(account_domain) = self.tenants.account_domain(tenant_id) else {
+            return Err(HostInferenceError::new(
+                HostInferenceErrorCode::Denied,
+                "invoking tenant is not active",
+            ));
+        };
+        if matches!(
+            context.kind,
+            InvocationKind::Command | InvocationKind::Launch
+        ) {
+            if let Some(requester) = context.requester.as_ref() {
+                if requester.domain().as_str() != account_domain.as_str() {
+                    return Err(HostInferenceError::new(
+                        HostInferenceErrorCode::Denied,
+                        "requester does not belong to the invoking tenant",
+                    ));
+                }
+            }
+        }
+        let Some(policy) = self.tenants.policy(tenant_id) else {
+            return Err(HostInferenceError::new(
+                HostInferenceErrorCode::Denied,
+                "invoking tenant has no inference policy",
+            ));
+        };
+        if !policy.approves_provider(&request.provider) {
+            return Err(HostInferenceError::new(
+                HostInferenceErrorCode::Denied,
+                "provider is not approved for the invoking tenant",
+            ));
+        }
+        if !policy.approves_model(&request.model) {
+            return Err(HostInferenceError::new(
+                HostInferenceErrorCode::Denied,
+                "model is not approved for the invoking tenant",
+            ));
+        }
+        Ok(policy)
     }
 }
 
@@ -298,6 +370,26 @@ where
                 "canonical tenant_id is required for brokered inference",
             )
         })?;
+
+        let policy = self.authorize_tenant(&tenant_id, context, &request)?;
+        let deployment = if request.deployment.trim().is_empty() {
+            self.default_deployment.clone()
+        } else {
+            request.deployment.clone()
+        };
+        if policy.zdr_required()
+            && self.egress.profile_zero_data_retention(
+                &request.provider,
+                &deployment,
+                &request.model,
+                ProviderOperationWire::ChatCompletions,
+            ) != Some(true)
+        {
+            return Err(HostInferenceError::new(
+                HostInferenceErrorCode::Denied,
+                "tenant requires zero data retention",
+            ));
+        }
 
         let room_scope = RoomScopeKey {
             scope_id: context
@@ -399,11 +491,17 @@ where
                 }
             };
 
-        let deployment = if request.deployment.trim().is_empty() {
-            self.default_deployment.clone()
-        } else {
-            request.deployment.clone()
-        };
+        let mut budget = budget;
+        let (mut settlement, headroom) = SpendSettlement::reserve(
+            Arc::clone(&self.spend_gate),
+            tenant_id.clone(),
+            policy.max_spend_microcents(),
+            self.default_reserved_spend_microcents
+                .min(budget.max_spend_microcents),
+        )?;
+        if signed_invocation.is_none() {
+            budget.max_spend_microcents = budget.max_spend_microcents.min(headroom);
+        }
         let reserved_spend = self
             .default_reserved_spend_microcents
             .min(budget.max_spend_microcents);
@@ -436,6 +534,7 @@ where
             .admit_invocation(admit_input)
             .await
             .map_err(|_| {
+                settlement.refund();
                 HostInferenceError::new(
                     HostInferenceErrorCode::Denied,
                     "broker admission denied inference invocation",
@@ -468,6 +567,7 @@ where
                             AttemptOutcome::FailedBeforeSend,
                         )
                         .await;
+                    settlement.refund();
                     return Err(err);
                 }
             }
@@ -492,6 +592,7 @@ where
                         AttemptOutcome::FailedBeforeSend,
                     )
                     .await;
+                settlement.refund();
                 return Err(HostInferenceError::new(
                     HostInferenceErrorCode::InvalidRequest,
                     "max_output_tokens must be greater than zero",
@@ -519,6 +620,7 @@ where
             deployment: &deployment,
             model: &request.model,
             operation: ProviderOperationWire::ChatCompletions,
+            require_zdr: policy.zdr_required(),
         };
 
         let mut egress_stream = match self
@@ -528,12 +630,13 @@ where
         {
             Ok(stream) => stream,
             Err(err) => {
+                let outcome = pre_stream_error_outcome(&err, reserved_spend);
+                if matches!(outcome, AttemptOutcome::FailedBeforeSend) {
+                    settlement.refund();
+                }
                 let _ = self
                     .admission
-                    .reconcile_attempt(
-                        admitted.receipt.attempt_id,
-                        pre_stream_error_outcome(&err, reserved_spend),
-                    )
+                    .reconcile_attempt(admitted.receipt.attempt_id, outcome)
                     .await;
                 return Err(map_egress_err(err));
             }
@@ -549,6 +652,8 @@ where
         let model_id = request.model;
 
         tokio::spawn(async move {
+            // Settles the tenant's reserved spend on every exit of the pump.
+            let _settlement = settlement;
             let mut seq = 0u64;
             let mut total_output_bytes = 0u64;
             let mut sse_buf = Vec::new();
@@ -722,15 +827,22 @@ where
 pub struct ServerBrokerCredentialResolver {
     db_actor: ActorRef<DbActor>,
     custody: Arc<BrokerCustodyService>,
+    tenants: Arc<dyn TenantInferencePolicySource>,
     member_invocations: RwLock<HashMap<(TenantId, AccountId, String), SignedInferenceInvocation>>,
 }
 
 impl ServerBrokerCredentialResolver {
-    /// Construct a resolver backed by `db_actor` and `custody`.
-    pub fn new(db_actor: ActorRef<DbActor>, custody: Arc<BrokerCustodyService>) -> Self {
+    /// Construct a resolver backed by `db_actor` and `custody`. `tenants`
+    /// names the account domain a tenant's requesters must be at.
+    pub fn new(
+        db_actor: ActorRef<DbActor>,
+        custody: Arc<BrokerCustodyService>,
+        tenants: Arc<dyn TenantInferencePolicySource>,
+    ) -> Self {
         Self {
             db_actor,
             custody,
+            tenants,
             member_invocations: RwLock::new(HashMap::new()),
         }
     }
@@ -815,14 +927,30 @@ impl ServerBrokerCredentialResolver {
 impl BrokerCredentialResolver for ServerBrokerCredentialResolver {
     async fn resolve_requester_account(
         &self,
-        _tenant_id: &TenantId,
+        tenant_id: &TenantId,
         requester: &BareJid,
     ) -> Result<(AccountId, AuthProvenance), HostInferenceError> {
+        let Some(account_domain) = self.tenants.account_domain(tenant_id) else {
+            return Err(HostInferenceError::new(
+                HostInferenceErrorCode::Denied,
+                "tenant is not active",
+            ));
+        };
+        if requester.domain().as_str() != account_domain.as_str() {
+            return Err(HostInferenceError::new(
+                HostInferenceErrorCode::Denied,
+                "requester does not belong to the tenant",
+            ));
+        }
         let row = self
             .db_actor
             .ask(DbQueryOne {
-                sql: "SELECT account_id FROM users WHERE jid = ? LIMIT 1".to_owned(),
-                params: vec![crate::db::Value::from(requester.to_string())],
+                sql: "SELECT account_id FROM users WHERE tenant_id = ? AND jid = ? LIMIT 1"
+                    .to_owned(),
+                params: vec![
+                    crate::db::Value::from(account_domain.as_str().to_owned()),
+                    crate::db::Value::from(requester.to_string()),
+                ],
             })
             .await
             .map_err(|_| {
@@ -988,6 +1116,7 @@ pub async fn build_broker_runtime_from_config(
     xmpp_domain: &str,
     broker_config: &BrokerRuntimeConfig,
     shared_permission_backend: Option<Arc<dyn PermissionBackend>>,
+    tenants: Arc<dyn TenantInferencePolicySource>,
     disclosure_emitter: Arc<dyn RoomDisclosureEmitter>,
     shutdown: tokio_util::sync::CancellationToken,
 ) -> anyhow::Result<Option<StartupBrokerHandles>> {
@@ -1036,6 +1165,7 @@ pub async fn build_broker_runtime_from_config(
     let resolver = Arc::new(ServerBrokerCredentialResolver::new(
         db_actor,
         Arc::clone(&custody),
+        Arc::clone(&tenants),
     ));
     let permission_backend: Arc<dyn PermissionBackend> = shared_permission_backend
         .unwrap_or_else(|| Arc::new(LocalPermissionBackend::new(AuthzCallerRole::Broker)));
@@ -1055,34 +1185,23 @@ pub async fn build_broker_runtime_from_config(
         default_reserved_spend_microcents: 0,
     };
 
+    let wiring = HostWiring {
+        egress,
+        resolver: Arc::clone(&resolver) as Arc<dyn BrokerCredentialResolver>,
+        permission_backend: Arc::clone(&permission_backend),
+        tenants,
+        disclosure_emitter,
+    };
     let inference_host = if let Some(admission_path) = broker_config.resolved_admission_db_path() {
         info!(
             admission_db = %admission_path.display(),
             "Opening persistent Turso broker admission ledger"
         );
         let ledger = Arc::new(TursoAdmissionLedgerStore::open(admission_path).await?);
-        build_host_with_ledger(
-            config,
-            ledger,
-            egress,
-            Arc::clone(&resolver) as Arc<dyn BrokerCredentialResolver>,
-            Arc::clone(&permission_backend),
-            disclosure_emitter,
-            shutdown,
-        )
-        .await?
+        build_host_with_ledger(config, ledger, wiring, shutdown).await?
     } else {
         let ledger = Arc::new(SqliteCompatAdmissionLedgerStore::in_memory().await?);
-        build_host_with_ledger(
-            config,
-            ledger,
-            egress,
-            Arc::clone(&resolver) as Arc<dyn BrokerCredentialResolver>,
-            Arc::clone(&permission_backend),
-            disclosure_emitter,
-            shutdown,
-        )
-        .await?
+        build_host_with_ledger(config, ledger, wiring, shutdown).await?
     };
 
     Ok(Some(StartupBrokerHandles {
@@ -1116,24 +1235,35 @@ pub(crate) async fn build_startup_extension_inference_host(
         ServerRoomDisclosureEmitter::new(Arc::clone(websocket_state)),
     );
     let shutdown = websocket_state.deps.shutdown.stop_token();
+    let tenants: Arc<dyn TenantInferencePolicySource> =
+        Arc::new(RoutingTenantInferencePolicySource::new(Arc::clone(
+            &websocket_state.deps.app_state.tenant_resolver,
+        )));
     build_broker_runtime_from_config(
         db_actor,
         xmpp_domain,
         broker_config,
         shared_permission_backend,
+        tenants,
         disclosure_emitter,
         shutdown,
     )
     .await
 }
 
-async fn build_host_with_ledger<L>(
-    config: BrokerExtensionInferenceHostConfig,
-    ledger: Arc<L>,
+/// The collaborators a startup [`BrokerExtensionInferenceHost`] is built from.
+struct HostWiring {
     egress: Arc<BrokerEgressClient>,
     resolver: Arc<dyn BrokerCredentialResolver>,
     permission_backend: Arc<dyn PermissionBackend>,
+    tenants: Arc<dyn TenantInferencePolicySource>,
     disclosure_emitter: Arc<dyn RoomDisclosureEmitter>,
+}
+
+async fn build_host_with_ledger<L>(
+    config: BrokerExtensionInferenceHostConfig,
+    ledger: Arc<L>,
+    wiring: HostWiring,
     shutdown: tokio_util::sync::CancellationToken,
 ) -> anyhow::Result<Arc<dyn ExtensionInferenceHost>>
 where
@@ -1167,14 +1297,20 @@ where
     let admission = Arc::new(BrokerAdmissionService::new(
         "broker-cell-inference",
         ledger,
-        permission_backend,
+        wiring.permission_backend,
         Arc::new(DeviceKeyRegistry::new()),
         replica_fence,
         TraceRecorder::new(),
     ));
     Ok(Arc::new(
-        BrokerExtensionInferenceHost::new(config, admission, egress, resolver)
-            .with_disclosure_emitter(disclosure_emitter),
+        BrokerExtensionInferenceHost::new(
+            config,
+            admission,
+            wiring.egress,
+            wiring.resolver,
+            wiring.tenants,
+        )
+        .with_disclosure_emitter(wiring.disclosure_emitter),
     ))
 }
 
@@ -1260,6 +1396,7 @@ fn pre_stream_error_outcome(err: &EgressError, reserved_spend: u64) -> AttemptOu
     match err {
         EgressError::Profile(_)
         | EgressError::BindingMismatch(_)
+        | EgressError::ZeroDataRetentionRequired
         | EgressError::RequestTooLarge { .. }
         | EgressError::Ssrf(_)
         | EgressError::Custody(_)
@@ -1299,7 +1436,10 @@ fn map_egress_err(err: EgressError) -> HostInferenceError {
         | EgressError::RequestTooLarge { .. } => {
             HostInferenceError::new(HostInferenceErrorCode::InvalidRequest, err.to_string())
         }
-        EgressError::Ssrf(_) | EgressError::Custody(_) | EgressError::SpendCapExceeded { .. } => {
+        EgressError::Ssrf(_)
+        | EgressError::Custody(_)
+        | EgressError::SpendCapExceeded { .. }
+        | EgressError::ZeroDataRetentionRequired => {
             HostInferenceError::new(HostInferenceErrorCode::Denied, err.to_string())
         }
         EgressError::ConcurrencyExhausted => {

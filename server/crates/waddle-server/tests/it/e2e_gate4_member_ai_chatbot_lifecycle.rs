@@ -262,6 +262,7 @@ async fn gate4_member_ai_chatbot_full_e2e_lifecycle() {
         trace: TraceRecorder::new(),
         server_addr: tls.addr,
         ca_pem: tls.ca_pem,
+        zero_data_retention: false,
     })
     .await;
 
@@ -276,6 +277,7 @@ async fn gate4_member_ai_chatbot_full_e2e_lifecycle() {
                 budget: default_budget(),
             }),
             120,
+            env.tenant_policies(),
         )
         .with_disclosure_emitter(Arc::new(Gate4DisclosureEmitter {
             timeline: Arc::clone(&timeline),

@@ -65,6 +65,7 @@ fn manifest(tenant_id: &str, providers: Vec<TenantAuthProviderSpec>) -> TenantMa
         gif_proxy_origin: None,
         federation: Default::default(),
         rooms: None,
+        ..Default::default()
     }
 }
 

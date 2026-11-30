@@ -148,6 +148,7 @@ async fn setup_test_host(
         trace: TraceRecorder::new(),
         server_addr,
         ca_pem,
+        zero_data_retention: false,
     })
     .await;
 
@@ -171,11 +172,13 @@ async fn setup_test_host(
             Arc::clone(&env.admission),
             Arc::clone(&env.egress),
             Arc::clone(&resolver) as Arc<dyn BrokerCredentialResolver>,
+            Arc::new(env.tenant_policies()),
         )
     } else {
         env.build_host(
             Arc::clone(&resolver) as Arc<dyn BrokerCredentialResolver>,
             250,
+            env.tenant_policies(),
         )
     };
 

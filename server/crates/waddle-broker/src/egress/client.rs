@@ -51,6 +51,8 @@ pub enum EgressError {
     ChunkTooLarge { size: usize, max: usize },
     #[error("reserved spend ({reserved}) exceeds profile spend cap ({cap})")]
     SpendCapExceeded { reserved: u64, cap: u64 },
+    #[error("profile is not attested zero-data-retention but the caller requires it")]
+    ZeroDataRetentionRequired,
     #[error("egress concurrency capacity exhausted")]
     ConcurrencyExhausted,
     #[error("inference stream canceled by replica fence")]
@@ -93,6 +95,10 @@ pub struct ExpectedEgressBinding<'a> {
     pub deployment: &'a str,
     pub model: &'a str,
     pub operation: ProviderOperationWire,
+    /// The invoking tenant requires Zero Data Retention: the broker refuses
+    /// any approved profile that is not operator-attested ZDR, whatever the
+    /// caller checked before.
+    pub require_zdr: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -236,6 +242,22 @@ impl BrokerEgressClient {
         }
     }
 
+    /// Whether the approved profile for this exact route is operator-attested
+    /// Zero Data Retention. `None` when no profile is approved for the route.
+    #[must_use]
+    pub fn profile_zero_data_retention(
+        &self,
+        provider: &str,
+        deployment: &str,
+        model: &str,
+        operation: ProviderOperationWire,
+    ) -> Option<bool> {
+        self.registry
+            .resolve(provider, deployment, model, operation.into())
+            .ok()
+            .map(|profile| profile.zero_data_retention)
+    }
+
     /// Test-only constructor that keeps production `resolve_and_validate_addrs`
     /// unmodified while routing the validated TCP dial to an explicit loopback
     /// TLS mock server with `pinned_ca_pem` required on the profile.
@@ -347,6 +369,10 @@ impl BrokerEgressClient {
             operation,
         )?;
         let profile = profile_ref.clone();
+
+        if expected.is_some_and(|exp| exp.require_zdr) && !profile.zero_data_retention {
+            return Err(EgressError::ZeroDataRetentionRequired);
+        }
 
         if let Some(policy) = policy_opt {
             verify_binding_policy(context, policy)?;

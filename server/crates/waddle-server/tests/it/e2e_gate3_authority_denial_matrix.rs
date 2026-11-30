@@ -328,6 +328,7 @@ async fn e2e_gate3_authority_boundary_denial_matrix_and_positive_control() {
             operation_path: "/v1/chat/completions".to_owned(),
             pinned_ca_pem: None,
             caps: EgressCaps::default(),
+            zero_data_retention: false,
         })
         .expect("register");
     let egress = BrokerEgressClient::with_resolver(

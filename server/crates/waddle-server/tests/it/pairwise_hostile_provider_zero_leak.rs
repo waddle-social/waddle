@@ -90,6 +90,7 @@ async fn hostile_provider_302_metadata_and_502_sentinel_never_leak_secrets() {
         trace: trace.clone(),
         server_addr: tls.addr,
         ca_pem: tls.ca_pem,
+        zero_data_retention: false,
     })
     .await;
 
@@ -99,6 +100,7 @@ async fn hostile_provider_302_metadata_and_502_sentinel_never_leak_secrets() {
             credential_id: env.credential_id,
         }),
         250,
+        env.tenant_policies(),
     );
 
     let ctx = InvocationContext {

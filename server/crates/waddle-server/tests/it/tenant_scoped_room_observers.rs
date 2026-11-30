@@ -46,6 +46,7 @@ fn manifests() -> Vec<TenantManifestSpec> {
             gif_proxy_origin: None,
             federation: TenantFederationSpec { peers: Vec::new() },
             rooms: None,
+            ..Default::default()
         })
         .collect()
 }

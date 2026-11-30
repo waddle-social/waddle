@@ -557,6 +557,7 @@ where
         operation_path: "/v1/chat/completions".to_owned(),
         pinned_ca_pem: Some(tls.ca_pem),
         caps: EgressCaps::default(),
+        zero_data_retention: false,
     })
     .expect("register");
     let egress = BrokerEgressClient::with_loopback_tls_test_override(
@@ -1038,6 +1039,7 @@ async fn f19_03_wit_streaming_first_chunk_and_midstream_cancel() {
                         deployment: &self.deployment,
                         model: &request.model,
                         operation: ProviderOperationWire::ChatCompletions,
+                        require_zdr: false,
                     },
                 )
                 .await
@@ -1266,6 +1268,7 @@ async fn f19_03_wit_streaming_first_chunk_and_midstream_cancel() {
         operation_path: "/v1/chat/completions".to_owned(),
         pinned_ca_pem: Some(tls.ca_pem),
         caps: EgressCaps::default(),
+        zero_data_retention: false,
     })
     .expect("register");
     let egress = Arc::new(BrokerEgressClient::with_loopback_tls_test_override(

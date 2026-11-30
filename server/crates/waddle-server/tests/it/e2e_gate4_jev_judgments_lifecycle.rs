@@ -178,6 +178,7 @@ async fn gate4_unattended_jev_judgments_zdr_and_tenant_lifecycle() {
         trace: TraceRecorder::new(),
         server_addr: tls.addr,
         ca_pem: tls.ca_pem,
+        zero_data_retention: false,
     })
     .await;
     let host = env.build_host(
@@ -185,6 +186,7 @@ async fn gate4_unattended_jev_judgments_zdr_and_tenant_lifecycle() {
             credential_id: env.credential_id,
         }),
         180,
+        env.tenant_policies(),
     );
 
     let mut opened = host

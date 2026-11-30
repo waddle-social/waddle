@@ -107,6 +107,7 @@ async fn gate4_zero_leak_sentinel_scan_across_traces_errors_bounces_and_otel() {
         trace: trace.clone(),
         server_addr: tls.addr,
         ca_pem: tls.ca_pem,
+        zero_data_retention: false,
     })
     .await;
     let host = env.build_host(
@@ -115,6 +116,7 @@ async fn gate4_zero_leak_sentinel_scan_across_traces_errors_bounces_and_otel() {
             credential_id: env.credential_id,
         }),
         100,
+        env.tenant_policies(),
     );
 
     let ctx = InvocationContext {

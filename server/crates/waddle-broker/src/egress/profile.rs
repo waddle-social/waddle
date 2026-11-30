@@ -91,6 +91,12 @@ pub struct ProviderProfile {
     /// roots are trusted.
     pub pinned_ca_pem: Option<Vec<u8>>,
     pub caps: EgressCaps,
+    /// Operator attestation that the provider route behind this profile does
+    /// not retain request or response data (Zero Data Retention). The broker
+    /// never infers this; it is `false` unless the operator who registers the
+    /// profile asserts it, and a caller that requires ZDR is refused any
+    /// profile for which it is `false`.
+    pub zero_data_retention: bool,
 }
 
 /// Optional additive dispatch-binding policy attached to a registered profile.

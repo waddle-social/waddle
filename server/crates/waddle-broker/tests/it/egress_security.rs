@@ -247,6 +247,7 @@ fn openai_profile(base_origin: &str, caps: EgressCaps) -> ProviderProfile {
         operation_path: "/v1/chat/completions".to_owned(),
         pinned_ca_pem: None,
         caps,
+        zero_data_retention: false,
     }
 }
 
@@ -1617,9 +1618,73 @@ async fn egress_profile_and_dispatch_binding_reject_body_overrides_and_policy_mi
                 deployment: "prod-us",
                 model: "gpt-4o-mini",
                 operation: ProviderOperationWire::ChatCompletions,
+                require_zdr: false,
             },
         )
         .await
         .expect_err("room mismatch rejected");
     assert!(matches!(err_expected, EgressError::BindingMismatch(_)));
+}
+
+#[tokio::test]
+async fn egress_refuses_a_non_zdr_profile_when_the_caller_requires_zero_data_retention() {
+    let dir = TempDir::new().expect("tempdir");
+    let (custody, tenant, cred_id) =
+        setup_custody_with_credential(&dir, "openai", b"sk-zdr-check").await;
+    let mut registry = EgressProfileRegistry::new();
+    registry
+        .register(openai_profile(
+            "https://api.openai.com",
+            EgressCaps::default(),
+        ))
+        .expect("register non-ZDR profile");
+    let client = BrokerEgressClient::new(registry, custody);
+    let (dispatch, _tx) = synthetic_dispatch(tenant, "openai", cred_id, 100, 1_000);
+
+    assert_eq!(
+        client.profile_zero_data_retention(
+            "openai",
+            "prod-us",
+            "gpt-4o-mini",
+            ProviderOperationWire::ChatCompletions
+        ),
+        Some(false)
+    );
+    assert_eq!(
+        client.profile_zero_data_retention(
+            "openai",
+            "prod-us",
+            "unregistered-model",
+            ProviderOperationWire::ChatCompletions
+        ),
+        None
+    );
+
+    let err = client
+        .execute_unary_checked(
+            &dispatch,
+            &EgressInferenceRequest {
+                provider: "openai".to_owned(),
+                deployment: "prod-us".to_owned(),
+                model: "gpt-4o-mini".to_owned(),
+                operation: ProviderOperationWire::ChatCompletions,
+                requested_path: None,
+                body_json: json!({"prompt": "hi"}),
+                stream: false,
+            },
+            ExpectedEgressBinding {
+                trust_domain: "trust.example",
+                extension_id: "ai-chatbot",
+                extension_digest_sha256: [0xAA; 32],
+                room_or_space: "general",
+                command_digest_sha256: [0xBB; 32],
+                deployment: "prod-us",
+                model: "gpt-4o-mini",
+                operation: ProviderOperationWire::ChatCompletions,
+                require_zdr: true,
+            },
+        )
+        .await
+        .expect_err("non-ZDR profile refused when ZDR is required");
+    assert_eq!(err, EgressError::ZeroDataRetentionRequired);
 }
