@@ -54,6 +54,7 @@ import social.waddle.android.jid.LocalDisplayNames
 import social.waddle.android.jid.resourcepartOf
 import social.waddle.android.theme.Waddle
 import social.waddle.android.theme.WaddleTokens
+import social.waddle.android.ui.RemoteMarker
 import social.waddle.android.ui.huddle.AvatarSize
 import social.waddle.android.ui.huddle.HuddleAvatar
 import social.waddle.client.ffi.WaddlePresence
@@ -273,6 +274,7 @@ private fun StoredMessageRow(
         header = {
             MessageHeader(
                 author = author,
+                authorJid = entry.authorJid,
                 onAuthorClick = openProfile,
                 badge = if (groupchat) {
                     messageAuthorBadgeOf(item.authorJid, context.declaredBotJids) {
@@ -386,6 +388,7 @@ private fun PendingMessageRow(
 private fun MessageHeader(
     author: String,
     onAuthorClick: (() -> Unit)?,
+    authorJid: String? = null,
     badge: AuthorBadge?,
     sentAt: Instant,
     marks: MetaMarks,
@@ -397,6 +400,7 @@ private fun MessageHeader(
         itemVerticalAlignment = Alignment.CenterVertically,
     ) {
         AuthorName(author = author, onClick = onAuthorClick)
+        RemoteMarker(authorJid)
         badge?.takeIf {
             it.kind == AuthorBadgeKind.BOT || it.kind == AuthorBadgeKind.HAT || it.kind == AuthorBadgeKind.VERIFIED
         }?.let { HatTag(it) }

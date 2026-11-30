@@ -39,6 +39,7 @@ import social.waddle.android.ui.ConversationListRow
 import social.waddle.android.ui.EmptyState
 import social.waddle.android.ui.GlyphTile
 import social.waddle.android.ui.KickerText
+import social.waddle.android.ui.RemoteMarker
 import social.waddle.android.ui.WaddleTopBar
 import social.waddle.android.ui.huddle.AvatarSize
 import social.waddle.android.ui.huddle.HuddleAvatar
@@ -199,6 +200,7 @@ private fun DmRow(
             mentionCount = item.mentionCount,
             isMuted = row.isMuted,
             conversationJid = row.peerJid,
+            titleSuffix = { RemoteMarker(row.peerJid) },
             trailingExtra = { LiveMark(item.live) },
             modifier = Modifier.testTag(DmListTestTags.PEER_ROW_PREFIX + row.peerJid),
         )
