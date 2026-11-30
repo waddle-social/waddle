@@ -3,6 +3,7 @@ import { computed, onBeforeUnmount, ref, watch } from "vue";
 import { Globe, Loader2, RefreshCw, Search, X } from "lucide-vue-next";
 import { iconbtn } from "styled-system/recipes";
 import AppDialog from "@/components/ui/AppDialog.vue";
+import RemoteServersSection from "@/components/modals/RemoteServersSection.vue";
 import { spin } from "@/components/chat/composer-classes";
 import { formClasses as f } from "@/components/modals/form-classes";
 import { remoteCommunityClasses as r } from "@/components/modals/remote-communities-classes";
@@ -208,6 +209,8 @@ function directoryEntryTitle(entry: RemoteDirectoryEntry): string {
         Join a room or follow a Space hosted on another server. That server decides who may join;
         following a Space gives no access to its rooms, and each room is joined on its own.
       </p>
+
+      <RemoteServersSection :remote="props.remote" />
 
       <form :class="f.field" @submit.prevent="submitLookup">
         <label for="remote-community-address" :class="f.label">

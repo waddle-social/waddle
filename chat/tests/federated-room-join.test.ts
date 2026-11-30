@@ -191,6 +191,9 @@ async function renderDialogWithFailedJoin(failure: RemoteFailure): Promise<strin
     }),
     rooms: ref([failedRoom(failure)]),
     spaces: ref([]),
+    browse: ref({ state: "idle" }),
+    addProgress: ref({ state: "idle" }),
+    servers: ref([]),
     isLoading: ref(false),
     load: async () => undefined,
   } as unknown as RemoteCommunities;
@@ -275,7 +278,7 @@ function roomsPageController(options: { federation: boolean; channels?: unknown[
     openUnread: () => undefined,
     openCreateChannelDialog: () => undefined,
     handleAddPeopleToDm: () => undefined,
-    remoteCommunities: { forgetRoom: async () => undefined },
+    remoteCommunities: { forgetRoom: async () => undefined, sidebarSpaces: ref([]) },
   };
 }
 
@@ -334,8 +337,10 @@ describe("the sidebar room list", () => {
       collapsedGroupIds: new Set<string>(),
       managedMucDomain: "muc.rawkode.chat",
     }, import.meta.url);
-    expect(html).toContain('title="Hosted on muc.waddle.social"');
+    // Remote rooms sit under their server's heading, not in the home groups.
+    expect(html).toContain('aria-label="waddle.social, server, expanded"');
     expect(html).toContain("Waddle Social on muc.waddle.social, not selected");
+    expect(html).toContain("Standalone channels, expanded, 1 channel");
     expect(html).toContain("General, not selected");
     expect(html).not.toContain("General on ");
   });
@@ -347,5 +352,43 @@ describe("mentions in a room on another server", () => {
     expect(directorySearchRoomId({ id: "general" })).toBe("general");
     expect(directorySearchRoomId({ id: "group", isGroupDm: true })).toBeNull();
     expect(directorySearchRoomId(null)).toBeNull();
+  });
+});
+
+describe("the sidebar groups remote rooms by server, then Space", () => {
+  const props = (collapsedGroupIds: Set<string>) => ({
+    waddle: null,
+    spaces: [],
+    channels: [
+      { id: ROOM, name: "Waddle Social", jid: ROOM, remoteHost: "muc.waddle.social" },
+      { id: "stray", name: "Stray", jid: "stray@muc.waddle.social", remoteHost: "muc.waddle.social" },
+    ],
+    remoteSpaces: [{ key: "k", name: "Engineering", node: "eng", roomJids: [ROOM] }],
+    activeChannelId: null,
+    canManageChannels: true,
+    canManageCommunity: false,
+    isLoading: false,
+    memberCount: 0,
+    memberState: "ready",
+    activeChannelJids: new Set<string>(),
+    collapsedGroupIds,
+    managedMucDomain: "muc.rawkode.chat",
+  });
+
+  test("one server heading with a group for the Space and one for its other rooms", async () => {
+    const html = await renderVueComponent("../src/components/chat/TopicsPanel.vue", props(new Set()), import.meta.url);
+    expect(occurrences(html, 'aria-label="waddle.social, server, expanded"')).toBe(1);
+    expect(html).toContain("Engineering, expanded, 1 channel");
+    expect(html).toContain("Channels, expanded, 1 channel");
+    // Remote groups offer no way to create a room.
+    expect(html).not.toContain("Create channel in Engineering");
+    expect(html).not.toContain("Create standalone channel");
+  });
+
+  test("a collapsed server hides its groups and rooms", async () => {
+    const html = await renderVueComponent("../src/components/chat/TopicsPanel.vue", props(new Set(["remote-server:waddle.social"])), import.meta.url);
+    expect(html).toContain('aria-label="waddle.social, server, collapsed"');
+    expect(html).not.toContain("Waddle Social on muc.waddle.social");
+    expect(html).not.toContain("Engineering, expanded");
   });
 });

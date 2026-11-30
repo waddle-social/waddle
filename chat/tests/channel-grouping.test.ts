@@ -94,3 +94,44 @@ describe("channel container routing helpers", () => {
     expect(firstStandaloneChannelId([{ id: "space-only", name: "Space Only", spaceId: "space-a" }])).toBeNull();
   });
 });
+
+describe("groupChannelsBySpace with rooms on other servers", () => {
+  const home: ChannelSummary[] = [{ id: "chat", name: "Chat", spaceId: "general" }];
+  const remote = (id: string, name: string, host: string): ChannelSummary => ({
+    id,
+    name,
+    jid: `${id}@${host}`,
+    remoteHost: host,
+  });
+
+  test("groups remote rooms by server, then by the Space that lists them", () => {
+    const groups = groupChannelsBySpace(
+      [{ id: "general", name: "General" }],
+      [
+        ...home,
+        remote("alpha", "Alpha", "muc.waddle.social"),
+        remote("beta", "Beta", "muc.waddle.social"),
+        remote("stray", "Stray", "muc.waddle.social"),
+        remote("lobby", "Lobby", "chat.example.org"),
+      ],
+      [{ key: "s", name: "Engineering", node: "eng", roomJids: ["alpha@muc.waddle.social", "Beta@MUC.waddle.social"] }],
+    );
+    expect(groups.map((group) => [group.name, group.server?.name ?? null, group.channels.map((channel) => channel.id)])).toEqual([
+      ["General", null, ["chat"]],
+      ["Channels", "chat.example.org", ["lobby"]],
+      ["Engineering", "waddle.social", ["alpha", "beta"]],
+      ["Channels", "waddle.social", ["stray"]],
+    ]);
+    expect(groups[2]!.server!.id).toBe(groups[3]!.server!.id);
+  });
+
+  test("remote rooms are no longer standalone channels", () => {
+    const groups = groupChannelsBySpace([], [remote("lobby", "Lobby", "chat.example.org")]);
+    expect(groups.some((group) => group.id === STANDALONE_CHANNEL_GROUP_ID)).toBe(false);
+  });
+
+  test("a Space with no joined room shows no group", () => {
+    const groups = groupChannelsBySpace([], [], [{ key: "s", name: "Engineering", node: "eng", roomJids: ["a@muc.waddle.social"] }]);
+    expect(groups).toEqual([]);
+  });
+});
