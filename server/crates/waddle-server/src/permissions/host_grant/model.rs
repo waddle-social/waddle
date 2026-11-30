@@ -286,7 +286,9 @@ impl ManagedRoom {
             .into_bare_jid();
         let channel_id =
             waddle_xmpp::parse_managed_room_jid(&room).ok_or(HostGrantError::UnmanagedRoom)?;
-        if channel_id.len() > MAX_AUTHZ_ID_BYTES {
+        // The room JID is the projection's authorization object id, and the
+        // channel id (its localpart) is stored beside it.
+        if room.as_str().len() > MAX_AUTHZ_ID_BYTES {
             return Err(HostGrantError::UnmanagedRoom);
         }
         Ok(Self { room, channel_id })

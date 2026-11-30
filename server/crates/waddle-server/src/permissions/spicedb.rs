@@ -3,6 +3,7 @@ use std::collections::HashSet;
 use std::str::FromStr;
 
 use futures::StreamExt;
+use jid::BareJid;
 use prescience::{
     Client, Consistency, ObjectReference, PermissionResult, Precondition, Relationship,
     RelationshipFilter, RelationshipUpdate, SubjectFilter, SubjectReference,
@@ -668,7 +669,7 @@ impl SpiceDbPermissionBackend {
     }
 
     /// Read the projection of one scope lifecycle: its marker, and the
-    /// affiliation family of each of `channels`.
+    /// affiliation family of each of `rooms`, keyed by canonical room JID.
     ///
     /// The marker is read fully consistently. When the lifecycle holds a
     /// marker, the family is read at exactly the marker's revision, so the
@@ -676,7 +677,7 @@ impl SpiceDbPermissionBackend {
     pub async fn observe_host_grant_projection(
         &self,
         lifecycle: ScopeLifecycleId,
-        channels: &[String],
+        rooms: &[BareJid],
     ) -> Result<ProjectionObservation, PermissionError> {
         let mut stream = self
             .client
@@ -712,8 +713,8 @@ impl SpiceDbPermissionBackend {
         let row_limit = u32::try_from(HOST_GRANT_SCOPE_MAX_GRANT_ROWS + 1).unwrap_or(u32::MAX);
         let mut relationships = std::collections::BTreeSet::new();
         let mut malformed_family = false;
-        for channel_id in channels {
-            let object = Object::new(ObjectType::Channel, channel_id.as_str());
+        for room in rooms {
+            let object = Object::new(ObjectType::Channel, room.as_str());
             for affiliation in RoomAffiliation::PROJECTED {
                 let Some(relation) = affiliation.relation() else {
                     continue;
@@ -740,7 +741,7 @@ impl SpiceDbPermissionBackend {
                         continue;
                     }
                     relationships.insert(ProjectedRelationship {
-                        channel_id: channel_id.clone(),
+                        room: room.clone(),
                         relation: relation.to_owned(),
                         subject: subject.id,
                     });
@@ -977,8 +978,8 @@ impl SpiceDbPermissionBackend {
                     RelationshipFilter::new(HOST_GRANT_PROJECTION_DEFINITION)
                         .resource_id(intent.marker.resource_id()),
                 ));
-                for channel_id in &intent.channels {
-                    let object = Object::new(ObjectType::Channel, channel_id.as_str());
+                for room in &intent.rooms {
+                    let object = Object::new(ObjectType::Channel, room.as_str());
                     for affiliation in RoomAffiliation::PROJECTED {
                         if let Some(relation) = affiliation.relation() {
                             preconditions.push(Precondition::must_not_exist(
@@ -995,14 +996,14 @@ impl SpiceDbPermissionBackend {
         // Each managed room's binding is witnessed with the projection, so a
         // room of a lifecycle the canonical store loses stays known.
         let lifecycle = intent.marker.lifecycle.to_storage();
-        for channel_id in &intent.channels {
+        for room in &intent.rooms {
             updates.push(RelationshipUpdate::touch(grant_witness(
-                &room_witness_resource(channel_id),
+                &room_witness_resource(room),
                 &lifecycle,
             )?));
         }
         for grant in &intent.grants {
-            let object = Object::new(ObjectType::Channel, grant.channel_id.as_str());
+            let object = Object::new(ObjectType::Channel, grant.room.as_str());
             let subject = Subject::user(grant.subject.as_str());
             for affiliation in RoomAffiliation::PROJECTED {
                 let Some(relation) = affiliation.relation() else {

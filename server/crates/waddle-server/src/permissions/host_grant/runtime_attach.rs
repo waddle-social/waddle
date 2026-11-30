@@ -581,10 +581,10 @@ impl HostGrantAttachmentGate {
     /// is served, and no room is asked about for
     /// [`ROOM_WITNESS_BACKOFF_MS`].
     pub async fn refuses_unmanaged(&self, room: &BareJid) -> bool {
-        let Some(channel_id) = waddle_xmpp::parse_managed_room_jid(room) else {
+        if waddle_xmpp::parse_managed_room_jid(room).is_none() {
             return false;
-        };
-        let digest = room_witness_digest(&channel_id);
+        }
+        let digest = room_witness_digest(room);
         if let Some(rooms) = self.memory.refused_rooms() {
             return rooms.contains(&digest);
         }
@@ -602,7 +602,7 @@ impl HostGrantAttachmentGate {
         }
         let read = tokio::time::timeout(
             ROOM_WITNESS_READ_TIMEOUT,
-            read_witness(&verifier.permissions, &room_witness_resource(&channel_id)),
+            read_witness(&verifier.permissions, &room_witness_resource(room)),
         )
         .await;
         let refused = match read {

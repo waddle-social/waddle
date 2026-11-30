@@ -26,6 +26,7 @@
 use std::collections::BTreeSet;
 use std::time::Duration;
 
+use jid::BareJid;
 use thiserror::Error;
 
 use super::marker::ProjectionMarker;
@@ -43,15 +44,16 @@ pub const HOST_GRANT_PROJECTION_OBSERVATION_TIMEOUT: Duration = Duration::from_s
 /// One canonical grant row as it is projected.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ProjectedGrant {
-    pub channel_id: String,
+    /// The canonical room JID, which is also the authorization object id.
+    pub room: BareJid,
     pub subject: GrantSubject,
     pub affiliation: RoomAffiliation,
 }
 
-/// A relationship of the affiliation family: `channel:<channel_id>#<relation>@user:<subject>`.
+/// A relationship of the affiliation family: `channel:<room JID>#<relation>@user:<subject>`.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct ProjectedRelationship {
-    pub channel_id: String,
+    pub room: BareJid,
     pub relation: String,
     pub subject: String,
 }
@@ -60,8 +62,9 @@ pub struct ProjectedRelationship {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ProjectionIntent {
     pub marker: ProjectionMarker,
-    /// The authorization object of every managed room.
-    pub channels: Vec<String>,
+    /// The canonical JID of every managed room, which is the authorization
+    /// object id of its affiliation family.
+    pub rooms: Vec<BareJid>,
     /// Every canonical grant row, including revoked subjects.
     pub grants: Vec<ProjectedGrant>,
 }
@@ -77,7 +80,7 @@ impl ProjectionIntent {
                     .affiliation
                     .relation()
                     .map(|relation| ProjectedRelationship {
-                        channel_id: grant.channel_id.clone(),
+                        room: grant.room.clone(),
                         relation: relation.to_owned(),
                         subject: grant.subject.as_str().to_owned(),
                     })
@@ -99,16 +102,16 @@ pub(crate) fn projection_digest(
             grant
                 .affiliation
                 .relation()
-                .map(|relation| (grant.channel_id.as_str(), grant.subject.as_str(), relation))
+                .map(|relation| (grant.room.as_str(), grant.subject.as_str(), relation))
         })
         .collect();
     relationships.sort_unstable();
-    let mut fingerprint = Fingerprint::new("waddle:host-grant:projection:v1");
+    let mut fingerprint = Fingerprint::new("waddle:host-grant:projection:v2");
     fingerprint.number(i64::from(policy_version));
     fingerprint.text(&lifecycle.to_storage());
     fingerprint.number(relationships.len() as i64);
-    for (channel_id, subject, relation) in relationships {
-        fingerprint.text(channel_id);
+    for (room, subject, relation) in relationships {
+        fingerprint.text(room);
         fingerprint.text(subject);
         fingerprint.text(relation);
     }
@@ -211,13 +214,13 @@ impl ProjectionIntent {
     /// update; SpiceDB rejects a request that updates a relationship twice,
     /// and a rejected request would be read as an unknown outcome.
     pub fn check_distinct(&self) -> Result<(), ProjectionRefusal> {
-        let channels: BTreeSet<&str> = self.channels.iter().map(String::as_str).collect();
-        let grants: BTreeSet<(&str, &str)> = self
+        let rooms: BTreeSet<&BareJid> = self.rooms.iter().collect();
+        let grants: BTreeSet<(&BareJid, &str)> = self
             .grants
             .iter()
-            .map(|grant| (grant.channel_id.as_str(), grant.subject.as_str()))
+            .map(|grant| (&grant.room, grant.subject.as_str()))
             .collect();
-        if channels.len() == self.channels.len() && grants.len() == self.grants.len() {
+        if rooms.len() == self.rooms.len() && grants.len() == self.grants.len() {
             Ok(())
         } else {
             Err(ProjectionRefusal::Repeated)
