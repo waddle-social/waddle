@@ -1,9 +1,9 @@
 use super::{
     auth_error_response, auth_error_to_response, header, instrument, oauth2, oidc,
     reconcile_user_membership_for_tenant, record_auth_failure, record_auth_success, warn, Arc,
-    AuthError, AuthFailure, AuthProviderKind, AuthStage, AuthState, BootstrapMembershipConfig,
-    BrowserSessionTransport, CallbackQuery, DeviceAuthStatus, Extension, IntoResponse, PendingFlow,
-    Query, Redirect, ResolvedTenant, Session, State, StatusCode, Utc, Uuid, XmppAuthCode,
+    AuthError, AuthFailure, AuthProviderKind, AuthStage, AuthState, BrowserSessionTransport,
+    CallbackQuery, DeviceAuthStatus, Extension, IntoResponse, PendingFlow, Query, Redirect,
+    ResolvedTenant, Session, State, StatusCode, Utc, Uuid, XmppAuthCode,
 };
 use crate::auth::redirect::{
     PkceS256Challenge, RedirectError, TrustedWebOrigins, XmppClientRedirectUri,
@@ -324,12 +324,13 @@ pub(super) async fn callback_handler(
         }
     }
 
-    let membership_config = if tenant.owners.is_empty() {
-        state.bootstrap_membership.clone()
-    } else {
-        BootstrapMembershipConfig::with_owners(tenant.owners.clone())
-    }
-    .serving(tenant.xmpp_domain.as_str());
+    let membership_config = state
+        .bootstrap_membership
+        .for_tenant(
+            tenant.tenant_id == state.tenant_resolver.fallback_tenant().tenant_id,
+            &tenant.owners,
+        )
+        .serving(tenant.xmpp_domain.as_str());
     if let Err(err) = reconcile_user_membership_for_tenant(
         &state.permission_actor,
         &tenant.tenant_id,

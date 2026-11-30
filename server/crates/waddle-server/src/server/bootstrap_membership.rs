@@ -73,6 +73,19 @@ impl BootstrapMembershipConfig {
         }
     }
 
+    /// The configuration a sign-in provisions `tenant`'s accounts under. The
+    /// deployment's default tenant is owned by the deployment's configured
+    /// owners (`self`). Any other tenant is owned by the owners its own
+    /// manifest names and nobody else: a manifest without `owners` has no
+    /// owner, and the default tenant's owners hold no authority over it.
+    pub fn for_tenant(&self, is_default_tenant: bool, tenant_owners: &[String]) -> Self {
+        if is_default_tenant {
+            self.clone()
+        } else {
+            Self::with_owners(tenant_owners.to_vec())
+        }
+    }
+
     #[cfg(test)]
     pub fn new(owner_localparts: Vec<String>) -> Self {
         Self::with_owners(owner_localparts)
@@ -512,6 +525,25 @@ mod tests {
         ] {
             assert!(parse_owner_localparts(refused).is_err(), "{refused}");
         }
+    }
+
+    #[test]
+    fn only_the_default_tenant_takes_the_deployments_owners() {
+        let deployment = BootstrapMembershipConfig::new(vec!["rawkode".to_string()]);
+
+        let default = deployment.for_tenant(true, &[]);
+        assert!(default.is_owner("rawkode"));
+
+        // A tenant whose manifest names no owners has none: the same
+        // localpart at its own domain is not the deployment's owner.
+        let ownerless = deployment.for_tenant(false, &[]);
+        assert!(!ownerless.is_owner("rawkode"));
+        assert!(ownerless.owner_localparts().is_empty());
+
+        // A tenant's own owners are its manifest's alone.
+        let other = deployment.for_tenant(false, &["alice".to_string()]);
+        assert!(other.is_owner("alice"));
+        assert!(!other.is_owner("rawkode"));
     }
 
     #[tokio::test]
