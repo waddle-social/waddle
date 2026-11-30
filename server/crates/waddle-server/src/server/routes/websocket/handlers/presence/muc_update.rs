@@ -162,14 +162,14 @@ async fn host_grant_call_refusal(
     room_jid: &BareJid,
     sender_jid: &FullJid,
 ) -> Option<xmpp_parsers::stanza_error::StanzaError> {
-    use crate::permissions::host_grant::{HostGrantAction, RoomBinding, RoomGate};
+    use crate::permissions::host_grant::{HostGrantAction, RoomGate};
     use xmpp_parsers::stanza_error::{DefinedCondition, ErrorType, StanzaError};
     match state
         .deps
         .app_state
         .host_grants
         .allows_as(
-            RoomBinding::Room(room_jid),
+            room_jid,
             &sender_jid.to_bare(),
             &crate::permissions::host_grant::PrincipalEvidence::NoStream,
             HostGrantAction::SendMessage,

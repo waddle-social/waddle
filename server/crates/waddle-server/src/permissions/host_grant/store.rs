@@ -2428,10 +2428,7 @@ impl HostGrantStore {
                     operation: scope.operation,
                     digest,
                 },
-                channels: rooms
-                    .iter()
-                    .map(|room| room.channel_id().to_owned())
-                    .collect(),
+                rooms: rooms.iter().map(|room| room.room().clone()).collect(),
                 grants: projected,
             },
             projected_generation: scope.projected_generation,
@@ -2624,12 +2621,9 @@ impl HostGrantStore {
         }
         let mut projected = Vec::with_capacity(command.bootstrap.len());
         for (ordinal, (grant, basis)) in command.bootstrap.iter().zip(bases).enumerate() {
-            let channel_id = command
-                .rooms
-                .iter()
-                .find(|room| room.room() == &grant.room)
-                .map(ManagedRoom::channel_id)
-                .ok_or(HostGrantError::UnknownRoom)?;
+            if !command.rooms.iter().any(|room| room.room() == &grant.room) {
+                return Err(HostGrantError::UnknownRoom);
+            }
             // A bootstrap grant is an increase like any other: it is
             // recorded and becomes effective with the first activation.
             let effective = grant.affiliation.min(RoomAffiliation::None);
@@ -2664,7 +2658,7 @@ impl HostGrantStore {
             )
             .await?;
             projected.push(ProjectedGrant {
-                channel_id: channel_id.to_owned(),
+                room: grant.room.clone(),
                 subject: grant.subject.clone(),
                 affiliation: grant.affiliation,
             });
@@ -2781,12 +2775,13 @@ impl HostGrantStore {
                 return Err(HostGrantError::GrantLimit);
             }
             let mut projected = projected_grants(&rooms, &grants)?;
-            match projected.iter_mut().find(|grant| {
-                grant.channel_id == room.channel_id() && grant.subject == command.subject
-            }) {
+            match projected
+                .iter_mut()
+                .find(|grant| &grant.room == room.room() && grant.subject == command.subject)
+            {
                 Some(grant) => grant.affiliation = command.affiliation,
                 None => projected.push(ProjectedGrant {
-                    channel_id: room.channel_id().to_owned(),
+                    room: room.room().clone(),
                     subject: command.subject.clone(),
                     affiliation: command.affiliation,
                 }),
@@ -3783,7 +3778,7 @@ impl HostGrantStore {
             for change in &command.changes {
                 let room = rooms
                     .iter()
-                    .find(|room| room.channel_id() == change.channel_id)
+                    .find(|room| room.room() == &change.room)
                     .ok_or(HostGrantError::UnknownRoom)?;
                 let held = grants
                     .iter()
@@ -4635,8 +4630,8 @@ pub(super) fn affiliation_column(
     RoomAffiliation::from_storage(&row.get::<String>(index)?).ok_or(corrupt(field))
 }
 
-/// The grant rows as the projection states them, with each room's
-/// authorization object.
+/// The grant rows as the projection states them: each under its room's
+/// canonical JID, which is its authorization object.
 fn projected_grants(
     rooms: &[ManagedRoom],
     grants: &[GrantRow],
@@ -4649,7 +4644,7 @@ fn projected_grants(
                 .find(|room| room.room() == &grant.room)
                 .ok_or(corrupt("grant room"))?;
             Ok(ProjectedGrant {
-                channel_id: room.channel_id().to_owned(),
+                room: room.room().clone(),
                 subject: grant.subject.clone(),
                 affiliation: grant.affiliation,
             })

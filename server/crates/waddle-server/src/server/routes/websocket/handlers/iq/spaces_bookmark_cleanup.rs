@@ -23,7 +23,14 @@ pub(super) async fn cleanup_stale_space_bookmarks(
     let mut retracted_from = Vec::new();
     let mut removed_stale: Vec<RemovedStaleSpaceBookmark> = Vec::new();
     for stale in stale_nodes.iter().filter(|name| name.as_str() != keep_node) {
-        if state.deps.app_state.host_grants.space_enrolled(stale).await != Ok(false) {
+        if state
+            .deps
+            .app_state
+            .host_grants
+            .space_enrolled_at(spaces_jid, stale)
+            .await
+            != Ok(false)
+        {
             restore_stale_space_bookmarks(state, catalog, spaces_jid, channel_id, &removed_stale)
                 .await;
             return Err("could not authorize cleanup of a prior Space bookmark".to_owned());
@@ -137,7 +144,7 @@ pub(super) async fn cleanup_stale_space_bookmarks(
             .deps
             .app_state
             .host_grants
-            .space_enrolled(parent)
+            .space_enrolled_at(spaces_jid, parent)
             .await
             != Ok(false)
         {
@@ -186,7 +193,7 @@ async fn restore_stale_space_bookmarks(
             .deps
             .app_state
             .host_grants
-            .space_enrolled(&removed.node)
+            .space_enrolled_at(spaces_jid, &removed.node)
             .await
             != Ok(false)
         {

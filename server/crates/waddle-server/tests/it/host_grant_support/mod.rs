@@ -81,9 +81,18 @@ pub fn issuance_policy(trusted_homes: &[&str]) -> IssuancePolicy {
 #[derive(Clone)]
 pub struct EnrolledScope {
     pub lifecycle: ScopeLifecycleId,
+    /// The Spaces service the scope's Space is addressed at.
+    pub service: BareJid,
     pub room: BareJid,
     pub channel_id: String,
     pub space_node: String,
+}
+
+impl EnrolledScope {
+    /// The scope's Space, by service and node.
+    pub fn space_key(&self) -> ScopeKey {
+        ScopeKey::new(self.service.clone(), self.space_node.as_str()).expect("scope key")
+    }
 }
 
 pub struct GrantFixture {
@@ -144,6 +153,19 @@ impl GrantFixture {
     /// Enroll another scope, with its own room, in the same database.
     pub async fn enroll_another(&self) -> EnrolledScope {
         enroll(&self.store, &self.policy).await
+    }
+
+    /// Enroll a scope whose Space is `node` at the Spaces service `spaces`
+    /// and whose room is `channel` at the MUC service `muc`: the names two
+    /// tenants may both use.
+    pub async fn enroll_at(
+        &self,
+        spaces: &str,
+        muc: &str,
+        node: &str,
+        channel: &str,
+    ) -> EnrolledScope {
+        enroll_at(&self.store, &self.policy, spaces, muc, node, channel).await
     }
 
     pub async fn state(&self, scope: &EnrolledScope) -> ScopeState {
@@ -249,13 +271,33 @@ impl GrantFixture {
 /// and the peer as members.
 async fn enroll(store: &HostGrantStore, policy: &IssuancePolicy) -> EnrolledScope {
     let tag = Uuid::new_v4().simple().to_string();
-    let room = bare(&format!("room-{tag}@muc.example.com"));
+    enroll_at(
+        store,
+        policy,
+        "spaces.example.com",
+        "muc.example.com",
+        &format!("space-{tag}"),
+        &format!("room-{tag}"),
+    )
+    .await
+}
+
+async fn enroll_at(
+    store: &HostGrantStore,
+    policy: &IssuancePolicy,
+    spaces: &str,
+    muc: &str,
+    node: &str,
+    channel: &str,
+) -> EnrolledScope {
+    let room = bare(&format!("{channel}@{muc}"));
     let managed = ManagedRoom::new(room.clone()).expect("managed room");
     let scope = EnrolledScope {
         lifecycle: ScopeLifecycleId::generate(),
+        service: bare(spaces),
         channel_id: managed.channel_id().to_owned(),
         room: room.clone(),
-        space_node: format!("space-{tag}"),
+        space_node: node.to_owned(),
     };
     let grant = |account: &str, affiliation| BootstrapGrant {
         room: room.clone(),
@@ -267,8 +309,7 @@ async fn enroll(store: &HostGrantStore, policy: &IssuancePolicy) -> EnrolledScop
             &EnrollScope {
                 operation: GrantOperationId::generate(),
                 lifecycle: scope.lifecycle,
-                key: ScopeKey::new(bare("spaces.example.com"), scope.space_node.as_str())
-                    .expect("scope key"),
+                key: scope.space_key(),
                 rooms: vec![managed],
                 bootstrap: vec![
                     grant(OWNER, RoomAffiliation::Owner),

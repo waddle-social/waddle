@@ -30,14 +30,14 @@ pub(in crate::server::routes::websocket::handlers::iq) async fn local_protected_
     };
     let node = DiscoInfoQuery::try_from(payload.clone()).ok()?.node?;
     let gate = &state.deps.app_state.host_grants;
-    if gate.space_enrolled(&node).await != Ok(true) {
+    let service = spaces_service_bare_jid(service).ok()?;
+    if gate.space_enrolled_at(&service, &node).await != Ok(true) {
         return None;
     }
     let requester = requester?;
     if session?.user_jid != requester.to_bare().as_str() {
         return None;
     }
-    let service = spaces_service_bare_jid(service).ok()?;
     let key = ScopeKey::new(service.clone(), &node).ok()?;
     let grant = gate.space_reply_local(&key, requester, iq).await?;
     let title = state
@@ -140,14 +140,6 @@ pub(super) async fn handle_spaces_disco_info<'a>(
     if let Some(node) = req.node {
         // Enrolled Spaces require the protected reply path. The legacy
         // metadata path describes an unavailable enrollment as absent.
-        if state.deps.app_state.host_grants.space_enrolled(node).await != Ok(false) {
-            return Some(DiscoInfoResponse::error(
-                req.id,
-                req.response_from,
-                req.response_to,
-                item_not_found_iq_error("Requested item not found."),
-            ));
-        }
         let Ok(spaces_jid) = spaces_service_bare_jid(req.spaces_domain) else {
             return Some(DiscoInfoResponse::error(
                 req.id,
@@ -156,6 +148,21 @@ pub(super) async fn handle_spaces_disco_info<'a>(
                 internal_server_error_iq_error("Internal server error."),
             ));
         };
+        if state
+            .deps
+            .app_state
+            .host_grants
+            .space_enrolled_at(&spaces_jid, node)
+            .await
+            != Ok(false)
+        {
+            return Some(DiscoInfoResponse::error(
+                req.id,
+                req.response_from,
+                req.response_to,
+                item_not_found_iq_error("Requested item not found."),
+            ));
+        }
         let space_node = match state
             .deps
             .protocol

@@ -92,12 +92,22 @@ pub(super) async fn handle_channel_search_iq(
             )];
         }
     };
-    let channel_ids: Vec<&str> = channels.iter().map(|channel| channel.id.as_str()).collect();
+    // The enrolled check is keyed by the room's address on this service, not
+    // by the channel identifier another tenant may also use.
+    let listed: Vec<_> = channels
+        .into_iter()
+        .filter(|channel| channel.channel_type != waddle_xmpp::admin::CHANNEL_TYPE_GROUP_DM)
+        .filter_map(|channel| {
+            let room_jid = waddle_xmpp::managed_room_jid(&channel.id, muc_domain).ok()?;
+            Some((channel, room_jid))
+        })
+        .collect();
+    let room_refs: Vec<&jid::BareJid> = listed.iter().map(|(_, room_jid)| room_jid).collect();
     let Ok(enrolled) = state
         .deps
         .app_state
         .host_grants
-        .enrolled_channels(&channel_ids)
+        .enrolled_rooms(&room_refs)
         .await
     else {
         return vec![build_iq_error_xml_typed(
@@ -108,21 +118,15 @@ pub(super) async fn handle_channel_search_iq(
         )];
     };
     let mut results = Vec::new();
-    for channel in channels {
-        if channel.channel_type == waddle_xmpp::admin::CHANNEL_TYPE_GROUP_DM {
-            continue;
-        }
-        let Some(room_jid) = waddle_xmpp::managed_room_jid(&channel.id, muc_domain).ok() else {
-            continue;
-        };
-        let managed = enrolled.contains(&channel.id);
+    for (channel, room_jid) in listed {
+        let managed = enrolled.contains(room_jid.as_str());
         let result = ChannelResult::new(room_jid.to_string())
             .with_name(channel.name)
             .with_description(channel.description.unwrap_or_default());
         if !result.matches_query(&request.query, request.scope) {
             continue;
         }
-        if managed && !managed_room_viewable(state, &channel.id, requester).await {
+        if managed && !managed_room_viewable(state, &room_jid, requester).await {
             continue;
         }
         results.push(result);
@@ -134,18 +138,17 @@ pub(super) async fn handle_channel_search_iq(
     vec![iq_to_xml(build_search_response_with_rsm(iq, &page, &rsm))]
 }
 
-/// Whether `requester` may view the room of the channel `channel_id`, which
-/// an enrolled host-grant scope manages: its canonical grants allow `view`.
-/// The grants are read by the channel, the key the enrolled check used, so
-/// they are the binding's whatever domain the result's address is built
-/// with. A room whose grants cannot be read now, or that the store does not
-/// hold as managed after all, is left out.
+/// Whether `requester` may view the room at `room_jid`, which an enrolled
+/// host-grant scope manages: its canonical grants allow `view`. The grants
+/// are read by the room's address, the key the enrolled check used. A room
+/// whose grants cannot be read now, or that the store does not hold as
+/// managed after all, is left out.
 async fn managed_room_viewable(
     state: &WebSocketState,
-    channel_id: &str,
+    room_jid: &jid::BareJid,
     requester: Option<&jid::BareJid>,
 ) -> bool {
-    use crate::permissions::host_grant::{HostGrantAction, RoomBinding, RoomGate};
+    use crate::permissions::host_grant::{HostGrantAction, RoomGate};
     let Some(requester) = requester else {
         return false;
     };
@@ -155,7 +158,7 @@ async fn managed_room_viewable(
             .app_state
             .host_grants
             .allows_as(
-                RoomBinding::Channel(channel_id),
+                room_jid,
                 requester,
                 &crate::permissions::host_grant::PrincipalEvidence::NoStream,
                 HostGrantAction::View

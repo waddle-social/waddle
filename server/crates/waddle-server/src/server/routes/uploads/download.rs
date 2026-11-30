@@ -1,7 +1,7 @@
 use super::{
-    debug, error, get_upload_slot, header, info, instrument, upload_error_to_response, warn, Arc,
-    Extension, HeaderMap, IntoResponse, Path, ResolvedTenant, State, StatusCode, UploadError,
-    UploadState,
+    debug, ensure_slot_owned_by, error, get_upload_slot, header, info, instrument, request_tenant,
+    upload_error_to_response, warn, Arc, Extension, HeaderMap, IntoResponse, Path, ResolvedTenant,
+    State, StatusCode, UploadError, UploadState,
 };
 
 /// GET /api/files/{slot_id}/{filename}
@@ -21,6 +21,11 @@ pub(super) async fn download_handler(
         slot_id, filename
     );
 
+    let tenant = match request_tenant(&state, tenant) {
+        Ok(tenant) => tenant,
+        Err(err) => return upload_error_to_response(err).into_response(),
+    };
+
     // Get upload slot from database
     let slot = match get_upload_slot(state.global_actor(), &slot_id).await {
         Ok(Some(slot)) => slot,
@@ -38,18 +43,8 @@ pub(super) async fn download_handler(
         }
     };
 
-    if let Some(Extension(tenant)) = tenant {
-        if !tenant.owns_jid_str(&slot.requester_jid) {
-            warn!(
-                slot_id = %slot_id,
-                tenant = %tenant.tenant_id,
-                "Rejecting cross-tenant file download"
-            );
-            return upload_error_to_response(UploadError::Forbidden(
-                "File does not belong to this tenant".to_string(),
-            ))
-            .into_response();
-        }
+    if let Err(err) = ensure_slot_owned_by(&tenant, &slot_id, &slot) {
+        return upload_error_to_response(err).into_response();
     }
 
     // Verify status is uploaded

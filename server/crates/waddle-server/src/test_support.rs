@@ -1828,14 +1828,8 @@ pub async fn record_room_affiliation_under_commit_fault(
     affiliation: waddle_xmpp::Affiliation,
     fault: crate::permissions::host_grant::HostGrantCommitFault,
 ) -> Result<(), xmpp_parsers::stanza_error::DefinedCondition> {
-    use crate::permissions::host_grant::{with_host_grant_commit_fault, RoomBinding, RoomGate};
-    let RoomGate::Managed(grants) = state
-        .deps
-        .app_state
-        .host_grants
-        .room(RoomBinding::Room(room))
-        .await
-    else {
+    use crate::permissions::host_grant::{with_host_grant_commit_fault, RoomGate};
+    let RoomGate::Managed(grants) = state.deps.app_state.host_grants.room(room).await else {
         panic!("the room is not a managed room of this state");
     };
     with_host_grant_commit_fault(

@@ -450,6 +450,16 @@ pub(super) async fn handle_archive_inbox_upload_iq(
                 + chrono::Duration::seconds(waddle_xmpp::xep::xep0363::SLOT_VALIDITY_SECS))
             .to_rfc3339();
 
+            // The slot URLs belong to the requesting tenant, and the slot is
+            // recorded for the sender's account: both must be that tenant's.
+            if sender_jid.domain().as_str() != domain {
+                return vec![build_iq_error_xml_typed(
+                    id,
+                    None,
+                    None,
+                    not_authorized_iq_error("No upload service for this domain."),
+                )];
+            }
             // The slot URLs belong to the requesting tenant; a domain no
             // tenant serves gets no slot rather than the default host's URL.
             let Some(base_url) = state

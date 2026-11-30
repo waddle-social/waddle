@@ -503,7 +503,7 @@ async fn channel_placement_allowed(
         .deps
         .app_state
         .host_grants
-        .channel_enrolled(channel_id)
+        .room_enrolled(channel_jid)
         .await
         .map_err(|error| error.to_string())?
     {

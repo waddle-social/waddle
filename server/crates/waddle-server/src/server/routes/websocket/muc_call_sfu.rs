@@ -250,13 +250,13 @@ pub(crate) async fn derive_current_voice(
     // does not keep or regain a media session after it. Grants that cannot
     // be read are a failed lookup, which changes nothing.
     {
-        use crate::permissions::host_grant::{HostGrantAction, RoomBinding, RoomGate};
+        use crate::permissions::host_grant::{HostGrantAction, RoomGate};
         match state
             .deps
             .app_state
             .host_grants
             .allows_as(
-                RoomBinding::Room(room_jid),
+                room_jid,
                 &full_jid.to_bare(),
                 &crate::permissions::host_grant::PrincipalEvidence::NoStream,
                 HostGrantAction::SendMessage,

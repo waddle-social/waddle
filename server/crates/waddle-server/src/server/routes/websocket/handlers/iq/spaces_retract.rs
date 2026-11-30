@@ -73,7 +73,7 @@ pub(super) async fn handle_spaces_retract(
                 .deps
                 .app_state
                 .host_grants
-                .channel_enrolled(&channel_id)
+                .room_enrolled(&room_jid)
                 .await
             {
                 Ok(false) => {}

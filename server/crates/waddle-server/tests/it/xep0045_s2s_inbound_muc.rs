@@ -1894,9 +1894,9 @@ async fn managed_room_with_remote_member(
     assert_eq!(error_condition(&joined), None, "{joined:?}");
     managed
         .hosted
-        .peer_sends(remote_join(GUEST_PHONE, room.as_str(), "guest", "join-1"))
+        .peer_sends(remote_join(GUEST_PHONE, room.as_str(), GUEST, "join-1"))
         .await;
-    let occupant = managed.occupant("guest");
+    let occupant = managed.occupant(GUEST);
     let own = managed
         .hosted
         .at_peer(|stanza| {
@@ -2028,7 +2028,7 @@ async fn a_remote_member_enters_a_managed_room_on_its_grant_and_a_stranger_does_
     .expect("the remote member's message for the owner");
     assert_eq!(
         received.attr("from"),
-        Some(managed.occupant("guest").as_str())
+        Some(managed.occupant(GUEST).as_str())
     );
     local_groupchat(&mut owner, room.as_str(), "local-1", "from the owner").await;
     let from_owner = managed.occupant("owner");
@@ -2074,7 +2074,7 @@ async fn a_managed_room_that_is_not_federated_is_not_found_for_its_remote_member
     // server, which is decided first.
     managed
         .hosted
-        .peer_sends(remote_join(GUEST_PHONE, room.as_str(), "guest", "closed-1"))
+        .peer_sends(remote_join(GUEST_PHONE, room.as_str(), GUEST, "closed-1"))
         .await;
     let closed = managed.hosted.answered("closed-1").await;
     managed
@@ -2082,7 +2082,7 @@ async fn a_managed_room_that_is_not_federated_is_not_found_for_its_remote_member
         .peer_sends(remote_join(
             GUEST_PHONE,
             "nowhere@muc.example.com",
-            "guest",
+            GUEST,
             "missing-1",
         ))
         .await;
@@ -2102,7 +2102,7 @@ async fn a_revoked_remote_member_is_removed_with_status_321_and_told_over_s2s() 
     let (mut owner, _own) = managed_room_with_remote_member(&managed).await;
     // The remote member's arrival, so that the next presence the owner
     // reads from its occupant JID is its removal.
-    let guest = managed.occupant("guest");
+    let guest = managed.occupant(GUEST);
     local_receives(&mut owner, ARRIVES, |stanza| {
         stanza.name() == "presence" && stanza.attr("from") == Some(guest.as_str())
     })
@@ -2156,7 +2156,7 @@ async fn a_revoked_remote_member_is_removed_with_status_321_and_told_over_s2s() 
     // It does not enter again, and nothing of the room reaches it.
     managed
         .hosted
-        .peer_sends(remote_join(GUEST_PHONE, room.as_str(), "guest", "join-3"))
+        .peer_sends(remote_join(GUEST_PHONE, room.as_str(), GUEST, "join-3"))
         .await;
     let refused = managed.hosted.answered("join-3").await;
     assert_eq!(

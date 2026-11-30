@@ -91,7 +91,7 @@ use crate::ingress::{
 };
 use crate::notification_activity::NotificationPresenceShow;
 use crate::permissions::host_grant::{
-    HostGrantAction, PrincipalEvidence, RoomBinding, RoomGate, StreamEvidence,
+    HostGrantAction, PrincipalEvidence, RoomGate, StreamEvidence,
 };
 use crate::s2s::route::{
     LocalRooms, RemotePrincipal, RoomOperation, RoomPlacement, RoomReplies, RoomRequest, Seat,
@@ -881,7 +881,7 @@ impl Asked<'_> {
             .app_state
             .host_grants
             .allows_as(
-                RoomBinding::Room(&seat.room),
+                &seat.room,
                 &self.account,
                 &self.evidence,
                 HostGrantAction::Read,

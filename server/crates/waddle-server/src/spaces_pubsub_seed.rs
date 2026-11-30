@@ -72,7 +72,7 @@ pub async fn seed_owners_on_node(
     if entities.is_empty() {
         return Vec::new();
     }
-    if !node_may_be_seeded(policy, node).await {
+    if !node_may_be_seeded(policy, spaces_jid, node).await {
         return vec![OwnerSeedOutcome::RefusedNode; entities.len()];
     }
     let mut outcomes = Vec::with_capacity(entities.len());
@@ -98,7 +98,7 @@ pub async fn seed_owner_on_all_nodes(
     let nodes = storage.list_nodes(spaces_jid).await?;
     let mut outcomes = Vec::with_capacity(nodes.len());
     for node in &nodes {
-        outcomes.push(if node_may_be_seeded(policy, node).await {
+        outcomes.push(if node_may_be_seeded(policy, spaces_jid, node).await {
             seed_owner_one(storage, spaces_jid, node, entity, policy).await
         } else {
             OwnerSeedOutcome::RefusedNode
@@ -136,8 +136,8 @@ pub(crate) fn replica_seed_issuance(
     seed_issuance(&state.grant_principals(domain))
 }
 
-async fn node_may_be_seeded(policy: OwnerSeedPolicy<'_>, node: &str) -> bool {
-    policy.host_grants.space_enrolled(node).await == Ok(false)
+async fn node_may_be_seeded(policy: OwnerSeedPolicy<'_>, spaces_jid: &BareJid, node: &str) -> bool {
+    policy.host_grants.space_enrolled_at(spaces_jid, node).await == Ok(false)
 }
 
 async fn seed_owner_one(

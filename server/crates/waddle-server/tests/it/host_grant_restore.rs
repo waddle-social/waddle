@@ -359,9 +359,19 @@ fn witness_resources_never_take_a_lifecycle_identity() {
     let head = head_witness_resource(lifecycle);
     assert_eq!(head, format!("head_{}", lifecycle.to_storage()));
     assert!(ScopeLifecycleId::from_storage(&head).is_none());
-    let digest = room_witness_digest("channel-1");
+    let room = |jid: &str| -> jid::BareJid { jid.parse().expect("room jid") };
+    let digest = room_witness_digest(&room("channel-1@muc.a.example"));
     assert_eq!(digest.len(), 64);
-    assert_ne!(digest, room_witness_digest("channel-2"));
+    assert_ne!(
+        digest,
+        room_witness_digest(&room("channel-2@muc.a.example"))
+    );
+    // Two tenants' rooms of one channel id are witnessed apart, so a refused
+    // witness for one never refuses the other.
+    let (a, b) = (room("general@muc.a.example"), room("general@muc.b.example"));
+    assert_ne!(room_witness_digest(&a), room_witness_digest(&b));
+    assert_ne!(room_witness_resource(&a), room_witness_resource(&b));
+    assert_eq!(room_witness_digest(&a), room_witness_digest(&a));
     let position = position_witness_resource(&"a".repeat(32));
     assert!(ScopeLifecycleId::from_storage(&position).is_none());
     let latch = latch_witness_resource(&"a".repeat(32));
@@ -612,14 +622,15 @@ fn reconstruction_lowers_only_and_records_subjects_only_the_projection_held() {
         ),
     )
     .expect("marker");
+    let room: jid::BareJid = "room@muc.example.com".parse().expect("room jid");
     let grant = |subject_jid: &str, affiliation| ProjectedGrant {
-        channel_id: "room".to_owned(),
+        room: room.clone(),
         subject: subject(subject_jid),
         affiliation,
     };
     let intent = ProjectionIntent {
         marker,
-        channels: vec!["room".to_owned()],
+        rooms: vec![room.clone()],
         grants: vec![
             grant(OWNER, RoomAffiliation::Owner),
             grant(SENDER, RoomAffiliation::Member),
@@ -628,7 +639,7 @@ fn reconstruction_lowers_only_and_records_subjects_only_the_projection_held() {
         ],
     };
     let held = |subject: &str, relation: &str| ProjectedRelationship {
-        channel_id: "room".to_owned(),
+        room: room.clone(),
         relation: relation.to_owned(),
         subject: subject.to_owned(),
     };
@@ -644,7 +655,7 @@ fn reconstruction_lowers_only_and_records_subjects_only_the_projection_held() {
     .into_iter()
     .collect();
     let target = |subject: &str, affiliation| ReconstructionTarget {
-        channel_id: "room".to_owned(),
+        room: room.clone(),
         subject: subject.to_owned(),
         affiliation,
     };
@@ -4038,8 +4049,9 @@ impl Live {
         )
     }
 
+    /// The authorization object of the scope's room: its canonical JID.
     fn channel(&self) -> Object {
-        Object::new(ObjectType::Channel, self.fixture.scope.channel_id.as_str())
+        Object::new(ObjectType::Channel, self.fixture.scope.room.as_str())
     }
 
     /// The stamps SpiceDB holds under one resource of the marker definition.
@@ -4905,7 +4917,7 @@ async fn live_spicedb_a_spicedb_without_the_projection_refuses_without_closing()
         .into_iter()
         .map(|scope| {
             (
-                room_witness_resource(&scope.channel_id),
+                room_witness_resource(&scope.room),
                 scope.lifecycle.to_storage(),
             )
         })
@@ -6191,7 +6203,7 @@ async fn live_spicedb_no_first_projection_is_written_into_a_spicedb_without_the_
         .await
         .is_empty());
     assert!(live
-        .stamps_of(&room_witness_resource(&later.channel_id))
+        .stamps_of(&room_witness_resource(&later.room))
         .await
         .is_empty());
     // The refusal stands and nothing was closed.
@@ -6260,7 +6272,7 @@ async fn live_spicedb_no_restored_scope_is_projected_into_a_spicedb_without_the_
         .await
         .is_empty());
     assert!(live
-        .stamps_of(&room_witness_resource(&unprojected.channel_id))
+        .stamps_of(&room_witness_resource(&unprojected.room))
         .await
         .is_empty());
     let state = live.fixture.state(&unprojected).await;

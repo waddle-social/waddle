@@ -364,7 +364,7 @@ impl SystemMessageAudience<'_> {
         room: &BareJid,
         occupant: &RoomChainOccupant,
     ) -> bool {
-        use crate::permissions::host_grant::{RoomBinding, RoomGate};
+        use crate::permissions::host_grant::RoomGate;
         let Some(decision) = &self.decision else {
             return true;
         };
@@ -372,13 +372,7 @@ impl SystemMessageAudience<'_> {
             let Some(state) = deps.web_socket_state else {
                 return false;
             };
-            match state
-                .deps
-                .app_state
-                .host_grants
-                .room(RoomBinding::Room(room))
-                .await
-            {
+            match state.deps.app_state.host_grants.room(room).await {
                 RoomGate::Managed(now) => self.decision = Some(now),
                 RoomGate::Unmanaged | RoomGate::Unavailable => return false,
             }
@@ -463,15 +457,9 @@ async fn system_message_audience<'o>(
     room: &BareJid,
     occupants: &'o [RoomChainOccupant],
 ) -> Option<SystemMessageAudience<'o>> {
-    use crate::permissions::host_grant::{RoomBinding, RoomGate};
+    use crate::permissions::host_grant::RoomGate;
     let state = deps.web_socket_state?;
-    match state
-        .deps
-        .app_state
-        .host_grants
-        .room(RoomBinding::Room(room))
-        .await
-    {
+    match state.deps.app_state.host_grants.room(room).await {
         RoomGate::Unmanaged => Some(SystemMessageAudience {
             occupants: occupants.iter().collect(),
             decision: None,

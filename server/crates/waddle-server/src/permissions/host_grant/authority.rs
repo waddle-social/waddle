@@ -391,7 +391,7 @@ impl HostGrantAuthority {
         self.permissions
             .ask(ObserveHostGrantProjection {
                 lifecycle: plan.marker().lifecycle,
-                channels: plan.intent.channels.clone(),
+                rooms: plan.intent.rooms.clone(),
             })
             .await
             .map_err(projection_store_error)
@@ -660,7 +660,7 @@ impl HostGrantAuthority {
                     let subject = GrantSubject::from_storage(&target.subject)?;
                     let (affiliation, basis) = self.issuable(&subject, target.affiliation)?;
                     Some(ReconstructionChange {
-                        channel_id: target.channel_id,
+                        room: target.room,
                         subject,
                         affiliation,
                         basis,

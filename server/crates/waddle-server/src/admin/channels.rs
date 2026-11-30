@@ -1444,33 +1444,21 @@ async fn withhold_managed_rooms(
     caller: &BareJid,
     rooms: &mut BTreeMap<String, (BareJid, RoomConfig, ChannelType)>,
 ) -> Result<HashMap<String, crate::permissions::host_grant::ManagedRoomGrants>, AdminErr> {
-    use crate::permissions::host_grant::{HostGrantAction, RoomBinding, RoomGate};
-    let channel_ids: Vec<String> = rooms
-        .values()
-        .filter_map(|(room_jid, _, _)| waddle_xmpp::parse_managed_room_jid(room_jid))
-        .collect();
-    let channel_refs: Vec<&str> = channel_ids.iter().map(String::as_str).collect();
+    use crate::permissions::host_grant::{HostGrantAction, RoomGate};
+    let room_refs: Vec<&BareJid> = rooms.values().map(|(room_jid, _, _)| room_jid).collect();
     let enrolled = state
         .host_grants
-        .enrolled_channels(&channel_refs)
+        .enrolled_rooms(&room_refs)
         .await
         .map_err(|_| internal_err("the host-grant authority is unavailable"))?;
     let mut managed = HashMap::new();
     let mut withheld = Vec::new();
     for (key, (room_jid, config, _)) in rooms.iter_mut() {
-        let Some(channel_id) = waddle_xmpp::parse_managed_room_jid(room_jid)
-            .filter(|channel_id| enrolled.contains(channel_id))
-        else {
+        if !enrolled.contains(room_jid.as_str()) {
             continue;
-        };
-        // Read by the channel, the same key the enrolled check used, so the
-        // grants are those of the binding whatever domain the listing built
-        // the room's address with.
-        match state
-            .host_grants
-            .room(RoomBinding::Channel(&channel_id))
-            .await
-        {
+        }
+        // Read by the room's address, the same key the enrolled check used.
+        match state.host_grants.room(room_jid).await {
             RoomGate::Managed(grants)
                 if grants.allows_as(
                     caller,
@@ -1574,7 +1562,7 @@ async fn existing_space_node(
     space_node: Option<&SpaceNode>,
 ) -> Result<(SpaceNode, BareJid), AdminErr> {
     let (node, canonical_jid) = canonical_space_jid(&scope.spaces_jid, space_jid, space_node)?;
-    super::refuse_host_grant_space(state, &node).await?;
+    super::refuse_host_grant_space(state, &scope.spaces_jid, &node).await?;
     let exists = state
         .pubsub_storage
         .get_node(&scope.spaces_jid, &node)
@@ -1794,16 +1782,12 @@ pub(crate) async fn explicit_channel_affiliations_for_jids(
     room_jid: &BareJid,
     jids: impl IntoIterator<Item = BareJid>,
 ) -> Result<Vec<(BareJid, Affiliation)>, String> {
-    use crate::permissions::host_grant::{RoomAffiliation, RoomBinding, RoomGate};
+    use crate::permissions::host_grant::{RoomAffiliation, RoomGate};
     let Some(channel_id) = waddle_xmpp::parse_managed_room_jid(room_jid) else {
         return Err(format!("{room_jid} is not a managed channel"));
     };
     let channel_id = channel_id.as_str();
-    match state
-        .host_grants
-        .room(RoomBinding::Channel(channel_id))
-        .await
-    {
+    match state.host_grants.room(room_jid).await {
         RoomGate::Unmanaged => {}
         RoomGate::Unavailable => return Err("the host-grant authority is unavailable".into()),
         RoomGate::Managed(room) => {
@@ -2445,13 +2429,13 @@ async fn run_group_dm_create(
     let localpart = format!("group-dm-{}", mint_channel_localpart(&args.name));
     // The identifier is checked before anything is written: no room actor
     // or catalog row is created under a managed room's identifier.
-    refuse_enrolled_group_dm(state, &localpart)
-        .await
-        .map_err(|error| Box::new(CommandResult::Error(error)))?;
     let muc_domain = scope.muc_domain.to_string();
     let room_jid: BareJid = format!("{localpart}@{muc_domain}")
         .parse()
         .map_err(|e| internal_err(format!("constructed group-DM JID is invalid: {e}")))?;
+    refuse_enrolled_group_dm(state, &room_jid)
+        .await
+        .map_err(|error| Box::new(CommandResult::Error(error)))?;
     let config = RoomConfig {
         name: args.name.clone(),
         description: None,
@@ -4287,9 +4271,8 @@ pub(crate) async fn persist_group_dm_member_tuple(
     room_jid: &BareJid,
     member_jid: &BareJid,
 ) -> Result<(), XmppError> {
-    let group_dm_id = group_dm_id_of_room(room_jid)?;
-    let group_dm_id = group_dm_id.as_str();
-    refuse_enrolled_group_dm(state, group_dm_id).await?;
+    group_dm_id_of_room(room_jid)?;
+    refuse_enrolled_group_dm(state, room_jid).await?;
     persist_group_dm_member_actor_tuple(state, room_jid, member_jid).await?;
     if let Err(error) = persist_durable_group_dm_member_tuple(state, room_jid, member_jid).await {
         let _ = delete_group_dm_member_actor_tuple(state, room_jid, member_jid).await;
@@ -4323,17 +4306,17 @@ async fn persist_group_dm_member_actor_tuple(
     Ok(())
 }
 
-/// Refuse a group-DM member write whose identifier is the authorization
-/// object of a room an enrolled host-grant scope manages.
+/// Refuse a group-DM member write for a room an enrolled host-grant scope
+/// manages.
 ///
 /// The group-DM member writers keep a mirror of the member relation in
 /// `permission_tuples` with their own SQL, beside the permission actor. The
 /// actor refuses the same object for an enrolled scope, but the mirror's
 /// statements do not pass through it, so both are refused here first: a
-/// group DM and a managed room share the channel identifier space, and the
+/// group DM and a managed room share the room address space, and the
 /// host-grant authority alone writes a managed room's grants.
-async fn refuse_enrolled_group_dm(state: &AppState, group_dm_id: &str) -> Result<(), XmppError> {
-    match state.host_grants.channel_enrolled(group_dm_id).await {
+async fn refuse_enrolled_group_dm(state: &AppState, room_jid: &BareJid) -> Result<(), XmppError> {
+    match state.host_grants.room_enrolled(room_jid).await {
         Ok(false) => Ok(()),
         Ok(true) => Err(XmppError::not_allowed(Some(
             "The group DM identifier belongs to an enrolled community".to_string(),
@@ -4393,9 +4376,8 @@ async fn delete_group_dm_member_tuple(
     room_jid: &BareJid,
     member_jid: &BareJid,
 ) -> Result<(), XmppError> {
-    let group_dm_id = group_dm_id_of_room(room_jid)?;
-    let group_dm_id = group_dm_id.as_str();
-    refuse_enrolled_group_dm(state, group_dm_id).await?;
+    group_dm_id_of_room(room_jid)?;
+    refuse_enrolled_group_dm(state, room_jid).await?;
     delete_group_dm_member_actor_tuple(state, room_jid, member_jid).await?;
     match delete_durable_group_dm_member_tuple(state, room_jid, member_jid).await {
         Ok(()) => Ok(()),

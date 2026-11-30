@@ -808,14 +808,8 @@ async fn apply_muc_owner_config_form(
     // configuring it writes no owner relationship. Its grants are read
     // under the configuration lock and decide the initiator again.
     let host_grant_decision = {
-        use crate::permissions::host_grant::{RoomBinding, RoomGate};
-        match state
-            .deps
-            .app_state
-            .host_grants
-            .room(RoomBinding::Room(room_jid))
-            .await
-        {
+        use crate::permissions::host_grant::RoomGate;
+        match state.deps.app_state.host_grants.room(room_jid).await {
             RoomGate::Unmanaged => None,
             RoomGate::Managed(grants) => {
                 if !owner_config_admitted(&grants, initiator, evidence) {

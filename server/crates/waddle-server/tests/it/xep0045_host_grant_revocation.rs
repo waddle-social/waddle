@@ -59,8 +59,8 @@ use jid::FullJid;
 use kameo::error::SendError;
 use waddle_server::permissions::host_grant::{
     pause_at_checkpoint, DecisionCheckpoint, FenceAcknowledgement, GrantOperationId,
-    HostGrantAction, ManagedRoomGrants, OperatorRevoke, RetireScope, RoomAffiliation, RoomBinding,
-    RoomGate, FENCE_LEASE_TTL,
+    HostGrantAction, ManagedRoomGrants, OperatorRevoke, RetireScope, RoomAffiliation, RoomGate,
+    FENCE_LEASE_TTL,
 };
 use waddle_server::s2s::config::S2sConfig;
 use waddle_server::test_support::{
@@ -85,13 +85,7 @@ use xmpp_parsers::stanza_error::DefinedCondition;
 const QUIET: Duration = Duration::from_millis(1500);
 
 async fn decision(state: &WebSocketState, room: &jid::BareJid) -> ManagedRoomGrants {
-    match state
-        .deps
-        .app_state
-        .host_grants
-        .room(RoomBinding::Room(room))
-        .await
-    {
+    match state.deps.app_state.host_grants.room(room).await {
         RoomGate::Managed(grants) => grants,
         other => panic!("the replica does not decide the managed room: {other:?}"),
     }

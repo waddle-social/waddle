@@ -141,23 +141,30 @@ async fn seed_initial_xmpp_topology(
     // canonical authority: the bootstrap neither rewrites their catalog
     // rows, nor places them in the General Space, nor opens their actors
     // other than members-only.
+    // The decision is keyed by address: another tenant's enrolled room or
+    // Space of the same name does not hold this tenant's back.
     let declared = &topology.scope.rooms;
-    let initial_ids = declared.ids();
+    let initial_rooms = declared
+        .iter()
+        .map(|channel| waddle_xmpp::managed_room_jid(&channel.id, &services.muc))
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|error| anyhow::anyhow!("invalid declared room JID: {error}"))?;
+    let initial_room_refs: Vec<&BareJid> = initial_rooms.iter().collect();
     let enrolled_initial = state
         .host_grants
-        .enrolled_channels(&initial_ids)
+        .enrolled_rooms(&initial_room_refs)
         .await
         .map_err(|error| anyhow::anyhow!("{error}"))?;
     let general_enrolled = state
         .host_grants
-        .space_enrolled("general")
+        .space_enrolled_at(spaces_jid, "general")
         .await
         .map_err(|error| anyhow::anyhow!("{error}"))?;
     // A declared room's name, description, kind and default flag are its
     // declaration's: seeding again restores them. Its position is set when
     // it is first seeded only.
-    for (position, channel) in declared.iter().enumerate() {
-        if enrolled_initial.contains(&channel.id) {
+    for (position, (channel, room_jid)) in declared.iter().zip(&initial_rooms).enumerate() {
+        if enrolled_initial.contains(room_jid.as_str()) {
             continue;
         }
         actor
@@ -272,18 +279,18 @@ async fn seed_initial_xmpp_topology(
     let persisted_channels = list_xmpp_channels(actor.clone(), catalog, 10_000, 0)
         .await
         .map_err(|error| anyhow::anyhow!("failed to load persisted channels: {error}"))?;
-    let persisted_ids: Vec<&str> = persisted_channels
+    let persisted_rooms = persisted_channels
         .iter()
-        .map(|channel| channel.id.as_str())
-        .collect();
+        .map(|channel| waddle_xmpp::managed_room_jid(&channel.id, &services.muc))
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|error| anyhow::anyhow!("invalid seeded room JID: {error}"))?;
+    let persisted_room_refs: Vec<&BareJid> = persisted_rooms.iter().collect();
     let enrolled_persisted = state
         .host_grants
-        .enrolled_channels(&persisted_ids)
+        .enrolled_rooms(&persisted_room_refs)
         .await
         .map_err(|error| anyhow::anyhow!("{error}"))?;
-    for channel_record in &persisted_channels {
-        let room_jid = waddle_xmpp::managed_room_jid(&channel_record.id, &services.muc)
-            .map_err(|error| anyhow::anyhow!("invalid seeded room JID: {error}"))?;
+    for (channel_record, room_jid) in persisted_channels.iter().zip(persisted_rooms) {
         match room_registry
             .ask(GetOrCreateRoom {
                 room_jid: room_jid.clone(),
@@ -299,7 +306,7 @@ async fn seed_initial_xmpp_topology(
                     name: channel_record.name.clone(),
                     description: channel_record.description.clone(),
                     members_only: channel_record.members_only
-                        || enrolled_persisted.contains(&channel_record.id),
+                        || enrolled_persisted.contains(room_jid.as_str()),
                     public_room: channel_record.public_room,
                     moderated: channel_record.channel_type == "announcement",
                     forum: channel_record.channel_type == "forum",

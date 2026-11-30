@@ -26,7 +26,7 @@ use super::{
     WebSocketState,
 };
 use crate::permissions::host_grant::{
-    HostGrantAction, ManagedRoomGrants, PrincipalEvidence, RoomBinding, RoomGate,
+    HostGrantAction, ManagedRoomGrants, PrincipalEvidence, RoomGate,
 };
 
 fn error(iq: &Iq, condition: PubSubError) -> Vec<String> {
@@ -167,13 +167,7 @@ pub(super) async fn handle_room_pubsub(
     // from its canonical grants, before anything about the room is read, and
     // fails closed while they cannot be read. The room actor's affiliation
     // list is a mirror of those grants there and admits nothing.
-    let managed = match state
-        .deps
-        .app_state
-        .host_grants
-        .room(RoomBinding::Room(room))
-        .await
-    {
+    let managed = match state.deps.app_state.host_grants.room(room).await {
         RoomGate::Unmanaged => None,
         RoomGate::Unavailable => return error(iq, PubSubError::InternalServerError),
         RoomGate::Managed(decided) => {

@@ -1,5 +1,8 @@
-//! The replica's in-memory copy of the enrolled set: which channels, room
-//! addresses and Space nodes enrolled host-grant scopes manage.
+//! The replica's in-memory copy of the enrolled set: which room addresses and
+//! Spaces enrolled host-grant scopes manage. A room is keyed by its canonical
+//! address and a Space by its [`ScopeKey`] (service and node): a bare channel
+//! identifier or Space node is only unique within one tenant, so it never
+//! decides whether another tenant's room or Space is managed.
 //!
 //! Every surface first asks whether an object is enrolled, and most objects
 //! are not. Answering that from PostgreSQL on every request would make every
@@ -16,7 +19,7 @@
 //!   set it loaded, and so does a refresh that finds the host-grant
 //!   relations gone after a load;
 //! - until the first load succeeds nothing is known, and every object of a
-//!   kind a scope can enroll (a channel, a room address, a Space node) is
+//!   kind a scope can enroll (a room address, a Space) is
 //!   undecided and fails closed. Startup waits for that first load before
 //!   the replica serves. A schema without the host-grant relations holds no
 //!   scope, and every object is unmanaged there.
@@ -58,7 +61,7 @@ use tokio::time::Instant;
 use waddle_xmpp::identity::CanonicalBareJid;
 
 use super::error::HostGrantError;
-use super::model::ScopeLifecycleId;
+use super::model::{ScopeKey, ScopeLifecycleId};
 use super::rate_limited::RateLimitedWarning;
 use super::store::HostGrantStore;
 use crate::permissions::{Object, ObjectType};
@@ -107,15 +110,27 @@ impl LoadStart {
 pub struct EnrolledSet {
     /// By canonical room address.
     rooms: BTreeMap<String, ScopeLifecycleId>,
-    /// By channel identifier (the room's authorization object).
-    channels: BTreeMap<String, ScopeLifecycleId>,
-    /// By Space node.
-    space_nodes: BTreeMap<String, ScopeLifecycleId>,
+    /// By canonical service address and Space node.
+    spaces: BTreeMap<(String, String), ScopeLifecycleId>,
+    /// By bare channel identifier. Temporary: only the permission actor's
+    /// legacy tuple path, which has no address to key by yet, reads it. A
+    /// channel identifier is not unique across tenants, so no room decision
+    /// may use it.
+    legacy_channels: BTreeMap<String, ScopeLifecycleId>,
+    /// By bare Space node. Temporary, for the same path and reason.
+    legacy_space_nodes: BTreeMap<String, ScopeLifecycleId>,
 }
 
 impl EnrolledSet {
-    pub(super) fn insert_scope(&mut self, lifecycle: ScopeLifecycleId, space_node: String) {
-        self.space_nodes.insert(space_node, lifecycle);
+    pub(super) fn insert_scope(
+        &mut self,
+        lifecycle: ScopeLifecycleId,
+        service: String,
+        space_node: String,
+    ) {
+        self.legacy_space_nodes
+            .insert(space_node.clone(), lifecycle);
+        self.spaces.insert((service, space_node), lifecycle);
     }
 
     pub(super) fn insert_room(
@@ -125,7 +140,7 @@ impl EnrolledSet {
         channel_id: String,
     ) {
         self.rooms.insert(room, lifecycle);
-        self.channels.insert(channel_id, lifecycle);
+        self.legacy_channels.insert(channel_id, lifecycle);
     }
 
     /// The scope managing the room whose canonical address is `room`.
@@ -133,32 +148,44 @@ impl EnrolledSet {
         self.rooms.get(room).copied()
     }
 
-    /// The scope managing the room whose authorization object is `channel_id`.
-    pub fn channel(&self, channel_id: &str) -> Option<ScopeLifecycleId> {
-        self.channels.get(channel_id).copied()
+    /// The scope whose Space is `key`.
+    pub fn space(&self, key: &ScopeKey) -> Option<ScopeLifecycleId> {
+        self.space_at(key.service().as_str(), key.node())
     }
 
-    /// The scope whose Space node is `node`.
-    pub fn space_node(&self, node: &str) -> Option<ScopeLifecycleId> {
-        self.space_nodes.get(node).copied()
+    /// The scope whose Space is the `node` of the canonical `service`.
+    fn space_at(&self, service: &str, node: &str) -> Option<ScopeLifecycleId> {
+        self.spaces
+            .get(&(service.to_owned(), node.to_owned()))
+            .copied()
     }
 
-    /// How many rooms, channels and Space nodes of this set `newer` does
-    /// not hold.
-    fn missing_from(&self, newer: &Self) -> (usize, usize, usize) {
-        fn missing<V>(older: &BTreeMap<String, V>, newer: &BTreeMap<String, V>) -> usize {
+    /// The scope managing the channel with the bare identifier `channel_id`,
+    /// in any tenant. For the legacy tuple path only.
+    fn legacy_channel(&self, channel_id: &str) -> Option<ScopeLifecycleId> {
+        self.legacy_channels.get(channel_id).copied()
+    }
+
+    /// The scope with the bare Space node `node`, in any tenant. For the
+    /// legacy tuple path only.
+    fn legacy_space_node(&self, node: &str) -> Option<ScopeLifecycleId> {
+        self.legacy_space_nodes.get(node).copied()
+    }
+
+    /// How many rooms and Spaces of this set `newer` does not hold.
+    fn missing_from(&self, newer: &Self) -> (usize, usize) {
+        fn missing<K: Ord, V>(older: &BTreeMap<K, V>, newer: &BTreeMap<K, V>) -> usize {
             older.keys().filter(|key| !newer.contains_key(*key)).count()
         }
         (
             missing(&self.rooms, &newer.rooms),
-            missing(&self.channels, &newer.channels),
-            missing(&self.space_nodes, &newer.space_nodes),
+            missing(&self.spaces, &newer.spaces),
         )
     }
 
     /// Whether no scope is enrolled.
     pub fn is_empty(&self) -> bool {
-        self.space_nodes.is_empty() && self.rooms.is_empty()
+        self.spaces.is_empty() && self.rooms.is_empty()
     }
 
     /// The canonical addresses of the rooms `lifecycle` manages.
@@ -167,15 +194,6 @@ impl EnrolledSet {
             .iter()
             .filter(|(_, scope)| **scope == lifecycle)
             .map(|(room, _)| room.clone())
-            .collect()
-    }
-
-    /// The channel identifiers of the rooms `lifecycle` manages.
-    pub fn scope_channels(&self, lifecycle: ScopeLifecycleId) -> Vec<String> {
-        self.channels
-            .iter()
-            .filter(|(_, scope)| **scope == lifecycle)
-            .map(|(channel, _)| channel.clone())
             .collect()
     }
 }
@@ -321,29 +339,57 @@ impl EnrolledScopes {
         !matches!(*self.state.borrow(), EnrolledState::Pending)
     }
 
-    /// The enrollment of the channel `channel_id`, without waiting.
-    pub fn channel(&self, channel_id: &str) -> Enrollment {
-        self.answer(|set| set.channel(channel_id).is_some())
+    /// The enrollment of the Space `key`, without waiting.
+    ///
+    /// Spaces are keyed by their canonical service address and node. A
+    /// service address that is not canonical but canonicalizes to an enrolled
+    /// Space is undecided, as a room is: a surface must not serve a managed
+    /// Space under another spelling.
+    pub fn space(&self, key: &ScopeKey) -> Enrollment {
+        self.space_at(key.service(), key.node())
     }
 
-    /// The enrollment of the Space node `node`, without waiting.
-    pub fn space_node(&self, node: &str) -> Enrollment {
-        self.answer(|set| set.space_node(node).is_some())
+    /// Like [`Self::space`] for a service address and node that have not been
+    /// validated as a [`ScopeKey`]. A node no scope can enroll (empty, or past
+    /// the authorization codec's limit) names no managed Space.
+    pub fn space_at(&self, service: &BareJid, node: &str) -> Enrollment {
+        let canonical = canonical_service(service);
+        let exact = canonical
+            .as_ref()
+            .is_some_and(|canonical| canonical.as_str() == service.as_str());
+        let enrollment = self.answer(|set| {
+            canonical
+                .as_ref()
+                .is_some_and(|canonical| set.space_at(canonical.as_str(), node).is_some())
+        });
+        match enrollment {
+            Enrollment::Enrolled if !exact => Enrollment::Undecided,
+            other => other,
+        }
     }
 
-    /// Run a legacy Space effect while its node is known unmanaged. The
-    /// snapshot read remains held through the synchronous effect, so a load
-    /// cannot install the enrollment and report freshness past that effect.
+    /// Run a legacy Space effect while each of its Spaces, the `nodes` of
+    /// `service`, is known unmanaged. The snapshot read remains held through
+    /// the synchronous effect, so a load cannot install the enrollment and
+    /// report freshness past that effect. A Space reached under a service
+    /// spelling that is not canonical is never admitted as unmanaged when it
+    /// canonicalizes to an enrolled one.
     pub(super) fn admit_unmanaged_spaces<'a, R>(
         &self,
+        service: &BareJid,
         nodes: impl IntoIterator<Item = &'a str>,
         effect: impl FnOnce() -> R,
     ) -> Option<R> {
+        let canonical = canonical_service(service);
         let state = self.state.borrow();
         match &*state {
             EnrolledState::RelationsAbsent => Some(effect()),
             EnrolledState::Loaded(set)
-                if nodes.into_iter().all(|node| set.space_node(node).is_none()) =>
+                if nodes.into_iter().all(|node| {
+                    canonical
+                        .as_ref()
+                        .is_some_and(|canonical| set.space_at(canonical.as_str(), node).is_none())
+                }) =>
             {
                 Some(effect())
             }
@@ -377,12 +423,18 @@ impl EnrolledScopes {
         }
     }
 
-    /// The enrollment of an authorization object: a channel or a Space.
-    /// No scope enrolls any other kind of object.
-    pub fn object(&self, object: &Object) -> Enrollment {
+    /// The enrollment of a legacy authorization tuple's object, by its bare
+    /// identifier.
+    ///
+    /// Temporary: the permission actor's legacy tuple path names a channel or
+    /// Space only by identifier, which is unique within one tenant. It
+    /// therefore answers `Enrolled` for any tenant's object that shares an
+    /// enrolled identifier, which only ever refuses more. No room or Space
+    /// decision may use it. No scope enrolls any other kind of object.
+    pub fn legacy_object(&self, object: &Object) -> Enrollment {
         match object.object_type {
-            ObjectType::Channel => self.channel(&object.id),
-            ObjectType::Space => self.space_node(&object.id),
+            ObjectType::Channel => self.answer(|set| set.legacy_channel(&object.id).is_some()),
+            ObjectType::Space => self.answer(|set| set.legacy_space_node(&object.id).is_some()),
             ObjectType::Server | ObjectType::Message | ObjectType::Dm | ObjectType::Role => {
                 Enrollment::Unmanaged
             }
@@ -399,18 +451,17 @@ impl EnrolledScopes {
         }
     }
 
-    /// Like [`Self::channel`], after waiting a bounded time for the first
-    /// load.
-    pub async fn settled_channel(&self, channel_id: &str) -> Enrollment {
+    /// Like [`Self::space`], after waiting a bounded time for the first load.
+    pub async fn settled_space(&self, key: &ScopeKey) -> Enrollment {
         self.settle().await;
-        self.channel(channel_id)
+        self.space(key)
     }
 
-    /// Like [`Self::space_node`], after waiting a bounded time for the first
+    /// Like [`Self::space_at`], after waiting a bounded time for the first
     /// load.
-    pub async fn settled_space_node(&self, node: &str) -> Enrollment {
+    pub async fn settled_space_at(&self, service: &BareJid, node: &str) -> Enrollment {
         self.settle().await;
-        self.space_node(node)
+        self.space_at(service, node)
     }
 
     /// Like [`Self::room`], after waiting a bounded time for the first load.
@@ -419,11 +470,11 @@ impl EnrolledScopes {
         self.room(room)
     }
 
-    /// Like [`Self::object`], after waiting a bounded time for the first
-    /// load.
-    pub async fn settled_object(&self, object: &Object) -> Enrollment {
+    /// Like [`Self::legacy_object`], after waiting a bounded time for the
+    /// first load.
+    pub async fn settled_legacy_object(&self, object: &Object) -> Enrollment {
         self.settle().await;
-        self.object(object)
+        self.legacy_object(object)
     }
 
     /// Like [`Self::snapshot`], after waiting a bounded time for the first
@@ -449,6 +500,13 @@ impl EnrolledScopes {
             EnrolledState::Loaded(_) => Enrollment::Unmanaged,
         }
     }
+}
+
+/// The canonical form of a service address, or `None` when it has none.
+fn canonical_service(service: &BareJid) -> Option<CanonicalBareJid> {
+    CanonicalBareJid::new(service.clone())
+        .or_else(|_| CanonicalBareJid::canonicalize(service))
+        .ok()
 }
 
 /// Reload the set into `state`.
@@ -482,12 +540,11 @@ async fn load_into(
     let loaded = match read {
         Some(set) => {
             if let EnrolledState::Loaded(previous) = &*state.borrow() {
-                let (rooms, channels, space_nodes) = previous.missing_from(&set);
-                if rooms + channels + space_nodes > 0 {
+                let (rooms, spaces) = previous.missing_from(&set);
+                if rooms + spaces > 0 {
                     tracing::warn!(
                         rooms,
-                        channels,
-                        space_nodes,
+                        spaces,
                         "A reload of the host-grant enrolled set holds fewer objects than the set \
                          it replaces"
                     );
@@ -585,22 +642,42 @@ mod tests {
     use super::*;
     use std::sync::mpsc;
 
+    fn service() -> BareJid {
+        "spaces.example.test".parse().expect("service JID")
+    }
+
     #[test]
     fn unmanaged_space_effects_refuse_unknown_and_enrolled_nodes() {
         let scopes = EnrolledScopes::default();
-        assert_eq!(scopes.admit_unmanaged_spaces(["docs"], || 1), Some(1));
+        assert_eq!(
+            scopes.admit_unmanaged_spaces(&service(), ["docs"], || 1),
+            Some(1)
+        );
         scopes.state.send_replace(EnrolledState::Pending);
-        assert_eq!(scopes.admit_unmanaged_spaces(["docs"], || 1), None);
+        assert_eq!(
+            scopes.admit_unmanaged_spaces(&service(), ["docs"], || 1),
+            None
+        );
 
         let mut set = EnrolledSet::default();
-        set.insert_scope(ScopeLifecycleId::generate(), "docs".to_owned());
+        set.insert_scope(
+            ScopeLifecycleId::generate(),
+            service().as_str().to_owned(),
+            "docs".to_owned(),
+        );
         scopes
             .state
             .send_replace(EnrolledState::Loaded(Arc::new(set)));
-        assert_eq!(scopes.admit_unmanaged_spaces(["docs"], || 1), None);
-        assert_eq!(scopes.admit_unmanaged_spaces(["unrelated"], || 1), Some(1));
         assert_eq!(
-            scopes.admit_unmanaged_spaces(["unrelated", "docs"], || 1),
+            scopes.admit_unmanaged_spaces(&service(), ["docs"], || 1),
+            None
+        );
+        assert_eq!(
+            scopes.admit_unmanaged_spaces(&service(), ["unrelated"], || 1),
+            Some(1)
+        );
+        assert_eq!(
+            scopes.admit_unmanaged_spaces(&service(), ["unrelated", "docs"], || 1),
             None
         );
     }
@@ -618,7 +695,11 @@ mod tests {
                     .recv_timeout(Duration::from_secs(5))
                     .expect("handoff reached the effect");
                 let mut set = EnrolledSet::default();
-                set.insert_scope(ScopeLifecycleId::generate(), "docs".to_owned());
+                set.insert_scope(
+                    ScopeLifecycleId::generate(),
+                    service().as_str().to_owned(),
+                    "docs".to_owned(),
+                );
                 starting.send(()).expect("installation can start");
                 installer
                     .state
@@ -626,7 +707,7 @@ mod tests {
                 complete.send(()).expect("installation completed");
             });
             assert_eq!(
-                scopes.admit_unmanaged_spaces(["docs"], || {
+                scopes.admit_unmanaged_spaces(&service(), ["docs"], || {
                     install.send(()).expect("start enrollment");
                     started.recv().expect("installation is starting");
                     assert_eq!(
@@ -639,7 +720,10 @@ mod tests {
             completed
                 .recv_timeout(Duration::from_secs(5))
                 .expect("installation completes after handoff");
-            assert_eq!(scopes.admit_unmanaged_spaces(["docs"], || 1), None);
+            assert_eq!(
+                scopes.admit_unmanaged_spaces(&service(), ["docs"], || 1),
+                None
+            );
         });
     }
 }

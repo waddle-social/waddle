@@ -54,7 +54,10 @@ pub(super) async fn read_space_owner_state(
         ))))
     };
     let gate = &state.deps.app_state.host_grants;
-    match gate.space_enrolled(node).await {
+    let Ok(service_jid) = service.parse::<BareJid>() else {
+        return error(PubSubError::InternalServerError);
+    };
+    match gate.space_enrolled_at(&service_jid, node).await {
         Ok(false) => return None,
         Ok(true) => {}
         Err(_) => return error(PubSubError::InternalServerError),
@@ -129,7 +132,10 @@ async fn enrolled_space_owner(
     let tenant = state.session_tenant(requester);
     let service = tenant.services().spaces.as_str();
     let gate = &state.deps.app_state.host_grants;
-    match gate.space_enrolled(node).await {
+    let Ok(service_jid) = service.parse::<BareJid>() else {
+        return Err(failure(PubSubError::InternalServerError));
+    };
+    match gate.space_enrolled_at(&service_jid, node).await {
         Ok(false) => return Ok(None),
         Ok(true) => {}
         Err(_) => return Err(failure(PubSubError::InternalServerError)),
@@ -476,7 +482,10 @@ pub(super) async fn set_space_membership_reply(
     let ordinary = |reply| Some(ResponseFrame::from(iq_to_xml(reply)));
     let pubsub_error = |condition| ordinary(build_pubsub_error(iq, condition));
     let gate = &state.deps.app_state.host_grants;
-    match gate.space_enrolled(&node).await {
+    let Ok(service_jid) = service.parse::<BareJid>() else {
+        return pubsub_error(PubSubError::InternalServerError);
+    };
+    match gate.space_enrolled_at(&service_jid, &node).await {
         Ok(false) => return None,
         Ok(true) => {}
         Err(_) => return pubsub_error(PubSubError::InternalServerError),

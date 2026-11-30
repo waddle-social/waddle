@@ -60,6 +60,7 @@ use std::future::Future;
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::Duration;
 
+use jid::BareJid;
 use kameo::actor::ActorRef;
 use thiserror::Error;
 
@@ -1158,7 +1159,7 @@ fn observe_marker(lifecycle: ScopeLifecycleId, listed: &ListedWitness) -> Marker
 /// the projection is rebuilt.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct ReconstructionTarget {
-    pub channel_id: String,
+    pub room: BareJid,
     /// The subject as the projection or the canonical row spells it.
     pub subject: String,
     pub affiliation: RoomAffiliation,
@@ -1188,31 +1189,23 @@ pub fn reconstruction_targets(
     observed: &BTreeSet<ProjectedRelationship>,
     lost: bool,
 ) -> Vec<ReconstructionTarget> {
-    let mut projected: BTreeMap<(&str, &str), RoomAffiliation> = BTreeMap::new();
+    let mut projected: BTreeMap<(&BareJid, &str), RoomAffiliation> = BTreeMap::new();
     for relationship in observed {
         let Some(affiliation) = RoomAffiliation::from_storage(&relationship.relation) else {
             continue;
         };
         projected
-            .entry((
-                relationship.channel_id.as_str(),
-                relationship.subject.as_str(),
-            ))
+            .entry((&relationship.room, relationship.subject.as_str()))
             .and_modify(|held| *held = (*held).min(affiliation))
             .or_insert(affiliation);
     }
-    let canonical: BTreeMap<(&str, &str), RoomAffiliation> = intent
+    let canonical: BTreeMap<(&BareJid, &str), RoomAffiliation> = intent
         .grants
         .iter()
-        .map(|grant| {
-            (
-                (grant.channel_id.as_str(), grant.subject.as_str()),
-                grant.affiliation,
-            )
-        })
+        .map(|grant| ((&grant.room, grant.subject.as_str()), grant.affiliation))
         .collect();
-    let target = |(channel_id, subject): (&str, &str), affiliation| ReconstructionTarget {
-        channel_id: channel_id.to_owned(),
+    let target = |(room, subject): (&BareJid, &str), affiliation| ReconstructionTarget {
+        room: room.clone(),
         subject: subject.to_owned(),
         affiliation,
     };
@@ -1238,7 +1231,7 @@ pub fn reconstruction_targets(
 /// One change of a reconstruction, issuable as recorded.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct ReconstructionChange {
-    pub(crate) channel_id: String,
+    pub(crate) room: BareJid,
     pub(crate) subject: GrantSubject,
     pub(crate) affiliation: RoomAffiliation,
     pub(crate) basis: IssuanceBasis,
@@ -1275,7 +1268,7 @@ pub(crate) struct ReconstructScope {
 
 impl ReconstructScope {
     pub(crate) fn fingerprint(&self) -> String {
-        let mut fingerprint = Fingerprint::new("waddle:host-grant:reconstruct:v1");
+        let mut fingerprint = Fingerprint::new("waddle:host-grant:reconstruct:v2");
         fingerprint.text(&self.lifecycle.to_storage());
         fingerprint.number(self.expected_generation.value());
         fingerprint.text(
@@ -1291,7 +1284,7 @@ impl ReconstructScope {
             .iter()
             .map(|change| {
                 (
-                    change.channel_id.as_str(),
+                    change.room.as_str(),
                     change.subject.as_str(),
                     change.affiliation.as_storage(),
                 )
@@ -1299,8 +1292,8 @@ impl ReconstructScope {
             .collect();
         changes.sort_unstable();
         fingerprint.number(changes.len() as i64);
-        for (channel_id, subject, affiliation) in changes {
-            fingerprint.text(channel_id);
+        for (room, subject, affiliation) in changes {
+            fingerprint.text(room);
             fingerprint.text(subject);
             fingerprint.text(affiliation);
         }

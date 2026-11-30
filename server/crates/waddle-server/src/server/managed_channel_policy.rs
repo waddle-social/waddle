@@ -62,11 +62,11 @@ pub(crate) fn host_grant_channel_action(
 pub(crate) async fn host_grant_channel_permission(
     host_grants: &crate::permissions::host_grant::HostGrantGate,
     subject: &str,
-    channel_id: &str,
+    room: &jid::BareJid,
     permission: &Permission,
 ) -> Result<Option<bool>, String> {
-    use crate::permissions::host_grant::{RoomBinding, RoomGate};
-    match host_grants.room(RoomBinding::Channel(channel_id)).await {
+    use crate::permissions::host_grant::RoomGate;
+    match host_grants.room(room).await {
         RoomGate::Unmanaged => Ok(None),
         RoomGate::Unavailable => Err("the host-grant authority is unavailable".to_string()),
         RoomGate::Managed(room) => {

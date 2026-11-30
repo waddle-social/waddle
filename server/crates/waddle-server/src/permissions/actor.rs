@@ -1233,7 +1233,7 @@ impl PermissionActor {
         if self.host_grants.is_none() {
             return Ok(true);
         }
-        match self.enrolled.settled_object(object).await {
+        match self.enrolled.settled_legacy_object(object).await {
             Enrollment::Unmanaged => Ok(true),
             Enrollment::Enrolled => Ok(false),
             Enrollment::Undecided => {
@@ -1552,8 +1552,9 @@ impl kameo::message::Message<SwapExclusiveRelation> for PermissionActor {
 /// `permissions::host_grant::projection`.
 pub struct ObserveHostGrantProjection {
     pub lifecycle: ScopeLifecycleId,
-    /// The authorization object of each of the scope's rooms.
-    pub channels: Vec<String>,
+    /// The canonical JID of each of the scope's rooms, which is the
+    /// authorization object id of its affiliation family.
+    pub rooms: Vec<jid::BareJid>,
 }
 
 /// The projection RPCs run on a task of their own, not in the actor's
@@ -1573,7 +1574,7 @@ impl kameo::message::Message<ObserveHostGrantProjection> for PermissionActor {
             let backend = backend?;
             tokio::time::timeout(
                 HOST_GRANT_PROJECTION_OBSERVATION_TIMEOUT,
-                backend.observe_host_grant_projection(msg.lifecycle, &msg.channels),
+                backend.observe_host_grant_projection(msg.lifecycle, &msg.rooms),
             )
             .await
             .unwrap_or_else(|_| {

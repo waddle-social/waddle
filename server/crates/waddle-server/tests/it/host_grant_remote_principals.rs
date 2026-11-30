@@ -66,7 +66,7 @@ use waddle_server::permissions::host_grant::{
     HostGrantAction, HostGrantAttachment, HostGrantAuthority, HostGrantError, HostGrantGate,
     HostGrantStore, IssuanceBasis, IssuancePolicy, IssuanceRefusal, MutationReceipt, NoSeats,
     PrincipalEvidence, PrincipalPolicy, PrincipalWitness, Reconciliation, RemoteRefusal,
-    RoomAcceptance, RoomAdmission, RoomAffiliation, RoomBinding, RoomGate, StreamEvidence,
+    RoomAcceptance, RoomAdmission, RoomAffiliation, RoomGate, StreamEvidence,
 };
 use waddle_server::permissions::{
     EnsureAuthzCodecIncarnation, EnsureSchema, PermissionActor, RecordAuthzSchemaVersion,
@@ -432,7 +432,7 @@ async fn gate_room(
             .await
             .expect("attachment")
     ));
-    match gate.room(RoomBinding::Room(&fixture.scope.room)).await {
+    match gate.room(&fixture.scope.room).await {
         RoomGate::Managed(room) => room,
         other => panic!("the managed room was not decided: {other:?}"),
     }
@@ -873,7 +873,7 @@ async fn a_decision_with_stream_evidence_is_fenced_like_any_other() {
             .await
             .expect("attachment")
     ));
-    let RoomGate::Managed(decided) = gate.room(RoomBinding::Room(&fixture.scope.room)).await else {
+    let RoomGate::Managed(decided) = gate.room(&fixture.scope.room).await else {
         panic!("the managed room was not decided");
     };
     let read = HostGrantAction::Read;
@@ -943,7 +943,7 @@ async fn a_stale_view_decision_is_confirmed_against_the_grants_read_now() {
             .await
             .expect("attachment")
     ));
-    let RoomGate::Managed(decided) = gate.room(RoomBinding::Room(&fixture.scope.room)).await else {
+    let RoomGate::Managed(decided) = gate.room(&fixture.scope.room).await else {
         panic!("the managed room was not decided");
     };
     let view = HostGrantAction::View;

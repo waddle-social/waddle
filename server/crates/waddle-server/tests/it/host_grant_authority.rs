@@ -35,7 +35,7 @@ use std::time::Duration;
 use host_grant_support::{
     bare, issuance_policy, served, subject, GrantFixture, OWNER, PEER, SENDER,
 };
-use jid::Jid;
+use jid::{BareJid, Jid};
 use kameo::actor::Spawn;
 use uuid::Uuid;
 use waddle_server::db::{Database, DatabaseConfig, DatabaseDriver};
@@ -50,7 +50,9 @@ use waddle_server::permissions::host_grant::{
     ScopeKey, ScopeLifecycleId, ServedAccountDomains, SubjectHome, HOST_GRANT_POLICY_VERSION,
     HOST_GRANT_SCOPE_MAX_GRANT_ROWS,
 };
-use waddle_server::permissions::{Object, ObjectType, PermissionActor, PermissionError};
+use waddle_server::permissions::{
+    Object, ObjectType, PermissionActor, PermissionError, MAX_AUTHZ_ID_BYTES,
+};
 use waddle_server::test_support::activate_host_grant_marker;
 use waddle_xmpp::identity::CanonicalDomain;
 
@@ -1919,17 +1921,16 @@ fn a_projection_states_each_room_and_each_grant_once() {
         "0".repeat(64)
     );
     let marker = ProjectionMarker::parse(lifecycle, &stamp).expect("canonical stamp");
+    let room =
+        |name: &str| -> BareJid { format!("{name}@muc.example.com").parse().expect("room jid") };
     let grant = |channel: &str, account: &str, affiliation| ProjectedGrant {
-        channel_id: channel.to_owned(),
+        room: room(channel),
         subject: subject(account),
         affiliation,
     };
     let intent = |channels: &[&str], grants: Vec<ProjectedGrant>| ProjectionIntent {
         marker: marker.clone(),
-        channels: channels
-            .iter()
-            .map(|channel| (*channel).to_owned())
-            .collect(),
+        rooms: channels.iter().map(|channel| room(channel)).collect(),
         grants,
     };
 
@@ -1963,4 +1964,71 @@ fn a_projection_states_each_room_and_each_grant_once() {
         intent(&["room-a", "room-a"], Vec::new()).check_distinct(),
         Err(ProjectionRefusal::Repeated)
     );
+}
+
+#[test]
+fn a_projection_keys_each_relationship_by_room_address() {
+    let lifecycle = ScopeLifecycleId::generate();
+    let stamp = format!(
+        "{}_1_{}_{}",
+        Uuid::new_v4().simple(),
+        Uuid::new_v4().simple(),
+        "0".repeat(64)
+    );
+    let marker = ProjectionMarker::parse(lifecycle, &stamp).expect("canonical stamp");
+    let room = |jid: &str| -> BareJid { jid.parse().expect("room jid") };
+    let general_a = room("general@muc.a.example");
+    let general_b = room("general@muc.b.example");
+    let grant = |room: &BareJid| ProjectedGrant {
+        room: room.clone(),
+        subject: subject(OWNER),
+        affiliation: RoomAffiliation::Owner,
+    };
+    let intent = ProjectionIntent {
+        marker,
+        rooms: vec![general_a.clone(), general_b.clone()],
+        grants: vec![grant(&general_a), grant(&general_b)],
+    };
+
+    // Two rooms of one channel id on two services are two rooms: the
+    // projection states each and keeps their relationships apart.
+    intent.check_distinct().expect("distinct room addresses");
+    let relationships = intent.expected_relationships();
+    assert_eq!(relationships.len(), 2);
+    assert_eq!(
+        relationships
+            .iter()
+            .map(|relationship| relationship.room.clone())
+            .collect::<Vec<_>>(),
+        vec![general_a.clone(), general_b.clone()]
+    );
+
+    // What a marker's digest binds differs with the room it is stated for.
+    let relationships_of = |room: &BareJid| {
+        let intent = ProjectionIntent {
+            grants: vec![grant(room)],
+            ..intent.clone()
+        };
+        intent.expected_relationships()
+    };
+    assert_ne!(relationships_of(&general_a), relationships_of(&general_b));
+}
+
+#[test]
+fn a_managed_room_fits_its_authorization_object_by_its_address() {
+    // The room JID is the authorization object id, so the whole address, not
+    // the channel id alone, must fit the codec's limit.
+    let domain = "muc.example.com";
+    let fits = "a".repeat(MAX_AUTHZ_ID_BYTES - domain.len() - 1);
+    let room: BareJid = format!("{fits}@{domain}").parse().expect("room jid");
+    assert_eq!(room.as_str().len(), MAX_AUTHZ_ID_BYTES);
+    ManagedRoom::new(room).expect("a room at the limit");
+
+    let too_long = "a".repeat(MAX_AUTHZ_ID_BYTES - domain.len());
+    let room: BareJid = format!("{too_long}@{domain}").parse().expect("room jid");
+    assert!(too_long.len() <= MAX_AUTHZ_ID_BYTES);
+    assert!(matches!(
+        ManagedRoom::new(room),
+        Err(HostGrantError::UnmanagedRoom)
+    ));
 }

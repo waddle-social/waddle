@@ -402,12 +402,12 @@ pub(crate) async fn plan_extension_bot_groupchat(
     // seating one would make it an occupant the canonical grants never
     // admitted. A room whose management cannot be told is refused as well.
     {
-        use crate::permissions::host_grant::{Enrollment, RoomBinding};
+        use crate::permissions::host_grant::Enrollment;
         match state
             .deps
             .app_state
             .host_grants
-            .room_enrollment(RoomBinding::Room(&room_jid))
+            .room_enrollment(&room_jid)
             .await
         {
             Enrollment::Unmanaged => {}
