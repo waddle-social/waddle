@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import RemoteMark from "@/components/ui/RemoteMark.vue";
 import { ref } from "vue";
 import { ChevronDown } from "lucide-vue-next";
 import { css, cx } from "styled-system/css";
@@ -105,7 +106,7 @@ const barsClass = css({
             size="sm"
           />
           <span :class="textClass">
-            <span :class="nameClass">{{ person.name }}</span>
+            <span :class="nameClass">{{ person.name }}<RemoteMark :jid="person.jid" /></span>
             <span
               v-if="person.statusText"
               :class="person.status === 'speaking' || person.status === 'in-huddle' ? liveStatusClass : statusClass"

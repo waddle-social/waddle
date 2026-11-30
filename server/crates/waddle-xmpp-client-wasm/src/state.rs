@@ -412,6 +412,8 @@ pub(crate) struct WaddleClientInner {
     /// bare JID. Every session's runtime records into it, so names survive
     /// a reconnect.
     pub(crate) display_names: waddle_xmpp_client::DisplayNameDirectory,
+    /// Admission policy for federated authors' display-name lookups.
+    pub(crate) remote_names: waddle_xmpp_client::RemoteNamePolicy,
     /// This session's discovered services (`client_services`).
     pub(crate) services: crate::client_services::ServiceCache,
 }

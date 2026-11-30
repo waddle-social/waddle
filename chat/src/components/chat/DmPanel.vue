@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import RemoteMark from "@/components/ui/RemoteMark.vue";
 import { dmPeerLabel, personLabel } from "@/lib/display-names";
 import { computed } from "vue";
 import { useStore } from "@nanostores/vue";
@@ -708,7 +709,7 @@ const cls = {
               />
               <span :class="cls.lines">
                 <span :class="cls.line">
-                  <span :class="cls.name">{{ dmPeerLabel(conversation) }}</span>
+                  <span :class="cls.name">{{ dmPeerLabel(conversation) }}<RemoteMark v-if="!conversation.mucPm" :jid="conversation.peerJid" /></span>
                   <span v-if="conversation.lastMessageAt" :class="cls.time">
                     {{ formatTimelineStamp(conversation.lastMessageAt) }}
                   </span>

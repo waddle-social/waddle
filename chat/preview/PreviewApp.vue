@@ -8,6 +8,8 @@ import { $xmppStatus } from "@/stores/xmpp-status";
 import type { ChatAppController } from "@/shell/chat-app-controller";
 import type { TimelineMessage } from "@/lib/chat-ui";
 import { $pinnedRooms } from "@/stores/pinned-messages";
+import { displayNameDirectory } from "@/lib/display-names";
+import { setRemoteAuthorViewer } from "@/lib/remote-author";
 import { seedCallPreview } from "./call-fixtures";
 import CallErrorToast from "@/components/calls/CallErrorToast.vue";
 import IncomingCallToast from "@/components/calls/IncomingCallToast.vue";
@@ -159,12 +161,16 @@ function seedRoom(c: ChatAppController) {
     if (screen === "room-unavailable") c.ui.actionError.value = "Messages could not be loaded.";
     if (screen !== "room" && screen !== "room-pinned") return;
     m.roomPresence.value = { mika: "available", jo: "available", priya: "away", theo: "available", ada: "available" };
+    // A federated member: name learned from their own server, shown with the remote marker.
+    setRemoteAuthorViewer("ada@waddle.test");
+    displayNameDirectory.record("rawkode@rawkode.chat", "David Flanagan");
     m.messages.value = [
       msg("m1", "mika", 40, "Server tests are green on `main`. Tagging the RC after the huddle.", { reactions: { "🐧": ["ada", "jo", "priya", "theo"] } }),
       msg("m2", "mika", 39, "Changelog draft is in the PR description.", { reactions: { "🐧": ["ada", "jo", "priya", "theo"], "👀": ["jo"] } }),
       msg("m3", "jo", 22, "@ada can you check MUC history on Android before we tag?", { mentions: ["ada@waddle.test"] }),
       msg("t1", "ada", 18, "On it. Pixel 9 and the emulator.", { threadId: "m3" }),
       msg("t2", "ada", 6, "Both fine. Unstamped rows now sort by arrival.", { threadId: "m3" }),
+      msg("m3r", "rawkode", 21, "Happy to help test from rawkode.chat once the RC lands.", { authorRealJid: "rawkode@rawkode.chat", authorAvatarJid: "rawkode@rawkode.chat" }),
       msg("m4", "priya", 20, "I'll take the Apple build. Ana, ping me if Android history looks off."),
       msg("m5", "ada", 2, "Thanks! Release notes go out with the tag.", { isEdited: true }),
     ];

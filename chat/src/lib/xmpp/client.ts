@@ -2756,6 +2756,20 @@ export class BrowserXmppClient {
     }
   }
 
+  /**
+   * Resolve a federated author's display name from their own server (vCard4,
+   * then vcard-temp FN, then PEP nick). The WASM client applies the lookup
+   * policy: never for the viewer's own domain or rooms, de-duplicated,
+   * negative-cached and rate-bounded. Resolves `null` when none is learned.
+   */
+  async resolveDisplayName(jid: string): Promise<string | null> {
+    try {
+      return (await this.xmpp?.resolve_display_name?.(jid)) ?? null;
+    } catch {
+      return null;
+    }
+  }
+
   /** Occupant shows across every joined room, keyed by disclosed real bare JID. */
   addOccupantPresenceHandler(handler: (byJid: Record<string, OccupantPresence[]>) => void): () => void {
     return this.events.on("occupantPresence", handler);

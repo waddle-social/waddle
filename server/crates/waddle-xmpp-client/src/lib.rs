@@ -29,6 +29,7 @@ pub mod mam;
 pub mod mds;
 pub mod messaging;
 pub mod muc_invites;
+pub mod name_resolver;
 pub mod notification_settings;
 pub mod pep;
 pub mod pin;
@@ -106,6 +107,10 @@ pub use messaging::{
     NS_MESSAGE_CORRECT, NS_MESSAGE_MODERATE, NS_MESSAGE_RETRACT, NS_REACTIONS,
 };
 pub use messaging::{MarkupSpan, MarkupSpanType};
+pub use name_resolver::{
+    resolve_remote_name, Admission, LookupOutcome, LookupSubject, RemoteNamePolicy,
+    RemoteNamePolicyConfig, ResolvedName, SkipReason,
+};
 #[cfg(all(feature = "native", not(target_arch = "wasm32")))]
 pub use pep::PepExt;
 pub use pep::{

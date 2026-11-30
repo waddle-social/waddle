@@ -80,6 +80,12 @@ impl DisplayNameDirectory {
         self.read().occupants.get(occupant).cloned()
     }
 
+    /// Whether `jid` is a room this directory has seen presence from.
+    #[must_use]
+    pub fn is_room(&self, jid: &BareJid) -> bool {
+        self.read().rooms.contains(jid)
+    }
+
     /// Learn from every event a runtime emits: live messages, carbons, room
     /// and contact presence, and MAM results.
     pub fn observe_event(&self, event: &ClientEvent) {
