@@ -815,9 +815,25 @@ impl Asked<'_> {
                 rsm: None,
             }
         } else {
+            // The service addressed is some tenant's MUC service, and that
+            // tenant's rooms are the ones listed; an address that is no
+            // tenant's MUC service lists nothing of any tenant.
+            let Some(tenant) = self
+                .state
+                .tenant_for_domain(self.to.domain().as_str())
+                .filter(|tenant| tenant.is_muc(self.to.domain()))
+            else {
+                return self.refuse(no_such_room());
+            };
             let deadline = tokio::time::Instant::now() + SERVICE_LISTING_LIMIT;
-            let listed =
-                muc_rooms_for_remote(self.state, &self.account, &self.evidence, deadline).await;
+            let listed = muc_rooms_for_remote(
+                self.state,
+                tenant.services().muc.as_str(),
+                &self.account,
+                &self.evidence,
+                deadline,
+            )
+            .await;
             let (rooms, omission) = match listed {
                 Ok(listed) => listed,
                 Err(error) => {

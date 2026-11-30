@@ -714,6 +714,35 @@ pub async fn websocket_state_with_tenants_and_route(
     manifests: &[crate::server::tenancy_bootstrap::TenantManifestSpec],
     route: Option<Arc<dyn crate::destination::RemoteRoute>>,
 ) -> Arc<WebSocketState> {
+    multi_tenant_websocket_state(manifests, route, None).await
+}
+
+/// [`websocket_state_with_tenants`] for a replica that runs the S2S
+/// snapshot `config`, as [`websocket_state_running_s2s`] does for a single
+/// tenant: decisions about remote principals read its admission policy and
+/// trusted-home list.
+///
+/// # Panics
+/// Panics if a manifest is invalid or the fixture cannot be built.
+pub async fn websocket_state_with_tenants_running_s2s(
+    manifests: &[crate::server::tenancy_bootstrap::TenantManifestSpec],
+    config: &crate::s2s::config::S2sConfig,
+) -> Arc<WebSocketState> {
+    multi_tenant_websocket_state(
+        manifests,
+        None,
+        Some(crate::permissions::host_grant::FederationSnapshot::of(
+            config,
+        )),
+    )
+    .await
+}
+
+async fn multi_tenant_websocket_state(
+    manifests: &[crate::server::tenancy_bootstrap::TenantManifestSpec],
+    route: Option<Arc<dyn crate::destination::RemoteRoute>>,
+    s2s_federation: Option<crate::permissions::host_grant::FederationSnapshot>,
+) -> Arc<WebSocketState> {
     use std::str::FromStr;
     let db_pool = Arc::new(
         DatabasePool::try_new(crate::db::DatabaseConfig::default(), crate::db::PoolConfig)
@@ -721,6 +750,7 @@ pub async fn websocket_state_with_tenants_and_route(
             .expect("db pool"),
     );
     let mut app_state = crate::server::AppState::new(Arc::clone(&db_pool));
+    app_state.s2s_federation = s2s_federation;
     let fallback = crate::server::tenant_routing::ResolvedTenant::from_static_defaults(
         waddle_broker_core::identity::TenantId::parse("example.com").expect("tenant id"),
         "http://example.com",

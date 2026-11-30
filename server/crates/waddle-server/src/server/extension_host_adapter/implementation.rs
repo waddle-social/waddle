@@ -99,15 +99,72 @@ impl ExtensionHostAdapter {
         }
     }
 
+    /// The Spaces service of the tenant that serves the invoking account.
+    /// An invoker with no session, or that no active tenant serves, has
+    /// none.
     pub(in crate::server::extension_host_adapter) fn spaces_jid(
         &self,
+        invocation: &ExtensionInvocation,
     ) -> Result<BareJid, ExtensionHostAdapterError> {
-        self.state
-            .deps
-            .default_services
+        let Some(session) = invocation.session.as_ref() else {
+            return Err(ExtensionHostAdapterError::NotAuthorized);
+        };
+        let account = session
+            .user_jid
+            .parse::<BareJid>()
+            .map_err(|_| ExtensionHostAdapterError::NotAuthorized)?;
+        let tenant = self
+            .state
+            .tenant_for_address(&account)
+            .ok_or(ExtensionHostAdapterError::NotAuthorized)?;
+        tenant
+            .services()
             .spaces
             .parse()
             .map_err(|error: jid::Error| ExtensionHostAdapterError::Protocol(error.to_string()))
+    }
+
+    /// Whether the invoking account holds `permission` on the Space `node`
+    /// of `spaces_jid`, or owns the deployment, decided by the store of the
+    /// tenant running the Spaces service.
+    pub(in crate::server::extension_host_adapter) async fn space_allowed(
+        &self,
+        invocation: &ExtensionInvocation,
+        spaces_jid: &BareJid,
+        node: &str,
+        permission: Permission,
+    ) -> Result<bool, ExtensionHostAdapterError> {
+        let Some(session) = invocation.session.as_ref() else {
+            return Err(ExtensionHostAdapterError::NotAuthorized);
+        };
+        let permissions = self
+            .state
+            .deps
+            .app_state
+            .space_permissions(spaces_jid)
+            .map_err(|error| ExtensionHostAdapterError::Storage(error.to_string()))?;
+        let subject = Subject::user(&session.user_jid);
+        for (object, permission) in [
+            (Object::new(ObjectType::Space, node), permission),
+            (
+                Object::new(ObjectType::Server, DEPLOYMENT_SERVER_ID),
+                Permission::Owner,
+            ),
+        ] {
+            let allowed = permissions
+                .check(CheckPermission {
+                    subject: subject.clone(),
+                    permission,
+                    object,
+                })
+                .await
+                .map(|response| response.allowed)
+                .map_err(|error| ExtensionHostAdapterError::Protocol(format!("{error:?}")))?;
+            if allowed {
+                return Ok(true);
+            }
+        }
+        Ok(false)
     }
 
     pub(in crate::server::extension_host_adapter) fn extension_bot_nick(
@@ -415,31 +472,6 @@ impl ExtensionHostAdapter {
         } else {
             Err(ExtensionHostAdapterError::NotAuthorized)
         }
-    }
-
-    pub(in crate::server::extension_host_adapter) async fn allowed(
-        &self,
-        invocation: &ExtensionInvocation,
-        object: Object,
-        permission: Permission,
-    ) -> Result<bool, ExtensionHostAdapterError> {
-        let Some(session) = invocation.session.as_ref() else {
-            return Err(ExtensionHostAdapterError::NotAuthorized);
-        };
-        let subject = Subject::user(&session.user_jid);
-        if self
-            .permission_allowed(subject.clone(), object, permission)
-            .await?
-        {
-            return Ok(true);
-        }
-
-        self.permission_allowed(
-            subject,
-            Object::new(ObjectType::Server, DEPLOYMENT_SERVER_ID),
-            Permission::Owner,
-        )
-        .await
     }
 
     pub(in crate::server::extension_host_adapter) async fn authorize_provider_room(
