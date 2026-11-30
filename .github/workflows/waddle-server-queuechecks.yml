@@ -29,6 +29,12 @@ jobs:
         drain-timeout: '900'
         upstream-cache-filter: 'true'
         version: v2.0.0
+    - name: Setup Cachix
+      uses: cachix/cachix-action@38b082610b782e7e93e209c35fd730d399dee866
+      with:
+        authToken: ${{ secrets.CACHIX_AUTH_TOKEN }}
+        name: ${{ vars.CACHIX_CACHE_NAME }}
+        skipPush: ${{ github.event_name != 'push' || github.ref != 'refs/heads/main' }}
     - name: Setup Namespace Bazel Remote Cache
       run: |-
         set -euo pipefail
@@ -169,6 +175,12 @@ jobs:
         drain-timeout: '900'
         upstream-cache-filter: 'true'
         version: v2.0.0
+    - name: Setup Cachix
+      uses: cachix/cachix-action@38b082610b782e7e93e209c35fd730d399dee866
+      with:
+        authToken: ${{ secrets.CACHIX_AUTH_TOKEN }}
+        name: ${{ vars.CACHIX_CACHE_NAME }}
+        skipPush: ${{ github.event_name != 'push' || github.ref != 'refs/heads/main' }}
     - name: Setup Namespace Bazel Remote Cache
       run: |-
         set -euo pipefail
@@ -309,6 +321,12 @@ jobs:
         drain-timeout: '900'
         upstream-cache-filter: 'true'
         version: v2.0.0
+    - name: Setup Cachix
+      uses: cachix/cachix-action@38b082610b782e7e93e209c35fd730d399dee866
+      with:
+        authToken: ${{ secrets.CACHIX_AUTH_TOKEN }}
+        name: ${{ vars.CACHIX_CACHE_NAME }}
+        skipPush: ${{ github.event_name != 'push' || github.ref != 'refs/heads/main' }}
     - name: Setup Namespace Bazel Remote Cache
       run: |-
         set -euo pipefail
@@ -449,6 +467,12 @@ jobs:
         drain-timeout: '900'
         upstream-cache-filter: 'true'
         version: v2.0.0
+    - name: Setup Cachix
+      uses: cachix/cachix-action@38b082610b782e7e93e209c35fd730d399dee866
+      with:
+        authToken: ${{ secrets.CACHIX_AUTH_TOKEN }}
+        name: ${{ vars.CACHIX_CACHE_NAME }}
+        skipPush: ${{ github.event_name != 'push' || github.ref != 'refs/heads/main' }}
     - name: Setup Namespace Bazel Remote Cache
       run: |-
         set -euo pipefail
@@ -589,6 +613,12 @@ jobs:
         drain-timeout: '900'
         upstream-cache-filter: 'true'
         version: v2.0.0
+    - name: Setup Cachix
+      uses: cachix/cachix-action@38b082610b782e7e93e209c35fd730d399dee866
+      with:
+        authToken: ${{ secrets.CACHIX_AUTH_TOKEN }}
+        name: ${{ vars.CACHIX_CACHE_NAME }}
+        skipPush: ${{ github.event_name != 'push' || github.ref != 'refs/heads/main' }}
     - name: Setup Namespace Bazel Remote Cache
       run: |-
         set -euo pipefail
