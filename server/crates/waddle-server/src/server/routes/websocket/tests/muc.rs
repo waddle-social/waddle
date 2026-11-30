@@ -8530,7 +8530,9 @@ async fn xep0045_destroy_group_dm_revokes_member_permission_tuples() {
     .expect("seed group-DM channel row");
     crate::admin::channels::persist_group_dm_member_tuple(
         &state.deps.app_state,
-        "destroy-gdm",
+        &"destroy-gdm@muc.example.com"
+            .parse()
+            .expect("group-DM room jid"),
         &owner_session
             .user_jid
             .parse()
@@ -8540,7 +8542,9 @@ async fn xep0045_destroy_group_dm_revokes_member_permission_tuples() {
     .expect("seed alice member tuple");
     crate::admin::channels::persist_group_dm_member_tuple(
         &state.deps.app_state,
-        "destroy-gdm",
+        &"destroy-gdm@muc.example.com"
+            .parse()
+            .expect("group-DM room jid"),
         &bob,
     )
     .await

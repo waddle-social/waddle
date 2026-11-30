@@ -1939,7 +1939,12 @@ pub async fn persist_group_dm_member(
     group_dm_id: &str,
     member: &jid::BareJid,
 ) -> Result<(), waddle_xmpp::XmppError> {
-    crate::admin::channels::persist_group_dm_member_tuple(state, group_dm_id, member).await
+    let room = waddle_xmpp::managed_room_jid(
+        group_dm_id,
+        state.default_tenant_scope().muc_domain.as_str(),
+    )
+    .map_err(|error| waddle_xmpp::XmppError::bad_request(Some(error.to_string())))?;
+    crate::admin::channels::persist_group_dm_member_tuple(state, &room, member).await
 }
 
 /// Plan the extension bot of `plugin` posting `body` into `room`, as the

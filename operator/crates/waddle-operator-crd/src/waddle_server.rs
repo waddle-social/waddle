@@ -145,10 +145,6 @@ pub struct WaddleServerSpec {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub server_owner_localparts: Vec<String>,
 
-    /// Allowed CORS origins (`WADDLE_CORS_ORIGINS`).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub cors_origins: Option<String>,
-
     /// Rust `tracing` log filter (`RUST_LOG`).
     #[serde(default = "default_rust_log")]
     pub rust_log: String,

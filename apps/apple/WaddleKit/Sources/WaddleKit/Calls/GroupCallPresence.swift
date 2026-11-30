@@ -1,3 +1,4 @@
+import Foundation
 import Observation
 
 struct GroupCallParticipantKey: Hashable {
@@ -20,10 +21,158 @@ struct GroupCallPreparationKey: Hashable {
 
 /// Room-call membership follows active Muji contents, never room membership alone.
 @MainActor @Observable public final class GroupCallPresence {
+    private struct Announcements {
+        private enum Binding {
+            case awaiting(BareJID)
+            case bound(String)
+        }
+
+        struct LocalStart {
+            var pendingSID: String?
+            let initiator: BareJID
+            var awaitsEcho = true
+            var observedParticipant = false
+        }
+
+        private var binding: Binding?
+        private var seenStarts: Set<String> = []
+        private var seenEnds: Set<String> = []
+        private var unmatchedStarts: [String: BareJID] = [:]
+        // Includes the open period until it has a bound announcement.
+        private var unannouncedPeriods: [BareJID?: Int] = [:]
+        private var lastBoundStart: Date?
+        // A send can race a peer's start. The room names the actual initiator.
+        var localStart: LocalStart?
+        private var closedLocalStart: LocalStart?
+        var awaitsLocalEcho: Bool { localStart?.awaitsEcho == true }
+        private var canBindNewPeriod: Bool { unannouncedPeriods.isEmpty && closedLocalStart == nil }
+
+        var activeID: String? {
+            guard case .bound(let id) = binding else { return nil }
+            return id
+        }
+
+        mutating func beginPeriod(initiator: BareJID?) {
+            guard localStart?.observedParticipant != true else { return }
+            localStart?.observedParticipant = true
+            guard activeID == nil else { return }
+            if canBindNewPeriod, let initiator { binding = .awaiting(initiator) }
+            unannouncedPeriods[initiator, default: 0] += 1
+        }
+
+        mutating func observeLocalEcho(wasActive: Bool) {
+            guard let localStart else { return }
+            if !wasActive { beginPeriod(initiator: localStart.initiator) }
+            if activeID == nil {
+                self.localStart?.awaitsEcho = false
+            } else {
+                self.localStart = nil
+            }
+        }
+
+        mutating func finishLocalStart() {
+            if let localStart, !localStart.observedParticipant, activeID == nil {
+                if localStart.pendingSID == nil {
+                    unannouncedPeriods[localStart.initiator, default: 0] += 1
+                } else {
+                    // Leaving can race the enqueue. Keep this uncertainty
+                    // until the send reports whether it reached the driver.
+                    closedLocalStart = localStart
+                }
+            }
+            localStart = nil
+        }
+
+        mutating func settleLocalSend(sid: String, sent: Bool, hasParticipants: Bool) {
+            if localStart?.pendingSID == sid {
+                if sent {
+                    localStart?.pendingSID = nil
+                } else {
+                    localStart = nil
+                }
+            }
+            guard let closedLocalStart, closedLocalStart.pendingSID == sid else { return }
+            self.closedLocalStart = nil
+            if sent { unannouncedPeriods[closedLocalStart.initiator, default: 0] += 1 }
+            if !hasParticipants, !awaitsLocalEcho { accountForClosedPeriods() }
+        }
+
+        mutating func endPeriod() {
+            finishLocalStart()
+            binding = nil
+            accountForClosedPeriods()
+        }
+
+        mutating func resetStream() {
+            binding = nil
+            localStart = nil
+            closedLocalStart = nil
+            unannouncedPeriods.removeAll()
+            unmatchedStarts.removeAll()
+        }
+
+        mutating func observeStart(_ id: String, initiator: BareJID, started: Date, hasParticipants: Bool) {
+            // A server timestamp can exclude an older start. A same-second
+            // or later timestamp still needs the live observation.
+            guard seenStarts.insert(id).inserted,
+                  lastBoundStart.map({ started >= $0 }) ?? true else { return }
+            if !seenEnds.contains(id) {
+                let matchesLocal = localStart?.initiator == initiator
+                let matchesPeriod = switch binding {
+                case .awaiting(let expected): (hasParticipants && expected == initiator) || matchesLocal
+                case nil: matchesLocal && canBindNewPeriod
+                case .bound: false
+                }
+                if matchesPeriod {
+                    if case .awaiting(let expected) = binding { accountForPeriod(from: expected) }
+                    binding = .bound(id)
+                    lastBoundStart = started
+                    if !matchesLocal || !awaitsLocalEcho { localStart = nil }
+                    return
+                }
+                // Competing starts leave this period ambiguous until it closes.
+                finishLocalStart()
+                binding = nil
+            }
+            if hasUnannouncedStart(from: initiator) { unmatchedStarts[id] = initiator }
+            if !hasParticipants, !awaitsLocalEcho { accountForClosedPeriods() }
+        }
+
+        mutating func observeEnd(_ id: String, hasParticipants: Bool) {
+            seenEnds.insert(id)
+            if activeID == id {
+                binding = nil
+                localStart = nil
+            }
+            if !hasParticipants, !awaitsLocalEcho { accountForClosedPeriods() }
+        }
+
+        private mutating func accountForClosedPeriods() {
+            // An end alone says nothing about an unheard start. Account
+            // for exact pairs once, while empty, against observed starts
+            // by the same initiator. Only a later period can bind.
+            for (id, initiator) in unmatchedStarts where seenEnds.contains(id) && unannouncedPeriods[initiator] != nil {
+                unmatchedStarts[id] = nil
+                accountForPeriod(from: initiator)
+            }
+            unmatchedStarts = unmatchedStarts.filter { hasUnannouncedStart(from: $0.value) }
+        }
+
+        private func hasUnannouncedStart(from initiator: BareJID) -> Bool {
+            unannouncedPeriods[initiator] != nil || closedLocalStart?.initiator == initiator
+        }
+
+        private mutating func accountForPeriod(from initiator: BareJID) {
+            guard let count = unannouncedPeriods[initiator] else { return }
+            unannouncedPeriods[initiator] = count == 1 ? nil : count - 1
+        }
+    }
+
     /// One entry per nick, in first-advertised order; the last identity owns the nick.
     public private(set) var participants: [BareJID: [GroupCallParticipant]] = [:]
     /// Active contents imply audio, even when every participant joins muted.
     public private(set) var media: [BareJID: CallMedia] = [:]
+    private var announcements: [BareJID: Announcements] = [:]
     @ObservationIgnored private var active: [BareJID: [GroupCallParticipant]] = [:]
     @ObservationIgnored private var preparing: [BareJID: Set<GroupCallParticipantKey>] = [:]
     @ObservationIgnored private var echoes: [GroupCallPreparationKey: GroupCallPreparingWaiter] = [:]
@@ -85,8 +234,54 @@ struct GroupCallPreparationKey: Hashable {
         participants[room]?.isEmpty == false
     }
 
+    /// Only the initial active send from this device can open a local period.
+    func observeLocalActivityStart(in room: BareJID, from initiator: BareJID, sid: String) {
+        guard !hasCall(in: room) else { return }
+        announcements[room, default: Announcements()].localStart = .init(pendingSID: sid, initiator: initiator)
+    }
+
+    func settleLocalActivityStart(in room: BareJID, sid: String, sent: Bool) {
+        announcements[room]?.settleLocalSend(sid: sid, sent: sent, hasParticipants: hasCall(in: room))
+    }
+
+    func observeLocalActivityEcho(in room: BareJID, wasActive: Bool) {
+        announcements[room]?.observeLocalEcho(wasActive: wasActive)
+    }
+
+    /// A joined room went from empty to active with a new peer advertisement.
+    func observeActivityStart(in room: BareJID, from initiator: BareJID?) {
+        announcements[room, default: Announcements()].beginPeriod(initiator: initiator)
+    }
+
+    /// Muji presence carries no call ID. Only a fresh room-authored start
+    /// seen within an uninterrupted, unambiguous period can identify it.
+    func observeAnnouncement(_ message: WireMessage, in conversation: ConversationID) {
+        let room = conversation.jid
+        guard message.isRoomSystemMessage(in: conversation) else { return }
+        if let end = message.callThreadEnded {
+            announcements[room, default: Announcements()].observeEnd(end.anchorID, hasParticipants: hasCall(in: room))
+        } else if message.isLive, message.timestamp == nil, let anchor = message.roomCallAnchor(in: conversation),
+                  let id = message.identity.originID, !id.isEmpty, let initiator = anchor.initiator, let started = anchor.started {
+            announcements[room, default: Announcements()].observeStart(
+                id, initiator: initiator, started: started, hasParticipants: hasCall(in: room)
+            )
+        }
+    }
+
+    func matchesCurrentAnnouncement(_ item: TimelineItem) -> Bool {
+        guard item.callAnchor != nil, let id = item.identity.originID else { return false }
+        return announcements[item.conversation.jid]?.activeID == id
+    }
+
     /// A local leave drops its exact resource and an identity-less aggregate entry.
     public func clearParticipant(in room: BareJID, nick: String, realJID: JID? = nil) {
+        if announcements[room]?.localStart != nil {
+            if hasCall(in: room) {
+                announcements[room]?.finishLocalStart()
+            } else {
+                announcements[room]?.endPeriod()
+            }
+        }
         removeActive(in: room, identity: .init(nick: nick, realJID: realJID), includeAggregate: true)
     }
 
@@ -142,11 +337,25 @@ struct GroupCallPreparationKey: Hashable {
         for key in awaited.keys where key.room == room { awaited[key] = nil }
         preparing[room] = nil
         active[room] = nil
+        // A later occupancy can hear announcements for periods we already saw.
+        announcements[room]?.endPeriod()
         publish(room)
     }
 
     /// Stream loss forgets room advertisements and completes every pending waiter.
     public func clear() {
+        resetMembership()
+        announcements.removeAll()
+    }
+
+    /// The local mixer may stay connected. A new stream cannot attest to
+    /// what happened to the room's advertisements during the gap.
+    func streamLost() {
+        resetMembership()
+        for room in announcements.keys { announcements[room]?.resetStream() }
+    }
+
+    private func resetMembership() {
         for waiter in echoes.values { waiter.result.cancel() }
         for waiter in peers.values { waiter.cancel() }
         echoes.removeAll()
@@ -177,7 +386,9 @@ struct GroupCallPreparationKey: Hashable {
     private func publish(_ room: BareJID) {
         guard let entries = active[room], !entries.isEmpty else {
             active[room] = nil
-            if participants[room] != nil { participants[room] = nil }
+            if participants.removeValue(forKey: room) != nil, announcements[room]?.awaitsLocalEcho != true {
+                announcements[room]?.endPeriod()
+            }
             if media[room] != nil { media[room] = nil }
             return
         }

@@ -13,7 +13,7 @@ interface PersistedRosterCache {
 }
 
 function cacheKeyForAccount(accountBareJid: string | null | undefined): string | null {
-  const bare = accountBareJid ? barePeerJid(accountBareJid) : "";
+  const bare = accountBareJid ?? "";
   return bare ? `${ROSTER_CACHE_PREFIX}${bare}` : null;
 }
 

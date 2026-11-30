@@ -7,7 +7,9 @@ import WaddleKit
 /// already go to the parent; a close button in the inspector. Under it:
 /// "Started by <name> · N replies · ● active <when>" and the faces.
 struct ThreadHeaderView: View {
+    @Environment(SessionCoordinator.self) private var session
     let header: ThreadHeader
+    var callAnchor: TimelineItem?
     /// A fixed clock, for snapshots; the app follows the real one.
     var clock: Date?
     let showsBack: Bool
@@ -37,6 +39,11 @@ struct ThreadHeaderView: View {
                 if let close {
                     HuddleIconButton("Close thread", symbol: "xmark", action: close)
                         .foregroundStyle(Theme.Colors.fgMuted)
+                }
+            }
+            if let callAnchor, let card = session.callAnchorCard(for: callAnchor) {
+                CallAnchorCardView(card: card, time: callAnchor.sentAt.formatted(date: .omitted, time: .shortened)) {
+                    Task { await session.joinCall(at: callAnchor) }
                 }
             }
             HStack(spacing: Theme.Spacing.m) {

@@ -1,3 +1,4 @@
+import { sessionAccountKey } from "@/accounts/session-scope";
 import { getCurrentScope, nextTick, onScopeDispose, ref, watch, type Ref } from "vue";
 import type { TimelineMessage } from "@/lib/chat-ui";
 import { isUnconfirmedOwnSend } from "@/lib/timeline-state";
@@ -128,7 +129,7 @@ export function useDirectMessages(
       () => conversationScope(peerJid) === "muc-occupant",
     );
     const queued = listQueuedDmMessages(
-      barePeerJid(currentSession.jid),
+      sessionAccountKey(currentSession),
       queuePeer,
       conversationScope(peerJid),
     );
@@ -444,7 +445,7 @@ export function useDirectMessages(
     );
     if (chatIdentity !== peerIdentity) return false;
     const feedTimeline = messages.value.filter(isFeedVisible);
-    const key = mdsChatKey(chatIdentity);
+    const key = mdsChatKey(xmppClient.value?.accountKey ?? "", chatIdentity);
     if (!displayedStateCanAdvance(feedTimeline, getMdsDisplayed(key), displayed)) return false;
     firstUnseenId.value = firstUnseenIdAfterDisplayedState(
       feedTimeline,

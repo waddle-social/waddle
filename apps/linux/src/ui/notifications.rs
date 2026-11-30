@@ -11,8 +11,9 @@ use adw::prelude::{
 use adw::subclass::prelude::ObjectSubclassIsExt;
 use gtk::{gio, glib};
 
-use super::conversation::notification_id;
 use super::WaddleWindow;
+use crate::accounts::{notification_id, AccountKey};
+use crate::auth::store::StoredAccount;
 use crate::notify::{self, NotifyMode};
 use crate::session::Conversation;
 
@@ -136,10 +137,9 @@ impl WaddleWindow {
         {
             return;
         }
-        let Some(app) = self.application() else {
+        let Some(account) = imp.account.borrow().clone() else {
             return;
         };
-        let key = conversation.key();
         let room = imp
             .conversations
             .borrow()
@@ -147,9 +147,33 @@ impl WaddleWindow {
             .find(|known| known.jid == conversation.jid && known.thread.is_none())
             .map(|known| known.name.clone())
             .unwrap_or_else(|| conversation.name.clone());
-        let notification = gio::Notification::new(&notify::title(conversation.kind, sender, &room));
+        self.post_notification(&account, conversation, &room, sender, body);
+        imp.notifications.borrow_mut().shown(&conversation.key());
+    }
+
+    /// Show a message's notification. Its id and its actions' target name
+    /// the account, so the same room on two servers has two notifications
+    /// and Reply and Mark as Read act on the account that received it.
+    pub(super) fn post_notification(
+        &self,
+        account: &StoredAccount,
+        conversation: &Conversation,
+        room: &str,
+        sender: &str,
+        body: &str,
+    ) {
+        let Some(app) = self.application() else {
+            return;
+        };
+        let account_key = AccountKey::of(account);
+        let key = conversation.key();
+        let mut title = notify::title(conversation.kind, sender, room);
+        if self.account_count() > 1 {
+            title.push_str(&format!(" · {}", account.session.jid));
+        }
+        let notification = gio::Notification::new(&title);
         notification.set_body(Some(&crate::message_text::preview(sender, body)));
-        let target = key.to_variant();
+        let target = notification_target(&account_key, &key);
         notification.set_default_action_and_target_value("app.open-conversation", Some(&target));
         notification.add_button_with_target_value("Reply", "app.reply-conversation", Some(&target));
         notification.add_button_with_target_value(
@@ -158,8 +182,14 @@ impl WaddleWindow {
             Some(&target),
         );
         // The same id replaces the previous notification of this conversation.
-        app.send_notification(Some(&notification_id(&key)), &notification);
-        imp.notifications.borrow_mut().shown(&key);
+        app.send_notification(Some(&notification_id(&account_key, &key)), &notification);
+    }
+
+    /// Withdraw the selected account's notification for a conversation.
+    pub(super) fn withdraw_conversation_notification(&self, app: &gtk::Application, key: &str) {
+        if let Some(account) = self.active_key() {
+            app.withdraw_notification(&notification_id(&account, key));
+        }
     }
 
     /// Take the notification preferences into account: the room default
@@ -173,11 +203,13 @@ impl WaddleWindow {
             .set_rooms_mentions_only(settings.rooms_mentions_only);
         if !settings.notifications {
             let shown = imp.notifications.borrow_mut().take_shown();
-            if let Some(app) = self.application() {
+            if let (Some(app), Some(account)) = (self.application(), self.active_key()) {
                 for key in shown {
-                    app.withdraw_notification(&notification_id(&key));
+                    app.withdraw_notification(&notification_id(&account, &key));
                 }
             }
+            // Every other account's notifications go too.
+            self.withdraw_background_notifications();
         }
         self.refresh_notify_button();
         self.render_conversations();
@@ -192,9 +224,9 @@ impl WaddleWindow {
                 .borrow_mut()
                 .take_read(|key| unread.get(key).copied().unwrap_or(0) > 0)
         };
-        if let Some(app) = self.application() {
+        if let (Some(app), Some(account)) = (self.application(), self.active_key()) {
             for key in read {
-                app.withdraw_notification(&notification_id(&key));
+                app.withdraw_notification(&notification_id(&account, &key));
             }
         }
     }
@@ -209,16 +241,27 @@ impl WaddleWindow {
             .filter(|known| known.jid == jid)
             .map(Conversation::key)
             .collect();
-        if let Some(app) = self.application() {
+        if let (Some(app), Some(account)) = (self.application(), self.active_key()) {
             for key in keys {
-                app.withdraw_notification(&notification_id(&key));
+                app.withdraw_notification(&notification_id(&account, &key));
                 imp.notifications.borrow_mut().dismissed(&key);
             }
         }
     }
 
-    /// A notification's "Mark as Read": read here and on the server.
-    pub fn mark_conversation_read(&self, key: &str) {
+    /// A notification's "Mark as Read": read here and on the server, on
+    /// the account that received it.
+    pub fn mark_conversation_read(&self, account: &AccountKey, key: &str) {
+        if self.active_key().as_ref() == Some(account) {
+            self.mark_shown_conversation_read(key);
+        } else {
+            self.mark_background_read(account, key);
+        }
+    }
+
+    /// Mark a conversation of the account on screen read, here and on the
+    /// server.
+    pub(super) fn mark_shown_conversation_read(&self, key: &str) {
         let imp = self.imp();
         let had_unread = imp.unread.borrow_mut().remove(key).is_some();
         if had_unread {
@@ -228,10 +271,23 @@ impl WaddleWindow {
         self.render_conversations();
     }
 
-    /// A notification's "Reply": open the conversation, ready to type.
-    pub fn reply_in_conversation(&self, key: &str) {
-        self.present();
-        self.open_conversation(key);
+    /// A notification's "Reply": open the conversation of that account,
+    /// ready to type. Another account is selected first.
+    pub fn reply_in_conversation(&self, account: &AccountKey, key: &str) {
+        self.open_account_conversation(account, key);
         self.imp().composer_entry.grab_focus();
     }
+}
+
+/// The target an account's notification actions carry: (account key,
+/// conversation key).
+pub(super) fn notification_target(account: &AccountKey, conversation: &str) -> glib::Variant {
+    (account.as_str(), conversation).to_variant()
+}
+
+/// What `notification_target` made, read back. A key that is not an
+/// account key (an old notification, a foreign caller) is refused.
+pub fn read_notification_target(target: &glib::Variant) -> Option<(AccountKey, String)> {
+    let (account, conversation) = target.get::<(String, String)>()?;
+    Some((AccountKey::parse(&account)?, conversation))
 }

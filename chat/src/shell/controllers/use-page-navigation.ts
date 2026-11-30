@@ -3,6 +3,7 @@ import type { useDirectMessageConversations } from "@/dms/conversations";
 import type { useWaddleDirectory } from "@/waddles/directory";
 import type { ChatShellState } from "@/shell/state";
 import { navigate } from "@/router";
+import { splitAccountPath } from "@/accounts/account-route";
 import type { ActiveRightPanel } from "@/shell/controllers/use-thread-panels";
 import type { ExtensionRouteKey } from "@/shell/controllers/use-extension-routes";
 
@@ -209,7 +210,7 @@ export function usePageNavigation(deps: PageNavigationDeps) {
     cancelPendingRoute();
     const state = window.history.state as { waddleRouteId?: string; origin?: string } | null;
     if (
-      window.location.pathname === "/settings"
+      splitAccountPath(window.location.pathname).path === "/settings"
       && state?.waddleRouteId === "settings"
       && state.origin === "app"
     ) {

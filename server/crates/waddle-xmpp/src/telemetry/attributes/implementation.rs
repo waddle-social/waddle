@@ -2288,3 +2288,68 @@ impl MetricAttribute for BrokerFenceKind {
         }
     }
 }
+
+/// `reason` — why a tenant manifest was left out of the routing table. Each
+/// rejection disables only the tenant that manifest declares.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TenantManifestRejection {
+    /// The manifest file could not be read.
+    Unreadable,
+    /// The manifest file is not valid manifest JSON.
+    Malformed,
+    InvalidTenantId,
+    InvalidHostname,
+    InvalidAuthProviders,
+    InvalidCorsOrigin,
+    InvalidFederationPeer,
+    InvalidRooms,
+    /// More than one manifest declares the same tenant.
+    DuplicateTenant,
+    /// Several tenants claim a hostname that none of them owns.
+    DuplicateHostname,
+    /// The hostname belongs to another tenant (its XMPP domain, the default
+    /// tenant's host, or a host it already serves).
+    HostnameOfOtherTenant,
+    /// The tenant's stores could not be provisioned.
+    ProvisioningFailed,
+}
+
+impl TenantManifestRejection {
+    pub const ALL: [Self; 12] = [
+        Self::Unreadable,
+        Self::Malformed,
+        Self::InvalidTenantId,
+        Self::InvalidHostname,
+        Self::InvalidAuthProviders,
+        Self::InvalidCorsOrigin,
+        Self::InvalidFederationPeer,
+        Self::InvalidRooms,
+        Self::DuplicateTenant,
+        Self::DuplicateHostname,
+        Self::HostnameOfOtherTenant,
+        Self::ProvisioningFailed,
+    ];
+}
+
+impl sealed::Sealed for TenantManifestRejection {}
+impl MetricAttribute for TenantManifestRejection {
+    fn key(&self) -> &'static str {
+        "reason"
+    }
+    fn value(&self) -> &'static str {
+        match self {
+            Self::Unreadable => "unreadable",
+            Self::Malformed => "malformed",
+            Self::InvalidTenantId => "invalid_tenant_id",
+            Self::InvalidHostname => "invalid_hostname",
+            Self::InvalidAuthProviders => "invalid_auth_providers",
+            Self::InvalidCorsOrigin => "invalid_cors_origin",
+            Self::InvalidFederationPeer => "invalid_federation_peer",
+            Self::InvalidRooms => "invalid_rooms",
+            Self::DuplicateTenant => "duplicate_tenant",
+            Self::DuplicateHostname => "duplicate_hostname",
+            Self::HostnameOfOtherTenant => "hostname_of_other_tenant",
+            Self::ProvisioningFailed => "provisioning_failed",
+        }
+    }
+}

@@ -155,6 +155,7 @@ pub use implementation::SmDetachedAppendRejectionReason;
 pub use implementation::SmEvictionPath;
 pub use implementation::SmResumeOutcome;
 pub use implementation::SweepOutcome;
+pub use implementation::TenantManifestRejection;
 pub use implementation::WebhookEventType;
 pub use implementation::WebhookOutcome;
 pub use s2s::S2sDialbackResult;

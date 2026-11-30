@@ -14,15 +14,25 @@ const PREFIX = "waddle.chat.last-seen";
 const LEGACY_ROOM_PREFIX = `${PREFIX}.room.`;
 const ROOM_PREFIX = `${PREFIX}.v2.room.`;
 
-/** Storage key for a room's last-seen anchor, or `""` without a room address. */
-export function roomKey(roomJid: string): string {
-  const room = qualifiedRoomKey(roomJid);
-  return room ? `${ROOM_PREFIX}${room}` : "";
+// Every key is scoped to an account (origin + JID): two accounts can hold
+// the same room or peer JID text and must never share an anchor.
+const SCOPED_PREFIX = `${PREFIX}.v3.`;
+const LEGACY_UNSCOPED_PREFIXES = [`${PREFIX}.dm.`, `${PREFIX}.mds.`];
+
+function scoped(accountKey: string, kind: string, id: string): string {
+  return `${SCOPED_PREFIX}${accountKey}.${kind}.${id}`;
 }
 
-export function dmKey(peerConversationJid: string): string {
-  return `${PREFIX}.dm.${peerConversationJid}`;
+/** Storage key for a room's last-seen anchor, or `""` without a room address. */
+export function roomKey(accountKey: string, roomJid: string): string {
+  const room = qualifiedRoomKey(roomJid);
+  return room && accountKey ? scoped(accountKey, "room", room) : "";
 }
+
+export function dmKey(accountKey: string, peerConversationJid: string): string {
+  return accountKey ? scoped(accountKey, "dm", peerConversationJid) : "";
+}
+
 
 /**
  * Key used by XEP-0490 MDS to persist the latest displayed stanza-id
@@ -33,8 +43,8 @@ export function dmKey(peerConversationJid: string): string {
  * corresponding conversation can look up this key in addition to
  * their conversation-scoped key.
  */
-export function mdsChatKey(chatJid: string): string {
-  return `${PREFIX}.mds.${chatJid}`;
+export function mdsChatKey(accountKey: string, chatJid: string): string {
+  return accountKey ? scoped(accountKey, "mds", chatJid) : "";
 }
 
 export type MdsDisplayedState = {
@@ -67,7 +77,8 @@ function purgeLegacyRoomKeys(s: Storage): void {
     const stale: string[] = [];
     for (let i = 0; i < s.length; i++) {
       const key = s.key(i);
-      if (key?.startsWith(LEGACY_ROOM_PREFIX)) stale.push(key);
+      if (key && (key.startsWith(LEGACY_ROOM_PREFIX) || key.startsWith(ROOM_PREFIX)
+        || LEGACY_UNSCOPED_PREFIXES.some((prefix) => key.startsWith(prefix)))) stale.push(key);
     }
     for (const key of stale) s.removeItem(key);
   } catch {
@@ -99,7 +110,7 @@ function getLastSeen(key: string): string | null {
 }
 
 export function setMdsDisplayed(key: string, state: MdsDisplayedState): void {
-  const normalized = normalizeMdsDisplayedState(state);
+  const normalized = key ? normalizeMdsDisplayedState(state) : null;
   if (!normalized) return;
   const s = storage();
   if (!s) return;
@@ -115,7 +126,7 @@ export function getMdsDisplayed(key: string): MdsDisplayedState | null {
 }
 
 export function queueMdsDisplayed(key: string, state: MdsDisplayedState): void {
-  const normalized = normalizeMdsDisplayedState(state);
+  const normalized = key ? normalizeMdsDisplayedState(state) : null;
   if (!normalized) return;
   const s = storage();
   if (!s) return;

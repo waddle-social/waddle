@@ -2272,7 +2272,11 @@ impl RoomActor {
             return;
         };
         match source
-            .list_durable_member_jids(&self.room.waddle_id, &self.room.channel_id)
+            .list_durable_member_jids_for_room(
+                &self.room.room_jid,
+                &self.room.waddle_id,
+                &self.room.channel_id,
+            )
             .await
         {
             Ok(mut members) => {
@@ -2371,7 +2375,11 @@ impl kameo::message::Message<HydrateDurableRecipients> for RoomActor {
         self.membership_source = Some(std::sync::Arc::clone(&msg.source));
         match msg
             .source
-            .list_durable_member_jids(&self.room.waddle_id, &self.room.channel_id)
+            .list_durable_member_jids_for_room(
+                &self.room.room_jid,
+                &self.room.waddle_id,
+                &self.room.channel_id,
+            )
             .await
         {
             Ok(mut members) => {

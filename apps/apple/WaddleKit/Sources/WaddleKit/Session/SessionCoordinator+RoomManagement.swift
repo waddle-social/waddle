@@ -205,8 +205,14 @@ extension SessionCoordinator {
             }
             onDemandRooms.remove(room)
             presence.markLeft(room)
+            lostRoomOccupancy(room)
             unread.clearRoom(room)
         }
+    }
+
+    func lostRoomOccupancy(_ room: BareJID) {
+        threadHistory.invalidateArchives(in: room, openState: .unavailable)
+        calls.groupPresence.clearRoom(room)
     }
 
     /// Forgets a room its owner deleted, here or on another device, as a

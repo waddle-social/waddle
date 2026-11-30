@@ -215,7 +215,7 @@ impl WaddleWindow {
 
     pub(super) fn mark_inbox_read(&self, conversations: &[Conversation]) {
         for conversation in conversations {
-            self.mark_conversation_read(&conversation.key());
+            self.mark_shown_conversation_read(&conversation.key());
         }
     }
 

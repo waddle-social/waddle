@@ -173,6 +173,8 @@ export type ClientEvents = {
   authority: [authority: RoomAuthority];
   activity: [event: RoomActivityEvent];
   inboxPush: [entry: InboxEntry];
+  /** Observe-only twin of `inboxPush`: the account runtime counts unread while no view owns the client. */
+  inboxPushHook: [entry: InboxEntry];
   roomAvatar: [roomJid: string, hash: string];
   presence: [presence: RoomPresence];
   lastSeen: [nick: string, timestamp: number];

@@ -1,7 +1,8 @@
 import { afterEach, beforeEach, expect, test } from "bun:test";
 import { IDBFactory } from "fake-indexeddb";
 import { createStorageMock } from "./helpers/mock-browser-storage";
-import { readSessionSnapshot, replaceSession, subscribeSessionChanges } from "../src/auth/session-store";
+import { seedAccount } from "./helpers/account-registry";
+import { readRegistry, subscribeRegistryChanges, updateRegistry } from "../src/accounts/registry-store";
 
 const originalWindow = globalThis.window;
 const originalIndexedDB = globalThis.indexedDB;
@@ -40,8 +41,8 @@ afterEach(() => {
 
 test("ignores own writes and deduplicates external revision hints across channels", async () => {
   let calls = 0;
-  const unsubscribe = subscribeSessionChanges(() => { calls++; });
-  expect(await replaceSession(await readSessionSnapshot(), { serverUrl: "https://home.example", sessionId: "token" })).toBe(true);
+  const unsubscribe = subscribeRegistryChanges(() => { calls++; });
+  await seedAccount("https://home.example", "david@example", "token");
   expect(calls).toBe(0);
   const ownMessage = window.localStorage.getItem("waddle.chat.auth.changed");
   expect(ownMessage).toBeTruthy();
@@ -63,5 +64,18 @@ test("ignores own writes and deduplicates external revision hints across channel
   unsubscribe();
   sender.postMessage({ sender: "another-document", revision: "revision-three" });
   expect(calls).toBe(2);
+  sender.close();
+});
+
+test("tells other tabs whether accounts or only the active pointer moved", async () => {
+  const first = await seedAccount("https://a.example", "david@a.example", "a-token");
+  const second = await seedAccount("https://b.example", "david@b.example", "b-token", { active: false });
+  const scopes: string[] = [];
+  const sender = new MockBroadcastChannel("waddle.chat.auth.changed");
+  sender.onmessage = (event) => scopes.push((event.data as { scope: string }).scope);
+  await updateRegistry((draft) => { draft.activeKey = second.key; });
+  await updateRegistry((draft) => { draft.credentials.set(first.key, "a-token-2"); });
+  expect(scopes).toEqual(["active", "accounts"]);
+  expect((await readRegistry()).activeKey).toBe(second.key);
   sender.close();
 });

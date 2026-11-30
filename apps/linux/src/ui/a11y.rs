@@ -127,6 +127,8 @@ mod tests {
         // Every action the shortcut table names for the window exists.
         for (action, _) in crate::shortcuts::bindings() {
             if let Some(name) = action.strip_prefix("win.") {
+                // A detailed name carries its target: `switch-account(0)`.
+                let name = name.split('(').next().unwrap_or(name);
                 assert!(window.lookup_action(name).is_some(), "{action} missing");
             }
         }

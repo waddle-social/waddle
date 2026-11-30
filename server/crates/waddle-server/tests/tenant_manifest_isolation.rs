@@ -1,0 +1,726 @@
+//! One tenant's manifest never takes another tenant down: each manifest is
+//! read, validated and routed on its own, at boot and on `WADDLE_TENANTS_DIR`
+//! reload, and who owns a hostname never depends on file order or restarts.
+
+use std::collections::BTreeMap;
+use std::str::FromStr;
+
+use axum::http::{header, HeaderMap};
+use jid::{BareJid, DomainPart};
+use serde_json::json;
+use tempfile::TempDir;
+use url::Url;
+use waddle_broker_core::identity::TenantId;
+use waddle_server::config::TursoRuntimeConfig;
+use waddle_server::server::tenancy_bootstrap::{
+    bootstrap_turso_tenant_registry, extract_openfga_store_refs, load_tenant_manifest_set,
+    load_tenant_manifests_with_digest, TenantManifestSpec,
+};
+use waddle_server::server::tenant_routing::{
+    reconcile_tenants_dir_once, ResolvedTenant, TenantHostResolver, TenantRoutingError,
+    TenantsReloadOutcome,
+};
+
+fn default_tenant() -> ResolvedTenant {
+    ResolvedTenant::from_static_defaults(
+        TenantId::parse("waddle.social").expect("tenant id"),
+        "https://next.apps.waddle.chat",
+        &Url::parse("wss://next.apps.waddle.chat/ws").expect("ws url"),
+        DomainPart::from_str("waddle.social").expect("domain"),
+        DomainPart::from_str("muc.waddle.social").expect("muc domain"),
+        BareJid::from_str("spaces.waddle.social").expect("spaces jid"),
+        Vec::new(),
+    )
+    .expect("default tenant")
+}
+
+fn manifest(tenant_id: &str, hostnames: &[&str]) -> TenantManifestSpec {
+    TenantManifestSpec {
+        tenant_id: tenant_id.to_owned(),
+        openfga_store_id: None,
+        openfga_model_id: None,
+        owners: Vec::new(),
+        placement_mode: None,
+        hostnames: hostnames.iter().map(|h| (*h).to_owned()).collect(),
+        auth_providers: Vec::new(),
+        cors_origins: Vec::new(),
+        federation: Default::default(),
+        rooms: None,
+    }
+}
+
+fn host_tenant(resolver: &TenantHostResolver, host: &str) -> Option<String> {
+    let mut headers = HeaderMap::new();
+    headers.insert(header::HOST, host.parse().expect("host header"));
+    resolver
+        .resolve_request(&headers, &"/".parse().expect("uri"))
+        .ok()
+        .map(|tenant| tenant.tenant_id.to_string())
+}
+
+/// Every host of `hosts` mapped to the tenant that serves it.
+fn routing(resolver: &TenantHostResolver, hosts: &[&str]) -> BTreeMap<String, Option<String>> {
+    hosts
+        .iter()
+        .map(|host| ((*host).to_owned(), host_tenant(resolver, host)))
+        .collect()
+}
+
+fn write_manifest(dir: &std::path::Path, file: &str, body: &str) {
+    std::fs::write(dir.join(file), body).expect("write manifest");
+}
+
+fn permutations(manifests: &[TenantManifestSpec]) -> Vec<Vec<TenantManifestSpec>> {
+    fn go(
+        rest: &mut Vec<TenantManifestSpec>,
+        current: &mut Vec<TenantManifestSpec>,
+        out: &mut Vec<Vec<TenantManifestSpec>>,
+    ) {
+        if rest.is_empty() {
+            out.push(current.clone());
+            return;
+        }
+        for i in 0..rest.len() {
+            let item = rest.remove(i);
+            current.push(item.clone());
+            go(rest, current, out);
+            current.pop();
+            rest.insert(i, item);
+        }
+    }
+    let mut out = Vec::new();
+    go(&mut manifests.to_vec(), &mut Vec::new(), &mut out);
+    out
+}
+
+#[tokio::test]
+async fn a_malformed_manifest_file_disables_only_its_own_tenant() {
+    let temp = TempDir::new().expect("tempdir");
+    let dir = temp.path();
+    write_manifest(
+        dir,
+        "good.example.json",
+        &json!({"tenantId": "good.example", "hostnames": ["chat.good.example"]}).to_string(),
+    );
+    write_manifest(dir, "broken.example.json", "{ this is not json");
+    write_manifest(
+        dir,
+        "bad-id.json",
+        &json!({"tenantId": "Not A Tenant!", "hostnames": ["x.example"]}).to_string(),
+    );
+    write_manifest(
+        dir,
+        "wrong-shape.json",
+        &json!({"hostnames": ["y.example"]}).to_string(),
+    );
+
+    let set = load_tenant_manifest_set(dir)
+        .await
+        .expect("a bad manifest must not fail the load")
+        .expect("manifests present");
+    let ids: Vec<&str> = set.manifests.iter().map(|m| m.tenant_id.as_str()).collect();
+    assert_eq!(ids, vec!["good.example"]);
+    let mut hints: Vec<&str> = set
+        .rejected_files
+        .iter()
+        .map(|file| file.tenant_hint.as_str())
+        .collect();
+    hints.sort_unstable();
+    assert_eq!(
+        hints,
+        vec!["Not A Tenant!", "broken.example", "wrong-shape"]
+    );
+
+    // The digest covers the rejected files: fixing one triggers a reload.
+    write_manifest(
+        dir,
+        "broken.example.json",
+        &json!({"tenantId": "broken.example"}).to_string(),
+    );
+    let (fixed_digest, fixed) = load_tenant_manifests_with_digest(dir)
+        .await
+        .expect("load")
+        .expect("manifests present");
+    assert_ne!(set.digest, fixed_digest);
+    assert!(fixed.iter().any(|m| m.tenant_id == "broken.example"));
+}
+
+#[test]
+fn an_invalid_manifest_is_left_out_without_failing_the_others() {
+    let mut bad_cors = manifest("bad-cors.example", &["bad-cors.example"]);
+    bad_cors.cors_origins = vec!["https://evil.example/path".to_owned()];
+    let (resolver, rejected) = TenantHostResolver::multi_tenant_isolated(
+        default_tenant(),
+        &[
+            manifest("good.example", &["chat.good.example"]),
+            bad_cors,
+            manifest("bad host.example", &["bad host.example"]),
+        ],
+    );
+
+    let rejected_ids: Vec<&str> = rejected.iter().map(|r| r.tenant_id.as_str()).collect();
+    assert_eq!(rejected_ids, vec!["bad-cors.example", "bad host.example"]);
+    assert_eq!(
+        host_tenant(&resolver, "chat.good.example").as_deref(),
+        Some("good.example")
+    );
+    assert_eq!(host_tenant(&resolver, "bad-cors.example"), None);
+    // The default tenant is unaffected.
+    assert_eq!(
+        host_tenant(&resolver, "next.apps.waddle.chat").as_deref(),
+        Some("waddle.social")
+    );
+}
+
+#[test]
+fn a_tenant_declared_twice_is_left_out_whichever_manifest_comes_first() {
+    let manifests = [
+        manifest("acme.example", &["a.acme.example"]),
+        manifest("acme.example", &["b.acme.example"]),
+        manifest("other.example", &["other.example"]),
+    ];
+    for order in permutations(&manifests) {
+        let (resolver, rejected) =
+            TenantHostResolver::multi_tenant_isolated(default_tenant(), &order);
+        assert_eq!(rejected.len(), 2);
+        assert!(rejected
+            .iter()
+            .all(|r| matches!(r.error, TenantRoutingError::DuplicateTenant { .. })));
+        assert_eq!(host_tenant(&resolver, "a.acme.example"), None);
+        assert_eq!(host_tenant(&resolver, "b.acme.example"), None);
+        assert_eq!(
+            host_tenant(&resolver, "other.example").as_deref(),
+            Some("other.example")
+        );
+    }
+}
+
+#[test]
+fn a_tenant_cannot_squat_another_tenants_hostname() {
+    // A tenant keeps its own id's host and the default tenant keeps its own
+    // hosts, whichever order the manifests are read in.
+    let manifests = [
+        manifest("victim.example", &[]),
+        manifest("squatter.example", &["victim.example"]),
+        manifest("hijacker.example", &["next.apps.waddle.chat"]),
+        manifest("xmpp.example", &["waddle.social"]),
+    ];
+    for order in permutations(&manifests) {
+        let (resolver, rejected) =
+            TenantHostResolver::multi_tenant_isolated(default_tenant(), &order);
+
+        let mut rejected_ids: Vec<&str> = rejected.iter().map(|r| r.tenant_id.as_str()).collect();
+        rejected_ids.sort_unstable();
+        assert_eq!(
+            rejected_ids,
+            vec!["hijacker.example", "squatter.example", "xmpp.example"]
+        );
+        assert!(rejected
+            .iter()
+            .all(|r| matches!(r.error, TenantRoutingError::HostnameOfOtherTenant { .. })));
+        assert_eq!(
+            host_tenant(&resolver, "victim.example").as_deref(),
+            Some("victim.example")
+        );
+        assert_eq!(
+            host_tenant(&resolver, "next.apps.waddle.chat").as_deref(),
+            Some("waddle.social")
+        );
+    }
+}
+
+#[test]
+fn a_hostname_claimed_by_two_tenants_goes_to_neither_in_any_order() {
+    let manifests = [
+        manifest("aaa.example", &["aaa.example", "shared.example"]),
+        manifest("zulu.example", &["zulu.example", "shared.example"]),
+        manifest("only-shared.example", &["shared.example"]),
+    ];
+    let mut seen = Vec::new();
+    for order in permutations(&manifests) {
+        let (resolver, rejected) =
+            TenantHostResolver::multi_tenant_isolated(default_tenant(), &order);
+        seen.push(routing(
+            &resolver,
+            &[
+                "aaa.example",
+                "zulu.example",
+                "shared.example",
+                "only-shared.example",
+            ],
+        ));
+        // The tenants keep their own hosts; the contested one is nobody's;
+        // a tenant left with no hostname is disabled.
+        assert_eq!(host_tenant(&resolver, "shared.example"), None);
+        let disabled: Vec<&str> = rejected
+            .iter()
+            .filter(|r| r.disabled)
+            .map(|r| r.tenant_id.as_str())
+            .collect();
+        assert_eq!(disabled, vec!["only-shared.example"]);
+        assert_eq!(rejected.len(), 3, "one rejection per lost hostname");
+        assert!(rejected
+            .iter()
+            .all(|r| matches!(r.error, TenantRoutingError::DuplicateHostname { .. })));
+    }
+    assert!(
+        seen.windows(2).all(|pair| pair[0] == pair[1]),
+        "the same manifests route the same way in every order (a restart reads them in file order)"
+    );
+    assert_eq!(seen[0]["aaa.example"].as_deref(), Some("aaa.example"));
+    assert_eq!(seen[0]["zulu.example"].as_deref(), Some("zulu.example"));
+}
+
+#[test]
+fn a_serving_tenant_cannot_add_another_serving_tenants_hostname() {
+    let resolver = TenantHostResolver::multi_tenant(
+        default_tenant(),
+        &[
+            manifest("m.example", &["m.example"]),
+            manifest("v.example", &["v.example", "shared.v.example"]),
+        ],
+    )
+    .expect("resolver");
+    assert_eq!(
+        host_tenant(&resolver, "shared.v.example").as_deref(),
+        Some("v.example")
+    );
+
+    // M now also claims V's hosts, one of them V's own id.
+    let reloaded = [
+        manifest("m.example", &["m.example", "v.example", "shared.v.example"]),
+        manifest("v.example", &["v.example", "shared.v.example"]),
+    ];
+    for order in permutations(&reloaded) {
+        let (table, rejected) = resolver.build_table_isolated(&order);
+        // V's id host stays V's; the host both claim is nobody's.
+        assert_eq!(
+            table.get_by_host("v.example").map(|t| t.tenant_id.as_str()),
+            Some("v.example")
+        );
+        assert!(table.get_by_host("shared.v.example").is_none());
+        assert_eq!(
+            table.get_by_host("m.example").map(|t| t.tenant_id.as_str()),
+            Some("m.example")
+        );
+        assert!(rejected.iter().all(|r| !r.disabled));
+    }
+}
+
+#[test]
+fn the_default_tenants_own_manifest_wins_its_hosts_and_a_rejected_one_is_reported() {
+    let mut default_manifest = manifest("waddle.social", &["next.apps.waddle.chat"]);
+    default_manifest.owners = vec!["admin".to_owned()];
+    let manifests = [
+        manifest("hijacker.example", &["next.apps.waddle.chat"]),
+        default_manifest.clone(),
+    ];
+    for order in permutations(&manifests) {
+        let (resolver, rejected) =
+            TenantHostResolver::multi_tenant_isolated(default_tenant(), &order);
+        assert!(resolver.default_tenant_rejection(&rejected).is_none());
+        assert_eq!(
+            host_tenant(&resolver, "next.apps.waddle.chat").as_deref(),
+            Some("waddle.social")
+        );
+        // The default tenant's own manifest is the one that routes the host.
+        assert_eq!(
+            resolver
+                .snapshot()
+                .expect("snapshot")
+                .accepted_manifests()
+                .iter()
+                .map(|m| m.tenant_id.as_str())
+                .collect::<Vec<_>>(),
+            vec!["waddle.social"]
+        );
+    }
+
+    let mut broken = default_manifest;
+    broken.cors_origins = vec!["https://evil.example/path".to_owned()];
+    let (resolver, rejected) =
+        TenantHostResolver::multi_tenant_isolated(default_tenant(), &[broken]);
+    assert!(resolver.default_tenant_rejection(&rejected).is_some());
+
+    let (resolver, rejected) = TenantHostResolver::multi_tenant_isolated(
+        default_tenant(),
+        &[
+            manifest("waddle.social", &["waddle.social"]),
+            manifest("waddle.social", &[]),
+        ],
+    );
+    assert!(
+        resolver.default_tenant_rejection(&rejected).is_some(),
+        "a default tenant declared twice is rejected"
+    );
+}
+
+#[tokio::test]
+async fn a_malformed_default_tenant_file_is_reported_as_the_default_tenants() {
+    let temp = TempDir::new().expect("tempdir");
+    write_manifest(temp.path(), "waddle.social.json", "{ not json");
+    let set = load_tenant_manifest_set(temp.path())
+        .await
+        .expect("load")
+        .expect("present");
+    let (resolver, _) = TenantHostResolver::multi_tenant_isolated(default_tenant(), &set.manifests);
+    assert!(resolver
+        .default_tenant_file_rejection(&set.rejected_files)
+        .is_some());
+}
+
+#[test]
+fn only_accepted_manifests_contribute_openfga_store_refs() {
+    let with_store = |tenant_id: &str, hosts: &[&str], store: &str| {
+        let mut spec = manifest(tenant_id, hosts);
+        spec.openfga_store_id = Some(store.to_owned());
+        spec.openfga_model_id = Some("model".to_owned());
+        spec
+    };
+    let mut bad_cors = with_store("bad-cors.example", &["bad-cors.example"], "store-bad");
+    bad_cors.cors_origins = vec!["https://evil.example/path".to_owned()];
+    let (resolver, rejected) = TenantHostResolver::multi_tenant_isolated(
+        default_tenant(),
+        &[
+            with_store("good.example", &["good.example"], "store-good"),
+            bad_cors,
+            // Repoints the default tenant's store, but squats its host.
+            with_store(
+                "squatter.example",
+                &["next.apps.waddle.chat"],
+                "store-squat",
+            ),
+            // The same tenant declared twice, each with its own store.
+            with_store("dup.example", &["a.dup.example"], "store-dup-1"),
+            with_store("dup.example", &["b.dup.example"], "store-dup-2"),
+            // A manifest for the default tenant id that is itself invalid.
+            {
+                let mut spec = with_store("waddle.social", &["waddle.social"], "store-default");
+                spec.cors_origins = vec!["nope".to_owned()];
+                spec
+            },
+        ],
+    );
+    assert!(resolver.default_tenant_rejection(&rejected).is_some());
+
+    let refs =
+        extract_openfga_store_refs(&resolver.snapshot().expect("snapshot").accepted_manifests())
+            .expect("refs");
+    let registered: Vec<(&str, &str)> = refs
+        .iter()
+        .map(|r| (r.tenant_id.as_str(), r.store_id.as_str()))
+        .collect();
+    assert_eq!(registered, vec![("good.example", "store-good")]);
+}
+
+#[test]
+fn ownership_does_not_depend_on_what_is_serving_now() {
+    // After a restart nothing is serving; the outcome is the same as on a
+    // reload with the tenants already serving.
+    let manifests = [
+        manifest("m.example", &["m.example", "shared.example"]),
+        manifest("v.example", &["v.example", "shared.example"]),
+    ];
+    let (cold, _) = TenantHostResolver::multi_tenant_isolated(default_tenant(), &manifests);
+    let warm = TenantHostResolver::multi_tenant(
+        default_tenant(),
+        &[manifest("v.example", &["v.example", "shared.example"])],
+    )
+    .expect("resolver");
+    let (warm_table, _) = warm.build_table_isolated(&manifests);
+    let hosts = ["m.example", "v.example", "shared.example"];
+    let cold_routing = routing(&cold, &hosts);
+    let warm_routing: BTreeMap<String, Option<String>> = hosts
+        .iter()
+        .map(|h| {
+            (
+                (*h).to_owned(),
+                warm_table.get_by_host(h).map(|t| t.tenant_id.to_string()),
+            )
+        })
+        .collect();
+    assert_eq!(cold_routing, warm_routing);
+}
+
+fn turso_config(dir: &std::path::Path) -> TursoRuntimeConfig {
+    TursoRuntimeConfig {
+        data_dir: dir.to_path_buf(),
+        reserved_fds: 64,
+        rlimit_nofile: Some(1024),
+    }
+}
+
+/// A tenant whose store cannot be created: its database path is a directory.
+fn poison_store(turso_dir: &std::path::Path, tenant: &str) {
+    let path = turso_dir.join(format!("{tenant}.db"));
+    if path.is_dir() {
+        std::fs::remove_dir_all(&path).expect("clear store");
+    } else if path.exists() {
+        std::fs::remove_file(&path).expect("clear store");
+    }
+    std::fs::create_dir_all(path).expect("poison store");
+}
+
+#[tokio::test]
+async fn boot_provisions_only_accepted_tenants_and_a_failing_one_disables_only_itself() {
+    let temp = TempDir::new().expect("tempdir");
+    let turso_dir = temp.path().join("turso");
+    std::fs::create_dir_all(&turso_dir).expect("turso dir");
+    poison_store(&turso_dir, "poisoned.example");
+
+    let manifests = [
+        manifest("good.example", &["good.example"]),
+        manifest("poisoned.example", &["poisoned.example"]),
+        manifest("squatter.example", &["good.example"]),
+    ];
+    // Routing is validated first: the squatter is never provisioned.
+    let (accepting, _) = TenantHostResolver::multi_tenant_isolated(default_tenant(), &manifests);
+    let accepted = accepting.snapshot().expect("snapshot").accepted_manifests();
+    let accepted_ids: Vec<&str> = accepted.iter().map(|m| m.tenant_id.as_str()).collect();
+    assert_eq!(accepted_ids, vec!["good.example", "poisoned.example"]);
+
+    let bootstrap = bootstrap_turso_tenant_registry(
+        &turso_config(&turso_dir),
+        &TenantId::parse("waddle.social").expect("default"),
+        &accepted,
+        None,
+    )
+    .await
+    .expect("one failing tenant must not fail the boot");
+    let unprovisioned: Vec<&str> = bootstrap
+        .unprovisioned
+        .iter()
+        .map(|id| id.as_str())
+        .collect();
+    assert_eq!(unprovisioned, vec!["poisoned.example"]);
+    assert!(turso_dir.join("good.example.db").exists());
+    assert!(
+        !turso_dir.join("squatter.example.db").exists(),
+        "a rejected manifest gets no store"
+    );
+}
+
+#[tokio::test]
+async fn reload_keeps_a_serving_tenant_on_its_previous_state_when_provisioning_fails() {
+    let temp = TempDir::new().expect("tempdir");
+    let dir = temp.path().join("tenants");
+    let turso_dir = temp.path().join("turso");
+    std::fs::create_dir_all(&dir).expect("tenants dir");
+    std::fs::create_dir_all(&turso_dir).expect("turso dir");
+
+    write_manifest(
+        &dir,
+        "serving.example.json",
+        &json!({"tenantId": "serving.example", "hostnames": ["old.serving.example"]}).to_string(),
+    );
+    let set = load_tenant_manifest_set(&dir)
+        .await
+        .expect("load")
+        .expect("present");
+    let registry = bootstrap_turso_tenant_registry(
+        &turso_config(&turso_dir),
+        &TenantId::parse("waddle.social").expect("default"),
+        &set.manifests,
+        None,
+    )
+    .await
+    .expect("bootstrap")
+    .registry;
+    let resolver =
+        TenantHostResolver::multi_tenant(default_tenant(), &set.manifests).expect("resolver");
+    let mut last_digest = Some(set.digest);
+
+    // The serving tenant's manifest changes, and a brand-new tenant and a
+    // contested pair arrive; the serving tenant's store now fails.
+    registry
+        .evict_tenant(&TenantId::parse("serving.example").expect("tid"))
+        .await
+        .expect("evict");
+    poison_store(&turso_dir, "serving.example");
+    poison_store(&turso_dir, "new-bad.example");
+    write_manifest(
+        &dir,
+        "serving.example.json",
+        &json!({"tenantId": "serving.example", "hostnames": ["new.serving.example"]}).to_string(),
+    );
+    write_manifest(
+        &dir,
+        "new-bad.example.json",
+        &json!({"tenantId": "new-bad.example", "hostnames": ["new-bad.example"]}).to_string(),
+    );
+    write_manifest(
+        &dir,
+        "new-good.example.json",
+        &json!({"tenantId": "new-good.example", "hostnames": ["new-good.example"]}).to_string(),
+    );
+    let outcome =
+        reconcile_tenants_dir_once(&dir, &mut last_digest, &resolver, Some(&registry), None)
+            .await
+            .expect("provisioning failures must not fail the reload");
+    assert!(matches!(outcome, TenantsReloadOutcome::Reloaded { .. }));
+
+    assert_eq!(
+        host_tenant(&resolver, "new-good.example").as_deref(),
+        Some("new-good.example"),
+        "a tenant that provisions is applied"
+    );
+    assert_eq!(
+        host_tenant(&resolver, "new-bad.example"),
+        None,
+        "a new tenant that cannot provision stays out"
+    );
+    assert_eq!(
+        host_tenant(&resolver, "old.serving.example").as_deref(),
+        Some("serving.example"),
+        "an already-serving tenant keeps its previous manifest"
+    );
+    assert_eq!(host_tenant(&resolver, "new.serving.example"), None);
+
+    // The failure is transient: not recorded as applied, retried after a
+    // backoff, and until then the pass does nothing.
+    assert!(resolver.reload_retry_pending());
+    let backoff =
+        reconcile_tenants_dir_once(&dir, &mut last_digest, &resolver, Some(&registry), None)
+            .await
+            .expect("backoff pass");
+    assert_eq!(backoff, TenantsReloadOutcome::Unchanged);
+
+    // The store heals; the retry then applies the new manifest.
+    std::fs::remove_dir_all(turso_dir.join("serving.example.db")).expect("heal");
+    std::fs::remove_dir_all(turso_dir.join("new-bad.example.db")).expect("heal");
+    resolver.expire_reload_backoff();
+    let retried =
+        reconcile_tenants_dir_once(&dir, &mut last_digest, &resolver, Some(&registry), None)
+            .await
+            .expect("retry");
+    assert!(matches!(retried, TenantsReloadOutcome::Reloaded { .. }));
+    assert!(!resolver.reload_retry_pending());
+    assert_eq!(
+        host_tenant(&resolver, "new.serving.example").as_deref(),
+        Some("serving.example")
+    );
+    assert_eq!(
+        host_tenant(&resolver, "new-bad.example").as_deref(),
+        Some("new-bad.example")
+    );
+}
+
+#[tokio::test]
+async fn reload_keeps_the_previous_table_when_the_default_tenants_manifest_is_unusable() {
+    let temp = TempDir::new().expect("tempdir");
+    let dir = temp.path();
+    write_manifest(
+        dir,
+        "waddle.social.json",
+        &json!({"tenantId": "waddle.social", "hostnames": ["next.apps.waddle.chat"]}).to_string(),
+    );
+    write_manifest(
+        dir,
+        "one.example.json",
+        &json!({"tenantId": "one.example", "hostnames": ["one.example"]}).to_string(),
+    );
+    let set = load_tenant_manifest_set(dir)
+        .await
+        .expect("load")
+        .expect("present");
+    let resolver =
+        TenantHostResolver::multi_tenant(default_tenant(), &set.manifests).expect("resolver");
+    let mut last_digest = Some(set.digest);
+
+    write_manifest(dir, "waddle.social.json", "{ broken");
+    write_manifest(
+        dir,
+        "two.example.json",
+        &json!({"tenantId": "two.example", "hostnames": ["two.example"]}).to_string(),
+    );
+    let result = reconcile_tenants_dir_once(dir, &mut last_digest, &resolver, None, None).await;
+    assert!(
+        result.is_err(),
+        "an unusable default manifest must not be published"
+    );
+    assert_eq!(
+        host_tenant(&resolver, "two.example"),
+        None,
+        "the previous table is retained"
+    );
+    assert_eq!(
+        host_tenant(&resolver, "one.example").as_deref(),
+        Some("one.example")
+    );
+
+    // A manifest for the default tenant id that fails validation is the same.
+    write_manifest(
+        dir,
+        "waddle.social.json",
+        &json!({"tenantId": "waddle.social", "corsOrigins": ["https://evil.example/path"]})
+            .to_string(),
+    );
+    resolver.expire_reload_backoff();
+    assert!(
+        reconcile_tenants_dir_once(dir, &mut last_digest, &resolver, None, None)
+            .await
+            .is_err()
+    );
+
+    // Fixed, it applies.
+    write_manifest(
+        dir,
+        "waddle.social.json",
+        &json!({"tenantId": "waddle.social", "hostnames": ["next.apps.waddle.chat"]}).to_string(),
+    );
+    resolver.expire_reload_backoff();
+    let outcome = reconcile_tenants_dir_once(dir, &mut last_digest, &resolver, None, None)
+        .await
+        .expect("fixed");
+    assert!(matches!(outcome, TenantsReloadOutcome::Reloaded { .. }));
+    assert_eq!(
+        host_tenant(&resolver, "two.example").as_deref(),
+        Some("two.example")
+    );
+}
+
+#[tokio::test]
+async fn reload_applies_every_good_manifest_despite_a_bad_one() {
+    let temp = TempDir::new().expect("tempdir");
+    let dir = temp.path();
+    write_manifest(
+        dir,
+        "one.example.json",
+        &json!({"tenantId": "one.example", "hostnames": ["one.example"]}).to_string(),
+    );
+    let (digest, manifests) = load_tenant_manifests_with_digest(dir)
+        .await
+        .expect("load")
+        .expect("manifests present");
+    let resolver =
+        TenantHostResolver::multi_tenant(default_tenant(), &manifests).expect("resolver");
+    let mut last_digest = Some(digest);
+
+    write_manifest(dir, "broken.json", "not json");
+    write_manifest(
+        dir,
+        "squatter.example.json",
+        &json!({"tenantId": "squatter.example", "hostnames": ["one.example"]}).to_string(),
+    );
+    write_manifest(
+        dir,
+        "two.example.json",
+        &json!({"tenantId": "two.example", "hostnames": ["two.example"]}).to_string(),
+    );
+    let outcome = reconcile_tenants_dir_once(dir, &mut last_digest, &resolver, None, None)
+        .await
+        .expect("bad manifests must not fail the reload");
+    assert!(matches!(outcome, TenantsReloadOutcome::Reloaded { .. }));
+
+    assert_eq!(
+        host_tenant(&resolver, "two.example").as_deref(),
+        Some("two.example"),
+        "a new good tenant is applied"
+    );
+    assert_eq!(
+        host_tenant(&resolver, "one.example").as_deref(),
+        Some("one.example"),
+        "the tenant whose id it is keeps the host"
+    );
+    assert_eq!(host_tenant(&resolver, "squatter.example"), None);
+}

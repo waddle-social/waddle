@@ -22,6 +22,7 @@ pub(crate) mod profile_publish_route;
 pub mod push_notification_custody;
 pub mod push_notification_owner;
 pub mod push_notification_runtime;
+pub(crate) mod room_permissions;
 mod room_registry_gauge;
 pub mod runtime_owner;
 pub(crate) mod session_janitors;

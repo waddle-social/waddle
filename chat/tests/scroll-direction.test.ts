@@ -21,6 +21,8 @@ import {
 import type { WaddleSession } from "../src/lib/server-auth";
 import type { LiveDmMessage, LiveRoomMessage } from "../src/lib/xmpp-client";
 
+const ACCT = "0123456789abcdef";
+
 
 function session(partial: Partial<WaddleSession> = {}): WaddleSession {
   return {
@@ -119,7 +121,7 @@ describe("scroll direction preference", () => {
     const actionError = ref("");
     const dm = useDirectMessages(
       ref(session()),
-      ref({ queryPersonalMam } as never) as never,
+      ref({ accountKey: ACCT, queryPersonalMam } as never) as never,
       ref("bob@example.com"),
       String,
       actionError,
@@ -244,7 +246,7 @@ describe("scroll direction preference", () => {
   });
 
   test("room initial load ignores older last-seen and persists the newest visible message", async () => {
-    setLastSeen(roomKey("w1-c1@rooms.example.com"), "room-1");
+    setLastSeen(roomKey(ACCT, "w1-c1@rooms.example.com"), "room-1");
     const queryMam = mock(async () => [
       {
         id: "room-1",
@@ -283,11 +285,11 @@ describe("scroll direction preference", () => {
 
     expect(messaging.firstUnseenId.value).toBeNull();
     expect(timelineEl.scrollTop).toBe(480);
-    expect(localStorage.getItem(roomKey("w1-c1@rooms.example.com"))).toBe("room-2");
+    expect(localStorage.getItem(roomKey(ACCT, "w1-c1@rooms.example.com"))).toBe("room-2");
   });
 
   test("room initial load advances first unseen from stored MDS displayed state", async () => {
-    setMdsDisplayed(mdsChatKey("w1-c1@rooms.example.com"), {
+    setMdsDisplayed(mdsChatKey(ACCT, "w1-c1@rooms.example.com"), {
       stanzaId: "room-stanza-1",
       stanzaIdBy: "w1-c1@rooms.example.com",
     });
@@ -373,7 +375,7 @@ describe("scroll direction preference", () => {
 
     await messaging.loadMessages("w1", "c1");
     expect(virtualScroll).not.toHaveBeenCalled();
-    expect(localStorage.getItem(roomKey("w1-c1@rooms.example.com"))).toBeNull();
+    expect(localStorage.getItem(roomKey(ACCT, "w1-c1@rooms.example.com"))).toBeNull();
 
     messaging.timelineEl.value = makeTimelineEl();
     messaging.timelineEdgeScroller.value = virtualScroll;
@@ -384,7 +386,7 @@ describe("scroll direction preference", () => {
     await flushAsync();
 
     expect(virtualScroll).toHaveBeenCalledWith("chat");
-    expect(localStorage.getItem(roomKey("w1-c1@rooms.example.com"))).toBe("room-2");
+    expect(localStorage.getItem(roomKey(ACCT, "w1-c1@rooms.example.com"))).toBe("room-2");
   });
 
   test("room initial load waits for a scroll target before persisting last-seen or older loading", async () => {
@@ -445,7 +447,7 @@ describe("scroll direction preference", () => {
     await messaging.loadMessages("w1", "c1");
     await messaging.loadOlderMessages();
 
-    expect(localStorage.getItem(roomKey("w1-c1@rooms.example.com"))).toBeNull();
+    expect(localStorage.getItem(roomKey(ACCT, "w1-c1@rooms.example.com"))).toBeNull();
     expect(queryMamPage).toHaveBeenCalledTimes(1);
   });
 
@@ -498,7 +500,7 @@ describe("scroll direction preference", () => {
     pin.resolve();
     await load;
 
-    expect(localStorage.getItem(roomKey("w1-c1@rooms.example.com"))).toBeNull();
+    expect(localStorage.getItem(roomKey(ACCT, "w1-c1@rooms.example.com"))).toBeNull();
   });
 
   test("room older-history loads are blocked until the latest page is pinned", async () => {
@@ -642,7 +644,7 @@ describe("scroll direction preference", () => {
   });
 
   test("DM initial load ignores older last-seen and persists the newest visible message", async () => {
-    setLastSeen(dmKey("bob@example.com"), "dm-1");
+    setLastSeen(dmKey(ACCT, "bob@example.com"), "dm-1");
     const queryPersonalMam = mock(async () => [
       {
         id: "dm-1",
@@ -666,7 +668,7 @@ describe("scroll direction preference", () => {
     const actionError = ref("");
     const dm = useDirectMessages(
       ref(session()),
-      ref({ queryPersonalMam } as never) as never,
+      ref({ accountKey: ACCT, queryPersonalMam } as never) as never,
       ref("bob@example.com"),
       String,
       actionError,
@@ -681,11 +683,11 @@ describe("scroll direction preference", () => {
 
     expect(dm.firstUnseenId.value).toBeNull();
     expect(timelineEl.scrollTop).toBe(480);
-    expect(localStorage.getItem(dmKey("bob@example.com"))).toBe("dm-2");
+    expect(localStorage.getItem(dmKey(ACCT, "bob@example.com"))).toBe("dm-2");
   });
 
   test("DM initial load advances first unseen from stored MDS displayed state", async () => {
-    setMdsDisplayed(mdsChatKey("bob@example.com"), {
+    setMdsDisplayed(mdsChatKey(ACCT, "bob@example.com"), {
       stanzaId: "dm-stanza-1",
       stanzaIdBy: "example.com",
     });
@@ -716,7 +718,7 @@ describe("scroll direction preference", () => {
     const actionError = ref("");
     const dm = useDirectMessages(
       ref(session()),
-      ref({ queryPersonalMam } as never) as never,
+      ref({ accountKey: ACCT, queryPersonalMam } as never) as never,
       ref("bob@example.com"),
       String,
       actionError,
@@ -734,11 +736,11 @@ describe("scroll direction preference", () => {
   test("MUC-PM paging and live MDS isolate two occupants in the same room", async () => {
     const alice = "room@conference.example/alice";
     const bob = "room@conference.example/bob";
-    setMdsDisplayed(mdsChatKey(alice), {
+    setMdsDisplayed(mdsChatKey(ACCT, alice), {
       stanzaId: "alice-stanza-1",
       stanzaIdBy: "example.com",
     });
-    setMdsDisplayed(mdsChatKey(bob), {
+    setMdsDisplayed(mdsChatKey(ACCT, bob), {
       stanzaId: "bob-stanza-9",
       stanzaIdBy: "example.com",
     });
@@ -773,6 +775,7 @@ describe("scroll direction preference", () => {
       ref(session()),
       ref({
         queryPersonalMam,
+        accountKey: ACCT,
         isMucPmPeer: (peerJid: string) => peerJid.startsWith("room@conference.example/"),
       } as never) as never,
       ref(alice),
@@ -785,8 +788,8 @@ describe("scroll direction preference", () => {
     await dm.loadMessages(alice, 2);
 
     expect(dm.firstUnseenId.value).toBe("alice-2");
-    expect(localStorage.getItem(dmKey(alice))).toBe("alice-2");
-    expect(localStorage.getItem(dmKey(bob))).toBeNull();
+    expect(localStorage.getItem(dmKey(ACCT, alice))).toBe("alice-2");
+    expect(localStorage.getItem(dmKey(ACCT, bob))).toBeNull();
     expect(dm.applyMdsDisplayed(bob, {
       stanzaId: "bob-stanza-9",
       stanzaIdBy: "example.com",
@@ -800,7 +803,7 @@ describe("scroll direction preference", () => {
 
   test("MUC-PM paging keeps request-start identity when the client clears during await", async () => {
     const alice = "room@rooms.custom.example/alice";
-    setMdsDisplayed(mdsChatKey(alice), {
+    setMdsDisplayed(mdsChatKey(ACCT, alice), {
       stanzaId: "alice-stanza-1",
       stanzaIdBy: "example.com",
     });
@@ -810,6 +813,7 @@ describe("scroll direction preference", () => {
     }));
     const client = {
       queryPersonalMam,
+      accountKey: ACCT,
       isMucPmPeer: (peerJid: string) => peerJid === alice,
     } as never;
     const clientRef = ref(client);
@@ -856,7 +860,7 @@ describe("scroll direction preference", () => {
     await load;
 
     expect(dm.firstUnseenId.value).toBe("alice-2");
-    expect(localStorage.getItem(dmKey(alice))).toBe("alice-2");
+    expect(localStorage.getItem(dmKey(ACCT, alice))).toBe("alice-2");
   });
 
   test("typed inbound MDS isolates an unknown occupant before custom-service discovery", async () => {
@@ -880,6 +884,7 @@ describe("scroll direction preference", () => {
         }]),
         // Reproduces the pre-discovery window: the custom MUC service is
         // not known locally yet, but the inbound item ID is already typed.
+        accountKey: ACCT,
         isMucPmPeer: () => false,
       } as never) as never,
       ref(bob),
@@ -902,7 +907,7 @@ describe("scroll direction preference", () => {
 
   test("restored occupant scope reconciles the full inbound MDS key before discovery", async () => {
     const alice = "room@rooms.custom.example/alice";
-    setMdsDisplayed(mdsChatKey(alice), {
+    setMdsDisplayed(mdsChatKey(ACCT, alice), {
       stanzaId: "alice-restored-sid",
       stanzaIdBy: "example.com",
     });
@@ -922,6 +927,7 @@ describe("scroll direction preference", () => {
           type: "message" as const,
           mucPm: true,
         }]),
+        accountKey: ACCT,
         isMucPmPeer: () => false,
       } as never) as never,
       ref(alice),
@@ -935,12 +941,12 @@ describe("scroll direction preference", () => {
     await dm.loadMessages(alice, 1);
 
     expect(dm.firstUnseenId.value).toBeNull();
-    expect(localStorage.getItem(dmKey(alice))).toBe("alice-restored");
-    expect(localStorage.getItem(dmKey("room@rooms.custom.example"))).toBeNull();
+    expect(localStorage.getItem(dmKey(ACCT, alice))).toBe("alice-restored");
+    expect(localStorage.getItem(dmKey(ACCT, "room@rooms.custom.example"))).toBeNull();
   });
 
   test("DM initial load reconciles queued inactive MDS candidates without moving backward", async () => {
-    const key = mdsChatKey("bob@example.com");
+    const key = mdsChatKey(ACCT, "bob@example.com");
     setMdsDisplayed(key, {
       stanzaId: "dm-stanza-1",
       stanzaIdBy: "example.com",
@@ -976,7 +982,7 @@ describe("scroll direction preference", () => {
     const actionError = ref("");
     const dm = useDirectMessages(
       ref(session()),
-      ref({ queryPersonalMam } as never) as never,
+      ref({ accountKey: ACCT, queryPersonalMam } as never) as never,
       ref("bob@example.com"),
       String,
       actionError,
@@ -1016,7 +1022,7 @@ describe("scroll direction preference", () => {
     const actionError = ref("");
     const dm = useDirectMessages(
       ref(session()),
-      ref({ queryPersonalMam } as never) as never,
+      ref({ accountKey: ACCT, queryPersonalMam } as never) as never,
       ref("bob@example.com"),
       String,
       actionError,
@@ -1027,7 +1033,7 @@ describe("scroll direction preference", () => {
 
     await dm.loadMessages("bob@example.com");
     expect(virtualScroll).not.toHaveBeenCalled();
-    expect(localStorage.getItem(dmKey("bob@example.com"))).toBeNull();
+    expect(localStorage.getItem(dmKey(ACCT, "bob@example.com"))).toBeNull();
 
     dm.timelineEl.value = makeTimelineEl();
     dm.timelineEdgeScroller.value = virtualScroll;
@@ -1038,7 +1044,7 @@ describe("scroll direction preference", () => {
     await flushAsync();
 
     expect(virtualScroll).toHaveBeenCalledWith("chat");
-    expect(localStorage.getItem(dmKey("bob@example.com"))).toBe("dm-2");
+    expect(localStorage.getItem(dmKey(ACCT, "bob@example.com"))).toBe("dm-2");
   });
 
   test("DM initial load waits for a scroll target before persisting last-seen or older loading", async () => {
@@ -1100,7 +1106,7 @@ describe("scroll direction preference", () => {
     await dm.loadMessages("bob@example.com");
     await dm.loadOlderMessages();
 
-    expect(localStorage.getItem(dmKey("bob@example.com"))).toBeNull();
+    expect(localStorage.getItem(dmKey(ACCT, "bob@example.com"))).toBeNull();
     expect(queryPersonalMamPage).toHaveBeenCalledTimes(1);
   });
 
@@ -1134,7 +1140,7 @@ describe("scroll direction preference", () => {
     const actionError = ref("");
     const dm = useDirectMessages(
       ref(session()),
-      ref({ queryPersonalMam } as never) as never,
+      ref({ accountKey: ACCT, queryPersonalMam } as never) as never,
       activePeerJid,
       String,
       actionError,
@@ -1153,7 +1159,7 @@ describe("scroll direction preference", () => {
     pin.resolve();
     await load;
 
-    expect(localStorage.getItem(dmKey("bob@example.com"))).toBeNull();
+    expect(localStorage.getItem(dmKey(ACCT, "bob@example.com"))).toBeNull();
   });
 
   test("DM older-history loads are blocked until the latest page is pinned", async () => {

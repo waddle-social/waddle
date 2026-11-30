@@ -104,7 +104,7 @@ export function useChannelReadMarkers(deps: UseChannelReadMarkersDeps) {
     const roomJid = roomJidForChannel?.(channelId)
       ?? (channel?.id === channelId && channel.jid ? barePeerJid(channel.jid) : null);
     if (!roomJid) return;
-    setLastSeen(roomKey(roomJid), messageId);
+    setLastSeen(roomKey(xmppClient.value?.accountKey ?? "", roomJid), messageId);
   }
 
   return {

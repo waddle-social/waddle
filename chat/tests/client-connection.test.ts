@@ -47,6 +47,7 @@ function createQueue(overrides: QueueOverrides = {}) {
   const statuses: XmppStatusSnapshot[] = [];
   const queue = new OfflineSendQueue({
     queueScope: () => SCOPE,
+    storageScope: () => SCOPE,
     events,
     canUseConnectedSession: overrides.canUseConnectedSession ?? (() => true),
     roomIsReady: overrides.roomIsReady ?? (() => true),

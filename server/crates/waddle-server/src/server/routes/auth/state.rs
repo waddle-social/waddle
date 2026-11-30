@@ -29,9 +29,6 @@ pub struct AuthState {
     /// their tenant manifest via [`Self::providers_for`].
     pub single_tenant_providers: Arc<ProviderRegistry>,
     pub base_url: String,
-    /// Where a browser sign-in may return to; see
-    /// [`crate::auth::redirect::TrustedWebOrigins`].
-    pub trusted_web_origins: TrustedWebOrigins,
     /// Trusted public RFC 7395 endpoint advertised to XMPP clients. Kept
     /// separate from `base_url`, which describes the HTTP application and may
     /// have a different external scheme/authority behind a TLS terminator.
@@ -105,7 +102,10 @@ impl AuthState {
                 spaces_jid,
                 bootstrap_membership.owner_localparts().to_vec(),
             ) {
-                Ok(fallback) => Arc::new(TenantHostResolver::single_tenant(fallback)),
+                Ok(fallback) => Arc::new(TenantHostResolver::single_tenant_trusting(
+                    fallback,
+                    &server_config.trusted_web_origins,
+                )),
                 Err(_) => app_state.tenant_resolver.clone(),
             }
         };
@@ -114,7 +114,6 @@ impl AuthState {
             identity_service,
             single_tenant_providers,
             base_url,
-            trusted_web_origins: server_config.trusted_web_origins.clone(),
             public_xmpp_websocket_url: public_xmpp_websocket_url.clone(),
             xmpp_domain,
             caps_server_domain,
@@ -137,6 +136,12 @@ impl AuthState {
             Some(Extension(tenant)) => tenant,
             None => self.tenant_resolver.fallback_tenant(),
         }
+    }
+
+    /// Where a browser sign-in on `tenant` may return to: the tenant's own
+    /// origin and its `corsOrigins`, never another tenant's.
+    pub fn trusted_web_origins_for(&self, tenant: &ResolvedTenant) -> TrustedWebOrigins {
+        TrustedWebOrigins::tenant_only(&tenant.public_base_url, &tenant.cors_origins)
     }
 
     /// Sign-in providers for `tenant`. In multi-tenant mode these come only
