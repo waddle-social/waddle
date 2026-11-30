@@ -18,7 +18,7 @@ let _setupSteps = [
 		uses: "actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5"
 		with: "fetch-depth": 0
 	},
-	for contributor in [wc.#Nix, wc.#FlakeHubCache, wc.#Hestia]
+	for contributor in [wc.#Nix, wc.#Hestia]
 	for task in contributor.tasks {
 		name: task.label
 		uses: task.provider.github.uses

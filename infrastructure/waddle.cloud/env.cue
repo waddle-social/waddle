@@ -19,7 +19,7 @@ schema.#Project & {
 	cache: remote: wc.#NamespaceRemoteCache
 
 	ci: providers: ["github"]
-	ci: contributors: [wc.#Nix, wc.#FlakeHubCache, wc.#Hestia, wc.#NamespaceBazelCache, wc.#CuenvRelease, c.#OnePassword]
+	ci: contributors: [wc.#Nix, wc.#Hestia, wc.#NamespaceBazelCache, wc.#CuenvRelease, c.#OnePassword]
 
 	// Grafana Cloud ruler credentials for rulesSync (#1324). Resolved
 	// via 1Password on main-push CI (the OnePassword contributor +
