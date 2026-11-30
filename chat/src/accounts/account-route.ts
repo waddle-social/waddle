@@ -2,8 +2,8 @@ import { isAccountKey } from "@/accounts/account";
 
 /**
  * The active account rides in the URL as `/a/<accountKey>/...`, so two tabs
- * can show different accounts. The Worker middleware serves the same pages
- * for the prefixed and the bare path.
+ * can show different accounts. The Worker entry (`src/worker.ts`) serves
+ * the same pages for the prefixed and the bare path.
  */
 const ACCOUNT_PATH = /^\/a\/([0-9a-f]{16})(\/.*)?$/;
 
