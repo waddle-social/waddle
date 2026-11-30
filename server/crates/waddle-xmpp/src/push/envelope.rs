@@ -213,6 +213,10 @@ pub struct PushEnvelope<'a> {
     /// Server-side unread count snapshot (XEP-0357 `message-count`).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub unread: Option<u64>,
+    /// Bare JID of the account the push was sent to. One device can hold
+    /// several signed-in accounts behind a single push subscription, so
+    /// the client needs it to open the conversation in the right account.
+    pub to: &'a str,
 }
 
 impl<'a> PushEnvelope<'a> {
@@ -222,6 +226,7 @@ impl<'a> PushEnvelope<'a> {
         thread: Option<&'a str>,
         item: &'a str,
         unread: Option<u64>,
+        to: &'a str,
     ) -> Self {
         Self {
             v: 1,
@@ -230,6 +235,7 @@ impl<'a> PushEnvelope<'a> {
             thread,
             item,
             unread,
+            to,
         }
     }
 
@@ -242,21 +248,25 @@ impl<'a> PushEnvelope<'a> {
     }
 }
 
-/// Build an RFC 8030 §5.4 `Topic` for `(class, conversation)`.
+/// Build an RFC 8030 §5.4 `Topic` for `(class, recipient, conversation)`.
 ///
 /// The relay uses `Topic` to coalesce queued messages: a newer push
-/// with the same topic replaces an older one. We hash both inputs to
-/// avoid leaking the bare JID to the relay (and to fit the §5.4 32-char
-/// ceiling regardless of JID length).
+/// with the same topic replaces an older one. One browser subscription
+/// can serve several signed-in accounts, so the recipient is part of the
+/// topic: two accounts in the same room never replace each other's push.
+/// We hash the inputs to avoid leaking bare JIDs to the relay (and to fit
+/// the §5.4 32-char ceiling regardless of JID length).
 ///
 /// Output: 32 base64url-no-pad characters over the first 24 bytes of
-/// `SHA-256(class-discriminant || 0x00 || conversation)`. 192 bits is
-/// plenty of collision resistance for per-(class, conversation)
-/// dedup-keying.
-pub fn push_topic_for(class: PushClass, conversation: &str) -> PushTopic {
+/// `SHA-256(class-discriminant || 0x00 || recipient || 0x00 || conversation)`.
+/// No JID contains NUL, so the separators are unambiguous. 192 bits is
+/// plenty of collision resistance for dedup-keying.
+pub fn push_topic_for(class: PushClass, recipient: &str, conversation: &str) -> PushTopic {
     let mut hasher = Sha256::new();
     hasher.update([class.discriminant_byte()]);
     hasher.update([0u8]); // unambiguous separator so `(d, "abc")` ≠ `(da, "bc")`
+    hasher.update(recipient.as_bytes());
+    hasher.update([0u8]);
     hasher.update(conversation.as_bytes());
     let digest = hasher.finalize();
     let encoded = URL_SAFE_NO_PAD.encode(&digest[..24]);
@@ -292,11 +302,15 @@ mod tests {
         assert_eq!(policy.bucket_size(), PushClass::DirectMessage.bucket_size());
         assert_eq!(policy.ttl(), PushClass::DirectMessage.ttl());
         assert_eq!(policy.urgency(), PushClass::DirectMessage.urgency());
-        let topic = push_topic_for(policy, "alice@example.com");
+        let topic = push_topic_for(policy, "bob@example.com", "alice@example.com");
         for message in [NotificationClass::Dm, NotificationClass::DmMention] {
             assert_ne!(
                 topic,
-                push_topic_for(message.transport_policy(), "alice@example.com")
+                push_topic_for(
+                    message.transport_policy(),
+                    "bob@example.com",
+                    "alice@example.com"
+                )
             );
         }
         let envelope = PushEnvelope::new(
@@ -305,6 +319,7 @@ mod tests {
             None,
             "retract-1",
             Some(7),
+            "bob@example.com",
         );
         let value: serde_json::Value =
             serde_json::from_slice(&envelope.to_plaintext()).expect("JSON");
@@ -340,6 +355,7 @@ mod tests {
             Some("thread-abc"),
             "item-123",
             Some(3),
+            "bob@example.com",
         );
         let bytes = env.to_plaintext();
         let s = std::str::from_utf8(&bytes).unwrap();
@@ -350,11 +366,19 @@ mod tests {
         assert_eq!(json["thread"], "thread-abc");
         assert_eq!(json["item"], "item-123");
         assert_eq!(json["unread"], 3);
+        assert_eq!(json["to"], "bob@example.com");
     }
 
     #[test]
     fn envelope_omits_optional_fields_when_absent() {
-        let env = PushEnvelope::new("dm", "alice@example.com", None, "item-x", None);
+        let env = PushEnvelope::new(
+            "dm",
+            "alice@example.com",
+            None,
+            "item-x",
+            None,
+            "bob@example.com",
+        );
         let json: serde_json::Value = serde_json::from_slice(&env.to_plaintext()).unwrap();
         assert!(json.get("unread").is_none(), "unread must be omitted");
         assert!(json.get("thread").is_none(), "thread must be omitted");
@@ -388,7 +412,11 @@ mod tests {
 
     #[test]
     fn topic_is_32_chars_and_alphabet_valid() {
-        let topic = push_topic_for(PushClass::Mention, "room@conf.example.com");
+        let topic = push_topic_for(
+            PushClass::Mention,
+            "bob@example.com",
+            "room@conf.example.com",
+        );
         assert_eq!(topic.as_str().len(), 32);
         // Constructor enforces RFC 8030 §5.4 alphabet — the round-trip
         // proves it.
@@ -398,18 +426,37 @@ mod tests {
 
     #[test]
     fn topic_differs_by_class() {
-        let dm = push_topic_for(PushClass::DirectMessage, "alice@example.com");
-        let mention = push_topic_for(PushClass::Mention, "alice@example.com");
-        let room = push_topic_for(PushClass::Room, "alice@example.com");
+        let dm = push_topic_for(
+            PushClass::DirectMessage,
+            "bob@example.com",
+            "alice@example.com",
+        );
+        let mention = push_topic_for(PushClass::Mention, "bob@example.com", "alice@example.com");
+        let room = push_topic_for(PushClass::Room, "bob@example.com", "alice@example.com");
         assert_ne!(dm.as_str(), mention.as_str());
         assert_ne!(mention.as_str(), room.as_str());
         assert_ne!(dm.as_str(), room.as_str());
     }
 
     #[test]
+    fn topic_differs_by_recipient() {
+        let alice = push_topic_for(PushClass::Mention, "alice@a.example", "room@muc.a.example");
+        let bob = push_topic_for(PushClass::Mention, "bob@b.example", "room@muc.a.example");
+        assert_ne!(alice.as_str(), bob.as_str());
+    }
+
+    #[test]
     fn topic_is_stable_for_same_inputs() {
-        let a = push_topic_for(PushClass::DirectMessage, "alice@example.com");
-        let b = push_topic_for(PushClass::DirectMessage, "alice@example.com");
+        let a = push_topic_for(
+            PushClass::DirectMessage,
+            "bob@example.com",
+            "alice@example.com",
+        );
+        let b = push_topic_for(
+            PushClass::DirectMessage,
+            "bob@example.com",
+            "alice@example.com",
+        );
         assert_eq!(a.as_str(), b.as_str());
     }
 
@@ -422,9 +469,11 @@ mod tests {
         // hash includes the separator by replicating the construction.
         let mut h = sha2::Sha256::new();
         h.update([b'd', 0u8]);
+        h.update(b"bob@example.com");
+        h.update([0u8]);
         h.update(b"abc");
         let expected = URL_SAFE_NO_PAD.encode(&h.finalize()[..24]);
-        let topic = push_topic_for(PushClass::DirectMessage, "abc");
+        let topic = push_topic_for(PushClass::DirectMessage, "bob@example.com", "abc");
         assert_eq!(topic.as_str(), expected);
     }
 }
