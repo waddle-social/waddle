@@ -1,11 +1,11 @@
 <script setup lang="ts">
 import { computed, watch } from "vue";
 import { useStore } from "@nanostores/vue";
-import { CalendarDays, Hash, Inbox, ListTree, MessageSquareText, MessagesSquare, Phone, PhoneOff, Plus, Settings, Users, ChevronDown, ChevronRight, MessageCircle, Video } from "lucide-vue-next";
+import { CalendarDays, Globe, Hash, Inbox, ListTree, MessageSquareText, MessagesSquare, Phone, PhoneOff, Plus, Settings, Users, ChevronDown, ChevronRight, MessageCircle, Video } from "lucide-vue-next";
 import { isForumChannel as detectForumChannel } from "@/lib/channel-types";
 import type { ChannelSummary, SpaceSummary } from "@/lib/chat-types";
 import type { ChannelThreadInboxEntry } from "@/channels/inbox";
-import { groupChannelsBySpace } from "@/lib/channel-grouping";
+import { groupChannelsBySpace, type RemoteSpaceGrouping } from "@/lib/channel-grouping";
 import {
   callParticipantCountForChannel,
   callRoomJidForChannel,
@@ -38,6 +38,8 @@ const props = defineProps<{
   channelUnreadMap?: Record<string, { unread: number; mentions: number }>;
   threadEntriesFn?: (roomJid: string) => ChannelThreadInboxEntry[];
   roomAvatarHashes?: Record<string, string>;
+  /** Spaces the user added on other servers, to group their rooms. */
+  remoteSpaces?: readonly RemoteSpaceGrouping[];
   /** Currently-active community pseudo-channel (feed / events),
    * or null when a real channel is active. Drives the
    * highlight state on the top-of-sidebar rows. */
@@ -318,15 +320,24 @@ function hasActivity(channelId: string): boolean {
   return false;
 }
 
-const channelGroups = computed(() =>
-  groupChannelsBySpace(props.spaces, props.channels).map((group) => ({
-    ...group,
-    channels: group.channels.map((channel) => ({
-      channel,
-      unread: props.channelUnreadMap?.[channel.id] ?? { unread: 0, mentions: 0 },
-    })),
-  })),
-);
+const channelGroups = computed(() => {
+  let previousServer: string | undefined;
+  return groupChannelsBySpace(props.spaces, props.channels, props.remoteSpaces).map((group) => {
+    // The first group of a server carries the server's heading, and a
+    // collapsed server hides all of its groups.
+    const serverHeading = group.server && group.server.id !== previousServer ? group.server : null;
+    previousServer = group.server?.id;
+    return {
+      ...group,
+      serverHeading,
+      hidden: !!group.server && isGroupCollapsed(group.server.id),
+      channels: group.channels.map((channel) => ({
+        channel,
+        unread: props.channelUnreadMap?.[channel.id] ?? { unread: 0, mentions: 0 },
+      })),
+    };
+  });
+});
 const refreshedGroupCallRows = computed(() =>
   refreshedMucCallRooms({
     channels: props.channels,
@@ -534,9 +545,12 @@ watch(
     const activeGroup = channelGroups.value.find((group) =>
       group.channels.some(({ channel }) => channel.id === activeChannelId),
     );
-    if (!activeGroup || !props.collapsedGroupIds.has(activeGroup.id)) return;
+    if (!activeGroup) return;
+    const serverId = activeGroup.server?.id;
+    if (!props.collapsedGroupIds.has(activeGroup.id) && !(serverId && props.collapsedGroupIds.has(serverId))) return;
     const next = new Set(props.collapsedGroupIds);
     next.delete(activeGroup.id);
+    if (serverId) next.delete(serverId);
     emit("updateCollapsedGroupIds", next);
   },
 );
@@ -679,7 +693,21 @@ watch(
           </button>
         </section>
 
-        <section v-for="group in channelGroups" :key="group.id" :class="groupClass">
+        <template v-for="group in channelGroups" :key="group.id">
+        <div v-if="group.serverHeading" :class="sectionHeadClass">
+          <button
+            :class="sectionToggleClass"
+            type="button"
+            :aria-expanded="!isGroupCollapsed(group.serverHeading.id)"
+            :aria-label="`${group.serverHeading.name}, server, ${isGroupCollapsed(group.serverHeading.id) ? 'collapsed' : 'expanded'}`"
+            @click="toggleGroup(group.serverHeading.id)"
+          >
+            <ChevronDown aria-hidden="true" />
+            <Globe aria-hidden="true" />
+            <span :class="sectionLabelClass">{{ group.serverHeading.name }}</span>
+          </button>
+        </div>
+        <section v-if="!group.hidden" :class="groupClass" :data-server-group="group.server ? '' : undefined">
           <div :class="sectionHeadClass">
             <button
               :class="sectionToggleClass"
@@ -715,7 +743,7 @@ watch(
               <span :class="countClass">{{ group.channels.length }}</span>
             </button>
             <button
-              v-if="canManageChannels"
+              v-if="canManageChannels && !group.server"
               :class="smIconClass"
               type="button"
               :aria-label="group.space ? `Create channel in ${group.name}` : 'Create standalone channel'"
@@ -728,7 +756,7 @@ watch(
             <div v-if="group.channels.length === 0" :class="emptyGroupClass">
               <span>No channels yet.</span>
               <button
-                v-if="canManageChannels"
+                v-if="canManageChannels && !group.server"
                 :class="createClass"
                 type="button"
                 :aria-label="group.space ? `Create channel in ${group.name}` : 'Create standalone channel'"
@@ -751,7 +779,7 @@ watch(
                   <component :is="channelIcon(channel)" aria-hidden="true" />
                   <span class="wd-room__name">{{ channel.name }}</span>
                   <span
-                    v-if="channel.remoteHost"
+                    v-if="channel.remoteHost && !group.server"
                     :class="remoteHostClass"
                     :title="`Hosted on ${channel.remoteHost}`"
                   >{{ channel.remoteHost }}</span>
@@ -816,6 +844,7 @@ watch(
             </template>
           </template>
         </section>
+        </template>
       </template>
     </div>
 

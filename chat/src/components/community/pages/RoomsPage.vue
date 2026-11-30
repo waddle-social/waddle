@@ -413,6 +413,7 @@ const embed = css({
               :waddle="waddles.currentSpace.value"
               :spaces="waddles.sortedSpaces.value"
               :channels="waddles.sortedChannels.value"
+              :remote-spaces="remoteCommunities.sidebarSpaces.value"
               :active-channel-id="waddles.activeChannelId.value"
               :can-manage-channels="waddles.canManageChannels.value"
               :can-manage-community="waddles.canManageCommunity.value"
