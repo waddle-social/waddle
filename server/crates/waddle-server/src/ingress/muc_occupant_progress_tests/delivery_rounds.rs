@@ -16,15 +16,19 @@ async fn sqlite_xep0045_later_blocked_recipient_gets_fair_rechecks_without_repea
 
     let fixture = IngressFixture::sqlite().await;
     let mut state = shared_state(&fixture).await;
+    let extensions = crate::server::routes::websocket::test_state::default_extensions_for(
+        &state,
+        crate::server::routes::interpret::tests::room_dispatch::room_observer_test_manager(
+            ObserverConfiguration::Observer,
+        )
+        .await,
+    )
+    .await;
     Arc::get_mut(&mut state)
         .expect("unique state")
         .deps
         .protocol
-        .extension_manager =
-        crate::server::routes::interpret::tests::room_dispatch::room_observer_test_manager(
-            ObserverConfiguration::Observer,
-        )
-        .await;
+        .extensions = extensions;
     let room: jid::BareJid = "fair-recheck@muc.example.com".parse().expect("room");
     let sender = fixture.submission(None, "").sender;
     let persistent: jid::FullJid = "persistent@example.com/phone".parse().expect("persistent");

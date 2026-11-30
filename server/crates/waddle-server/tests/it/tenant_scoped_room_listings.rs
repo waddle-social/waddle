@@ -186,7 +186,9 @@ async fn a_service_no_tenant_runs_lists_no_rooms_to_a_remote_asker() {
 
 fn invocation(account: &str) -> ExtensionInvocation {
     let localpart = account.split('@').next().expect("account localpart");
+    let domain = account.split('@').nth(1).expect("account domain");
     ExtensionInvocation {
+        tenant_id: waddle_broker_core::identity::TenantId::parse(domain).expect("tenant id"),
         session: Some(Session::new(account, localpart, localpart)),
         actor_jid: format!("{account}/extension")
             .parse()

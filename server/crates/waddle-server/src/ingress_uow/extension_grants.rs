@@ -3,7 +3,7 @@
 use std::collections::HashSet;
 
 use chrono::Utc;
-use jid::BareJid;
+use jid::{BareJid, DomainPart};
 use uuid::Uuid;
 use waddle_extensions::PluginId;
 use waddle_xmpp::auth::{ExtensionGrantId, ExtensionGrantRef, ExtensionGrantScope};
@@ -46,9 +46,12 @@ pub enum GrantAssertionFailure {
 pub struct ExtensionGrantRepository;
 
 impl ExtensionGrantRepository {
-    /// Reconcile the complete configured plugin set at startup.
+    /// Reconcile `tenant`'s complete configured plugin set. Grants of other
+    /// tenants are left as they are. `tenant` is the tenant's XMPP account
+    /// domain, the `tenant_id` of its rows.
     pub async fn sync_configured(
         tx: &mut IngressUowTransaction<'_>,
+        tenant: &DomainPart,
         configured: &[ConfiguredPluginGrants],
     ) -> Result<GrantSync, IngressUowError> {
         let mut desired = HashSet::new();
@@ -73,8 +76,8 @@ impl ExtensionGrantRepository {
                 .await?;
         }
         let mut rows = tx.transaction_mut().query(
-            "SELECT grant_id, plugin_id, scope, room_jid FROM extension_grants WHERE revoked_at IS NULL ORDER BY grant_id",
-            (),
+            "SELECT grant_id, plugin_id, scope, room_jid FROM extension_grants WHERE tenant_id = ? AND revoked_at IS NULL ORDER BY grant_id",
+            crate::db_params![tenant.as_str()],
         ).await?;
         let mut active = Vec::new();
         while let Some(row) = rows.next().await? {
@@ -88,39 +91,44 @@ impl ExtensionGrantRepository {
             }
         }
         for (plugin, scope) in desired {
-            Self::insert_grant(tx, &plugin, &scope).await?;
+            Self::insert_grant(tx, tenant, &plugin, &scope).await?;
             result.inserted += 1;
         }
-        // An uninstalled plugin's bot no longer speaks in any room.
+        // An uninstalled plugin's bot no longer speaks in any of the
+        // tenant's rooms.
         tx.transaction_mut()
             .execute(
-                "DELETE FROM extension_bot_rooms WHERE plugin_id NOT IN \
-                 (SELECT plugin_id FROM extension_grants WHERE revoked_at IS NULL)",
-                (),
+                "DELETE FROM extension_bot_rooms WHERE tenant_id = ? AND plugin_id NOT IN \
+                 (SELECT plugin_id FROM extension_grants WHERE tenant_id = ? AND revoked_at IS NULL)",
+                crate::db_params![tenant.as_str(), tenant.as_str()],
             )
             .await?;
         Ok(result)
     }
 
+    /// `tenant`'s active send grant of `plugin`.
     pub async fn active_send_grant(
         tx: &mut IngressUowTransaction<'_>,
+        tenant: &DomainPart,
         plugin: &PluginId,
     ) -> Result<Option<ExtensionGrantRef>, IngressUowError> {
         let mut rows = tx.transaction_mut().query(
-            "SELECT grant_id, plugin_id, scope, room_jid FROM extension_grants WHERE plugin_id = ? AND scope = 0 AND revoked_at IS NULL",
-            crate::db_params![plugin.as_str()],
+            "SELECT grant_id, plugin_id, scope, room_jid FROM extension_grants WHERE tenant_id = ? AND plugin_id = ? AND scope = 0 AND revoked_at IS NULL",
+            crate::db_params![tenant.as_str(), plugin.as_str()],
         ).await?;
         rows.next().await?.as_ref().map(decode_grant).transpose()
     }
 
+    /// `tenant`'s active provider-room grant of `plugin` for `room`.
     pub async fn active_room_grant(
         tx: &mut IngressUowTransaction<'_>,
+        tenant: &DomainPart,
         plugin: &PluginId,
         room: &BareJid,
     ) -> Result<Option<ExtensionGrantRef>, IngressUowError> {
         let mut rows = tx.transaction_mut().query(
-            "SELECT grant_id, plugin_id, scope, room_jid FROM extension_grants WHERE plugin_id = ? AND scope = 1 AND room_jid = ? AND revoked_at IS NULL",
-            crate::db_params![plugin.as_str(), room.to_string()],
+            "SELECT grant_id, plugin_id, scope, room_jid FROM extension_grants WHERE tenant_id = ? AND plugin_id = ? AND scope = 1 AND room_jid = ? AND revoked_at IS NULL",
+            crate::db_params![tenant.as_str(), plugin.as_str(), room.to_string()],
         ).await?;
         rows.next().await?.as_ref().map(decode_grant).transpose()
     }
@@ -211,6 +219,7 @@ impl ExtensionGrantRepository {
 
     async fn insert_grant(
         tx: &mut IngressUowTransaction<'_>,
+        tenant: &DomainPart,
         plugin: &PluginId,
         scope: &ExtensionGrantScope,
     ) -> Result<(), IngressUowError> {
@@ -219,13 +228,14 @@ impl ExtensionGrantRepository {
             ExtensionGrantScope::ProviderRoom(room) => (1_i64, Some(room.to_string())),
         };
         let sql = dialect_sql(tx,
-            "INSERT INTO extension_grants (grant_id, plugin_id, scope, room_jid, granted_at) VALUES (?, ?, ?, ?, ?::timestamptz)",
-            "INSERT INTO extension_grants (grant_id, plugin_id, scope, room_jid, granted_at) VALUES (?, ?, ?, ?, ?)");
+            "INSERT INTO extension_grants (grant_id, tenant_id, plugin_id, scope, room_jid, granted_at) VALUES (?, ?, ?, ?, ?, ?::timestamptz)",
+            "INSERT INTO extension_grants (grant_id, tenant_id, plugin_id, scope, room_jid, granted_at) VALUES (?, ?, ?, ?, ?, ?)");
         tx.transaction_mut()
             .execute(
                 sql,
                 crate::db_params![
                     Uuid::new_v4().to_string(),
+                    tenant.as_str(),
                     plugin.as_str(),
                     scope,
                     room,

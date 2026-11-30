@@ -8,6 +8,9 @@ use crate::auth::Session;
 
 #[derive(Clone)]
 pub struct ExtensionInvocation {
+    /// The tenant whose extension runtime invoked the host, from the
+    /// invocation context the runtime stamped; never from a payload.
+    pub tenant_id: waddle_broker_core::identity::TenantId,
     pub session: Option<Session>,
     pub actor_jid: FullJid,
     pub plugin_id: waddle_extensions::PluginId,

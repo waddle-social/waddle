@@ -134,9 +134,10 @@ fn configured(state: &WebSocketState) -> Vec<PluginId> {
     let mut plugins: Vec<PluginId> = state
         .deps
         .protocol
-        .extension_manager
-        .configured_room_observers()
+        .extensions
+        .runtimes()
         .into_iter()
+        .flat_map(|runtime| runtime.manager().configured_room_observers())
         .map(|observer| observer.plugin)
         .collect();
     plugins.sort_by_key(|plugin| plugin.as_str().to_owned());

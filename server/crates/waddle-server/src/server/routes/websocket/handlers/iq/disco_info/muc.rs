@@ -496,7 +496,7 @@ pub(super) async fn handle_muc_disco_info<'a>(
             let mut features = muc_service_features();
             features.push(Feature::replies());
             features.push(Feature::new(NS_CHANNEL_SEARCH));
-            features.extend(extension_features_for_disco(state));
+            features.extend(extension_features_for_disco(state, req.domain));
             let response = build_disco_info_response(req.request_iq, &identities, &features, None);
             return Some(DiscoInfoResponse::iq(response));
         }
@@ -595,7 +595,7 @@ pub(super) async fn handle_muc_disco_info<'a>(
         if snapshot.config.group_dm {
             features.push(Feature::new(waddle_xmpp::admin::NS_GROUP_DM_FEATURE));
         }
-        features.extend(extension_features_for_disco(state));
+        features.extend(extension_features_for_disco(state, req.domain));
         let space_link = room_space_link(state, &room_jid).await;
         let extensions = room_disco_extension_forms(
             &mut features,
@@ -660,7 +660,7 @@ pub(super) async fn handle_muc_disco_info<'a>(
         if channel.channel_type == waddle_xmpp::admin::CHANNEL_TYPE_GROUP_DM {
             features.push(Feature::new(waddle_xmpp::admin::NS_GROUP_DM_FEATURE));
         }
-        features.extend(extension_features_for_disco(state));
+        features.extend(extension_features_for_disco(state, req.domain));
         let space_link = room_space_link(state, &room_jid).await;
         // #422: read the persisted pin policy from the channel record so
         // dormant rooms advertise the truth, not the default.

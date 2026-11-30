@@ -22,15 +22,22 @@ use crate::db_params;
 
 use super::super::extension_commands::pubsub::publish_extension_pubsub;
 use super::websocket::WebSocketState;
+use crate::server::tenant_extensions::TenantExtensionRuntime;
+use crate::server::tenant_routing::ResolvedTenant;
 
 type HmacSha256 = Hmac<Sha256>;
 
 pub fn router(websocket_state: Arc<WebSocketState>) -> Router {
+    let resolver = Arc::clone(&websocket_state.deps.app_state.tenant_resolver);
     Router::new()
         .route(
             "/webhooks/providers/{provider_id}/{plugin_id}",
             post(provider_webhook_handler),
         )
+        .layer(axum::middleware::from_fn_with_state(
+            resolver,
+            crate::server::tenant_routing::resolve_tenant_host,
+        ))
         .layer(Extension(websocket_state))
 }
 
@@ -217,18 +224,46 @@ pub type ProviderDispatchTracker = tokio_util::task::TaskTracker;
 
 async fn provider_webhook_handler(
     Extension(websocket_state): Extension<Arc<WebSocketState>>,
+    tenant: Option<Extension<ResolvedTenant>>,
     Path(path): Path<ProviderIngressPath>,
     headers: HeaderMap,
     body: Bytes,
 ) -> impl IntoResponse {
-    match accept_provider_webhook(websocket_state, path, &headers, body.as_ref()).await {
+    let tenant = tenant.map(|Extension(tenant)| tenant);
+    match accept_provider_webhook(websocket_state, tenant, path, &headers, body.as_ref()).await {
         Ok(accepted) => (StatusCode::ACCEPTED, Json(accepted)).into_response(),
         Err(error) => webhook_error_response(error),
     }
 }
 
+/// The extension runtime a webhook delivered to the host of `tenant` runs
+/// in. Provider secrets are the deployment's environment, which configures
+/// the default tenant only: a webhook for any other tenant finds no plugin.
+fn provider_webhook_runtime(
+    websocket_state: &WebSocketState,
+    tenant: Option<ResolvedTenant>,
+) -> Result<Arc<TenantExtensionRuntime>, WebhookError> {
+    let resolver = &websocket_state.deps.app_state.tenant_resolver;
+    let fallback = resolver.fallback_tenant();
+    let tenant = match tenant {
+        Some(tenant) => tenant,
+        None if resolver.is_multi_tenant() => return Err(WebhookError::PluginUnavailable),
+        None => fallback.clone(),
+    };
+    if tenant.tenant_id != fallback.tenant_id {
+        return Err(WebhookError::PluginUnavailable);
+    }
+    websocket_state
+        .deps
+        .protocol
+        .extensions
+        .runtime(&tenant.tenant_id)
+        .ok_or(WebhookError::PluginUnavailable)
+}
+
 async fn accept_provider_webhook(
     websocket_state: Arc<WebSocketState>,
+    tenant: Option<ResolvedTenant>,
     path: ProviderIngressPath,
     headers: &HeaderMap,
     body: &[u8],
@@ -236,6 +271,7 @@ async fn accept_provider_webhook(
     if body.is_empty() {
         return Err(WebhookError::EmptyBody);
     }
+    let runtime = provider_webhook_runtime(&websocket_state, tenant)?;
 
     let provider = typed(
         ProviderId::try_new(path.provider_id.clone()),
@@ -277,12 +313,7 @@ async fn accept_provider_webhook(
     })?;
     let payload = parse_provider_payload(body)?;
 
-    if !websocket_state
-        .deps
-        .protocol
-        .extension_manager
-        .has_plugin(plugin.as_str())
-    {
+    if !runtime.manager().has_plugin(plugin.as_str()) {
         return Err(WebhookError::PluginUnavailable);
     }
 
@@ -303,6 +334,7 @@ async fn accept_provider_webhook(
     let payload_sha256 = hex::encode(Sha256::digest(body));
     let inserted = record_provider_delivery(
         &websocket_state,
+        runtime.account_domain(),
         plugin.as_str(),
         &event,
         payload_sha256.as_str(),
@@ -330,6 +362,7 @@ async fn accept_provider_webhook(
         .spawn(async move {
             dispatch_provider_delivery(
                 dispatch_state,
+                runtime,
                 dispatch_plugin,
                 dispatch_provider,
                 dispatch_delivery,
@@ -351,15 +384,14 @@ async fn accept_provider_webhook(
 
 async fn dispatch_provider_delivery(
     websocket_state: Arc<WebSocketState>,
+    runtime: Arc<TenantExtensionRuntime>,
     plugin: PluginId,
     provider: ProviderId,
     delivery_id: ProviderDeliveryId,
     event: ProviderWebhook,
 ) {
-    let effects = websocket_state
-        .deps
-        .protocol
-        .extension_manager
+    let effects = runtime
+        .manager()
         .invoke_provider_webhook(plugin.as_str(), event)
         .await;
     let mut error_text = if webhook_effects_failed(&effects) {
@@ -367,32 +399,9 @@ async fn dispatch_provider_delivery(
     } else {
         None
     };
-    let owner = match websocket_state.deps.default_services.extensions.parse() {
-        Ok(owner) => owner,
-        Err(error) => {
-            error_text = Some(format!("invalid extension PubSub owner JID: {error}"));
-            if let Err(error) = mark_provider_delivery(
-                &websocket_state,
-                provider.as_str(),
-                delivery_id.as_str(),
-                "failed",
-                error_text.as_deref(),
-            )
-            .await
-            {
-                error!(
-                    provider = %provider,
-                    delivery_id = %delivery_id,
-                    error = %error,
-                    "failed to update provider webhook delivery ledger"
-                );
-            }
-            return;
-        }
-    };
     if let Err(error) = publish_provider_pubsub_effects(
         websocket_state.deps.protocol.pubsub_storage.as_ref(),
-        &owner,
+        runtime.extensions_service(),
         &effects,
     )
     .await
@@ -414,6 +423,7 @@ async fn dispatch_provider_delivery(
     };
     if let Err(error) = mark_provider_delivery(
         &websocket_state,
+        runtime.account_domain(),
         provider.as_str(),
         delivery_id.as_str(),
         status,
@@ -454,6 +464,7 @@ async fn publish_provider_pubsub_effects(
 
 async fn record_provider_delivery(
     websocket_state: &WebSocketState,
+    tenant: &jid::DomainPart,
     plugin_id: &str,
     event: &ProviderWebhook,
     payload_sha256: &str,
@@ -466,6 +477,7 @@ async fn record_provider_delivery(
         .ask(DbExecute {
             sql: r#"
                 INSERT INTO provider_webhook_deliveries (
+                    tenant_id,
                     provider_id,
                     delivery_id,
                     plugin_id,
@@ -474,11 +486,12 @@ async fn record_provider_delivery(
                     status,
                     attempts
                 )
-                VALUES (?, ?, ?, ?, ?, 'queued', 0)
-                ON CONFLICT(provider_id, delivery_id) DO NOTHING
+                VALUES (?, ?, ?, ?, ?, ?, 'queued', 0)
+                ON CONFLICT(tenant_id, provider_id, delivery_id) DO NOTHING
             "#
             .to_string(),
             params: db_params![
+                tenant.as_str(),
                 event.provider.as_str(),
                 event.delivery_id.as_str(),
                 plugin_id,
@@ -493,6 +506,7 @@ async fn record_provider_delivery(
 
 async fn mark_provider_delivery(
     websocket_state: &WebSocketState,
+    tenant: &jid::DomainPart,
     provider_id: &str,
     delivery_id: &str,
     status: &str,
@@ -510,10 +524,16 @@ async fn mark_provider_delivery(
                     attempts = attempts + 1,
                     last_error = ?,
                     updated_at = CURRENT_TIMESTAMP
-                WHERE provider_id = ? AND delivery_id = ?
+                WHERE tenant_id = ? AND provider_id = ? AND delivery_id = ?
             "#
             .to_string(),
-            params: db_params![status, last_error, provider_id, delivery_id],
+            params: db_params![
+                status,
+                last_error,
+                tenant.as_str(),
+                provider_id,
+                delivery_id
+            ],
         })
         .await
         .map_err(|error| WebhookError::Ledger(error.to_string()))?;
@@ -915,5 +935,98 @@ mod tests {
         assert!(!drain.is_finished());
         tx.send(()).expect("notify completion");
         drain.await.expect("drain completes");
+    }
+
+    /// A signed delivery for the fixture plugin through the provider `acme`.
+    fn signed_delivery(secret: &str, delivery: &str) -> (HeaderMap, &'static [u8]) {
+        let body: &'static [u8] = b"{\"action\":\"completed\"}";
+        let mut mac = HmacSha256::new_from_slice(secret.as_bytes()).expect("hmac");
+        mac.update(body);
+        let signature = format!("sha256={}", hex::encode(mac.finalize().into_bytes()));
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            "x-provider-signature-256",
+            signature.parse().expect("signature header"),
+        );
+        headers.insert("x-provider-event", "push".parse().expect("event header"));
+        headers.insert(
+            "x-provider-delivery",
+            delivery.parse().expect("delivery header"),
+        );
+        (headers, body)
+    }
+
+    fn acme_path() -> ProviderIngressPath {
+        ProviderIngressPath {
+            provider_id: "acme".to_owned(),
+            plugin_id: crate::server::routes::websocket::tests::FIXTURE_BOT_PLUGIN.to_owned(),
+        }
+    }
+
+    /// Provider secrets are the deployment's environment, which configures
+    /// the default tenant only: a delivery addressed to the host of another
+    /// tenant finds no plugin, even one the default tenant runs, and is
+    /// never recorded or dispatched.
+    #[tokio::test]
+    async fn provider_webhooks_serve_only_the_default_tenant() {
+        let secret = "acme-provider-secret";
+        let mut state =
+            crate::server::routes::websocket::test_state::create_test_websocket_state_with_extension_manager(
+                Arc::new(
+                    crate::server::routes::websocket::tests::fixture_bot_extension_manager().await,
+                ),
+                Default::default(),
+            )
+            .await;
+        Arc::get_mut(&mut state)
+            .expect("unique state")
+            .deps
+            .provider_ingress = Arc::new(
+            ProviderIngressRegistry::from_vars([
+                (
+                    "WADDLE_PROVIDER_ACME_WEBHOOK_SECRET".to_owned(),
+                    secret.to_owned(),
+                ),
+                (
+                    "WADDLE_PROVIDER_ACME_WEBHOOK_PLUGIN".to_owned(),
+                    crate::server::routes::websocket::tests::FIXTURE_BOT_PLUGIN.to_owned(),
+                ),
+            ])
+            .expect("provider registry"),
+        );
+        let other_tenant = ResolvedTenant::from_static_defaults(
+            waddle_broker_core::identity::TenantId::parse("other.test").expect("tenant id"),
+            "http://other.test",
+            &url::Url::parse("ws://other.test/ws").expect("ws url"),
+            "other.test".parse().expect("domain"),
+            "muc.other.test".parse().expect("MUC domain"),
+            "spaces.other.test".parse().expect("Spaces JID"),
+            Vec::new(),
+        )
+        .expect("other tenant");
+
+        let (headers, body) = signed_delivery(secret, "delivery-other");
+        let refused = accept_provider_webhook(
+            Arc::clone(&state),
+            Some(other_tenant),
+            acme_path(),
+            &headers,
+            body,
+        )
+        .await;
+        assert!(
+            matches!(refused, Err(WebhookError::PluginUnavailable)),
+            "another tenant's host serves no provider plugin: {:?}",
+            refused.err()
+        );
+
+        let (headers, body) = signed_delivery(secret, "delivery-default");
+        let accepted =
+            accept_provider_webhook(Arc::clone(&state), None, acme_path(), &headers, body)
+                .await
+                .expect("the default tenant accepts its provider's delivery");
+        assert!(accepted.queued);
+        state.deps.provider_dispatch_tasks.close();
+        state.deps.provider_dispatch_tasks.wait().await;
     }
 }

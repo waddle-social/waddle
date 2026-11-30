@@ -39,13 +39,10 @@ pub(super) async fn handle_vcard_iq(
     // account and so no stored vCard, from its manifest profile, with the
     // avatar in-band once the server has fetched it.
     if waddle_xmpp::xep::xep0054::is_vcard_get(iq) {
-        if let Some(bot) = iq.to().and_then(|to| {
-            crate::server::extension_bot::installed_bot(
-                &state.deps.default_services,
-                &state.deps.protocol.extension_manager,
-                to,
-            )
-        }) {
+        if let Some(bot) = iq
+            .to()
+            .and_then(|to| state.installed_extension_bot(&sender_jid.to_bare(), to))
+        {
             let vcard = waddle_xmpp::xep::xep0054::VCard {
                 photo: bot
                     .avatar

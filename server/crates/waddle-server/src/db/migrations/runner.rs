@@ -7,6 +7,7 @@ use super::baseline;
 use super::postgres_ledger::{self, PreparedLedger};
 use super::sql::migrations_table_sql;
 use super::tenant_scoped_channels;
+use super::tenant_scoped_extensions;
 use super::tenant_scoped_tuples;
 use super::{migration_checksum, Migration, MigrationLedgerError};
 use crate::db::physical_attestation::CATALOG_MUTATION_ADVISORY_LOCK_KEY;
@@ -64,6 +65,7 @@ impl MigrationRunner {
             baseline::migration(),
             tenant_scoped_channels::migration(),
             tenant_scoped_tuples::migration(),
+            tenant_scoped_extensions::migration(),
         ]);
         runner.renders_postgres_template = true;
         runner

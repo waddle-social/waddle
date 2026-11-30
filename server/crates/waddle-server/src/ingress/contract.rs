@@ -226,12 +226,14 @@ impl IngressAuthority {
     /// Resolve a provider's configured room authority without minting a grant.
     pub(crate) async fn active_extension_room_grant(
         &self,
+        tenant: &jid::DomainPart,
         plugin: &waddle_extensions::PluginId,
         room: &jid::BareJid,
     ) -> Result<Option<waddle_xmpp::auth::ExtensionGrantRef>, IngressUowError> {
         let mut transaction = self.uow.begin().await?;
         let grant = crate::ingress_uow::ExtensionGrantRepository::active_room_grant(
             &mut transaction,
+            tenant,
             plugin,
             room,
         )
@@ -243,11 +245,13 @@ impl IngressAuthority {
     /// Resolve configured authority in a short transaction before host planning.
     pub(crate) async fn active_extension_send_grant(
         &self,
+        tenant: &jid::DomainPart,
         plugin: &waddle_extensions::PluginId,
     ) -> Result<Option<waddle_xmpp::auth::ExtensionGrantRef>, IngressUowError> {
         let mut transaction = self.uow.begin().await?;
         let grant = crate::ingress_uow::ExtensionGrantRepository::active_send_grant(
             &mut transaction,
+            tenant,
             plugin,
         )
         .await?;

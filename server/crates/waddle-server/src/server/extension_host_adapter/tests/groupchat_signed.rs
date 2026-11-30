@@ -49,21 +49,27 @@ pub(super) async fn signed_manager() -> Arc<ExtensionManager> {
 
 async fn signed_replay(f: IngressFixture) {
     let mut fixture = GroupchatFixture::new(&f).await;
+    let extensions = crate::server::routes::websocket::test_state::default_extensions_for(
+        &fixture.adapter.state,
+        signed_manager().await,
+    )
+    .await;
     Arc::get_mut(&mut fixture.adapter.state)
         .expect("unique state")
         .deps
         .protocol
-        .extension_manager = signed_manager().await;
+        .extensions = extensions;
     let plugin = PluginId::try_new("message-hook-fixture").expect("fixture plugin");
     let mut invocation = fixture.invocation();
     invocation.plugin_id = plugin.clone();
     invocation.actor_jid = fixture
         .adapter
-        .plugin_actor_jid(&plugin)
+        .plugin_actor_jid(&super::direct_ingress::tenant(), &plugin)
         .expect("plugin actor");
     let mut tx = f.uow.begin().await.expect("grant tx");
     ExtensionGrantRepository::sync_configured(
         &mut tx,
+        &"example.com".parse::<jid::DomainPart>().expect("tenant"),
         &[ConfiguredPluginGrants {
             plugin: plugin.clone(),
             can_send: true,
@@ -83,9 +89,7 @@ async fn signed_replay(f: IngressFixture) {
     assert!(fixture
         .adapter
         .state
-        .deps
-        .protocol
-        .extension_manager
+        .default_extension_manager()
         .validate_envelope_for_plugin(&invocation.plugin_id, &envelope));
     request.extensions = Some(envelope);
     let first_time = chrono::Utc::now();

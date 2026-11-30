@@ -714,7 +714,7 @@ pub async fn websocket_state_with_tenants_and_route(
     manifests: &[crate::server::tenancy_bootstrap::TenantManifestSpec],
     route: Option<Arc<dyn crate::destination::RemoteRoute>>,
 ) -> Arc<WebSocketState> {
-    multi_tenant_websocket_state(manifests, route, None, None).await
+    multi_tenant_websocket_state(manifests, route, None, None, Vec::new()).await
 }
 
 /// [`websocket_state_with_tenants`] for a replica that runs the S2S
@@ -735,6 +735,7 @@ pub async fn websocket_state_with_tenants_running_s2s(
             config,
         )),
         None,
+        Vec::new(),
     )
     .await
 }
@@ -749,7 +750,24 @@ pub async fn websocket_state_with_tenants_and_extension_manager(
     manifests: &[crate::server::tenancy_bootstrap::TenantManifestSpec],
     extension_manager: Arc<waddle_extensions::ExtensionManager>,
 ) -> Arc<WebSocketState> {
-    multi_tenant_websocket_state(manifests, None, None, Some(extension_manager)).await
+    multi_tenant_websocket_state(manifests, None, None, Some(extension_manager), Vec::new()).await
+}
+
+/// [`websocket_state_with_tenants`] whose default tenant runs
+/// `default_manager` and each listed tenant runs its own manager, for
+/// suites that check one tenant's extensions never serve another.
+///
+/// # Panics
+/// Panics if a manifest is invalid or the fixture cannot be built.
+pub async fn websocket_state_with_tenant_extension_managers(
+    manifests: &[crate::server::tenancy_bootstrap::TenantManifestSpec],
+    default_manager: Arc<waddle_extensions::ExtensionManager>,
+    tenants: Vec<(
+        waddle_broker_core::identity::TenantId,
+        Arc<waddle_extensions::ExtensionManager>,
+    )>,
+) -> Arc<WebSocketState> {
+    multi_tenant_websocket_state(manifests, None, None, Some(default_manager), tenants).await
 }
 
 /// The room observers the dispatcher hands a message of `room` to: those of
@@ -763,11 +781,119 @@ pub fn room_observation_subscriptions(
     crate::room_observation::room_observation_subscriptions(state, room)
 }
 
+/// [`websocket_state_with_tenants`] whose tenants run exactly the extension
+/// runtimes of `extensions`. The default tenant is `example.com`.
+///
+/// # Panics
+/// Panics if a manifest is invalid or the fixture cannot be built.
+pub async fn websocket_state_with_tenants_and_extensions(
+    manifests: &[crate::server::tenancy_bootstrap::TenantManifestSpec],
+    extensions: Arc<crate::server::tenant_extensions::TenantExtensions>,
+) -> Arc<WebSocketState> {
+    multi_tenant_websocket_state_with(manifests, None, None, None, Vec::new(), Some(extensions))
+        .await
+}
+
+/// Handle `iq` as sent by the session bound as `bound`, an account of the
+/// tenant its domain names, and return the replies written synchronously.
+///
+/// # Panics
+/// Panics if the fixture node does not admit the frame.
+pub async fn dispatch_bound_iq(
+    state: &WebSocketState,
+    bound: &jid::FullJid,
+    iq: xmpp_parsers::iq::Iq,
+) -> Vec<String> {
+    use crate::server::routes::websocket::WsConnState;
+    let localpart = bound.node().map_or("", |node| node.as_str()).to_owned();
+    let (sender, _receiver) = tokio::sync::mpsc::channel(8);
+    let mut conn =
+        WsConnState::new_for_connection_ref(waddle_xmpp::ownership::ConnectionRef::fresh(
+            waddle_xmpp::ownership::NodeLeaseIdentity::local_process(),
+        ));
+    conn.phase = waddle_xmpp::protocol::ConnectionPhase::ready(bound.clone(), false);
+    conn.authenticated_session = Some(crate::auth::Session::new(
+        bound.to_bare().as_str(),
+        &localpart,
+        &localpart,
+    ));
+    conn.registry_owner = Some(register_test_connection(state, bound, sender).await);
+    let frame = String::from(&minidom::Element::from(iq));
+    let lifecycle = crate::clustering::NodeLifecycle::new();
+    let permit = lifecycle.admit().expect("serving permit");
+    let stop = state.deps.shutdown.stop_token();
+    crate::server::routes::websocket::handle_xmpp_frame_with_admission(
+        &frame,
+        bound.domain().as_str(),
+        state,
+        &mut conn,
+        &permit,
+        &stop,
+    )
+    .await
+    .into_serialized_frames()
+}
+
+/// What the room-bound extension route node `node` of the extensions
+/// service `owner` is bound to.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ExtensionRouteRoomVerdict {
+    /// Not bound to a room: PubSub's own rules decide.
+    NotRoomBound,
+    /// Bound to a room that serves it nothing.
+    Denied,
+    /// Bound to this room.
+    Room(jid::BareJid),
+}
+
+/// The room behind the node `node` of the extensions service `owner`, as
+/// every PubSub path decides it.
+pub async fn extension_route_room_verdict(
+    state: &WebSocketState,
+    owner: &jid::BareJid,
+    node: &str,
+) -> ExtensionRouteRoomVerdict {
+    use crate::server::routes::websocket::handlers::iq::{
+        extension_route_room, ExtensionRouteRoom,
+    };
+    match extension_route_room(state, owner, node).await {
+        ExtensionRouteRoom::NotRoomBound => ExtensionRouteRoomVerdict::NotRoomBound,
+        ExtensionRouteRoom::Denied => ExtensionRouteRoomVerdict::Denied,
+        ExtensionRouteRoom::Room { room_jid, .. } => ExtensionRouteRoomVerdict::Room(room_jid),
+    }
+}
+
 async fn multi_tenant_websocket_state(
     manifests: &[crate::server::tenancy_bootstrap::TenantManifestSpec],
     route: Option<Arc<dyn crate::destination::RemoteRoute>>,
     s2s_federation: Option<crate::permissions::host_grant::FederationSnapshot>,
     extension_manager: Option<Arc<waddle_extensions::ExtensionManager>>,
+    tenant_extension_managers: Vec<(
+        waddle_broker_core::identity::TenantId,
+        Arc<waddle_extensions::ExtensionManager>,
+    )>,
+) -> Arc<WebSocketState> {
+    multi_tenant_websocket_state_with(
+        manifests,
+        route,
+        s2s_federation,
+        extension_manager,
+        tenant_extension_managers,
+        None,
+    )
+    .await
+}
+
+async fn multi_tenant_websocket_state_with(
+    manifests: &[crate::server::tenancy_bootstrap::TenantManifestSpec],
+    route: Option<Arc<dyn crate::destination::RemoteRoute>>,
+    s2s_federation: Option<crate::permissions::host_grant::FederationSnapshot>,
+    extension_manager: Option<Arc<waddle_extensions::ExtensionManager>>,
+    tenant_extension_managers: Vec<(
+        waddle_broker_core::identity::TenantId,
+        Arc<waddle_extensions::ExtensionManager>,
+    )>,
+    extensions: Option<Arc<crate::server::tenant_extensions::TenantExtensions>>,
 ) -> Arc<WebSocketState> {
     use std::str::FromStr;
     let db_pool = Arc::new(
@@ -801,6 +927,8 @@ async fn multi_tenant_websocket_state(
             db_pool: Some(db_pool),
             app_state: Some(Arc::new(app_state)),
             remote_route: route,
+            tenant_extension_managers,
+            extensions,
             ..TestStateOverrides::default()
         },
         || std::future::ready(None),

@@ -50,11 +50,16 @@ async fn execute_with_manager(
     manager: ExtensionManager,
 ) -> ExecutionReport {
     let mut state = crate::server::routes::websocket::tests::create_test_websocket_state().await;
+    let extensions = crate::server::routes::websocket::test_state::default_extensions_for(
+        &state,
+        Arc::new(manager),
+    )
+    .await;
     Arc::get_mut(&mut state)
         .expect("unique test state")
         .deps
         .protocol
-        .extension_manager = Arc::new(manager);
+        .extensions = extensions;
     let registry = ConnectionRegistry::new();
     let mut deps = Deps::new(&registry, "example.com");
     deps.web_socket_state = Some(state.as_ref());

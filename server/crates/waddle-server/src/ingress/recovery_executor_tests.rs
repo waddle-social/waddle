@@ -741,11 +741,16 @@ mod family_tests {
         }
         let manager = ExtensionManager::with_observer_test_plugins(plugins).await;
         let mut state = family_state(&fixture).await;
+        let extensions = crate::server::routes::websocket::test_state::default_extensions_for(
+            &state,
+            Arc::new(manager),
+        )
+        .await;
         Arc::get_mut(&mut state)
             .expect("unique state")
             .deps
             .protocol
-            .extension_manager = Arc::new(manager);
+            .extensions = extensions;
         let mut submission =
             fixture.submission(Some("observer-lost-phase-c"), "frozen observer body");
         let room: jid::BareJid = "room@muc.example.com".parse().expect("room");
@@ -933,11 +938,16 @@ mod family_tests {
         let plugin = ObserverTestPlugin::new(plugin_id.clone(), ObserverTestBehavior::Warning);
         let manager = ExtensionManager::with_observer_test_plugins(vec![plugin.clone()]).await;
         let mut state = family_state(&fixture).await;
+        let extensions = crate::server::routes::websocket::test_state::default_extensions_for(
+            &state,
+            Arc::new(manager),
+        )
+        .await;
         Arc::get_mut(&mut state)
             .expect("unique state")
             .deps
             .protocol
-            .extension_manager = Arc::new(manager);
+            .extensions = extensions;
         let mut submission = crate::ingress::recovery_tests::recovery_plan(&fixture);
         let room = submission
             .plan

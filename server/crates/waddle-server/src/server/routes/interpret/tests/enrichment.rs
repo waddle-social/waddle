@@ -58,19 +58,11 @@ async fn enrichment_failure_fail_open_feeds_original_message_back() {
     // We model this with a disabled config (no actors loaded),
     // which is the exact failure mode legacy `message.rs` falls
     // back to when the wasm runtime can't start any extension.
-    use waddle_extensions::{ExtensionConfig, ExtensionManager};
     use waddle_xmpp::protocol::event::CallbackId;
 
     let registry = ConnectionRegistry::new();
-    let em = Arc::new(
-        ExtensionManager::from_config(ExtensionConfig {
-            enabled: false,
-            ..Default::default()
-        })
-        .await
-        .expect("disabled extension manager"),
-    );
-    let deps = Deps::test_with_extension_manager(&registry, &em);
+    let extensions = Arc::new(crate::server::tenant_extensions::TenantExtensions::none());
+    let deps = Deps::test_with_extensions(&registry, &extensions);
 
     let mut original = chat_msg(
         jid("alice@example.com/web"),
@@ -119,19 +111,11 @@ async fn enrichment_request_calls_extension_manager_and_feeds_complete_back() {
     // EnrichmentComplete with the original CallbackId. This proves
     // the callback round-trip without depending on a live wasm
     // runtime.
-    use waddle_extensions::{ExtensionConfig, ExtensionManager};
     use waddle_xmpp::protocol::event::CallbackId;
 
     let registry = ConnectionRegistry::new();
-    let em = Arc::new(
-        ExtensionManager::from_config(ExtensionConfig {
-            enabled: false,
-            ..Default::default()
-        })
-        .await
-        .expect("disabled extension manager"),
-    );
-    let deps = Deps::test_with_extension_manager(&registry, &em);
+    let extensions = Arc::new(crate::server::tenant_extensions::TenantExtensions::none());
+    let deps = Deps::test_with_extensions(&registry, &extensions);
 
     let mut original = chat_msg(jid("alice@example.com/web"), jid("bob@example.com"), "ping");
     original.id = Some(xmpp_parsers::message::Id("e-id".to_string()));

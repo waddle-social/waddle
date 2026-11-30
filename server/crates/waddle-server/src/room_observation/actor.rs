@@ -127,6 +127,9 @@ async fn process_room(
         return Ok(false);
     }
     super::publication::publish_pending(state, subscription).await?;
+    let Some(manager) = super::observer_manager(state) else {
+        return Ok(false);
+    };
     let authority = &state.deps.protocol.ingress;
     let work = crate::ingress_uow::run_with_retry(5, || async {
         let mut tx = authority.observation_transaction().await?;
@@ -147,10 +150,7 @@ async fn process_room(
             RoomObservationRepository::start(&mut tx, &work, crate::time::now_ms()).await?;
         invoke_after_commit(tx, may_invoke, async || {
             super::telemetry::started(&work.source.observed_at, work.attempt);
-            state
-                .deps
-                .protocol
-                .extension_manager
+            manager
                 .observe_room_message_with_delivery(
                     subscription,
                     work.source.clone(),

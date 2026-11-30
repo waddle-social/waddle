@@ -288,17 +288,32 @@ pub async fn build_websocket_state_for_test(
         tokio::runtime::Handle::current(),
     );
 
-    let tenant_id = waddle_broker_core::identity::TenantId::parse(&domain)
-        .expect("requester domain parses as canonical TenantId");
-    let command_registry = Arc::new(CommandRegistry::for_tenant(tenant_id));
-    super::register_extension_commands(
-        Arc::clone(&extension_manager),
-        Arc::clone(&command_registry),
-        Arc::clone(&pubsub_dyn),
-        format!("pubsub.{domain}").parse().expect("pubsub owner"),
-        Arc::clone(&app_state),
-    )
-    .await;
+    let command_registry = Arc::new(CommandRegistry::new());
+    // The requester's domain is the default tenant's: its runtime runs
+    // `extension_manager` and holds the extension commands.
+    let extensions = Arc::new(
+        crate::server::tenant_extensions::TenantExtensions::fixed(
+            vec![(
+                crate::server::tenant_extensions::TenantExtensionsInput {
+                    tenant_id: app_state.tenant_resolver.fallback_tenant().tenant_id,
+                    account_domain: jid::DomainPart::from_str(&domain).expect("fixture domain"),
+                    muc_domain: jid::DomainPart::from_str(&muc_domain_str)
+                        .expect("fixture MUC domain"),
+                    extensions_service: format!("extensions.{domain}")
+                        .parse()
+                        .expect("extensions service"),
+                    manifest: None,
+                    deployment_default: true,
+                },
+                extension_manager,
+            )],
+            &super::ServerExtensionCommands {
+                pubsub_storage: Arc::clone(&pubsub_dyn),
+                app_state: Arc::clone(&app_state),
+            },
+        )
+        .await,
+    );
 
     let sm_session_registry = Arc::new(
         InMemorySmSessionRegistry::new().with_persistence(Arc::new(InMemorySmPersistence::new())),
@@ -366,7 +381,7 @@ pub async fn build_websocket_state_for_test(
                     waddle_xmpp::pending_delivery::storage::InMemoryPendingDeliveryStorage::with_default_quota(),
                 ),
                 command_registry,
-                extension_manager,
+                extensions,
                 bot_avatars: Arc::new(BotAvatars::default()),
                 dispatcher: Arc::new(dispatcher),
                 muji_pre_dispatch_terminate_rate_limit: Arc::new(TerminateRateLimit::with_defaults()),

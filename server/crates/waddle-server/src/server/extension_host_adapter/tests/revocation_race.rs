@@ -75,10 +75,14 @@ async fn revoked_during_planning(f: IngressFixture) {
     assert_eq!(f.count("ingress_messages").await, 0);
     let mut tx = f.uow.begin().await.expect("revocation transaction");
     assert_eq!(
-        ExtensionGrantRepository::sync_configured(&mut tx, &[])
-            .await
-            .expect("revoke resolved grant")
-            .revoked,
+        ExtensionGrantRepository::sync_configured(
+            &mut tx,
+            &"example.com".parse::<jid::DomainPart>().expect("tenant"),
+            &[]
+        )
+        .await
+        .expect("revoke resolved grant")
+        .revoked,
         1,
     );
     tx.commit()
@@ -147,10 +151,14 @@ async fn committed_before_concurrent_revocation(f: IngressFixture) {
     let (sent, revoked) = {
         let revoking = async {
             let mut tx = f.uow.begin().await.expect("concurrent revocation tx");
-            let revoked = ExtensionGrantRepository::sync_configured(&mut tx, &[])
-                .await
-                .expect("concurrent revoke")
-                .revoked;
+            let revoked = ExtensionGrantRepository::sync_configured(
+                &mut tx,
+                &"example.com".parse::<jid::DomainPart>().expect("tenant"),
+                &[],
+            )
+            .await
+            .expect("concurrent revoke")
+            .revoked;
             tx.commit().await.expect("concurrent revocation commit");
             revoked
         };

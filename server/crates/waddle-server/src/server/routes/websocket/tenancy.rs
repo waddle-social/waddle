@@ -69,6 +69,11 @@ impl TenantContext {
         self.inner.tenant.xmpp_domain.as_str()
     }
 
+    /// The tenant's XMPP account domain, which keys its rows.
+    pub(crate) fn account_domain(&self) -> &jid::DomainPart {
+        &self.inner.tenant.xmpp_domain
+    }
+
     /// The tenant's service domains.
     pub(crate) fn services(&self) -> &XmppServiceDomains {
         &self.inner.services
@@ -346,6 +351,71 @@ impl WebSocketState {
     /// account, inbox or device here.
     pub(crate) fn serves(&self, address: &BareJid) -> bool {
         self.tenant_for_address(address).is_some()
+    }
+
+    /// The tenant of this process whose id is `tenant_id`.
+    pub(crate) fn tenant_by_id(&self, tenant_id: &TenantId) -> Option<TenantContext> {
+        let index = self.tenants.index(self);
+        if index.default.tenant_id() == tenant_id {
+            return Some(index.default.clone());
+        }
+        index
+            .by_domain
+            .values()
+            .find(|tenant| tenant.tenant_id() == tenant_id)
+            .cloned()
+    }
+
+    /// The extension runtime of `tenant`, or `None` when it has no
+    /// extensions.
+    pub(crate) fn extension_runtime(
+        &self,
+        tenant: &TenantContext,
+    ) -> Option<Arc<crate::server::tenant_extensions::TenantExtensionRuntime>> {
+        self.deps.protocol.extensions.runtime(tenant.tenant_id())
+    }
+
+    /// The extension manager of the default tenant's runtime.
+    #[cfg(test)]
+    pub(crate) fn default_extension_manager(&self) -> Arc<waddle_extensions::ExtensionManager> {
+        self.deps
+            .protocol
+            .extensions
+            .manager(self.default_tenant().tenant_id())
+            .expect("the default tenant runs extensions")
+    }
+
+    /// The tenant whose account domain is `domain` and its extension
+    /// runtime. `domain` is the account domain of an authenticated context
+    /// (a connection's or a room's tenant), never a payload's.
+    pub(crate) fn extension_runtime_for_account_domain(
+        &self,
+        domain: &str,
+    ) -> Option<(
+        TenantContext,
+        Arc<crate::server::tenant_extensions::TenantExtensionRuntime>,
+    )> {
+        let tenant = self
+            .tenant_for_domain(domain)
+            .filter(|tenant| tenant.domain() == domain)?;
+        let runtime = self.extension_runtime(&tenant)?;
+        Some((tenant, runtime))
+    }
+
+    /// The installed extension bot `bot` addresses, as the tenant of the
+    /// account `requester` sees it: a bot at that tenant's extensions
+    /// service, of a plugin its runtime runs.
+    pub(crate) fn installed_extension_bot(
+        &self,
+        requester: &BareJid,
+        bot: &jid::Jid,
+    ) -> Option<crate::server::extension_bot::InstalledBot> {
+        let tenant = self.tenant_for_address(requester)?;
+        if !tenant.services().is_extensions_address(bot) {
+            return None;
+        }
+        let runtime = self.extension_runtime(&tenant)?;
+        crate::server::extension_bot::installed_bot(tenant.services(), runtime.manager(), bot)
     }
 
     /// Whether `domain` is the account domain of a tenant of this process.

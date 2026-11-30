@@ -13,6 +13,8 @@ use waddle_extensions::{ArtifactReference, ExtensionManager, ExtensionManifest, 
 use waddle_xmpp::xep::xep0317::{well_known, Hat, HatSet, ServerHats};
 
 use crate::server::routes::websocket::XmppServiceDomains;
+use crate::server::tenant_extensions::TenantExtensions;
+use crate::server::tenant_routing::TenantHostResolver;
 
 /// The one resource every extension bot binds.
 pub(crate) const RESOURCE: &str = "bot";
@@ -100,16 +102,28 @@ pub(crate) fn installed_bot(
 }
 
 /// Give every extension bot the Bot hat, titled by its manifest label. A bot
-/// whose manifest is missing on this node still wears the default hat.
+/// is its tenant's: the tenant whose extensions service it is at, the
+/// default tenant's being `default_domains.extensions`. A bot whose manifest
+/// its tenant's runtime does not hold still wears the default hat.
 pub(crate) fn install_bot_hats(
     hats: &ServerHats,
-    domains: XmppServiceDomains,
-    manager: Arc<ExtensionManager>,
+    default_domains: XmppServiceDomains,
+    extensions: Arc<TenantExtensions>,
+    resolver: Arc<TenantHostResolver>,
 ) {
     hats.install(move |occupant: &BareJid| {
-        let plugin = domains.extension_bot(&Jid::from(occupant.clone()))?;
-        let hat = manager
-            .manifest_for_plugin(plugin.as_str())
+        let jid = Jid::from(occupant.clone());
+        let (tenant_id, plugin) = match default_domains.extension_bot(&jid) {
+            Some(plugin) => (resolver.fallback_tenant().tenant_id, plugin),
+            None => {
+                let tenant = resolver.tenant_for_jid(occupant)?;
+                let plugin = tenant.service_domains().extension_bot(&jid)?;
+                (tenant.tenant_id, plugin)
+            }
+        };
+        let hat = extensions
+            .manager(&tenant_id)
+            .and_then(|manager| manager.manifest_for_plugin(plugin.as_str()))
             .and_then(|manifest| manifest.profile?.bot_hat_label)
             .map(|label| Hat::new(label.as_str(), well_known::BOT))
             .unwrap_or_else(Hat::bot);

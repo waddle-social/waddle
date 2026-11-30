@@ -19,6 +19,7 @@ pub(super) async fn adapter(f: &IngressFixture) -> ExtensionHostAdapter {
     let mut tx = f.uow.begin().await.expect("grant tx");
     ExtensionGrantRepository::sync_configured(
         &mut tx,
+        &"example.com".parse::<jid::DomainPart>().expect("tenant"),
         &[ConfiguredPluginGrants {
             plugin: plugin(),
             can_send: true,
@@ -65,12 +66,18 @@ pub(super) async fn node(f: &IngressFixture) -> ExtensionHostAdapter {
     ExtensionHostAdapter::new(state)
 }
 
+/// The default tenant of the fixture state, whose runtime invokes the host.
+pub(super) fn tenant() -> waddle_broker_core::identity::TenantId {
+    waddle_broker_core::identity::TenantId::parse("localhost").expect("fixture tenant")
+}
+
 pub(super) fn plugin() -> PluginId {
     PluginId::try_new("direct-test").expect("plugin")
 }
 
 pub(super) fn invocation() -> ExtensionInvocation {
     ExtensionInvocation {
+        tenant_id: tenant(),
         session: Some(Session::new("romeo@example.com", "romeo", "romeo")),
         actor_jid: "romeo@example.com/extension-host".parse().expect("sender"),
         plugin_id: plugin(),
@@ -254,10 +261,14 @@ async fn revoked_between_sends(f: IngressFixture) {
         .expect("first send");
     let mut tx = f.uow.begin().await.expect("revocation tx");
     assert_eq!(
-        ExtensionGrantRepository::sync_configured(&mut tx, &[])
-            .await
-            .expect("revoke")
-            .revoked,
+        ExtensionGrantRepository::sync_configured(
+            &mut tx,
+            &"example.com".parse::<jid::DomainPart>().expect("tenant"),
+            &[]
+        )
+        .await
+        .expect("revoke")
+        .revoked,
         1
     );
     tx.commit().await.expect("revoke commit");

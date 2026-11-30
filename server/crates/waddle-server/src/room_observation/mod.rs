@@ -75,7 +75,10 @@ impl RoomExtensionSubscriber for SubscriptionMailbox {
 /// belongs to nobody. Every path that hands room content to an observer
 /// (dispatch, wake-ups, recovery, invocation) decides through this.
 pub(crate) fn observer_tenant_owns_room(state: &WebSocketState, room: &BareJid) -> bool {
-    let Some(owner) = state.deps.protocol.extension_manager.tenant_id() else {
+    let Some(manager) = observer_manager(state) else {
+        return false;
+    };
+    let Some(owner) = manager.tenant_id() else {
         return false;
     };
     state
@@ -94,11 +97,22 @@ pub(crate) fn room_observation_subscriptions(
     if !observer_tenant_owns_room(state, room) {
         return Vec::new();
     }
+    observer_manager(state)
+        .map(|manager| manager.room_observation_subscriptions(room))
+        .unwrap_or_default()
+}
+
+/// The extension manager whose room observers run: the default tenant's
+/// runtime. Room observers stay bound to the default tenant until they run
+/// per tenant.
+pub(crate) fn observer_manager(
+    state: &WebSocketState,
+) -> Option<Arc<waddle_extensions::ExtensionManager>> {
     state
         .deps
         .protocol
-        .extension_manager
-        .room_observation_subscriptions(room)
+        .extensions
+        .manager(state.default_tenant().tenant_id())
 }
 
 impl RoomObservationActors {
@@ -108,11 +122,9 @@ impl RoomObservationActors {
         state: &Arc<WebSocketState>,
         designated_migrator: Option<&PgRoleName>,
     ) -> Result<(), ObservationRuntimeError> {
-        let configured = state
-            .deps
-            .protocol
-            .extension_manager
-            .configured_room_observers();
+        let configured = observer_manager(state)
+            .map(|manager| manager.configured_room_observers())
+            .unwrap_or_default();
         // Source freshness is shared across replicas. Even a node with no
         // local observers must invalidate old results on accepted edits or
         // retractions, so it initializes the store and binds an empty service.

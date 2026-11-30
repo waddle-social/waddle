@@ -45,6 +45,7 @@ use xmpp_parsers::minidom::Element;
 
 use crate::server::routes::websocket::handlers::iq::errors::not_authorized_iq_error;
 
+#[cfg(test)]
 use waddle_extensions::ExtensionManager;
 
 use super::auth::AuthState;

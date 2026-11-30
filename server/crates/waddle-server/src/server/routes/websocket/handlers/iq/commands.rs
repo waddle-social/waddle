@@ -194,19 +194,29 @@ pub(super) async fn handle_command_iq(
         )];
     }
     let session_id = command.session_id.clone();
-    let ctx = CommandContext {
-        from: sender_jid,
-        authenticated_user_id: principal.map(|principal| principal.user_jid.clone()),
-        iq: request_iq.clone(),
-        command,
-        tenant_id: state.deps.protocol.command_registry.tenant_id().cloned(),
-        placement_generation: None,
-        cancel_rx: None,
-        chunk_tx: None,
-    };
-
     if boundary == CommandBoundary::Extensions {
-        let registry = Arc::clone(&state.deps.protocol.command_registry);
+        // Extension commands run in the runtime of the session's own tenant,
+        // never one a payload names; a tenant without extensions has none.
+        let tenant = state.session_tenant(Some(&sender_full_jid));
+        let Some(runtime) = state.extension_runtime(&tenant) else {
+            return vec![build_xmpp_error_response(
+                request_iq,
+                XmppError::item_not_found(Some(
+                    "Command node not found on this service".to_string(),
+                )),
+            )];
+        };
+        let ctx = CommandContext {
+            from: sender_jid,
+            authenticated_user_id: principal.map(|principal| principal.user_jid.clone()),
+            iq: request_iq.clone(),
+            command,
+            tenant_id: Some(runtime.tenant_id().clone()),
+            placement_generation: None,
+            cancel_rx: None,
+            chunk_tx: None,
+        };
+        let registry = Arc::clone(runtime.commands());
         let user_registry = state.deps.protocol.user_registry.clone();
         let sm_session_registry = Arc::clone(&state.deps.protocol.sm_session_registry);
         let shutdown = state.deps.shutdown.stop_token();
@@ -259,6 +269,16 @@ pub(super) async fn handle_command_iq(
         return Vec::new();
     }
 
+    let ctx = CommandContext {
+        from: sender_jid,
+        authenticated_user_id: principal.map(|principal| principal.user_jid.clone()),
+        iq: request_iq.clone(),
+        command,
+        tenant_id: state.deps.protocol.command_registry.tenant_id().cloned(),
+        placement_generation: None,
+        cancel_rx: None,
+        chunk_tx: None,
+    };
     let result = state.deps.protocol.command_registry.dispatch(ctx).await;
     let reply = command_result_to_stanza(request_iq, &node, session_id, result);
     let Stanza::Iq(reply_iq) = reply else {

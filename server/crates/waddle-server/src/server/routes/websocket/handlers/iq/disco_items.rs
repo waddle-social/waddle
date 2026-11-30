@@ -145,10 +145,15 @@ async fn room_bot_items(
         RoomArchiveAccess::Denied => return Ok(Vec::new()),
         RoomArchiveAccess::Error => return Err(()),
     }
-    let plugins =
-        crate::server::extension_bot_rooms::list(state.deps.app_state.db_pool.global(), room)
-            .await
-            .map_err(|error| warn!(%room, %error, "Failed to list room bots"))?;
+    // The room's own tenant: its bots and its extension runtime.
+    let tenant = state.tenant_of(room);
+    let plugins = crate::server::extension_bot_rooms::list(
+        state.deps.app_state.db_pool.global(),
+        tenant.domain(),
+        room,
+    )
+    .await
+    .map_err(|error| warn!(%room, %error, "Failed to list room bots"))?;
     if plugins.is_empty() {
         return Ok(Vec::new());
     }
@@ -168,8 +173,11 @@ async fn room_bot_items(
             .map_err(|error| warn!(%room, ?error, "Failed to list room outcasts"))?,
         None => Vec::new(),
     };
-    let domains = &state.deps.default_services;
-    let manager = &state.deps.protocol.extension_manager;
+    let Some(runtime) = state.extension_runtime(&tenant) else {
+        return Ok(Vec::new());
+    };
+    let domains = tenant.services();
+    let manager = runtime.manager();
     Ok(plugins
         .iter()
         .filter_map(|plugin| domains.extension_bot_jid(plugin).ok())
@@ -411,8 +419,15 @@ pub(super) async fn handle_disco_items_iq(
             return vec![iq_to_xml(response)];
         }
 
+        // The connection's tenant answers from its own extension runtime.
+        let extension_runtime = state
+            .extension_runtime_for_account_domain(domain)
+            .map(|(_, runtime)| runtime);
         if target_to == Some(extensions_domain) && query.node.as_deref() == Some(NODE_COMMANDS) {
-            let commands = state.deps.protocol.command_registry.list_commands().await;
+            let commands = match extension_runtime.as_ref() {
+                Some(runtime) => runtime.commands().list_commands().await,
+                None => Vec::new(),
+            };
             let command_refs = command_refs_by_boundary(&commands, CommandBoundary::Extensions);
             let response = build_command_items(request_iq, &command_refs, extensions_domain);
             return vec![iq_to_xml(response)];
@@ -427,13 +442,13 @@ pub(super) async fn handle_disco_items_iq(
 
         if target_to == Some(extensions_domain) {
             if let Some(node) = query.node.as_deref() {
-                let known_route_node = state
-                    .deps
-                    .protocol
-                    .extension_manager
-                    .route_descriptors()
-                    .iter()
-                    .any(|route| extension_route_disco_node(route) == node);
+                let known_route_node = extension_runtime.as_ref().is_some_and(|runtime| {
+                    runtime
+                        .manager()
+                        .route_descriptors()
+                        .iter()
+                        .any(|route| extension_route_disco_node(route) == node)
+                });
                 if !known_route_node {
                     return vec![build_iq_error_xml_typed(
                         id,
@@ -445,12 +460,9 @@ pub(super) async fn handle_disco_items_iq(
                 let response = build_disco_items_response(request_iq, &[], Some(node));
                 return vec![iq_to_xml(response)];
             }
-            let items = state
-                .deps
-                .protocol
-                .extension_manager
-                .route_descriptors()
+            let items = extension_runtime
                 .iter()
+                .flat_map(|runtime| runtime.manager().route_descriptors().iter())
                 .map(|route| {
                     let node = extension_route_disco_node(route);
                     DiscoItem::new(
@@ -724,14 +736,18 @@ pub(super) async fn handle_disco_items_iq(
         if let Some(target) = target_to
             .filter(|target| *target != extensions_domain)
             .and_then(|target| target.parse::<jid::Jid>().ok())
-            .filter(|target| state.deps.default_services.is_extensions_address(target))
+            .filter(|target| target.domain().as_str() == extensions_domain)
         {
-            let is_bot = crate::server::extension_bot::installed_bot(
-                &state.deps.default_services,
-                &state.deps.protocol.extension_manager,
-                &target,
-            )
-            .is_some();
+            let is_bot = state
+                .extension_runtime_for_account_domain(domain)
+                .is_some_and(|(tenant, runtime)| {
+                    crate::server::extension_bot::installed_bot(
+                        tenant.services(),
+                        runtime.manager(),
+                        &target,
+                    )
+                    .is_some()
+                });
             if is_bot && query.node.is_none() {
                 let response = build_disco_items_response(request_iq, &[], None);
                 return vec![iq_to_xml(response)];
