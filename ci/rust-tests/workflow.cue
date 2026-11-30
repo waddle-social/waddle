@@ -24,7 +24,7 @@ let _setupSteps = [
 			ref: "${{ github.sha }}"
 		}
 	},
-	for contributor in [wc.#Nix, wc.#Hestia]
+	for contributor in [wc.#Nix, wc.#Hestia, wc.#Cachix]
 	for task in contributor.tasks {
 		name: task.label
 		uses: task.provider.github.uses

@@ -154,6 +154,7 @@ schema.#Project & {
 	ci: contributors: [
 		wc.#Nix,
 		wc.#Hestia,
+		wc.#Cachix,
 		wc.#NamespaceBazelCache,
 		wc.#CuenvRelease,
 		c.#OnePassword,
