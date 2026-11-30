@@ -88,10 +88,10 @@ async fn seed_user_published_avatar(state: &WebSocketState, owner: &BareJid) {
         .db_pool
         .global_actor()
         .ask(DbExecute {
-            sql: "INSERT INTO user_avatar_source (xmpp_localpart, source, updated_at) \
+            sql: "INSERT INTO user_avatar_source (user_jid, source, updated_at) \
                   VALUES (?, 'user', '2026-01-01T00:00:00Z')"
                 .to_string(),
-            params: vec![owner.node().expect("localpart").as_str().into()],
+            params: vec![owner.to_string().into()],
         })
         .await
         .expect("seed the retired user-managed row");

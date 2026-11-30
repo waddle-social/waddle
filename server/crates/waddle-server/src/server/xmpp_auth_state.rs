@@ -65,9 +65,8 @@ pub(crate) async fn validate_session_token(
     })
 }
 
-pub(crate) fn oauth_discovery_url(domain: &str) -> String {
-    let base_url =
-        std::env::var("WADDLE_BASE_URL").unwrap_or_else(|_| format!("https://{}", domain));
+/// The RFC 8414 metadata URL under the requesting tenant's `base_url`.
+pub(crate) fn oauth_discovery_url(base_url: &str) -> String {
     format!(
         "{}/.well-known/oauth-authorization-server",
         base_url.trim_end_matches('/')
