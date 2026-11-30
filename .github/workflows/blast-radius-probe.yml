@@ -48,8 +48,7 @@ jobs:
             echo "### edit in $name ($file): $changed derivations change"
             comm -13 /tmp/base.txt "/tmp/after-$name.txt" | sed 's/^\/nix\/store\/[a-z0-9]*-//' | sort | head -40
           }
-          cd server/crates
-          probe waddle-xmpp-core waddle-xmpp-core/src/lib.rs
-          probe waddle-xmpp waddle-xmpp/src/lib.rs
-          probe waddle-server waddle-server/src/lib.rs
-          probe waddle-xmpp-client waddle-xmpp-client/src/lib.rs
+          probe waddle-xmpp-core server/crates/waddle-xmpp-core/src/lib.rs
+          probe waddle-xmpp server/crates/waddle-xmpp/src/lib.rs
+          probe waddle-server server/crates/waddle-server/src/lib.rs
+          probe waddle-xmpp-client server/crates/waddle-xmpp-client/src/lib.rs
