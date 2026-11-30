@@ -14,7 +14,8 @@ struct InboxMessageRow: View {
 
     var body: some View {
         let author = MessageAuthor.resolve(
-            item, occupant: nil, authorJID: session.authorJID(of: item), name: session.names.authorName(of: item)
+            item, occupant: nil, authorJID: session.authorJID(of: item), name: session.names.authorName(of: item),
+            remote: session.names.remoteMarker(of: session.authorJID(of: item))
         )
         let presentation = bodyLayout.presentation(for: item, authorName: author.name, in: session)
         let media = MessageMedia(item: item, decision: session.remoteMediaDecision(for: item))
@@ -22,7 +23,7 @@ struct InboxMessageRow: View {
             MessageAvatar(author: author, size: Theme.Size.rowAvatar)
                 .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: Theme.Spacing.xxs) {
-                header(author: author.name)
+                header(author: author.name, remote: author.remote)
                 MessageReadOnlyContent(
                     item: item, presentation: presentation, media: media, showsEditedMark: item.isEdited,
                     openImage: { openImage(.init(row: item.presentationID, source: $0)) },
@@ -42,7 +43,7 @@ struct InboxMessageRow: View {
         }
     }
 
-    private func header(author: String) -> some View {
+    private func header(author: String, remote: RemoteMarker?) -> some View {
         let time = ListTimestamp.string(for: item.sentAt)
         return Button(action: onOpen) {
             HStack(alignment: .firstTextBaseline, spacing: Theme.Spacing.s) {
@@ -50,6 +51,9 @@ struct InboxMessageRow: View {
                     .huddleText(Theme.Typography.author)
                     .foregroundStyle(Theme.Colors.fg)
                     .lineLimit(1)
+                if let remote {
+                    RemoteMarkerView(marker: remote, isInteractive: false)
+                }
                 Text(time)
                     .huddleText(Theme.Typography.timestamp)
                     .foregroundStyle(Theme.Colors.fgSoft)

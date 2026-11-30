@@ -23,7 +23,8 @@ struct DirectDetailsForm: View {
                 PeerHeader(
                     name: session.directory.title(for: .direct(peer)),
                     jid: peer,
-                    statusText: statusText
+                    statusText: statusText,
+                    remote: session.names.remoteMarker(of: peer)
                 )
             }
             PeerSharingSection(
@@ -58,14 +59,21 @@ struct PeerHeader: View {
     let statusText: PeerStatusText
     /// Their role in the room the profile was opened from.
     var role: MemberRoleLine?
+    /// Set for a person on another server: the marker after their name.
+    var remote: RemoteMarker?
 
     var body: some View {
         VStack(spacing: Theme.Spacing.s) {
             avatar
-            Text(name)
-                .huddleText(Theme.Typography.title)
-                .foregroundStyle(Theme.Colors.fg)
-                .multilineTextAlignment(.center)
+            HStack(spacing: Theme.Spacing.s) {
+                Text(name)
+                    .huddleText(Theme.Typography.title)
+                    .foregroundStyle(Theme.Colors.fg)
+                    .multilineTextAlignment(.center)
+                if let remote {
+                    RemoteMarkerView(marker: remote)
+                }
+            }
             if let jid {
                 Text(jid.description)
                     .huddleText(Theme.Typography.caption)
@@ -118,14 +126,16 @@ struct PeerProfileSheet: View {
 
     var body: some View {
         let statusText = PeerProfilePresence.resolve(profile, session: session)
+        let name = session.names.name(of: profile.jid, nick: profile.name)
         NavigationStack {
             Form {
                 Section {
                     PeerHeader(
-                        name: profile.name,
+                        name: name,
                         jid: profile.jid,
                         statusText: statusText,
-                        role: roomRole
+                        role: roomRole,
+                        remote: session.names.remoteMarker(of: profile.jid)
                     )
                     if let peer = messageablePeer {
                         // Android `conversation_author_profile`: the one
@@ -149,7 +159,7 @@ struct PeerProfileSheet: View {
                     PeerDetailsSection(details: details)
                 }
                 if let peer = messageablePeer {
-                    PeerBlockSection(peer: peer, name: profile.name)
+                    PeerBlockSection(peer: peer, name: name)
                 }
             }
             .huddleForm()
@@ -158,7 +168,7 @@ struct PeerProfileSheet: View {
                 of: profile.jid, isOnline: statusText.availability.isOnline, session: session, into: $shared
             )
             .checkingOwnCallEnds(while: isOwnCallShown, session: session)
-            .navigationTitle(profile.name)
+            .navigationTitle(name)
             #if os(iOS)
             .navigationBarTitleDisplayMode(.inline)
             #endif

@@ -33,6 +33,14 @@ public final class DisplayNameStore {
     public private(set) var seen: [BareJID: String] = [:]
     /// The shared core's display-name lookup.
     @ObservationIgnored var lookup: @MainActor (BareJID) -> String?
+    /// The account's own domain: people on any other are remote.
+    @ObservationIgnored public var accountDomain: String?
+    /// Whether an address is a room, which is never a remote person.
+    @ObservationIgnored public var isRoom: (BareJID) -> Bool = { _ in false }
+    /// Called when a name is asked for and none is known, so a remote
+    /// person's can be looked up. It must not change anything a view reads
+    /// before the lookup answers.
+    @ObservationIgnored var onUnknown: (@MainActor (BareJID) -> Void)?
 
     public init(lookup: @escaping @MainActor (BareJID) -> String? = { _ in nil }) {
         self.lookup = lookup
@@ -42,7 +50,16 @@ public final class DisplayNameStore {
     public func displayName(of jid: BareJID) -> String? {
         // Read first so a view that asks is redrawn when a name arrives.
         let recorded = seen[jid]
-        return DisplayNames.clean(lookup(jid)) ?? recorded
+        let known = DisplayNames.clean(lookup(jid)) ?? recorded
+        if known == nil { onUnknown?(jid) }
+        return known
+    }
+
+    /// The remote marker for `jid`: set only for a person on another
+    /// server, never for a local person, an anonymous occupant (nil) or a
+    /// room.
+    public func remoteMarker(of jid: BareJID?) -> RemoteMarker? {
+        RemoteUser.marker(for: jid, accountDomain: accountDomain, isRoom: isRoom)
     }
 
     /// How to show `jid`: its display name, else its localpart.

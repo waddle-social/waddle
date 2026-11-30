@@ -15,14 +15,17 @@ struct DirectNavigationRow: View {
         let title = session.directory.title(for: direct.conversation)
         let availability = session.presence.availability(of: direct.peer)
         let isInCall = session.presence.isInCall(direct.peer)
+        let remote = session.names.remoteMarker(of: direct.peer)
         ConversationLink(conversation: direct.conversation, style: style) {
             if style == .sidebar || isCompact {
                 CompactDirectRowLabel(
-                    direct: direct, title: title, availability: availability, isInCall: isInCall, attention: attention
+                    direct: direct, title: title, availability: availability, isInCall: isInCall, attention: attention,
+                    remote: remote
                 )
             } else {
                 PhoneDirectRowLabel(
-                    direct: direct, title: title, availability: availability, isInCall: isInCall, attention: attention
+                    direct: direct, title: title, availability: availability, isInCall: isInCall, attention: attention,
+                    remote: remote
                 )
             }
         }
@@ -37,9 +40,13 @@ struct CompactDirectRowLabel: View {
     let availability: Availability
     let isInCall: Bool
     let attention: ConversationAttention
+    /// Set for a person on another server.
+    var remote: RemoteMarker?
 
     var body: some View {
-        NavigationRowLabel(title: title, isEmphasised: attention.isUnread, isDimmed: attention.isDimmed) {
+        NavigationRowLabel(
+            title: title, isEmphasised: attention.isUnread, isDimmed: attention.isDimmed, remote: remote
+        ) {
             PeerPresenceAvatar(
                 jid: direct.peer, name: title, availability: availability, size: 20, isInCall: isInCall
             )
@@ -51,7 +58,8 @@ struct CompactDirectRowLabel: View {
     }
 
     private var accessibilityText: String {
-        ([attention.accessibilityLabel(title: title)] + AvailabilityTitle.spoken(availability, isInCall: isInCall))
+        ([attention.accessibilityLabel(title: title)] + remoteSpoken(remote)
+            + AvailabilityTitle.spoken(availability, isInCall: isInCall))
             .joined(separator: ", ")
     }
 }
@@ -63,6 +71,8 @@ struct PhoneDirectRowLabel: View {
     let availability: Availability
     let isInCall: Bool
     let attention: ConversationAttention
+    /// Set for a person on another server.
+    var remote: RemoteMarker?
 
     var body: some View {
         HStack(spacing: Theme.Spacing.m) {
@@ -72,6 +82,9 @@ struct PhoneDirectRowLabel: View {
             VStack(alignment: .leading, spacing: Theme.Spacing.xxs) {
                 HStack(alignment: .firstTextBaseline, spacing: Theme.Spacing.s) {
                     NavigationRowTitle(title: title, isEmphasised: attention.isUnread, isDimmed: attention.isDimmed)
+                    if let remote {
+                        RemoteMarkerView(marker: remote, isInteractive: false)
+                    }
                     Spacer(minLength: Theme.Spacing.xs)
                     Text(ListTimestamp.string(for: direct.lastActivity))
                         .huddleText(Theme.Typography.timestamp)
@@ -93,7 +106,7 @@ struct PhoneDirectRowLabel: View {
     }
 
     private var accessibilityText: String {
-        var parts = [attention.accessibilityLabel(title: title)]
+        var parts = [attention.accessibilityLabel(title: title)] + remoteSpoken(remote)
         parts += AvailabilityTitle.spoken(availability, isInCall: isInCall)
         if let preview = direct.preview, !preview.isEmpty {
             parts.append(preview)
@@ -101,4 +114,9 @@ struct PhoneDirectRowLabel: View {
         parts.append(ListTimestamp.string(for: direct.lastActivity))
         return parts.joined(separator: ", ")
     }
+}
+
+/// What VoiceOver adds after a remote person's name: "Remote user, ann@...".
+private func remoteSpoken(_ remote: RemoteMarker?) -> [String] {
+    remote.map { ["\(RemoteMarker.accessibilityLabel), \($0.accessibilityValue)"] } ?? []
 }

@@ -43,6 +43,9 @@ struct MessageAuthor: Hashable {
     /// The JID whose XEP-0084 avatar to show, when known.
     let avatarJID: BareJID?
     let badge: MessageRoleBadge?
+    /// Set for a person on another server: the marker shown after the
+    /// name (`DisplayNameStore.remoteMarker(of:)`).
+    var remote: RemoteMarker?
 
     /// `occupant` is the room occupant for the row's nick, when present;
     /// `authorJID` is `SessionCoordinator.authorJID(of:)`; `isBot` is
@@ -56,7 +59,8 @@ struct MessageAuthor: Hashable {
         occupant: Occupant?,
         authorJID: BareJID? = nil,
         isBot: Bool = false,
-        name: String? = nil
+        name: String? = nil,
+        remote: RemoteMarker? = nil
     ) -> MessageAuthor {
         let shown = name ?? item.authorName
         let name = shown.isEmpty ? "Unknown" : shown
@@ -72,7 +76,8 @@ struct MessageAuthor: Hashable {
             name: name,
             colorKey: authorJID?.description ?? (item.authorLabel.isEmpty ? name : item.authorLabel),
             avatarJID: authorJID,
-            badge: badge
+            badge: badge,
+            remote: remote
         )
     }
 }
