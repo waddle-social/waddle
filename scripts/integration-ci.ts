@@ -240,6 +240,14 @@ export function generate(lanes: Lane[]): string {
       for (const owner of [job, ...job.steps]) {
         if (owner.env && !Object.keys(owner.env).length) delete owner.env;
       }
+      // Candidate code must not see the Cachix token: keep the cache as a
+      // read-only substituter and never push from this workflow.
+      for (const step of job.steps) {
+        if (step.uses?.startsWith("cachix/cachix-action@")) {
+          step.with = { ...step.with, skipPush: true };
+          delete step.with.authToken;
+        }
+      }
       if (/\$\{\{[^}]*secrets\./.test(JSON.stringify(job))) throw new Error(`Unreviewed secret use in ${lane.file}/${id}`);
       // The old nixTest aggregate has no checkout or source-executing steps.
       if (!checkouts && !dependencies.length) throw new Error(`Unbound source execution in ${lane.file}/${id}`);

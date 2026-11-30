@@ -359,6 +359,20 @@ test("candidate jobs cannot inherit check writes, PR writes, OIDC or explicit Gi
   expect(workflow.jobs.example__verify.permissions).toEqual({});
 });
 
+test("candidate jobs read the Cachix cache without its push token", () => {
+  const source = lane();
+  source.workflow.jobs.build.steps.push({
+    uses: "cachix/cachix-action@38b082610b782e7e93e209c35fd730d399dee866",
+    with: { name: "${{ vars.CACHIX_CACHE_NAME }}", authToken: "${{ secrets.CACHIX_AUTH_TOKEN }}", skipPush: "false" },
+  });
+  const workflow = Bun.YAML.parse(generate([source])) as any;
+  const step = workflow.jobs.example__build.steps.find((candidate: any) => candidate.uses?.startsWith("cachix/cachix-action@"));
+  expect(step.with.authToken).toBeUndefined();
+  expect(step.with.skipPush).toBe(true);
+  expect(step.with.name).toBe("${{ vars.CACHIX_CACHE_NAME }}");
+  expect(JSON.stringify(workflow.jobs.example__build)).not.toContain("secrets.");
+});
+
 test("new unreviewed secret use fails generation", () => {
   const source = lane();
   source.workflow.jobs.build.steps.push({ run: "verify", env: { PRIVATE_TOKEN: "${{ secrets.PRIVATE_TOKEN }}" } });
