@@ -1562,7 +1562,7 @@ async fn live_spicedb_graph_only_admin_cannot_moderate_a_managed_room_over_s2s()
         let hosted =
             Hosted::serve(wiring, Arc::clone(&replica.state), RouterLimits::default()).await;
         let room = live.fixture.scope.room.as_str();
-        let guest_occupant = format!("{room}/guest");
+        let guest_occupant = format!("{room}/{GUEST}");
         let target_occupant = format!("{room}/alice");
         let member = Some(("participant".to_owned(), "member".to_owned()));
         let mut owner = replica.client("owner", "desk").await;
@@ -1573,7 +1573,7 @@ async fn live_spicedb_graph_only_admin_cannot_moderate_a_managed_room_over_s2s()
         );
         assert_eq!(item(&local_join(&mut target, room, "alice").await), member);
         hosted
-            .peer_sends(remote_join(GUEST_PHONE, room, "guest", "guest-join"))
+            .peer_sends(remote_join(GUEST_PHONE, room, GUEST, "guest-join"))
             .await;
         let admitted = hosted
             .at_peer(|stanza| {
