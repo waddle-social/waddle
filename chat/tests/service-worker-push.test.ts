@@ -3,7 +3,35 @@ import { readFileSync } from "node:fs";
 
 type Listener = (event: Record<string, unknown>) => void;
 
-function loadServiceWorker(windowClients: Array<Record<string, unknown>> = []) {
+/// The chat's IndexedDB account registry as the worker reads it.
+function fakeRegistry(accounts: Array<{ key: string; bareJid: string }>) {
+  return {
+    open: (_name: string) => {
+      const request: Record<string, unknown> = {};
+      queueMicrotask(() => {
+        request.result = {
+          close: () => {},
+          transaction: () => ({
+            objectStore: () => ({
+              get: () => {
+                const read: Record<string, unknown> = {};
+                queueMicrotask(() => {
+                  read.result = { revision: "r1", activeKey: null, accounts };
+                  (read.onsuccess as () => void)();
+                });
+                return read;
+              },
+            }),
+          }),
+        };
+        (request.onsuccess as () => void)();
+      });
+      return request;
+    },
+  };
+}
+
+function loadServiceWorker(windowClients: Array<Record<string, unknown>> = [], indexedDB?: unknown) {
   const listeners = new Map<string, Listener[]>();
   const setAppBadge = mock(async (_count?: number) => {});
   const clearAppBadge = mock(async () => {});
@@ -17,6 +45,7 @@ function loadServiceWorker(windowClients: Array<Record<string, unknown>> = []) {
     clients: { claim: mock(async () => {}) },
     registration: { showNotification },
     skipWaiting: mock(async () => {}),
+    indexedDB,
     addEventListener: (type: string, listener: Listener) => {
       const existing = listeners.get(type) ?? [];
       listeners.set(type, [...existing, listener]);
@@ -363,6 +392,53 @@ describe("service worker push handling", () => {
 
     // Falls back to safe origin root, not the cross-origin URL.
     expect(focusedClient.navigate).toHaveBeenCalledWith("/");
+  });
+
+  test("notification click opens the conversation in the account the push was sent to", async () => {
+    const focusedClient = {
+      url: "https://chat.example.test/a/bbbbbbbbbbbbbbbb/",
+      focus: mock(async () => {}),
+      navigate: mock(async (_url: string) => null),
+    };
+    const worker = loadServiceWorker([focusedClient], fakeRegistry([
+      { key: "aaaaaaaaaaaaaaaa", bareJid: "alice@waddle.social" },
+      { key: "bbbbbbbbbbbbbbbb", bareJid: "bob@rawkode.chat" },
+    ]));
+    const push = makePushEvent({
+      json: () => ({ v: 1, class: "dm", conversation: "carol@waddle.social", item: "i-1", to: "Alice@waddle.social" }),
+    });
+    worker.dispatch("push", push);
+    await push.done();
+    const options = worker.showNotification.mock.calls[0]![1] as { data: Record<string, unknown> };
+    const clickEvent = makeNotificationClickEvent(options.data);
+    worker.dispatch("notificationclick", clickEvent);
+    await clickEvent.done();
+
+    expect(focusedClient.navigate).toHaveBeenCalledWith("/a/aaaaaaaaaaaaaaaa/dm/carol%40waddle.social");
+  });
+
+  test("notification click leaves the path bare when the recipient names no single account", async () => {
+    for (const accounts of [
+      [],
+      [
+        { key: "aaaaaaaaaaaaaaaa", bareJid: "alice@waddle.social" },
+        { key: "cccccccccccccccc", bareJid: "alice@waddle.social" },
+      ],
+    ]) {
+      const focusedClient = {
+        url: "https://chat.example.test/",
+        focus: mock(async () => {}),
+        navigate: mock(async (_url: string) => null),
+      };
+      const worker = loadServiceWorker([focusedClient], fakeRegistry(accounts));
+      const clickEvent = makeNotificationClickEvent({
+        url: "/dm/carol%40waddle.social",
+        context: { conversation: "carol@waddle.social", class: "dm", to: "alice@waddle.social" },
+      });
+      worker.dispatch("notificationclick", clickEvent);
+      await clickEvent.done();
+      expect(focusedClient.navigate).toHaveBeenCalledWith("/dm/carol%40waddle.social");
+    }
   });
 
   test("notification click navigates focused window to the routed url", async () => {

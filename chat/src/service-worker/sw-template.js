@@ -174,6 +174,7 @@ self.addEventListener("push", (event) => {
     class: undefined,
     item: undefined,
     unread: null,
+    to: undefined,
   };
   // `context` is the navigation-only subset stashed on the
   // notification for the click handler; `item` (dedup key) and
@@ -182,6 +183,7 @@ self.addEventListener("push", (event) => {
     conversation: parsed.conversation,
     thread: parsed.thread,
     class: parsed.class,
+    to: parsed.to,
   };
   const unreadCount = parsed.unread;
   const itemId = parsed.item;
@@ -230,16 +232,72 @@ self.addEventListener("notificationclick", (event) => {
   // arbitrary origin.
   const safeUrl = sameOriginUrl(event.notification.data?.url) ?? "/";
   event.waitUntil(
-    clients.matchAll({ type: "window", includeUncontrolled: true }).then((windowClients) => {
-      for (const client of windowClients) {
-        if (client.url.includes(self.location.origin) && "focus" in client) {
-          return client.focus().then(() => client.navigate(safeUrl));
+    withAccountPrefix(event.notification.data?.context?.to, safeUrl).then((url) =>
+      clients.matchAll({ type: "window", includeUncontrolled: true }).then((windowClients) => {
+        for (const client of windowClients) {
+          if (client.url.includes(self.location.origin) && "focus" in client) {
+            return client.focus().then(() => client.navigate(url));
+          }
         }
-      }
-      return clients.openWindow(safeUrl);
-    }),
+        return clients.openWindow(url);
+      })),
   );
 });
+
+/// The chat names the account a page shows as `/a/<accountKey>/…`. A push
+/// says which account it was sent to (`to`, that account's bare JID), so
+/// the click opens the conversation in that account rather than in
+/// whichever account the tab last showed. The account registry is the
+/// chat's own IndexedDB record (`chat/src/accounts/registry-store.ts`).
+/// No match, or two accounts with that JID on different servers, leaves
+/// the path bare and the chat falls back to its last-used account.
+const ACCOUNT_KEY_PATTERN = /^[0-9a-f]{16}$/;
+
+async function withAccountPrefix(to, path) {
+  if (typeof to !== "string" || !to) return path;
+  const accounts = await readRegisteredAccounts();
+  const wanted = to.toLowerCase();
+  const matches = accounts.filter(
+    (account) => typeof account?.bareJid === "string" && account.bareJid.toLowerCase() === wanted,
+  );
+  const key = matches.length === 1 ? matches[0].key : null;
+  return typeof key === "string" && ACCOUNT_KEY_PATTERN.test(key) ? `/a/${key}${path}` : path;
+}
+
+function readRegisteredAccounts() {
+  return new Promise((resolve) => {
+    const idb = self.indexedDB;
+    if (!idb) return resolve([]);
+    let request;
+    try {
+      request = idb.open("waddle.chat.auth");
+    } catch {
+      return resolve([]);
+    }
+    // No database yet: never create one here; the chat owns its schema.
+    request.onupgradeneeded = () => request.transaction?.abort();
+    request.onerror = () => resolve([]);
+    request.onblocked = () => resolve([]);
+    request.onsuccess = () => {
+      const db = request.result;
+      try {
+        const read = db.transaction("sessions", "readonly").objectStore("sessions").get("registry");
+        read.onsuccess = () => {
+          db.close();
+          const accounts = read.result?.accounts;
+          resolve(Array.isArray(accounts) ? accounts : []);
+        };
+        read.onerror = () => {
+          db.close();
+          resolve([]);
+        };
+      } catch {
+        db.close();
+        resolve([]);
+      }
+    };
+  });
+}
 
 function sameOriginUrl(candidate) {
   if (typeof candidate !== "string" || candidate.length === 0) return null;
@@ -266,6 +324,7 @@ function defaultTitle(unreadCount) {
 ///   * `thread`       — XEP-0201 thread id (optional)
 ///   * `item`         — originating stanza id (used for in-band dedup)
 ///   * `unread`       — XEP-0357 message-count snapshot (optional)
+///   * `to`           — bare JID of the account the push was sent to
 ///
 /// Returns `null` when the payload is not a v=1 envelope; the SW
 /// renders a minimal "Waddle" notification in that case. There is no
@@ -287,6 +346,7 @@ function parseV1Envelope(data) {
     class: typeof data.class === "string" ? data.class : undefined,
     item: typeof data.item === "string" ? data.item : undefined,
     unread,
+    to: typeof data.to === "string" && data.to.length > 0 ? data.to : undefined,
   };
 }
 
