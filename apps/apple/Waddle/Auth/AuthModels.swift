@@ -23,6 +23,8 @@ struct AuthSession: Decodable, Equatable {
     let jid: String
     let xmppWebsocketURL: String
     let linkPreviewMediaOrigin: String?
+    /// The tenant's web app serving `/api/giphy`, when it names one.
+    let gifProxyOrigin: String?
     let isExpired: Bool
 
     enum CodingKeys: String, CodingKey {
@@ -31,6 +33,7 @@ struct AuthSession: Decodable, Equatable {
         case jid
         case xmppWebsocketURL = "xmpp_websocket_url"
         case linkPreviewMediaOrigin = "link_preview_media_origin"
+        case gifProxyOrigin = "gif_proxy_origin"
         case isExpired = "is_expired"
     }
 }

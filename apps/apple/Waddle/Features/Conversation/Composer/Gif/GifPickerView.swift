@@ -1,7 +1,12 @@
 import SwiftUI
 import WaddleKit
 
-/// Searches GIPHY through the Waddle web app's proxy and hands back the
+extension EnvironmentValues {
+    /// The signed-in account's GIF proxy origin; `nil` outside a session.
+    @Entry var gifProxyOrigin: URL?
+}
+
+/// Searches GIPHY through the account's web app proxy and hands back the
 /// GIF picked; the caller sends its URL as the message body. Trending GIFs
 /// show while the query is empty.
 struct GifPickerView: View {
@@ -15,10 +20,17 @@ struct GifPickerView: View {
 
     /// Typing pauses this long before a search starts.
     private static let debounceNanoseconds: UInt64 = 300_000_000
-    private let client = GifSearchClient()
+    /// `nil` outside a session: search reads as unavailable.
+    private let client: GifSearchClient?
 
-    init(initialQuery: String, onPick: @escaping (GifSearchItem) -> Void, onCancel: @escaping () -> Void) {
+    init(
+        initialQuery: String,
+        proxyOrigin: URL?,
+        onPick: @escaping (GifSearchItem) -> Void,
+        onCancel: @escaping () -> Void
+    ) {
         _query = State(initialValue: initialQuery)
+        client = proxyOrigin.map { GifSearchClient(base: $0) }
         self.onPick = onPick
         self.onCancel = onCancel
     }
@@ -104,7 +116,12 @@ struct GifPickerView: View {
             guard !Task.isCancelled else { return }
         }
         isSearching = true
-        let found = await client.search(text)
+        let found: GifSearchResult
+        if let client {
+            found = await client.search(text)
+        } else {
+            found = .unavailable(message: GifSearchResponse.unavailableMessage)
+        }
         guard !Task.isCancelled else { return }
         result = found
         isSearching = false

@@ -857,6 +857,7 @@ fn cors_resolver() -> Arc<super::tenant_routing::TenantHostResolver> {
         hostnames: hostnames.iter().map(|h| (*h).to_owned()).collect(),
         auth_providers: Vec::new(),
         cors_origins: cors.iter().map(|o| (*o).to_owned()).collect(),
+        gif_proxy_origin: None,
         federation: Default::default(),
         rooms: None,
     };

@@ -34,6 +34,7 @@ fn manifest(tenant_id: &str, host: &str, peers: &[&str]) -> TenantManifestSpec {
         hostnames: vec![host.to_owned()],
         auth_providers: Vec::new(),
         cors_origins: Vec::new(),
+        gif_proxy_origin: None,
         federation: TenantFederationSpec {
             peers: peers.iter().map(|peer| (*peer).to_owned()).collect(),
         },

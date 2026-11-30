@@ -44,6 +44,7 @@ fn manifest(tenant_id: &str, hostnames: &[&str]) -> TenantManifestSpec {
         hostnames: hostnames.iter().map(|h| (*h).to_owned()).collect(),
         auth_providers: Vec::new(),
         cors_origins: Vec::new(),
+        gif_proxy_origin: None,
         federation: Default::default(),
         rooms: None,
     }

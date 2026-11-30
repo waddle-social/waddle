@@ -45,6 +45,8 @@ spec:
         emailClaim: email
   corsOrigins:
     - https://rawkode.chat
+  # GIF search goes through the rawkode.chat web client's /api/giphy proxy.
+  gifProxyOrigin: https://rawkode.chat
   # Accounts of rawkode.chat join federated rooms of waddle.social (and the
   # reverse) as remote occupants; both tenants must list each other.
   federation:
