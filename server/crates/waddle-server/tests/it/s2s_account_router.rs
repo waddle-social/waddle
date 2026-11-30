@@ -35,7 +35,7 @@ use waddle_server::destination::{
     offer_stanza, IqOffer, StanzaOffer, UnroutableReason, REMOTE_ROUTE_OFFER_TIMEOUT,
 };
 use waddle_server::s2s::route::{
-    AccountWork, LocalAccounts, RemotePrincipal, RouterLimits, MAX_ACCOUNT_REPLIES,
+    AccountWork, LocalAccounts, ProfileRequest, RemotePrincipal, RouterLimits, MAX_ACCOUNT_REPLIES,
 };
 use waddle_xmpp::xep::xep0199::NS_PING;
 use waddle_xmpp::Stanza;
@@ -64,6 +64,12 @@ struct RecordingAccounts {
     domain_refused: AtomicBool,
     /// The local account has been retired.
     retired: AtomicBool,
+    /// The profile reads of bare JIDs that reached the account side, with
+    /// who asked.
+    profile_reads: Mutex<Vec<(Jid, jid::BareJid, ProfileRequest)>>,
+    /// What the account side answers a profile read with; `None` is no
+    /// answer to give.
+    profile_answer: Mutex<Option<Iq>>,
 }
 
 impl RecordingAccounts {
@@ -79,6 +85,20 @@ impl RecordingAccounts {
             .into_iter()
             .filter_map(|(_, _, stanza)| stanza_id(&stanza))
             .collect()
+    }
+
+    fn profile_reads(&self) -> Vec<(Jid, jid::BareJid, ProfileRequest)> {
+        match self.profile_reads.lock() {
+            Ok(reads) => reads.clone(),
+            Err(poisoned) => poisoned.into_inner().clone(),
+        }
+    }
+
+    fn answer_profile_with(&self, answer: Option<Iq>) {
+        match self.profile_answer.lock() {
+            Ok(mut current) => *current = answer,
+            Err(poisoned) => *poisoned.into_inner() = answer,
+        }
     }
 
     fn answer(&self, id: &str, answers: Vec<Stanza>) {
@@ -163,6 +183,27 @@ impl LocalAccounts for RecordingAccounts {
             Err(poisoned) => poisoned.into_inner().push(room_occupant),
         }
         self.admit.load(Ordering::SeqCst)
+    }
+
+    async fn answer_bare_request(
+        &self,
+        principal: &RemotePrincipal,
+        to: &jid::BareJid,
+        _iq: Iq,
+        request: ProfileRequest,
+    ) -> Option<Iq> {
+        match self.profile_reads.lock() {
+            Ok(mut reads) => reads.push((principal.address().clone(), to.clone(), request)),
+            Err(poisoned) => {
+                poisoned
+                    .into_inner()
+                    .push((principal.address().clone(), to.clone(), request))
+            }
+        }
+        match self.profile_answer.lock() {
+            Ok(answer) => answer.clone(),
+            Err(poisoned) => poisoned.into_inner().clone(),
+        }
     }
 
     async fn may_send(&self, _account: &jid::BareJid) -> bool {
@@ -804,4 +845,209 @@ async fn without_an_account_side_account_traffic_stays_refused_in_both_direction
         error_condition(&refusal).as_deref(),
         Some("service-unavailable")
     );
+}
+
+const NS_VCARD: &str = "vcard-temp";
+const NS_PUBSUB: &str = "http://jabber.org/protocol/pubsub";
+const NS_PUBSUB_OWNER: &str = "http://jabber.org/protocol/pubsub#owner";
+const NS_NICK_NODE: &str = "http://jabber.org/protocol/nick";
+
+fn vcard_get(from: &str, to: &str, id: &str) -> Iq {
+    Iq::Get {
+        from: Some(jid(from)),
+        to: Some(jid(to)),
+        id: id.to_owned(),
+        payload: Element::builder("vCard", NS_VCARD).build(),
+    }
+}
+
+fn items_payload(namespace: &str, node: &str) -> Element {
+    Element::builder("pubsub", namespace)
+        .append(
+            Element::builder("items", namespace)
+                .attr(minidom::rxml::xml_ncname!("node").to_owned(), node)
+                .build(),
+        )
+        .build()
+}
+
+fn items_get(from: &str, to: &str, id: &str, node: &str) -> Iq {
+    Iq::Get {
+        from: Some(jid(from)),
+        to: Some(jid(to)),
+        id: id.to_owned(),
+        payload: items_payload(NS_PUBSUB, node),
+    }
+}
+
+/// A result from the account to Bob's resource, carrying a vCard whose `FN`
+/// is `name` and whose `PHOTO` binary value is `photo_bytes` characters.
+fn vcard_result(id: &str, name: &str, photo_bytes: usize) -> Iq {
+    let photo = Element::builder("PHOTO", NS_VCARD)
+        .append(Element::builder("TYPE", NS_VCARD).append("image/png"))
+        .append(Element::builder("BINVAL", NS_VCARD).append("A".repeat(photo_bytes)))
+        .build();
+    Iq::Result {
+        from: Some(jid(ALICE)),
+        to: Some(jid(BOB_PHONE)),
+        id: id.to_owned(),
+        payload: Some(
+            Element::builder("vCard", NS_VCARD)
+                .append(Element::builder("FN", NS_VCARD).append(name))
+                .append(photo)
+                .build(),
+        ),
+    }
+}
+
+#[tokio::test]
+async fn a_profile_read_of_a_bare_jid_reaches_the_account_side_and_its_answer_leaves() {
+    let (_pki, _a, b, captured, accounts) = with_accounts(RouterLimits::default()).await;
+    accounts.answer_profile_with(Some(vcard_result("card", "Alice", 0)));
+
+    send(&b, HOME_B, HOME_A, vcard_get(BOB_PHONE, ALICE, "card")).await;
+    send(
+        &b,
+        HOME_B,
+        HOME_A,
+        items_get(BOB_PHONE, ALICE, "nick", NS_NICK_NODE),
+    )
+    .await;
+    send(
+        &b,
+        HOME_B,
+        HOME_A,
+        items_get(BOB_PHONE, ALICE, "v4", "urn:xmpp:vcard4"),
+    )
+    .await;
+
+    let answered = wait_for(ARRIVES, || captured.with_id("card").into_iter().next())
+        .await
+        .expect("the vCard is answered");
+    assert_eq!(answered.attr("type"), Some("result"));
+    assert_eq!(answered.attr("from"), Some(ALICE));
+    wait_for(ARRIVES, || {
+        (accounts.profile_reads().len() == 3).then_some(())
+    })
+    .await
+    .expect("every read reaches the account side");
+    let reads = accounts.profile_reads();
+    assert_eq!(
+        reads.iter().map(|read| read.2).collect::<Vec<_>>(),
+        vec![
+            ProfileRequest::VCardTemp,
+            ProfileRequest::NickItems,
+            ProfileRequest::VCard4Items
+        ]
+    );
+    for (asker, account, _) in reads {
+        assert_eq!(asker, jid(BOB_PHONE));
+        assert_eq!(account.as_str(), ALICE);
+    }
+    // Nothing is delivered through the stanza path of the account side.
+    assert!(accounts.received().is_empty());
+}
+
+#[tokio::test]
+async fn a_profile_read_the_account_side_has_no_answer_for_is_service_unavailable() {
+    let (_pki, _a, b, captured, accounts) = with_accounts(RouterLimits::default()).await;
+    accounts.answer_profile_with(None);
+
+    send(&b, HOME_B, HOME_A, vcard_get(BOB_PHONE, ALICE, "none")).await;
+
+    let refusal = wait_for(ARRIVES, || captured.with_id("none").into_iter().next())
+        .await
+        .expect("the read is answered");
+    assert_eq!(refusal.attr("type"), Some("error"));
+    assert_eq!(refusal.attr("from"), Some(ALICE));
+    assert_eq!(
+        error_condition(&refusal).as_deref(),
+        Some("service-unavailable")
+    );
+}
+
+#[tokio::test]
+async fn a_profile_read_from_a_domain_that_is_no_longer_admitted_gets_nothing() {
+    let (_pki, _a, b, captured, accounts) = with_accounts(RouterLimits::default()).await;
+    accounts.answer_profile_with(Some(vcard_result("late", "Alice", 0)));
+    accounts.domain_refused.store(true, Ordering::SeqCst);
+
+    send(&b, HOME_B, HOME_A, vcard_get(BOB_PHONE, ALICE, "late")).await;
+
+    tokio::time::sleep(QUIET).await;
+    assert!(captured.with_id("late").is_empty());
+    assert!(accounts.profile_reads().is_empty());
+}
+
+#[tokio::test]
+async fn an_answer_too_large_for_the_stream_is_replaced_by_resource_constraint() {
+    let (_pki, _a, b, captured, accounts) = with_accounts(RouterLimits::default()).await;
+    // Larger than the 512 KiB a stream's stanzas may be.
+    accounts.answer_profile_with(Some(vcard_result("big", "Alice", 600 * 1024)));
+
+    send(&b, HOME_B, HOME_A, vcard_get(BOB_PHONE, ALICE, "big")).await;
+
+    let answered = wait_for(ARRIVES, || captured.with_id("big").into_iter().next())
+        .await
+        .expect("the read is answered");
+    assert_eq!(answered.attr("type"), Some("error"));
+    assert_eq!(
+        error_condition(&answered).as_deref(),
+        Some("resource-constraint")
+    );
+}
+
+#[tokio::test]
+async fn only_the_reviewed_profile_reads_of_a_bare_jid_reach_the_account_side() {
+    let (_pki, _a, b, captured, accounts) = with_accounts(RouterLimits::default()).await;
+    accounts.answer_profile_with(Some(vcard_result("never", "Alice", 0)));
+
+    let vcard_set = Iq::Set {
+        from: Some(jid(BOB_PHONE)),
+        to: Some(jid(ALICE)),
+        id: "set".to_owned(),
+        payload: Element::builder("vCard", NS_VCARD).build(),
+    };
+    let other_node = items_get(BOB_PHONE, ALICE, "other", "urn:xmpp:avatar:metadata");
+    let mut extra_payload = items_payload(NS_PUBSUB, NS_NICK_NODE);
+    extra_payload.append_child(Element::builder("subscriptions", NS_PUBSUB).build());
+    let extra_child = Iq::Get {
+        from: Some(jid(BOB_PHONE)),
+        to: Some(jid(ALICE)),
+        id: "extra".to_owned(),
+        payload: extra_payload,
+    };
+    let items_set = Iq::Set {
+        from: Some(jid(BOB_PHONE)),
+        to: Some(jid(ALICE)),
+        id: "items-set".to_owned(),
+        payload: items_payload(NS_PUBSUB, NS_NICK_NODE),
+    };
+    let owner_namespace = Iq::Get {
+        from: Some(jid(BOB_PHONE)),
+        to: Some(jid(ALICE)),
+        id: "owner".to_owned(),
+        payload: items_payload(NS_PUBSUB_OWNER, NS_NICK_NODE),
+    };
+    for iq in [
+        vcard_set,
+        other_node,
+        extra_child,
+        items_set,
+        owner_namespace,
+        ping(BOB_PHONE, ALICE, "ping"),
+    ] {
+        let id = iq.id().to_owned();
+        send(&b, HOME_B, HOME_A, iq).await;
+        let refusal = wait_for(ARRIVES, || captured.with_id(&id).into_iter().next())
+            .await
+            .expect("the request is answered");
+        assert_eq!(
+            error_condition(&refusal).as_deref(),
+            Some("service-unavailable"),
+            "{id}"
+        );
+    }
+    assert!(accounts.profile_reads().is_empty());
+    assert!(accounts.received().is_empty());
 }

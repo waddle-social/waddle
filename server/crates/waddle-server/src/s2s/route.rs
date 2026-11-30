@@ -83,7 +83,8 @@ pub use publications::{
     PublicationOutcome, PUBLICATION_ID_PREFIX,
 };
 pub use reach::{
-    reach, InboundReach, LocalTarget, Reachable, Refusal, RoomOperation, SpaceOperation,
+    reach, InboundReach, LocalTarget, ProfileRequest, Reachable, Refusal, RoomOperation,
+    SpaceOperation,
 };
 pub use router::{
     is_unanswered_message, RouterLimits, RouterOptions, S2sRouter, SpaceDeletionCompletion,

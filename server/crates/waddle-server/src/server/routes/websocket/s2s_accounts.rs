@@ -17,8 +17,16 @@
 //!    remain;
 //! 3. whether the account blocks the sender (XEP-0191).
 //!
-//! A non-contact learns nothing from the answers about which of these held
-//! (`s2s-account-traffic-2047.md`, "No enumeration").
+//! A remote sender whose stanza fails one of them learns no more than a
+//! stranger does: the stanza is dropped or refused with
+//! `service-unavailable`, as for a nonexistent account (RFC 6121 §8.5.1).
+//!
+//! An IQ `get` to the account's bare JID that asks one of the profile reads
+//! of [`ProfileRequest`] is answered on the account's behalf, after the
+//! three checks, from the stores a local user's own read comes from
+//! ([`answer_profile`]): XEP-0054 §3.3 for the vCard, and, for the vCard4
+//! (XEP-0292) and nickname (XEP-0172) PEP nodes, the node's access model
+//! under XEP-0060 §6.5 and XEP-0163 as a local contact is held to it.
 //!
 //! A `chat` or `normal` message from a sender with a resource is accepted
 //! through the ingress authority, as the recipient's half of a local direct
@@ -48,8 +56,13 @@ use waddle_xmpp::pending_delivery::storage::PendingDeliveryStorage;
 use waddle_xmpp::pending_delivery::{PendingPayload, PendingRow, PendingRowId};
 use waddle_xmpp::protocol::dm_routing::{classify_dm_intake, OnlineResources, PendingDecision};
 use waddle_xmpp::protocol::Blocklist;
-use waddle_xmpp::pubsub::{NS_PUBSUB, NS_PUBSUB_EVENT};
+use waddle_xmpp::pubsub::{
+    build_pubsub_error, build_pubsub_items_result, parse_pubsub_iq, PubSubError, PubSubRequest,
+    NS_PUBSUB, NS_PUBSUB_EVENT,
+};
 use waddle_xmpp::roster::Subscription;
+use waddle_xmpp::xep::xep0292::PEP_NODE_VCARD4;
+use waddle_xmpp::xep::NS_NICK;
 use waddle_xmpp::Stanza;
 use xmpp_parsers::iq::Iq;
 use xmpp_parsers::message::{Message, MessageType};
@@ -65,11 +78,13 @@ use crate::db::s2s_accounts::{
 };
 use crate::db::Database;
 use crate::permissions::host_grant::PrincipalEvidence;
+use crate::pubsub_authz::{denied_read_error, pep_read_decision, ContactDirectory, ReadDecision};
 use crate::s2s::remote_content::{sanitize_message, RemoteSource};
-use crate::s2s::route::{AccountWork, LocalAccounts, RemotePrincipal};
+use crate::s2s::route::{AccountWork, LocalAccounts, ProfileRequest, RemotePrincipal};
 use crate::server::routes::interpret::{
     deliver_peer_to_full_with_registered_remote, FullJidDeliveryOutcome,
 };
+use crate::vcard::VCardStore;
 
 /// How many stale candidates a message to the bare JID tries before it is
 /// handled as if no resource were available.
@@ -175,6 +190,27 @@ impl LocalAccounts for WebSocketLocalAccounts {
             || shares_presence_with(&state, &account, principal.account().as_bare_jid()).await
     }
 
+    async fn answer_bare_request(
+        &self,
+        principal: &RemotePrincipal,
+        to: &BareJid,
+        iq: Iq,
+        request: ProfileRequest,
+    ) -> Option<Iq> {
+        let state = self.state.upgrade()?;
+        if !admits(&state, principal) {
+            telemetry::not_admitted();
+            return None;
+        }
+        // The same refusal, `service-unavailable`, whether the account does
+        // not exist, has been retired or blocks the sender (RFC 6121
+        // §8.5.1, XEP-0191 §3.3).
+        if !account_exists(&state, to).await || blocks(&state, to, principal.address()).await {
+            return None;
+        }
+        answer_profile(&state, principal, to, iq, request).await
+    }
+
     async fn may_send(&self, account: &BareJid) -> bool {
         let Some(state) = self.state.upgrade() else {
             return false;
@@ -253,6 +289,89 @@ impl Drop for AccountLock {
             locks.remove(&self.key);
         }
     }
+}
+
+/// The answer to a profile read of `account` by `principal`, whose domain is
+/// admitted, for an account that exists and does not block it. `None` when
+/// the server has none to give.
+///
+/// The vCard (XEP-0054 §3.3) is the account's stored card: no card is the
+/// same `None` as no account, so that the answer does not tell a nonexistent
+/// account from one without a card. A PEP node (XEP-0163) is read from the
+/// account's PEP store under the node's access model, through the same
+/// decision a local contact is held to ([`pep_read_decision`]): the
+/// `presence` model answers only an entity the account shares presence with
+/// (a roster subscription `from` or `both`) and refuses any other with
+/// `presence-subscription-required` (XEP-0060 §6.1.3.2). The stores are the
+/// shared database's, keyed by the account's JID, so an account of one
+/// tenant never reads another's rows.
+async fn answer_profile(
+    state: &WebSocketState,
+    principal: &RemotePrincipal,
+    account: &BareJid,
+    iq: Iq,
+    request: ProfileRequest,
+) -> Option<Iq> {
+    let node = match request {
+        ProfileRequest::VCardTemp => {
+            let db = database(state).await?;
+            return match VCardStore::new(Arc::new(db)).get(account).await {
+                Ok(Some(vcard)) => Some(Iq::Result {
+                    from: iq.to().cloned(),
+                    to: iq.from().cloned(),
+                    id: iq.id().to_owned(),
+                    payload: Some(vcard),
+                }),
+                Ok(None) => None,
+                Err(error) => {
+                    warn!(%error, "reading a vCard for s2s account traffic failed");
+                    None
+                }
+            };
+        }
+        ProfileRequest::VCard4Items => PEP_NODE_VCARD4,
+        ProfileRequest::NickItems => NS_NICK,
+    };
+    let Ok(PubSubRequest::Items {
+        node: requested,
+        max_items,
+        item_ids,
+    }) = parse_pubsub_iq(&iq)
+    else {
+        return None;
+    };
+    if requested != node {
+        return None;
+    }
+    let storage = &state.deps.protocol.pubsub_storage;
+    let reader = principal.account().as_bare_jid();
+    let decision = pep_read_decision(
+        storage,
+        &ContactDirectory::new(&state.deps.app_state.db_pool),
+        account,
+        node,
+        reader,
+    )
+    .await;
+    let refusal = match decision {
+        Ok(ReadDecision::Allowed) => {
+            return match storage.get_items(account, node, max_items, &item_ids).await {
+                Ok(stored) => {
+                    let items: Vec<_> = stored.iter().map(|item| item.to_pubsub_item()).collect();
+                    Some(build_pubsub_items_result(&iq, node, &items))
+                }
+                Err(_) => Some(build_pubsub_error(&iq, PubSubError::NodeNotFound)),
+            };
+        }
+        Ok(ReadDecision::PresenceSubscriptionRequired) => PubSubError::PresenceSubscriptionRequired,
+        Ok(ReadDecision::NotInRosterGroup) => PubSubError::NotInRosterGroup,
+        Ok(ReadDecision::Denied) => denied_read_error(storage, account, node, reader, true).await,
+        Err(error) => {
+            warn!(%error, "authorizing a PEP read for s2s account traffic failed");
+            PubSubError::Forbidden
+        }
+    };
+    Some(build_pubsub_error(&iq, refusal))
 }
 
 /// Whether `stanza` carries a room's `muc#user` element (XEP-0045) other

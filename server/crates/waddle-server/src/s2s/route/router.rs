@@ -41,7 +41,7 @@ use super::principal::RemotePrincipal;
 use super::publications::{
     self, PublicationAnswer, PublicationAnswers, PublicationOutcome, PUBLICATION_ID_PREFIX,
 };
-use super::reach::{reach, InboundReach, LocalTarget, Refusal};
+use super::reach::{reach, InboundReach, LocalTarget, ProfileRequest, Refusal};
 use super::replies;
 use super::room_delivery::{AccountTraffic, InboundTraffic, Placed, RoomQueues, RoomWork};
 use super::rooms::{self, Asked, Change, RoomEgress, VerificationAnswer};
@@ -2461,6 +2461,7 @@ impl Inner {
                             principal,
                             to: Jid::from(occupant.clone()),
                             stanza,
+                            profile: None,
                         };
                         return self.account_traffic(traffic).await;
                     }
@@ -3089,17 +3090,14 @@ impl Inner {
             // Account traffic is decided off the stream's task, in its
             // sender's order and under the room queues' bounds (gate G18).
             InboundReach::Account if self.accounts_attached() => {
-                let sender = principal.address().to_bare();
-                let peer = stream.remote().as_domain_ref().as_str().to_owned();
-                let work = RoomWork::Account(Box::new(AccountTraffic {
-                    stream: stream.clone(),
-                    principal,
-                    to: to.clone(),
-                    stanza,
-                }));
-                return self.queue_inbound(sender, work, peer);
+                return self.queue_account(stream, principal, to.clone(), stanza, None);
             }
-            InboundReach::Account => self.refuse_account_traffic(stream, &stanza),
+            InboundReach::AccountRequest(request) if self.accounts_attached() => {
+                return self.queue_account(stream, principal, to.clone(), stanza, Some(request));
+            }
+            InboundReach::Account | InboundReach::AccountRequest(_) => {
+                self.refuse_account_traffic(stream, &stanza);
+            }
             InboundReach::Refused(refusal) => {
                 tracing::debug!(?refusal, "refusing a stanza from an s2s stream");
                 // RFC 6121 §8.5.1 and ADR-0020 D10: refused presence is
@@ -3114,6 +3112,28 @@ impl Inner {
             }
         }
         SinkVerdict::Accepted
+    }
+
+    /// Queue account traffic from `principal` for the worker serving its
+    /// sender, under the room queues' bounds (gate G18).
+    fn queue_account(
+        self: &Arc<Self>,
+        stream: &VerifiedPeerStream,
+        principal: RemotePrincipal,
+        to: Jid,
+        stanza: Stanza,
+        profile: Option<ProfileRequest>,
+    ) -> SinkVerdict {
+        let sender = principal.address().to_bare();
+        let peer = stream.remote().as_domain_ref().as_str().to_owned();
+        let work = RoomWork::Account(Box::new(AccountTraffic {
+            stream: stream.clone(),
+            principal,
+            to,
+            stanza,
+            profile,
+        }));
+        self.queue_inbound(sender, work, peer)
     }
 
     /// Queue `work` for the worker serving `key` (a room's or a sender's

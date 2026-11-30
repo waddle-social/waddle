@@ -20,12 +20,13 @@ use super::super::correlation::{
 };
 use super::super::local::{LocalDeliveryOutcome, LocalOrigin};
 use super::super::principal::RemotePrincipal;
-use super::super::reach::Refusal;
+use super::super::reach::{ProfileRequest, Refusal};
 use super::super::replies;
 use super::super::room_delivery::AccountTraffic;
 use super::super::telemetry;
 use super::{duration_ms, lock, now_ms, Inner, Pair, Purpose, Queued};
 use crate::destination::UnroutableReason;
+use crate::s2s::config::STREAM_CODEC_LIMITS;
 use crate::s2s::conn::VerifiedPeerStream;
 
 /// A remote request to a local resource this replica registered, counted
@@ -112,10 +113,16 @@ impl Inner {
             principal,
             to,
             stanza,
+            profile,
         } = traffic;
         let Some(accounts) = self.accounts.get().cloned() else {
             return self.refuse_account_traffic(&stream, &stanza);
         };
+        if let Some(request) = profile {
+            return self
+                .account_profile(&stream, &principal, &to, request, stanza)
+                .await;
+        }
         if let Stanza::Iq(iq) = &stanza {
             if matches!(iq.as_ref(), Iq::Get { .. } | Iq::Set { .. }) {
                 return self.account_request(&stream, &principal, &to, stanza).await;
@@ -148,6 +155,87 @@ impl Inner {
         if total > MAX_ACCOUNT_REPLIES {
             telemetry::account_replies_dropped(total - MAX_ACCOUNT_REPLIES);
         }
+    }
+
+    /// A remote principal's profile read of a local account's bare JID
+    /// (RFC 6121 §8.5.2.1.3): answered by the account side on the account's
+    /// behalf and never delivered to a resource. The domain's admission is
+    /// decided first (D1), so that an unadmitted domain gets nothing, not
+    /// even a refusal. What the account side has no answer for is refused
+    /// with `service-unavailable` (RFC 6121 §8.5.1, XEP-0054 §3.3), the
+    /// same error whatever the account's state; an answer that does not fit
+    /// the stream's stanza limit is replaced by `resource-constraint`, so
+    /// that a profile card never closes the stream.
+    async fn account_profile(
+        self: &Arc<Self>,
+        stream: &VerifiedPeerStream,
+        principal: &RemotePrincipal,
+        to: &Jid,
+        request: ProfileRequest,
+        stanza: Stanza,
+    ) {
+        let Some(accounts) = self.accounts.get().cloned() else {
+            return self.refuse_account_traffic(stream, &stanza);
+        };
+        if !accounts.admits(principal) {
+            return;
+        }
+        let Stanza::Iq(iq) = &stanza else {
+            return;
+        };
+        let home = stream.local().as_domain_ref().to_owned();
+        let iq = iq.as_ref().clone();
+        let account = to.to_bare();
+        let asker = principal.clone();
+        // The read runs in a task of its own, as the account side's other
+        // work does, so that a worker that stops waiting never drops it in
+        // the middle of a store read.
+        let task = self.tasks.spawn(async move {
+            accounts
+                .answer_bare_request(&asker, &account, iq, request)
+                .await
+        });
+        let answered = tokio::time::timeout(self.limits.account_timeout, task).await;
+        let reply = match answered {
+            Ok(Ok(Some(reply))) => {
+                let reply = Stanza::Iq(Box::new(reply));
+                if fits_stream(&reply) {
+                    reply
+                } else {
+                    let error = replies::error(
+                        &home,
+                        ErrorType::Cancel,
+                        DefinedCondition::ResourceConstraint,
+                        "The answer is too large to send.",
+                    );
+                    match replies::error_reply(&stanza, error) {
+                        Some(reply) => reply,
+                        None => return,
+                    }
+                }
+            }
+            Ok(Ok(None)) => {
+                tracing::debug!(refusal = ?Refusal::AccountTraffic, "refusing a profile read of a local account");
+                match replies::error_reply(&stanza, replies::service_unavailable(&home)) {
+                    Some(reply) => reply,
+                    None => return,
+                }
+            }
+            Ok(Err(_)) | Err(_) => {
+                telemetry::account_traffic_timed_out();
+                let error = replies::error(
+                    &home,
+                    ErrorType::Wait,
+                    DefinedCondition::InternalServerError,
+                    "The request could not be answered.",
+                );
+                match replies::error_reply(&stanza, error) {
+                    Some(reply) => reply,
+                    None => return,
+                }
+            }
+        };
+        self.reply(stream, reply);
     }
 
     /// D7's interim refusal of account traffic, as if the account did not
@@ -406,6 +494,18 @@ impl Inner {
                 .await;
         }
     }
+}
+
+/// Whether `stanza` serializes within the stanza size an S2S stream
+/// accepts ([`STREAM_CODEC_LIMITS`]), the limit this server enforces on
+/// what it receives and a peer running the same limits enforces on what it
+/// is sent.
+fn fits_stream(stanza: &Stanza) -> bool {
+    let Stanza::Iq(iq) = stanza else {
+        return true;
+    };
+    let element = xmpp_parsers::minidom::Element::from(iq.as_ref().clone());
+    String::from(&element).len() <= STREAM_CODEC_LIMITS.max_stanza_bytes
 }
 
 /// The places each local account's stanzas hold on each pair's queue.

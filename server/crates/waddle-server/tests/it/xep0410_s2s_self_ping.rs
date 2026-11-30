@@ -28,7 +28,7 @@ use support::{
 };
 use waddle_server::destination::IqOffer;
 use waddle_server::s2s::route::{
-    AccountWork, LocalAccounts, LocalOrigin, RemotePrincipal, RouterLimits,
+    AccountWork, LocalAccounts, LocalOrigin, ProfileRequest, RemotePrincipal, RouterLimits,
 };
 use waddle_xmpp::xep::xep0199::NS_PING;
 use waddle_xmpp::Stanza;
@@ -165,6 +165,16 @@ impl LocalAccounts for RoomOccupantsOnly {
         room_occupant: bool,
     ) -> bool {
         room_occupant
+    }
+
+    async fn answer_bare_request(
+        &self,
+        _principal: &RemotePrincipal,
+        _to: &jid::BareJid,
+        _iq: Iq,
+        _request: ProfileRequest,
+    ) -> Option<Iq> {
+        None
     }
 
     async fn may_send(&self, _account: &jid::BareJid) -> bool {

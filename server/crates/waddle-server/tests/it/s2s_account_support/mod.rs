@@ -1019,3 +1019,118 @@ pub fn stanza_ids<'a>(payloads: impl IntoIterator<Item = &'a Element>) -> Vec<(S
         })
         .collect()
 }
+
+/// Store `vcard` as the XEP-0054 card of the local `account`, as its own
+/// `vcard-temp` set leaves it.
+pub async fn store_vcard(federated: &Federated, account: &str, vcard: Element) {
+    let account: jid::BareJid = account.parse().expect("an account JID");
+    let db = federated
+        .loopback
+        .state
+        .deps
+        .app_state
+        .db_pool
+        .global()
+        .clone();
+    waddle_server::vcard::VCardStore::new(Arc::new(db))
+        .set(&account, &vcard)
+        .await
+        .expect("a stored vCard");
+}
+
+/// Publish `payload` as item `item` of the PEP node `node` of the local
+/// `account`, as its own publish leaves it: the node is created with the
+/// defaults of a well-known node, and `account` is the publisher.
+pub async fn publish_pep(
+    federated: &Federated,
+    account: &str,
+    node: &str,
+    item: &str,
+    payload: Element,
+) {
+    let account: jid::BareJid = account.parse().expect("an account JID");
+    let item = waddle_xmpp::pubsub::PubSubItem::new(Some(item.to_owned()), Some(payload));
+    federated
+        .loopback
+        .state
+        .deps
+        .protocol
+        .pubsub_storage
+        .publish_item(&account, node, &item, Some(&account), true)
+        .await
+        .expect("a published item");
+}
+
+/// Set the access model of the PEP node `node` of the local `account`, as
+/// its owner's configuration of the node leaves it.
+pub async fn set_access_model(
+    federated: &Federated,
+    account: &str,
+    node: &str,
+    access_model: waddle_xmpp::pubsub::AccessModel,
+) {
+    let account: jid::BareJid = account.parse().expect("an account JID");
+    let storage = &federated.loopback.state.deps.protocol.pubsub_storage;
+    let mut config = storage
+        .get_node(&account, node)
+        .await
+        .expect("a readable node")
+        .expect("a published node")
+        .config;
+    config.access_model = access_model;
+    storage
+        .update_node_config(&account, node, &config)
+        .await
+        .expect("a configured node");
+    storage
+        .mark_owner_configured(&account, node)
+        .await
+        .expect("a node marked as configured");
+}
+
+/// A XEP-0060 §6.5 request from `from` for the items of `node` of `to`.
+pub fn items_get(from: &str, to: &str, id: &str, node: &str) -> Iq {
+    let ns = waddle_xmpp::pubsub::NS_PUBSUB;
+    get(
+        from,
+        to,
+        id,
+        Element::builder("pubsub", ns)
+            .append(
+                Element::builder("items", ns)
+                    .attr(minidom::rxml::xml_ncname!("node").to_owned(), node)
+                    .build(),
+            )
+            .build(),
+    )
+}
+
+/// A XEP-0054 §3.3 request from `from` for the vCard of `to`.
+pub fn vcard_get(from: &str, to: &str, id: &str) -> Iq {
+    get(
+        from,
+        to,
+        id,
+        Element::builder("vCard", waddle_xmpp::xep::xep0054::NS_VCARD).build(),
+    )
+}
+
+/// The `<error/>` child of an IQ error, serialized: what a requester sees
+/// of the refusal besides the stanza's addresses and id.
+pub fn error_of(stanza: &Element) -> String {
+    let error = stanza
+        .children()
+        .find(|child| child.name() == "error")
+        .expect("an error element");
+    String::from(error)
+}
+
+/// The condition and the pubsub-specific condition of an IQ error, if it
+/// carries one.
+pub fn pubsub_condition(stanza: &Element) -> Option<String> {
+    let error = stanza.children().find(|child| child.name() == "error")?;
+    error
+        .children()
+        .find(|child| child.ns() == waddle_xmpp::pubsub::NS_PUBSUB_ERRORS)
+        .map(|condition| condition.name().to_owned())
+}

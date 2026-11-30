@@ -31,10 +31,12 @@
 //! delivered to that resource (D7's room exception; the router's `rooms`
 //! module, against the shared occupancy table). Every other stanza to a
 //! local account, including one from a room the resource never joined, is
-//! decided here: an IQ request to the bare JID is answered on the
-//! account's behalf, a response to a full JID completes that resource's
-//! own request, and the rest is account traffic for the account side
-//! (gate G18; `s2s-account-traffic-2047.md`).
+//! decided here: the profile reads of [`ProfileRequest`] to the bare JID
+//! are answered on the account's behalf by the account side (RFC 6121
+//! §8.5.2.1.3), every other IQ request to the bare JID is refused with
+//! `service-unavailable`, a response to a full JID completes that
+//! resource's own request, and the rest is account traffic for the account
+//! side (gate G18; `s2s-account-traffic-2047.md`).
 //!
 //! The inventory with each entry's status is recorded in
 //! `server/docs/planning/s2s-routing-2047.md`; enabling a further service
@@ -43,10 +45,13 @@
 
 use waddle_xmpp::disco::{DISCO_INFO_NS, DISCO_ITEMS_NS};
 use waddle_xmpp::muc::{NS_MUC_ADMIN, NS_MUC_OWNER};
-use waddle_xmpp::pubsub::{NS_PUBSUB, NS_PUBSUB_OWNER};
+use waddle_xmpp::pubsub::{parse_pubsub_iq, PubSubRequest, NS_PUBSUB, NS_PUBSUB_OWNER};
+use waddle_xmpp::xep::xep0054::is_vcard_get;
 use waddle_xmpp::xep::xep0199::NS_PING;
+use waddle_xmpp::xep::xep0292::PEP_NODE_VCARD4;
 use waddle_xmpp::xep::xep0425::NS_MESSAGE_MODERATE;
 use waddle_xmpp::xep::xep0430::NS_MAM;
+use waddle_xmpp::xep::NS_NICK;
 use waddle_xmpp::Stanza;
 use xmpp_parsers::iq::Iq;
 
@@ -92,6 +97,25 @@ pub struct Reachable {
     /// The Spaces host: remote principals discovering, reading and
     /// subscribing to local Spaces.
     pub spaces: bool,
+}
+
+/// A read of a local account's profile that the server answers on the
+/// account's behalf (RFC 6121 §8.5.2.1.3), from an IQ `get` to the account's
+/// bare JID. These are the only IQ requests to a bare JID that reach the
+/// account side; each answer follows the specification of its protocol and
+/// the stores a local user's own reads come from, and reaching the account
+/// side admits nothing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum ProfileRequest {
+    /// XEP-0054 `<vCard xmlns='vcard-temp'/>` (§3.3, viewing another
+    /// user's vCard).
+    VCardTemp,
+    /// XEP-0060 §6.5 item retrieval from the account's XEP-0292
+    /// `urn:xmpp:vcard4` PEP node (XEP-0163).
+    VCard4Items,
+    /// XEP-0060 §6.5 item retrieval from the account's XEP-0172
+    /// `http://jabber.org/protocol/nick` PEP node (XEP-0163).
+    NickItems,
 }
 
 /// An operation of the Spaces PubSub service a remote principal reaches
@@ -170,6 +194,10 @@ pub enum InboundReach {
     /// An IQ result or error for a local resource, delivered only when it
     /// completes a request that resource sent (D7's first exception).
     CorrelatedResponse,
+    /// A profile read the server answers on a local account's behalf, when
+    /// an account side is attached and refused as
+    /// [`Refusal::AccountTraffic`] otherwise.
+    AccountRequest(ProfileRequest),
     /// A message or presence for a local account, or an IQ request for one
     /// of its resources: account traffic, decided by the account side when
     /// one is attached and refused as [`Refusal::AccountTraffic`]
@@ -184,11 +212,12 @@ pub enum InboundReach {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Refusal {
     /// Traffic to a local account refused as if the account did not exist
-    /// (RFC 6121 §8.5.1): an IQ request to the bare JID, which the server
-    /// answers on the account's behalf for no namespace (gate G18), a
-    /// response to the bare JID, and, while no account side is attached,
-    /// all account traffic (D7). Traffic from a remote room the account's
-    /// resource occupies never reaches this decision.
+    /// (RFC 6121 §8.5.1): an IQ request to the bare JID other than a
+    /// [`ProfileRequest`], for which the server has no reply to give on the
+    /// account's behalf (RFC 6121 §8.5.2.1.3; gate G18), a response to the
+    /// bare JID, and, while no account side is attached, all account
+    /// traffic (D7). Traffic from a remote room the account's resource
+    /// occupies never reaches this decision.
     AccountTraffic,
     /// A request, message or presence for the server domain other than
     /// service discovery and ping (D10).
@@ -228,12 +257,39 @@ pub fn reach(target: LocalTarget, stanza: &Stanza, reachable: Reachable) -> Inbo
         {
             InboundReach::CorrelatedResponse
         }
-        (LocalTarget::AccountBare, Stanza::Iq(_)) => InboundReach::Refused(Refusal::AccountTraffic),
+        (LocalTarget::AccountBare, Stanza::Iq(iq)) => profile_request(iq).map_or(
+            InboundReach::Refused(Refusal::AccountTraffic),
+            InboundReach::AccountRequest,
+        ),
         (LocalTarget::AccountBare | LocalTarget::AccountResource, _) => InboundReach::Account,
         (LocalTarget::Service(service @ (ServedService::Muc | ServedService::Spaces)), _) => {
             InboundReach::Refused(Refusal::AwaitingReview(service))
         }
         (LocalTarget::Service(service), _) => InboundReach::Refused(Refusal::NotEnabled(service)),
+    }
+}
+
+/// The profile read an IQ to a local account's bare JID asks, if it is
+/// exactly one of the reviewed shapes: an IQ `get` whose only payload is a
+/// XEP-0054 `<vCard/>`, or whose only payload is a XEP-0060 `<pubsub/>`
+/// with a single `<items/>` child naming the account's vCard4 or nickname
+/// node. A `set`, a result or error, and any other shape is `None`.
+fn profile_request(iq: &Iq) -> Option<ProfileRequest> {
+    let Iq::Get { payload, .. } = iq else {
+        return None;
+    };
+    if is_vcard_get(iq) {
+        return Some(ProfileRequest::VCardTemp);
+    }
+    if !payload.is("pubsub", NS_PUBSUB) || payload.children().count() != 1 {
+        return None;
+    }
+    match parse_pubsub_iq(iq) {
+        Ok(PubSubRequest::Items { node, .. }) if node == PEP_NODE_VCARD4 => {
+            Some(ProfileRequest::VCard4Items)
+        }
+        Ok(PubSubRequest::Items { node, .. }) if node == NS_NICK => Some(ProfileRequest::NickItems),
+        _ => None,
     }
 }
 
