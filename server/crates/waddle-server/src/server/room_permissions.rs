@@ -1,4 +1,5 @@
-//! The authorization store a managed room's channel relations live in.
+//! The authorization store a managed room's channel relations, or a Space's
+//! relations, live in.
 //!
 //! A relation about a channel names no tenant of its own, and the account it
 //! is about may belong to another tenant or to another server, so routing it
@@ -72,6 +73,25 @@ macro_rules! scoped_ask {
     };
 }
 
+impl TenantHostResolver {
+    /// The store the relations of the Space at the Spaces service
+    /// `spaces_jid` live in: the tenant running the service on a multi-tenant
+    /// deployment, the single default store on a single-tenant one, and an
+    /// error when a multi-tenant deployment has no active tenant running it.
+    pub(crate) fn permission_store_for_spaces_service(
+        &self,
+        spaces_jid: &BareJid,
+    ) -> Result<Option<TenantId>, PermissionError> {
+        match self.tenant_key_for_spaces_service(spaces_jid) {
+            Some(tenant) if self.is_multi_tenant() => Ok(Some(tenant.tenant_id().clone())),
+            _ if self.is_multi_tenant() => Err(PermissionError::Denied(format!(
+                "no active tenant runs the Spaces service {spaces_jid}"
+            ))),
+            _ => Ok(None),
+        }
+    }
+}
+
 impl RoomPermissions {
     pub(crate) fn new(
         actor: &ActorRef<PermissionActor>,
@@ -135,6 +155,23 @@ impl RoomPermissions {
 }
 
 impl AppState {
+    /// The permission actor scoped to the store of the relations of the
+    /// Spaces at `spaces_jid`, failing closed when a multi-tenant deployment
+    /// has no tenant running the service.
+    pub(crate) fn space_permissions(
+        &self,
+        spaces_jid: &BareJid,
+    ) -> Result<RoomPermissions, RoomPermissionError> {
+        let tenant = self
+            .tenant_resolver
+            .permission_store_for_spaces_service(spaces_jid)
+            .map_err(SendError::HandlerError)?;
+        Ok(RoomPermissions {
+            actor: self.permission_actor.clone(),
+            tenant,
+        })
+    }
+
     /// The permission actor scoped to the store of `room_jid`'s channel
     /// relations, failing closed when a multi-tenant deployment has no tenant
     /// running the room's MUC service.

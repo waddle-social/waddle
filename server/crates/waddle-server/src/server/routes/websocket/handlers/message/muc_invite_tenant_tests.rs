@@ -475,3 +475,192 @@ async fn a_room_no_tenant_runs_has_no_store_to_read() {
         .is_err()
     );
 }
+
+/// What a tenant's store holds about the channel `chan` and the Space `eng`:
+/// whether the channel names the Space as its parent, and the Space's owners.
+async fn space_state(state: &WebSocketState, tenant: &str) -> (bool, Vec<String>) {
+    use crate::permissions::{ListRelations, SubjectType};
+    let actor = &state.deps.app_state.permission_actor;
+    let parent = actor
+        .ask(ForTenant::new(
+            tenant_id(tenant),
+            ListRelations {
+                subject: AuthzSubject::userset(SubjectType::Space, "eng", ""),
+                object: AuthzObject::new(AuthzObjectType::Channel, "chan"),
+            },
+        ))
+        .await
+        .expect("list relations")
+        .iter()
+        .any(|relation| relation.name == "parent");
+    let owners = actor
+        .ask(ForTenant::new(
+            tenant_id(tenant),
+            ListSubjects {
+                object: AuthzObject::new(AuthzObjectType::Space, "eng"),
+                relation: AuthzRelation::new("owner"),
+            },
+        ))
+        .await
+        .expect("list subjects")
+        .into_iter()
+        .map(|subject: AuthzSubject| subject.id)
+        .collect();
+    (parent, owners)
+}
+
+/// Both tenants hold a channel `chan` and a Space `eng`, with the channel's
+/// parent tuple and the Space's owner in each tenant's own store.
+async fn seed_same_named_spaces(state: &WebSocketState) {
+    use crate::channel_space_links::ChannelSpaceLink;
+    use crate::permissions::{SubjectType, Tuple, WriteTuple};
+    use crate::space_identity::{space_jid_for_node, SpaceNode};
+
+    let app = &state.deps.app_state;
+    crate::db::MigrationRunner::global()
+        .run(app.db_pool.global())
+        .await
+        .expect("migrations");
+    let node = SpaceNode::from("eng");
+    for tenant in ["rawkode.chat", "example.com"] {
+        let spaces_jid: jid::BareJid = format!("spaces.{tenant}").parse().expect("spaces jid");
+        let room: jid::BareJid = format!("chan@muc.{tenant}").parse().expect("room");
+        app.pubsub_storage
+            .get_or_create_node(&spaces_jid, "eng")
+            .await
+            .expect("space node");
+        let bookmark = waddle_xmpp::xep::build_channel_item(
+            &waddle_xmpp::ChannelInfo {
+                id: "chan".to_owned(),
+                name: "Chan".to_owned(),
+                channel_type: "forum".to_owned(),
+            },
+            &format!("muc.{tenant}"),
+        )
+        .expect("bookmark");
+        app.pubsub_storage
+            .publish_item(&spaces_jid, "eng", &bookmark, None, false)
+            .await
+            .expect("bookmark item");
+        app.channel_space_link_store
+            .set(&ChannelSpaceLink {
+                channel_jid: room,
+                space_jid: space_jid_for_node(&spaces_jid, &node).expect("space jid"),
+                space_node: node.clone(),
+                created_at: 0,
+            })
+            .await
+            .expect("link");
+        for tuple in [
+            Tuple::new(
+                AuthzObject::new(AuthzObjectType::Channel, "chan"),
+                AuthzRelation::new("parent"),
+                AuthzSubject::userset(SubjectType::Space, "eng", ""),
+            ),
+            Tuple::new(
+                AuthzObject::new(AuthzObjectType::Space, "eng"),
+                AuthzRelation::new("owner"),
+                AuthzSubject::user(format!("alice@{tenant}")),
+            ),
+        ] {
+            app.permission_actor
+                .ask(ForTenant::new(tenant_id(tenant), WriteTuple { tuple }))
+                .await
+                .expect("tuple");
+        }
+    }
+    for tenant in ["rawkode.chat", "example.com"] {
+        assert_eq!(
+            space_state(state, tenant).await,
+            (true, vec![format!("alice@{tenant}")])
+        );
+    }
+}
+
+/// Delete the Space `eng` of `tenant` as a PubSub deletion does.
+async fn delete_tenant_space(state: &WebSocketState, tenant: &str) {
+    use crate::admin::spaces::{delete_space, SpaceDeletion, SpaceService};
+    let app = &state.deps.app_state;
+    let spaces_jid: jid::BareJid = format!("spaces.{tenant}").parse().expect("spaces jid");
+    let muc_domain = format!("muc.{tenant}");
+    let outcome = delete_space(
+        app,
+        SpaceService {
+            storage: &app.pubsub_storage,
+            spaces_jid: &spaces_jid,
+            muc_domain: &muc_domain,
+            account_domain: tenant,
+        },
+        "eng",
+    )
+    .await;
+    assert!(
+        matches!(outcome, SpaceDeletion::Deleted),
+        "deleting the Space of {tenant}: {outcome:?}"
+    );
+}
+
+/// Deleting the Space of a non-default tenant cleans that tenant's store, and
+/// neither deletes the default tenant's tuples for the same-named channel and
+/// Space nor leaves its own for a Space created again to inherit.
+#[tokio::test]
+async fn deleting_a_non_default_tenant_space_cleans_its_own_store_only() {
+    let state = tenant_stores_state().await;
+    seed_same_named_spaces(&state).await;
+    delete_tenant_space(&state, "rawkode.chat").await;
+    assert_eq!(
+        space_state(&state, "rawkode.chat").await,
+        (false, Vec::new())
+    );
+    assert_eq!(
+        space_state(&state, "example.com").await,
+        (true, vec!["alice@example.com".to_owned()])
+    );
+}
+
+/// The same holds the other way round: the default tenant's deletion leaves
+/// the other tenant's tuples alone.
+#[tokio::test]
+async fn deleting_the_default_tenant_space_leaves_other_tenant_stores_alone() {
+    let state = tenant_stores_state().await;
+    seed_same_named_spaces(&state).await;
+    delete_tenant_space(&state, "example.com").await;
+    assert_eq!(
+        space_state(&state, "example.com").await,
+        (false, Vec::new())
+    );
+    assert_eq!(
+        space_state(&state, "rawkode.chat").await,
+        (true, vec!["alice@rawkode.chat".to_owned()])
+    );
+}
+
+/// A Space at a Spaces service no tenant runs has no store to clean, and its
+/// deletion fails closed instead of cleaning the default tenant's.
+#[tokio::test]
+async fn deleting_a_space_no_tenant_runs_touches_no_store() {
+    use crate::admin::spaces::{delete_space, SpaceDeletion, SpaceService};
+    let state = tenant_stores_state().await;
+    let app = &state.deps.app_state;
+    crate::db::MigrationRunner::global()
+        .run(app.db_pool.global())
+        .await
+        .expect("migrations");
+    let spaces_jid: jid::BareJid = "spaces.nowhere.test".parse().expect("spaces jid");
+    app.pubsub_storage
+        .get_or_create_node(&spaces_jid, "eng")
+        .await
+        .expect("space node");
+    let outcome = delete_space(
+        app,
+        SpaceService {
+            storage: &app.pubsub_storage,
+            spaces_jid: &spaces_jid,
+            muc_domain: "muc.nowhere.test",
+            account_domain: "nowhere.test",
+        },
+        "eng",
+    )
+    .await;
+    assert!(!matches!(outcome, SpaceDeletion::Deleted));
+}

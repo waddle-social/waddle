@@ -65,7 +65,7 @@ async fn link(state: &AppState, channel_jid: &BareJid, space: &SpaceRef) {
         })
         .await
         .expect("link");
-    write_channel_parent_tuple(state, "dormant", &space.space_node)
+    write_channel_parent_tuple(state, channel_jid, "dormant", &space.space_node)
         .await
         .unwrap_or_else(|_| panic!("parent tuple"));
 }
@@ -240,7 +240,7 @@ async fn a_space_holding_a_declared_room_is_not_deleted() {
         })
         .await
         .expect("link");
-    super::write_channel_parent_tuple(&state, "chat", &space.space_node)
+    super::write_channel_parent_tuple(&state, &chat, "chat", &space.space_node)
         .await
         .unwrap_or_else(|_| panic!("the Space is chat's parent"));
     match run_delete(&state, &delete_args(&space), "localhost").await {

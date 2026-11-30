@@ -73,8 +73,13 @@ pub(super) async fn handle_pubsub_admin_request(
                                 warn!(node = %node, error = %error, "Failed to configure Spaces node");
                                 return vec![build_pubsub_error(iq, PubSubError::Forbidden)];
                             }
-                            if let Err(error) =
-                                write_space_owner_tuple(state, &node, authenticated_session).await
+                            if let Err(error) = write_space_owner_tuple(
+                                state,
+                                &spaces_jid,
+                                &node,
+                                authenticated_session,
+                            )
+                            .await
                             {
                                 warn!(node = %node, error = %error, "Failed to persist Space owner tuple");
                                 return vec![build_pubsub_error(iq, PubSubError::Forbidden)];
