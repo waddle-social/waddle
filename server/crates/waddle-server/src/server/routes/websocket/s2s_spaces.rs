@@ -902,7 +902,7 @@ impl Asked<'_> {
             .deps
             .app_state
             .spaces_metadata_store
-            .get_by_node(&SpaceNode::from(node))
+            .get_by_node(&self.service, &SpaceNode::from(node))
             .await
         {
             Ok(Some(metadata)) => metadata.name,

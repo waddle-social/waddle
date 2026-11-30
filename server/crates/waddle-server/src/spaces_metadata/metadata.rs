@@ -25,6 +25,21 @@ pub struct SpaceMetadata {
     pub updated_at: i64,
 }
 
+impl SpaceMetadata {
+    /// The Spaces service this Space belongs to: the bare JID of the service
+    /// domain `space_jid` is at. A Space is identified by its service and its
+    /// node together; two Spaces services (one per tenant) can each hold a
+    /// node of the same name.
+    pub fn service_jid(&self) -> BareJid {
+        space_service_jid(&self.space_jid)
+    }
+}
+
+/// The Spaces service (`spaces.<domain>`) the Space at `space_jid` belongs to.
+pub fn space_service_jid(space_jid: &BareJid) -> BareJid {
+    BareJid::from_parts(None, space_jid.domain())
+}
+
 /// Errors returned by [`SpacesMetadataStore`] implementations.
 #[derive(Debug, Error)]
 pub enum SpacesMetadataError {
@@ -47,13 +62,16 @@ pub trait SpacesMetadataStore: Send + Sync {
     /// Fetch the metadata row for `space_jid` (`Ok(None)` when absent).
     async fn get(&self, space_jid: &BareJid) -> Result<Option<SpaceMetadata>, SpacesMetadataError>;
 
-    /// Fetch the metadata row for the exact XEP-0060 Spaces node id.
+    /// Fetch the metadata row for the exact XEP-0060 Spaces node id on the
+    /// Spaces service `service_jid`.
     async fn get_by_node(
         &self,
+        service_jid: &BareJid,
         space_node: &SpaceNode,
     ) -> Result<Option<SpaceMetadata>, SpacesMetadataError>;
 
-    /// Insert or replace the metadata row keyed by `metadata.space_jid`.
+    /// Insert or replace the metadata row keyed by the Spaces service and
+    /// node of `metadata` (its `space_jid`'s domain and `space_node`).
     ///
     /// On conflict the row is overwritten; the caller is responsible for
     /// supplying a monotonically-correct `updated_at` (typically
@@ -65,14 +83,19 @@ pub trait SpacesMetadataStore: Send + Sync {
     /// Returns `true` when a row was removed, `false` when no row matched.
     async fn delete(&self, space_jid: &BareJid) -> Result<bool, SpacesMetadataError>;
 
-    /// Delete the metadata row for the exact XEP-0060 Spaces node id.
-    async fn delete_by_node(&self, space_node: &SpaceNode) -> Result<bool, SpacesMetadataError>;
+    /// Delete the metadata row for the exact XEP-0060 Spaces node id on the
+    /// Spaces service `service_jid`.
+    async fn delete_by_node(
+        &self,
+        service_jid: &BareJid,
+        space_node: &SpaceNode,
+    ) -> Result<bool, SpacesMetadataError>;
 
-    /// Return every metadata row, ordered by ascending `created_at` so
-    /// callers see rows in insertion order. Pagination is intentionally
-    /// out of scope here; the wire layer (admin V2 retry) layers cursors
-    /// on top.
-    async fn list_all(&self) -> Result<Vec<SpaceMetadata>, SpacesMetadataError>;
+    /// Return every metadata row of the Spaces service `service_jid`, ordered
+    /// by ascending `created_at` so callers see rows in insertion order.
+    /// Pagination is intentionally out of scope here; the wire layer (admin
+    /// V2 retry) layers cursors on top.
+    async fn list(&self, service_jid: &BareJid) -> Result<Vec<SpaceMetadata>, SpacesMetadataError>;
 }
 
 /// SQLx-backed [`SpacesMetadataStore`].
@@ -82,7 +105,8 @@ pub struct DatabaseSpacesMetadataStore {
 }
 
 const SPACES_METADATA_COLUMNS: &[ColumnContract] = &[
-    ColumnContract::optional_empty_text_default("space_node", ColumnKind::Text, true),
+    ColumnContract::plain("service_jid", ColumnKind::Text, true),
+    ColumnContract::plain("space_node", ColumnKind::Text, true),
     ColumnContract::plain("space_jid", ColumnKind::Text, true),
     ColumnContract::plain("name", ColumnKind::Text, true),
     ColumnContract::plain("description", ColumnKind::Text, false),
@@ -93,14 +117,9 @@ const SPACES_METADATA_COLUMNS: &[ColumnContract] = &[
 
 const SPACES_METADATA_INDEXES: &[IndexContract] = &[
     IndexContract {
-        name: "idx_spaces_metadata_space_node",
-        unique: true,
-        columns: &["space_node"],
-    },
-    IndexContract {
         name: "idx_spaces_metadata_created_at",
         unique: false,
-        columns: &["created_at", "space_node"],
+        columns: &["service_jid", "created_at", "space_node"],
     },
     IndexContract {
         name: "idx_spaces_metadata_space_jid",
@@ -112,7 +131,7 @@ const SPACES_METADATA_INDEXES: &[IndexContract] = &[
 pub(crate) const SPACES_METADATA_CONTRACT: TableContract = TableContract {
     name: "spaces_metadata",
     columns: SPACES_METADATA_COLUMNS,
-    primary_key: &["space_node"],
+    primary_key: &["service_jid", "space_node"],
     indexes: SPACES_METADATA_INDEXES,
 };
 
@@ -316,14 +335,20 @@ impl SpacesMetadataStore for DatabaseSpacesMetadataStore {
         Ok(Some(super::decode_row(&row)?))
     }
 
-    #[instrument(skip(self), fields(space_node = %space_node))]
+    #[instrument(skip(self), fields(service = %service_jid, space_node = %space_node))]
     async fn get_by_node(
         &self,
+        service_jid: &BareJid,
         space_node: &SpaceNode,
     ) -> Result<Option<SpaceMetadata>, SpacesMetadataError> {
-        let sql = format!("SELECT {SELECT_COLS} FROM spaces_metadata WHERE space_node = ?");
+        let sql = format!(
+            "SELECT {SELECT_COLS} FROM spaces_metadata WHERE service_jid = ? AND space_node = ?"
+        );
         let mut rows = self
-            .query(&sql, crate::db_params![space_node.as_str()])
+            .query(
+                &sql,
+                crate::db_params![service_jid.to_string(), space_node.as_str()],
+            )
             .await?;
         let Some(row) = rows
             .next()
@@ -339,9 +364,10 @@ impl SpacesMetadataStore for DatabaseSpacesMetadataStore {
     async fn upsert(&self, metadata: &SpaceMetadata) -> Result<(), SpacesMetadataError> {
         let sql = r#"
             INSERT INTO spaces_metadata (
-                space_jid, space_node, name, description, icon_url, created_at, updated_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?)
-            ON CONFLICT(space_node) DO UPDATE SET
+                service_jid, space_jid, space_node, name, description, icon_url,
+                created_at, updated_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(service_jid, space_node) DO UPDATE SET
                 space_jid = excluded.space_jid,
                 name = excluded.name,
                 description = excluded.description,
@@ -351,6 +377,7 @@ impl SpacesMetadataStore for DatabaseSpacesMetadataStore {
         self.execute(
             sql,
             crate::db_params![
+                metadata.service_jid().to_string(),
                 metadata.space_jid.to_string(),
                 metadata.space_node.as_str(),
                 metadata.name.clone(),
@@ -375,23 +402,30 @@ impl SpacesMetadataStore for DatabaseSpacesMetadataStore {
         Ok(affected > 0)
     }
 
-    #[instrument(skip(self), fields(space_node = %space_node))]
-    async fn delete_by_node(&self, space_node: &SpaceNode) -> Result<bool, SpacesMetadataError> {
+    #[instrument(skip(self), fields(service = %service_jid, space_node = %space_node))]
+    async fn delete_by_node(
+        &self,
+        service_jid: &BareJid,
+        space_node: &SpaceNode,
+    ) -> Result<bool, SpacesMetadataError> {
         let affected = self
             .execute(
-                "DELETE FROM spaces_metadata WHERE space_node = ?",
-                crate::db_params![space_node.as_str()],
+                "DELETE FROM spaces_metadata WHERE service_jid = ? AND space_node = ?",
+                crate::db_params![service_jid.to_string(), space_node.as_str()],
             )
             .await?;
         Ok(affected > 0)
     }
 
-    #[instrument(skip(self))]
-    async fn list_all(&self) -> Result<Vec<SpaceMetadata>, SpacesMetadataError> {
+    #[instrument(skip(self), fields(service = %service_jid))]
+    async fn list(&self, service_jid: &BareJid) -> Result<Vec<SpaceMetadata>, SpacesMetadataError> {
         let sql = format!(
-            "SELECT {SELECT_COLS} FROM spaces_metadata ORDER BY created_at ASC, space_node ASC"
+            "SELECT {SELECT_COLS} FROM spaces_metadata WHERE service_jid = ? \
+             ORDER BY created_at ASC, space_node ASC"
         );
-        let mut rows = self.query(&sql, ()).await?;
+        let mut rows = self
+            .query(&sql, crate::db_params![service_jid.to_string()])
+            .await?;
         let mut out = Vec::new();
         while let Some(row) = rows
             .next()
