@@ -1,0 +1,133 @@
+# ADR-0022: All storage is per-tenant Turso; no global store
+
+Status: proposed
+
+## Decision
+
+Every durable table lives in the owning tenant's Turso database
+(`<data_dir>/<tenant>.db`, `turso` crate). There is no global `control.db`, no
+sqlx, no Postgres backend and no clustering layer. The only state outside a
+tenant database is what exists before a tenant can be resolved, and that is
+the tenant manifests themselves (files in `WADDLE_TENANTS_DIR`) plus, if and
+only if tenants are ever placed on more than one process, a small placement
+lease store that already exists (`waddle-tenancy/src/placement_turso.rs`).
+
+## Why
+
+Today `WADDLE_DB_DRIVER=turso` selects sqlx SQLite on one `control.db`. All
+XMPP traffic (MAM, inbox, ingress, SM, roster, pubsub, push, ...) serialises on
+one writer lock, while only users/identities/spaces/jobs are per-tenant.
+Per-tenant files give one writer per tenant, real isolation (deleting or
+exporting a tenant is a file), and a shard unit for later placement.
+
+## Inventory
+
+All ~130 tables in `sql/v1..v3` and the runtime-created tables are keyed by a
+user JID, room JID or tenant id, so each is tenant-local. Tenant is resolved
+from the JID domain (`TenantResolver::tenant_for_jid`) or from authenticated
+session context, never from request data.
+
+| Group | Tables | Destination |
+|---|---|---|
+| Accounts | users, native_users, auth_identities, pending_auth, device_auth, xmpp_auth_codes, xmpp_oauth_grants, retired_account_jids, account_* (resource bindings/operations, session-ending), account_last_activity, user_avatar_*, vcard_storage, private_xml_storage, push_* (devices, nodes, registrations, locks, jobs, vapid keys) | tenant DB |
+| Messaging hot path | mam_messages, mam_archive_sequences, inbox_entries, ingress_* (all), sm_* (sessions, unacked, windows, durable ops, ingress appends), pending_delivery*, group_dm_archive_boundaries, dnd_projection*, notification_*, groupchat_notification_recovery, p21_receipt_operation_results | tenant DB, one file, so the ingress unit of work stays a single atomic transaction |
+| Social graph | roster_items, roster_versions, blocking_list, entity_caps (content-addressed cache, duplicated per tenant) | tenant DB |
+| Rooms and spaces | channels, channel_space_links, messages, reactions, attachments, link_preview_media_refs, upload_slots, spaces_metadata, permission_tuples (already carries tenant_id; column dropped), muc_*, clustering_muc_* (renamed muc_*), call_teardown_outbox, xmpp_occupancy_authority | tenant DB |
+| PubSub/PEP | pubsub_* | tenant DB |
+| Extensions | extension_*, provider_webhook_deliveries, tenant_jobs, remote_participants | tenant DB (already partly there) |
+| S2S | s2s_* (federated spaces, correlations, remote room state, subscriptions) | tenant DB: a peer relationship is always with one local tenant's domain |
+| Placement | tenant_placement_leases, tenant_placement_fence(s) | existing placement_turso store; unused with one replica, kept as is |
+| Deleted | clustering_claims/nodes/keypair_slots/peer_allowlist/steal_intents/orphan_reaper_cursors, tenant_registry_tenants, `_migrations`, test tables (admission_* is kept, see corrections) | removed with Postgres and clustering |
+
+Cross-tenant state that is genuinely global: none. Anything that today scans
+all rows (reapers, janitors, admin listings, recovery sweeps) becomes "for each
+loaded tenant", driven by the manifest list.
+
+## Corrections from architecture review
+
+- One ingress transaction touches MAM, inbox, SM, pending delivery, users,
+  uploads, push locks, MUC and extension tables (`ingress_uow/remote_recipients.rs`,
+  `extension_grants.rs`); account retirement spans users, S2S and pending
+  delivery (`auth/retirement.rs`). Tables cannot move subsystem by subsystem.
+  All tables of a tenant switch together behind one switch, after tenant
+  plumbing lands on its own.
+- Not everything is tenant-local: the broker admission and credential ledgers
+  are process-wide Turso files (`extension_inference_host.rs`); `admission_*`
+  is NOT deleted and its sqlx fallback moves to turso first. VAPID keys are
+  server-wide (copy per tenant). Provider webhooks resolve no tenant (tenant
+  goes in the URL path). Singleton rows are seeded per tenant.
+- Missing from the inventory: `sessions`, `notification_outbox`,
+  `notification_candidates`, `webhook_deliveries`, `clustering_muc_admin_receipts`,
+  `clustering_muc_room_lifecycles`, `clustering_muc_room_affiliations`,
+  `notification_outbox_owner_state`, `sm_revision_*`, `ingress_mailbox_entries`,
+  `ingress_direct_requests`, and `sql/migrations/2026-2029`. The tenant file's
+  existing narrow `users`/`auth_identities`/`spaces_metadata` are unused and are
+  replaced by one consolidated tenant baseline schema.
+- `_lineage` backs readiness and `ingress_protocol_epoch.lineage_uuid`; it
+  needs a per-tenant replacement, not deletion.
+- The gitops tree has a live `waddle-server` HelmRelease on Postgres with
+  clustering and 2 replicas. Deleting Postgres comes last, only once that
+  release is decommissioned or exported.
+
+## Design
+
+1. Plumbing first: a domain-to-tenant index (`tenant_for_jid` is a linear
+   scan today) and `Database::for_tenant`; the ~260 `global()`/`global_actor()`
+   call sites and `DbActor` messages carry a `TenantId`. Janitors and global
+   scans (`bootstrap_membership`, `auth/identity`, directory, backfill) become
+   bounded loops over tenants. Still backed by `control.db`.
+2. `TenantDb` on `turso` behind the same `Database`/`Transaction` interface:
+   cancellation-safe transactions (rollback on drop, or poison and roll back on
+   next acquire; ingress cancels at 100/250 ms), busy/conflict retry with
+   jitter, a dedicated IO thread if the gate shows blocking IO, a read
+   connection pool per tenant, a re-entrancy audit (one connection per tenant
+   deadlocks code that reads through a second pooled connection today), and
+   `cache_size` tuning. One consolidated baseline schema replaces runtime
+   attach DDL, exact-DDL checks and `__new`/RENAME rebuilds.
+3. WAL; MVCC off (see Why). Revisit per tenant after a benchmark.
+4. Pool: `ensure_tenant` goes through the pool and fd accounting; startup
+   migrations are version-checked so startup does not scale with tenants;
+   eviction checkpoints do not run inline on a hot caller.
+5. Data migration: offline `waddle-server migrate-control-db`, row counts
+   verified. Tenant derives from JID domain, never from `tenant_id` columns;
+   rows without a JID (`call_teardown_outbox delete_room`,
+   `clustering_muc_destroy_outbox` payload, `ingress_*`, `sm_*`) are joined
+   through their owners. Transient auth tables are dropped. Needs volume
+   headroom for a full copy. Once a tenant file takes writes, `control.db` is
+   stale (no rollback). Never open a live tenant file with `sqlite3`.
+
+## PR sequence
+
+0. Gate (turso 0.8.4): `RAISE(ABORT)` triggers, 21 partial indexes, FKs with
+   cascade, `SAVEPOINT`, `AUTOINCREMENT`, `main.`-qualified names,
+   `wal_checkpoint` modes, cancellation safety, blocking IO on a 1-CPU pod,
+   memory with N open tenants, startup with N tenants, write benchmark.
+1. Tenant plumbing, no storage change (mergeable alone).
+2. `TenantDb` + consolidated baseline schema + CI matrix running the suite on both backends.
+3. Per-tenant lineage/readiness/protocol epoch; broker ledger fallback on turso.
+4. `migrate-control-db`.
+5. One switch (`WADDLE_STORAGE=tenant-turso`, default off) moving all tables of
+   a tenant at once; prod cutover. Room/extension tables rebase on #3051.
+6. Delete the sqlx SQLite path, global `DbActor`, control.db, colocation checks.
+7. Separately, last: delete Postgres and clustering (operator CRD rules and
+   conversion, FSM, resources, charts, 232 cfg files) after the Postgres
+   release is decommissioned. CNPG stays for SpiceDB.
+
+## Risks
+
+- **Turso engine maturity/compat**: triggers, FTS, `PRAGMA`s, ALTER. Mitigated by gate PR 0.
+- **fd limits**: 3 fds per open tenant DB; capacity `(nofile-reserved)/3`.
+  Hot-path stores must pin only for the duration of a transaction; eviction
+  while a tenant has live sessions causes reopen churn. Set RLIMIT_NOFILE
+  explicitly and size `reservedFds`.
+- **One connection per tenant behind a mutex** serialises that tenant's reads
+  too. Needs a small read-connection pool per tenant (WAL allows concurrent readers).
+- **Retries**: transaction bodies must be idempotent; ingress already is.
+- **Per-tenant all-rows sweeps** multiply with tenant count; use the manifest
+  list and a cap on concurrent sweeps.
+- **Cutover**: Recreate deploy, one RWO volume. Migration runs once offline
+  before first boot of the new image; control.db is retained until verified.
+- **Loss of clustering/Postgres**: multi-replica is gone until tenant
+  placement (leases) is wired. That is the intended scaling path.
+- **Coordination**: #3051 (per-tenant extensions) touches tenant storage; PR 5
+  waits for it and the "restricted Postgres role" parts of it become moot.
