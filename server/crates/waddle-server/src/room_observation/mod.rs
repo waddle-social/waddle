@@ -66,6 +66,41 @@ impl RoomExtensionSubscriber for SubscriptionMailbox {
     }
 }
 
+/// Whether `room` is hosted by the tenant that owns the observers of this
+/// process's extension manager.
+///
+/// An observer receives message bodies, so it only ever sees rooms of its own
+/// tenant, whatever its configured scope names. This fails closed: a manager
+/// bound to no tenant, or a room whose MUC service no active tenant runs,
+/// belongs to nobody. Every path that hands room content to an observer
+/// (dispatch, wake-ups, recovery, invocation) decides through this.
+pub(crate) fn observer_tenant_owns_room(state: &WebSocketState, room: &BareJid) -> bool {
+    let Some(owner) = state.deps.protocol.extension_manager.tenant_id() else {
+        return false;
+    };
+    state
+        .deps
+        .app_state
+        .tenant_key_for_room(room)
+        .is_some_and(|tenant| tenant.tenant_id() == owner)
+}
+
+/// The observers that may see `room`: those selecting it by scope, provided
+/// the room belongs to the tenant that owns the observers.
+pub(crate) fn room_observation_subscriptions(
+    state: &WebSocketState,
+    room: &BareJid,
+) -> Vec<RoomObservationSubscription> {
+    if !observer_tenant_owns_room(state, room) {
+        return Vec::new();
+    }
+    state
+        .deps
+        .protocol
+        .extension_manager
+        .room_observation_subscriptions(room)
+}
+
 impl RoomObservationActors {
     /// `designated_migrator` is the operator-supplied login that prepared the
     /// schema. Only the restricted runtime role consumes it.
@@ -136,7 +171,7 @@ impl RoomObservationActors {
         let Some((observer, sender)) = self.mailboxes.get(plugin) else {
             return;
         };
-        if !observer.scope.includes(room) {
+        if !observer.scope.includes(room) || !observer_tenant_owns_room(state, room) {
             return;
         }
         let subscription = subscription(observer, room.clone());

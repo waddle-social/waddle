@@ -966,11 +966,8 @@ pub(super) async fn dispatch_to_room(
         }
     }
 
-    let observer_subscriptions = state
-        .deps
-        .protocol
-        .extension_manager
-        .room_observation_subscriptions(&room_jid);
+    let observer_subscriptions =
+        crate::room_observation::room_observation_subscriptions(state, &room_jid);
     if deps.effects.is_planning() && !observer_subscriptions.is_empty() {
         // Observer work is captured by the archive transaction. An accepted
         // chat state, marker, or no-store message has no such source and must
