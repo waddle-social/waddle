@@ -382,6 +382,9 @@ async fn accept_provider_webhook(
     })
 }
 
+/// The ledger error of a delivery its runtime was retired before applying.
+const RETIRED_RUNTIME: &str = "extension runtime retired";
+
 async fn dispatch_provider_delivery(
     websocket_state: Arc<WebSocketState>,
     runtime: Arc<TenantExtensionRuntime>,
@@ -390,10 +393,38 @@ async fn dispatch_provider_delivery(
     delivery_id: ProviderDeliveryId,
     event: ProviderWebhook,
 ) {
-    let effects = runtime
-        .manager()
-        .invoke_provider_webhook(plugin.as_str(), event)
-        .await;
+    let effects = if runtime.live().is_cancelled() {
+        None
+    } else {
+        Some(
+            runtime
+                .manager()
+                .invoke_provider_webhook(plugin.as_str(), event)
+                .await,
+        )
+    };
+    // A runtime retired while the delivery waited or ran (its tenant
+    // removed, or its policy rebuilt) applies nothing.
+    let Some(effects) = effects.filter(|_| !runtime.live().is_cancelled()) else {
+        if let Err(error) = mark_provider_delivery(
+            &websocket_state,
+            runtime.account_domain(),
+            provider.as_str(),
+            delivery_id.as_str(),
+            "failed",
+            Some(RETIRED_RUNTIME),
+        )
+        .await
+        {
+            error!(
+                provider = %provider,
+                delivery_id = %delivery_id,
+                error = %error,
+                "failed to update provider webhook delivery ledger"
+            );
+        }
+        return;
+    };
     let mut error_text = if webhook_effects_failed(&effects) {
         Some("extension provider webhook returned a host warning".to_string())
     } else {
@@ -961,6 +992,75 @@ mod tests {
             provider_id: "acme".to_owned(),
             plugin_id: crate::server::routes::websocket::tests::FIXTURE_BOT_PLUGIN.to_owned(),
         }
+    }
+
+    /// A delivery accepted by a runtime that is retired before it runs (its
+    /// tenant removed, or its policy rebuilt) applies no effect: it is
+    /// recorded as failed rather than run in a runtime no longer serving.
+    #[tokio::test]
+    async fn a_retired_runtime_applies_no_provider_delivery() {
+        let secret = "acme-provider-secret";
+        let mut state =
+            crate::server::routes::websocket::test_state::create_test_websocket_state_with_extension_manager(
+                Arc::new(
+                    crate::server::routes::websocket::tests::fixture_bot_extension_manager().await,
+                ),
+                Default::default(),
+            )
+            .await;
+        Arc::get_mut(&mut state)
+            .expect("unique state")
+            .deps
+            .provider_ingress = Arc::new(
+            ProviderIngressRegistry::from_vars([
+                (
+                    "WADDLE_PROVIDER_ACME_WEBHOOK_SECRET".to_owned(),
+                    secret.to_owned(),
+                ),
+                (
+                    "WADDLE_PROVIDER_ACME_WEBHOOK_PLUGIN".to_owned(),
+                    crate::server::routes::websocket::tests::FIXTURE_BOT_PLUGIN.to_owned(),
+                ),
+            ])
+            .expect("provider registry"),
+        );
+        let runtime = state
+            .extension_runtime(&state.default_tenant())
+            .expect("the default tenant's runtime");
+        let (headers, body) = signed_delivery(secret, "delivery-retired");
+        let accepted =
+            accept_provider_webhook(Arc::clone(&state), None, acme_path(), &headers, body)
+                .await
+                .expect("accepted before retirement");
+        runtime.live().cancel();
+        state.deps.provider_dispatch_tasks.close();
+        state.deps.provider_dispatch_tasks.wait().await;
+        assert!(accepted.queued);
+        let conn = state
+            .deps
+            .app_state
+            .db_pool
+            .global()
+            .guard()
+            .await
+            .expect("guard");
+        let mut rows = conn
+            .query(
+                "SELECT COUNT(*) FROM provider_webhook_deliveries \
+                 WHERE delivery_id = 'delivery-retired' AND status = 'failed' \
+                 AND last_error = 'extension runtime retired'",
+                (),
+            )
+            .await
+            .expect("ledger query");
+        let retired = rows
+            .next()
+            .await
+            .expect("row")
+            .expect("count row")
+            .get::<i64>(0)
+            .expect("count");
+        assert_eq!(retired, 1, "the delivery ran in a retired runtime");
     }
 
     /// Provider secrets are the deployment's environment, which configures
