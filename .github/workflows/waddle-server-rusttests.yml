@@ -38,6 +38,12 @@ jobs:
           version: v2.0.0
           upstream-cache-filter: "true"
           drain-timeout: "900"
+      - name: Setup Cachix
+        uses: cachix/cachix-action@38b082610b782e7e93e209c35fd730d399dee866
+        with:
+          name: ${{ vars.CACHIX_CACHE_NAME }}
+          authToken: ${{ secrets.CACHIX_AUTH_TOKEN }}
+          skipPush: ${{ github.event_name != 'push' || github.ref != 'refs/heads/main' }}
       - name: Validate CI helper contracts
         shell: bash
         run: bash server/scripts/check-ci-helper-contracts.sh
@@ -79,6 +85,12 @@ jobs:
           version: v2.0.0
           upstream-cache-filter: "true"
           drain-timeout: "900"
+      - name: Setup Cachix
+        uses: cachix/cachix-action@38b082610b782e7e93e209c35fd730d399dee866
+        with:
+          name: ${{ vars.CACHIX_CACHE_NAME }}
+          authToken: ${{ secrets.CACHIX_AUTH_TOKEN }}
+          skipPush: ${{ github.event_name != 'push' || github.ref != 'refs/heads/main' }}
       - name: Run default-feature server XMPP tests with PostgreSQL
         shell: bash
         run: 'nix build --no-link --print-build-logs .#checks.x86_64-linux.waddle-server-xmpp-server-tests'
