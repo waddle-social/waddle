@@ -41,7 +41,8 @@ import "github.com/cuenv/cuenv/schema"
 	}]
 }
 
-// #Cachix reads the `waddle` Cachix cache as a substituter on every run and
+// #Cachix reads the Cachix cache named by the CACHIX_CACHE_NAME organization
+// variable as a substituter on every run and
 // pushes to it only from pushes to main, so pull requests and forks never
 // write to it. The action is pinned to the revision behind v17. Without
 // CACHIX_AUTH_TOKEN (forks, unconfigured repositories) it runs read-only.
@@ -57,7 +58,7 @@ import "github.com/cuenv/cuenv/schema"
 		provider: github: {
 			uses: "cachix/cachix-action@38b082610b782e7e93e209c35fd730d399dee866"
 			with: {
-				name:      "waddle"
+				name:      "${{ vars.CACHIX_CACHE_NAME }}"
 				authToken: "${{ secrets.CACHIX_AUTH_TOKEN }}"
 				skipPush:  "${{ github.event_name != 'push' || github.ref != 'refs/heads/main' }}"
 			}
