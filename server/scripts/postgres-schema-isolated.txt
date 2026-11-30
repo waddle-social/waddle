@@ -30,7 +30,7 @@
 # advisory-lock namespace. Shared by the integration binaries
 # (`mod ingress_support;`) and the library (`include!` in
 # src/ingress/test_support.rs).
-crates/waddle-server/tests/ingress_support.rs::IsolatedPostgresDatabase::create
+crates/waddle-server/tests/it/ingress_support.rs::IsolatedPostgresDatabase::create
 
 # Retirement upgrades create/drop waddle_test_retirement_<uuid> and run all
 # migration DDL and outbox queries with that schema's search_path.
@@ -45,17 +45,17 @@ crates/waddle-server/src/server/routes/websocket/muc_invites/tests.rs  # muc_inv
 crates/waddle-server/src/sm_promotion/tests.rs  # quota_bounce_<uuid>
 
 # Integration binaries.
-crates/waddle-xmpp/tests/account_claim_binding_lab.rs  # synthetic waddle_claim_lab_<uuid> schema
-crates/waddle-server/tests/db_lineage_multiprocess.rs  # SchemaFixture: one UUID schema per test
-crates/waddle-server/tests/xep0313_mam_integration.rs  # waddle_test_xep0313_uow_<uuid>
+crates/waddle-xmpp/tests/it/account_claim_binding_lab.rs  # synthetic waddle_claim_lab_<uuid> schema
+crates/waddle-server/tests/it/db_lineage_multiprocess.rs  # SchemaFixture: one UUID schema per test
+crates/waddle-server/tests/it/xep0313_mam_integration.rs  # waddle_test_xep0313_uow_<uuid>
 crates/waddle-server/src/push_service/runtime_attach_tests.rs  # unique per-test database and UUID roles
-crates/waddle-server/tests/inbox_owner_commit_unknown.rs  # unique per-test database, role, and schema
-crates/waddle-server/tests/lineage_catalog_fence.rs  # unique per-test database; isolates database-scoped advisory locks
-crates/waddle-server/tests/notification_activity_catalog_fence.rs  # unique per-test database
-crates/waddle-server/tests/notification_activity_commit_unknown.rs  # unique per-test database, role, and schema
-crates/waddle-server/tests/push_registrations_catalog.rs  # unique per-test database and UUID roles
-crates/waddle-xmpp/tests/p3_joint_identity_pg.rs  # unique UUID schema per fixture; no shared lock assertions
-crates/waddle-server/tests/host_grant_authority.rs  # unique per-test database; one case creates and drops a UUID-named role
-crates/waddle-server/tests/notification_call_migration.rs  # unique notification_call_<uuid> schema; no shared lock assertions
-crates/waddle-server/tests/tenant_scoped_channels_migration.rs  # unique tenant_channels_<uuid> schema; no shared lock assertions
-crates/waddle-server/tests/notification_missed_call_migration.rs  # unique notification_missed_call_<uuid> schema
+crates/waddle-server/tests/it/inbox_owner_commit_unknown.rs  # unique per-test database, role, and schema
+crates/waddle-server/tests/it/lineage_catalog_fence.rs  # unique per-test database; isolates database-scoped advisory locks
+crates/waddle-server/tests/it/notification_activity_catalog_fence.rs  # unique per-test database
+crates/waddle-server/tests/it/notification_activity_commit_unknown.rs  # unique per-test database, role, and schema
+crates/waddle-server/tests/it/push_registrations_catalog.rs  # unique per-test database and UUID roles
+crates/waddle-xmpp/tests/it/p3_joint_identity_pg.rs  # unique UUID schema per fixture; no shared lock assertions
+crates/waddle-server/tests/it/host_grant_authority.rs  # unique per-test database; one case creates and drops a UUID-named role
+crates/waddle-server/tests/it/notification_call_migration.rs  # unique notification_call_<uuid> schema; no shared lock assertions
+crates/waddle-server/tests/it/tenant_scoped_channels_migration.rs  # unique tenant_channels_<uuid> schema; no shared lock assertions
+crates/waddle-server/tests/it/notification_missed_call_migration.rs  # unique notification_missed_call_<uuid> schema

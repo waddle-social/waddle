@@ -46,14 +46,14 @@ Build the disposable owner fixture with the same server commit:
 
 ```sh
 cd server
-cargo test --locked -p waddle-server --features test-support --test stock_space_seed --no-run
+cargo test --locked -p waddle-server --features test-support --test it --no-run
 ```
 
 Use the test executable printed by Cargo as `INTEROP_ENROLLED_SPACE_SEED_BIN`.
 From the repository root, run:
 
 ```sh
-INTEROP_ENROLLED_SPACE_SEED_BIN=/absolute/path/to/stock_space_seed-executable \
+INTEROP_ENROLLED_SPACE_SEED_BIN=/absolute/path/to/it-executable \
   bash server/experiments/federation-interop/run-native.sh \
   --only flow.ejabberd-receives-enrolled-space-deletion
 ```

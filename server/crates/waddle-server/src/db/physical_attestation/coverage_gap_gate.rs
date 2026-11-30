@@ -135,7 +135,7 @@ pub const COVERAGE_GAPS_V1: &[CoverageGap] = &[
     ]),
     gap!(Inbox, "The existing inbox attachment and fixture are not joined to a complete object/role/ACL contract.", ["inbox_entries", "groupchat_notification_recovery"], [
         "server/crates/waddle-server/src/inbox/runtime_attach.rs",
-        "server/crates/waddle-server/tests/physical_attestation/combined_restricted_profile.rs",
+        "server/crates/waddle-server/tests/it/physical_attestation/combined_restricted_profile.rs",
     ]),
     gap!(StreamManagement, "Portable SM has separate owner and runtime checks; the all-family contract and writer conversion are incomplete.", ["sm_sessions", "sm_unacked", "sm_acknowledged_windows", "sm_ingress_appends"], [
         "server/crates/waddle-server/src/sm_persistence/runtime_attach.rs",
@@ -166,11 +166,11 @@ pub const COVERAGE_GAPS_V1: &[CoverageGap] = &[
     ]),
     gap!(SpacesMetadata, "The combined fixture now prepares and attaches the paired store through test support with an identity-bound marker, but this is sequential evidence and the family is not jointly classified.", ["spaces_metadata"], [
         "server/crates/waddle-server/src/spaces_metadata/schema.rs",
-        "server/crates/waddle-server/tests/physical_attestation/combined_restricted_profile.rs",
+        "server/crates/waddle-server/tests/it/physical_attestation/combined_restricted_profile.rs",
     ]),
     gap!(ChannelSpaceLinks, "The combined fixture now prepares and attaches the paired store through test support with an identity-bound marker, but this is sequential evidence and the family is not jointly classified.", ["channel_space_links"], [
         "server/crates/waddle-server/src/channel_space_links/schema.rs",
-        "server/crates/waddle-server/tests/physical_attestation/combined_restricted_profile.rs",
+        "server/crates/waddle-server/tests/it/physical_attestation/combined_restricted_profile.rs",
     ]),
     gap!(RoomCatalog, "The non-clustered room and channel callers use migrated objects whose joint ACLs are not classified.", ["channels", "muc_pending_invites", "muc_invite_claims", "group_dm_archive_boundaries"], [
         "server/crates/waddle-server/sql/v1/postgres.sql",
@@ -180,7 +180,7 @@ pub const COVERAGE_GAPS_V1: &[CoverageGap] = &[
     gap!(MucFixtureTarget, "The combined fixture prepares clustered MUC tables based on the build feature, while disabled runtime clustering does not select that store.", ["clustering_muc_rooms", "clustering_muc_room_affiliations", "clustering_muc_room_lifecycles"], [
         "server/crates/waddle-server/src/clustering/node.rs",
         "server/crates/waddle-server/src/server/lifecycle.rs",
-        "server/crates/waddle-server/tests/physical_attestation/combined_restricted_profile.rs",
+        "server/crates/waddle-server/tests/it/physical_attestation/combined_restricted_profile.rs",
     ]),
     gap!(MucDestroyOutbox, "The MUC destroy outbox is initialized on the disabled-clustering path but is not part of the complete joint profile.", ["clustering_muc_destroy_outbox"], [
         "server/crates/waddle-server/src/server/lifecycle.rs",

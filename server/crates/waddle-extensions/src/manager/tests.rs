@@ -473,7 +473,7 @@ async fn enrich_message_does_not_fallback_without_loaded_actor() {
 async fn pre_instantiation_wasm_quota_rejects_before_store_creation() {
     let runtime = crate::runtime::WasmRuntime::try_new().expect("runtime");
     let path =
-        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/message_hook.wat");
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/it/fixtures/message_hook.wat");
     let loaded = crate::runtime::LoadedExtension::load(&runtime, &path).expect("fixture");
 
     let tenant = waddle_broker_core::identity::TenantId::parse("quota.example").expect("valid");

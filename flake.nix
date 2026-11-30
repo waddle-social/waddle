@@ -510,7 +510,7 @@
               cargo nextest list "''${nextest_args[@]}" --message-format json > "$out/test-inventory.json"
               ${pkgs.python3}/bin/python3 ${./server/scripts/plan_nextest_binary_shards.py} \
                 "$out/test-inventory.json" "$out" --count 4 \
-                --shared-binary waddle-server --shared-binary waddle-server::clustering_cluster_e2e
+                --shared-binary waddle-server --shared-binary waddle-server::it
               archive_outputs=("$shard1" "$shard2" "$shard3" "$shard4")
               coverage_inventories=()
               set -o pipefail
@@ -535,7 +535,7 @@
               done
               ${pkgs.python3}/bin/python3 ${./server/scripts/check_nextest_shards.py} \
                 "$out/test-inventory.json" "''${coverage_inventories[@]}" --count 8 \
-                --shared-binary waddle-server --shared-binary waddle-server::clustering_cluster_e2e \
+                --shared-binary waddle-server --shared-binary waddle-server::it \
                 > "$out/partition-coverage.json"
               # Cargo inventory creation has finished before packaging starts.
               # Each job writes only its own output. Cargo's build lock still
@@ -1246,6 +1246,7 @@
           defaultTestNextestArgs = "--profile ci --all-targets";
           defaultTestArgs = serverTestArgs // {
             CARGO_PROFILE = "test";
+            CARGO_INCREMENTAL = "0";
             # The main profile runner has 16 GB; one waddle-server test
             # compile can use most of it.
             CARGO_BUILD_JOBS = "1";
@@ -1254,6 +1255,7 @@
             baseArgs
             // {
               CARGO_PROFILE = "test";
+              CARGO_INCREMENTAL = "0";
               cargoExtraArgs = defaultTestCargoArgs;
               cargoCheckExtraArgs = "--all-targets";
               cargoBuildExtraArgs = "--all-targets";
@@ -1267,7 +1269,10 @@
             args = defaultTestArgs // {
               nativeBuildInputs = defaultTestArgs.nativeBuildInputs ++ [ pkgs.cargo-nextest ];
             };
-            buildPhaseCargoCommand = ''${layerNextest} --cargo-profile "$CARGO_PROFILE" ${defaultTestCargoArgs} ${defaultTestNextestArgs}'';
+            buildPhaseCargoCommand = ''
+              ${testLinkerSetup}
+              ${layerNextest} --cargo-profile "$CARGO_PROFILE" ${defaultTestCargoArgs} ${defaultTestNextestArgs}
+            '';
           };
           # The production test archive's environment (packages
           # mkServerTestArchive): no PostgreSQL, no self RPATH, mold.
@@ -1360,6 +1365,7 @@
               cargoArtifacts = defaultTestMemberArtifacts;
               checkPhase = ''
                 runHook preCheck
+                ${testLinkerSetup}
                 cargo nextest run --cargo-profile "$CARGO_PROFILE" ${defaultTestCargoArgs} ${defaultTestNextestArgs} \
                   --cargo-message-format json-render-diagnostics > "$TMPDIR/compile-messages.jsonl"
                 mkdir -p "$out"
@@ -1422,7 +1428,7 @@
               CARGO_PROFILE = "ci-test";
               cargoArtifacts = workspaceAllFeaturesArtifacts;
               cargoExtraArgs = "--locked --package waddle-extensions";
-              cargoTestExtraArgs = "--test jev_guest_runtime";
+              cargoTestExtraArgs = "--test it -- jev_guest_runtime::";
               WADDLE_JEV_GUEST_WASM = "${
                 self.checks.${system}.waddle-server-extension-modules
               }/wasm/jev_judgments.wasm";
@@ -1432,7 +1438,7 @@
               '';
               postCheck = ''
                 WADDLE_JEV_GUEST_WASM="${releasedJevGuest}" \
-                  cargo test --profile ci-test --locked --package waddle-extensions --test jev_guest_runtime
+                  cargo test --profile ci-test --locked --package waddle-extensions --test it -- jev_guest_runtime::
               '';
             }
           );
@@ -1463,7 +1469,7 @@
               CARGO_PROFILE = "ci-test";
               cargoArtifacts = serverTestArtifacts;
               cargoExtraArgs = "--locked --package waddle-server";
-              cargoNextestExtraArgs = "--profile ci --test xmpp_e2e_cue";
+              cargoNextestExtraArgs = "--profile ci --test it -E 'test(/^xmpp_e2e_cue::/)'";
             }
           );
           waddle-server-xmpp-xep-integration = craneLib.cargoNextest (
@@ -1715,7 +1721,8 @@
                 pkgs.yq-go
               ];
             };
-
+        }
+        // pkgs.lib.optionalAttrs pkgs.stdenv.hostPlatform.isLinux {
           # Linux desktop client (apps/linux): its own shell so GTK never
           # enters the server's CI closure.
           linux = pkgs.mkShell {

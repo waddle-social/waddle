@@ -662,7 +662,7 @@ def _check_native_fixture_feature(
         res = ctx.run_cargo_test(["--offline", "cleanup::"], cwd=fixture_root)
         assert_cargo_tests_passed(res, f"native-fixture non-Nix unit tests ({desc})", min_passed=1)
 
-    spike_path = "server/crates/waddle-server/tests/native_fixture_topology_spike.rs"
+    spike_path = "server/crates/waddle-server/tests/it/native_fixture_topology_spike.rs"
     assert_file_exists(ctx.repo_root / spike_path, "M5: native_fixture_topology_spike.rs must exist")
     spike_code = strip_comments(ctx.read_text(spike_path), "rust")
     for needle in needles:

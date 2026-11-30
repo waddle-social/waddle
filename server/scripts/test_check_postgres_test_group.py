@@ -327,6 +327,43 @@ class PostgresGroupCheckTests(unittest.TestCase):
         self.assertTrue(parsed.covers("p", "lib", "x::b::y"))
         self.assertFalse(parsed.covers("q", "a", "x"))
 
+    def test_harness_filters_match_the_binary_and_suite_prefix(self):
+        parsed = check.parse_filter(
+            "package(p) & binary(=it) & (test(/^db::/) | test(/^[^:]+::.*db::/))"
+        )
+        self.assertTrue(parsed.covers("p", "it", "db::uses_pool"))
+        self.assertTrue(parsed.covers("p", "it", "shared::tests::db::uses_pool"))
+        self.assertFalse(parsed.covers("p", "it", "unrelated_db::works"))
+        self.assertFalse(parsed.covers("p", "lib", "db::uses_pool"))
+        library = check.parse_filter("package(p) & not binary(=it) & test(db::)")
+        self.assertTrue(library.covers("p", "lib", "db::uses_pool"))
+        self.assertFalse(library.covers("p", "it", "unrelated_db::works"))
+
+    def test_it_harness_preserves_separate_suite_helper_scopes(self):
+        tests = self.crate / "tests"
+        harness = tests / "it"
+        (harness / "clustered").mkdir(parents=True)
+        (harness / "main.rs").write_text(
+            '#[path = "clustered/main.rs"]\nmod clustered;\nmod standalone;\n'
+        )
+        (harness / "clustered/main.rs").write_text("mod cases;\n")
+        (harness / "clustered/cases.rs").write_text(
+            'fn open() { let _ = std::env::var("WADDLE_TEST_POSTGRES_URL"); }\n'
+            "#[test] fn uses_db() { open(); }\n"
+        )
+        (harness / "standalone.rs").write_text(
+            "fn open() {}\n#[test] fn opens_file() { open(); }\n"
+        )
+        filters = [check.parse_filter("package(demo) & binary(=it) & test(/^clustered::/)")]
+        failures, _ = check.uncovered(self.server, filters, set())
+        self.assertFalse(any("demo::it" in failure for failure in failures))
+        failures, _ = check.uncovered(self.server, [], set())
+        self.assertIn(
+            "crates/demo/tests/it/clustered/cases.rs: demo::it clustered::cases::uses_db",
+            failures,
+        )
+        self.assertFalse(any("standalone::opens_file" in failure for failure in failures))
+
     def test_repository_tree_passes(self):
         server = Path(__file__).resolve().parent.parent
         result = subprocess.run([sys.executable, "-B", str(SCRIPT), str(server)],

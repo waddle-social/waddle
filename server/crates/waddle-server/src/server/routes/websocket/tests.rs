@@ -999,7 +999,7 @@ async fn fixture_bot_extension_manager() -> ExtensionManager {
             config_secret_files: Default::default(),
             local_path: Some(
                 std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-                    .join("../waddle-extensions/tests/fixtures/message_hook.wat")
+                    .join("../waddle-extensions/tests/it/fixtures/message_hook.wat")
                     .to_string_lossy()
                     .into_owned(),
             ),
