@@ -47,7 +47,7 @@ export WADDLE_TEST_POSTGRES_URL="postgresql://$PGUSER@localhost/$PGDATABASE?host
 export WADDLE_TEST_REQUIRE_POSTGRES=1
 # Compiling and test execution have independent bounded deadlines.
 timeout --kill-after=10 1800 cargo test -p waddle-server --features test-support --locked \
-  --test xep0060_space_fanout_fence --no-run --message-format=json-render-diagnostics > "$space_fanout_root/build.json"
+  --test it --no-run --message-format=json-render-diagnostics > "$space_fanout_root/build.json"
 space_fanout_binary=$(python3 - "$space_fanout_root/build.json" <<'PY'
 import json
 import sys
@@ -56,7 +56,8 @@ with open(sys.argv[1]) as source:
     for line in source:
         event = json.loads(line)
         if (event.get("reason") == "compiler-artifact"
-                and event["target"]["name"] == "xep0060_space_fanout_fence"
+                and event["target"]["name"] == "it"
+                and event["target"]["kind"] == ["test"]
                 and event["profile"]["test"] and event.get("executable")):
             binaries.append(event["executable"])
 if len(binaries) != 1:
@@ -64,12 +65,12 @@ if len(binaries) != 1:
 print(binaries[0])
 PY
 )
-timeout --kill-after=5 30 "$space_fanout_binary" --list > "$space_fanout_root/tests.txt"
+timeout --kill-after=5 30 "$space_fanout_binary" xep0060_space_fanout_fence:: --list > "$space_fanout_root/tests.txt"
 python3 - "$space_fanout_root/tests.txt" <<'PY'
 import sys
 expected = {
-    "a_subscriber_banned_after_the_capture_receives_nothing",
-    "a_subscription_removed_after_the_capture_receives_nothing",
+    "xep0060_space_fanout_fence::a_subscriber_banned_after_the_capture_receives_nothing",
+    "xep0060_space_fanout_fence::a_subscription_removed_after_the_capture_receives_nothing",
 }
 with open(sys.argv[1]) as source:
     actual = {line.removesuffix(": test\n") for line in source if line.endswith(": test\n")}
@@ -77,7 +78,7 @@ if actual != expected:
     raise SystemExit(f"test inventory mismatch: missing={expected - actual}, extra={actual - expected}")
 print("Native PostgreSQL 17.11: exact two-test inventory verified")
 PY
-timeout --kill-after=10 180 "$space_fanout_binary" --test-threads=1 \
+timeout --kill-after=10 180 "$space_fanout_binary" xep0060_space_fanout_fence:: --test-threads=1 \
   | tee "$space_fanout_root/results.txt"
 python3 - "$space_fanout_root/results.txt" <<'PY'
 import re

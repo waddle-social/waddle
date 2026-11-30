@@ -1357,7 +1357,6 @@ CREATE TABLE pending_delivery_startup_migrations (
 
 CREATE TABLE permission_tuples (
     id text NOT NULL,
-    tenant_id text NOT NULL,
     object_type text NOT NULL,
     object_id text NOT NULL,
     relation text NOT NULL,
@@ -1366,7 +1365,7 @@ CREATE TABLE permission_tuples (
     subject_relation text,
     created_at text DEFAULT (CURRENT_TIMESTAMP)::text NOT NULL,
     CONSTRAINT permission_tuples_pkey PRIMARY KEY (id),
-    CONSTRAINT permission_tuples_tenant_id_object_type_object_id_relation_su_key UNIQUE (tenant_id, object_type, object_id, relation, subject_type, subject_id, subject_relation)
+    CONSTRAINT permission_tuples_object_type_object_id_relation_subject_ty_key UNIQUE (object_type, object_id, relation, subject_type, subject_id, subject_relation)
 );
 
 CREATE TABLE private_xml_storage (
@@ -1736,7 +1735,6 @@ CREATE TABLE sm_unacked (
 );
 
 CREATE TABLE spaces_metadata (
-    service_jid text NOT NULL,
     space_node text NOT NULL,
     space_jid text NOT NULL,
     name text NOT NULL,
@@ -1744,7 +1742,7 @@ CREATE TABLE spaces_metadata (
     icon_url text,
     created_at bigint NOT NULL,
     updated_at bigint NOT NULL,
-    CONSTRAINT spaces_metadata_pkey PRIMARY KEY (service_jid, space_node)
+    CONSTRAINT spaces_metadata_pkey PRIMARY KEY (space_node)
 );
 
 CREATE TABLE upload_slots (
@@ -1762,19 +1760,19 @@ CREATE TABLE upload_slots (
 );
 
 CREATE TABLE user_avatar_fetch_state (
-    user_jid text NOT NULL,
+    xmpp_localpart text NOT NULL,
     last_attempt_at text NOT NULL,
     last_error text,
     updated_at text NOT NULL,
     last_fetch_policy_digest text,
-    CONSTRAINT user_avatar_fetch_state_pkey PRIMARY KEY (user_jid)
+    CONSTRAINT user_avatar_fetch_state_pkey PRIMARY KEY (xmpp_localpart)
 );
 
 CREATE TABLE user_avatar_source (
-    user_jid text NOT NULL,
+    xmpp_localpart text NOT NULL,
     source text NOT NULL,
     updated_at text DEFAULT to_char((now() AT TIME ZONE 'UTC'::text), 'YYYY-MM-DD"T"HH24:MI:SS"Z"'::text) NOT NULL,
-    CONSTRAINT user_avatar_source_pkey PRIMARY KEY (user_jid),
+    CONSTRAINT user_avatar_source_pkey PRIMARY KEY (xmpp_localpart),
     CONSTRAINT user_avatar_source_source_check CHECK ((source = ANY (ARRAY['oidc'::text, 'user'::text])))
 );
 
@@ -2631,14 +2629,14 @@ CREATE INDEX idx_sm_sessions_detached ON sm_sessions USING btree (detached_at_ms
 
 CREATE UNIQUE INDEX idx_sm_unacked_dedup ON sm_unacked USING btree (stream_id, origin_stream_id, inbound_seq) WHERE ((origin_stream_id IS NOT NULL) AND (inbound_seq IS NOT NULL));
 
-CREATE INDEX idx_spaces_metadata_created_at ON spaces_metadata USING btree (service_jid, created_at, space_node);
+CREATE INDEX idx_spaces_metadata_created_at ON spaces_metadata USING btree (created_at, space_node);
 
 CREATE INDEX idx_spaces_metadata_space_jid ON spaces_metadata USING btree (space_jid);
 
 
-CREATE INDEX idx_tuples_check ON permission_tuples USING btree (tenant_id, object_type, object_id, relation, subject_type, subject_id);
+CREATE INDEX idx_tuples_check ON permission_tuples USING btree (object_type, object_id, relation, subject_type, subject_id);
 
-CREATE INDEX idx_tuples_object ON permission_tuples USING btree (tenant_id, object_type, object_id);
+CREATE INDEX idx_tuples_object ON permission_tuples USING btree (object_type, object_id);
 
 CREATE INDEX idx_tuples_relation ON permission_tuples USING btree (object_type, relation);
 

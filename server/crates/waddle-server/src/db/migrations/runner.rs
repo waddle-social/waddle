@@ -7,6 +7,7 @@ use super::baseline;
 use super::postgres_ledger::{self, PreparedLedger};
 use super::sql::migrations_table_sql;
 use super::tenant_scoped_channels;
+use super::tenant_scoped_tuples;
 use super::{migration_checksum, Migration, MigrationLedgerError};
 use crate::db::physical_attestation::CATALOG_MUTATION_ADVISORY_LOCK_KEY;
 #[cfg(test)]
@@ -62,6 +63,7 @@ impl MigrationRunner {
         let mut runner = Self::new(vec![
             baseline::migration(),
             tenant_scoped_channels::migration(),
+            tenant_scoped_tuples::migration(),
         ]);
         runner.renders_postgres_template = true;
         runner

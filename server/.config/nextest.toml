@@ -30,23 +30,34 @@ postgres = { max-threads = 1 }
 # They refuse to run unless WADDLE_TEST_SPICEDB_DISPOSABLE=1 marks it wipeable.
 spicedb-live = { max-threads = 1 }
 
-# The clustering e2e binaries run an in-process + spawned-server cluster
+# The clustering e2e suites run an in-process + spawned-server cluster
 # with real-time lease heartbeats (1s interval, 10s TTL) and the
 # cross-node stale-retirement bounds from #1294. Co-scheduled CPU-heavy
 # tests can starve those heartbeats until a live remote resource is
 # conflict-force-detached mid-test (#1627: the phase-4 legs then time
 # out with zero frames). Same rationale as the xmpp_e2e_cue reservation
 # below: give them the machine. Settings resolve per-key from the first
-# matching override, so these binaries still join the postgres group.
+# matching override, so these suites still join the postgres group.
 [[profile.default.overrides]]
-filter = 'package(waddle-server) & (binary(clustering_cluster_e2e) | binary(xep0198_durable_cross_node_resume) | binary(xep0045_xep0198_remote_acceptance) | binary(xep0045_room_request_lanes) | binary(xep0198_direct_lanes) | binary(account_coordinator_cluster) | binary(selector_cluster_characterization) | binary(restricted_clustered_startup))'
+filter = '''
+package(waddle-server) & binary(=it) & (
+    test(/^clustering_cluster_e2e::/)
+    | test(/^xep0198_durable_cross_node_resume::/)
+    | test(/^xep0045_xep0198_remote_acceptance::/)
+    | test(/^xep0045_room_request_lanes::/)
+    | test(/^xep0198_direct_lanes::/)
+    | test(/^account_coordinator_cluster::/)
+    | test(/^selector_cluster_characterization::/)
+    | test(/^restricted_clustered_startup::/)
+)
+'''
 threads-required = 'num-cpus'
 
 # These local full-server tests require each Pending observation within 1 s
 # to bound the work before the observed send against the real 15 s backstop.
 # Keep unrelated nextest jobs from starving that correctness precondition.
 [[profile.default.overrides]]
-filter = 'package(waddle-server) & binary(characterization_routing) & test(cycle::)'
+filter = 'package(waddle-server) & binary(=it) & test(/^characterization_routing::cycle::/)'
 threads-required = 'num-cpus'
 
 # The liveness/readiness split test asserts that a spawned server answers
@@ -54,61 +65,70 @@ threads-required = 'num-cpus'
 # Co-scheduled CPU-heavy tests would turn that budget into a scheduling
 # race, so it gets the machine too (and joins the postgres group below).
 [[profile.default.overrides]]
-filter = 'package(waddle-server) & binary(liveness_readiness_split)'
+filter = 'package(waddle-server) & binary(=it) & test(/^liveness_readiness_split::/)'
 threads-required = 'num-cpus'
 
 [[profile.default.overrides]]
 filter = '''
+package(waddle-server) & binary(=it) & (
+    test(/^clustering_cluster_e2e::/)
+    | test(/^xep0198_durable_cross_node_resume::/)
+    | test(/^xep0045_xep0198_remote_acceptance::/)
+    | test(/^xep0045_room_request_lanes::/)
+    | test(/^xep0198_direct_lanes::/)
+    | test(/^selector_cluster_characterization::/)
+    | test(/^account_coordinator_cluster::/)
+    | test(/^ingress_schema_epoch0::/)
+    | test(/^ingress_commit::/)
+    | test(/^xep0280_carbons_integration::/)
+    | test(/^xep0424_ingress_tombstone::/)
+    | test(/^xep0313_ingress_schema::/)
+    | test(/^xep0359_alias_schema::/)
+    | test(/^xep0198_ingress_authority::/)
+    | test(/^xep0191_ingress_recovery::/)
+    | test(/^xep0160_ingress_offline_recovery::/)
+    | test(/^xep0203_ingress_recovery_delay::/)
+    | test(/^xep0357_ingress_recovery::/)
+    | test(/^xep0359_ingress_alias::/)
+    | test(/^xep0045_ingress_occupant_progress::/)
+    | test(/^xep0421_ingress_occupant_copies::/)
+    | test(/^xep0313_ingress_archive::/)
+    | test(/^liveness_readiness_split::/)
+    | test(/^sqlx_cancelled_begin::/)
+    | test(/^postgres_admission_cleanup::/)
+    | test(/^postgres_migration_ledger_catalog::/)
+    | test(/^inbox_owner_catalog_fence::/)
+    | test(/^owner_shared_main_pool::/)
+    | test(/^singleton_lease::/)
+    | test(/^sm_revision_participation::/)
+    | test(/^vapid_postgres_first_key::/)
+    | test(/^owner_bootstrap::/)
+    | test(/^physical_attestation::/)
+    | test(/^ingress_relation_guard_lab::/)
+    | test(/^ingress_relation_uow_lab::/)
+    | test(/^recorded_room_archive::/)
+    | test(/^ingress_uow_reentrant_claim::/)
+    | test(/^mailbox_core_postgres::/)
+    | test(/^room_requests_postgres::/)
+    | test(/^direct_requests_postgres::/)
+    | test(/^migration_owner_lab::/)
+    | test(/^pubsub_runtime_attach::/)
+    | test(/^room_effect_runtime_attach::/)
+    | test(/^claim_occupancy_runtime_attach::/)
+    | test(/^restricted_runtime_startup::/)
+    | test(/^restricted_clustered_startup::/)
+    | test(/^xep0045_host_grant_audience::/)
+    | test(/^xep0045_host_grant_admission::/)
+    | test(/^[^:]+::.*notification_outbox::/)
+    | test(/^[^:]+::.*pubsub::/)
+)
+'''
+test-group = 'postgres'
+
+[[profile.default.overrides]]
+filter = '''
 package(waddle-server) & (
-    binary(clustering_cluster_e2e)
-    | binary(xep0198_durable_cross_node_resume)
-    | binary(xep0045_xep0198_remote_acceptance)
-    | binary(xep0045_room_request_lanes)
-    | binary(xep0198_direct_lanes)
-    | binary(selector_cluster_characterization)
-    | binary(account_coordinator_cluster)
-    | binary(ingress_schema_epoch0)
-    | binary(ingress_commit)
-    | binary(xep0280_carbons_integration)
-    | binary(xep0424_ingress_tombstone)
-    | binary(xep0313_ingress_schema)
-    | binary(xep0359_alias_schema)
-    | binary(xep0198_ingress_authority)
-    | binary(xep0191_ingress_recovery)
-    | binary(xep0160_ingress_offline_recovery)
-    | binary(xep0203_ingress_recovery_delay)
-    | binary(xep0357_ingress_recovery)
-    | binary(xep0359_ingress_alias)
-    | binary(xep0045_ingress_occupant_progress)
-    | binary(xep0421_ingress_occupant_copies)
-    | binary(xep0313_ingress_archive)
-    | binary(liveness_readiness_split)
-    | binary(sqlx_cancelled_begin)
-    | binary(postgres_admission_cleanup)
-    | binary(postgres_migration_ledger_catalog)
-    | binary(inbox_owner_catalog_fence)
-    | binary(owner_shared_main_pool)
-    | binary(singleton_lease)
-    | binary(sm_revision_participation)
-    | binary(vapid_postgres_first_key)
-    | binary(owner_bootstrap)
-    | binary(physical_attestation)
-    | binary(ingress_relation_guard_lab)
-    | binary(ingress_relation_uow_lab)
-    | binary(recorded_room_archive)
-    | binary(ingress_uow_reentrant_claim)
-    | binary(mailbox_core_postgres)
-    | binary(room_requests_postgres)
-    | binary(direct_requests_postgres)
-    | binary(migration_owner_lab)
-    | binary(pubsub_runtime_attach)
-    | binary(room_effect_runtime_attach)
-    | binary(claim_occupancy_runtime_attach)
-    | binary(restricted_runtime_startup)
-    | binary(restricted_clustered_startup)
-    | binary(xep0045_host_grant_audience)
-    | binary(xep0045_host_grant_admission)
-    | test(joins_beyond_the_bound_per_account_are_refused_whichever_resource_sends_them_on_postgresql)
+    test(joins_beyond_the_bound_per_account_are_refused_whichever_resource_sends_them_on_postgresql)
     | test(concurrent_joins_of_one_account_hold_its_bound_exactly_on_postgresql)
     | test(clustering::)
     | test(db::)
@@ -125,11 +145,9 @@ package(waddle-server) & (
     | test(ingress_uow::)
     | test(extension_host_adapter::tests::room_results::)
     | test(muc_durable::)
-    | test(notification_outbox::)
     | test(notification_activity::runtime_attach_tests::)
     | test(postgres_joint_custody_classifier_preserves_and_fails_closed)
     | test(pending_delivery::)
-    | test(pubsub::)
     | test(spaces_metadata::tests::postgres_attach_existing_accepts_owner_prepared_stores_and_rejects_drift)
     | test(session_janitors::)
     | test(sm_persistence)
@@ -142,6 +160,13 @@ package(waddle-server) & (
     | test(muc_destroy_completion_outbox::) | test(room_effect_outbox::tests::store_queue::)
 )
 '''
+test-group = 'postgres'
+
+# Preserve the original test-name matching for library and binary unit
+# tests. In the integration harness the equivalent search starts after
+# the suite prefix, which is not part of the original test name.
+[[profile.default.overrides]]
+filter = 'package(waddle-server) & not binary(=it) & (test(notification_outbox::) | test(pubsub::))'
 test-group = 'postgres'
 
 # XMPP storage tests use the same public Postgres schema as the server's
@@ -163,11 +188,21 @@ test-group = 'postgres'
 # under nextest they'd share the machine with arbitrary tests and can
 # starve past their frame timeouts. Reserve the whole machine for them.
 [[profile.default.overrides]]
-filter = 'package(waddle-server) & binary(xmpp_e2e_cue)'
+filter = 'package(waddle-server) & binary(=it) & test(/^xmpp_e2e_cue::/)'
 threads-required = 'num-cpus'
 
 [[profile.default.overrides]]
-filter = 'package(waddle-server) & (binary(authz_id_codec) | binary(authz_codec_incarnation) | binary(authz_schema_version) | binary(channel_outcast_precedence) | binary(host_grant_projection) | binary(host_grant_remote_principals) | binary(host_grant_restore)) & test(/^live_spicedb_/)'
+filter = '''
+package(waddle-server) & binary(=it) & (
+    test(/^authz_id_codec::live_spicedb_/)
+    | test(/^authz_codec_incarnation::live_spicedb_/)
+    | test(/^authz_schema_version::live_spicedb_/)
+    | test(/^channel_outcast_precedence::live_spicedb_/)
+    | test(/^host_grant_projection::live_spicedb_/)
+    | test(/^host_grant_remote_principals::live_spicedb_/)
+    | test(/^host_grant_restore::live_spicedb_/)
+)
+'''
 test-group = 'spicedb-live'
 
 [profile.ci]
@@ -206,5 +241,17 @@ path = "junit.xml"
 # minutes leaves room for every phase to use most of its budget on a loaded
 # runner while still failing a hung test well inside the lane's 55 minutes.
 [[profile.ci.overrides]]
-filter = 'package(waddle-server) & (binary(clustering_cluster_e2e) | binary(xep0198_durable_cross_node_resume) | binary(xep0045_xep0198_remote_acceptance) | binary(xep0045_room_request_lanes) | binary(xep0198_direct_lanes) | binary(account_coordinator_cluster) | binary(selector_cluster_characterization) | binary(restricted_clustered_startup) | binary(xmpp_e2e_cue))'
+filter = '''
+package(waddle-server) & binary(=it) & (
+    test(/^clustering_cluster_e2e::/)
+    | test(/^xep0198_durable_cross_node_resume::/)
+    | test(/^xep0045_xep0198_remote_acceptance::/)
+    | test(/^xep0045_room_request_lanes::/)
+    | test(/^xep0198_direct_lanes::/)
+    | test(/^account_coordinator_cluster::/)
+    | test(/^selector_cluster_characterization::/)
+    | test(/^restricted_clustered_startup::/)
+    | test(/^xmpp_e2e_cue::/)
+)
+'''
 slow-timeout = { period = "120s", terminate-after = 10 }

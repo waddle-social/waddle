@@ -21,7 +21,8 @@ Coverage is decided per test:
   (integration tests); calls by bare name are traced within one file for
   library tests (crate-wide, every `open(` would match some fixture) and
   across the binary for integration tests. Integration binaries are
-  `tests/*.rs` and `tests/<name>/main.rs`.
+  `tests/*.rs` and `tests/<name>/main.rs`. In the `it` harness,
+  fixture calls are kept within the suite declaring the test.
 - this is a source-level heuristic, not a complete Rust call graph. Cross-file
   library calls through imported bare names or aliases, method dispatch,
   macro-generated calls and helpers in other crates can be missed. Review new
@@ -33,8 +34,11 @@ Coverage is decided per test:
 Requires Python 3.11+ (tomllib).
 
 The filter grammar understood here is what the file uses today:
-`package(P) & (atom | atom | ...)` or `package(P) & atom`, where an atom is
-`binary(name)` or `test(substring)`. Anything else is rejected so the check
+`package(P) & (atom | atom | ...)` or `package(P) & atom`, with an optional
+`binary(=it) &` or `not binary(=it) &` restriction before the atoms. The
+supported atoms are binary globs, test substrings, exact module prefixes
+(`test(/^suite::/)`), and a literal string after the suite prefix
+(`test(/^[^:]+::.*module::/)`). Anything else is rejected so the check
 cannot silently drift from nextest's semantics. Group assignments are limited
 to platform-independent `postgres` overrides in `profile.default`, and the
 group must have `max-threads = 1`. Nextest gives each test the group of the
@@ -48,7 +52,7 @@ precedence can be modeled.
 from __future__ import annotations
 
 import argparse
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 import fnmatch
 import os
 from pathlib import Path
@@ -63,6 +67,9 @@ PATH_ATTR = re.compile(r'#\[\s*path\s*=\s*"([^"]+)"\s*\]')
 TEST_ATTR = re.compile(r"#\[\s*(?:[A-Za-z_][A-Za-z_0-9]*::)*test\b[^\]]*\]")
 FN_DECL = re.compile(r"\bfn\s+(r#)?([A-Za-z_][A-Za-z_0-9]*)")
 ATOM = re.compile(r"^(binary|test)\((.+)\)$")
+MODULE_PATH = r"(?:[A-Za-z_][A-Za-z_0-9]*::)+"
+MODULE_PREFIX = re.compile(rf"/\^({MODULE_PATH})/")
+AFTER_MODULE_PREFIX = re.compile(rf"/\^\[\^:\]\+::\.\*({MODULE_PATH})/")
 HELPER_CRATE = "waddle-ws-test-support"
 INCLUDE = re.compile(
     r'include!\s*\(\s*(?:concat!\s*\(\s*env!\s*\(\s*"CARGO_MANIFEST_DIR"\s*\)\s*,\s*"([^"]+)"\s*\)'
@@ -81,13 +88,23 @@ class Filter:
     package: str
     binaries: list[str] = field(default_factory=list)
     tests: list[str] = field(default_factory=list)
+    test_prefixes: list[str] = field(default_factory=list)
+    suite_relative_tests: list[str] = field(default_factory=list)
+    integration_harness: bool | None = None
 
     def covers(self, package: str, binary: str, test: str) -> bool:
         if package != self.package:
             return False
+        if self.integration_harness is not None and (binary == "it") != self.integration_harness:
+            return False
         if any(fnmatch.fnmatchcase(binary, pattern) for pattern in self.binaries):
             return True
-        return any(substring in test for substring in self.tests)
+        if any(substring in test for substring in self.tests):
+            return True
+        if any(test.startswith(prefix) for prefix in self.test_prefixes):
+            return True
+        _, _, suite_relative_test = test.partition("::")
+        return any(substring in suite_relative_test for substring in self.suite_relative_tests)
 
 
 def parse_filter(expression: str) -> Filter:
@@ -96,19 +113,29 @@ def parse_filter(expression: str) -> Filter:
     if not match:
         raise CheckError(f"unsupported postgres group filter: {text!r}")
     body = match[2].strip()
+    result = Filter(match[1].strip())
+    harness = re.match(r"(not )?binary\(=it\)\s*&\s*", body)
+    if harness:
+        result.integration_harness = not bool(harness[1])
+        body = body[harness.end():]
     if body.startswith("(") and body.endswith(")"):
         body = body[1:-1]
-    result = Filter(match[1].strip())
     for raw in body.split("|"):
         atom = ATOM.match(raw.strip())
         if not atom or any(char in atom[2] for char in "()&|"):
             raise CheckError(f"unsupported atom {raw.strip()!r} in postgres group filter")
         kind, value = atom[1], atom[2].strip()
+        if kind == "test":
+            if prefix := MODULE_PREFIX.fullmatch(value):
+                result.test_prefixes.append(prefix[1])
+                continue
+            if relative := AFTER_MODULE_PREFIX.fullmatch(value):
+                result.suite_relative_tests.append(relative[1])
+                continue
         if value.startswith("~"):
             value = value[1:]  # nextest's explicit "contains" matcher
         elif value[:1] in ("=", "/", "#"):
-            raise CheckError(f"unsupported matcher in {raw.strip()!r}: only the default "
-                             "(contains for test, glob for binary) and ~ are understood")
+            raise CheckError(f"unsupported matcher in {raw.strip()!r}")
         (result.binaries if kind == "binary" else result.tests).append(value)
     return result
 
@@ -358,7 +385,7 @@ def _scan_module_file(path: Path, module: tuple[str, ...], is_mod_rs: bool,
                 if pending_path is not None:
                     anchor = path.parent if not inline_names else base
                     child_path = Path(os.path.normpath(anchor / pending_path))
-                    child_is_mod_rs = child_path.name == "mod.rs"
+                    child_is_mod_rs = child_path.name in ("mod.rs", "main.rs")
                 else:
                     child_path = base / f"{name}.rs"
                     child_is_mod_rs = False
@@ -528,10 +555,17 @@ def uncovered(server: Path, filters: list[Filter], allowlist: set[str]) -> tuple
             roots = [(root, root.stem) for root in sorted(tests_dir.glob("*.rs"))]
             roots += [(root, root.parent.name) for root in sorted(tests_dir.glob("*/main.rs"))]
             for root, binary in roots:
-                tree = list(walk(scan_module_file(root, (), True, set())))
-                for module_file, test in postgres_tests(tree, True, isolated):
-                    if not covered(package, binary, test):
-                        report(module_file, f"{package}::{binary}", test)
+                harness = scan_module_file(root, (), True, set())
+                # Former integration binaries now live under independent
+                # suite modules. A bare helper name in one must not resolve
+                # against a helper from another suite.
+                suites = [harness]
+                if root == tests_dir / "it" / "main.rs":
+                    suites = [replace(harness, children=[]), *harness.children]
+                for suite in suites:
+                    for module_file, test in postgres_tests(list(walk(suite)), True, isolated):
+                        if not covered(package, binary, test):
+                            report(module_file, f"{package}::{binary}", test)
     return failures, used_allowlist | isolated.used
 
 

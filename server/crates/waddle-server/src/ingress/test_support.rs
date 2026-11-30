@@ -61,5 +61,5 @@ pub(crate) fn runbook_statements(block: &str) -> Vec<String> {
 
 include!(concat!(
     env!("CARGO_MANIFEST_DIR"),
-    "/tests/ingress_support.rs"
+    "/tests/it/ingress_support.rs"
 ));
