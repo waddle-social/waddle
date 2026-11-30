@@ -40,3 +40,28 @@ import "github.com/cuenv/cuenv/schema"
 		}
 	}]
 }
+
+// #Cachix reads the Cachix cache named by the CACHIX_CACHE_NAME organization
+// variable as a substituter on every run and
+// pushes to it only from pushes to main, so pull requests and forks never
+// write to it. The action is pinned to the revision behind v17. Without
+// CACHIX_AUTH_TOKEN (forks, unconfigured repositories) it runs read-only.
+// Cachix complements the Hestia store cache and the Bazel remote cache; it is
+// not a FlakeHub replacement.
+#Cachix: schema.#Contributor & {
+	id: "cachix"
+	tasks: [{
+		id:       "cachix.setup"
+		label:    "Setup Cachix"
+		priority: 5
+		dependsOn: ["nix.install"]
+		provider: github: {
+			uses: "cachix/cachix-action@38b082610b782e7e93e209c35fd730d399dee866"
+			with: {
+				name:      "${{ vars.CACHIX_CACHE_NAME }}"
+				authToken: "${{ secrets.CACHIX_AUTH_TOKEN }}"
+				skipPush:  "${{ github.event_name != 'push' || github.ref != 'refs/heads/main' }}"
+			}
+		}
+	}]
+}

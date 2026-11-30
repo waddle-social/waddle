@@ -50,3 +50,12 @@ cuenv sync ci -A
 
 Waddle no longer publishes release tags to FlakeHub; the tag workflow was
 removed on 2026-11-26.
+
+## Cachix
+
+Server jobs also use the Cachix cache named by the `CACHIX_CACHE_NAME`
+organization variable through the `#Cachix`
+contributor in `ci/contributors/nix.cue`. It is a read substituter on every run
+and is pushed to only on pushes to `main`, using the `CACHIX_AUTH_TOKEN`
+organization secret. Runs without that secret (forks) stay read-only. Hestia
+and the Namespace Bazel remote cache remain; FlakeHub Cache is not used.
