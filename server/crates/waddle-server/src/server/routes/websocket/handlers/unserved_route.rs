@@ -185,6 +185,26 @@ pub(crate) async fn route_unserved_presence(
         | Type::Probe => Jid::from(sender.to_bare()),
         _ => Jid::from(sender.clone()),
     });
+    // XEP-0172: available presence to an occupant address of a remote room
+    // (a join, or a change of availability once joined) names the account by
+    // its identity-provider display name, as the presence a local room
+    // reflects does, so the room's occupants show it by name. The server
+    // vouches for the name, whatever the client put there.
+    if matches!(destination, UnservedDestination::Remote(_))
+        && presence.type_ == Type::None
+        && presence
+            .to
+            .as_ref()
+            .is_some_and(|to| to.node().is_some() && to.resource().is_some())
+    {
+        let name = state
+            .deps
+            .app_state
+            .account_display_names
+            .resolve(&sender.to_bare())
+            .await;
+        waddle_xmpp::xep::replace_presence_nickname(&mut presence, name.as_deref());
+    }
     // A denial of a remote sender's recorded request is the account's own:
     // the record is forgotten even when the stanza is refused, such as to
     // an address the account blocks or with S2S off (gate G18). With S2S

@@ -1043,6 +1043,20 @@ impl Asked<'_> {
             // (XEP-0045 §17.3).
             return RoomReplies::none();
         };
+        // XEP-0172: the name the occupant's own server announces for it. The
+        // principal is the one the stream of the occupant's domain proved,
+        // so no other stream's name for it is ever taken. It is read here,
+        // before the allowlist drops the element, and reaches the room's
+        // reflections through the display-name cache.
+        if presence.type_ == PresenceType::None {
+            if let Some(announced) = waddle_xmpp::xep::extract_nickname_from_presence(presence) {
+                self.state
+                    .deps
+                    .app_state
+                    .account_display_names
+                    .record_remote(&self.request.principal, announced.as_str());
+            }
+        }
         let reduced = reduced_presence(presence);
         match presence.type_ {
             PresenceType::None => self.enter_or_update(&room, seat, &occupant, &reduced).await,

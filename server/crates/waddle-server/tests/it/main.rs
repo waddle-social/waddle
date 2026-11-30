@@ -259,6 +259,7 @@ pub mod xep0163_pep_ws;
 pub mod xep0163_roster_access;
 pub mod xep0163_roster_model_ws;
 pub mod xep0172_s2s_inbound_nick;
+pub mod xep0172_s2s_outbound_nick;
 pub mod xep0191_ingress_recovery;
 pub mod xep0191_s2s_account_blocking_ws;
 pub mod xep0198_account_retirement_ws;

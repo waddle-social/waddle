@@ -64,8 +64,10 @@ pub(crate) enum PresenceNickAuthority {
     /// nickname the client sent with the account's identity-provider
     /// display name, or removes it when the account has none.
     LocalAccount,
-    /// The sender is a remote occupant: the nickname its own server relayed
-    /// stays as it was sent.
+    /// The sender is a remote occupant: the room stamps the name the
+    /// occupant's own server announced over its authenticated stream
+    /// ([`crate::profile::AccountDisplayNames::record_remote`]). With none
+    /// remembered the presence is reflected as it came.
     Remote,
 }
 
@@ -444,7 +446,12 @@ pub(crate) async fn try_handle_muc_presence_update(
                 .resolve(&sender_jid.to_bare())
                 .await,
         ),
-        PresenceNickAuthority::Remote => None,
+        PresenceNickAuthority::Remote => state
+            .deps
+            .app_state
+            .account_display_names
+            .remote_name(&sender_jid.to_bare())
+            .map(Some),
     };
 
     // Author the canonical presence the server will reflect. Built

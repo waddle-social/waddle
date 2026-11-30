@@ -2362,16 +2362,16 @@ pub(in crate::server::routes::websocket::handlers::presence::muc) async fn handl
             .await;
         }
 
-        // XEP-0172: every occupant presence this join sends names the local
-        // account it announces by its identity-provider display name. A
-        // remote joiner is named by no one here; a remote occupant's address
-        // is no local account and resolves to no name.
+        // XEP-0172: every occupant presence this join sends names the
+        // account it announces: a local account by its identity-provider
+        // display name, a remote one by the name its own server announced
+        // over the stream of its domain (and none when it announced none).
         let sender_bare = sender_jid.to_bare();
         let named_accounts: Vec<BareJid> = join_outcome
             .existing_occupants
             .iter()
             .map(|existing| existing.jid.to_bare())
-            .chain((!remote).then(|| sender_bare.clone()))
+            .chain(std::iter::once(sender_bare.clone()))
             .collect();
         let display_names = state
             .deps
@@ -2380,11 +2380,7 @@ pub(in crate::server::routes::websocket::handlers::presence::muc) async fn handl
             .resolve_many(&named_accounts)
             .await;
         let display_name_of = |jid: &FullJid| display_names.get(&jid.to_bare()).map(String::as_str);
-        let joiner_display_name = if remote {
-            None
-        } else {
-            display_names.get(&sender_bare).map(String::as_str)
-        };
+        let joiner_display_name = display_names.get(&sender_bare).map(String::as_str);
 
         let mut responses = Vec::new();
 

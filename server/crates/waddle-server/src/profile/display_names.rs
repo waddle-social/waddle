@@ -20,6 +20,8 @@ use tracing::warn;
 
 use crate::db::actor::{DbActor, DbQuery};
 use crate::db::{row_value, Value, ValueExt};
+use crate::permissions::host_grant::StreamEvidence;
+use crate::s2s::route::RemotePrincipal;
 
 /// Accounts whose names stay cached. A miss costs one read.
 const CACHE_CAPACITY: NonZeroUsize = NonZeroUsize::new(16_384).expect("non-zero capacity");
@@ -28,6 +30,19 @@ const CACHE_CAPACITY: NonZeroUsize = NonZeroUsize::new(16_384).expect("non-zero 
 /// It bounds how long another node keeps showing a name changed by a
 /// sign-in it did not handle.
 const ENTRY_TTL: Duration = Duration::from_secs(300);
+
+/// Remote accounts whose self-announced name is remembered.
+const REMOTE_CAPACITY: NonZeroUsize = NonZeroUsize::new(4_096).expect("non-zero capacity");
+
+/// How long a remote account's announced name is used without being
+/// announced again. A remote occupant's join and every presence update
+/// refresh it, so an active occupant never lapses.
+const REMOTE_TTL: Duration = Duration::from_secs(3_600);
+
+/// The longest name remembered for a remote account, in characters. The
+/// name is the remote server's word, not an identity-provider claim of this
+/// deployment, so it is bounded here.
+const REMOTE_NAME_MAX_CHARS: usize = 128;
 
 /// Accounts read per query when a room replays many occupants at once.
 const LOOKUP_CHUNK: usize = 256;
@@ -46,6 +61,9 @@ struct CachedName {
 pub struct AccountDisplayNames {
     db: ActorRef<DbActor>,
     entries: Mutex<LruCache<BareJid, CachedName>>,
+    /// Names remote accounts announced through the S2S stream of their own
+    /// domain. Kept apart from `entries`, which mirror the `users` table.
+    remote: Mutex<LruCache<BareJid, CachedName>>,
 }
 
 impl AccountDisplayNames {
@@ -53,11 +71,59 @@ impl AccountDisplayNames {
         Self {
             db,
             entries: Mutex::new(LruCache::new(CACHE_CAPACITY)),
+            remote: Mutex::new(LruCache::new(REMOTE_CAPACITY)),
         }
+    }
+
+    /// Remember the XEP-0172 name the remote account `principal` announced
+    /// for itself in a room, and return whether one was kept.
+    ///
+    /// A [`RemotePrincipal`] is built only from the inbound S2S stream that
+    /// authenticated the domain of its address, so a name is only ever
+    /// accepted from the stream of the account's own domain; no stream can
+    /// name an account of another domain. Principals of another tenant this
+    /// process hosts are no remote accounts and are not remembered.
+    ///
+    /// The name is normalised like a client's input: surrounding whitespace
+    /// removed and capped at [`REMOTE_NAME_MAX_CHARS`]. A blank name is
+    /// ignored and leaves what was remembered as it was.
+    pub fn record_remote(&self, principal: &RemotePrincipal, raw: &str) -> bool {
+        if StreamEvidence::of(principal).is_co_hosted() {
+            return false;
+        }
+        let capped: String = raw.trim().chars().take(REMOTE_NAME_MAX_CHARS).collect();
+        let Some(name) = normalize_display_name(&capped) else {
+            return false;
+        };
+        self.lock_remote().put(
+            principal.account().as_bare_jid().clone(),
+            CachedName {
+                name: Some(name),
+                read_at: Instant::now(),
+            },
+        );
+        true
+    }
+
+    /// The name `account` announced for itself over its own domain's
+    /// stream, while it is fresh.
+    pub fn remote_name(&self, account: &BareJid) -> Option<String> {
+        let mut remote = self.lock_remote();
+        let fresh = remote
+            .get(account)
+            .filter(|entry| entry.read_at.elapsed() < REMOTE_TTL)
+            .and_then(|entry| entry.name.clone());
+        if fresh.is_none() {
+            remote.pop(account);
+        }
+        fresh
     }
 
     /// The display name of `account`, if it has one.
     pub async fn resolve(&self, account: &BareJid) -> Option<String> {
+        if let Some(name) = self.remote_name(account) {
+            return Some(name);
+        }
         if let Some(cached) = self.cached(account) {
             return cached;
         }
@@ -78,6 +144,10 @@ impl AccountDisplayNames {
         let mut missing = Vec::new();
         for account in accounts {
             if !seen.insert(account) {
+                continue;
+            }
+            if let Some(name) = self.remote_name(account) {
+                names.insert(account.clone(), name);
                 continue;
             }
             match self.cached(account) {
@@ -188,6 +258,12 @@ impl AccountDisplayNames {
                 read_at: Instant::now(),
             },
         );
+    }
+
+    fn lock_remote(&self) -> std::sync::MutexGuard<'_, LruCache<BareJid, CachedName>> {
+        self.remote
+            .lock()
+            .expect("remote display name cache lock poisoned")
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, LruCache<BareJid, CachedName>> {
