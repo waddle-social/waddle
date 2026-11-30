@@ -84,7 +84,7 @@ async fn test_tuple_store_write_and_exists() {
     runner.run(&db).await.unwrap();
 
     let actor = crate::db::actor::DbActor::spawn(crate::db::actor::DbActor::new((*db).clone()));
-    let store = TupleStore::new(actor);
+    let store = TupleStore::new(actor, "tenant.example");
 
     let object = Object::new(ObjectType::Space, "test-space");
     let subject = Subject::user("user-alice");
@@ -108,7 +108,7 @@ async fn test_tuple_store_delete() {
     runner.run(&db).await.unwrap();
 
     let actor = crate::db::actor::DbActor::spawn(crate::db::actor::DbActor::new((*db).clone()));
-    let store = TupleStore::new(actor);
+    let store = TupleStore::new(actor, "tenant.example");
 
     let object = Object::new(ObjectType::Space, "test-space");
     let subject = Subject::user("user-alice");
@@ -132,7 +132,7 @@ async fn test_tuple_store_list_subjects() {
     runner.run(&db).await.unwrap();
 
     let actor = crate::db::actor::DbActor::spawn(crate::db::actor::DbActor::new((*db).clone()));
-    let store = TupleStore::new(actor);
+    let store = TupleStore::new(actor, "tenant.example");
 
     let object = Object::new(ObjectType::Space, "test-space");
 
@@ -175,7 +175,7 @@ async fn test_tuple_store_write_and_exists_file_backed() {
     runner.run(&db).await.unwrap();
 
     let actor = crate::db::actor::DbActor::spawn(crate::db::actor::DbActor::new((*db).clone()));
-    let store = TupleStore::new(actor);
+    let store = TupleStore::new(actor, "tenant.example");
     let object = Object::new(ObjectType::Space, "test-space");
     let subject = Subject::user("user-alice");
     let tuple = Tuple::new(object.clone(), Relation::new("owner"), subject.clone());
@@ -186,4 +186,37 @@ async fn test_tuple_store_write_and_exists_file_backed() {
     drop(store);
     drop(db);
     std::fs::remove_dir_all(base_dir).unwrap();
+}
+
+#[tokio::test]
+async fn test_tuple_store_tenants_keep_same_named_objects_apart() {
+    let db = Arc::new(
+        Database::in_memory("test-tuple-store-tenants")
+            .await
+            .unwrap(),
+    );
+    crate::db::MigrationRunner::global().run(&db).await.unwrap();
+    let actor = crate::db::actor::DbActor::spawn(crate::db::actor::DbActor::new((*db).clone()));
+    let first = TupleStore::new(actor.clone(), "first.example");
+    let second = TupleStore::new(actor, "second.example");
+
+    let object = Object::new(ObjectType::Channel, "shared-dm");
+    let subject = Subject::user("alice@example.com");
+    let tuple = || Tuple::new(object.clone(), Relation::new("member"), subject.clone());
+
+    first.write(tuple()).await.unwrap();
+    assert!(
+        !second.exists(&object, "member", &subject).await.unwrap(),
+        "a tuple one tenant wrote must not be visible to another"
+    );
+    // The same object, relation and subject is a separate row in the other
+    // tenant, not a duplicate of the first.
+    second.write(tuple()).await.unwrap();
+
+    first.delete(&tuple()).await.unwrap();
+    assert!(!first.exists(&object, "member", &subject).await.unwrap());
+    assert!(
+        second.exists(&object, "member", &subject).await.unwrap(),
+        "deleting one tenant's tuple must leave the other tenant's"
+    );
 }
