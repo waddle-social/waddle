@@ -140,6 +140,8 @@ pub enum UploadError {
     FileNotFound(String),
     /// Cross-tenant access denied
     Forbidden(String),
+    /// The request carries no resolved tenant in a multi-tenant deployment
+    TenantUnresolved,
 }
 
 /// Convert UploadError to HTTP response
@@ -195,7 +197,59 @@ pub(in crate::server::routes::uploads) fn upload_error_to_response(
             StatusCode::FORBIDDEN,
             Json(ErrorResponse::new("tenant_mismatch", &msg)),
         ),
+        UploadError::TenantUnresolved => (
+            StatusCode::MISDIRECTED_REQUEST,
+            Json(ErrorResponse::new(
+                "tenant_unresolved",
+                "Request was not resolved to a tenant",
+            )),
+        ),
     }
+}
+
+/// The tenant a request acts for. The tenant middleware attaches it from the
+/// `Host`; a request without one is refused in a multi-tenant deployment and
+/// is the single tenant's in a single-tenant one.
+pub(in crate::server::routes::uploads) fn request_tenant(
+    state: &UploadState,
+    tenant: Option<Extension<ResolvedTenant>>,
+) -> Result<ResolvedTenant, UploadError> {
+    match tenant {
+        Some(Extension(tenant)) => Ok(tenant),
+        None if state.app_state.tenant_resolver.is_multi_tenant() => {
+            warn!("Rejecting upload request with no resolved tenant");
+            Err(UploadError::TenantUnresolved)
+        }
+        None => Ok(state.app_state.tenant_resolver.fallback_tenant()),
+    }
+}
+
+/// Refuse a slot whose requester is not an account of `tenant`.
+pub(in crate::server::routes::uploads) fn ensure_slot_owned_by(
+    tenant: &ResolvedTenant,
+    slot_id: &str,
+    slot: &UploadSlotInfo,
+) -> Result<(), UploadError> {
+    if tenant.owns_jid_str(&slot.requester_jid) {
+        return Ok(());
+    }
+    warn!(
+        slot_id = %slot_id,
+        tenant = %tenant.tenant_id,
+        "Rejecting cross-tenant upload slot access"
+    );
+    Err(UploadError::Forbidden(
+        "Upload slot does not belong to this tenant".to_string(),
+    ))
+}
+
+/// Blob key of a slot's object, under its owning tenant.
+pub(in crate::server::routes::uploads) fn slot_storage_key(
+    tenant: &ResolvedTenant,
+    slot_id: &str,
+    filename: &str,
+) -> String {
+    format!("{}/{}/{}", tenant.tenant_id, slot_id, filename)
 }
 
 /// Upload slot information from database
@@ -329,6 +383,11 @@ pub async fn upload_handler(
 ) -> impl IntoResponse {
     info!("Processing upload for slot: {}", slot_id);
 
+    let tenant = match request_tenant(&state, tenant) {
+        Ok(tenant) => tenant,
+        Err(err) => return upload_error_to_response(err).into_response(),
+    };
+
     // Get upload slot from database
     let slot = match get_upload_slot(state.global_actor(), &slot_id).await {
         Ok(Some(slot)) => slot,
@@ -346,18 +405,8 @@ pub async fn upload_handler(
         }
     };
 
-    if let Some(Extension(tenant)) = tenant {
-        if !tenant.owns_jid_str(&slot.requester_jid) {
-            warn!(
-                slot_id = %slot_id,
-                tenant = %tenant.tenant_id,
-                "Rejecting cross-tenant upload slot PUT"
-            );
-            return upload_error_to_response(UploadError::Forbidden(
-                "Upload slot does not belong to this tenant".to_string(),
-            ))
-            .into_response();
-        }
+    if let Err(err) = ensure_slot_owned_by(&tenant, &slot_id, &slot) {
+        return upload_error_to_response(err).into_response();
     }
 
     // Check slot status
@@ -448,7 +497,7 @@ pub async fn upload_handler(
     }
 
     // Store via blob storage backend (local filesystem or S3/R2)
-    let storage_key = format!("{}/{}", slot_id, slot.filename);
+    let storage_key = slot_storage_key(&tenant, &slot_id, &slot.filename);
 
     if let Err(err) = state
         .app_state

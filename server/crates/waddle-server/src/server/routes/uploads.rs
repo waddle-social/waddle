@@ -31,7 +31,6 @@ use download::download_handler;
 mod tests;
 
 mod implementation;
-use implementation::get_upload_slot;
 pub(crate) use implementation::max_upload_size;
 #[cfg(test)]
 use implementation::max_upload_size_from_env_value;
@@ -45,3 +44,4 @@ pub use implementation::UploadState;
 #[cfg(test)]
 use implementation::DEFAULT_MAX_UPLOAD_SIZE;
 pub(crate) use implementation::MAX_DATABASE_UPLOAD_SIZE;
+use implementation::{ensure_slot_owned_by, get_upload_slot, request_tenant};

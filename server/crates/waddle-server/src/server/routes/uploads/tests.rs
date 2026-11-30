@@ -16,6 +16,29 @@ use waddle_xmpp::pubsub::InMemoryPubSubStorage;
 use waddle_xmpp::xep::xep0421::OccupantIdSecret;
 
 async fn create_test_upload_state() -> (Arc<UploadState>, std::path::PathBuf) {
+    create_test_upload_state_with(None).await
+}
+
+/// Two tenants, `tenant-a.test` and `tenant-b.test`, behind a strict
+/// multi-tenant resolver; the default tenant is `example.com`.
+async fn create_two_tenant_upload_state() -> (Arc<UploadState>, std::path::PathBuf) {
+    let manifest = |tenant: &str| -> crate::server::tenancy_bootstrap::TenantManifestSpec {
+        serde_json::from_value(serde_json::json!({
+            "tenantId": tenant,
+            "hostnames": [tenant],
+        }))
+        .expect("manifest")
+    };
+    create_test_upload_state_with(Some(vec![
+        manifest("tenant-a.test"),
+        manifest("tenant-b.test"),
+    ]))
+    .await
+}
+
+async fn create_test_upload_state_with(
+    tenants: Option<Vec<crate::server::tenancy_bootstrap::TenantManifestSpec>>,
+) -> (Arc<UploadState>, std::path::PathBuf) {
     let config = DatabaseConfig::default();
     let pool_config = PoolConfig;
     let db_pool = DatabasePool::try_new(config, pool_config).await.unwrap();
@@ -43,7 +66,7 @@ async fn create_test_upload_state() -> (Arc<UploadState>, std::path::PathBuf) {
         muc_domain.to_string(),
         occupant_id_secret.clone(),
     ));
-    let app_state = Arc::new(AppState::new_with_deps(AppStateDeps {
+    let mut app_state = AppState::new_with_deps(AppStateDeps {
         db_pool: Arc::clone(&db_pool),
         blob_storage,
         inbox_storage: Arc::new(waddle_xmpp::inbox::storage::InMemoryInboxStorage::new()),
@@ -64,7 +87,16 @@ async fn create_test_upload_state() -> (Arc<UploadState>, std::path::PathBuf) {
         lineage_config: crate::config::LineageConfig::default(),
         server_hats: waddle_xmpp::xep::xep0317::ServerHats::default(),
         clustering_enabled: false,
-    }));
+    });
+    if let Some(manifests) = tenants {
+        let resolver = crate::server::tenant_routing::TenantHostResolver::multi_tenant(
+            app_state.tenant_resolver.fallback_tenant(),
+            &manifests,
+        )
+        .expect("tenant resolver");
+        app_state.tenant_resolver = Arc::new(resolver);
+    }
+    let app_state = Arc::new(app_state);
 
     (Arc::new(UploadState::new(app_state)), upload_dir)
 }
@@ -76,18 +108,37 @@ async fn create_test_slot(
     size: i64,
     content_type: &str,
 ) {
+    create_test_slot_for(
+        state,
+        slot_id,
+        "test@example.com",
+        filename,
+        size,
+        content_type,
+    )
+    .await;
+}
+
+async fn create_test_slot_for(
+    state: &UploadState,
+    slot_id: &str,
+    requester: &str,
+    filename: &str,
+    size: i64,
+    content_type: &str,
+) {
     let expires_at = (chrono::Utc::now() + chrono::Duration::minutes(15)).to_rfc3339();
     let db = state.global_db();
 
     let query = r#"
         INSERT INTO upload_slots (id, requester_jid, filename, size_bytes, content_type, status, expires_at)
-        VALUES (?, 'test@example.com', ?, ?, ?, 'pending', ?)
+        VALUES (?, ?, ?, ?, ?, 'pending', ?)
     "#;
 
     let conn = db.guard().await.unwrap();
     conn.execute(
         query,
-        crate::db_params![slot_id, filename, size, content_type, expires_at],
+        crate::db_params![slot_id, requester, filename, size, content_type, expires_at],
     )
     .await
     .unwrap();
@@ -181,7 +232,10 @@ async fn test_upload_to_valid_slot() {
     assert_eq!(response.status(), StatusCode::CREATED);
 
     // Verify file was written
-    let file_path = upload_dir.join(&slot_id).join("test.txt");
+    let file_path = upload_dir
+        .join("example.com")
+        .join(&slot_id)
+        .join("test.txt");
     assert!(file_path.exists());
 
     let saved_content = std::fs::read(&file_path).unwrap();
@@ -570,4 +624,164 @@ async fn test_double_upload_fails() {
 
     // Cleanup
     std::fs::remove_dir_all(&upload_dir).ok();
+}
+
+// === Tenant isolation ===
+
+/// The upload router behind the strict `Host` tenant middleware, as served.
+fn tenant_app(state: &Arc<UploadState>) -> axum::Router {
+    router(state.clone()).layer(axum::middleware::from_fn_with_state(
+        state.app_state.tenant_resolver.clone(),
+        crate::server::tenant_routing::resolve_tenant_host,
+    ))
+}
+
+fn put_request(host: &str, slot_id: &str, body: &'static [u8]) -> Request<Body> {
+    Request::builder()
+        .method("PUT")
+        .uri(format!("/api/upload/{slot_id}"))
+        .header("Host", host)
+        .header("Content-Length", body.len().to_string())
+        .body(Body::from(body))
+        .unwrap()
+}
+
+fn get_request(host: &str, slot_id: &str, filename: &str) -> Request<Body> {
+    Request::builder()
+        .method("GET")
+        .uri(format!("/api/files/{slot_id}/{filename}"))
+        .header("Host", host)
+        .body(Body::empty())
+        .unwrap()
+}
+
+#[tokio::test]
+async fn tenant_cannot_fetch_or_overwrite_another_tenants_object() {
+    let (state, upload_dir) = create_two_tenant_upload_state().await;
+    let app = tenant_app(&state);
+    let slot_id = uuid::Uuid::new_v4().to_string();
+    create_test_slot_for(
+        &state,
+        &slot_id,
+        "alice@tenant-a.test",
+        "secret.txt",
+        6,
+        "text/plain",
+    )
+    .await;
+
+    // Tenant B's host cannot PUT into tenant A's pending slot.
+    let response = app
+        .clone()
+        .oneshot(put_request("tenant-b.test", &slot_id, b"hijack"))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::FORBIDDEN);
+    let slot = get_upload_slot(state.global_actor(), &slot_id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(slot.status, "pending");
+
+    // Tenant A uploads it; the object lives under tenant A's key prefix.
+    let response = app
+        .clone()
+        .oneshot(put_request("tenant-a.test", &slot_id, b"secret"))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::CREATED);
+    assert!(upload_dir
+        .join("tenant-a.test")
+        .join(&slot_id)
+        .join("secret.txt")
+        .exists());
+
+    // Tenant B can neither overwrite it nor fetch it.
+    let response = app
+        .clone()
+        .oneshot(put_request("tenant-b.test", &slot_id, b"hijack"))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::FORBIDDEN);
+    let response = app
+        .clone()
+        .oneshot(get_request("tenant-b.test", &slot_id, "secret.txt"))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::FORBIDDEN);
+
+    // The owning tenant still can.
+    let response = app
+        .oneshot(get_request("tenant-a.test", &slot_id, "secret.txt"))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let body = response.into_body().collect().await.unwrap().to_bytes();
+    assert_eq!(body.as_ref(), b"secret");
+
+    std::fs::remove_dir_all(upload_dir).ok();
+}
+
+#[tokio::test]
+async fn multi_tenant_request_without_resolved_tenant_is_refused() {
+    let (state, upload_dir) = create_two_tenant_upload_state().await;
+    // The bare router has no tenant middleware: no tenant is resolved.
+    let app = router(state.clone());
+    let slot_id = uuid::Uuid::new_v4().to_string();
+    create_test_slot_for(
+        &state,
+        &slot_id,
+        "alice@tenant-a.test",
+        "secret.txt",
+        6,
+        "text/plain",
+    )
+    .await;
+
+    let response = app
+        .clone()
+        .oneshot(put_request("tenant-a.test", &slot_id, b"secret"))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::MISDIRECTED_REQUEST);
+    let slot = get_upload_slot(state.global_actor(), &slot_id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(slot.status, "pending");
+
+    // Even an object that exists is not served to an unresolved request.
+    let response = tenant_app(&state)
+        .oneshot(put_request("tenant-a.test", &slot_id, b"secret"))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::CREATED);
+    let response = app
+        .oneshot(get_request("tenant-a.test", &slot_id, "secret.txt"))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::MISDIRECTED_REQUEST);
+
+    std::fs::remove_dir_all(upload_dir).ok();
+}
+
+#[tokio::test]
+async fn unknown_host_is_refused_before_any_slot_lookup() {
+    let (state, upload_dir) = create_two_tenant_upload_state().await;
+    let slot_id = uuid::Uuid::new_v4().to_string();
+    create_test_slot_for(
+        &state,
+        &slot_id,
+        "alice@tenant-a.test",
+        "secret.txt",
+        6,
+        "text/plain",
+    )
+    .await;
+    let response = tenant_app(&state)
+        .oneshot(put_request("evil.test", &slot_id, b"secret"))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::MISDIRECTED_REQUEST);
+    std::fs::remove_dir_all(upload_dir).ok();
 }
