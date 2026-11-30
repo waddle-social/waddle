@@ -8,7 +8,9 @@
 //! federate with is refused: that tenant keeps its own grants on its own
 //! channel of the same id.
 
-use super::*;
+use super::{
+    execute_muc_membership, EffectOutcome, GetSnapshot, MucMembershipMutation, WebSocketState,
+};
 use crate::permissions::{
     AuthzCallerRole, ForTenant, ListSubjects, Object as AuthzObject, ObjectType as AuthzObjectType,
     PermissionActor, Relation as AuthzRelation, Subject as AuthzSubject,
