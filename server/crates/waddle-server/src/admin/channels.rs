@@ -7598,7 +7598,7 @@ mod group_dm_durable_reconciliation_tests {
         let room_jid: BareJid = "group-dm-leave@muc.localhost".parse().expect("room jid");
         let member: BareJid = "alice@localhost".parse().expect("member jid");
         let caller_full: FullJid = "alice@localhost/web".parse().expect("caller jid");
-        let (channel_id, actor) =
+        let (_channel_id, actor) =
             seed_group_dm(&state, &room_jid, "Leave", std::slice::from_ref(&member)).await;
         actor
             .ask(Join {

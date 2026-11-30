@@ -2301,6 +2301,7 @@ pub enum TenantManifestRejection {
     InvalidHostname,
     InvalidAuthProviders,
     InvalidCorsOrigin,
+    InvalidGifProxyOrigin,
     InvalidFederationPeer,
     InvalidRooms,
     /// More than one manifest declares the same tenant.
@@ -2315,13 +2316,14 @@ pub enum TenantManifestRejection {
 }
 
 impl TenantManifestRejection {
-    pub const ALL: [Self; 12] = [
+    pub const ALL: [Self; 13] = [
         Self::Unreadable,
         Self::Malformed,
         Self::InvalidTenantId,
         Self::InvalidHostname,
         Self::InvalidAuthProviders,
         Self::InvalidCorsOrigin,
+        Self::InvalidGifProxyOrigin,
         Self::InvalidFederationPeer,
         Self::InvalidRooms,
         Self::DuplicateTenant,
@@ -2344,6 +2346,7 @@ impl MetricAttribute for TenantManifestRejection {
             Self::InvalidHostname => "invalid_hostname",
             Self::InvalidAuthProviders => "invalid_auth_providers",
             Self::InvalidCorsOrigin => "invalid_cors_origin",
+            Self::InvalidGifProxyOrigin => "invalid_gif_proxy_origin",
             Self::InvalidFederationPeer => "invalid_federation_peer",
             Self::InvalidRooms => "invalid_rooms",
             Self::DuplicateTenant => "duplicate_tenant",

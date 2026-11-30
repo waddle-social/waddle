@@ -104,7 +104,7 @@ impl AuthState {
                 bootstrap_membership.owner_localparts().to_vec(),
             ) {
                 Ok(fallback) => Arc::new(TenantHostResolver::single_tenant_trusting(
-                    fallback,
+                    fallback.with_gif_proxy_origin(server_config.gif_proxy_origin.clone()),
                     &server_config.trusted_web_origins,
                 )),
                 Err(_) => app_state.tenant_resolver.clone(),

@@ -497,6 +497,7 @@ async fn openfga_turso_scaleway_broker_boot_and_credential_resolution_e2e() {
         fcm: None,
         trusted_web_origins: TrustedWebOrigins::try_new("http://localhost:3000", None)
             .expect("trusted origins"),
+        gif_proxy_origin: None,
         host_grant_restore_epoch: RestoreEpoch::INITIAL,
     };
     assert!(server_config.spicedb.is_none());
@@ -915,6 +916,7 @@ async fn bootstrap_turso_tenant_registry_is_idempotent_across_restarts_and_prese
         fcm: None,
         trusted_web_origins: TrustedWebOrigins::try_new("http://localhost:3000", None)
             .expect("trusted origins"),
+        gif_proxy_origin: None,
         host_grant_restore_epoch: RestoreEpoch::INITIAL,
     };
 

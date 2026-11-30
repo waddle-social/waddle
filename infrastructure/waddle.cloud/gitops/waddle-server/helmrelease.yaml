@@ -60,6 +60,8 @@ spec:
     config:
       baseUrl: https://xmpp.waddle.social
       corsOrigins: https://waddle.chat,http://localhost:4321
+      # GIF search for waddle.social accounts goes through waddle.chat's proxy.
+      gifProxyOrigin: https://waddle.chat
       serverOwnerLocalparts:
         - rawkode
         - icepuma

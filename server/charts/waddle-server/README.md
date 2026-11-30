@@ -221,6 +221,7 @@ helm upgrade --install waddle ./charts/waddle-server \
   --namespace waddle \
   --set config.baseUrl=https://xmpp.waddle.social \
   --set config.corsOrigins='https://waddle.chat,http://localhost:4321' \
+  --set config.gifProxyOrigin=https://waddle.chat \
   --set xmpp.domain=waddle.social \
   --set xmpp.publicWebsocketUrl=wss://xmpp.waddle.social/ws \
   --set-json secret.authProvidersJson='[{"id":"colony","display_name":"Colony","kind":"oidc","dynamic_client_registration":true,"client_id":"","token_endpoint_auth_method":"none","require_dpop":true,"issuer":"https://colony.waddle.social","scopes":["openid","profile","email"],"subject_claim":"sub","username_claim":"preferred_username","email_claim":"email"}]'

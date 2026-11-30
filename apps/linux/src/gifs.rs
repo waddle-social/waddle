@@ -7,18 +7,18 @@
 //! The Apple client reads exactly this. A picked GIF is sent as its
 //! original's address in the message body, as the web app does.
 //!
-//! The proxy is part of the web app, which is not the XMPP server this
-//! account signs in to, so its origin is `https://waddle.chat` unless
-//! `WADDLE_GIF_PROXY_URL` names another.
+//! The proxy is part of a tenant's web app, which may live on another host
+//! than the XMPP server the account signs in to. The account's session
+//! (`/api/auth/session`) names it as `gif_proxy_origin`; without one, the
+//! account's own server is asked (see [`proxy_origin`]).
 
 use std::time::Duration;
 
 use serde_json::Value;
 use url::Url;
 
-pub const DEFAULT_BASE: &str = "https://waddle.chat";
-/// The environment variable that points GIF search at another web app.
-pub const BASE_ENV: &str = "WADDLE_GIF_PROXY_URL";
+use crate::auth::device::{ServerUrl, SessionId};
+
 pub const DEFAULT_LIMIT: u32 = 24;
 const MAX_LIMIT: u32 = 50;
 const MAX_QUERY_CHARS: usize = 100;
@@ -46,13 +46,67 @@ pub enum Outcome {
     Unavailable(String),
 }
 
-/// The proxy's origin: `override_url` when it is a usable origin (https,
-/// or http on loopback), else the default.
-pub fn base_url(override_url: Option<&str>) -> Url {
-    override_url
-        .and_then(|raw| crate::auth::device::ServerUrl::parse(raw).ok())
-        .map(|server| server.as_url().clone())
-        .unwrap_or_else(|| Url::parse(DEFAULT_BASE).expect("default base is a URL"))
+/// The proxy's origin for an account: the session's advertised
+/// `gif_proxy_origin` when it is a usable origin (https, or http on
+/// loopback, as for a server address), else the account's own server.
+pub fn proxy_origin(server: &ServerUrl, advertised: Option<&str>) -> Url {
+    advertised
+        .map(str::trim)
+        // An origin names its scheme; a bare host is not one.
+        .filter(|raw| raw.contains("://"))
+        .and_then(|raw| ServerUrl::parse(raw).ok())
+        .unwrap_or_else(|| server.clone())
+        .as_url()
+        .clone()
+}
+
+/// `<server>/api/auth/session?session_id=…`: the account's session, which
+/// may name the proxy's origin.
+fn session_url(server: &ServerUrl, session_id: &str) -> Url {
+    let mut url = server.as_url().clone();
+    url.set_path("api/auth/session");
+    url.query_pairs_mut().append_pair("session_id", session_id);
+    url
+}
+
+/// The proxy's origin from a session answer; `None` when the body is not a
+/// session object.
+fn origin_from_session(server: &ServerUrl, body: &[u8]) -> Option<Url> {
+    let session: Value = serde_json::from_slice(body).ok()?;
+    let session = session.as_object()?;
+    Some(proxy_origin(
+        server,
+        session.get("gif_proxy_origin").and_then(Value::as_str),
+    ))
+}
+
+fn http_client(timeout: Duration) -> Option<reqwest::Client> {
+    reqwest::Client::builder()
+        .user_agent(concat!("Waddle-Linux/", env!("CARGO_PKG_VERSION")))
+        .timeout(timeout)
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .ok()
+}
+
+/// Ask the account's server for its session and pick the proxy's origin
+/// from it. `None` when the server could not be asked or did not answer
+/// with the session; the caller falls back to the server's own origin.
+pub async fn session_proxy_origin(server: &ServerUrl, session_id: &SessionId) -> Option<Url> {
+    let client = http_client(Duration::from_secs(5))?;
+    let response = client
+        .get(session_url(server, session_id.expose()))
+        .send()
+        .await
+        .ok()?;
+    if !response.status().is_success() {
+        return None;
+    }
+    let body = response.bytes().await.ok()?;
+    if body.len() > MAX_RESPONSE_BYTES {
+        return None;
+    }
+    origin_from_session(server, &body)
 }
 
 /// `<base>/api/giphy?limit=N&q=…`. An empty query asks for trending GIFs
@@ -123,12 +177,7 @@ pub fn classify(status: u16, body: &[u8]) -> Outcome {
 /// Search (or, for an empty query, list trending GIFs).
 pub async fn search(base: Url, query: String) -> Outcome {
     let unavailable = || Outcome::Unavailable(UNAVAILABLE.to_string());
-    let Ok(client) = reqwest::Client::builder()
-        .user_agent(concat!("Waddle-Linux/", env!("CARGO_PKG_VERSION")))
-        .timeout(Duration::from_secs(15))
-        .redirect(reqwest::redirect::Policy::none())
-        .build()
-    else {
+    let Some(client) = http_client(Duration::from_secs(15)) else {
         return unavailable();
     };
     let Ok(mut response) = client
@@ -162,20 +211,24 @@ mod tests {
         )
     }
 
+    fn server() -> ServerUrl {
+        ServerUrl::parse("https://waddle.rawkode.chat").unwrap()
+    }
+
     #[test]
     fn requests_match_the_apple_client() {
-        let base = base_url(None);
+        let base = Url::parse("https://rawkode.chat").unwrap();
         assert_eq!(
             request_url(&base, "", 24).as_str(),
-            "https://waddle.chat/api/giphy?limit=24"
+            "https://rawkode.chat/api/giphy?limit=24"
         );
         assert_eq!(
             request_url(&base, "  happy cat ", 24).as_str(),
-            "https://waddle.chat/api/giphy?limit=24&q=happy%20cat"
+            "https://rawkode.chat/api/giphy?limit=24&q=happy%20cat"
         );
         assert_eq!(
             request_url(&base, "c++ & a=b #1", 24).as_str(),
-            "https://waddle.chat/api/giphy?limit=24&q=c%2B%2B%20%26%20a%3Db%20%231"
+            "https://rawkode.chat/api/giphy?limit=24&q=c%2B%2B%20%26%20a%3Db%20%231"
         );
         let other = Url::parse("https://example.test").unwrap();
         assert_eq!(
@@ -197,21 +250,66 @@ mod tests {
     }
 
     #[test]
-    fn the_base_is_an_origin_or_the_default() {
-        assert_eq!(base_url(None).as_str(), "https://waddle.chat/");
+    fn the_advertised_origin_is_used() {
         assert_eq!(
-            base_url(Some("web.example.org/ignored/path")).as_str(),
-            "https://web.example.org/"
+            proxy_origin(&server(), Some("https://rawkode.chat")).as_str(),
+            "https://rawkode.chat/"
         );
         assert_eq!(
-            base_url(Some("http://localhost:4321")).as_str(),
+            proxy_origin(&server(), Some(" https://rawkode.chat/ignored?x=1 ")).as_str(),
+            "https://rawkode.chat/"
+        );
+        assert_eq!(
+            proxy_origin(&server(), Some("http://localhost:4321")).as_str(),
             "http://localhost:4321/"
         );
+    }
+
+    #[test]
+    fn an_absent_or_invalid_origin_falls_back_to_the_server() {
+        let fallback = "https://waddle.rawkode.chat/";
+        for advertised in [
+            None,
+            Some(""),
+            Some("   "),
+            Some("rawkode.chat"),
+            Some("http://rawkode.chat"),
+            Some("ftp://rawkode.chat"),
+            Some("https://user:pass@rawkode.chat"),
+            Some("https://"),
+        ] {
+            assert_eq!(
+                proxy_origin(&server(), advertised).as_str(),
+                fallback,
+                "{advertised:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_session_names_the_origin() {
         assert_eq!(
-            base_url(Some("http://evil.example")).as_str(),
-            "https://waddle.chat/"
+            session_url(&server(), "a b&c").as_str(),
+            "https://waddle.rawkode.chat/api/auth/session?session_id=a+b%26c"
         );
-        assert_eq!(base_url(Some("")).as_str(), "https://waddle.chat/");
+        assert_eq!(
+            origin_from_session(
+                &server(),
+                br#"{"session_id":"s","gif_proxy_origin":"https://rawkode.chat"}"#
+            )
+            .map(String::from),
+            Some("https://rawkode.chat/".to_string())
+        );
+        assert_eq!(
+            origin_from_session(&server(), br#"{"session_id":"s"}"#).map(String::from),
+            Some("https://waddle.rawkode.chat/".to_string())
+        );
+        assert_eq!(
+            origin_from_session(&server(), br#"{"gif_proxy_origin":42}"#).map(String::from),
+            Some("https://waddle.rawkode.chat/".to_string())
+        );
+        assert_eq!(origin_from_session(&server(), b"<html>"), None);
+        assert_eq!(origin_from_session(&server(), b"[]"), None);
     }
 
     #[test]

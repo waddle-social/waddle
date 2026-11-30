@@ -136,6 +136,9 @@ mod imp {
         pub authorization: RefCell<Option<DeviceAuthorization>>,
         /// The selected account (see ui/accounts.rs for the others).
         pub account: RefCell<Option<StoredAccount>>,
+        /// Each account's GIF proxy origin, by (server, JID), once its
+        /// session has named it (see `gifs::session_proxy_origin`).
+        pub gif_origins: RefCell<HashMap<(String, String), url::Url>>,
         /// Every account's runtime: its session, connection and badges.
         pub accounts: crate::ui::accounts::AccountsState,
         /// Bumped whenever a sign-in attempt is abandoned, so a poll that

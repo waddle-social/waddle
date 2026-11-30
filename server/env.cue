@@ -1256,6 +1256,7 @@ schema.#Project & {
 					  --set-string telemetry.tracesSampler=parentbased_traceidratio \
 					  --set telemetry.tracesSamplerArg=0 \
 					  --set-string config.corsOrigins=https://sentinel.example \
+					  --set-string config.gifProxyOrigin=https://gif.sentinel.example \
 					  "${chart_secret_args[@]}" > "${telemetry_render}"
 					helm template waddle-server charts/waddle-server \
 					  --namespace waddle \
@@ -1267,6 +1268,7 @@ schema.#Project & {
 					  --set-string telemetry.tracesSampler= \
 					  --set-string telemetry.tracesSamplerArg= \
 					  --set-string config.corsOrigins= \
+					  --set-string config.gifProxyOrigin= \
 					  "${chart_secret_args[@]}" > "${telemetry_empty_render}"
 
 					if [ "$(configmap_env_value "${telemetry_render}" OTEL_EXPORTER_OTLP_ENDPOINT)" != "http://otel-sentinel:4317" ]; then
@@ -1297,9 +1299,13 @@ schema.#Project & {
 					  echo "config.corsOrigins must render WADDLE_CORS_ORIGINS with the configured value" >&2
 					  exit 1
 					fi
+					if [ "$(configmap_env_value "${telemetry_render}" WADDLE_GIF_PROXY_ORIGIN)" != "https://gif.sentinel.example" ]; then
+					  echo "config.gifProxyOrigin must render WADDLE_GIF_PROXY_ORIGIN with the configured value" >&2
+					  exit 1
+					fi
 
 					for omitted_render in "${chart_render}" "${telemetry_empty_render}"; do
-					  for omitted_key in OTEL_EXPORTER_OTLP_ENDPOINT OTEL_SERVICE_NAME OTEL_SERVICE_VERSION OTEL_RESOURCE_ATTRIBUTES OTEL_TRACES_SAMPLER OTEL_TRACES_SAMPLER_ARG WADDLE_CORS_ORIGINS; do
+					  for omitted_key in OTEL_EXPORTER_OTLP_ENDPOINT OTEL_SERVICE_NAME OTEL_SERVICE_VERSION OTEL_RESOURCE_ATTRIBUTES OTEL_TRACES_SAMPLER OTEL_TRACES_SAMPLER_ARG WADDLE_CORS_ORIGINS WADDLE_GIF_PROXY_ORIGIN; do
 					    if configmap_has_key "${omitted_render}" "${omitted_key}"; then
 					      echo "${omitted_key} must be omitted entirely from the ConfigMap when its chart value is unset or empty" >&2
 					      exit 1

@@ -103,6 +103,7 @@ class WaddleAuthApiTest {
              "xmpp_localpart":"icepuma","jid":"icepuma@waddle.test",
              "xmpp_websocket_url":"wss://waddle.test/xmpp",
              "link_preview_media_origin":"https://media.waddle.test",
+             "gif_proxy_origin":"https://web.waddle.test",
              "is_expired":false,"expires_at":"2026-08-01T00:00:00Z"}
             """.trimIndent(),
         )
@@ -118,6 +119,7 @@ class WaddleAuthApiTest {
                 jid = "icepuma@waddle.test",
                 xmppWebsocketUrl = "wss://waddle.test/xmpp",
                 linkPreviewMediaOrigin = "https://media.waddle.test",
+                gifProxyOrigin = "https://web.waddle.test",
                 isExpired = false,
                 expiresAt = "2026-08-01T00:00:00Z",
             ),
