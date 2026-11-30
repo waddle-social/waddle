@@ -96,6 +96,7 @@ async fn pairwise_room_kick_aborts_active_stream_and_revokes_mam_access() {
         trace: TraceRecorder::new(),
         server_addr: tls.addr,
         ca_pem: tls.ca_pem,
+        zero_data_retention: false,
     })
     .await;
     let inf_host = env.build_host(
@@ -104,6 +105,7 @@ async fn pairwise_room_kick_aborts_active_stream_and_revokes_mam_access() {
             credential_id: env.credential_id,
         }),
         250,
+        env.tenant_policies(),
     );
 
     // 2. Setup WebSocketState + ExtensionHostAdapter for MAM re-authz verification.

@@ -47,6 +47,7 @@ fn manifest(tenant_id: &str, hostnames: &[&str]) -> TenantManifestSpec {
         gif_proxy_origin: None,
         federation: Default::default(),
         rooms: None,
+        ..Default::default()
     }
 }
 

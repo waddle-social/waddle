@@ -124,6 +124,7 @@ async fn observer_denies_member_credential_and_quarantines_after_midstream_drop(
         trace: TraceRecorder::new(),
         server_addr: tls.addr,
         ca_pem: tls.ca_pem,
+        zero_data_retention: false,
     })
     .await;
     let host = env.build_host(
@@ -131,6 +132,7 @@ async fn observer_denies_member_credential_and_quarantines_after_midstream_drop(
             credential_id: env.credential_id,
         }),
         300,
+        env.tenant_policies(),
     );
 
     let obs_ctx = InvocationContext {

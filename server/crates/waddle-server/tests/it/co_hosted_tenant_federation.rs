@@ -73,6 +73,7 @@ fn tenant(tenant_id: &str, host: &str, peers: &[&str]) -> TenantManifestSpec {
             peers: peers.iter().map(|peer| (*peer).to_owned()).collect(),
         },
         rooms: None,
+        ..Default::default()
     }
 }
 

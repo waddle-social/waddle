@@ -118,6 +118,7 @@ async fn setup_disclosure_host(
         trace: TraceRecorder::new(),
         server_addr,
         ca_pem,
+        zero_data_retention: false,
     })
     .await;
 
@@ -136,6 +137,7 @@ async fn setup_disclosure_host(
                 credential_id: env.credential_id,
             }),
             250,
+            env.tenant_policies(),
         )
         .with_disclosure_emitter(emitter);
 

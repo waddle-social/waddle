@@ -60,10 +60,37 @@ use waddle_server::server::extension_inference_host::{
 use waddle_server::server::tenancy_bootstrap::{
     bootstrap_turso_tenant_registry, extract_openfga_store_refs, load_tenant_manifests,
 };
+use waddle_server::server::tenant_inference_policy::{
+    TenantInferencePolicy, TenantInferencePolicySource,
+};
 use waddle_tenancy::data_ops::{TenantDataOps, TenantUserRecord};
 use waddle_tenancy::turso_store::{TursoPoolConfig, TursoTenantStore};
 use waddle_xmpp::protocol::KeepaliveConfig;
 use waddle_xmpp::xep::xep0421::OccupantIdSecret;
+
+/// The one tenant this test serves, `waddle.social`, approving every provider.
+struct WaddleSocialTenants;
+
+impl TenantInferencePolicySource for WaddleSocialTenants {
+    fn account_domain(&self, tenant_id: &TenantId) -> Option<jid::DomainPart> {
+        (tenant_id.as_str() == "waddle.social").then(|| {
+            jid::DomainPart::new("waddle.social")
+                .expect("domain")
+                .into()
+        })
+    }
+
+    fn policy(&self, tenant_id: &TenantId) -> Option<std::sync::Arc<TenantInferencePolicy>> {
+        (tenant_id.as_str() == "waddle.social").then(|| {
+            std::sync::Arc::new(TenantInferencePolicy::new(
+                ["openrouter".to_owned()],
+                [],
+                false,
+                None,
+            ))
+        })
+    }
+}
 
 struct MockScwKey {
     id: String,
@@ -650,9 +677,10 @@ async fn openfga_turso_scaleway_broker_boot_and_credential_resolution_e2e() {
     let db_actor = DbActor::spawn(DbActor::new(db));
     db_actor
         .ask(DbExecute {
-            sql: "INSERT INTO users (jid, account_id, username, xmpp_localpart, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)"
+            sql: "INSERT INTO users (tenant_id, jid, account_id, username, xmpp_localpart, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)"
                 .to_owned(),
             params: waddle_server::db_params![
+                "waddle.social",
                 "alice@waddle.social",
                 alice_account.to_string(),
                 "alice",
@@ -670,6 +698,7 @@ async fn openfga_turso_scaleway_broker_boot_and_credential_resolution_e2e() {
         "waddle.social",
         &server_config.broker,
         Some(Arc::clone(&broker_perm_backend)),
+        Arc::new(WaddleSocialTenants),
         Arc::new(NoopRoomDisclosureEmitter),
         shutdown.clone(),
     )
@@ -826,6 +855,7 @@ async fn openfga_turso_scaleway_broker_boot_and_credential_resolution_e2e() {
         "waddle.social",
         &disabled_cfg,
         Some(broker_perm_backend),
+        Arc::new(WaddleSocialTenants),
         Arc::new(NoopRoomDisclosureEmitter),
         shutdown.clone(),
     )

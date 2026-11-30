@@ -860,6 +860,7 @@ fn cors_resolver() -> Arc<super::tenant_routing::TenantHostResolver> {
         gif_proxy_origin: None,
         federation: Default::default(),
         rooms: None,
+        ..Default::default()
     };
     Arc::new(
         TenantHostResolver::multi_tenant(

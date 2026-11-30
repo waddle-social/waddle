@@ -1,9 +1,11 @@
+use std::collections::HashMap;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::path::Path;
 use std::sync::Arc;
 
 use async_trait::async_trait;
 use chrono::Utc;
+use jid::DomainPart;
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
 use waddle_broker::admission::replica_fence::BrokerReplicaFence;
@@ -35,6 +37,9 @@ use waddle_broker_core::permission::{
 use waddle_extensions::PluginId;
 use waddle_server::server::extension_inference_host::{
     BrokerCredentialResolver, BrokerExtensionInferenceHost, BrokerExtensionInferenceHostConfig,
+};
+use waddle_server::server::tenant_inference_policy::{
+    TenantInferencePolicy, TenantInferencePolicySource,
 };
 
 struct MockDnsResolver {
@@ -76,11 +81,55 @@ pub struct BrokerTestConfig<'a> {
     pub trace: TraceRecorder,
     pub server_addr: SocketAddr,
     pub ca_pem: Vec<u8>,
+    /// Whether the registered provider profile is attested Zero Data Retention.
+    pub zero_data_retention: bool,
+}
+
+/// A [`TenantInferencePolicySource`] serving fixed tenants, for tests.
+#[derive(Default)]
+pub struct StaticTenantPolicySource {
+    tenants: HashMap<TenantId, (DomainPart, Option<Arc<TenantInferencePolicy>>)>,
+}
+
+impl StaticTenantPolicySource {
+    pub fn with_tenant(
+        mut self,
+        tenant_id: &TenantId,
+        account_domain: &str,
+        policy: Option<TenantInferencePolicy>,
+    ) -> Self {
+        self.tenants.insert(
+            tenant_id.clone(),
+            (
+                DomainPart::new(account_domain)
+                    .expect("account domain")
+                    .into(),
+                policy.map(Arc::new),
+            ),
+        );
+        self
+    }
+}
+
+impl TenantInferencePolicySource for StaticTenantPolicySource {
+    fn account_domain(&self, tenant_id: &TenantId) -> Option<DomainPart> {
+        self.tenants
+            .get(tenant_id)
+            .map(|(domain, _)| domain.clone())
+    }
+
+    fn policy(&self, tenant_id: &TenantId) -> Option<Arc<TenantInferencePolicy>> {
+        self.tenants
+            .get(tenant_id)
+            .and_then(|(_, policy)| policy.clone())
+    }
 }
 
 pub struct BrokerTestEnv {
     trust_domain: String,
     deployment: String,
+    provider: String,
+    model: String,
     pub tenant_id: TenantId,
     pub credential_id: Uuid,
     pub plugin_id: PluginId,
@@ -107,16 +156,41 @@ impl BrokerTestEnv {
         }
     }
 
+    /// A source approving this env's provider and model for its own tenant,
+    /// whose account domain is the trust domain.
+    pub fn tenant_policies(&self) -> StaticTenantPolicySource {
+        StaticTenantPolicySource::default().with_tenant(
+            &self.tenant_id,
+            &self.trust_domain,
+            Some(self.tenant_policy(false, None)),
+        )
+    }
+
+    pub fn tenant_policy(
+        &self,
+        zdr_required: bool,
+        max_spend_microcents: Option<u64>,
+    ) -> TenantInferencePolicy {
+        TenantInferencePolicy::new(
+            [self.provider.clone()],
+            [self.model.clone()],
+            zdr_required,
+            max_spend_microcents,
+        )
+    }
+
     pub fn build_host(
         &self,
         resolver: Arc<dyn BrokerCredentialResolver>,
         reserved_spend_microcents: u64,
+        tenants: StaticTenantPolicySource,
     ) -> BrokerExtensionInferenceHost<TursoAdmissionLedgerStore> {
         BrokerExtensionInferenceHost::new(
             self.build_host_config(reserved_spend_microcents),
             Arc::clone(&self.admission),
             Arc::clone(&self.egress),
             resolver,
+            Arc::new(tenants),
         )
     }
 }
@@ -217,6 +291,7 @@ pub async fn build_broker_test_env(
                     max_spend_microcents: 50_000,
                 },
                 pinned_ca_pem: Some(cfg.ca_pem),
+                zero_data_retention: cfg.zero_data_retention,
             },
             EgressBindingPolicy {
                 expected_trust_domain: Some(cfg.trust_domain.to_owned()),
@@ -250,6 +325,8 @@ pub async fn build_broker_test_env(
     let env = BrokerTestEnv {
         trust_domain: cfg.trust_domain.to_owned(),
         deployment: cfg.deployment.to_owned(),
+        provider: cfg.provider.to_owned(),
+        model: cfg.model.to_owned(),
         tenant_id,
         credential_id: cred.credential_id,
         plugin_id,

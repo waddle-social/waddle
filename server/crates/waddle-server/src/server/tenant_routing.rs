@@ -637,6 +637,13 @@ impl TenantHostResolver {
         self.find_active_tenant(|tenant| tenant.spaces_jid == *spaces_jid)
     }
 
+    /// The manifest of the active tenant `tenant_id`, or `None` when its
+    /// manifest was not accepted into the routing table (the default tenant
+    /// has none unless a manifest names it).
+    pub fn manifest_of(&self, tenant_id: &TenantId) -> Option<TenantManifestSpec> {
+        self.snapshot().ok()?.spec_of(tenant_id).cloned()
+    }
+
     /// The key of `tenant`, the state it owns is kept under.
     pub(crate) fn tenant_key(&self, tenant: &ResolvedTenant) -> TenantKey {
         TenantKey::new(tenant, tenant.tenant_id == self.fallback.tenant_id)

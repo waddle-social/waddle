@@ -11,6 +11,7 @@ use tracing::{info, warn};
 use waddle_broker_core::identity::TenantId;
 use waddle_broker_core::permission::{PermissionBackend, TenantAuthzStoreRef};
 use waddle_broker_core::quotas::TenantResourceQuotas;
+use waddle_extensions::PluginId;
 use waddle_tenancy::turso_store::TursoPoolConfig;
 use waddle_xmpp::telemetry::attributes::TenantManifestRejection;
 use waddle_xmpp::telemetry::reliability::add_tenant_manifest_rejected;
@@ -21,7 +22,7 @@ use crate::db::turso_tenant_store::ServerTursoTenantStore;
 
 /// Per-tenant manifest JSON written into `WADDLE_TENANTS_DIR` (`<tenant_id>.json`)
 /// by the `WaddleTenant` Kubernetes operator.
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TenantManifestSpec {
     #[serde(alias = "tenant_id")]
@@ -58,6 +59,42 @@ pub struct TenantManifestSpec {
     /// built-in rooms; an empty list declares none.
     #[serde(default)]
     pub rooms: Option<Vec<crate::server::declared_rooms::TenantRoomSpec>>,
+    /// The extension and brokered-inference policy of this tenant. A tenant
+    /// whose manifest omits it approves no provider and no model, so none of
+    /// its invocations may use brokered inference.
+    #[serde(default)]
+    pub extensions: Option<TenantExtensionsPolicySpec>,
+    /// Resource limits the operator sets for this tenant.
+    #[serde(default)]
+    pub quotas: Option<TenantQuotasSpec>,
+}
+
+/// The `extensions` block of a tenant manifest (`WaddleTenant.spec.extensions`).
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TenantExtensionsPolicySpec {
+    /// Extensions enabled for this tenant.
+    #[serde(default)]
+    pub enabled_plugins: Vec<PluginId>,
+    /// Inference providers this tenant approves (`openrouter`).
+    #[serde(default)]
+    pub approved_providers: Vec<String>,
+    /// Model identifiers this tenant approves.
+    #[serde(default)]
+    pub approved_models: Vec<String>,
+    /// Whether inference for this tenant must use a Zero Data Retention route.
+    #[serde(default)]
+    pub zdr_required: bool,
+}
+
+/// The `quotas` block of a tenant manifest (`WaddleTenant.spec.quotas`),
+/// limited to the limits the server enforces.
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TenantQuotasSpec {
+    /// Brokered inference spend this tenant may use, in microcents.
+    #[serde(default)]
+    pub max_inference_spend_microcents: Option<u64>,
 }
 
 /// Federation of one tenant with the other tenants hosted by the same server

@@ -116,6 +116,7 @@ async fn gate5_graceful_drain_and_shared_to_dedicated_cell_handoff() {
         trace: TraceRecorder::new(),
         server_addr: tls.addr,
         ca_pem: tls.ca_pem,
+        zero_data_retention: false,
     })
     .await;
 
@@ -147,7 +148,7 @@ async fn gate5_graceful_drain_and_shared_to_dedicated_cell_handoff() {
         account_id,
         credential_id: env.credential_id,
     });
-    let shared_host = env.build_host(Arc::clone(&resolver), 100);
+    let shared_host = env.build_host(Arc::clone(&resolver), 100, env.tenant_policies());
     let mut dedicated_cfg = env.build_host_config(100);
     dedicated_cfg.holder = holder_dedicated.clone();
     dedicated_cfg.peer_spiffe_id = spiffe_dedicated;
@@ -157,6 +158,7 @@ async fn gate5_graceful_drain_and_shared_to_dedicated_cell_handoff() {
         Arc::clone(&env.admission),
         Arc::clone(&env.egress),
         resolver,
+        Arc::new(env.tenant_policies()),
     );
 
     let ctx = InvocationContext {

@@ -82,6 +82,7 @@ fn manifest(tenant_id: &str, hostnames: &[&str], owners: &[&str]) -> TenantManif
         gif_proxy_origin: None,
         federation: Default::default(),
         rooms: None,
+        ..Default::default()
     }
 }
 
