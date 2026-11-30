@@ -270,6 +270,7 @@ impl TenantRoutingError {
             Self::InvalidAuthProviders { .. } => TenantManifestRejection::InvalidAuthProviders,
             Self::InvalidCorsOrigin { .. } => TenantManifestRejection::InvalidCorsOrigin,
             Self::InvalidRooms { .. } => TenantManifestRejection::InvalidRooms,
+            Self::InvalidGifProxyOrigin { .. } => TenantManifestRejection::InvalidGifProxyOrigin,
             Self::InvalidFederationPeer { .. } => TenantManifestRejection::InvalidFederationPeer,
             Self::DuplicateHostname { .. } => TenantManifestRejection::DuplicateHostname,
             Self::DuplicateTenant { .. } => TenantManifestRejection::DuplicateTenant,
