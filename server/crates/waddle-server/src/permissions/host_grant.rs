@@ -132,11 +132,11 @@ pub use marker::{
 pub(crate) use model::guard_queue_key;
 pub use model::{
     AdmissionState, AuthorityIncarnation, BindSpace, BootstrapGrant, CandidateAdmission,
-    ClosedReason, ConfigureSpace, DeleteSpace, EnrollScope, GrantGeneration, GrantOperationId,
-    GrantRow, GrantSubject, GrantSubjectError, LocalSpaceDeletionRecipient, LocalSpaceSubscription,
-    ManagedRoom, MutationReceipt, OperationKind, OperationOutcome, OperationRecord,
-    ProjectionDigest, RetireScope, RoomAffiliation, ScopeKey, ScopeLifecycleId, ScopeState,
-    SetAffiliation, SetSpaceAffiliations, SpaceAffiliationChange, SpaceBookmarkAction,
+    ClosedReason, ConfigureSpace, DeleteSpace, EnrollScope, EnrolledObject, GrantGeneration,
+    GrantOperationId, GrantRow, GrantSubject, GrantSubjectError, LocalSpaceDeletionRecipient,
+    LocalSpaceSubscription, ManagedRoom, MutationReceipt, OperationKind, OperationOutcome,
+    OperationRecord, ProjectionDigest, RetireScope, RoomAffiliation, ScopeKey, ScopeLifecycleId,
+    ScopeState, SetAffiliation, SetSpaceAffiliations, SpaceAffiliationChange, SpaceBookmarkAction,
     SpaceBookmarkChange, SpaceBookmarkNotification, SpaceBookmarkOutcome, SpaceBookmarkVersion,
     SpaceBookmarkWrite, SpaceDeletionAttempt, SpaceDeletionAttemptOutcome, SpaceDeletionAudience,
     SpaceDeletionBinding, SpaceDeletionBindingAttempt, SpaceDeletionDeliveryKind, SpaceMembership,

@@ -577,6 +577,14 @@ impl TenantHostResolver {
         tenants
     }
 
+    /// The active tenant `tenant_id`, as it is served now, or `None` when no
+    /// active tenant has that identity. A single-tenant deployment serves
+    /// the default tenant only.
+    pub fn active_tenant(&self, tenant_id: &TenantId) -> Option<ResolvedTenant> {
+        self.find_active_tenant(|tenant| tenant.tenant_id == *tenant_id)
+            .filter(|tenant| tenant.tenant_id == *tenant_id)
+    }
+
     /// The active tenant whose accounts live at `domain`, its XMPP account
     /// domain. A single-tenant deployment serves one tenant, the default.
     pub fn tenant_for_account_domain(&self, domain: &str) -> Option<ResolvedTenant> {

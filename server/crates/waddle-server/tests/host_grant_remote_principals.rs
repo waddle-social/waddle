@@ -1474,7 +1474,11 @@ async fn live_permission_actor(store: &HostGrantStore) -> kameo::actor::ActorRef
         .await
         .expect("production SpiceDB backend");
     assert_eq!(backend.backend_name(), "spicedb");
-    let actor = PermissionActor::spawn(backend.with_host_grant_store(store.clone()));
+    let actor = PermissionActor::spawn(
+        backend
+            .with_tenant_resolver(waddle_server::test_support::host_grant_tenant_resolver(&[]))
+            .with_host_grant_store(store.clone()),
+    );
     actor.ask(EnsureSchema).await.expect("built-in schema");
     actor
         .ask(EnsureAuthzCodecIncarnation)

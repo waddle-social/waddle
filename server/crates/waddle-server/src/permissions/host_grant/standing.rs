@@ -355,7 +355,6 @@ pub struct RoomGrants {
     /// The scope generation the snapshot saw.
     pub generation: GrantGeneration,
     pub room: BareJid,
-    pub channel_id: String,
     /// Whether the scope admits anything: it is active under the current
     /// authority incarnation and policy version.
     pub scope_admits: bool,
@@ -486,8 +485,7 @@ impl HostGrantStore {
         }
         let mut rows = tx
             .query(
-                "SELECT room_jid, channel_id, lifecycle_id FROM host_grant_rooms \
-                 WHERE room_jid = ?",
+                "SELECT room_jid, lifecycle_id FROM host_grant_rooms WHERE room_jid = ?",
                 crate::db_params![key],
             )
             .await?;
@@ -505,8 +503,7 @@ impl HostGrantStore {
             .get::<String>(0)?
             .parse()
             .map_err(|_| corrupt("room_jid"))?;
-        let channel_id: String = row.get(1)?;
-        let lifecycle = ScopeLifecycleId::from_storage(&row.get::<String>(2)?)
+        let lifecycle = ScopeLifecycleId::from_storage(&row.get::<String>(1)?)
             .ok_or(corrupt("lifecycle_id"))?;
         drop(rows);
         let scope = load_scope(&mut tx, lifecycle, false)
@@ -536,7 +533,6 @@ impl HostGrantStore {
             lifecycle,
             generation: scope.generation,
             room,
-            channel_id,
             scope_admits: scope_admits(&scope, current),
             grants,
         }))
@@ -566,15 +562,12 @@ impl HostGrantStore {
         }
         drop(rows);
         let mut rows = tx
-            .query(
-                "SELECT room_jid, channel_id, lifecycle_id FROM host_grant_rooms",
-                (),
-            )
+            .query("SELECT room_jid, lifecycle_id FROM host_grant_rooms", ())
             .await?;
         while let Some(row) = rows.next().await? {
-            let lifecycle = ScopeLifecycleId::from_storage(&row.get::<String>(2)?)
+            let lifecycle = ScopeLifecycleId::from_storage(&row.get::<String>(1)?)
                 .ok_or(corrupt("lifecycle_id"))?;
-            set.insert_room(lifecycle, row.get::<String>(0)?, row.get::<String>(1)?);
+            set.insert_room(lifecycle, row.get::<String>(0)?);
         }
         drop(rows);
         tx.rollback().await?;

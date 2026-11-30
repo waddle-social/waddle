@@ -36,8 +36,8 @@ use waddle_server::permissions::host_grant::{
     IssuancePolicy, PrincipalPolicy, RestoreEpoch, ServedAccountDomains,
 };
 use waddle_server::permissions::{
-    AttachTenantResolver, CheckPermission, ForTenant, Object, ObjectType, Permission,
-    PermissionActor, PermissionError, Relation, Subject, Tuple, WriteTuple,
+    CheckPermission, ForTenant, Object, ObjectType, Permission, PermissionActor, PermissionError,
+    Relation, Subject, Tuple, WriteTuple,
 };
 use waddle_server::server::tenancy_bootstrap::{
     bootstrap_turso_tenant_registry, load_tenant_manifests_with_digest, TenantManifestSpec,
@@ -935,11 +935,11 @@ async fn permission_actor_with_tenant_resolver_routes_bare_ops_admits_tenant_pri
     )
     .expect("issuance policy");
 
-    let perm_actor = PermissionActor::spawn(actor_instance.with_privileged_issuance(policy));
-    perm_actor
-        .ask(AttachTenantResolver(Arc::clone(&resolver)))
-        .await
-        .expect("attach resolver");
+    let perm_actor = PermissionActor::spawn(
+        actor_instance
+            .with_tenant_resolver(Arc::clone(&resolver))
+            .with_privileged_issuance(policy),
+    );
 
     // 1. Privileged Channel owner write for a non-default tenant succeeds via bare WriteTuple
     //    AND routes automatically to example.waddle.social's OpenFGA store!

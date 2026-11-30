@@ -157,6 +157,9 @@ async fn provision_enrolled_space_for_stock_peer() {
         PermissionActor::from_server_config(&config)
             .await
             .expect("connect isolated SpiceDB")
+            .with_tenant_resolver(waddle_server::test_support::host_grant_tenant_resolver(&[
+                "home-a.test",
+            ]))
             .with_host_grant_store(store.clone()),
     );
     permissions

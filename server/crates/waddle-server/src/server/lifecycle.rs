@@ -339,11 +339,56 @@ pub async fn start_with_config_and_owner_outbox(
         }
         None => crate::permissions::host_grant::HostGrantGate::default(),
     };
+    // The resolver is built before the permission actor so the actor holds it
+    // from its first message: its legacy host-grant refusals resolve a tenant's
+    // channels and Spaces to room addresses with it, and an actor without one
+    // refuses them.
+    let tenant_resolver = if server_config.tenancy.tenants_dir.is_some() {
+        if std::env::var("WADDLE_CORS_ORIGINS").is_ok_and(|value| !value.trim().is_empty()) {
+            tracing::warn!(
+                "WADDLE_CORS_ORIGINS is ignored on a multi-tenant server: each tenant trusts its own hosts and manifest corsOrigins"
+            );
+        }
+        // `tenant_manifests` holds the accepted manifests whose stores
+        // provisioned, so nothing is rejected here.
+        let (resolver, rejected) = super::tenant_routing::TenantHostResolver::multi_tenant_isolated(
+            fallback_tenant.clone(),
+            &tenant_manifests,
+        );
+        for rejection in &rejected {
+            rejection.record();
+        }
+        // The default host (from WADDLE_BASE_URL) must be served by a tenant
+        // manifest: otherwise it is routed with no corsOrigins of any tenant.
+        let default_host_covered = resolver
+            .snapshot()
+            .map_err(|err| anyhow::anyhow!("tenant routing table unavailable: {err}"))?
+            .get_by_host(&fallback_tenant.canonical_host)
+            .is_some_and(|tenant| *tenant != fallback_tenant);
+        if !default_host_covered {
+            return Err(anyhow::anyhow!(
+                "the default host '{}' (from WADDLE_BASE_URL) is not listed in the hostnames of any tenant manifest in WADDLE_TENANTS_DIR; add it to the hostnames of the default tenant '{}'",
+                fallback_tenant.canonical_host,
+                fallback_tenant.tenant_id
+            ));
+        }
+        Arc::new(resolver)
+    } else {
+        // The only tenant's `corsOrigins` are `WADDLE_CORS_ORIGINS`.
+        Arc::new(
+            super::tenant_routing::TenantHostResolver::single_tenant_trusting(
+                fallback_tenant,
+                &server_config.trusted_web_origins,
+            ),
+        )
+    };
     let permission_actor_impl = match &host_grant_store {
         Some(store) => permission_actor_impl
             .with_host_grant_authority(store.clone(), host_grants.enrolled().clone()),
         None => permission_actor_impl,
     };
+    let permission_actor_impl =
+        permission_actor_impl.with_tenant_resolver(Arc::clone(&tenant_resolver));
     let permission_actor_impl = with_replica_privileged_issuance(
         permission_actor_impl,
         &xmpp_config,
@@ -542,59 +587,11 @@ pub async fn start_with_config_and_owner_outbox(
         lineage_config: lineage_config.clone(),
         clustering_enabled: server_config.clustering.enabled,
     });
-    let tenant_resolver = if server_config.tenancy.tenants_dir.is_some() {
-        if std::env::var("WADDLE_CORS_ORIGINS").is_ok_and(|value| !value.trim().is_empty()) {
-            tracing::warn!(
-                "WADDLE_CORS_ORIGINS is ignored on a multi-tenant server: each tenant trusts its own hosts and manifest corsOrigins"
-            );
-        }
-        // `tenant_manifests` holds the accepted manifests whose stores
-        // provisioned, so nothing is rejected here.
-        let (resolver, rejected) = super::tenant_routing::TenantHostResolver::multi_tenant_isolated(
-            fallback_tenant.clone(),
-            &tenant_manifests,
-        );
-        for rejection in &rejected {
-            rejection.record();
-        }
-        // The default host (from WADDLE_BASE_URL) must be served by a tenant
-        // manifest: otherwise it is routed with no corsOrigins of any tenant.
-        let default_host_covered = resolver
-            .snapshot()
-            .map_err(|err| anyhow::anyhow!("tenant routing table unavailable: {err}"))?
-            .get_by_host(&fallback_tenant.canonical_host)
-            .is_some_and(|tenant| *tenant != fallback_tenant);
-        if !default_host_covered {
-            return Err(anyhow::anyhow!(
-                "the default host '{}' (from WADDLE_BASE_URL) is not listed in the hostnames of any tenant manifest in WADDLE_TENANTS_DIR; add it to the hostnames of the default tenant '{}'",
-                fallback_tenant.canonical_host,
-                fallback_tenant.tenant_id
-            ));
-        }
-        Arc::new(resolver)
-    } else {
-        // The only tenant's `corsOrigins` are `WADDLE_CORS_ORIGINS`.
-        Arc::new(
-            super::tenant_routing::TenantHostResolver::single_tenant_trusting(
-                fallback_tenant,
-                &server_config.trusted_web_origins,
-            ),
-        )
-    };
     state.host_grants = host_grants;
     state.broker_permission_backend = broker_permission_backend.clone();
     state.tenant_registry = tenant_registry.clone();
     state.tenant_resolver = Arc::clone(&tenant_resolver);
     tenant_membership_source.attach_tenant_resolver(Arc::clone(&tenant_resolver));
-    state
-        .permission_actor
-        .ask(crate::permissions::AttachTenantResolver(Arc::clone(
-            &tenant_resolver,
-        )))
-        .await
-        .map_err(|err| {
-            anyhow::anyhow!("failed attaching tenant resolver to permission actor: {err}")
-        })?;
     if let Some(tenants_dir) = server_config.tenancy.tenants_dir.clone() {
         super::tenant_routing::spawn_tenants_dir_reloader(
             tenants_dir,

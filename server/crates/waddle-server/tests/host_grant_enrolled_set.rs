@@ -36,15 +36,18 @@ use ingress_support::IsolatedPostgresDatabase;
 use jid::BareJid;
 use kameo::actor::{ActorRef, Spawn};
 use kameo::error::SendError;
+use waddle_broker_core::identity::TenantId;
 use waddle_server::db::{Database, DatabaseConfig, DatabaseDriver};
 use waddle_server::permissions::host_grant::{
-    EnrolledScopes, Enrollment, HostGrantAction, HostGrantAttachment, HostGrantError,
-    HostGrantGate, HostGrantStore, RoomGate, ScopeKey, ENROLLED_SET_STALE_AFTER,
+    EnrolledObject, EnrolledScopes, Enrollment, HostGrantAction, HostGrantAttachment,
+    HostGrantError, HostGrantGate, HostGrantStore, RoomGate, ScopeKey, ENROLLED_SET_STALE_AFTER,
 };
 use waddle_server::permissions::{
-    CheckPermission, ListRelations, ListSubjects, Object, ObjectType, Permission, PermissionActor,
-    PermissionError, Relation, Subject, Tuple, WriteTuple,
+    CheckPermission, ForTenant, ListRelations, ListSubjects, Object, ObjectType, Permission,
+    PermissionActor, PermissionError, Relation, Subject, SubjectType, Tuple, WriteTuple,
 };
+use waddle_server::test_support::host_grant_tenant_resolver;
+use waddle_xmpp::identity::CanonicalBareJid;
 
 /// An account of the served domain with only legacy relationships.
 const CAROL: &str = "carol@example.com";
@@ -55,6 +58,10 @@ const LOAD: Duration = Duration::from_secs(10);
 /// room in a spelling that is not canonical.
 fn trailing_dot(room: &BareJid) -> BareJid {
     format!("{room}.").parse().expect("dotted room address")
+}
+
+fn canonical(room: &BareJid) -> CanonicalBareJid {
+    CanonicalBareJid::new(room.clone()).expect("canonical room address")
 }
 
 /// An enrolled set of `store`, loaded.
@@ -79,9 +86,20 @@ fn actors(
     fixture: &GrantFixture,
     scopes: &EnrolledScopes,
 ) -> (ActorRef<PermissionActor>, ActorRef<PermissionActor>) {
+    actors_serving(fixture, scopes, &[])
+}
+
+/// [`actors`] on a deployment that serves the tenants `tenants` besides its
+/// default tenant `example.com`.
+fn actors_serving(
+    fixture: &GrantFixture,
+    scopes: &EnrolledScopes,
+    tenants: &[&str],
+) -> (ActorRef<PermissionActor>, ActorRef<PermissionActor>) {
     let db = Arc::new(fixture.ingress.db.clone());
     let guarded = PermissionActor::spawn(
         PermissionActor::new_for_tests(Arc::clone(&db))
+            .with_tenant_resolver(host_grant_tenant_resolver(tenants))
             .with_host_grant_authority(fixture.store.clone(), scopes.clone()),
     );
     let unguarded = PermissionActor::spawn(PermissionActor::new_for_tests(db));
@@ -125,14 +143,14 @@ async fn the_loaded_set_names_every_object_of_an_enrolled_scope_and_nothing_else
 
     assert_eq!(scopes.room(&scope.room), Enrollment::Enrolled);
     assert_eq!(scopes.space(&scope.space_key()), Enrollment::Enrolled);
-    // The permission actor's legacy tuples name an object by its bare
-    // identifier only.
+    // The permission actor's legacy tuples name an object by a tenant's
+    // channel id or Space node; it resolves them to these addresses.
     assert_eq!(
-        scopes.legacy_object(&Object::new(ObjectType::Channel, scope.channel_id.as_str())),
+        scopes.object(&EnrolledObject::Room(canonical(&scope.room))),
         Enrollment::Enrolled
     );
     assert_eq!(
-        scopes.legacy_object(&Object::new(ObjectType::Space, scope.space_node.as_str())),
+        scopes.object(&EnrolledObject::Space(scope.space_key())),
         Enrollment::Enrolled
     );
     let set = scopes.snapshot().expect("loaded set");
@@ -145,10 +163,6 @@ async fn the_loaded_set_names_every_object_of_an_enrolled_scope_and_nothing_else
     assert_eq!(scopes.room(&unmanaged_room), Enrollment::Unmanaged);
     assert_eq!(
         scopes.space(&ScopeKey::new(scope.service.clone(), "plain").expect("scope key")),
-        Enrollment::Unmanaged
-    );
-    assert_eq!(
-        scopes.legacy_object(&Object::new(ObjectType::Server, "deployment")),
         Enrollment::Unmanaged
     );
 
@@ -220,6 +234,158 @@ async fn another_tenants_room_and_space_of_the_same_name_are_unmanaged() {
         Ok(false)
     );
     assert_eq!(gate.space_enrolled(&a.space_key()).await, Ok(true));
+    fixture.close().await;
+}
+
+/// Tenant A enrolled a scope whose channel and Space are `general`. The
+/// permission actor refuses legacy writes and answers no legacy reads for
+/// A's `general` only: tenant B's `general` channel and Space, and a Space
+/// userset of B's, are B's own. A tenant the actor cannot resolve is refused.
+#[tokio::test]
+async fn legacy_refusals_are_decided_in_the_tenant_that_asks() {
+    let Some(fixture) = GrantFixture::active("hg_set_actor_tenants").await else {
+        return;
+    };
+    fixture
+        .enroll_at(
+            "spaces.a.example.com",
+            "muc.a.example.com",
+            "general",
+            "general",
+        )
+        .await;
+    let scopes = loaded(&fixture.store).await;
+    let (guarded, _) = actors_serving(&fixture, &scopes, &["a.example.com", "b.example.com"]);
+    let a = TenantId::parse("a.example.com").expect("tenant A");
+    let b = TenantId::parse("b.example.com").expect("tenant B");
+    let nowhere = TenantId::parse("nowhere.example.com").expect("unserved tenant");
+
+    let channel = Object::new(ObjectType::Channel, "general");
+    let space = Object::new(ObjectType::Space, "general");
+    let unmanaged = Object::new(ObjectType::Channel, "unmanaged-room");
+    let userset = Subject::userset(SubjectType::Space, "general", "member");
+    let tuples = [
+        Tuple::new(
+            channel.clone(),
+            Relation::new("member"),
+            Subject::user(CAROL),
+        ),
+        Tuple::new(space.clone(), Relation::new("member"), Subject::user(CAROL)),
+        Tuple::new(unmanaged.clone(), Relation::new("member"), userset),
+    ];
+    let write = |tenant: &TenantId, tuple: &Tuple| {
+        guarded.ask(ForTenant::new(
+            tenant.clone(),
+            WriteTuple {
+                tuple: tuple.clone(),
+            },
+        ))
+    };
+    let check = |tenant: &TenantId, object: &Object| {
+        guarded.ask(ForTenant::new(
+            tenant.clone(),
+            CheckPermission {
+                subject: Subject::user(CAROL),
+                permission: Permission::Member,
+                object: object.clone(),
+            },
+        ))
+    };
+
+    // Under A the objects, and a userset of A's Space, are enrolled.
+    for tuple in &tuples {
+        assert!(matches!(
+            write(&a, tuple).await,
+            Err(SendError::HandlerError(
+                PermissionError::HostGrantScopeEnrolled
+            ))
+        ));
+    }
+    // Under B the same identifiers name B's own channel and Space.
+    for tuple in &tuples {
+        write(&b, tuple).await.expect("a write in tenant B");
+    }
+    assert!(!check(&a, &channel).await.expect("A's check").allowed);
+    assert!(check(&b, &channel).await.expect("B's check").allowed);
+    assert!(!check(&a, &space).await.expect("A's check").allowed);
+    assert!(check(&b, &space).await.expect("B's check").allowed);
+    // A tenant the deployment does not serve cannot be told.
+    assert!(matches!(
+        write(&nowhere, &tuples[0]).await,
+        Err(SendError::HandlerError(
+            PermissionError::HostGrantAuthorityUnavailable
+        ))
+    ));
+    assert!(matches!(
+        check(&nowhere, &channel).await,
+        Err(SendError::HandlerError(
+            PermissionError::HostGrantAuthorityUnavailable
+        ))
+    ));
+
+    // A bare write reaches the default tenant, where `general` is not
+    // enrolled and the fixture's own room is.
+    legacy_member(&guarded, &Object::new(ObjectType::Channel, "bare-room")).await;
+    assert!(matches!(
+        guarded
+            .ask(WriteTuple {
+                tuple: Tuple::new(
+                    Object::new(ObjectType::Channel, fixture.scope.channel_id.as_str()),
+                    Relation::new("member"),
+                    Subject::user(CAROL),
+                ),
+            })
+            .await,
+        Err(SendError::HandlerError(
+            PermissionError::HostGrantScopeEnrolled
+        ))
+    ));
+    fixture.close().await;
+}
+
+/// An actor with no tenant resolver cannot tell which tenant's room or Space
+/// an identifier names, and refuses it rather than guess.
+#[tokio::test]
+async fn a_fenced_actor_without_a_tenant_resolver_refuses_channels_and_spaces() {
+    let Some(fixture) = GrantFixture::active("hg_set_actor_no_resolver").await else {
+        return;
+    };
+    let scopes = loaded(&fixture.store).await;
+    let guarded = PermissionActor::spawn(
+        PermissionActor::new_for_tests(Arc::new(fixture.ingress.db.clone()))
+            .with_host_grant_authority(fixture.store.clone(), scopes),
+    );
+    for object in [
+        Object::new(ObjectType::Channel, "unmanaged-room"),
+        Object::new(ObjectType::Space, "unmanaged-space"),
+    ] {
+        assert!(matches!(
+            guarded
+                .ask(WriteTuple {
+                    tuple: Tuple::new(
+                        object.clone(),
+                        Relation::new("member"),
+                        Subject::user(CAROL)
+                    ),
+                })
+                .await,
+            Err(SendError::HandlerError(
+                PermissionError::HostGrantAuthorityUnavailable
+            ))
+        ));
+        assert!(matches!(
+            legacy_check(&guarded, &object).await,
+            Err(SendError::HandlerError(
+                PermissionError::HostGrantAuthorityUnavailable
+            ))
+        ));
+    }
+    // Objects no scope can enrol need no tenant.
+    assert!(
+        legacy_check(&guarded, &Object::new(ObjectType::Server, "deployment"))
+            .await
+            .is_ok()
+    );
     fixture.close().await;
 }
 
@@ -629,7 +795,12 @@ async fn legacy_reads_answer_nothing_for_enrolled_objects_and_fail_until_the_set
     let pending = never_loaded(&fixture.store);
     assert!(!pending.loaded());
     assert!(!pending.wait_loaded(Duration::from_millis(100)).await);
-    assert_eq!(pending.legacy_object(&other), Enrollment::Undecided);
+    assert_eq!(
+        pending.object(&EnrolledObject::Room(canonical(&bare(
+            "unmanaged-room@muc.example.com"
+        )))),
+        Enrollment::Undecided
+    );
     assert_eq!(
         pending.room(&bare("unmanaged-room@muc.example.com")),
         Enrollment::Undecided

@@ -19,7 +19,7 @@ use waddle_server::server::extension_host_adapter::{
 use waddle_server::space_identity::{space_jid_for_node, SpaceNode};
 use waddle_server::test_support::{
     broadcast_room_system_message, extension_bot_groupchat_refusal, host_grant_read_still_admitted,
-    persist_group_dm_member,
+    persist_group_dm_member, persist_group_dm_member_in_room,
 };
 use waddle_ws_test_support::iq::round_trip;
 use waddle_ws_test_support::stanza::{
@@ -1123,6 +1123,33 @@ async fn group_dm_member_writers_refuse_a_managed_rooms_channel() {
     fixture.close().await;
 }
 
+/// Another tenant's group DM may have the identifier of a channel this
+/// tenant enrolled: the two are different rooms at different services.
+#[tokio::test]
+async fn a_group_dm_of_another_tenant_may_share_an_enrolled_channels_identifier() {
+    let Some(fixture) =
+        ManagedRoom::start_serving("hg_sink_group_dm_tenants", &["b.example.com"]).await
+    else {
+        return;
+    };
+    let state = &fixture.server.state.deps.app_state;
+    let channel_id = fixture.grants.scope.channel_id.as_str();
+    let other_tenants: BareJid = format!("{channel_id}@muc.b.example.com")
+        .parse()
+        .expect("room address");
+    persist_group_dm_member_in_room(state, &other_tenants, &bare(CAROL))
+        .await
+        .expect("a group DM of another tenant is not an enrolled room");
+    // The enrolled room's own identifier stays refused in its tenant.
+    assert!(
+        persist_group_dm_member(state, channel_id, &bare(CAROL))
+            .await
+            .is_err(),
+        "a group-DM writer wrote a managed room"
+    );
+    fixture.close().await;
+}
+
 #[tokio::test]
 async fn a_group_dm_room_is_never_enrolled() {
     use waddle_server::permissions::host_grant::{
@@ -1357,8 +1384,11 @@ async fn the_topology_bootstrap_leaves_an_enrolled_default_channel_and_general_s
 #[tokio::test]
 async fn the_topology_bootstrap_seeds_a_channel_and_space_another_tenant_enrolled() {
     use waddle_server::permissions::host_grant::Enrollment;
+    use waddle_server::permissions::ListSubjects;
     use waddle_server::test_support::bootstrap_fresh_topology;
-    let Some(fixture) = ManagedRoom::start("hg_sink_topology_other").await else {
+    let Some(fixture) =
+        ManagedRoom::start_serving("hg_sink_topology_other", &["other.example.com"]).await
+    else {
         return;
     };
     let other = fixture
@@ -1382,18 +1412,12 @@ async fn the_topology_bootstrap_seeds_a_channel_and_space_another_tenant_enrolle
     assert_eq!(gate.space_enrolled(&other.space_key()).await, Ok(true));
     assert_eq!(gate.space_enrolled_at(&spaces, "general").await, Ok(false));
 
-    // The permission actor still refuses a legacy write by the bare
-    // identifier of any tenant's enrolled object, so the bootstrap's later
-    // parent-tuple write for `chat` may be refused; the address-keyed
-    // decisions under test come first and must already have been acted on.
-    if let Err(error) = bootstrap_fresh_topology(&fixture.server.state).await {
-        assert!(
-            error
-                .to_string()
-                .contains("legacy permission writes are refused"),
-            "the bootstrap failed for another reason: {error}"
-        );
-    }
+    // The permission actor decides a legacy write in the tenant that makes
+    // it, so this tenant's bootstrap, parent relationship included, is not
+    // refused for the identifiers another tenant enrolled.
+    bootstrap_fresh_topology(&fixture.server.state)
+        .await
+        .expect("topology bootstrap");
 
     for id in ["chat", "announcements"] {
         let seeded = fixture
@@ -1418,6 +1442,16 @@ async fn the_topology_bootstrap_seeds_a_channel_and_space_another_tenant_enrolle
             .is_some(),
         "the General Space was not seeded"
     );
+    // The channel's parent relationship was written too.
+    let parents = fixture
+        .legacy
+        .ask(ListSubjects {
+            object: Object::new(ObjectType::Channel, "chat"),
+            relation: Relation::new("parent"),
+        })
+        .await
+        .expect("parent relationships");
+    assert!(!parents.is_empty(), "the bootstrap did not parent chat");
     fixture.close().await;
 }
 
