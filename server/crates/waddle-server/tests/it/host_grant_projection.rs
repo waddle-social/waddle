@@ -159,7 +159,11 @@ impl Live {
             .await
             .expect("production SpiceDB backend");
         assert_eq!(backend.backend_name(), "spicedb");
-        let actor = PermissionActor::spawn(backend.with_host_grant_store(store.clone()));
+        let actor = PermissionActor::spawn(
+            backend
+                .with_tenant_resolver(waddle_server::test_support::host_grant_tenant_resolver(&[]))
+                .with_host_grant_store(store.clone()),
+        );
         actor.ask(EnsureSchema).await.expect("built-in schema");
         actor
             .ask(EnsureAuthzCodecIncarnation)
@@ -371,6 +375,61 @@ async fn live_spicedb_first_projection_activates_the_bootstrap_grants() {
         Reconciliation::AlreadyActive(GrantGeneration::FIRST)
     );
     assert_eq!(live.stamps().await, vec![marker.stamp()]);
+    live.close().await;
+}
+
+/// Two tenants each enrol a scope whose room is `general`, at their own MUC
+/// services. Each room projects under its own room address, so both
+/// reconcile and verify, and neither touches the other's family.
+#[tokio::test]
+#[ignore = "requires a disposable SpiceDB: WADDLE_TEST_SPICEDB_ENDPOINT, WADDLE_TEST_SPICEDB_PRESHARED_KEY and WADDLE_TEST_SPICEDB_DISPOSABLE=1"]
+async fn live_spicedb_two_tenants_scopes_of_the_same_channel_name_both_activate() {
+    let _serial = LIVE_SPICEDB.lock().await;
+    let live = Live::start("hg_two_tenant_projection").await;
+    let a = live
+        .fixture
+        .enroll_at(
+            "spaces.a.example.com",
+            "muc.a.example.com",
+            "general",
+            "general",
+        )
+        .await;
+    let b = live
+        .fixture
+        .enroll_at(
+            "spaces.b.example.com",
+            "muc.b.example.com",
+            "general",
+            "general",
+        )
+        .await;
+    let authority = live.replica().await;
+    for scope in [&a, &b] {
+        assert_eq!(
+            authority
+                .reconcile(scope.lifecycle)
+                .await
+                .expect("first pass"),
+            Reconciliation::Activated(GrantGeneration::FIRST)
+        );
+    }
+    for scope in [&a, &b] {
+        let plan = authority
+            .store()
+            .projection_plan(scope.lifecycle)
+            .await
+            .expect("plan");
+        let observation = authority.observe(&plan).await.expect("observation");
+        assert!(HostGrantAuthority::verified(&plan, &observation));
+        assert_eq!(observation.relationships.len(), 3);
+    }
+    let channel = |scope: &host_grant_support::EnrolledScope| {
+        Object::new(ObjectType::Channel, scope.room.as_str())
+    };
+    for scope in [&a, &b] {
+        assert!(spicedb_allows(&live, OWNER, Permission::Manage, &channel(scope)).await);
+    }
     live.close().await;
 }
 
@@ -2135,7 +2194,11 @@ async fn live_spicedb_a_projection_read_that_does_not_answer_does_not_hold_the_p
     let backend = PermissionActor::from_server_config(&config)
         .await
         .expect("SpiceDB backend through the relay");
-    let actor = PermissionActor::spawn(backend.with_host_grant_store(live.fixture.store.clone()));
+    let actor = PermissionActor::spawn(
+        backend
+            .with_tenant_resolver(waddle_server::test_support::host_grant_tenant_resolver(&[]))
+            .with_host_grant_store(live.fixture.store.clone()),
+    );
     let authority = HostGrantAuthority::new(
         live.fixture.store.clone(),
         actor.clone(),
@@ -2358,7 +2421,11 @@ async fn live_spicedb_replica_process_entry() {
     let backend = PermissionActor::from_server_config(&config)
         .await
         .expect("production SpiceDB backend");
-    let actor = PermissionActor::spawn(backend.with_host_grant_store(store.clone()));
+    let actor = PermissionActor::spawn(
+        backend
+            .with_tenant_resolver(waddle_server::test_support::host_grant_tenant_resolver(&[]))
+            .with_host_grant_store(store.clone()),
+    );
     actor.ask(EnsureSchema).await.expect("built-in schema");
     actor
         .ask(EnsureAuthzCodecIncarnation)

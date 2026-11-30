@@ -1631,7 +1631,25 @@ pub async fn websocket_state_with_host_grant_fence(
     db_pool: Arc<DatabasePool>,
     ingress: Arc<IngressAuthority>,
 ) -> Arc<WebSocketState> {
-    host_grant_fence_state(db_pool, ingress, None, None).await
+    host_grant_fence_state(db_pool, ingress, None, None, &[]).await
+}
+
+/// [`websocket_state_with_host_grant_fence`] for a deployment that also serves
+/// the tenants `tenants` (account domains such as `other.example.com`, whose
+/// MUC and Spaces services are `muc.` and `spaces.` of the domain), beside its
+/// default tenant `example.com`. The permission actor and the app state share
+/// one tenant resolver, so the actor resolves each tenant's channels and
+/// Spaces to that tenant's own room addresses.
+///
+/// # Panics
+/// Panics if the pool is not PostgreSQL, or if fixture construction fails.
+#[cfg(feature = "test-support")]
+pub async fn websocket_state_with_host_grant_fence_and_tenants(
+    db_pool: Arc<DatabasePool>,
+    ingress: Arc<IngressAuthority>,
+    tenants: &[&str],
+) -> Arc<WebSocketState> {
+    host_grant_fence_state(db_pool, ingress, None, None, tenants).await
 }
 
 /// [`websocket_state_with_host_grant_fence`] for a replica that runs the
@@ -1652,6 +1670,7 @@ pub async fn websocket_state_with_host_grant_fence_running_s2s(
             config,
         )),
         None,
+        &[],
     )
     .await
 }
@@ -1672,8 +1691,58 @@ pub async fn websocket_state_with_host_grant_fence_and_backend(
             config,
         )),
         Some(backend),
+        &[],
     )
     .await
+}
+
+/// The tenants of a host-grant fence fixture: the default tenant
+/// `example.com` (`muc.example.com`, `spaces.example.com`), which the
+/// WebSocket test state names, and the tenants `tenants` besides. A permission
+/// actor fenced by a host-grant store needs it
+/// ([`crate::permissions::PermissionActor::with_tenant_resolver`]) to resolve
+/// a tenant's channels and Spaces to the addresses scopes enroll.
+///
+/// # Panics
+/// Panics if a tenant is not a valid domain.
+#[cfg(feature = "test-support")]
+pub fn host_grant_tenant_resolver(
+    tenants: &[&str],
+) -> Arc<crate::server::tenant_routing::TenantHostResolver> {
+    Arc::new(fence_tenant_resolver(tenants))
+}
+
+#[cfg(feature = "test-support")]
+fn fence_tenant_resolver(tenants: &[&str]) -> crate::server::tenant_routing::TenantHostResolver {
+    use crate::server::tenant_routing::{ResolvedTenant, TenantHostResolver};
+    let fallback = ResolvedTenant::from_static_defaults(
+        waddle_broker_core::identity::TenantId::parse("example.com").expect("default tenant id"),
+        "http://example.com",
+        &"ws://example.com/ws"
+            .parse()
+            .expect("default WebSocket URL"),
+        "example.com".parse().expect("default account domain"),
+        "muc.example.com".parse().expect("default MUC domain"),
+        "spaces.example.com"
+            .parse()
+            .expect("default Spaces service"),
+        Vec::new(),
+    )
+    .expect("default tenant");
+    if tenants.is_empty() {
+        return TenantHostResolver::single_tenant(fallback);
+    }
+    let manifests: Vec<crate::server::tenancy_bootstrap::TenantManifestSpec> = tenants
+        .iter()
+        .map(|tenant| {
+            serde_json::from_value(serde_json::json!({
+                "tenantId": tenant,
+                "owners": ["owner"],
+            }))
+            .expect("tenant manifest")
+        })
+        .collect();
+    TenantHostResolver::multi_tenant(fallback, &manifests).expect("tenant resolver")
 }
 
 #[cfg(feature = "test-support")]
@@ -1682,6 +1751,7 @@ async fn host_grant_fence_state(
     ingress: Arc<IngressAuthority>,
     s2s_federation: Option<crate::permissions::host_grant::FederationSnapshot>,
     permission_backend: Option<crate::permissions::PermissionActor>,
+    tenants: &[&str],
 ) -> Arc<WebSocketState> {
     use crate::permissions::host_grant::{EnrolledScopes, HostGrantGate, HostGrantStore};
     use kameo::actor::Spawn;
@@ -1689,11 +1759,13 @@ async fn host_grant_fence_state(
     let store =
         HostGrantStore::open(database.clone()).expect("the host-grant fence needs PostgreSQL");
     let enrolled = EnrolledScopes::watch(store.clone());
+    let resolver = host_grant_tenant_resolver(tenants);
     let permission_actor = crate::permissions::PermissionActor::spawn(
         permission_backend
             .unwrap_or_else(|| {
                 crate::permissions::PermissionActor::new_for_tests(Arc::new(database.clone()))
             })
+            .with_tenant_resolver(Arc::clone(&resolver))
             .with_host_grant_authority(store.clone(), enrolled.clone()),
     );
     let host_grants = HostGrantGate::with_enrolled_scopes(store, enrolled);
@@ -1728,6 +1800,7 @@ async fn host_grant_fence_state(
         .with_membership_source(membership),
     );
     app_state.permission_actor = permission_actor;
+    app_state.tenant_resolver = resolver;
     app_state.host_grants = host_grants;
     app_state.s2s_federation = s2s_federation;
     let pubsub = Arc::new(
@@ -1941,6 +2014,17 @@ pub async fn persist_group_dm_member(
     )
     .map_err(|error| waddle_xmpp::XmppError::bad_request(Some(error.to_string())))?;
     crate::admin::channels::persist_group_dm_member_tuple(state, &room, member).await
+}
+
+/// [`persist_group_dm_member`] for the group DM behind the managed room
+/// `room`, at any tenant's MUC service.
+#[cfg(feature = "test-support")]
+pub async fn persist_group_dm_member_in_room(
+    state: &crate::server::AppState,
+    room: &jid::BareJid,
+    member: &jid::BareJid,
+) -> Result<(), waddle_xmpp::XmppError> {
+    crate::admin::channels::persist_group_dm_member_tuple(state, room, member).await
 }
 
 /// Plan the extension bot of `plugin` posting `body` into `room`, as the

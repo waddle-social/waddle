@@ -40,9 +40,9 @@ use super::issuance::{IssuanceBasis, IssuancePolicy, ServedAccountDomains, Subje
 use super::marker::ProjectionMarker;
 use super::model::{
     guard_queue_key, AdmissionState, AuthorityIncarnation, CandidateAdmission, ClosedReason,
-    EnrollScope, GrantGeneration, GrantOperationId, GrantRow, GrantSubject, ManagedRoom,
-    MutationReceipt, OperationKind, OperationOutcome, OperationRecord, ProjectionDigest,
-    RetireScope, RoomAffiliation, ScopeLifecycleId, ScopeState, SetAffiliation,
+    EnrollScope, EnrolledObject, GrantGeneration, GrantOperationId, GrantRow, GrantSubject,
+    ManagedRoom, MutationReceipt, OperationKind, OperationOutcome, OperationRecord,
+    ProjectionDigest, RetireScope, RoomAffiliation, ScopeLifecycleId, ScopeState, SetAffiliation,
     HOST_GRANT_POLICY_VERSION, HOST_GRANT_SCOPE_MAX_GRANT_ROWS, HOST_GRANT_SCOPE_MAX_ROOMS,
 };
 use super::policy::{grant_allows, honoured_floor, initiator_may_change, HostGrantAction};
@@ -60,7 +60,6 @@ use crate::db::{Database, DatabaseDriver, DatabaseError, Row, Transaction};
 use crate::ingress_substrate::{
     begin_guarded_store_writer, set_local_transaction_timeouts, EnteredTransaction,
 };
-use crate::permissions::{Object, ObjectType};
 
 mod deletion_jobs;
 
@@ -2347,23 +2346,21 @@ impl HostGrantStore {
         Ok(decision)
     }
 
-    /// Whether `object` is an authorization object of an enrolled scope: the
-    /// channel of a managed room or the Space of a scope. Legacy permission
-    /// writes to such an object are refused. A retired scope still counts:
-    /// retiring a scope does not hand its objects back to legacy writers.
-    pub async fn enrolled_object(&self, object: &Object) -> Result<bool, HostGrantError> {
-        let (sql, id) = match object.object_type {
-            ObjectType::Channel => (
-                "SELECT 1 FROM host_grant_rooms WHERE channel_id = ? LIMIT 1",
-                object.id.as_str(),
+    /// Whether `object` is an enrolled scope's: the room it binds or the
+    /// Space it is. Legacy permission writes to such an object are refused.
+    /// A retired scope still counts: retiring a scope does not hand its
+    /// objects back to legacy writers.
+    pub async fn enrolled_object(&self, object: &EnrolledObject) -> Result<bool, HostGrantError> {
+        let (sql, params) = match object {
+            EnrolledObject::Room(room) => (
+                "SELECT 1 FROM host_grant_rooms WHERE room_jid = ? LIMIT 1",
+                crate::db_params![room.as_str()],
             ),
-            ObjectType::Space => (
-                "SELECT 1 FROM host_grant_scope_lifecycles WHERE space_node = ? LIMIT 1",
-                object.id.as_str(),
+            EnrolledObject::Space(key) => (
+                "SELECT 1 FROM host_grant_scope_lifecycles \
+                 WHERE service_jid = ? AND space_node = ? LIMIT 1",
+                crate::db_params![key.service().as_str(), key.node()],
             ),
-            ObjectType::Server | ObjectType::Message | ObjectType::Dm | ObjectType::Role => {
-                return Ok(false)
-            }
         };
         let mut tx = self.db.begin().await?;
         if !set_local_transaction_timeouts(
@@ -2376,7 +2373,7 @@ impl HostGrantStore {
             return Err(HostGrantError::BoundsUnproven);
         }
         let mut rows = tx
-            .query(sql, crate::db_params![id])
+            .query(sql, params)
             .await
             .map_err(HostGrantError::from_database)?;
         let enrolled = rows.next().await?.is_some();
@@ -2603,14 +2600,9 @@ impl HostGrantStore {
             let bound = tx
                 .execute(
                     "INSERT INTO host_grant_rooms \
-                     (room_jid, channel_id, lifecycle_id, access_model, bound_at_ms) \
-                     VALUES (?, ?, ?, 'members_only', ?) ON CONFLICT DO NOTHING",
-                    crate::db_params![
-                        room.room().as_str(),
-                        room.channel_id(),
-                        lifecycle.as_str(),
-                        now
-                    ],
+                     (room_jid, lifecycle_id, access_model, bound_at_ms) \
+                     VALUES (?, ?, 'members_only', ?) ON CONFLICT DO NOTHING",
+                    crate::db_params![room.room().as_str(), lifecycle.as_str(), now],
                 )
                 .await
                 .map_err(HostGrantError::from_database)?;
@@ -4243,11 +4235,17 @@ fn validate_enrollment(
         .iter()
         .map(|room| room.room().as_str())
         .collect();
-    let channels: BTreeSet<&str> = command.rooms.iter().map(ManagedRoom::channel_id).collect();
+    // A scope is one tenant's community: every room is at its one MUC
+    // service. Two rooms of one channel id would then be one room address.
+    let domains: BTreeSet<&str> = command
+        .rooms
+        .iter()
+        .map(|room| room.room().domain().as_str())
+        .collect();
     if command.rooms.is_empty()
         || command.rooms.len() > HOST_GRANT_SCOPE_MAX_ROOMS
         || rooms.len() != command.rooms.len()
-        || channels.len() != command.rooms.len()
+        || domains.len() != 1
     {
         return Err(HostGrantError::InvalidEnrollment);
     }
@@ -4572,17 +4570,13 @@ async fn load_rooms(
 ) -> Result<Vec<ManagedRoom>, HostGrantError> {
     let mut rows = tx
         .query(
-            "SELECT room_jid, channel_id FROM host_grant_rooms WHERE lifecycle_id = ? \
-             ORDER BY room_jid",
+            "SELECT room_jid FROM host_grant_rooms WHERE lifecycle_id = ? ORDER BY room_jid",
             crate::db_params![lifecycle.to_storage()],
         )
         .await?;
     let mut rooms = Vec::new();
     while let Some(row) = rows.next().await? {
-        rooms.push(
-            ManagedRoom::from_storage(&row.get::<String>(0)?, &row.get::<String>(1)?)
-                .ok_or(corrupt("room"))?,
-        );
+        rooms.push(ManagedRoom::from_storage(&row.get::<String>(0)?).ok_or(corrupt("room"))?);
     }
     Ok(rooms)
 }

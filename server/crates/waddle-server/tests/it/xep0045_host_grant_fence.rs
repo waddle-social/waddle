@@ -63,7 +63,7 @@ use waddle_server::spaces_pubsub_seed::{
     seed_owner_on_all_nodes, seed_owners_on_node, OwnerSeedOutcome, OwnerSeedPolicy,
 };
 use waddle_server::test_support::{
-    websocket_state_with_host_grant_fence, PermissionDurableMembershipSource,
+    websocket_state_with_host_grant_fence_and_tenants, PermissionDurableMembershipSource,
 };
 use waddle_ws_test_support::iq::round_trip;
 use waddle_ws_test_support::stanza::{
@@ -110,16 +110,22 @@ struct ManagedRoom {
 impl ManagedRoom {
     /// The fixture's room with the replica attached to the store.
     async fn start(label: &str) -> Option<Self> {
-        Self::serve(label, true).await
+        Self::serve(label, true, &[]).await
+    }
+
+    /// The fixture's room on a deployment that serves the tenants `tenants`
+    /// besides its default tenant `example.com`.
+    async fn start_serving(label: &str, tenants: &[&str]) -> Option<Self> {
+        Self::serve(label, true, tenants).await
     }
 
     /// The fixture's room on a replica that has not verified its runtime
     /// role's privileges on the store.
     async fn start_unattached(label: &str) -> Option<Self> {
-        Self::serve(label, false).await
+        Self::serve(label, false, &[]).await
     }
 
-    async fn serve(label: &str, attach: bool) -> Option<Self> {
+    async fn serve(label: &str, attach: bool, tenants: &[&str]) -> Option<Self> {
         let grants = GrantFixture::active(label).await?;
         let pool = Arc::new(
             DatabasePool::try_new(
@@ -130,7 +136,12 @@ impl ManagedRoom {
             .expect("shared database pool"),
         );
         let authority = Arc::new(grants.ingress.authority().await);
-        let state = websocket_state_with_host_grant_fence(pool, Arc::clone(&authority)).await;
+        let state = websocket_state_with_host_grant_fence_and_tenants(
+            pool,
+            Arc::clone(&authority),
+            tenants,
+        )
+        .await;
         if attach {
             // The replica's attachment gate attaches, as its verification
             // would; the surfaces read it through the state's gate.
@@ -823,7 +834,11 @@ async fn legacy_reads_of_an_enrolled_channel_or_space_answer_nothing() {
             .expect("legacy relationship");
     }
     let guarded = PermissionActor::spawn(
-        PermissionActor::new_for_tests(db).with_host_grant_store(fixture.store.clone()),
+        PermissionActor::new_for_tests(db)
+            .with_tenant_resolver(waddle_server::test_support::host_grant_tenant_resolver(&[
+                "other.example.com",
+            ]))
+            .with_host_grant_store(fixture.store.clone()),
     );
     for object in [&channel, &space] {
         let check = guarded

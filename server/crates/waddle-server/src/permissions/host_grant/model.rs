@@ -271,6 +271,17 @@ impl ScopeKey {
     }
 }
 
+/// An object a legacy authorization tuple can name that an enrolled scope may
+/// manage, addressed by what is unique across tenants: a room by its canonical
+/// address, a Space by its service and node. A bare channel identifier or
+/// Space node is unique only within one tenant, so it is resolved against that
+/// tenant's services before it is asked about.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub enum EnrolledObject {
+    Room(CanonicalBareJid),
+    Space(ScopeKey),
+}
+
 /// A managed room and the authorization object its affiliations project to.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct ManagedRoom {
@@ -294,11 +305,17 @@ impl ManagedRoom {
         Ok(Self { room, channel_id })
     }
 
-    pub(crate) fn from_storage(room: &str, channel_id: &str) -> Option<Self> {
+    /// The managed room stored at `room`, whose channel id is derived from
+    /// its address: no column holds it.
+    pub(crate) fn from_storage(room: &str) -> Option<Self> {
         let parsed: BareJid = room.parse().ok()?;
-        (parsed.as_str() == room && !channel_id.is_empty()).then(|| Self {
+        if parsed.as_str() != room {
+            return None;
+        }
+        let channel_id = waddle_xmpp::parse_managed_room_jid(&parsed)?;
+        Some(Self {
             room: parsed,
-            channel_id: channel_id.to_owned(),
+            channel_id,
         })
     }
 

@@ -41,22 +41,24 @@ use uuid::Uuid;
 use waddle_server::db::{Database, DatabaseConfig, DatabaseDriver};
 use waddle_server::permissions::host_grant::{
     affiliation_allows, grant_allows, honoured_affiliation, with_host_grant_commit_fault,
-    Activation, AdmissionState, BootstrapGrant, ClosedReason, EnrollScope, GrantGeneration,
-    GrantOperationId, GrantSubject, GrantSubjectError, HostGrantAction, HostGrantAttachment,
-    HostGrantCommitFault, HostGrantError, HostGrantStore, IssuanceBasis, IssuancePolicy,
-    IssuanceRefusal, ManagedRoom, MutationReceipt, OperationKind, OperationOutcome,
+    Activation, AdmissionState, BootstrapGrant, ClosedReason, EnrollScope, EnrolledObject,
+    GrantGeneration, GrantOperationId, GrantSubject, GrantSubjectError, HostGrantAction,
+    HostGrantAttachment, HostGrantCommitFault, HostGrantError, HostGrantStore, IssuanceBasis,
+    IssuancePolicy, IssuanceRefusal, ManagedRoom, MutationReceipt, OperationKind, OperationOutcome,
     PrincipalEvidence, PrincipalPolicy, PrincipalWitness, ProjectedGrant, ProjectionIntent,
     ProjectionMarker, ProjectionRefusal, RemoteRefusal, RestoreEpoch, RetireScope, RoomAffiliation,
     ScopeKey, ScopeLifecycleId, ServedAccountDomains, SubjectHome, HOST_GRANT_POLICY_VERSION,
     HOST_GRANT_SCOPE_MAX_GRANT_ROWS,
 };
-use waddle_server::permissions::{
-    Object, ObjectType, PermissionActor, PermissionError, MAX_AUTHZ_ID_BYTES,
-};
+use waddle_server::permissions::{PermissionActor, PermissionError, MAX_AUTHZ_ID_BYTES};
 use waddle_server::test_support::activate_host_grant_marker;
-use waddle_xmpp::identity::CanonicalDomain;
+use waddle_xmpp::identity::{CanonicalBareJid, CanonicalDomain};
 
 const CAROL: &str = "carol@example.com";
+
+fn canonical_room(room: &BareJid) -> CanonicalBareJid {
+    CanonicalBareJid::new(room.clone()).expect("canonical room address")
+}
 
 async fn admitted(fixture: &GrantFixture, account: &str, action: HostGrantAction) -> bool {
     fixture
@@ -1185,8 +1187,8 @@ async fn generation_exhaustion_closes_the_scope_and_no_identity_is_reused() {
     }
     // A retired scope's objects stay closed to legacy permission writes.
     for object in [
-        Object::new(ObjectType::Channel, other.channel_id.as_str()),
-        Object::new(ObjectType::Space, other.space_node.as_str()),
+        EnrolledObject::Room(canonical_room(&other.room)),
+        EnrolledObject::Space(other.space_key()),
     ] {
         assert!(fixture
             .store
@@ -1196,9 +1198,111 @@ async fn generation_exhaustion_closes_the_scope_and_no_identity_is_reused() {
     }
     assert!(!fixture
         .store
-        .enrolled_object(&Object::new(ObjectType::Channel, "unmanaged-channel"))
+        .enrolled_object(&EnrolledObject::Room(canonical_room(&bare(
+            "unmanaged-channel@muc.example.com"
+        ))))
         .await
         .expect("enrolled object"));
+    fixture.close().await;
+}
+
+/// Two tenants each have a channel and a Space named `general`. Both enrol
+/// scopes of those names, at their own services; a room address is still
+/// bound once, and one scope is one tenant's, so its rooms share a MUC
+/// service.
+#[tokio::test]
+async fn two_tenants_enrol_scopes_and_rooms_of_the_same_names() {
+    let Some(fixture) = GrantFixture::active("hg_tenant_names").await else {
+        return;
+    };
+    let a = fixture
+        .enroll_at(
+            "spaces.a.example.com",
+            "muc.a.example.com",
+            "general",
+            "general",
+        )
+        .await;
+    let b = fixture
+        .enroll_at(
+            "spaces.b.example.com",
+            "muc.b.example.com",
+            "general",
+            "general",
+        )
+        .await;
+    assert_ne!(a.lifecycle, b.lifecycle);
+    assert_eq!(a.channel_id, b.channel_id);
+    for scope in [&a, &b] {
+        assert!(fixture
+            .store
+            .enrolled_object(&EnrolledObject::Room(canonical_room(&scope.room)))
+            .await
+            .expect("enrolled room"));
+        assert!(fixture
+            .store
+            .enrolled_object(&EnrolledObject::Space(scope.space_key()))
+            .await
+            .expect("enrolled Space"));
+    }
+    // A third tenant's channel and Space of the same names are unenrolled.
+    assert!(!fixture
+        .store
+        .enrolled_object(&EnrolledObject::Room(canonical_room(&bare(
+            "general@muc.c.example.com"
+        ))))
+        .await
+        .expect("enrolled room"));
+    assert!(!fixture
+        .store
+        .enrolled_object(&EnrolledObject::Space(
+            ScopeKey::new(bare("spaces.c.example.com"), "general").expect("scope key")
+        ))
+        .await
+        .expect("enrolled Space"));
+
+    let enrollment = |node: &str, rooms: &[&str]| EnrollScope {
+        operation: GrantOperationId::generate(),
+        lifecycle: ScopeLifecycleId::generate(),
+        key: ScopeKey::new(bare("spaces.c.example.com"), node).expect("scope key"),
+        rooms: rooms
+            .iter()
+            .map(|room| ManagedRoom::new(bare(room)).expect("managed room"))
+            .collect(),
+        bootstrap: rooms
+            .iter()
+            .map(|room| BootstrapGrant {
+                room: bare(room),
+                subject: subject(OWNER),
+                affiliation: RoomAffiliation::Owner,
+            })
+            .collect(),
+    };
+    // The same room address is bound once.
+    assert!(matches!(
+        fixture
+            .store
+            .enroll_scope(
+                &enrollment("c-space", &["general@muc.a.example.com"]),
+                &fixture.policy
+            )
+            .await,
+        Err(HostGrantError::RoomAlreadyBound)
+    ));
+    // A scope's rooms share one MUC service.
+    assert!(matches!(
+        fixture
+            .store
+            .enroll_scope(
+                &enrollment(
+                    "c-space",
+                    &["one@muc.c.example.com", "two@muc.d.example.com"]
+                ),
+                &fixture.policy
+            )
+            .await,
+        Err(HostGrantError::InvalidEnrollment)
+    ));
     fixture.close().await;
 }
 
@@ -1631,8 +1735,8 @@ async fn the_runtime_role_holds_exactly_the_store_privileges() {
             ScopeLifecycleId::generate().to_storage()
         ),
         format!(
-            "INSERT INTO host_grant_rooms (room_jid, channel_id, lifecycle_id, access_model, \
-             bound_at_ms) VALUES ('forged@muc.example.com', 'forged', '{lifecycle}', \
+            "INSERT INTO host_grant_rooms (room_jid, lifecycle_id, access_model, \
+             bound_at_ms) VALUES ('forged@muc.example.com', '{lifecycle}', \
              'members_only', 0)"
         ),
         "UPDATE host_grant_rooms SET lifecycle_id = lifecycle_id".to_owned(),
@@ -1835,7 +1939,7 @@ async fn the_lookup_behind_a_legacy_write_is_bounded() {
     let Some(fixture) = GrantFixture::active("hg_enrolled_lookup").await else {
         return;
     };
-    let channel = Object::new(ObjectType::Channel, fixture.scope.channel_id.as_str());
+    let channel = EnrolledObject::Room(canonical_room(&fixture.scope.room));
     assert!(fixture
         .store
         .enrolled_object(&channel)

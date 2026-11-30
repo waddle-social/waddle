@@ -16,6 +16,7 @@ use waddle_broker_core::permission::{
     AuthzSubjectType, AuthzTuple, CheckDecision, CheckRequest as CoreCheckRequest,
     PermissionBackend, PermissionBackendError, TenantAuthzStoreRef,
 };
+use waddle_xmpp::identity::CanonicalBareJid;
 
 use crate::config::{AuthzBackendKind, OpenFgaConsistencySetting, ServerConfig};
 use crate::db::actor::DbActor;
@@ -23,9 +24,10 @@ use crate::db::Database;
 use crate::server::tenant_routing::TenantHostResolver;
 
 use super::host_grant::{
-    EnrolledScopes, Enrollment, HostGrantStore, IssuancePolicy, ListedWitness, ProjectionIntent,
-    ProjectionMarker, ProjectionObservation, ProjectionWrite, RestoredPlan, ScopeLifecycleId,
-    WitnessChange, HOST_GRANT_PROJECTION_OBSERVATION_TIMEOUT, HOST_GRANT_RESTORE_SCAN_TIMEOUT,
+    EnrolledObject, EnrolledScopes, Enrollment, HostGrantStore, IssuancePolicy, ListedWitness,
+    ProjectionIntent, ProjectionMarker, ProjectionObservation, ProjectionWrite, RestoredPlan,
+    ScopeKey, ScopeLifecycleId, WitnessChange, HOST_GRANT_PROJECTION_OBSERVATION_TIMEOUT,
+    HOST_GRANT_RESTORE_SCAN_TIMEOUT,
 };
 use super::schema::SPICEDB_SCHEMA;
 use super::spicedb::SpiceDbPermissionBackend;
@@ -47,6 +49,17 @@ trait ActorPermissionBackend: Send + Sync {
     }
 
     fn attach_tenant_resolver(&self, _resolver: Arc<TenantHostResolver>) {}
+
+    /// The tenant whose store a bare (not `ForTenant`) operation on `subject`
+    /// and `object` reaches, when the backend routes by tenant. `None` when
+    /// it has one store, which belongs to the resolver's default tenant.
+    fn route_tenant(
+        &self,
+        _subject: Option<&Subject>,
+        _object: Option<&Object>,
+    ) -> Option<TenantId> {
+        None
+    }
 
     async fn check(
         &self,
@@ -522,6 +535,10 @@ impl ActorPermissionBackend for TenantPermissionBackendAdapter {
         let _ = self.tenant_resolver.set(resolver);
     }
 
+    fn route_tenant(&self, subject: Option<&Subject>, object: Option<&Object>) -> Option<TenantId> {
+        Some(self.resolve_tenant(subject, object))
+    }
+
     async fn check(
         &self,
         subject: &Subject,
@@ -899,6 +916,17 @@ pub struct PermissionActor {
     tenant_resolver: Option<Arc<TenantHostResolver>>,
 }
 
+/// The tenant a legacy operation belongs to, as far as the host-grant fence
+/// can tell.
+enum LegacyTenant {
+    /// This actor has no host-grant store: nothing is fenced.
+    Unfenced,
+    Known(TenantId),
+    /// The fence cannot tell which tenant the operation belongs to; an
+    /// object a scope can enrol is refused, as it cannot be placed.
+    Unknown,
+}
+
 /// Whether `relation` on `object` is a privileged or room-moderation
 /// relation whose issuance this actor decides (ADR-0020, "Privileged
 /// grant" and "Room moderation"):
@@ -1186,15 +1214,92 @@ impl PermissionActor {
         }
     }
 
+    /// The tenant a legacy operation on `subject` and `object` belongs to:
+    /// the one `named` by a `ForTenant` message, otherwise the one the
+    /// backend routes the bare operation to, otherwise the resolver's default
+    /// tenant.
+    fn legacy_tenant(
+        &self,
+        named: Option<&TenantId>,
+        subject: Option<&Subject>,
+        object: Option<&Object>,
+    ) -> LegacyTenant {
+        if self.host_grants.is_none() {
+            return LegacyTenant::Unfenced;
+        }
+        if let Some(tenant) = named {
+            return LegacyTenant::Known(tenant.clone());
+        }
+        self.backend
+            .route_tenant(subject, object)
+            .or_else(|| {
+                self.tenant_resolver
+                    .as_ref()
+                    .map(|resolver| resolver.fallback_tenant().tenant_id)
+            })
+            .map_or(LegacyTenant::Unknown, LegacyTenant::Known)
+    }
+
+    /// The room or Space `object` names within `tenant`: a channel id is the
+    /// localpart of a room at the tenant's MUC service (or, when it is
+    /// itself a room address, that room), a Space id the node of the
+    /// tenant's Spaces service. `None` for an object no scope can
+    /// enroll. A tenant the resolver does not serve, an address that is not
+    /// canonical, and an actor without a resolver cannot say, and the
+    /// caller fails closed.
+    fn enrolled_object_in(
+        &self,
+        tenant: &LegacyTenant,
+        object: &Object,
+    ) -> Result<Option<EnrolledObject>, PermissionError> {
+        match object.object_type {
+            ObjectType::Server | ObjectType::Message | ObjectType::Dm | ObjectType::Role => {
+                return Ok(None)
+            }
+            ObjectType::Channel | ObjectType::Space => {}
+        }
+        let unavailable = || PermissionError::HostGrantAuthorityUnavailable;
+        let resolved = || {
+            let LegacyTenant::Known(tenant) = tenant else {
+                return Err(unavailable());
+            };
+            self.tenant_resolver
+                .as_ref()
+                .and_then(|resolver| resolver.active_tenant(tenant))
+                .ok_or_else(unavailable)
+        };
+        let enrolled = match object.object_type {
+            // The projection names a managed room's channel by its room
+            // address, which no tenant needs to resolve.
+            ObjectType::Channel if object.id.contains('@') => {
+                let room: jid::BareJid = object.id.parse().map_err(|_| unavailable())?;
+                EnrolledObject::Room(CanonicalBareJid::new(room).map_err(|_| unavailable())?)
+            }
+            ObjectType::Channel => {
+                let localpart = jid::NodePart::new(&object.id).map_err(|_| unavailable())?;
+                let room = jid::BareJid::from_parts(Some(&localpart), &resolved()?.muc_domain);
+                EnrolledObject::Room(CanonicalBareJid::new(room).map_err(|_| unavailable())?)
+            }
+            _ => EnrolledObject::Space(
+                ScopeKey::new(resolved()?.spaces_jid, object.id.as_str())
+                    .map_err(|_| unavailable())?,
+            ),
+        };
+        Ok(Some(enrolled))
+    }
+
     /// Refuse a legacy write that names an object of an enrolled host-grant
-    /// scope, as the tuple's object or as a Space or channel subject. A
-    /// store that cannot be read refuses the write as well.
+    /// scope of `tenant`, as the tuple's object or as a Space or channel
+    /// subject (a userset of the same tenant). A store that cannot be read
+    /// refuses the write as well.
     async fn refuse_enrolled_scope(
         &self,
+        tenant: &LegacyTenant,
         object: &Object,
         subject: &Subject,
     ) -> Result<(), PermissionError> {
-        let Some(store) = &self.host_grants else {
+        let (Some(store), false) = (&self.host_grants, matches!(tenant, LegacyTenant::Unfenced))
+        else {
             return Ok(());
         };
         let subject_object = match subject.subject_type {
@@ -1203,7 +1308,10 @@ impl PermissionActor {
             SubjectType::User | SubjectType::Role => None,
         };
         for candidate in std::iter::once(object).chain(subject_object.as_ref()) {
-            match store.enrolled_object(candidate).await {
+            let Some(candidate) = self.enrolled_object_in(tenant, candidate)? else {
+                continue;
+            };
+            match store.enrolled_object(&candidate).await {
                 Ok(false) => {}
                 Ok(true) => return Err(PermissionError::HostGrantScopeEnrolled),
                 Err(error) => {
@@ -1221,7 +1329,8 @@ impl PermissionActor {
         Ok(())
     }
 
-    /// Whether a legacy read of `object` may answer from the tuple store.
+    /// Whether a legacy read of `object` in `tenant` may answer from the
+    /// tuple store.
     ///
     /// The channel of a managed room and the Space of an enrolled scope are
     /// decided by the host-grant authority alone (`host_grant::HostGrantGate`),
@@ -1229,11 +1338,18 @@ impl PermissionActor {
     /// a listing is empty, whatever the projection or a stale mirror holds.
     /// The answer comes from the replica's enrolled set, in memory; until it
     /// has loaded, a read of a channel or a Space fails.
-    async fn legacy_read_answers(&self, object: &Object) -> Result<bool, PermissionError> {
-        if self.host_grants.is_none() {
+    async fn legacy_read_answers(
+        &self,
+        tenant: &LegacyTenant,
+        object: &Object,
+    ) -> Result<bool, PermissionError> {
+        if matches!(tenant, LegacyTenant::Unfenced) || self.host_grants.is_none() {
             return Ok(true);
         }
-        match self.enrolled.settled_legacy_object(object).await {
+        let Some(object) = self.enrolled_object_in(tenant, object)? else {
+            return Ok(true);
+        };
+        match self.enrolled.settled_object(&object).await {
             Enrollment::Unmanaged => Ok(true),
             Enrollment::Enrolled => Ok(false),
             Enrollment::Undecided => {
@@ -1423,7 +1539,8 @@ impl kameo::message::Message<CheckPermission> for PermissionActor {
         msg: CheckPermission,
         _ctx: &mut Context<Self, Self::Reply>,
     ) -> Self::Reply {
-        if !self.legacy_read_answers(&msg.object).await? {
+        let tenant = self.legacy_tenant(None, Some(&msg.subject), Some(&msg.object));
+        if !self.legacy_read_answers(&tenant, &msg.object).await? {
             return Ok(CheckResponse {
                 allowed: false,
                 reason: None,
@@ -1447,7 +1564,8 @@ impl kameo::message::Message<WriteTuple> for PermissionActor {
         msg: WriteTuple,
         _ctx: &mut Context<Self, Self::Reply>,
     ) -> Self::Reply {
-        self.refuse_enrolled_scope(&msg.tuple.object, &msg.tuple.subject)
+        let tenant = self.legacy_tenant(None, Some(&msg.tuple.subject), Some(&msg.tuple.object));
+        self.refuse_enrolled_scope(&tenant, &msg.tuple.object, &msg.tuple.subject)
             .await?;
         self.refuse_untrusted_privilege(
             &msg.tuple.object,
@@ -1473,7 +1591,8 @@ impl kameo::message::Message<DeleteTuple> for PermissionActor {
         msg: DeleteTuple,
         _ctx: &mut Context<Self, Self::Reply>,
     ) -> Self::Reply {
-        self.refuse_enrolled_scope(&msg.tuple.object, &msg.tuple.subject)
+        let tenant = self.legacy_tenant(None, Some(&msg.tuple.subject), Some(&msg.tuple.object));
+        self.refuse_enrolled_scope(&tenant, &msg.tuple.object, &msg.tuple.subject)
             .await?;
         self.delete_tuple(&msg.tuple).await?;
         self.clear_cache().await;
@@ -1498,7 +1617,8 @@ impl kameo::message::Message<ReplaceExclusiveRelation> for PermissionActor {
         msg: ReplaceExclusiveRelation,
         _ctx: &mut Context<Self, Self::Reply>,
     ) -> Self::Reply {
-        self.refuse_enrolled_scope(&msg.object, &msg.subject)
+        let tenant = self.legacy_tenant(None, Some(&msg.subject), Some(&msg.object));
+        self.refuse_enrolled_scope(&tenant, &msg.object, &msg.subject)
             .await?;
         self.refuse_untrusted_privilege(&msg.object, msg.replacement.as_ref(), &msg.subject)?;
         self.replace_exclusive_relation(msg).await?;
@@ -1538,7 +1658,8 @@ impl kameo::message::Message<SwapExclusiveRelation> for PermissionActor {
         msg: SwapExclusiveRelation,
         _ctx: &mut Context<Self, Self::Reply>,
     ) -> Self::Reply {
-        self.refuse_enrolled_scope(&msg.object, &msg.subject)
+        let tenant = self.legacy_tenant(None, Some(&msg.subject), Some(&msg.object));
+        self.refuse_enrolled_scope(&tenant, &msg.object, &msg.subject)
             .await?;
         self.refuse_untrusted_privilege(&msg.object, msg.replacement.as_ref(), &msg.subject)?;
         let outcome = self.swap_exclusive_relation(msg).await?;
@@ -1792,7 +1913,8 @@ impl kameo::message::Message<ListRelations> for PermissionActor {
         msg: ListRelations,
         _ctx: &mut Context<Self, Self::Reply>,
     ) -> Self::Reply {
-        if !self.legacy_read_answers(&msg.object).await? {
+        let tenant = self.legacy_tenant(None, Some(&msg.subject), Some(&msg.object));
+        if !self.legacy_read_answers(&tenant, &msg.object).await? {
             return Ok(Vec::new());
         }
         let relations = self.list_relations(&msg.subject, &msg.object).await?;
@@ -1814,7 +1936,8 @@ impl kameo::message::Message<ListSubjects> for PermissionActor {
         msg: ListSubjects,
         _ctx: &mut Context<Self, Self::Reply>,
     ) -> Self::Reply {
-        if !self.legacy_read_answers(&msg.object).await? {
+        let tenant = self.legacy_tenant(None, None, Some(&msg.object));
+        if !self.legacy_read_answers(&tenant, &msg.object).await? {
             return Ok(Vec::new());
         }
         self.list_subjects(&msg.object, &msg.relation.name).await
@@ -1836,12 +1959,13 @@ impl kameo::message::Message<LookupResources> for PermissionActor {
         msg: LookupResources,
         _ctx: &mut Context<Self, Self::Reply>,
     ) -> Self::Reply {
+        let tenant = self.legacy_tenant(None, Some(&msg.subject), None);
         let resources = self
             .lookup_resources(&msg.subject, msg.permission.as_str(), msg.object_type)
             .await?;
         let mut answered = Vec::with_capacity(resources.len());
         for resource in resources {
-            if self.legacy_read_answers(&resource).await? {
+            if self.legacy_read_answers(&tenant, &resource).await? {
                 answered.push(resource);
             }
         }
@@ -1864,28 +1988,12 @@ impl kameo::message::Message<LookupSubjects> for PermissionActor {
         msg: LookupSubjects,
         _ctx: &mut Context<Self, Self::Reply>,
     ) -> Self::Reply {
-        if !self.legacy_read_answers(&msg.object).await? {
+        let tenant = self.legacy_tenant(None, None, Some(&msg.object));
+        if !self.legacy_read_answers(&tenant, &msg.object).await? {
             return Ok(Vec::new());
         }
         self.lookup_subjects(&msg.object, msg.permission.as_str(), msg.subject_type)
             .await
-    }
-}
-
-/// Attach the live multi-tenant [`TenantHostResolver`] to a running
-/// [`PermissionActor`] during startup bootstrap before HTTP/WS traffic begins.
-pub struct AttachTenantResolver(pub Arc<TenantHostResolver>);
-
-impl kameo::message::Message<AttachTenantResolver> for PermissionActor {
-    type Reply = ();
-
-    async fn handle(
-        &mut self,
-        msg: AttachTenantResolver,
-        _ctx: &mut Context<Self, Self::Reply>,
-    ) -> Self::Reply {
-        self.backend.attach_tenant_resolver(Arc::clone(&msg.0));
-        self.tenant_resolver = Some(msg.0);
     }
 }
 
@@ -1910,7 +2018,11 @@ impl kameo::message::Message<ForTenant<CheckPermission>> for PermissionActor {
         msg: ForTenant<CheckPermission>,
         _ctx: &mut Context<Self, Self::Reply>,
     ) -> Self::Reply {
-        if !self.legacy_read_answers(&msg.message.object).await? {
+        let tenant = self.legacy_tenant(Some(&msg.tenant_id), None, None);
+        if !self
+            .legacy_read_answers(&tenant, &msg.message.object)
+            .await?
+        {
             return Ok(CheckResponse {
                 allowed: false,
                 reason: None,
@@ -1935,8 +2047,13 @@ impl kameo::message::Message<ForTenant<WriteTuple>> for PermissionActor {
         msg: ForTenant<WriteTuple>,
         _ctx: &mut Context<Self, Self::Reply>,
     ) -> Self::Reply {
-        self.refuse_enrolled_scope(&msg.message.tuple.object, &msg.message.tuple.subject)
-            .await?;
+        let tenant = self.legacy_tenant(Some(&msg.tenant_id), None, None);
+        self.refuse_enrolled_scope(
+            &tenant,
+            &msg.message.tuple.object,
+            &msg.message.tuple.subject,
+        )
+        .await?;
         self.refuse_untrusted_privilege(
             &msg.message.tuple.object,
             Some(&msg.message.tuple.relation),
@@ -1958,8 +2075,13 @@ impl kameo::message::Message<ForTenant<DeleteTuple>> for PermissionActor {
         msg: ForTenant<DeleteTuple>,
         _ctx: &mut Context<Self, Self::Reply>,
     ) -> Self::Reply {
-        self.refuse_enrolled_scope(&msg.message.tuple.object, &msg.message.tuple.subject)
-            .await?;
+        let tenant = self.legacy_tenant(Some(&msg.tenant_id), None, None);
+        self.refuse_enrolled_scope(
+            &tenant,
+            &msg.message.tuple.object,
+            &msg.message.tuple.subject,
+        )
+        .await?;
         self.backend
             .delete_tuple_for_tenant(&msg.tenant_id, &msg.message.tuple)
             .await?;
@@ -1976,7 +2098,8 @@ impl kameo::message::Message<ForTenant<ReplaceExclusiveRelation>> for Permission
         msg: ForTenant<ReplaceExclusiveRelation>,
         _ctx: &mut Context<Self, Self::Reply>,
     ) -> Self::Reply {
-        self.refuse_enrolled_scope(&msg.message.object, &msg.message.subject)
+        let tenant = self.legacy_tenant(Some(&msg.tenant_id), None, None);
+        self.refuse_enrolled_scope(&tenant, &msg.message.object, &msg.message.subject)
             .await?;
         self.refuse_untrusted_privilege(
             &msg.message.object,
@@ -1999,7 +2122,8 @@ impl kameo::message::Message<ForTenant<SwapExclusiveRelation>> for PermissionAct
         msg: ForTenant<SwapExclusiveRelation>,
         _ctx: &mut Context<Self, Self::Reply>,
     ) -> Self::Reply {
-        self.refuse_enrolled_scope(&msg.message.object, &msg.message.subject)
+        let tenant = self.legacy_tenant(Some(&msg.tenant_id), None, None);
+        self.refuse_enrolled_scope(&tenant, &msg.message.object, &msg.message.subject)
             .await?;
         self.refuse_untrusted_privilege(
             &msg.message.object,
@@ -2023,7 +2147,11 @@ impl kameo::message::Message<ForTenant<ListRelations>> for PermissionActor {
         msg: ForTenant<ListRelations>,
         _ctx: &mut Context<Self, Self::Reply>,
     ) -> Self::Reply {
-        if !self.legacy_read_answers(&msg.message.object).await? {
+        let tenant = self.legacy_tenant(Some(&msg.tenant_id), None, None);
+        if !self
+            .legacy_read_answers(&tenant, &msg.message.object)
+            .await?
+        {
             return Ok(Vec::new());
         }
         let relations = self
@@ -2042,7 +2170,11 @@ impl kameo::message::Message<ForTenant<ListSubjects>> for PermissionActor {
         msg: ForTenant<ListSubjects>,
         _ctx: &mut Context<Self, Self::Reply>,
     ) -> Self::Reply {
-        if !self.legacy_read_answers(&msg.message.object).await? {
+        let tenant = self.legacy_tenant(Some(&msg.tenant_id), None, None);
+        if !self
+            .legacy_read_answers(&tenant, &msg.message.object)
+            .await?
+        {
             return Ok(Vec::new());
         }
         self.backend
@@ -2063,6 +2195,7 @@ impl kameo::message::Message<ForTenant<LookupResources>> for PermissionActor {
         msg: ForTenant<LookupResources>,
         _ctx: &mut Context<Self, Self::Reply>,
     ) -> Self::Reply {
+        let tenant = self.legacy_tenant(Some(&msg.tenant_id), None, None);
         let resources = self
             .backend
             .lookup_resources_for_tenant(
@@ -2074,7 +2207,7 @@ impl kameo::message::Message<ForTenant<LookupResources>> for PermissionActor {
             .await?;
         let mut answered = Vec::with_capacity(resources.len());
         for resource in resources {
-            if self.legacy_read_answers(&resource).await? {
+            if self.legacy_read_answers(&tenant, &resource).await? {
                 answered.push(resource);
             }
         }
@@ -2090,7 +2223,11 @@ impl kameo::message::Message<ForTenant<LookupSubjects>> for PermissionActor {
         msg: ForTenant<LookupSubjects>,
         _ctx: &mut Context<Self, Self::Reply>,
     ) -> Self::Reply {
-        if !self.legacy_read_answers(&msg.message.object).await? {
+        let tenant = self.legacy_tenant(Some(&msg.tenant_id), None, None);
+        if !self
+            .legacy_read_answers(&tenant, &msg.message.object)
+            .await?
+        {
             return Ok(Vec::new());
         }
         self.backend

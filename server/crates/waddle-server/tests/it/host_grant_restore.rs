@@ -1694,11 +1694,10 @@ async fn a_space_bookmark_write_checks_both_grants_and_commits_item_eviction_ato
     )
     .expect("managed sibling room");
     sqlx::query(
-        "INSERT INTO host_grant_rooms (room_jid, channel_id, lifecycle_id, access_model, bound_at_ms)
-         VALUES ($1, $2, $3, 'members_only', 42)",
+        "INSERT INTO host_grant_rooms (room_jid, lifecycle_id, access_model, bound_at_ms)
+         VALUES ($1, $2, 'members_only', 42)",
     )
     .bind(sibling_room.room().as_str())
-    .bind(sibling_room.channel_id())
     .bind(lifecycle.to_storage())
     .execute(&pool)
     .await
@@ -4008,7 +4007,14 @@ impl Live {
         let backend = PermissionActor::from_server_config(&self.config)
             .await
             .expect("production SpiceDB backend");
-        let actor = PermissionActor::spawn(backend.with_host_grant_store(store.clone()));
+        let actor = PermissionActor::spawn(
+            backend
+                .with_tenant_resolver(waddle_server::test_support::host_grant_tenant_resolver(&[
+                    "a.example",
+                    "b.example",
+                ]))
+                .with_host_grant_store(store.clone()),
+        );
         actor.ask(EnsureSchema).await.expect("built-in schema");
         actor
             .ask(EnsureAuthzCodecIncarnation)

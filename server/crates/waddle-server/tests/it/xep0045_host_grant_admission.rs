@@ -895,6 +895,7 @@ async fn a_restart_keeps_legacy_routes_refused_and_restores_no_grant() {
     let restarted_store = HostGrantStore::open(restarted_db.clone()).expect("restarted store");
     let guarded = PermissionActor::spawn(
         PermissionActor::new_for_tests(Arc::new(restarted_db.clone()))
+            .with_tenant_resolver(waddle_server::test_support::host_grant_tenant_resolver(&[]))
             .with_host_grant_store(restarted_store.clone()),
     );
 

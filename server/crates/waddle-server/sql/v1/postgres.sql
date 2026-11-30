@@ -1942,12 +1942,10 @@ CREATE TABLE host_grant_operations (
 
 CREATE TABLE host_grant_rooms (
     room_jid text NOT NULL,
-    channel_id text NOT NULL,
     lifecycle_id text NOT NULL,
     access_model text NOT NULL,
     bound_at_ms bigint NOT NULL,
     CONSTRAINT host_grant_rooms_pkey PRIMARY KEY (room_jid),
-    CONSTRAINT host_grant_rooms_channel UNIQUE (channel_id),
     CONSTRAINT host_grant_rooms_scope_address UNIQUE (lifecycle_id, room_jid),
     CONSTRAINT host_grant_rooms_access_model CHECK ((access_model = 'members_only'::text))
 );

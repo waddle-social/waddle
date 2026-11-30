@@ -61,10 +61,9 @@ use tokio::time::Instant;
 use waddle_xmpp::identity::CanonicalBareJid;
 
 use super::error::HostGrantError;
-use super::model::{ScopeKey, ScopeLifecycleId};
+use super::model::{EnrolledObject, ScopeKey, ScopeLifecycleId};
 use super::rate_limited::RateLimitedWarning;
 use super::store::HostGrantStore;
-use crate::permissions::{Object, ObjectType};
 
 /// How often a replica reloads the enrolled set once it has loaded it.
 pub const ENROLLED_SET_REFRESH_INTERVAL: Duration = Duration::from_secs(5);
@@ -112,13 +111,6 @@ pub struct EnrolledSet {
     rooms: BTreeMap<String, ScopeLifecycleId>,
     /// By canonical service address and Space node.
     spaces: BTreeMap<(String, String), ScopeLifecycleId>,
-    /// By bare channel identifier. Temporary: only the permission actor's
-    /// legacy tuple path, which has no address to key by yet, reads it. A
-    /// channel identifier is not unique across tenants, so no room decision
-    /// may use it.
-    legacy_channels: BTreeMap<String, ScopeLifecycleId>,
-    /// By bare Space node. Temporary, for the same path and reason.
-    legacy_space_nodes: BTreeMap<String, ScopeLifecycleId>,
 }
 
 impl EnrolledSet {
@@ -128,19 +120,11 @@ impl EnrolledSet {
         service: String,
         space_node: String,
     ) {
-        self.legacy_space_nodes
-            .insert(space_node.clone(), lifecycle);
         self.spaces.insert((service, space_node), lifecycle);
     }
 
-    pub(super) fn insert_room(
-        &mut self,
-        lifecycle: ScopeLifecycleId,
-        room: String,
-        channel_id: String,
-    ) {
+    pub(super) fn insert_room(&mut self, lifecycle: ScopeLifecycleId, room: String) {
         self.rooms.insert(room, lifecycle);
-        self.legacy_channels.insert(channel_id, lifecycle);
     }
 
     /// The scope managing the room whose canonical address is `room`.
@@ -158,18 +142,6 @@ impl EnrolledSet {
         self.spaces
             .get(&(service.to_owned(), node.to_owned()))
             .copied()
-    }
-
-    /// The scope managing the channel with the bare identifier `channel_id`,
-    /// in any tenant. For the legacy tuple path only.
-    fn legacy_channel(&self, channel_id: &str) -> Option<ScopeLifecycleId> {
-        self.legacy_channels.get(channel_id).copied()
-    }
-
-    /// The scope with the bare Space node `node`, in any tenant. For the
-    /// legacy tuple path only.
-    fn legacy_space_node(&self, node: &str) -> Option<ScopeLifecycleId> {
-        self.legacy_space_nodes.get(node).copied()
     }
 
     /// How many rooms and Spaces of this set `newer` does not hold.
@@ -423,21 +395,12 @@ impl EnrolledScopes {
         }
     }
 
-    /// The enrollment of a legacy authorization tuple's object, by its bare
-    /// identifier.
-    ///
-    /// Temporary: the permission actor's legacy tuple path names a channel or
-    /// Space only by identifier, which is unique within one tenant. It
-    /// therefore answers `Enrolled` for any tenant's object that shares an
-    /// enrolled identifier, which only ever refuses more. No room or Space
-    /// decision may use it. No scope enrolls any other kind of object.
-    pub fn legacy_object(&self, object: &Object) -> Enrollment {
-        match object.object_type {
-            ObjectType::Channel => self.answer(|set| set.legacy_channel(&object.id).is_some()),
-            ObjectType::Space => self.answer(|set| set.legacy_space_node(&object.id).is_some()),
-            ObjectType::Server | ObjectType::Message | ObjectType::Dm | ObjectType::Role => {
-                Enrollment::Unmanaged
-            }
+    /// The enrollment of a legacy authorization tuple's object, once its
+    /// tenant has resolved it to the room address or Space it names.
+    pub fn object(&self, object: &EnrolledObject) -> Enrollment {
+        match object {
+            EnrolledObject::Room(room) => self.room(room.as_bare_jid()),
+            EnrolledObject::Space(key) => self.space(key),
         }
     }
 
@@ -470,11 +433,11 @@ impl EnrolledScopes {
         self.room(room)
     }
 
-    /// Like [`Self::legacy_object`], after waiting a bounded time for the
-    /// first load.
-    pub async fn settled_legacy_object(&self, object: &Object) -> Enrollment {
+    /// Like [`Self::object`], after waiting a bounded time for the first
+    /// load.
+    pub async fn settled_object(&self, object: &EnrolledObject) -> Enrollment {
         self.settle().await;
-        self.legacy_object(object)
+        self.object(object)
     }
 
     /// Like [`Self::snapshot`], after waiting a bounded time for the first

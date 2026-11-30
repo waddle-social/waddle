@@ -88,6 +88,9 @@ async fn exercise(exercise: Exercise) {
         PermissionActor::from_server_config(&config)
             .await
             .expect("live SpiceDB backend")
+            .with_tenant_resolver(waddle_server::test_support::host_grant_tenant_resolver(&[
+                "localhost",
+            ]))
             .with_host_grant_store(store.clone()),
     );
     permissions.ask(EnsureSchema).await.expect("SpiceDB schema");
