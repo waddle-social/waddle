@@ -139,7 +139,8 @@ rows applies.
 
 | Destination | Stanza | Handler | Status |
 | --- | --- | --- | --- |
-| Account bare JID | IQ `get`/`set` | Router: `service-unavailable` on the account's behalf (RFC 6121 §8.5.2.1.3) | Reviewed: no namespace is answered on an account's behalf for remote requesters |
+| Account bare JID | IQ `get` of a XEP-0054 `<vCard/>`, or of a XEP-0060 `<items/>` of the account's `urn:xmpp:vcard4` (XEP-0292) or `http://jabber.org/protocol/nick` (XEP-0172) PEP node | Router, then the account side's `answer_bare_request` on the account's behalf (RFC 6121 §8.5.2.1.3), from the stores a local user's own read comes from | Reviewed: only for an admitted domain, an account that exists and does not block the sender; the answer follows the specification (below) |
+| Account bare JID | Any other IQ `get`/`set` (every `set` included) | Router: `service-unavailable` on the account's behalf (RFC 6121 §8.5.2.1.3) | Reviewed: no other namespace is answered on an account's behalf for remote requesters |
 | Account bare JID | IQ `result`/`error` | Dropped | Reviewed |
 | Account full JID | IQ `get`/`set` | Router, correlation table, local delivery to that resource | Reviewed: only for a requester the account shares presence with, or a remote room the resource occupies |
 | Account full JID | IQ `result`/`error` | Completes the resource's own request (routing design) | Unchanged |
@@ -154,15 +155,18 @@ rows applies.
 | Account bare or full JID | Presence `probe` | Account side: answered for a contact with a subscription from the account | Reviewed |
 | Account bare or full JID | Presence `error` | Dropped | Reviewed |
 | Account bare or full JID | Presence, or a message other than a mediated invitation or its decline, carrying a room's `muc#user` element, from a room the resource does not occupy | Dropped (stray room traffic) | Reviewed |
-| vCard-temp, PEP items, account `disco#info` and `disco#items`, last activity, private storage, roster, blocking, MAM at the bare JID | IQ | — | Not enabled: each needs its own review of access for a remote requester and of what its answer discloses |
+| Other PEP nodes, account `disco#info` and `disco#items`, last activity, private storage, roster, blocking, MAM at the bare JID | IQ | — | Not enabled: each needs its own review of access for a remote requester and of what its answer discloses |
 
 ## No enumeration
 
 The organising constraint, which G18 decides, is that a remote sender who
 is not the account's contact learns nothing from the server about whether
-the account exists, has been retired, is online, or blocks it. For such a
-sender every row above produces the same remote-visible result in every
-account state:
+the account exists, has been retired, is online, or blocks it. The one
+exception is the profile reads of the next section, which follow their
+specifications instead (owner decision, 2026-11-30: the XMPP specifications
+govern, and account enumeration is not a reason to refuse them). For
+every other row above a non-contact gets the same remote-visible result in
+every account state:
 
 | Stanza from a non-contact | Nonexistent | Retired | Exists, offline | Exists, online | Blocks the sender | Detached session | Stranger over bounds | Offline store full |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
@@ -170,13 +174,42 @@ account state:
 | Message `groupchat` | `service-unavailable` | `service-unavailable` | `service-unavailable` | `service-unavailable` | `service-unavailable` | `service-unavailable` | `service-unavailable` | `service-unavailable` |
 | Message `error`, to the bare or a full JID | Nothing | Nothing | Nothing | Nothing | Nothing | Nothing | Nothing | Nothing |
 | Presence of any type, to the bare or a full JID | Nothing | Nothing | Nothing | Nothing | Nothing | Nothing | Nothing | Nothing |
-| IQ request, bare JID | `service-unavailable` | `service-unavailable` | `service-unavailable` | `service-unavailable` | `service-unavailable` | `service-unavailable` | `service-unavailable` | `service-unavailable` |
+| IQ request, bare JID, other than the profile reads below | `service-unavailable` | `service-unavailable` | `service-unavailable` | `service-unavailable` | `service-unavailable` | `service-unavailable` | `service-unavailable` | `service-unavailable` |
 | IQ request, full JID | `service-unavailable` | `service-unavailable` | `service-unavailable` | `service-unavailable` | `service-unavailable` | `service-unavailable` | `service-unavailable` | `service-unavailable` |
 
 "Detached session" is an account whose one resource is a detached XEP-0198
 session awaiting resumption; "stranger over bounds" an offline account
 whose bounds for the sender are spent; "offline store full" an offline
 account whose store has reached its quota.
+
+### Profile reads of a bare JID
+
+An IQ `get` to the account's bare JID is answered on the account's behalf
+when it is exactly one of three requests (`reach::ProfileRequest`: the only
+payload is the `<vCard/>`, or a `<pubsub/>` in the XEP-0060 namespace with
+one `<items/>` child naming the node). A `set`, a result or error, any
+other node and any other shape is refused as before. The router decides D1
+first (a domain that is not admitted gets nothing); the account side then
+checks that the account exists (retired JIDs included) and does not block
+the sender, and answers `None`, which the router sends as
+`service-unavailable` from the bare JID, for a nonexistent, retired or
+blocking account (RFC 6121 §8.5.1, XEP-0191 §3.3). Otherwise:
+
+| Request | Rule that governs the answer |
+| --- | --- |
+| XEP-0054 `<vCard xmlns='vcard-temp'/>` | §3.3: any admitted entity may read the stored card; the server replies on behalf of the account and does not forward. No card is the same `service-unavailable` as no account (§3.3 requires the same condition, "to help prevent directory harvesting"); a card with a `PHOTO` `BINVAL` is returned whole |
+| XEP-0060 §6.5 items of `urn:xmpp:vcard4` (XEP-0292) | The node's access model through `pubsub_authz::pep_read_decision`, as a local contact is held to it: `open` by default (XEP-0292 §6.1), so any admitted entity reads it; a missing node is `item-not-found` |
+| XEP-0060 §6.5 items of `http://jabber.org/protocol/nick` (XEP-0172) | The PEP default, `presence` (XEP-0163 §2.5): only an entity that holds a presence subscription to the account (roster `from` or `both`) reads it, any other receives `not-authorized` with `presence-subscription-required` (XEP-0060 §6.1.3.2); `roster`, `whitelist` and affiliations are decided as locally; a missing node is `item-not-found` |
+
+The stores are the ones local reads use: the vCard store and the PEP store
+of the shared database, keyed by the account's JID (there is no per-tenant
+store; the account's domain is part of every key). An answer larger than
+the S2S stanza limit (`STREAM_CODEC_LIMITS.max_stanza_bytes`, 512 KiB) is
+replaced by `resource-constraint`, so that a card never closes the stream;
+the answer goes through the pair's bounded reply queue and the router's
+account timeout. Evidence: `xep0054_s2s_account_vcard_ws.rs`,
+`xep0292_s2s_account_vcard4_ws.rs`, `xep0172_s2s_account_nick_ws.rs`,
+`s2s_account_router.rs` and `s2s_reachability.rs`.
 
 A contact here is a JID in the account's roster with a subscription
 `from` or `both`: an entity the account has authorised to see its
@@ -554,11 +587,12 @@ offline admissions of strangers' messages are counted the same way.
 
 ### IQ (RFC 6121 §8.5.2.1.3, §8.5.3.1)
 
-- **Bare JID.** The server answers every request on the account's behalf
-  with `service-unavailable`. §8.5.2.1.3 requires that answer for any
+- **Bare JID.** The server answers every request on the account's behalf:
+  the profile reads above with their own answers, every other request with
+  `service-unavailable`. §8.5.2.1.3 requires that answer for any
   namespace whose reply the server does not provide on the user's behalf,
-  and no namespace is enabled for remote requesters: the existing handlers
-  for vCard-temp, PEP items, account discovery and last activity read the
+  and no other namespace is enabled for remote requesters: the existing
+  handlers for account discovery, last activity and the rest read the
   requester from a local session, check access models against local
   presence only, or answer without an existence check, and the blocking
   handler ignores `to` altogether. Each is a later reviewed change to this
@@ -782,7 +816,7 @@ store. This is the slice's rollout part (G24).
 | --- | --- | --- |
 | G18-1 | The router stays the only entry point; the account side is one typed entry taking a `RemotePrincipal`, attached at startup; without it D7's interim refusal holds in both directions. | Dispatching S2S stanzas to the client handlers (rejected: they assume a local session and write both rosters). |
 | G18-2 | No enumeration: for a non-contact, every class has one remote-visible result whatever the account's state (table above). Existence, retirement included, is checked first. | RFC 6121 §8.5.1 error for nonexistent accounts and offline storage for existing ones (rejected: distinguishes them). |
-| G18-3 | IQ requests to the bare JID are answered `service-unavailable`; no namespace is answered on an account's behalf for remote requesters. | Enabling vCard, PEP and account discovery (deferred: each needs its own access review). |
+| G18-3 | IQ requests to the bare JID are answered `service-unavailable`, except the XEP-0054 vCard get and the XEP-0060 item gets of the XEP-0292 and XEP-0172 PEP nodes, answered on the account's behalf under their specifications (owner decision, 2026-11-30: the specifications govern, not the no-enumeration rule). | Enabling account discovery and other PEP nodes (deferred: each needs its own access review); refusing the profile reads to avoid enumeration (replaced: remote vCard fetch must work over federation). |
 | G18-4 | IQ requests to a full JID reach the resource for a requester with `from` or `both`, or a remote room the resource occupies, registered as `inbound` correlation rows. | Directed-presence admission (not tracked). |
 | G18-5 | Messages go to one most available resource; with none, the message is stored offline, from a contact and a stranger alike, and nothing ever answers a remote sender's message (owner decision, 2026-11-16). Strangers are held to bounds per sender, sender domain and account, at a detached session as at the store; beyond a bound or the quota a message is dropped silently. A message from a sender with a resource is accepted through the ingress authority (G18-14). | `service-unavailable` to contacts and dropping strangers' messages (replaced: a contact could tell an offline account from an online one); erroring to everybody (rejected: presence leak). |
 | G18-6 | Broadcast presence is accepted only from contacts the account is subscribed to; probes are answered only for contacts with `from` or `both`, and otherwise ignored. | §8.5.2.1.2 delivery from anyone; `unsubscribed` to every unauthorised prober. |

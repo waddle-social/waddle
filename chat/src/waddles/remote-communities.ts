@@ -9,6 +9,8 @@ import {
   isHomeDomain,
   isRemoteRoomJid,
   parseCommunityAddress,
+  roomHostDomain,
+  serverDomainForHost,
   type CommunityAddress,
   type CommunityAddressError,
   type HomeAddresses,
@@ -38,7 +40,19 @@ import {
 import { classifyOwnDeparture, type RoomDeparture } from "@/lib/xmpp/remote-membership";
 import { roomJoinRetryDelayMs } from "@/lib/xmpp/room-join-retry";
 import type { RawIqClient } from "@/lib/xmpp/xml-stanza";
-import type { OwnRoomDeparture } from "@/lib/xmpp/client-events";
+import type { OwnRoomDeparture, PubsubEvent } from "@/lib/xmpp/client-events";
+import {
+  browseServer,
+  spaceRoomChange,
+  type RemoteServerListing,
+  type RemoteServerRoom,
+} from "@/lib/xmpp/remote-server";
+import {
+  diffSpaceRooms,
+  localSpaceSyncStore,
+  type SpaceSyncRecord,
+  type SpaceSyncStore,
+} from "@/lib/xmpp/remote-space-sync";
 
 /** Automatic retries of an outage before retrying is left to the user. */
 const MAX_AUTOMATIC_RETRIES = 5;
@@ -102,6 +116,43 @@ export type RemoteLookup =
   }
   | { state: "failed"; address: CommunityAddress; failure: RemoteFailure };
 
+/** What browsing a server shows. */
+export type RemoteBrowse =
+  | { state: "idle" }
+  | { state: "invalid"; error: CommunityAddressError }
+  | { state: "home"; domain: string }
+  | { state: "working"; domain: string }
+  | { state: "ready"; listing: RemoteServerListing }
+  | { state: "failed"; domain: string; failure: RemoteFailure };
+
+/** Progress of adding several rooms at once. */
+export type RemoteAddProgress =
+  | { state: "idle" }
+  | { state: "working"; done: number; total: number }
+  | { state: "done"; joined: number; failed: number };
+
+/** A Space the user added, with the rooms it lists, for grouping the room list. */
+export interface RemoteSidebarSpace {
+  key: string;
+  serviceJid: string;
+  node: string;
+  name: string | null;
+  roomJids: string[];
+}
+
+/** One server the user added something from. */
+export interface RemoteServerEntry {
+  domain: string;
+  spaces: RemoteSpaceEntry[];
+  /** Rooms in none of the server's added Spaces. */
+  looseRooms: RemoteRoomEntry[];
+  /** Rooms of the server's added Spaces. */
+  spaceRooms: RemoteRoomEntry[];
+}
+
+/** Rooms added at the same time are joined this many at once. */
+const BULK_JOIN_CONCURRENCY = 3;
+
 type Timer = {
   setTimeout(callback: () => void, delayMs: number): ReturnType<typeof setTimeout>;
   clearTimeout(handle: ReturnType<typeof setTimeout>): void;
@@ -126,6 +177,7 @@ export interface RemoteCommunitiesDeps {
   /** Overrides for tests. */
   createStore?: (xmpp: RawIqClient, ownBareJid: string) => JoinedSpaceStore;
   createIntentStore?: (ownBareJid: string) => SpaceUnfollowIntentStore;
+  createSyncStore?: (accountKey: string) => SpaceSyncStore;
   timer?: Timer;
   now?: () => number;
   random?: () => number;
@@ -156,7 +208,12 @@ export function useRemoteCommunities(deps: RemoteCommunitiesDeps) {
     // Scoped to the account (origin + JID), not the JID alone.
     localSpaceUnfollowIntentStore(deps.session.value ? sessionAccountKey(deps.session.value) : own));
 
+  const createSyncStore = deps.createSyncStore ?? localSpaceSyncStore;
+
   const lookup = ref<RemoteLookup>({ state: "idle" });
+  const browse = ref<RemoteBrowse>({ state: "idle" });
+  const addProgress = ref<RemoteAddProgress>({ state: "idle" });
+  const syncRecords = ref<SpaceSyncRecord[]>([]);
   const rooms = ref<RemoteRoomEntry[]>([]);
   const spaces = ref<RemoteSpaceEntry[]>([]);
   const isLoading = ref(false);
@@ -166,6 +223,7 @@ export function useRemoteCommunities(deps: RemoteCommunitiesDeps) {
 
   let generation = 0;
   let lookupRequest = 0;
+  let browseRequest = 0;
   let renewedGeneration = -1;
   const retryTimers = new Map<string, ReturnType<typeof setTimeout>>();
   const retryAttempts = new Map<string, number>();
@@ -415,7 +473,7 @@ export function useRemoteCommunities(deps: RemoteCommunitiesDeps) {
   async function joinRoom(
     roomJid: string,
     name?: string | null,
-    options: { saveBookmark: boolean } = { saveBookmark: true },
+    options: { saveBookmark: boolean; reload?: boolean } = { saveBookmark: true },
   ): Promise<void> {
     const canonical = canonicalRoomJid(roomJid);
     if (!canonical) return;
@@ -455,7 +513,7 @@ export function useRemoteCommunities(deps: RemoteCommunitiesDeps) {
         });
         updateRoom(canonical, { bookmarked: true, autojoin: true });
       });
-      if (wrote) await deps.reloadRooms();
+      if (wrote && options.reload !== false) await deps.reloadRooms();
     } catch (error) {
       updateRoom(canonical, {
         note: error instanceof Error && error.name === "BookmarkNodeConfigError"
@@ -775,6 +833,10 @@ export function useRemoteCommunities(deps: RemoteCommunitiesDeps) {
         content,
         status: { state: "ready" },
       }, { existingOnly: true });
+      // A change made while this device was away is applied now. An empty
+      // reading removes nothing: a Space that lists no rooms for a moment
+      // must not empty the user's list.
+      void reconcileSpaceRooms(key, content.rooms, { trustEmpty: false });
     } catch (error) {
       if (startedGeneration !== generation || !findSpace(key)) return;
       updateSpace(preference, {
@@ -968,6 +1030,357 @@ export function useRemoteCommunities(deps: RemoteCommunitiesDeps) {
       updateSpace(space, { status: { state: "failed", failure: classifyRemoteError(error), retryAt: null } });
     }
   }
+
+
+  // ── Servers ──────────────────────────────────────────────────────────
+
+  function accountKey(): string | null {
+    return deps.session.value ? sessionAccountKey(deps.session.value) : ownBareJid();
+  }
+
+  function loadSyncRecords() {
+    const key = accountKey();
+    if (key) syncRecords.value = createSyncStore(key).load();
+  }
+
+  function putSyncRecord(record: SpaceSyncRecord) {
+    syncRecords.value = [...syncRecords.value.filter((candidate) => candidate.key !== record.key), record];
+    saveSyncRecords();
+  }
+
+  function dropSyncRecord(key: string) {
+    syncRecords.value = syncRecords.value.filter((candidate) => candidate.key !== key);
+    saveSyncRecords();
+  }
+
+  function saveSyncRecords() {
+    const key = accountKey();
+    if (key) createSyncStore(key).save(syncRecords.value);
+  }
+
+  /** Browse another server by its domain: its Spaces, their rooms, and its other public rooms. */
+  async function browseRemoteServer(input: string): Promise<void> {
+    const request = ++browseRequest;
+    const parsed = parseCommunityAddress(input);
+    if (!parsed.ok) {
+      browse.value = { state: "invalid", error: parsed.error };
+      return;
+    }
+    if (parsed.address.kind !== "service") {
+      browse.value = { state: "invalid", error: "malformed" };
+      return;
+    }
+    const domain = parsed.address.serviceJid;
+    const home = deps.home.value;
+    if (home && isHomeDomain(domain, home)) {
+      browse.value = { state: "home", domain };
+      return;
+    }
+    browse.value = { state: "working", domain };
+    addProgress.value = { state: "idle" };
+    try {
+      const { xmpp } = requireXmpp();
+      const listing = await browseServer(xmpp, domain);
+      if (request !== browseRequest) return;
+      browse.value = { state: "ready", listing };
+    } catch (error) {
+      if (request !== browseRequest) return;
+      browse.value = { state: "failed", domain, failure: classifyRemoteError(error) };
+    }
+  }
+
+  function clearBrowse() {
+    browseRequest++;
+    browse.value = { state: "idle" };
+    addProgress.value = { state: "idle" };
+  }
+
+  /**
+   * Join several rooms, each decided by its own host, a few at a time.
+   * Every join is bookmarked with autojoin; the room list is read once at
+   * the end. Resolves how many rooms ended seated.
+   */
+  async function joinRooms(
+    targets: ReadonlyArray<{ roomJid: string; name: string | null }>,
+    progress: { done: number; failed: number; total: number },
+  ): Promise<void> {
+    const startedGeneration = generation;
+    let next = 0;
+    const worker = async () => {
+      while (next < targets.length && startedGeneration === generation) {
+        const target = targets[next++]!;
+        await joinRoom(target.roomJid, target.name, { saveBookmark: true, reload: false });
+        if (startedGeneration !== generation) return;
+        progress.done += 1;
+        if (findRoom(target.roomJid)?.status.state !== "ready") progress.failed += 1;
+        addProgress.value = { state: "working", done: progress.done, total: progress.total };
+      }
+    };
+    await Promise.all(Array.from({ length: Math.min(BULK_JOIN_CONCURRENCY, targets.length) }, worker));
+  }
+
+  function finishProgress(progress: { done: number; failed: number }) {
+    addProgress.value = { state: "done", joined: progress.done - progress.failed, failed: progress.failed };
+  }
+
+  /** Add one channel: join it, bookmark it, and open it. */
+  async function addChannel(room: Pick<RemoteServerRoom, "roomJid" | "name">): Promise<void> {
+    await joinAndOpenRoom(room.roomJid, room.name);
+  }
+
+  /**
+   * Follow a Space, then join the rooms its host hosts. Following is not a
+   * grant, so each room is its own join, bookmarked with autojoin. Rooms
+   * the Space adds later are joined too (see `reconcileSpaceRooms`).
+   */
+  async function addSpaceRooms(
+    space: { serviceJid: string; node: string; title: string | null; rooms: RemoteServerRoom[] | null },
+    progress: { done: number; failed: number; total: number },
+  ): Promise<void> {
+    const key = joinedSpaceKey(space);
+    if (!key) return;
+    const rooms = space.rooms ?? [];
+    putSyncRecord({
+      key,
+      serviceJid: space.serviceJid,
+      node: space.node,
+      name: space.title,
+      rooms: rooms.map((room) => room.roomJid),
+      joinNew: true,
+    });
+    await followSpace(space.serviceJid, space.node, space.title);
+    await joinRooms(rooms.filter((room) => room.hosted), progress);
+  }
+
+  /** Add a Space and its rooms. */
+  async function addSpace(space: RemoteServerListing["spaces"][number]): Promise<void> {
+    const hosted = (space.rooms ?? []).filter((room) => room.hosted).length;
+    const progress = { done: 0, failed: 0, total: hosted };
+    addProgress.value = { state: "working", done: 0, total: hosted };
+    await addSpaceRooms(space, progress);
+    await deps.reloadRooms();
+    finishProgress(progress);
+  }
+
+  /** Add every public Space of a server with its rooms, and its public rooms that are in no Space. */
+  async function addEverything(listing: RemoteServerListing): Promise<void> {
+    const seen = new Set<string>();
+    const unique = (rooms: RemoteServerRoom[]) => rooms.filter((room) => !seen.has(room.roomJid) && seen.add(room.roomJid));
+    const spaces = listing.spaces.map((space) => ({ ...space, rooms: space.rooms ? unique(space.rooms) : null }));
+    const loose = unique(listing.looseRooms).filter((room) => room.hosted);
+    const total = spaces.reduce((count, space) => count + (space.rooms ?? []).filter((room) => room.hosted).length, 0)
+      + loose.length;
+    const progress = { done: 0, failed: 0, total };
+    addProgress.value = { state: "working", done: 0, total };
+    for (const space of spaces) await addSpaceRooms(space, progress);
+    await joinRooms(loose, progress);
+    await deps.reloadRooms();
+    finishProgress(progress);
+  }
+
+  /**
+   * End the user's part in a room: leave it, and remove its bookmark. The
+   * room's own state and the user's access to it are not changed. Does not
+   * read the room list again; the caller does once it is done.
+   */
+  async function dropRoom(roomJid: string): Promise<boolean> {
+    const canonical = canonicalRoomJid(roomJid);
+    if (!canonical) return false;
+    const key = bareJidKey(canonical);
+    const intent = nextRoomIntent(key);
+    leftByUser.add(key);
+    resetRetries(`room:${canonical}`);
+    try {
+      const { client, xmpp, own } = requireXmpp();
+      if (joinedRoomKeys.value.has(key) || joiningRoomKeys.value.has(key) || client.isJoiningRoom?.(canonical)) {
+        try {
+          await client.leaveRoom(canonical);
+        } catch {
+          // A room that is already gone cannot be left; its bookmark still goes.
+        }
+        markJoined(canonical, false);
+        deps.closeRoom(canonical);
+      }
+      await writeBookmark(key, intent, () => removeRoomBookmark(xmpp, own, canonical));
+      rooms.value = rooms.value.filter((room) => bareJidKey(room.roomJid) !== key);
+      return true;
+    } catch (error) {
+      if (findRoom(canonical)) {
+        updateRoom(canonical, { status: { state: "failed", failure: classifyRemoteError(error), retryAt: null } });
+      }
+      return false;
+    }
+  }
+
+  /** Remove one channel: leave it and delete its bookmark. */
+  async function removeChannel(roomJid: string): Promise<void> {
+    await dropRoom(roomJid);
+    await deps.reloadRooms();
+  }
+
+  async function removeSpaceQuietly(key: string): Promise<void> {
+    const space = findSpace(key);
+    const record = syncRecords.value.find((candidate) => candidate.key === key);
+    // The record goes first, so a notification that arrives meanwhile
+    // changes nothing.
+    dropSyncRecord(key);
+    const roomJids = new Set([
+      ...(record?.rooms ?? []),
+      ...(space?.content?.rooms.map((room) => room.roomJid) ?? []),
+    ]);
+    for (const roomJid of roomJids) {
+      if (findRoom(roomJid)) await dropRoom(roomJid);
+    }
+    if (!space) return;
+    if (space.following) await unsubscribeSpace(key);
+    await forgetSpace(key);
+  }
+
+  /** Remove a Space: unsubscribe, leave its rooms, and delete their bookmarks. */
+  async function removeSpace(key: string): Promise<void> {
+    await removeSpaceQuietly(key);
+    await deps.reloadRooms();
+  }
+
+  /** Remove a whole server: every Space added from it and every room of it. */
+  async function removeServer(domain: string): Promise<void> {
+    const server = serverDomainForHost(domain);
+    for (const space of [...spaces.value]) {
+      if (serverDomainForHost(space.serviceJid) === server) await removeSpaceQuietly(space.key);
+    }
+    for (const key of syncRecords.value.filter((record) => serverDomainForHost(record.serviceJid) === server).map((record) => record.key)) {
+      dropSyncRecord(key);
+    }
+    for (const room of [...rooms.value]) {
+      const host = roomHostDomain(room.roomJid);
+      if (host && serverDomainForHost(host) === server) await dropRoom(room.roomJid);
+    }
+    await deps.reloadRooms();
+  }
+
+  function roomHostedBy(roomJid: string, serviceJid: string): boolean {
+    const host = roomHostDomain(roomJid);
+    return !!host && serverDomainForHost(host) === serverDomainForHost(serviceJid);
+  }
+
+  /**
+   * Bring the user's rooms in line with a Space's listing: rooms it added
+   * are joined (when the user chose that), rooms it removed are left and
+   * their bookmarks deleted, and renamed rooms take the new name. Rooms are
+   * compared with the listing as this device last applied it, so the same
+   * change told twice does nothing the second time.
+   */
+  async function reconcileSpaceRooms(
+    key: string,
+    listed: ReadonlyArray<{ roomJid: string; name: string | null }>,
+    options: { trustEmpty: boolean } = { trustEmpty: true },
+  ): Promise<void> {
+    const record = syncRecords.value.find((candidate) => candidate.key === key);
+    const space = findSpace(key);
+    if (!record || !space?.following) return;
+    const startedGeneration = generation;
+    const diff = diffSpaceRooms(record.rooms, listed);
+    const removed = listed.length === 0 && !options.trustEmpty ? [] : diff.removed;
+    const remaining = new Set(removed);
+    putSyncRecord({
+      ...record,
+      name: space.name ?? record.name,
+      rooms: [...record.rooms.filter((roomJid) => !remaining.has(roomJid)), ...diff.added.map((room) => room.roomJid)],
+    });
+    let changed = false;
+    for (const roomJid of removed) {
+      if (startedGeneration !== generation) return;
+      if (findRoom(roomJid) && await dropRoom(roomJid)) changed = true;
+    }
+    for (const room of listed) {
+      const entry = findRoom(room.roomJid);
+      if (!entry?.bookmarked || !room.name || entry.name === room.name) continue;
+      if (await renameRoom(room.roomJid, room.name)) changed = true;
+    }
+    const added = record.joinNew ? diff.added.filter((room) => roomHostedBy(room.roomJid, record.serviceJid)) : [];
+    if (added.length > 0 && startedGeneration === generation) {
+      await joinRooms(added, { done: 0, failed: 0, total: added.length });
+      changed = true;
+    }
+    if (changed && startedGeneration === generation) await deps.reloadRooms();
+  }
+
+  /** Save a room's new name in its bookmark, keeping its autojoin. */
+  async function renameRoom(roomJid: string, name: string): Promise<boolean> {
+    const canonical = canonicalRoomJid(roomJid);
+    if (!canonical) return false;
+    const key = bareJidKey(canonical);
+    const intent = nextRoomIntent(key);
+    try {
+      const { xmpp, own } = requireXmpp();
+      const autojoin = findRoom(canonical)?.autojoin ?? false;
+      const wrote = await writeBookmark(key, intent, async () => {
+        await saveRoomBookmark(xmpp, own, { roomJid: canonical, name, autojoin });
+      });
+      if (wrote) updateRoom(canonical, { name });
+      return wrote;
+    } catch {
+      return false;
+    }
+  }
+
+  /** A followed Space told its rooms changed. */
+  function handleSpaceEvent(event: PubsubEvent) {
+    const change = spaceRoomChange(event);
+    if (!change) return;
+    const key = joinedSpaceKey(change);
+    const space = findSpace(key);
+    const record = syncRecords.value.find((candidate) => candidate.key === key);
+    if (!key || !space?.following || !record) return;
+    // The listing as last applied, not the last read: a notification is a
+    // change to what this device already acted on.
+    const known = new Map(space.content?.rooms.map((room) => [room.roomJid, room] as const) ?? []);
+    const base = record.rooms.map((roomJid) => known.get(roomJid) ?? { roomJid, name: null, suggestedAutojoin: false });
+    const retracted = new Set(change.retracts);
+    const upserted = new Map(change.upserts.map((room) => [room.roomJid, room.name] as const));
+    const next = base
+      .filter((room) => !retracted.has(room.roomJid))
+      .map((room) => (upserted.has(room.roomJid) ? { ...room, name: upserted.get(room.roomJid) ?? room.name } : room));
+    const present = new Set(next.map((room) => room.roomJid));
+    for (const [roomJid, name] of upserted) {
+      if (!present.has(roomJid) && !retracted.has(roomJid)) next.push({ roomJid, name, suggestedAutojoin: false });
+    }
+    updateSpace(space, {
+      content: { hasAvatar: false, hasBanner: false, otherItems: 0, ...space.content, rooms: next },
+    }, { existingOnly: true });
+    void reconcileSpaceRooms(key, next);
+  }
+
+  const sidebarSpaces = computed<RemoteSidebarSpace[]>(() =>
+    syncRecords.value.map((record) => ({
+      key: record.key,
+      serviceJid: record.serviceJid,
+      node: record.node,
+      name: spaces.value.find((space) => space.key === record.key)?.name ?? record.name,
+      roomJids: record.rooms,
+    })),
+  );
+
+  /** The servers the user has something from, with their Spaces and rooms. */
+  const servers = computed<RemoteServerEntry[]>(() => {
+    const byDomain = new Map<string, RemoteServerEntry>();
+    const entry = (domain: string) => {
+      const existing = byDomain.get(domain);
+      if (existing) return existing;
+      const created: RemoteServerEntry = { domain, spaces: [], looseRooms: [], spaceRooms: [] };
+      byDomain.set(domain, created);
+      return created;
+    };
+    const inSpace = new Set(syncRecords.value.flatMap((record) => record.rooms.map(bareJidKey)));
+    for (const space of sortedSpaces.value) entry(serverDomainForHost(space.serviceJid)).spaces.push(space);
+    for (const room of sortedRooms.value) {
+      const host = roomHostDomain(room.roomJid);
+      if (!host) continue;
+      const server = entry(serverDomainForHost(host));
+      (inSpace.has(bareJidKey(room.roomJid)) ? server.spaceRooms : server.looseRooms).push(room);
+    }
+    return [...byDomain.values()].sort((a, b) => a.domain.localeCompare(b.domain));
+  });
 
   // ── Loading ──────────────────────────────────────────────────────────
 
@@ -1244,6 +1657,10 @@ export function useRemoteCommunities(deps: RemoteCommunitiesDeps) {
     listLoaded = false;
     spaceActions.clear();
     lookup.value = { state: "idle" };
+    browseRequest++;
+    browse.value = { state: "idle" };
+    addProgress.value = { state: "idle" };
+    syncRecords.value = [];
     rooms.value = [];
     spaces.value = [];
     joinedRoomKeys.value = new Set();
@@ -1261,6 +1678,7 @@ export function useRemoteCommunities(deps: RemoteCommunitiesDeps) {
     // A later discovery placed rooms an earlier one could not: read the
     // room list again.
     const removePlacement = client.onRoomPlacementChanged?.(() => void deps.reloadRooms());
+    const removeSpaceEvents = client.addPubsubEventHandler?.(handleSpaceEvent);
     const removeNick = client.addOwnOccupantNickHandler?.((roomJid, nick) => {
       if (!nick) return;
       markJoined(roomJid, true);
@@ -1272,6 +1690,7 @@ export function useRemoteCommunities(deps: RemoteCommunitiesDeps) {
       removeJoinFailure?.();
       removeJoinStarted?.();
       removePlacement?.();
+      removeSpaceEvents?.();
       removeNick?.();
     });
   }, { immediate: true, flush: "sync" });
@@ -1279,11 +1698,20 @@ export function useRemoteCommunities(deps: RemoteCommunitiesDeps) {
   // Followed Spaces are renewed once per sign-in, as soon as the home
   // server is known to federate.
   watch([deps.xmppClient, deps.federation], ([client, federation]) => {
-    if (client && federation) void renewAtSignIn();
+    if (!client || !federation) return;
+    loadSyncRecords();
+    // Followed Spaces are read now, so what they changed while this device
+    // was away is applied without the dialog being opened.
+    void load();
+    void renewAtSignIn();
   }, { immediate: true });
 
   return {
     lookup,
+    browse,
+    addProgress,
+    servers,
+    sidebarSpaces,
     rooms: sortedRooms,
     spaces: sortedSpaces,
     isLoading,
@@ -1291,6 +1719,14 @@ export function useRemoteCommunities(deps: RemoteCommunitiesDeps) {
     offersRoom,
     lookUp,
     clearLookup,
+    browseRemoteServer,
+    clearBrowse,
+    addChannel,
+    addSpace,
+    addEverything,
+    removeChannel,
+    removeSpace,
+    removeServer,
     load,
     joinRoom,
     joinAndOpenRoom,

@@ -545,40 +545,15 @@ pub(super) async fn handle_pubsub_iq(
                         ))];
                     }
                     Ok(crate::pubsub_authz::ReadDecision::Denied) => {
-                        let node_meta = state
-                            .deps
-                            .protocol
-                            .pubsub_storage
-                            .get_node(&target_jid, &node)
-                            .await
-                            .ok()
-                            .flatten();
-                        let is_outcast = crate::pubsub_authz::effective_affiliation(
+                        let error = crate::pubsub_authz::denied_read_error(
                             &state.deps.protocol.pubsub_storage,
                             &target_jid,
                             &node,
                             &user_jid,
                             is_pep,
                         )
-                        .await
-                        .is_ok_and(|affiliation| affiliation.is_outcast());
-                        let error = if let Some(node_meta) = node_meta {
-                            if is_outcast {
-                                build_pubsub_error(iq, PubSubError::Forbidden)
-                            } else if !is_pep
-                                && matches!(
-                                    node_meta.config.access_model,
-                                    waddle_xmpp::pubsub::AccessModel::Whitelist
-                                )
-                            {
-                                build_pubsub_error(iq, PubSubError::ClosedNode)
-                            } else {
-                                build_pubsub_error(iq, PubSubError::Forbidden)
-                            }
-                        } else {
-                            build_pubsub_error(iq, PubSubError::NodeNotFound)
-                        };
-                        return vec![iq_to_xml(error)];
+                        .await;
+                        return vec![iq_to_xml(build_pubsub_error(iq, error))];
                     }
                     Err(error) => {
                         warn!(

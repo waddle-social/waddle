@@ -262,3 +262,20 @@ function decodeUriPart(value: string): string | null {
     return null;
   }
 }
+
+/** Service labels that name a component of a server, not the server. */
+const SERVICE_LABELS = new Set(["muc", "conference", "conf", "rooms", "spaces", "pubsub"]);
+
+/**
+ * The server a service host belongs to: `muc.example.org` and
+ * `spaces.example.org` are both `example.org`. Only the conventional
+ * service labels are removed, so `chat.example.org` stays itself. The
+ * domain a user browsed is always known exactly; this reads it back from a
+ * room or Space address that was stored without it.
+ */
+export function serverDomainForHost(host: string): string {
+  const canonical = canonicalDomain(host) ?? host.toLowerCase();
+  const labels = canonical.split(".");
+  if (labels.length >= 3 && SERVICE_LABELS.has(labels[0]!)) return labels.slice(1).join(".");
+  return canonical;
+}

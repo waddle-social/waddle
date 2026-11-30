@@ -23,14 +23,14 @@ import {
 } from "./xml-stanza";
 
 const NS_DISCO_INFO = "http://jabber.org/protocol/disco#info";
-const NS_DISCO_ITEMS = "http://jabber.org/protocol/disco#items";
+export const NS_DISCO_ITEMS = "http://jabber.org/protocol/disco#items";
 const NS_DATAFORM = "jabber:x:data";
-const NS_MUC = "http://jabber.org/protocol/muc";
+export const NS_MUC = "http://jabber.org/protocol/muc";
 const NS_MUC_ROOMINFO = "http://jabber.org/protocol/muc#roominfo";
-const NS_PUBSUB = "http://jabber.org/protocol/pubsub";
+export const NS_PUBSUB = "http://jabber.org/protocol/pubsub";
 const NS_PUBSUB_METADATA = "http://jabber.org/protocol/pubsub#meta-data";
-const NS_SPACES = "urn:xmpp:spaces:0";
-const NS_BOOKMARKS = "urn:xmpp:bookmarks:1";
+export const NS_SPACES = "urn:xmpp:spaces:0";
+export const NS_BOOKMARKS = "urn:xmpp:bookmarks:1";
 const SPACE_AVATAR_ITEM = "urn:xmpp:spaces:avatar:metadata:0";
 const SPACE_BANNER_ITEM = "urn:xmpp:spaces:banner:metadata:0";
 
@@ -101,13 +101,13 @@ interface SpaceSubscription {
   id: string | null;
 }
 
-type DiscoInfo = {
+export type DiscoInfo = {
   identities: Array<{ category: string; type: string; name: string | null }>;
   features: Set<string>;
   forms: Map<string, Map<string, string>>;
 };
 
-function discoInfoRequest(id: string, to: string, node?: string): string {
+export function discoInfoRequest(id: string, to: string, node?: string): string {
   return buildIqXml({
     type: "get",
     id,
@@ -116,7 +116,7 @@ function discoInfoRequest(id: string, to: string, node?: string): string {
   });
 }
 
-function discoItemsRequest(id: string, to: string, node?: string): string {
+export function discoItemsRequest(id: string, to: string, node?: string): string {
   return buildIqXml({
     type: "get",
     id,
@@ -125,7 +125,7 @@ function discoItemsRequest(id: string, to: string, node?: string): string {
   });
 }
 
-async function remoteIq(xmpp: RawIqClient, xml: string, id: string, to: string, node?: string): Promise<Document> {
+export async function remoteIq(xmpp: RawIqClient, xml: string, id: string, to: string, node?: string): Promise<Document> {
   const response = await sendRawIq(xmpp, { xml, id, to, node, timeoutMs: REMOTE_IQ_TIMEOUT_MS });
   return parseXmlResponse(response);
 }
@@ -159,7 +159,7 @@ export function parseDiscoInfo(doc: Document | Element): DiscoInfo {
   return info;
 }
 
-function hasIdentity(info: DiscoInfo, category: string, type?: string): boolean {
+export function hasIdentity(info: DiscoInfo, category: string, type?: string): boolean {
   return info.identities.some((identity) => identity.category === category && (!type || identity.type === type));
 }
 

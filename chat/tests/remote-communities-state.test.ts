@@ -12,6 +12,8 @@ import {
   type SpaceUnfollowIntent,
   type SpaceUnfollowIntentStore,
 } from "../src/lib/xmpp/joined-spaces";
+import type { SpaceSyncRecord, SpaceSyncStore } from "../src/lib/xmpp/remote-space-sync";
+import type { PubsubEvent } from "../src/lib/xmpp/client-events";
 import { discoInfoXml, withFakeDomParser, withFakeXmlDocument } from "./helpers/disco-xml";
 
 const ROOM = "dev@chat.remote.test";
@@ -103,6 +105,7 @@ function fakeClient(options: {
   const heldJoins: Array<() => void> = [];
   const forgottenMissingRooms: string[] = [];
   const placementListeners: Array<() => void> = [];
+  const pubsubHandlers: Array<(event: PubsubEvent) => void> = [];
   const agent = {
     async send_raw_iq(xml: string): Promise<string> {
       sent.push(xml);
@@ -177,6 +180,10 @@ function fakeClient(options: {
       placementListeners.push(handler);
       return () => undefined;
     },
+    addPubsubEventHandler(handler: (event: PubsubEvent) => void) {
+      pubsubHandlers.push(handler);
+      return () => undefined;
+    },
   };
   return {
     client: client as unknown as BrowserXmppClient,
@@ -192,6 +199,7 @@ function fakeClient(options: {
     startJoin: (roomJid: string) => { for (const handler of joinStarts) handler(roomJid); },
     forgottenMissingRooms,
     placementChanged: () => { for (const handler of placementListeners) handler(); },
+    publish: (event: PubsubEvent) => { for (const handler of pubsubHandlers) handler(event); },
     /** The stream is down: raw requests cannot be sent until `reconnect`. */
     disconnect: () => { (client as { agent: unknown }).agent = null; },
     reconnect: () => { (client as { agent: unknown }).agent = agent; },
@@ -208,9 +216,15 @@ function setup(
     federation?: boolean;
     intents?: SpaceUnfollowIntent[];
     home?: typeof HOME;
+    syncRecords?: SpaceSyncRecord[];
   } = {},
   preferences: JoinedSpacePreference[] = [],
 ) {
+  const syncState = { records: [...(options.syncRecords ?? [])] };
+  const syncStore: SpaceSyncStore = {
+    load: () => [...syncState.records],
+    save: (records) => { syncState.records = [...records]; },
+  };
   const fake = fakeClient(options);
   const timer = manualTimer();
   const memory = memoryStore(preferences);
@@ -233,11 +247,12 @@ function setup(
     closeRoom: (roomJid) => { closed.push(roomJid); },
     createStore: () => memory.store,
     createIntentStore: () => intents.store,
+    createSyncStore: () => syncStore,
     timer: timer.timer,
     now: () => 0,
     random: () => 0.5,
   });
-  return { remote, fake, timer, memory, intents, federation, opened, closed, reloads: () => reloads };
+  return { remote, fake, timer, memory, intents, federation, opened, closed, sync: syncState, reloads: () => reloads };
 }
 
 function roomEntry(remote: ReturnType<typeof setup>["remote"], roomJid = ROOM) {
@@ -991,6 +1006,247 @@ describe("unfollow and follow racing", () => {
       memory.state.failWrites = true;
       await remote.unsubscribeSpace(remote.spaces.value[0]!.key);
       expect(intents.state.intents).toMatchObject([{ seenRevision: "written-elsewhere", preferenceDone: false }]);
+    });
+  });
+});
+
+const SPACE_HOST = "spaces.remote.test";
+const SPACE_KEY = joinedSpaceKey({ serviceJid: "spaces.remote.test", node: "eng" });
+const ROOM_A = "alpha@muc.remote.test";
+const ROOM_B = "beta@muc.remote.test";
+const ROOM_C = "gamma@muc.remote.test";
+const ROOM_ELSEWHERE = "other@muc.elsewhere.test";
+
+function spaceListing(rooms: Array<{ roomJid: string; name: string | null; hosted?: boolean }>) {
+  return {
+    serviceJid: SPACE_HOST,
+    node: "eng",
+    title: "Engineering",
+    description: null,
+    rooms: rooms.map((room) => ({ hosted: true, ...room })),
+  };
+}
+
+function conferenceEvent(change: { items?: Array<{ id: string; name?: string; retracted?: boolean }> }): PubsubEvent {
+  return {
+    from: SPACE_HOST,
+    node: "eng",
+    items: (change.items ?? []).map((item) => ({
+      id: item.id,
+      ...(item.retracted ? { retracted: true } : {}),
+      payload: item.retracted
+        ? { kind: "empty" as const }
+        : { kind: "opaque" as const, xml: `<conference xmlns="urn:xmpp:bookmarks:1" name="${item.name ?? ""}" autojoin="true"/>` },
+    })),
+  } as PubsubEvent;
+}
+
+describe("adding a Space from a server", () => {
+  test("follows the Space, joins each hosted room with autojoin, and records the Space", async () => {
+    await withXml(async () => {
+      const { remote, fake, sync, reloads } = setup();
+      await remote.addSpace(spaceListing([
+        { roomJid: ROOM_A, name: "Alpha" },
+        { roomJid: ROOM_B, name: "Beta" },
+        { roomJid: ROOM_ELSEWHERE, name: "Other", hosted: false },
+      ]));
+      expect(fake.sent.some((xml) => xml.includes("<subscribe "))).toBe(true);
+      expect(fake.joined.sort()).toEqual([ROOM_A, ROOM_B]);
+      expect([...fake.storedBookmarks.keys()].sort()).toEqual([ROOM_A, ROOM_B]);
+      expect(fake.storedBookmarks.get(ROOM_A)).toContain('autojoin="true"');
+      expect(sync.records).toEqual([{
+        key: SPACE_KEY,
+        serviceJid: SPACE_HOST,
+        node: "eng",
+        name: "Engineering",
+        rooms: [ROOM_A, ROOM_B, ROOM_ELSEWHERE],
+        joinNew: true,
+      }]);
+      expect(remote.addProgress.value).toEqual({ state: "done", joined: 2, failed: 0 });
+      expect(remote.sidebarSpaces.value).toEqual([
+        { key: SPACE_KEY, serviceJid: SPACE_HOST, node: "eng", name: "Engineering", roomJids: [ROOM_A, ROOM_B, ROOM_ELSEWHERE] },
+      ]);
+      // One read of the room list for the whole Space, not one per room.
+      expect(reloads()).toBe(1);
+    });
+  });
+
+  test("a room its host refuses is counted and does not stop the others", async () => {
+    await withXml(async () => {
+      const { remote, fake } = setup({
+        joinErrors: [new RoomJoinError("no", { roomJid: ROOM_A, condition: "registration-required", errorType: "auth" })],
+      });
+      await remote.addSpace(spaceListing([{ roomJid: ROOM_A, name: "Alpha" }, { roomJid: ROOM_B, name: "Beta" }]));
+      expect(fake.joined.length).toBe(2);
+      expect(remote.addProgress.value).toMatchObject({ state: "done", failed: 1, joined: 1 });
+    });
+  });
+});
+
+describe("adding everything on a server", () => {
+  test("adds every Space and the rooms in no Space, each room once", async () => {
+    await withXml(async () => {
+      const { remote, fake, sync } = setup();
+      await remote.addEverything({
+        domain: "remote.test",
+        mucService: "muc.remote.test",
+        spacesService: SPACE_HOST,
+        spaces: [
+          spaceListing([{ roomJid: ROOM_A, name: "Alpha" }]),
+          { ...spaceListing([{ roomJid: ROOM_A, name: "Alpha" }, { roomJid: ROOM_B, name: "Beta" }]), node: "ops", title: "Ops" },
+        ],
+        looseRooms: [
+          { roomJid: ROOM_C, name: "Gamma", hosted: true },
+          { roomJid: ROOM_ELSEWHERE, name: "Other", hosted: false },
+        ],
+      });
+      expect(fake.joined.sort()).toEqual([ROOM_A, ROOM_B, ROOM_C]);
+      expect(sync.records.map((record) => record.node).sort()).toEqual(["eng", "ops"]);
+      expect(remote.addProgress.value).toEqual({ state: "done", joined: 3, failed: 0 });
+    });
+  });
+});
+
+describe("keeping an added Space in sync", () => {
+  async function addedSpace() {
+    const context = setup();
+    await context.remote.addSpace(spaceListing([{ roomJid: ROOM_A, name: "Alpha" }]));
+    await settle();
+    return context;
+  }
+
+  test("a room the Space adds is joined and bookmarked", async () => {
+    await withXml(async () => {
+      const { remote, fake, sync } = await addedSpace();
+      fake.publish(conferenceEvent({ items: [{ id: ROOM_B, name: "Beta" }] }));
+      await settle();
+      expect(fake.joined).toContain(ROOM_B);
+      expect(fake.storedBookmarks.has(ROOM_B)).toBe(true);
+      expect(sync.records[0]!.rooms).toEqual([ROOM_A, ROOM_B]);
+      expect(remote.sidebarSpaces.value[0]!.roomJids).toEqual([ROOM_A, ROOM_B]);
+    });
+  });
+
+  test("a room it adds on another server is listed but not joined", async () => {
+    await withXml(async () => {
+      const { fake, sync } = await addedSpace();
+      fake.publish(conferenceEvent({ items: [{ id: ROOM_ELSEWHERE, name: "Other" }] }));
+      await settle();
+      expect(fake.joined).not.toContain(ROOM_ELSEWHERE);
+      expect(sync.records[0]!.rooms).toContain(ROOM_ELSEWHERE);
+    });
+  });
+
+  test("a room it removes is left and its bookmark is deleted", async () => {
+    await withXml(async () => {
+      const { remote, fake, sync, closed } = await addedSpace();
+      fake.publish(conferenceEvent({ items: [{ id: ROOM_A, retracted: true }] }));
+      await settle();
+      expect(fake.left).toEqual([ROOM_A]);
+      expect(closed).toContain(ROOM_A);
+      expect(fake.storedBookmarks.has(ROOM_A)).toBe(false);
+      expect(roomEntry(remote, ROOM_A)).toBeUndefined();
+      expect(sync.records[0]!.rooms).toEqual([]);
+    });
+  });
+
+  test("a rename updates the bookmark's name without changing autojoin", async () => {
+    await withXml(async () => {
+      const { remote, fake } = await addedSpace();
+      fake.publish(conferenceEvent({ items: [{ id: ROOM_A, name: "Alpha Prime" }] }));
+      await settle();
+      expect(fake.storedBookmarks.get(ROOM_A)).toContain('name="Alpha Prime"');
+      expect(fake.storedBookmarks.get(ROOM_A)).toContain('autojoin="true"');
+      expect(roomEntry(remote, ROOM_A)?.name).toBe("Alpha Prime");
+    });
+  });
+
+  test("the same notification told twice changes nothing the second time", async () => {
+    await withXml(async () => {
+      const { fake } = await addedSpace();
+      fake.publish(conferenceEvent({ items: [{ id: ROOM_B, name: "Beta" }] }));
+      await settle();
+      fake.publish(conferenceEvent({ items: [{ id: ROOM_B, name: "Beta" }] }));
+      await settle();
+      expect(fake.joined.filter((roomJid) => roomJid === ROOM_B).length).toBe(1);
+    });
+  });
+
+  test("a Space that was only followed is not changed by notifications", async () => {
+    await withXml(async () => {
+      const { remote, fake } = setup();
+      await remote.followSpace(SPACE_HOST, "eng", "Engineering");
+      fake.publish(conferenceEvent({ items: [{ id: ROOM_B, name: "Beta" }] }));
+      await settle();
+      expect(fake.joined).toEqual([]);
+    });
+  });
+
+  test("a read of the Space applies changes made while away, but an empty read removes nothing", async () => {
+    await withXml(async () => {
+      const { remote, fake, sync } = await addedSpace();
+      const original = fake.client.agent as { send_raw_iq(xml: string): Promise<string> };
+      const send = original.send_raw_iq.bind(original);
+      let listing = "";
+      original.send_raw_iq = async (xml: string) => {
+        if (xml.includes("<items ") && xml.includes('node="eng"') && !xml.includes("bookmarks")) {
+          return `<iq type="result"><pubsub xmlns="http://jabber.org/protocol/pubsub"><items node="eng">${listing}</items></pubsub></iq>`;
+        }
+        return send(xml);
+      };
+      await remote.refreshSpace({ serviceJid: SPACE_HOST, node: "eng" });
+      await settle();
+      expect(fake.left).toEqual([]);
+      expect(sync.records[0]!.rooms).toEqual([ROOM_A]);
+      listing = `<item id="${ROOM_B}"><conference xmlns="urn:xmpp:bookmarks:1" name="Beta"/></item>`;
+      await remote.refreshSpace({ serviceJid: SPACE_HOST, node: "eng" });
+      await settle();
+      expect(fake.left).toEqual([ROOM_A]);
+      expect(fake.joined).toContain(ROOM_B);
+    });
+  });
+});
+
+describe("removing what was added", () => {
+  test("a channel is left and its bookmark deleted", async () => {
+    await withXml(async () => {
+      const { remote, fake } = setup();
+      await remote.joinRoom(ROOM_A, "Alpha");
+      await remote.removeChannel(ROOM_A);
+      expect(fake.left).toEqual([ROOM_A]);
+      expect(fake.storedBookmarks.has(ROOM_A)).toBe(false);
+      expect(remote.rooms.value).toEqual([]);
+    });
+  });
+
+  test("a Space is unsubscribed, its rooms left and unbookmarked, and its record dropped", async () => {
+    await withXml(async () => {
+      const { remote, fake, sync, memory } = setup();
+      await remote.addSpace(spaceListing([{ roomJid: ROOM_A, name: "Alpha" }, { roomJid: ROOM_B, name: "Beta" }]));
+      await settle();
+      await remote.removeSpace(SPACE_KEY);
+      expect(fake.left.sort()).toEqual([ROOM_A, ROOM_B]);
+      expect(fake.storedBookmarks.size).toBe(0);
+      expect(fake.sent.some((xml) => xml.includes("<unsubscribe "))).toBe(true);
+      expect(sync.records).toEqual([]);
+      expect(memory.state.preferences).toEqual([]);
+      expect(remote.spaces.value).toEqual([]);
+      expect(remote.sidebarSpaces.value).toEqual([]);
+    });
+  });
+
+  test("a server removes all its Spaces and rooms, and no other server's", async () => {
+    await withXml(async () => {
+      const { remote, fake } = setup();
+      await remote.addSpace(spaceListing([{ roomJid: ROOM_A, name: "Alpha" }]));
+      await remote.joinRoom(ROOM_C, "Gamma");
+      await remote.joinRoom("keep@chat.keep.test", "Keep");
+      await settle();
+      expect(remote.servers.value.map((server) => server.domain)).toEqual(["chat.keep.test", "remote.test"]);
+      await remote.removeServer("remote.test");
+      expect(fake.left.sort()).toEqual([ROOM_A, ROOM_C]);
+      expect([...fake.storedBookmarks.keys()]).toEqual(["keep@chat.keep.test"]);
+      expect(remote.servers.value.map((server) => server.domain)).toEqual(["chat.keep.test"]);
     });
   });
 });

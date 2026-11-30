@@ -31,8 +31,9 @@ use support::{
 };
 use waddle_server::destination::ServedService;
 use waddle_server::s2s::route::{
-    reach as reach_with, InboundReach, LocalRooms, LocalTarget, Reachable, Refusal, RoomOperation,
-    RoomReplies, RoomRequest, RouterLimits, Seat, SeatEnd, SpaceOperation, SqlSeatStore,
+    reach as reach_with, InboundReach, LocalRooms, LocalTarget, ProfileRequest, Reachable, Refusal,
+    RoomOperation, RoomReplies, RoomRequest, RouterLimits, Seat, SeatEnd, SpaceOperation,
+    SqlSeatStore,
 };
 use waddle_xmpp::disco::{DISCO_INFO_NS, DISCO_ITEMS_NS};
 use waddle_xmpp::xep::xep0199::NS_PING;
@@ -157,8 +158,10 @@ fn the_reach_of_every_served_destination_follows_d10_and_d7() {
     );
     // Account traffic (gate G18): decided by the account side when one is
     // attached, refused as D7's interim rule says otherwise. An IQ request
-    // to the bare JID is answered on the account's behalf, for no
-    // namespace, and a response to the bare JID completes nothing.
+    // to the bare JID is answered on the account's behalf for the profile
+    // reads of RFC 6121 §8.5.2.1.3 only (XEP-0054 vCard, XEP-0292 and
+    // XEP-0172 PEP items), and a response to the bare JID completes
+    // nothing.
     for stanza in [
         request(ping_payload()),
         set.clone(),
@@ -170,11 +173,56 @@ fn the_reach_of_every_served_destination_follows_d10_and_d7() {
     for stanza in [message.clone(), presence.clone()] {
         assert_eq!(reach(LocalTarget::AccountBare, &stanza), Account);
     }
-    for stanza in [request(ping_payload()), set.clone(), response.clone()] {
+    for stanza in [
+        request(ping_payload()),
+        request(query("vcard-temp")),
+        request(pubsub_items(NS_PUBSUB, "urn:xmpp:avatar:metadata")),
+        request(pubsub_items(NS_PUBSUB_OWNER, NS_NICK)),
+        set.clone(),
+        Stanza::Iq(Box::new(Iq::Set {
+            from: Some(jid(BOB)),
+            to: None,
+            id: "r".into(),
+            payload: Element::builder("vCard", "vcard-temp").build(),
+        })),
+        Stanza::Iq(Box::new(Iq::Set {
+            from: Some(jid(BOB)),
+            to: None,
+            id: "r".into(),
+            payload: pubsub_items(NS_PUBSUB, NS_NICK),
+        })),
+        response.clone(),
+    ] {
         assert_eq!(
             reach(LocalTarget::AccountBare, &stanza),
             Refused(Refusal::AccountTraffic)
         );
+    }
+    let mut padded = pubsub_items(NS_PUBSUB, NS_NICK);
+    padded.append_child(Element::builder("subscriptions", NS_PUBSUB).build());
+    assert_eq!(
+        reach(LocalTarget::AccountBare, &request(padded)),
+        Refused(Refusal::AccountTraffic)
+    );
+    // The profile reads, from a bare JID only: to a full JID they are
+    // requests for the resource, as any other.
+    for (payload, read) in [
+        (
+            Element::builder("vCard", "vcard-temp").build(),
+            ProfileRequest::VCardTemp,
+        ),
+        (
+            pubsub_items(NS_PUBSUB, "urn:xmpp:vcard4"),
+            ProfileRequest::VCard4Items,
+        ),
+        (pubsub_items(NS_PUBSUB, NS_NICK), ProfileRequest::NickItems),
+    ] {
+        let stanza = request(payload);
+        assert_eq!(
+            reach(LocalTarget::AccountBare, &stanza),
+            InboundReach::AccountRequest(read)
+        );
+        assert_eq!(reach(LocalTarget::AccountResource, &stanza), Account);
     }
 
     for service in [ServedService::Muc, ServedService::Spaces] {
@@ -320,6 +368,18 @@ fn the_muc_service_is_reached_only_where_rooms_are_hosted_and_only_for_reviewed_
 
 const NS_PUBSUB: &str = "http://jabber.org/protocol/pubsub";
 const NS_PUBSUB_OWNER: &str = "http://jabber.org/protocol/pubsub#owner";
+const NS_NICK: &str = "http://jabber.org/protocol/nick";
+
+/// A `<pubsub/>` payload in `namespace` retrieving the items of `node`.
+fn pubsub_items(namespace: &str, node: &str) -> Element {
+    Element::builder("pubsub", namespace)
+        .append(
+            Element::builder("items", namespace)
+                .attr(minidom::rxml::xml_ncname!("node").to_owned(), node)
+                .build(),
+        )
+        .build()
+}
 
 /// ADR-0020 D10: the Spaces PubSub service is reached only on a replica
 /// that serves its Spaces to remote principals, and only for the IQ

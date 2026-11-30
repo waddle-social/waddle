@@ -18,10 +18,12 @@ use jid::{BareJid, FullJid, Jid};
 use tokio_util::sync::CancellationToken;
 use waddle_xmpp::xep::xep_waddle_pin::NS_WADDLE_PIN_V0;
 use waddle_xmpp::Stanza;
+use xmpp_parsers::iq::Iq;
 use xmpp_parsers::message::{Message, MessageType};
 use xmpp_parsers::presence::{Presence, Type as PresenceType};
 
 use super::principal::RemotePrincipal;
+use super::reach::ProfileRequest;
 
 /// The most stanzas one received stanza may cause the router to send back
 /// to its sender: the probe answers of this many resources, or one error,
@@ -98,6 +100,30 @@ pub trait LocalAccounts: Send + Sync {
         to: &FullJid,
         room_occupant: bool,
     ) -> bool;
+
+    /// Answer `request`, a profile read from `principal` (whose domain the
+    /// router has found admitted) that `iq` carries to the local account's
+    /// bare JID `to`, on the account's behalf (RFC 6121 §8.5.2.1.3). The
+    /// reply is built from the stores a local user's own read comes from,
+    /// and follows the specification of the protocol it answers: XEP-0054
+    /// §3.3 for the vCard, and the node's access model under XEP-0060 §6.5
+    /// and XEP-0163 for a PEP node. It is sent from `to` to the sender.
+    ///
+    /// `None` is the answer for which nothing more is known than that the
+    /// server has none to give: the account does not exist or has been
+    /// retired, blocks the sender (XEP-0191), or has no profile to show
+    /// (XEP-0054 §3.3). The router sends `service-unavailable` for it, the
+    /// same error in every one of those cases. A domain that is not admitted
+    /// now is answered `None` as well; the router, which decides admission
+    /// before it asks, sends nothing to such a domain. Any failure answers
+    /// `None`.
+    async fn answer_bare_request(
+        &self,
+        principal: &RemotePrincipal,
+        to: &BareJid,
+        iq: Iq,
+        request: ProfileRequest,
+    ) -> Option<Iq>;
 
     /// Whether the local account `account` may send to remote JIDs now: it
     /// exists and has not been retired. A retired account's stream stays
