@@ -81,13 +81,12 @@ fn story_attachment_node_for_item(author: &BareJid, item_id: &str) -> String {
 
 fn validated_story_attachment_item(
     session: Option<&Session>,
-    user_domain: &str,
     item: &PubSubItem,
 ) -> Result<BareJid, PubSubError> {
     let Some(session) = session else {
         return Err(PubSubError::Forbidden);
     };
-    let publisher = session_bare_jid(session, user_domain)?;
+    let publisher = session_bare_jid(session)?;
     let Some(item_id) = item.id.as_deref() else {
         return Err(PubSubError::BadRequest);
     };
@@ -282,8 +281,7 @@ pub(super) async fn handle_story_attachment_publish(
     item: PubSubItem,
     session: Option<&Session>,
 ) -> Vec<String> {
-    let user_domain = super::session_jid::session_domain(session, state);
-    let publisher = match validated_story_attachment_item(session, &user_domain, &item) {
+    let publisher = match validated_story_attachment_item(session, &item) {
         Ok(publisher) => publisher,
         Err(error) => return vec![iq_to_xml(build_pubsub_error(iq, error))],
     };
@@ -381,8 +379,7 @@ pub(super) async fn handle_story_attachment_retract(
     let Some(session) = session else {
         return vec![iq_to_xml(build_pubsub_error(iq, PubSubError::Forbidden))];
     };
-    let user_domain = super::session_jid::session_domain(Some(session), state);
-    let publisher = match session_bare_jid(session, &user_domain) {
+    let publisher = match session_bare_jid(session) {
         Ok(publisher) => publisher,
         Err(error) => return vec![iq_to_xml(build_pubsub_error(iq, error))],
     };

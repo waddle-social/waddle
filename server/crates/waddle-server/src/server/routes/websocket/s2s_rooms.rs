@@ -1203,7 +1203,10 @@ impl Asked<'_> {
             return self.refuse(forbidden("Operation not permitted."));
         };
         self.take_if_change(iq);
-        let batch = muc_admin_for_remote(self.state, iq, &requester, &self.evidence).await;
+        let Some(batch) = muc_admin_for_remote(self.state, iq, &requester, &self.evidence).await
+        else {
+            return self.refuse(no_such_room());
+        };
         self.answered(batch).await
     }
 
@@ -1214,8 +1217,11 @@ impl Asked<'_> {
             return self.refuse(forbidden("Operation not permitted."));
         };
         self.take_if_change(iq);
-        let batch =
-            muc_owner_or_moderation_for_remote(self.state, iq, &requester, &self.evidence).await;
+        let Some(batch) =
+            muc_owner_or_moderation_for_remote(self.state, iq, &requester, &self.evidence).await
+        else {
+            return self.refuse(no_such_room());
+        };
         // The handler answers nothing to a moderation element that is no
         // request to retract a message; an IQ request is always answered
         // (RFC 6120 §8.2.3). An owner's destruction may answer nothing

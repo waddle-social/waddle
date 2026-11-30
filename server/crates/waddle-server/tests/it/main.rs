@@ -181,6 +181,7 @@ pub mod streaming_wedge_decoupling;
 pub mod supervised_io;
 pub mod tenant_command_scoping;
 pub mod tenant_connection_scoping;
+pub mod tenant_default_fallbacks;
 pub mod tenant_federated_cache_isolation;
 pub mod tenant_identity_isolation;
 pub mod tenant_isolation_m2;

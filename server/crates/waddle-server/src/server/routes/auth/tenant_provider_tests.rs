@@ -376,6 +376,49 @@ async fn multi_tenant_requests_without_a_resolved_tenant_fail_closed() {
     }
 }
 
+/// Discovery documents name the tenant's own endpoints; a multi-tenant
+/// request no tenant was resolved for gets none of the default tenant's.
+#[tokio::test]
+async fn discovery_documents_fail_closed_without_a_resolved_tenant() {
+    let (_, auth_state, _) = multi_tenant_app().await;
+    // No host-routing middleware: the request carries no `ResolvedTenant`.
+    let app = crate::server::routes::well_known::router(Arc::clone(&auth_state)).merge(
+        crate::server::routes::xmpp_oauth::router(Arc::clone(&auth_state)),
+    );
+    for uri in [
+        "/.well-known/host-meta",
+        "/.well-known/host-meta.json",
+        "/.well-known/oauth-authorization-server",
+    ] {
+        let (status, body) = send(&app, get(RKA, uri)).await;
+        assert_eq!(status, StatusCode::MISDIRECTED_REQUEST, "{uri}");
+        assert_eq!(body["error"], "tenant_unresolved", "{uri}");
+    }
+}
+
+#[tokio::test]
+async fn discovery_documents_name_the_requesting_tenant() {
+    let (_, auth_state, resolver) = multi_tenant_app().await;
+    let app = crate::server::routes::well_known::router(Arc::clone(&auth_state))
+        .merge(crate::server::routes::xmpp_oauth::router(Arc::clone(
+            &auth_state,
+        )))
+        .layer(middleware::from_fn_with_state(
+            Arc::clone(&resolver),
+            resolve_tenant_host,
+        ));
+    let (status, body) = send(&app, get(COLONY, "/.well-known/oauth-authorization-server")).await;
+    assert_eq!(status, StatusCode::OK);
+    let issuer = body["issuer"].as_str().expect("issuer");
+    assert!(issuer.contains(COLONY), "{issuer}");
+    assert!(!issuer.contains(RKA), "{issuer}");
+    let (status, body) = send(&app, get(COLONY, "/.well-known/host-meta.json")).await;
+    assert_eq!(status, StatusCode::OK);
+    let href = body["links"][0]["href"].as_str().expect("websocket link");
+    assert!(href.contains(COLONY), "{href}");
+    assert!(!href.contains(RKA), "{href}");
+}
+
 #[tokio::test]
 async fn server_owner_localparts_own_only_the_default_tenant() {
     use crate::server::bootstrap_membership::BootstrapMembershipConfig;
