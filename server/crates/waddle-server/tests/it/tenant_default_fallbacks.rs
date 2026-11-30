@@ -22,6 +22,7 @@ fn tenant(tenant_id: &str, host: &str) -> TenantManifestSpec {
         gif_proxy_origin: None,
         federation: TenantFederationSpec::default(),
         rooms: None,
+        ..Default::default()
     }
 }
 

@@ -141,6 +141,7 @@ mod tests {
             gif_proxy_origin: None,
             federation: TenantFederationSpec::default(),
             rooms: None,
+            ..Default::default()
         }
     }
 
