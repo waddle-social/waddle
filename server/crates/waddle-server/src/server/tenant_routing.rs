@@ -168,6 +168,8 @@ pub enum TenantHostError {
     UnknownHost(String),
     #[error("tenant routing table unavailable")]
     InternalUnavailable,
+    #[error("request was not resolved to a tenant")]
+    TenantUnresolved,
 }
 
 impl TenantHostError {
@@ -176,7 +178,7 @@ impl TenantHostError {
             Self::MissingHost | Self::DuplicateHost | Self::MalformedHost => {
                 StatusCode::BAD_REQUEST
             }
-            Self::UnknownHost(_) => StatusCode::MISDIRECTED_REQUEST,
+            Self::UnknownHost(_) | Self::TenantUnresolved => StatusCode::MISDIRECTED_REQUEST,
             Self::InternalUnavailable => StatusCode::SERVICE_UNAVAILABLE,
         }
     }
@@ -188,6 +190,7 @@ impl TenantHostError {
             Self::MalformedHost => "malformed_host",
             Self::UnknownHost(_) => "unknown_host",
             Self::InternalUnavailable => "routing_unavailable",
+            Self::TenantUnresolved => "tenant_unresolved",
         }
     }
 }

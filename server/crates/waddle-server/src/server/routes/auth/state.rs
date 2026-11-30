@@ -1,6 +1,7 @@
 use crate::auth::redirect::TrustedWebOrigins;
 use crate::profile::ProfileSource;
 use crate::server::caps_resolution::ServerDomainJid;
+use crate::server::tenant_routing::TenantHostError;
 use std::sync::OnceLock;
 
 use super::{
@@ -128,14 +129,42 @@ impl AuthState {
         }
     }
 
-    /// Resolve the request's tenant from the middleware extension, or fall back
-    /// to this server's static single-tenant configuration (used by direct unit
-    /// tests that call auth routers without the outer host-routing middleware).
-    pub fn tenant_or_fallback(&self, ext: Option<Extension<ResolvedTenant>>) -> ResolvedTenant {
+    /// Resolve the request's tenant from the middleware extension. A
+    /// single-tenant deployment falls back to its static configuration (used by
+    /// direct unit tests that call auth routers without the outer host-routing
+    /// middleware); a multi-tenant one fails closed, since guessing the default
+    /// tenant would act on another tenant's accounts.
+    pub fn tenant_or_fallback(
+        &self,
+        ext: Option<Extension<ResolvedTenant>>,
+    ) -> Result<ResolvedTenant, TenantHostError> {
         match ext {
-            Some(Extension(tenant)) => tenant,
-            None => self.tenant_resolver.fallback_tenant(),
+            Some(Extension(tenant)) => Ok(tenant),
+            None if self.tenant_resolver.is_multi_tenant() => {
+                Err(TenantHostError::TenantUnresolved)
+            }
+            None => Ok(self.tenant_resolver.fallback_tenant()),
         }
+    }
+
+    /// The owner configuration for accounts of `tenant`. The deployment's
+    /// `WADDLE_SERVER_OWNER_LOCALPARTS` name owners of the default tenant
+    /// only; any other tenant's owners are its manifest `owners`, so an owner
+    /// of one tenant is never an owner of another.
+    pub(crate) fn membership_config_for(
+        &self,
+        tenant: &ResolvedTenant,
+    ) -> BootstrapMembershipConfig {
+        if self
+            .tenant_resolver
+            .tenant_key(tenant)
+            .is_deployment_default()
+        {
+            self.bootstrap_membership.clone()
+        } else {
+            BootstrapMembershipConfig::with_owners(tenant.owners.clone())
+        }
+        .serving(tenant.xmpp_domain.as_str())
     }
 
     /// Where a browser sign-in on `tenant` may return to: the tenant's own
