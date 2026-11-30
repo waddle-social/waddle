@@ -711,6 +711,7 @@ CREATE TABLE pending_notification_recovery_counter (singleton INTEGER PRIMARY KE
 
 CREATE TABLE permission_tuples (
     id TEXT PRIMARY KEY,
+    tenant_id TEXT NOT NULL,
     object_type TEXT NOT NULL,
     object_id TEXT NOT NULL,
     relation TEXT NOT NULL,
@@ -718,7 +719,7 @@ CREATE TABLE permission_tuples (
     subject_id TEXT NOT NULL,
     subject_relation TEXT,
     created_at TEXT NOT NULL DEFAULT (datetime('now')),
-    UNIQUE(object_type, object_id, relation, subject_type, subject_id, subject_relation)
+    UNIQUE(tenant_id, object_type, object_id, relation, subject_type, subject_id, subject_relation)
 );
 
 CREATE TABLE private_xml_storage (
@@ -1561,9 +1562,9 @@ CREATE INDEX idx_spaces_metadata_space_jid ON spaces_metadata (space_jid);
 
 CREATE UNIQUE INDEX idx_spaces_metadata_space_node ON spaces_metadata (space_node);
 
-CREATE INDEX idx_tuples_check ON permission_tuples(object_type, object_id, relation, subject_type, subject_id);
+CREATE INDEX idx_tuples_check ON permission_tuples(tenant_id, object_type, object_id, relation, subject_type, subject_id);
 
-CREATE INDEX idx_tuples_object ON permission_tuples(object_type, object_id);
+CREATE INDEX idx_tuples_object ON permission_tuples(tenant_id, object_type, object_id);
 
 CREATE INDEX idx_tuples_relation ON permission_tuples(object_type, relation);
 

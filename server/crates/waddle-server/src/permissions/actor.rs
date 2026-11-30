@@ -279,6 +279,10 @@ impl ActorPermissionBackend for SpiceDbPermissionBackend {
     }
 }
 
+/// The `permission_tuples.tenant_id` the local test backend serves: the
+/// default tenant `AppState::new` builds for tests.
+const TEST_TENANT_ID: &str = "localhost";
+
 struct LocalActorBackend {
     tuple_store: TupleStore,
     checker: Box<PermissionChecker>,
@@ -1111,9 +1115,9 @@ impl PermissionActor {
 
     pub fn new_for_tests(db: Arc<Database>) -> Self {
         let actor = DbActor::spawn(DbActor::new((*db).clone()));
-        let tuple_store = TupleStore::new(actor.clone());
+        let tuple_store = TupleStore::new(actor.clone(), TEST_TENANT_ID);
         let schema = PermissionSchema::default();
-        let checker = PermissionChecker::new(actor, schema);
+        let checker = PermissionChecker::new(actor, schema, TEST_TENANT_ID);
 
         Self {
             backend: Arc::new(LocalActorBackend {

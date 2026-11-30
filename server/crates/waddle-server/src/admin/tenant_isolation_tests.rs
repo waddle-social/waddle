@@ -275,3 +275,57 @@ async fn an_owner_cannot_change_another_tenants_accounts_affiliations() {
     let default_scope = state.default_tenant_scope();
     assert!(affiliation_target_in_scope(&state, &default_scope, &jid(TENANT_OWNER)).is_err());
 }
+
+/// Two tenants' group DMs with the same identifier are separate objects: the
+/// durable member mirror keeps each tenant's members apart, and writing or
+/// removing a member in one tenant never touches the other's. The mirror is
+/// exercised directly: the test permission backend keeps one tuple table for
+/// every tenant, where production's stores are separate.
+#[tokio::test]
+async fn group_dm_member_mirrors_are_kept_per_tenant() {
+    use super::{
+        delete_durable_group_dm_member_tuple, has_durable_group_dm_membership,
+        list_durable_group_dm_members, persist_durable_group_dm_member_tuple,
+    };
+
+    let state = two_tenants().await;
+    let default_room =
+        waddle_xmpp::managed_room_jid("shared-dm", state.muc_domain.as_str()).expect("room");
+    let tenant_room = waddle_xmpp::managed_room_jid("shared-dm", "muc.rawkode.chat").expect("room");
+    let alice = jid("alice@localhost");
+    let bob = jid("bob@rawkode.chat");
+
+    persist_durable_group_dm_member_tuple(&state, &default_room, &alice)
+        .await
+        .expect("default tenant member");
+    persist_durable_group_dm_member_tuple(&state, &tenant_room, &bob)
+        .await
+        .expect("other tenant member");
+
+    let members = |room: BareJid| {
+        let state = Arc::clone(&state);
+        async move {
+            list_durable_group_dm_members(&state, &room)
+                .await
+                .unwrap_or_else(|_| panic!("member lookup"))
+        }
+    };
+    assert_eq!(members(default_room.clone()).await, vec![alice.clone()]);
+    assert_eq!(members(tenant_room.clone()).await, vec![bob.clone()]);
+    assert!(!has_durable_group_dm_membership(&state, &default_room, &bob).await);
+    assert!(!has_durable_group_dm_membership(&state, &tenant_room, &alice).await);
+
+    // The same account is a member in both tenants independently.
+    persist_durable_group_dm_member_tuple(&state, &tenant_room, &alice)
+        .await
+        .expect("same account in the other tenant");
+    delete_durable_group_dm_member_tuple(&state, &default_room, &alice)
+        .await
+        .expect("remove from the default tenant");
+    assert!(!has_durable_group_dm_membership(&state, &default_room, &alice).await);
+    assert!(
+        has_durable_group_dm_membership(&state, &tenant_room, &alice).await,
+        "removing a member from one tenant's group DM leaves the other tenant's"
+    );
+    assert_eq!(members(tenant_room).await, vec![alice, bob]);
+}

@@ -680,8 +680,9 @@ async fn negative_overrides_win_over_alternate_grants_and_room_occupancy() {
             for relation in ["owner", "member"] {
                 ingress
                     .execute(
-                        "INSERT INTO permission_tuples (id, object_type, object_id, relation, \
-                         subject_type, subject_id) VALUES (?, 'channel', ?, ?, 'user', ?)",
+                        "INSERT INTO permission_tuples (id, tenant_id, object_type, object_id, \
+                         relation, subject_type, subject_id) \
+                         VALUES (?, 'example.com', 'channel', ?, ?, 'user', ?)",
                         waddle_server::db_params![
                             uuid::Uuid::new_v4().to_string(),
                             channel.as_str(),

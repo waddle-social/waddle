@@ -61,7 +61,7 @@ use xmpp_parsers::minidom::Element;
 use crate::admin::is_tenant_community_owner;
 use crate::auth::local_account_exists;
 use crate::channel_space_links::{ChannelSpaceLink, ChannelSpaceLinkError};
-use crate::db::actor::{DbExecute, DbQuery};
+use crate::db::actor::{DbExecute, DbQuery, DbQueryOne};
 use crate::db::{row_value, ValueExt};
 use crate::permissions::{
     AuthzUserJid, CheckPermission, DeleteTuple, Object, ObjectType, Permission, PermissionError,
@@ -2832,7 +2832,7 @@ async fn run_group_dm_rename(
         .await
         .map_err(send_err("room_registry ask GetOrCreateRoom"))?
         .actor_ref;
-    hydrate_group_dm_member_affiliations(state, &actor, &channel_id).await?;
+    hydrate_group_dm_member_affiliations(state, &actor, &args.room_jid).await?;
     let snapshot = actor
         .ask(waddle_xmpp::muc::room_actor::GetSnapshot)
         .await
@@ -3087,9 +3087,9 @@ pub(crate) async fn acquire_room_config_lock_within(
 async fn hydrate_group_dm_member_affiliations(
     state: &AppState,
     actor: &ActorRef<RoomActor>,
-    group_dm_id: &str,
+    room_jid: &BareJid,
 ) -> Result<(), AdminErr> {
-    let members = list_durable_group_dm_members(state, group_dm_id).await?;
+    let members = list_durable_group_dm_members(state, room_jid).await?;
     for member_jid in members {
         actor
             .ask(ChangeAffiliation {
@@ -3102,10 +3102,30 @@ async fn hydrate_group_dm_member_affiliations(
     Ok(())
 }
 
+/// The tenant whose durable group-DM mirror rows `room_jid`'s members are
+/// kept in: the tenant running the room's MUC service. Two tenants'
+/// same-named group DMs are separate objects, so the mirror rows are keyed by
+/// tenant as well as by the channel identifier. A room at no active tenant's
+/// MUC service has no mirror, and nothing falls back to the default tenant.
+fn group_dm_mirror_tenant(state: &AppState, room_jid: &BareJid) -> Result<String, XmppError> {
+    state
+        .tenant_key_for_room(room_jid)
+        .map(|tenant| tenant.as_str().to_owned())
+        .ok_or_else(|| {
+            XmppError::internal(format!(
+                "no active tenant runs the MUC service of {room_jid}"
+            ))
+        })
+}
+
 async fn list_durable_group_dm_members(
     state: &AppState,
-    group_dm_id: &str,
+    room_jid: &BareJid,
 ) -> Result<Vec<BareJid>, AdminErr> {
+    let group_dm_id = group_dm_id_of_room(room_jid)
+        .map_err(|error| internal_err(format!("group-DM member lookup failed: {error}")))?;
+    let tenant_id = group_dm_mirror_tenant(state, room_jid)
+        .map_err(|error| internal_err(format!("group-DM member lookup failed: {error}")))?;
     let rows = state
         .db_pool
         .global_actor()
@@ -3113,7 +3133,8 @@ async fn list_durable_group_dm_members(
             sql: r#"
                 SELECT DISTINCT subject_id
                 FROM permission_tuples
-                WHERE object_type = 'channel'
+                WHERE tenant_id = ?
+                  AND object_type = 'channel'
                   AND object_id = ?
                   AND relation = 'member'
                   AND subject_type = 'user'
@@ -3121,7 +3142,7 @@ async fn list_durable_group_dm_members(
                 ORDER BY subject_id ASC
             "#
             .to_string(),
-            params: vec![group_dm_id.into()],
+            params: vec![tenant_id.into(), group_dm_id.into()],
         })
         .await
         .map_err(|error| internal_err(format!("group-DM member lookup failed: {error}")))?;
@@ -4028,7 +4049,7 @@ async fn recover_group_dm_actor_after_demote(
             )(error))
         }
     };
-    hydrate_group_dm_member_affiliations(state, &actor, channel_id).await?;
+    hydrate_group_dm_member_affiliations(state, &actor, room_jid).await?;
     Ok(actor)
 }
 
@@ -4272,8 +4293,7 @@ pub(crate) async fn persist_group_dm_member_tuple(
     let group_dm_id = group_dm_id.as_str();
     refuse_enrolled_group_dm(state, group_dm_id).await?;
     persist_group_dm_member_actor_tuple(state, room_jid, member_jid).await?;
-    if let Err(error) = persist_durable_group_dm_member_tuple(state, group_dm_id, member_jid).await
-    {
+    if let Err(error) = persist_durable_group_dm_member_tuple(state, room_jid, member_jid).await {
         let _ = delete_group_dm_member_actor_tuple(state, room_jid, member_jid).await;
         return Err(error);
     }
@@ -4328,20 +4348,23 @@ async fn refuse_enrolled_group_dm(state: &AppState, group_dm_id: &str) -> Result
 
 async fn persist_durable_group_dm_member_tuple(
     state: &AppState,
-    group_dm_id: &str,
+    room_jid: &BareJid,
     member_jid: &BareJid,
 ) -> Result<(), XmppError> {
+    let group_dm_id = group_dm_id_of_room(room_jid)?;
+    let tenant_id = group_dm_mirror_tenant(state, room_jid)?;
     state
         .db_pool
         .global_actor()
         .ask(DbExecute {
             sql: r#"
                 INSERT INTO permission_tuples
-                    (id, object_type, object_id, relation, subject_type, subject_id, subject_relation)
-                SELECT ?, 'channel', ?, 'member', 'user', ?, NULL
+                    (id, tenant_id, object_type, object_id, relation, subject_type, subject_id, subject_relation)
+                SELECT ?, ?, 'channel', ?, 'member', 'user', ?, NULL
                 WHERE NOT EXISTS (
                     SELECT 1 FROM permission_tuples
-                    WHERE object_type = 'channel'
+                    WHERE tenant_id = ?
+                      AND object_type = 'channel'
                       AND object_id = ?
                       AND relation = 'member'
                       AND subject_type = 'user'
@@ -4351,10 +4374,12 @@ async fn persist_durable_group_dm_member_tuple(
             "#
             .to_string(),
             params: vec![
-                format!("group-dm-member:{group_dm_id}:{member_jid}").into(),
-                group_dm_id.into(),
+                format!("group-dm-member:{tenant_id}:{group_dm_id}:{member_jid}").into(),
+                tenant_id.as_str().into(),
+                group_dm_id.as_str().into(),
                 member_jid.to_string().into(),
-                group_dm_id.into(),
+                tenant_id.as_str().into(),
+                group_dm_id.as_str().into(),
                 member_jid.to_string().into(),
             ],
         })
@@ -4374,7 +4399,7 @@ async fn delete_group_dm_member_tuple(
     let group_dm_id = group_dm_id.as_str();
     refuse_enrolled_group_dm(state, group_dm_id).await?;
     delete_group_dm_member_actor_tuple(state, room_jid, member_jid).await?;
-    match delete_durable_group_dm_member_tuple(state, group_dm_id, member_jid).await {
+    match delete_durable_group_dm_member_tuple(state, room_jid, member_jid).await {
         Ok(()) => Ok(()),
         Err(error) => {
             let _ = persist_group_dm_member_actor_tuple(state, room_jid, member_jid).await;
@@ -4410,16 +4435,19 @@ async fn delete_group_dm_member_actor_tuple(
 
 async fn delete_durable_group_dm_member_tuple(
     state: &AppState,
-    group_dm_id: &str,
+    room_jid: &BareJid,
     member_jid: &BareJid,
 ) -> Result<(), XmppError> {
+    let group_dm_id = group_dm_id_of_room(room_jid)?;
+    let tenant_id = group_dm_mirror_tenant(state, room_jid)?;
     state
         .db_pool
         .global_actor()
         .ask(DbExecute {
             sql: r#"
                 DELETE FROM permission_tuples
-                WHERE object_type = 'channel'
+                WHERE tenant_id = ?
+                  AND object_type = 'channel'
                   AND object_id = ?
                   AND relation = 'member'
                   AND subject_type = 'user'
@@ -4427,13 +4455,57 @@ async fn delete_durable_group_dm_member_tuple(
                   AND subject_relation IS NULL
             "#
             .to_string(),
-            params: vec![group_dm_id.into(), member_jid.to_string().into()],
+            params: vec![
+                tenant_id.into(),
+                group_dm_id.into(),
+                member_jid.to_string().into(),
+            ],
         })
         .await
         .map(|_| ())
         .map_err(|error| {
             XmppError::internal(format!("Failed to delete durable group-DM member: {error}"))
         })
+}
+
+/// Whether `member_jid` is a durable member of the group DM in the managed
+/// room `room_jid`, read from the durable mirror of the tenant running the
+/// room's MUC service. A lookup that cannot be answered is not membership.
+pub(crate) async fn has_durable_group_dm_membership(
+    state: &AppState,
+    room_jid: &BareJid,
+    member_jid: &BareJid,
+) -> bool {
+    let Ok(group_dm_id) = group_dm_id_of_room(room_jid) else {
+        return false;
+    };
+    let Ok(tenant_id) = group_dm_mirror_tenant(state, room_jid) else {
+        return false;
+    };
+    state
+        .db_pool
+        .global_actor()
+        .ask(DbQueryOne {
+            sql: r#"
+                SELECT 1 FROM permission_tuples
+                WHERE tenant_id = ?
+                  AND object_type = 'channel'
+                  AND object_id = ?
+                  AND relation = 'member'
+                  AND subject_type = 'user'
+                  AND subject_id = ?
+                  AND subject_relation IS NULL
+                LIMIT 1
+            "#
+            .to_string(),
+            params: vec![
+                tenant_id.into(),
+                group_dm_id.into(),
+                member_jid.to_string().into(),
+            ],
+        })
+        .await
+        .is_ok_and(|row| row.is_some())
 }
 
 pub(crate) async fn rollback_group_dm_member_tuple(
@@ -7505,7 +7577,7 @@ mod group_dm_durable_reconciliation_tests {
             "catalog must remain until destroy commits"
         );
         assert_eq!(
-            list_durable_group_dm_members(&state, &channel_id)
+            list_durable_group_dm_members(&state, &room_jid)
                 .await
                 .unwrap_or_else(|_| panic!("member lookup")),
             vec![member.clone()],
@@ -7586,7 +7658,7 @@ mod group_dm_durable_reconciliation_tests {
         .unwrap_or_else(|_| panic!("leave result"));
         assert!(result.left, "the committed leave must still report success");
         assert!(
-            !list_durable_group_dm_members(&state, &channel_id)
+            !list_durable_group_dm_members(&state, &room_jid)
                 .await
                 .unwrap_or_else(|_| panic!("member lookup"))
                 .contains(&member),
