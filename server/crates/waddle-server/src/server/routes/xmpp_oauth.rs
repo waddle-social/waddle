@@ -138,7 +138,10 @@ pub async fn xmpp_authorize_handler(
         }
     };
 
-    let tenant = state.tenant_or_fallback(resolved);
+    let tenant = match state.tenant_or_fallback(resolved) {
+        Ok(tenant) => tenant,
+        Err(error) => return error.into_response(),
+    };
     let providers = state.providers_for(&tenant);
     let provider_id = match params.provider {
         Some(v) => v,
@@ -361,7 +364,10 @@ pub async fn xmpp_token_handler(
         }
     };
 
-    let tenant = state.tenant_or_fallback(resolved);
+    let tenant = match state.tenant_or_fallback(resolved) {
+        Ok(tenant) => tenant,
+        Err(error) => return error.into_response(),
+    };
     if !state.session_matches_tenant(&tenant, &session.user_jid) {
         record_auth_failure("waddle", None, AuthFailure::TokenInvalidGrant);
         return (

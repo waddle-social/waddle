@@ -5,10 +5,11 @@ use super::{
     internal_server_error_iq_error, iq_to_xml, item_not_found_iq_error, list_xmpp_channels,
     muc_occupant_disco, parse_disco_items_query, resolve_muc_room_archive_access,
     space_details_from_node, spaces_service_bare_jid, warn, Affiliation, BareJid, CheckPermission,
-    CommandBoundary, ConnectionPhase, DbQuery, DbQueryOne, DiscoItem, FullJid, GetSnapshot,
-    IqHandlerContext, Jid, Object, ObjectType, Permission, Relation, RoomArchiveAccess, RsmRequest,
-    RsmResponse, Subject, SubjectType, WebSocketState, NODE_COMMANDS,
+    CommandBoundary, ConnectionPhase, DbQuery, DiscoItem, FullJid, GetSnapshot, IqHandlerContext,
+    Jid, Object, ObjectType, Permission, Relation, RoomArchiveAccess, RsmRequest, RsmResponse,
+    Subject, SubjectType, WebSocketState, NODE_COMMANDS,
 };
+use crate::admin::channels::has_durable_group_dm_membership;
 use crate::permissions::host_grant::{
     HostGrantAction, HostGrantGate, ManagedRoomGrants, PrincipalEvidence, RoomBinding, RoomGate,
 };
@@ -63,10 +64,7 @@ async fn classify_room_command_target(
             if snapshot.affiliation(&requester_bare) >= Affiliation::Member {
                 RoomCommandTarget::GroupDm
             } else {
-                let Some(channel_id) = waddle_xmpp::parse_managed_room_jid(room_jid) else {
-                    return RoomCommandTarget::NotMember;
-                };
-                if requester_has_durable_group_dm_membership(state, &requester_bare, &channel_id)
+                if has_durable_group_dm_membership(&state.deps.app_state, room_jid, &requester_bare)
                     .await
                 {
                     RoomCommandTarget::GroupDm
@@ -84,25 +82,20 @@ async fn classify_room_command_target(
             let Some(channel_id) = waddle_xmpp::parse_managed_room_jid(room_jid) else {
                 return RoomCommandTarget::Missing;
             };
-            if requester_has_group_dm_membership_tuple(state, &requester_bare, &channel_id)
-                .await
-                .is_some_and(|allowed| allowed)
-                || requester_has_durable_group_dm_membership(state, &requester_bare, &channel_id)
+            if requester_has_group_dm_membership_tuple(
+                state,
+                room_jid,
+                &requester_bare,
+                &channel_id,
+            )
+            .await
+            .is_some_and(|allowed| allowed)
+                || has_durable_group_dm_membership(&state.deps.app_state, room_jid, &requester_bare)
                     .await
             {
                 return RoomCommandTarget::GroupDm;
             }
-            match state
-                .deps
-                .app_state
-                .permission_actor
-                .ask(CheckPermission {
-                    subject: Subject::user(requester_bare.to_string()),
-                    permission: Permission::Member,
-                    object: Object::new(ObjectType::Channel, channel_id),
-                })
-                .await
-            {
+            match group_dm_member_check(state, room_jid, &requester_bare, channel_id).await {
                 Err(kameo::error::SendError::HandlerError(error)) => {
                     warn!(
                         room = %room_jid,
@@ -165,8 +158,9 @@ async fn room_bot_items(
         Some(channel) => state
             .deps
             .app_state
-            .permission_actor
-            .ask(ListSubjects {
+            .room_permissions(room)
+            .map_err(|error| warn!(%room, ?error, "No authorization store for room outcasts"))?
+            .list_subjects(ListSubjects {
                 object: Object::new(ObjectType::Channel, channel.id.as_str()),
                 relation: Relation::new("outcast"),
             })
@@ -174,7 +168,7 @@ async fn room_bot_items(
             .map_err(|error| warn!(%room, ?error, "Failed to list room outcasts"))?,
         None => Vec::new(),
     };
-    let domains = &state.deps.service_domains;
+    let domains = &state.deps.default_services;
     let manager = &state.deps.protocol.extension_manager;
     Ok(plugins
         .iter()
@@ -195,51 +189,37 @@ async fn room_bot_items(
         .collect())
 }
 
-async fn requester_has_group_dm_membership_tuple(
+/// Whether the requester is a member of the group DM's channel, as the store
+/// of the room's tenant holds its relations.
+async fn group_dm_member_check(
     state: &WebSocketState,
+    room_jid: &BareJid,
     requester_bare: &BareJid,
-    channel_id: &str,
-) -> Option<bool> {
+    channel_id: String,
+) -> Result<crate::permissions::CheckResponse, crate::server::room_permissions::RoomPermissionError>
+{
     state
         .deps
         .app_state
-        .permission_actor
-        .ask(CheckPermission {
+        .room_permissions(room_jid)?
+        .check(CheckPermission {
             subject: Subject::user(requester_bare.to_string()),
             permission: Permission::Member,
             object: Object::new(ObjectType::Channel, channel_id),
         })
         .await
-        .ok()
-        .map(|response| response.allowed)
 }
 
-async fn requester_has_durable_group_dm_membership(
+async fn requester_has_group_dm_membership_tuple(
     state: &WebSocketState,
+    room_jid: &BareJid,
     requester_bare: &BareJid,
     channel_id: &str,
-) -> bool {
-    state
-        .deps
-        .app_state
-        .db_pool
-        .global_actor()
-        .ask(DbQueryOne {
-            sql: r#"
-                SELECT 1 FROM permission_tuples
-                WHERE object_type = 'channel'
-                  AND object_id = ?
-                  AND relation = 'member'
-                  AND subject_type = 'user'
-                  AND subject_id = ?
-                  AND subject_relation IS NULL
-                LIMIT 1
-            "#
-            .to_string(),
-            params: vec![channel_id.into(), requester_bare.to_string().into()],
-        })
+) -> Option<bool> {
+    group_dm_member_check(state, room_jid, requester_bare, channel_id.to_string())
         .await
-        .is_ok_and(|row| row.is_some())
+        .ok()
+        .map(|response| response.allowed)
 }
 
 pub(super) async fn handle_disco_items_iq(
@@ -739,10 +719,10 @@ pub(super) async fn handle_disco_items_iq(
         if let Some(target) = target_to
             .filter(|target| *target != extensions_domain)
             .and_then(|target| target.parse::<jid::Jid>().ok())
-            .filter(|target| state.deps.service_domains.is_extensions_address(target))
+            .filter(|target| state.deps.default_services.is_extensions_address(target))
         {
             let is_bot = crate::server::extension_bot::installed_bot(
-                &state.deps.service_domains,
+                &state.deps.default_services,
                 &state.deps.protocol.extension_manager,
                 &target,
             )
@@ -1564,9 +1544,10 @@ pub(crate) async fn muc_rooms_for_remote(
     deadline: Instant,
 ) -> Result<(Vec<Item>, Omission), RoomListingError> {
     let read_by = deadline.min(Instant::now() + CANDIDATES_LIMIT);
+    // Accounts at other servers reach the default tenant's MUC service.
     let candidates = state
         .room_listings
-        .service(&state.deps.service_domains.muc)
+        .service(&state.deps.default_services.muc)
         .remote
         .rooms(state, Fresh::Within(REMOTE_CANDIDATES_TTL), read_by)
         .await?;
@@ -1606,7 +1587,7 @@ impl RoomListings {
         let mut services = self
             .services
             .lock()
-            .expect("disco items cache lock poisoned");
+            .unwrap_or_else(waddle_xmpp_core::sync::abort_on_poison);
         Arc::clone(
             services
                 .entry(muc_domain.to_owned())
@@ -1906,7 +1887,9 @@ async fn space_children_for_session(
             warn!(node, error = %error, "Failed to read a Space's items for its listing");
             SpaceListingRefusal::Unavailable
         })?;
-    let muc_domain = state.deps.service_domains.muc.as_str();
+    // The Space's own tenant's rooms are its rooms.
+    let tenant = state.tenant_of(&spaces_jid);
+    let muc_domain = tenant.services().muc.as_str();
     let mut elsewhere = Vec::new();
     let mut here = Vec::new();
     for item in &stored {

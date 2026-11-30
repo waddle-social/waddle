@@ -218,28 +218,70 @@ pub async fn start_with_config_and_owner_outbox(
     crate::auth::retirement::verify_ledger_readable(db_pool.global()).await?;
     ensure_fixed_test_account(&db_pool, &xmpp_config).await?;
     let global_db = Arc::new(db_pool.global().clone());
-    let (initial_tenants_digest, tenant_manifests) = match server_config
-        .tenancy
-        .tenants_dir
-        .as_deref()
-    {
-        Some(dir) => {
-            match super::tenancy_bootstrap::load_tenant_manifests_with_digest(dir).await? {
-                Some((digest, specs)) => (Some(digest), specs),
-                None => {
-                    info!(path = %dir.display(), "WADDLE_TENANTS_DIR does not exist yet; skipping manifest scan");
-                    (None, Vec::new())
-                }
-            }
-        }
-        None => (None, Vec::new()),
-    };
-    let extra_openfga_stores =
-        super::tenancy_bootstrap::extract_openfga_store_refs(&tenant_manifests)?;
+    // Owner entries outside the identity profile fail configuration load
+    // here, before any membership is provisioned from them.
+    let owner_config = bootstrap_membership::BootstrapMembershipConfig::try_from_env()
+        .map_err(|error| anyhow::anyhow!("{error}"))?;
     let default_tenant = server_config
         .tenancy
         .resolved_default_tenant_id(&xmpp_config.domain)
         .map_err(|err| anyhow::anyhow!("{err}"))?;
+    let fallback_xmpp_domain: jid::DomainPart = xmpp_config.domain.parse().map_err(|err| {
+        anyhow::anyhow!("invalid WADDLE_XMPP_DOMAIN {:?}: {err}", xmpp_config.domain)
+    })?;
+    let fallback_tenant = super::tenant_routing::ResolvedTenant::from_static_defaults(
+        default_tenant.clone(),
+        &server_config.base_url,
+        &xmpp_config.public_websocket_url,
+        fallback_xmpp_domain,
+        xmpp_config.muc_domain.clone(),
+        xmpp_config.spaces_jid.clone(),
+        owner_config.owner_localparts().to_vec(),
+    )?
+    .with_gif_proxy_origin(server_config.gif_proxy_origin.clone());
+    let manifest_set = match server_config.tenancy.tenants_dir.as_deref() {
+        Some(dir) => {
+            let set = super::tenancy_bootstrap::load_tenant_manifest_set(dir).await?;
+            if set.is_none() {
+                info!(path = %dir.display(), "WADDLE_TENANTS_DIR does not exist yet; skipping manifest scan");
+            }
+            set
+        }
+        None => None,
+    };
+    let initial_tenants_digest = manifest_set.as_ref().map(|set| set.digest);
+    // Only manifests the routing table accepts reach authorization or
+    // storage provisioning: a rejected manifest never registers an OpenFGA
+    // store reference or creates a tenant store. The default tenant's own
+    // manifest is the one the server cannot run without.
+    let mut tenant_manifests = match &manifest_set {
+        Some(set) => {
+            let (accepting, rejected) =
+                super::tenant_routing::TenantHostResolver::multi_tenant_isolated(
+                    fallback_tenant.clone(),
+                    &set.manifests,
+                );
+            if let Some(file) = accepting.default_tenant_file_rejection(&set.rejected_files) {
+                return Err(anyhow::anyhow!(
+                    "the manifest {} of the default tenant '{default_tenant}' is unusable",
+                    file.path.display()
+                ));
+            }
+            if let Some(rejection) = accepting.default_tenant_rejection(&rejected) {
+                return Err(anyhow::anyhow!(
+                    "the manifest of the default tenant '{default_tenant}' is rejected: {}",
+                    rejection.error
+                ));
+            }
+            for rejection in &rejected {
+                rejection.record();
+            }
+            accepting.snapshot()?.accepted_manifests()
+        }
+        None => Vec::new(),
+    };
+    let extra_openfga_stores =
+        super::tenancy_bootstrap::extract_openfga_store_refs(&tenant_manifests)?;
     let (permission_actor_impl, broker_permission_backend) =
         if server_config.resolved_authz_backend().is_none() && fixed_test_account_enabled() {
             (PermissionActor::new_for_tests(Arc::clone(&global_db)), None)
@@ -252,15 +294,23 @@ pub async fn start_with_config_and_owner_outbox(
             .await?
         };
     let tenant_registry = match server_config.turso.as_ref() {
-        Some(turso_cfg) => Some(
-            super::tenancy_bootstrap::bootstrap_turso_tenant_registry(
+        Some(turso_cfg) => {
+            let bootstrap = super::tenancy_bootstrap::bootstrap_turso_tenant_registry(
                 turso_cfg,
                 &default_tenant,
                 &tenant_manifests,
                 broker_permission_backend.clone(),
             )
-            .await?,
-        ),
+            .await?;
+            // A tenant whose store cannot be provisioned is disabled alone.
+            tenant_manifests.retain(|manifest| {
+                !bootstrap
+                    .unprovisioned
+                    .iter()
+                    .any(|tenant_id| tenant_id.as_str() == manifest.tenant_id)
+            });
+            Some(bootstrap.registry)
+        }
         None => None,
     };
     // PostgreSQL holds the canonical grants of enrolled host-grant scopes.
@@ -378,11 +428,12 @@ pub async fn start_with_config_and_owner_outbox(
     // canonical grants instead, and their actors keep a members-only
     // configuration. The gate is the one the server state holds, so the
     // attachment verified at startup reaches both.
+    let tenant_membership_source = Arc::new(
+        durable_membership::PermissionDurableMembershipSource::new(permission_actor.clone())
+            .with_host_grants(host_grants.clone()),
+    );
     let durable_membership_source: Arc<dyn waddle_xmpp::muc::affiliation::DurableMembershipSource> =
-        Arc::new(
-            durable_membership::PermissionDurableMembershipSource::new(permission_actor.clone())
-                .with_host_grants(host_grants.clone()),
-        );
+        tenant_membership_source.clone();
     let server_hats = waddle_xmpp::xep::xep0317::ServerHats::default();
     let room_registry_handle = waddle_xmpp::muc::RoomRegistry::spawn(
         xmpp_config.muc_domain.to_string(),
@@ -470,10 +521,6 @@ pub async fn start_with_config_and_owner_outbox(
     // Create HTTP state (shares db_pool via Arc)
     let blob_storage = crate::storage::build_blob_storage()
         .map_err(|e| anyhow::anyhow!("Failed to initialize blob storage: {}", e))?;
-    // Owner entries outside the identity profile fail configuration load
-    // here, before any membership is provisioned from them.
-    let owner_config = bootstrap_membership::BootstrapMembershipConfig::try_from_env()
-        .map_err(|error| anyhow::anyhow!("{error}"))?;
     let server_owner_jids = resolve_server_owner_jids(&owner_config, &xmpp_config.domain);
     let mut state = AppState::new_with_deps(AppStateDeps {
         db_pool: Arc::clone(&db_pool),
@@ -495,36 +542,50 @@ pub async fn start_with_config_and_owner_outbox(
         lineage_config: lineage_config.clone(),
         clustering_enabled: server_config.clustering.enabled,
     });
-    let fallback_xmpp_domain: jid::DomainPart = xmpp_config.domain.parse().map_err(|err| {
-        anyhow::anyhow!("invalid WADDLE_XMPP_DOMAIN {:?}: {err}", xmpp_config.domain)
-    })?;
-    let fallback_tenant = super::tenant_routing::ResolvedTenant::from_static_defaults(
-        default_tenant.clone(),
-        &server_config.base_url,
-        &xmpp_config.public_websocket_url,
-        fallback_xmpp_domain,
-        xmpp_config.muc_domain.clone(),
-        xmpp_config.spaces_jid.clone(),
-        owner_config.owner_localparts().to_vec(),
-    )?
-    .with_gif_proxy_origin(server_config.gif_proxy_origin.clone());
     let tenant_resolver = if server_config.tenancy.tenants_dir.is_some() {
-        Arc::new(
-            super::tenant_routing::TenantHostResolver::multi_tenant(
-                fallback_tenant,
-                &tenant_manifests,
-            )
-            .map_err(|err| anyhow::anyhow!("failed to build tenant routing table: {err}"))?,
-        )
+        if std::env::var("WADDLE_CORS_ORIGINS").is_ok_and(|value| !value.trim().is_empty()) {
+            tracing::warn!(
+                "WADDLE_CORS_ORIGINS is ignored on a multi-tenant server: each tenant trusts its own hosts and manifest corsOrigins"
+            );
+        }
+        // `tenant_manifests` holds the accepted manifests whose stores
+        // provisioned, so nothing is rejected here.
+        let (resolver, rejected) = super::tenant_routing::TenantHostResolver::multi_tenant_isolated(
+            fallback_tenant.clone(),
+            &tenant_manifests,
+        );
+        for rejection in &rejected {
+            rejection.record();
+        }
+        // The default host (from WADDLE_BASE_URL) must be served by a tenant
+        // manifest: otherwise it is routed with no corsOrigins of any tenant.
+        let default_host_covered = resolver
+            .snapshot()
+            .map_err(|err| anyhow::anyhow!("tenant routing table unavailable: {err}"))?
+            .get_by_host(&fallback_tenant.canonical_host)
+            .is_some_and(|tenant| *tenant != fallback_tenant);
+        if !default_host_covered {
+            return Err(anyhow::anyhow!(
+                "the default host '{}' (from WADDLE_BASE_URL) is not listed in the hostnames of any tenant manifest in WADDLE_TENANTS_DIR; add it to the hostnames of the default tenant '{}'",
+                fallback_tenant.canonical_host,
+                fallback_tenant.tenant_id
+            ));
+        }
+        Arc::new(resolver)
     } else {
-        Arc::new(super::tenant_routing::TenantHostResolver::single_tenant(
-            fallback_tenant,
-        ))
+        // The only tenant's `corsOrigins` are `WADDLE_CORS_ORIGINS`.
+        Arc::new(
+            super::tenant_routing::TenantHostResolver::single_tenant_trusting(
+                fallback_tenant,
+                &server_config.trusted_web_origins,
+            ),
+        )
     };
     state.host_grants = host_grants;
     state.broker_permission_backend = broker_permission_backend.clone();
     state.tenant_registry = tenant_registry.clone();
     state.tenant_resolver = Arc::clone(&tenant_resolver);
+    tenant_membership_source.attach_tenant_resolver(Arc::clone(&tenant_resolver));
     state
         .permission_actor
         .ask(crate::permissions::AttachTenantResolver(Arc::clone(

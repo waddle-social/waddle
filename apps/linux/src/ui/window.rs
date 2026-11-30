@@ -53,6 +53,12 @@ mod imp {
         #[template_child]
         pub account_status: TemplateChild<adw::StatusPage>,
         #[template_child]
+        pub account_rail: TemplateChild<gtk::Box>,
+        #[template_child]
+        pub account_tiles: TemplateChild<gtk::Box>,
+        #[template_child]
+        pub cancel_add: TemplateChild<gtk::Button>,
+        #[template_child]
         pub account_avatar: TemplateChild<adw::Avatar>,
         #[template_child]
         pub account_name: TemplateChild<gtk::Label>,
@@ -128,10 +134,13 @@ mod imp {
         pub auth_client: RefCell<Option<DeviceAuthClient>>,
         pub providers: RefCell<Vec<Provider>>,
         pub authorization: RefCell<Option<DeviceAuthorization>>,
+        /// The selected account (see ui/accounts.rs for the others).
         pub account: RefCell<Option<StoredAccount>>,
         /// Each account's GIF proxy origin, by (server, JID), once its
         /// session has named it (see `gifs::session_proxy_origin`).
         pub gif_origins: RefCell<HashMap<(String, String), url::Url>>,
+        /// Every account's runtime: its session, connection and badges.
+        pub accounts: crate::ui::accounts::AccountsState,
         /// Bumped whenever a sign-in attempt is abandoned, so a poll that
         /// completes late cannot sign in a flow the user cancelled.
         pub attempt: Cell<u64>,
@@ -212,8 +221,11 @@ mod imp {
         fn class_init(klass: &mut Self::Class) {
             klass.bind_template();
             klass.bind_template_instance_callbacks();
+            // Signs the selected account out.
             klass.install_action_async("win.sign-out", None, |window, _, _| async move {
-                window.sign_out().await;
+                if let Some(key) = window.active_key() {
+                    window.sign_out_account(&key).await;
+                }
             });
         }
 
@@ -231,6 +243,7 @@ mod imp {
             window.setup_feed();
             window.setup_calendar();
             window.setup_admin();
+            window.setup_accounts();
             glib::spawn_future_local(async move { window.restore().await });
         }
 
@@ -292,10 +305,21 @@ impl WaddleWindow {
 
     #[template_callback]
     fn on_back_to_server(&self) {
+        self.show_sign_in();
+    }
+
+    /// Cancel adding an account: back to the accounts already signed in.
+    #[template_callback]
+    fn on_cancel_add(&self) {
         let imp = self.imp();
         imp.attempt.set(imp.attempt.get().wrapping_add(1));
         imp.authorization.replace(None);
-        imp.stack.set_visible_child_name("server");
+        self.leave_sign_in();
+    }
+
+    #[template_callback]
+    fn on_add_account(&self) {
+        self.show_sign_in();
     }
 
     #[template_callback]
@@ -428,7 +452,8 @@ impl WaddleWindow {
         }
     }
 
-    /// Show the first stored account, or the sign-in steps when there is none.
+    /// Start every stored account (up to the live cap) and show the one
+    /// selected last, or the sign-in steps when there is none.
     async fn restore(&self) {
         let stored = runtime::spawn(async {
             let store = CredentialStore::open().await?;
@@ -436,10 +461,8 @@ impl WaddleWindow {
         })
         .await;
         match stored {
-            Ok(Ok(accounts)) => match accounts.into_iter().next() {
-                Some(account) => self.enter(account),
-                None => self.imp().stack.set_visible_child_name("server"),
-            },
+            Ok(Ok(accounts)) if !accounts.is_empty() => self.begin_accounts(accounts),
+            Ok(Ok(_)) => self.imp().stack.set_visible_child_name("server"),
             Ok(Err(error)) => {
                 tracing::warn!(%error, "could not read stored accounts");
                 self.toast(&error.to_string());
@@ -447,6 +470,24 @@ impl WaddleWindow {
             }
             Err(_) => self.imp().stack.set_visible_child_name("server"),
         }
+    }
+
+    /// The sign-in steps, from the server address. With accounts already
+    /// signed in they stay connected behind it, and Cancel returns to them.
+    pub(super) fn show_sign_in(&self) {
+        let imp = self.imp();
+        imp.attempt.set(imp.attempt.get().wrapping_add(1));
+        imp.authorization.replace(None);
+        imp.cancel_add.set_visible(self.account_count() > 0);
+        imp.stack.set_visible_child_name("server");
+    }
+
+    /// Sign in again to an account the server rejected: the same steps,
+    /// with its server already entered.
+    pub(super) fn begin_sign_in_again(&self, server: &ServerUrl) {
+        self.imp().server_entry.set_text(&server.to_string());
+        self.show_sign_in();
+        self.on_server_continue();
     }
 
     fn show_providers(&self, client: DeviceAuthClient, providers: Vec<Provider>) {
@@ -505,52 +546,7 @@ impl WaddleWindow {
             tracing::warn!(%error, "could not save the session");
             self.toast("Signed in, but the session could not be saved to the keyring.");
         }
-        self.enter(account);
-    }
-
-    fn enter(&self, account: StoredAccount) {
-        let imp = self.imp();
-        let jid = account.session.jid.to_string();
-        let name = jid.split('@').next().unwrap_or(&jid);
-        super::avatar::set_name(&imp.account_avatar, name);
-        imp.account_name.set_label(name);
-        imp.account_label.set_label(&jid);
-        imp.account.replace(Some(account.clone()));
-        imp.profile.reset();
-        imp.stack.set_visible_child_name("shell");
-        self.start_session(&account);
-    }
-
-    pub(super) async fn sign_out(&self) {
-        let Some(account) = self.imp().account.take() else {
-            return;
-        };
-        self.stop_session().await;
-        let removed = runtime::spawn(async move {
-            let store = CredentialStore::open().await?;
-            store.remove(&account).await
-        })
-        .await;
-        if let Ok(Err(error)) = removed {
-            tracing::warn!(%error, "could not remove the stored session");
-            self.toast(&error.to_string());
-        }
-        self.imp().stack.set_visible_child_name("server");
-    }
-
-    /// Leave the current account running no longer and enter another stored one.
-    pub(super) async fn switch_account(&self, account: StoredAccount) {
-        self.imp().account.take();
-        self.stop_session().await;
-        self.enter(account);
-    }
-
-    /// Show the sign-in steps for one more account. The current one stays
-    /// stored and is a "Switch" away in the preferences.
-    pub(super) async fn add_account(&self) {
-        self.imp().account.take();
-        self.stop_session().await;
-        self.on_back_to_server();
+        self.add_signed_in(account);
     }
 
     pub(super) fn toast(&self, message: &str) {

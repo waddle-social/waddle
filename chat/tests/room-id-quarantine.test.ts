@@ -488,12 +488,12 @@ test("quarantine prevents delayed last-seen writes without changing other rooms"
 	});
 	f.client.rememberRoomJidForChannel("general", a);
 	markers.persistLastSeen("general", "before-conflict");
-	expect(localStorage.getItem(roomKey(a))).toBe("before-conflict");
+	expect(localStorage.getItem(roomKey(f.client.accountKey, a))).toBe("before-conflict");
 	expect(() => f.client.rememberRoomJidForChannel("general", b)).toThrow(
 		AmbiguousRoomIdError,
 	);
 	markers.persistLastSeen("general", "delayed-after-conflict");
-	expect(localStorage.getItem(roomKey(a))).toBe("before-conflict");
+	expect(localStorage.getItem(roomKey(f.client.accountKey, a))).toBe("before-conflict");
 	markers.persistLastSeen("other", "unaffected");
-	expect(localStorage.getItem(roomKey(other))).toBe("unaffected");
+	expect(localStorage.getItem(roomKey(f.client.accountKey, other))).toBe("unaffected");
 });

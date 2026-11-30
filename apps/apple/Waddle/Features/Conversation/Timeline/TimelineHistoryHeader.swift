@@ -103,7 +103,7 @@ struct TimelineUnreadDivider: View {
 }
 
 /// A label centred between two hairlines.
-private struct TimelineDivider<Label: View>: View {
+struct TimelineDivider<Label: View>: View {
     let rule: Color
     @ViewBuilder let label: Label
 

@@ -15,8 +15,17 @@ import { threadsRoute } from "./routes/threads";
 import { unreadRoute } from "./routes/unread";
 import { currentMatch } from "./use-route-match";
 import type { RouteMatch } from "./registry";
+import { locationAccountKey, withAccountPath } from "@/accounts/account-route";
 
+/** The canonical href for `match`, under the account this tab's URL names. */
 export function buildHref(match: RouteMatch): string {
+  const href = buildPath(match);
+  const query = href.indexOf("?");
+  const path = query === -1 ? href : href.slice(0, query);
+  return withAccountPath(locationAccountKey(), path) + (query === -1 ? "" : href.slice(query));
+}
+
+function buildPath(match: RouteMatch): string {
   switch (match.id) {
     case "home":
       return homeRoute.href();

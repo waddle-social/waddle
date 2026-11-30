@@ -17,7 +17,7 @@ use waddle_xmpp::auth::{
     AuthContextId, AuthContextVersion, AuthenticatedPrincipalRef, PrincipalAuthEpoch,
 };
 
-use crate::auth::directory::canonical_localpart;
+use crate::auth::directory::{canonical_localpart, tenant_of_account};
 use crate::db::actor::{CreateAuthSession, DbActor, DbExecute, DbQueryOne, RowValues};
 use crate::db::{row_value, ValueExt};
 
@@ -180,6 +180,11 @@ impl SessionManager {
         let expires_at = session.expires_at.map(|v| v.to_rfc3339());
         let created_at = session.created_at.to_rfc3339();
         let last_used_at = session.last_used_at.to_rfc3339();
+        // The account row a session creates belongs to the tenant of its
+        // JID's domain, like every other account row.
+        let tenant = tenant_of_account(&session.user_jid).ok_or_else(|| {
+            AuthError::InvalidRequest("session account JID has no canonical domain".to_string())
+        })?;
 
         self.actor
             .ask(CreateAuthSession {
@@ -188,6 +193,7 @@ impl SessionManager {
                 username: session.username.clone(),
                 xmpp_localpart: session.xmpp_localpart.clone(),
                 localpart_key: canonical_localpart(&session.xmpp_localpart),
+                tenant_id: tenant.as_str().to_owned(),
                 token_hash,
                 auth_context_id: session.auth_context_id,
                 auth_context_version: session.auth_context_version,
@@ -198,18 +204,21 @@ impl SessionManager {
             })
             .await
             .map_err(|error| {
-                // The account's JID was retired: no session is created for
-                // it, and no account row either.
-                let retired = matches!(
-                    &error,
+                let refusal = match &error {
                     kameo::error::SendError::HandlerError(
-                        crate::db::DatabaseError::QueryFailed(refusal)
-                    ) if refusal == crate::auth::retirement::RETIRED_JID_REFUSAL
-                );
-                if retired {
-                    AuthError::JidRetired
-                } else {
-                    Self::ask_err(error)
+                        crate::db::DatabaseError::QueryFailed(refusal),
+                    ) => Some(refusal.as_str()),
+                    _ => None,
+                };
+                match refusal {
+                    // The account's JID was retired: no session is created
+                    // for it, and no account row either.
+                    Some(crate::auth::retirement::RETIRED_JID_REFUSAL) => AuthError::JidRetired,
+                    // Another account of the tenant holds the name.
+                    Some(crate::db::actor::ACCOUNT_ROW_CONFLICT_REFUSAL) => {
+                        AuthError::UserAlreadyExists(session.username.clone())
+                    }
+                    _ => Self::ask_err(error),
                 }
             })?;
 

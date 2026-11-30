@@ -49,7 +49,8 @@ pub(super) async fn room_space_link(
     state: &WebSocketState,
     room_jid: &BareJid,
 ) -> Option<RoomSpaceLink> {
-    let spaces_domain = state.deps.service_domains.spaces.clone();
+    // The room's own tenant's Spaces service holds its Space.
+    let spaces_domain = state.tenant_of(room_jid).services().spaces.clone();
     let Ok(spaces_jid) = spaces_service_bare_jid(&spaces_domain) else {
         return None;
     };

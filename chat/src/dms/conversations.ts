@@ -1,3 +1,4 @@
+import { sessionAccountKey } from "@/accounts/session-scope";
 import { computed, ref, watch, type Ref } from "vue";
 import type { WaddleSession } from "@/lib/server-auth";
 import type {
@@ -103,7 +104,7 @@ export function useDirectMessageConversations(
   }
 
   function storageKey() {
-    const bare = session.value ? barePeerJid(session.value.jid) : "";
+    const bare = session.value ? sessionAccountKey(session.value) : "";
     return bare ? `waddle.chat.dms.${bare}` : "";
   }
 

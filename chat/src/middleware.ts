@@ -1,4 +1,5 @@
 import { defineMiddleware } from "astro:middleware";
+import { splitAccountPath } from "@/accounts/account-route";
 
 // Baseline Content-Security-Policy for every server-rendered HTML document.
 //
@@ -68,8 +69,12 @@ async function inlineScriptHashes(html: string): Promise<string[]> {
   return [...hashes];
 }
 
-export const onRequest = defineMiddleware(async (_context, next) => {
-  const response = await next();
+export const onRequest = defineMiddleware(async (context, next) => {
+  // `/a/<accountKey>/...` names the active account; the page is the bare path's.
+  const account = splitAccountPath(context.url.pathname);
+  const response = account.accountKey
+    ? await context.rewrite(`${account.path}${context.url.search}`)
+    : await next();
   // The Vite dev server relies on its own inline/eval tooling; enforce the
   // policy only on production builds (`build` + deploy, `preview`).
   if (import.meta.env.DEV) return response;

@@ -367,7 +367,7 @@ async fn dispatch_provider_delivery(
     } else {
         None
     };
-    let owner = match websocket_state.deps.service_domains.extensions.parse() {
+    let owner = match websocket_state.deps.default_services.extensions.parse() {
         Ok(owner) => owner,
         Err(error) => {
             error_text = Some(format!("invalid extension PubSub owner JID: {error}"));

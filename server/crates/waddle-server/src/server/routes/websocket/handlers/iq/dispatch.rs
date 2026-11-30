@@ -160,15 +160,8 @@ pub async fn handle_iq_with_conn_state(
     phase: &ConnectionPhase,
     conn_state: &mut IqConnState<'_>,
 ) -> ResponseBatch {
-    let tenant_service_domains = if domain == state.deps.auth_state.xmpp_domain {
-        state.deps.service_domains.clone()
-    } else {
-        crate::server::routes::websocket::XmppServiceDomains::new(
-            domain,
-            muc_domain,
-            &format!("spaces.{domain}"),
-        )
-    };
+    // The connection's tenant answers with its own services.
+    let tenant_service_domains = conn_state.tenant.services();
     let spaces_domain = tenant_service_domains.spaces.clone();
     let community_domain = tenant_service_domains.community.clone();
     let upload_domain = tenant_service_domains.upload.clone();
@@ -224,7 +217,7 @@ pub async fn handle_iq_with_conn_state(
             .into();
         }
     }
-    let Some(destination) = classify_iq_destination(&iq, domain, state) else {
+    let Some(destination) = classify_iq_destination(&iq, conn_state.tenant, state) else {
         return unclassified_iq(&iq, response_from);
     };
     if matches!(

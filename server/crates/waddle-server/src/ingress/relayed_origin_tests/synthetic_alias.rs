@@ -247,8 +247,8 @@ async fn add_synthetic_session(fixture: &IngressFixture, principal: &Authenticat
     if principal.bare_jid() != fixture.principal.bare_jid() {
         let localpart = format!("synthetic-{}", Uuid::new_v4().simple());
         fixture.execute(
-            "INSERT INTO users (jid, username, xmpp_localpart, localpart_key, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)",
-            crate::db_params![principal.bare_jid().to_string(), localpart.clone(), localpart.clone(), localpart, chrono::Utc::now().to_rfc3339(), chrono::Utc::now().to_rfc3339()],
+            "INSERT INTO users (jid, username, xmpp_localpart, localpart_key, tenant_id, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
+            crate::db_params![principal.bare_jid().to_string(), localpart.clone(), localpart.clone(), localpart, principal.bare_jid().domain().to_string(), chrono::Utc::now().to_rfc3339(), chrono::Utc::now().to_rfc3339()],
         ).await;
     }
     fixture.execute(

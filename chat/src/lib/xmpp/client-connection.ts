@@ -563,6 +563,8 @@ function createResumeClientId(): string {
 type OfflineSendQueueDeps = {
   /** Per-account outbound-queue-store scope (the session's bare JID). */
   queueScope: () => string;
+  /** The account key that scopes the persisted outbound queue. */
+  storageScope: () => string;
   events: TypedEventBus<ClientEvents>;
   canUseConnectedSession: () => boolean;
   roomIsReady: (roomJid: string) => boolean;
@@ -618,7 +620,7 @@ export class OfflineSendQueue {
   constructor(private readonly deps: OfflineSendQueueDeps) {}
 
   persistedCount(): number {
-    return countQueuedMessages(this.deps.queueScope());
+    return countQueuedMessages(this.deps.storageScope());
   }
 
   /** Mark a stanza id as an in-flight queued send awaiting its ack. */
@@ -652,7 +654,7 @@ export class OfflineSendQueue {
   handleRejected(rejection: Pick<WasmMessageRejection, "stanza_id" | "from" | "to">): void {
     const { stanza_id: id, from, to } = rejection;
     if (!this.sentRecipients.has(id) && this.inflightQueuedIds.has(id)) {
-      const entry = listQueuedMessages(this.deps.queueScope()).find((entry) => entry.id === id);
+      const entry = listQueuedMessages(this.deps.storageScope()).find((entry) => entry.id === id);
       if (entry) this.recordSentRecipient(id, entry.kind === "dm" ? entry.peerJid : entry.roomJid, entry.kind === "room" ? "room" : entry.mucPm ? "occupant" : "account");
     }
     const sent = this.sentRecipients.get(id);
@@ -668,7 +670,7 @@ export class OfflineSendQueue {
     sent.rejected = true;
     this.inflightQueuedIds.delete(id);
     this.resumeReplayQueuedIds.delete(id);
-    removeQueuedMessage(this.deps.queueScope(), id);
+    removeQueuedMessage(this.deps.storageScope(), id);
     this.deps.events.emit("messageDeliveryFailure", id, "rejected");
     const pending = this.pendingSendAt.get(id);
     if (pending) {
@@ -717,7 +719,7 @@ export class OfflineSendQueue {
    * on resume are tracked so their acks clear the persisted queue copy.
    */
   seedFromResumeState(state: XmppResumeState | null | undefined): void {
-    const persisted = listQueuedMessages(this.deps.queueScope());
+    const persisted = listQueuedMessages(this.deps.storageScope());
     this.resumeTailRooms.clear();
     for (const entry of state?.unhandledOutboundEntries ?? []) {
       const room = entry.rejected ? null : groupchatRoomFromSerializedXml(entry.xml);
@@ -729,7 +731,7 @@ export class OfflineSendQueue {
       if (entry.rejected) {
         // A crash can persist the native rejection before the JS callback
         // removes its durable queue copy. That copy must never retry.
-        removeQueuedMessage(this.deps.queueScope(), id);
+        removeQueuedMessage(this.deps.storageScope(), id);
         const sent = this.sentRecipients.get(id);
         if (sent) sent.rejected = true;
         continue;
@@ -763,7 +765,7 @@ export class OfflineSendQueue {
     const generation = this.generation;
     setTimeout(() => {
       if (generation !== this.generation) return;
-      const persistedEntries = listQueuedMessages(this.deps.queueScope());
+      const persistedEntries = listQueuedMessages(this.deps.storageScope());
       const persisted = new Map(persistedEntries.map((entry) => [entry.id, entry]));
       let released = false;
       const roomsToFlush = new Set<string>();
@@ -806,7 +808,7 @@ export class OfflineSendQueue {
     if (this.wasRejected(id)) return;
     const wasQueued = this.inflightQueuedIds.delete(id);
     this.resumeReplayQueuedIds.delete(id);
-    if (wasQueued) removeQueuedMessage(this.deps.queueScope(), id);
+    if (wasQueued) removeQueuedMessage(this.deps.storageScope(), id);
     this.deps.events.emit("messageAck", id);
     const pending = this.pendingSendAt.get(id);
     if (pending) {
@@ -838,7 +840,7 @@ export class OfflineSendQueue {
     if (generation !== this.generation) return;
     this.inflightQueuedIds.delete(id);
     this.resumeReplayQueuedIds.delete(id);
-    removeQueuedMessage(this.deps.queueScope(), id);
+    removeQueuedMessage(this.deps.storageScope(), id);
     this.deps.events.emit("messageDeliveryFailure", id);
     const pending = this.pendingSendAt.get(id);
     if (pending) {
@@ -850,7 +852,7 @@ export class OfflineSendQueue {
 
   queueRoomMessage(roomJid: string, body: string, opts: SendGroupMessageOptions): OutboundSendResult {
     const queuedId = opts.id ?? crypto.randomUUID();
-    enqueueQueuedMessage(this.deps.queueScope(), {
+    enqueueQueuedMessage(this.deps.storageScope(), {
       kind: "room",
       id: queuedId,
       createdAt: new Date().toISOString(),
@@ -875,7 +877,7 @@ export class OfflineSendQueue {
 
   queueDirectMessage(peerJid: string, body: string, opts: SendDirectMessageOptions): OutboundSendResult {
     const queuedId = opts.id ?? crypto.randomUUID();
-    enqueueQueuedMessage(this.deps.queueScope(), {
+    enqueueQueuedMessage(this.deps.storageScope(), {
       kind: "dm",
       id: queuedId,
       createdAt: new Date().toISOString(),
@@ -902,7 +904,7 @@ export class OfflineSendQueue {
   /** Persist an optimistic live room send so a crash before the ack replays it. */
   persistPendingRoomSend(roomJid: string, body: string, opts: SendGroupMessageOptions & { id: string }): void {
     this.recordSentRecipient(opts.id, roomJid, "room");
-    enqueueQueuedMessage(this.deps.queueScope(), {
+    enqueueQueuedMessage(this.deps.storageScope(), {
       kind: "room",
       id: opts.id,
       createdAt: new Date().toISOString(),
@@ -924,7 +926,7 @@ export class OfflineSendQueue {
   /** Persist an optimistic live DM send so a crash before the ack replays it. */
   persistPendingDirectSend(peerJid: string, body: string, opts: SendDirectMessageOptions & { id: string }): void {
     this.recordSentRecipient(opts.id, opts.mucPm ? peerJid : barePeerJid(peerJid), opts.mucPm ? "occupant" : "account");
-    enqueueQueuedMessage(this.deps.queueScope(), {
+    enqueueQueuedMessage(this.deps.storageScope(), {
       kind: "dm",
       id: opts.id,
       createdAt: new Date().toISOString(),
@@ -946,7 +948,7 @@ export class OfflineSendQueue {
     if (this.directFlushPromise) return this.directFlushPromise;
     if (!this.deps.canUseConnectedSession()) return;
     const promise = (async () => {
-      const entries = listQueuedMessages(this.deps.queueScope()).filter((entry): entry is PersistedQueuedDmMessage => entry.kind === "dm");
+      const entries = listQueuedMessages(this.deps.storageScope()).filter((entry): entry is PersistedQueuedDmMessage => entry.kind === "dm");
       for (const entry of entries) {
         if (!this.deps.canUseConnectedSession()) break;
         if (this.inflightQueuedIds.has(entry.id)) continue;
@@ -990,7 +992,7 @@ export class OfflineSendQueue {
     if (inflight) return inflight;
     if (!this.deps.roomIsReady(roomJid)) return;
     const promise = (async () => {
-      const entries = listQueuedRoomMessages(this.deps.queueScope(), roomJid);
+      const entries = listQueuedRoomMessages(this.deps.storageScope(), roomJid);
       for (const entry of entries) {
         if (!this.deps.roomIsReady(roomJid)) break;
         if (this.inflightQueuedIds.has(entry.id)) continue;
@@ -1026,7 +1028,7 @@ export class OfflineSendQueue {
   }
 
   private emitQueueDepth(): void {
-    const entries = listQueuedMessages(this.deps.queueScope());
+    const entries = listQueuedMessages(this.deps.storageScope());
     for (const kind of ["dm", "room"] as const) {
       const kindEntries = entries.filter((entry) => entry.kind === kind);
       this.deps.events.emitSafe("queueDepthChange", {
@@ -1077,7 +1079,7 @@ export class OfflineSendQueue {
       this.deps.emitStatus(currentStatus);
       return;
     }
-    const queueCount = countQueuedMessages(this.deps.queueScope());
+    const queueCount = countQueuedMessages(this.deps.storageScope());
     this.deps.emitStatus({
       state: browserOffline() ? "offline" : "reconnecting",
       detail: queueCount === 1 ? "Message queued until the connection returns" : `${queueCount} messages queued until the connection returns`,

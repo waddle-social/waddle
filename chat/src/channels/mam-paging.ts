@@ -193,6 +193,8 @@ export function useChannelMamPaging(deps: UseChannelMamPagingDeps) {
     if (!session.value) return "aborted";
 
     const requestId = ++messageRequestId;
+    // Read before any await: a client that clears mid-load keeps its identity.
+    const accountKey = xmppClient.value?.accountKey ?? "";
     pendingUpdates.clear();
     const roomJid = roomJidForChannel(channelId);
     if (!roomJid) return "aborted";
@@ -286,7 +288,7 @@ export function useChannelMamPaging(deps: UseChannelMamPagingDeps) {
       }
 
       const feedTimeline = timelineWithQueue.filter(isFeedVisible);
-      const mdsKey = mdsChatKey(roomJid);
+      const mdsKey = mdsChatKey(accountKey, roomJid);
       const displayed = latestDisplayedStateOnTimeline(
         feedTimeline,
         getMdsDisplayedCandidates(mdsKey),

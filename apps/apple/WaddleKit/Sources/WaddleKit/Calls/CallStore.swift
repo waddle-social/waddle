@@ -289,6 +289,11 @@ import Observation
         lastError = nil
     }
 
+    /// The local mixer session may outlive the stream that owns presence.
+    func clearGroupPresenceForStreamLoss() {
+        groupPresence.streamLost()
+    }
+
     func nextGroupSid() -> String { newSid() }
 
     func setGroupMarkers(hand: Bool? = nil, muted: Bool? = nil, confirmedMute: Bool? = nil) {

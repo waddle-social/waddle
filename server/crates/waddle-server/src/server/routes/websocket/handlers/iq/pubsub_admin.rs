@@ -73,8 +73,13 @@ pub(super) async fn handle_pubsub_admin_request(
                                 warn!(node = %node, error = %error, "Failed to configure Spaces node");
                                 return vec![build_pubsub_error(iq, PubSubError::Forbidden)];
                             }
-                            if let Err(error) =
-                                write_space_owner_tuple(state, &node, authenticated_session).await
+                            if let Err(error) = write_space_owner_tuple(
+                                state,
+                                &spaces_jid,
+                                &node,
+                                authenticated_session,
+                            )
+                            .await
                             {
                                 warn!(node = %node, error = %error, "Failed to persist Space owner tuple");
                                 return vec![build_pubsub_error(iq, PubSubError::Forbidden)];
@@ -214,9 +219,11 @@ pub(super) async fn handle_pubsub_admin_request(
                 Ok(spaces_jid) if target_jid == &spaces_jid
             ) {
                 use crate::admin::spaces::SpaceDeletion;
+                // The Space's own tenant's MUC service and accounts.
+                let tenant = state.tenant_of(target_jid);
                 return match crate::admin::spaces::delete_space(
                     &state.deps.app_state,
-                    spaces_service(state, target_jid),
+                    spaces_service(state, &tenant, target_jid),
                     &node,
                 )
                 .await
@@ -469,9 +476,10 @@ pub(super) async fn handle_pubsub_admin_request(
                 Ok(spaces_jid) if target_jid == &spaces_jid
             ) {
                 use crate::admin::spaces::SpaceUnlink;
+                let tenant = state.tenant_of(target_jid);
                 match crate::admin::spaces::unlink_space_rooms(
                     &state.deps.app_state,
-                    spaces_service(state, target_jid),
+                    spaces_service(state, &tenant, target_jid),
                     &node,
                 )
                 .await
@@ -753,7 +761,7 @@ pub(super) async fn handle_pubsub_admin_request(
                 && changes.iter().any(|(entity, affiliation)| {
                     space_affiliation_is_privileged(*affiliation)
                         && !super::muc_admin_host_grant::privileged_standing_may_be_issued(
-                            state, entity,
+                            state, target_jid, entity,
                         )
                 })
             {
@@ -1036,13 +1044,14 @@ pub(super) async fn handle_pubsub_admin_request(
 /// PubSub store and the MUC service whose rooms its items name.
 fn spaces_service<'a>(
     state: &'a WebSocketState,
+    tenant: &'a crate::server::routes::websocket::tenancy::TenantContext,
     spaces_jid: &'a BareJid,
 ) -> crate::admin::spaces::SpaceService<'a> {
     crate::admin::spaces::SpaceService {
         storage: &state.deps.protocol.pubsub_storage,
         spaces_jid,
-        muc_domain: &state.deps.service_domains.muc,
-        account_domain: state.deps.auth_state.xmpp_domain.as_str(),
+        muc_domain: tenant.services().muc.as_str(),
+        account_domain: tenant.domain(),
     }
 }
 

@@ -27,6 +27,9 @@
     }
   ],
   "gifProxyOrigin": "https://waddle.chat",
+  "corsOrigins": [
+    "https://waddle.chat"
+  ],
   "federation": {
     "peers": [
       "rawkode.chat"

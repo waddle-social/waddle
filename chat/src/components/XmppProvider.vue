@@ -1,10 +1,11 @@
 <script setup lang="ts">
-import { onMounted, onUnmounted } from "vue";
+import { computed, onMounted, onUnmounted, watch } from "vue";
 import { useSessionAuth } from "@/auth/session";
-import { subscribeSessionChanges } from "@/auth/redirect-session";
+import { createAccountRuntimes } from "@/accounts/runtime";
+import { restoreAccountSession } from "@/accounts/restore";
+import { readCredential, readRegistry, subscribeRegistryChanges } from "@/accounts/registry-store";
+import { navigate } from "@/router";
 import { BrowserXmppClient } from "@/lib/xmpp-client";
-import { createXmppBootstrapCoordinator } from "@/lib/xmpp/bootstrap-coordinator";
-import { clearMissingRemoteRooms } from "@/lib/xmpp/resume-persistence";
 import { connectionStore } from "@/lib/connection-store";
 import { $xmppStatus, OFFLINE_SNAPSHOT } from "@/stores/xmpp-status";
 import { installInstrumentation } from "@/lib/xmpp/xmpp-instrumentation";
@@ -24,10 +25,32 @@ const props = defineProps<{
 const auth = useSessionAuth(props.serverBaseUrl);
 let disposePageLifecycle: (() => void) | null = null;
 let disposeSessionChanges: (() => void) | null = null;
-const bootstrapCoordinator = createXmppBootstrapCoordinator(
-  () => connectionStore.client,
-  (client) => { connectionStore.client = client; },
-);
+let generation = 0;
+let adopting: Promise<void> | null = null;
+
+// One runtime per signed-in account: each keeps its own session, client,
+// status and unread count. The page shows the selected one; the rest stay
+// connected (up to the live cap) so selecting them is instant.
+const runtimes = createAccountRuntimes<BrowserXmppClient>({
+  createClient(session, account) {
+    const client = new BrowserXmppClient(session);
+    client.setFullJidHandler((fullJid) => {
+      if (connectionStore.activeAccountKey === account.key) connectionStore.selfFullJid = fullJid;
+    });
+    // Wire Faro telemetry hooks before any handlers are set. Safe to install
+    // even when Faro isn't initialized; `@/lib/telemetry` no-ops until bootstrap.
+    installInstrumentation(client);
+    return client;
+  },
+  // $xmppStatus is the one status store the UI reads: only the selected
+  // account's connection ever writes it.
+  onSelectedStatus(status) {
+    $xmppStatus.set(status);
+  },
+});
+
+const tiles = computed(() => auth.accounts.value.map((account) => runtimes.tileFor(account)));
+watch(tiles, (value) => { connectionStore.accountTiles = value; }, { immediate: true });
 
 function syncStoreFromAuth() {
   connectionStore.appState = auth.appState.value;
@@ -35,6 +58,9 @@ function syncStoreFromAuth() {
   connectionStore.appError = auth.appError.value;
   connectionStore.defaultServerUrl = auth.defaultServerUrl;
   connectionStore.activeServerUrl = auth.activeServerUrl.value;
+  connectionStore.accounts = auth.accounts.value;
+  connectionStore.activeAccountKey = auth.activeAccountKey.value;
+  connectionStore.addingAccount = auth.addingAccount.value;
   connectionStore.providers = auth.providers.value;
   // The homeserver this page is signed in to is a backend it talks to,
   // like the configured one: its requests may carry W3C trace context. A
@@ -44,47 +70,82 @@ function syncStoreFromAuth() {
   }
 }
 
-async function bootstrap() {
-  const generation = bootstrapCoordinator.begin();
-  const pending = auth.bootstrap();
+/** Point the connection store at the selected runtime's client, and at nothing when none is selected. */
+function projectSelected() {
+  const runtime = runtimes.selected.value;
+  const client = runtime?.client ?? null;
+  connectionStore.client = client;
+  connectionStore.selfFullJid = client ? client.fullJid : null;
+  if (!runtime) $xmppStatus.set(OFFLINE_SNAPSHOT);
+}
+
+/** Bring the runtimes in line with the registry the auth layer last read. */
+async function syncRuntimes() {
+  const known = new Map(auth.accounts.value.map((account) => [account.key, account]));
+  for (const [key, runtime] of [...runtimes.runtimes]) {
+    const account = known.get(key);
+    if (!account) {
+      await runtimes.remove(key);
+    } else if (account.needsSignIn) {
+      await runtimes.markNeedsSignIn(account);
+    } else if (key !== runtimes.selectedKey.value) {
+      // Re-signed in elsewhere (a new credential), or refused here but fine there.
+      const credential = await readCredential(key);
+      const refusedHere = runtimes.tileFor(account).needsSignIn;
+      if (refusedHere || (credential && credential !== runtime.session.session_id)) await runtimes.remove(key);
+    }
+  }
+}
+
+/** Verify and start the accounts that are not on screen. One pass at a time. */
+function adoptOthers(): Promise<void> {
+  if (adopting) return adopting;
+  const pass = (async () => {
+    for (const account of auth.accounts.value) {
+      if (runtimes.runtimes.has(account.key) || account.needsSignIn) continue;
+      const restored = await restoreAccountSession(account);
+      if (restored.kind === "live") {
+        runtimes.add(account, restored.session);
+      } else if (restored.kind === "refused") {
+        await runtimes.markNeedsSignIn(account);
+        auth.accounts.value = [...(await readRegistry()).accounts];
+        syncStoreFromAuth();
+      }
+    }
+  })().catch(() => undefined).finally(() => { adopting = null; });
+  adopting = pass;
+  return pass;
+}
+
+async function bootstrap(authStep: () => Promise<void> = () => auth.bootstrap()) {
+  const mine = ++generation;
+  const pending = authStep();
   syncStoreFromAuth();
   await pending;
-  if (!bootstrapCoordinator.isCurrent(generation)) return;
+  if (mine !== generation) return;
   syncStoreFromAuth();
+  await syncRuntimes();
+  if (mine !== generation) return;
 
-  if (auth.appState.value === "ready" && auth.session.value) {
-    await bootstrapCoordinator.replace(generation, () => {
-      const client = new BrowserXmppClient(auth.session.value!);
-      connectionStore.selfFullJid = client.fullJid;
-      client.setFullJidHandler((fullJid) => {
-        if (connectionStore.client !== client) return;
-        connectionStore.selfFullJid = fullJid;
-      });
-      // Wire Faro telemetry hooks before any handlers are set — the
-      // primary setStatusHandler below is unaffected, but the telemetry
-      // `onStatus` hook fires alongside it. Safe to install even when
-      // Faro isn't initialized; `@/lib/telemetry` no-ops until bootstrap.
-      installInstrumentation(client);
-      // The status handler is owned here — XmppProvider is persisted across
-      // route changes (transition:persist), so there is exactly one writer to
-      // $xmppStatus for the lifetime of the client. Transient consumers
-      // (useChannelMessages, connection-notice) read the store via useStore.
-      client.setStatusHandler((status) => {
-        if (connectionStore.client !== client) return;
-        $xmppStatus.set(status);
-      });
-      return client;
-    });
+  const session = auth.session.value;
+  const key = auth.activeAccountKey.value;
+  const account = key ? auth.accounts.value.find((item) => item.key === key) : undefined;
+  if (auth.appState.value === "ready" && session && account) {
+    const existing = runtimes.runtimes.get(account.key);
+    if (existing && existing.session.session_id !== session.session_id) await runtimes.remove(account.key);
+    if (mine !== generation) return;
+    runtimes.add(account, session);
+    runtimes.select(account.key);
+    projectSelected();
+    void adoptOthers();
     return;
   }
 
-  // A refreshed auth bootstrap can revoke or expire a previously-ready
-  // session without unmounting this provider. Never leave that old socket or
-  // its status handler alive after publishing the non-ready auth state.
-  if (bootstrapCoordinator.detachIfCurrent(generation)) {
-    connectionStore.selfFullJid = null;
-    $xmppStatus.set(OFFLINE_SNAPSHOT);
-  }
+  // Not ready (signed out, or the account on screen needs signing in): the
+  // page shows no account. The other accounts keep running.
+  runtimes.select(null);
+  projectSelected();
+  if (auth.appState.value !== "loading") void adoptOthers();
 }
 
 connectionStore.login = async (serverUrl?: string, providerId?: string) => {
@@ -104,42 +165,119 @@ connectionStore.invalidateProviders = () => {
   syncStoreFromAuth();
 };
 
-connectionStore.logout = async () => {
-  const signedOutJid = auth.session.value?.jid ?? null;
-  // Logical ownership releases before the first await in `dispose`; retain
-  // best-effort physical close without letting a stalled socket delay logout.
-  bootstrapCoordinator.detach();
-  // After the client's storage is released, so its teardown cannot record
-  // a room again: the next person on this browser must not learn which
-  // rooms elsewhere this account found missing.
-  if (signedOutJid) clearMissingRemoteRooms(signedOutJid);
-  connectionStore.selfFullJid = null;
-  $xmppStatus.set(OFFLINE_SNAPSHOT);
-  await auth.logout();
-  if (auth.appState.value === "ready") {
-    await bootstrap();
+connectionStore.selectAccount = async (key: string) => {
+  if (key === auth.activeAccountKey.value && !auth.addingAccount.value) return;
+  const runtime = runtimes.runtimes.get(key);
+  if (runtime?.client && !runtime.parked && runtime.client.statusSnapshot.state !== "offline") {
+    // Live: the same connection, re-bound. Nothing reconnects.
+    generation += 1;
+    const pending = auth.showLive(key, runtime.session);
+    runtimes.select(key);
+    syncStoreFromAuth();
+    projectSelected();
+    await pending;
+    navigate({ id: "home" }, { replace: true });
     return;
   }
+  await bootstrap(() => auth.selectAccount(key));
+  navigate({ id: "home" }, { replace: true });
+};
+
+connectionStore.beginAddAccount = () => {
+  auth.beginAddAccount();
   syncStoreFromAuth();
 };
 
-connectionStore.bootstrap = bootstrap;
+connectionStore.cancelAddAccount = () => {
+  auth.cancelAddAccount();
+  syncStoreFromAuth();
+};
+
+async function signOut(key: string) {
+  // Logical ownership releases before the first await in `dispose`; retain
+  // best-effort physical close without letting a stalled socket delay logout.
+  // The sign-out purges the account's local data (including its missing-room
+  // record) only after the client's storage is released, so its teardown
+  // cannot write it again.
+  const onScreen = key === auth.activeAccountKey.value;
+  void runtimes.remove(key);
+  if (onScreen) {
+    generation += 1;
+    projectSelected();
+    await bootstrap(() => auth.logout(key));
+  } else {
+    await auth.logout(key);
+    syncStoreFromAuth();
+  }
+}
+
+connectionStore.logout = async () => {
+  const key = auth.activeAccountKey.value;
+  if (key) await signOut(key);
+};
+
+connectionStore.signOutAccount = signOut;
+
+connectionStore.bootstrap = () => bootstrap();
+
+/**
+ * Another tab changed the registry. Re-establish this page only when the
+ * account on screen was touched (removed, signed out, re-signed in); an
+ * account added or removed elsewhere just refreshes the list.
+ */
+async function reactToRegistryChange() {
+  const key = auth.activeAccountKey.value;
+  const snapshot = await readRegistry();
+  const account = key ? snapshot.accounts.find((item) => item.key === key) : undefined;
+  const credential = key && account ? await readCredential(key) : null;
+  const unchanged = key === null
+    ? snapshot.accounts.length === 0
+    : !!account && !account.needsSignIn && credential !== null && credential === auth.session.value?.session_id;
+  if (unchanged) {
+    auth.accounts.value = [...snapshot.accounts];
+    syncStoreFromAuth();
+    await syncRuntimes();
+    void adoptOthers();
+    return;
+  }
+  generation += 1;
+  connectionStore.client = null;
+  connectionStore.selfFullJid = null;
+  $xmppStatus.set(OFFLINE_SNAPSHOT);
+  await bootstrap();
+}
+
+function forEachClient(action: (client: BrowserXmppClient) => void) {
+  for (const runtime of runtimes.runtimes.values()) {
+    if (!runtime.client) continue;
+    try {
+      action(runtime.client);
+    } catch {
+      // One account's failure must not keep the others from being told.
+    }
+  }
+}
 
 function resumeXmppWhenVisible() {
-  if (document.visibilityState === "visible") connectionStore.client?.resumeAfterVisible();
+  if (document.visibilityState !== "visible") return;
+  forEachClient((client) => client.resumeAfterVisible());
+  // An account whose server could not be asked at launch gets another try.
+  void adoptOthers();
 }
 
 onMounted(() => {
   if (typeof window !== "undefined") {
-    disposeSessionChanges = subscribeSessionChanges(() => {
-      bootstrapCoordinator.detach();
-      connectionStore.selfFullJid = null;
-      $xmppStatus.set(OFFLINE_SNAPSHOT);
-      void bootstrap();
+    disposeSessionChanges = subscribeRegistryChanges((scope) => {
+      // Another tab only moved its own active pointer: nothing here changed.
+      if (scope === "active") return;
+      void reactToRegistryChange();
     });
     disposePageLifecycle = installXmppPagehideLifecycle(
       window,
-      () => connectionStore.client,
+      () => ({
+        prepareForPageHide: () => forEachClient((client) => client.prepareForPageHide()),
+        resumeAfterPageShow: () => forEachClient((client) => client.resumeAfterPageShow()),
+      }),
       suspendCallForPageHide,
       reportXmppPageLifecycleFailure,
     );
@@ -149,13 +287,15 @@ onMounted(() => {
 });
 
 onUnmounted(() => {
-  bootstrapCoordinator.detach();
+  generation += 1;
   disposePageLifecycle?.();
   disposePageLifecycle = null;
   disposeSessionChanges?.();
   disposeSessionChanges = null;
   if (typeof document !== "undefined") document.removeEventListener("visibilitychange", resumeXmppWhenVisible);
+  connectionStore.client = null;
   connectionStore.selfFullJid = null;
+  void runtimes.dispose();
   $xmppStatus.set(OFFLINE_SNAPSHOT);
 });
 </script>

@@ -363,3 +363,44 @@ fn manifest_providers_parse_from_camel_case_json_and_reject_secrets() {
         "manifest providers must not carry client secrets"
     );
 }
+
+#[tokio::test]
+async fn multi_tenant_requests_without_a_resolved_tenant_fail_closed() {
+    let (_, auth_state, _) = multi_tenant_app().await;
+    // No host-routing middleware: the request carries no `ResolvedTenant`.
+    let app = router(Arc::clone(&auth_state));
+    for uri in ["/api/auth/providers", "/api/auth/callback?state=s&code=c"] {
+        let (status, body) = send(&app, get(RKA, uri)).await;
+        assert_eq!(status, StatusCode::MISDIRECTED_REQUEST, "{uri}");
+        assert_eq!(body["error"], "tenant_unresolved", "{uri}");
+    }
+}
+
+#[tokio::test]
+async fn server_owner_localparts_own_only_the_default_tenant() {
+    use crate::server::bootstrap_membership::BootstrapMembershipConfig;
+
+    let (_, auth_state, resolver) = multi_tenant_app().await;
+    let mut auth_state = Arc::try_unwrap(auth_state)
+        .ok()
+        .expect("sole owner of the auth state");
+    auth_state.bootstrap_membership = BootstrapMembershipConfig::with_owners(vec!["root".into()]);
+
+    let table = resolver.snapshot().expect("snapshot");
+    let resolve = |host: &str| {
+        table
+            .get_by_host(host)
+            .cloned()
+            .unwrap_or_else(|| panic!("tenant at {host}"))
+    };
+
+    let default = auth_state.membership_config_for(&resolve(RKA));
+    assert!(default.is_owner("root"), "the default tenant keeps them");
+
+    let other = auth_state.membership_config_for(&resolve(COLONY));
+    assert!(
+        !other.is_owner("root"),
+        "a deployment owner is not an owner of another tenant"
+    );
+    assert!(other.owner_localparts().is_empty());
+}

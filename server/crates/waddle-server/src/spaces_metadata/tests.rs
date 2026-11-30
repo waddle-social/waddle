@@ -14,6 +14,20 @@ fn space_jid(local: &str) -> BareJid {
         .expect("valid space JID")
 }
 
+fn service_jid() -> BareJid {
+    "spaces.localhost".parse().expect("valid service JID")
+}
+
+fn other_service_jid() -> BareJid {
+    "spaces.rawkode.chat".parse().expect("valid service JID")
+}
+
+fn space_jid_on(service: &str, local: &str) -> BareJid {
+    format!("{local}@{service}")
+        .parse()
+        .expect("valid space JID")
+}
+
 fn metadata(
     space_jid: BareJid,
     name: &str,
@@ -62,7 +76,7 @@ async fn upsert_then_get_round_trips_full_row() {
     assert_eq!(fetched, row);
 
     let fetched_by_node = store
-        .get_by_node(&row.space_node)
+        .get_by_node(&service_jid(), &row.space_node)
         .await
         .expect("get_by_node")
         .expect("row present after upsert");
@@ -141,7 +155,7 @@ async fn delete_by_node_returns_true_when_row_present() {
     store.upsert(&row).await.expect("upsert");
 
     let removed = store
-        .delete_by_node(&row.space_node)
+        .delete_by_node(&service_jid(), &row.space_node)
         .await
         .expect("delete_by_node");
     assert!(
@@ -149,7 +163,7 @@ async fn delete_by_node_returns_true_when_row_present() {
         "delete_by_node returns true when a row was removed"
     );
     let after = store
-        .get_by_node(&row.space_node)
+        .get_by_node(&service_jid(), &row.space_node)
         .await
         .expect("get_by_node");
     assert!(after.is_none(), "row absent after delete_by_node");
@@ -173,7 +187,7 @@ async fn get_returns_none_for_unknown_jid() {
 }
 
 #[tokio::test]
-async fn list_all_returns_rows_in_created_at_ascending_order() {
+async fn list_returns_rows_in_created_at_ascending_order() {
     let store = fresh_store().await;
     let alpha = metadata(
         space_jid("alpha"),
@@ -206,15 +220,112 @@ async fn list_all_returns_rows_in_created_at_ascending_order() {
     store.upsert(&gamma).await.expect("upsert gamma");
     store.upsert(&alpha).await.expect("upsert alpha");
 
-    let rows = store.list_all().await.expect("list_all");
+    let rows = store.list(&service_jid()).await.expect("list");
     assert_eq!(rows, vec![alpha, beta, gamma]);
 }
 
 #[tokio::test]
-async fn list_all_on_empty_store_returns_empty_vec() {
+async fn list_on_empty_store_returns_empty_vec() {
     let store = fresh_store().await;
-    let rows = store.list_all().await.expect("list_all empty");
+    let rows = store.list(&service_jid()).await.expect("list empty");
     assert!(rows.is_empty());
+}
+
+/// Two tenants' Spaces services each hold a Space of the same node name
+/// (`general`); neither the node-keyed accessors nor the listing may mix
+/// them.
+async fn assert_services_keep_same_node_apart(store: &dyn SpacesMetadataStore) {
+    let first = metadata(
+        space_jid_on("spaces.localhost", "general"),
+        "First General",
+        Some("first"),
+        None,
+        1_700_000_000,
+        1_700_000_000,
+    );
+    let second = metadata(
+        space_jid_on("spaces.rawkode.chat", "general"),
+        "Second General",
+        Some("second"),
+        None,
+        1_700_000_100,
+        1_700_000_100,
+    );
+    store.upsert(&first).await.expect("upsert first");
+    store.upsert(&second).await.expect("upsert second");
+
+    // Neither upsert replaced the other.
+    assert_eq!(
+        store
+            .get_by_node(&service_jid(), &first.space_node)
+            .await
+            .expect("get first"),
+        Some(first.clone())
+    );
+    assert_eq!(
+        store
+            .get_by_node(&other_service_jid(), &second.space_node)
+            .await
+            .expect("get second"),
+        Some(second.clone())
+    );
+    assert_eq!(
+        store.list(&service_jid()).await.expect("list first"),
+        vec![first.clone()]
+    );
+    assert_eq!(
+        store.list(&other_service_jid()).await.expect("list second"),
+        vec![second.clone()]
+    );
+
+    // Updating one service's Space leaves the other's alone.
+    let renamed = SpaceMetadata {
+        name: "Renamed".to_string(),
+        updated_at: 1_700_000_900,
+        ..first.clone()
+    };
+    store.upsert(&renamed).await.expect("rename first");
+    assert_eq!(
+        store
+            .get_by_node(&other_service_jid(), &second.space_node)
+            .await
+            .expect("get second after rename"),
+        Some(second.clone())
+    );
+
+    // Deleting one service's node leaves the other's.
+    assert!(store
+        .delete_by_node(&service_jid(), &first.space_node)
+        .await
+        .expect("delete first"));
+    assert!(store
+        .get_by_node(&service_jid(), &first.space_node)
+        .await
+        .expect("get deleted first")
+        .is_none());
+    assert_eq!(
+        store
+            .get_by_node(&other_service_jid(), &second.space_node)
+            .await
+            .expect("get second after delete"),
+        Some(second)
+    );
+    assert!(!store
+        .delete_by_node(&service_jid(), &first.space_node)
+        .await
+        .expect("delete first again"));
+}
+
+#[tokio::test]
+async fn database_store_keeps_same_node_on_two_services_apart() {
+    let store = fresh_store().await;
+    assert_services_keep_same_node_apart(&store).await;
+}
+
+#[tokio::test]
+async fn in_memory_store_keeps_same_node_on_two_services_apart() {
+    let store = super::InMemorySpacesMetadataStore::new();
+    assert_services_keep_same_node_apart(&store).await;
 }
 
 #[tokio::test]
@@ -469,8 +580,10 @@ async fn postgres_attach_existing_accepts_owner_prepared_stores_and_rejects_drif
             owner_guard
                 .execute(
                     "CREATE TABLE spaces_metadata (\
-                       space_jid TEXT PRIMARY KEY, space_node TEXT, name TEXT NOT NULL, description TEXT, \
-                       icon_url TEXT, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL\
+                       service_jid TEXT NOT NULL, space_node TEXT NOT NULL, space_jid TEXT NOT NULL, \
+                       name TEXT NOT NULL, description TEXT, icon_url TEXT, \
+                       created_at BIGINT NOT NULL, updated_at BIGINT NOT NULL, \
+                       PRIMARY KEY (service_jid, space_node)\
                      )",
                     (),
                 )
@@ -478,16 +591,12 @@ async fn postgres_attach_existing_accepts_owner_prepared_stores_and_rejects_drif
             owner_guard
                 .execute(
                     "INSERT INTO spaces_metadata \
-                     (space_jid, name, description, icon_url, created_at, updated_at) \
-                     VALUES ('design@spaces.localhost', 'Design', NULL, NULL, 1700000000, 1700000001), \
-                            ('design@archive.localhost', 'Archived Design', NULL, NULL, 1700000002, 1700000003)",
-                    (),
-                )
-                .await?;
-            owner_guard
-                .execute(
-                    "CREATE INDEX idx_spaces_metadata_created_at \
-                     ON spaces_metadata (created_at ASC, space_jid ASC)",
+                     (service_jid, space_node, space_jid, name, description, icon_url, \
+                      created_at, updated_at) \
+                     VALUES ('spaces.localhost', 'design', 'design@spaces.localhost', 'Design', \
+                             NULL, NULL, 1700000000, 1700000001), \
+                            ('archive.localhost', 'design', 'design@archive.localhost', \
+                             'Archived Design', NULL, NULL, 1700000002, 1700000003)",
                     (),
                 )
                 .await?;
@@ -549,7 +658,7 @@ async fn postgres_attach_existing_accepts_owner_prepared_stores_and_rejects_drif
                 .await?
                 .ok_or_else(|| anyhow::anyhow!("owner membership recheck returned no row"))?;
             if row.get::<i64>(0)? != 2 || row.get::<i64>(1)? != 1 {
-                bail!("rejected owner membership changed legacy store rows");
+                bail!("rejected owner membership changed store rows");
             }
             drop(rows);
             drop(owner_guard);
@@ -580,7 +689,7 @@ async fn postgres_attach_existing_accepts_owner_prepared_stores_and_rejects_drif
                 .await
                 .is_ok()
             {
-                bail!("owner preparation accepted an unknown legacy metadata column");
+                bail!("owner preparation accepted an unknown metadata column");
             }
             let owner_guard = owner_database.guard().await?;
             let mut preserved_column = owner_guard
@@ -596,7 +705,7 @@ async fn postgres_attach_existing_accepts_owner_prepared_stores_and_rejects_drif
                 .ok_or_else(|| anyhow::anyhow!("legacy-column recheck returned no row"))?
                 .get(0)?;
             if preserved_column_count != 2 {
-                bail!("failed owner prep did not preserve unknown legacy column values");
+                bail!("failed owner prep did not preserve unknown column values");
             }
             owner_guard
                 .execute("ALTER TABLE spaces_metadata DROP COLUMN owner_note", ())
@@ -636,36 +745,6 @@ async fn postgres_attach_existing_accepts_owner_prepared_stores_and_rejects_drif
                 .execute("DROP TABLE spaces_metadata_new", ())
                 .await?;
             drop(owner_guard);
-            if crate::spaces_metadata::prepare_space_stores_owner(owner_database.clone(), &identity)
-                .await
-                .is_ok()
-            {
-                bail!("owner preparation silently dropped colliding legacy space rows");
-            }
-            let owner_guard = owner_database.guard().await?;
-            let mut duplicate_rows = owner_guard
-                .query(
-                    "SELECT COUNT(*)::bigint FROM spaces_metadata WHERE name IN \
-                     ('Design', 'Archived Design')",
-                    (),
-                )
-                .await?;
-            let duplicate_count: i64 = duplicate_rows
-                .next()
-                .await?
-                .ok_or_else(|| anyhow::anyhow!("duplicate-row recheck returned no row"))?
-                .get(0)?;
-            drop(duplicate_rows);
-            if duplicate_count != 2 {
-                bail!("failed owner prep did not preserve both colliding legacy rows");
-            }
-            owner_guard
-                .execute(
-                    "DELETE FROM spaces_metadata WHERE space_jid = 'design@archive.localhost'",
-                    (),
-                )
-                .await?;
-            drop(owner_guard);
             // The real paired owner must retry catalog-X before taking the
             // shared spaces/link gate. Observe a completed retry rather than
             // assuming a spawned task has reached its transaction.
@@ -698,22 +777,6 @@ async fn postgres_attach_existing_accepts_owner_prepared_stores_and_rejects_drif
             catalog.rollback().await?;
             tokio::time::timeout(Duration::from_secs(30), prepare).await???;
             let owner_guard = owner_database.guard().await?;
-            let mut migrated_rows = owner_guard
-                .query(
-                    "SELECT space_node FROM spaces_metadata \
-                     WHERE space_jid = 'design@spaces.localhost'",
-                    (),
-                )
-                .await?;
-            let metadata_node: String = migrated_rows
-                .next()
-                .await?
-                .ok_or_else(|| anyhow::anyhow!("owner prep lost the metadata row"))?
-                .get(0)?;
-            drop(migrated_rows);
-            if metadata_node != "design" {
-                bail!("owner prep did not backfill metadata space_node");
-            }
             let mut migrated_link = owner_guard
                 .query(
                     "SELECT space_node FROM channel_space_links \
@@ -1212,14 +1275,12 @@ async fn postgres_attach_existing_accepts_owner_prepared_stores_and_rejects_drif
             .execute(&self.admin)
             .await?;
 
-            for table in ["spaces_metadata", "channel_space_links"] {
-                sqlx::query(&format!(
-                    "ALTER TABLE {}.{table} ALTER COLUMN space_node SET DEFAULT ''",
-                    self.target
-                ))
-                .execute(&self.admin)
-                .await?;
-            }
+            sqlx::query(&format!(
+                "ALTER TABLE {}.channel_space_links ALTER COLUMN space_node SET DEFAULT ''",
+                self.target
+            ))
+            .execute(&self.admin)
+            .await?;
             DatabaseSpacesMetadataStore::attach_existing(runtime_database.clone()).await?;
             DatabaseChannelSpaceLinkStore::attach_existing(runtime_database.clone()).await?;
 
@@ -1249,7 +1310,7 @@ async fn postgres_attach_existing_accepts_owner_prepared_stores_and_rejects_drif
             .await?;
             sqlx::query(&format!(
                 "ALTER TABLE {}.spaces_metadata \
-                 ADD CONSTRAINT spaces_metadata_pkey PRIMARY KEY (space_node) INCLUDE (name)",
+                 ADD CONSTRAINT spaces_metadata_pkey PRIMARY KEY (service_jid, space_node) INCLUDE (name)",
                 self.target
             ))
             .execute(&self.admin)
@@ -1269,7 +1330,7 @@ async fn postgres_attach_existing_accepts_owner_prepared_stores_and_rejects_drif
             .await?;
             sqlx::query(&format!(
                 "ALTER TABLE {}.spaces_metadata \
-                 ADD CONSTRAINT spaces_metadata_pkey PRIMARY KEY (space_node)",
+                 ADD CONSTRAINT spaces_metadata_pkey PRIMARY KEY (service_jid, space_node)",
                 self.target
             ))
             .execute(&self.admin)
@@ -1315,7 +1376,7 @@ async fn postgres_attach_existing_accepts_owner_prepared_stores_and_rejects_drif
             }
             sqlx::query(&format!(
                 "CREATE INDEX idx_spaces_metadata_created_at \
-                 ON {}.spaces_metadata (created_at ASC, space_node ASC)",
+                 ON {}.spaces_metadata (service_jid ASC, created_at ASC, space_node ASC)",
                 self.target
             ))
             .execute(&self.admin)
@@ -1346,22 +1407,22 @@ async fn postgres_attach_existing_accepts_owner_prepared_stores_and_rejects_drif
             owner_guard
                 .execute(
                     "CREATE TABLE spaces_metadata (\
-                       space_node TEXT PRIMARY KEY, \
+                       service_jid TEXT NOT NULL, \
+                       space_node TEXT NOT NULL, \
                        space_jid TEXT NOT NULL, \
                        name TEXT GENERATED ALWAYS AS (space_jid) STORED NOT NULL, \
                        description TEXT, \
                        icon_url TEXT, \
                        created_at BIGINT NOT NULL, \
-                       updated_at BIGINT NOT NULL\
+                       updated_at BIGINT NOT NULL, \
+                       PRIMARY KEY (service_jid, space_node)\
                      )",
                     (),
                 )
                 .await?;
             for statement in [
-                "CREATE UNIQUE INDEX idx_spaces_metadata_space_node \
-                 ON spaces_metadata (space_node)",
                 "CREATE INDEX idx_spaces_metadata_created_at \
-                 ON spaces_metadata (created_at ASC, space_node ASC)",
+                 ON spaces_metadata (service_jid ASC, created_at ASC, space_node ASC)",
                 "CREATE INDEX idx_spaces_metadata_space_jid \
                  ON spaces_metadata (space_jid)",
             ] {

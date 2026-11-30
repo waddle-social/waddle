@@ -1,8 +1,8 @@
 import SwiftUI
 import WaddleKit
 
-/// One event: when and where, the user's reply and everyone else's, and
-/// for owners, Edit and Cancel.
+/// One event: when and where, replies, its linked planning overview, and
+/// the owner's Edit and Cancel actions.
 struct EventDetailSheet: View {
     @Environment(SessionCoordinator.self) private var session
     @Environment(\.dismiss) private var dismiss
@@ -12,6 +12,11 @@ struct EventDetailSheet: View {
     @State private var isConfirmingCancel = false
     @State private var isCancelling = false
     @State private var errorMessage: String?
+    @State private var planning: PlanningDestination?
+
+    init(opened: OpenEvent) {
+        self.opened = opened
+    }
 
     var body: some View {
         NavigationStack {
@@ -46,6 +51,10 @@ struct EventDetailSheet: View {
                     .carryingCallDock()
             }
         }
+        .sheet(item: $planning) { destination in
+            PlanningSheet(room: destination.room)
+                .carryingCallDock()
+        }
     }
 
     private func content(_ event: CommunityEvent) -> some View {
@@ -62,6 +71,8 @@ struct EventDetailSheet: View {
                 EventReplyCard(event: event)
                 if session.events.canManage {
                     ownerActions(event)
+                } else if PlanningSheet.isAvailable, let room = event.workspaceRoom {
+                    planningEntry(room)
                 }
             }
             .padding(Theme.Spacing.l)
@@ -70,12 +81,19 @@ struct EventDetailSheet: View {
 
     private func ownerActions(_ event: CommunityEvent) -> some View {
         VStack(alignment: .leading, spacing: Theme.Spacing.s) {
-            HStack(spacing: Theme.Spacing.s) {
-                Button("Edit") { isEditing = true }
-                    .buttonStyle(.huddle())
-                Button(isCancelling ? "Cancelling…" : "Cancel event") { isConfirmingCancel = true }
-                    .buttonStyle(.huddle(.danger))
-                    .disabled(isCancelling)
+            if PlanningSheet.isAvailable, let room = event.workspaceRoom {
+                ViewThatFits(in: .horizontal) {
+                    HStack(alignment: .top, spacing: Theme.Spacing.s) {
+                        editAndCancelButtons
+                        planningEntry(room)
+                    }
+                    VStack(alignment: .leading, spacing: Theme.Spacing.s) {
+                        editAndCancelButtons
+                        planningEntry(room)
+                    }
+                }
+            } else {
+                editAndCancelButtons
             }
             if let errorMessage {
                 Label(errorMessage, systemImage: "exclamationmark.triangle")
@@ -102,6 +120,30 @@ struct EventDetailSheet: View {
         } message: {
             Text("It's taken off everyone's calendar.")
         }
+    }
+
+    private var editAndCancelButtons: some View {
+        HStack(spacing: Theme.Spacing.s) {
+            Button("Edit") { isEditing = true }
+                .buttonStyle(.huddle())
+            Button(isCancelling ? "Cancelling…" : "Cancel event") { isConfirmingCancel = true }
+                .buttonStyle(.huddle(.danger))
+                .disabled(isCancelling)
+        }
+    }
+
+    private func planningEntry(_ room: BareJID) -> some View {
+        Button {
+            planning = PlanningDestination(room: room)
+        } label: {
+            Label("Open planning", systemImage: "calendar.badge.clock")
+        }
+        .buttonStyle(.huddle())
+    }
+
+    private struct PlanningDestination: Identifiable {
+        let room: BareJID
+        var id: BareJID { room }
     }
 
     private func cancel(_ action: @escaping () async throws -> Void) {

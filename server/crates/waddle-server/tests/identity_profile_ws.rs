@@ -536,7 +536,7 @@ async fn search(client: &mut WsXmppClient, id: &str, term: &str) -> Vec<jid::Bar
 }
 
 async fn seed_oidc(pool: &SqlitePool, localpart: &str) {
-    sqlx::query("INSERT INTO users (jid, username, xmpp_localpart, display_name, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)")
+    sqlx::query("INSERT INTO users (jid, username, xmpp_localpart, display_name, tenant_id, created_at, updated_at) VALUES (?, ?, ?, ?, 'localhost', ?, ?)")
         .bind(format!("{localpart}@localhost"))
         .bind(localpart)
         .bind(localpart)

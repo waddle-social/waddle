@@ -136,7 +136,7 @@ async fn configured_service_domains_remain_local_and_replaced_defaults_are_forei
     let services = &mut Arc::get_mut(&mut state)
         .expect("exclusive state")
         .deps
-        .service_domains;
+        .default_services;
     services.muc = "rooms.custom.test".into();
     services.spaces = "spaces.custom.test".into();
     services.upload = "upload.custom.test".into();

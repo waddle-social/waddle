@@ -6,6 +6,8 @@ import {
   qualifiedSpaceKey,
 } from "../src/lib/xmpp/qualified-identity";
 import { roomKey, setLastSeen } from "../src/lib/last-seen-store";
+
+const ACCT = "0123456789abcdef";
 import { resolveChannelBySlug } from "../src/shell/route-helpers";
 import type { ChannelSummary } from "../src/lib/chat-types";
 
@@ -41,25 +43,27 @@ describe("qualified identity keys", () => {
 
 describe("last-seen room anchors", () => {
   test("rooms sharing a localpart on different services do not share an anchor", () => {
-    setLastSeen(roomKey("general@muc.a.test"), "m-a");
-    setLastSeen(roomKey("general@muc.b.test"), "m-b");
-    expect(localStorage.getItem(roomKey("general@muc.a.test"))).toBe("m-a");
-    expect(localStorage.getItem(roomKey("general@muc.b.test"))).toBe("m-b");
+    setLastSeen(roomKey(ACCT, "general@muc.a.test"), "m-a");
+    setLastSeen(roomKey(ACCT, "general@muc.b.test"), "m-b");
+    expect(localStorage.getItem(roomKey(ACCT, "general@muc.a.test"))).toBe("m-a");
+    expect(localStorage.getItem(roomKey(ACCT, "general@muc.b.test"))).toBe("m-b");
   });
 
   test("an unaddressed room has no key and writes nothing", () => {
-    expect(roomKey("")).toBe("");
-    setLastSeen(roomKey(""), "m");
+    expect(roomKey(ACCT, "")).toBe("");
+    setLastSeen(roomKey(ACCT, ""), "m");
     expect(localStorage.length).toBe(0);
   });
 
-  test("legacy local-id room anchors are discarded, other keys are kept", () => {
+  test("legacy unscoped anchors are discarded, other accounts' keys are kept", () => {
     localStorage.setItem("waddle.chat.last-seen.room.general", "legacy");
     localStorage.setItem("waddle.chat.last-seen.dm.bob@a.test", "dm-anchor");
-    setLastSeen(roomKey("general@muc.a.test"), "fresh");
+    localStorage.setItem(roomKey("fedcba9876543210", "general@muc.a.test"), "other-account");
+    setLastSeen(roomKey(ACCT, "general@muc.a.test"), "fresh");
     expect(localStorage.getItem("waddle.chat.last-seen.room.general")).toBeNull();
-    expect(localStorage.getItem("waddle.chat.last-seen.dm.bob@a.test")).toBe("dm-anchor");
-    expect(localStorage.getItem(roomKey("general@muc.a.test"))).toBe("fresh");
+    expect(localStorage.getItem("waddle.chat.last-seen.dm.bob@a.test")).toBeNull();
+    expect(localStorage.getItem(roomKey("fedcba9876543210", "general@muc.a.test"))).toBe("other-account");
+    expect(localStorage.getItem(roomKey(ACCT, "general@muc.a.test"))).toBe("fresh");
   });
 });
 

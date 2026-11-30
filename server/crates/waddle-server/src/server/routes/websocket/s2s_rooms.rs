@@ -1094,10 +1094,12 @@ impl Asked<'_> {
             .node()
             .map_or_else(|| self.account.to_string(), |node| node.to_string());
         let address = Session::new(self.account.as_str(), &localpart, &localpart);
+        // The room's own tenant decides what the joiner is to it.
+        let room_tenant = self.state.tenant_of(room);
         let frames = handle_muc_join_with_ordered_relay(
             self.state,
             MucJoinRequest {
-                domain: self.state.deps.auth_state.xmpp_domain.as_str(),
+                domain: room_tenant.domain(),
                 room_jid: room,
                 sender_jid: occupant,
                 nick: &nick,
@@ -1282,7 +1284,7 @@ impl Asked<'_> {
             &voice_sender,
             &room,
             form,
-            self.state.deps.service_domains.muc.as_str(),
+            self.state.tenant_of(&room).services().muc.as_str(),
         )
         .await;
         match decision {

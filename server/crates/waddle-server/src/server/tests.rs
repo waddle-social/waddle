@@ -34,6 +34,12 @@ fn test_xmpp_config() -> XmppConfig {
     }
 }
 
+/// The managed room of channel `id`; a single-tenant deployment's one store
+/// answers for it whatever its MUC service.
+fn room(id: &str) -> jid::BareJid {
+    format!("{id}@muc.example.com").parse().expect("room jid")
+}
+
 async fn create_test_state() -> Arc<AppState> {
     let config = DatabaseConfig::default();
     let pool_config = PoolConfig;
@@ -55,7 +61,7 @@ async fn extension_pubsub_permission_allows_bootstrap_chat_member() {
         !extension_commands::pubsub::managed_channel_permission_allowed(
             &state,
             &subject,
-            "chat",
+            &room("chat"),
             Permission::SendMessage,
         )
         .await
@@ -113,7 +119,7 @@ async fn extension_pubsub_permission_allows_bootstrap_chat_member() {
         extension_commands::pubsub::managed_channel_permission_allowed(
             &state,
             &subject,
-            "chat",
+            &room("chat"),
             Permission::SendMessage,
         )
         .await
@@ -124,7 +130,7 @@ async fn extension_pubsub_permission_allows_bootstrap_chat_member() {
         extension_commands::pubsub::managed_channel_permission_allowed(
             &state,
             &subject,
-            "github-actions",
+            &room("github-actions"),
             Permission::SendMessage,
         )
         .await
@@ -135,7 +141,7 @@ async fn extension_pubsub_permission_allows_bootstrap_chat_member() {
         extension_commands::pubsub::managed_channel_permission_allowed(
             &state,
             &owner_subject,
-            "github-actions",
+            &room("github-actions"),
             Permission::View,
         )
         .await
@@ -146,7 +152,7 @@ async fn extension_pubsub_permission_allows_bootstrap_chat_member() {
         extension_commands::pubsub::managed_channel_permission_allowed(
             &state,
             &admin_subject,
-            "github-actions",
+            &room("github-actions"),
             Permission::Read,
         )
         .await
@@ -157,7 +163,7 @@ async fn extension_pubsub_permission_allows_bootstrap_chat_member() {
         extension_commands::pubsub::managed_channel_permission_allowed(
             &state,
             &subject,
-            "announcements",
+            &room("announcements"),
             Permission::View,
         )
         .await
@@ -168,7 +174,7 @@ async fn extension_pubsub_permission_allows_bootstrap_chat_member() {
         extension_commands::pubsub::managed_channel_permission_allowed(
             &state,
             &owner_subject,
-            "chat",
+            &room("chat"),
             Permission::View,
         )
         .await
@@ -179,7 +185,7 @@ async fn extension_pubsub_permission_allows_bootstrap_chat_member() {
         extension_commands::pubsub::managed_channel_permission_allowed(
             &state,
             &owner_subject,
-            "announcements",
+            &room("announcements"),
             Permission::SendMessage,
         )
         .await
@@ -190,7 +196,7 @@ async fn extension_pubsub_permission_allows_bootstrap_chat_member() {
         !extension_commands::pubsub::managed_channel_permission_allowed(
             &state,
             &subject,
-            "announcements",
+            &room("announcements"),
             Permission::SendMessage,
         )
         .await
@@ -212,7 +218,7 @@ async fn extension_pubsub_permission_allows_bootstrap_chat_member() {
         !extension_commands::pubsub::managed_channel_permission_allowed(
             &state,
             &subject,
-            "announcements",
+            &room("announcements"),
             Permission::SendMessage,
         )
         .await
@@ -223,7 +229,7 @@ async fn extension_pubsub_permission_allows_bootstrap_chat_member() {
         !extension_commands::pubsub::managed_channel_permission_allowed(
             &state,
             &subject,
-            "random",
+            &room("random"),
             Permission::SendMessage,
         )
         .await
@@ -827,20 +833,64 @@ async fn test_metrics_endpoint() {
     assert!(!metrics.contains("waddle_room_count"));
 }
 
-#[tokio::test]
-async fn test_explicit_cors_allows_credentials() {
-    let app = Router::new()
-        .route("/health", get(|| async { StatusCode::OK }))
-        .layer(health::build_cors(Some(
-            "https://waddle.chat,http://localhost:4321",
-        )));
+fn cors_resolver() -> Arc<super::tenant_routing::TenantHostResolver> {
+    use super::tenancy_bootstrap::TenantManifestSpec;
+    use super::tenant_routing::{ResolvedTenant, TenantHostResolver};
+    use std::str::FromStr;
 
-    let response = app
+    let fallback = ResolvedTenant::from_static_defaults(
+        waddle_broker_core::identity::TenantId::parse("waddle.social").unwrap(),
+        "https://next.apps.waddle.chat",
+        &url::Url::parse("wss://next.apps.waddle.chat/ws").unwrap(),
+        jid::DomainPart::from_str("waddle.social").unwrap(),
+        jid::DomainPart::from_str("muc.waddle.social").unwrap(),
+        jid::BareJid::from_str("spaces.waddle.social").unwrap(),
+        Vec::new(),
+    )
+    .unwrap();
+    let manifest = |tenant_id: &str, hostnames: &[&str], cors: &[&str]| TenantManifestSpec {
+        tenant_id: tenant_id.to_owned(),
+        openfga_store_id: None,
+        openfga_model_id: None,
+        owners: Vec::new(),
+        placement_mode: None,
+        hostnames: hostnames.iter().map(|h| (*h).to_owned()).collect(),
+        auth_providers: Vec::new(),
+        cors_origins: cors.iter().map(|o| (*o).to_owned()).collect(),
+        gif_proxy_origin: None,
+        federation: Default::default(),
+        rooms: None,
+    };
+    Arc::new(
+        TenantHostResolver::multi_tenant(
+            fallback,
+            &[
+                manifest(
+                    "waddle.social",
+                    &["next.apps.waddle.chat"],
+                    &["https://waddle.chat"],
+                ),
+                manifest(
+                    "rawkode.chat",
+                    &["waddle.rawkode.chat"],
+                    &["https://rawkode.chat"],
+                ),
+            ],
+        )
+        .unwrap(),
+    )
+}
+
+async fn cors_preflight(host: &str, origin: &str) -> axum::http::Response<Body> {
+    Router::new()
+        .route("/health", get(|| async { StatusCode::OK }))
+        .layer(health::configure_cors(cors_resolver()))
         .oneshot(
             Request::builder()
                 .method("OPTIONS")
                 .uri("/health")
-                .header(header::ORIGIN, "https://waddle.chat")
+                .header(header::HOST, host)
+                .header(header::ORIGIN, origin)
                 .header(header::ACCESS_CONTROL_REQUEST_METHOD, "GET")
                 .header(
                     header::ACCESS_CONTROL_REQUEST_HEADERS,
@@ -850,16 +900,21 @@ async fn test_explicit_cors_allows_credentials() {
                 .unwrap(),
         )
         .await
-        .unwrap();
+        .unwrap()
+}
 
+fn allowed_origin(response: &axum::http::Response<Body>) -> Option<&str> {
+    response
+        .headers()
+        .get("access-control-allow-origin")
+        .and_then(|value| value.to_str().ok())
+}
+
+#[tokio::test]
+async fn test_tenant_cors_allows_credentials_for_its_own_origins() {
+    let response = cors_preflight("next.apps.waddle.chat", "https://waddle.chat").await;
     assert!(response.status().is_success());
-    assert_eq!(
-        response
-            .headers()
-            .get("access-control-allow-origin")
-            .and_then(|value| value.to_str().ok()),
-        Some("https://waddle.chat")
-    );
+    assert_eq!(allowed_origin(&response), Some("https://waddle.chat"));
     assert_eq!(
         response
             .headers()
@@ -876,8 +931,79 @@ async fn test_explicit_cors_allows_credentials() {
         allow_headers
             .split(',')
             .any(|header| header.trim() == "x-waddle-session-id"),
-        "explicit CORS allow headers must include x-waddle-session-id: {allow_headers}",
+        "CORS allow headers must include x-waddle-session-id: {allow_headers}",
     );
+    let own = cors_preflight("next.apps.waddle.chat", "https://next.apps.waddle.chat").await;
+    assert_eq!(allowed_origin(&own), Some("https://next.apps.waddle.chat"));
+}
+
+#[tokio::test]
+async fn test_tenant_cors_refuses_another_tenants_origin() {
+    // `https://rawkode.chat` is rawkode.chat's web origin, not waddle.social's.
+    let cross = cors_preflight("next.apps.waddle.chat", "https://rawkode.chat").await;
+    assert_eq!(allowed_origin(&cross), None);
+    let reverse = cors_preflight("waddle.rawkode.chat", "https://waddle.chat").await;
+    assert_eq!(allowed_origin(&reverse), None);
+}
+
+#[tokio::test]
+async fn test_single_tenant_cors_origins_env_list_allows_credentialed_cors() {
+    use super::tenant_routing::{ResolvedTenant, TenantHostResolver};
+    use std::str::FromStr;
+
+    let trusted = crate::auth::redirect::TrustedWebOrigins::try_new(
+        "http://localhost:3000",
+        Some("https://waddle.chat"),
+    )
+    .unwrap();
+    let fallback = ResolvedTenant::from_static_defaults(
+        waddle_broker_core::identity::TenantId::parse("localhost").unwrap(),
+        "http://localhost:3000",
+        &url::Url::parse("ws://localhost:3000/ws").unwrap(),
+        jid::DomainPart::from_str("localhost").unwrap(),
+        jid::DomainPart::from_str("muc.localhost").unwrap(),
+        jid::BareJid::from_str("spaces.localhost").unwrap(),
+        Vec::new(),
+    )
+    .unwrap();
+    let resolver = Arc::new(TenantHostResolver::single_tenant_trusting(
+        fallback, &trusted,
+    ));
+    let preflight = |origin: &'static str| {
+        let app = Router::new()
+            .route("/health", get(|| async { StatusCode::OK }))
+            .layer(health::configure_cors(Arc::clone(&resolver)));
+        async move {
+            app.oneshot(
+                Request::builder()
+                    .method("OPTIONS")
+                    .uri("/health")
+                    .header(header::HOST, "localhost:3000")
+                    .header(header::ORIGIN, origin)
+                    .header(header::ACCESS_CONTROL_REQUEST_METHOD, "GET")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap()
+        }
+    };
+    let allowed = preflight("https://waddle.chat").await;
+    assert_eq!(allowed_origin(&allowed), Some("https://waddle.chat"));
+    let refused = preflight("https://evil.example.com").await;
+    assert_eq!(allowed_origin(&refused), None);
+}
+
+#[tokio::test]
+async fn test_cors_is_never_permissive() {
+    for (host, origin) in [
+        ("next.apps.waddle.chat", "https://evil.example.com"),
+        ("unknown.example.com", "https://waddle.chat"),
+        ("next.apps.waddle.chat", "null"),
+    ] {
+        let response = cors_preflight(host, origin).await;
+        assert_eq!(allowed_origin(&response), None, "{host} {origin}");
+    }
 }
 
 #[tokio::test]

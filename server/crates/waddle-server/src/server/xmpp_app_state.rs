@@ -13,6 +13,8 @@ use crate::vcard::VCardStore;
 /// XMPP application state that bridges waddle-xmpp to server services.
 pub struct XmppAppState {
     pub(super) domain: String,
+    /// The public base URL of the tenant `domain` belongs to.
+    pub(super) base_url: String,
     pub(super) session_manager: SessionManager,
     pub(super) permission_actor: ActorRef<PermissionActor>,
     pub(super) native_user_store: NativeUserStore,
@@ -25,6 +27,7 @@ pub struct XmppAppState {
 impl XmppAppState {
     pub fn new(
         domain: String,
+        base_url: String,
         db: Arc<Database>,
         db_actor: ActorRef<DbActor>,
         permission_actor: ActorRef<PermissionActor>,
@@ -36,6 +39,7 @@ impl XmppAppState {
 
         Self {
             domain,
+            base_url,
             session_manager,
             permission_actor,
             native_user_store,

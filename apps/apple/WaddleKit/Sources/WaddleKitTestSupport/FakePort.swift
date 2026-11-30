@@ -140,6 +140,7 @@ final class FakePort: XmppPort {
     let community = FakeCommunity()
     let stickers = FakeStickers()
     let calendar = FakeEvents()
+    let planning = FakePlanning()
     let admin = FakeAdmin()
     /// When set, discovery fails with it.
     var topologyFailure: PortError?
@@ -290,10 +291,14 @@ final class FakePort: XmppPort {
     /// Thread pages by thread id; a missing entry is an empty, complete page.
     var threadPages: [String: ArchivePage] = [:]
     var failingThreads: Set<String> = []
-    var threadRequests: [(room: BareJID, threadID: String, max: Int)] = []
+    var threadRequests: [(room: BareJID, threadID: String, cursor: String?, max: Int)] = []
+    var threadHistoryResponse: ((ThreadKey, String?) async throws -> ArchivePage)?
 
-    func fetchThreadHistory(in room: BareJID, threadID: String, before _: String?, max: Int) async throws -> ArchivePage {
-        threadRequests.append((room, threadID, max))
+    func fetchThreadHistory(in room: BareJID, threadID: String, before cursor: String?, max: Int) async throws -> ArchivePage {
+        threadRequests.append((room, threadID, cursor, max))
+        if let threadHistoryResponse {
+            return try await threadHistoryResponse(ThreadKey(room: room, threadID: threadID), cursor)
+        }
         if failingThreads.contains(threadID) { throw PortError.failed }
         return threadPages[threadID] ?? ArchivePage(messages: [], first: nil, isComplete: true)
     }
