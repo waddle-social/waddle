@@ -194,7 +194,7 @@ async fn existence_lookup_searches_the_key_indexes() {
         .await
         .expect("run migrations");
     let actor = DbActor::spawn(DbActor::new(db.clone()));
-    reconcile_local_accounts(&actor, None)
+    reconcile_local_accounts(&actor, &[])
         .await
         .expect("reconcile accounts");
     let conn = db.guard().await.expect("database guard");
@@ -433,7 +433,7 @@ async fn legacy_default_tenant_rows_move_to_the_tenant_of_their_domain() {
     );
 
     for _ in 0..2 {
-        reconcile_local_accounts(&actor, None)
+        reconcile_local_accounts(&actor, &[])
             .await
             .expect("reconcile accounts");
         for (sql, tenant) in [
@@ -514,7 +514,7 @@ async fn keyed_twins_in_one_tenant_keep_one_key() {
     ] {
         execute_sql(&actor, sql).await.expect("keyed twin");
     }
-    reconcile_local_accounts(&actor, None)
+    reconcile_local_accounts(&actor, &[])
         .await
         .expect("reconcile accounts");
     assert_eq!(

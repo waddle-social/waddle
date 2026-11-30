@@ -12,7 +12,7 @@
 //! `mime_rejected`, `size_exceeded`, `ssrf_blocked`,
 //! `magic_byte_mismatch`, or `invalid_url`) the backfill skips the
 //! user for [`PERMANENT_FAILURE_COOLDOWN`] before retrying. State
-//! lives in `user_avatar_fetch_state`, keyed on `xmpp_localpart`.
+//! lives in `user_avatar_fetch_state`, keyed on the account's bare JID (`user_jid`).
 //!
 //! Concurrency is serialized per-(BareJid) by
 //! [`ensure_pep_profile_published`]'s internal lock — concurrent
@@ -120,7 +120,10 @@ pub enum BackfillError {
 /// throttle adjuncts.
 #[derive(Debug, Clone)]
 struct BackfillRow {
-    xmpp_localpart: String,
+    /// The account's stored bare JID. Accounts of different tenants may
+    /// share a localpart, so the JID, not the localpart, names the account
+    /// whose profile is published and whose throttle state is kept.
+    jid: String,
     avatar_url: Option<String>,
     display_name: Option<String>,
     last_attempt_at: Option<String>,
@@ -133,9 +136,9 @@ struct BackfillRow {
     last_fetch_policy_digest: Option<String>,
 }
 
-/// Run a one-shot backfill. `xmpp_domain` is the server's
-/// authoritative XMPP domain (used to construct each user's
-/// `BareJid`). `cancel` is checked between rows so SIGTERM
+/// Run a one-shot backfill. Each account is published under the bare JID
+/// stored in its `users` row, so an account of any tenant is published at its
+/// own domain. `cancel` is checked between rows so SIGTERM
 /// short-circuits the run instead of letting an N-row pass block
 /// the graceful-shutdown drain past the deployment grace period.
 ///
@@ -145,7 +148,6 @@ struct BackfillRow {
 /// point reflected in the report's `processed`/`failed` fields).
 pub async fn run_startup_backfill(
     deps: &ProfilePublishDeps,
-    xmpp_domain: &str,
     cancel: CancellationToken,
 ) -> BackfillReport {
     let db_actor = deps.state.deps.app_state.db_pool.global_actor();
@@ -176,7 +178,7 @@ pub async fn run_startup_backfill(
                 if cancel.is_cancelled() {
                     return ProcessOutcome::Cancelled;
                 }
-                process_row(deps, xmpp_domain, row, now).await
+                process_row(deps, row, now).await
             }
         })
         .buffer_unordered(MAX_INFLIGHT)
@@ -227,25 +229,24 @@ enum ProcessOutcome {
 
 async fn process_row(
     deps: &ProfilePublishDeps,
-    xmpp_domain: &str,
     row: BackfillRow,
     now: DateTime<Utc>,
 ) -> ProcessOutcome {
     if should_throttle(&row, now, fetch_policy_digest()) {
         debug!(
-            jid = %row.xmpp_localpart,
+            jid = %row.jid,
             last_error = ?row.last_error,
             "Profile backfill: throttled (permanent-failure cool-down)"
         );
         return ProcessOutcome::ThrottledSkip;
     }
 
-    let bare = match format!("{}@{}", row.xmpp_localpart, xmpp_domain).parse::<BareJid>() {
+    let bare = match row.jid.parse::<BareJid>() {
         Ok(bare) => bare,
         Err(error) => {
             warn!(
                 error = %error,
-                localpart = %row.xmpp_localpart,
+                jid = %row.jid,
                 "Profile backfill: skipping user with invalid JID"
             );
             return ProcessOutcome::Failed;
@@ -298,8 +299,7 @@ async fn process_row(
         // skipped, so the throttle prevents re-attempting the bad
         // URL every boot.
         if photo_url_was_invalid {
-            if let Err(error) =
-                persist_attempt(db_actor, &row.xmpp_localpart, now, Some("invalid_url")).await
+            if let Err(error) = persist_attempt(db_actor, &row.jid, now, Some("invalid_url")).await
             {
                 warn!(
                     error = %error,
@@ -324,7 +324,7 @@ async fn process_row(
             } else {
                 None
             };
-            if let Err(error) = persist_attempt(db_actor, &row.xmpp_localpart, now, kind).await {
+            if let Err(error) = persist_attempt(db_actor, &row.jid, now, kind).await {
                 warn!(
                     error = %error,
                     jid = %bare,
@@ -351,9 +351,7 @@ async fn process_row(
                 kind,
                 "Profile backfill: per-user failure (continuing)"
             );
-            if let Err(persist_err) =
-                persist_attempt(db_actor, &row.xmpp_localpart, now, Some(kind)).await
-            {
+            if let Err(persist_err) = persist_attempt(db_actor, &row.jid, now, Some(kind)).await {
                 warn!(
                     error = %persist_err,
                     jid = %bare,
@@ -434,11 +432,11 @@ async fn load_users(db_actor: &ActorRef<DbActor>) -> Result<Vec<BackfillRow>, Ba
     let rows = db_actor
         .ask(DbQuery {
             sql: r#"
-                SELECT u.xmpp_localpart, u.avatar_url, u.display_name,
+                SELECT u.jid, u.avatar_url, u.display_name,
                        s.last_attempt_at, s.last_error, s.last_fetch_policy_digest
                 FROM users u
                 LEFT JOIN user_avatar_fetch_state s
-                  ON s.xmpp_localpart = u.xmpp_localpart
+                  ON s.user_jid = u.jid
                 WHERE u.avatar_url IS NOT NULL OR u.display_name IS NOT NULL
             "#
             .to_string(),
@@ -449,7 +447,7 @@ async fn load_users(db_actor: &ActorRef<DbActor>) -> Result<Vec<BackfillRow>, Ba
 
     let mut out = Vec::with_capacity(rows.len());
     for row in rows {
-        let xmpp_localpart = match row.first() {
+        let jid = match row.first() {
             Some(crate::db::Value::Text(s)) => s.clone(),
             _ => continue,
         };
@@ -460,7 +458,7 @@ async fn load_users(db_actor: &ActorRef<DbActor>) -> Result<Vec<BackfillRow>, Ba
             })
         };
         out.push(BackfillRow {
-            xmpp_localpart,
+            jid,
             avatar_url: text_at(1),
             display_name: text_at(2),
             last_attempt_at: text_at(3),
@@ -473,7 +471,7 @@ async fn load_users(db_actor: &ActorRef<DbActor>) -> Result<Vec<BackfillRow>, Ba
 
 async fn persist_attempt(
     db_actor: &ActorRef<DbActor>,
-    xmpp_localpart: &str,
+    user_jid: &str,
     now: DateTime<Utc>,
     error_kind: Option<&str>,
 ) -> Result<(), BackfillError> {
@@ -484,10 +482,10 @@ async fn persist_attempt(
         .ask(DbExecute {
             sql: r#"
                 INSERT INTO user_avatar_fetch_state
-                  (xmpp_localpart, last_attempt_at, last_error,
+                  (user_jid, last_attempt_at, last_error,
                    last_fetch_policy_digest, updated_at)
                 VALUES (?, ?, ?, ?, ?)
-                ON CONFLICT(xmpp_localpart) DO UPDATE
+                ON CONFLICT(user_jid) DO UPDATE
                   SET last_attempt_at = excluded.last_attempt_at,
                       last_error = excluded.last_error,
                       last_fetch_policy_digest = excluded.last_fetch_policy_digest,
@@ -495,7 +493,7 @@ async fn persist_attempt(
             "#
             .to_string(),
             params: vec![
-                xmpp_localpart.into(),
+                user_jid.into(),
                 now_str.clone().into(),
                 error_value,
                 digest.into(),
@@ -521,7 +519,7 @@ mod tests {
 
     fn row_with(last_attempt: Option<&str>, last_error: Option<&str>) -> BackfillRow {
         BackfillRow {
-            xmpp_localpart: "alice".into(),
+            jid: "alice@waddle.social".into(),
             avatar_url: Some("https://example.com/a.png".into()),
             display_name: None,
             last_attempt_at: last_attempt.map(str::to_string),
@@ -799,6 +797,61 @@ mod tests {
         assert!(
             PERMANENT_KINDS.contains(&"invalid_url"),
             "synthesized 'invalid_url' kind must be in PERMANENT_KINDS"
+        );
+    }
+
+    async fn test_actor() -> ActorRef<DbActor> {
+        use kameo::actor::Spawn;
+        let db = crate::db::Database::in_memory("test-profile-backfill")
+            .await
+            .expect("create test database");
+        let db = std::sync::Arc::new(db);
+        crate::db::MigrationRunner::global()
+            .run(&db)
+            .await
+            .expect("run migrations");
+        DbActor::spawn(DbActor::new((*db).clone()))
+    }
+
+    async fn seed_user(actor: &ActorRef<DbActor>, jid: &str, tenant: &str, name: &str) {
+        actor
+            .ask(DbExecute {
+                sql: "INSERT INTO users \
+                      (jid, username, xmpp_localpart, localpart_key, display_name, tenant_id, created_at, updated_at) \
+                      VALUES (?, 'alice', 'alice', 'alice', ?, ?, 'now', 'now')"
+                    .to_string(),
+                params: vec![jid.into(), name.into(), tenant.into()],
+            })
+            .await
+            .expect("seed user");
+    }
+
+    /// The same localpart at two tenants is two accounts: the backfill reads
+    /// each under its own stored JID, and one account's throttle state does
+    /// not throttle the other.
+    #[tokio::test]
+    async fn load_users_names_each_tenants_account_by_its_own_jid() {
+        let actor = test_actor().await;
+        seed_user(&actor, "alice@waddle.social", "waddle.social", "Alice A").await;
+        seed_user(&actor, "alice@b.test", "b.test", "Alice B").await;
+
+        let mut rows = load_users(&actor).await.expect("load users");
+        rows.sort_by(|a, b| a.jid.cmp(&b.jid));
+        let jids: Vec<&str> = rows.iter().map(|row| row.jid.as_str()).collect();
+        assert_eq!(jids, ["alice@b.test", "alice@waddle.social"]);
+        assert_eq!(rows[0].display_name.as_deref(), Some("Alice B"));
+        assert_eq!(rows[1].display_name.as_deref(), Some("Alice A"));
+        assert!(rows.iter().all(|row| row.last_attempt_at.is_none()));
+
+        persist_attempt(&actor, "alice@b.test", Utc::now(), Some("invalid_url"))
+            .await
+            .expect("persist attempt");
+        let mut rows = load_users(&actor).await.expect("reload users");
+        rows.sort_by(|a, b| a.jid.cmp(&b.jid));
+        assert_eq!(rows[0].last_error.as_deref(), Some("invalid_url"));
+        assert!(
+            rows[1].last_attempt_at.is_none() && rows[1].last_error.is_none(),
+            "alice@waddle.social must not inherit alice@b.test's attempt state"
         );
     }
 }

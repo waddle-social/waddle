@@ -761,7 +761,6 @@ pub(crate) async fn create_router(deps: RouterDeps) -> Result<Router> {
             .global_actor()
             .clone();
         let backfill_state = websocket_state.clone();
-        let xmpp_domain = auth_state.xmpp_domain.clone();
         let backfill_cancel = shutdown_stop_token.clone();
         let span = tracing::info_span!("oidc_profile_backfill");
         let backfill_tracker = backfill_state.deps.protocol.profile_publish_tracker.clone();
@@ -783,7 +782,7 @@ pub(crate) async fn create_router(deps: RouterDeps) -> Result<Router> {
                 fetch_policy: FetchPolicy::default(),
             };
             let _report = async move {
-                crate::profile::run_startup_backfill(&deps, &xmpp_domain, backfill_cancel).await;
+                crate::profile::run_startup_backfill(&deps, backfill_cancel).await;
             }
             .instrument(span)
             .await;
