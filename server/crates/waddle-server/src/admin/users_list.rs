@@ -26,20 +26,20 @@
 //! ## ACL
 //!
 //! The handler refuses any caller for whom
-//! [`crate::admin::is_community_owner`] returns `false` with
+//! [`crate::admin::is_tenant_community_owner`] returns `false` with
 //! `<forbidden/>` per XEP-0086 / RFC 6120 §8.3.3.4. There is no
 //! "command session" for non-owners — the registry session is
 //! discarded by the `CommandResult::Error` arm.
 
 use std::sync::Arc;
 
-use jid::{BareJid, Jid};
+use jid::BareJid;
 use waddle_xmpp::commands::{CommandContext, CommandResult};
 use waddle_xmpp::identity::CanonicalDomain;
 use waddle_xmpp::xep::xep0004::{DataForm, Field, FieldType, FormType};
 use waddle_xmpp::XmppError;
 
-use crate::admin::is_community_owner;
+use crate::admin::is_tenant_community_owner;
 use crate::db::actor::{DbActor, DbQuery};
 use crate::db::{row_value, Value, ValueExt};
 use crate::server::AppState;
@@ -106,16 +106,20 @@ pub async fn register(registry: &waddle_xmpp::commands::CommandRegistry, app_sta
 }
 
 async fn handle(ctx: CommandContext, app_state: Arc<AppState>) -> CommandResult {
-    let caller_bare = bare_from_jid(&ctx.from);
-    if !caller_is_owner(caller_bare.as_ref(), &app_state).await {
+    let caller_bare = ctx.from.to_bare();
+    // The tenant listed is the caller's, and so is the owner role the
+    // listing requires: an owner of one tenant holds none over another.
+    let Some(scope) = app_state.tenant_scope_for_account(&caller_bare) else {
+        return CommandResult::Error(XmppError::forbidden(Some(
+            "Admin commands require a local account".to_string(),
+        )));
+    };
+    if !is_tenant_community_owner(&app_state, &scope, &caller_bare).await {
         return CommandResult::Error(XmppError::forbidden(Some(
             "Admin commands require the community owner role".to_string(),
         )));
     }
-    let Some(tenant_domain) = caller_bare
-        .as_ref()
-        .and_then(|caller| CanonicalDomain::from_domain(caller.domain()).ok())
-    else {
+    let Ok(tenant_domain) = CanonicalDomain::from_domain(caller_bare.domain()) else {
         return CommandResult::Error(XmppError::forbidden(Some(
             "Admin commands require a local account".to_string(),
         )));
@@ -130,7 +134,7 @@ async fn handle(ctx: CommandContext, app_state: Arc<AppState>) -> CommandResult 
 
     let page = match run_users_list_query(
         app_state.db_pool.global_actor(),
-        &app_state.server_owner_jids,
+        &scope.owners,
         tenant_domain.as_str(),
         &args,
     )
@@ -146,17 +150,6 @@ async fn handle(ctx: CommandContext, app_state: Arc<AppState>) -> CommandResult 
         next_cursor: page.next_cursor.clone(),
         notes: vec![],
     }
-}
-
-async fn caller_is_owner(caller: Option<&BareJid>, app_state: &AppState) -> bool {
-    let Some(jid) = caller else {
-        return false;
-    };
-    is_community_owner(app_state, jid).await
-}
-
-fn bare_from_jid(jid: &Jid) -> Option<BareJid> {
-    Some(jid.to_bare())
 }
 
 /// Parse the submitted args data form into a [`UsersListArgs`].
@@ -229,7 +222,7 @@ impl Default for UsersListArgs {
 /// JID matches an owner flip `has_owner_hat = true`. The flag is
 /// derived per-row rather than via a SQL join so the helper has a
 /// single canonical source of truth (the same set
-/// [`is_community_owner`] consults).
+/// [`is_tenant_community_owner`] consults).
 pub async fn run_users_list_query(
     db: &kameo::actor::ActorRef<DbActor>,
     owners: &[BareJid],
