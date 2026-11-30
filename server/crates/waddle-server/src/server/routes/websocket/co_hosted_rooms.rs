@@ -122,8 +122,8 @@ pub(crate) fn co_hosted_target(
     to: Option<&Jid>,
 ) -> Option<CoHostedTarget> {
     let resolver = &state.deps.app_state.tenant_resolver;
-    let room_tenant = resolver.co_hosted_tenant_for_muc(to?.domain().as_str())?;
-    let home = resolver.co_hosted_tenant_for_domain(sender.domain().as_str())?;
+    let room_tenant = resolver.tenant_for_muc_domain(to?.domain().as_str())?;
+    let home = resolver.tenant_for_account_domain(sender.domain().as_str())?;
     if home.tenant_id == room_tenant.tenant_id {
         return None;
     }
@@ -143,7 +143,7 @@ pub(crate) fn co_hosted_target(
 pub(crate) fn federates(state: &WebSocketState, domain: &str) -> bool {
     let resolver = &state.deps.app_state.tenant_resolver;
     resolver
-        .co_hosted_tenant_for_domain(domain)
+        .tenant_for_account_domain(domain)
         .is_some_and(|tenant| !resolver.co_hosted_peers(&tenant.tenant_id).is_empty())
 }
 

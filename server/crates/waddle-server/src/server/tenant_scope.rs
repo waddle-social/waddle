@@ -14,8 +14,8 @@
 //!   domain or service domain (`muc.`, `spaces.`, `upload.`, `community.`,
 //!   `extensions.`, `push.`) an address is at;
 //! - [`TenantHostResolver::tenant_for_account_domain`],
-//!   [`TenantHostResolver::tenant_key_for_muc_domain`] and
-//!   [`TenantHostResolver::tenant_key_for_spaces_service`] — the same for one
+//!   [`TenantHostResolver::tenant_for_muc_domain`] and
+//!   [`TenantHostResolver::tenant_for_spaces_service`] — the same for one
 //!   kind of domain;
 //! - [`AppState::tenant_scope_for_account`], [`AppState::tenant_key_for_room`]
 //!   and [`AppState::tenant_key_for_spaces_service`] — the same through the
@@ -28,8 +28,8 @@
 //! [`TenantHostResolver::tenant_key`]: crate::server::tenant_routing::TenantHostResolver::tenant_key
 //! [`TenantHostResolver::tenant_for_jid`]: crate::server::tenant_routing::TenantHostResolver::tenant_for_jid
 //! [`TenantHostResolver::tenant_for_account_domain`]: crate::server::tenant_routing::TenantHostResolver::tenant_for_account_domain
-//! [`TenantHostResolver::tenant_key_for_muc_domain`]: crate::server::tenant_routing::TenantHostResolver::tenant_key_for_muc_domain
-//! [`TenantHostResolver::tenant_key_for_spaces_service`]: crate::server::tenant_routing::TenantHostResolver::tenant_key_for_spaces_service
+//! [`TenantHostResolver::tenant_for_muc_domain`]: crate::server::tenant_routing::TenantHostResolver::tenant_for_muc_domain
+//! [`TenantHostResolver::tenant_for_spaces_service`]: crate::server::tenant_routing::TenantHostResolver::tenant_for_spaces_service
 
 use std::sync::Arc;
 
@@ -219,7 +219,8 @@ impl AppState {
     /// runs its MUC service.
     pub(crate) fn tenant_key_for_room(&self, room: &BareJid) -> Option<TenantKey> {
         self.tenant_resolver
-            .tenant_key_for_muc_domain(room.domain().as_str())
+            .tenant_for_muc_domain(room.domain().as_str())
+            .map(|tenant| self.tenant_resolver.tenant_key(&tenant))
     }
 
     /// The declared room `room` is, when it is a room at an active tenant's
@@ -250,6 +251,7 @@ impl AppState {
     /// active tenant runs it.
     pub(crate) fn tenant_key_for_spaces_service(&self, spaces_jid: &BareJid) -> Option<TenantKey> {
         self.tenant_resolver
-            .tenant_key_for_spaces_service(spaces_jid)
+            .tenant_for_spaces_service(spaces_jid)
+            .map(|tenant| self.tenant_resolver.tenant_key(&tenant))
     }
 }

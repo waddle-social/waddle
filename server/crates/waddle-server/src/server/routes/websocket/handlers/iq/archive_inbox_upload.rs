@@ -466,7 +466,9 @@ pub(super) async fn handle_archive_inbox_upload_iq(
                 .deps
                 .app_state
                 .tenant_resolver
-                .base_url_for_domain(domain)
+                .tenant_for_account_domain(domain)
+                .filter(|tenant| tenant.xmpp_domain.as_str() == domain)
+                .map(|tenant| tenant.base_url_str())
             else {
                 return vec![build_iq_error_xml_typed(
                     id,

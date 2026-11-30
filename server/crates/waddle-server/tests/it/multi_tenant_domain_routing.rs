@@ -333,13 +333,15 @@ async fn strict_host_routing_splits_operational_and_tenant_routes_and_derives_pe
     ));
     assert_eq!(
         resolver
-            .base_url_for_domain("example.waddle.social")
+            .tenant_for_account_domain("example.waddle.social")
+            .map(|tenant| tenant.base_url_str())
             .as_deref(),
         Some("https://example.waddle.social")
     );
     assert_eq!(
         resolver
-            .base_url_for_domain("waddle.rawkode.chat")
+            .tenant_for_account_domain("waddle.rawkode.chat")
+            .map(|tenant| tenant.base_url_str())
             .as_deref(),
         Some("https://waddle.rawkode.chat")
     );

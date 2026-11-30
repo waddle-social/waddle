@@ -21,7 +21,7 @@ use waddle_xmpp::identity::CanonicalBareJid;
 use crate::config::{AuthzBackendKind, OpenFgaConsistencySetting, ServerConfig};
 use crate::db::actor::DbActor;
 use crate::db::Database;
-use crate::server::tenant_routing::TenantHostResolver;
+use crate::server::tenant_routing::{ResolvedTenant, TenantHostResolver};
 
 use super::host_grant::{
     EnrolledObject, EnrolledScopes, Enrollment, HostGrantStore, IssuancePolicy, ListedWitness,
@@ -416,19 +416,29 @@ impl TenantPermissionBackendAdapter {
         if let Some(resolver) = self.tenant_resolver.get() {
             if resolver.is_multi_tenant() {
                 if let Some(subj) = subject.filter(|s| s.subject_type == SubjectType::User) {
-                    if let Some(tid) = resolver.infer_tenant_id_from_jid(&subj.id) {
-                        return tid;
+                    if let Some(tenant) = tenant_of_principal(resolver, &subj.id) {
+                        return tenant.tenant_id;
                     }
                 }
                 if let Some(obj) = object {
-                    if let Some(tid) = resolver.infer_tenant_id_from_jid(&obj.id) {
-                        return tid;
+                    if let Some(tenant) = tenant_of_principal(resolver, &obj.id) {
+                        return tenant.tenant_id;
                     }
                 }
             }
         }
         self.tenant_id.clone()
     }
+}
+
+/// The active tenant the principal or object id `raw` is at: an account,
+/// room or service address, or a bare domain. `None` when `raw` is not an
+/// address, or no active tenant serves its domain, so the caller keeps
+/// the tenant it already has. Call it on a multi-tenant resolver only: a
+/// single-tenant resolver serves every address as the default tenant's.
+fn tenant_of_principal(resolver: &TenantHostResolver, raw: &str) -> Option<ResolvedTenant> {
+    let jid = raw.trim().parse::<jid::BareJid>().ok()?;
+    resolver.tenant_for_jid(&jid)
 }
 
 fn to_authz_object_type(object_type: ObjectType) -> AuthzObjectType {
@@ -1202,10 +1212,14 @@ impl PermissionActor {
         }
         let admitted = subject.id.parse::<jid::BareJid>().is_ok_and(|account| {
             policy.admits_privileged_subject(&account)
-                || self
-                    .tenant_resolver
-                    .as_ref()
-                    .is_some_and(|r| r.contains_tenant_domain(account.domain().as_str()))
+                || self.tenant_resolver.as_ref().is_some_and(|r| {
+                    // A single-tenant resolver serves every domain as the
+                    // default tenant's; only a multi-tenant deployment
+                    // names the domains of its tenants.
+                    r.is_multi_tenant()
+                        && r.tenant_for_account_domain(account.domain().as_str())
+                            .is_some()
+                })
         });
         if admitted {
             Ok(())

@@ -119,7 +119,9 @@ fn managed_affiliation_targets_in_room_tenant(
     if waddle_xmpp::parse_managed_room_jid(room_jid).is_none() {
         return true;
     }
-    let room_tenant = resolver.tenant_key_for_muc_domain(room_jid.domain().as_str());
+    let room_tenant = resolver
+        .tenant_for_muc_domain(room_jid.domain().as_str())
+        .map(|tenant| resolver.tenant_key(&tenant));
     affiliation_updates.iter().all(|(jid, _)| {
         match resolver.tenant_for_account_domain(jid.domain().as_str()) {
             Some(tenant) => {
@@ -145,7 +147,12 @@ fn managed_room_tenant(
     resolver: &crate::server::tenant_routing::TenantHostResolver,
     room_jid: &BareJid,
 ) -> Option<waddle_broker_core::identity::TenantId> {
-    resolver.permission_tenant_for_room(room_jid)
+    if !resolver.is_multi_tenant() {
+        return None;
+    }
+    resolver
+        .tenant_for_muc_domain(room_jid.domain().as_str())
+        .map(|tenant| tenant.tenant_id)
 }
 
 /// Whether `jid` may hold an affiliation in the managed room `room_jid`:

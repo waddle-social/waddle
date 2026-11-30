@@ -46,12 +46,14 @@ impl TenantHostResolver {
         &self,
         room_jid: &BareJid,
     ) -> Result<Option<TenantId>, PermissionError> {
-        match self.permission_tenant_for_room(room_jid) {
-            Some(tenant) => Ok(Some(tenant)),
-            None if self.is_multi_tenant() => Err(PermissionError::Denied(format!(
+        if !self.is_multi_tenant() {
+            return Ok(None);
+        }
+        match self.tenant_for_muc_domain(room_jid.domain().as_str()) {
+            Some(tenant) => Ok(Some(tenant.tenant_id)),
+            None => Err(PermissionError::Denied(format!(
                 "no active tenant runs the MUC service of {room_jid}"
             ))),
-            None => Ok(None),
         }
     }
 }
@@ -82,12 +84,14 @@ impl TenantHostResolver {
         &self,
         spaces_jid: &BareJid,
     ) -> Result<Option<TenantId>, PermissionError> {
-        match self.tenant_key_for_spaces_service(spaces_jid) {
-            Some(tenant) if self.is_multi_tenant() => Ok(Some(tenant.tenant_id().clone())),
-            _ if self.is_multi_tenant() => Err(PermissionError::Denied(format!(
+        if !self.is_multi_tenant() {
+            return Ok(None);
+        }
+        match self.tenant_for_spaces_service(spaces_jid) {
+            Some(tenant) => Ok(Some(tenant.tenant_id)),
+            None => Err(PermissionError::Denied(format!(
                 "no active tenant runs the Spaces service {spaces_jid}"
             ))),
-            _ => Ok(None),
         }
     }
 }

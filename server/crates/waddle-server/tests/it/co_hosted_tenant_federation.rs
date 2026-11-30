@@ -928,23 +928,28 @@ fn federation_needs_both_tenants_and_canonical_distinct_peers() {
     assert_eq!(peers, vec!["rawkode.chat".to_owned()]);
     assert_eq!(
         resolver
-            .co_hosted_tenant_for_muc("muc.rawkode.chat")
+            .tenant_for_muc_domain("muc.rawkode.chat")
             .map(|tenant| tenant.tenant_id.as_str().to_owned()),
         Some("rawkode.chat".to_owned())
     );
     // Each lookup answers from its own domain kind: another tenant's
     // account domain is no MUC service, a MUC service is no account domain,
     // and a domain no active tenant runs names nobody.
-    assert!(resolver.co_hosted_tenant_for_muc("rawkode.chat").is_none());
+    assert!(resolver.tenant_for_muc_domain("rawkode.chat").is_none());
+    let active: Vec<String> = resolver
+        .active_tenants()
+        .iter()
+        .map(|tenant| tenant.tenant_id.as_str().to_owned())
+        .collect();
+    assert!(active.contains(&"rawkode.chat".to_owned()));
+    assert!(active.contains(&"example.com".to_owned()));
     assert!(resolver
-        .co_hosted_tenant_for_domain("muc.rawkode.chat")
+        .tenant_for_account_domain("muc.rawkode.chat")
         .is_none());
-    assert!(resolver
-        .co_hosted_tenant_for_domain("nobody.test")
-        .is_none());
+    assert!(resolver.tenant_for_account_domain("nobody.test").is_none());
     assert_eq!(
         resolver
-            .co_hosted_tenant_for_domain("rawkode.chat")
+            .tenant_for_account_domain("rawkode.chat")
             .map(|tenant| tenant.tenant_id.as_str().to_owned()),
         Some("rawkode.chat".to_owned())
     );
@@ -960,5 +965,6 @@ fn federation_needs_both_tenants_and_canonical_distinct_peers() {
     }
     // A single-tenant server federates with nobody.
     let single = TenantHostResolver::single_tenant(fallback);
-    assert!(single.co_hosted_tenant_for_domain("example.com").is_none());
+    assert!(single.co_hosted_peers(&id("example.com")).is_empty());
+    assert!(!single.co_hosted_federation(&id("example.com"), &id("rawkode.chat")));
 }
