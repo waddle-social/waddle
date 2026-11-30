@@ -448,7 +448,7 @@ async fn replacement_serializes_with_rollback_across_postgres_actors() {
     let object = Object::new(ObjectType::Channel, schema.clone());
     let subject = Subject::user("alice@example.com");
     let scope_key = format!(
-        "permission_tuples|channel|{}|user|alice@example.com",
+        "permission_tuples|localhost|channel|{}|user|alice@example.com",
         object.id
     );
     let mut blocker = db.begin().await.expect("lock transaction");

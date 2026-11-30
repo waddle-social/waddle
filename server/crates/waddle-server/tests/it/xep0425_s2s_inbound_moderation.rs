@@ -87,7 +87,10 @@ async fn a_moderator_of_a_trusted_home_retracts_another_occupants_message() {
         .append(
             Element::builder("item", NS_MUC_ADMIN)
                 .attr(minidom::rxml::xml_ncname!("role").to_owned(), "moderator")
-                .attr(minidom::rxml::xml_ncname!("nick").to_owned(), "bob")
+                .attr(
+                    minidom::rxml::xml_ncname!("nick").to_owned(),
+                    "bob@home-b.test",
+                )
                 .build(),
         )
         .build();

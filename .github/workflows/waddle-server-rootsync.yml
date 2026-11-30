@@ -12,8 +12,6 @@ on:
     - .github/workflows/**
     - .github/workflows/hestia-cache-gc.yml
     - .github/workflows/hestia-cache-gc.yml/**
-    - .github/workflows/waddle-ci-cache-benchmark.yml
-    - .github/workflows/waddle-ci-cache-benchmark.yml/**
     - .github/workflows/waddle-ci-runner-benchmark.yml
     - .github/workflows/waddle-ci-runner-benchmark.yml/**
     - .github/workflows/waddle-integration.yml
@@ -53,7 +51,6 @@ on:
     - apps/linux/Cargo.toml
     - apps/linux/Cargo.toml/**
     - ci/*.cue
-    - ci/cache-benchmark/**
     - ci/contributors/**
     - ci/contributors/*.cue
     - ci/contributors/cache.cue
@@ -73,22 +70,16 @@ on:
     - env.cue/**
     - infrastructure/waddle.cloud/rules/mimir/**
     - scripts/**
-    - scripts/ci-cache-benchmark.py
-    - scripts/ci-cache-benchmark.py/**
     - scripts/integration-ci-project.py
     - scripts/integration-ci-project.py/**
     - scripts/integration-ci.test.ts
     - scripts/integration-ci.test.ts/**
     - scripts/integration-ci.ts
     - scripts/integration-ci.ts/**
-    - scripts/sync-cache-benchmark.sh
-    - scripts/sync-cache-benchmark.sh/**
     - scripts/sync-runner-benchmark.sh
     - scripts/sync-runner-benchmark.sh/**
     - scripts/sync-rust-tests.sh
     - scripts/sync-rust-tests.sh/**
-    - scripts/test-ci-cache-benchmark.py
-    - scripts/test-ci-cache-benchmark.py/**
     - scripts/test_cuenv_bootstrap.py
     - scripts/test_cuenv_bootstrap.py/**
     - scripts/test_integration_ci_project.py
@@ -125,10 +116,6 @@ jobs:
       uses: DeterminateSystems/determinate-nix-action@021c8a1bd3570eb21f5c20a054812b0c4d9ca614
       with:
         extra-conf: accept-flake-config = true
-    - name: Setup FlakeHub Cache
-      uses: DeterminateSystems/flakehub-cache-action@e80fccc9c4e3a885ad51721c8b92ba3f839d2f6f
-      with:
-        use-gha-cache: disabled
     - name: Setup Hestia Nix Cache
       uses: Mic92/hestia@fb239a2f72d4b6e26eec5425f289dea23b27a527
       with:

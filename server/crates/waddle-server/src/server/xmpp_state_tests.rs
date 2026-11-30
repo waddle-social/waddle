@@ -25,6 +25,7 @@ async fn test_xmpp_state_creation() {
     let (db, actor) = create_test_db().await;
     let state = XmppAppState::new(
         "waddle.social".to_string(),
+        "https://waddle.social".to_string(),
         Arc::clone(&db),
         actor,
         PermissionActor::spawn(PermissionActor::new_for_tests(db)),
@@ -69,6 +70,7 @@ async fn test_private_xml_roundtrip_uses_actor_boundary() {
     let (db, actor) = create_test_db().await;
     let state = XmppAppState::new(
         "waddle.social".to_string(),
+        "https://waddle.social".to_string(),
         Arc::clone(&db),
         actor,
         PermissionActor::spawn(PermissionActor::new_for_tests(db)),
@@ -93,4 +95,30 @@ async fn test_private_xml_roundtrip_uses_actor_boundary() {
         stored.as_deref(),
         Some("<prefs><theme>aether</theme></prefs>")
     );
+}
+
+#[tokio::test]
+async fn urls_come_from_the_tenants_own_base_url_not_the_deployment_env() {
+    let (db, actor) = create_test_db().await;
+    let state = XmppAppState::new(
+        "b.example".to_string(),
+        "https://chat.b.example/".to_string(),
+        Arc::clone(&db),
+        actor,
+        PermissionActor::spawn(PermissionActor::new_for_tests(db)),
+        None,
+    );
+
+    assert_eq!(
+        state.oauth_discovery_url(),
+        "https://chat.b.example/.well-known/oauth-authorization-server"
+    );
+
+    let requester: jid::BareJid = "alice@b.example".parse().expect("jid");
+    let slot = state
+        .create_upload_slot(&requester, "cat.png", 10, Some("image/png"))
+        .await
+        .expect("slot");
+    assert!(slot.put_url.starts_with("https://chat.b.example/"));
+    assert!(slot.get_url.starts_with("https://chat.b.example/"));
 }

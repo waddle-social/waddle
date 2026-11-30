@@ -79,6 +79,30 @@ class AccountsGraphTest {
     }
 
     @Test
+    fun `each account searches gifs through its own tenant's proxy origin`() {
+        runBlocking {
+            graph.signIn(
+                testSessionInfo(
+                    sessionId = "sess-a",
+                    username = "ann",
+                    jid = "ann@rawkode.chat",
+                    gifProxyOrigin = "https://rawkode.chat",
+                ),
+                "https://waddle.rawkode.chat",
+            )
+        }
+        signIn("https://b.example", "bob@b.example", "sess-b")
+        val a = accountKey("https://waddle.rawkode.chat", "ann@rawkode.chat")
+        val b = accountKey("https://b.example", "bob@b.example")
+
+        assertEquals("https://rawkode.chat", graph.runtimes.value.getValue(a).gifProxyOrigin)
+        assertEquals("https://b.example", graph.runtimes.value.getValue(b).gifProxyOrigin)
+        assertSame(graph.runtimes.value.getValue(b).gifSearchGateway, graph.gifSearchGateway)
+        runBlocking { graph.selectAccount(a) }
+        assertSame(graph.runtimes.value.getValue(a).gifSearchGateway, graph.gifSearchGateway)
+    }
+
+    @Test
     fun `selecting an account switches the passthroughs without touching the other`() {
         signIn("https://a.example", "ann@a.example", "sess-a")
         signIn("https://b.example", "bob@b.example", "sess-b")

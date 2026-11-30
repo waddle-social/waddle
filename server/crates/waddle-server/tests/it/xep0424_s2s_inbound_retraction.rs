@@ -91,21 +91,24 @@ async fn an_occupant_that_takes_a_departed_occupants_nickname_retracts_none_of_i
     .expect("the message for the local occupant");
     let kept = stanza_id(&said, ROOM).expect("the room's stanza-id");
     hosted
-        .peer_sends(remote_leave(BOB, ROOM, "bob", "leave-1"))
+        .peer_sends(remote_leave(BOB, ROOM, "bob@home-b.test", "leave-1"))
         .await;
     assert!(hosted.unseated(ROOM, BOB).await);
 
-    // Another account of the same server enters under the nickname the
-    // archived message carries. The room compares a retraction's sender
-    // with the archived occupant address, which now matches.
+    // Another account of the same server asks for the nickname the
+    // archived message carries; the room seats it under its own bare JID,
+    // so its occupant address never matches the archived one.
     let mallory = "mallory@home-b.test/phone";
     hosted
         .peer_sends(remote_join(mallory, ROOM, "bob", "join-2"))
         .await;
     hosted
         .at_peer(|stanza| {
-            presence_between(stanza, BOB_OCCUPANT, mallory)
-                && statuses(stanza).contains(&"110".to_owned())
+            presence_between(
+                stanza,
+                "lounge@muc.example.com/mallory@home-b.test",
+                mallory,
+            ) && statuses(stanza).contains(&"110".to_owned())
         })
         .await
         .expect("the room's own presence for the second occupant");

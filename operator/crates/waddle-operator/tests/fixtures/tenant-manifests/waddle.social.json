@@ -26,6 +26,10 @@
       "emailClaim": "email"
     }
   ],
+  "corsOrigins": [
+    "https://waddle.chat"
+  ],
+  "gifProxyOrigin": "https://waddle.chat",
   "federation": {
     "peers": [
       "rawkode.chat"
@@ -74,7 +78,6 @@
     "zdrRequired": true
   },
   "hostnames": [
-    "waddle.social",
     "next.apps.waddle.chat"
   ]
 }

@@ -81,7 +81,10 @@ impl OrderedRelayDeliveryBridge {
         let Some(state) = services.web_socket_state.upgrade() else {
             return Unavailable;
         };
-        if hint.service.as_str() != state.deps.service_domains.spaces.as_str() {
+        if !state
+            .tenant_for_address(&hint.service)
+            .is_some_and(|tenant| hint.service.as_str() == tenant.services().spaces)
+        {
             return Unavailable;
         }
         let Ok(_permit) = self.space_publication_hint_capacity.try_acquire() else {

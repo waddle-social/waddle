@@ -123,7 +123,7 @@ Options, cheapest first:
   changes between runs, which needs checking: cargo may treat path-dependent
   outputs as stale.
 - Move the GitHub-hosted contract jobs onto the Nix dependency artifact.
-- sccache. `docs/ci-cache-benchmarks.md` lists it as untested for Waddle.
+- sccache. the removed cache benchmark listed it as untested for Waddle.
 
 Rough size: 3 to 6 minutes off each of these jobs. On Namespace that also
 returns capacity: `namespaceRustChecks` `test` alone is 7% of the pool.

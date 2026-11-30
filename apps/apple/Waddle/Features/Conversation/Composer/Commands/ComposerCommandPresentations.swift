@@ -6,6 +6,7 @@ import WaddleKit
 /// the link prompt.
 struct ComposerCommandPresentations: ViewModifier {
     @Environment(SessionCoordinator.self) private var session
+    @Environment(\.gifProxyOrigin) private var gifProxyOrigin
     @Binding var gifSearch: ComposerGifSearch?
     @Binding var showsStickers: Bool
     @Binding var linkPrompt: ComposerLinkPrompt
@@ -20,6 +21,7 @@ struct ComposerCommandPresentations: ViewModifier {
             .sheet(item: $gifSearch) { search in
                 GifPickerView(
                     initialQuery: search.query,
+                    proxyOrigin: gifProxyOrigin,
                     onPick: onPickGIF,
                     onCancel: { gifSearch = nil }
                 )

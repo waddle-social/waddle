@@ -5,8 +5,7 @@ import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
-import okhttp3.HttpUrl
-import okhttp3.HttpUrl.Companion.toHttpUrl
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import social.waddle.android.client.auth.await
@@ -14,10 +13,11 @@ import social.waddle.android.client.auth.await
 /**
  * GIF search over the web client's `/api/giphy` proxy contract
  * (`chat/src/lib/giphy-proxy.ts`). This is an out-of-band HTTP call to
- * the configured web origin — it carries no XMPP semantics and replaces no XMPP API
- * (no XMPP wire shape for GIF search exists anywhere in Waddle). A
- * deployment whose web origin does not expose the proxy degrades to
- * [GifSearchResult.NotConfigured], the web's exact missing-key state.
+ * the account's GIF proxy origin (see [gifProxyOriginOf]) — it carries
+ * no XMPP semantics and replaces no XMPP API (no XMPP wire shape for
+ * GIF search exists anywhere in Waddle). An origin that does not
+ * expose the proxy degrades to [GifSearchResult.NotConfigured], the
+ * web's exact missing-key state.
  */
 
 /** One GIF search hit (web `GiphyGif` subset). */
@@ -87,15 +87,40 @@ internal fun parseGifSearchPayload(body: String): GifSearchResult? = runCatching
     GifSearchResult.Results(gifs)
 }.getOrNull()
 
-/** Production gateway: `GET {webOrigin}/api/giphy?limit=24[&q=…]`. */
-class GiphyProxyGateway(
-    baseUrl: String,
-    private val httpClient: OkHttpClient,
-) : GifSearchGateway {
-    private val baseUrl: HttpUrl = baseUrl.trimEnd('/').toHttpUrl()
+/**
+ * The origin serving an account's GIF proxy: the session's advertised
+ * `gif_proxy_origin` when it is a valid origin (https; cleartext http
+ * only for loopback, as for server addresses), else
+ * the account's own server origin. Each tenant names its own web
+ * client, so nothing here is process-wide.
+ */
+fun gifProxyOriginOf(advertised: String?, serverOrigin: String): String {
+    val url = advertised?.trim()?.toHttpUrlOrNull() ?: return serverOrigin
+    val loopback = url.host == "localhost" || url.host == "127.0.0.1" || url.host == "::1"
+    if (!url.isHttps && !loopback) return serverOrigin
+    return url.newBuilder()
+        .username("")
+        .password("")
+        .encodedPath("/")
+        .query(null)
+        .fragment(null)
+        .build()
+        .toString()
+        .trimEnd('/')
+}
 
+/**
+ * Production gateway: `GET {origin}/api/giphy?limit=24[&q=…]`. [origin]
+ * is read on every search, so the gateway follows its account's
+ * session (see [gifProxyOriginOf]).
+ */
+class GiphyProxyGateway(
+    private val httpClient: OkHttpClient,
+    private val origin: () -> String,
+) : GifSearchGateway {
     override suspend fun search(query: String): GifSearchResult {
-        val url = this.baseUrl.newBuilder()
+        val base = origin().trimEnd('/').toHttpUrlOrNull() ?: return GifSearchResult.Unavailable
+        val url = base.newBuilder()
             .addPathSegments("api/giphy")
             .addQueryParameter("limit", GIF_SEARCH_LIMIT.toString())
             .apply { query.trim().takeIf { it.isNotEmpty() }?.let { addQueryParameter("q", it) } }

@@ -398,6 +398,7 @@ async fn sqlite_rejoin_before_the_settlement_write_keeps_its_copy() {
                 .admission_revision;
             self.room
                 .ask(waddle_xmpp::muc::room_actor::JoinWithAffiliation {
+                    joiner_domain: waddle_xmpp::muc::room_actor::JoinerDomain::Unresolved,
                     sender_jid: self.occupant.clone(),
                     nick: "alice".to_owned(),
                     affiliation_grant: waddle_xmpp::muc::room_actor::JoinAffiliationGrant::Resolver(

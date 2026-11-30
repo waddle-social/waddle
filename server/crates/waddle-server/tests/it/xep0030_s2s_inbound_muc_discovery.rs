@@ -805,8 +805,10 @@ async fn a_client_without_spaces_finds_a_spaces_room_and_enters_it_by_its_plain_
     let rooms = listing(&hosted.answered("w2").await);
     assert_eq!(jids(&rooms), [ROOM]);
 
-    hosted.peer_sends(remote_join(BOB, ROOM, "bob", "w3")).await;
-    let occupant = [ROOM, "/bob"].concat();
+    hosted
+        .peer_sends(remote_join(BOB, ROOM, "bob@home-b.test", "w3"))
+        .await;
+    let occupant = [ROOM, "/bob@home-b.test"].concat();
     let own = hosted
         .at_peer(|stanza| {
             presence_between(stanza, &occupant, BOB) && statuses(stanza).contains(&"110".to_owned())
@@ -833,7 +835,7 @@ async fn ping_is_answered_for_the_service_and_a_room() {
 async fn a_self_ping_tells_a_remote_occupant_whether_it_is_joined() {
     let (hosted, _alice, _own) =
         room_with_remote_occupant(RouterLimits::default(), no_change).await;
-    let own = "lounge@muc.example.com/bob";
+    let own = "lounge@muc.example.com/bob@home-b.test";
     // XEP-0410 §3: joined.
     hosted.peer_sends(remote_get(BOB, own, "s1", ping())).await;
     let joined = hosted.answered("s1").await;
@@ -854,7 +856,7 @@ async fn a_self_ping_tells_a_remote_occupant_whether_it_is_joined() {
     );
     // XEP-0410 §3: not joined, once the occupant left.
     hosted
-        .peer_sends(remote_leave(BOB, ROOM, "bob", "leave-1"))
+        .peer_sends(remote_leave(BOB, ROOM, "bob@home-b.test", "leave-1"))
         .await;
     assert!(hosted.unseated(ROOM, BOB).await);
     hosted.peer_sends(remote_get(BOB, own, "s3", ping())).await;
@@ -867,7 +869,7 @@ async fn a_self_ping_tells_a_remote_occupant_whether_it_is_joined() {
 async fn a_self_ping_the_room_cannot_decide_is_answered_as_undecided() {
     let (hosted, _alice, _own) =
         room_with_remote_occupant(RouterLimits::default(), no_change).await;
-    let own = "lounge@muc.example.com/bob";
+    let own = "lounge@muc.example.com/bob@home-b.test";
     // The room registry stops: whether the room seats the occupant cannot
     // be told on this replica.
     let registry = hosted.state.deps.protocol.room_registry.clone();

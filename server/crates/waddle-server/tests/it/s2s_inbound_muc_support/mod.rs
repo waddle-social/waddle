@@ -53,8 +53,9 @@ pub const ROOM: &str = "lounge@muc.example.com";
 /// The remote occupant of these suites.
 pub const BOB: &str = "bob@home-b.test/phone";
 
-/// Its occupant JID in [`ROOM`] under the nickname the suites give it.
-pub const BOB_OCCUPANT: &str = "lounge@muc.example.com/bob";
+/// Its occupant JID in [`ROOM`]: an account of another domain is seated
+/// under its bare JID.
+pub const BOB_OCCUPANT: &str = "lounge@muc.example.com/bob@home-b.test";
 
 pub const NS_MUC: &str = "http://jabber.org/protocol/muc";
 pub const NS_MUC_USER: &str = "http://jabber.org/protocol/muc#user";
@@ -884,7 +885,8 @@ pub async fn local_receives(
 }
 
 /// `alice@example.com/desk` in [`ROOM`], which she created, and
-/// `bob@home-b.test/phone` joined to it as `bob`: the deployment, alice's
+/// `bob@home-b.test/phone` joined to it asking for `bob`, seated as
+/// `bob@home-b.test` (XEP-0045 §7.2.9): the deployment, alice's
 /// client and the room's own presence for bob as `home-b.test` received it.
 pub async fn room_with_remote_occupant(
     limits: RouterLimits,
@@ -897,7 +899,8 @@ pub async fn room_with_remote_occupant(
     hosted
         .peer_sends(remote_join(BOB, ROOM, "bob", "join-1"))
         .await;
-    let occupant = [ROOM, "/bob"].concat();
+    // The room seats an account of another domain under its bare JID.
+    let occupant = [ROOM, "/bob@home-b.test"].concat();
     let own = hosted
         .at_peer(|stanza| {
             presence_between(stanza, &occupant, BOB) && statuses(stanza).contains(&"110".to_owned())

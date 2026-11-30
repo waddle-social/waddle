@@ -497,6 +497,7 @@ async fn openfga_turso_scaleway_broker_boot_and_credential_resolution_e2e() {
         fcm: None,
         trusted_web_origins: TrustedWebOrigins::try_new("http://localhost:3000", None)
             .expect("trusted origins"),
+        gif_proxy_origin: None,
         host_grant_restore_epoch: RestoreEpoch::INITIAL,
     };
     assert!(server_config.spicedb.is_none());
@@ -632,7 +633,8 @@ async fn openfga_turso_scaleway_broker_boot_and_credential_resolution_e2e() {
         Some(Arc::clone(&broker_perm_backend)),
     )
     .await
-    .expect("bootstrap turso tenant registry");
+    .expect("bootstrap turso tenant registry")
+    .registry;
     assert!(turso_data_dir.join("waddle.social.db").exists());
     assert!(turso_data_dir.join("acme.waddle.social.db").exists());
 
@@ -914,6 +916,7 @@ async fn bootstrap_turso_tenant_registry_is_idempotent_across_restarts_and_prese
         fcm: None,
         trusted_web_origins: TrustedWebOrigins::try_new("http://localhost:3000", None)
             .expect("trusted origins"),
+        gif_proxy_origin: None,
         host_grant_restore_epoch: RestoreEpoch::INITIAL,
     };
 
@@ -945,7 +948,8 @@ async fn bootstrap_turso_tenant_registry_is_idempotent_across_restarts_and_prese
             broker_perm_backend,
         )
         .await
-        .expect("bootstrap boot #0");
+        .expect("bootstrap boot #0")
+        .registry;
         assert!(turso_data_dir.join("waddle.social.db").exists());
         assert!(turso_data_dir.join("acme.waddle.social.db").exists());
 
@@ -1016,7 +1020,8 @@ async fn bootstrap_turso_tenant_registry_is_idempotent_across_restarts_and_prese
             broker_perm_backend,
         )
         .await
-        .expect("bootstrap boot #1 must succeed when tenant DBs already exist");
+        .expect("bootstrap boot #1 must succeed when tenant DBs already exist")
+        .registry;
 
         let guard = registry
             .acquire_tenant(&scope)

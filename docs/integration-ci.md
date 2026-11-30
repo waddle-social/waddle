@@ -2,8 +2,7 @@
 
 `waddle-integration` runs on every merge-group `checks_requested` event and
 explicit workflow dispatch. Ordinary PR updates run one unfiltered `PR smoke` job on GitHub-hosted Ubuntu. It checks the candidate diff, parses changed sources and runs dependency-free contracts for the affected projects. The same check runs on the combined merge-group revision.
-The queue adds affected server builds, XMPP compliance, Android Gradle tasks, web client builds, and Linux and operator Rust checks. Affected main pushes run the Apple Swift, XCFramework and simulator tests. The server publication workflow runs the default-feature Rust suite. The queue also runs it when the change includes inputs outside the publisher, including native Cargo fixtures. The PostgreSQL all-features shards
-remain a main publish gate. **Its same-repository `integration`
+The queue adds affected server builds, XMPP compliance, Android Gradle tasks, web client builds, and Linux and operator Rust checks. Affected main pushes run the Apple Swift, XCFramework and simulator tests. The server publication workflow runs the default-feature Turso/SQLite suite. The queue also runs it when the change includes inputs outside the publisher, including native Cargo fixtures. PostgreSQL qualification runs on `waddle-server-v*` releases or by manual dispatch. **The same-repository `integration`
 aggregate is candidate-controlled and is not eligible as the required trusted
 gate.** A candidate can edit the workflow, generator, adapter, tests or task
 definitions and manufacture success. Action SHA pins, read-only permissions,
@@ -22,8 +21,7 @@ removed the separate human-review prerequisite. The [repository queue policy](..
 The planner derives queue paths from transitive CUE task inputs in `ci/rust-tests/queue-paths.cue` and the main workflow path filters listed in `scripts/integration-ci.ts`. The dispatch-only project workflows provide reusable verification jobs. Chat and operator each share one runner setup for their affected checks. The PR smoke job checks native telemetry changes and the macOS lane repeats that contract on main. The planner copies only verification jobs from the listed sources. It
 preserves commands, runner sizes,
 dependencies, and internal failure checks. Generated verification jobs are capped
-at `contents: read` (or no permissions for a pure result check). They omit
-FlakeHub cache setup, which requires cloud OIDC, retain Hestia, remove explicit
+at `contents: read` (or no permissions for a pure result check). They retain Hestia, remove explicit
 run-step GitHub tokens, and disable persisted checkout credentials. Original
 workflow permissions are retained; the CLI/checkout emission changes are disclosed below. It namespaces job and
 artifact names, explicitly checks out `github.sha`, and selects lanes from their
@@ -145,7 +143,7 @@ cuenv adapter and bootstrap contracts. Server `checkCiDrift` runs as part of
 the deeper project verification. With the repository queue policy applied, the
 queue waits for `PR smoke`. The combined candidate's integration results
 report separately. Several expensive jobs can overlap after their smoke checks
-finish. Integration runners omit the FlakeHub OIDC cache setup, which can
+finish. Integration runners have no cross-ref Nix store cache beyond Hestia, which can
 increase compile and download time. The original cuenv reporter only uses
 check/PR write permissions for optional notifications; notification failures are
 warnings in `crates/ci/src/executor/reporting.rs` of cuenv (CLI 0.81.1). Generated

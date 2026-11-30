@@ -135,7 +135,7 @@ def workflow_paths(path):
 REPLACED_GLOBS = [
     ("server/env.cue", lambda p: cue_task_inputs(p, "checkCiDrift"), "",
      [".github/workflows/waddle-server-*.yml", "ci/contributors/*.cue",
-      "scripts/integration-ci*", "scripts/*cache-benchmark*"]),
+      "scripts/integration-ci*"]),
     # Read relative to the server project: server/**/env.cue.
     ("server/env.cue", lambda p: cue_task_inputs(p, "checkCiDrift"), "server/",
      ["**/env.cue"]),

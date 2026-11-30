@@ -56,6 +56,49 @@ pub struct JoinWithAffiliation {
     pub local_domain: String,
     pub admission_revision: u64,
     pub session: OccupancySessionGeneration,
+    /// Whether the joiner is an account of the tenant whose MUC service
+    /// hosts the room, which decides the nick it is seated under (see
+    /// [`join_nick`]).
+    pub joiner_domain: JoinerDomain,
+}
+
+/// Where a joiner's account lives relative to the room: the caller resolves
+/// the tenant running the room's MUC service and compares its account
+/// domain (`waddle.social` for `muc.waddle.social`) with the joiner's.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum JoinerDomain {
+    /// An account of the room's own tenant.
+    RoomTenant,
+    /// An account of any other domain: a co-hosted tenant's or one on a
+    /// remote server.
+    Other,
+    /// Not resolved by an internal caller; held to the requested nick as
+    /// before, with no reserved nicks.
+    Unresolved,
+}
+
+/// The nick a join requesting `requested` is seated under.
+///
+/// An account of the room's own tenant keeps the nick it asks for, which
+/// another account holding it refuses with `<conflict/>`. Every other
+/// account — a co-hosted tenant's or one on a remote server — is seated
+/// under its bare JID whatever it asks for (XEP-0045 §7.2.9: the room
+/// assigns the nick and says so with status 210), so accounts of
+/// different domains never contend for a nick. A nick with `@` is
+/// reserved for those: the room's own accounts asking for one are refused
+/// with `<not-acceptable/>`.
+pub(in crate::muc::room_actor) fn join_nick(
+    requested: String,
+    joiner: &BareJid,
+    joiner_domain: JoinerDomain,
+) -> Result<String, RoomActorError> {
+    match joiner_domain {
+        JoinerDomain::Other => Ok(joiner.to_string()),
+        JoinerDomain::RoomTenant if requested.contains('@') => {
+            Err(RoomActorError::NickReserved(requested))
+        }
+        JoinerDomain::RoomTenant | JoinerDomain::Unresolved => Ok(requested),
+    }
 }
 
 /// Whether the decision a caller made before it sent a message still holds.
@@ -241,6 +284,8 @@ impl RoomActor {
                 };
                 return Err(RoomActorError::JoinForbidden { reason });
             }
+            let mut msg = msg;
+            msg.nick = join_nick(msg.nick, &joining_bare_jid, msg.joiner_domain)?;
             // #1107: the same FULL JID must never hold two occupancies.
             // Sibling sessions of the same BARE jid legitimately share one
             // nick (multi-session join below), but this exact session
@@ -417,6 +462,7 @@ impl RoomActor {
                     is_same_bare_multi_session_join,
                     is_existing_session_rejoin,
                     subject_state: actor.room.subject.clone(),
+                    nick: msg.nick,
                 }
             })
             .map_err(Self::map_projection_refusal)

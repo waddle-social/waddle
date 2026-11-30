@@ -44,7 +44,7 @@ type UseDmMamPagingDeps = {
   appendQueuedMessages: (timeline: TimelineMessage[], peerJid: string) => TimelineMessage[];
   scrollToPinnedEdgeAndPin: () => Promise<boolean>;
   isFeedVisible: (m: TimelineMessage) => boolean;
-  persistLastSeen: (peerJid: string, messageId: string, capturedConversationId?: string) => void;
+  persistLastSeen: (peerJid: string, messageId: string, capturedConversationId?: string, capturedAccountKey?: string) => void;
   dmLoadErrorMessage: (peerJid: string, opts?: { queuedOnly?: boolean }) => string;
   conversationScope?: (peerJid: string) => DmConversationScope;
 };
@@ -148,6 +148,8 @@ export function useDmMamPaging(deps: UseDmMamPagingDeps) {
     // A disconnect/client replacement while awaiting the page must not
     // reclassify a full occupant JID as an ordinary bare-resource DM.
     const dmScope = scopeForPeer(peerJid);
+    // Read before any await: a client that clears mid-load keeps its identity.
+    const accountKey = xmppClient.value?.accountKey ?? "";
     const conversationId = conversationIdForPeer(peerJid, dmScope);
     const requestId = ++messageRequestId;
     initialLatestPagePinned = false;
@@ -197,7 +199,7 @@ export function useDmMamPaging(deps: UseDmMamPagingDeps) {
       if (requestId === messageRequestId) isLoadingMessages.value = false;
 
       const feedTimeline = timelineWithQueue.filter(isFeedVisible);
-      const mdsKey = mdsChatKey(conversationId);
+      const mdsKey = mdsChatKey(accountKey, conversationId);
       const displayed = latestDisplayedStateOnTimeline(
         feedTimeline,
         getMdsDisplayedCandidates(mdsKey),
@@ -222,7 +224,7 @@ export function useDmMamPaging(deps: UseDmMamPagingDeps) {
       if (!pinned) return "loaded";
       initialLatestPagePinned = true;
       const newest = [...timelineWithQueue].reverse().find(isFeedVisible);
-      if (newest) persistLastSeen(peerJid, newest.id, conversationId);
+      if (newest) persistLastSeen(peerJid, newest.id, conversationId, accountKey);
       return "loaded";
     } catch {
       if (requestId !== messageRequestId) return "aborted";

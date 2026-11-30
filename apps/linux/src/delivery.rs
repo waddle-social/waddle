@@ -467,21 +467,6 @@ pub fn state_dir() -> Option<PathBuf> {
     Some(base.join("waddle"))
 }
 
-/// The queue file of the account `jid` (a file name safe for any JID).
-pub fn outbox_path(dir: &Path, jid: &str) -> PathBuf {
-    let name: String = jid
-        .chars()
-        .map(|c| {
-            if c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '@') {
-                c
-            } else {
-                '_'
-            }
-        })
-        .collect();
-    dir.join(format!("outbox-{name}.json"))
-}
-
 /// What an own message shows.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Shown {
@@ -584,6 +569,41 @@ mod tests {
         ));
         fs::create_dir_all(&dir).unwrap();
         dir.join("outbox.json")
+    }
+
+    #[test]
+    fn identical_room_and_message_ids_on_two_accounts_keep_separate_queues() {
+        use crate::account_files::Paths;
+        use crate::accounts::AccountKey;
+
+        let dir = scratch("accounts");
+        let root = dir.parent().unwrap().to_path_buf();
+        let paths = Paths::new(root.join("config"), Some(root.join("state")));
+        // The same JID on two servers, writing to the same room with the
+        // same origin id.
+        let one = AccountKey::derive("https://one.example", "alice@shared.example");
+        let two = AccountKey::derive("https://two.example", "alice@shared.example");
+        let file_one = paths.outbox(&one).unwrap();
+        let file_two = paths.outbox(&two).unwrap();
+        assert_ne!(file_one, file_two);
+
+        let mut queue_one = Outbox::load(file_one.clone());
+        let mut queue_two = Outbox::load(file_two.clone());
+        queue_one.enqueue(pending("same-origin-id", 1));
+        assert_eq!(queue_two.entries().len(), 0);
+        queue_two.enqueue(pending("same-origin-id", 2));
+        queue_two.written("same-origin-id");
+        // The server acknowledging it on one account leaves the other's alone.
+        assert!(queue_two.acknowledged("same-origin-id"));
+        assert_eq!(queue_one.state("same-origin-id"), Some(EntryState::Queued));
+
+        // And after a restart each file holds its own.
+        let reloaded_one = Outbox::load(file_one);
+        let reloaded_two = Outbox::load(file_two);
+        assert_eq!(reloaded_one.entries().len(), 1);
+        assert_eq!(reloaded_one.get("same-origin-id").unwrap().created_ms, 1);
+        assert!(reloaded_two.entries().is_empty());
+        fs::remove_dir_all(root).ok();
     }
 
     #[test]
@@ -731,9 +751,17 @@ mod tests {
     }
 
     #[test]
-    fn the_file_name_is_safe_for_any_jid() {
-        let path = outbox_path(Path::new("/state"), "a/b c@example.com");
-        assert_eq!(path, Path::new("/state/outbox-a_b_c@example.com.json"));
+    fn the_file_name_is_safe_whatever_the_jid_and_server() {
+        use crate::account_files::Paths;
+        use crate::accounts::AccountKey;
+
+        // The name is the account key, never text the server chose.
+        let key = AccountKey::derive("https://s.example", "a/b c@example.com");
+        let paths = Paths::new(PathBuf::from("/config"), Some(PathBuf::from("/state")));
+        assert_eq!(
+            paths.outbox(&key),
+            Some(PathBuf::from(format!("/state/outbox-{key}.json")))
+        );
     }
 
     #[test]

@@ -373,6 +373,7 @@ async fn end_detached_sessions(state: &WebSocketState, account: &BareJid) -> (u6
                 // retry, and the check below leaves the request to the
                 // next poll. Then each session leaves its rooms and its
                 // presence ends.
+                let tenant = state.tenant_of(account);
                 crate::sm_promotion::promote_displaced_sessions(
                     removed.clone(),
                     crate::sm_promotion::DisplacedPromotionDeps {
@@ -381,7 +382,7 @@ async fn end_detached_sessions(state: &WebSocketState, account: &BareJid) -> (u6
                         user_registry: &state.deps.protocol.user_registry,
                         pending_storage: &state.deps.protocol.pending_delivery_storage,
                         blocking_storage: state.deps.protocol.blocking_storage.as_ref(),
-                        server_domain: state.deps.auth_state.xmpp_domain.as_str(),
+                        server_domain: tenant.domain(),
                     },
                 )
                 .await;

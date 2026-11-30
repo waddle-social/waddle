@@ -78,10 +78,15 @@ pub struct PermissionChecker {
 }
 
 impl PermissionChecker {
-    /// Create a new permission checker
-    pub fn new(actor: ActorRef<DbActor>, schema: PermissionSchema) -> Self {
+    /// Create a new permission checker over the tuples of the tenant whose
+    /// `permission_tuples.tenant_id` is `tenant_id`.
+    pub fn new(
+        actor: ActorRef<DbActor>,
+        schema: PermissionSchema,
+        tenant_id: impl Into<String>,
+    ) -> Self {
         Self {
-            tuple_store: TupleStore::new(actor),
+            tuple_store: TupleStore::new(actor, tenant_id),
             schema,
             cache: Arc::new(Mutex::new(LruCache::new(
                 std::num::NonZeroUsize::new(DEFAULT_CACHE_SIZE).unwrap(),

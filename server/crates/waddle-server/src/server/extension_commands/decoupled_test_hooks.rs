@@ -109,6 +109,7 @@ fn build_fixture_server_config() -> ServerConfig {
         apns: None,
         fcm: None,
         trusted_web_origins,
+        gif_proxy_origin: None,
         host_grant_restore_epoch: RestoreEpoch::INITIAL,
     }
 }
@@ -346,11 +347,12 @@ pub async fn build_websocket_state_for_test(
         room_listings: Default::default(),
         muji_session_rooms: Default::default(),
         co_hosted_rooms: Default::default(),
+        tenants: Default::default(),
         local_space_publications: Arc::new(tokio::sync::Semaphore::new(8)),
         deps: WebSocketDeps {
             app_state,
             auth_state,
-            service_domains,
+            default_services: service_domains,
             remote_route: Arc::new(FederationDisabled),
             protocol: ProtocolServices {
                 connection_registry: Arc::clone(&connection_registry),

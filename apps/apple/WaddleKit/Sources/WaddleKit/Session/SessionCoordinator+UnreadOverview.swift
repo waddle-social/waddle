@@ -1,5 +1,10 @@
 import Foundation
 
+private struct UnreadOverviewRefreshKey: Hashable {
+    let sections: Set<UnreadOverviewSection>
+    let isOnline: Bool
+}
+
 extension SessionCoordinator {
     /// How many sections are fetched at once.
     static var overviewConcurrency: Int { 4 }
@@ -9,36 +14,101 @@ extension SessionCoordinator {
         overviewCandidates().count
     }
 
+    /// Changes when discovery or inbox pushes change which previews can be fetched.
+    public var unreadOverviewRefreshKey: some Hashable {
+        UnreadOverviewRefreshKey(
+            sections: Set(overviewCandidates().flatMap(sections(of:))),
+            isOnline: connection == .online
+        )
+    }
+
     /// Rebuilds the Activity overview from the current unread state: every
     /// room with an unread room or thread row, newest first, with its
     /// unread messages fetched over XEP-0313 (the room archive, and the
     /// Waddle thread filter for each thread). Sections whose unread state
     /// is unchanged since the last refresh are not refetched.
     public func refreshUnreadOverview() async {
-        let refresh = unreadOverview.begin()
         let epoch = connectionEpoch
-        let candidates = overviewCandidates()
-        unreadOverview.publish(overviewGroups(candidates, failed: []), refresh: refresh)
+        guard !Task.isCancelled, !unreadOverview.isBusy(in: epoch) else { return }
+        await startOverviewRequest(.update(epoch: epoch)).value
+    }
 
-        let sections = candidates.flatMap(Self.sections(of:))
-        let missing = sections.filter { unreadOverview.cached($0) == nil }
-        guard connection == .online, !missing.isEmpty else {
-            unreadOverview.finish(refresh: refresh, keeping: Set(sections), didFail: false)
-            return
-        }
+    public func loadUnreadOverviewIfNeeded() async {
+        let reloadEpoch = unreadOverview.reloadEpoch
+        guard reloadEpoch != connectionEpoch,
+              reloadEpoch != nil || unreadOverview.needsReload
+        else { return }
+        await reloadUnreadOverview()
+    }
 
-        let results = await fetchOverviewSections(missing)
-        guard epoch == connectionEpoch, unreadOverview.isCurrent(refresh) else { return }
-        var failed = Set<UnreadOverviewSection>()
-        for section in missing {
-            guard case let .success(page)? = results[section] else {
-                failed.insert(section)
-                continue
+    /// Reloads the inbox and every visible preview, even when counts are unchanged.
+    public func reloadUnreadOverview() async {
+        guard !Task.isCancelled else { return }
+        await startOverviewRequest(.reload(epoch: connectionEpoch)).value
+    }
+
+    private func startOverviewRequest(_ request: UnreadOverviewStore.Request) -> Task<Void, Never> {
+        let refresh = unreadOverview.begin(request)
+        // The Inbox view's debounce task may be replaced while a batch is running.
+        let task = Task { await loadOverview(refresh, request: request) }
+        unreadOverview.track(task)
+        return task
+    }
+
+    private func loadOverview(_ refresh: Int, request: UnreadOverviewStore.Request) async {
+        let epoch = request.epoch
+        let ownsRequest = { !Task.isCancelled && self.connectionEpoch == epoch && self.unreadOverview.isCurrent(refresh) }
+        var shouldFollowUp = false
+        defer {
+            if unreadOverview.isCurrent(refresh) {
+                unreadOverview.end(refresh: refresh)
+                if shouldFollowUp, unreadOverview.hasVisibleInbox {
+                    _ = startOverviewRequest(.followUp(epoch: epoch))
+                }
             }
-            unreadOverview.remember(overviewMessages(in: page, for: section), for: section, refresh: refresh)
         }
-        unreadOverview.publish(overviewGroups(candidates, failed: failed), refresh: refresh)
-        unreadOverview.finish(refresh: refresh, keeping: Set(sections), didFail: failed.count == missing.count)
+        guard ownsRequest() else { return }
+        if request.isReload {
+            let beforeHydrate = overviewCandidates().flatMap(sections(of:))
+            let hydrated = connection == .online ? await hydrateInbox(while: ownsRequest) : false
+            guard ownsRequest() else { return }
+            if !hydrated {
+                let candidates = overviewCandidates()
+                unreadOverview.publish(overviewGroups(candidates), refresh: refresh)
+                unreadOverview.fail(refresh: refresh)
+                shouldFollowUp = needsOverviewFollowUp(candidates.flatMap(sections(of:)), after: beforeHydrate)
+                return
+            }
+        }
+
+        let initial = overviewCandidates().flatMap(sections(of:))
+        let missing = request.isReload ? initial : initial.filter { unreadOverview.preview(for: $0) == nil }
+        if connection == .online, !missing.isEmpty {
+            let results = await fetchOverviewSections(missing, while: { ownsRequest() && self.connection == .online })
+            guard ownsRequest() else { return }
+            for (section, result) in results {
+                if case let .success(page) = result {
+                    unreadOverview.remember(
+                        UnreadOverview.messages(from: page, for: section, account: account), for: section, refresh: refresh
+                    )
+                }
+            }
+        }
+
+        let candidates = overviewCandidates()
+        let current = candidates.flatMap(sections(of:))
+        let completed = Dictionary(uniqueKeysWithValues: initial.map { ($0.id, $0) })
+        unreadOverview.publish(overviewGroups(candidates, completed: completed), refresh: refresh)
+        unreadOverview.finish(refresh: refresh, keeping: current)
+        shouldFollowUp = needsOverviewFollowUp(current, after: initial)
+    }
+
+    private func needsOverviewFollowUp(_ current: [UnreadOverviewSection], after initial: [UnreadOverviewSection]) -> Bool {
+        let attempted = Set(initial)
+        // An unchanged failed section waits for the next explicit update or reload.
+        return connection == .online && current.contains {
+            !attempted.contains($0) && unreadOverview.preview(for: $0) == nil
+        }
     }
 
     /// Marks every room and thread in the overview read.
@@ -63,14 +133,16 @@ extension SessionCoordinator {
         )
     }
 
-    private static func sections(of candidate: UnreadOverviewCandidate) -> [UnreadOverviewSection] {
+    private func sections(of candidate: UnreadOverviewCandidate) -> [UnreadOverviewSection] {
         var sections: [UnreadOverviewSection] = []
         if candidate.unread > 0 {
             sections.append(UnreadOverviewSection(
                 room: candidate.room,
                 threadID: nil,
                 unread: candidate.unread,
-                lastStanzaID: candidate.lastStanzaID
+                lastStanzaID: candidate.lastStanzaID,
+                readRevision: unread.readRevision(for: candidate.room, threadID: nil),
+                readCursor: readCursors.cursor(.room(candidate.room))
             ))
         }
         for thread in candidate.threads {
@@ -78,72 +150,68 @@ extension SessionCoordinator {
                 room: candidate.room,
                 threadID: thread.key.threadID,
                 unread: thread.unread,
-                lastStanzaID: thread.lastStanzaID
+                lastStanzaID: thread.lastStanzaID,
+                readRevision: unread.readRevision(for: candidate.room, threadID: thread.key.threadID),
+                readCursor: nil
             ))
         }
         return sections
     }
 
-    private func overviewGroups(_ candidates: [UnreadOverviewCandidate], failed: Set<UnreadOverviewSection>) -> [UnreadOverviewGroup] {
+    private func overviewGroups(
+        _ candidates: [UnreadOverviewCandidate],
+        completed: [UnreadOverviewSection.ID: UnreadOverviewSection] = [:]
+    ) -> [UnreadOverviewGroup] {
         candidates.map { candidate in
-            let sections = Self.sections(of: candidate)
-            let feed = sections.first { $0.threadID == nil }
+            let sections = sections(of: candidate)
+            let feed = sections.first { $0.threadID == nil }.flatMap {
+                unreadOverview.preview(for: $0, completed: completed[$0.id])
+            }
             let threads = zip(candidate.threads, sections.filter { $0.threadID != nil }).map { thread, section in
-                UnreadOverviewThread(
+                let preview = unreadOverview.preview(for: section, completed: completed[section.id])
+                return UnreadOverviewThread(
                     key: thread.key,
                     title: thread.title,
-                    unread: thread.unread,
+                    unread: preview?.section.unread ?? thread.unread,
                     lastUpdated: thread.lastUpdated,
-                    messages: unreadOverview.cached(section) ?? []
+                    messages: preview?.messages ?? []
                 )
             }
             return UnreadOverviewGroup(
                 room: candidate.room,
                 title: directory.title(for: .room(candidate.room)),
-                unread: candidate.unread,
+                unread: feed?.section.unread ?? candidate.unread,
                 mentionsMe: unread.mentions.contains(.room(candidate.room)),
                 lastUpdated: candidate.lastUpdated,
-                messages: feed.flatMap { unreadOverview.cached($0) } ?? [],
-                threads: threads,
-                isIncomplete: !failed.isDisjoint(with: sections)
+                messages: feed?.messages ?? [],
+                threads: threads
             )
         }
-    }
-
-    private func overviewMessages(in page: ArchivePage, for section: UnreadOverviewSection) -> [TimelineItem] {
-        if let threadID = section.threadID {
-            return UnreadOverview.threadMessages(
-                from: page,
-                thread: ThreadKey(room: section.room, threadID: threadID),
-                unread: section.unread,
-                account: account
-            )
-        }
-        return UnreadOverview.roomMessages(
-            from: page,
-            room: section.room,
-            unread: section.unread,
-            readCursor: readCursors.cursor(.room(section.room)),
-            account: account
-        )
     }
 
     /// Fetches sections with at most `overviewConcurrency` queries in flight.
-    private func fetchOverviewSections(_ sections: [UnreadOverviewSection]) async -> [UnreadOverviewSection: Result<ArchivePage, any Error>] {
+    private func fetchOverviewSections(
+        _ sections: [UnreadOverviewSection], while ownsRequest: @escaping @MainActor @Sendable () -> Bool
+    ) async -> [UnreadOverviewSection: Result<ArchivePage, any Error>] {
         let port = self.port
-        return await withTaskGroup(of: (UnreadOverviewSection, Result<ArchivePage, any Error>).self) { group in
+        return await withTaskGroup(of: (UnreadOverviewSection, Result<ArchivePage, any Error>)?.self) { group in
             var results: [UnreadOverviewSection: Result<ArchivePage, any Error>] = [:]
             var pending = sections[...]
-            var inFlight = 0
-            while inFlight < Self.overviewConcurrency, let section = pending.popFirst() {
-                group.addTask { await (section, Self.fetch(section, from: port)) }
-                inFlight += 1
-            }
-            while let (section, result) = await group.next() {
-                results[section] = result
-                if let next = pending.popFirst() {
-                    group.addTask { await (next, Self.fetch(next, from: port)) }
+            func enqueue() {
+                guard let section = pending.popFirst() else { return }
+                group.addTask {
+                    guard await ownsRequest(), !Task.isCancelled else { return nil }
+                    return await (section, Self.fetch(section, from: port))
                 }
+            }
+            for _ in 0..<Self.overviewConcurrency where ownsRequest() { enqueue() }
+            while let answer = await group.next() {
+                guard ownsRequest(), let (section, result) = answer else {
+                    group.cancelAll()
+                    return [:]
+                }
+                results[section] = result
+                enqueue()
             }
             return results
         }

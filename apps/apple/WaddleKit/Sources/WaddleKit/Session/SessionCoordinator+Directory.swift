@@ -353,6 +353,7 @@ extension SessionCoordinator {
         // leave's echo is still in flight, so rejoin unconditionally: the
         // server handles the leave first, then this join.
         presence.markLeft(room)
+        lostRoomOccupancy(room)
         await ensureJoined(room)
         return .room(room)
     }

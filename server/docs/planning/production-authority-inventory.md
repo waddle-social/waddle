@@ -1455,8 +1455,9 @@ moved.
   account domains of the admission policy to the recipient assertion,
   which now refuses a recipient at a domain the policy does not serve and
   finds the account by the lookup keys every existence check reads
-  (`auth::directory::account_lookup_keys`: `users.localpart_key`,
-  `native_users.jid_key`), locking the row `FOR KEY SHARE` on PostgreSQL.
+  (`auth::directory::account_lookup_keys`: `users (tenant_id,
+  localpart_key)`, `native_users.jid_key`), locking the row `FOR KEY SHARE`
+  on PostgreSQL.
   The D1 check is described as made against the snapshot captured when
   the submission was built; what it decides is unchanged. The classifier
   of the planned message (`classify_remote_direct_plan`, outside the

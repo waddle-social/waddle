@@ -144,7 +144,10 @@ pub async fn device_start_handler(
     tenant: Option<Extension<ResolvedTenant>>,
     Json(request): Json<DeviceStartRequest>,
 ) -> impl IntoResponse {
-    let tenant = state.tenant_or_fallback(tenant);
+    let tenant = match state.tenant_or_fallback(tenant) {
+        Ok(tenant) => tenant,
+        Err(error) => return error.into_response(),
+    };
     if state
         .providers_for(&tenant)
         .get(&request.provider)
@@ -236,7 +239,10 @@ pub async fn device_poll_handler(
     tenant: Option<Extension<ResolvedTenant>>,
     Json(request): Json<DevicePollRequest>,
 ) -> impl IntoResponse {
-    let tenant = state.tenant_or_fallback(tenant);
+    let tenant = match state.tenant_or_fallback(tenant) {
+        Ok(tenant) => tenant,
+        Err(error) => return error.into_response(),
+    };
     let auth = match state.auth_handshake.get_device(&request.device_code).await {
         Ok(Some(v)) => v,
         Ok(None) => {
@@ -391,7 +397,10 @@ pub async fn device_verify_submit_handler(
     tenant: Option<Extension<ResolvedTenant>>,
     Form(request): Form<VerifySubmitRequest>,
 ) -> impl IntoResponse {
-    let tenant = state.tenant_or_fallback(tenant);
+    let tenant = match state.tenant_or_fallback(tenant) {
+        Ok(tenant) => tenant,
+        Err(error) => return error.into_response(),
+    };
     let normalized = request.user_code.trim().to_uppercase();
 
     let mut auth = match state

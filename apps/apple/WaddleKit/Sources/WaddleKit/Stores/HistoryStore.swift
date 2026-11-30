@@ -139,6 +139,7 @@ public final class HistoryStore {
 /// Our own read position per conversation: the id the last XEP-0333/0490
 /// dispatch named. Dedupes dispatches and anchors sibling-device cursors.
 @MainActor
+@Observable
 final class ReadCursorStore {
     private var cursors: [ConversationID: String] = [:]
 

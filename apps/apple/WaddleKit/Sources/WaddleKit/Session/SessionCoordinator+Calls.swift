@@ -29,12 +29,20 @@ extension SessionCoordinator {
     }
 
     func updateRoomCallPresence(_ presence: WirePresence) {
-        calls.handleGroupPresence(presence)
         let room = presence.from.bare
+        let wasActive = calls.groupPresence.hasCall(in: room)
+        calls.handleGroupPresence(presence)
         guard connection == .online, presence.kind == .available,
             presence.occupant != nil || directory.isRoom(room),
             presence.groupCall?.media != nil, calls.groupPresence.hasCall(in: room)
         else { return }
+        if self.presence.joinedRooms.contains(room), let occupant = presence.occupant {
+            if occupant.isSelf, occupant.realJID.map({ $0 == calls.ownJID() }) ?? true {
+                calls.groupPresence.observeLocalActivityEcho(in: room, wasActive: wasActive)
+            } else if !wasActive, !occupant.isSelf, occupant.realJID?.bare != account.jid {
+                calls.groupPresence.observeActivityStart(in: room, from: occupant.realJID?.bare)
+            }
+        }
         calls.prefetchGroupCallMixer(for: room)
     }
 
@@ -90,28 +98,49 @@ public extension SessionCoordinator {
     /// we hold in that room.
     @discardableResult
     func joinGroupCall(in room: BareJID, video: Bool) async -> Bool {
-        guard canJoinGroupCall(in: room) else { return false }
-        let nick = presence.selfNicks[room] ?? account.nick
-        return await calls.joinGroupCall(in: room, media: CallMedia(audio: true, video: video), nick: nick)
+        await startGroupCall(in: room, video: video, whileAvailable: { true })
     }
 
     /// Joins from a live call list, with the camera off as in the room banner.
     /// A stale row must not start a new call after the last participant leaves.
     @discardableResult
     func joinLiveRoomCall(in room: BareJID, waitingForOccupancy: Bool = false) async -> LiveRoomCallJoinResult {
-        guard canRequestGroupCall(in: room), calls.groupPresence.hasCall(in: room) else { return .unavailable }
+        await joinLiveRoomCall(in: room, waitingForOccupancy: waitingForOccupancy, matching: { true })
+    }
+}
+
+extension SessionCoordinator {
+    func joinLiveRoomCall(
+        in room: BareJID, waitingForOccupancy: Bool = false, matching announcement: @escaping @MainActor () -> Bool
+    ) async -> LiveRoomCallJoinResult {
         let epoch = connectionEpoch
+        let stillLive: @MainActor () -> Bool = {
+            epoch == self.connectionEpoch && !Task.isCancelled
+                && self.calls.groupPresence.hasCall(in: room) && announcement()
+        }
+        guard canRequestGroupCall(in: room), stillLive() else { return .unavailable }
         // Sidebar activation also opens the conversation. Its room entry may
         // still be in flight when a live marker arrives ahead of self-presence.
         if waitingForOccupancy, !presence.joinedRooms.contains(room) {
             guard await presence.waitForRoomJoin(room) else { return .unavailable }
         }
-        guard epoch == connectionEpoch, canJoinGroupCall(in: room), calls.groupPresence.hasCall(in: room) else {
-            return .unavailable
-        }
+        guard stillLive(), canJoinGroupCall(in: room) else { return .unavailable }
         await discoverGroupCallService(in: room)
         // Discovery can suspend while the last participant leaves the call.
-        guard epoch == connectionEpoch, !Task.isCancelled, canJoinLiveRoomCall(in: room) else { return .unavailable }
-        return await joinGroupCall(in: room, video: false) ? .joined : .failed
+        guard stillLive(), canJoinLiveRoomCall(in: room) else { return .unavailable }
+        return await startGroupCall(in: room, video: false, whileAvailable: stillLive) ? .joined : .failed
+    }
+
+    private func startGroupCall(in room: BareJID, video: Bool, whileAvailable: @escaping @MainActor () -> Bool) async -> Bool {
+        guard canJoinGroupCall(in: room) else { return false }
+        let nick = presence.selfNicks[room] ?? account.nick
+        let observation = threadHistory.roomObservation(in: room)
+        let epoch = connectionEpoch
+        return await calls.joinGroupCall(
+            in: room, media: CallMedia(audio: true, video: video), nick: nick, whileAvailable: whileAvailable
+        ) {
+            self.connection == .online && self.connectionEpoch == epoch && self.presence.joinedRooms.contains(room)
+                && self.threadHistory.roomObservation(in: room) == observation
+        }
     }
 }

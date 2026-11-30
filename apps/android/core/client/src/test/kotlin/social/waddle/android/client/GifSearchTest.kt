@@ -57,11 +57,11 @@ class GifSearchTest {
     }
 
     @Test
-    fun `search uses the configured web proxy and encodes the query without credentials`() = runTest {
+    fun `search uses the account proxy origin and encodes the query without credentials`() = runTest {
         MockWebServer().use { server ->
             server.start()
             server.enqueue(MockResponse(body = payload))
-            val gateway = GiphyProxyGateway(server.url("/").toString(), OkHttpClient())
+            val gateway = GiphyProxyGateway(OkHttpClient()) { server.url("/").toString() }
 
             val result = gateway.search("  happy penguins & snow  ") as GifSearchResult.Results
 
@@ -77,17 +77,63 @@ class GifSearchTest {
     }
 
     @Test
-    fun `a blank query requests trending from a configured proxy path`() = runTest {
+    fun `a blank query requests trending`() = runTest {
         MockWebServer().use { server ->
             server.start()
             server.enqueue(MockResponse(body = """{"data":[]}"""))
-            val gateway = GiphyProxyGateway(server.url("/chat/").toString(), OkHttpClient())
+            val gateway = GiphyProxyGateway(OkHttpClient()) { server.url("/").toString() }
 
             assertEquals(GifSearchResult.Results(emptyList()), gateway.search("   "))
 
             val request = server.takeRequest()
-            assertEquals("/chat/api/giphy", request.url.encodedPath)
+            assertEquals("/api/giphy", request.url.encodedPath)
             assertNull(request.url.queryParameter("q"))
         }
+    }
+
+    @Test
+    fun `the origin is read on every search`() = runTest {
+        MockWebServer().use { first ->
+            MockWebServer().use { second ->
+                first.start()
+                second.start()
+                first.enqueue(MockResponse(body = """{"data":[]}"""))
+                second.enqueue(MockResponse(body = """{"data":[]}"""))
+                var origin = first.url("/").toString()
+                val gateway = GiphyProxyGateway(OkHttpClient()) { origin }
+
+                gateway.search("")
+                origin = second.url("/").toString()
+                gateway.search("")
+
+                assertEquals(1, first.requestCount)
+                assertEquals(1, second.requestCount)
+            }
+        }
+    }
+
+    @Test
+    fun `the advertised proxy origin wins over the server origin`() {
+        assertEquals(
+            "https://rawkode.chat",
+            gifProxyOriginOf("https://rawkode.chat", "https://waddle.rawkode.chat"),
+        )
+        assertEquals(
+            "https://rawkode.chat",
+            gifProxyOriginOf(" https://rawkode.chat/ ", "https://waddle.rawkode.chat"),
+        )
+        assertEquals("http://localhost:5173", gifProxyOriginOf("http://localhost:5173", "http://localhost:3000"))
+    }
+
+    @Test
+    fun `an absent or invalid advertised origin falls back to the server origin`() {
+        val server = "https://waddle.rawkode.chat"
+        assertEquals(server, gifProxyOriginOf(null, server))
+        assertEquals(server, gifProxyOriginOf("", server))
+        assertEquals(server, gifProxyOriginOf("   ", server))
+        assertEquals(server, gifProxyOriginOf("rawkode.chat", server))
+        assertEquals(server, gifProxyOriginOf("http://rawkode.chat", server))
+        assertEquals(server, gifProxyOriginOf("ftp://rawkode.chat", server))
+        assertEquals(server, gifProxyOriginOf("https://", server))
     }
 }

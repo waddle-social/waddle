@@ -12,6 +12,7 @@ use gtk::glib;
 use waddle_client_session::{Delivery, LocalEcho, ReplyTo, TimelineItem};
 
 use super::WaddleWindow;
+use crate::account_files::Paths;
 use crate::delivery::{self, EntryState, Outbox, Pending, Shown};
 use crate::session::{Conversation, Draft, Kind, Session};
 
@@ -23,8 +24,11 @@ impl WaddleWindow {
         let Some(session) = imp.session.borrow().clone() else {
             return;
         };
-        let outbox = match delivery::state_dir() {
-            Some(dir) => Outbox::load(delivery::outbox_path(&dir, session.me.bare.as_str())),
+        let Some(key) = self.active_key() else {
+            return;
+        };
+        let outbox = match Paths::system().outbox(&key) {
+            Some(path) => Outbox::load(path),
             None => Outbox::in_memory(),
         };
         imp.link.outbox.replace(outbox);

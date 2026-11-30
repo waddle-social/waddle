@@ -124,11 +124,85 @@ final class NavigationModelTests: XCTestCase {
         navigation.open(lobby)
         navigation.openThread("root-1", in: lobby, usesInspector: true)
 
-        navigation.openThread("reply-1", in: lobby, usesInspector: true)
+        navigation.openThread("reply-1", in: lobby, usesInspector: true, from: "root-1")
         XCTAssertEqual(navigation.inspector, .thread(rootID: "reply-1"))
 
         navigation.openEnclosingThread("root-1", along: ["root-1", "reply-1"], in: lobby, usesInspector: true)
         XCTAssertEqual(navigation.inspector, .thread(rootID: "root-1"))
+        navigation.dismissInspectorLevel()
+        XCTAssertNil(navigation.inspector)
+    }
+
+    func testDirectThreadEntryReplacesTheInspectorHistory() {
+        let navigation = NavigationModel()
+        navigation.open(lobby)
+        navigation.openThread("root-1", in: lobby, usesInspector: true)
+        navigation.openThread("reply-1", in: lobby, usesInspector: true, from: "root-1")
+        navigation.openThread("reply-1", in: lobby, usesInspector: true)
+
+        navigation.dismissInspectorLevel()
+
+        XCTAssertNil(navigation.inspector)
+    }
+
+    func testDismissalPopsEachVisitedInspectorThread() {
+        let navigation = NavigationModel()
+        navigation.open(lobby)
+        navigation.openThread("root-1", in: lobby, usesInspector: true)
+        navigation.openThread("reply-1", in: lobby, usesInspector: true, from: "root-1")
+        navigation.openThread("reply-2", in: lobby, usesInspector: true, from: "reply-1")
+
+        navigation.dismissInspectorLevel()
+        XCTAssertEqual(navigation.inspector, .thread(rootID: "reply-1"))
+        navigation.dismissInspectorLevel()
+        XCTAssertEqual(navigation.inspector, .thread(rootID: "root-1"))
+        navigation.dismissInspectorLevel()
+        XCTAssertNil(navigation.inspector)
+    }
+
+    func testGoingUpToAnUnvisitedInspectorThreadDiscardsItsSubThreads() {
+        let navigation = NavigationModel()
+        navigation.open(lobby)
+        navigation.openThread("reply-1", in: lobby, usesInspector: true)
+        navigation.openThread("reply-2", in: lobby, usesInspector: true, from: "reply-1")
+
+        navigation.openEnclosingThread("root-1", along: ["root-1", "reply-1", "reply-2"], in: lobby, usesInspector: true)
+        XCTAssertEqual(navigation.inspector, .thread(rootID: "root-1"))
+
+        navigation.dismissInspectorLevel()
+        XCTAssertNil(navigation.inspector)
+    }
+
+    func testDismissalPopsRoomDetailsDestinationsBeforeClosingDetails() {
+        let navigation = NavigationModel()
+        navigation.open(lobby)
+
+        for destination: RoomDetailsDestination in [.members, .pinnedMessages] {
+            navigation.showDetails(of: lobby, usesInspector: true)
+            navigation.inspectorDetailsPath.append(destination)
+
+            navigation.dismissInspectorLevel()
+            XCTAssertEqual(navigation.inspector, .details)
+            XCTAssertTrue(navigation.inspectorDetailsPath.isEmpty)
+
+            navigation.dismissInspectorLevel()
+            XCTAssertNil(navigation.inspector)
+        }
+    }
+
+    func testDetailsDestinationsResetOnSelectionAndPanelChanges() {
+        let navigation = NavigationModel()
+        navigation.open(lobby)
+        navigation.showDetails(of: lobby, usesInspector: true)
+        navigation.inspectorDetailsPath.append(.members)
+
+        navigation.selection = design
+        XCTAssertEqual(navigation.inspector, .details)
+        XCTAssertTrue(navigation.inspectorDetailsPath.isEmpty)
+
+        navigation.inspectorDetailsPath.append(.pinnedMessages)
+        navigation.inspector = .pins
+        XCTAssertTrue(navigation.inspectorDetailsPath.isEmpty)
     }
 
     func testBackFromASubThreadOnThePhonePopsToItsParent() {

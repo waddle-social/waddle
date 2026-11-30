@@ -54,6 +54,8 @@ data class WaddleSessionInfo(
     val jid: String,
     @SerialName("xmpp_websocket_url") val xmppWebsocketUrl: String,
     @SerialName("link_preview_media_origin") val linkPreviewMediaOrigin: String? = null,
+    /** The tenant's web client origin serving `/api/giphy`; see `gifProxyOriginOf`. */
+    @SerialName("gif_proxy_origin") val gifProxyOrigin: String? = null,
     @SerialName("is_expired") val isExpired: Boolean,
     @SerialName("expires_at") val expiresAt: String? = null,
 )

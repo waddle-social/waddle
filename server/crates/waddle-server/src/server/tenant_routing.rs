@@ -14,8 +14,8 @@ use std::collections::{HashMap, HashSet};
 use std::net::IpAddr;
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
-use std::sync::{Arc, RwLock};
-use std::time::Duration;
+use std::sync::{Arc, Mutex, RwLock};
+use std::time::{Duration, Instant};
 
 use axum::extract::{Request, State};
 use axum::http::{header, HeaderMap, StatusCode, Uri};
@@ -29,14 +29,16 @@ use url::{Origin, Url};
 use waddle_broker_core::identity::TenantId;
 use waddle_broker_core::permission::PermissionBackend;
 use waddle_xmpp::identity::CanonicalDomain;
+use waddle_xmpp::telemetry::attributes::TenantManifestRejection;
+use waddle_xmpp::telemetry::reliability::add_tenant_manifest_rejected;
 
 use crate::auth::ProviderRegistry;
 use crate::db::tenant_registry::ServerTenantRegistry;
 use crate::server::declared_rooms::DeclaredRooms;
 use crate::server::routes::websocket::XmppServiceDomains;
 use crate::server::tenancy_bootstrap::{
-    extract_openfga_store_refs, hash_tenants_dir, load_tenant_manifests_with_digest,
-    TenantManifestSpec,
+    extract_openfga_store_refs, hash_tenants_dir, load_tenant_manifest_set, ManifestSet,
+    RejectedManifestFile, TenantManifestSpec,
 };
 use crate::server::tenant_scope::TenantKey;
 
@@ -64,6 +66,10 @@ pub struct ResolvedTenant {
     pub owners: Vec<String>,
     /// Extra browser origins trusted for this tenant (manifest `corsOrigins`).
     pub cors_origins: Vec<Origin>,
+    /// Origin of the web app whose `/api/giphy` proxy serves this tenant's
+    /// GIF search (manifest `gifProxyOrigin`, or `WADDLE_GIF_PROXY_ORIGIN`
+    /// for the default tenant). Advertised in `/api/auth/session`.
+    pub gif_proxy_origin: Option<Origin>,
 }
 
 impl ResolvedTenant {
@@ -94,7 +100,21 @@ impl ResolvedTenant {
             spaces_jid,
             owners,
             cors_origins: Vec::new(),
+            gif_proxy_origin: None,
         })
+    }
+
+    /// This tenant trusting `cors_origins` as browser origins besides its own.
+    pub fn with_cors_origins(mut self, cors_origins: Vec<Origin>) -> Self {
+        self.cors_origins = cors_origins;
+        self
+    }
+
+    /// The same tenant with its GIF search proxy set.
+    #[must_use]
+    pub fn with_gif_proxy_origin(mut self, gif_proxy_origin: Option<Origin>) -> Self {
+        self.gif_proxy_origin = gif_proxy_origin;
+        self
     }
 
     /// Derive XMPP service component domains (`muc`, `spaces`, `upload`, etc.)
@@ -160,6 +180,8 @@ pub enum TenantHostError {
     UnknownHost(String),
     #[error("tenant routing table unavailable")]
     InternalUnavailable,
+    #[error("request was not resolved to a tenant")]
+    TenantUnresolved,
 }
 
 impl TenantHostError {
@@ -168,7 +190,7 @@ impl TenantHostError {
             Self::MissingHost | Self::DuplicateHost | Self::MalformedHost => {
                 StatusCode::BAD_REQUEST
             }
-            Self::UnknownHost(_) => StatusCode::MISDIRECTED_REQUEST,
+            Self::UnknownHost(_) | Self::TenantUnresolved => StatusCode::MISDIRECTED_REQUEST,
             Self::InternalUnavailable => StatusCode::SERVICE_UNAVAILABLE,
         }
     }
@@ -180,6 +202,7 @@ impl TenantHostError {
             Self::MalformedHost => "malformed_host",
             Self::UnknownHost(_) => "unknown_host",
             Self::InternalUnavailable => "routing_unavailable",
+            Self::TenantUnresolved => "tenant_unresolved",
         }
     }
 }
@@ -212,6 +235,8 @@ pub enum TenantRoutingError {
     InvalidCorsOrigin { tenant_id: String, reason: String },
     #[error("invalid rooms for tenant '{tenant_id}': {reason}")]
     InvalidRooms { tenant_id: String, reason: String },
+    #[error("invalid gif proxy origin for tenant '{tenant_id}': {reason}")]
+    InvalidGifProxyOrigin { tenant_id: String, reason: String },
     #[error("invalid federation peer '{peer}' for tenant '{tenant_id}': {reason}")]
     InvalidFederationPeer {
         tenant_id: String,
@@ -226,6 +251,74 @@ pub enum TenantRoutingError {
         existing_tenant: TenantId,
         conflicting_tenant: TenantId,
     },
+    #[error("tenant '{tenant_id}' is declared by more than one manifest")]
+    DuplicateTenant { tenant_id: String },
+    #[error("hostname '{hostname}' of tenant '{tenant_id}' belongs to tenant '{owner}'")]
+    HostnameOfOtherTenant {
+        hostname: String,
+        tenant_id: TenantId,
+        owner: TenantId,
+    },
+}
+
+impl TenantRoutingError {
+    /// The counter reason for the manifest this error rejects.
+    pub fn rejection(&self) -> TenantManifestRejection {
+        match self {
+            Self::InvalidTenantId { .. } => TenantManifestRejection::InvalidTenantId,
+            Self::InvalidHostname { .. } => TenantManifestRejection::InvalidHostname,
+            Self::InvalidAuthProviders { .. } => TenantManifestRejection::InvalidAuthProviders,
+            Self::InvalidCorsOrigin { .. } => TenantManifestRejection::InvalidCorsOrigin,
+            Self::InvalidRooms { .. } => TenantManifestRejection::InvalidRooms,
+            Self::InvalidGifProxyOrigin { .. } => TenantManifestRejection::InvalidGifProxyOrigin,
+            Self::InvalidFederationPeer { .. } => TenantManifestRejection::InvalidFederationPeer,
+            Self::DuplicateHostname { .. } => TenantManifestRejection::DuplicateHostname,
+            Self::DuplicateTenant { .. } => TenantManifestRejection::DuplicateTenant,
+            Self::HostnameOfOtherTenant { .. } => TenantManifestRejection::HostnameOfOtherTenant,
+        }
+    }
+}
+
+/// A tenant manifest left out of a routing table: it disables only the tenant
+/// it declares.
+#[derive(Debug)]
+pub struct RejectedTenant {
+    /// The `tenantId` the manifest declares.
+    pub tenant_id: String,
+    pub error: TenantRoutingError,
+    /// The whole tenant is left out. When `false` the tenant is served, but
+    /// without the hostname the error names.
+    pub disabled: bool,
+}
+
+impl RejectedTenant {
+    /// Log and count this rejection (`xmpp.tenancy.manifest.rejected`).
+    pub fn record(&self) {
+        if self.disabled {
+            warn!(
+                tenant_id = %self.tenant_id,
+                error = %self.error,
+                "tenant manifest rejected; its tenant is disabled and every other tenant is unaffected"
+            );
+        } else {
+            warn!(
+                tenant_id = %self.tenant_id,
+                error = %self.error,
+                "tenant hostname rejected; the tenant is served without it"
+            );
+        }
+        add_tenant_manifest_rejected(self.error.rejection());
+    }
+}
+
+/// One manifest validated on its own, before it meets any other tenant.
+struct ResolvedManifest {
+    spec: TenantManifestSpec,
+    tenant_id: TenantId,
+    hosts: Vec<(String, ResolvedTenant)>,
+    auth_providers: Option<Arc<ProviderRegistry>>,
+    federation_peers: HashSet<TenantId>,
+    declared_rooms: Option<Arc<DeclaredRooms>>,
 }
 
 /// Immutable snapshot of host-to-tenant routing entries.
@@ -244,9 +337,22 @@ pub struct TenantRoutingTable {
     /// The rooms each tenant's manifest declares (`rooms`). A tenant absent
     /// here declares none and has [`DeclaredRooms::builtin`].
     declared_rooms: HashMap<TenantId, Arc<DeclaredRooms>>,
+    /// The manifests accepted into this table, by tenant.
+    specs: HashMap<TenantId, TenantManifestSpec>,
 }
 
 impl TenantRoutingTable {
+    /// The manifests accepted into this table.
+    pub fn accepted_manifests(&self) -> Vec<TenantManifestSpec> {
+        let mut specs: Vec<_> = self.specs.values().cloned().collect();
+        specs.sort_by(|a, b| a.tenant_id.cmp(&b.tenant_id));
+        specs
+    }
+
+    fn spec_of(&self, tenant_id: &TenantId) -> Option<&TenantManifestSpec> {
+        self.specs.get(tenant_id)
+    }
+
     pub fn get_by_host(&self, normalized_host: &str) -> Option<&ResolvedTenant> {
         self.by_host.get(normalized_host)
     }
@@ -278,6 +384,25 @@ impl TenantRoutingTable {
             .get(from)
             .is_some_and(|peers| peers.contains(to))
     }
+
+    /// Every active tenant of this table once, ordered by tenant id: the
+    /// default tenant as `fallback` describes it unless a manifest names its
+    /// hosts.
+    pub fn served_tenants(&self, fallback: &ResolvedTenant) -> Vec<ResolvedTenant> {
+        let mut seen = HashSet::new();
+        let mut tenants: Vec<ResolvedTenant> = self
+            .by_host
+            .values()
+            .filter(|tenant| self.tenants.contains(&tenant.tenant_id))
+            .filter(|tenant| seen.insert(tenant.tenant_id.clone()))
+            .cloned()
+            .collect();
+        if seen.insert(fallback.tenant_id.clone()) {
+            tenants.push(fallback.clone());
+        }
+        tenants.sort_by(|a, b| a.tenant_id.as_str().cmp(b.tenant_id.as_str()));
+        tenants
+    }
 }
 
 /// Thread-safe host-to-tenant resolver shared across HTTP handlers, CORS, and
@@ -291,6 +416,18 @@ pub struct TenantHostResolver {
     /// work that follows the set of tenants (seeding a tenant's topology)
     /// learns that a new table is active.
     table_generation: tokio::sync::watch::Sender<u64>,
+    /// Backoff for a reload pass that could not finish
+    /// ([`reconcile_tenants_dir_once`]).
+    reload_retry: Mutex<Option<ReloadRetry>>,
+}
+
+/// A reload pass that left a transient failure behind, and when it is tried
+/// again.
+#[derive(Debug, Clone)]
+struct ReloadRetry {
+    digest: Option<[u8; 32]>,
+    attempts: u32,
+    next_at: Instant,
 }
 
 impl TenantHostResolver {
@@ -311,9 +448,20 @@ impl TenantHostResolver {
                 auth_providers: HashMap::new(),
                 federation_peers: HashMap::new(),
                 declared_rooms: HashMap::new(),
+                specs: HashMap::new(),
             })),
             table_generation: tokio::sync::watch::Sender::new(0),
+            reload_retry: Mutex::new(None),
         }
+    }
+
+    /// A single-tenant resolver whose only tenant trusts the origins
+    /// `trusted` lists (`WADDLE_CORS_ORIGINS`) as its `corsOrigins`.
+    pub fn single_tenant_trusting(
+        fallback: ResolvedTenant,
+        trusted: &crate::auth::redirect::TrustedWebOrigins,
+    ) -> Self {
+        Self::single_tenant(fallback.with_cors_origins(trusted.extra_origins()))
     }
 
     /// Create a strict multi-tenant resolver (`WADDLE_TENANTS_DIR` configured):
@@ -331,12 +479,40 @@ impl TenantHostResolver {
                 auth_providers: HashMap::new(),
                 federation_peers: HashMap::new(),
                 declared_rooms: HashMap::new(),
+                specs: HashMap::new(),
             })),
             table_generation: tokio::sync::watch::Sender::new(0),
+            reload_retry: Mutex::new(None),
         };
         let table = resolver.build_table(manifests)?;
         resolver.replace_table(table);
         Ok(resolver)
+    }
+
+    /// Like [`Self::multi_tenant`], but a manifest that cannot be used is
+    /// left out and returned instead of failing the whole resolver: it
+    /// disables only its own tenant ([`Self::build_table_isolated`]).
+    pub fn multi_tenant_isolated(
+        fallback: ResolvedTenant,
+        manifests: &[TenantManifestSpec],
+    ) -> (Self, Vec<RejectedTenant>) {
+        let resolver = Self {
+            multi_tenant: true,
+            fallback,
+            table: RwLock::new(Arc::new(TenantRoutingTable {
+                by_host: HashMap::new(),
+                tenants: HashSet::new(),
+                auth_providers: HashMap::new(),
+                federation_peers: HashMap::new(),
+                declared_rooms: HashMap::new(),
+                specs: HashMap::new(),
+            })),
+            table_generation: tokio::sync::watch::Sender::new(0),
+            reload_retry: Mutex::new(None),
+        };
+        let (table, rejected) = resolver.build_table_isolated(manifests);
+        resolver.replace_table(table);
+        (resolver, rejected)
     }
 
     pub fn is_multi_tenant(&self) -> bool {
@@ -447,6 +623,12 @@ impl TenantHostResolver {
             .cloned()
     }
 
+    /// The active tenant running the MUC service `muc_domain`. A
+    /// single-tenant deployment serves one tenant, the default.
+    pub fn tenant_for_muc_domain(&self, muc_domain: &str) -> Option<ResolvedTenant> {
+        self.find_active_tenant(|tenant| tenant.muc_domain.as_str() == muc_domain)
+    }
+
     /// The key of `tenant`, the state it owns is kept under.
     pub(crate) fn tenant_key(&self, tenant: &ResolvedTenant) -> TenantKey {
         TenantKey::new(tenant, tenant.tenant_id == self.fallback.tenant_id)
@@ -457,6 +639,20 @@ impl TenantHostResolver {
     pub(crate) fn tenant_key_for_muc_domain(&self, muc_domain: &str) -> Option<TenantKey> {
         self.find_active_tenant(|tenant| tenant.muc_domain.as_str() == muc_domain)
             .map(|tenant| self.tenant_key(&tenant))
+    }
+
+    /// The tenant whose authorization store holds the relations of the
+    /// managed room `room_jid`'s channel. A relation about a channel names no
+    /// tenant of its own, so a multi-tenant deployment routes it to the
+    /// tenant running the room's MUC service. `None` on a single-tenant
+    /// deployment, whose one store is the default, and when no active tenant
+    /// runs the service.
+    pub(crate) fn permission_tenant_for_room(&self, room_jid: &BareJid) -> Option<TenantId> {
+        if !self.is_multi_tenant() {
+            return None;
+        }
+        self.tenant_key_for_muc_domain(room_jid.domain().as_str())
+            .map(|key| key.tenant_id().clone())
     }
 
     /// The tenant running the Spaces service `spaces_jid`, or `None` when no
@@ -562,135 +758,160 @@ impl TenantHostResolver {
         Ok(self.fallback.clone())
     }
 
-    /// Build and validate a new [`TenantRoutingTable`] from loaded manifests.
-    ///
-    /// Rejects duplicate hostname claims across distinct tenants so hot-reload
-    /// can fail safe and retain the prior routing table.
+    /// Build a new [`TenantRoutingTable`] from loaded manifests, all or
+    /// nothing: the first manifest [`Self::build_table_isolated`] would leave
+    /// out is returned as the error. For validating a set of manifests that
+    /// must all be usable; the server itself uses the isolated build.
     pub fn build_table(
         &self,
         manifests: &[TenantManifestSpec],
     ) -> Result<TenantRoutingTable, TenantRoutingError> {
+        let (table, rejected) = self.build_table_isolated(manifests);
+        match rejected.into_iter().next() {
+            Some(rejected) => Err(rejected.error),
+            None => Ok(table),
+        }
+    }
+
+    /// Build a new [`TenantRoutingTable`] from loaded manifests, validating
+    /// each manifest on its own. A manifest that is invalid, is one of
+    /// several for the same tenant, or loses a hostname is left out and
+    /// returned; it disables only the tenant it declares.
+    ///
+    /// The result depends only on the set of manifests, never on their
+    /// order or on what is serving now. A hostname claimed by one tenant
+    /// goes to it. A hostname claimed by several goes to the default
+    /// tenant when it is the default tenant's id or base-URL host, else to
+    /// the tenant whose id it is, else to none of them: every claimant
+    /// loses that hostname, and a tenant left with no hostname is left out.
+    /// A tenant declared by several manifests is left out entirely, since
+    /// no one of them can be trusted over the others.
+    pub fn build_table_isolated(
+        &self,
+        manifests: &[TenantManifestSpec],
+    ) -> (TenantRoutingTable, Vec<RejectedTenant>) {
+        let mut rejected: Vec<RejectedTenant> = Vec::new();
+        let mut resolved: Vec<ResolvedManifest> = Vec::new();
+        for spec in manifests {
+            match self.resolve_manifest(spec) {
+                Ok(manifest) => resolved.push(manifest),
+                Err(error) => rejected.push(RejectedTenant {
+                    tenant_id: spec.tenant_id.clone(),
+                    error,
+                    disabled: true,
+                }),
+            }
+        }
+
+        let mut per_tenant: HashMap<&TenantId, usize> = HashMap::new();
+        for manifest in &resolved {
+            *per_tenant.entry(&manifest.tenant_id).or_default() += 1;
+        }
+        let duplicated: HashSet<TenantId> = per_tenant
+            .into_iter()
+            .filter(|(_, count)| *count > 1)
+            .map(|(tenant_id, _)| tenant_id.clone())
+            .collect();
+        let tenant_ids: HashSet<TenantId> = resolved
+            .iter()
+            .map(|manifest| manifest.tenant_id.clone())
+            .collect();
+
+        let mut claims: HashMap<String, Vec<TenantId>> = HashMap::new();
+        for manifest in resolved
+            .iter()
+            .filter(|manifest| !duplicated.contains(&manifest.tenant_id))
+        {
+            for (host, _) in &manifest.hosts {
+                claims
+                    .entry(host.clone())
+                    .or_default()
+                    .push(manifest.tenant_id.clone());
+            }
+        }
+        let owner_of = |host: &str, claimants: &[TenantId]| -> Option<TenantId> {
+            if host == self.fallback.canonical_host
+                || host == self.fallback.tenant_id.as_str()
+                || host == self.fallback.xmpp_domain.as_str()
+            {
+                return Some(self.fallback.tenant_id.clone());
+            }
+            if let Some(owner) = tenant_ids.iter().find(|id| id.as_str() == host) {
+                return Some(owner.clone());
+            }
+            match claimants {
+                [only] => Some(only.clone()),
+                _ => None,
+            }
+        };
+
         let mut by_host: HashMap<String, ResolvedTenant> = HashMap::new();
         let mut tenants: HashSet<TenantId> = HashSet::new();
         let mut auth_providers: HashMap<TenantId, Arc<ProviderRegistry>> = HashMap::new();
         let mut federation_peers: HashMap<TenantId, HashSet<TenantId>> = HashMap::new();
         let mut declared_rooms: HashMap<TenantId, Arc<DeclaredRooms>> = HashMap::new();
+        let mut specs: HashMap<TenantId, TenantManifestSpec> = HashMap::new();
 
-        for spec in manifests {
-            let tenant_id = TenantId::parse(&spec.tenant_id).map_err(|err| {
-                TenantRoutingError::InvalidTenantId {
-                    tenant_id: spec.tenant_id.clone(),
-                    reason: err.to_string(),
-                }
-            })?;
-            let xmpp_domain = DomainPart::from_str(tenant_id.as_str()).map_err(|err| {
-                TenantRoutingError::InvalidTenantId {
-                    tenant_id: spec.tenant_id.clone(),
-                    reason: err.to_string(),
-                }
-            })?;
-            let (muc_domain, spaces_jid) =
-                if tenant_id == self.fallback.tenant_id {
-                    (
-                        self.fallback.muc_domain.clone(),
-                        self.fallback.spaces_jid.clone(),
-                    )
-                } else {
-                    let muc = DomainPart::from_str(&format!("muc.{}", tenant_id.as_str()))
-                        .map_err(|err| TenantRoutingError::InvalidTenantId {
-                            tenant_id: spec.tenant_id.clone(),
-                            reason: format!("invalid derived muc domain: {err}"),
-                        })?;
-                    let spaces = BareJid::from_str(&format!("spaces.{}", tenant_id.as_str()))
-                        .map_err(|err| TenantRoutingError::InvalidTenantId {
-                            tenant_id: spec.tenant_id.clone(),
-                            reason: format!("invalid derived spaces JID: {err}"),
-                        })?;
-                    (muc, spaces)
-                };
-
-            let raw_hosts: Vec<&str> = if spec.hostnames.is_empty() {
-                vec![tenant_id.as_str()]
-            } else {
-                spec.hostnames.iter().map(String::as_str).collect()
-            };
-
-            tenants.insert(tenant_id.clone());
-
-            let mut cors_origins: Vec<Origin> = Vec::new();
-            for entry in &spec.cors_origins {
-                let origin =
-                    crate::auth::redirect::parse_trusted_origin(entry.trim()).map_err(|err| {
-                        TenantRoutingError::InvalidCorsOrigin {
-                            tenant_id: spec.tenant_id.clone(),
-                            reason: err.to_string(),
-                        }
-                    })?;
-                if !cors_origins.contains(&origin) {
-                    cors_origins.push(origin);
-                }
-            }
-
-            if !spec.auth_providers.is_empty() {
-                let registry = ProviderRegistry::try_from_tenant_specs(spec.auth_providers.clone())
-                    .map_err(|err| TenantRoutingError::InvalidAuthProviders {
-                        tenant_id: spec.tenant_id.clone(),
-                        reason: err.to_string(),
-                    })?;
-                auth_providers.insert(tenant_id.clone(), Arc::new(registry));
-            }
-
-            let peers = federation_peers_of(spec, &tenant_id)?;
-            if !peers.is_empty() {
-                federation_peers.insert(tenant_id.clone(), peers);
-            }
-
-            if let Some(rooms) = &spec.rooms {
-                let rooms = DeclaredRooms::from_specs(rooms).map_err(|reason| {
-                    TenantRoutingError::InvalidRooms {
-                        tenant_id: spec.tenant_id.clone(),
-                        reason,
-                    }
-                })?;
-                declared_rooms.insert(tenant_id.clone(), Arc::new(rooms));
-            }
-
-            for raw_host in raw_hosts {
-                let canonical_host = normalize_manifest_hostname(raw_host).map_err(|reason| {
-                    TenantRoutingError::InvalidHostname {
-                        tenant_id: spec.tenant_id.clone(),
-                        hostname: raw_host.to_owned(),
-                        reason,
-                    }
-                })?;
-                if let Some(existing) = by_host.get(&canonical_host) {
-                    if existing.tenant_id != tenant_id {
-                        return Err(TenantRoutingError::DuplicateHostname {
-                            hostname: canonical_host,
-                            existing_tenant: existing.tenant_id.clone(),
-                            conflicting_tenant: tenant_id,
-                        });
-                    }
-                    continue;
-                }
-
-                let (public_base_url, public_ws_url) =
-                    build_tenant_urls(&canonical_host, &self.fallback);
-                by_host.insert(
-                    canonical_host.clone(),
-                    ResolvedTenant {
-                        tenant_id: tenant_id.clone(),
-                        canonical_host,
-                        public_base_url,
-                        public_ws_url,
-                        xmpp_domain: xmpp_domain.clone(),
-                        muc_domain: muc_domain.clone(),
-                        spaces_jid: spaces_jid.clone(),
-                        owners: spec.owners.clone(),
-                        cors_origins: cors_origins.clone(),
+        for mut manifest in resolved {
+            if duplicated.contains(&manifest.tenant_id) {
+                rejected.push(RejectedTenant {
+                    tenant_id: manifest.tenant_id.to_string(),
+                    error: TenantRoutingError::DuplicateTenant {
+                        tenant_id: manifest.tenant_id.to_string(),
                     },
-                );
+                    disabled: true,
+                });
+                continue;
             }
+            // A tenant loses only the hostnames it does not own; it is
+            // disabled when none is left.
+            let mut lost: Vec<TenantRoutingError> = Vec::new();
+            manifest.hosts.retain(|(host, _)| {
+                let claimants = claims.get(host).map_or(&[][..], Vec::as_slice);
+                let error = match owner_of(host, claimants) {
+                    Some(owner) if owner == manifest.tenant_id => return true,
+                    Some(owner) => TenantRoutingError::HostnameOfOtherTenant {
+                        hostname: host.clone(),
+                        tenant_id: manifest.tenant_id.clone(),
+                        owner,
+                    },
+                    None => match claimants.iter().find(|other| **other != manifest.tenant_id) {
+                        Some(other) => TenantRoutingError::DuplicateHostname {
+                            hostname: host.clone(),
+                            existing_tenant: other.clone(),
+                            conflicting_tenant: manifest.tenant_id.clone(),
+                        },
+                        None => return true,
+                    },
+                };
+                lost.push(error);
+                false
+            });
+            let disabled = manifest.hosts.is_empty();
+            for error in lost {
+                rejected.push(RejectedTenant {
+                    tenant_id: manifest.tenant_id.to_string(),
+                    error,
+                    disabled,
+                });
+            }
+            if disabled {
+                continue;
+            }
+            for (host, tenant) in manifest.hosts {
+                by_host.insert(host, tenant);
+            }
+            if let Some(providers) = manifest.auth_providers {
+                auth_providers.insert(manifest.tenant_id.clone(), providers);
+            }
+            if !manifest.federation_peers.is_empty() {
+                federation_peers.insert(manifest.tenant_id.clone(), manifest.federation_peers);
+            }
+            if let Some(rooms) = manifest.declared_rooms {
+                declared_rooms.insert(manifest.tenant_id.clone(), rooms);
+            }
+            specs.insert(manifest.tenant_id.clone(), manifest.spec);
+            tenants.insert(manifest.tenant_id);
         }
 
         // Always keep the configured default tenant's fallback host (e.g.
@@ -700,9 +921,170 @@ impl TenantHostResolver {
             by_host.insert(self.fallback.canonical_host.clone(), self.fallback.clone());
         }
 
-        Ok(TenantRoutingTable {
-            by_host,
-            tenants,
+        (
+            TenantRoutingTable {
+                by_host,
+                tenants,
+                auth_providers,
+                federation_peers,
+                declared_rooms,
+                specs,
+            },
+            rejected,
+        )
+    }
+
+    /// The first rejection of the default tenant's own manifest, if any: the
+    /// server cannot run without it.
+    pub fn default_tenant_rejection<'a>(
+        &self,
+        rejected: &'a [RejectedTenant],
+    ) -> Option<&'a RejectedTenant> {
+        rejected.iter().find(|rejection| {
+            rejection.disabled && rejection.tenant_id == self.fallback.tenant_id.as_str()
+        })
+    }
+
+    /// Whether the default tenant's own manifest file was rejected.
+    pub fn default_tenant_file_rejection<'a>(
+        &self,
+        files: &'a [RejectedManifestFile],
+    ) -> Option<&'a RejectedManifestFile> {
+        files
+            .iter()
+            .find(|file| file.tenant_hint == self.fallback.tenant_id.as_str())
+    }
+
+    /// Validate one manifest on its own.
+    fn resolve_manifest(
+        &self,
+        spec: &TenantManifestSpec,
+    ) -> Result<ResolvedManifest, TenantRoutingError> {
+        let tenant_id = TenantId::parse(&spec.tenant_id).map_err(|err| {
+            TenantRoutingError::InvalidTenantId {
+                tenant_id: spec.tenant_id.clone(),
+                reason: err.to_string(),
+            }
+        })?;
+        let xmpp_domain = DomainPart::from_str(tenant_id.as_str()).map_err(|err| {
+            TenantRoutingError::InvalidTenantId {
+                tenant_id: spec.tenant_id.clone(),
+                reason: err.to_string(),
+            }
+        })?;
+        let (muc_domain, spaces_jid) =
+            if tenant_id == self.fallback.tenant_id {
+                (
+                    self.fallback.muc_domain.clone(),
+                    self.fallback.spaces_jid.clone(),
+                )
+            } else {
+                let muc = DomainPart::from_str(&format!("muc.{}", tenant_id.as_str())).map_err(
+                    |err| TenantRoutingError::InvalidTenantId {
+                        tenant_id: spec.tenant_id.clone(),
+                        reason: format!("invalid derived muc domain: {err}"),
+                    },
+                )?;
+                let spaces = BareJid::from_str(&format!("spaces.{}", tenant_id.as_str())).map_err(
+                    |err| TenantRoutingError::InvalidTenantId {
+                        tenant_id: spec.tenant_id.clone(),
+                        reason: format!("invalid derived spaces JID: {err}"),
+                    },
+                )?;
+                (muc, spaces)
+            };
+
+        let raw_hosts: Vec<&str> = if spec.hostnames.is_empty() {
+            vec![tenant_id.as_str()]
+        } else {
+            spec.hostnames.iter().map(String::as_str).collect()
+        };
+
+        let mut cors_origins: Vec<Origin> = Vec::new();
+        for entry in &spec.cors_origins {
+            let origin =
+                crate::auth::redirect::parse_trusted_origin(entry.trim()).map_err(|err| {
+                    TenantRoutingError::InvalidCorsOrigin {
+                        tenant_id: spec.tenant_id.clone(),
+                        reason: err.to_string(),
+                    }
+                })?;
+            if !cors_origins.contains(&origin) {
+                cors_origins.push(origin);
+            }
+        }
+
+        let gif_proxy_origin = spec
+            .gif_proxy_origin
+            .as_deref()
+            .map(|entry| {
+                crate::auth::redirect::parse_trusted_origin(entry.trim()).map_err(|err| {
+                    TenantRoutingError::InvalidGifProxyOrigin {
+                        tenant_id: spec.tenant_id.clone(),
+                        reason: err.to_string(),
+                    }
+                })
+            })
+            .transpose()?;
+
+        let auth_providers = if spec.auth_providers.is_empty() {
+            None
+        } else {
+            let registry = ProviderRegistry::try_from_tenant_specs(spec.auth_providers.clone())
+                .map_err(|err| TenantRoutingError::InvalidAuthProviders {
+                    tenant_id: spec.tenant_id.clone(),
+                    reason: err.to_string(),
+                })?;
+            Some(Arc::new(registry))
+        };
+
+        let federation_peers = federation_peers_of(spec, &tenant_id)?;
+
+        let declared_rooms = match &spec.rooms {
+            Some(rooms) => Some(Arc::new(DeclaredRooms::from_specs(rooms).map_err(
+                |reason| TenantRoutingError::InvalidRooms {
+                    tenant_id: spec.tenant_id.clone(),
+                    reason,
+                },
+            )?)),
+            None => None,
+        };
+
+        let mut hosts: Vec<(String, ResolvedTenant)> = Vec::new();
+        for raw_host in raw_hosts {
+            let canonical_host = normalize_manifest_hostname(raw_host).map_err(|reason| {
+                TenantRoutingError::InvalidHostname {
+                    tenant_id: spec.tenant_id.clone(),
+                    hostname: raw_host.to_owned(),
+                    reason,
+                }
+            })?;
+            if hosts.iter().any(|(host, _)| *host == canonical_host) {
+                continue;
+            }
+            let (public_base_url, public_ws_url) =
+                build_tenant_urls(&canonical_host, &self.fallback);
+            hosts.push((
+                canonical_host.clone(),
+                ResolvedTenant {
+                    tenant_id: tenant_id.clone(),
+                    canonical_host,
+                    public_base_url,
+                    public_ws_url,
+                    xmpp_domain: xmpp_domain.clone(),
+                    muc_domain: muc_domain.clone(),
+                    spaces_jid: spaces_jid.clone(),
+                    owners: spec.owners.clone(),
+                    cors_origins: cors_origins.clone(),
+                    gif_proxy_origin: gif_proxy_origin.clone(),
+                },
+            ));
+        }
+
+        Ok(ResolvedManifest {
+            spec: spec.clone(),
+            tenant_id,
+            hosts,
             auth_providers,
             federation_peers,
             declared_rooms,
@@ -723,40 +1105,23 @@ impl TenantHostResolver {
         let Ok(table) = self.snapshot() else {
             return Vec::new();
         };
-        let mut seen = HashSet::new();
-        let mut tenants: Vec<ResolvedTenant> = table
-            .by_host
-            .values()
-            .filter(|tenant| seen.insert(tenant.tenant_id.clone()))
-            .cloned()
-            .collect();
-        if seen.insert(self.fallback.tenant_id.clone()) {
-            tenants.push(self.fallback.clone());
-        }
-        tenants.sort_by(|a, b| a.tenant_id.as_str().cmp(b.tenant_id.as_str()));
-        tenants
+        table.served_tenants(&self.fallback)
     }
 
     /// The active tenant whose accounts live at `domain`, on a multi-tenant
     /// server.
     pub fn co_hosted_tenant_for_domain(&self, domain: &str) -> Option<ResolvedTenant> {
-        if !self.multi_tenant {
-            return None;
-        }
-        self.co_hosted_tenants()
-            .into_iter()
-            .find(|tenant| tenant.xmpp_domain.as_str() == domain)
+        self.multi_tenant
+            .then(|| self.tenant_for_account_domain(domain))
+            .flatten()
     }
 
     /// The active tenant whose MUC service is `muc_domain`, on a
     /// multi-tenant server.
     pub fn co_hosted_tenant_for_muc(&self, muc_domain: &str) -> Option<ResolvedTenant> {
-        if !self.multi_tenant {
-            return None;
-        }
-        self.co_hosted_tenants()
-            .into_iter()
-            .find(|tenant| tenant.muc_domain.as_str() == muc_domain)
+        self.multi_tenant
+            .then(|| self.tenant_for_muc_domain(muc_domain))
+            .flatten()
     }
 
     /// Whether the tenants `a` and `b` federate: they are distinct active
@@ -1005,15 +1370,109 @@ pub enum TenantsReloadOutcome {
     },
 }
 
-/// Perform a single fail-safe hot-reload pass of `tenants_dir`.
+/// Longest wait between two retries of a reload pass that left a transient
+/// failure behind.
+const RELOAD_RETRY_CAP: Duration = Duration::from_secs(300);
+
+impl TenantHostResolver {
+    /// Whether a reload pass for a directory whose digest is `digest` has
+    /// nothing to do: it is the one already applied, or the retry of a
+    /// transient failure is not yet due.
+    fn reload_not_due(&self, digest: Option<[u8; 32]>, applied: Option<[u8; 32]>) -> bool {
+        let retry = self.reload_retry.lock().map_or(None, |retry| retry.clone());
+        match retry {
+            Some(retry) => retry.digest == digest && Instant::now() < retry.next_at,
+            None => digest == applied,
+        }
+    }
+
+    fn note_reload_failure(&self, digest: Option<[u8; 32]>) {
+        if let Ok(mut retry) = self.reload_retry.lock() {
+            let attempts = retry
+                .as_ref()
+                .filter(|previous| previous.digest == digest)
+                .map_or(0, |previous| previous.attempts)
+                .saturating_add(1);
+            let delay = TENANTS_DIR_RELOAD_INTERVAL
+                .saturating_mul(1 << attempts.min(16))
+                .min(RELOAD_RETRY_CAP);
+            *retry = Some(ReloadRetry {
+                digest,
+                attempts,
+                next_at: Instant::now() + delay,
+            });
+        }
+    }
+
+    fn clear_reload_retry(&self) {
+        if let Ok(mut retry) = self.reload_retry.lock() {
+            *retry = None;
+        }
+    }
+
+    /// Whether a reload pass is waiting out the backoff after a transient
+    /// failure (an unreadable manifest, a tenant that would not provision).
+    pub fn reload_retry_pending(&self) -> bool {
+        self.reload_retry.lock().is_ok_and(|retry| retry.is_some())
+    }
+
+    /// Make the next reload pass retry now instead of waiting out the
+    /// backoff.
+    pub fn expire_reload_backoff(&self) {
+        if let Ok(mut retry) = self.reload_retry.lock() {
+            if let Some(retry) = retry.as_mut() {
+                retry.next_at = Instant::now();
+            }
+        }
+    }
+}
+
+/// Register `spec`'s OpenFGA store reference and provision its tenant store.
+async fn provision_manifest_tenant(
+    spec: &TenantManifestSpec,
+    tenant_id: &TenantId,
+    tenant_registry: Option<&ServerTenantRegistry>,
+    permission_backend: Option<&Arc<dyn PermissionBackend>>,
+) -> anyhow::Result<()> {
+    if let Some(backend) = permission_backend {
+        for store_ref in extract_openfga_store_refs(std::slice::from_ref(spec))? {
+            backend
+                .register_tenant_store_ref(store_ref)
+                .map_err(|err| anyhow::anyhow!("failed to register OpenFGA store ref: {err}"))?;
+        }
+    }
+    if let Some(registry) = tenant_registry {
+        registry
+            .ensure_tenant(tenant_id)
+            .await
+            .map_err(|err| anyhow::anyhow!("failed to ensure tenant store: {err}"))?;
+    }
+    Ok(())
+}
+
+/// Perform a single hot-reload pass of `tenants_dir`.
 ///
 /// Ordering invariant:
-/// 1. Parse manifests and validate the new [`TenantRoutingTable`] (rejecting
-///    parse errors or duplicate host claims without disturbing the active table).
-/// 2. Register OpenFGA store refs and call `tenant_registry.ensure_tenant` for
-///    every tenant in the new manifests **before** publishing the new table.
+/// 1. Read every manifest on its own and build the new
+///    [`TenantRoutingTable`] ([`TenantHostResolver::build_table_isolated`]).
+///    A manifest that is unreadable, malformed, invalid, repeated or loses
+///    a hostname disables only its own tenant (logged and counted as
+///    `xmpp.tenancy.manifest.rejected`). The default tenant is the
+///    exception: if its manifest is unusable nothing is published and the
+///    previous table stays active.
+/// 2. Register OpenFGA store refs and call `tenant_registry.ensure_tenant`
+///    for every tenant **accepted into the table**, and only those, before
+///    publishing it. A tenant that cannot be provisioned leaves the table
+///    (a tenant that is already serving keeps its previous manifest
+///    instead), and the table is rebuilt and the tenants it newly accepts
+///    provisioned, until every tenant in it is provisioned. The default
+///    tenant must provision; if it does not, nothing is published.
 /// 3. Atomically swap the new routing table into `resolver`.
 /// 4. Evict (never purge) tenants removed from the prior table.
+///
+/// A transient failure (an unreadable manifest, a tenant that would not
+/// provision) leaves the pass unrecorded, so it is retried with a growing
+/// delay rather than only when the files change.
 pub async fn reconcile_tenants_dir_once(
     tenants_dir: &Path,
     last_digest: &mut Option<[u8; 32]>,
@@ -1022,50 +1481,153 @@ pub async fn reconcile_tenants_dir_once(
     permission_backend: Option<&Arc<dyn PermissionBackend>>,
 ) -> anyhow::Result<TenantsReloadOutcome> {
     let current_digest = hash_tenants_dir(tenants_dir).await?;
-    if current_digest == *last_digest {
+    if resolver.reload_not_due(current_digest, *last_digest) {
         return Ok(TenantsReloadOutcome::Unchanged);
     }
 
-    let Some((digest, manifests)) = load_tenant_manifests_with_digest(tenants_dir).await? else {
+    let Some(set) = load_tenant_manifest_set(tenants_dir).await? else {
         *last_digest = None;
+        resolver.clear_reload_retry();
         return Ok(TenantsReloadOutcome::Unchanged);
     };
+    let digest = set.digest;
+    match reload_manifest_set(
+        &set,
+        resolver,
+        tenant_registry,
+        permission_backend,
+        tenants_dir,
+    )
+    .await
+    {
+        Ok((outcome, transient)) => {
+            if transient {
+                resolver.note_reload_failure(Some(digest));
+            } else {
+                *last_digest = Some(digest);
+                resolver.clear_reload_retry();
+            }
+            Ok(outcome)
+        }
+        Err(err) => {
+            resolver.note_reload_failure(Some(digest));
+            Err(err)
+        }
+    }
+}
 
-    let next_table = resolver
-        .build_table(&manifests)
-        .map_err(|err| anyhow::anyhow!("rejected invalid tenant routing update: {err}"))?;
-
-    let store_refs = extract_openfga_store_refs(&manifests)?;
-    if let Some(backend) = permission_backend {
-        for store_ref in store_refs {
-            backend
-                .register_tenant_store_ref(store_ref)
-                .map_err(|err| {
-                    anyhow::anyhow!("failed to register OpenFGA store ref during reload: {err}")
-                })?;
+/// Apply `set` to `resolver`. Returns the outcome and whether a transient
+/// failure remains to be retried.
+async fn reload_manifest_set(
+    set: &ManifestSet,
+    resolver: &TenantHostResolver,
+    tenant_registry: Option<&ServerTenantRegistry>,
+    permission_backend: Option<&Arc<dyn PermissionBackend>>,
+    tenants_dir: &Path,
+) -> anyhow::Result<(TenantsReloadOutcome, bool)> {
+    let default_id = resolver.fallback.tenant_id.clone();
+    if let Some(file) = resolver.default_tenant_file_rejection(&set.rejected_files) {
+        return Err(anyhow::anyhow!(
+            "the default tenant '{default_id}' manifest {} is unusable; retaining previous routing table",
+            file.path.display()
+        ));
+    }
+    let previous = resolver.snapshot()?;
+    let mut transient = false;
+    let mut candidates = set.manifests.clone();
+    // An unreadable manifest of a serving tenant is not an instruction to
+    // drop it: it keeps its previous manifest until the file reads again.
+    for file in set.rejected_files.iter().filter(|file| file.unreadable) {
+        transient = true;
+        let Ok(tenant_id) = TenantId::parse(&file.tenant_hint) else {
+            continue;
+        };
+        if let Some(spec) = previous.spec_of(&tenant_id) {
+            if !candidates
+                .iter()
+                .any(|candidate| candidate.tenant_id == tenant_id.as_str())
+            {
+                candidates.push(spec.clone());
+            }
         }
     }
 
     if let Some(registry) = tenant_registry {
-        for tenant_id in next_table.tenant_ids() {
-            registry.ensure_tenant(tenant_id).await.map_err(|err| {
-                anyhow::anyhow!(
-                    "failed to ensure Turso/OpenFGA store for tenant '{tenant_id}' during reload: {err}"
-                )
-            })?;
-        }
+        registry.ensure_tenant(&default_id).await.map_err(|err| {
+            anyhow::anyhow!(
+                "failed to ensure Turso/OpenFGA store for the default tenant '{default_id}' during reload: {err}"
+            )
+        })?;
     }
 
-    let previous_tenants = resolver
-        .snapshot()
-        .map(|snap| snap.tenant_ids().clone())
-        .unwrap_or_default();
+    let mut done: HashSet<TenantId> = HashSet::new();
+    let mut carried: HashSet<TenantId> = HashSet::new();
+    let (next_table, rejected) = loop {
+        let (table, rejected) = resolver.build_table_isolated(&candidates);
+        if let Some(rejection) = resolver.default_tenant_rejection(&rejected) {
+            return Err(anyhow::anyhow!(
+                "the default tenant '{default_id}' manifest is rejected ({}); retaining previous routing table",
+                rejection.error
+            ));
+        }
+        let mut failed: Vec<TenantId> = Vec::new();
+        for spec in table.accepted_manifests() {
+            let Ok(tenant_id) = TenantId::parse(&spec.tenant_id) else {
+                continue;
+            };
+            if done.contains(&tenant_id) {
+                continue;
+            }
+            match provision_manifest_tenant(&spec, &tenant_id, tenant_registry, permission_backend)
+                .await
+            {
+                Ok(()) => {
+                    done.insert(tenant_id);
+                }
+                Err(err) if tenant_id == default_id => {
+                    return Err(anyhow::anyhow!(
+                        "failed to provision the default tenant '{tenant_id}' during reload: {err}"
+                    ));
+                }
+                Err(err) => {
+                    warn!(%tenant_id, %err, "failed to provision tenant during reload");
+                    failed.push(tenant_id);
+                }
+            }
+        }
+        if failed.is_empty() {
+            break (table, rejected);
+        }
+        transient = true;
+        for tenant_id in failed {
+            add_tenant_manifest_rejected(TenantManifestRejection::ProvisioningFailed);
+            candidates.retain(|candidate| candidate.tenant_id != tenant_id.as_str());
+            let Some(spec) = previous.spec_of(&tenant_id) else {
+                continue;
+            };
+            if carried.insert(tenant_id.clone()) {
+                // Keep serving the tenant from what it last served with,
+                // and put its previous store reference back.
+                if let Err(err) =
+                    provision_manifest_tenant(spec, &tenant_id, None, permission_backend).await
+                {
+                    warn!(%tenant_id, %err, "failed to restore the previous OpenFGA store ref");
+                }
+                candidates.push(spec.clone());
+                done.insert(tenant_id);
+            }
+        }
+    };
+    for rejection in &rejected {
+        rejection.record();
+    }
+
+    let previous_tenants = previous.tenant_ids().clone();
     let next_tenants = next_table.tenant_ids().clone();
     let host_count = next_table.host_count();
     let tenant_count = next_tenants.len();
 
     resolver.replace_table(next_table);
-    *last_digest = Some(digest);
 
     if let Some(registry) = tenant_registry {
         for removed in previous_tenants.difference(&next_tenants) {
@@ -1084,10 +1646,13 @@ pub async fn reconcile_tenants_dir_once(
         dir = %tenants_dir.display(),
         "Hot-reloaded tenant routing table from WADDLE_TENANTS_DIR"
     );
-    Ok(TenantsReloadOutcome::Reloaded {
-        host_count,
-        tenant_count,
-    })
+    Ok((
+        TenantsReloadOutcome::Reloaded {
+            host_count,
+            tenant_count,
+        },
+        transient,
+    ))
 }
 
 /// Spawn the background 5s `/etc/waddle/tenants` hot-reloader task.

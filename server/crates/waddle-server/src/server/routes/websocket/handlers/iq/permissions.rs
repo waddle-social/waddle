@@ -95,6 +95,34 @@ pub(super) async fn permission_allowed(
     Ok(response.allowed)
 }
 
+/// Whether the principal holds `permission` on the channel of the managed
+/// room `room_jid`, as the store of the room's tenant holds its relations.
+pub(super) async fn channel_permission_allowed(
+    state: &WebSocketState,
+    principal: Option<ResolvedPrincipal<'_>>,
+    room_jid: &BareJid,
+    permission: Permission,
+) -> Result<bool, String> {
+    let Some(principal) = principal else {
+        return Ok(false);
+    };
+    let channel_id = waddle_xmpp::parse_managed_room_jid(room_jid)
+        .ok_or_else(|| format!("{room_jid} is not a managed room"))?;
+    let response = state
+        .deps
+        .app_state
+        .room_permissions(room_jid)
+        .map_err(|error| format!("permission check failed: {error}"))?
+        .check(CheckPermission {
+            subject: Subject::user(&principal.user_jid),
+            permission,
+            object: Object::new(ObjectType::Channel, channel_id),
+        })
+        .await
+        .map_err(|error| format!("permission check failed: {error}"))?;
+    Ok(response.allowed)
+}
+
 pub(super) async fn server_permission_allowed(
     state: &WebSocketState,
     principal: Option<ResolvedPrincipal<'_>>,
@@ -112,12 +140,15 @@ pub(super) async fn server_permission_allowed(
 pub(crate) async fn managed_channel_permission_allowed(
     state: &WebSocketState,
     principal: Option<ResolvedPrincipal<'_>>,
-    channel_id: &str,
+    room_jid: &BareJid,
     permission: Permission,
 ) -> Result<bool, String> {
     let Some(resolved) = principal else {
         return Ok(false);
     };
+    let channel_id = waddle_xmpp::parse_managed_room_jid(room_jid)
+        .ok_or_else(|| format!("{room_jid} is not a managed room"))?;
+    let channel_id = channel_id.as_str();
     if let Some(allowed) = crate::server::managed_channel_policy::host_grant_channel_permission(
         &state.deps.app_state.host_grants,
         &resolved.user_jid,
@@ -137,14 +168,7 @@ pub(crate) async fn managed_channel_permission_allowed(
         return server_permission_allowed(state, principal, Permission::Owner).await;
     }
 
-    if permission_allowed(
-        state,
-        principal,
-        Object::new(ObjectType::Channel, channel_id),
-        permission.clone(),
-    )
-    .await?
-    {
+    if channel_permission_allowed(state, principal, room_jid, permission.clone()).await? {
         return Ok(true);
     }
 
@@ -203,16 +227,14 @@ pub(super) async fn server_affiliation_for_requester(
     }
 }
 
-/// Build the session's bare JID from `xmpp_localpart` + the deployment's
-/// configured `xmpp_domain`. Returns `None` if the localpart is missing
-/// or the combination fails to parse as a [`BareJid`] — both cases are
-/// treated as "no derivable identity" rather than panicking, because
+/// Build the session's bare JID from `xmpp_localpart` and the domain of the
+/// tenant the session's account is of. Returns `None` if the localpart is
+/// missing or the combination fails to parse as a [`BareJid`] — both cases
+/// are treated as "no derivable identity" rather than panicking, because
 /// this helper feeds disco#info responses on a hot path.
 fn session_bare_jid(state: &WebSocketState, principal: ResolvedPrincipal<'_>) -> Option<BareJid> {
-    let raw = format!(
-        "{}@{}",
-        principal.xmpp_localpart, state.deps.auth_state.xmpp_domain
-    );
+    let domain = super::session_jid::session_domain(Some(principal.session()), state);
+    let raw = format!("{}@{}", principal.xmpp_localpart, domain);
     raw.parse().ok()
 }
 
@@ -263,30 +285,25 @@ pub(super) async fn space_affiliation_for_requester(
     None
 }
 
-async fn write_tuple_if_absent_status(
+/// Write a tuple about the channel of the managed room `room_jid` to the
+/// store of the room's tenant, where an existing tuple is left as it is.
+pub(super) async fn write_channel_tuple_if_absent(
     state: &WebSocketState,
+    room_jid: &BareJid,
     tuple: Tuple,
-) -> Result<bool, String> {
+) -> Result<(), String> {
     match state
         .deps
         .app_state
-        .permission_actor
-        .ask(WriteTuple { tuple })
+        .room_permissions(room_jid)
+        .map_err(|error| format!("permission actor failed writing tuple: {error}"))?
+        .write_tuple(WriteTuple { tuple })
         .await
     {
-        Ok(()) => Ok(true),
-        Err(kameo::error::SendError::HandlerError(PermissionError::TupleAlreadyExists)) => {
-            Ok(false)
-        }
+        Ok(()) => Ok(()),
+        Err(kameo::error::SendError::HandlerError(PermissionError::TupleAlreadyExists)) => Ok(()),
         Err(error) => Err(format!("permission actor failed writing tuple: {error}")),
     }
-}
-
-pub(super) async fn write_tuple_if_absent(
-    state: &WebSocketState,
-    tuple: Tuple,
-) -> Result<(), String> {
-    write_tuple_if_absent_status(state, tuple).await.map(|_| ())
 }
 
 pub(super) async fn spaces_node_mutation_allowed(
@@ -306,23 +323,34 @@ pub(super) async fn spaces_node_mutation_allowed(
     .await
 }
 
+/// Record the creator of the Space `node` at the Spaces service `spaces_jid`
+/// as its owner, in the store of the tenant running that service.
 pub(super) async fn write_space_owner_tuple(
     state: &WebSocketState,
+    spaces_jid: &BareJid,
     node: &str,
     session: Option<&Session>,
 ) -> Result<(), String> {
     let Some(session) = session else {
         return Ok(());
     };
-    write_tuple_if_absent(
-        state,
-        Tuple::new(
-            Object::new(ObjectType::Space, node),
-            Relation::new("owner"),
-            Subject::user(&session.user_jid),
-        ),
-    )
-    .await
+    let tuple = Tuple::new(
+        Object::new(ObjectType::Space, node),
+        Relation::new("owner"),
+        Subject::user(&session.user_jid),
+    );
+    match state
+        .deps
+        .app_state
+        .space_permissions(spaces_jid)
+        .map_err(|error| format!("permission actor failed writing tuple: {error}"))?
+        .write_tuple(WriteTuple { tuple })
+        .await
+    {
+        Ok(()) => Ok(()),
+        Err(kameo::error::SendError::HandlerError(PermissionError::TupleAlreadyExists)) => Ok(()),
+        Err(error) => Err(format!("permission actor failed writing tuple: {error}")),
+    }
 }
 
 /// Seed `Affiliation::Owner` rows on a freshly-created Spaces PubSub node
@@ -343,13 +371,15 @@ pub(super) async fn seed_spaces_node_owners(
     if owners.is_empty() {
         return;
     }
-    // A privileged seed names an account of this deployment's account
-    // domain or of a trusted home of the S2S snapshot it runs (ADR-0020
-    // D8). An account domain that yields no issuance policy seeds nothing.
-    let Some(issuance) = crate::spaces_pubsub_seed::replica_seed_issuance(
-        &state.deps.app_state,
-        &state.deps.auth_state.xmpp_domain,
-    ) else {
+    // A privileged seed names an account of the Space's own tenant or of a
+    // trusted home of the S2S snapshot the replica runs (ADR-0020 D8): an
+    // owner of another tenant of this process is refused like any other
+    // remote account. An account domain that yields no issuance policy
+    // seeds nothing.
+    let tenant = state.tenant_of(spaces_jid);
+    let Some(issuance) =
+        crate::spaces_pubsub_seed::replica_seed_issuance(&state.deps.app_state, tenant.domain())
+    else {
         tracing::warn!(
             kind = "issuance_policy_invalid",
             "Refused to seed Spaces node owners: the account domain yields no issuance policy"

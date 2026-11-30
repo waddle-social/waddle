@@ -29,21 +29,15 @@ extension SessionCoordinator {
     /// Returns false when the fetch failed. Reads parked while offline are
     /// replayed only after a hydrate, against the fresh server state.
     @discardableResult
-    func hydrateInbox() async -> Bool {
+    func hydrateInbox(while isCurrent: () -> Bool = { true }) async -> Bool {
         let epoch = connectionEpoch
         guard let entries = try? await port.fetchInbox() else { return false }
-        guard epoch == connectionEpoch else { return false }
+        guard !Task.isCancelled, epoch == connectionEpoch, isCurrent() else { return false }
         for entry in entries.sorted(by: { ($0.lastUpdated ?? .min) < ($1.lastUpdated ?? .min) }) {
             applyInbox(entry)
         }
         await drainPendingInboxReads()
         return true
-    }
-
-    /// Re-fetches the server inbox (pull to refresh).
-    public func refreshInbox() async {
-        guard connection == .online else { return }
-        await hydrateInbox()
     }
 
     /// Retries a failed hydrate off the ready pipeline, so sends are not

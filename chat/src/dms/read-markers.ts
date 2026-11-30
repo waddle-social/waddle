@@ -68,8 +68,8 @@ export function useDmReadMarkers(deps: UseDmReadMarkersDeps) {
     }
   }
 
-  function persistLastSeen(peerJid: string, messageId: string, capturedConversationId?: string) {
-    setLastSeen(dmKey(capturedConversationId ?? conversationId(peerJid)), messageId);
+  function persistLastSeen(peerJid: string, messageId: string, capturedConversationId?: string, capturedAccountKey?: string) {
+    setLastSeen(dmKey(capturedAccountKey ?? xmppClient.value?.accountKey ?? "", capturedConversationId ?? conversationId(peerJid)), messageId);
   }
 
   return {

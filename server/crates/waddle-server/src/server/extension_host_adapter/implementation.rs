@@ -104,7 +104,7 @@ impl ExtensionHostAdapter {
     ) -> Result<BareJid, ExtensionHostAdapterError> {
         self.state
             .deps
-            .service_domains
+            .default_services
             .spaces
             .parse()
             .map_err(|error: jid::Error| ExtensionHostAdapterError::Protocol(error.to_string()))
@@ -227,7 +227,11 @@ impl ExtensionHostAdapter {
         if archive == &invocation.actor_jid.to_bare() {
             return Ok(());
         }
-        if archive.domain().as_str() == self.state.deps.service_domains.muc {
+        if self
+            .state
+            .tenant_of(&invocation.actor_jid.to_bare())
+            .is_muc(archive.domain())
+        {
             return self
                 .authorize_room(invocation, archive, Permission::View)
                 .await;
@@ -247,7 +251,10 @@ impl ExtensionHostAdapter {
         archive: &BareJid,
     ) -> Result<(), ExtensionHostAdapterError> {
         if archive == &invocation.actor_jid.to_bare()
-            || archive.domain().as_str() != self.state.deps.service_domains.muc
+            || !self
+                .state
+                .tenant_of(&invocation.actor_jid.to_bare())
+                .is_muc(archive.domain())
         {
             return Ok(());
         }
@@ -277,41 +284,38 @@ impl ExtensionHostAdapter {
         room: &BareJid,
         permission: Permission,
     ) -> Result<(), ExtensionHostAdapterError> {
-        let Some(channel_id) = waddle_xmpp::parse_managed_room_jid(room) else {
-            return Err(ExtensionHostAdapterError::NotAuthorized);
-        };
-        if self
-            .channel_allowed(invocation, &channel_id, permission)
-            .await?
-        {
+        if self.channel_allowed(invocation, room, permission).await? {
             Ok(())
         } else {
             Err(ExtensionHostAdapterError::NotAuthorized)
         }
     }
 
-    /// Whether the invoking account holds `permission` on the channel
-    /// `channel_id`.
+    /// Whether the invoking account holds `permission` on the channel of the
+    /// managed room `room`.
     ///
     /// A room an enrolled host-grant scope manages is decided from its
     /// canonical grants alone (`host_grant_channel_permission`): a ban there
     /// denies everything, and neither deployment ownership nor a relation
     /// the legacy stores still hold admits anything. Any other channel is
-    /// decided by its relations, a channel ban first, with the deployment
-    /// owner admitted to every permission.
+    /// decided by its relations in the store of the room's tenant, a channel
+    /// ban first, with the deployment owner admitted to every permission.
     pub(in crate::server::extension_host_adapter) async fn channel_allowed(
         &self,
         invocation: &ExtensionInvocation,
-        channel_id: &str,
+        room: &BareJid,
         permission: Permission,
     ) -> Result<bool, ExtensionHostAdapterError> {
         let Some(session) = invocation.session.as_ref() else {
             return Err(ExtensionHostAdapterError::NotAuthorized);
         };
+        let Some(channel_id) = waddle_xmpp::parse_managed_room_jid(room) else {
+            return Err(ExtensionHostAdapterError::NotAuthorized);
+        };
         match crate::server::managed_channel_policy::host_grant_channel_permission(
             &self.state.deps.app_state.host_grants,
             &session.user_jid,
-            channel_id,
+            &channel_id,
             &permission,
         )
         .await
@@ -320,34 +324,55 @@ impl ExtensionHostAdapter {
             Ok(None) => {}
             Err(error) => return Err(ExtensionHostAdapterError::Storage(error)),
         }
-        if self.channel_outcast(invocation, channel_id).await? {
+        let subject = Subject::user(&session.user_jid);
+        let object = Object::new(ObjectType::Channel, channel_id);
+        if self
+            .channel_permission_allowed(
+                room,
+                subject.clone(),
+                object.clone(),
+                Permission::Custom("outcast".into()),
+            )
+            .await?
+        {
             return Ok(false);
         }
-        self.allowed(
-            invocation,
-            Object::new(ObjectType::Channel, channel_id),
-            permission,
+        if self
+            .channel_permission_allowed(room, subject.clone(), object, permission)
+            .await?
+        {
+            return Ok(true);
+        }
+        self.permission_allowed(
+            subject,
+            Object::new(ObjectType::Server, DEPLOYMENT_SERVER_ID),
+            Permission::Owner,
         )
         .await
     }
 
-    /// Whether the invoking account is an outcast of the channel
-    /// `channel_id` by its legacy relation. Only a channel no enrolled scope
-    /// manages is asked: a managed room's ban is a canonical grant.
-    async fn channel_outcast(
+    /// A check on the channel of `room`, answered by the store of the tenant
+    /// running the room's MUC service.
+    async fn channel_permission_allowed(
         &self,
-        invocation: &ExtensionInvocation,
-        channel_id: &str,
+        room: &BareJid,
+        subject: Subject,
+        object: Object,
+        permission: Permission,
     ) -> Result<bool, ExtensionHostAdapterError> {
-        let Some(session) = invocation.session.as_ref() else {
-            return Err(ExtensionHostAdapterError::NotAuthorized);
-        };
-        self.permission_allowed(
-            Subject::user(&session.user_jid),
-            Object::new(ObjectType::Channel, channel_id),
-            Permission::Custom("outcast".into()),
-        )
-        .await
+        self.state
+            .deps
+            .app_state
+            .room_permissions(room)
+            .map_err(|error| ExtensionHostAdapterError::Storage(error.to_string()))?
+            .check(CheckPermission {
+                subject,
+                permission,
+                object,
+            })
+            .await
+            .map(|response| response.allowed)
+            .map_err(|error| ExtensionHostAdapterError::Protocol(format!("{error:?}")))
     }
 
     pub(in crate::server::extension_host_adapter) async fn permission_allowed(
@@ -443,7 +468,7 @@ impl ExtensionHostAdapter {
     ) -> Result<FullJid, ExtensionHostAdapterError> {
         self.state
             .deps
-            .service_domains
+            .default_services
             .extension_bot_jid(plugin_id)
             .map_err(|error| ExtensionHostAdapterError::Protocol(error.to_string()))
     }

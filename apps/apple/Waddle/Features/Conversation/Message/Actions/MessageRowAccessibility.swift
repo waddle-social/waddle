@@ -1,15 +1,42 @@
 import SwiftUI
 import WaddleKit
 
+#if os(macOS)
+private struct MessageFocusAnnouncementKey: EnvironmentKey {
+    static let defaultValue: @MainActor (String) -> Void = { AccessibilityNotification.Announcement($0).post() }
+}
+
+extension EnvironmentValues {
+    var announceMessageFocus: @MainActor (String) -> Void {
+        get { self[MessageFocusAnnouncementKey.self] }
+        set { self[MessageFocusAnnouncementKey.self] = newValue }
+    }
+}
+#endif
+
 /// Preserve the message's actions and expose controls that need their own focus.
 struct MessageRowAccessibility: ViewModifier {
+    #if os(macOS)
+    @Environment(\.announceMessageFocus) private var announceMessageFocus
+    #endif
     let label: String
     let actions: MessageAccessibilityActions
     let media: MessageMedia
     let loadMedia: () -> Void
+    let isKeyboardFocused: Bool
     let hasInlineControls: Bool
 
     func body(content: Content) -> some View {
+        messageAccessibility(content)
+            #if os(macOS)
+            .onChange(of: isKeyboardFocused, initial: true) { _, focused in
+                if focused { announceMessageFocus(label) }
+            }
+            #endif
+    }
+
+    @ViewBuilder
+    private func messageAccessibility(_ content: Content) -> some View {
         if let withheld = media.withheld {
             content.accessibilityRepresentation {
                 VStack(alignment: .leading) {
@@ -18,10 +45,7 @@ struct MessageRowAccessibility: ViewModifier {
                 }
             }
         } else if hasInlineControls {
-            content
-                .accessibilityElement(children: .contain)
-                .accessibilityLabel(Text(label))
-                .modifier(actions)
+            messageElement(content, children: .contain)
         } else {
             messageElement(content, children: media.linkPreviews.contains { $0.playback != nil } ? .contain : .ignore)
         }
@@ -31,6 +55,7 @@ struct MessageRowAccessibility: ViewModifier {
         content
             .accessibilityElement(children: children)
             .accessibilityLabel(Text(label))
+            .accessibilityAddTraits(isKeyboardFocused ? .isSelected : [])
             .modifier(actions)
     }
 }

@@ -18,6 +18,10 @@ public final class UnreadStore {
     /// from `counts`: the server counts a thread reply in both the room row
     /// and the thread row, and each is read separately.
     public private(set) var threadCounts: [ThreadKey: Int] = [:]
+    // A read can lower a count and then a push can restore it before an
+    // archive query returns. Remember reductions independently of totals.
+    @ObservationIgnored private var roomReadRevisions: [ConversationID: Int] = [:]
+    @ObservationIgnored private var threadReadRevisions: [ThreadKey: Int] = [:]
     /// The thread on screen, whose badge the local read path owns.
     public private(set) var activeThread: ThreadKey?
     /// Rooms the account left. The server still counts their messages for
@@ -86,8 +90,7 @@ public final class UnreadStore {
     }
 
     public func clear(_ conversation: ConversationID) {
-        counts[conversation] = nil
-        mentionCounts[conversation] = nil
+        setCount(0, for: conversation)
         roomActivity.remove(conversation)
     }
 
@@ -96,8 +99,22 @@ public final class UnreadStore {
     /// or leave the room, separately from the server's unread total.
     public func set(_ count: Int, for conversation: ConversationID) {
         guard conversation != activeConversation, !isSilenced(conversation) else { return }
+        setCount(count, for: conversation)
+    }
+
+    private func setCount(_ count: Int, for conversation: ConversationID) {
+        if conversation.isRoom, count < self.count(for: conversation) {
+            roomReadRevisions[conversation, default: 0] += 1
+        }
         counts[conversation] = count > 0 ? count : nil
         if count <= 0 { mentionCounts[conversation] = nil }
+    }
+
+    func readRevision(for room: BareJID, threadID: String?) -> Int {
+        if let threadID {
+            return threadReadRevisions[ThreadKey(room: room, threadID: threadID), default: 0]
+        }
+        return roomReadRevisions[.room(room), default: 0]
     }
 
     public func threadCount(for thread: ThreadKey) -> Int {
@@ -107,7 +124,7 @@ public final class UnreadStore {
     public func setActiveThread(_ thread: ThreadKey?) {
         activeThread = thread
         if let thread {
-            threadCounts[thread] = nil
+            clearThread(thread)
         }
     }
 
@@ -120,17 +137,26 @@ public final class UnreadStore {
     /// Absolute set from the server inbox, unless the thread is on screen.
     public func setThread(_ count: Int, for thread: ThreadKey) {
         guard thread != activeThread, !silencedRooms.contains(thread.room) else { return }
+        setThreadCount(count, for: thread)
+    }
+
+    private func setThreadCount(_ count: Int, for thread: ThreadKey) {
+        if count < threadCount(for: thread) {
+            threadReadRevisions[thread, default: 0] += 1
+        }
         threadCounts[thread] = count > 0 ? count : nil
     }
 
     public func clearThread(_ thread: ThreadKey) {
-        threadCounts[thread] = nil
+        setThreadCount(0, for: thread)
     }
 
     /// Forgets a room that is gone, with its threads.
     public func clearRoom(_ room: BareJID) {
         clear(.room(room))
-        threadCounts = threadCounts.filter { $0.key.room != room }
+        for thread in threadCounts.keys where thread.room == room {
+            clearThread(thread)
+        }
     }
 
     public func clearAll() {
@@ -138,5 +164,7 @@ public final class UnreadStore {
         mentionCounts.removeAll()
         roomActivity.removeAll()
         threadCounts.removeAll()
+        roomReadRevisions.removeAll()
+        threadReadRevisions.removeAll()
     }
 }

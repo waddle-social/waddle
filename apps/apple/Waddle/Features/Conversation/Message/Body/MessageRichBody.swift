@@ -2,21 +2,31 @@ import SwiftUI
 import WaddleKit
 
 /// The message text: paragraphs with XEP-0394 styling, XEP-0372 mention
-/// highlights and detected links; quotes with a leading bar; code blocks
-/// in monospace. A XEP-0245 `/me` body renders as an action line,
-/// "* Author action". Selectable when `isSelectable`: always on iOS, on a
-/// Mac only after "Select text", since there selectable text takes the
-/// secondary click for its own Cut/Copy/Paste menu and a right-click on
-/// the words would never reach the row's menu.
+/// highlights and detected links; bulleted and numbered lists; quotes
+/// with a leading bar; code blocks in monospace. A XEP-0245 `/me` body
+/// renders as an action line, "* Author action".
 struct MessageRichBody: View {
     @Environment(\.openURL) private var openURL
+    #if os(macOS)
+    @Environment(\.messageTextContextMenuEnabled) private var messageTextContextMenuEnabled
+    #endif
     let presentation: MessageBodyPresentation
     /// Compact rows show "(edited)" inline since they have no header.
     let showsEditedMark: Bool
-    let isSelectable: Bool
     let openRoom: (BareJID) -> Void
+    let menu: MessageContextMenu?
     /// Dynamic Type's factor, for the faces runs pick for themselves.
     @ScaledMetric(relativeTo: .body) private var scale: CGFloat = 1
+
+    init(
+        presentation: MessageBodyPresentation, showsEditedMark: Bool, openRoom: @escaping (BareJID) -> Void,
+        menu: MessageContextMenu? = nil
+    ) {
+        self.presentation = presentation
+        self.showsEditedMark = showsEditedMark
+        self.openRoom = openRoom
+        self.menu = menu
+    }
 
     var body: some View {
         let blocks = presentation.blocks
@@ -25,7 +35,7 @@ struct MessageRichBody: View {
                 blockView(block, isLast: index == blocks.count - 1)
             }
         }
-        .modifier(MessageTextSelection(isEnabled: isSelectable))
+        .textSelection(.enabled)
         .environment(\.openURL, OpenURLAction { url in
             switch presentation.roomLinks.destination(for: url) {
             case let .room(room): openRoom(room)
@@ -40,33 +50,58 @@ struct MessageRichBody: View {
     private func blockView(_ block: RichBlock, isLast: Bool) -> some View {
         switch block {
         case let .paragraph(segments):
-            Text(attributed(segments, isLast: isLast))
-                .huddleText(Theme.Typography.message)
-                .foregroundStyle(Theme.Colors.fg)
-                .fixedSize(horizontal: false, vertical: true)
+            menuAnchor(bodyText(segments, isLast: isLast))
+        case let .list(items):
+            MessageRichList(items: items) { item, index in
+                menuAnchor(bodyText(item.segments, isLast: isLast && index == items.count - 1))
+            }
         case let .quote(segments):
             HStack(alignment: .top, spacing: Theme.Spacing.s) {
                 Capsule()
                     .fill(Theme.Colors.border)
                     .frame(width: Theme.Size.rail)
-                Text(attributed(segments, isLast: isLast))
-                    .huddleText(Theme.Typography.message)
-                    .foregroundStyle(Theme.Colors.fgMuted)
-                    .fixedSize(horizontal: false, vertical: true)
+                menuAnchor(
+                    Text(attributed(segments, isLast: isLast))
+                        .huddleText(Theme.Typography.message)
+                        .foregroundStyle(Theme.Colors.fgMuted)
+                        .fixedSize(horizontal: false, vertical: true)
+                )
             }
             .fixedSize(horizontal: false, vertical: true)
         case let .code(code):
             ScrollView(.horizontal, showsIndicators: false) {
-                Text(code)
-                    .huddleText(Theme.Typography.code)
-                    .foregroundStyle(Theme.Colors.fg)
-                    .padding(Theme.Spacing.m)
+                menuAnchor(
+                    Text(code)
+                        .huddleText(Theme.Typography.code)
+                        .foregroundStyle(Theme.Colors.fg)
+                )
+                .padding(Theme.Spacing.m)
             }
             .background(
                 RoundedRectangle(cornerRadius: WaddleTokens.Radius.sm, style: .continuous)
                     .fill(Theme.Colors.surfaceCode)
             )
         }
+    }
+
+    private func bodyText(_ segments: [RichSegment], isLast: Bool) -> some View {
+        Text(attributed(segments, isLast: isLast))
+            .huddleText(Theme.Typography.message)
+            .foregroundStyle(Theme.Colors.fg)
+            .fixedSize(horizontal: false, vertical: true)
+    }
+
+    @ViewBuilder
+    private func menuAnchor(_ text: some View) -> some View {
+        #if os(macOS)
+        if let menu, messageTextContextMenuEnabled {
+            text.overlay { MessageTextContextMenu(menu: menu).accessibilityHidden(true) }
+        } else {
+            text
+        }
+        #else
+        text
+        #endif
     }
 
     private func attributed(_ segments: [RichSegment], isLast: Bool) -> AttributedString {
@@ -138,17 +173,5 @@ enum RichTextAttributes {
             piece.inlinePresentationIntent = intent
         }
         return piece
-    }
-}
-
-private struct MessageTextSelection: ViewModifier {
-    let isEnabled: Bool
-
-    func body(content: Content) -> some View {
-        if isEnabled {
-            content.textSelection(.enabled)
-        } else {
-            content.textSelection(.disabled)
-        }
     }
 }

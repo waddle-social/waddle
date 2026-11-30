@@ -1276,7 +1276,7 @@ async fn offline_propose_reaches_only_pushkit_and_plain_dm_reaches_only_alert_to
 
     let fixture = ingress_support::IngressFixture::sqlite().await;
     let recipient: BareJid = "juliet@example.com".parse().expect("recipient");
-    fixture.execute("INSERT INTO users (jid, username, xmpp_localpart, localpart_key, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)", db_params![recipient.to_string(), "juliet", "juliet", "juliet", chrono::Utc::now().to_rfc3339(), chrono::Utc::now().to_rfc3339()]).await;
+    fixture.execute("INSERT INTO users (jid, username, xmpp_localpart, localpart_key, tenant_id, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)", db_params![recipient.to_string(), "juliet", "juliet", "juliet", recipient.domain().to_string(), chrono::Utc::now().to_rfc3339(), chrono::Utc::now().to_rfc3339()]).await;
     assert_eq!(
         fixture
             .count("sessions WHERE user_jid = 'juliet@example.com'")

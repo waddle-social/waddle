@@ -26,13 +26,23 @@ public enum Tombstone: Hashable, Sendable {
     case moderated(by: String?, reason: String?)
 }
 
+enum ThreadCopySuppression: Hashable, Sendable {
+    case unverified
+    /// The room page confirms membership and the original stanza.
+    case roomOriginalConfirmed
+
+    func prefersArchiveCopy(isEdited: Bool) -> Bool {
+        self == .unverified || (self == .roomOriginalConfirmed && isEdited)
+    }
+}
+
 /// A rendered timeline row.
 public struct TimelineItem: Hashable, Sendable, Identifiable {
     /// Dedupe identity: stanza id, else origin id, else message id.
     public let id: String
     /// Stable local row key for rendering, scrolling and highlighting.
     /// Distinct messages may carry identical sender-chosen wire ids.
-    public let presentationID: String
+    public private(set) var presentationID: String
     public let conversation: ConversationID
     public let isMine: Bool
     /// The parsed stanza backing the row.
@@ -44,6 +54,7 @@ public struct TimelineItem: Hashable, Sendable, Identifiable {
     /// Provenance of the currently applied wire correction.
     var mediaCorrection: MediaCorrection?
     public var tombstone: Tombstone?
+    var threadCopySuppression: ThreadCopySuppression?
     public var reactions: [ReactionGroup]
     /// Scores the room fastened to this message (XEP-0422,
     /// `urn:waddle:safety-scores:1`), visible to every participant. Nil
@@ -84,6 +95,24 @@ public struct TimelineItem: Hashable, Sendable, Identifiable {
         self.safetyScores = safetyScores
         self.isLocalEcho = isLocalEcho
         self.receivedAt = receivedAt
+    }
+
+    public var safetyScoreMarkers: [SafetyScoreRow] {
+        guard tombstone == nil else { return [] }
+        return safetyScores?.markerRows ?? []
+    }
+
+    func presented(as id: String) -> Self {
+        var row = self
+        row.presentationID = id
+        return row
+    }
+
+    /// Wire time orders history. Receipt time is for display only.
+    static func wireDatePrecedes(_ left: Date?, _ right: Date?) -> Bool {
+        guard let left else { return false }
+        guard let right else { return true }
+        return left < right
     }
 
     /// Display time: the wire timestamp, else first sight.
@@ -153,9 +182,7 @@ public struct TimelineItem: Hashable, Sendable, Identifiable {
     /// server writes the announcement from the room's bare JID, and an
     /// occupant who marks a message of their own as one is not believed.
     public var callAnchor: CallThreadAnchor? {
-        guard let anchor = message.callThread, anchor.kind == .room, conversation.isRoom, message.isGroupchat,
-              let from = message.from, from.resource == nil, from.bare == conversation.jid else { return nil }
-        return anchor
+        message.roomCallAnchor(in: conversation)
     }
 
     /// The XEP-0359 stanza id the room assigned (`by` is the room). In a
@@ -192,20 +219,21 @@ public struct TimelineItem: Hashable, Sendable, Identifiable {
     /// An authored alias can identify a reply only for a verified author
     /// and only when it selects exactly one candidate.
     func roomAuthoredMatch<Items: Collection>(in items: Items) -> Items.Index? where Items.Element == TimelineItem {
-        guard conversation.isRoom, let author = authorJID else { return nil }
-        let roomID = roomStanzaID
-        let authoredIDs = Set([identity.originID, identity.messageID].compactMap { $0 })
-        guard !authoredIDs.isEmpty else { return nil }
-
+        guard let alias = roomAuthorAliases else { return nil }
         let matches = items.indices.filter { index in
             let existing = items[index]
-            guard existing.conversation == conversation, existing.authorJID == author else { return false }
+            guard existing.conversation == conversation, let other = existing.roomAuthorAliases else { return false }
             // Authoritative room IDs take precedence over sender aliases.
-            if roomID != nil, existing.roomStanzaID != nil { return false }
-            let existingIDs = [existing.identity.originID, existing.identity.messageID].compactMap { $0 }
-            return !authoredIDs.isDisjoint(with: existingIDs)
+            if roomStanzaID != nil, existing.roomStanzaID != nil { return false }
+            return alias.overlaps(other)
         }
         return matches.count == 1 ? matches[0] : nil
+    }
+
+    var roomAuthorAliases: RoomReplyAuthorAliases? {
+        guard conversation.isRoom, let author = authorJID else { return nil }
+        let ids = Set([identity.originID, identity.messageID].compactMap { $0 })
+        return ids.isEmpty ? nil : RoomReplyAuthorAliases(author: author, ids: ids)
     }
 
     /// Ids another entity may use to point at this row. In a room only the
@@ -268,6 +296,11 @@ public struct TimelineItem: Hashable, Sendable, Identifiable {
 
     /// The thread this row is a reply in; nil for a row of the main feed.
     public var containingThreadID: String? {
+        threadCopySuppression == .unverified ? nil : wireContainingThreadID
+    }
+
+    /// Used by the store to reconcile the identity of a suppressed copy.
+    var wireContainingThreadID: String? {
         isFeedVisible ? nil : message.thread
     }
 
@@ -286,5 +319,15 @@ public struct TimelineItem: Hashable, Sendable, Identifiable {
         guard let from = message.from else { return nil }
         if conversation.isRoom { return from }
         return JID(bare: from.bare, resource: nil)
+    }
+}
+
+
+struct RoomReplyAuthorAliases {
+    let author: BareJID
+    let ids: Set<String>
+
+    func overlaps(_ other: Self) -> Bool {
+        author == other.author && !ids.isDisjoint(with: other.ids)
     }
 }

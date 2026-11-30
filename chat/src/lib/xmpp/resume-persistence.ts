@@ -338,7 +338,7 @@ export function createLocalStorageResumePersistence(
   const autoJoinBlocksKey = `${AUTO_JOIN_BLOCKS_PREFIX}.${accountKey}.${owner.ownerId}`;
   // Keyed by the account's bare JID alone: every tab and reload of the
   // account in this browser, whatever its resource, reads the same record.
-  const missingRemoteRoomsKey = missingRemoteRoomsKeyFor(accountJid);
+  const missingRemoteRoomsKey = missingRemoteRoomsKeyFor(accountJid, options.server);
   if (options.server) {
     const unscopedCatchupPrefix = `${CATCHUP_PREFIX}.${accountJid.length}:${accountJid}`;
     migrateUnscopedResumeState(
@@ -577,8 +577,10 @@ export function createLocalStorageResumePersistence(
   };
 }
 
-function missingRemoteRoomsKeyFor(accountJid: string): string {
-  const account = bareJidKey(accountJid);
+function missingRemoteRoomsKeyFor(accountJid: string, server?: string): string {
+  // Scoped to the server (the account key) when there is one: the same JID on
+  // two servers is two accounts.
+  const account = server ? `${server} ${bareJidKey(accountJid)}` : bareJidKey(accountJid);
   return `${MISSING_REMOTE_ROOMS_PREFIX}.${account.length}:${account}`;
 }
 
@@ -587,9 +589,9 @@ function missingRemoteRoomsKeyFor(accountJid: string): string {
  * out, and on a shared machine the next person must not learn which rooms
  * elsewhere they tried. Reconnects and reloads keep the record.
  */
-export function clearMissingRemoteRooms(accountJid: string): void {
+export function clearMissingRemoteRooms(accountJid: string, server?: string): void {
   if (!bareJidKey(accountJid)) return;
-  removeKey(missingRemoteRoomsKeyFor(accountJid), "missing-remote-rooms");
+  removeKey(missingRemoteRoomsKeyFor(accountJid, server), "missing-remote-rooms");
 }
 
 function readMissingRemoteRooms(key: string): string[] {

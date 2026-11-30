@@ -211,29 +211,37 @@ async fn resolve_legacy_channel_affiliation(
     let object = Object::new(ObjectType::Channel, channel_id);
     let subject = Subject::user(user_jid.to_string());
     if let Some(affiliation) =
-        direct_channel_affiliation(state, object.clone(), subject.clone()).await?
+        direct_channel_affiliation(state, room_jid, object.clone(), subject.clone()).await?
     {
         return Ok(Some(affiliation));
     }
 
     if !members_only {
         let server = Object::new(ObjectType::Server, DEPLOYMENT_SERVER_ID);
-        if check_channel_permission(state, server.clone(), subject.clone(), Permission::Owner)
+        if check_deployment_permission(state, server.clone(), subject.clone(), Permission::Owner)
             .await?
         {
             return Ok(Some(Affiliation::Owner));
         }
-        if check_channel_permission(state, server.clone(), subject.clone(), Permission::Admin)
+        if check_deployment_permission(state, server.clone(), subject.clone(), Permission::Admin)
             .await?
         {
             return Ok(Some(Affiliation::Admin));
         }
-        if check_channel_permission(state, server, subject.clone(), Permission::Member).await? {
+        if check_deployment_permission(state, server, subject.clone(), Permission::Member).await? {
             return Ok(Some(Affiliation::None));
         }
     }
 
-    if check_channel_permission(state, object.clone(), subject.clone(), Permission::Read).await? {
+    if check_channel_permission(
+        state,
+        room_jid,
+        object.clone(),
+        subject.clone(),
+        Permission::Read,
+    )
+    .await?
+    {
         return Ok(read_access_affiliation(members_only));
     }
 
@@ -247,7 +255,7 @@ async fn resolve_legacy_channel_affiliation(
     // `direct_channel_affiliation` above) are unaffected.
     if allow_repairs {
         restore_space_parent_tuples_for_room(state, room_jid, channel_id).await?;
-        if check_channel_permission(state, object, subject, Permission::Read).await? {
+        if check_channel_permission(state, room_jid, object, subject, Permission::Read).await? {
             return Ok(read_access_affiliation(members_only));
         }
     }
@@ -511,14 +519,18 @@ fn host_grant_entry(affiliation: Option<Affiliation>) -> RoomArchiveAccess {
 
 async fn direct_channel_affiliation(
     state: &WebSocketState,
+    room_jid: &BareJid,
     object: Object,
     subject: Subject,
 ) -> Result<Option<Affiliation>, ()> {
     let relations = state
         .deps
         .app_state
-        .permission_actor
-        .ask(ListRelations { subject, object })
+        .room_permissions(room_jid)
+        .map_err(|error| {
+            warn!(error = ?error, "No authorization store for managed MUC affiliation relations");
+        })?
+        .list_relations(ListRelations { subject, object })
         .await
         .map_err(|error| {
             warn!(error = ?error, "Failed to load direct managed MUC affiliation relations");
@@ -719,7 +731,36 @@ async fn linked_space_node(
     Ok(node)
 }
 
+/// A check on the channel of `room_jid`, answered by the store of the tenant
+/// running the room's MUC service.
 async fn check_channel_permission(
+    state: &WebSocketState,
+    room_jid: &BareJid,
+    object: Object,
+    subject: Subject,
+    permission: Permission,
+) -> Result<bool, ()> {
+    let response = state
+        .deps
+        .app_state
+        .room_permissions(room_jid)
+        .map_err(|error| {
+            warn!(error = ?error, "No authorization store for managed MUC join");
+        })?
+        .check(CheckPermission {
+            subject,
+            permission,
+            object,
+        })
+        .await
+        .map_err(|error| {
+            warn!(error = ?error, "Permission actor failed during managed MUC join");
+        })?;
+    Ok(response.allowed)
+}
+
+/// A check on the deployment's server object, which no room's tenant owns.
+async fn check_deployment_permission(
     state: &WebSocketState,
     object: Object,
     subject: Subject,

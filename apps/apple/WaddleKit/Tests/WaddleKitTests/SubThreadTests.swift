@@ -190,14 +190,17 @@ struct SubThreadTests {
     /// A thread opened from the Inbox has replies the room has not
     /// loaded; a sub-thread started on one still knows its parent before
     /// its own page is fetched.
-    @Test func aFetchedThreadTellsWhereASubThreadOnItsReplyHangs() {
+    @Test func aFetchedThreadTellsWhereASubThreadOnItsReplyHangs() async {
         let page = ArchivePage(messages: [
             message("root", from: "bob", id: "root", at: 1),
             message("r1", id: "r1", at: 2, thread: "root"),
         ], first: "root", isComplete: true)
         let parentKey = ThreadKey(room: room, threadID: "root")
-        let coordinator = SessionCoordinator(account: me, port: FakePort())
-        coordinator.threadHistory.store(ThreadHistory.build(from: page, thread: parentKey, account: me), for: parentKey)
+        let port = FakePort()
+        port.threadPages[parentKey.threadID] = page
+        let coordinator = SessionCoordinator(account: me, port: port)
+        coordinator.status.connection = .online
+        await coordinator.loadThreadHistory(parentKey)
         #expect(coordinator.threadParent(of: "r1", in: roomConversation) == "root")
         #expect(coordinator.threadParent(of: "root", in: roomConversation) == nil)
         #expect(coordinator.threadParent(of: "r1", in: .room(bare("other@muc.waddle.test"))) == nil)
@@ -210,10 +213,9 @@ struct SubThreadTests {
             message("r1", id: "r1", at: 2, thread: "root"),
             message("s1", from: "dave", id: "s1", at: 4, thread: "r1", parent: "root"),
         ], first: "r1", isComplete: true)
-        let replies = UnreadOverview.threadMessages(
+        let replies = UnreadOverview.messages(
             from: page,
-            thread: ThreadKey(room: room, threadID: "r1"),
-            unread: 5,
+            for: .init(room: room, threadID: "r1", unread: 5, lastStanzaID: "s1", readRevision: 0, readCursor: nil),
             account: me
         )
         #expect(replies.map(\.body) == ["s1"])

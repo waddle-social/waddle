@@ -1192,22 +1192,53 @@
             };
             buildPhaseCargoCommand = "cargoWithProfile test ${doctestCargoArgs} ${doctestExtraArgs}";
           };
-          xmppServerMemberArtifacts = mkMemberLayers {
-            inherit craneLib lib;
-            pname = "waddle-server-xmpp-server-tests";
-            cargoArtifacts = serverTestArtifacts;
-            # The lane's environment, including PostgreSQL on PATH; its
-            # database starts in preCheck, which the layers never run.
-            args = builtins.removeAttrs serverPostgresTestArgs [ "preCheck" ] // {
-              CARGO_PROFILE = "ci-test";
-              CARGO_BUILD_JOBS = "1";
-              nativeBuildInputs = serverPostgresTestArgs.nativeBuildInputs ++ [ pkgs.cargo-nextest ];
-            };
-            buildPhaseCargoCommand = ''
-              ${testLinkerSetup}
-              ${layerNextest} ${xmppServerNextestArgs}
-            '';
-          };
+          mkXmppServerTests =
+            { pname, args }:
+            let
+              xmppServerMemberArtifacts = mkMemberLayers {
+                inherit craneLib lib pname;
+                cargoArtifacts = serverTestArtifacts;
+                # PostgreSQL, when present, starts only in the final check.
+                args = builtins.removeAttrs args [ "preCheck" ] // {
+                  CARGO_PROFILE = "ci-test";
+                  CARGO_BUILD_JOBS = "1";
+                  nativeBuildInputs = args.nativeBuildInputs ++ [ pkgs.cargo-nextest ];
+                };
+                buildPhaseCargoCommand = ''
+                  ${testLinkerSetup}
+                  ${layerNextest} ${xmppServerNextestArgs}
+                '';
+              };
+            in
+            craneLib.cargoNextest (
+              args
+              // {
+                inherit pname;
+                doInstallCargoArtifacts = false;
+                CARGO_PROFILE = "ci-test";
+                # Keep one rustc job on 16 GB GitHub runners to avoid OOM.
+                CARGO_BUILD_JOBS = "1";
+                cargoArtifacts = xmppServerMemberArtifacts;
+                cargoExtraArgs = "--locked --package waddle-server --features test-support";
+                cargoNextestExtraArgs = "--profile ci --lib --tests";
+                checkPhase = ''
+                  runHook preCheck
+                  ${lib.optionalString pkgs.stdenv.hostPlatform.isLinux ''
+                    export RUSTC_WORKSPACE_WRAPPER=${mkTestRustcWrapper pkgs}
+                    echo "WADDLE_CI_METRIC lane=xmpp-server phase=compile linker=mold version=${pkgs.mold.version}"
+                  ''}
+                  # Match the archive's compiler improvements while retaining
+                  # this lane's default-feature coverage and dependency cache.
+                  nextest_args=(${xmppServerNextestArgs})
+                  echo "WADDLE_CI_METRIC lane=xmpp-server phase=compile waddle_server_opt_level=0 waddle_xmpp_opt_level=0 dependency_profile_unchanged=true"
+                  ${pkgs.time}/bin/time -f 'WADDLE_CI_METRIC lane=xmpp-server phase=compile elapsed_seconds=%e user_seconds=%U system_seconds=%S cpu=%P max_process_rss_kib=%M exit_code=%x' \
+                    cargo nextest run "''${nextest_args[@]}" --no-run --timings
+                  ${pkgs.time}/bin/time -f 'WADDLE_CI_METRIC lane=xmpp-server phase=tests elapsed_seconds=%e user_seconds=%U system_seconds=%S cpu=%P max_process_rss_kib=%M exit_code=%x' \
+                    cargo nextest run "''${nextest_args[@]}"
+                  runHook postCheck
+                '';
+              }
+            );
           # The default-feature suite main publishes behind (`mainTest`). It
           # keeps that lane's `test` profile, so debug assertions and overflow
           # checks stay on; the all-features shards build with `ci-test`.
@@ -1422,35 +1453,14 @@
               cargoNextestExtraArgs = "--profile ci --lib";
             }
           );
-          waddle-server-xmpp-server-tests = craneLib.cargoNextest (
-            serverPostgresTestArgs
-            // {
-              pname = "waddle-server-xmpp-server-tests";
-              doInstallCargoArtifacts = false;
-              CARGO_PROFILE = "ci-test";
-              # Keep one rustc job on 16 GB GitHub runners to avoid OOM.
-              CARGO_BUILD_JOBS = "1";
-              cargoArtifacts = xmppServerMemberArtifacts;
-              cargoExtraArgs = "--locked --package waddle-server --features test-support";
-              cargoNextestExtraArgs = "--profile ci --lib --tests";
-              checkPhase = ''
-                runHook preCheck
-                ${lib.optionalString pkgs.stdenv.hostPlatform.isLinux ''
-                  export RUSTC_WORKSPACE_WRAPPER=${mkTestRustcWrapper pkgs}
-                  echo "WADDLE_CI_METRIC lane=xmpp-server phase=compile linker=mold version=${pkgs.mold.version}"
-                ''}
-                # Match the archive's compiler improvements while retaining
-                # this lane's default-feature coverage and dependency cache.
-                nextest_args=(${xmppServerNextestArgs})
-                echo "WADDLE_CI_METRIC lane=xmpp-server phase=compile waddle_server_opt_level=0 waddle_xmpp_opt_level=0 dependency_profile_unchanged=true"
-                ${pkgs.time}/bin/time -f 'WADDLE_CI_METRIC lane=xmpp-server phase=compile elapsed_seconds=%e user_seconds=%U system_seconds=%S cpu=%P max_process_rss_kib=%M exit_code=%x' \
-                  cargo nextest run "''${nextest_args[@]}" --no-run --timings
-                ${pkgs.time}/bin/time -f 'WADDLE_CI_METRIC lane=xmpp-server phase=tests elapsed_seconds=%e user_seconds=%U system_seconds=%S cpu=%P max_process_rss_kib=%M exit_code=%x' \
-                  cargo nextest run "''${nextest_args[@]}"
-                runHook postCheck
-              '';
-            }
-          );
+          waddle-server-xmpp-server-tests = mkXmppServerTests {
+            pname = "waddle-server-xmpp-server-tests";
+            args = serverPostgresTestArgs;
+          };
+          waddle-server-xmpp-server-sqlite-tests = mkXmppServerTests {
+            pname = "waddle-server-xmpp-server-sqlite-tests";
+            args = serverTestArgs;
+          };
           waddle-server-xmpp-cue-e2e = craneLib.cargoNextest (
             serverTestArgs
             // {

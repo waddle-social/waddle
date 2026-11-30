@@ -491,8 +491,8 @@ async fn seed_space_item(pool: &SqlitePool, node: &str, item_id: &str) {
 async fn seed_chat_parent_tuple(pool: &SqlitePool, node: &str) {
     let inserted = sqlx::query(
         "INSERT INTO permission_tuples \
-         (id, object_type, object_id, relation, subject_type, subject_id, subject_relation) \
-         SELECT ?, object_type, object_id, relation, subject_type, ?, subject_relation \
+         (id, tenant_id, object_type, object_id, relation, subject_type, subject_id, subject_relation) \
+         SELECT ?, tenant_id, object_type, object_id, relation, subject_type, ?, subject_relation \
          FROM permission_tuples \
          WHERE object_type = 'channel' AND object_id = 'chat' AND relation = 'parent' \
            AND subject_type = 'space' AND subject_id = 'general'",

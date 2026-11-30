@@ -141,7 +141,7 @@ fn handle_extension_bot_disco_info<'a>(
     state: &WebSocketState,
 ) -> Option<DiscoInfoResponse<'a>> {
     let target: jid::Jid = req.target_to?.parse().ok()?;
-    let domains = &state.deps.service_domains;
+    let domains = &state.deps.default_services;
     if !domains.is_extensions_address(&target) {
         return None;
     }

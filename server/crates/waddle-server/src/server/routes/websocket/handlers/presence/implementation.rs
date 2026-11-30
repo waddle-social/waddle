@@ -42,6 +42,8 @@ pub async fn handle_presence_with_ordered_relay(
 pub struct PresenceHandlerContext<'a> {
     pub domain: &'a str,
     pub muc_domain: &'a str,
+    /// The tenant the connection acts for, pinned at its upgrade.
+    pub tenant: &'a crate::server::routes::websocket::tenancy::TenantContext,
     pub state: &'a WebSocketState,
     pub phase: &'a ConnectionPhase,
     pub authenticated_session: Option<&'a Session>,
@@ -172,7 +174,7 @@ pub(in crate::server::routes::websocket::handlers::presence) async fn handle_pre
         if let Some(destination) =
             crate::server::routes::websocket::handlers::unserved_route::unserved_destination(
                 presence.to.as_ref(),
-                context.domain,
+                context.tenant,
                 context.state,
             )
         {

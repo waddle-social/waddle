@@ -20,7 +20,8 @@ pub(in crate::server::routes::websocket::handlers::iq) async fn local_protected_
     requester: Option<&FullJid>,
     session: Option<&super::Session>,
 ) -> Option<ResponseFrame> {
-    let service = state.deps.service_domains.spaces.as_str();
+    let tenant = state.session_tenant(requester);
+    let service = tenant.services().spaces.as_str();
     if iq.to()?.as_str() != service {
         return None;
     }
@@ -43,7 +44,7 @@ pub(in crate::server::routes::websocket::handlers::iq) async fn local_protected_
         .deps
         .app_state
         .spaces_metadata_store
-        .get_by_node(&SpaceNode::from(node.as_str()))
+        .get_by_node(&service, &SpaceNode::from(node.as_str()))
         .await
         .ok()
         .flatten()
@@ -80,7 +81,8 @@ pub(in crate::server::routes::websocket::handlers::iq) fn guard_unmanaged_space_
     requester: Option<&FullJid>,
     mut replies: Vec<String>,
 ) -> crate::server::routes::websocket::frame::ResponseBatch {
-    let service = state.deps.service_domains.spaces.as_str();
+    let tenant = state.session_tenant(requester);
+    let service = tenant.services().spaces.as_str();
     let Iq::Get { payload, .. } = iq else {
         return replies.into();
     };
@@ -198,7 +200,7 @@ pub(super) async fn handle_spaces_disco_info<'a>(
             .deps
             .app_state
             .spaces_metadata_store
-            .get_by_node(&SpaceNode::from(node))
+            .get_by_node(&spaces_jid, &SpaceNode::from(node))
             .await
         {
             space.name = metadata.name;

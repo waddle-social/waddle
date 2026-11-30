@@ -41,7 +41,8 @@ use waddle_ws_test_support::WsXmppClient;
 const ROOM: &str = "lounge@muc.example.com";
 const GUEST: &str = "rawkode@rawkode.chat/web";
 const GUEST_ACCOUNT: &str = "rawkode@rawkode.chat";
-const GUEST_OCCUPANT: &str = "lounge@muc.example.com/rawkode";
+/// The guest is seated under its bare JID, whatever nick it asks for.
+const GUEST_OCCUPANT: &str = "lounge@muc.example.com/rawkode@rawkode.chat";
 const OWNER_OCCUPANT: &str = "lounge@muc.example.com/alice";
 const PASSWORD: &str = "correct horse battery staple";
 const NS_MUC: &str = "http://jabber.org/protocol/muc";
@@ -67,6 +68,7 @@ fn tenant(tenant_id: &str, host: &str, peers: &[&str]) -> TenantManifestSpec {
         hostnames: vec![host.to_owned()],
         auth_providers: Vec::new(),
         cors_origins: Vec::new(),
+        gif_proxy_origin: None,
         federation: TenantFederationSpec {
             peers: peers.iter().map(|peer| (*peer).to_owned()).collect(),
         },
@@ -187,10 +189,12 @@ impl Client {
             .and_then(|frame| frame.parse().ok())
     }
 
-    /// Send a join of `room` as `nick`, and return the first presence from
-    /// that occupant address: the room's own presence, or its refusal.
+    /// Send a join of `room` as `nick`, and return the room's answer: its
+    /// refusal from that occupant address, or the joiner's own presence
+    /// (status 110), from the nick the room seated it under.
     async fn join(&mut self, room: &str, nick: &str) -> Element {
         let occupant = [room, "/", nick].concat();
+        let occupants = [room, "/"].concat();
         self.send(
             Element::builder("presence", "jabber:client")
                 .attr(attr!("to"), occupant.as_str())
@@ -200,7 +204,13 @@ impl Client {
         .await;
         let presence = self
             .receives(ARRIVES, |stanza| {
-                stanza.name() == "presence" && stanza.attr("from") == Some(occupant.as_str())
+                stanza.name() == "presence"
+                    && (stanza.attr("from") == Some(occupant.as_str())
+                        && stanza.attr("type") == Some("error")
+                        || stanza
+                            .attr("from")
+                            .is_some_and(|from| from.starts_with(occupants.as_str()))
+                            && statuses(stanza).contains(&"110".to_owned()))
             })
             .await
             .expect("an answer to the join");
@@ -375,7 +385,11 @@ async fn a_guest_joins_a_federated_room_under_its_own_address() {
     let mut guest = server.guest().await;
     let own = guest.join(ROOM, "rawkode").await;
     assert_eq!(own.attr("type"), None, "{own:?}");
+    // XEP-0045 §7.2.9: an account of another domain is seated under its
+    // bare JID, which the room says it assigned with status 210.
+    assert_eq!(own.attr("from"), Some(GUEST_OCCUPANT), "{own:?}");
     assert!(statuses(&own).contains(&"110".to_owned()), "{own:?}");
+    assert!(statuses(&own).contains(&"210".to_owned()), "{own:?}");
     // XEP-0045 §7.2.2: a participant with no affiliation: the guest's home
     // is never a trusted home, so it holds no standing of the room's tenant.
     let (role, affiliation, _) = item(&own).expect("the guest's item");
@@ -396,6 +410,54 @@ async fn a_guest_joins_a_federated_room_under_its_own_address() {
             .map(|real| real.split('/').next().unwrap_or(real)),
         Some(GUEST_ACCOUNT),
         "{seen:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_guest_that_asks_for_its_bare_jid_is_told_no_nick_was_assigned() {
+    let server = Server::federating().await;
+    let _alice = server.room_owner(true).await;
+    let mut guest = server.guest().await;
+    let own = guest.join(ROOM, GUEST_ACCOUNT).await;
+    assert_eq!(own.attr("from"), Some(GUEST_OCCUPANT), "{own:?}");
+    assert!(statuses(&own).contains(&"110".to_owned()), "{own:?}");
+    assert!(!statuses(&own).contains(&"210".to_owned()), "{own:?}");
+}
+
+#[tokio::test]
+async fn a_guest_and_a_host_account_of_the_same_name_both_enter() {
+    let server = Server::federating().await;
+    let mut alice = server.room_owner(true).await;
+    // `rawkode@example.com` holds the nick `rawkode` first.
+    let mut host = server
+        .client("example.com", "example.com", "rawkode", "desk")
+        .await;
+    let own = host.join(ROOM, "rawkode").await;
+    assert_eq!(
+        own.attr("from"),
+        Some("lounge@muc.example.com/rawkode"),
+        "{own:?}"
+    );
+    assert!(!statuses(&own).contains(&"210".to_owned()), "{own:?}");
+    let (_guest, guest_own) = guest_in_room(&server, &mut alice).await;
+    assert_eq!(
+        guest_own.attr("from"),
+        Some(GUEST_OCCUPANT),
+        "{guest_own:?}"
+    );
+    // A second session of the guest's account shares its nick.
+    let mut phone = server
+        .client("waddle.rawkode.chat", "rawkode.chat", "rawkode", "phone")
+        .await;
+    let phone_own = phone.join(ROOM, "rawkode").await;
+    assert_eq!(
+        phone_own.attr("from"),
+        Some(GUEST_OCCUPANT),
+        "{phone_own:?}"
+    );
+    assert!(
+        statuses(&phone_own).contains(&"210".to_owned()),
+        "{phone_own:?}"
     );
 }
 
@@ -867,6 +929,22 @@ fn federation_needs_both_tenants_and_canonical_distinct_peers() {
     assert_eq!(
         resolver
             .co_hosted_tenant_for_muc("muc.rawkode.chat")
+            .map(|tenant| tenant.tenant_id.as_str().to_owned()),
+        Some("rawkode.chat".to_owned())
+    );
+    // Each lookup answers from its own domain kind: another tenant's
+    // account domain is no MUC service, a MUC service is no account domain,
+    // and a domain no active tenant runs names nobody.
+    assert!(resolver.co_hosted_tenant_for_muc("rawkode.chat").is_none());
+    assert!(resolver
+        .co_hosted_tenant_for_domain("muc.rawkode.chat")
+        .is_none());
+    assert!(resolver
+        .co_hosted_tenant_for_domain("nobody.test")
+        .is_none());
+    assert_eq!(
+        resolver
+            .co_hosted_tenant_for_domain("rawkode.chat")
             .map(|tenant| tenant.tenant_id.as_str().to_owned()),
         Some("rawkode.chat".to_owned())
     );

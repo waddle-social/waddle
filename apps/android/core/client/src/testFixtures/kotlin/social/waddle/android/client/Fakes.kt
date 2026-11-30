@@ -107,6 +107,7 @@ fun testSessionInfo(
     username: String = "icepuma",
     jid: String = "icepuma@waddle.test",
     isExpired: Boolean = false,
+    gifProxyOrigin: String? = null,
 ): WaddleSessionInfo = WaddleSessionInfo(
     sessionId = sessionId,
     username = username,
@@ -115,6 +116,7 @@ fun testSessionInfo(
     jid = jid,
     xmppWebsocketUrl = "wss://waddle.test/xmpp",
     linkPreviewMediaOrigin = null,
+    gifProxyOrigin = gifProxyOrigin,
     isExpired = isExpired,
     expiresAt = null,
 )

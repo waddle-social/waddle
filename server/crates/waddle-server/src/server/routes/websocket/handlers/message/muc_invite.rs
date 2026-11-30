@@ -244,7 +244,10 @@ pub(super) async fn handle_muc_mediated_invite(
         return None;
     }
     let room_jid = incoming.to.as_ref()?.to_bare();
-    if room_jid.domain().as_str() != state.deps.service_domains.muc {
+    if !state
+        .tenant_of(&bound_jid.to_bare())
+        .is_muc(room_jid.domain())
+    {
         return None;
     }
     let (invitee, inbound_invite) = mediated_invitee(incoming)?;
@@ -434,6 +437,27 @@ pub(super) async fn handle_muc_mediated_invite(
     };
     if invitee_blocklist.contains_jid(&jid::Jid::from(bound_jid.clone())) {
         return Some(vec![]);
+    }
+
+    // A managed room's membership is a tuple in its tenant's authorization
+    // store; an account of another local tenant is a remote principal that
+    // tenant does not admit (unless it federates with it), so such an
+    // invitee is refused before anything is granted or recorded.
+    if waddle_xmpp::parse_managed_room_jid(&room_jid).is_some()
+        && !super::super::iq::managed_affiliation_target_allowed(
+            &state.deps.app_state.tenant_resolver,
+            &room_jid,
+            &invitee,
+        )
+    {
+        return Some(vec![error_frame(
+            incoming,
+            bound_jid,
+            deps,
+            ErrorType::Auth,
+            DefinedCondition::Forbidden,
+            "That account belongs to another community on this server.",
+        )]);
     }
 
     let previous_invitee_affiliation = snapshot.room.affiliation(&invitee);
@@ -671,7 +695,7 @@ pub(crate) async fn execute_muc_membership(
                         recover_actor_after_ambiguous_invite_grant(state, &room_jid, &room_actor)
                             .await
                     {
-                        if let Some(channel_id) = waddle_xmpp::parse_managed_room_jid(&room_jid) {
+                        if waddle_xmpp::parse_managed_room_jid(&room_jid).is_some() {
                             if let Ok(
                                 affiliation @ (waddle_xmpp::Affiliation::Owner
                                 | waddle_xmpp::Affiliation::Admin
@@ -685,7 +709,7 @@ pub(crate) async fn execute_muc_membership(
                                 if let Err(error) =
                                     super::super::iq::persist_managed_channel_affiliation(
                                         state,
-                                        &channel_id,
+                                        &room_jid,
                                         &invitee,
                                         affiliation,
                                     )
@@ -718,32 +742,31 @@ pub(crate) async fn execute_muc_membership(
     // healthy retry repairs that coupled state instead of skipping it.
     if snapshot.room.config.members_only
         && (granted_membership || previous_invitee_affiliation >= waddle_xmpp::Affiliation::Member)
+        && waddle_xmpp::parse_managed_room_jid(&room_jid).is_some()
     {
-        if let Some(channel_id) = waddle_xmpp::parse_managed_room_jid(&room_jid) {
-            if let Err(error) = super::super::iq::persist_managed_channel_affiliation(
-                state,
-                &channel_id,
-                &invitee,
-                if granted_membership {
-                    waddle_xmpp::Affiliation::Member
-                } else {
-                    previous_invitee_affiliation
-                },
-            )
-            .await
-            {
-                warn!(
-                    room = %room_jid,
-                    invitee = %invitee,
-                    error = %error,
-                    "Failed to persist members-only invite grant"
-                );
-                if granted_membership {
-                    rollback_membership_grant(&room_actor, &invitee, previous_invitee_affiliation)
-                        .await;
-                }
-                return EffectOutcome::Unavailable;
+        if let Err(error) = super::super::iq::persist_managed_channel_affiliation(
+            state,
+            &room_jid,
+            &invitee,
+            if granted_membership {
+                waddle_xmpp::Affiliation::Member
+            } else {
+                previous_invitee_affiliation
+            },
+        )
+        .await
+        {
+            warn!(
+                room = %room_jid,
+                invitee = %invitee,
+                error = %error,
+                "Failed to persist members-only invite grant"
+            );
+            if granted_membership {
+                rollback_membership_grant(&room_actor, &invitee, previous_invitee_affiliation)
+                    .await;
             }
+            return EffectOutcome::Unavailable;
         }
     }
 
@@ -813,10 +836,10 @@ async fn rollback_invite_grant(
             return;
         }
     }
-    if let Some(channel_id) = waddle_xmpp::parse_managed_room_jid(room_jid) {
+    if waddle_xmpp::parse_managed_room_jid(room_jid).is_some() {
         if let Err(error) = super::super::iq::persist_managed_channel_affiliation(
             state,
-            &channel_id,
+            room_jid,
             invitee,
             previous_affiliation,
         )
@@ -1097,6 +1120,7 @@ mod tests {
     ) {
         room_actor
             .ask(JoinWithAffiliation {
+                joiner_domain: waddle_xmpp::muc::room_actor::JoinerDomain::Unresolved,
                 sender_jid: occupant_jid.clone(),
                 nick: nick.to_string(),
                 affiliation_grant: JoinAffiliationGrant::Resolver(waddle_xmpp::Affiliation::Member),
@@ -1366,6 +1390,7 @@ mod tests {
             .expect("members-only room");
         actor
             .ask(JoinWithAffiliation {
+                joiner_domain: waddle_xmpp::muc::room_actor::JoinerDomain::Unresolved,
                 sender_jid: sender.clone(),
                 nick: "alice".to_owned(),
                 affiliation_grant: JoinAffiliationGrant::Resolver(waddle_xmpp::Affiliation::Owner),
@@ -1720,3 +1745,7 @@ mod compensation_tests {
         ));
     }
 }
+
+#[cfg(test)]
+#[path = "muc_invite_tenant_tests.rs"]
+mod tenant_tests;

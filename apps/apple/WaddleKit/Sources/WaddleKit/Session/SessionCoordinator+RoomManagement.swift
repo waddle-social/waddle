@@ -205,8 +205,14 @@ extension SessionCoordinator {
             }
             onDemandRooms.remove(room)
             presence.markLeft(room)
+            lostRoomOccupancy(room)
             unread.clearRoom(room)
         }
+    }
+
+    func lostRoomOccupancy(_ room: BareJID) {
+        threadHistory.invalidateArchives(in: room, openState: .unavailable)
+        calls.groupPresence.clearRoom(room)
     }
 
     /// Forgets a room its owner deleted, here or on another device, as a
@@ -236,6 +242,7 @@ extension SessionCoordinator {
     /// Drops the deleted room's inbox and keeps it from being joined.
     /// Lookups that began before the deletion cannot say it was made again.
     func fenceDestroyed(_ room: BareJID) {
+        planning.revokeAccess(in: room)
         destroyedRooms.insert(room)
         lookupsBeforeDestruction[room] = lookupsBegun
         inbox.forgetRoom(room)

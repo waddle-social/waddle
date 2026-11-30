@@ -133,10 +133,13 @@ struct MessageLinkPreviewCard: View {
     }
 
     private func previewImage(_ url: URL) -> some View {
-        AsyncImage(url: url) { image in
-            image.resizable().scaledToFill()
-        } placeholder: {
-            Theme.Colors.surface2
+        MessageMediaLoadGate { canLoad in
+            AsyncImage(url: canLoad ? url : nil) { image in
+                image.resizable().scaledToFill()
+            } placeholder: {
+                Theme.Colors.surface2
+            }
         }
+        .id(url)
     }
 }

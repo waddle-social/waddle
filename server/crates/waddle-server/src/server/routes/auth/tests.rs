@@ -97,6 +97,42 @@ async fn session_response_includes_jid_websocket_url_and_link_preview_media_orig
         json["link_preview_media_origin"].as_str(),
         Some("http://localhost:3000")
     );
+    assert!(json.get("gif_proxy_origin").is_none());
+}
+
+#[tokio::test]
+async fn session_response_advertises_the_configured_gif_proxy_origin() {
+    let mut server_config = ServerConfig::test_homeserver();
+    server_config.gif_proxy_origin = Some(
+        url::Url::parse("https://web.example.com")
+            .expect("web origin")
+            .origin(),
+    );
+    let (auth_state, _actor) = create_test_auth_state(&server_config).await;
+    let session = Session::new("alice@example.com", "alice", "alice");
+    auth_state
+        .session_manager
+        .create_session(&session)
+        .await
+        .unwrap();
+
+    let response = router(auth_state.clone())
+        .oneshot(
+            Request::builder()
+                .uri(format!("/api/auth/session?session_id={}", session.id))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+
+    assert_eq!(response.status(), StatusCode::OK);
+    let body = response.into_body().collect().await.unwrap().to_bytes();
+    let json: serde_json::Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(
+        json["gif_proxy_origin"].as_str(),
+        Some("https://web.example.com")
+    );
 }
 
 #[tokio::test]
