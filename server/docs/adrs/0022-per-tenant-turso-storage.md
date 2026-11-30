@@ -65,9 +65,10 @@ loaded tenant", driven by the manifest list.
   replaced by one consolidated tenant baseline schema.
 - `_lineage` backs readiness and `ingress_protocol_epoch.lineage_uuid`; it
   needs a per-tenant replacement, not deletion.
-- The gitops tree has a live `waddle-server` HelmRelease on Postgres with
-  clustering and 2 replicas. Deleting Postgres comes last, only once that
-  release is decommissioned or exported.
+- The gitops tree has a `waddle-server` HelmRelease on Postgres with
+  clustering and 2 replicas. The owner confirmed it and Postgres can be killed:
+  it is decommissioned with no data migration, then Postgres and clustering are
+  deleted from the code.
 
 ## Design
 
@@ -109,9 +110,9 @@ loaded tenant", driven by the manifest list.
 5. One switch (`WADDLE_STORAGE=tenant-turso`, default off) moving all tables of
    a tenant at once; prod cutover. Room/extension tables rebase on #3051.
 6. Delete the sqlx SQLite path, global `DbActor`, control.db, colocation checks.
-7. Separately, last: delete Postgres and clustering (operator CRD rules and
-   conversion, FSM, resources, charts, 232 cfg files) after the Postgres
-   release is decommissioned. CNPG stays for SpiceDB.
+7. Separately, last: remove the Postgres `waddle-server` gitops release, then
+   delete Postgres and clustering (operator CRD rules, FSM, resources, charts,
+   232 cfg files). No Postgres data migration. CNPG stays for SpiceDB.
 
 ## Risks
 
