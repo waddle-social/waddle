@@ -38,6 +38,7 @@ mod profile;
 mod read_sync;
 mod reconnect;
 mod remote_servers;
+mod remote_names;
 mod rooms;
 mod runtime;
 mod session;

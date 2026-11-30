@@ -17,6 +17,7 @@ use crate::avatars;
 use crate::nick_color;
 use crate::people::PresenceBook;
 use crate::presence;
+use crate::remote_names::{RemoteNames, SystemClock};
 use crate::session::Kind;
 
 /// What the presence, picture and profile surfaces keep for the signed-in
@@ -31,6 +32,9 @@ pub struct ProfileState {
     /// Avatars in dialogs, redrawn when their picture arrives.
     pub watchers: RefCell<Vec<(String, glib::WeakRef<adw::Avatar>)>>,
     pub people: RefCell<Option<PeopleView>>,
+    /// Names found for people on other servers; made on first use, once
+    /// the account's own address is known.
+    pub remote: RefCell<Option<RemoteNames<SystemClock>>>,
     /// The open profile dialog's toasts, so results show above it.
     pub toasts: RefCell<Option<glib::WeakRef<adw::ToastOverlay>>>,
 }
@@ -42,6 +46,7 @@ impl ProfileState {
         self.book.borrow_mut().clear();
         self.contacts.borrow_mut().clear();
         self.watchers.borrow_mut().clear();
+        self.remote.borrow_mut().take();
     }
 }
 
@@ -92,7 +97,12 @@ impl WaddleWindow {
             .current_conversation()
             .is_some_and(|conversation| conversation.kind == Kind::Room);
         let identifier = nick_color::identifier(in_room, &item.sender, jid.as_deref());
-        sender.set_markup(&nick_color::markup(identifier, &item.sender, false));
+        let shown = self.author_label(jid.as_deref(), &item.sender);
+        sender.set_markup(&nick_color::markup(identifier, &shown, false));
+        let remote = self.remote_label(jid.as_deref());
+        if let Some(marker) = sender.next_sibling().and_downcast::<gtk::MenuButton>() {
+            super::remote::show_marker(&marker, remote.as_ref());
+        }
         let picture = jid.as_deref().and_then(|jid| self.avatar_texture(jid));
         avatar.set_custom_image(picture.as_ref());
         let clickable = jid.is_some() || in_room;

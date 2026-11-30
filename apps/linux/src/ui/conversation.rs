@@ -520,12 +520,26 @@ impl WaddleWindow {
                 let picture = (conversation.kind == Kind::Direct)
                     .then(|| self.avatar_texture(&conversation.jid))
                     .flatten();
+                // A remote peer shows by the name looked up for them, with
+                // the remote marker.
+                let remote = (conversation.kind == Kind::Direct && conversation.thread.is_none())
+                    .then(|| self.remote_label(Some(&conversation.jid)))
+                    .flatten();
+                let mut shown = conversation.clone();
+                if remote.is_some() {
+                    shown.name = self.author_label(Some(&conversation.jid), &conversation.name);
+                }
                 let row = conversation_row(
-                    conversation,
+                    &shown,
                     unread,
                     self.is_muted(conversation),
                     picture.as_ref(),
                 );
+                if let Some(label) = remote.as_ref() {
+                    let marker = super::remote::marker();
+                    super::remote::show_marker(&marker, Some(label));
+                    row.add_suffix(&marker);
+                }
                 imp.room_list.append(&row);
                 if current.as_deref() == Some(conversation.key().as_str()) {
                     imp.room_list.select_row(Some(&row));
@@ -1156,6 +1170,7 @@ fn row_widget() -> gtk::Box {
         time.add_css_class(class);
     }
     header.append(&sender);
+    header.append(&super::remote::marker());
     header.append(&time);
 
     let reply = gtk::Box::builder()

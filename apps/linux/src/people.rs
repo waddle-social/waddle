@@ -119,6 +119,9 @@ pub struct Sources {
     /// Directory results for the search typed: bare JID, username and
     /// display name.
     pub directory: Vec<(String, String, Option<String>)>,
+    /// Names looked up for people on other servers, by lowercase bare
+    /// JID. Used for anyone otherwise shown by their address only.
+    pub resolved: HashMap<String, String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -223,8 +226,14 @@ pub fn list(sources: &Sources, book: &PresenceBook, own: &str, query: &str) -> L
 
     let mut listing = Listing::default();
     for key in order {
+        let mut name = names.get(&key).cloned().unwrap_or_default();
+        if name == local_part(&key) {
+            if let Some(resolved) = sources.resolved.get(&key) {
+                name.clone_from(resolved);
+            }
+        }
         let person = Person {
-            name: names.get(&key).cloned().unwrap_or_default(),
+            name,
             seen: book.seen(&key),
             jid: key.clone(),
         };
@@ -275,6 +284,24 @@ mod tests {
     }
 
     #[test]
+    fn a_looked_up_name_replaces_a_bare_address_only() {
+        let sources = Sources {
+            direct: vec![
+                ("ann@far.test".into(), "ann".into()),
+                ("bob@far.test".into(), "Bobby".into()),
+            ],
+            resolved: HashMap::from([
+                ("ann@far.test".to_string(), "Ann Lee".to_string()),
+                ("bob@far.test".to_string(), "Robert".to_string()),
+            ]),
+            ..Sources::default()
+        };
+        let listing = list(&sources, &PresenceBook::default(), "me@x.test", "");
+        let names: Vec<_> = listing.away.iter().map(|p| p.name.as_str()).collect();
+        assert_eq!(names, ["Ann Lee", "Bobby"]);
+    }
+
+    #[test]
     fn a_person_shows_as_their_most_available_resource() {
         let mut book = PresenceBook::default();
         assert!(book.apply(&presence("ann@x.test/phone", "available", Some("away"))));
@@ -316,6 +343,7 @@ mod tests {
             ],
             occupants: vec![("di@x.test".to_string(), "Di".to_string())],
             directory: Vec::new(),
+            resolved: HashMap::new(),
         }
     }
 

@@ -135,6 +135,13 @@ impl WaddleWindow {
                     .collect(),
                 occupants: imp.membership.borrow().known_occupants(),
                 directory: view.directory.clone(),
+                resolved: imp
+                    .profile
+                    .remote
+                    .borrow()
+                    .as_ref()
+                    .map(|names| names.all().clone())
+                    .unwrap_or_default(),
             };
             let listing = people::list(
                 &sources,
@@ -184,18 +191,24 @@ impl WaddleWindow {
             },
             None => person.jid.clone(),
         };
+        let name = self.author_label(Some(&person.jid), &person.name);
         let row = adw::ActionRow::builder()
-            .title(glib::markup_escape_text(&person.name))
+            .title(glib::markup_escape_text(&name))
             .subtitle(glib::markup_escape_text(&subtitle))
             .subtitle_lines(1)
             .activatable(true)
             .build();
         let picture = avatar::avatar(36);
-        avatar::set_name(&picture, &person.name);
+        avatar::set_name(&picture, &name);
         picture.set_custom_image(self.avatar_texture(&person.jid).as_ref());
         row.add_prefix(&picture);
+        if let Some(label) = self.remote_label(Some(&person.jid)) {
+            let marker = super::remote::marker();
+            super::remote::show_marker(&marker, Some(&label));
+            row.add_suffix(&marker);
+        }
         row.add_suffix(&gtk::Image::from_icon_name("go-next-symbolic"));
-        let (window, jid, name) = (self.clone(), person.jid.clone(), person.name.clone());
+        let (window, jid) = (self.clone(), person.jid.clone());
         row.connect_activated(move |_| window.open_person(Some(jid.clone()), name.clone()));
         row
     }
