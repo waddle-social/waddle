@@ -1,0 +1,55 @@
+name: blast-radius-probe
+on:
+  pull_request:
+    paths:
+      - .github/workflows/blast-radius-probe.yml
+permissions:
+  contents: read
+jobs:
+  probe:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v7
+      - uses: DeterminateSystems/determinate-nix-action@021c8a1bd3570eb21f5c20a054812b0c4d9ca614
+        with:
+          extra-conf: accept-flake-config = true
+      - name: Measure derivation blast radius
+        run: |
+          set -uo pipefail
+          sys=x86_64-linux
+          attrs=(
+            "checks.$sys.waddle-server-clippy"
+            "checks.$sys.waddle-server-doctest"
+            "checks.$sys.waddle-server-default-test"
+            "checks.$sys.waddle-server-xmpp-unit-tests"
+            "checks.$sys.waddle-server-xmpp-server-sqlite-tests"
+            "checks.$sys.waddle-server-test-archive-members"
+            "packages.$sys.waddle-server-test-archive"
+          )
+          closure() {
+            : > "$1"
+            for a in "${attrs[@]}"; do
+              d=$(nix eval --raw ".#$a.drvPath" 2>/dev/null) || { echo "eval failed: $a" >&2; continue; }
+              nix-store -qR "$d" | grep -E 'waddle|crane|deps' | sort -u >> "$1"
+            done
+            sort -u -o "$1" "$1"
+          }
+          closure /tmp/base.txt
+          echo "base derivations: $(wc -l < /tmp/base.txt)"
+          probe() {
+            name="$1"; file="$2"
+            git checkout -q -- .
+            printf '\n// blast-radius-probe\n' >> "$file"
+            git add -A >/dev/null; git -c user.email=a@b -c user.name=probe commit -qm probe --allow-empty
+            closure "/tmp/after-$name.txt"
+            git reset -q --hard HEAD~1
+            changed=$(comm -13 /tmp/base.txt "/tmp/after-$name.txt" | wc -l)
+            echo "### edit in $name ($file): $changed derivations change"
+            comm -13 /tmp/base.txt "/tmp/after-$name.txt" | sed 's/^\/nix\/store\/[a-z0-9]*-//' | sort | head -40
+          }
+          cd server/crates
+          probe waddle-xmpp-core waddle-xmpp-core/src/lib.rs
+          probe waddle-xmpp waddle-xmpp/src/lib.rs
+          probe waddle-server waddle-server/src/lib.rs
+          probe waddle-xmpp-client waddle-xmpp-client/src/lib.rs
