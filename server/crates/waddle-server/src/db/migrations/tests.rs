@@ -3,6 +3,7 @@
 
 use super::{
     sql, Migration, MigrationRunner, INITIAL_SCHEMA_VERSION, TENANT_SCOPED_CHANNELS_VERSION,
+    TENANT_SCOPED_TUPLES_VERSION,
 };
 use crate::db::{
     migration_checksum, Database, DatabaseConfig, DatabaseDriver, DatabaseError,
@@ -91,7 +92,11 @@ async fn a_fresh_sqlite_database_is_built_from_v1() {
     let applied = MigrationRunner::single().run(&db).await.expect("migrate");
     assert_eq!(
         applied,
-        vec![INITIAL_SCHEMA_VERSION, TENANT_SCOPED_CHANNELS_VERSION]
+        vec![
+            INITIAL_SCHEMA_VERSION,
+            TENANT_SCOPED_CHANNELS_VERSION,
+            TENANT_SCOPED_TUPLES_VERSION
+        ]
     );
     assert_eq!(applied, catalog_versions());
     assert_eq!(ledger(&db).await, catalog_rows(DatabaseDriver::Sqlite));
@@ -258,7 +263,11 @@ async fn postgres_fresh_database_is_built_from_v1_in_any_schema() {
     let applied = MigrationRunner::single().run(&db).await.expect("migrate");
     assert_eq!(
         applied,
-        vec![INITIAL_SCHEMA_VERSION, TENANT_SCOPED_CHANNELS_VERSION]
+        vec![
+            INITIAL_SCHEMA_VERSION,
+            TENANT_SCOPED_CHANNELS_VERSION,
+            TENANT_SCOPED_TUPLES_VERSION
+        ]
     );
     assert_eq!(applied, catalog_versions());
     assert_eq!(ledger(&db).await, catalog_rows(DatabaseDriver::Postgres));
