@@ -1760,12 +1760,12 @@ CREATE TABLE upload_slots (
 );
 
 CREATE TABLE user_avatar_fetch_state (
-    xmpp_localpart text NOT NULL,
+    user_jid text NOT NULL,
     last_attempt_at text NOT NULL,
     last_error text,
     updated_at text NOT NULL,
     last_fetch_policy_digest text,
-    CONSTRAINT user_avatar_fetch_state_pkey PRIMARY KEY (xmpp_localpart)
+    CONSTRAINT user_avatar_fetch_state_pkey PRIMARY KEY (user_jid)
 );
 
 CREATE TABLE user_avatar_source (

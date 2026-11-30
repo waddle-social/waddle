@@ -1247,7 +1247,7 @@ CREATE TABLE upload_slots (
 );
 
 CREATE TABLE user_avatar_fetch_state (
-    xmpp_localpart TEXT PRIMARY KEY,
+    user_jid TEXT PRIMARY KEY,
     last_attempt_at TEXT NOT NULL,
     last_error TEXT,
     updated_at TEXT NOT NULL

@@ -1,7 +1,9 @@
 //! XEP-0050 ad-hoc command `urn:waddle:admin:users:list:0`.
 //!
-//! Owner-gated paginated list of registered users with optional
-//! prefix search. Backs the V1 admin Users panel.
+//! Owner-gated paginated list of the registered users of the caller's
+//! tenant, with optional prefix search. Backs the V1 admin Users panel.
+//! One server hosts several tenants in one database; an owner sees the
+//! accounts of the tenant their own account belongs to and no other.
 //!
 //! ## Wire shape
 //!
@@ -33,6 +35,7 @@ use std::sync::Arc;
 
 use jid::{BareJid, Jid};
 use waddle_xmpp::commands::{CommandContext, CommandResult};
+use waddle_xmpp::identity::CanonicalDomain;
 use waddle_xmpp::xep::xep0004::{DataForm, Field, FieldType, FormType};
 use waddle_xmpp::XmppError;
 
@@ -90,35 +93,33 @@ pub struct UsersListPage {
 
 /// Register the admin users-list command on `registry`.
 ///
-/// The registered handler captures `app_state` and `xmpp_domain`
-/// (the user-bearing domain used to build full bare JIDs from
-/// `xmpp_localpart` rows). Both are cheap-clone (Arc, String) so
-/// the closure can clone them per dispatch.
-pub async fn register(
-    registry: &waddle_xmpp::commands::CommandRegistry,
-    app_state: Arc<AppState>,
-    xmpp_domain: String,
-) {
+/// The registered handler captures `app_state` (cheap-clone `Arc`) so
+/// the closure can clone it per dispatch. The tenant listed is the
+/// caller's: the domain of the requesting account.
+pub async fn register(registry: &waddle_xmpp::commands::CommandRegistry, app_state: Arc<AppState>) {
     registry
         .register(NODE, "Admin · List users", move |ctx| {
             let app_state = Arc::clone(&app_state);
-            let xmpp_domain = xmpp_domain.clone();
-            async move { handle(ctx, app_state, xmpp_domain).await }
+            async move { handle(ctx, app_state).await }
         })
         .await;
 }
 
-async fn handle(
-    ctx: CommandContext,
-    app_state: Arc<AppState>,
-    xmpp_domain: String,
-) -> CommandResult {
+async fn handle(ctx: CommandContext, app_state: Arc<AppState>) -> CommandResult {
     let caller_bare = bare_from_jid(&ctx.from);
     if !caller_is_owner(caller_bare.as_ref(), &app_state).await {
         return CommandResult::Error(XmppError::forbidden(Some(
             "Admin commands require the community owner role".to_string(),
         )));
     }
+    let Some(tenant_domain) = caller_bare
+        .as_ref()
+        .and_then(|caller| CanonicalDomain::from_domain(caller.domain()).ok())
+    else {
+        return CommandResult::Error(XmppError::forbidden(Some(
+            "Admin commands require a local account".to_string(),
+        )));
+    };
 
     let args = match parse_args(ctx.command.form.as_ref()) {
         Ok(args) => args,
@@ -130,7 +131,7 @@ async fn handle(
     let page = match run_users_list_query(
         app_state.db_pool.global_actor(),
         &app_state.server_owner_jids,
-        &xmpp_domain,
+        tenant_domain.as_str(),
         &args,
     )
     .await
@@ -215,7 +216,10 @@ impl Default for UsersListArgs {
     }
 }
 
-/// Execute the seek-paginated query and assemble a [`UsersListPage`].
+/// Execute the seek-paginated query over the accounts of the tenant
+/// `tenant_domain` names and assemble a [`UsersListPage`]. Account rows
+/// are that tenant's by `tenant_id`, native rows by their `domain`; an
+/// account of another tenant is never listed, whatever its localpart.
 ///
 /// Ordering: `(xmpp_localpart ASC)`. Seek cursor: the encoded
 /// localpart of the last entry on the previous page; the next page
@@ -229,7 +233,7 @@ impl Default for UsersListArgs {
 pub async fn run_users_list_query(
     db: &kameo::actor::ActorRef<DbActor>,
     owners: &[BareJid],
-    xmpp_domain: &str,
+    tenant_domain: &str,
     args: &UsersListArgs,
 ) -> Result<UsersListPage, XmppError> {
     // Fetch `page_size + 1` so we can tell whether a next page
@@ -248,12 +252,12 @@ pub async fn run_users_list_query(
     let limit = args.page_size as i64 + 1;
     let mut sql = String::from(
         "SELECT localpart, display_name FROM (\
-             SELECT xmpp_localpart AS localpart, display_name FROM users \
+             SELECT xmpp_localpart AS localpart, display_name FROM users WHERE tenant_id = ? \
              UNION \
-             SELECT username AS localpart, NULL AS display_name FROM native_users\
+             SELECT username AS localpart, NULL AS display_name FROM native_users WHERE domain = ?\
          ) WHERE 1 = 1",
     );
-    let mut params: Vec<Value> = Vec::new();
+    let mut params: Vec<Value> = vec![tenant_domain.into(), tenant_domain.into()];
 
     if let Some(prefix) = args.prefix.as_ref() {
         // Match against the localpart OR display_name (case-insensitive).
@@ -294,7 +298,7 @@ pub async fn run_users_list_query(
         let display_name = row_value(&row, 1)
             .and_then(ValueExt::as_optional_string)
             .map_err(|e| XmppError::internal(format!("Failed to decode display_name: {}", e)))?;
-        let jid: BareJid = format!("{}@{}", localpart, xmpp_domain)
+        let jid: BareJid = format!("{}@{}", localpart, tenant_domain)
             .parse()
             .map_err(|e| XmppError::internal(format!("Failed to build JID: {}", e)))?;
         let has_owner_hat = owners.iter().any(|owner| owner == &jid);

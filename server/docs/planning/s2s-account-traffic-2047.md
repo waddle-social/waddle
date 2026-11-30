@@ -204,9 +204,10 @@ the protocols, not of this server:
 Existence is checked first on every path, against the account tables and
 the ledger of retired JIDs (`auth/retirement.rs`), before any roster row,
 blocking list or resource is read. Both checks find an account by the
-same lookup keys (`auth::directory::account_lookup_keys`: the localpart
-against `users.localpart_key`, the bare JID against
-`native_users.jid_key`), so they agree on every row. The ingress
+same lookup keys (`auth::directory::account_lookup_keys`: the domain and
+localpart against `users.tenant_id` and `users.localpart_key`, the bare
+JID against `native_users.jid_key`), so they agree on every row, and an
+account of another tenant with the same localpart is never found. The ingress
 acceptance of a direct message checks it again in its transaction, with
 the account row locked `FOR KEY SHARE` against a concurrent retirement's
 delete, and refuses a retired or nonexistent recipient, or one at a domain
