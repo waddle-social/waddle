@@ -2151,7 +2151,7 @@ async fn upsert_group_dm_catalog(
 
 pub(super) async fn restore_channel_catalog_record(
     state: &AppState,
-    scope: &TenantScope,
+    tenant: &TenantKey,
     record: &XmppChannelRecord,
 ) {
     let db_actor = state.db_pool.global_actor().clone();
@@ -2166,10 +2166,8 @@ pub(super) async fn restore_channel_catalog_record(
         members_only: record.members_only,
         public_room: record.public_room,
     };
-    let restored = match upsert_xmpp_channel(db_actor.clone(), &scope.tenant, &upsert).await {
-        Ok(()) => {
-            set_xmpp_channel_federated(db_actor, &scope.tenant, &record.id, record.federated).await
-        }
+    let restored = match upsert_xmpp_channel(db_actor.clone(), tenant, &upsert).await {
+        Ok(()) => set_xmpp_channel_federated(db_actor, tenant, &record.id, record.federated).await,
         Err(error) => Err(error),
     };
     if let Err(error) = restored {
@@ -2188,7 +2186,7 @@ async fn restore_channel_catalog_snapshot(
     snapshot: Option<&XmppChannelRecord>,
 ) {
     if let Some(record) = snapshot {
-        restore_channel_catalog_record(state, scope, record).await;
+        restore_channel_catalog_record(state, &scope.tenant, record).await;
     } else if let Err(error) = delete_xmpp_channel(
         state.db_pool.global_actor().clone(),
         &scope.tenant,

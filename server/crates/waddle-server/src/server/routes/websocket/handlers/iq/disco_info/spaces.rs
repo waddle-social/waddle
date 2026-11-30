@@ -44,7 +44,7 @@ pub(in crate::server::routes::websocket::handlers::iq) async fn local_protected_
         .deps
         .app_state
         .spaces_metadata_store
-        .get_by_node(&SpaceNode::from(node.as_str()))
+        .get_by_node(&service, &SpaceNode::from(node.as_str()))
         .await
         .ok()
         .flatten()
@@ -200,7 +200,7 @@ pub(super) async fn handle_spaces_disco_info<'a>(
             .deps
             .app_state
             .spaces_metadata_store
-            .get_by_node(&SpaceNode::from(node))
+            .get_by_node(&spaces_jid, &SpaceNode::from(node))
             .await
         {
             space.name = metadata.name;

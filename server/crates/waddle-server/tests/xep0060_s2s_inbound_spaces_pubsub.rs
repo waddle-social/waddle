@@ -1439,7 +1439,10 @@ async fn a_remote_owners_deletion_unlinks_the_rooms_and_leaves_nothing_of_the_sp
         .deps
         .app_state
         .spaces_metadata_store
-        .get_by_node(&SpaceNode::from(DEV))
+        .get_by_node(
+            &SPACES.parse().expect("the Spaces service JID"),
+            &SpaceNode::from(DEV)
+        )
         .await
         .expect("the metadata is read")
         .is_none());

@@ -1736,6 +1736,7 @@ CREATE TABLE sm_unacked (
 );
 
 CREATE TABLE spaces_metadata (
+    service_jid text NOT NULL,
     space_node text NOT NULL,
     space_jid text NOT NULL,
     name text NOT NULL,
@@ -1743,7 +1744,7 @@ CREATE TABLE spaces_metadata (
     icon_url text,
     created_at bigint NOT NULL,
     updated_at bigint NOT NULL,
-    CONSTRAINT spaces_metadata_pkey PRIMARY KEY (space_node)
+    CONSTRAINT spaces_metadata_pkey PRIMARY KEY (service_jid, space_node)
 );
 
 CREATE TABLE upload_slots (
@@ -2632,7 +2633,7 @@ CREATE INDEX idx_sm_sessions_detached ON sm_sessions USING btree (detached_at_ms
 
 CREATE UNIQUE INDEX idx_sm_unacked_dedup ON sm_unacked USING btree (stream_id, origin_stream_id, inbound_seq) WHERE ((origin_stream_id IS NOT NULL) AND (inbound_seq IS NOT NULL));
 
-CREATE INDEX idx_spaces_metadata_created_at ON spaces_metadata USING btree (created_at, space_node);
+CREATE INDEX idx_spaces_metadata_created_at ON spaces_metadata USING btree (service_jid, created_at, space_node);
 
 CREATE INDEX idx_spaces_metadata_space_jid ON spaces_metadata USING btree (space_jid);
 

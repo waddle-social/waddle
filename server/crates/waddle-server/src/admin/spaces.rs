@@ -44,12 +44,13 @@ use waddle_xmpp::xep::xep0503::SpaceImage;
 use waddle_xmpp::{ChannelInfo, ChannelType, XmppError};
 
 use crate::admin::channels::{forget_extension_bot_room, restore_channel_catalog_record};
-use crate::admin::is_community_owner;
+use crate::admin::is_tenant_community_owner;
 use crate::channel_space_links::ChannelSpaceLink;
 use crate::permissions::{
     DeleteTuple, ListSubjects, Object, ObjectType, PermissionError, Relation, Subject, SubjectType,
     Tuple, WriteTuple,
 };
+use crate::server::tenant_scope::{TenantKey, TenantScope};
 use crate::server::xmpp_state::{delete_xmpp_channel, get_xmpp_channel};
 use crate::server::AppState;
 use crate::space_identity::{
@@ -312,20 +313,26 @@ pub async fn register(registry: &waddle_xmpp::commands::CommandRegistry, app_sta
 /// compact `Result` without tripping `clippy::result_large_err`.
 type AdminErr = Box<CommandResult>;
 
-async fn caller_or_forbidden(ctx: &CommandContext, state: &AppState) -> Result<BareJid, AdminErr> {
+/// The caller and the tenant it administers: the tenant of its account,
+/// whose community owner it must be. An admin command acts on that tenant's
+/// Spaces service only.
+async fn caller_or_forbidden(
+    ctx: &CommandContext,
+    state: &AppState,
+) -> Result<(BareJid, TenantScope), AdminErr> {
     let bare = ctx.from.to_bare();
-    // Space administration covers the default tenant's Spaces, whose
-    // metadata is not yet kept per tenant. Another tenant's account is
-    // refused rather than handed the default tenant's Spaces.
-    let default_tenant_account = state
-        .tenant_scope_for_account(&bare)
-        .is_some_and(|scope| scope.tenant.is_deployment_default());
-    if !default_tenant_account || !is_community_owner(state, &bare).await {
-        return Err(Box::new(CommandResult::Error(XmppError::forbidden(Some(
+    let forbidden = || {
+        Box::new(CommandResult::Error(XmppError::forbidden(Some(
             "Admin commands require the community owner role".to_string(),
-        )))));
+        ))))
+    };
+    let Some(scope) = state.tenant_scope_for_account(&bare) else {
+        return Err(forbidden());
+    };
+    if !is_tenant_community_owner(state, &scope, &bare).await {
+        return Err(forbidden());
     }
-    Ok(bare)
+    Ok((bare, scope))
 }
 
 fn bad_request(text: impl Into<String>) -> AdminErr {
@@ -343,14 +350,15 @@ fn map_metadata_err(error: SpacesMetadataError) -> AdminErr {
 }
 
 async fn handle_list(ctx: CommandContext, state: Arc<AppState>) -> CommandResult {
-    if let Err(forbidden) = caller_or_forbidden(&ctx, &state).await {
-        return *forbidden;
-    }
+    let scope = match caller_or_forbidden(&ctx, &state).await {
+        Ok((_, scope)) => scope,
+        Err(forbidden) => return *forbidden,
+    };
     let args = match parse_list_args(ctx.command.form.as_ref()) {
         Ok(args) => args,
         Err(error) => return *bad_request(error),
     };
-    match run_list(&state, &args).await {
+    match run_list(&state, &scope, &args).await {
         Ok(result) => CommandResult::CompletedPage {
             session_id: None,
             form: build_list_form(&result),
@@ -362,9 +370,10 @@ async fn handle_list(ctx: CommandContext, state: Arc<AppState>) -> CommandResult
 }
 
 async fn handle_create(ctx: CommandContext, state: Arc<AppState>) -> CommandResult {
-    if let Err(forbidden) = caller_or_forbidden(&ctx, &state).await {
-        return *forbidden;
-    }
+    let scope = match caller_or_forbidden(&ctx, &state).await {
+        Ok((_, scope)) => scope,
+        Err(forbidden) => return *forbidden,
+    };
     let args = match parse_create_args(ctx.command.form.as_ref()) {
         Ok(args) => args,
         Err(error) => return *bad_request(error),
@@ -373,7 +382,7 @@ async fn handle_create(ctx: CommandContext, state: Arc<AppState>) -> CommandResu
     // this deployment, so the caller's domain is its account domain: the
     // one a privileged seed may name (ADR-0020 D8).
     let account_domain = ctx.from.domain().as_str().to_owned();
-    match run_create(&state, &args, &account_domain).await {
+    match run_create(&state, &scope, &args, &account_domain).await {
         Ok(space) => CommandResult::Completed {
             session_id: None,
             form: Some(build_space_form(NODE_CREATE, &space)),
@@ -384,14 +393,15 @@ async fn handle_create(ctx: CommandContext, state: Arc<AppState>) -> CommandResu
 }
 
 async fn handle_update(ctx: CommandContext, state: Arc<AppState>) -> CommandResult {
-    if let Err(forbidden) = caller_or_forbidden(&ctx, &state).await {
-        return *forbidden;
-    }
+    let scope = match caller_or_forbidden(&ctx, &state).await {
+        Ok((_, scope)) => scope,
+        Err(forbidden) => return *forbidden,
+    };
     let args = match parse_update_args(ctx.command.form.as_ref()) {
         Ok(args) => args,
         Err(error) => return *bad_request(error),
     };
-    match run_update(&state, &args).await {
+    match run_update(&state, &scope, &args).await {
         Ok(space) => CommandResult::Completed {
             session_id: None,
             form: Some(build_space_form(NODE_UPDATE, &space)),
@@ -402,9 +412,10 @@ async fn handle_update(ctx: CommandContext, state: Arc<AppState>) -> CommandResu
 }
 
 async fn handle_delete(ctx: CommandContext, state: Arc<AppState>) -> CommandResult {
-    if let Err(forbidden) = caller_or_forbidden(&ctx, &state).await {
-        return *forbidden;
-    }
+    let scope = match caller_or_forbidden(&ctx, &state).await {
+        Ok((_, scope)) => scope,
+        Err(forbidden) => return *forbidden,
+    };
     let args = match parse_delete_args(ctx.command.form.as_ref()) {
         Ok(args) => args,
         Err(error) => return *bad_request(error),
@@ -413,7 +424,7 @@ async fn handle_delete(ctx: CommandContext, state: Arc<AppState>) -> CommandResu
     // account domain, which tells the subscription records of accounts at
     // other servers that the deletion removes.
     let account_domain = ctx.from.domain().as_str().to_owned();
-    match run_delete(&state, &args, &account_domain).await {
+    match run_delete(&state, &scope, &args, &account_domain).await {
         Ok(()) => CommandResult::Completed {
             session_id: None,
             form: None,
@@ -424,14 +435,15 @@ async fn handle_delete(ctx: CommandContext, state: Arc<AppState>) -> CommandResu
 }
 
 async fn handle_members(ctx: CommandContext, state: Arc<AppState>) -> CommandResult {
-    if let Err(forbidden) = caller_or_forbidden(&ctx, &state).await {
-        return *forbidden;
-    }
+    let scope = match caller_or_forbidden(&ctx, &state).await {
+        Ok((_, scope)) => scope,
+        Err(forbidden) => return *forbidden,
+    };
     let args = match parse_members_args(ctx.command.form.as_ref()) {
         Ok(args) => args,
         Err(error) => return *bad_request(error),
     };
-    match run_members(&state, &args).await {
+    match run_members(&state, &scope, &args).await {
         Ok(result) => CommandResult::CompletedPage {
             session_id: None,
             form: build_members_form(&result),
@@ -443,9 +455,10 @@ async fn handle_members(ctx: CommandContext, state: Arc<AppState>) -> CommandRes
 }
 
 async fn handle_set_role(ctx: CommandContext, state: Arc<AppState>) -> CommandResult {
-    if let Err(forbidden) = caller_or_forbidden(&ctx, &state).await {
-        return *forbidden;
-    }
+    let scope = match caller_or_forbidden(&ctx, &state).await {
+        Ok((_, scope)) => scope,
+        Err(forbidden) => return *forbidden,
+    };
     let args = match parse_set_role_args(ctx.command.form.as_ref()) {
         Ok(args) => args,
         Err(error) => return *bad_request(error),
@@ -455,7 +468,7 @@ async fn handle_set_role(ctx: CommandContext, state: Arc<AppState>) -> CommandRe
     // one an owner or admin role may name beside the trusted homes
     // (ADR-0020 D8).
     let account_domain = ctx.from.domain().as_str().to_owned();
-    match run_set_role(&state, &args, &account_domain).await {
+    match run_set_role(&state, &scope, &args, &account_domain).await {
         Ok(result) => CommandResult::Completed {
             session_id: None,
             form: Some(build_set_role_form(&result)),
@@ -652,10 +665,14 @@ fn default_space_name(node: &SpaceNode) -> String {
     }
 }
 
-async fn run_list(state: &AppState, args: &SpacesListArgs) -> Result<SpacesListResult, AdminErr> {
+async fn run_list(
+    state: &AppState,
+    scope: &TenantScope,
+    args: &SpacesListArgs,
+) -> Result<SpacesListResult, AdminErr> {
     let metadata_by_node: HashMap<SpaceNode, SpaceMetadata> = state
         .spaces_metadata_store
-        .list_all()
+        .list(&scope.spaces_jid)
         .await
         .map_err(map_metadata_err)?
         .into_iter()
@@ -664,7 +681,7 @@ async fn run_list(state: &AppState, args: &SpacesListArgs) -> Result<SpacesListR
 
     let nodes = state
         .pubsub_storage
-        .list_nodes(&state.spaces_jid)
+        .list_nodes(&scope.spaces_jid)
         .await
         .map_err(|e| internal_err(format!("pubsub list_nodes failed: {e}")))?;
 
@@ -672,7 +689,7 @@ async fn run_list(state: &AppState, args: &SpacesListArgs) -> Result<SpacesListR
         .into_iter()
         .filter_map(|node| {
             let node = SpaceNode::from(node);
-            let space_jid = space_jid_for_node(&state.spaces_jid, &node)?;
+            let space_jid = space_jid_for_node(&scope.spaces_jid, &node)?;
             let metadata = metadata_by_node.get(&node);
             let name = metadata
                 .map(|row| row.name.clone())
@@ -713,7 +730,7 @@ async fn run_list(state: &AppState, args: &SpacesListArgs) -> Result<SpacesListR
     let mut entries = Vec::with_capacity(limit.min(total));
 
     for mut row in rows.into_iter().take(limit) {
-        let (channel_count, member_count) = counts_for_space(state, &row.space_node).await?;
+        let (channel_count, member_count) = counts_for_space(state, scope, &row.space_node).await?;
         row.channel_count = channel_count;
         row.member_count = member_count;
         entries.push(row);
@@ -730,15 +747,19 @@ async fn run_list(state: &AppState, args: &SpacesListArgs) -> Result<SpacesListR
     })
 }
 
-async fn counts_for_space(state: &AppState, node: &SpaceNode) -> Result<(u32, u32), AdminErr> {
+async fn counts_for_space(
+    state: &AppState,
+    scope: &TenantScope,
+    node: &SpaceNode,
+) -> Result<(u32, u32), AdminErr> {
     let items = state
         .pubsub_storage
-        .get_items(&state.spaces_jid, node, None, &[])
+        .get_items(&scope.spaces_jid, node, None, &[])
         .await
         .map_err(|e| internal_err(format!("pubsub get_items failed: {e}")))?;
     let affiliations = state
         .pubsub_storage
-        .list_node_affiliations(&state.spaces_jid, node)
+        .list_node_affiliations(&scope.spaces_jid, node)
         .await
         .map_err(|e| internal_err(format!("pubsub list_node_affiliations failed: {e}")))?;
     // A Space's items are its Channels' bookmarks and, at the reserved
@@ -942,15 +963,32 @@ async fn restore_space_node_items(
     failed_rooms
 }
 
+/// The tenant whose channel catalog holds the rooms of the Spaces service
+/// `service`: the tenant running it.
+fn catalog_tenant(state: &AppState, service: SpaceService<'_>) -> Result<TenantKey, AdminErr> {
+    state
+        .tenant_key_for_spaces_service(service.spaces_jid)
+        .ok_or_else(|| {
+            internal_err(format!(
+                "no active tenant runs the Spaces service {}",
+                service.spaces_jid
+            ))
+        })
+}
+
 async fn rollback_channel_bookmark_item(
     state: &AppState,
     service: SpaceService<'_>,
     room_jid: &BareJid,
     channel_id: &str,
 ) -> Option<PubSubItem> {
+    let Ok(catalog_tenant) = catalog_tenant(state, service) else {
+        tracing::warn!(%room_jid, "spaces:delete rollback found no tenant for the Spaces service");
+        return None;
+    };
     let catalog_snapshot = match get_xmpp_channel(
         state.db_pool.global_actor().clone(),
-        &state.default_tenant_key(),
+        &catalog_tenant,
         channel_id,
     )
     .await
@@ -1025,6 +1063,7 @@ fn channel_type_from_catalog_or_room_config(
 
 async fn run_create(
     state: &AppState,
+    scope: &TenantScope,
     args: &SpacesCreateArgs,
     account_domain: &str,
 ) -> Result<SpaceRef, AdminErr> {
@@ -1038,7 +1077,7 @@ async fn run_create(
     let issuance = crate::spaces_pubsub_seed::replica_seed_issuance(state, account_domain)
         .ok_or_else(|| internal_err("the account domain yields no owner seed issuance policy"))?;
     let localpart = mint_space_localpart(&args.name);
-    let domain = state.spaces_jid.domain();
+    let domain = scope.spaces_jid.domain();
     let space_jid: BareJid = format!("{localpart}@{domain}")
         .parse()
         .map_err(|e| internal_err(format!("constructed space JID is invalid: {e}")))?;
@@ -1048,13 +1087,13 @@ async fn run_create(
     // Create the pubsub node that backs the space's channel list.
     let (_, created_node) = state
         .pubsub_storage
-        .get_or_create_node(&state.spaces_jid, &localpart)
+        .get_or_create_node(&scope.spaces_jid, &localpart)
         .await
         .map_err(|e| internal_err(format!("pubsub create node failed: {e}")))?;
     if let Err(error) = state
         .pubsub_storage
         .update_node_config(
-            &state.spaces_jid,
+            &scope.spaces_jid,
             &localpart,
             &waddle_xmpp::pubsub::NodeConfig::spaces_public(),
         )
@@ -1063,7 +1102,7 @@ async fn run_create(
         if created_node {
             let _ = state
                 .pubsub_storage
-                .delete_node(&state.spaces_jid, &localpart)
+                .delete_node(&scope.spaces_jid, &localpart)
                 .await;
         }
         return Err(internal_err(format!(
@@ -1075,9 +1114,9 @@ async fn run_create(
     // administer it. Mirrors `spaces_pubsub_seed::seed_owners_on_node`.
     crate::spaces_pubsub_seed::seed_owners_on_node(
         &state.pubsub_storage,
-        &state.spaces_jid,
+        &scope.spaces_jid,
         &localpart,
-        &state.server_owner_jids,
+        &scope.owners,
         crate::spaces_pubsub_seed::OwnerSeedPolicy {
             issuance: &issuance,
             host_grants: &state.host_grants,
@@ -1098,7 +1137,7 @@ async fn run_create(
     if let Err(error) = state.spaces_metadata_store.upsert(&metadata).await {
         let _ = state
             .pubsub_storage
-            .delete_node(&state.spaces_jid, &localpart)
+            .delete_node(&scope.spaces_jid, &localpart)
             .await;
         return Err(map_metadata_err(error));
     }
@@ -1130,13 +1169,17 @@ fn mint_space_localpart(name: &str) -> String {
     format!("{base}-{short_tail}")
 }
 
-async fn run_update(state: &AppState, args: &SpacesUpdateArgs) -> Result<SpaceRef, AdminErr> {
+async fn run_update(
+    state: &AppState,
+    scope: &TenantScope,
+    args: &SpacesUpdateArgs,
+) -> Result<SpaceRef, AdminErr> {
     let (node_name, space_jid) =
-        canonical_space_jid(&state.spaces_jid, &args.space_jid, args.space_node.as_ref())?;
+        canonical_space_jid(&scope.spaces_jid, &args.space_jid, args.space_node.as_ref())?;
     super::refuse_host_grant_space(state, &node_name).await?;
     let space_node = state
         .pubsub_storage
-        .get_node(&state.spaces_jid, &node_name)
+        .get_node(&scope.spaces_jid, &node_name)
         .await
         .map_err(|e| internal_err(format!("pubsub get_node failed: {e}")))?
         .ok_or_else(|| {
@@ -1146,7 +1189,7 @@ async fn run_update(state: &AppState, args: &SpacesUpdateArgs) -> Result<SpaceRe
         })?;
     let existing = state
         .spaces_metadata_store
-        .get_by_node(&node_name)
+        .get_by_node(&scope.spaces_jid, &node_name)
         .await
         .map_err(map_metadata_err)?;
 
@@ -1198,13 +1241,14 @@ async fn run_update(state: &AppState, args: &SpacesUpdateArgs) -> Result<SpaceRe
 /// Space ([`delete_space`]).
 async fn run_delete(
     state: &AppState,
+    scope: &TenantScope,
     args: &SpacesDeleteArgs,
     account_domain: &str,
 ) -> Result<(), AdminErr> {
     let (node_name, space_jid) =
-        canonical_space_jid(&state.spaces_jid, &args.space_jid, args.space_node.as_ref())?;
+        canonical_space_jid(&scope.spaces_jid, &args.space_jid, args.space_node.as_ref())?;
     super::refuse_host_grant_space(state, &node_name).await?;
-    let service = SpaceService::of(state, account_domain);
+    let service = SpaceService::of(state, scope, account_domain);
     let lock = lock_deletion(state, service, &node_name).await?;
     let deleted = cascade_delete(
         state,
@@ -1246,13 +1290,13 @@ pub(crate) struct SpaceService<'a> {
 }
 
 impl<'a> SpaceService<'a> {
-    /// The service the admin state `state` names, for a deployment whose
-    /// accounts are of `account_domain`.
-    pub(crate) fn of(state: &'a AppState, account_domain: &'a str) -> Self {
+    /// The Spaces service of the tenant `scope` on the admin state `state`,
+    /// for a deployment whose accounts are of `account_domain`.
+    pub(crate) fn of(state: &'a AppState, scope: &'a TenantScope, account_domain: &'a str) -> Self {
         Self {
             storage: &state.pubsub_storage,
-            spaces_jid: &state.spaces_jid,
-            muc_domain: state.muc_domain.as_str(),
+            spaces_jid: &scope.spaces_jid,
+            muc_domain: scope.muc_domain.as_str(),
             account_domain,
         }
     }
@@ -1839,7 +1883,7 @@ async fn cascade_delete(
 
     let _existed = state
         .spaces_metadata_store
-        .delete_by_node(&node_name)
+        .delete_by_node(service.spaces_jid, &node_name)
         .await
         .map_err(map_metadata_err)?;
 
@@ -1861,10 +1905,11 @@ async fn destroy_space_channel(
     } else {
         None
     };
+    let catalog_tenant = catalog_tenant(state, service)?;
     let catalog_snapshot = match channel_id.as_deref() {
         Some(channel_id) => get_xmpp_channel(
             state.db_pool.global_actor().clone(),
-            &state.default_tenant_key(),
+            &catalog_tenant,
             channel_id,
         )
         .await
@@ -1874,7 +1919,7 @@ async fn destroy_space_channel(
     if let Some(channel_id) = channel_id.as_deref() {
         delete_xmpp_channel(
             state.db_pool.global_actor().clone(),
-            &state.default_tenant_key(),
+            &catalog_tenant,
             channel_id,
         )
         .await
@@ -1907,7 +1952,7 @@ async fn destroy_space_channel(
 
     if let Some(message) = failure {
         if let Some(snapshot) = catalog_snapshot.as_ref() {
-            restore_channel_catalog_record(state, &state.default_tenant_scope(), snapshot).await;
+            restore_channel_catalog_record(state, &catalog_tenant, snapshot).await;
         }
         return Err(internal_err(message));
     }
@@ -1916,15 +1961,16 @@ async fn destroy_space_channel(
 
 async fn run_members(
     state: &AppState,
+    scope: &TenantScope,
     args: &SpacesMembersArgs,
 ) -> Result<SpacesMembersResult, AdminErr> {
     let (node, _) =
-        canonical_space_jid(&state.spaces_jid, &args.space_jid, args.space_node.as_ref())?;
+        canonical_space_jid(&scope.spaces_jid, &args.space_jid, args.space_node.as_ref())?;
     super::refuse_host_grant_space(state, &node).await?;
 
     let mut affiliations = state
         .pubsub_storage
-        .list_node_affiliations(&state.spaces_jid, &node)
+        .list_node_affiliations(&scope.spaces_jid, &node)
         .await
         .map_err(|e| internal_err(format!("pubsub list_node_affiliations failed: {e}")))?;
 
@@ -1959,11 +2005,12 @@ async fn run_members(
 
 async fn run_set_role(
     state: &AppState,
+    scope: &TenantScope,
     args: &SpacesSetRoleArgs,
     account_domain: &str,
 ) -> Result<SpacesSetRoleResult, AdminErr> {
     let (node, _) =
-        canonical_space_jid(&state.spaces_jid, &args.space_jid, args.space_node.as_ref())?;
+        canonical_space_jid(&scope.spaces_jid, &args.space_jid, args.space_node.as_ref())?;
     super::refuse_host_grant_space(state, &node).await?;
     // ADR-0020 D8 at issuance: the owner and admin roles are the node's
     // Owner and Publisher affiliations, which administer the Space and
@@ -1987,7 +2034,7 @@ async fn run_set_role(
     }
     let exists = state
         .pubsub_storage
-        .get_node(&state.spaces_jid, &node)
+        .get_node(&scope.spaces_jid, &node)
         .await
         .map_err(|e| internal_err(format!("pubsub get_node failed: {e}")))?
         .is_some();
@@ -1999,7 +2046,7 @@ async fn run_set_role(
     let target_aff = args.role.to_pubsub();
     state
         .pubsub_storage
-        .set_affiliation(&state.spaces_jid, &node, &args.member_jid, target_aff)
+        .set_affiliation(&scope.spaces_jid, &node, &args.member_jid, target_aff)
         .await
         .map_err(|e| internal_err(format!("pubsub set_affiliation failed: {e}")))?;
 
@@ -2297,3 +2344,7 @@ mod tests {
 #[cfg(test)]
 #[path = "space_catalog_cascade_tests.rs"]
 mod space_catalog_cascade_tests;
+
+#[cfg(test)]
+#[path = "spaces_tenant_tests.rs"]
+mod spaces_tenant_tests;

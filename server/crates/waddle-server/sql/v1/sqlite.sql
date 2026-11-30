@@ -1211,13 +1211,15 @@ CREATE TABLE sm_unacked (
 );
 
 CREATE TABLE spaces_metadata (
-            space_node TEXT PRIMARY KEY,
+            service_jid TEXT NOT NULL,
+            space_node TEXT NOT NULL,
             space_jid TEXT NOT NULL,
             name TEXT NOT NULL,
             description TEXT,
             icon_url TEXT,
             created_at INTEGER NOT NULL,
-            updated_at INTEGER NOT NULL
+            updated_at INTEGER NOT NULL,
+            PRIMARY KEY (service_jid, space_node)
         );
 
 CREATE TABLE tenant_placement_leases (
@@ -1556,11 +1558,9 @@ CREATE UNIQUE INDEX idx_sm_unacked_dedup
     ON sm_unacked (stream_id, origin_stream_id, inbound_seq)
     WHERE origin_stream_id IS NOT NULL AND inbound_seq IS NOT NULL;
 
-CREATE INDEX idx_spaces_metadata_created_at ON spaces_metadata (created_at ASC, space_node ASC);
+CREATE INDEX idx_spaces_metadata_created_at ON spaces_metadata (service_jid ASC, created_at ASC, space_node ASC);
 
 CREATE INDEX idx_spaces_metadata_space_jid ON spaces_metadata (space_jid);
-
-CREATE UNIQUE INDEX idx_spaces_metadata_space_node ON spaces_metadata (space_node);
 
 CREATE INDEX idx_tuples_check ON permission_tuples(tenant_id, object_type, object_id, relation, subject_type, subject_id);
 
