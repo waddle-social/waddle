@@ -48,7 +48,7 @@ use waddle_xmpp::Stanza;
 use super::local_rooms::SeatEnd;
 use super::occupancy::Occupancy;
 use super::principal::RemotePrincipal;
-use super::reach::{RoomOperation, SpaceOperation};
+use super::reach::{ProfileRequest, RoomOperation, SpaceOperation};
 use super::seats::Seat;
 use crate::s2s::conn::VerifiedPeerStream;
 use waddle_xmpp::identity::CanonicalDomain;
@@ -110,6 +110,9 @@ pub(super) struct AccountTraffic {
     pub principal: RemotePrincipal,
     pub to: Jid,
     pub stanza: Stanza,
+    /// The profile read the stanza asks, when it is an IQ `get` to the
+    /// account's bare JID that reach reviewed ([`ProfileRequest`]).
+    pub profile: Option<ProfileRequest>,
 }
 
 /// A stanza that may be a room's traffic, as it arrived.

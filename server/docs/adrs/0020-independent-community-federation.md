@@ -408,6 +408,15 @@ JIDs. Both issues must be resolved before remote grants can be used.
   condition and changes no roster state. Other presence is sent to a remote JID
   only to join or occupy a remote room. IQ requests to remote entities are
   routed, so service discovery, ping, PubSub and room traffic keep working.
+- One exception to the refusal of IQ requests to a bare JID follows the
+  XMPP specifications (RFC 6121 section 8.5.2.1.3) and does not depend on the
+  interim rule: an admitted remote principal's `get` of the XEP-0054 vCard, or
+  of the items of the XEP-0292 `urn:xmpp:vcard4` or XEP-0172
+  `http://jabber.org/protocol/nick` PEP node, is answered on the account's
+  behalf under those specifications' access rules. A nonexistent account, a
+  missing vCard and a sender the account blocks are all `service-unavailable`;
+  the nickname node answers only a presence subscriber. Every other IQ
+  request, every `set` included, stays refused.
 
 ## Decision: local services reachable by remote senders (D10)
 

@@ -308,6 +308,36 @@ pub async fn pep_read_decision(
     Ok(contact_decision(&node_meta.config, standing.as_ref()))
 }
 
+/// The error that answers a [`ReadDecision::Denied`] read of `node` at
+/// `target` by `entity` (XEP-0060 §6.5.9, XEP-0163 §4): `item-not-found`
+/// for a node that does not exist, `forbidden` for an outcast and, for a
+/// PEP node, for every other refusal, and `closed-node` for a non-PEP
+/// whitelist node. A storage failure is `forbidden`: a read is never
+/// allowed on one.
+pub async fn denied_read_error(
+    storage: &Arc<dyn PubSubStorage>,
+    target: &BareJid,
+    node: &str,
+    entity: &BareJid,
+    is_pep: bool,
+) -> waddle_xmpp::pubsub::PubSubError {
+    use waddle_xmpp::pubsub::PubSubError;
+    let node_meta = storage.get_node(target, node).await.ok().flatten();
+    let is_outcast = effective_affiliation(storage, target, node, entity, is_pep)
+        .await
+        .is_ok_and(|affiliation| affiliation.is_outcast());
+    let Some(node_meta) = node_meta else {
+        return PubSubError::NodeNotFound;
+    };
+    if is_outcast {
+        PubSubError::Forbidden
+    } else if !is_pep && matches!(node_meta.config.access_model, AccessModel::Whitelist) {
+        PubSubError::ClosedNode
+    } else {
+        PubSubError::Forbidden
+    }
+}
+
 /// XEP-0163 §"Presence Sharing"/"Roster Item Modification": when a contact's
 /// presence subscription to `owner` ends or the owner's roster item for the
 /// contact changes, "the service MUST cancel the entity's subscription" if the
