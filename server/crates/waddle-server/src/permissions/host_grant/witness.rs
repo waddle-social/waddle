@@ -49,6 +49,7 @@
 use std::fmt;
 use std::sync::atomic::{AtomicI64, Ordering};
 
+use jid::BareJid;
 use kameo::actor::ActorRef;
 
 use super::authority::projection_store_error;
@@ -188,16 +189,18 @@ pub fn head_witness_resource(lifecycle: ScopeLifecycleId) -> String {
 }
 
 /// The digest a room binding witness is filed under: SHA-256 of the room's
-/// authorization object, so the witness names no room.
-pub fn room_witness_digest(channel_id: &str) -> String {
-    let mut fingerprint = Fingerprint::new("waddle:host-grant:room-witness:v1");
-    fingerprint.text(channel_id);
+/// canonical JID, which is its authorization object, so the witness names no
+/// room. The JID, not the bare channel id, keeps two tenants' rooms of the
+/// same channel id apart.
+pub fn room_witness_digest(room: &BareJid) -> String {
+    let mut fingerprint = Fingerprint::new("waddle:host-grant:room-witness:v2");
+    fingerprint.text(room.as_str());
     fingerprint.finish()
 }
 
 /// The resource of a room binding witness.
-pub fn room_witness_resource(channel_id: &str) -> String {
-    format!("{ROOM_PREFIX}{}", room_witness_digest(channel_id))
+pub fn room_witness_resource(room: &BareJid) -> String {
+    format!("{ROOM_PREFIX}{}", room_witness_digest(room))
 }
 
 /// The resource of an authority's PostgreSQL position witness.

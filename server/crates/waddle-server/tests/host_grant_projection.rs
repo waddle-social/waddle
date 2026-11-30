@@ -193,8 +193,9 @@ impl Live {
         HostGrantAuthority::new(store, actor, self.fixture.policy.clone())
     }
 
+    /// The authorization object of the scope's room: its canonical JID.
     fn channel(&self) -> Object {
-        Object::new(ObjectType::Channel, self.fixture.scope.channel_id.as_str())
+        Object::new(ObjectType::Channel, self.fixture.scope.room.as_str())
     }
 
     /// The marker relationships SpiceDB holds for the fixture's lifecycle,
