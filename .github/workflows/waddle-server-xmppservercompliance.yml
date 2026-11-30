@@ -46,7 +46,9 @@ jobs:
       contents: read
       id-token: write
     name: nixXmppServerTests
-    runs-on: ubuntu-24.04
+    runs-on:
+    - nscloud-ubuntu-24.04-amd64-32x64-with-features
+    - namespace-features:container.privileged=true
     steps:
     - name: Checkout
       uses: actions/checkout@v7
@@ -174,7 +176,7 @@ jobs:
         fi
         cuenv cache status || true
     - name: nixXmppServerTests
-      run: nix build --print-build-logs ../#checks.x86_64-linux.waddle-server-xmpp-server-tests
+      run: nix build --print-build-logs ../#checks.x86_64-linux.waddle-server-xmpp-server-sqlite-tests
       working-directory: server
       env:
         GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

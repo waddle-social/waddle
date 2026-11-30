@@ -3,6 +3,9 @@
 
 name: waddle-server-rustTests
 "on":
+  release:
+    types:
+      - published
   workflow_dispatch: {}
 concurrency:
   group: ${{ github.workflow }}-${{ github.head_ref || github.ref }}
@@ -11,6 +14,7 @@ permissions: {}
 jobs:
   nixTest-builder:
     name: nixTest (compile and four isolated shards)
+    if: ${{ github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/waddle-server-v') }}
     runs-on:
       - nscloud-ubuntu-24.04-amd64-32x64-with-features
       - namespace-features:container.privileged=true;job.priority=1
@@ -23,6 +27,7 @@ jobs:
         uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
         with:
           fetch-depth: 0
+          ref: ${{ github.sha }}
       - name: Install Determinate Nix
         uses: DeterminateSystems/determinate-nix-action@021c8a1bd3570eb21f5c20a054812b0c4d9ca614
         with:
@@ -48,22 +53,53 @@ jobs:
           path: server/.ci/nextest-archive
           if-no-files-found: error
           include-hidden-files: true
+  xmpp-postgres:
+    name: Server XMPP (standalone PostgreSQL)
+    if: ${{ github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/waddle-server-v') }}
+    runs-on:
+      - nscloud-ubuntu-24.04-amd64-32x64-with-features
+      - namespace-features:container.privileged=true
+    timeout-minutes: 60
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - name: Checkout
+        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+        with:
+          fetch-depth: 0
+          ref: ${{ github.sha }}
+      - name: Install Determinate Nix
+        uses: DeterminateSystems/determinate-nix-action@021c8a1bd3570eb21f5c20a054812b0c4d9ca614
+        with:
+          extra-conf: accept-flake-config = true
+      - name: Setup Hestia Nix Cache
+        uses: Mic92/hestia@fb239a2f72d4b6e26eec5425f289dea23b27a527
+        with:
+          version: v2.0.0
+          upstream-cache-filter: "true"
+          drain-timeout: "900"
+      - name: Run default-feature server XMPP tests with PostgreSQL
+        shell: bash
+        run: 'nix build --no-link --print-build-logs .#checks.x86_64-linux.waddle-server-xmpp-server-tests'
   nixTest:
     name: nixTest
     runs-on: ubuntu-24.04
     timeout-minutes: 5
-    if: ${{ always() }}
+    if: ${{ always() && (github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/waddle-server-v')) }}
     needs:
       - nixTest-builder
+      - xmpp-postgres
     steps:
-      - name: Require compilation and all four isolated test shards
+      - name: Require the clustered and standalone PostgreSQL suites
         shell: bash
         env:
-          TEST_RESULT: ${{ needs['nixTest-builder'].result }}
+          SHARD_RESULT: ${{ needs['nixTest-builder'].result }}
+          XMPP_RESULT: ${{ needs['xmpp-postgres'].result }}
         run: |-
           set -euo pipefail
-          if [[ "$TEST_RESULT" != success ]]; then
-            echo "Compilation and all four shards must succeed; received: ${TEST_RESULT:-missing}" >&2
+          if [[ "$SHARD_RESULT" != success || "$XMPP_RESULT" != success ]]; then
+            echo "PostgreSQL results: shards=${SHARD_RESULT:-missing}, standalone=${XMPP_RESULT:-missing}" >&2
             exit 1
           fi
-          echo "All four test shards and inventory checks passed."
+          echo "All four test shards, inventory checks, and standalone PostgreSQL tests passed."

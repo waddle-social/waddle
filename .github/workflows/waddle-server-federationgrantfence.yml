@@ -3,24 +3,6 @@
 
 name: waddle-server-federationGrantFence
 on:
-  push:
-    branches:
-    - main
-    paths:
-    - '*.cue'
-    - .github/workflows/waddle-server-federationgrantfence.yml
-    - ci/*.cue
-    - ci/contributors/*.cue
-    - cue.mod/**
-    - flake.lock
-    - flake.lock/**
-    - flake.nix
-    - flake.nix/**
-    - server/*.cue
-    - server/experiments/grant-fence/**
-    - server/experiments/native-fixture/**
-    - server/rust-toolchain.toml
-    - server/rust-toolchain.toml/**
   workflow_dispatch: {}
 concurrency:
   group: ${{ github.workflow }}-${{ github.head_ref || github.ref }}

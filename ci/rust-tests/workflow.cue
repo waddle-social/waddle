@@ -12,11 +12,17 @@ import (
 // existing CUE definitions while generating this focused workflow directly.
 let _testTask = server.tasks.nixTestShards
 
+// Client releases share the repository. Only server tags qualify PostgreSQL.
+let _serverReleaseOrDispatch = "github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/waddle-server-v')"
+
 let _setupSteps = [
 	{
 		name: "Checkout"
 		uses: "actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5"
-		with: "fetch-depth": 0
+		with: {
+			"fetch-depth": 0
+			ref: "${{ github.sha }}"
+		}
 	},
 	for contributor in [wc.#Nix, wc.#Hestia]
 	for task in contributor.tasks {
@@ -28,9 +34,12 @@ let _setupSteps = [
 
 workflow: {
 	name: "waddle-server-rustTests"
-	// Manual only: the shards run after merge as nixTestLocal in the server
-	// default pipeline. Dispatch this workflow to run them on a branch.
-	on: workflow_dispatch: {}
+	// A published GitHub release checks the tagged revision. Dispatch is
+	// also available to qualify a candidate before publishing it.
+	on: {
+		release: types: ["published"]
+		workflow_dispatch: {}
+	}
 	concurrency: {
 		group:                "${{ github.workflow }}-${{ github.head_ref || github.ref }}"
 		"cancel-in-progress": true
@@ -39,6 +48,7 @@ workflow: {
 	jobs: {
 		"nixTest-builder": {
 			name: "nixTest (compile and four isolated shards)"
+			if: "${{ \(_serverReleaseOrDispatch) }}"
 			// Namespace documents privileged runner containers for Nix mount
 			// and user namespaces. Each job still has its own ephemeral VM.
 			"runs-on": [
@@ -72,23 +82,41 @@ workflow: {
 				},
 			]])
 		}
+		"xmpp-postgres": {
+			name: "Server XMPP (standalone PostgreSQL)"
+			if: "${{ \(_serverReleaseOrDispatch) }}"
+			"runs-on": [
+				"nscloud-ubuntu-24.04-amd64-32x64-with-features",
+				"namespace-features:container.privileged=true",
+			]
+			"timeout-minutes": 60
+			permissions: {contents: "read", "id-token": "write"}
+			steps: list.Concat([_setupSteps, [{
+				name: "Run default-feature server XMPP tests with PostgreSQL"
+				shell: "bash"
+				run: "nix build --no-link --print-build-logs .#checks.x86_64-linux.waddle-server-xmpp-server-tests"
+			}]])
+		}
 		nixTest: {
 			name:              "nixTest"
 			"runs-on":         "ubuntu-24.04"
 			"timeout-minutes": 5
-			if:                "${{ always() }}"
-			needs: ["nixTest-builder"]
+			if:                "${{ always() && (\(_serverReleaseOrDispatch)) }}"
+			needs: ["nixTest-builder", "xmpp-postgres"]
 			steps: [{
-				name:  "Require compilation and all four isolated test shards"
+				name:  "Require the clustered and standalone PostgreSQL suites"
 				shell: "bash"
-				env: TEST_RESULT: "${{ needs['nixTest-builder'].result }}"
+				env: {
+					SHARD_RESULT: "${{ needs['nixTest-builder'].result }}"
+					XMPP_RESULT: "${{ needs['xmpp-postgres'].result }}"
+				}
 				run: #"""
 					set -euo pipefail
-					if [[ "$TEST_RESULT" != success ]]; then
-					  echo "Compilation and all four shards must succeed; received: ${TEST_RESULT:-missing}" >&2
+					if [[ "$SHARD_RESULT" != success || "$XMPP_RESULT" != success ]]; then
+					  echo "PostgreSQL results: shards=${SHARD_RESULT:-missing}, standalone=${XMPP_RESULT:-missing}" >&2
 					  exit 1
 					fi
-					echo "All four test shards and inventory checks passed."
+					echo "All four test shards, inventory checks, and standalone PostgreSQL tests passed."
 					"""#
 			}]
 		}

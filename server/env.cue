@@ -197,11 +197,8 @@ schema.#Project & {
 			provider: github: {
 				// cuenv has no per-task runner, so one expression selects it
 				// from the job's dependencies. A job that does not wait for
-				// fmt runs on the privileged 32-core builder: that is
-				// nixTestLocal, the longest gate, which therefore asks for
-				// its runner the moment the workflow starts, and fmt itself,
-				// which takes about a minute. Every other job waits for fmt
-				// and uses the normal profile. The JSON round trip permits a
+				// fmt runs on the privileged 32-core builder. Every other
+				// job waits for fmt and uses the normal profile. The JSON round trip permits a
 				// lookup of a dependency the job does not have; CI checks the
 				// generated graph and its default-success gates.
 				//
@@ -228,10 +225,6 @@ schema.#Project & {
 				_t.mainDoctest,
 				_t.mainBuildImageStream,
 				_t.mainBuildExtensionModules,
-				// Publish evidence: the shard-lane helper contracts, then the
-				// Postgres + all-features shards with the
-				// required-cluster-tests.txt executed-name check (#1796).
-				_t.nixTestLocal,
 				_t.publishContainerImage,
 				_t.publishWaddleNextServerImage,
 			]
@@ -260,17 +253,10 @@ schema.#Project & {
 				_t.nixBuildExtensionModules, _t.nixBuildCi, _t.nixBuildImageStream,
 			]
 		}
-		// Native PostgreSQL characterization is independent of image publishing.
-		// It gates nothing, so it runs after merge and on request, on a
-		// GitHub runner: Namespace capacity is left to the lanes that gate
-		// pull requests and publishing.
+		// Dispatch the native PostgreSQL characterization when qualifying a release.
 		roomChildContract: {
 			mode: "expanded"
-			when: {
-				branch: ["main"]
-				defaultBranch: true
-				manual:        true
-			}
+			when: manual: true
 			provider: github: runner: "ubuntu-24.04"
 			provider: github: permissions: {
 				"id-token":      "write"
@@ -285,11 +271,7 @@ schema.#Project & {
 		// publishing pipeline or its deployment-revision authority.
 		federationGrantFence: {
 			mode: "expanded"
-			when: {
-				branch: ["main"]
-				defaultBranch: true
-				manual:        true
-			}
+			when: manual: true
 			provider: github: runner: "ubuntu-24.04"
 			provider: github: permissions: {
 				"id-token":      "write"
@@ -300,16 +282,10 @@ schema.#Project & {
 			}
 			tasks: [_t.federationGrantFenceProof]
 		}
-		// Runs after merge and on request. Its build closure repeats the
-		// pull-request image, clippy and fmt builds, and the proof gates
-		// nothing, so pull requests do not run it.
+		// The native proof and its build closure run on request.
 		parentMoveNative: {
 			mode: "expanded"
-			when: {
-				branch: ["main"]
-				defaultBranch: true
-				manual:        true
-			}
+			when: manual: true
 			provider: github: runner: "ubuntu-24.04"
 			provider: github: permissions: {
 				"id-token":      "write"
@@ -324,11 +300,7 @@ schema.#Project & {
 		// Scheduled like roomChildContract, for the same reason.
 		spaceFanoutContract: {
 			mode: "expanded"
-			when: {
-				branch: ["main"]
-				defaultBranch: true
-				manual:        true
-			}
+			when: manual: true
 			provider: github: runner: "ubuntu-24.04"
 			provider: github: permissions: {
 				"id-token": "write"
@@ -393,12 +365,8 @@ schema.#Project & {
 			]
 		}
 		xmppServerCompliance: {
-			// The Postgres, all-features shards (nixTestLocal in the default
-			// pipeline) run these server tests after merge and gate image
-			// publishing, so this lane runs after merge and on request. The measured source compile is
-			// 4m13 on Namespace versus 12m47 on GitHub's standard runner;
-			// nothing waits for this lane, so it takes the slower runner
-			// and leaves Namespace capacity to the publishing pipeline.
+			// Keep default-feature server XMPP coverage with SQLite after merge.
+			// The PostgreSQL release shards exercise the all-features variant.
 			mode: "expanded"
 			when: {
 				branch: ["main"]
@@ -406,7 +374,11 @@ schema.#Project & {
 				manual:        true
 			}
 			provider: github: {
-				runner:      "ubuntu-24.04"
+				// Linking this suite can exhaust standard GitHub runner storage.
+				runner: [
+					"nscloud-ubuntu-24.04-amd64-32x64-with-features",
+					"namespace-features:container.privileged=true",
+				]
 				permissions: ci.pipelines.xmppCompliance.provider.github.permissions
 			}
 			tasks: [_t.nixXmppServerTests]
@@ -840,8 +812,8 @@ schema.#Project & {
 
 		// Contract tests for the shard lane's helpers (required-test check,
 		// shard planning, archive transfer) and the Postgres test-environment
-		// structure check. The manual rustTests workflow runs the same script
-		// before compiling, and on main nixTestLocal runs it first.
+		// structure check. The release workflow runs the same script before
+		// compiling, and mainChecks runs it as a database-free contract check.
 		ciHelperContracts: schema.#Task & {
 			// Reads ../tests and ../scripts from the live checkout.
 			hermetic: false
@@ -856,11 +828,8 @@ schema.#Project & {
 
 		// The immutable archives and four sandboxed shards stay on one
 		// 32-core builder. The runner enforces eight disjoint CPUs per shard.
-		// cuenv 0.57.3 emits no timeout-minutes for the main-pipeline job (it
-		// gates publish), so the lane bounds itself inside the PR job's 60
-		// minutes; a timeout fails the lane with diagnostics instead of
-		// holding publish for GitHub's six-hour default. The manual rustTests
-		// workflow runs this command after its own helper-contract step.
+		// Bound the test command below the release job timeout so it can
+		// upload diagnostics after timing out.
 		nixTestShards: schema.#Task & {
 			command: "timeout"
 			args: ["--kill-after=2m", "55m", "bash", "scripts/run-nextest-shards.sh"]
@@ -869,10 +838,8 @@ schema.#Project & {
 			hermetic: false
 		}
 
-		// The main pipeline's publish evidence: the helper contracts, then
-		// the bounded shard lane, in one job. The contracts take under two
-		// minutes; as a separate job they made the longest gate wait for a
-		// second runner before it could ask for its own.
+		// Local PostgreSQL qualification runs the helper contracts, then the
+		// same bounded shard command as the release workflow.
 		nixTestLocal: schema.#Task & {
 			command: "bash"
 			args: ["-euo", "pipefail", "-c", "bash scripts/check-ci-helper-contracts.sh && exec \(strings.Join(list.Concat([[tasks.nixTestShards.command], tasks.nixTestShards.args]), " "))"]
@@ -969,10 +936,11 @@ schema.#Project & {
 
 		// The main pipeline's short publish gates in one job.
 		mainChecks: schema.#Task & {
+			let _checks = list.Concat([_mainCheckNames, ["ciHelperContracts"]])
 			hermetic: false
 			command:  "bash"
-			args:     (_batchArgs & {#names: _mainCheckNames}).out
-			inputs: list.Concat([for name in _mainCheckNames {tasks[name].inputs}])
+			args:     (_batchArgs & {#names: _checks}).out
+			inputs: list.Concat([for name in _checks {tasks[name].inputs}])
 			dependsOn: [tasks.fmt]
 		}
 
@@ -1525,11 +1493,13 @@ schema.#Project & {
 			}
 			args: ["-c", #"""
 					set -euo pipefail
+					if [ "${CI_GITHUB_REF_TYPE:?missing GITHUB_REF_TYPE}" != "branch" ] || [ "${CI_GITHUB_REF_NAME:?missing GITHUB_REF_NAME}" != "main" ]; then
+					  echo "Production publishing requires the main branch."
+					  exit 0
+					fi
 					placeholder_digest="sha256:0000000000000000000000000000000000000000000000000000000000000000"
 					GITHUB_TOKEN="${CI_GITHUB_TOKEN:?missing GITHUB_TOKEN}"
 					GITHUB_ACTOR="${CI_GITHUB_ACTOR:?missing GITHUB_ACTOR}"
-					GITHUB_REF_TYPE="${CI_GITHUB_REF_TYPE:?missing GITHUB_REF_TYPE}"
-					GITHUB_REF_NAME="${CI_GITHUB_REF_NAME:?missing GITHUB_REF_NAME}"
 					case "${CUENV_ARCH}" in
 					  amd64) ;;
 					  *) echo "unsupported CUENV_ARCH=${CUENV_ARCH}" >&2; exit 1 ;;
@@ -1571,25 +1541,9 @@ schema.#Project & {
 					fi
 					printf '%s\n' "${digest}" > "../target/digests/${CUENV_ARCH}.txt"
 
-					TAG_ARGS=()
-					TAG_ARGS+=("-t" "ghcr.io/waddle-social/waddle:sha-${SHORT_SHA}")
-					if [ "${GITHUB_REF_TYPE:-}" = "tag" ]; then
-					  VERSION="${GITHUB_REF_NAME}"
-					  TAG_ARGS+=("-t" "ghcr.io/waddle-social/waddle:${VERSION}")
-					  if [[ "${VERSION}" =~ ^v?([0-9]+)\.([0-9]+)\.([0-9]+)$ ]]; then
-					    MAJOR="${BASH_REMATCH[1]}"
-					    MINOR="${BASH_REMATCH[2]}"
-					    PATCH="${BASH_REMATCH[3]}"
-					    TAG_ARGS+=("-t" "ghcr.io/waddle-social/waddle:${MAJOR}.${MINOR}.${PATCH}")
-					    TAG_ARGS+=("-t" "ghcr.io/waddle-social/waddle:${MAJOR}.${MINOR}")
-					    TAG_ARGS+=("-t" "ghcr.io/waddle-social/waddle:${MAJOR}")
-					  fi
-					else
-					  TAG_ARGS+=("-t" "ghcr.io/waddle-social/waddle:main")
-					fi
-
-					docker buildx imagetools create "${TAG_ARGS[@]}" "ghcr.io/waddle-social/waddle@${digest}"
-					docker buildx imagetools inspect "${TAG_ARGS[1]}"
+					image="ghcr.io/waddle-social/waddle"
+					docker buildx imagetools create -t "${image}:sha-${SHORT_SHA}" -t "${image}:main" "${image}@${digest}"
+					docker buildx imagetools inspect "${image}:sha-${SHORT_SHA}"
 
 					echo "${GITHUB_TOKEN}" | helm registry login ghcr.io --username "${GITHUB_ACTOR}" --password-stdin
 					chart_package="$(helm package charts/waddle-server -d target/charts | awk '{print $NF}')"
@@ -1736,10 +1690,6 @@ schema.#Project & {
 				tasks.mainDoctest,
 				tasks.mainBuildImageStream,
 				tasks.mainBuildExtensionModules,
-				// No image ships unless the helper contracts passed and the
-				// Postgres + all-features lane ran every required cluster
-				// test on this exact commit.
-				tasks.nixTestLocal,
 			]
 		}
 
@@ -1857,7 +1807,7 @@ schema.#Project & {
 		nixXmppServerTests: schema.#Task & {
 			hermetic: false
 			command:  "nix"
-			args: ["build", "--print-build-logs", "../#checks.x86_64-linux.waddle-server-xmpp-server-tests"]
+			args: ["build", "--print-build-logs", "../#checks.x86_64-linux.waddle-server-xmpp-server-sqlite-tests"]
 			inputs: list.Concat([_nixInputs, _chartInputs])
 		}
 
