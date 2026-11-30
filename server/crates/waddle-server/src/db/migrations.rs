@@ -12,6 +12,7 @@ mod postgres_ledger;
 mod runner;
 mod sql;
 mod tenant_scoped_channels;
+mod tenant_scoped_tuples;
 #[cfg(test)]
 mod tests;
 mod types;
@@ -50,4 +51,5 @@ pub(crate) use owner::{
 pub use runner::MigrationRunner;
 pub(crate) use runner::MIGRATION_LEDGER_ADVISORY_LOCK_KEY;
 pub use tenant_scoped_channels::TENANT_SCOPED_CHANNELS_VERSION;
+pub use tenant_scoped_tuples::TENANT_SCOPED_TUPLES_VERSION;
 pub use types::Migration;
