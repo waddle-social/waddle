@@ -285,25 +285,6 @@ pub(super) async fn space_affiliation_for_requester(
     None
 }
 
-async fn write_tuple_if_absent_status(
-    state: &WebSocketState,
-    tuple: Tuple,
-) -> Result<bool, String> {
-    match state
-        .deps
-        .app_state
-        .permission_actor
-        .ask(WriteTuple { tuple })
-        .await
-    {
-        Ok(()) => Ok(true),
-        Err(kameo::error::SendError::HandlerError(PermissionError::TupleAlreadyExists)) => {
-            Ok(false)
-        }
-        Err(error) => Err(format!("permission actor failed writing tuple: {error}")),
-    }
-}
-
 /// Write a tuple about the channel of the managed room `room_jid` to the
 /// store of the room's tenant, where an existing tuple is left as it is.
 pub(super) async fn write_channel_tuple_if_absent(
@@ -325,13 +306,6 @@ pub(super) async fn write_channel_tuple_if_absent(
     }
 }
 
-pub(super) async fn write_tuple_if_absent(
-    state: &WebSocketState,
-    tuple: Tuple,
-) -> Result<(), String> {
-    write_tuple_if_absent_status(state, tuple).await.map(|_| ())
-}
-
 pub(super) async fn spaces_node_mutation_allowed(
     state: &WebSocketState,
     principal: Option<ResolvedPrincipal<'_>>,
@@ -349,23 +323,34 @@ pub(super) async fn spaces_node_mutation_allowed(
     .await
 }
 
+/// Record the creator of the Space `node` at the Spaces service `spaces_jid`
+/// as its owner, in the store of the tenant running that service.
 pub(super) async fn write_space_owner_tuple(
     state: &WebSocketState,
+    spaces_jid: &BareJid,
     node: &str,
     session: Option<&Session>,
 ) -> Result<(), String> {
     let Some(session) = session else {
         return Ok(());
     };
-    write_tuple_if_absent(
-        state,
-        Tuple::new(
-            Object::new(ObjectType::Space, node),
-            Relation::new("owner"),
-            Subject::user(&session.user_jid),
-        ),
-    )
-    .await
+    let tuple = Tuple::new(
+        Object::new(ObjectType::Space, node),
+        Relation::new("owner"),
+        Subject::user(&session.user_jid),
+    );
+    match state
+        .deps
+        .app_state
+        .space_permissions(spaces_jid)
+        .map_err(|error| format!("permission actor failed writing tuple: {error}"))?
+        .write_tuple(WriteTuple { tuple })
+        .await
+    {
+        Ok(()) => Ok(()),
+        Err(kameo::error::SendError::HandlerError(PermissionError::TupleAlreadyExists)) => Ok(()),
+        Err(error) => Err(format!("permission actor failed writing tuple: {error}")),
+    }
 }
 
 /// Seed `Affiliation::Owner` rows on a freshly-created Spaces PubSub node
