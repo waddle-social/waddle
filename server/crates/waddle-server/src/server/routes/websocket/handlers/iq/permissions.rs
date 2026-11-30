@@ -219,7 +219,7 @@ pub(super) async fn server_affiliation_for_requester(
     principal: Option<ResolvedPrincipal<'_>>,
 ) -> Option<SpaceAffiliation> {
     let principal = principal?;
-    let bare_jid = session_bare_jid(state, principal)?;
+    let bare_jid = session_bare_jid(principal)?;
     if crate::admin::is_community_owner(&state.deps.app_state, &bare_jid).await {
         Some(SpaceAffiliation::Owner)
     } else {
@@ -232,8 +232,8 @@ pub(super) async fn server_affiliation_for_requester(
 /// missing or the combination fails to parse as a [`BareJid`] — both cases
 /// are treated as "no derivable identity" rather than panicking, because
 /// this helper feeds disco#info responses on a hot path.
-fn session_bare_jid(state: &WebSocketState, principal: ResolvedPrincipal<'_>) -> Option<BareJid> {
-    let domain = super::session_jid::session_domain(Some(principal.session()), state);
+fn session_bare_jid(principal: ResolvedPrincipal<'_>) -> Option<BareJid> {
+    let domain = super::session_jid::session_domain(Some(principal.session()))?;
     let raw = format!("{}@{}", principal.xmpp_localpart, domain);
     raw.parse().ok()
 }

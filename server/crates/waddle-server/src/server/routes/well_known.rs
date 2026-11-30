@@ -32,11 +32,13 @@ async fn host_meta_xml_handler(
     State(state): State<Arc<AuthState>>,
     resolved: Option<Extension<ResolvedTenant>>,
 ) -> Response {
-    let ws_url = resolved
-        .as_ref()
-        .map(|Extension(tenant)| &tenant.public_ws_url)
-        .unwrap_or(&state.public_xmpp_websocket_url);
-    let xml = host_meta_xml(ws_url);
+    // A multi-tenant request no tenant was resolved for is refused rather
+    // than answered with the default tenant's endpoint.
+    let tenant = match state.tenant_or_fallback(resolved) {
+        Ok(tenant) => tenant,
+        Err(error) => return error.into_response(),
+    };
+    let xml = host_meta_xml(&tenant.public_ws_url);
 
     (
         StatusCode::OK,
@@ -76,11 +78,13 @@ async fn host_meta_json_handler(
     State(state): State<Arc<AuthState>>,
     resolved: Option<Extension<ResolvedTenant>>,
 ) -> Response {
-    let ws_url = resolved
-        .as_ref()
-        .map(|Extension(tenant)| &tenant.public_ws_url)
-        .unwrap_or(&state.public_xmpp_websocket_url);
-    let json = host_meta_json(ws_url);
+    // A multi-tenant request no tenant was resolved for is refused rather
+    // than answered with the default tenant's endpoint.
+    let tenant = match state.tenant_or_fallback(resolved) {
+        Ok(tenant) => tenant,
+        Err(error) => return error.into_response(),
+    };
+    let json = host_meta_json(&tenant.public_ws_url);
 
     (
         StatusCode::OK,

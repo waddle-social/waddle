@@ -37,8 +37,8 @@ pub(super) async fn handle_community_publish(
     // RSVPs scoped to the publishing user and avoids granting
     // Publisher affiliation on the master events node.
     if node == waddle_xmpp_core::xcal::PUBSUB_NODE_EVENTS && session.is_some() {
-        let user_domain = super::session_jid::session_domain(session, state);
-        if is_well_formed_rsvp_item(session, &user_domain, &item) {
+        let user_domain = super::session_jid::session_domain(session);
+        if user_domain.is_some_and(|domain| is_well_formed_rsvp_item(session, &domain, &item)) {
             return handle_community_rsvp_publish(iq, state, community_domain, node, item).await;
         }
     }
@@ -64,8 +64,7 @@ pub(super) async fn community_member_publisher(
     let Some(session) = session else {
         return Ok(None);
     };
-    let user_domain = super::session_jid::session_domain(Some(session), state);
-    let entity = session_bare_jid(session, &user_domain)
+    let entity = session_bare_jid(session)
         .map_err(|_| "invalid session JID for community publish".to_string())?;
     let allowed = crate::pubsub_authz::can_publish(
         &state.deps.protocol.pubsub_storage,

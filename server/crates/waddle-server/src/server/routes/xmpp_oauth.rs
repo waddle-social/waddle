@@ -7,7 +7,7 @@ use crate::auth::redirect::{PkceS256Challenge, RedirectError, XmppClientRedirect
 use crate::server::tenant_routing::ResolvedTenant;
 use axum::extract::{Extension, Query, State};
 use axum::http::StatusCode;
-use axum::response::{IntoResponse, Json, Redirect};
+use axum::response::{IntoResponse, Json, Redirect, Response};
 use axum::routing::{get, post};
 use axum::{Form, Router};
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
@@ -43,11 +43,14 @@ struct OAuthServerMetadata {
 pub async fn oauth_discovery_handler(
     State(state): State<Arc<AuthState>>,
     resolved: Option<Extension<ResolvedTenant>>,
-) -> impl IntoResponse {
-    let base_url = resolved
-        .as_ref()
-        .map(|Extension(tenant)| tenant.base_url_str())
-        .unwrap_or_else(|| state.base_url.clone());
+) -> Response {
+    // A multi-tenant request no tenant was resolved for is refused rather
+    // than described by the default tenant's origin.
+    let tenant = match state.tenant_or_fallback(resolved) {
+        Ok(tenant) => tenant,
+        Err(error) => return error.into_response(),
+    };
+    let base_url = tenant.base_url_str();
     let metadata = OAuthServerMetadata {
         issuer: base_url.clone(),
         authorization_endpoint: format!("{base_url}/api/auth/xmpp/authorize"),
@@ -62,7 +65,7 @@ pub async fn oauth_discovery_handler(
         token_endpoint_auth_methods_supported: vec!["none".to_string()],
     };
 
-    (StatusCode::OK, Json(metadata))
+    (StatusCode::OK, Json(metadata)).into_response()
 }
 
 #[derive(Debug, Deserialize)]
