@@ -190,6 +190,7 @@ pub mod tenant_resource_semaphores;
 pub mod tenant_runtime_context;
 pub mod tenant_scoped_accounts;
 pub mod tenant_scoped_channels_migration;
+pub mod tenant_scoped_room_listings;
 pub mod vapid_postgres_first_key;
 pub mod waddle_dnd_pep_push_gating_ws;
 pub mod waddle_status_preference_pep_sync_ws;

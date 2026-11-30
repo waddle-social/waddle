@@ -1513,19 +1513,20 @@ async fn muc_rooms_for_session(
 /// service listed to it ([`rooms_listed_to`]), sorted by room JID, with what
 /// the listing left out, from the replica's recent build of the rooms it
 /// may list to accounts at other servers ([`RoomCandidates`]) and the
-/// account's grants decided now, all by `deadline`. `Err` when the listing
-/// cannot be built now.
+/// account's grants decided now, all by `deadline`. `muc_domain` is the MUC
+/// service the asker addressed: only the rooms of the tenant that runs it
+/// are listed. `Err` when the listing cannot be built now.
 pub(crate) async fn muc_rooms_for_remote(
     state: &WebSocketState,
+    muc_domain: &str,
     account: &BareJid,
     evidence: &PrincipalEvidence,
     deadline: Instant,
 ) -> Result<(Vec<Item>, Omission), RoomListingError> {
     let read_by = deadline.min(Instant::now() + CANDIDATES_LIMIT);
-    // Accounts at other servers reach the default tenant's MUC service.
     let candidates = state
         .room_listings
-        .service(&state.deps.default_services.muc)
+        .service(muc_domain)
         .remote
         .rooms(state, Fresh::Within(REMOTE_CANDIDATES_TTL), read_by)
         .await?;

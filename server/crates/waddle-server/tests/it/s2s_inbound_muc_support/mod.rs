@@ -20,6 +20,7 @@ use std::time::Duration;
 use jid::{BareJid, FullJid};
 use minidom::Element;
 use waddle_server::auth::{NativeUserStore, RegisterRequest};
+use waddle_server::destination::{ServedDomains, ServedService};
 use waddle_server::s2s::config::S2sConfig;
 use waddle_server::s2s::conn::{S2sService, ServiceOptions};
 use waddle_server::s2s::route::{
@@ -72,6 +73,10 @@ pub struct Wiring {
     peer: Spec,
     listener: tokio::net::TcpListener,
     peer_listener: tokio::net::TcpListener,
+    /// The domains the router serves: `example.com` and its services, and
+    /// the MUC services of other tenants a case adds with
+    /// [`Self::serving_muc`].
+    served: ServedDomains,
 }
 
 impl Wiring {
@@ -100,7 +105,18 @@ impl Wiring {
             peer,
             listener: local_listener,
             peer_listener,
+            served: routing::served(DOMAIN),
         }
+    }
+
+    /// Also route `domain`, a domain `adjust` added to the S2S
+    /// specification's local domains, as a MUC service of this server: the
+    /// service of another tenant.
+    pub fn serving_muc(mut self, domain: &str) -> Self {
+        self.served = self
+            .served
+            .with_service(ServedService::Muc, domain.parse().expect("a MUC domain"));
+        self
     }
 
     /// A snapshot of `example.com` that does not admit `home-b.test`: what
@@ -209,11 +225,12 @@ impl Hosted {
             peer: peer_spec,
             listener,
             peer_listener,
+            served,
         } = wiring;
         let database = state.deps.app_state.db_pool.global().clone();
         let s2s_router = S2sRouter::new(RouterOptions {
             config: Arc::clone(&config),
-            served: routing::served(DOMAIN),
+            served,
             correlations: Arc::new(SqlIqCorrelations::new(database.clone())),
             rooms: Arc::new(SqlRemoteRoomStore::new(database.clone())),
             limits,

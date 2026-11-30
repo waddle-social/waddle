@@ -21,11 +21,25 @@ impl ExtensionHostAdapter {
         limit: usize,
         offset: usize,
     ) -> Result<Vec<HostChannel>, ExtensionHostAdapterError> {
-        // Extensions are hosted for the deployment's default tenant, whose
-        // MUC service the rooms are addressed at below.
+        // The channels listed are those of the tenant that serves the
+        // invoking account: its catalog, addressed at its MUC service. An
+        // invoker no active tenant serves lists nothing, rather than the
+        // default tenant's channels.
+        let Some(session) = invocation.session.as_ref() else {
+            return Err(ExtensionHostAdapterError::NotAuthorized);
+        };
+        let Ok(account) = session.user_jid.parse::<BareJid>() else {
+            return Err(ExtensionHostAdapterError::NotAuthorized);
+        };
+        let (Some(scope), Some(tenant)) = (
+            self.state.deps.app_state.tenant_scope_for_account(&account),
+            self.state.tenant_for_address(&account),
+        ) else {
+            return Err(ExtensionHostAdapterError::NotAuthorized);
+        };
         let rows = super::super::xmpp_state::list_xmpp_channels(
             self.state.deps.app_state.db_pool.global_actor().clone(),
-            &self.state.deps.app_state.default_tenant_key(),
+            &scope.tenant,
             limit,
             offset,
         )
@@ -34,9 +48,8 @@ impl ExtensionHostAdapter {
 
         let mut out = Vec::new();
         for row in rows {
-            let room =
-                waddle_xmpp::managed_room_jid(&row.id, &self.state.deps.default_services.muc)
-                    .map_err(|error| ExtensionHostAdapterError::Protocol(error.to_string()))?;
+            let room = waddle_xmpp::managed_room_jid(&row.id, tenant.services().muc.as_str())
+                .map_err(|error| ExtensionHostAdapterError::Protocol(error.to_string()))?;
             // A channel the account may not view is left out, as is a
             // managed room whose grants cannot be read now.
             match self
