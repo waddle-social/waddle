@@ -4,63 +4,63 @@ version = 4
 type = "nix"
 flake = "../.."
 digest = "sha256:7b2bada41fb8b01eb40e1d3822dfddb7a1d9c2b0c1692301fd53c94b8268f2b3"
-lockfile = "flake.lock"
+lockfile = "apps/android/../../flake.lock"
 
 [runtimes."apps/linux"]
 type = "nix"
 flake = "../.."
 output = "linux"
 digest = "sha256:7b2bada41fb8b01eb40e1d3822dfddb7a1d9c2b0c1692301fd53c94b8268f2b3"
-lockfile = "flake.lock"
+lockfile = "apps/linux/../../flake.lock"
 
 [runtimes.chat]
 type = "nix"
 flake = ".."
 digest = "sha256:7b2bada41fb8b01eb40e1d3822dfddb7a1d9c2b0c1692301fd53c94b8268f2b3"
-lockfile = "flake.lock"
+lockfile = "chat/../flake.lock"
 
 [runtimes.colony]
 type = "nix"
 flake = ".."
 digest = "sha256:7b2bada41fb8b01eb40e1d3822dfddb7a1d9c2b0c1692301fd53c94b8268f2b3"
-lockfile = "flake.lock"
+lockfile = "colony/../flake.lock"
 
 [runtimes.design]
 type = "nix"
 flake = ".."
 digest = "sha256:7b2bada41fb8b01eb40e1d3822dfddb7a1d9c2b0c1692301fd53c94b8268f2b3"
-lockfile = "flake.lock"
+lockfile = "design/../flake.lock"
 
 [runtimes."infrastructure/github"]
 type = "nix"
 flake = "../.."
 digest = "sha256:7b2bada41fb8b01eb40e1d3822dfddb7a1d9c2b0c1692301fd53c94b8268f2b3"
-lockfile = "flake.lock"
+lockfile = "infrastructure/github/../../flake.lock"
 
 [runtimes."infrastructure/waddle.cloud"]
 type = "nix"
 flake = "../.."
 digest = "sha256:7b2bada41fb8b01eb40e1d3822dfddb7a1d9c2b0c1692301fd53c94b8268f2b3"
-lockfile = "flake.lock"
+lockfile = "infrastructure/waddle.cloud/../../flake.lock"
 
 [runtimes.operator]
 type = "nix"
 flake = ".."
 output = "operator"
 digest = "sha256:7b2bada41fb8b01eb40e1d3822dfddb7a1d9c2b0c1692301fd53c94b8268f2b3"
-lockfile = "flake.lock"
+lockfile = "operator/../flake.lock"
 
 [runtimes.server]
 type = "nix"
 flake = ".."
 digest = "sha256:7b2bada41fb8b01eb40e1d3822dfddb7a1d9c2b0c1692301fd53c94b8268f2b3"
-lockfile = "flake.lock"
+lockfile = "server/../flake.lock"
 
 [runtimes.website]
 type = "nix"
 flake = ".."
 digest = "sha256:7b2bada41fb8b01eb40e1d3822dfddb7a1d9c2b0c1692301fd53c94b8268f2b3"
-lockfile = "flake.lock"
+lockfile = "website/../flake.lock"
 
 [vcs.cuenv-skills]
 url = "https://github.com/cuenv/cuenv.git"
