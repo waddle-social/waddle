@@ -15,10 +15,13 @@
 import { shallowReactive } from "vue";
 import { bareJidKey, barePeerJid, jidLocalpart, resourceOf } from "@/lib/xmpp/jid";
 import { authorAvatarJid, occupantJidDirectory, type AuthorRef } from "@/lib/avatars/author-jid";
+import { RemoteNameResolver } from "@/lib/remote-name-resolver";
+import { clearRemoteAuthorViewer, remoteAuthorInfo, setRemoteAuthorViewer } from "@/lib/remote-author";
 
 export class DisplayNameDirectory {
   private readonly names = shallowReactive(new Map<string, string>());
   private fallback: ((bareJid: string) => string | null | undefined) | null = null;
+  private onMiss: ((bareJid: string) => void) | null = null;
 
   /** Remember `name` for `jid`. An empty name never erases a known one. */
   record(jid: string | null | undefined, name: string | null | undefined): void {
@@ -33,17 +36,28 @@ export class DisplayNameDirectory {
     this.fallback = lookup;
   }
 
+  /**
+   * Called with the bare JID whenever {@link lookup} finds no name. It must
+   * not do reactive work synchronously: labels read during rendering.
+   */
+  setMissHandler(handler: ((bareJid: string) => void) | null): void {
+    this.onMiss = handler;
+  }
+
   /** Reactive: the display name known for `jid`, or `null`. */
   lookup(jid: string | null | undefined): string | null {
     const key = personKey(jid);
     if (!key) return null;
     const known = this.names.get(key);
     if (known) return known;
+    let learned: string | null = null;
     try {
-      return this.fallback?.(key)?.trim() || null;
+      learned = this.fallback?.(key)?.trim() || null;
     } catch {
-      return null;
+      learned = null;
     }
+    if (!learned) this.onMiss?.(key);
+    return learned;
   }
 
   clear(): void {
@@ -144,7 +158,12 @@ export function timelineAuthorLabel(message: AuthorLabelSource & AuthorRef, self
 
 /** The slice of `BrowserXmppClient` the display-name layer drives. */
 export interface DisplayNameClient {
+  /** The session's own bare JID: its domain decides who is remote. */
+  bareJid?: string;
   displayName: (jid: string) => string | undefined;
+  /** Fetch a federated author's name from their own server (WASM policy applies). */
+  resolveDisplayName?: (jid: string) => Promise<string | null>;
+  isKnownMucRoom?: (bareJid: string) => boolean;
   addDisplayNameHandler: (handler: (bareJid: string, name: string) => void) => () => void;
 }
 
@@ -160,9 +179,22 @@ export function createDisplayNameBinding(directory: DisplayNameDirectory = displ
       unbind?.();
       directory.setFallback((jid) => client.displayName(jid));
       const off = client.addDisplayNameHandler((jid, name) => directory.record(jid, name));
+      const resolve = client.resolveDisplayName?.bind(client);
+      if (client.bareJid) setRemoteAuthorViewer(client.bareJid, (jid) => client.isKnownMucRoom?.(jid) ?? false);
+      const resolver = resolve
+        ? new RemoteNameResolver({
+            resolve,
+            record: (jid, name) => directory.record(jid, name),
+            isCandidate: (jid) => remoteAuthorInfo(jid) !== null,
+          })
+        : null;
+      directory.setMissHandler(resolver ? (jid) => resolver.request(jid) : null);
       unbind = () => {
         off();
+        resolver?.dispose();
+        directory.setMissHandler(null);
         directory.setFallback(null);
+        clearRemoteAuthorViewer();
       };
     },
     unbind(): void {

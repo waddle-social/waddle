@@ -15,6 +15,7 @@ pub mod threads;
 pub(crate) mod xep0030;
 pub mod xep0045_owner;
 pub mod xep0050;
+pub mod xep0054;
 pub mod xep0156;
 pub mod xep0172;
 pub mod xep0215;

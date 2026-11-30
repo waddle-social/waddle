@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import RemoteMark from "@/components/ui/RemoteMark.vue";
 import { personLabel } from "@/lib/display-names";
 import AppSelect from "@/components/ui/AppSelect.vue";
 import { X, Search } from "lucide-vue-next";
@@ -139,7 +140,7 @@ const note = css({ py: "6", justifyContent: "center", textAlign: "center", font:
       <div v-for="member in members" :key="member.jid" :class="row">
         <UserAvatar :name="personLabel(member.jid, member.username)" :jid="member.jid" :presence="roomPresence?.[member.username] ?? 'offline'" :last-seen="roomLastSeen?.[member.username]" size="sm" />
         <div :class="f.rowText">
-          <span :class="f.rowName" :title="member.jid">{{ memberIdentityLabel(member, homeDomain) }}</span>
+          <span :class="f.rowName" :title="member.jid">{{ memberIdentityLabel(member, homeDomain) }}<RemoteMark :jid="member.jid" /></span>
           <span :class="[f.rowSub, capitalize]">
             {{ inferredMemberJids.has(member.jid) ? "Present now" : affiliationLabel(member.affiliation as EditableAffiliation) }}
           </span>

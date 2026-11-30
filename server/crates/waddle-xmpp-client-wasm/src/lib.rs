@@ -83,6 +83,7 @@ mod client_event_planning;
 mod client_extensions;
 mod client_history;
 mod client_messaging;
+mod client_names;
 mod client_rooms;
 mod client_services;
 mod client_social_feed;

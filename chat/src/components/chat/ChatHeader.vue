@@ -5,6 +5,7 @@ import { ChevronLeft, Hash, MessageCircle, MessagesSquare, PhoneCall, Pin, Searc
 import { css, cx } from "styled-system/css";
 import { avatar, header, iconbtn, tag } from "styled-system/recipes";
 import UserAvatar from "@/components/ui/UserAvatar.vue";
+import RemoteMark from "@/components/ui/RemoteMark.vue";
 import { conversationPeerAvatarJid } from "@/lib/avatars/author-jid";
 import AppTooltip from "@/components/ui/AppTooltip.vue";
 import CallButton from "@/components/calls/CallButton.vue";
@@ -354,6 +355,7 @@ const memberButtonCopy = computed(() => {
           <h1 :class="titleClass">
             {{ dmPeer ? dmPeerTitle : channel?.name ?? "…" }}
           </h1>
+          <RemoteMark v-if="dmPeer && !dmPeer.mucPm" :jid="dmPeer.peerJid" />
           <span v-if="isForumChannel" :class="tag()">Forum</span>
           <span v-if="showDmCallActivityStatus" :class="callStatusClass">
             <PhoneCall aria-hidden="true" />
