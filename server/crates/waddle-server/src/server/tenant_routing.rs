@@ -1082,23 +1082,17 @@ impl TenantHostResolver {
     /// The active tenant whose accounts live at `domain`, on a multi-tenant
     /// server.
     pub fn co_hosted_tenant_for_domain(&self, domain: &str) -> Option<ResolvedTenant> {
-        if !self.multi_tenant {
-            return None;
-        }
-        self.co_hosted_tenants()
-            .into_iter()
-            .find(|tenant| tenant.xmpp_domain.as_str() == domain)
+        self.multi_tenant
+            .then(|| self.tenant_for_account_domain(domain))
+            .flatten()
     }
 
     /// The active tenant whose MUC service is `muc_domain`, on a
     /// multi-tenant server.
     pub fn co_hosted_tenant_for_muc(&self, muc_domain: &str) -> Option<ResolvedTenant> {
-        if !self.multi_tenant {
-            return None;
-        }
-        self.co_hosted_tenants()
-            .into_iter()
-            .find(|tenant| tenant.muc_domain.as_str() == muc_domain)
+        self.multi_tenant
+            .then(|| self.tenant_for_muc_domain(muc_domain))
+            .flatten()
     }
 
     /// Whether the tenants `a` and `b` federate: they are distinct active

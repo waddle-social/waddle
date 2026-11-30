@@ -931,6 +931,22 @@ fn federation_needs_both_tenants_and_canonical_distinct_peers() {
             .map(|tenant| tenant.tenant_id.as_str().to_owned()),
         Some("rawkode.chat".to_owned())
     );
+    // Each lookup answers from its own domain kind: another tenant's
+    // account domain is no MUC service, a MUC service is no account domain,
+    // and a domain no active tenant runs names nobody.
+    assert!(resolver.co_hosted_tenant_for_muc("rawkode.chat").is_none());
+    assert!(resolver
+        .co_hosted_tenant_for_domain("muc.rawkode.chat")
+        .is_none());
+    assert!(resolver
+        .co_hosted_tenant_for_domain("nobody.test")
+        .is_none());
+    assert_eq!(
+        resolver
+            .co_hosted_tenant_for_domain("rawkode.chat")
+            .map(|tenant| tenant.tenant_id.as_str().to_owned()),
+        Some("rawkode.chat".to_owned())
+    );
     for peers in [&["example.com"][..], &["Rawkode.Chat"][..]] {
         assert!(
             TenantHostResolver::multi_tenant(
