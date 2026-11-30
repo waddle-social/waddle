@@ -53,9 +53,7 @@ fn account_activity_store<'a>(
 ) -> Option<&'a NotificationActivityStore> {
     (state.serves(owner)
         && state
-            .deps
-            .default_services
-            .extension_bot(&jid::Jid::from(owner.clone()))
+            .tenant_extension_bot(&jid::Jid::from(owner.clone()))
             .is_none())
     .then(|| state.deps.protocol.notification_activity.as_ref())
 }

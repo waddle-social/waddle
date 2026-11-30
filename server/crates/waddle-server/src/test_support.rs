@@ -834,6 +834,36 @@ pub async fn dispatch_bound_iq(
     .into_serialized_frames()
 }
 
+/// The replies the pre-interpreter message path answers `message`, sent by
+/// the session bound as `bound`, with; `None` when the message passes on to
+/// the interpreter.
+pub async fn early_message_replies(
+    state: &WebSocketState,
+    bound: &jid::FullJid,
+    mut message: xmpp_parsers::message::Message,
+) -> Option<Vec<String>> {
+    let deps = crate::server::routes::websocket::interpret_loop::build_interpret_deps(state, None);
+    let frames = crate::server::routes::websocket::handlers::message::dispatch_early_message(
+        &mut message,
+        bound,
+        &deps,
+    )
+    .await?;
+    Some(
+        frames
+            .into_iter()
+            .map(|stanza| {
+                let element = match stanza {
+                    waddle_xmpp::Stanza::Message(message) => minidom::Element::from(message),
+                    waddle_xmpp::Stanza::Presence(presence) => presence.into(),
+                    waddle_xmpp::Stanza::Iq(iq) => (*iq).into(),
+                };
+                String::from(&element)
+            })
+            .collect(),
+    )
+}
+
 /// What the room-bound extension route node `node` of the extensions
 /// service `owner` is bound to.
 #[derive(Debug, Clone, PartialEq, Eq)]

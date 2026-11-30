@@ -372,7 +372,7 @@ impl ExtensionHostAdapter {
     }
 
     /// Whether the invoking account holds `permission` on the channel of the
-    /// managed room `room`.
+    /// managed room `room`, a room of the invoking tenant's MUC service.
     ///
     /// A room an enrolled host-grant scope manages is decided from its
     /// canonical grants alone (`host_grant_channel_permission`): a ban there
@@ -386,6 +386,11 @@ impl ExtensionHostAdapter {
         room: &BareJid,
         permission: Permission,
     ) -> Result<bool, ExtensionHostAdapterError> {
+        // Only a room of the invoking tenant's MUC service: no standing,
+        // deployment ownership included, reaches another tenant's room.
+        if !self.invocation_tenant(invocation)?.is_muc(room.domain()) {
+            return Ok(false);
+        }
         let Some(session) = invocation.session.as_ref() else {
             return Err(ExtensionHostAdapterError::NotAuthorized);
         };

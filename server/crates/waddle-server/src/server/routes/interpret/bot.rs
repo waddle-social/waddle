@@ -125,13 +125,22 @@ pub(super) fn prepare_extension_room_message(
         },
     )?;
     if let Some(envelope) = response.extensions.as_mut() {
-        // The envelope is validated and signed by the runtime of the room's
-        // tenant, with that tenant's launch-signing key.
-        let manager = deps
+        // The envelope is validated and signed by the runtime of the invoking
+        // tenant (the account domain the dispatch acts for), with that
+        // tenant's launch-signing key, and only for a room of its own MUC
+        // service.
+        let runtime = deps
             .web_socket_state
             .zip(deps.extensions)
-            .and_then(|(state, extensions)| extensions.manager(state.tenant_of(room).tenant_id()))
+            .and_then(|(state, extensions)| {
+                let tenant = state
+                    .tenant_for_domain(deps.local_domain)
+                    .filter(|tenant| tenant.domain() == deps.local_domain)?;
+                extensions.runtime(tenant.tenant_id())
+            })
+            .filter(|runtime| runtime.serves_room(room))
             .ok_or(ExtensionBotDispatchError::InvalidEnvelope)?;
+        let manager = runtime.manager();
         if !manager.validate_envelope_for_plugin(&response.plugin, envelope) {
             return Err(ExtensionBotDispatchError::InvalidEnvelope);
         }

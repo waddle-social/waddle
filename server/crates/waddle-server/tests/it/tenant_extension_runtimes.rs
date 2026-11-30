@@ -23,7 +23,11 @@ use waddle_extensions::{
     ExtensionModuleConfig, ExtensionRouteDescriptor, ExtensionRouteScope, ExtensionRouteSurface,
     PayloadNamespace, PluginId, PubSubNode, RouteId, WaddleId,
 };
-use waddle_server::server::extension_host_adapter::ExtensionHostAdapter;
+use waddle_server::auth::session::Session;
+use waddle_server::server::extension_host_adapter::{
+    ExtensionHostAdapter, ExtensionHostAdapterError, ExtensionInvocation, HostMessageTarget,
+    HostSendMessage,
+};
 use waddle_server::server::tenancy_bootstrap::{
     TenantExtensionsPolicySpec, TenantFederationSpec, TenantManifestSpec,
 };
@@ -32,9 +36,10 @@ use waddle_server::server::tenant_extensions::{
     TenantExtensionRuntime, TenantExtensions, TenantExtensionsInput,
 };
 use waddle_server::test_support::{
-    dispatch_bound_iq, extension_route_room_verdict, seed_local_account,
-    websocket_state_with_tenant_extension_managers, websocket_state_with_tenants,
-    websocket_state_with_tenants_and_extensions, ExtensionRouteRoomVerdict,
+    dispatch_bound_iq, early_message_replies, extension_route_room_verdict, make_deployment_owner,
+    seed_local_account, websocket_state_with_tenant_extension_managers,
+    websocket_state_with_tenants, websocket_state_with_tenants_and_extensions,
+    ExtensionRouteRoomVerdict,
 };
 use waddle_xmpp::commands::{CommandContext, CommandResult};
 use waddle_xmpp::telemetry::attributes::TenantExtensionsFault;
@@ -421,6 +426,21 @@ async fn an_extension_command_runs_in_the_runtime_of_the_senders_tenant() {
     assert_eq!(runs_after(&runs, 1).await, vec![tenant_id(OTHER)]);
 }
 
+#[tokio::test]
+async fn an_account_of_no_served_tenant_runs_no_extension_command() {
+    let (state, runs) = command_state(false).await;
+    let carol: FullJid = "carol@gone.test/web".parse().expect("carol");
+    let replies = dispatch_bound_iq(&state, &carol, execute("extensions.example.com", "c-1")).await;
+    assert!(
+        replies.iter().any(|reply| reply.contains("item-not-found")),
+        "{replies:?}"
+    );
+    assert!(
+        runs_after(&runs, 1).await.is_empty(),
+        "a session no tenant serves never runs in the default tenant's runtime"
+    );
+}
+
 // --- Host tools ------------------------------------------------------------
 
 fn context(tenant: Option<&str>, requester: &str) -> InvocationContext {
@@ -558,5 +578,116 @@ async fn a_tenants_route_node_serves_only_that_tenants_rooms() {
         )
         .await,
         ExtensionRouteRoomVerdict::Room("board-room@muc.other.test".parse().expect("room")),
+    );
+}
+
+// --- Rooms of another tenant -----------------------------------------------
+
+/// A command invocation of the default tenant's runtime by `alice`, an
+/// owner of the deployment.
+fn default_invocation() -> ExtensionInvocation {
+    ExtensionInvocation {
+        tenant_id: tenant_id(DEFAULT),
+        session: Some(Session::new(&format!("alice@{DEFAULT}"), "alice", "alice")),
+        actor_jid: format!("alice@{DEFAULT}/extension")
+            .parse()
+            .expect("invoking resource"),
+        plugin_id: plugin(FIXTURE),
+        source_room: None,
+        kind: InvocationKind::Command,
+        provider_room_grants: Vec::new(),
+    }
+}
+
+async fn deployment_owner_state() -> Arc<waddle_server::test_support::WebSocketState> {
+    let state = websocket_state_with_tenants(&[manifest(OTHER, None)]).await;
+    seed_local_account(&state, "alice").await;
+    make_deployment_owner(&state, "alice").await;
+    state
+}
+
+fn other_tenants_room() -> BareJid {
+    waddle_xmpp::managed_room_jid("chan-b", &format!("muc.{OTHER}")).expect("room of B")
+}
+
+#[tokio::test]
+async fn host_tools_never_read_the_occupants_of_another_tenants_room() {
+    let state = deployment_owner_state().await;
+    let host = ExtensionHostAdapter::new(Arc::clone(&state));
+    let listed = host
+        .list_muc_members(&default_invocation(), &other_tenants_room())
+        .await;
+    assert!(
+        matches!(listed, Err(ExtensionHostAdapterError::NotAuthorized)),
+        "deployment ownership is no standing in another tenant's room: {listed:?}"
+    );
+}
+
+#[tokio::test]
+async fn host_tools_never_send_to_another_tenants_room() {
+    let state = deployment_owner_state().await;
+    state
+        .deps
+        .app_state
+        .db_pool
+        .global()
+        .guard()
+        .await
+        .expect("guard")
+        .execute(
+            &format!(
+                "INSERT INTO extension_grants (grant_id, tenant_id, plugin_id, scope, room_jid, granted_at) \
+                 VALUES ('6f1c1f0e-8a52-4c1e-9d55-0d7b8f3c2a10', '{DEFAULT}', '{FIXTURE}', 0, NULL, '2026-01-01T00:00:00Z')"
+            ),
+            (),
+        )
+        .await
+        .expect("the default tenant's send grant");
+    let host = ExtensionHostAdapter::new(Arc::clone(&state));
+    let sent = host
+        .send_message(
+            &default_invocation(),
+            HostSendMessage {
+                target: HostMessageTarget::Room(other_tenants_room()),
+                stanza_id: waddle_extensions::StanzaId::try_new("s-1").expect("stanza id"),
+                body: "hello".to_owned(),
+                thread_id: None,
+                reply_to: None,
+                markup: Vec::new(),
+                extensions: None,
+                commit_deadline: None,
+            },
+        )
+        .await;
+    assert!(
+        matches!(sent, Err(ExtensionHostAdapterError::NotAuthorized)),
+        "a runtime's bot never posts in another tenant's room: {sent:?}"
+    );
+}
+
+// --- Bots of another tenant -----------------------------------------------
+
+#[tokio::test]
+async fn a_bot_of_another_tenant_accepts_no_direct_message() {
+    let state = websocket_state_with_tenants(&[manifest(OTHER, Some(vec![FIXTURE]))]).await;
+    let bob: FullJid = format!("bob@{OTHER}/web").parse().expect("bob");
+    let mut message = xmpp_parsers::message::Message::new(Some(
+        format!("{FIXTURE}@extensions.{OTHER}")
+            .parse()
+            .expect("bot of B"),
+    ));
+    message.type_ = xmpp_parsers::message::MessageType::Chat;
+    message.id = Some(xmpp_parsers::message::Id("dm-1".to_owned()));
+    message
+        .bodies
+        .insert(xmpp_parsers::message::Lang::new(), "hello".to_owned());
+    let replies = early_message_replies(&state, &bob, message)
+        .await
+        .unwrap_or_default();
+    assert!(
+        replies
+            .iter()
+            .any(|reply| reply.contains("service-unavailable")),
+        "{replies:?}"
     );
 }

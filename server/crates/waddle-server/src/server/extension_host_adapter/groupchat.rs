@@ -112,6 +112,9 @@ impl ExtensionHostAdapter {
         let authority = &self.state.deps.protocol.ingress;
         let provider = invocation.kind == InvocationKind::ProviderWebhook;
         let tenant = self.invocation_tenant(invocation)?;
+        if !tenant.is_muc(room.domain()) {
+            return Err(ExtensionHostAdapterError::NotAuthorized);
+        }
         let grant = if provider {
             authority
                 .active_extension_room_grant(tenant.account_domain(), &invocation.plugin_id, &room)

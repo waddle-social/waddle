@@ -174,9 +174,7 @@ async fn handle_muc_private_message(
     // The bot behind this occupant JID accepts no private messages; the
     // room relays its refusal back from the occupant JID (XEP-0045 §7.5).
     if state
-        .deps
-        .default_services
-        .extension_bot(&jid::Jid::from(target_occupant.real_jid.clone()))
+        .tenant_extension_bot(&jid::Jid::from(target_occupant.real_jid.clone()))
         .is_some()
     {
         return Some(vec![message_error_frame(

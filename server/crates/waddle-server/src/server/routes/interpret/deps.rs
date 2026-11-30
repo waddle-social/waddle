@@ -194,9 +194,7 @@ impl HostOwnedResources {
     pub(super) fn owns_configured_bot(target: &FullJid, state: &WebSocketState) -> bool {
         target.resource().as_str() == RESOURCE
             && state
-                .deps
-                .default_services
-                .extension_bot(&jid::Jid::from(target.clone()))
+                .tenant_extension_bot(&jid::Jid::from(target.clone()))
                 .is_some()
     }
 

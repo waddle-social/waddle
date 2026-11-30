@@ -418,6 +418,24 @@ impl WebSocketState {
         crate::server::extension_bot::installed_bot(tenant.services(), runtime.manager(), bot)
     }
 
+    /// Whether `address` is on the extensions service of a tenant of this
+    /// process. Nothing there accepts messages or presence subscriptions.
+    pub(crate) fn is_tenant_extensions_address(&self, address: &jid::Jid) -> bool {
+        self.tenant_for_domain(address.domain().as_str())
+            .is_some_and(|tenant| tenant.services().is_extensions_address(address))
+    }
+
+    /// The plugin whose bot `address` is, at the extensions service of the
+    /// tenant of this process it addresses.
+    pub(crate) fn tenant_extension_bot(
+        &self,
+        address: &jid::Jid,
+    ) -> Option<waddle_extensions::PluginId> {
+        self.tenant_for_domain(address.domain().as_str())?
+            .services()
+            .extension_bot(address)
+    }
+
     /// Whether `domain` is the account domain of a tenant of this process.
     pub(crate) fn hosts_account_domain(&self, domain: &DomainRef) -> bool {
         self.tenant_for_domain(domain.as_str())
