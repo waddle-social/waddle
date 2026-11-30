@@ -1,4 +1,4 @@
-use super::permissions::permission_allowed;
+use super::permissions::channel_permission_allowed;
 use super::{
     build_pubsub_error, build_pubsub_items_result, iq_to_xml, managed_channel_permission_allowed,
     warn, BareJid, CheckPermission, Object, ObjectType, Permission, PubSubError, Subject,
@@ -81,7 +81,10 @@ pub(crate) enum ExtensionRouteRoom {
     /// the canonical text of a room.
     Denied,
     /// The node is bound to the unmanaged room whose channel is this.
-    Room { channel_id: String },
+    Room {
+        room_jid: BareJid,
+        channel_id: String,
+    },
 }
 
 /// The room behind the node `node` of the extensions service `owner`.
@@ -90,7 +93,8 @@ pub(crate) async fn extension_route_room(
     owner: &BareJid,
     node: &str,
 ) -> ExtensionRouteRoom {
-    if owner.as_str() != state.deps.service_domains.extensions {
+    // Extension routes are the default tenant's (extension tenancy follows).
+    if owner.as_str() != state.deps.default_services.extensions {
         return ExtensionRouteRoom::NotRoomBound;
     }
     let room_jid = match extension_route_room_for_node(state, node) {
@@ -98,14 +102,17 @@ pub(crate) async fn extension_route_room(
         Some(Err(())) => return ExtensionRouteRoom::Denied,
         Some(Ok(room_jid)) => room_jid,
     };
-    if room_jid.domain().as_str() != state.deps.service_domains.muc {
+    if room_jid.domain().as_str() != state.deps.default_services.muc {
         return ExtensionRouteRoom::Denied;
     }
     let Some(channel_id) = waddle_xmpp::parse_managed_room_jid(&room_jid) else {
         return ExtensionRouteRoom::Denied;
     };
     match host_grant_room_serves_extensions(state, &room_jid).await {
-        Ok(true) => ExtensionRouteRoom::Room { channel_id },
+        Ok(true) => ExtensionRouteRoom::Room {
+            room_jid,
+            channel_id,
+        },
         Ok(false) | Err(()) => ExtensionRouteRoom::Denied,
     }
 }
@@ -140,22 +147,27 @@ pub(crate) async fn extension_route_account_access(
     account: &BareJid,
     permission: Permission,
 ) -> ExtensionRouteAccess {
-    let channel_id = match room {
+    let (room_jid, channel_id) = match room {
         ExtensionRouteRoom::NotRoomBound => return ExtensionRouteAccess::NotRoomBound,
         ExtensionRouteRoom::Denied => return ExtensionRouteAccess::Denied,
-        ExtensionRouteRoom::Room { channel_id } => channel_id,
+        ExtensionRouteRoom::Room {
+            room_jid,
+            channel_id,
+        } => (room_jid, channel_id),
     };
     let subject = Subject::user(account.to_string());
-    let outcast = state
-        .deps
-        .app_state
-        .permission_actor
-        .ask(CheckPermission {
-            subject: subject.clone(),
-            permission: Permission::Custom("outcast".into()),
-            object: Object::new(ObjectType::Channel, channel_id.clone()),
-        })
-        .await;
+    let outcast = match state.deps.app_state.room_permissions(room_jid) {
+        Ok(permissions) => {
+            permissions
+                .check(CheckPermission {
+                    subject: subject.clone(),
+                    permission: Permission::Custom("outcast".into()),
+                    object: Object::new(ObjectType::Channel, channel_id.clone()),
+                })
+                .await
+        }
+        Err(error) => Err(error),
+    };
     match outcast {
         Ok(response) if !response.allowed => {}
         Ok(_) => return ExtensionRouteAccess::Denied,
@@ -167,7 +179,7 @@ pub(crate) async fn extension_route_account_access(
     match crate::server::extension_commands::pubsub::managed_channel_permission_allowed(
         &state.deps.app_state,
         &subject,
-        channel_id,
+        room_jid,
         permission,
     )
     .await
@@ -226,9 +238,9 @@ pub(super) async fn handle_extension_route_items(
     if room_jid.domain().as_str() != muc_domain {
         return vec![iq_to_xml(build_pubsub_error(iq, PubSubError::InvalidJid))];
     }
-    let Some(channel_id) = waddle_xmpp::parse_managed_room_jid(&room_jid) else {
+    if waddle_xmpp::parse_managed_room_jid(&room_jid).is_none() {
         return vec![iq_to_xml(build_pubsub_error(iq, PubSubError::InvalidJid))];
-    };
+    }
     // A room an enrolled host-grant scope manages serves no extension
     // state: the read below would hand the reader a PubSub affiliation the
     // canonical grants know nothing about.
@@ -238,10 +250,10 @@ pub(super) async fn handle_extension_route_items(
             return vec![iq_to_xml(build_pubsub_error(iq, PubSubError::Forbidden))]
         }
     }
-    match permission_allowed(
+    match channel_permission_allowed(
         state,
         principal,
-        Object::new(ObjectType::Channel, channel_id.clone()),
+        &room_jid,
         Permission::Custom("outcast".into()),
     )
     .await
@@ -253,8 +265,7 @@ pub(super) async fn handle_extension_route_items(
             return vec![iq_to_xml(build_pubsub_error(iq, PubSubError::Forbidden))];
         }
     }
-    match managed_channel_permission_allowed(state, principal, &channel_id, Permission::View).await
-    {
+    match managed_channel_permission_allowed(state, principal, &room_jid, Permission::View).await {
         Ok(true) => {}
         Ok(false) => return vec![iq_to_xml(build_pubsub_error(iq, PubSubError::Forbidden))],
         Err(error) => {

@@ -1,5 +1,9 @@
 import Foundation
 
+public enum UnreadOverviewPreview: Sendable {
+    case available, unavailable
+}
+
 /// A room with unread activity, as the Activity overview shows it: its
 /// unread feed messages, then each unread thread with its unread replies.
 /// The native counterpart of the web client's unread view.
@@ -14,8 +18,7 @@ public struct UnreadOverviewGroup: Identifiable, Equatable, Sendable {
     public var lastUpdated: Int64?
     public var messages: [TimelineItem]
     public var threads: [UnreadOverviewThread]
-    /// A section's fetch failed; its messages may be missing.
-    public var isIncomplete: Bool
+    public var preview: UnreadOverviewPreview { messages.isEmpty ? .unavailable : .available }
 
     public var id: BareJID { room }
     public var conversation: ConversationID { .room(room) }
@@ -28,6 +31,7 @@ public struct UnreadOverviewThread: Identifiable, Equatable, Sendable {
     public var lastUpdated: Int64?
     public var messages: [TimelineItem]
 
+    public var preview: UnreadOverviewPreview { messages.isEmpty ? .unavailable : .available }
     public var id: ThreadKey { key }
 }
 
@@ -110,45 +114,68 @@ enum UnreadOverview {
         return "Thread"
     }
 
-    /// The room's unread feed messages from a newest-first page: others'
-    /// visible rows after our XEP-0490 read cursor when the page reaches
-    /// it, capped at the unread count (which also counts thread replies
-    /// and reactions, so the cursor is the better bound).
+    /// Project the queried snapshot. A latest-page response may include
+    /// newer arrivals, so stop at the snapshot's newest stanza when present.
     @MainActor
-    static func roomMessages(
-        from page: ArchivePage,
-        room: BareJID,
-        unread: Int,
-        readCursor: String?,
-        account: AccountIdentity
-    ) -> [TimelineItem] {
-        let timeline = scratchTimeline(page, conversation: .room(room), account: account)
-        var rows = timeline.items.filter(\.isFeedVisible)
-        if let readCursor, let index = rows.lastIndex(where: { $0.id == readCursor || $0.identity.all.contains(readCursor) }) {
-            rows = Array(rows[(index + 1)...])
+    static func messages(from page: ArchivePage, for section: UnreadOverviewSection, account: AccountIdentity) -> [TimelineItem] {
+        let timeline = TimelineStore()
+        timeline.account = account
+        let newest = section.lastStanzaID.flatMap { id in
+            page.messages.lastIndex { $0.identity.stanzaID(assignedBy: section.room) == id }
         }
-        return Array(rows.filter(isUnreadCandidate).suffix(unread))
+        let changes = timeline.ingest(contentsOf: page.messages)
+        let rendered = timeline.timeline(for: .room(section.room)).items
+        let snapshot: [TimelineItem]
+        if let newest {
+            // Keep applying later corrections and retractions to snapshot rows.
+            let inserted = Set(changes[...newest].compactMap { change -> String? in
+                if case let .inserted(row) = change { return row.presentationID }
+                return nil
+            })
+            snapshot = rendered.filter { inserted.contains($0.presentationID) }
+        } else {
+            snapshot = rendered
+        }
+        let rows: [TimelineItem]
+        if let threadID = section.threadID {
+            // The root and threadless replies returned by the archive aren't
+            // part of the unread thread row.
+            rows = snapshot.filter { $0.message.thread == threadID && $0.id != threadID && !$0.identity.all.contains(threadID) }
+        } else {
+            let feed = snapshot.filter(\.isFeedVisible)
+            let cursor = section.readCursor.flatMap { id in
+                feed.lastIndex { $0.id == id || $0.identity.all.contains(id) }
+            }
+            rows = Array(feed.dropFirst(cursor.map { $0 + 1 } ?? 0))
+        }
+        return overviewRows(rows.filter(isUnreadCandidate).suffix(section.unread), in: rendered, threadID: section.threadID)
     }
 
-    /// The thread's unread replies: others' replies carrying the thread,
-    /// newest `unread` of them. The root and threadless replies the filter
-    /// also returns are not counted by the thread row, so they are left out.
-    @MainActor
-    static func threadMessages(from page: ArchivePage, thread: ThreadKey, unread: Int, account: AccountIdentity) -> [TimelineItem] {
-        let timeline = scratchTimeline(page, conversation: .room(thread.room), account: account)
-        let replies = timeline.items.filter { $0.message.thread == thread.threadID && $0.id != thread.threadID }
-        return Array(replies.filter(isUnreadCandidate).suffix(unread))
+    /// A scratch timeline makes new local IDs on every fetch. Prefer the
+    /// room stanza ID, with a separate key for an unambiguous archive UID.
+    private static func overviewRows(
+        _ rows: ArraySlice<TimelineItem>, in items: [TimelineItem], threadID: String?
+    ) -> [TimelineItem] {
+        let fallbackCounts = Dictionary(
+            items.compactMap { item in
+                item.roomStanzaID == nil ? item.roomArchiveUID.map { ($0, 1) } : nil
+            }, uniquingKeysWith: +
+        )
+        return rows.map { item in
+            let room = item.conversation.jid.description
+            let scope = "\(room.utf8.count):\(room)"
+            if let id = item.roomStanzaID {
+                return item.presented(as: "\(scope):stanza:\(id)")
+            }
+            if let uid = item.roomArchiveUID, fallbackCounts[uid] == 1 {
+                let section = threadID.map { "thread:\($0.utf8.count):\($0)" } ?? "feed"
+                return item.presented(as: "\(scope):\(section):archive:\(uid)")
+            }
+            return item
+        }
     }
 
     private static func isUnreadCandidate(_ item: TimelineItem) -> Bool {
-        item.countsAsUnread && !item.isLocalEcho
-    }
-
-    @MainActor
-    private static func scratchTimeline(_ page: ArchivePage, conversation: ConversationID, account: AccountIdentity) -> ConversationTimeline {
-        let scratch = TimelineStore()
-        scratch.account = account
-        scratch.ingest(contentsOf: page.messages)
-        return scratch.timeline(for: conversation)
+        !item.isMine && item.callAnchor == nil && !item.isLocalEcho
     }
 }

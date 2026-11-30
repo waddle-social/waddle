@@ -702,12 +702,13 @@ pub(super) async fn dispatch_to_room(
         prototype.from = Some(sender_room_nick_jid.clone());
     }
     // The enrichment hooks of this deployment's extensions run for the
-    // messages of its own accounts. A message of an occupant at another
-    // server reaches the room reduced to the standard payloads a room
-    // carries, and no extension is handed it as its requester: an
-    // extension decides for the accounts it knows, and its hooks have not
-    // been reviewed to act for a principal that holds none here.
-    if state.serves(&sender_full.to_bare()) {
+    // messages of the room's own tenant's accounts. A message of an
+    // occupant at another server, or of another tenant of this process,
+    // reaches the room reduced to the standard payloads a room carries, and
+    // no extension is handed it as its requester: an extension decides for
+    // the accounts it knows, and its hooks have not been reviewed to act for
+    // a principal that holds none here.
+    if state.tenant_of(&room_jid).serves(&sender_full.to_bare()) {
         let _extension_outcome = state
             .deps
             .protocol
@@ -761,9 +762,11 @@ pub(super) async fn dispatch_to_room(
     //    too. The inbox projection effects planned from this dispatch
     //    carry the result; recovery replays those recorded effects and
     //    never re-resolves the audience.
+    // The room's own tenant's accounts are its audience.
+    let room_tenant = state.tenant_of(&room_jid);
     let audience_scope = super::mention_audience::AudienceScope {
         state,
-        local_domain: deps.local_domain,
+        local_domain: room_tenant.domain(),
         blocking_storage: deps.blocking_storage,
         room: &room_jid,
         room_actor: &room_actor,

@@ -263,9 +263,9 @@ struct ComposerTextView: NSViewRepresentable {
             guard !view.hasMarkedText() else { return false }
             switch selector {
             case #selector(NSResponder.moveUp(_:)):
-                return unmodified && parent.keys.suggestion(.up)
+                return unmodified && parent.keys.arrow(.up, text: view.string)
             case #selector(NSResponder.moveDown(_:)):
-                return unmodified && parent.keys.suggestion(.down)
+                return unmodified && parent.keys.arrow(.down, text: view.string)
             case #selector(NSResponder.insertNewline(_:)):
                 if !modifiers.isDisjoint(with: [.shift, .option]) {
                     view.insertNewlineIgnoringFieldEditor(nil)
@@ -285,7 +285,7 @@ struct ComposerTextView: NSViewRepresentable {
                 return true
             case #selector(NSResponder.cancelOperation(_:)):
                 if parent.keys.suggestion(.escape) { return true }
-                formattingBubble.escape()
+                if formattingBubble.escape() { return true }
                 // Escape otherwise opens the text view's completion list;
                 // pass it on so a sheet or panel can close instead.
                 if !parent.keys.cancel() {

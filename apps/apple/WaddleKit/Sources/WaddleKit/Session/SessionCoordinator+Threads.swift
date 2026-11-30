@@ -13,15 +13,18 @@ extension SessionCoordinator {
     /// the oldest one's on a tie.
     public func threadParent(of threadID: String, in conversation: ConversationID) -> String? {
         let timeline = timelines.timeline(for: conversation)
-        if let root = timeline.item(withID: threadID), root.targetableIDs.contains(threadID) {
+        if let root = timeline.threadItem(withID: threadID), root.targetableIDs.contains(threadID) {
             return timeline.parentThread(of: threadID)
         }
         let key = conversation.isRoom ? ThreadKey(room: conversation.jid, threadID: threadID) : nil
         if let key, let root = threadHistory.fetchedRoot(of: key) {
             return root.containingThreadID
         }
-        let fetched = key.flatMap { threadHistory.history(for: $0)?.replies } ?? []
-        let messages = ThreadHistory.merged(live: timeline.threadReplies(threadID: threadID), fetched: fetched)
+        if let key, let root = threadHistory.breadcrumbRoot(of: key) {
+            return root.item.containingThreadID
+        }
+        let live = timeline.threadReplies(threadID: threadID)
+        let messages = key.flatMap { threadHistory.history(for: $0) }?.merging(live: live) ?? live
         return Self.claimedParent(of: threadID, in: messages)
     }
 
@@ -31,19 +34,19 @@ extension SessionCoordinator {
     /// XEP-0201 thread.
     public func threadRoot(of threadID: String, in conversation: ConversationID) -> TimelineItem? {
         let timeline = timelines.timeline(for: conversation)
-        if let root = timeline.item(withID: threadID) {
+        if let root = timeline.threadItem(withID: threadID) {
             return root
         }
         // A call's announcement heads its thread without sharing its id. The
-        // feed's own copy is preferred to a fetched one: the room's word that
-        // the call ended is no part of the thread, so only the feed's has it.
-        if let anchor = timeline.items.first(where: { $0.callAnchor != nil && $0.message.thread == threadID }) {
+        // feed's own copy is preferred to a fetched one: it may already
+        // hold the room's word that the call ended, outside the thread filter.
+        if let anchor = timeline.feedItems.first(where: { $0.callAnchor != nil && $0.message.thread == threadID }) {
             return anchor
         }
         if conversation.isRoom, let root = threadHistory.fetchedRoot(of: ThreadKey(room: conversation.jid, threadID: threadID)) {
             return root
         }
-        return timeline.items.first { $0.isFeedVisible && $0.message.thread == threadID }
+        return timeline.feedItems.first { $0.message.thread == threadID }
     }
 
     /// The threads `threadID` hangs under, from the top-level one down to
@@ -57,7 +60,11 @@ extension SessionCoordinator {
             cursor = threadParent(of: parent, in: conversation)
         }
         return chain.map { id in
-            ThreadCrumb(threadID: id, title: threadRoot(of: id, in: conversation).map(ThreadSummary.snippet(of:)))
+            let title = threadRoot(of: id, in: conversation).map(ThreadSummary.snippet(of:))
+            let retained = conversation.isRoom
+                ? threadHistory.breadcrumbRoot(of: ThreadKey(room: conversation.jid, threadID: id))?.title
+                : nil
+            return ThreadCrumb(threadID: id, title: title ?? retained)
         }
     }
 

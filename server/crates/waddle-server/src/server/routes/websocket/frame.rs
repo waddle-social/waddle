@@ -702,22 +702,22 @@ async fn handle_xmpp_frame_impl(
         return ResponseBatch::default();
     }
 
-    let effective_domain_owned = conn
-        .tenant
-        .as_ref()
-        .map(|t| t.xmpp_domain.as_str().to_owned())
-        .unwrap_or_else(|| domain.to_owned());
-    let domain = effective_domain_owned.as_str();
-    let effective_base_url = conn
-        .tenant
-        .as_ref()
-        .map(crate::server::tenant_routing::ResolvedTenant::base_url_str)
-        .unwrap_or_else(|| state.deps.auth_state.base_url.clone());
-    let muc_domain = conn
-        .tenant
-        .as_ref()
-        .map(|t| t.muc_domain.as_str().to_owned())
-        .unwrap_or_else(|| state.deps.service_domains.muc.clone());
+    // Every stanza of the connection is handled for its tenant: its account
+    // domain, its services and its public host. A connection no `Host`
+    // pinned is of the tenant of the domain its stream serves.
+    let tenant = if conn.tenant.is_some() {
+        conn.tenant_context(state)
+    } else {
+        state
+            .tenant_for_domain(domain)
+            .unwrap_or_else(|| state.default_tenant())
+    };
+    let domain = tenant.domain();
+    let effective_base_url = match conn.tenant.as_ref() {
+        Some(_) => tenant.base_url(),
+        None => state.deps.auth_state.base_url.clone(),
+    };
+    let muc_domain = tenant.services().muc.clone();
 
     let stream_open_committed = conn.stream_open_handled;
     let WsConnState {
@@ -1389,7 +1389,7 @@ async fn handle_xmpp_frame_impl(
                 (Stanza::Message(message), Some(sender)) => {
                     handlers::unserved_route::unserved_destination(
                         message.to.as_ref(),
-                        domain,
+                        &tenant,
                         state,
                     )
                     .map(|destination| (destination, sender.clone()))
@@ -1437,6 +1437,7 @@ async fn handle_xmpp_frame_impl(
                             state_machine: state_machine.as_mut(),
                             ordered_relay_origin: ordered_relay_origin.clone(),
                             active_inference_sessions: Some(active_inference_sessions),
+                            tenant: &tenant,
                         };
                         handlers::iq::handle_iq_with_conn_state(
                             *iq,
@@ -1456,6 +1457,7 @@ async fn handle_xmpp_frame_impl(
                             handlers::presence::PresenceHandlerContext {
                                 domain,
                                 muc_domain: &muc_domain,
+                                tenant: &tenant,
                                 state,
                                 phase,
                                 authenticated_session: authenticated_session.as_ref(),
@@ -1919,9 +1921,10 @@ async fn dispatch_authoritative_message(
                 Err(bare) => NormalizedTarget::Bare(bare.clone()),
             },
         };
+        // The sender's own tenant's MUC service.
         let muc: jid::BareJid = state
-            .deps
-            .service_domains
+            .tenant_of(principal.bare_jid())
+            .services()
             .muc
             .parse()
             .map_err(|_| IngressDecisionClass::Storage)?;

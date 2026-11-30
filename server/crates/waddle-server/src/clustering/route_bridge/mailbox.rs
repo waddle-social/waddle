@@ -683,7 +683,7 @@ async fn seat_room_occupancy_in(
         match actor
             .ask(SeedRecoveredOccupants {
                 occupants,
-                local_domain: state.deps.auth_state.xmpp_domain.clone(),
+                local_domain: state.tenant_of(room).domain().to_owned(),
             })
             .reply_timeout(OCCUPANCY_SEAT_TIMEOUT)
             .await
@@ -770,17 +770,13 @@ async fn remote_reseating(
     room: &BareJid,
     occupants: Vec<RecoveredOccupant>,
 ) -> (Vec<RecoveredOccupant>, Vec<jid::FullJid>) {
-    let Some(served) = state
-        .deps
-        .service_domains
-        .served_domains(state.deps.auth_state.xmpp_domain.as_str())
-    else {
-        return (occupants, Vec::new());
-    };
+    // An occupant of any tenant of this process is seated here; only one
+    // of another server is the remote route's.
+    let hosted = state.hosted();
     let mut seated = Vec::with_capacity(occupants.len());
     let mut adopted = Vec::new();
     for occupant in occupants {
-        if served.serves(occupant.real_jid.domain()) {
+        if hosted.serves(&occupant.real_jid.to_bare()) {
             seated.push(occupant);
             continue;
         }

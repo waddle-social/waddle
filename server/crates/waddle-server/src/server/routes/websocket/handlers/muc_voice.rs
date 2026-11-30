@@ -278,7 +278,9 @@ pub(crate) async fn relayed_voice_form(
         jid: &message.sender,
         evidence: &PrincipalEvidence::NoStream,
     };
-    let muc_domain = state.deps.service_domains.muc.as_str();
+    // The room's own tenant's MUC service.
+    let room_tenant = state.tenant_of(&message.room);
+    let muc_domain = room_tenant.services().muc.as_str();
     let decision = decide_voice_form(
         &incoming,
         state,

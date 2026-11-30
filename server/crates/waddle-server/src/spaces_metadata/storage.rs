@@ -10,15 +10,22 @@ use jid::BareJid;
 use super::{SpaceMetadata, SpacesMetadataError, SpacesMetadataStore};
 use crate::space_identity::SpaceNode;
 
+/// A Space is identified by its Spaces service and its node together.
+type SpaceKey = (BareJid, String);
+
 #[derive(Debug, Default)]
 pub struct InMemorySpacesMetadataStore {
-    rows: Mutex<HashMap<String, SpaceMetadata>>,
+    rows: Mutex<HashMap<SpaceKey, SpaceMetadata>>,
 }
 
 impl InMemorySpacesMetadataStore {
     pub fn new() -> Self {
         Self::default()
     }
+}
+
+fn key_of(metadata: &SpaceMetadata) -> SpaceKey {
+    (metadata.service_jid(), metadata.space_node.to_string())
 }
 
 #[async_trait]
@@ -36,13 +43,16 @@ impl SpacesMetadataStore for InMemorySpacesMetadataStore {
 
     async fn get_by_node(
         &self,
+        service_jid: &BareJid,
         space_node: &SpaceNode,
     ) -> Result<Option<SpaceMetadata>, SpacesMetadataError> {
         let guard = self
             .rows
             .lock()
             .map_err(|error| SpacesMetadataError::Storage(error.to_string()))?;
-        Ok(guard.get(space_node.as_str()).cloned())
+        Ok(guard
+            .get(&(service_jid.clone(), space_node.to_string()))
+            .cloned())
     }
 
     async fn upsert(&self, metadata: &SpaceMetadata) -> Result<(), SpacesMetadataError> {
@@ -53,21 +63,17 @@ impl SpacesMetadataStore for InMemorySpacesMetadataStore {
         // Preserve created_at on an existing row so callers can supply
         // it freely on `upsert`; the trait contract says created_at is
         // assigned at first insert.
-        match guard.get(metadata.space_node.as_str()) {
-            Some(existing) => {
-                let preserved_created_at = existing.created_at;
-                guard.insert(
-                    metadata.space_node.to_string(),
-                    SpaceMetadata {
-                        created_at: preserved_created_at,
-                        ..metadata.clone()
-                    },
-                );
-            }
-            None => {
-                guard.insert(metadata.space_node.to_string(), metadata.clone());
-            }
-        }
+        let key = key_of(metadata);
+        let created_at = guard
+            .get(&key)
+            .map_or(metadata.created_at, |existing| existing.created_at);
+        guard.insert(
+            key,
+            SpaceMetadata {
+                created_at,
+                ..metadata.clone()
+            },
+        );
         Ok(())
     }
 
@@ -82,20 +88,30 @@ impl SpacesMetadataStore for InMemorySpacesMetadataStore {
         Ok(key.and_then(|key| guard.remove(&key)).is_some())
     }
 
-    async fn delete_by_node(&self, space_node: &SpaceNode) -> Result<bool, SpacesMetadataError> {
+    async fn delete_by_node(
+        &self,
+        service_jid: &BareJid,
+        space_node: &SpaceNode,
+    ) -> Result<bool, SpacesMetadataError> {
         let mut guard = self
             .rows
             .lock()
             .map_err(|error| SpacesMetadataError::Storage(error.to_string()))?;
-        Ok(guard.remove(space_node.as_str()).is_some())
+        Ok(guard
+            .remove(&(service_jid.clone(), space_node.to_string()))
+            .is_some())
     }
 
-    async fn list_all(&self) -> Result<Vec<SpaceMetadata>, SpacesMetadataError> {
+    async fn list(&self, service_jid: &BareJid) -> Result<Vec<SpaceMetadata>, SpacesMetadataError> {
         let guard = self
             .rows
             .lock()
             .map_err(|error| SpacesMetadataError::Storage(error.to_string()))?;
-        let mut rows: Vec<SpaceMetadata> = guard.values().cloned().collect();
+        let mut rows: Vec<SpaceMetadata> = guard
+            .iter()
+            .filter(|((service, _), _)| service == service_jid)
+            .map(|(_, row)| row.clone())
+            .collect();
         rows.sort_by(|a, b| {
             a.created_at
                 .cmp(&b.created_at)

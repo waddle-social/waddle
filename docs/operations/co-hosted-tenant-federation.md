@@ -36,6 +36,9 @@ authenticated the account itself.
   and traffic reach the guest. A guest's direct messages, presence and IQs
   addressed to the other tenant's accounts, server domain or other services
   (Spaces, upload, push) are not routed (`remote-server-not-found`).
+  The same holds between tenants that do not federate, rooms included.
+  A domain of another tenant of the process is never offered to S2S,
+  whether S2S is enabled or not: it is answered as a domain with no route.
 - **Advertisement.** The home server lists `urn:waddle:s2s:0` in its
   `disco#info` to the accounts of a tenant that federates with at least one
   other tenant. Clients then offer "Join a room on another server" and list

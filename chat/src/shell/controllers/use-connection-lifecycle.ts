@@ -164,7 +164,18 @@ export function useConnectionLifecycle(deps: ConnectionLifecycleDeps) {
 
   const avatars = createAvatarBinding();
   const displayNames = createDisplayNameBinding();
+  // Additive handlers this view registered, and the client they sit on. An
+  // account keeps its client when the view moves on, so every one of them
+  // is taken off again: a late stanza must not reach the next account's view.
+  const viewOffs: Array<() => void> = [];
+  let viewClient: BrowserXmppClient | null = null;
+  function releaseView() {
+    for (const off of viewOffs.splice(0)) off();
+    viewClient?.detachView?.();
+    viewClient = null;
+  }
   watch(xmppClient, (client) => {
+    releaseView();
     avatars.unbind();
     displayNames.unbind();
     if (!client || !session.value) {
@@ -173,10 +184,11 @@ export function useConnectionLifecycle(deps: ConnectionLifecycleDeps) {
     }
     avatars.bind(client);
     displayNames.bind(client);
-    client.addOccupantRealJidHandler((roomJid, _nick, jid, isBot) => {
+    viewClient = client;
+    viewOffs.push(client.addOccupantRealJidHandler((roomJid, _nick, jid, isBot) => {
       if (isBot && jid) waddles.reloadRoomBotsIfUnlisted(roomJid, jid);
-    });
-    client.addOccupantPresenceHandler(setOccupantPresence);
+    }));
+    viewOffs.push(client.addOccupantPresenceHandler(setOccupantPresence));
     client.setDirectMessageHandler((msg) => {
       dmMessaging.onIncomingMessage(msg);
       dmConversations.receiveIncomingDm(msg);
@@ -205,13 +217,13 @@ export function useConnectionLifecycle(deps: ConnectionLifecycleDeps) {
       const accepted = isActiveDirectDmSurface()
         ? dmMessaging.applyMdsDisplayed(chatId, displayed)
         : messaging.applyMdsDisplayed(chatId, displayed);
-      const key = mdsChatKey(chatId);
+      const key = mdsChatKey(client.accountKey, chatId);
       if (accepted) setMdsDisplayed(key, displayed);
       else queueMdsDisplayed(key, displayed);
     });
     client.setPresenceUpdateHandler(presence.handlePresenceUpdate);
-    client.addPubsubEventHandler(presence.handleActivityPubsubEvent);
-    client.addPubsubEventHandler(presence.handleStatusPreferencePubsubEvent);
+    viewOffs.push(client.addPubsubEventHandler(presence.handleActivityPubsubEvent));
+    viewOffs.push(client.addPubsubEventHandler(presence.handleStatusPreferencePubsubEvent));
     client.setMemberJidHandler((nick, bareJid) => {
       if (bareJid === null) {
         if (!(nick in memberJidByNick.value)) return;
@@ -271,6 +283,12 @@ export function useConnectionLifecycle(deps: ConnectionLifecycleDeps) {
       // that fired 4-6 copies of each IQ per reconnect.
       runSessionBootstrap(client, event.type);
     });
+    // An account that stayed connected while another was on screen raises no
+    // lifecycle event for this view: run the same session-ready work now.
+    if (client.statusSnapshot?.state === "online") {
+      presence.onSessionReady({ type: "resumed" }, client);
+      runSessionBootstrap(client, "resumed");
+    }
   }, { immediate: true });
 
   // --- Bootstrap (watches connection store) ---
@@ -501,8 +519,20 @@ export function useConnectionLifecycle(deps: ConnectionLifecycleDeps) {
 
   onUnmounted(() => {
     appUpdate.stop();
+    // The view is leaving (another account was selected, or the last one
+    // signed out). The account's client stays connected; nothing of it may
+    // stay behind in the module-level stores the next view reads.
+    releaseView();
+    avatars.logout();
+    displayNames.logout();
     messaging.disconnect();
     dmMessaging.disconnect();
+    channelUnread.clearAll();
+    rosterContacts.clearRosterContacts();
+    notifySettings.reset();
+    resetPinnedRooms();
+    presence.onClientCleared();
+    void presence.flushAndResetForLogout();
   });
 
   return {

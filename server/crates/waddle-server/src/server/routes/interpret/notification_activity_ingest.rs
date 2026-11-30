@@ -54,7 +54,7 @@ fn account_activity_store<'a>(
     (state.serves(owner)
         && state
             .deps
-            .service_domains
+            .default_services
             .extension_bot(&jid::Jid::from(owner.clone()))
             .is_none())
     .then(|| state.deps.protocol.notification_activity.as_ref())

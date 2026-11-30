@@ -592,8 +592,19 @@ pub fn seed_active_dm_call(
 /// Panics if the relationship cannot be written.
 #[cfg(feature = "test-support")]
 pub async fn make_deployment_owner(state: &WebSocketState, localpart: &str) {
-    use crate::permissions::{Object, ObjectType, Relation, Subject, Tuple, WriteTuple};
     let account = [localpart, "@", state.deps.auth_state.xmpp_domain.as_str()].concat();
+    make_server_owner(state, &account).await;
+}
+
+/// Make the account `account` (a bare JID of any tenant `state` hosts) an
+/// owner of the deployment's server object, as owner seeding does for a
+/// tenant's configured owners.
+///
+/// # Panics
+/// Panics if the relationship cannot be written.
+#[cfg(feature = "test-support")]
+pub async fn make_server_owner(state: &WebSocketState, account: &str) {
+    use crate::permissions::{Object, ObjectType, Relation, Subject, Tuple, WriteTuple};
     state
         .deps
         .app_state
@@ -605,7 +616,7 @@ pub async fn make_deployment_owner(state: &WebSocketState, localpart: &str) {
                     crate::server::bootstrap_membership::DEPLOYMENT_SERVER_ID,
                 ),
                 Relation::new("owner"),
-                Subject::user(&account),
+                Subject::user(account),
             ),
         })
         .await
@@ -620,13 +631,18 @@ pub async fn make_deployment_owner(state: &WebSocketState, localpart: &str) {
 /// # Errors
 /// Returns the reconciliation's error as text.
 pub async fn reconcile_local_accounts(state: &WebSocketState) -> Result<(), String> {
-    let served = state
-        .deps
-        .service_domains
-        .served_domains(state.deps.auth_state.xmpp_domain.as_str());
+    let hosted: Vec<crate::destination::ServedDomains> =
+        crate::server::routes::websocket::tenancy::hosted_tenants(
+            &state.deps.app_state,
+            state.deps.auth_state.xmpp_domain.as_str(),
+            &state.deps.default_services,
+        )
+        .iter()
+        .filter_map(|tenant| tenant.served_domains().cloned())
+        .collect();
     crate::auth::directory::reconcile_local_accounts(
         state.deps.app_state.db_pool.global_actor(),
-        served.as_ref(),
+        &hosted,
     )
     .await
     .map_err(|error| error.to_string())
@@ -685,6 +701,19 @@ pub async fn websocket_state_with_federation(
 pub async fn websocket_state_with_tenants(
     manifests: &[crate::server::tenancy_bootstrap::TenantManifestSpec],
 ) -> Arc<WebSocketState> {
+    websocket_state_with_tenants_and_route(manifests, None).await
+}
+
+/// [`websocket_state_with_tenants`] whose remote route is `route`, which
+/// every stanza for a domain no tenant of the process serves is offered to.
+/// `None` leaves S2S off.
+///
+/// # Panics
+/// Panics if a manifest is invalid or the fixture cannot be built.
+pub async fn websocket_state_with_tenants_and_route(
+    manifests: &[crate::server::tenancy_bootstrap::TenantManifestSpec],
+    route: Option<Arc<dyn crate::destination::RemoteRoute>>,
+) -> Arc<WebSocketState> {
     use std::str::FromStr;
     let db_pool = Arc::new(
         DatabasePool::try_new(crate::db::DatabaseConfig::default(), crate::db::PoolConfig)
@@ -711,6 +740,7 @@ pub async fn websocket_state_with_tenants(
         TestStateOverrides {
             db_pool: Some(db_pool),
             app_state: Some(Arc::new(app_state)),
+            remote_route: route,
             ..TestStateOverrides::default()
         },
         || std::future::ready(None),
@@ -718,6 +748,21 @@ pub async fn websocket_state_with_tenants(
     .await;
     crate::server::routes::websocket::co_hosted_rooms::CoHostedRooms::attach(&state);
     state
+}
+
+/// Reload the tenants `state` serves from `manifests`, as a change to the
+/// tenants directory does: the next stanza is handled against the new set,
+/// while connections already open keep the tenant they were upgraded for.
+///
+/// # Panics
+/// Panics if a manifest is invalid.
+pub fn reload_tenants(
+    state: &WebSocketState,
+    manifests: &[crate::server::tenancy_bootstrap::TenantManifestSpec],
+) {
+    let resolver = &state.deps.app_state.tenant_resolver;
+    let table = resolver.build_table(manifests).expect("tenant manifests");
+    resolver.replace_table(table);
 }
 
 /// [`websocket_state_with_federation`] whose PubSub service is the
@@ -1878,7 +1923,7 @@ pub async fn bootstrap_fresh_topology(state: &Arc<WebSocketState>) -> Result<(),
     crate::server::topology::bootstrap_fresh_xmpp_topology(
         &state.deps.app_state,
         Arc::clone(&state.deps.protocol.pubsub_storage),
-        &state.deps.service_domains,
+        &state.deps.default_services,
         &account_domain,
         &state.deps.protocol.room_registry,
     )
@@ -1894,7 +1939,12 @@ pub async fn persist_group_dm_member(
     group_dm_id: &str,
     member: &jid::BareJid,
 ) -> Result<(), waddle_xmpp::XmppError> {
-    crate::admin::channels::persist_group_dm_member_tuple(state, group_dm_id, member).await
+    let room = waddle_xmpp::managed_room_jid(
+        group_dm_id,
+        state.default_tenant_scope().muc_domain.as_str(),
+    )
+    .map_err(|error| waddle_xmpp::XmppError::bad_request(Some(error.to_string())))?;
+    crate::admin::channels::persist_group_dm_member_tuple(state, &room, member).await
 }
 
 /// Plan the extension bot of `plugin` posting `body` into `room`, as the
@@ -1913,7 +1963,7 @@ pub async fn extension_bot_groupchat_refusal(
     let plugin = waddle_extensions::PluginId::try_new(plugin).expect("plugin id");
     let bot = state
         .deps
-        .service_domains
+        .default_services
         .extension_bot_jid(&plugin)
         .expect("extension bot JID");
     let message = ExtensionRoomMessage {

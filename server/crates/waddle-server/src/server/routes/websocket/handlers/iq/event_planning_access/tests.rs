@@ -41,6 +41,7 @@ async fn remote_workspace_access_uses_owner_membership_and_observes_revocation()
     let outsider: FullJid = "outsider@example.com/android".parse().expect("outsider");
     actor
         .ask(JoinWithAffiliation {
+            joiner_domain: waddle_xmpp::muc::room_actor::JoinerDomain::Unresolved,
             sender_jid: alice.clone(),
             nick: "alice".into(),
             affiliation_grant: JoinAffiliationGrant::Resolver(Affiliation::Member),

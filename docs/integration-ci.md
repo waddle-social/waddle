@@ -21,8 +21,7 @@ removed the separate human-review prerequisite. The [repository queue policy](..
 The planner derives queue paths from transitive CUE task inputs in `ci/rust-tests/queue-paths.cue` and the main workflow path filters listed in `scripts/integration-ci.ts`. The dispatch-only project workflows provide reusable verification jobs. Chat and operator each share one runner setup for their affected checks. The PR smoke job checks native telemetry changes and the macOS lane repeats that contract on main. The planner copies only verification jobs from the listed sources. It
 preserves commands, runner sizes,
 dependencies, and internal failure checks. Generated verification jobs are capped
-at `contents: read` (or no permissions for a pure result check). They omit
-FlakeHub cache setup, which requires cloud OIDC, retain Hestia, remove explicit
+at `contents: read` (or no permissions for a pure result check). They retain Hestia, remove explicit
 run-step GitHub tokens, and disable persisted checkout credentials. Original
 workflow permissions are retained; the CLI/checkout emission changes are disclosed below. It namespaces job and
 artifact names, explicitly checks out `github.sha`, and selects lanes from their
@@ -144,7 +143,7 @@ cuenv adapter and bootstrap contracts. Server `checkCiDrift` runs as part of
 the deeper project verification. With the repository queue policy applied, the
 queue waits for `PR smoke`. The combined candidate's integration results
 report separately. Several expensive jobs can overlap after their smoke checks
-finish. Integration runners omit the FlakeHub OIDC cache setup, which can
+finish. Integration runners have no cross-ref Nix store cache beyond Hestia, which can
 increase compile and download time. The original cuenv reporter only uses
 check/PR write permissions for optional notifications; notification failures are
 warnings in `crates/ci/src/executor/reporting.rs` of cuenv (CLI 0.81.1). Generated

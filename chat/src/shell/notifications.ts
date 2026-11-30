@@ -113,7 +113,18 @@ function postItemShownToServiceWorker(itemId: string | undefined): void {
   }
 }
 
-export function usePushNotifications() {
+/**
+ * `accountKey` names the account these notifications belong to. Push
+ * bookkeeping (node, device id, VAPID kid) and notification tags are scoped
+ * by it, so two accounts never share a registration or replace each other's
+ * banners even when a room or peer JID is identical on both servers.
+ */
+export function usePushNotifications(accountKey: () => string | null = () => null) {
+  const pushScope = (userJid: string): string => accountKey() ?? barePart(userJid);
+  const notificationTag = (conversation: string): string => {
+    const scope = accountKey();
+    return scope ? `${scope}:${conversation}` : conversation;
+  };
   const permissionState = ref<NotificationPermission>(
     hasNotificationApi() ? Notification.permission : "denied",
   );
@@ -189,7 +200,7 @@ export function usePushNotifications() {
       // Per-room tag intentionally lets the browser replace an older
       // visible banner for the same channel while every stanza id still
       // posts to the service worker for Web Push dedup below.
-      tag: opts.roomJid,
+      tag: notificationTag(opts.roomJid),
       icon: NOTIFICATION_ICON_URL,
     });
 
@@ -216,7 +227,7 @@ export function usePushNotifications() {
       body,
       // Match mention notifications: one visible banner per room, with
       // per-message Web Push dedup still handled by stanza id below.
-      tag: opts.roomJid,
+      tag: notificationTag(opts.roomJid),
       icon: NOTIFICATION_ICON_URL,
     });
 
@@ -236,7 +247,7 @@ export function usePushNotifications() {
     const body = notificationBody(opts.body, opts.senderUsername);
     const notification = new Notification(`Message from @${opts.senderUsername}`, {
       body,
-      tag: opts.peerJid,
+      tag: notificationTag(opts.peerJid),
       icon: NOTIFICATION_ICON_URL,
     });
     notification.onclick = () => {
@@ -325,7 +336,7 @@ export function usePushNotifications() {
     serviceJid: string,
     reg: ServiceWorkerRegistration,
   ): Promise<{ subscription: PushSubscription; rotated: boolean } | null> {
-    const accountJid = barePart(userJid);
+    const accountJid = pushScope(userJid);
     return withVapidRotationLock(accountJid, async () => {
       // Force-refresh while holding the rotation lock so a cache-hit
       // path doesn't mask a real server-side VAPID rotation that
@@ -426,7 +437,7 @@ export function usePushNotifications() {
       console.warn("[notifications] No XMPP Push Service JID resolved; push disabled");
       return false;
     }
-    const accountJid = barePart(userJid);
+    const accountJid = pushScope(userJid);
 
     // Resolve the browser-side PushSubscription against the server's
     // currently-advertised VAPID public key. PR-D3 swapped the build-
@@ -563,7 +574,7 @@ export function usePushNotifications() {
       return true;
     }
 
-    const accountJid = barePart(userJid);
+    const accountJid = pushScope(userJid);
     const node = loadPushNodeId(accountJid, serviceJid);
     const deviceId = loadDeviceId(accountJid, serviceJid);
 

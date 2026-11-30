@@ -153,7 +153,6 @@ schema.#Project & {
 	ci: providers: ["github"]
 	ci: contributors: [
 		wc.#Nix,
-		wc.#FlakeHubCache,
 		wc.#Hestia,
 		wc.#NamespaceBazelCache,
 		wc.#CuenvRelease,
@@ -503,9 +502,6 @@ schema.#Project & {
 					if ! bash scripts/sync-rust-tests.sh --check; then
 					  overall_status=1
 					fi
-					if ! bash scripts/sync-cache-benchmark.sh --check; then
-					  overall_status=1
-					fi
 					if ! bash scripts/sync-runner-benchmark.sh --check; then
 					  overall_status=1
 					fi
@@ -555,11 +551,6 @@ schema.#Project & {
 					".github/workflows/waddle-integration.yml",
 					"ci/rust-tests/**",
 					"scripts/sync-rust-tests.sh",
-					"ci/cache-benchmark/**",
-					"scripts/ci-cache-benchmark.py",
-					"scripts/sync-cache-benchmark.sh",
-					"scripts/test-ci-cache-benchmark.py",
-					".github/workflows/waddle-ci-cache-benchmark.yml",
 					"ci/runner-benchmark/**",
 					"scripts/sync-runner-benchmark.sh",
 					".github/workflows/waddle-ci-runner-benchmark.yml",
@@ -1514,7 +1505,7 @@ schema.#Project & {
 					mkdir -p ../target/digests
 
 					# Resolve the same immutable outputs built by the parallel gates
-					# from this checkout. FlakeHub supplies them across job runners.
+					# from this checkout. The Nix cache layers supply them across job runners.
 					image_stream="$(nix build --print-out-paths --no-link ../#waddle-server-image-stream)"
 					extension_bundle="$(nix build --print-out-paths --no-link ../#checks.x86_64-linux.waddle-server-extension-modules)"
 					mkdir -p target/wasm32-wasip2/release

@@ -95,7 +95,7 @@ describe("graph parity", () => {
       expect(applicable(lane, [".github/workflows/" + lane.file])).toBe(true);
     }
     const rust = lanes.find(lane => lane.file === "waddle-server-namespacerustchecks.yml")!;
-    for (const path of ["ci/cache-benchmark/cargo.cue", "scripts/ci-timings.py", "server/.config/required-cluster-tests.txt"]) {
+    for (const path of ["ci/rust-tests/workflow.cue", "scripts/ci-timings.py", "server/.config/required-cluster-tests.txt"]) {
       expect(applicable(rust, [path]), path).toBe(false);
     }
     const serverPr = lanes.find(lane => lane.file === "waddle-server-pullrequest.yml")!;
@@ -187,7 +187,6 @@ describe("graph parity", () => {
         expect(generated["runs-on"]).toEqual(source["runs-on"]);
         expect(generated.permissions).toEqual(source.steps.some((step: any) => step.uses?.startsWith("actions/checkout@")) ? { contents: "read" } : {});
         expect(JSON.stringify(generated)).not.toContain("secrets.");
-        expect(generated.steps.some((step: any) => step.uses?.startsWith("DeterminateSystems/flakehub-cache-action@"))).toBe(false);
         expect(generated.steps.filter((step: any) => step.run).map((step: any) => (step.env?.WADDLE_CI_BASE_SHA ? step.run.split("\n").at(-1).replace(/^python3 scripts\/integration-ci-project\.py --path (\S+) --pipeline (\S+) --run$/, "cuenv ci --pipeline $2 --path $1") : step.run))).toEqual(source.steps.filter((step: any) => step.run).map((step: any) => step.run));
       }
     }
@@ -218,7 +217,7 @@ describe("immutable generated action references", () => {
     const references = collect(Bun.YAML.parse(generate(lanes)));
     expect(references.length).toBeGreaterThan(30);
     for (const reference of references) expect(reference).toMatch(/^[A-Za-z0-9][A-Za-z0-9_.-]*\/[A-Za-z0-9][A-Za-z0-9_.-]*(?:\/[A-Za-z0-9_][A-Za-z0-9_.-]*)*@[0-9a-fA-F]{40}$/);
-    for (const reference of collect(lanes).filter(reference => /@[0-9a-fA-F]{40}$/.test(reference) && !reference.startsWith("DeterminateSystems/flakehub-cache-action@"))) expect(references).toContain(reference);
+    for (const reference of collect(lanes).filter(reference => /@[0-9a-fA-F]{40}$/.test(reference))) expect(references).toContain(reference);
   });
   test("rejects unknown mutable, shortened, local, container and expression references", () => {
     for (const reference of ["actions/checkout@v8", "actions/checkout@v5", "actions/setup-python@main", "unknown/action@v1", "unknown/action@abcdef0", "./candidate-action", "./candidate-action@" + "a".repeat(40), "docker://example:latest", "${{ inputs.action }}"]) {
@@ -348,7 +347,6 @@ test("candidate jobs cannot inherit check writes, PR writes, OIDC or explicit Gi
   const source = lane();
   source.workflow.jobs.build.permissions = { contents: "read", checks: "write", "pull-requests": "write", "id-token": "write" };
   source.workflow.jobs.build.env = { GH_TOKEN: "${{ secrets.GITHUB_TOKEN }}" };
-  source.workflow.jobs.build.steps.push({ uses: "DeterminateSystems/flakehub-cache-action@pinned" });
   source.workflow.jobs.build.steps.push({ run: "verify", env: { GITHUB_TOKEN: "${{ secrets.GITHUB_TOKEN }}" } });
   const workflow = Bun.YAML.parse(generate([source])) as any;
   const job = workflow.jobs.example__build;
@@ -357,7 +355,6 @@ test("candidate jobs cannot inherit check writes, PR writes, OIDC or explicit Gi
   expect(job.steps[0].with["persist-credentials"]).toBe(false);
   expect(job.steps[2].run).toBe("verify");
   expect(job.steps[2].env).toBeUndefined();
-  expect(JSON.stringify(job)).not.toContain("flakehub-cache-action");
   expect(JSON.stringify(job)).not.toContain("secrets.");
   expect(workflow.jobs.example__verify.permissions).toEqual({});
 });

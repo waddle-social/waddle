@@ -9,14 +9,23 @@ use crate::db::actor::{DbActor, DbExecute, DbQuery, DbQueryOne, GetDatabase, Row
 use crate::db::{row_value, Database, DatabaseDriver, DatabaseError, Transaction, Value, ValueExt};
 
 /// Storage layer for permission tuples.
+///
+/// A store serves one tenant: every row it writes carries that tenant's
+/// `tenant_id`, and every statement it runs is limited to it, so two tenants'
+/// same-named objects never share a row.
 pub struct TupleStore {
     actor: ActorRef<DbActor>,
+    tenant_id: String,
 }
 
 impl TupleStore {
-    /// Create a new tuple store.
-    pub fn new(actor: ActorRef<DbActor>) -> Self {
-        Self { actor }
+    /// Create a tuple store for the tenant whose `permission_tuples.tenant_id`
+    /// is `tenant_id`.
+    pub fn new(actor: ActorRef<DbActor>, tenant_id: impl Into<String>) -> Self {
+        Self {
+            actor,
+            tenant_id: tenant_id.into(),
+        }
     }
 
     /// Write a new tuple to the database.
@@ -35,12 +44,13 @@ impl TupleStore {
         self.actor
             .ask(DbExecute {
                 sql: r#"
-                    INSERT INTO permission_tuples (id, object_type, object_id, relation, subject_type, subject_id, subject_relation)
-                    VALUES (?, ?, ?, ?, ?, ?, ?)
+                    INSERT INTO permission_tuples (id, tenant_id, object_type, object_id, relation, subject_type, subject_id, subject_relation)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?)
                 "#
                 .to_string(),
                 params: vec![
                     tuple.id.as_str().into(),
+                    self.tenant_id.as_str().into(),
                     tuple.object.object_type.to_string().into(),
                     tuple.object.id.as_str().into(),
                     tuple.relation.name.as_str().into(),
@@ -72,12 +82,13 @@ impl TupleStore {
             .ask(DbExecute {
                 sql: r#"
                     DELETE FROM permission_tuples
-                    WHERE object_type = ? AND object_id = ? AND relation = ?
+                    WHERE tenant_id = ? AND object_type = ? AND object_id = ? AND relation = ?
                     AND subject_type = ? AND subject_id = ?
                     AND (subject_relation = ? OR (subject_relation IS NULL AND ? IS NULL))
                 "#
                 .to_string(),
                 params: vec![
+                    self.tenant_id.as_str().into(),
                     tuple.object.object_type.to_string().into(),
                     tuple.object.id.as_str().into(),
                     tuple.relation.name.as_str().into(),
@@ -114,6 +125,7 @@ impl TupleStore {
         let subject_relation = subject.relation.as_deref();
         let scope_params = || -> Vec<Value> {
             vec![
+                self.tenant_id.as_str().into(),
                 object.object_type.to_string().into(),
                 object.id.as_str().into(),
                 subject.subject_type.to_string().into(),
@@ -122,7 +134,7 @@ impl TupleStore {
                 subject_relation.into(),
             ]
         };
-        const SCOPE: &str = "object_type = ? AND object_id = ? AND subject_type = ? \
+        const SCOPE: &str = "tenant_id = ? AND object_type = ? AND object_id = ? AND subject_type = ? \
              AND subject_id = ? AND (subject_relation = ? OR (subject_relation IS NULL AND ? IS NULL))";
         let family_placeholders = family.iter().map(|_| "?").collect::<Vec<_>>().join(", ");
         let family_params = || -> Vec<Value> {
@@ -182,6 +194,7 @@ impl TupleStore {
                 );
                 let mut params: Vec<Value> = vec![
                     tuple.id.as_str().into(),
+                    self.tenant_id.as_str().into(),
                     object.object_type.to_string().into(),
                     object.id.as_str().into(),
                     replacement.name.as_str().into(),
@@ -192,9 +205,9 @@ impl TupleStore {
                 params.extend(others_absent_params);
                 (
                     format!(
-                        "INSERT INTO permission_tuples (id, object_type, object_id, relation, \
-                         subject_type, subject_id, subject_relation) \
-                         SELECT ?, ?, ?, ?, ?, ?, ? WHERE {others_absent}"
+                        "INSERT INTO permission_tuples (id, tenant_id, object_type, object_id, \
+                         relation, subject_type, subject_id, subject_relation) \
+                         SELECT ?, ?, ?, ?, ?, ?, ?, ? WHERE {others_absent}"
                     ),
                     params,
                 )
@@ -219,7 +232,7 @@ impl TupleStore {
             .await
             .map_err(|e| PermissionError::DatabaseError(e.to_string()))?;
         let db_error = |e: DatabaseError| PermissionError::DatabaseError(e.to_string());
-        let mut tx = Self::begin_exclusive_relation(&db, object, subject).await?;
+        let mut tx = Self::begin_exclusive_relation(&db, &self.tenant_id, object, subject).await?;
         let rows = tx.execute(&sql, params).await.map_err(db_error)?;
         tx.commit().await.map_err(db_error)?;
         Ok(rows > 0)
@@ -240,15 +253,16 @@ impl TupleStore {
             .ask(GetDatabase)
             .await
             .map_err(|e| PermissionError::DatabaseError(e.to_string()))?;
-        let mut tx = Self::begin_exclusive_relation(&db, object, subject).await?;
+        let mut tx = Self::begin_exclusive_relation(&db, &self.tenant_id, object, subject).await?;
         // Delete each member inside the same transaction; readers can observe
         // only the old complete family or its committed replacement.
         for relation in family {
             tx.execute(
-                "DELETE FROM permission_tuples WHERE object_type = ? AND object_id = ? \
-                 AND subject_type = ? AND subject_id = ? AND relation = ? \
+                "DELETE FROM permission_tuples WHERE tenant_id = ? AND object_type = ? \
+                 AND object_id = ? AND subject_type = ? AND subject_id = ? AND relation = ? \
                  AND (subject_relation = ? OR (subject_relation IS NULL AND ? IS NULL))",
                 crate::db_params![
+                    self.tenant_id.as_str(),
                     object.object_type.to_string(),
                     object.id.as_str(),
                     subject.subject_type.to_string(),
@@ -263,10 +277,12 @@ impl TupleStore {
         if let Some(replacement) = replacement {
             let tuple = Tuple::new(object.clone(), replacement.clone(), subject.clone());
             tx.execute(
-                "INSERT INTO permission_tuples (id, object_type, object_id, relation, \
-                 subject_type, subject_id, subject_relation) VALUES (?, ?, ?, ?, ?, ?, ?)",
+                "INSERT INTO permission_tuples (id, tenant_id, object_type, object_id, \
+                 relation, subject_type, subject_id, subject_relation) \
+                 VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
                 crate::db_params![
                     tuple.id,
+                    self.tenant_id.as_str(),
                     object.object_type.to_string(),
                     object.id.as_str(),
                     replacement.name.as_str(),
@@ -283,6 +299,7 @@ impl TupleStore {
 
     async fn begin_exclusive_relation<'a>(
         db: &'a Database,
+        tenant_id: &str,
         object: &Object,
         subject: &Subject,
     ) -> Result<Transaction<'a>, PermissionError> {
@@ -291,8 +308,8 @@ impl TupleStore {
             DatabaseDriver::Postgres => {
                 let mut tx = db.begin().await?;
                 let scope_key = format!(
-                    "permission_tuples|{}|{}|{}|{}",
-                    object.object_type, object.id, subject.subject_type, subject.id
+                    "permission_tuples|{}|{}|{}|{}|{}",
+                    tenant_id, object.object_type, object.id, subject.subject_type, subject.id
                 );
                 tx.query(
                     "SELECT pg_advisory_xact_lock(hashtext(?))",
@@ -319,13 +336,14 @@ impl TupleStore {
             .ask(DbQueryOne {
                 sql: r#"
                     SELECT 1 FROM permission_tuples
-                    WHERE object_type = ? AND object_id = ? AND relation = ?
+                    WHERE tenant_id = ? AND object_type = ? AND object_id = ? AND relation = ?
                     AND subject_type = ? AND subject_id = ?
                     AND (subject_relation = ? OR (subject_relation IS NULL AND ? IS NULL))
                     LIMIT 1
                 "#
                 .to_string(),
                 params: vec![
+                    self.tenant_id.as_str().into(),
                     object.object_type.to_string().into(),
                     object.id.as_str().into(),
                     relation.into(),
@@ -354,12 +372,13 @@ impl TupleStore {
             .ask(DbQuery {
                 sql: r#"
                     SELECT DISTINCT relation FROM permission_tuples
-                    WHERE object_type = ? AND object_id = ?
+                    WHERE tenant_id = ? AND object_type = ? AND object_id = ?
                     AND subject_type = ? AND subject_id = ?
                     AND (subject_relation = ? OR (subject_relation IS NULL AND ? IS NULL))
                 "#
                 .to_string(),
                 params: vec![
+                    self.tenant_id.as_str().into(),
                     object.object_type.to_string().into(),
                     object.id.as_str().into(),
                     subject.subject_type.to_string().into(),
@@ -392,10 +411,11 @@ impl TupleStore {
             .ask(DbQuery {
                 sql: r#"
                     SELECT subject_type, subject_id, subject_relation FROM permission_tuples
-                    WHERE object_type = ? AND object_id = ? AND relation = ?
+                    WHERE tenant_id = ? AND object_type = ? AND object_id = ? AND relation = ?
                 "#
                 .to_string(),
                 params: vec![
+                    self.tenant_id.as_str().into(),
                     object.object_type.to_string().into(),
                     object.id.as_str().into(),
                     relation.into(),
@@ -441,10 +461,11 @@ impl TupleStore {
                     sql: r#"
                         SELECT id, object_type, object_id, relation, subject_type, subject_id, subject_relation, created_at
                         FROM permission_tuples
-                        WHERE object_type = ? AND object_id = ? AND relation = ?
+                        WHERE tenant_id = ? AND object_type = ? AND object_id = ? AND relation = ?
                     "#
                     .to_string(),
                     params: vec![
+                        self.tenant_id.as_str().into(),
                         object.object_type.to_string().into(),
                         object.id.as_str().into(),
                         rel.into(),
@@ -458,10 +479,14 @@ impl TupleStore {
                     sql: r#"
                         SELECT id, object_type, object_id, relation, subject_type, subject_id, subject_relation, created_at
                         FROM permission_tuples
-                        WHERE object_type = ? AND object_id = ?
+                        WHERE tenant_id = ? AND object_type = ? AND object_id = ?
                     "#
                     .to_string(),
-                    params: vec![object.object_type.to_string().into(), object.id.as_str().into()],
+                    params: vec![
+                        self.tenant_id.as_str().into(),
+                        object.object_type.to_string().into(),
+                        object.id.as_str().into(),
+                    ],
                 })
                 .await
                 .map_err(|e| PermissionError::DatabaseError(e.to_string()))?

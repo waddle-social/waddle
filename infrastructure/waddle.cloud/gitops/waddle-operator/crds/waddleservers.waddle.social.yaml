@@ -394,10 +394,6 @@ spec:
                     minimum: 0.0
                     type: integer
                 type: object
-              corsOrigins:
-                description: Allowed CORS origins (`WADDLE_CORS_ORIGINS`).
-                nullable: true
-                type: string
               deployment:
                 default: {}
                 description: Stable deployment lineage UUID and optional one-shot action.

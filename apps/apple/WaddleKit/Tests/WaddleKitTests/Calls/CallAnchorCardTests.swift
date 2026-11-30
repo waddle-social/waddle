@@ -44,7 +44,9 @@ struct CallAnchorCardTests {
     }
 
     @Test func inAnotherCallItSaysSoAndOfflineItSaysNothing() {
-        #expect(card(live: live(busy: true, canJoin: false)).action == .busy)
+        let busy = card(live: live(busy: true, canJoin: false))
+        #expect(busy.action == .busy)
+        #expect(busy.spoken == "Live call, 2 people: Ada, Linus. In another call")
         #expect(card(live: live(canJoin: false)).action == nil)
     }
 

@@ -197,6 +197,7 @@ fn test_build_occupant_presence_created_room_self_includes_201() {
             is_self: false,
             room_created: true,
             warn_nonanonymous_join: false,
+            nick_assigned: false,
             removal: MucRemovalCause::Voluntary,
         },
         &identity,

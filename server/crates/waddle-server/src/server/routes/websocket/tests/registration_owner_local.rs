@@ -255,6 +255,7 @@ async fn assert_remote_replaces_owner_local(remove_route: bool, timeout_first: b
         (&sibling, sibling_generation),
     ] {
         room.ask(JoinWithAffiliation {
+            joiner_domain: waddle_xmpp::muc::room_actor::JoinerDomain::Unresolved,
             sender_jid: sender.clone(),
             nick: "alice".to_owned(),
             affiliation_grant: JoinAffiliationGrant::Resolver(

@@ -63,12 +63,15 @@ const props = defineProps<{
   activeServerUrl: string;
   providers: AuthProvider[];
   errorMessage: string;
+  /** Adding an account beside signed-in ones: the screen can be left without signing in. */
+  cancelable?: boolean;
 }>();
 
 const emit = defineEmits<{
   login: [serverUrl: string, providerId?: string];
   fetchProviders: [serverUrl: string];
   invalidateProviders: [];
+  cancel: [];
 }>();
 
 const showCustomServer = ref(false);
@@ -149,7 +152,7 @@ function handleLogin(providerId?: string) {
     <section :class="column">
       <img :src="spot" alt="Waddle" :class="spotClass" width="120" height="120" />
       <div :class="heading">
-        <h1 :class="title">Sign in to Waddle</h1>
+        <h1 :class="title">{{ cancelable ? "Add an account" : "Sign in to Waddle" }}</h1>
         <p :class="lead">Rooms, discussions, and the people in them.</p>
       </div>
 
@@ -229,6 +232,9 @@ function handleLogin(providerId?: string) {
           @click="handleLogin(providers[0]?.id)"
         >
           {{ providers.length === 0 ? "No sign-in methods found" : `Sign in with ${singleProviderLabel}` }}
+        </button>
+        <button v-if="cancelable" :class="secondaryButton" type="button" @click="emit('cancel')">
+          Cancel
         </button>
       </div>
     </section>

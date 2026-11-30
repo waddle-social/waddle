@@ -47,12 +47,10 @@ struct MessageAttachmentsView: View {
 }
 
 /// An inline image capped to the media width; tap opens the gallery.
-/// GIFs play; other images load with `AsyncImage`.
+/// GIFs play and other images display as stills.
 struct MessageImageAttachment: View {
     let file: SharedFile
     let open: () -> Void
-
-    static let maxHeight: CGFloat = 320
 
     private var isGIF: Bool {
         GifMedia.isGIF(mediaType: file.mediaType, url: file.url)
@@ -60,7 +58,7 @@ struct MessageImageAttachment: View {
 
     var body: some View {
         Button(action: open) {
-            image
+            SizedMessageImage(file: file, picture: picture)
                 .clipShape(RoundedRectangle(cornerRadius: Theme.Radius.medium, style: .continuous))
                 .contentShape(Rectangle())
         }
@@ -70,66 +68,38 @@ struct MessageImageAttachment: View {
         .accessibilityHint(Text("Opens the image gallery"))
     }
 
-    @ViewBuilder
-    private var image: some View {
-        if let size = MessageContent.mediaSize(
-            width: file.width,
-            height: file.height,
-            maxWidth: Double(Theme.Size.mediaMaxWidth),
-            maxHeight: Double(Self.maxHeight)
-        ) {
-            picture(fill: true)
-                .frame(width: CGFloat(size.width), height: CGFloat(size.height))
-        } else {
-            picture(fill: false)
-                .frame(maxWidth: Theme.Size.mediaMaxWidth, maxHeight: Self.maxHeight, alignment: .leading)
-        }
-    }
-
-    @ViewBuilder
     private func picture(fill: Bool) -> some View {
-        if isGIF {
-            RemoteImageDataView(url: file.url) { phase in
-                gifPhaseView(phase)
-            }
-        } else {
-            AsyncImage(url: file.url) { phase in
-                phaseView(phase, fill: fill)
+        MessageMediaLoadGate { canLoad in
+            if !canLoad {
+                placeholder(symbol: nil, usesDeclaredSize: fill)
+            } else {
+                RemoteImageDataView(url: file.url) { phase in
+                    phaseView(phase, fill: fill)
+                }
             }
         }
+        .id(file.url)
     }
 
     @ViewBuilder
-    private func gifPhaseView(_ phase: RemoteImageDataPhase) -> some View {
+    private func phaseView(_ phase: RemoteImageDataPhase, fill: Bool) -> some View {
         switch phase {
         case let .success(data):
-            AnimatedImageView(data: data)
-        case .failure:
-            placeholder(symbol: "photo.badge.exclamationmark")
-        case .empty:
-            placeholder(symbol: nil)
-        }
-    }
-
-    @ViewBuilder
-    private func phaseView(_ phase: AsyncImagePhase, fill: Bool) -> some View {
-        switch phase {
-        case let .success(image):
-            if fill {
-                image.resizable().scaledToFill()
+            if isGIF {
+                AnimatedImageView(data: data)
+            } else if let image = Image(data: data) {
+                image.resizable().aspectRatio(contentMode: fill ? .fill : .fit)
             } else {
-                image.resizable().scaledToFit()
+                placeholder(symbol: "photo.badge.exclamationmark", usesDeclaredSize: fill)
             }
         case .failure:
-            placeholder(symbol: "photo.badge.exclamationmark")
+            placeholder(symbol: "photo.badge.exclamationmark", usesDeclaredSize: fill)
         case .empty:
-            placeholder(symbol: nil)
-        @unknown default:
-            placeholder(symbol: nil)
+            placeholder(symbol: nil, usesDeclaredSize: fill)
         }
     }
 
-    private func placeholder(symbol: String?) -> some View {
+    private func placeholder(symbol: String?, usesDeclaredSize: Bool) -> some View {
         ZStack {
             Theme.Colors.surface2
             if let symbol {
@@ -140,7 +110,44 @@ struct MessageImageAttachment: View {
                 ProgressView()
             }
         }
-        .frame(minWidth: 160, minHeight: 120)
+        .frame(minWidth: usesDeclaredSize ? nil : 160, minHeight: usesDeclaredSize ? nil : 120)
+    }
+}
+
+/// Sizes both downloaded and decrypted photos within the proposed column.
+struct SizedMessageImage<Picture: View>: View {
+    let file: SharedFile
+    let picture: (_ fill: Bool) -> Picture
+
+    var body: some View {
+        let maxHeight: CGFloat = 320
+        if let size = MessageContent.mediaSize(
+            width: file.width,
+            height: file.height,
+            maxWidth: Double(Theme.Size.mediaMaxWidth),
+            maxHeight: Double(maxHeight)
+        ) {
+            MessageImageFrame(ideal: CGSize(width: size.width, height: size.height)) {
+                Color.clear.overlay { picture(true) }
+            }
+        } else {
+            picture(false)
+                .frame(maxWidth: Theme.Size.mediaMaxWidth, maxHeight: maxHeight, alignment: .leading)
+        }
+    }
+}
+
+/// Fits a declared image size to the column's width, keeping its aspect ratio.
+private struct MessageImageFrame: Layout {
+    let ideal: CGSize
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        let width = min(proposal.width ?? ideal.width, ideal.width)
+        return CGSize(width: width, height: ideal.height * width / ideal.width)
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        subviews[0].place(at: bounds.origin, anchor: .topLeading, proposal: ProposedViewSize(bounds.size))
     }
 }
 
@@ -169,8 +176,19 @@ struct MessageStickerView: View {
         }
     }
 
-    @ViewBuilder
     private var sticker: some View {
+        MessageMediaLoadGate { canLoad in
+            if canLoad {
+                stickerImage
+            } else {
+                Color.clear.frame(width: 120, height: 120)
+            }
+        }
+        .id(file.url)
+    }
+
+    @ViewBuilder
+    private var stickerImage: some View {
         if GifMedia.isGIF(mediaType: file.mediaType, url: file.url) {
             RemoteImageDataView(url: file.url) { phase in
                 switch phase {

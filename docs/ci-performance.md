@@ -380,9 +380,9 @@ reporting are not included.
 
 [Reference-project review](ci-reference-projects.md) separates Deno/Warp's Cargo
 artifact caching from Union's source-scoped package builds. The
-[cache qualification](ci-cache-benchmarks.md) tests existing services on identical
-outputs without allowing compilation. Provider qualification runs after ordinary
-CI and is experimental measurement, not a new required production gate or proof
+cache qualification (removed with the FlakeHub comparison harness; see git history) tested existing services on identical
+outputs without allowing compilation. Provider qualification ran after ordinary
+CI and was experimental measurement, not a new required production gate or proof
 of changed-code latency. The archive itself is included to test whether direct
 Nix substitution can improve the remaining Actions download bottleneck.
 
@@ -535,7 +535,7 @@ The provider qualification workflow is now manual-only. Completed comparisons
 support retaining FlakeHub for archive transfer: Hestia 3 and snapshots proved
 seeded availability, while Namespace's successful authenticated seed was
 followed by another empty warm volume. Detailed setup, restore, full-read and
-post-step evidence is in [ci-cache-benchmarks.md](ci-cache-benchmarks.md).
+post-step evidence is in the removed `docs/ci-cache-benchmarks.md` (see git history).
 
 ## Main publication latency and runner contention
 
@@ -782,7 +782,7 @@ tag. Each received an empty store before the build.
 All four edited runs passed the original 13,670 tests and the added test,
 with 10 skipped. Each built the workspace layers locally and then compiled
 only `waddle-server` in the final derivation. These timings measure cold
-builds. Production Rust jobs use FlakeHub and Hestia for binary substitution.
+builds. Production Rust jobs use Hestia for binary substitution (FlakeHub Cache was removed).
 
 The [explicit-transfer trial](https://github.com/waddle-social/waddle/actions/runs/45821545253)
 measured the same edit on two fresh runners with identical CPU and memory.

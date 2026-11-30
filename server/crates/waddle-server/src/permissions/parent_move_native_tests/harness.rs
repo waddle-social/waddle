@@ -213,7 +213,15 @@ impl Harness {
             .guard()
             .await
             .expect("PG connection");
-        connection.execute("INSERT INTO channels (tenant_id, id, name, description, channel_type, position, is_default) VALUES (?, ?, ?, ?, 'text', 0, 0)", crate::db_params!["localhost", &channel, "Moving", "test-only"]).await.expect("actual channel catalog row");
+        // The catalog is tenant-scoped: the row belongs to the tenant that
+        // runs the MUC service the room lives on, which is the one the publish
+        // resolves from the room's domain.
+        let catalog = state
+            .deps
+            .app_state
+            .tenant_key_for_room(&room)
+            .expect("the room's MUC service is run by the deployment's tenant");
+        connection.execute("INSERT INTO channels (tenant_id, id, name, description, channel_type, position, is_default) VALUES (?, ?, ?, ?, 'text', 0, 0)", crate::db_params![catalog.as_str(), &channel, "Moving", "test-only"]).await.expect("actual channel catalog row");
         drop(connection);
         // Placing a channel in a Space is the channel's decision: owning the
         // Space alone does not authorise the first publish that places it.

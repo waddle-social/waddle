@@ -34,6 +34,7 @@ struct ThreadScreen: View {
             toolbarRow: toolbarRow
         )
         .id(rootID)
+        .id(conversation)
         // The page ground: pushed on an iPhone stack or shown in the
         // inspector, nothing else paints one behind the timeline.
         .background(Theme.Colors.bg)
@@ -44,11 +45,11 @@ private struct ThreadContent: View {
     @Environment(SessionCoordinator.self) private var session
     @Environment(AppState.self) private var app
     @Environment(NavigationModel.self) private var navigation
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     /// In the iPad or Mac inspector rather than pushed on a stack.
     @Environment(\.isInInspector) private var isInInspector
     @State private var actions: MessageActionModel
     @State private var gallerySelection: MediaGallery.Image.ID?
+    @State private var screenID = ConversationScreenID()
 
     let conversation: ConversationID
     let rootID: String
@@ -73,20 +74,26 @@ private struct ThreadContent: View {
         // filter, so a thread opened from Activity is complete even when
         // the room's loaded page does not reach back to it.
         let fetched = fetchedThread(rootID)
+        let historyState = roomThread.map { session.threadHistory.state(for: $0) } ?? .ready(hasOlder: false)
         // A sub-thread just started on a reply that only its parent's fetched
         // page holds has no page of its own yet; that reply is its root.
         let root = session.threadRoot(of: rootID, in: conversation)
-        let replies = ThreadHistory.merged(live: timeline.threadReplies(threadID: rootID), fetched: fetched?.replies ?? [])
+        let callAnchor = root.flatMap { item -> TimelineItem? in
+            item.message.thread == rootID && item.callAnchor != nil && item.tombstone == nil ? item : nil
+        }
+        let rowRoot = callAnchor == nil ? root : nil
+        let liveReplies = timeline.threadReplies(threadID: rootID)
+        let replies = fetched?.merging(live: liveReplies) ?? liveReplies
         // Under the root, as on the feed's card and on web: every message
         // in the thread, its sub-threads' included.
         // Merged with the fetched replies only: `replies` already holds the
         // live ones, and a 1:1 merge does not match copies.
         // A call's announcement heads a thread whose id is not its own, so
         // its replies are not found under it: the rows shown are the count.
-        let replyCount = root.flatMap {
-            $0.callAnchor == nil
-                ? ThreadHistory.merged(live: timeline.threadDescendants(of: $0), fetched: fetched?.replies ?? []).count
-                : nil
+        let replyCount = root.flatMap { root -> Int? in
+            guard root.callAnchor == nil else { return nil }
+            let descendants = timeline.threadDescendants(of: root)
+            return (fetched?.merging(live: descendants) ?? descendants).count
         }
             ?? replies.count
         let header = ThreadHeader(
@@ -99,60 +106,30 @@ private struct ThreadContent: View {
         // the oldest message, last.
         let newestFirst = app.preferences.messageOrder.isNewestFirst
         let entries = TimelineFeedLayout.entries(
-            for: (root.map { [$0] } ?? []) + replies,
+            for: (rowRoot.map { [$0] } ?? []) + replies,
             unreadAnchorID: nil,
             groupingWindow: Theme.groupingWindow,
             newestFirst: newestFirst,
             thread: { subThread(of: $0, in: timeline) },
             replyParent: { timeline.item(withID: $0) }
         )
-        ScrollViewReader { proxy in
-            ScrollView {
-                LazyVStack(alignment: .leading, spacing: 0) {
-                    if root == nil, !newestFirst {
-                        missingRoot
-                    }
-                    ForEach(entries) { entry in
-                        let isRoot = entry.id == root?.presentationID
-                        if isRoot, newestFirst {
-                            ThreadRepliesDivider(count: replyCount)
-                        }
-                        MessageRow(entry: entry, showsThreadChip: false) { gallerySelection = $0 }
-                            .id(entry.id)
-                        if isRoot, !newestFirst {
-                            ThreadRepliesDivider(count: replyCount)
-                        }
-                    }
-                    if root == nil, newestFirst {
-                        missingRoot
-                    }
-                }
-                // Room above the first row for its hover toolbar.
-                .padding(.top, Theme.Spacing.l)
-                .padding(.bottom, Theme.Spacing.s)
-            }
-            .defaultScrollAnchor(newestFirst ? UnitPoint.top : UnitPoint.bottom)
-            .scrollDismissesKeyboard(.interactively)
-            .onChange(of: replies.last?.presentationID) { _, last in
-                guard let last else { return }
-                withAnimation(reduceMotion ? nil : .easeOut(duration: 0.25)) {
-                    proxy.scrollTo(last, anchor: newestFirst ? UnitPoint.top : UnitPoint.bottom)
-                }
-            }
-            .onChange(of: actions.scrollRequest) { _, target in
-                guard let target else { return }
-                actions.scrollRequest = nil
-                withAnimation(reduceMotion ? nil : .easeInOut) {
-                    proxy.scrollTo(target, anchor: .center)
-                }
-                actions.highlight(target)
-            }
-        }
+        ThreadReplyTimeline(
+            entries: entries,
+            replies: replies,
+            root: rowRoot.map { .row(id: $0.presentationID) } ?? (callAnchor == nil ? .missing : .header),
+            replyCount: replyCount,
+            newestFirst: newestFirst,
+            history: historyState,
+            loadOlder: loadOlder,
+            openGallery: { gallerySelection = $0 }
+        )
+        .id(newestFirst)
         .modifier(MediaGalleryPresentation(selection: $gallerySelection, entries: entries))
         .safeAreaInset(edge: .top, spacing: 0) {
             VStack(spacing: 0) {
                 ThreadHeaderView(
                     header: header,
+                    callAnchor: callAnchor,
                     clock: clock,
                     // On a phone stack whose Back already goes to the
                     // parent, the header needs no second way there.
@@ -167,6 +144,12 @@ private struct ThreadContent: View {
                     },
                     close: isInInspector ? { navigation.inspector = nil } : nil
                 )
+                if historyState == .failedLatest {
+                    ThreadHistoryRetry("Couldn't load thread. Try again", action: retryLatest)
+                }
+                if historyState == .unavailable {
+                    ThreadHistoryRetry("Room unavailable. Try again", action: retryLatest)
+                }
                 if app.preferences.messageOrder.isNewestFirst {
                     replyComposer(isSubThread: header.isSubThread)
                 }
@@ -183,11 +166,11 @@ private struct ThreadContent: View {
         .modifier(MessageActionDialogs(actions: actions))
         .task(id: roomThread) {
             guard let roomThread else { return }
-            await session.openThread(roomThread)
+            await session.openThread(roomThread, screen: screenID)
         }
         .onDisappear {
             if let roomThread {
-                session.closeThread(roomThread)
+                session.closeThread(roomThread, screen: screenID)
             }
         }
     }
@@ -206,8 +189,8 @@ private struct ThreadContent: View {
     /// fetched when that sub-thread was last open. Nil for the root.
     private func subThread(of item: TimelineItem, in timeline: ConversationTimeline) -> ThreadSummary? {
         guard let id = item.threadTarget(inside: rootID) else { return nil }
-        let fetched = fetchedThread(id)?.replies ?? []
-        return ThreadSummary.of(replies: ThreadHistory.merged(live: timeline.threadDescendants(of: item), fetched: fetched))
+        let descendants = timeline.threadDescendants(of: item)
+        return ThreadSummary.of(replies: fetchedThread(id)?.merging(live: descendants) ?? descendants)
     }
 
     /// Room threads have their own inbox row and a MAM thread filter;
@@ -225,11 +208,14 @@ private struct ThreadContent: View {
         roomThread(id).flatMap { session.threadHistory.history(for: $0) }
     }
 
-    private var missingRoot: some View {
-        Label("The original message isn't loaded", systemImage: "text.bubble")
-            .huddleText(Theme.Typography.caption)
-            .foregroundStyle(Theme.Colors.fgMuted)
-            .padding(Theme.Spacing.l)
+    private func retryLatest() {
+        guard let roomThread else { return }
+        Task { await session.retryThreadHistory(roomThread) }
+    }
+
+    private func loadOlder() {
+        guard let roomThread else { return }
+        Task { await session.loadOlderThreadHistory(roomThread) }
     }
 }
 
@@ -252,25 +238,5 @@ private struct ThreadNavigationChrome: ViewModifier {
         #else
         content
         #endif
-    }
-}
-
-/// "3 replies" rule between the root and its replies.
-private struct ThreadRepliesDivider: View {
-    let count: Int
-
-    var body: some View {
-        HStack(spacing: Theme.Spacing.s) {
-            Text(count == 1 ? "1 reply" : "\(count) replies")
-                .huddleText(Theme.Typography.caption.weight(700))
-                .foregroundStyle(Theme.Colors.fgMuted)
-                .fixedSize()
-            Rectangle()
-                .fill(Theme.Colors.borderSoft)
-                .frame(height: 1)
-        }
-        .padding(.horizontal, Theme.Spacing.l)
-        .padding(.vertical, Theme.Spacing.s)
-        .accessibilityElement(children: .combine)
     }
 }

@@ -22,6 +22,7 @@ async fn fresh_state() -> AppState {
 async fn space(state: &AppState, name: &str) -> SpaceRef {
     run_create(
         state,
+        &state.default_tenant_scope(),
         &SpacesCreateArgs {
             name: name.to_owned(),
             description: None,
@@ -65,7 +66,7 @@ async fn link(state: &AppState, channel_jid: &BareJid, space: &SpaceRef) {
         })
         .await
         .expect("link");
-    write_channel_parent_tuple(state, "dormant", &space.space_node)
+    write_channel_parent_tuple(state, channel_jid, "dormant", &space.space_node)
         .await
         .unwrap_or_else(|_| panic!("parent tuple"));
 }
@@ -84,9 +85,14 @@ async fn cascade_removes_dormant_catalog_channel_without_a_bookmark_or_actor() {
     let space = space(&state, "Delete").await;
     let jid = catalog_channel(&state).await;
     link(&state, &jid, &space).await;
-    run_delete(&state, &delete_args(&space), "localhost")
-        .await
-        .unwrap_or_else(|_| panic!("cascade deletion"));
+    run_delete(
+        &state,
+        &state.default_tenant_scope(),
+        &delete_args(&space),
+        "localhost",
+    )
+    .await
+    .unwrap_or_else(|_| panic!("cascade deletion"));
     assert!(get_xmpp_channel(
         state.db_pool.global_actor().clone(),
         &crate::server::xmpp_state::TenantKey::localhost(),
@@ -111,9 +117,14 @@ async fn failed_cascade_restores_catalog_link_bookmark_and_parent_tuple() {
     link(&state, &jid, &space).await;
     state.room_registry.kill();
     state.room_registry.wait_for_shutdown().await;
-    assert!(run_delete(&state, &delete_args(&space), "localhost")
-        .await
-        .is_err());
+    assert!(run_delete(
+        &state,
+        &state.default_tenant_scope(),
+        &delete_args(&space),
+        "localhost"
+    )
+    .await
+    .is_err());
     let record = get_xmpp_channel(
         state.db_pool.global_actor().clone(),
         &crate::server::xmpp_state::TenantKey::localhost(),
@@ -166,7 +177,7 @@ async fn external_bookmark_destruction_preserves_same_named_local_catalog_channe
     catalog_channel(&state).await;
     destroy_space_channel(
         &state,
-        super::SpaceService::of(&state, "localhost"),
+        super::SpaceService::of(&state, &state.default_tenant_scope(), "localhost"),
         &"dormant@remote.example".parse().expect("remote room"),
     )
     .await
@@ -202,9 +213,14 @@ async fn old_space_bookmark_does_not_destroy_channel_linked_to_another_space() {
         .publish_item(&state.spaces_jid, &old_space.space_node, &item, None, false)
         .await
         .expect("old bookmark");
-    run_delete(&state, &delete_args(&old_space), "localhost")
-        .await
-        .unwrap_or_else(|_| panic!("old space deletion"));
+    run_delete(
+        &state,
+        &state.default_tenant_scope(),
+        &delete_args(&old_space),
+        "localhost",
+    )
+    .await
+    .unwrap_or_else(|_| panic!("old space deletion"));
     assert!(get_xmpp_channel(
         state.db_pool.global_actor().clone(),
         &crate::server::xmpp_state::TenantKey::localhost(),
@@ -240,10 +256,17 @@ async fn a_space_holding_a_declared_room_is_not_deleted() {
         })
         .await
         .expect("link");
-    super::write_channel_parent_tuple(&state, "chat", &space.space_node)
+    super::write_channel_parent_tuple(&state, &chat, "chat", &space.space_node)
         .await
         .unwrap_or_else(|_| panic!("the Space is chat's parent"));
-    match run_delete(&state, &delete_args(&space), "localhost").await {
+    match run_delete(
+        &state,
+        &state.default_tenant_scope(),
+        &delete_args(&space),
+        "localhost",
+    )
+    .await
+    {
         Err(result) => match *result {
             waddle_xmpp::commands::CommandResult::Error(waddle_xmpp::XmppError::Stanza {
                 condition,

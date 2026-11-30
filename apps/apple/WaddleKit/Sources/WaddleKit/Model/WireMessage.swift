@@ -104,6 +104,15 @@ public struct WireMessage: Hashable, Sendable {
     /// identified by `from` or `authorRealJID`. Nil: show the localpart.
     public var senderDisplayName: String?
 
+    func isRoomSystemMessage(in conversation: ConversationID) -> Bool {
+        conversation.isRoom && isGroupchat && from?.resource == nil && from?.bare == conversation.jid
+    }
+
+    func roomCallAnchor(in conversation: ConversationID) -> CallThreadAnchor? {
+        guard let callThread, callThread.kind == .room, isRoomSystemMessage(in: conversation) else { return nil }
+        return callThread
+    }
+
     public init(
         source: Source = .live,
         type: MessageType,

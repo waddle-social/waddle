@@ -36,12 +36,24 @@ pub(in crate::server::routes::interpret::route_to_connection) fn unserved_iq_tar
     if !matches!(stanza, Stanza::Iq(_)) || deps.effects.is_planning() {
         return None;
     }
-    deps.web_socket_state?
-        .deps
-        .service_domains
-        .served_domains(deps.local_domain)?
-        .classify(Some(target))
+    let state = deps.web_socket_state?;
+    // An address at any tenant of this process is delivered here; the
+    // sender's tenant decides how the rest is classified.
+    let sender = stanza_sender(stanza);
+    let tenant = state.session_tenant(sender.as_ref());
+    state
+        .classify_destination(&tenant, Some(target))?
         .unserved()
+}
+
+/// The full JID a routed stanza names as its sender, if any.
+fn stanza_sender(stanza: &Stanza) -> Option<jid::FullJid> {
+    let from = match stanza {
+        Stanza::Iq(iq) => iq.from(),
+        Stanza::Message(message) => message.from.as_ref(),
+        Stanza::Presence(presence) => presence.from.as_ref(),
+    }?;
+    from.clone().try_into_full().ok()
 }
 
 /// Offer the IQ to the remote route. A refused request is answered with the
@@ -57,7 +69,12 @@ pub(in crate::server::routes::interpret::route_to_connection) async fn route_uns
     call_setup: Option<PendingCallSetupRoute>,
 ) -> Vec<Stanza> {
     revoke_credential_minted_into_undeliverable_iq(&stanza, deps.sfu);
-    let (Stanza::Iq(iq), Ok(home)) = (stanza, DomainPart::from_str(deps.local_domain)) else {
+    // The error comes from the sender's own home.
+    let home_domain = stanza_sender(&stanza)
+        .filter(|sender| deps.hosts_account_domain(sender.domain()))
+        .map(|sender| sender.domain().as_str().to_owned())
+        .unwrap_or_else(|| deps.local_domain.to_owned());
+    let (Stanza::Iq(iq), Ok(home)) = (stanza, DomainPart::from_str(&home_domain)) else {
         if let Some(ticket) = call_setup {
             ticket.undeliverable();
         }

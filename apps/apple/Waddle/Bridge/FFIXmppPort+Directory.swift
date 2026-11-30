@@ -69,8 +69,12 @@ extension FFIXmppPort {
     }
 
     func listMembers(of room: BareJID) async throws -> [RoomMember] {
+        try await readMemberTiers(in: room).members
+    }
+
+    func readMemberTiers(in room: BareJID) async throws -> (members: [RoomMember], hasOrganiserTiers: Bool) {
         let roomJid = room.description
-        return try await Self.mergedTiers { tier in
+        return try await Self.memberTierResults { tier in
             try await mappingPortErrors {
                 try await self.client.listRoomMembers(roomJid: roomJid, affiliation: tier)
             }.compactMap(FFIInbound.roomMember)
@@ -83,6 +87,12 @@ extension FFIXmppPort {
     static func mergedTiers(
         _ fetch: @escaping @Sendable (WaddleMucAffiliation) async throws -> [RoomMember]
     ) async throws -> [RoomMember] {
+        try await memberTierResults(fetch).members
+    }
+
+    static func memberTierResults(
+        _ fetch: @escaping @Sendable (WaddleMucAffiliation) async throws -> [RoomMember]
+    ) async throws -> (members: [RoomMember], hasOrganiserTiers: Bool) {
         enum TierOutcome: Sendable {
             case entries([RoomMember])
             case notConnected
@@ -109,7 +119,8 @@ extension FFIXmppPort {
         var members: [RoomMember] = []
         var firstError: PortError?
         var anySucceeded = false
-        for (_, outcome) in outcomes {
+        var hasOrganiserTiers = true
+        for (index, outcome) in outcomes {
             switch outcome {
             case let .entries(entries):
                 members += entries
@@ -117,13 +128,15 @@ extension FFIXmppPort {
             case .notConnected:
                 throw PortError.notConnected
             case let .error(error):
+                let tier = memberTiers[index]
+                if tier == .owner || tier == .admin { hasOrganiserTiers = false }
                 firstError = firstError ?? error
             }
         }
         guard anySucceeded else {
             throw firstError ?? PortError.failed
         }
-        return FFIInbound.mergedMembers(members)
+        return (FFIInbound.mergedMembers(members), hasOrganiserTiers)
     }
 
     /// XEP-0030 disco#items on the room's `urn:waddle:room:bots:0` node.

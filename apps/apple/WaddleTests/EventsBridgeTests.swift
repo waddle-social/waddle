@@ -2,8 +2,8 @@ import WaddleKit
 import XCTest
 @testable import Waddle
 
-/// The dates of an event, through the bridge and the Rust core that works
-/// them out. No network: `expandCommunityEvent` is a pure function.
+/// Calendar event conversions and date expansion through the Rust core.
+/// No network: `expandCommunityEvent` is a pure function.
 final class EventsBridgeTests: XCTestCase {
     /// 2027-02-05T19:00:00Z, a Friday.
     private let friday = Date(timeIntervalSince1970: 1_801_854_000)
@@ -49,6 +49,29 @@ final class EventsBridgeTests: XCTestCase {
         XCTAssertEqual(found[1].recurrenceStart, .instant(friday + 2 * week), "the date to cancel it by")
         XCTAssertEqual(found[1].end, .instant(friday + 2 * week + 4 * hour), "a moved date keeps the length")
         XCTAssertEqual(found.map(\.eventID), ["night", "night", "night"])
+    }
+
+    func testEditingARepeatingEventPreservesItsPlanningOverviewLink() throws {
+        let room = "event-game-night@muc.waddle.test"
+        let fetched = WaddleEvent(
+            id: "night", uid: "night", summary: "Game night", description: nil, location: "The Lounge",
+            organizer: nil, workspaceRoom: room,
+            start: .dateTime(timestampMs: FFIOutbound.milliseconds(friday)),
+            end: .dateTime(timestampMs: FFIOutbound.milliseconds(friday + 3 * hour)),
+            attendees: [],
+            recurrence: WaddleRecurrence(frequency: .weekly, interval: 1, weekdays: [.friday], monthDays: [], end: .never),
+            excluded: [], overrides: []
+        )
+        let event = try XCTUnwrap(FFIInbound.communityEvent(fetched))
+        var form = EventForm(editing: event, now: friday, timeZone: .gmt)
+        form.title = "Board game night"
+
+        let publish = FFIOutbound.event(try XCTUnwrap(form.draft()))
+
+        XCTAssertEqual(publish.id, fetched.id)
+        XCTAssertEqual(publish.summary, "Board game night")
+        XCTAssertEqual(publish.workspaceRoom, room)
+        XCTAssertEqual(publish.recurrence, fetched.recurrence)
     }
 
     func testAnAllDayEventComesBackAsDays() throws {

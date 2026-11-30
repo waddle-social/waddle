@@ -131,11 +131,15 @@ pub async fn handle_presence_with_occupancy_session(
     ),
 ) -> Vec<String> {
     let (occupancy_session, registry_owner) = connection;
+    let tenant = state
+        .tenant_for_domain(domain)
+        .unwrap_or_else(|| state.default_tenant());
     handle_presence_with_ordered_relay(
         presence,
         PresenceHandlerContext {
             domain,
             muc_domain,
+            tenant: &tenant,
             state,
             phase,
             authenticated_session,

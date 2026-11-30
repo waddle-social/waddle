@@ -14,8 +14,6 @@ public enum MessageAction: Hashable, Sendable {
     case openThread
     case pin
     case unpin
-    /// Makes the message's words selectable (a Mac shows it).
-    case selectText
     case edit
     case delete
 
@@ -28,7 +26,6 @@ public enum MessageAction: Hashable, Sendable {
         case .openThread: "Open thread"
         case .pin: "Pin message"
         case .unpin: "Unpin message"
-        case .selectText: "Select text"
         case .edit: "Edit"
         case .delete: "Delete"
         }
@@ -75,7 +72,7 @@ public enum MessageActions {
     public static let quickReactions = ["👍", "❤️", "😂", "🎉", "👀"]
 
     /// Every action the row offers, in web's toolbar order: quick
-    /// reactions, add reaction, reply, the thread, pin, select text, then
+    /// reactions, add reaction, reply, the thread, pin, then
     /// edit and delete for one's own message. A deleted message has none.
     public static func available(for item: TimelineItem, in context: MessageActionContext) -> [MessageAction] {
         guard item.tombstone == nil else { return [] }
@@ -91,9 +88,6 @@ public enum MessageActions {
         if item.pinTargetID != nil, context.pinning != .denied {
             actions.append(context.isPinned ? .unpin : .pin)
         }
-        if hasWords(item) {
-            actions.append(.selectText)
-        }
         if item.isMine {
             if item.correctionTargetID != nil, !item.isLocalEcho, !item.message.isSticker {
                 actions.append(.edit)
@@ -106,7 +100,7 @@ public enum MessageActions {
     }
 
     /// The hover toolbar's share: none while the message is being edited
-    /// (as on web), no select text, pin only where surely allowed, and
+    /// (as on web), pin only where surely allowed, and
     /// quick reactions dropped from the end until `maxButtons` fit.
     public static func toolbar(
         for item: TimelineItem,
@@ -117,7 +111,6 @@ public enum MessageActions {
         guard !isBeingEdited else { return [] }
         var actions = available(for: item, in: context).filter { action in
             switch action {
-            case .selectText: false
             case .pin, .unpin: context.pinning == .allowed
             default: true
             }
@@ -126,13 +119,5 @@ public enum MessageActions {
             actions.remove(at: last)
         }
         return actions
-    }
-
-    /// Text or a `/me` line to select, not only a picture or a file.
-    private static func hasWords(_ item: TimelineItem) -> Bool {
-        switch ThreadSummary.snippet(of: item) {
-        case let .text(text), let .action(text): !text.isEmpty
-        default: false
-        }
     }
 }

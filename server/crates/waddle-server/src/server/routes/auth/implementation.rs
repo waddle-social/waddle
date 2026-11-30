@@ -370,8 +370,11 @@ pub async fn list_providers_handler(
     State(state): State<Arc<AuthState>>,
     tenant: Option<Extension<ResolvedTenant>>,
 ) -> impl IntoResponse {
-    let tenant = state.tenant_or_fallback(tenant);
-    (StatusCode::OK, Json(state.providers_for(&tenant).list()))
+    let tenant = match state.tenant_or_fallback(tenant) {
+        Ok(tenant) => tenant,
+        Err(error) => return error.into_response(),
+    };
+    (StatusCode::OK, Json(state.providers_for(&tenant).list())).into_response()
 }
 
 #[instrument(skip(state, tenant, query))]
@@ -380,10 +383,11 @@ pub async fn start_handler(
     tenant: Option<Extension<ResolvedTenant>>,
     Query(query): Query<super::StartQuery>,
 ) -> impl IntoResponse {
-    let tenant = state.tenant_or_fallback(tenant);
-    let trusted_origins = state
-        .trusted_web_origins
-        .with_tenant(&tenant.public_base_url, &tenant.cors_origins);
+    let tenant = match state.tenant_or_fallback(tenant) {
+        Ok(tenant) => tenant,
+        Err(error) => return error.into_response(),
+    };
+    let trusted_origins = state.trusted_web_origins_for(&tenant);
     let providers = state.providers_for(&tenant);
     let provider = match providers.get(&query.provider) {
         Some(p) => p,
@@ -452,7 +456,10 @@ pub async fn session_handler(
     Query(query): Query<super::SessionQuery>,
     headers: axum::http::HeaderMap,
 ) -> impl IntoResponse {
-    let tenant = state.tenant_or_fallback(tenant);
+    let tenant = match state.tenant_or_fallback(tenant) {
+        Ok(tenant) => tenant,
+        Err(error) => return error.into_response(),
+    };
     let session_id = query
         .session_id
         .or_else(|| AuthState::extract_session_cookie(&headers));
@@ -514,7 +521,10 @@ pub async fn logout_handler(
     headers: axum::http::HeaderMap,
     body: Option<Json<super::LogoutRequest>>,
 ) -> impl IntoResponse {
-    let tenant = state.tenant_or_fallback(tenant);
+    let tenant = match state.tenant_or_fallback(tenant) {
+        Ok(tenant) => tenant,
+        Err(error) => return error.into_response(),
+    };
     let requested = body.and_then(|Json(payload)| payload.session_id);
     let session_id = requested.or_else(|| AuthState::extract_session_cookie(&headers));
 

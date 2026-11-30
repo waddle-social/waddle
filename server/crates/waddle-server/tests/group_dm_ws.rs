@@ -775,8 +775,8 @@ async fn seed_oidc_user(database_url: &str, localpart: &str) {
         .expect("open sqlite db for oidc seed");
     sqlx::query(
         "INSERT INTO users \
-         (jid, username, xmpp_localpart, localpart_key, display_name, avatar_url, primary_email, created_at, updated_at) \
-         VALUES (?, ?, ?, ?, ?, NULL, NULL, ?, ?)",
+         (jid, username, xmpp_localpart, localpart_key, display_name, avatar_url, primary_email, tenant_id, created_at, updated_at) \
+         VALUES (?, ?, ?, ?, ?, NULL, NULL, 'localhost', ?, ?)",
     )
     .bind(format!("{localpart}@localhost"))
     .bind(localpart)

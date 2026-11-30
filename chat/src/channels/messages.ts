@@ -1,3 +1,4 @@
+import { sessionAccountKey } from "@/accounts/session-scope";
 import { ref, computed, nextTick, watch, type Ref } from "vue";
 import { useStore } from "@nanostores/vue";
 import type { ChannelSummary } from "@/lib/chat-types";
@@ -188,7 +189,7 @@ export function useChannelMessages(
   function queuedMessagesForRoom(roomJid: string): TimelineMessage[] {
     const currentSession = session.value;
     if (!currentSession) return [];
-    const queued = listQueuedRoomMessages(barePeerJid(currentSession.jid), roomJid);
+    const queued = listQueuedRoomMessages(sessionAccountKey(currentSession), roomJid);
     for (const message of queued) pendingEchoClientIds.add(message.id);
     return queued.map((message) => queuedRoomMessageToTimeline(currentSession, roomJid, message));
   }
@@ -690,7 +691,7 @@ export function useChannelMessages(
       return false;
     }
     const feedTimeline = messages.value.filter(isFeedVisible);
-    const key = mdsChatKey(barePeerJid(roomJid));
+    const key = mdsChatKey(xmppClient.value?.accountKey ?? "", barePeerJid(roomJid));
     if (!displayedStateCanAdvance(feedTimeline, getMdsDisplayed(key), displayed)) return false;
     firstUnseenId.value = firstUnseenIdAfterDisplayedState(
       feedTimeline,

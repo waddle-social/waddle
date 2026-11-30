@@ -1,10 +1,8 @@
 import SwiftUI
 import WaddleKit
 
-/// Per-category breakdown of the scores the room fastened to a message:
-/// only the categories at or above the notice threshold, so the reader
-/// sees what raised the marker and nothing else. Reads the live row, so a
-/// re-judgment or a clear shows while it is open.
+/// Per-category breakdown of the scores the room fastened to a message.
+/// Reads the live row so re-judgments and clears appear while it is open.
 struct MessageSafetyScoresSheet: View {
     @Environment(SessionCoordinator.self) private var session
     @Environment(\.dismiss) private var dismiss
@@ -61,13 +59,15 @@ struct MessageSafetyScoresSheet: View {
             ContentUnavailableView(
                 "No signals",
                 systemImage: "tray",
-                description: Text("No category on this message reached the notice threshold.")
+                description: Text("No score on this message reached its display threshold.")
             )
         }
     }
 
     private func explanation(modelVersion: String) -> String {
-        "Automated estimates of how likely each category applies, from \(modelVersion). Only categories at 50% or more are listed. Everyone in this conversation can see them. They are not a moderation decision."
+        let safety = Int(SafetyScoreSeverity.noticeThreshold * 100)
+        let question = Int(SafetyCategory.isQuestion.visibilityThreshold * 100)
+        return "\(modelVersion) estimates how likely each category applies. Safety scores appear at \(safety)% or higher and Question appears at \(question)% or higher. Everyone in this conversation can see these estimates. Moderation decisions are made separately."
     }
 }
 

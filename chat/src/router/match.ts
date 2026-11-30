@@ -14,6 +14,7 @@ import { storiesRoute } from "./routes/stories";
 import { threadsRoute } from "./routes/threads";
 import { unreadRoute } from "./routes/unread";
 import type { RouteMatch } from "./registry";
+import { splitAccountPath } from "@/accounts/account-route";
 
 // Order matters: longer-prefix routes must be tried before their
 // shorter prefixes. `channelExtension` (`/r/:c/x/:p/:r`) must beat
@@ -39,7 +40,9 @@ const ORDER = [
   homeRoute,
 ] as const;
 
-export function matchLocation(pathname: string, searchString: string = ""): RouteMatch {
+export function matchLocation(rawPathname: string, searchString: string = ""): RouteMatch {
+  // `/a/<accountKey>` names the account, not the page.
+  const pathname = splitAccountPath(rawPathname).path;
   for (const route of ORDER) {
     const m = route.tryParse(pathname, searchString);
     if (m) return m;

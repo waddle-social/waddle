@@ -84,9 +84,11 @@ extension SessionCoordinator {
 
     /// Called when a room thread comes on screen: joins the room (a thread
     /// opened from Activity skips the room screen), marks the thread read
-    /// and loads its newest replies.
-    public func openThread(_ thread: ThreadKey) async {
+    /// and loads its newest replies. Each screen passes its own identity.
+    public func openThread(_ thread: ThreadKey, screen: ConversationScreenID? = nil) async {
+        guard !Task.isCancelled else { return }
         visibleThread = thread
+        threadHistory.open(thread, screen: screen)
         unread.setActiveThread(isAppActive ? thread : nil)
         await ensureJoined(thread.room)
         await markThreadReadIfVisible(thread)
@@ -94,37 +96,24 @@ extension SessionCoordinator {
     }
 
     /// Called when a room thread leaves the screen.
-    public func closeThread(_ thread: ThreadKey) {
+    public func closeThread(_ thread: ThreadKey, screen: ConversationScreenID? = nil) {
+        guard threadHistory.close(thread, screen: screen, parentOf: {
+            threadParent(of: $0.threadID, in: .room($0.room))
+        }) else { return }
         if visibleThread == thread {
             visibleThread = nil
         }
         unread.clearActiveThread(ifMatches: thread)
     }
 
-    /// Fetches the thread's newest replies (and its root, which the thread
-    /// filter includes) into `threadHistory`. A failed fetch keeps what was
-    /// loaded before.
-    public func loadThreadHistory(_ thread: ThreadKey) async {
-        let epoch = connectionEpoch
-        guard connection == .online,
-              let page = try? await port.fetchThreadHistory(
-                  in: thread.room,
-                  threadID: thread.threadID,
-                  before: nil,
-                  max: Self.historyPageSize
-              ),
-              epoch == connectionEpoch
-        else { return }
-        threadHistory.store(ThreadHistory.build(from: page, thread: thread, account: account), for: thread)
-    }
-
     /// Fetches the newest page and merges it. A failed fetch leaves the
     /// paging state untouched and marks the conversation for retry.
     public func loadLatest(_ conversation: ConversationID) async {
         guard history.begin(conversation) else { return }
+        let observation = threadHistory.roomObservation(in: conversation.jid)
         do {
             let page = try await port.fetchHistory(of: conversation, before: nil, max: Self.historyPageSize)
-            ingestArchive(page)
+            ingestArchive(page, forCurrentObservation: observation == threadHistory.roomObservation(in: conversation.jid))
             history.finish(conversation, page: page, wasLatest: true)
         } catch {
             history.fail(conversation)
@@ -142,9 +131,10 @@ extension SessionCoordinator {
         }
         guard state.hasLoadedLatest, state.hasMoreOlder, let cursor = state.olderCursor else { return }
         guard history.begin(conversation) else { return }
+        let observation = threadHistory.roomObservation(in: conversation.jid)
         do {
             let page = try await port.fetchHistory(of: conversation, before: cursor, max: Self.historyPageSize)
-            ingestArchive(page)
+            ingestArchive(page, forCurrentObservation: observation == threadHistory.roomObservation(in: conversation.jid))
             history.finish(conversation, page: page, wasLatest: false)
         } catch {
             history.fail(conversation)
@@ -185,15 +175,38 @@ extension SessionCoordinator {
             await loadLatest(active)
             await markDisplayedIfVisible(active)
         }
-        // A thread opened offline, or open across the drop, loads now.
-        if let thread = visibleThread {
+        // Every displayed thread can have an unverified archive after the drop.
+        let focusedThread = visibleThread
+        if let focusedThread {
+            await loadThreadHistory(focusedThread)
+            await markThreadReadIfVisible(focusedThread)
+        }
+        for thread in threadHistory.openThreads where thread != focusedThread {
+            guard threadHistory.isOpen(thread) else { continue }
             await loadThreadHistory(thread)
-            await markThreadReadIfVisible(thread)
         }
     }
 
-    func ingestArchive(_ page: ArchivePage) {
-        for result in timelines.ingest(contentsOf: page.messages) {
+    func ingestArchive(_ page: ArchivePage, forCurrentObservation: Bool = true) {
+        if forCurrentObservation {
+            var roomRecords: [BareJID: [WireMessage]] = [:]
+            for message in page.messages {
+                guard let conversation = account.route(message)?.conversation, conversation.isRoom else { continue }
+                if message.callThreadEnded != nil {
+                    calls.groupPresence.observeAnnouncement(message, in: conversation)
+                }
+                roomRecords[conversation.jid, default: []].append(message)
+            }
+            for (room, records) in roomRecords {
+                timelines.revalidateRoomThreadReplies(records, in: room)
+            }
+        }
+        let results = timelines.ingest(contentsOf: page.messages) { conversation, ranked in
+            if forCurrentObservation, conversation.isRoom {
+                threadHistory.routeMutation(ranked, in: conversation.jid)
+            }
+        }
+        for result in results {
             if case let .inserted(item) = result,
                !item.conversation.isRoom,
                item.tombstone == nil {

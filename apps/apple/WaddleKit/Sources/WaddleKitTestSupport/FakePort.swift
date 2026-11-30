@@ -116,7 +116,9 @@ final class FakePort: XmppPort {
     /// Every `<mark-read/>` with its thread, in order.
     var inboxReadRequests: [(partner: BareJID, threadID: String?)] = []
     var failingInboxReads = 0
+    let inboxReadResponses = HeldCalls()
     var failsInboxFetch = false
+    let inboxFetches = HeldCalls()
     var roomSettingsUpdates: [(room: BareJID, patch: RoomSettingsPatch)] = []
     var roomSettingsUpdateResult: Result<Void, PortError> = .success(())
     var roomDestructions: [(room: BareJID, reason: String?)] = []
@@ -138,6 +140,7 @@ final class FakePort: XmppPort {
     let community = FakeCommunity()
     let stickers = FakeStickers()
     let calendar = FakeEvents()
+    let planning = FakePlanning()
     let admin = FakeAdmin()
     /// When set, discovery fails with it.
     var topologyFailure: PortError?
@@ -288,10 +291,14 @@ final class FakePort: XmppPort {
     /// Thread pages by thread id; a missing entry is an empty, complete page.
     var threadPages: [String: ArchivePage] = [:]
     var failingThreads: Set<String> = []
-    var threadRequests: [(room: BareJID, threadID: String, max: Int)] = []
+    var threadRequests: [(room: BareJID, threadID: String, cursor: String?, max: Int)] = []
+    var threadHistoryResponse: ((ThreadKey, String?) async throws -> ArchivePage)?
 
-    func fetchThreadHistory(in room: BareJID, threadID: String, before _: String?, max: Int) async throws -> ArchivePage {
-        threadRequests.append((room, threadID, max))
+    func fetchThreadHistory(in room: BareJID, threadID: String, before cursor: String?, max: Int) async throws -> ArchivePage {
+        threadRequests.append((room, threadID, cursor, max))
+        if let threadHistoryResponse {
+            return try await threadHistoryResponse(ThreadKey(room: room, threadID: threadID), cursor)
+        }
         if failingThreads.contains(threadID) { throw PortError.failed }
         return threadPages[threadID] ?? ArchivePage(messages: [], first: nil, isComplete: true)
     }
@@ -314,12 +321,14 @@ final class FakePort: XmppPort {
     func fetchDisplayedCursors() async throws -> [DisplayedCursor] { cursors }
     func subscribeDisplayedCursors() async -> Bool { true }
     func fetchInbox() async throws -> [InboxEntry] {
-        if failsInboxFetch { throw PortError.failed }
-        return inbox
+        let result: Result<[InboxEntry], PortError> = failsInboxFetch ? .failure(.failed) : .success(inbox)
+        await inboxFetches.wait()
+        return try result.get()
     }
 
     func markInboxRead(partner: BareJID, threadID: String?) async throws {
         inboxReadRequests.append((partner, threadID))
+        await inboxReadResponses.wait()
         if failingInboxReads > 0 {
             failingInboxReads -= 1
             throw PortError.rejected

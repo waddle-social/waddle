@@ -41,6 +41,7 @@ use metadata::decode_row;
 use metadata::ensure_sqlite_parent_dir;
 use metadata::infer_database_driver;
 use metadata::open_database;
+pub use metadata::space_service_jid;
 use metadata::sqlite_database_path;
 pub use metadata::DatabaseSpacesMetadataStore;
 pub use metadata::SpaceMetadata;

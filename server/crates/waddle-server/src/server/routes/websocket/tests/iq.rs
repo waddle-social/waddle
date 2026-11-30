@@ -103,6 +103,7 @@ async fn link_preview_lookup_for_test(
         state_machine: None,
         ordered_relay_origin: None,
         active_inference_sessions: None,
+        tenant: &state.default_tenant(),
     };
     handle_iq_with_conn_state(
         parse_iq_for_test(frame),
@@ -259,6 +260,7 @@ async fn link_preview_lookup_for_muc_scope_allows_current_occupant_before_resolv
     .actor_ref;
     room_actor
         .ask(JoinWithAffiliation {
+            joiner_domain: waddle_xmpp::muc::room_actor::JoinerDomain::Unresolved,
             sender_jid: bound_jid.clone(),
             nick: "alice".to_string(),
             affiliation_grant: JoinAffiliationGrant::Resolver(Affiliation::Member),
@@ -1006,6 +1008,7 @@ async fn handle_iq_command_request_requires_ready_phase() {
         state_machine: None,
         ordered_relay_origin: None,
         active_inference_sessions: None,
+        tenant: &state.default_tenant(),
     };
     let responses = handle_iq_with_conn_state(
         parse_iq_for_test(frame),
@@ -1122,7 +1125,7 @@ async fn handle_iq_disco_info_advertises_replies() {
 /// `Unauthenticated` and `ready` connection phases (the bound
 /// resource shape the chat client uses after SASL+bind).
 ///
-/// The component JIDs are derived from `state.deps.service_domains`
+/// The component JIDs are derived from `state.deps.default_services`
 /// (the six XEP-0030 sub-domains) plus the XEP-0272 calls mixer
 /// derived as `calls.<server-domain>` — same shape used by
 /// `disco_items.rs:224` and `calls_mixer.rs:19`. Reading from the
@@ -1145,7 +1148,7 @@ async fn handle_iq_disco_info_answers_every_component_domain() {
     let state = create_test_websocket_state().await;
     let alice: FullJid = "alice@example.com/web".parse().expect("alice jid");
 
-    let domains = &state.deps.service_domains;
+    let domains = &state.deps.default_services;
     let calls_mixer = format!("calls.{server_domain}");
     let components: Vec<(&str, &str, &str)> = vec![
         // (jid, expected disco#info identity category, expected type)
@@ -1248,7 +1251,7 @@ async fn handle_iq_disco_info_answers_for_extension_bots() {
     let state = create_test_websocket_state_with_fixture_bot().await;
     let alice: FullJid = "alice@example.com/web".parse().expect("alice jid");
     let phase = ready_phase(&alice);
-    let extensions = state.deps.service_domains.extensions.clone();
+    let extensions = state.deps.default_services.extensions.clone();
     let bot = format!("{FIXTURE_BOT_PLUGIN}@{extensions}");
     let manifest = state
         .deps
@@ -1331,7 +1334,7 @@ async fn handle_iq_disco_items_for_extension_bots_are_empty() {
     let state = create_test_websocket_state_with_fixture_bot().await;
     let alice: FullJid = "alice@example.com/web".parse().expect("alice jid");
     let phase = ready_phase(&alice);
-    let extensions = state.deps.service_domains.extensions.clone();
+    let extensions = state.deps.default_services.extensions.clone();
     let bot = format!("{FIXTURE_BOT_PLUGIN}@{extensions}");
 
     for target in [bot.clone(), format!("{bot}/bot")] {
@@ -1416,7 +1419,7 @@ async fn handle_iq_disco_items_lists_room_bots() {
     }
     let bot = format!(
         "{FIXTURE_BOT_PLUGIN}@{}",
-        state.deps.service_domains.extensions
+        state.deps.default_services.extensions
     );
     let name =
         crate::server::extension_bot::bot_name(&state.deps.protocol.extension_manager, &fixture);
@@ -1550,10 +1553,10 @@ async fn pep_item_for_test(
 async fn handle_iq_answers_profiles_for_extension_bots() {
     let state = create_test_websocket_state_with_fixture_bot().await;
     let phase = ready_phase(&"alice@example.com/web".parse().expect("alice"));
-    let extensions = state.deps.service_domains.extensions.clone();
+    let extensions = state.deps.default_services.extensions.clone();
     let bot = format!("{FIXTURE_BOT_PLUGIN}@{extensions}");
     let installed = crate::server::extension_bot::installed_bot(
-        &state.deps.service_domains,
+        &state.deps.default_services,
         &state.deps.protocol.extension_manager,
         &bot.parse().expect("bot jid"),
     )
@@ -1674,7 +1677,7 @@ async fn handle_iq_serves_extension_bot_avatars_in_band() {
     let phase = ready_phase(&"alice@example.com/web".parse().expect("alice"));
     let bot = format!(
         "{FIXTURE_BOT_PLUGIN}@{}",
-        state.deps.service_domains.extensions
+        state.deps.default_services.extensions
     );
     let id = xep0084::compute_avatar_hash(&png);
 
@@ -1775,7 +1778,7 @@ async fn shared_client_resolves_extension_bot_avatars() {
     let phase = ready_phase(&"alice@example.com/web".parse().expect("alice"));
     let bot: BareJid = format!(
         "{FIXTURE_BOT_PLUGIN}@{}",
-        state.deps.service_domains.extensions
+        state.deps.default_services.extensions
     )
     .parse()
     .expect("bot jid");
@@ -1830,7 +1833,7 @@ async fn handle_iq_serves_no_extension_bot_avatar_on_digest_mismatch() {
     let phase = ready_phase(&"alice@example.com/web".parse().expect("alice"));
     let bot = format!(
         "{FIXTURE_BOT_PLUGIN}@{}",
-        state.deps.service_domains.extensions
+        state.deps.default_services.extensions
     );
 
     let metadata = pep_item_for_test(
@@ -5703,6 +5706,7 @@ async fn create_members_only_room_with_member(
     .actor_ref;
     actor
         .ask(waddle_xmpp::muc::room_actor::JoinWithAffiliation {
+            joiner_domain: waddle_xmpp::muc::room_actor::JoinerDomain::Unresolved,
             sender_jid: member_jid.clone(),
             nick: "member".to_string(),
             affiliation_grant: JoinAffiliationGrant::Resolver(Affiliation::Member),

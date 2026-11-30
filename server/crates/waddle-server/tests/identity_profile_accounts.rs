@@ -51,13 +51,14 @@ async fn execute(actor: &ActorRef<DbActor>, sql: &str, params: Vec<Value>) {
 async fn seed_oidc(actor: &ActorRef<DbActor>, jid: &str, localpart: &str, key: Option<&str>) {
     execute(
         actor,
-        "INSERT INTO users (jid, username, xmpp_localpart, localpart_key, created_at, updated_at) \
-         VALUES (?, ?, ?, ?, '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z')",
+        "INSERT INTO users (jid, username, xmpp_localpart, localpart_key, tenant_id, created_at, updated_at) \
+         VALUES (?, ?, ?, ?, ?, '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z')",
         vec![
             jid.into(),
             localpart.into(),
             localpart.into(),
             key.map_or(Value::NullText, Value::from),
+            DOMAIN.into(),
         ],
     )
     .await;
@@ -259,7 +260,7 @@ async fn reconciliation_reports_accounts_outside_the_profile() {
     // A recorded key that is not the stored name's key.
     seed_native(&actor, "dave", DOMAIN, Some("eve@localhost")).await;
 
-    let report = reconcile_identity_profile(&actor, &domain)
+    let report = reconcile_identity_profile(&actor, std::slice::from_ref(&domain))
         .await
         .expect("reconciliation");
     assert_eq!(report.accounts, 11);
@@ -325,7 +326,7 @@ async fn reconciliation_reports_accounts_outside_the_profile() {
 
     // The report is read only: running it again finds the same.
     assert_eq!(
-        reconcile_identity_profile(&actor, &domain)
+        reconcile_identity_profile(&actor, std::slice::from_ref(&domain))
             .await
             .expect("second reconciliation"),
         report

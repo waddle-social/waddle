@@ -203,9 +203,6 @@ export function generate(lanes: Lane[]): string {
       const condition = source.if ? String(source.if).replace(/^\$\{\{\s*|\s*\}\}$/g, "") : "success()";
       job.if = `\${{ (${condition}) && needs.plan.result == 'success' && needs.plan.outputs.${lane.id} == 'true' }}`;
       job.name = `${lane.workflow.name} / ${source.name ?? id}`;
-      // Verification code must not inherit reporter writes or cloud identity.
-      // FlakeHub cache requires OIDC, so keep Hestia and omit that setup step.
-      job.steps = job.steps.filter((step: Workflow) => !step.uses?.startsWith("DeterminateSystems/flakehub-cache-action@"));
       if (lane.workflow.env) job.env = { ...lane.workflow.env, ...job.env };
       if (lane.workflow.defaults) job.defaults = { ...lane.workflow.defaults, ...job.defaults };
       let checkouts = 0;

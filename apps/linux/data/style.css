@@ -138,6 +138,36 @@ headerbar .title, .section-heading, .waddle-message .sender {
   font-weight: 700;
 }
 
+/* Account rail: one tile per account. The ring is the connection state and
+ * never the only signal (the tooltip and accessible name say it in words):
+ * green connected, amber connecting, grey offline or paused, red needs
+ * sign-in. */
+.account-rail {
+  background-color: var(--wd-bg-rail);
+  border-right: 1px solid var(--wd-border-soft);
+}
+
+.account-tile {
+  padding: 3px;
+  border-radius: 16px;
+  border: 2px solid transparent;
+}
+
+.account-tile.account-selected {
+  background-color: var(--wd-surface-2);
+}
+
+.account-tile.account-connected { border-color: var(--wd-success); }
+.account-tile.account-connecting { border-color: var(--wd-warning); }
+.account-tile.account-offline { border-color: var(--wd-border-strong); }
+.account-tile.account-needs-sign-in { border-color: var(--wd-danger); }
+
+/* A mention in an account that is not shown is the loud badge. */
+.unread-badge.account-mentioned {
+  background-color: var(--wd-danger);
+  color: var(--wd-danger-fg);
+}
+
 /* Header bars sit flat on the rail and page colours with a soft rule. */
 headerbar {
   box-shadow: none;

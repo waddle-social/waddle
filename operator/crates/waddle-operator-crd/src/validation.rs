@@ -1193,7 +1193,6 @@ mod tests {
             ws_keepalive: WsKeepaliveSpec::default(),
             ingress: crate::server_config::IngressSpec::default(),
             server_owner_localparts: Vec::new(),
-            cors_origins: None,
             rust_log: "info".to_owned(),
             extra_env: std::collections::BTreeMap::new(),
             service: crate::server_config::ServiceSpec::default(),

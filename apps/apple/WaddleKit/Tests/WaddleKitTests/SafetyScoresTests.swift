@@ -307,18 +307,19 @@ struct SafetyScoresSeverityTests {
         #expect(question.severity == nil)
     }
 
-    @Test func notableRowsKeepOnlyCategoriesAtTheNoticeThreshold() {
+    @Test func breakdownUsesSeparateQuestionAndSafetyThresholds() {
         let scores = SafetyScores(modelVersion: "m1", scores: [
-            score(.scam, 0.8),
+            score(.scam, 0.5),
             score(.isQuestion, 0.6),
-            score(.harassment, 0.5),
+            score(.harassment, 0.8),
             score(.violence, 0.49),
             score(.hateSpeech, 0.0),
         ])
-        #expect(scores.notableRows.map(\.category) == [.isQuestion, .harassment, .scam])
-        #expect(scores.notableSignalRows.map(\.category) == [.isQuestion])
+        #expect(scores.markerRows.map(\.category) == [.harassment])
+        #expect(scores.notableRows.map(\.category) == [.harassment, .scam])
+        #expect(scores.notableSignalRows.isEmpty)
         #expect(scores.notableSafetyRows.map(\.category) == [.harassment, .scam])
-        #expect(scores.notableRows.map(\.severity) == [.notice, .notice, .alert])
+        #expect(scores.notableRows.map(\.severity) == [.alert, .notice])
         #expect(scores.rows.count == 5)
     }
 
@@ -350,5 +351,27 @@ struct SafetyScoresSeverityTests {
             score(.scam, 0.8), score(.harassment, 0.8), score(.hateSpeech, 0.8),
         ])
         #expect(scores.markerRow?.category == .hateSpeech)
+    }
+
+    @Test(arguments: [
+        (0.49, 0.74, [SafetyCategory]()),
+        (0.5, 0.74, [.harassment]),
+        (0.49, 0.75, [.isQuestion]),
+        (0.5, 0.75, [.harassment, .isQuestion]),
+    ])
+    func rowMarkersUseIndependentInclusiveThresholds(safety: Double, question: Double, expected: [SafetyCategory]) {
+        let scores = SafetyScores(modelVersion: "m1", scores: [score(.isQuestion, question), score(.harassment, safety)])
+        #expect(scores.markerRows.map(\.category) == expected)
+        #expect(Set(scores.notableRows.map(\.category)) == Set(expected))
+    }
+
+    @Test func removedRowsHaveNoMarkers() {
+        let scores = SafetyScores(modelVersion: "m1", scores: [score(.isQuestion, 0.8), score(.harassment, 0.75)])
+        let item = TimelineItem(
+            id: "removed", conversation: .room(room), isMine: false,
+            message: scoredRoomMessage("A message", from: "bob", stanzaID: "removed"), body: "",
+            tombstone: .retracted, safetyScores: scores
+        )
+        #expect(item.safetyScoreMarkers.isEmpty)
     }
 }

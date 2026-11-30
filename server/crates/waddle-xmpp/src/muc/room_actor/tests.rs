@@ -434,6 +434,7 @@ async fn test_join_with_admin_affiliation_allowed_when_room_full() {
 
     actor
         .ask(JoinWithAffiliation {
+            joiner_domain: crate::muc::room_actor::JoinerDomain::Unresolved,
             sender_jid: alice.clone(),
             nick: "alice".to_string(),
             affiliation_grant: JoinAffiliationGrant::Resolver(Affiliation::Member),
@@ -446,6 +447,7 @@ async fn test_join_with_admin_affiliation_allowed_when_room_full() {
 
     let outcome = actor
         .ask(JoinWithAffiliation {
+            joiner_domain: crate::muc::room_actor::JoinerDomain::Unresolved,
             sender_jid: admin,
             nick: "admin".to_string(),
             affiliation_grant: JoinAffiliationGrant::Resolver(Affiliation::Admin),
@@ -471,6 +473,7 @@ async fn test_join_existing_session_allowed_when_room_full() {
 
     actor
         .ask(JoinWithAffiliation {
+            joiner_domain: crate::muc::room_actor::JoinerDomain::Unresolved,
             sender_jid: alice.clone(),
             nick: "alice".to_string(),
             affiliation_grant: JoinAffiliationGrant::Resolver(Affiliation::Member),
@@ -483,6 +486,7 @@ async fn test_join_existing_session_allowed_when_room_full() {
 
     let outcome = actor
         .ask(JoinWithAffiliation {
+            joiner_domain: crate::muc::room_actor::JoinerDomain::Unresolved,
             sender_jid: alice,
             nick: "alice".to_string(),
             affiliation_grant: JoinAffiliationGrant::Resolver(Affiliation::Member),
@@ -504,6 +508,7 @@ async fn join_and_leave_emit_presence_and_occupant_metrics() {
 
     actor
         .ask(JoinWithAffiliation {
+            joiner_domain: crate::muc::room_actor::JoinerDomain::Unresolved,
             sender_jid: alice.clone(),
             nick: "alice".to_string(),
             affiliation_grant: JoinAffiliationGrant::Resolver(Affiliation::Member),
@@ -763,6 +768,7 @@ async fn membership_revocation_in_members_only_room_ejects_occupant_with_status_
     let snapshot = actor.ask(GetSnapshot).await.expect("snapshot");
     actor
         .ask(JoinWithAffiliation {
+            joiner_domain: crate::muc::room_actor::JoinerDomain::Unresolved,
             sender_jid: alice.clone(),
             nick: "alice".to_string(),
             affiliation_grant: JoinAffiliationGrant::Resolver(Affiliation::Member),
@@ -1202,6 +1208,7 @@ async fn affiliation_batch_validation_happens_before_members_only_ejection() {
     let snapshot = actor.ask(GetSnapshot).await.expect("snapshot");
     actor
         .ask(JoinWithAffiliation {
+            joiner_domain: crate::muc::room_actor::JoinerDomain::Unresolved,
             sender_jid: alice.clone(),
             nick: "alice".to_string(),
             affiliation_grant: JoinAffiliationGrant::Resolver(Affiliation::Member),
@@ -1267,6 +1274,7 @@ async fn stale_admission_revision_returns_retryable_error_without_joining() {
 
     let result = actor
         .ask(JoinWithAffiliation {
+            joiner_domain: crate::muc::room_actor::JoinerDomain::Unresolved,
             sender_jid: alice.clone(),
             nick: "alice".to_string(),
             affiliation_grant: JoinAffiliationGrant::Unaffiliated,
@@ -1330,6 +1338,7 @@ async fn role_none_kick_notifies_same_nick_sibling_sessions() {
 
     actor
         .ask(JoinWithAffiliation {
+            joiner_domain: crate::muc::room_actor::JoinerDomain::Unresolved,
             sender_jid: alice_laptop.clone(),
             nick: "alice".to_string(),
             affiliation_grant: JoinAffiliationGrant::Resolver(Affiliation::Member),
@@ -1341,6 +1350,7 @@ async fn role_none_kick_notifies_same_nick_sibling_sessions() {
         .expect("first session join");
     actor
         .ask(JoinWithAffiliation {
+            joiner_domain: crate::muc::room_actor::JoinerDomain::Unresolved,
             sender_jid: alice_phone.clone(),
             nick: "alice".to_string(),
             affiliation_grant: JoinAffiliationGrant::Resolver(Affiliation::Member),
@@ -1396,6 +1406,7 @@ async fn members_only_revocation_removes_every_nick_for_bare_jid() {
 
     actor
         .ask(JoinWithAffiliation {
+            joiner_domain: crate::muc::room_actor::JoinerDomain::Unresolved,
             sender_jid: alice_laptop.clone(),
             nick: "alice".to_string(),
             affiliation_grant: JoinAffiliationGrant::Resolver(Affiliation::Member),
@@ -1407,6 +1418,7 @@ async fn members_only_revocation_removes_every_nick_for_bare_jid() {
         .expect("first nick join");
     actor
         .ask(JoinWithAffiliation {
+            joiner_domain: crate::muc::room_actor::JoinerDomain::Unresolved,
             sender_jid: alice_phone.clone(),
             nick: "alice-phone".to_string(),
             affiliation_grant: JoinAffiliationGrant::Resolver(Affiliation::Member),
@@ -1520,6 +1532,7 @@ async fn managed_members_only_enforcement_uses_explicit_affiliation_snapshot() {
     let alice = test_full_jid("alice");
     actor
         .ask(JoinWithAffiliation {
+            joiner_domain: crate::muc::room_actor::JoinerDomain::Unresolved,
             sender_jid: alice.clone(),
             nick: "alice".to_string(),
             affiliation_grant: JoinAffiliationGrant::Resolver(Affiliation::Member),
@@ -1640,6 +1653,7 @@ async fn managed_members_only_enforcement_treats_missing_snapshot_entry_as_none(
     let alice = test_full_jid("alice");
     actor
         .ask(JoinWithAffiliation {
+            joiner_domain: crate::muc::room_actor::JoinerDomain::Unresolved,
             sender_jid: alice.clone(),
             nick: "alice".to_string(),
             affiliation_grant: JoinAffiliationGrant::Resolver(Affiliation::Member),
@@ -1921,6 +1935,7 @@ async fn is_dormant_true_after_resolver_derived_member_leaves() {
     let alice = test_full_jid("alice");
     actor
         .ask(JoinWithAffiliation {
+            joiner_domain: crate::muc::room_actor::JoinerDomain::Unresolved,
             sender_jid: alice.clone(),
             nick: "alice".to_string(),
             affiliation_grant: JoinAffiliationGrant::Resolver(Affiliation::Member),
@@ -1984,6 +1999,7 @@ async fn creator_owner_grant_applies_only_while_room_has_no_owner() {
 
     let alice_outcome = actor
         .ask(JoinWithAffiliation {
+            joiner_domain: crate::muc::room_actor::JoinerDomain::Unresolved,
             sender_jid: alice,
             nick: "alice".to_string(),
             affiliation_grant: JoinAffiliationGrant::CreatorOwner,
@@ -2001,6 +2017,7 @@ async fn creator_owner_grant_applies_only_while_room_has_no_owner() {
 
     let bob_outcome = actor
         .ask(JoinWithAffiliation {
+            joiner_domain: crate::muc::room_actor::JoinerDomain::Unresolved,
             sender_jid: bob,
             nick: "bob".to_string(),
             affiliation_grant: JoinAffiliationGrant::CreatorOwner,
@@ -2031,6 +2048,7 @@ async fn same_full_jid_joining_under_second_nick_is_rejected() {
 
     actor
         .ask(JoinWithAffiliation {
+            joiner_domain: crate::muc::room_actor::JoinerDomain::Unresolved,
             sender_jid: alice.clone(),
             nick: "alice".to_string(),
             affiliation_grant: JoinAffiliationGrant::Resolver(Affiliation::Member),
@@ -2043,6 +2061,7 @@ async fn same_full_jid_joining_under_second_nick_is_rejected() {
 
     let result = actor
         .ask(JoinWithAffiliation {
+            joiner_domain: crate::muc::room_actor::JoinerDomain::Unresolved,
             sender_jid: alice.clone(),
             nick: "alice-again".to_string(),
             affiliation_grant: JoinAffiliationGrant::Resolver(Affiliation::Member),
@@ -2140,6 +2159,7 @@ async fn leave_by_real_jid_removes_every_occupancy_of_the_full_jid() {
     // Rejoin + disconnect converges: counts stay correct.
     actor
         .ask(JoinWithAffiliation {
+            joiner_domain: crate::muc::room_actor::JoinerDomain::Unresolved,
             sender_jid: alice.clone(),
             nick: "alice".to_string(),
             affiliation_grant: JoinAffiliationGrant::Resolver(Affiliation::Member),
@@ -2173,6 +2193,7 @@ async fn is_dormant_false_when_explicit_ban_outlives_occupancy() {
     let alice = test_full_jid("alice");
     actor
         .ask(JoinWithAffiliation {
+            joiner_domain: crate::muc::room_actor::JoinerDomain::Unresolved,
             sender_jid: alice.clone(),
             nick: "alice".to_string(),
             affiliation_grant: JoinAffiliationGrant::Resolver(Affiliation::Member),
@@ -2941,6 +2962,7 @@ async fn upsert_muji_presence_recipients_include_every_sibling_session_of_sender
 
     actor
         .ask(JoinWithAffiliation {
+            joiner_domain: crate::muc::room_actor::JoinerDomain::Unresolved,
             sender_jid: desktop.clone(),
             nick: "alice".to_string(),
             affiliation_grant: JoinAffiliationGrant::Resolver(Affiliation::Member),
@@ -2952,6 +2974,7 @@ async fn upsert_muji_presence_recipients_include_every_sibling_session_of_sender
         .expect("desktop join");
     actor
         .ask(JoinWithAffiliation {
+            joiner_domain: crate::muc::room_actor::JoinerDomain::Unresolved,
             sender_jid: mobile.clone(),
             nick: "alice".to_string(),
             affiliation_grant: JoinAffiliationGrant::Resolver(Affiliation::Member),
@@ -2993,6 +3016,7 @@ async fn same_nick_sibling_preparing_does_not_clobber_active_muji_snapshot() {
 
     actor
         .ask(JoinWithAffiliation {
+            joiner_domain: crate::muc::room_actor::JoinerDomain::Unresolved,
             sender_jid: desktop.clone(),
             nick: "alice".to_string(),
             affiliation_grant: JoinAffiliationGrant::Resolver(Affiliation::Member),
@@ -3004,6 +3028,7 @@ async fn same_nick_sibling_preparing_does_not_clobber_active_muji_snapshot() {
         .expect("desktop join");
     actor
         .ask(JoinWithAffiliation {
+            joiner_domain: crate::muc::room_actor::JoinerDomain::Unresolved,
             sender_jid: mobile.clone(),
             nick: "alice".to_string(),
             affiliation_grant: JoinAffiliationGrant::Resolver(Affiliation::Member),
@@ -3051,6 +3076,7 @@ async fn same_nick_sibling_preparing_does_not_clobber_active_muji_snapshot() {
 
     let replay = actor
         .ask(JoinWithAffiliation {
+            joiner_domain: crate::muc::room_actor::JoinerDomain::Unresolved,
             sender_jid: bob,
             nick: "bob".to_string(),
             affiliation_grant: JoinAffiliationGrant::Resolver(Affiliation::Member),
@@ -3096,6 +3122,7 @@ async fn late_join_replay_includes_preparing_only_same_nick_muji_with_exact_owne
 
     actor
         .ask(JoinWithAffiliation {
+            joiner_domain: crate::muc::room_actor::JoinerDomain::Unresolved,
             sender_jid: desktop.clone(),
             nick: "alice".to_string(),
             affiliation_grant: JoinAffiliationGrant::Resolver(Affiliation::Member),
@@ -3107,6 +3134,7 @@ async fn late_join_replay_includes_preparing_only_same_nick_muji_with_exact_owne
         .expect("desktop join");
     actor
         .ask(JoinWithAffiliation {
+            joiner_domain: crate::muc::room_actor::JoinerDomain::Unresolved,
             sender_jid: mobile.clone(),
             nick: "alice".to_string(),
             affiliation_grant: JoinAffiliationGrant::Resolver(Affiliation::Member),
@@ -3129,6 +3157,7 @@ async fn late_join_replay_includes_preparing_only_same_nick_muji_with_exact_owne
 
     let replay = actor
         .ask(JoinWithAffiliation {
+            joiner_domain: crate::muc::room_actor::JoinerDomain::Unresolved,
             sender_jid: bob,
             nick: "bob".to_string(),
             affiliation_grant: JoinAffiliationGrant::Resolver(Affiliation::Member),
@@ -3307,6 +3336,7 @@ async fn clear_muji_presence_clears_existing_state_without_muji_payload() {
     let carol = test_full_jid("carol");
     let join_outcome = actor
         .ask(JoinWithAffiliation {
+            joiner_domain: crate::muc::room_actor::JoinerDomain::Unresolved,
             sender_jid: carol,
             nick: "carol".to_string(),
             affiliation_grant: JoinAffiliationGrant::Resolver(Affiliation::Member),
@@ -3443,6 +3473,7 @@ async fn join_replay_includes_active_muji_from_existing_occupant() {
 
     let join_outcome = actor
         .ask(JoinWithAffiliation {
+            joiner_domain: crate::muc::room_actor::JoinerDomain::Unresolved,
             sender_jid: bob,
             nick: "bob".to_string(),
             affiliation_grant: JoinAffiliationGrant::Resolver(Affiliation::Member),
@@ -3505,6 +3536,7 @@ async fn leaving_occupant_clears_muji_state() {
         .expect("leave");
     let join_outcome = actor
         .ask(JoinWithAffiliation {
+            joiner_domain: crate::muc::room_actor::JoinerDomain::Unresolved,
             sender_jid: carol,
             nick: "carol".to_string(),
             affiliation_grant: JoinAffiliationGrant::Resolver(Affiliation::Member),
@@ -3536,6 +3568,7 @@ async fn leaving_originator_session_clears_muji_state_even_with_peer_sessions_re
 
     actor
         .ask(JoinWithAffiliation {
+            joiner_domain: crate::muc::room_actor::JoinerDomain::Unresolved,
             sender_jid: desktop.clone(),
             nick: "alice".to_string(),
             affiliation_grant: JoinAffiliationGrant::Resolver(Affiliation::Member),
@@ -3547,6 +3580,7 @@ async fn leaving_originator_session_clears_muji_state_even_with_peer_sessions_re
         .expect("desktop join");
     actor
         .ask(JoinWithAffiliation {
+            joiner_domain: crate::muc::room_actor::JoinerDomain::Unresolved,
             sender_jid: mobile.clone(),
             nick: "alice".to_string(),
             affiliation_grant: JoinAffiliationGrant::Resolver(Affiliation::Member),
@@ -3602,6 +3636,7 @@ async fn leaving_originator_session_clears_muji_state_even_with_peer_sessions_re
     let carol = test_full_jid("carol");
     let join_outcome = actor
         .ask(JoinWithAffiliation {
+            joiner_domain: crate::muc::room_actor::JoinerDomain::Unresolved,
             sender_jid: carol,
             nick: "carol".to_string(),
             affiliation_grant: JoinAffiliationGrant::Resolver(Affiliation::Member),
@@ -3635,6 +3670,7 @@ async fn leaving_non_originator_session_preserves_muji_state() {
 
     actor
         .ask(JoinWithAffiliation {
+            joiner_domain: crate::muc::room_actor::JoinerDomain::Unresolved,
             sender_jid: desktop.clone(),
             nick: "alice".to_string(),
             affiliation_grant: JoinAffiliationGrant::Resolver(Affiliation::Member),
@@ -3646,6 +3682,7 @@ async fn leaving_non_originator_session_preserves_muji_state() {
         .expect("desktop join");
     actor
         .ask(JoinWithAffiliation {
+            joiner_domain: crate::muc::room_actor::JoinerDomain::Unresolved,
             sender_jid: mobile.clone(),
             nick: "alice".to_string(),
             affiliation_grant: JoinAffiliationGrant::Resolver(Affiliation::Member),
@@ -3684,6 +3721,7 @@ async fn leaving_non_originator_session_preserves_muji_state() {
     let carol = test_full_jid("carol");
     let join_outcome = actor
         .ask(JoinWithAffiliation {
+            joiner_domain: crate::muc::room_actor::JoinerDomain::Unresolved,
             sender_jid: carol,
             nick: "carol".to_string(),
             affiliation_grant: JoinAffiliationGrant::Resolver(Affiliation::Member),
@@ -3713,6 +3751,7 @@ async fn leaving_one_active_same_nick_session_preserves_sibling_active_muji_stat
 
     actor
         .ask(JoinWithAffiliation {
+            joiner_domain: crate::muc::room_actor::JoinerDomain::Unresolved,
             sender_jid: desktop.clone(),
             nick: "alice".to_string(),
             affiliation_grant: JoinAffiliationGrant::Resolver(Affiliation::Member),
@@ -3724,6 +3763,7 @@ async fn leaving_one_active_same_nick_session_preserves_sibling_active_muji_stat
         .expect("desktop join");
     actor
         .ask(JoinWithAffiliation {
+            joiner_domain: crate::muc::room_actor::JoinerDomain::Unresolved,
             sender_jid: mobile.clone(),
             nick: "alice".to_string(),
             affiliation_grant: JoinAffiliationGrant::Resolver(Affiliation::Member),
@@ -3777,6 +3817,7 @@ async fn leaving_one_active_same_nick_session_preserves_sibling_active_muji_stat
     let carol = test_full_jid("carol");
     let join_outcome = actor
         .ask(JoinWithAffiliation {
+            joiner_domain: crate::muc::room_actor::JoinerDomain::Unresolved,
             sender_jid: carol,
             nick: "carol".to_string(),
             affiliation_grant: JoinAffiliationGrant::Resolver(Affiliation::Member),
@@ -3808,6 +3849,7 @@ async fn kick_reports_every_removed_session_for_sfu_eviction() {
     // sessions must be surfaced when she is kicked (issue #935).
     actor
         .ask(JoinWithAffiliation {
+            joiner_domain: crate::muc::room_actor::JoinerDomain::Unresolved,
             sender_jid: test_full_jid_resource("alice", "desktop"),
             nick: "alice".to_string(),
             affiliation_grant: JoinAffiliationGrant::Resolver(Affiliation::Member),
@@ -3819,6 +3861,7 @@ async fn kick_reports_every_removed_session_for_sfu_eviction() {
         .expect("join alice desktop");
     actor
         .ask(JoinWithAffiliation {
+            joiner_domain: crate::muc::room_actor::JoinerDomain::Unresolved,
             sender_jid: test_full_jid_resource("alice", "mobile"),
             nick: "alice".to_string(),
             affiliation_grant: JoinAffiliationGrant::Resolver(Affiliation::Member),
@@ -3868,6 +3911,7 @@ async fn ban_reports_every_removed_session_for_sfu_eviction() {
 
     actor
         .ask(JoinWithAffiliation {
+            joiner_domain: crate::muc::room_actor::JoinerDomain::Unresolved,
             sender_jid: test_full_jid_resource("alice", "desktop"),
             nick: "alice".to_string(),
             affiliation_grant: JoinAffiliationGrant::Resolver(Affiliation::Member),
@@ -3879,6 +3923,7 @@ async fn ban_reports_every_removed_session_for_sfu_eviction() {
         .expect("join alice desktop");
     actor
         .ask(JoinWithAffiliation {
+            joiner_domain: crate::muc::room_actor::JoinerDomain::Unresolved,
             sender_jid: test_full_jid_resource("alice", "mobile"),
             nick: "alice".to_string(),
             affiliation_grant: JoinAffiliationGrant::Resolver(Affiliation::Member),
@@ -3924,6 +3969,7 @@ async fn non_removing_admin_changes_report_no_moderation_removals() {
 
     actor
         .ask(JoinWithAffiliation {
+            joiner_domain: crate::muc::room_actor::JoinerDomain::Unresolved,
             sender_jid: test_full_jid("alice"),
             nick: "alice".to_string(),
             affiliation_grant: JoinAffiliationGrant::Resolver(Affiliation::Member),
@@ -3972,6 +4018,7 @@ async fn admin_set_error_after_ban_item_must_not_partially_apply() {
     let owner_bare: BareJid = "owner@example.com".parse().expect("owner jid");
     actor
         .ask(JoinWithAffiliation {
+            joiner_domain: crate::muc::room_actor::JoinerDomain::Unresolved,
             sender_jid: test_full_jid("victim"),
             nick: "victim".to_string(),
             affiliation_grant: JoinAffiliationGrant::Resolver(Affiliation::Member),
@@ -4049,6 +4096,7 @@ async fn admin_set_with_owner_grant_before_demotion_applies_fully() {
     let owner_bare: BareJid = "owner@example.com".parse().expect("owner jid");
     actor
         .ask(JoinWithAffiliation {
+            joiner_domain: crate::muc::room_actor::JoinerDomain::Unresolved,
             sender_jid: test_full_jid("victim"),
             nick: "victim".to_string(),
             affiliation_grant: JoinAffiliationGrant::Resolver(Affiliation::Member),
@@ -4795,6 +4843,7 @@ async fn join_as_resolver(
 ) -> Result<JoinOutcome, SendError<JoinWithAffiliation, RoomActorError>> {
     actor
         .ask(JoinWithAffiliation {
+            joiner_domain: crate::muc::room_actor::JoinerDomain::Unresolved,
             sender_jid: jid,
             nick: nick.to_owned(),
             affiliation_grant: JoinAffiliationGrant::Resolver(Affiliation::Member),
@@ -4813,6 +4862,7 @@ async fn join_as_resolver_with_session(
 ) -> Result<JoinOutcome, SendError<JoinWithAffiliation, RoomActorError>> {
     actor
         .ask(JoinWithAffiliation {
+            joiner_domain: crate::muc::room_actor::JoinerDomain::Unresolved,
             sender_jid: jid,
             nick: nick.to_owned(),
             affiliation_grant: JoinAffiliationGrant::Resolver(Affiliation::Member),
@@ -5048,6 +5098,7 @@ async fn old_receipt_is_not_replayed_after_the_rejoined_session_was_kicked() {
     let alice = test_full_jid("alice");
     actor
         .ask(JoinWithAffiliation {
+            joiner_domain: crate::muc::room_actor::JoinerDomain::Unresolved,
             sender_jid: owner.clone(),
             nick: "owner".to_owned(),
             affiliation_grant: JoinAffiliationGrant::Resolver(Affiliation::Owner),
@@ -5596,6 +5647,7 @@ async fn cleanup_attempt_minted_during_a_blocked_join_still_removes_the_occupant
     let join = tokio::spawn(async move {
         join_actor
             .ask(JoinWithAffiliation {
+                joiner_domain: crate::muc::room_actor::JoinerDomain::Unresolved,
                 sender_jid: join_alice,
                 nick: "alice".to_string(),
                 affiliation_grant: JoinAffiliationGrant::Resolver(Affiliation::Member),
@@ -7371,6 +7423,7 @@ async fn join_commits_projection_revision_before_admitting_occupant() {
 
     actor
         .ask(JoinWithAffiliation {
+            joiner_domain: crate::muc::room_actor::JoinerDomain::Unresolved,
             sender_jid: alice.clone(),
             nick: "alice".to_owned(),
             affiliation_grant: JoinAffiliationGrant::Resolver(Affiliation::Member),
@@ -7902,6 +7955,7 @@ impl crate::muc::durable::MucDurableStore for FlakyThenRecoveringStore {
 
 fn test_join_msg(nick: &str, sender: FullJid) -> JoinWithAffiliation {
     JoinWithAffiliation {
+        joiner_domain: crate::muc::room_actor::JoinerDomain::Unresolved,
         sender_jid: sender,
         nick: nick.to_string(),
         affiliation_grant: JoinAffiliationGrant::Unaffiliated,
@@ -9066,6 +9120,7 @@ async fn apply_affiliation_change_threads_admin_effects_and_reservation() {
     for (nick, real_jid) in [("alice", alice.clone()), ("bob", bob.clone())] {
         actor
             .ask(JoinWithAffiliation {
+                joiner_domain: crate::muc::room_actor::JoinerDomain::Unresolved,
                 sender_jid: real_jid,
                 nick: nick.to_string(),
                 affiliation_grant: JoinAffiliationGrant::Resolver(Affiliation::Member),
@@ -9150,6 +9205,7 @@ async fn zero_delta_managed_members_only_enforcement_still_commits_one_config_ef
     let alice = test_full_jid("alice");
     actor
         .ask(JoinWithAffiliation {
+            joiner_domain: crate::muc::room_actor::JoinerDomain::Unresolved,
             sender_jid: alice.clone(),
             nick: "alice".to_owned(),
             affiliation_grant: JoinAffiliationGrant::Resolver(Affiliation::Member),
@@ -9259,6 +9315,7 @@ async fn managed_members_only_enforcement_dedupes_sibling_nick_322_effects() {
     ] {
         actor
             .ask(JoinWithAffiliation {
+                joiner_domain: crate::muc::room_actor::JoinerDomain::Unresolved,
                 sender_jid: real_jid,
                 nick: nick.to_owned(),
                 affiliation_grant,
@@ -9567,6 +9624,7 @@ async fn resolver_write_does_not_replace_explicit_ban_and_join_stays_forbidden()
     let snapshot = actor.ask(GetSnapshot).await.expect("snapshot");
     let outcome = actor
         .ask(JoinWithAffiliation {
+            joiner_domain: crate::muc::room_actor::JoinerDomain::Unresolved,
             sender_jid: "mallory@example.com/res".parse().expect("full jid"),
             nick: "mallory".to_string(),
             affiliation_grant: JoinAffiliationGrant::Resolver(Affiliation::Member),
@@ -9605,6 +9663,7 @@ async fn resolver_none_clears_stale_resolver_derived_affiliation_and_join_is_for
     // Seed a resolver-derived Member entry, then leave the room.
     actor
         .ask(JoinWithAffiliation {
+            joiner_domain: crate::muc::room_actor::JoinerDomain::Unresolved,
             sender_jid: alice.clone(),
             nick: "alice".to_string(),
             affiliation_grant: JoinAffiliationGrant::Resolver(Affiliation::Member),
@@ -9631,6 +9690,7 @@ async fn resolver_none_clears_stale_resolver_derived_affiliation_and_join_is_for
     let snapshot = actor.ask(GetSnapshot).await.expect("snapshot");
     let outcome = actor
         .ask(JoinWithAffiliation {
+            joiner_domain: crate::muc::room_actor::JoinerDomain::Unresolved,
             sender_jid: alice,
             nick: "alice".to_string(),
             affiliation_grant: JoinAffiliationGrant::Resolver(Affiliation::None),
@@ -9681,6 +9741,7 @@ async fn resolver_none_does_not_clear_explicit_ban() {
     let snapshot = actor.ask(GetSnapshot).await.expect("snapshot");
     let outcome = actor
         .ask(JoinWithAffiliation {
+            joiner_domain: crate::muc::room_actor::JoinerDomain::Unresolved,
             sender_jid: "mallory@example.com/res".parse().expect("full jid"),
             nick: "mallory".to_string(),
             affiliation_grant: JoinAffiliationGrant::Resolver(Affiliation::None),
@@ -9730,6 +9791,7 @@ async fn sync_resolver_affiliation_clears_stale_resolver_derived_member() {
     // Seed a resolver-derived Member entry, then leave the room.
     actor
         .ask(JoinWithAffiliation {
+            joiner_domain: crate::muc::room_actor::JoinerDomain::Unresolved,
             sender_jid: alice.clone(),
             nick: "alice".to_string(),
             affiliation_grant: JoinAffiliationGrant::Resolver(Affiliation::Member),
@@ -9835,6 +9897,7 @@ async fn stale_sync_resolver_affiliation_does_not_clear_readmitted_member() {
     // affiliation change, so the admission revision moves on.
     actor
         .ask(JoinWithAffiliation {
+            joiner_domain: crate::muc::room_actor::JoinerDomain::Unresolved,
             sender_jid: alice,
             nick: "alice".to_string(),
             affiliation_grant: JoinAffiliationGrant::Resolver(Affiliation::Member),
@@ -9907,6 +9970,7 @@ async fn stale_sync_does_not_clear_readmitted_member_when_resolver_grant_is_iden
 
     actor
         .ask(JoinWithAffiliation {
+            joiner_domain: crate::muc::room_actor::JoinerDomain::Unresolved,
             sender_jid: alice.clone(),
             nick: "alice".to_string(),
             affiliation_grant: JoinAffiliationGrant::Resolver(Affiliation::Member),
@@ -9988,6 +10052,7 @@ async fn resolver_join_does_not_invalidate_another_members_repair() {
 
     actor
         .ask(JoinWithAffiliation {
+            joiner_domain: crate::muc::room_actor::JoinerDomain::Unresolved,
             sender_jid: bob.clone(),
             nick: "bob".to_string(),
             affiliation_grant: JoinAffiliationGrant::Resolver(Affiliation::Member),
@@ -10479,6 +10544,7 @@ async fn banned_join_denial_reason_is_banned_even_in_members_only_room() {
     let snapshot = actor.ask(GetSnapshot).await.expect("snapshot");
     let outcome = actor
         .ask(JoinWithAffiliation {
+            joiner_domain: crate::muc::room_actor::JoinerDomain::Unresolved,
             sender_jid: "mallory@example.com/res".parse().expect("full jid"),
             nick: "mallory".to_string(),
             affiliation_grant: JoinAffiliationGrant::Unaffiliated,
@@ -10500,6 +10566,7 @@ async fn banned_join_denial_reason_is_banned_even_in_members_only_room() {
     let snapshot = actor.ask(GetSnapshot).await.expect("snapshot");
     let outcome = actor
         .ask(JoinWithAffiliation {
+            joiner_domain: crate::muc::room_actor::JoinerDomain::Unresolved,
             sender_jid: "stranger@example.com/res".parse().expect("full jid"),
             nick: "stranger".to_string(),
             affiliation_grant: JoinAffiliationGrant::Unaffiliated,
@@ -10618,6 +10685,7 @@ async fn rejoin_under_a_new_generation_does_not_snapshot_the_displaced_muji_stat
         .admission_revision;
     let outcome = actor
         .ask(JoinWithAffiliation {
+            joiner_domain: crate::muc::room_actor::JoinerDomain::Unresolved,
             sender_jid: alice.clone(),
             nick: "alice".to_string(),
             affiliation_grant: JoinAffiliationGrant::Unaffiliated,
@@ -10697,6 +10765,7 @@ async fn refused_rejoin_preserves_the_incumbent_call_state() {
     store.set_replay_last_coordinates(true);
     let replacement = actor
         .ask(JoinWithAffiliation {
+            joiner_domain: crate::muc::room_actor::JoinerDomain::Unresolved,
             sender_jid: alice.clone(),
             nick: "alice".to_owned(),
             affiliation_grant: JoinAffiliationGrant::Unaffiliated,
@@ -10782,6 +10851,7 @@ async fn muji_and_in_call_updates_from_a_superseded_generation_are_refused() {
 
 fn host_owned_join(bot: &FullJid, admission_revision: u64) -> JoinWithAffiliation {
     JoinWithAffiliation {
+        joiner_domain: crate::muc::room_actor::JoinerDomain::Unresolved,
         sender_jid: bot.clone(),
         nick: "helper".to_string(),
         affiliation_grant: JoinAffiliationGrant::HostOwned,
@@ -11311,6 +11381,7 @@ async fn superseded_replay_settlement_serializes_with_queued_join() {
     let mut queued_join = Box::pin(
         actor
             .ask(JoinWithAffiliation {
+                joiner_domain: crate::muc::room_actor::JoinerDomain::Unresolved,
                 sender_jid: alice,
                 nick: "alice".to_owned(),
                 affiliation_grant: JoinAffiliationGrant::Resolver(Affiliation::Member),

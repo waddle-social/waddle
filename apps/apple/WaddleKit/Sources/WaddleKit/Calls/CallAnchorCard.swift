@@ -53,9 +53,8 @@ public struct CallAnchorCard: Equatable, Sendable {
     ///   - said: What the room wrote when the call began ("ada started a call").
     ///   - ended: The room's word that it is over, when it has been read.
     ///   - live: The call going on in the room now, if any.
-    ///   - isNewest: No later announcement is in the room's timeline. A room
-    ///     has one call at a time, so only its latest announcement can be the
-    ///     call going on now: an older one whose end was never read is over.
+    ///   - isNewest: This announcement can represent the live call. A room
+    ///     has one call at a time, so an older verified announcement is over.
     public static func make(
         anchor: CallThreadAnchor, said: String, ended: CallThreadEnded?, live: Live?, isNewest: Bool
     ) -> CallAnchorCard {
@@ -72,6 +71,14 @@ public struct CallAnchorCard: Equatable, Sendable {
             isLive: true, hasVideo: live.hasVideo,
             title: live.hasVideo ? "Live video call" : "Live call",
             summary: peopleText(live.people), headcount: live.people.count, action: action
+        )
+    }
+
+    /// The room is active, but the client has no evidence yet that it is this call.
+    static func unverified(anchor: CallThreadAnchor, said: String) -> CallAnchorCard {
+        CallAnchorCard(
+            isLive: false, hasVideo: anchor.hasVideo,
+            title: anchor.hasVideo ? "Video call" : "Call", summary: said, headcount: nil, action: nil
         )
     }
 
@@ -113,6 +120,7 @@ public struct CallAnchorCard: Equatable, Sendable {
         guard isLive, let headcount else { return "\(title). \(summary)" }
         let people = headcount == 1 ? "1 person" : "\(headcount) people"
         let lead = action == .join ? "Join \(title.prefix(1).lowercased() + title.dropFirst())" : title
-        return headcount == 0 ? "\(lead), no one connected" : "\(lead), \(people): \(summary)"
+        let description = headcount == 0 ? "\(lead), no one connected" : "\(lead), \(people): \(summary)"
+        return action == .busy ? "\(description). \(Action.busy.title)" : description
     }
 }

@@ -21,7 +21,8 @@ pub(super) async fn reply(
     requester: Option<&jid::FullJid>,
     session: Option<&Session>,
 ) -> Option<ResponseFrame> {
-    let service = state.deps.service_domains.spaces.as_str();
+    let tenant = state.session_tenant(requester);
+    let service = tenant.services().spaces.as_str();
     if iq.to()?.as_str() != service {
         return None;
     }
@@ -167,7 +168,8 @@ pub(super) fn guard_legacy_replies(
     requester: Option<&jid::FullJid>,
     replies: Vec<String>,
 ) -> ResponseBatch {
-    let service = state.deps.service_domains.spaces.as_str();
+    let tenant = state.session_tenant(requester);
+    let service = tenant.services().spaces.as_str();
     if !matches!(iq, Iq::Get { .. }) || iq.to().is_none_or(|to| to.as_str() != service) {
         return replies.into();
     }

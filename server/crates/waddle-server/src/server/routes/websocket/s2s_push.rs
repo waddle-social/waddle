@@ -82,13 +82,13 @@ impl RemotePushPublisher for S2sPushPublisher {
         let Some(state) = self.state.upgrade() else {
             return RemotePushPublishOutcome::Refused;
         };
-        let home = state.deps.auth_state.xmpp_domain.as_str();
+        // S2S is the default tenant's (`s2s.toml` `local_domains`).
+        let tenant = state.default_tenant();
+        let home = tenant.domain();
         let service = Jid::from(publication.service.clone());
         let Some(UnservedDestination::Remote(destination)) = state
-            .deps
-            .service_domains
-            .served_domains(home)
-            .and_then(|served| served.classify(Some(&service)).unserved())
+            .classify_destination(&tenant, Some(&service))
+            .and_then(|destination| destination.unserved())
         else {
             return RemotePushPublishOutcome::Refused;
         };

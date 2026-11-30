@@ -7,7 +7,7 @@
 // XEP-0198 resume (a resume is gap-free — SM replays the push stream).
 
 import { afterAll, beforeAll, describe, expect, mock, test } from "bun:test";
-import { computed, effectScope, nextTick, ref, shallowReactive } from "vue";
+import { computed, effectScope, nextTick, ref, shallowReactive, shallowRef } from "vue";
 import { useChatShellState } from "../src/shell/state";
 import { useConnectionLifecycle } from "../src/shell/controllers/use-connection-lifecycle";
 import { handlerStubs } from "./helpers/xmpp-client-mock";
@@ -58,11 +58,15 @@ function makeHarness(options: {
   inboxHydrateRetryDelaysMs?: number[];
   dmInbox?: () => Promise<boolean>;
   channelInbox?: () => Promise<boolean>;
+  online?: boolean;
 } = {}) {
+  const detachView = mock(() => {});
   let lifecycleHandler: ((event: SessionLifecycleEvent) => void) | null = null;
   let mdsDisplayedHandler: ((entry: { chatId: string; stanzaId: string; stanzaIdBy: string }) => void) | null = null;
   const client = {
     ...handlerStubs(),
+    statusSnapshot: { state: options.online ? "online" : "offline", detail: "" },
+    detachView,
     setDirectMessageHandler: () => {},
     setDmChatStateHandler: () => {},
     setDmDisplayedHandler: () => {},
@@ -70,7 +74,7 @@ function makeHarness(options: {
     setDmSafetyScoresHandler: () => {},
     setMdsDisplayedHandler: (handler: typeof mdsDisplayedHandler) => { mdsDisplayedHandler = handler; },
     setPresenceUpdateHandler: () => {},
-    addPubsubEventHandler: () => {},
+    addPubsubEventHandler: () => () => {},
     addAvatarChangedHandler: () => () => {},
     addOccupantRealJidHandler: () => () => {},
     addOccupantPresenceHandler: () => () => {},
@@ -104,6 +108,7 @@ function makeHarness(options: {
     bootstrap: async () => {},
   });
 
+  const clientRef = shallowRef<BrowserXmppClient | null>(client);
   const hydrateDmInbox = mock(options.dmInbox ?? (async () => true));
   const hydrateChannelInbox = mock(options.channelInbox ?? (async () => true));
   const refreshSocialFeed = mock(async () => {});
@@ -117,7 +122,7 @@ function makeHarness(options: {
   const deps = {
     ui,
     connectionStore: connectionStore as never,
-    xmppClient: computed(() => client),
+    xmppClient: computed(() => clientRef.value),
     session: computed(() => session),
     waddles: {
       waddles: ref([]),
@@ -217,6 +222,8 @@ function makeHarness(options: {
   return {
     scope,
     connectionStore,
+    clientRef,
+    detachView,
     dispatchLifecycle: (event: SessionLifecycleEvent) => {
       if (!lifecycleHandler) throw new Error("session lifecycle handler was not registered");
       lifecycleHandler(event);
@@ -238,6 +245,34 @@ function makeHarness(options: {
     presenceOnSessionReady,
   };
 }
+
+describe("a view bound to an account that stayed connected", () => {
+  test("runs the session-ready work itself, once, since no lifecycle event will come", async () => {
+    const h = makeHarness({ online: true });
+    await nextTick();
+    await flushAsync();
+    expect(h.counts()).toMatchObject({ dmInbox: 1, channelInbox: 1, socialFeed: 1, notifySettings: 0 });
+    expect(h.presenceOnSessionReady.mock.calls.length).toBe(1);
+    h.scope.stop();
+  });
+
+  test("an offline client is left to its own lifecycle event", async () => {
+    const h = makeHarness();
+    await nextTick();
+    await flushAsync();
+    expect(h.counts().dmInbox).toBe(0);
+    h.scope.stop();
+  });
+
+  test("moving off a client releases the handlers the view put on it", async () => {
+    const h = makeHarness({ online: true });
+    await nextTick();
+    h.clientRef.value = null;
+    await nextTick();
+    expect(h.detachView).toHaveBeenCalledTimes(1);
+    h.scope.stop();
+  });
+});
 
 describe("session bootstrap choreography (#754)", () => {
   test("cross-resource MDS keeps an unknown second occupant in one room isolated", async () => {

@@ -16,9 +16,15 @@ public enum EmojiShortcodes {
 
     public static func search(_ query: String) -> [EmojiShortcode] {
         guard query.unicodeScalars.count >= minimumQueryLength else { return [] }
-        let needle = query.lowercased()
-        return Array(index.lazy.filter { $0.name.contains(needle) }.prefix(ComposerSuggestion.maximumRows))
+        return Array(matches(query).prefix(ComposerSuggestion.maximumRows))
     }
+
+    static func matches(_ query: String) -> some Sequence<EmojiShortcode> {
+        let needle = query.lowercased()
+        return index.lazy.filter { $0.name.contains(needle) }
+    }
+
+    static let glyphs = Set(index.lazy.map(\.glyph))
 
     private static let index: [EmojiShortcode] = {
         guard let url = Bundle.module.url(forResource: "EmojiShortcodes", withExtension: "json") else {

@@ -1499,6 +1499,7 @@ async fn the_moderator_role_is_granted_to_served_accounts_only() {
         .admission_revision;
     actor
         .ask(JoinWithAffiliation {
+            joiner_domain: waddle_xmpp::muc::room_actor::JoinerDomain::Unresolved,
             sender_jid: format!("{REMOTE}/phone")
                 .parse()
                 .expect("remote occupant JID"),

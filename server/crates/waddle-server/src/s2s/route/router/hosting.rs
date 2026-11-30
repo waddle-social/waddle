@@ -76,6 +76,7 @@ use crate::s2s::route::telemetry;
 /// XEP-0045 status codes (§12) the seat reads in the room's own presence.
 const STATUS_SELF: &str = "110";
 const STATUS_NEW_NICK: &str = "303";
+const STATUS_NICK_ASSIGNED: &str = "210";
 
 /// Remote domains whose request allowance is kept before idle ones are
 /// forgotten.
@@ -217,16 +218,33 @@ fn ends_seat(stanza: &Stanza) -> bool {
 
 /// The nickname the room's own presence says the occupant now holds
 /// (XEP-0045 §7.6: unavailable presence with statuses 303 and 110 whose
-/// item names the new nickname).
+/// item names the new nickname; §7.2.9: the join's own presence with
+/// statuses 210 and 110, from the nickname the room assigned).
 fn new_nick(stanza: &Stanza) -> Option<String> {
     let user = muc_user(stanza)?;
-    if !(has_status(user, STATUS_SELF) && has_status(user, STATUS_NEW_NICK)) {
+    if !has_status(user, STATUS_SELF) {
         return None;
     }
-    user.children()
-        .find(|child| child.is("item", NS_MUC_USER))
-        .and_then(|item| item.attr("nick"))
-        .map(str::to_owned)
+    if has_status(user, STATUS_NEW_NICK) {
+        return user
+            .children()
+            .find(|child| child.is("item", NS_MUC_USER))
+            .and_then(|item| item.attr("nick"))
+            .map(str::to_owned);
+    }
+    // XEP-0045 §7.2.9: a join the room seated under a nick it assigned is
+    // answered from the assigned nick with status 210.
+    if !has_status(user, STATUS_NICK_ASSIGNED) {
+        return None;
+    }
+    let Stanza::Presence(presence) = stanza else {
+        return None;
+    };
+    presence
+        .from
+        .as_ref()
+        .and_then(|from| from.resource())
+        .map(|nick| nick.as_str().to_owned())
 }
 
 /// The identifier `room`'s archive gave a `groupchat` message (XEP-0359),
@@ -3174,3 +3192,46 @@ const HOLDER_SILENT: &str =
 /// The text of the error for a request that found no place among the rooms
 /// being placed.
 const PLACES_TAKEN: &str = "Too many rooms are being looked up now; try again later.";
+
+#[cfg(test)]
+mod new_nick_tests {
+    use super::*;
+    use xmpp_parsers::presence::{Presence, Type};
+
+    fn self_presence(from: &str, statuses: &[&str]) -> Stanza {
+        let mut user = Element::builder("x", NS_MUC_USER)
+            .append(Element::builder("item", NS_MUC_USER).build());
+        for code in statuses {
+            user = user.append(
+                Element::builder("status", NS_MUC_USER)
+                    .attr(minidom::rxml::xml_ncname!("code").to_owned(), *code)
+                    .build(),
+            );
+        }
+        let mut presence = Presence::new(Type::None);
+        presence.from = Some(from.parse().expect("from"));
+        presence.payloads.push(user.build());
+        Stanza::Presence(presence)
+    }
+
+    #[test]
+    fn a_join_seated_under_an_assigned_nick_renames_the_seat() {
+        let stanza = self_presence(
+            "chat@muc.example.com/rawkode (rawkode.chat)",
+            &["110", "210"],
+        );
+        assert_eq!(new_nick(&stanza).as_deref(), Some("rawkode (rawkode.chat)"));
+    }
+
+    #[test]
+    fn a_self_presence_without_210_or_303_keeps_the_seat() {
+        assert_eq!(
+            new_nick(&self_presence("chat@muc.example.com/rawkode", &["110"])),
+            None
+        );
+        assert_eq!(
+            new_nick(&self_presence("chat@muc.example.com/rawkode", &["210"])),
+            None
+        );
+    }
+}
