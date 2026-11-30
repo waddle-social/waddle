@@ -69,7 +69,7 @@ use super::principal::{
 };
 use super::rate_limited::RateLimitedWarning;
 use super::runtime_attach::{HostGrantAttachment, HostGrantAttachmentGate};
-use super::standing::{RoomBinding, RoomGrants, RoomLookup};
+use super::standing::{RoomGrants, RoomLookup};
 use super::store::HostGrantStore;
 use crate::db::local_space_subscriptions::{LocalSpaceSubscription, LocalSpaceSubscriptions};
 use crate::db::s2s_spaces::{SpaceSubscription, SpaceSubscriptionGrant, SpaceSubscriptions};
@@ -403,8 +403,11 @@ impl UnmanagedSpaceReplyGuard {
     }
 
     pub(crate) fn admit<R>(&self, effect: impl FnOnce() -> R) -> Option<R> {
-        self.enrolled
-            .admit_unmanaged_spaces(self.nodes.iter().map(String::as_str), effect)
+        self.enrolled.admit_unmanaged_spaces(
+            &self.service,
+            self.nodes.iter().map(String::as_str),
+            effect,
+        )
     }
 }
 
@@ -849,16 +852,13 @@ impl HostGrantGate {
             .is_some_and(|gate| gate.attach_seat_evidence(seats))
     }
 
-    /// Whether an enrolled scope manages the room `binding` names, from the
+    /// Whether an enrolled scope manages the room at `room`, from the
     /// enrolled set alone.
-    pub async fn room_enrollment(&self, binding: RoomBinding<'_>) -> Enrollment {
+    pub async fn room_enrollment(&self, room: &BareJid) -> Enrollment {
         if self.store.is_none() {
             return Enrollment::Unmanaged;
         }
-        let enrollment = match binding {
-            RoomBinding::Room(room) => self.enrolled.settled_room(room).await,
-            RoomBinding::Channel(channel) => self.enrolled.settled_channel(channel).await,
-        };
+        let enrollment = self.enrolled.settled_room(room).await;
         if enrollment == Enrollment::Undecided && UNDECIDED.due() {
             tracing::warn!(
                 kind = "enrollment_undecided",
@@ -869,12 +869,12 @@ impl HostGrantGate {
         enrollment
     }
 
-    /// The canonical grants of the room `binding` names.
-    pub async fn room(&self, binding: RoomBinding<'_>) -> RoomGate<ManagedRoomGrants> {
+    /// The canonical grants of the room at `room`.
+    pub async fn room(&self, room: &BareJid) -> RoomGate<ManagedRoomGrants> {
         let Some(store) = &self.store else {
             return RoomGate::Unmanaged;
         };
-        match self.room_enrollment(binding).await {
+        match self.room_enrollment(room).await {
             Enrollment::Unmanaged => return RoomGate::Unmanaged,
             Enrollment::Undecided => return RoomGate::Unavailable,
             Enrollment::Enrolled => {}
@@ -906,7 +906,7 @@ impl HostGrantGate {
                 }
                 return RoomGate::Unavailable;
             };
-            match tokio::time::timeout(ROOM_READ_DEADLINE, store.room_grants(binding)).await {
+            match tokio::time::timeout(ROOM_READ_DEADLINE, store.room_grants(room)).await {
                 Ok(Ok(RoomLookup::Managed(grants))) => {
                     let ticket = fence.ticket(registration, grants.lifecycle, grants.generation);
                     // A read the replica installed a newer generation over
@@ -959,7 +959,7 @@ impl HostGrantGate {
         RoomGate::Unavailable
     }
 
-    /// The canonical grants of the room `binding` names as the store holds
+    /// The canonical grants of the room at `room` as the store holds
     /// them now, read without the replica's lease and carrying no ticket of
     /// its fence. It is for the caller that puts derived state back in line
     /// with the grants: what such a caller does on a read that shows no
@@ -967,11 +967,11 @@ impl HostGrantGate {
     /// and it must keep working while the replica's lease is lapsed.
     /// Nothing can be admitted from it: [`StoredRoomGrants`] is not a
     /// decision and carries no fence ticket.
-    pub async fn room_as_stored(&self, binding: RoomBinding<'_>) -> RoomGate<StoredRoomGrants> {
+    pub async fn room_as_stored(&self, room: &BareJid) -> RoomGate<StoredRoomGrants> {
         let Some(store) = &self.store else {
             return RoomGate::Unmanaged;
         };
-        match self.room_enrollment(binding).await {
+        match self.room_enrollment(room).await {
             Enrollment::Unmanaged => return RoomGate::Unmanaged,
             Enrollment::Undecided => return RoomGate::Unavailable,
             Enrollment::Enrolled => {}
@@ -979,7 +979,7 @@ impl HostGrantGate {
         let Some(attachment) = self.attachment() else {
             return RoomGate::Unavailable;
         };
-        match tokio::time::timeout(ROOM_READ_DEADLINE, store.room_grants(binding)).await {
+        match tokio::time::timeout(ROOM_READ_DEADLINE, store.room_grants(room)).await {
             Ok(Ok(RoomLookup::Managed(grants))) => RoomGate::Managed(StoredRoomGrants {
                 grants,
                 principals: attachment.principals().clone(),
@@ -1015,30 +1015,30 @@ impl HostGrantGate {
         }
     }
 
-    /// Whether `subject` may perform `action` in the room `binding` names,
+    /// Whether `subject` may perform `action` in the room at `room`,
     /// decided without stream evidence, for suites; a surface names its
     /// evidence ([`Self::allows_as`]).
     #[cfg(feature = "test-support")]
     pub async fn allows(
         &self,
-        binding: RoomBinding<'_>,
+        room: &BareJid,
         subject: &BareJid,
         action: HostGrantAction,
     ) -> RoomGate<bool> {
-        self.allows_as(binding, subject, &PrincipalEvidence::NoStream, action)
+        self.allows_as(room, subject, &PrincipalEvidence::NoStream, action)
             .await
     }
 
     /// Whether `subject`, whose request reached the surface with
-    /// `evidence`, may perform `action` in the room `binding` names.
+    /// `evidence`, may perform `action` in the room at `room`.
     pub async fn allows_as(
         &self,
-        binding: RoomBinding<'_>,
+        room: &BareJid,
         subject: &BareJid,
         evidence: &PrincipalEvidence,
         action: HostGrantAction,
     ) -> RoomGate<bool> {
-        match self.room(binding).await {
+        match self.room(room).await {
             RoomGate::Unmanaged => RoomGate::Unmanaged,
             RoomGate::Unavailable => RoomGate::Unavailable,
             RoomGate::Managed(room) => RoomGate::Managed(room.allows_as(subject, evidence, action)),
@@ -1060,34 +1060,35 @@ impl HostGrantGate {
         if decided.fence.is_current() {
             return decided.allows_as(subject, evidence, action);
         }
-        match self.room(RoomBinding::Room(&decided.grants.room)).await {
+        match self.room(&decided.grants.room).await {
             RoomGate::Managed(now) => now.allows_as(subject, evidence, action),
             RoomGate::Unmanaged | RoomGate::Unavailable => false,
         }
     }
 
-    /// Whether the room whose authorization object is `channel_id` is
-    /// managed by an enrolled scope. `Err` while that cannot be told.
-    pub async fn channel_enrolled(&self, channel_id: &str) -> Result<bool, HostGrantUnavailable> {
-        enrolled(self.room_enrollment(RoomBinding::Channel(channel_id)).await)
+    /// Whether the room at `room` is managed by an enrolled scope. `Err`
+    /// while that cannot be told.
+    pub async fn room_enrolled(&self, room: &BareJid) -> Result<bool, HostGrantUnavailable> {
+        enrolled(self.room_enrollment(room).await)
     }
 
-    /// Which of `channel_ids` belong to rooms enrolled scopes manage.
-    pub async fn enrolled_channels(
+    /// Which of `rooms` are managed by enrolled scopes, as canonical room
+    /// addresses. `Err` while that cannot be told, or when a room that is
+    /// managed is reached under an address that is not canonical.
+    pub async fn enrolled_rooms(
         &self,
-        channel_ids: &[&str],
+        rooms: &[&BareJid],
     ) -> Result<BTreeSet<String>, HostGrantUnavailable> {
-        if self.store.is_none() || channel_ids.is_empty() {
+        if self.store.is_none() || rooms.is_empty() {
             return Ok(BTreeSet::new());
         }
-        let Some(set) = self.enrolled.settled_snapshot().await else {
-            return Err(HostGrantUnavailable);
-        };
-        Ok(channel_ids
-            .iter()
-            .filter(|channel| set.channel(channel).is_some())
-            .map(|channel| (*channel).to_owned())
-            .collect())
+        let mut managed = BTreeSet::new();
+        for room in rooms {
+            if self.room_enrolled(room).await? {
+                managed.insert(room.as_str().to_owned());
+            }
+        }
+        Ok(managed)
     }
 
     /// Authorize a read for an authenticated local account.
@@ -1350,7 +1351,7 @@ impl HostGrantGate {
         request: &Iq,
     ) -> Option<UnmanagedSpaceReplyGuard> {
         if !is_local_space_disco_request(service, node, requester, request)
-            || self.enrolled.space_node(node) != Enrollment::Unmanaged
+            || self.enrolled.space_at(service, node) != Enrollment::Unmanaged
         {
             return None;
         }
@@ -1374,7 +1375,7 @@ impl HostGrantGate {
         if nodes.is_empty()
             || !self
                 .enrolled
-                .admit_unmanaged_spaces(nodes.iter().map(String::as_str), || ())
+                .admit_unmanaged_spaces(&service, nodes.iter().map(String::as_str), || ())
                 .is_some()
         {
             return None;
@@ -1534,7 +1535,7 @@ impl HostGrantGate {
         if self.attachment()?.binding().incarnation.as_uuid() != incarnation {
             return None;
         }
-        let RoomGate::Managed(decision) = self.room(RoomBinding::Room(room)).await else {
+        let RoomGate::Managed(decision) = self.room(room).await else {
             return None;
         };
         if self.attachment()?.binding().incarnation.as_uuid() != incarnation
@@ -1732,13 +1733,28 @@ impl HostGrantGate {
         })
     }
 
-    /// Whether `node` is the Space node of an enrolled scope. `Err` while
+    /// Whether the Space `key` belongs to an enrolled scope. `Err` while
     /// that cannot be told.
-    pub async fn space_enrolled(&self, node: &str) -> Result<bool, HostGrantUnavailable> {
+    pub async fn space_enrolled(&self, key: &ScopeKey) -> Result<bool, HostGrantUnavailable> {
         if self.store.is_none() {
             return Ok(false);
         }
-        enrolled(self.enrolled.settled_space_node(node).await)
+        enrolled(self.enrolled.settled_space(key).await)
+    }
+
+    /// Like [`Self::space_enrolled`] for a service address and node that have
+    /// not been validated as a [`ScopeKey`]: a node no scope can enroll names
+    /// no managed Space, and a service address that is not canonical but
+    /// reaches an enrolled Space cannot be told.
+    pub async fn space_enrolled_at(
+        &self,
+        service: &BareJid,
+        node: &str,
+    ) -> Result<bool, HostGrantUnavailable> {
+        if self.store.is_none() {
+            return Ok(false);
+        }
+        enrolled(self.enrolled.settled_space_at(service, node).await)
     }
 }
 

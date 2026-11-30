@@ -152,7 +152,7 @@ pub(crate) async fn managed_channel_permission_allowed(
     if let Some(allowed) = crate::server::managed_channel_policy::host_grant_channel_permission(
         &state.deps.app_state.host_grants,
         &resolved.user_jid,
-        channel_id,
+        room_jid,
         &permission,
     )
     .await?
@@ -499,17 +499,12 @@ pub(super) async fn room_action_authorized(
     evidence: &crate::permissions::host_grant::PrincipalEvidence,
     action: crate::permissions::host_grant::HostGrantAction,
 ) -> Result<bool, XmppError> {
-    use crate::permissions::host_grant::{RoomBinding, RoomGate};
+    use crate::permissions::host_grant::RoomGate;
     match state
         .deps
         .app_state
         .host_grants
-        .allows_as(
-            RoomBinding::Room(room_jid),
-            &sender_jid.to_bare(),
-            evidence,
-            action,
-        )
+        .allows_as(room_jid, &sender_jid.to_bare(), evidence, action)
         .await
     {
         RoomGate::Unmanaged => {

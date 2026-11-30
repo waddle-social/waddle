@@ -87,8 +87,7 @@ use crate::db::s2s_spaces::{
 };
 use crate::db::Database;
 use crate::permissions::host_grant::{
-    HostGrantAction, ManagedSpaceGrant, PrincipalEvidence, PrincipalWitness, RoomBinding, RoomGate,
-    ScopeKey,
+    HostGrantAction, ManagedSpaceGrant, PrincipalEvidence, PrincipalWitness, RoomGate, ScopeKey,
 };
 use crate::s2s::route::SpacePublication;
 use crate::s2s::route::{LocalSpaces, RemotePrincipal, SpaceOperation, SpaceReply, SpaceRequest};
@@ -775,12 +774,7 @@ async fn room_admits(
         .deps
         .app_state
         .host_grants
-        .allows_as(
-            RoomBinding::Room(room),
-            account,
-            evidence,
-            HostGrantAction::View,
-        )
+        .allows_as(room, account, evidence, HostGrantAction::View)
         .await
     {
         RoomGate::Unmanaged => Some(true),
@@ -851,7 +845,7 @@ impl Asked<'_> {
             .deps
             .app_state
             .host_grants
-            .space_enrolled(node)
+            .space_enrolled_at(&self.service, node)
             .await
         {
             Ok(false) => {}
@@ -936,14 +930,7 @@ impl Asked<'_> {
             Some(true) => {}
             closed_or_unknown => return closed_or_unknown,
         }
-        match self
-            .state
-            .deps
-            .app_state
-            .host_grants
-            .room(RoomBinding::Room(&room))
-            .await
-        {
+        match self.state.deps.app_state.host_grants.room(&room).await {
             RoomGate::Unmanaged => Some(true),
             RoomGate::Managed(decision)
                 if decision.allows_as(&self.account, &self.evidence, HostGrantAction::View) =>
@@ -1980,7 +1967,7 @@ pub(crate) async fn notify_remote_subscribers(
     let created_at_ms = *created_at_ms;
     let db = database(state).clone();
     let grants = &state.deps.app_state.host_grants;
-    let Ok(enrolled) = grants.space_enrolled(node_name).await else {
+    let Ok(enrolled) = grants.space_enrolled_at(service, node_name).await else {
         return 0;
     };
     if enrolled != bookmark_version.is_some() {
@@ -2074,7 +2061,7 @@ pub(crate) async fn notify_remote_subscribers(
             }
             if let Some(room) = &room {
                 let evidence = PrincipalEvidence::Stream(subscription.evidence);
-                match grants.room(RoomBinding::Room(room)).await {
+                match grants.room(room).await {
                     RoomGate::Unmanaged => {}
                     RoomGate::Managed(decision)
                         if decision.allows_as(

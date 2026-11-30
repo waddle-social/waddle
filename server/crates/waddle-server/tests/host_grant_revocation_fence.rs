@@ -40,8 +40,8 @@ use waddle_server::ingress::commit::commit_submission;
 use waddle_server::ingress::IngressDecisionClass;
 use waddle_server::permissions::host_grant::{
     EnrolledScopes, FenceAcknowledgement, GrantGeneration, HostGrantAction, HostGrantAttachment,
-    HostGrantGate, HostGrantStore, ManagedRoomGrants, MutationReceipt, RoomAffiliation,
-    RoomBinding, RoomGate, FENCE_ACKNOWLEDGEMENT_DEADLINE, FENCE_LEASE_TTL, FENCE_TICK,
+    HostGrantGate, HostGrantStore, ManagedRoomGrants, MutationReceipt, RoomAffiliation, RoomGate,
+    FENCE_ACKNOWLEDGEMENT_DEADLINE, FENCE_LEASE_TTL, FENCE_TICK,
 };
 use waddle_server::test_support::with_host_grant_admission_gate;
 
@@ -73,17 +73,14 @@ impl Replica {
 
     /// The replica's decision for the fixture's room.
     async fn decide(&self, room: &BareJid) -> ManagedRoomGrants {
-        match self.gate.room(RoomBinding::Room(room)).await {
+        match self.gate.room(room).await {
             RoomGate::Managed(grants) => grants,
             other => panic!("the replica does not decide the managed room: {other:?}"),
         }
     }
 
     async fn unavailable(&self, room: &BareJid) -> bool {
-        matches!(
-            self.gate.room(RoomBinding::Room(room)).await,
-            RoomGate::Unavailable
-        )
+        matches!(self.gate.room(room).await, RoomGate::Unavailable)
     }
 
     fn suspend(&self, suspended: bool) {
@@ -381,7 +378,7 @@ async fn a_replica_without_an_attachment_holds_no_lease() {
     enrolled.refresh().await.expect("enrolled set");
     let gate = HostGrantGate::with_enrolled_scopes(fixture.store.clone(), enrolled);
     assert!(matches!(
-        gate.room(RoomBinding::Room(&fixture.scope.room)).await,
+        gate.room(&fixture.scope.room).await,
         RoomGate::Unavailable
     ));
     let fence = gate.fence().expect("fence");

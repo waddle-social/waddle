@@ -11,7 +11,7 @@ use super::{
 };
 use crate::admin::channels::has_durable_group_dm_membership;
 use crate::permissions::host_grant::{
-    HostGrantAction, HostGrantGate, ManagedRoomGrants, PrincipalEvidence, RoomBinding, RoomGate,
+    Enrollment, HostGrantAction, HostGrantGate, ManagedRoomGrants, PrincipalEvidence, RoomGate,
 };
 use crate::permissions::ListSubjects;
 use crate::server::tenant_scope::TenantKey;
@@ -578,7 +578,12 @@ pub(super) async fn handle_disco_items_iq(
                             // The Space node of an enrolled host-grant
                             // scope is not served through PubSub, so it
                             // is not listed either.
-                            if state.deps.app_state.host_grants.space_enrolled(&node).await
+                            if state
+                                .deps
+                                .app_state
+                                .host_grants
+                                .space_enrolled_at(&spaces_jid, &node)
+                                .await
                                 != Ok(false)
                             {
                                 continue;
@@ -1166,31 +1171,11 @@ impl<'a> RoomListingFor<'a> {
 pub(crate) struct ListedRoom {
     jid: BareJid,
     name: String,
-    /// The channel the room's address names, if it names one: the key a
-    /// host-grant scope's enrollment of the room is read by.
-    channel: Option<String>,
     /// Whether the room has a catalog row. A room an enrolled scope manages
     /// is listed only from its row.
     catalogued: bool,
     /// Whether accounts at other servers may reach the room (`federated`).
     federated: bool,
-}
-
-/// What finds a room's canonical grants.
-enum GrantKey {
-    /// The channel the enrolled set names the room by.
-    Channel(String),
-    /// The room's address.
-    Room(BareJid),
-}
-
-impl GrantKey {
-    fn binding(&self) -> RoomBinding<'_> {
-        match self {
-            Self::Channel(channel) => RoomBinding::Channel(channel),
-            Self::Room(room) => RoomBinding::Room(room),
-        }
-    }
 }
 
 /// The rooms of one listing for one asker, before its answer is built:
@@ -1266,7 +1251,7 @@ impl<T> ViewDecisions<T> {
 /// ([`Omission::Bounded`]), is left out.
 async fn decide_views<T>(
     gate: &HostGrantGate,
-    rooms: Vec<(T, GrantKey)>,
+    rooms: Vec<(T, BareJid)>,
     subject: &BareJid,
     evidence: PrincipalEvidence,
     deadline: Instant,
@@ -1278,8 +1263,8 @@ async fn decide_views<T>(
         omission: Omission::None,
     };
     let mut decisions = futures::stream::iter(rooms)
-        .map(|(room, key)| async move {
-            let grants = gate.room(key.binding()).await;
+        .map(|(room, address)| async move {
+            let grants = gate.room(&address).await;
             (room, grants)
         })
         .buffer_unordered(GRANT_READS_AT_ONCE);
@@ -1414,7 +1399,6 @@ async fn room_candidates(
             Some(ListedRoom {
                 jid,
                 name: channel.name,
-                channel: Some(channel.id),
                 catalogued: true,
                 federated: channel.federated,
             })
@@ -1456,30 +1440,24 @@ async fn rooms_listed_to(
         .iter()
         .filter(|room| !audience.is_remote() || room.federated)
         .collect();
-    let channels: Vec<&str> = reachable
-        .iter()
-        .filter_map(|room| room.channel.as_deref())
-        .collect();
     let gate = &state.deps.app_state.host_grants;
-    let enrolled = match tokio::time::timeout_at(deadline, gate.enrolled_channels(&channels)).await
-    {
-        Ok(Ok(enrolled)) => enrolled,
-        Ok(Err(_)) => return Err(RoomListingError::Enrollment),
-        Err(_) => return Err(RoomListingError::Deadline),
-    };
     let mut unmanaged = Vec::new();
     let mut managed = Vec::new();
     for room in reachable {
-        match room
-            .channel
-            .as_ref()
-            .filter(|channel| enrolled.contains(channel.as_str()))
-        {
-            None => unmanaged.push(room.clone()),
-            // An instant room at the address of a managed room is listed
-            // to nobody.
-            Some(_) if !room.catalogued => {}
-            Some(channel) => managed.push((room.clone(), GrantKey::Channel(channel.clone()))),
+        // Enrollment is read by the room's address, never by a channel
+        // identifier another tenant may share.
+        let enrollment =
+            match tokio::time::timeout_at(deadline, gate.room_enrollment(&room.jid)).await {
+                Ok(enrollment) => enrollment,
+                Err(_) => return Err(RoomListingError::Deadline),
+            };
+        match enrollment {
+            Enrollment::Unmanaged => unmanaged.push(room.clone()),
+            // An instant room that cannot be told from a managed one is
+            // listed to nobody; so is one at a managed room's address.
+            Enrollment::Undecided | Enrollment::Enrolled if !room.catalogued => {}
+            Enrollment::Undecided => return Err(RoomListingError::Enrollment),
+            Enrollment::Enrolled => managed.push((room.clone(), room.jid.clone())),
         }
     }
     let mut decided = match audience.subject() {
@@ -1866,7 +1844,13 @@ async fn space_children_for_session(
     let spaces_jid =
         spaces_service_bare_jid(spaces_domain).map_err(|_| SpaceListingRefusal::Unavailable)?;
     // The Space node of an enrolled host-grant scope is served to nobody.
-    match state.deps.app_state.host_grants.space_enrolled(node).await {
+    match state
+        .deps
+        .app_state
+        .host_grants
+        .space_enrolled_at(&spaces_jid, node)
+        .await
+    {
         Ok(false) => {}
         Ok(true) => return Err(SpaceListingRefusal::NotFound),
         Err(_) => return Err(SpaceListingRefusal::Unavailable),
@@ -1912,7 +1896,7 @@ async fn space_children_for_session(
             continue;
         };
         if room.domain().as_str() == muc_domain {
-            here.push((id, GrantKey::Room(room)));
+            here.push((id, room));
         } else {
             elsewhere.push(id);
         }
@@ -2044,7 +2028,6 @@ async fn instant_room(state: &WebSocketState, room_jid: BareJid) -> InstantRoom 
         config.name.clone()
     };
     InstantRoom::Listed(ListedRoom {
-        channel: waddle_xmpp::parse_managed_room_jid(&room_jid),
         jid: room_jid,
         name,
         catalogued: false,

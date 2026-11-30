@@ -65,7 +65,7 @@ use waddle_xmpp::{Affiliation, Stanza};
 
 use crate::permissions::host_grant::{
     affiliation_allows, HostGrantAction, HostGrantGate, PrincipalEvidence, RoomAffiliation,
-    RoomBinding, RoomGate, ScopeLifecycleId, StoredRoomGrants, StreamEvidence,
+    RoomGate, ScopeLifecycleId, StoredRoomGrants, StreamEvidence,
 };
 use crate::room_effect_outbox::RoomEffectArmSupervisor;
 use crate::server::routes::websocket::WebSocketState;
@@ -226,7 +226,7 @@ impl Sweep {
             return false;
         };
         // Only a read that shows the grants is acted on.
-        let grants = match self.grants.room_as_stored(RoomBinding::Room(room)).await {
+        let grants = match self.grants.room_as_stored(room).await {
             RoomGate::Managed(grants) => grants,
             RoomGate::Unmanaged => return true,
             RoomGate::Unavailable => return false,

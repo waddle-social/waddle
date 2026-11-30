@@ -1233,7 +1233,7 @@ impl PermissionActor {
         if self.host_grants.is_none() {
             return Ok(true);
         }
-        match self.enrolled.settled_object(object).await {
+        match self.enrolled.settled_legacy_object(object).await {
             Enrollment::Unmanaged => Ok(true),
             Enrollment::Enrolled => Ok(false),
             Enrollment::Undecided => {

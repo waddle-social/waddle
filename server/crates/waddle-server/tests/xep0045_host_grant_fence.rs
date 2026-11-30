@@ -49,8 +49,7 @@ use kameo::actor::{ActorRef, Spawn};
 use waddle_server::db::{DatabaseConfig, DatabasePool, PoolConfig};
 use waddle_server::ingress::IngressAuthority;
 use waddle_server::permissions::host_grant::{
-    GateState, HostGrantAttachment, HostGrantGate, RestoreEpoch, RoomAffiliation, RoomBinding,
-    RoomGate,
+    GateState, HostGrantAttachment, HostGrantGate, RestoreEpoch, RoomAffiliation, RoomGate,
 };
 use waddle_server::permissions::{
     CheckPermission, ListRelations, ListSubjects, Object, ObjectType, Permission, PermissionActor,
@@ -517,7 +516,7 @@ async fn a_refused_reverification_closes_the_surfaces_until_the_fence_passes_aga
     assert!(gate.verified_attachment().is_none());
     assert!(host_grants.attachment().is_none());
     assert!(matches!(
-        host_grants.room(RoomBinding::Room(&room)).await,
+        host_grants.room(&room).await,
         RoomGate::Unavailable
     ));
 
@@ -548,7 +547,7 @@ async fn a_refused_reverification_closes_the_surfaces_until_the_fence_passes_aga
     gate_reaches(&fixture, GateState::Attached, Duration::from_secs(30)).await;
     assert!(host_grants.attachment().is_some());
     assert!(matches!(
-        host_grants.room(RoomBinding::Room(&room)).await,
+        host_grants.room(&room).await,
         RoomGate::Managed(_)
     ));
     let mut owner = fixture.server.client("owner", "laptop").await;
@@ -890,7 +889,11 @@ async fn durable_membership_of_an_enrolled_room_is_its_admitted_grants() {
         PermissionDurableMembershipSource::new(actor.clone()).with_host_grants(gate.clone());
     assert!(
         unattached
-            .list_durable_member_jids("space", &fixture.scope.channel_id)
+            .list_durable_member_jids_for_room(
+                &fixture.scope.room,
+                "space",
+                &fixture.scope.channel_id,
+            )
             .await
             .is_err(),
         "an unattached replica named a managed room's members"
@@ -902,17 +905,41 @@ async fn durable_membership_of_an_enrolled_room_is_its_admitted_grants() {
     ));
     let source = PermissionDurableMembershipSource::new(actor).with_host_grants(gate);
     let members = source
-        .list_durable_member_jids("space", &fixture.scope.channel_id)
+        .list_durable_member_jids_for_room(&fixture.scope.room, "space", &fixture.scope.channel_id)
         .await
         .expect("durable members");
     assert_eq!(members, vec![bare(PEER), bare(OWNER), bare(SENDER)]);
+    // A read that names no room cannot be decided and is refused.
+    assert!(
+        source
+            .list_durable_member_jids("space", &fixture.scope.channel_id)
+            .await
+            .is_err(),
+        "a read without an address named a managed room's members"
+    );
+    // Another tenant's room of the same channel identifier is not managed by
+    // this scope: none of its grantees are that room's members.
+    let other_room = bare(&format!(
+        "{}@muc.other.example.com",
+        fixture.scope.channel_id
+    ));
+    let members = source
+        .list_durable_member_jids_for_room(&other_room, "space", &fixture.scope.channel_id)
+        .await
+        .expect("durable members of an unmanaged room");
+    assert!(
+        members
+            .iter()
+            .all(|member| ![OWNER, PEER, SENDER].contains(&member.as_str())),
+        "another tenant's room has this scope's grantees: {members:?}"
+    );
 
     fixture
         .set(OWNER, PEER, RoomAffiliation::Outcast)
         .await
         .expect("ban");
     let members = source
-        .list_durable_member_jids("space", &fixture.scope.channel_id)
+        .list_durable_member_jids_for_room(&fixture.scope.room, "space", &fixture.scope.channel_id)
         .await
         .expect("durable members");
     assert_eq!(members, vec![bare(OWNER), bare(SENDER)]);

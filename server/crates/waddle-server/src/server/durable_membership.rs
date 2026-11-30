@@ -16,9 +16,7 @@ use tracing::warn;
 use waddle_xmpp::muc::affiliation::{DurableMembershipFuture, DurableMembershipSource};
 use waddle_xmpp::XmppError;
 
-use crate::permissions::host_grant::{
-    Enrollment, HostGrantAction, HostGrantGate, RoomBinding, RoomGate,
-};
+use crate::permissions::host_grant::{Enrollment, HostGrantAction, HostGrantGate, RoomGate};
 use crate::permissions::{
     ForTenant, ListSubjects, Object, ObjectType, PermissionActor, Relation, Subject, SubjectType,
 };
@@ -156,7 +154,7 @@ impl DurableMembershipSource for PermissionDurableMembershipSource {
         waddle_id: &str,
         channel_id: &str,
     ) -> DurableMembershipFuture<'_> {
-        self.list_members(None, waddle_id, channel_id)
+        self.list_members(None, None, waddle_id, channel_id)
     }
 
     fn list_durable_member_jids_for_room(
@@ -166,7 +164,7 @@ impl DurableMembershipSource for PermissionDurableMembershipSource {
         channel_id: &str,
     ) -> DurableMembershipFuture<'_> {
         match self.room_tenant(room_jid) {
-            Ok(tenant) => self.list_members(tenant, waddle_id, channel_id),
+            Ok(tenant) => self.list_members(Some(room_jid), tenant, waddle_id, channel_id),
             Err(error) => Box::pin(async move { Err(error) }),
         }
     }
@@ -174,22 +172,28 @@ impl DurableMembershipSource for PermissionDurableMembershipSource {
 
 impl PermissionDurableMembershipSource {
     /// The members of the channel, read from `tenant`'s store, or from the
-    /// default store when no tenant is named.
+    /// default store when no tenant is named. Whether an enrolled scope
+    /// manages the room is decided by its address, `room_jid`; a read that
+    /// names no room cannot be decided and is refused wherever a canonical
+    /// store is configured.
     fn list_members(
         &self,
+        room_jid: Option<&BareJid>,
         tenant: Option<TenantId>,
         waddle_id: &str,
         channel_id: &str,
     ) -> DurableMembershipFuture<'_> {
         let waddle_id = waddle_id.to_string();
         let channel_id = channel_id.to_string();
+        let room_jid = room_jid.cloned();
         Box::pin(async move {
             let tenant = tenant.as_ref();
-            match self
-                .host_grants
-                .room(RoomBinding::Channel(&channel_id))
-                .await
-            {
+            let managed = match &room_jid {
+                Some(room_jid) => self.host_grants.room(room_jid).await,
+                None if self.host_grants.store().is_some() => RoomGate::Unavailable,
+                None => RoomGate::Unmanaged,
+            };
+            match managed {
                 RoomGate::Unmanaged => {}
                 RoomGate::Managed(room) => return Ok(room.admitted(HostGrantAction::Read)),
                 RoomGate::Unavailable => {

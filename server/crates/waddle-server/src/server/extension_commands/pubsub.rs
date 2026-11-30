@@ -60,12 +60,7 @@ async fn authorize_extension_pubsub_publish(
     // its room-bound nodes are neither read nor subscribed to, so nothing is
     // published to them either. A room whose management cannot be told now
     // is refused as well.
-    match context
-        .app_state
-        .host_grants
-        .channel_enrolled(&channel_id)
-        .await
-    {
+    match context.app_state.host_grants.room_enrolled(&room_jid).await {
         Ok(false) => {}
         Ok(true) => return Err("extension state is not served for this room".to_string()),
         Err(_) => return Err("the host-grant authority is unavailable".to_string()),
@@ -127,7 +122,7 @@ pub(crate) async fn managed_channel_permission_allowed(
     if let Some(allowed) = crate::server::managed_channel_policy::host_grant_channel_permission(
         &app_state.host_grants,
         &subject.id,
-        channel_id,
+        room_jid,
         &permission,
     )
     .await?

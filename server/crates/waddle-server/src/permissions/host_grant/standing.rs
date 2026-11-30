@@ -337,15 +337,6 @@ async fn space_standing_in_tx(
     )
 }
 
-/// How a room is named when its binding is looked up.
-#[derive(Clone, Copy, Debug)]
-pub enum RoomBinding<'a> {
-    /// The room's address. Bindings are keyed by the canonical form.
-    Room(&'a BareJid),
-    /// The room's authorization object.
-    Channel(&'a str),
-}
-
 /// What the room bindings hold for a room.
 #[derive(Clone, Debug)]
 pub enum RoomLookup {
@@ -464,37 +455,30 @@ impl RoomGrants {
 }
 
 impl HostGrantStore {
-    /// The canonical grants of the room `binding` names, read in one bounded
+    /// The canonical grants of the room at `room`, read in one bounded
     /// snapshot that takes no lock, under the interactive bounds (500 ms for
-    /// a lock, 1 s for a statement).
+    /// a lock, 1 s for a statement). Rooms are keyed by their canonical
+    /// address alone: a channel identifier names a room only within one
+    /// tenant, so it never selects a binding.
     ///
     /// Whether a scope manages the room is decided before the address's
     /// form: an address that is not canonical is [`RoomLookup::NotCanonical`]
     /// only when its canonical form is bound to a room. One that is bound to
     /// none, or that has no canonical form, names no managed room.
-    pub async fn room_grants(
-        &self,
-        binding: RoomBinding<'_>,
-    ) -> Result<RoomLookup, HostGrantError> {
-        let canonical_room;
+    pub async fn room_grants(&self, room: &BareJid) -> Result<RoomLookup, HostGrantError> {
         let mut not_canonical = false;
-        let (column, key) = match binding {
-            RoomBinding::Room(room) => {
-                let canonical = match CanonicalBareJid::new(room.clone()) {
-                    Ok(canonical) => canonical,
-                    Err(_) => match CanonicalBareJid::canonicalize(room) {
-                        Ok(canonical) => {
-                            not_canonical = true;
-                            canonical
-                        }
-                        Err(_) => return Ok(RoomLookup::Unmanaged),
-                    },
-                };
-                canonical_room = canonical.into_bare_jid();
-                ("room_jid", canonical_room.as_str())
-            }
-            RoomBinding::Channel(channel) => ("channel_id", channel),
+        let canonical = match CanonicalBareJid::new(room.clone()) {
+            Ok(canonical) => canonical,
+            Err(_) => match CanonicalBareJid::canonicalize(room) {
+                Ok(canonical) => {
+                    not_canonical = true;
+                    canonical
+                }
+                Err(_) => return Ok(RoomLookup::Unmanaged),
+            },
         };
+        let canonical_room = canonical.into_bare_jid();
+        let key = canonical_room.as_str();
         let mut tx = self.begin_interactive_read().await?;
         if !relations_present(&mut tx).await? {
             tx.rollback().await?;
@@ -502,10 +486,8 @@ impl HostGrantStore {
         }
         let mut rows = tx
             .query(
-                &format!(
-                    "SELECT room_jid, channel_id, lifecycle_id FROM host_grant_rooms \
-                     WHERE {column} = ?"
-                ),
+                "SELECT room_jid, channel_id, lifecycle_id FROM host_grant_rooms \
+                 WHERE room_jid = ?",
                 crate::db_params![key],
             )
             .await?;
@@ -573,14 +555,14 @@ impl HostGrantStore {
         let mut set = EnrolledSet::default();
         let mut rows = tx
             .query(
-                "SELECT lifecycle_id, space_node FROM host_grant_scope_lifecycles",
+                "SELECT lifecycle_id, service_jid, space_node FROM host_grant_scope_lifecycles",
                 (),
             )
             .await?;
         while let Some(row) = rows.next().await? {
             let lifecycle = ScopeLifecycleId::from_storage(&row.get::<String>(0)?)
                 .ok_or(corrupt("lifecycle_id"))?;
-            set.insert_scope(lifecycle, row.get::<String>(1)?);
+            set.insert_scope(lifecycle, row.get::<String>(1)?, row.get::<String>(2)?);
         }
         drop(rows);
         let mut rows = tx

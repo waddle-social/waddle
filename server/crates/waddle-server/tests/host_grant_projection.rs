@@ -2225,8 +2225,7 @@ async fn live_spicedb_a_projection_read_that_does_not_answer_does_not_hold_the_p
 #[ignore = "requires a disposable SpiceDB: WADDLE_TEST_SPICEDB_ENDPOINT, WADDLE_TEST_SPICEDB_PRESHARED_KEY and WADDLE_TEST_SPICEDB_DISPOSABLE=1"]
 async fn live_spicedb_a_revoke_is_acknowledged_while_the_projection_still_holds_the_grant() {
     use waddle_server::permissions::host_grant::{
-        EnrolledScopes, FenceAcknowledgement, HostGrantAttachment, HostGrantGate, RoomBinding,
-        RoomGate,
+        EnrolledScopes, FenceAcknowledgement, HostGrantAttachment, HostGrantGate, RoomGate,
     };
     let _serial = LIVE_SPICEDB.lock().await;
     let live = Live::start("hg_fence_projection").await;
@@ -2247,7 +2246,7 @@ async fn live_spicedb_a_revoke_is_acknowledged_while_the_projection_still_holds_
             .expect("attachment")
     ));
     let decide = || async {
-        match gate.room(RoomBinding::Room(&room)).await {
+        match gate.room(&room).await {
             RoomGate::Managed(grants) => grants,
             other => panic!("the replica does not decide the managed room: {other:?}"),
         }

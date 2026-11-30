@@ -107,8 +107,8 @@ pub(in crate::server::routes::websocket::handlers::pubsub_fanout) async fn fan_o
         .is_some_and(|tenant| owner.as_str() == tenant.services().spaces);
     if space_node {
         let host_grants = &state.deps.app_state.host_grants;
-        let enrolled = match host_grants.space_enrolled(node).await {
-            Err(_) => host_grants.space_enrolled(node).await,
+        let enrolled = match host_grants.space_enrolled_at(owner, node).await {
+            Err(_) => host_grants.space_enrolled_at(owner, node).await,
             decided => decided,
         };
         match enrolled {

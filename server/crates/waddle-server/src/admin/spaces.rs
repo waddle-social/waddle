@@ -46,6 +46,7 @@ use waddle_xmpp::{ChannelInfo, ChannelType, XmppError};
 use crate::admin::channels::{forget_extension_bot_room, restore_channel_catalog_record};
 use crate::admin::is_tenant_community_owner;
 use crate::channel_space_links::ChannelSpaceLink;
+use crate::permissions::host_grant::Enrollment;
 use crate::permissions::{
     DeleteTuple, ListSubjects, Object, ObjectType, PermissionError, Relation, Subject, SubjectType,
     Tuple, WriteTuple,
@@ -720,10 +721,22 @@ async fn run_list(
     // The Space of an enrolled host-grant scope is left out: no grant of the
     // scope is a Space's, so no caller holds canonical standing on it, and
     // its counts would come from PubSub state the scope does not consult.
-    let Some(enrolled) = state.host_grants.enrolled().settled_snapshot().await else {
+    if state
+        .host_grants
+        .enrolled()
+        .settled_snapshot()
+        .await
+        .is_none()
+    {
         return Err(internal_err("the host-grant authority is unavailable"));
-    };
-    rows.retain(|row| enrolled.space_node(row.space_node.as_str()).is_none());
+    }
+    // Keyed by this tenant's Spaces service: another tenant's Space of the
+    // same name is not this one's, and a Space whose enrollment cannot be
+    // told is left out as well.
+    let enrolled = state.host_grants.enrolled();
+    rows.retain(|row| {
+        enrolled.space_at(&scope.spaces_jid, row.space_node.as_str()) == Enrollment::Unmanaged
+    });
 
     let limit = args.page_size as usize;
     let total = rows.len();
@@ -1081,7 +1094,7 @@ async fn run_create(
     let space_jid: BareJid = format!("{localpart}@{domain}")
         .parse()
         .map_err(|e| internal_err(format!("constructed space JID is invalid: {e}")))?;
-    super::refuse_host_grant_space(state, &localpart).await?;
+    super::refuse_host_grant_space(state, &scope.spaces_jid, &localpart).await?;
 
     let now = now_unix_seconds();
     // Create the pubsub node that backs the space's channel list.
@@ -1176,7 +1189,7 @@ async fn run_update(
 ) -> Result<SpaceRef, AdminErr> {
     let (node_name, space_jid) =
         canonical_space_jid(&scope.spaces_jid, &args.space_jid, args.space_node.as_ref())?;
-    super::refuse_host_grant_space(state, &node_name).await?;
+    super::refuse_host_grant_space(state, &scope.spaces_jid, &node_name).await?;
     let space_node = state
         .pubsub_storage
         .get_node(&scope.spaces_jid, &node_name)
@@ -1247,7 +1260,7 @@ async fn run_delete(
 ) -> Result<(), AdminErr> {
     let (node_name, space_jid) =
         canonical_space_jid(&scope.spaces_jid, &args.space_jid, args.space_node.as_ref())?;
-    super::refuse_host_grant_space(state, &node_name).await?;
+    super::refuse_host_grant_space(state, &scope.spaces_jid, &node_name).await?;
     let service = SpaceService::of(state, scope, account_domain);
     let lock = lock_deletion(state, service, &node_name).await?;
     let deleted = cascade_delete(
@@ -1369,7 +1382,7 @@ pub(crate) async fn delete_space(
         Ok(None) => return SpaceDeletion::NotFound,
         Err(_) => return SpaceDeletion::Failed,
     }
-    if let Err(error) = super::refuse_host_grant_space(state, node).await {
+    if let Err(error) = super::refuse_host_grant_space(state, service.spaces_jid, node).await {
         return deletion_of(&error);
     }
     let node_name = SpaceNode::from(node);
@@ -1433,7 +1446,7 @@ pub(crate) async fn unlink_space_rooms(
     node: &str,
 ) -> SpaceUnlink {
     let unlinked = async {
-        super::refuse_host_grant_space(state, node).await?;
+        super::refuse_host_grant_space(state, service.spaces_jid, node).await?;
         let items = service
             .storage
             .get_items(service.spaces_jid, node, None, &[])
@@ -1966,7 +1979,7 @@ async fn run_members(
 ) -> Result<SpacesMembersResult, AdminErr> {
     let (node, _) =
         canonical_space_jid(&scope.spaces_jid, &args.space_jid, args.space_node.as_ref())?;
-    super::refuse_host_grant_space(state, &node).await?;
+    super::refuse_host_grant_space(state, &scope.spaces_jid, &node).await?;
 
     let mut affiliations = state
         .pubsub_storage
@@ -2011,7 +2024,7 @@ async fn run_set_role(
 ) -> Result<SpacesSetRoleResult, AdminErr> {
     let (node, _) =
         canonical_space_jid(&scope.spaces_jid, &args.space_jid, args.space_node.as_ref())?;
-    super::refuse_host_grant_space(state, &node).await?;
+    super::refuse_host_grant_space(state, &scope.spaces_jid, &node).await?;
     // ADR-0020 D8 at issuance: the owner and admin roles are the node's
     // Owner and Publisher affiliations, which administer the Space and
     // place rooms in it. They are written only for an account of this

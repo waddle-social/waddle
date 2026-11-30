@@ -93,7 +93,14 @@ pub(super) async fn handle_pubsub_iq(
         // through to the generic PubSub stores for one of these nodes.
         if target_jid.as_str() == spaces_domain {
             let enrolled = match enrolled_scope_guarded_node(&request) {
-                Ok(Some(node)) => state.deps.app_state.host_grants.space_enrolled(node).await,
+                Ok(Some(node)) => {
+                    state
+                        .deps
+                        .app_state
+                        .host_grants
+                        .space_enrolled_at(&target_jid, node)
+                        .await
+                }
                 Ok(None) => Ok(false),
                 Err(()) => Ok(true),
             };

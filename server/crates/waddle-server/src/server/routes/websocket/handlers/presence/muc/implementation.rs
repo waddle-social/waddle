@@ -1368,14 +1368,8 @@ pub(in crate::server::routes::websocket::handlers::presence::muc) async fn handl
         // admission, so it is refused instead, as is a room whose management
         // cannot be read.
         if managed_channel.is_none() {
-            use crate::permissions::host_grant::{RoomBinding, RoomGate};
-            match state
-                .deps
-                .app_state
-                .host_grants
-                .room(RoomBinding::Room(room_jid))
-                .await
-            {
+            use crate::permissions::host_grant::RoomGate;
+            match state.deps.app_state.host_grants.room(room_jid).await {
                 RoomGate::Unmanaged => {}
                 RoomGate::Managed(_) | RoomGate::Unavailable => {
                     return deny_join_admission(

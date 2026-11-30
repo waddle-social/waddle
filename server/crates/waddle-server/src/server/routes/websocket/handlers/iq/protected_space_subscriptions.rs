@@ -35,7 +35,10 @@ pub(super) async fn reply(
             iq, error,
         ))))
     };
-    match gate.space_enrolled(&node).await {
+    let Ok(service_jid) = service.parse::<BareJid>() else {
+        return error(PubSubError::InternalServerError);
+    };
+    match gate.space_enrolled_at(&service_jid, &node).await {
         Ok(false) => return None,
         Ok(true) => {}
         Err(_) => return error(PubSubError::InternalServerError),
@@ -60,10 +63,10 @@ pub(super) async fn reply(
     {
         return error(PubSubError::BadRequest);
     }
-    let (Ok(service), Ok(account)) = (service.parse::<BareJid>(), GrantSubject::new(bare)) else {
+    let Ok(account) = GrantSubject::new(bare) else {
         return error(PubSubError::BadRequest);
     };
-    let Ok(key) = ScopeKey::new(service, &node) else {
+    let Ok(key) = ScopeKey::new(service_jid, &node) else {
         return error(PubSubError::BadRequest);
     };
     let Some(attachment) = gate.attachment() else {

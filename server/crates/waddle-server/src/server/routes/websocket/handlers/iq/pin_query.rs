@@ -179,13 +179,13 @@ pub(super) async fn handle_pin_query_iq(
     // its canonical grants allow to read it, decided after the list was
     // read: the actor may still seat an occupant whose grant was revoked.
     {
-        use crate::permissions::host_grant::{HostGrantAction, RoomBinding, RoomGate};
+        use crate::permissions::host_grant::{HostGrantAction, RoomGate};
         match state
             .deps
             .app_state
             .host_grants
             .allows_as(
-                RoomBinding::Room(&room_jid),
+                &room_jid,
                 &sender_bare,
                 &crate::permissions::host_grant::PrincipalEvidence::NoStream,
                 HostGrantAction::Read,

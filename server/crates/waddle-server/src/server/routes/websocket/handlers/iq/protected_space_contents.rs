@@ -56,7 +56,8 @@ pub(super) async fn reply(
         )
     };
     let gate = &state.deps.app_state.host_grants;
-    if gate.space_enrolled(&node).await != Ok(true) {
+    let service: BareJid = service.parse().ok()?;
+    if gate.space_enrolled_at(&service, &node).await != Ok(true) {
         return None;
     }
     let requester = requester?;
@@ -64,7 +65,6 @@ pub(super) async fn reply(
     if session?.user_jid != account.as_str() {
         return None;
     }
-    let service: BareJid = service.parse().ok()?;
     let key = ScopeKey::new(service.clone(), &node).ok()?;
     let grant = gate.space_reply_local(&key, requester, iq).await?;
     let deadline = tokio::time::Instant::now() + LISTING_LIMIT;
