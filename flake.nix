@@ -789,7 +789,7 @@
           xmppArtifacts = craneLib.buildDepsOnly (
             checkBaseArgs
             // {
-              cargoExtraArgs = "--locked --package waddle-xmpp";
+              cargoExtraArgs = "--locked --package waddle-xmpp --features test-utils";
               cargoCheckExtraArgs = "--all-targets";
               cargoBuildExtraArgs = "--all-targets";
               cargoTestExtraArgs = "--all-targets --no-run";
@@ -798,7 +798,7 @@
           serverTestArtifacts = craneLib.buildDepsOnly (
             checkBaseArgs
             // {
-              cargoExtraArgs = "--locked --package waddle-server";
+              cargoExtraArgs = "--locked --package waddle-server --features test-support";
               cargoCheckExtraArgs = "--all-targets";
               cargoBuildExtraArgs = "--all-targets";
               cargoTestExtraArgs = "--all-targets --no-run";
@@ -1123,7 +1123,7 @@
             baseArgs
             // {
               CARGO_PROFILE = "ci-test";
-              cargoExtraArgs = "--locked --package waddle-xmpp";
+              cargoExtraArgs = "--locked --package waddle-xmpp --features test-utils";
               cargoCheckExtraArgs = "--all-targets";
               cargoBuildExtraArgs = "--all-targets";
               cargoTestExtraArgs = "--all-targets --no-run";
@@ -1133,7 +1133,7 @@
             baseArgs
             // {
               CARGO_PROFILE = "ci-test";
-              cargoExtraArgs = "--locked --package waddle-server";
+              cargoExtraArgs = "--locked --package waddle-server --features test-support";
               cargoCheckExtraArgs = "--all-targets";
               cargoBuildExtraArgs = "--all-targets";
               cargoTestExtraArgs = "--all-targets --no-run";
@@ -1468,7 +1468,7 @@
               doInstallCargoArtifacts = false;
               CARGO_PROFILE = "ci-test";
               cargoArtifacts = serverTestArtifacts;
-              cargoExtraArgs = "--locked --package waddle-server";
+              cargoExtraArgs = "--locked --package waddle-server --features test-support";
               cargoNextestExtraArgs = "--profile ci --test it -E 'test(/^xmpp_e2e_cue::/)'";
             }
           );
