@@ -4312,6 +4312,7 @@
 				PRODUCT_BUNDLE_IDENTIFIER = social.waddle.app;
 				PRODUCT_MODULE_NAME = Waddle;
 				PRODUCT_NAME = "Waddle-macOS";
+				PROVISIONING_PROFILE_SPECIFIER = "$(WADDLE_DEVELOPER_ID_PROFILE)";
 				SDKROOT = macosx;
 				SWIFT_OBJC_BRIDGING_HEADER = "Waddle/Waddle-Bridging-Header.h";
 			};
@@ -4378,6 +4379,7 @@
 				PRODUCT_BUNDLE_IDENTIFIER = social.waddle.app;
 				PRODUCT_MODULE_NAME = Waddle;
 				PRODUCT_NAME = "Waddle-macOS";
+				PROVISIONING_PROFILE_SPECIFIER = "$(WADDLE_DEVELOPER_ID_PROFILE)";
 				SDKROOT = macosx;
 				SWIFT_OBJC_BRIDGING_HEADER = "Waddle/Waddle-Bridging-Header.h";
 			};

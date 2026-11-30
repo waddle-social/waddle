@@ -131,6 +131,9 @@ targets:
         # Notarization of the Developer ID build requires it; the App Store
         # build is unaffected.
         ENABLE_HARDENED_RUNTIME: YES
+        # Empty under automatic signing. developer-id-dmg.sh signs manually
+        # and names the Developer ID profile here.
+        PROVISIONING_PROFILE_SPECIFIER: $(WADDLE_DEVELOPER_ID_PROFILE)
         INFOPLIST_KEY_NSMicrophoneUsageDescription: "Waddle uses the microphone so people on a call can hear you."
         INFOPLIST_KEY_NSCameraUsageDescription: "Waddle uses the camera so people on a video call can see you."
         SWIFT_OBJC_BRIDGING_HEADER: "Waddle/Waddle-Bridging-Header.h"

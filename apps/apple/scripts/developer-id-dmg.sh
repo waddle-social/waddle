@@ -1,22 +1,25 @@
 #!/usr/bin/env bash
 # Archive Waddle-macOS, sign it for Developer ID distribution, notarize it and
-# put it in a disk image anyone can open.
+# put it in a signed disk image anyone can open.
 #
 # Usage:
 #   ./apps/apple/scripts/developer-id-dmg.sh <output-directory>
 #
 # Environment:
-#   ASC_KEY_PATH   App Store Connect API key file (.p8), Admin role
-#   ASC_KEY_ID     its key ID
-#   ASC_ISSUER_ID  its issuer ID
-#   BUILD_NUMBER   CFBundleVersion for this build (default: project.yml's)
-#   COMMIT         commit named in the file name (default: HEAD)
+#   DEVELOPER_ID_PROFILE  Developer ID provisioning profile for the app
+#                         (.provisionprofile); the app uses push, so it needs one
+#   ASC_KEY_PATH          App Store Connect API key file (.p8), for notarization
+#   ASC_KEY_ID            its key ID
+#   ASC_ISSUER_ID         its issuer ID
+#   NOTARIZE              0 skips notarization, to try the signing locally
+#   BUILD_NUMBER          CFBundleVersion for this build (default: project.yml's)
+#   COMMIT                commit named in the file name (default: HEAD)
 #
-# Signing is Apple-managed: Xcode fetches the certificate and the Developer ID
-# provisioning profile with the API key, so the key never has to leave Apple
-# and nothing is imported into a keychain. That also means nothing here can
-# sign the disk image itself; the notarization ticket is stapled to the app
-# inside it, which is what Gatekeeper checks.
+# The team's "Developer ID Application" certificate and its private key must be
+# in a keychain on the search list. Signing is manual here and automatic
+# everywhere else: automatic signing has to development-sign the archive
+# first, which on a fresh CI machine means minting a new development
+# certificate on every run.
 #
 # Prerequisite: scripts/build-xcframework.sh --platform macos
 #
@@ -25,10 +28,13 @@
 set -euo pipefail
 
 [[ $# -eq 1 ]] || { echo "usage: $0 <output-directory>" >&2; exit 64; }
-: "${ASC_KEY_PATH:?}" "${ASC_KEY_ID:?}" "${ASC_ISSUER_ID:?}"
+: "${DEVELOPER_ID_PROFILE:?}"
+NOTARIZE="${NOTARIZE:-1}"
+[[ "$NOTARIZE" == 0 ]] || : "${ASC_KEY_PATH:?}" "${ASC_KEY_ID:?}" "${ASC_ISSUER_ID:?}"
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)"
 APPLE="$REPO_ROOT/apps/apple"
+IDENTITY="Developer ID Application"
 mkdir -p "$1"
 OUT="$(cd "$1" && pwd)"
 WORK="$(mktemp -d)"
@@ -36,45 +42,63 @@ trap 'rm -rf "$WORK"' EXIT
 
 TEAM="$(sed -n 's/^ *DEVELOPMENT_TEAM: *//p' "$APPLE/project.yml")"
 COMMIT="${COMMIT:-$(git -C "$REPO_ROOT" rev-parse HEAD)}"
-AUTH=(
-  -allowProvisioningUpdates
-  -authenticationKeyPath "$ASC_KEY_PATH"
-  -authenticationKeyID "$ASC_KEY_ID"
-  -authenticationKeyIssuerID "$ASC_ISSUER_ID"
-)
 
-echo "==> Archiving" >&2
+# Xcode finds a profile by name among the installed ones.
+security cms -D -i "$DEVELOPER_ID_PROFILE" > "$WORK/profile.plist"
+PROFILE_NAME="$(plutil -extract Name raw "$WORK/profile.plist")"
+PROFILE_UUID="$(plutil -extract UUID raw "$WORK/profile.plist")"
+PROFILES="$HOME/Library/Developer/Xcode/UserData/Provisioning Profiles"
+mkdir -p "$PROFILES"
+cp "$DEVELOPER_ID_PROFILE" "$PROFILES/$PROFILE_UUID.provisionprofile"
+
+notarize() {
+  [[ "$NOTARIZE" != 0 ]] || { echo "==> Skipping notarization of $(basename "$1")" >&2; return; }
+  echo "==> Notarizing $(basename "$1")" >&2
+  xcrun notarytool submit "$1" \
+    --key "$ASC_KEY_PATH" --key-id "$ASC_KEY_ID" --issuer "$ASC_ISSUER_ID" \
+    --wait >&2
+  xcrun stapler staple "$2" >&2
+}
+
+echo "==> Archiving (team $TEAM, profile $PROFILE_NAME)" >&2
 xcodebuild archive \
   -project "$APPLE/Waddle.xcodeproj" \
   -scheme Waddle-macOS \
   -destination 'generic/platform=macOS' \
   -archivePath "$WORK/Waddle.xcarchive" \
-  "${AUTH[@]}" \
+  CODE_SIGN_STYLE=Manual \
+  CODE_SIGN_IDENTITY="$IDENTITY" \
+  DEVELOPMENT_TEAM="$TEAM" \
+  WADDLE_DEVELOPER_ID_PROFILE="$PROFILE_NAME" \
   ${BUILD_NUMBER:+CURRENT_PROJECT_VERSION="$BUILD_NUMBER"} >&2
 
-echo "==> Exporting for Developer ID (team $TEAM)" >&2
+echo "==> Exporting for Developer ID" >&2
+BUNDLE_ID="$(/usr/libexec/PlistBuddy -c 'Print :ApplicationProperties:CFBundleIdentifier' "$WORK/Waddle.xcarchive/Info.plist")"
 cat > "$WORK/ExportOptions.plist" <<EOF
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
   <key>method</key><string>developer-id</string>
-  <key>signingStyle</key><string>automatic</string>
+  <key>signingStyle</key><string>manual</string>
   <key>teamID</key><string>$TEAM</string>
+  <key>signingCertificate</key><string>$IDENTITY</string>
+  <key>provisioningProfiles</key>
+  <dict><key>$BUNDLE_ID</key><string>$PROFILE_NAME</string></dict>
 </dict>
 </plist>
 EOF
 xcodebuild -exportArchive \
   -archivePath "$WORK/Waddle.xcarchive" \
   -exportPath "$WORK/export" \
-  -exportOptionsPlist "$WORK/ExportOptions.plist" \
-  "${AUTH[@]}" >&2
+  -exportOptionsPlist "$WORK/ExportOptions.plist" >&2
 
 # The product is Waddle-macOS.app so both apps can share a module name; people
 # install it as Waddle.app. The signature does not cover the bundle's name.
 mkdir "$WORK/dmg"
 APP="$WORK/dmg/Waddle.app"
 ditto "$WORK/export/Waddle-macOS.app" "$APP"
+codesign --verify --deep --strict "$APP"
 
 # Release builds register for production push, so the signature has to carry
 # the production APNs environment or the server's pushes never arrive.
@@ -84,18 +108,18 @@ if [[ "$ENTITLEMENTS" != *'"com.apple.developer.aps-environment":"production"'* 
   exit 1
 fi
 
-echo "==> Notarizing" >&2
+# The app carries its own ticket so it still opens offline once it has been
+# copied out of the disk image.
 ditto -c -k --keepParent "$APP" "$WORK/Waddle.zip"
-xcrun notarytool submit "$WORK/Waddle.zip" \
-  --key "$ASC_KEY_PATH" --key-id "$ASC_KEY_ID" --issuer "$ASC_ISSUER_ID" \
-  --wait >&2
-xcrun stapler staple "$APP" >&2
-spctl --assess --type execute --verbose=2 "$APP" >&2
+notarize "$WORK/Waddle.zip" "$APP"
 
 echo "==> Building disk image" >&2
 VERSION="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$APP/Contents/Info.plist")"
 DMG="$OUT/Waddle-$VERSION-${COMMIT:0:8}.dmg"
 ln -s /Applications "$WORK/dmg/Applications"
 hdiutil create -volname Waddle -srcfolder "$WORK/dmg" -format UDZO -ov "$DMG" >&2
+codesign --sign "$IDENTITY" --timestamp "$DMG"
+notarize "$DMG" "$DMG"
+[[ "$NOTARIZE" == 0 ]] || spctl --assess --type open --context context:primary-signature --verbose=2 "$DMG" >&2
 
 echo "$DMG"
