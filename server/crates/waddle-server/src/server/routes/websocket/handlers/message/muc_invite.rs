@@ -256,14 +256,8 @@ pub(super) async fn handle_muc_mediated_invite(
     // grant membership outside its canonical grants; such a room's members
     // are made by its administrators through the host-grant store.
     {
-        use crate::permissions::host_grant::{RoomBinding, RoomGate};
-        match state
-            .deps
-            .app_state
-            .host_grants
-            .room(RoomBinding::Room(&room_jid))
-            .await
-        {
+        use crate::permissions::host_grant::RoomGate;
+        match state.deps.app_state.host_grants.room(&room_jid).await {
             RoomGate::Unmanaged => {}
             RoomGate::Managed(_) => {
                 return Some(vec![error_frame(
@@ -650,14 +644,8 @@ pub(crate) async fn execute_muc_membership(
     // once a host-grant scope manages the room: membership there is a
     // canonical grant. The invitation itself is still delivered.
     {
-        use crate::permissions::host_grant::{RoomBinding, RoomGate};
-        match state
-            .deps
-            .app_state
-            .host_grants
-            .room(RoomBinding::Room(&room_jid))
-            .await
-        {
+        use crate::permissions::host_grant::RoomGate;
+        match state.deps.app_state.host_grants.room(&room_jid).await {
             RoomGate::Unmanaged => {}
             RoomGate::Managed(_) => {
                 return EffectOutcome::Membership(MembershipOutcome::Preserved);
@@ -824,12 +812,12 @@ async fn rollback_invite_grant(
     // cannot be told now, is left alone: its members are its canonical
     // grants, and its actor's affiliation list is written only from them.
     {
-        use crate::permissions::host_grant::{Enrollment, RoomBinding};
+        use crate::permissions::host_grant::Enrollment;
         if state
             .deps
             .app_state
             .host_grants
-            .room_enrollment(RoomBinding::Room(room_jid))
+            .room_enrollment(room_jid)
             .await
             != Enrollment::Unmanaged
         {

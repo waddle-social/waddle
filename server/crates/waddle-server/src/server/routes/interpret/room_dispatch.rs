@@ -1354,13 +1354,13 @@ async fn host_grant_channel_mention(
     room: &BareJid,
     sender: &jid::FullJid,
 ) -> Option<bool> {
-    use crate::permissions::host_grant::{HostGrantAction, RoomBinding, RoomGate};
+    use crate::permissions::host_grant::{HostGrantAction, RoomGate};
     match state
         .deps
         .app_state
         .host_grants
         .allows_as(
-            RoomBinding::Room(room),
+            room,
             &sender.to_bare(),
             &crate::permissions::host_grant::PrincipalEvidence::NoStream,
             HostGrantAction::Moderate,

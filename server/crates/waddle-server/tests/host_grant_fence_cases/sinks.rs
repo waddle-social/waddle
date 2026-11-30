@@ -1177,7 +1177,7 @@ async fn a_group_dm_room_is_never_enrolled() {
             .deps
             .app_state
             .host_grants
-            .channel_enrolled(&channel_id)
+            .room_enrolled(&room)
             .await,
         Ok(false)
     );
@@ -1350,9 +1350,80 @@ async fn the_topology_bootstrap_leaves_an_enrolled_default_channel_and_general_s
     fixture.close().await;
 }
 
+/// Another tenant's scope enrolled the channel `chat` and the Space
+/// `general` at its own services. This tenant's bootstrap seeds its own
+/// default channel and General Space: enrollment is keyed by address, not by
+/// the identifiers the tenants share.
+#[tokio::test]
+async fn the_topology_bootstrap_seeds_a_channel_and_space_another_tenant_enrolled() {
+    use waddle_server::permissions::host_grant::Enrollment;
+    use waddle_server::test_support::bootstrap_fresh_topology;
+    let Some(fixture) = ManagedRoom::start("hg_sink_topology_other").await else {
+        return;
+    };
+    let other = fixture
+        .grants
+        .enroll_at(
+            "spaces.other.example.com",
+            "muc.other.example.com",
+            "general",
+            "chat",
+        )
+        .await;
+    fixture.refresh_enrolled().await;
+    let gate = &fixture.server.state.deps.app_state.host_grants;
+    let chat: BareJid = format!("chat@{MUC}").parse().expect("chat room");
+    let spaces: BareJid = SPACES.parse().expect("Spaces service");
+    assert_eq!(
+        gate.room_enrollment(&other.room).await,
+        Enrollment::Enrolled
+    );
+    assert_eq!(gate.room_enrollment(&chat).await, Enrollment::Unmanaged);
+    assert_eq!(gate.space_enrolled(&other.space_key()).await, Ok(true));
+    assert_eq!(gate.space_enrolled_at(&spaces, "general").await, Ok(false));
+
+    // The permission actor still refuses a legacy write by the bare
+    // identifier of any tenant's enrolled object, so the bootstrap's later
+    // parent-tuple write for `chat` may be refused; the address-keyed
+    // decisions under test come first and must already have been acted on.
+    if let Err(error) = bootstrap_fresh_topology(&fixture.server.state).await {
+        assert!(
+            error
+                .to_string()
+                .contains("legacy permission writes are refused"),
+            "the bootstrap failed for another reason: {error}"
+        );
+    }
+
+    for id in ["chat", "announcements"] {
+        let seeded = fixture
+            .grants
+            .ingress
+            .optional_text(&format!(
+                "SELECT (SELECT id FROM channels WHERE id = '{id}')"
+            ))
+            .await;
+        assert_eq!(seeded.as_deref(), Some(id), "{id} was not seeded");
+    }
+    assert!(
+        fixture
+            .server
+            .state
+            .deps
+            .protocol
+            .pubsub_storage
+            .get_node(&spaces, "general")
+            .await
+            .expect("node lookup")
+            .is_some(),
+        "the General Space was not seeded"
+    );
+    fixture.close().await;
+}
+
 #[tokio::test]
 async fn an_affiliation_change_overtaken_by_another_is_recorded_at_the_current_generation() {
-    use waddle_server::permissions::host_grant::{RoomBinding, RoomGate};
+    use waddle_server::permissions::host_grant::RoomGate;
     use waddle_server::test_support::record_room_affiliation_with_grants;
     let Some(fixture) = ManagedRoom::start("hg_sink_stale").await else {
         return;
@@ -1360,13 +1431,7 @@ async fn an_affiliation_change_overtaken_by_another_is_recorded_at_the_current_g
     let room = fixture.room().clone();
     let state = &fixture.server.state;
     let read = || async {
-        match state
-            .deps
-            .app_state
-            .host_grants
-            .room(RoomBinding::Room(&room))
-            .await
-        {
+        match state.deps.app_state.host_grants.room(&room).await {
             RoomGate::Managed(grants) => grants,
             _ => panic!("the fixture room is managed"),
         }

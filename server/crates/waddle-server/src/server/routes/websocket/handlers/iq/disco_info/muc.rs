@@ -726,14 +726,8 @@ async fn enrolled_room_view(
     req: &DiscoInfoRequest<'_>,
 ) -> EnrolledRoomView {
     let requester = req.requester;
-    use crate::permissions::host_grant::{HostGrantAction, RoomBinding, RoomGate};
-    match state
-        .deps
-        .app_state
-        .host_grants
-        .room(RoomBinding::Room(room_jid))
-        .await
-    {
+    use crate::permissions::host_grant::{HostGrantAction, RoomGate};
+    match state.deps.app_state.host_grants.room(room_jid).await {
         RoomGate::Unmanaged => EnrolledRoomView::Unmanaged,
         RoomGate::Unavailable => EnrolledRoomView::Unavailable,
         RoomGate::Managed(room) => {

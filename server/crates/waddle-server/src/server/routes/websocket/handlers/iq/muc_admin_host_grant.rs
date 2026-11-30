@@ -29,7 +29,7 @@ use super::{
 use crate::permissions::host_grant::{
     GrantOperationId, GrantSubject, HostGrantAction, HostGrantAuthority, HostGrantError,
     HostGrantGate, IssuancePolicy, ManagedRoomGrants, OperationOutcome, PrincipalEvidence,
-    RoomAffiliation, RoomBinding, RoomGate, SetAffiliation,
+    RoomAffiliation, RoomGate, SetAffiliation,
 };
 use crate::server::routes::websocket::handlers::iq::errors::resource_constraint_iq_error;
 
@@ -491,7 +491,7 @@ impl MirrorRepairWork {
     /// the older ones.
     async fn repair_once(&self) -> bool {
         use waddle_xmpp::muc::room_registry_actor::GetRoom;
-        let mut grants = match self.host_grants.room(RoomBinding::Room(&self.room)).await {
+        let mut grants = match self.host_grants.room(&self.room).await {
             RoomGate::Managed(grants) => grants,
             RoomGate::Unmanaged => return true,
             RoomGate::Unavailable => return false,
@@ -513,7 +513,7 @@ impl MirrorRepairWork {
             if !self.apply(&actor, &grants).await {
                 return false;
             }
-            let current = match self.host_grants.room(RoomBinding::Room(&self.room)).await {
+            let current = match self.host_grants.room(&self.room).await {
                 RoomGate::Managed(current) => current,
                 RoomGate::Unmanaged => return true,
                 RoomGate::Unavailable => return false,
@@ -558,12 +558,7 @@ pub(super) async fn managed_room(
     state: &WebSocketState,
     room_jid: &BareJid,
 ) -> RoomGate<ManagedRoomGrants> {
-    state
-        .deps
-        .app_state
-        .host_grants
-        .room(RoomBinding::Room(room_jid))
-        .await
+    state.deps.app_state.host_grants.room(room_jid).await
 }
 
 /// Whether the occupants named by `nicks` may all hold the moderator role.

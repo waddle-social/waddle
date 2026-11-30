@@ -516,13 +516,13 @@ async fn host_grant_call_participation(
     full_jid: &FullJid,
     room_jid: &BareJid,
 ) -> Result<(), HostGrantCallDenial> {
-    use crate::permissions::host_grant::{HostGrantAction, RoomBinding, RoomGate};
+    use crate::permissions::host_grant::{HostGrantAction, RoomGate};
     match state
         .deps
         .app_state
         .host_grants
         .allows_as(
-            RoomBinding::Room(room_jid),
+            room_jid,
             &full_jid.to_bare(),
             &crate::permissions::host_grant::PrincipalEvidence::NoStream,
             HostGrantAction::SendMessage,

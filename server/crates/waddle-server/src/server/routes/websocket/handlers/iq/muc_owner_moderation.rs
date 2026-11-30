@@ -1903,13 +1903,13 @@ pub(super) async fn handle_muc_owner_and_moderation_iq_as(
         // still name a revoked moderator.
         let moderates =
             {
-                use crate::permissions::host_grant::{HostGrantAction, RoomBinding, RoomGate};
+                use crate::permissions::host_grant::{HostGrantAction, RoomGate};
                 match state
                     .deps
                     .app_state
                     .host_grants
                     .allows_as(
-                        RoomBinding::Room(&room_jid),
+                        &room_jid,
                         &sender_jid.to_bare(),
                         evidence,
                         HostGrantAction::Moderate,

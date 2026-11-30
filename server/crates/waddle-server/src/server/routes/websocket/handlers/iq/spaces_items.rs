@@ -176,7 +176,7 @@ async fn backfill_missing_space_bookmarks(
             .deps
             .app_state
             .host_grants
-            .channel_enrolled(&channel_id)
+            .room_enrolled(&channel_jid)
             .await
         {
             Ok(false) => {}

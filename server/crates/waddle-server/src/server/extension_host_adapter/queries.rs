@@ -80,7 +80,7 @@ impl ExtensionHostAdapter {
                 .deps
                 .app_state
                 .host_grants
-                .space_enrolled(&node)
+                .space_enrolled_at(&spaces_jid, &node)
                 .await
                 != Ok(false)
             {

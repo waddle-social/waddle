@@ -61,12 +61,8 @@ pub(crate) async fn refuse_host_grant_room(
     state: &AppState,
     room_jid: &BareJid,
 ) -> Result<(), Box<waddle_xmpp::commands::CommandResult>> {
-    use crate::permissions::host_grant::{Enrollment, RoomBinding};
-    match state
-        .host_grants
-        .room_enrollment(RoomBinding::Room(room_jid))
-        .await
-    {
+    use crate::permissions::host_grant::Enrollment;
+    match state.host_grants.room_enrollment(room_jid).await {
         Enrollment::Unmanaged => Ok(()),
         Enrollment::Enrolled => Err(refused_for_enrolled_scope()),
         Enrollment::Undecided => Err(host_grant_store_unavailable()),
@@ -95,9 +91,10 @@ pub(crate) fn refuse_declared_room(
 /// host-grant scope, or place a channel in it.
 pub(crate) async fn refuse_host_grant_space(
     state: &AppState,
+    service: &BareJid,
     node: &str,
 ) -> Result<(), Box<waddle_xmpp::commands::CommandResult>> {
-    match state.host_grants.space_enrolled(node).await {
+    match state.host_grants.space_enrolled_at(service, node).await {
         Ok(false) => Ok(()),
         Ok(true) => Err(refused_for_enrolled_scope()),
         Err(_) => Err(host_grant_store_unavailable()),

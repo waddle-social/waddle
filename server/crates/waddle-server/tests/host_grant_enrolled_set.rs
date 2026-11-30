@@ -1,7 +1,9 @@
 //! A replica's in-memory enrolled set (`EnrolledScopes`, ADR-0020 D5;
-//! gates G11, G14): which channels, room addresses and Space nodes enrolled
-//! host-grant scopes manage, as the host-grant gate and the permission
-//! actor's legacy reads decide it.
+//! gates G11, G14): which room addresses and Spaces enrolled host-grant
+//! scopes manage, as the host-grant gate and the permission actor's legacy
+//! reads decide it. A room is keyed by its address and a Space by its
+//! service and node, so another tenant's same-named channel or Space is not
+//! managed by the scope.
 //!
 //! - The loaded set names every object of an enrolled scope and nothing
 //!   else; a spelling of a managed room that is not canonical is undecided,
@@ -12,7 +14,7 @@
 //!   keeps its legacy checks while the grants cannot be read; a managed room
 //!   is read from PostgreSQL for every decision and fails closed.
 //! - A schema without the host-grant relations manages nothing.
-//! - Until the set has loaded, every channel, room and Space is undecided:
+//! - Until the set has loaded, every room and Space is undecided:
 //!   the gate and the permission actor's legacy reads fail closed.
 //!
 //! The cases need PostgreSQL only. The fixture attaches the replica without
@@ -37,7 +39,7 @@ use kameo::error::SendError;
 use waddle_server::db::{Database, DatabaseConfig, DatabaseDriver};
 use waddle_server::permissions::host_grant::{
     EnrolledScopes, Enrollment, HostGrantAction, HostGrantAttachment, HostGrantError,
-    HostGrantGate, HostGrantStore, RoomBinding, RoomGate, ENROLLED_SET_STALE_AFTER,
+    HostGrantGate, HostGrantStore, RoomGate, ScopeKey, ENROLLED_SET_STALE_AFTER,
 };
 use waddle_server::permissions::{
     CheckPermission, ListRelations, ListSubjects, Object, ObjectType, Permission, PermissionActor,
@@ -121,29 +123,32 @@ async fn the_loaded_set_names_every_object_of_an_enrolled_scope_and_nothing_else
     let scope = &fixture.scope;
     let scopes = loaded(&fixture.store).await;
 
-    assert_eq!(scopes.channel(&scope.channel_id), Enrollment::Enrolled);
     assert_eq!(scopes.room(&scope.room), Enrollment::Enrolled);
-    assert_eq!(scopes.space_node(&scope.space_node), Enrollment::Enrolled);
+    assert_eq!(scopes.space(&scope.space_key()), Enrollment::Enrolled);
+    // The permission actor's legacy tuples name an object by its bare
+    // identifier only.
     assert_eq!(
-        scopes.object(&Object::new(ObjectType::Channel, scope.channel_id.as_str())),
+        scopes.legacy_object(&Object::new(ObjectType::Channel, scope.channel_id.as_str())),
         Enrollment::Enrolled
     );
     assert_eq!(
-        scopes.object(&Object::new(ObjectType::Space, scope.space_node.as_str())),
+        scopes.legacy_object(&Object::new(ObjectType::Space, scope.space_node.as_str())),
         Enrollment::Enrolled
     );
     let set = scopes.snapshot().expect("loaded set");
     assert_eq!(
-        set.scope_channels(scope.lifecycle),
-        vec![scope.channel_id.clone()]
+        set.scope_rooms(scope.lifecycle),
+        vec![scope.room.as_str().to_owned()]
     );
 
     let unmanaged_room = bare("unmanaged@muc.example.com");
-    assert_eq!(scopes.channel("unmanaged"), Enrollment::Unmanaged);
     assert_eq!(scopes.room(&unmanaged_room), Enrollment::Unmanaged);
-    assert_eq!(scopes.space_node("plain"), Enrollment::Unmanaged);
     assert_eq!(
-        scopes.object(&Object::new(ObjectType::Server, "deployment")),
+        scopes.space(&ScopeKey::new(scope.service.clone(), "plain").expect("scope key")),
+        Enrollment::Unmanaged
+    );
+    assert_eq!(
+        scopes.legacy_object(&Object::new(ObjectType::Server, "deployment")),
         Enrollment::Unmanaged
     );
 
@@ -157,6 +162,64 @@ async fn the_loaded_set_names_every_object_of_an_enrolled_scope_and_nothing_else
         scopes.room(&trailing_dot(&unmanaged_room)),
         Enrollment::Unmanaged
     );
+    fixture.close().await;
+}
+
+/// Two tenants may both have a channel and a Space named `general`. A scope
+/// of tenant A manages A's room and A's Space only: tenant B's room and Space
+/// of the same names are unmanaged, whichever surface asks.
+#[tokio::test]
+async fn another_tenants_room_and_space_of_the_same_name_are_unmanaged() {
+    let Some(fixture) = GrantFixture::active("hg_set_tenants").await else {
+        return;
+    };
+    let a = fixture
+        .enroll_at(
+            "spaces.a.example.com",
+            "muc.a.example.com",
+            "general",
+            "general",
+        )
+        .await;
+    let b_room = bare("general@muc.b.example.com");
+    let b_space = ScopeKey::new(bare("spaces.b.example.com"), "general").expect("scope key");
+    let scopes = loaded(&fixture.store).await;
+
+    assert_eq!(scopes.room(&a.room), Enrollment::Enrolled);
+    assert_eq!(scopes.space(&a.space_key()), Enrollment::Enrolled);
+    assert_eq!(scopes.room(&b_room), Enrollment::Unmanaged);
+    assert_eq!(scopes.space(&b_space), Enrollment::Unmanaged);
+    let set = scopes.snapshot().expect("loaded set");
+    assert_eq!(set.room(b_room.as_str()), None);
+    assert_eq!(set.space(&b_space), None);
+
+    let gate = HostGrantGate::with_enrolled_scopes(fixture.store.clone(), scopes);
+    assert!(gate.attach(
+        HostGrantAttachment::unfenced_for_test(gate.store().expect("store"), served())
+            .await
+            .expect("attachment")
+    ));
+    // Tenant B's room is decided by its own legacy checks, never as a
+    // managed room with tenant A's grants.
+    assert!(matches!(gate.room(&b_room).await, RoomGate::Unmanaged));
+    assert!(matches!(
+        gate.allows(&b_room, &bare(OWNER), HostGrantAction::Manage)
+            .await,
+        RoomGate::Unmanaged
+    ));
+    assert!(matches!(gate.room(&a.room).await, RoomGate::Managed(_)));
+    assert_eq!(gate.room_enrolled(&b_room).await, Ok(false));
+    assert_eq!(gate.room_enrolled(&a.room).await, Ok(true));
+    assert_eq!(
+        gate.enrolled_rooms(&[&a.room, &b_room]).await,
+        Ok([a.room.as_str().to_owned()].into())
+    );
+    assert_eq!(gate.space_enrolled(&b_space).await, Ok(false));
+    assert_eq!(
+        gate.space_enrolled_at(b_space.service(), "general").await,
+        Ok(false)
+    );
+    assert_eq!(gate.space_enrolled(&a.space_key()).await, Ok(true));
     fixture.close().await;
 }
 
@@ -178,14 +241,12 @@ async fn a_scope_enrolled_after_a_load_is_managed_from_the_next_refresh() {
     // Until the set is refreshed, the replica does not know the scope: its
     // room keeps the legacy answers. Enrollment waits one refresh interval
     // before the scope is relied on for that reason.
-    assert_eq!(scopes.channel(&another.channel_id), Enrollment::Unmanaged);
     assert_eq!(scopes.room(&another.room), Enrollment::Unmanaged);
     assert_eq!(legacy_check(&guarded, &channel).await.ok(), Some(true));
 
     scopes.refresh().await.expect("refresh");
-    assert_eq!(scopes.channel(&another.channel_id), Enrollment::Enrolled);
     assert_eq!(scopes.room(&another.room), Enrollment::Enrolled);
-    assert_eq!(scopes.space_node(&another.space_node), Enrollment::Enrolled);
+    assert_eq!(scopes.space(&another.space_key()), Enrollment::Enrolled);
     assert_eq!(legacy_check(&guarded, &channel).await.ok(), Some(false));
     fixture.close().await;
 }
@@ -208,9 +269,12 @@ async fn a_failed_refresh_keeps_the_set_and_unmanaged_rooms_need_no_read() {
         )
         .await;
     assert!(scopes.refresh().await.is_err());
-    assert_eq!(scopes.channel(&scope.channel_id), Enrollment::Enrolled);
-    assert_eq!(scopes.space_node(&scope.space_node), Enrollment::Enrolled);
-    assert_eq!(scopes.channel("unmanaged"), Enrollment::Unmanaged);
+    assert_eq!(scopes.room(&scope.room), Enrollment::Enrolled);
+    assert_eq!(scopes.space(&scope.space_key()), Enrollment::Enrolled);
+    assert_eq!(
+        scopes.room(&bare("unmanaged@muc.example.com")),
+        Enrollment::Unmanaged
+    );
     fixture
         .ingress
         .execute(
@@ -234,7 +298,6 @@ async fn a_failed_refresh_keeps_the_set_and_unmanaged_rooms_need_no_read() {
         scopes.refresh().await,
         Err(HostGrantError::RelationsMissing)
     ));
-    assert_eq!(scopes.channel(&scope.channel_id), Enrollment::Enrolled);
     assert_eq!(scopes.room(&scope.room), Enrollment::Enrolled);
     fixture
         .ingress
@@ -259,18 +322,18 @@ async fn a_failed_refresh_keeps_the_set_and_unmanaged_rooms_need_no_read() {
         .await;
     let unmanaged_room = bare("unmanaged@muc.example.com");
     assert!(matches!(
-        gate.room(RoomBinding::Room(&unmanaged_room)).await,
+        gate.room(&unmanaged_room).await,
         RoomGate::Unmanaged
     ));
     assert!(matches!(
-        gate.room(RoomBinding::Room(&scope.room)).await,
+        gate.room(&scope.room).await,
         RoomGate::Unavailable
     ));
     fixture
         .ingress
         .execute("ALTER TABLE host_grants_hidden RENAME TO host_grants", ())
         .await;
-    match gate.room(RoomBinding::Room(&scope.room)).await {
+    match gate.room(&scope.room).await {
         RoomGate::Managed(room) => {
             assert!(room.allows(&bare(OWNER), HostGrantAction::Manage));
             assert!(room.allows(&bare(SENDER), HostGrantAction::Read));
@@ -300,7 +363,7 @@ async fn the_gate_reads_the_attachment_its_attachment_gate_holds() {
     assert!(!gate.attachment_conflicts());
     assert!(gate.attachment().is_none());
     assert!(matches!(
-        gate.room(RoomBinding::Room(&scope.room)).await,
+        gate.room(&scope.room).await,
         RoomGate::Unavailable
     ));
 
@@ -311,10 +374,7 @@ async fn the_gate_reads_the_attachment_its_attachment_gate_holds() {
             .expect("attachment")
     ));
     assert!(gate.attachment().is_some());
-    assert!(matches!(
-        gate.room(RoomBinding::Room(&scope.room)).await,
-        RoomGate::Managed(_)
-    ));
+    assert!(matches!(gate.room(&scope.room).await, RoomGate::Managed(_)));
 
     // Another attachment gate offered once one is bound leaves the gate
     // unable to tell which speaks for the replica: it refuses every managed
@@ -323,7 +383,7 @@ async fn the_gate_reads_the_attachment_its_attachment_gate_holds() {
     assert!(gate.attachment_conflicts());
     assert!(gate.attachment().is_none());
     assert!(matches!(
-        gate.room(RoomBinding::Room(&scope.room)).await,
+        gate.room(&scope.room).await,
         RoomGate::Unavailable
     ));
     assert!(replica.drain_and_join(Duration::from_secs(5)).await);
@@ -343,48 +403,35 @@ async fn the_gate_reads_grants_only_for_enrolled_rooms_on_an_attached_replica() 
     // Without an attachment, an unmanaged room is still decided by its
     // legacy checks; a managed room is not decided at all.
     assert!(matches!(
-        gate.room(RoomBinding::Room(&unmanaged_room)).await,
+        gate.room(&unmanaged_room).await,
         RoomGate::Unmanaged
     ));
     assert!(matches!(
-        gate.room(RoomBinding::Room(&scope.room)).await,
+        gate.room(&scope.room).await,
         RoomGate::Unavailable
     ));
-    assert!(matches!(
-        gate.room(RoomBinding::Channel(&scope.channel_id)).await,
-        RoomGate::Unavailable
-    ));
-    assert_eq!(gate.channel_enrolled(&scope.channel_id).await, Ok(true));
-    assert_eq!(gate.channel_enrolled("unmanaged").await, Ok(false));
-    assert_eq!(gate.space_enrolled(&scope.space_node).await, Ok(true));
+    assert_eq!(gate.room_enrolled(&scope.room).await, Ok(true));
+    assert_eq!(gate.room_enrolled(&unmanaged_room).await, Ok(false));
+    assert_eq!(gate.space_enrolled(&scope.space_key()).await, Ok(true));
 
     assert!(gate.attach(
         HostGrantAttachment::unfenced_for_test(gate.store().expect("store"), served())
             .await
             .expect("attachment")
     ));
+    assert!(matches!(gate.room(&scope.room).await, RoomGate::Managed(_)));
     assert!(matches!(
-        gate.room(RoomBinding::Channel(&scope.channel_id)).await,
-        RoomGate::Managed(_)
-    ));
-    assert!(matches!(
-        gate.allows(
-            RoomBinding::Room(&scope.room),
-            &bare(SENDER),
-            HostGrantAction::SendMessage
-        )
-        .await,
+        gate.allows(&scope.room, &bare(SENDER), HostGrantAction::SendMessage)
+            .await,
         RoomGate::Managed(true)
     ));
     // The managed room under a spelling that is not canonical is refused.
     assert!(matches!(
-        gate.room(RoomBinding::Room(&trailing_dot(&scope.room)))
-            .await,
+        gate.room(&trailing_dot(&scope.room)).await,
         RoomGate::Unavailable
     ));
     assert!(matches!(
-        gate.room(RoomBinding::Room(&trailing_dot(&unmanaged_room)))
-            .await,
+        gate.room(&trailing_dot(&unmanaged_room)).await,
         RoomGate::Unmanaged
     ));
     fixture.close().await;
@@ -523,10 +570,7 @@ async fn a_load_is_dated_from_its_start_and_only_a_successful_one_moves_it() {
         Err(HostGrantError::RelationsMissing)
     ));
     assert_eq!(scopes.load_started(), Some(second));
-    assert_eq!(
-        scopes.channel(&fixture.scope.channel_id),
-        Enrollment::Enrolled
-    );
+    assert_eq!(scopes.room(&fixture.scope.room), Enrollment::Enrolled);
     fixture
         .ingress
         .execute(
@@ -555,18 +599,15 @@ async fn a_schema_without_host_grant_relations_manages_nothing() {
     let scopes = loaded(&store).await;
     let room = bare("room@muc.example.com");
 
-    assert_eq!(scopes.channel("room"), Enrollment::Unmanaged);
+    let space = ScopeKey::new(bare("spaces.example.com"), "space").expect("scope key");
     assert_eq!(scopes.room(&room), Enrollment::Unmanaged);
-    assert_eq!(scopes.space_node("space"), Enrollment::Unmanaged);
+    assert_eq!(scopes.space(&space), Enrollment::Unmanaged);
     assert!(scopes.snapshot().is_some());
     // A schema that holds no scope has nothing to grow stale.
     assert!(!scopes.older_than(Duration::ZERO));
     let gate = HostGrantGate::with_enrolled_scopes(store, scopes);
-    assert!(matches!(
-        gate.room(RoomBinding::Room(&room)).await,
-        RoomGate::Unmanaged
-    ));
-    assert_eq!(gate.space_enrolled("space").await, Ok(false));
+    assert!(matches!(gate.room(&room).await, RoomGate::Unmanaged));
+    assert_eq!(gate.space_enrolled(&space).await, Ok(false));
     drop(gate);
     drop(db);
     database.drop_database().await;
@@ -588,7 +629,11 @@ async fn legacy_reads_answer_nothing_for_enrolled_objects_and_fail_until_the_set
     let pending = never_loaded(&fixture.store);
     assert!(!pending.loaded());
     assert!(!pending.wait_loaded(Duration::from_millis(100)).await);
-    assert_eq!(pending.channel("unmanaged-room"), Enrollment::Undecided);
+    assert_eq!(pending.legacy_object(&other), Enrollment::Undecided);
+    assert_eq!(
+        pending.room(&bare("unmanaged-room@muc.example.com")),
+        Enrollment::Undecided
+    );
     let (guarded, unguarded) = actors(&fixture, &pending);
     for object in [&channel, &space, &other] {
         legacy_member(&unguarded, object).await;
@@ -609,11 +654,13 @@ async fn legacy_reads_answer_nothing_for_enrolled_objects_and_fail_until_the_set
             .expect("attachment")
     ));
     assert!(matches!(
-        gate.room(RoomBinding::Room(&bare("unmanaged@muc.example.com")))
-            .await,
+        gate.room(&bare("unmanaged@muc.example.com")).await,
         RoomGate::Unavailable
     ));
-    assert!(gate.channel_enrolled("unmanaged-room").await.is_err());
+    assert!(gate
+        .room_enrolled(&bare("unmanaged-room@muc.example.com"))
+        .await
+        .is_err());
 
     // Once it loads, an enrolled object answers nothing and every other
     // object keeps its legacy answers.
@@ -639,8 +686,7 @@ async fn legacy_reads_answer_nothing_for_enrolled_objects_and_fail_until_the_set
     }
     assert_eq!(legacy_check(&guarded, &other).await.ok(), Some(true));
     assert!(matches!(
-        gate.room(RoomBinding::Room(&bare("unmanaged@muc.example.com")))
-            .await,
+        gate.room(&bare("unmanaged@muc.example.com")).await,
         RoomGate::Unmanaged
     ));
     fixture.close().await;

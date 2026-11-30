@@ -258,16 +258,16 @@ impl ExtensionHostAdapter {
         {
             return Ok(());
         }
-        let Some(channel_id) = waddle_xmpp::parse_managed_room_jid(archive) else {
+        if waddle_xmpp::parse_managed_room_jid(archive).is_none() {
             return Err(ExtensionHostAdapterError::NotAuthorized);
-        };
+        }
         let Some(session) = invocation.session.as_ref() else {
             return Err(ExtensionHostAdapterError::NotAuthorized);
         };
         match crate::server::managed_channel_policy::host_grant_channel_permission(
             &self.state.deps.app_state.host_grants,
             &session.user_jid,
-            &channel_id,
+            archive,
             &Permission::View,
         )
         .await
@@ -315,7 +315,7 @@ impl ExtensionHostAdapter {
         match crate::server::managed_channel_policy::host_grant_channel_permission(
             &self.state.deps.app_state.host_grants,
             &session.user_jid,
-            &channel_id,
+            room,
             &permission,
         )
         .await

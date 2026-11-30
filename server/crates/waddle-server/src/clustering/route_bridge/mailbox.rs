@@ -816,14 +816,8 @@ async fn host_grant_reseating(
     room: &BareJid,
     occupants: Vec<RecoveredOccupant>,
 ) -> Option<Vec<RecoveredOccupant>> {
-    use crate::permissions::host_grant::{HostGrantAction, RoomAffiliation, RoomBinding, RoomGate};
-    let grants = match state
-        .deps
-        .app_state
-        .host_grants
-        .room(RoomBinding::Room(room))
-        .await
-    {
+    use crate::permissions::host_grant::{HostGrantAction, RoomAffiliation, RoomGate};
+    let grants = match state.deps.app_state.host_grants.room(room).await {
         RoomGate::Unmanaged => return Some(occupants),
         RoomGate::Unavailable => return None,
         RoomGate::Managed(grants) => grants,

@@ -177,14 +177,8 @@ pub(crate) async fn host_grant_admission(
     )>,
     (),
 > {
-    use crate::permissions::host_grant::{RoomBinding, RoomGate};
-    match state
-        .deps
-        .app_state
-        .host_grants
-        .room(RoomBinding::Room(room_jid))
-        .await
-    {
+    use crate::permissions::host_grant::RoomGate;
+    match state.deps.app_state.host_grants.room(room_jid).await {
         RoomGate::Unmanaged => Ok(None),
         RoomGate::Unavailable => Err(()),
         RoomGate::Managed(room) => Ok(Some((
