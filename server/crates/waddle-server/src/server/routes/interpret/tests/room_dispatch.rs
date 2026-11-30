@@ -723,7 +723,12 @@ pub(crate) async fn room_observer_test_manager(
             ..Default::default()
         })
         .await
-        .expect("message hook fixture manager"),
+        .expect("message hook fixture manager")
+        // The test state's default tenant owns the room's MUC service; an
+        // observer sees only the rooms of the tenant that owns it.
+        .with_tenant_id(
+            waddle_broker_core::identity::TenantId::parse("localhost").expect("tenant id"),
+        ),
     )
 }
 

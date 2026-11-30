@@ -19,7 +19,9 @@ impl ExtensionManager {
             .collect()
     }
 
-    /// The caller supplies an authoritative hosted room, never an untrusted tenant label.
+    /// Observers whose scope selects `room`. The caller supplies an authoritative hosted room
+    /// and has already established that the room belongs to the tenant that owns this manager:
+    /// scope alone, notably `AllHostedRooms`, carries no tenant check.
     #[must_use]
     pub fn room_observation_subscriptions(
         &self,

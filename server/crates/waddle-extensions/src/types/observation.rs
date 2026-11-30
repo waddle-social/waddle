@@ -53,7 +53,7 @@ impl MessageRevision {
 pub enum RoomObservationScope {
     /// Only the explicitly listed rooms; an empty list revokes all room selection.
     Rooms(Vec<BareJid>),
-    /// Every authoritative room hosted by this deployment.
+    /// Every authoritative room hosted by the tenant that owns the observer.
     AllHostedRooms,
 }
 

@@ -106,6 +106,11 @@ async fn process_room(
     state: &Arc<WebSocketState>,
     subscription: &RoomObservationSubscription,
 ) -> Result<bool, ObservationRuntimeError> {
+    // Observers see only rooms of their own tenant, including work that
+    // predates this check.
+    if !super::observer_tenant_owns_room(state, &subscription.room) {
+        return Ok(false);
+    }
     // Only the current hosted-room owner invokes an installation observer.
     if !matches!(
         state

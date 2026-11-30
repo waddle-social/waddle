@@ -714,7 +714,7 @@ pub async fn websocket_state_with_tenants_and_route(
     manifests: &[crate::server::tenancy_bootstrap::TenantManifestSpec],
     route: Option<Arc<dyn crate::destination::RemoteRoute>>,
 ) -> Arc<WebSocketState> {
-    multi_tenant_websocket_state(manifests, route, None).await
+    multi_tenant_websocket_state(manifests, route, None, None).await
 }
 
 /// [`websocket_state_with_tenants`] for a replica that runs the S2S
@@ -734,14 +734,40 @@ pub async fn websocket_state_with_tenants_running_s2s(
         Some(crate::permissions::host_grant::FederationSnapshot::of(
             config,
         )),
+        None,
     )
     .await
+}
+
+/// [`websocket_state_with_tenants`] whose extension manager is
+/// `extension_manager`, for suites that exercise which tenant's rooms an
+/// observer of that manager sees.
+///
+/// # Panics
+/// Panics if a manifest is invalid or the fixture cannot be built.
+pub async fn websocket_state_with_tenants_and_extension_manager(
+    manifests: &[crate::server::tenancy_bootstrap::TenantManifestSpec],
+    extension_manager: Arc<waddle_extensions::ExtensionManager>,
+) -> Arc<WebSocketState> {
+    multi_tenant_websocket_state(manifests, None, None, Some(extension_manager)).await
+}
+
+/// The room observers the dispatcher hands a message of `room` to: those of
+/// the extension manager that select the room and belong to the tenant that
+/// hosts it.
+#[must_use]
+pub fn room_observation_subscriptions(
+    state: &WebSocketState,
+    room: &jid::BareJid,
+) -> Vec<waddle_extensions::RoomObservationSubscription> {
+    crate::room_observation::room_observation_subscriptions(state, room)
 }
 
 async fn multi_tenant_websocket_state(
     manifests: &[crate::server::tenancy_bootstrap::TenantManifestSpec],
     route: Option<Arc<dyn crate::destination::RemoteRoute>>,
     s2s_federation: Option<crate::permissions::host_grant::FederationSnapshot>,
+    extension_manager: Option<Arc<waddle_extensions::ExtensionManager>>,
 ) -> Arc<WebSocketState> {
     use std::str::FromStr;
     let db_pool = Arc::new(
@@ -765,8 +791,12 @@ async fn multi_tenant_websocket_state(
         crate::server::tenant_routing::TenantHostResolver::multi_tenant(fallback, manifests)
             .expect("tenant manifests"),
     );
+    let extension_manager = match extension_manager {
+        Some(manager) => manager,
+        None => empty_extension_manager().await,
+    };
     let state = create_test_websocket_state_with_ingress_factory(
-        empty_extension_manager().await,
+        extension_manager,
         TestStateOverrides {
             db_pool: Some(db_pool),
             app_state: Some(Arc::new(app_state)),
