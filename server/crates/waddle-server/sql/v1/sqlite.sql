@@ -1254,7 +1254,7 @@ CREATE TABLE user_avatar_fetch_state (
 , last_fetch_policy_digest TEXT);
 
 CREATE TABLE user_avatar_source (
-    xmpp_localpart TEXT PRIMARY KEY,
+    user_jid TEXT PRIMARY KEY,
     source TEXT NOT NULL CHECK (source IN ('oidc', 'user')),
     updated_at TEXT NOT NULL DEFAULT (datetime('now'))
 );

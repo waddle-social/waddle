@@ -8,7 +8,7 @@ use crate::db::Value;
 
 pub(crate) async fn create_upload_slot(
     global_db_actor: &ActorRef<DbActor>,
-    domain: &str,
+    base_url: &str,
     requester_jid: &jid::BareJid,
     filename: &str,
     size: u64,
@@ -47,9 +47,9 @@ pub(crate) async fn create_upload_slot(
     let slot_id = uuid::Uuid::new_v4().to_string();
     let expires_at = chrono::Utc::now()
         + chrono::Duration::seconds(waddle_xmpp::xep::xep0363::SLOT_VALIDITY_SECS);
-    let base_url = upload_base_url(domain);
-    let put_url = waddle_xmpp::xep::xep0363::slot_put_url(&base_url, &slot_id);
-    let get_url = waddle_xmpp::xep::xep0363::slot_get_url(&base_url, &slot_id, &safe_filename);
+    let base_url = base_url.trim_end_matches('/');
+    let put_url = waddle_xmpp::xep::xep0363::slot_put_url(base_url, &slot_id);
+    let get_url = waddle_xmpp::xep::xep0363::slot_get_url(base_url, &slot_id, &safe_filename);
 
     global_db_actor
         .ask(DbExecute {
@@ -81,11 +81,4 @@ pub(crate) async fn create_upload_slot(
         get_url,
         put_headers: Vec::new(),
     })
-}
-
-fn upload_base_url(domain: &str) -> String {
-    std::env::var("WADDLE_BASE_URL")
-        .unwrap_or_else(|_| format!("https://{}", domain))
-        .trim_end_matches('/')
-        .to_string()
 }

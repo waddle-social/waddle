@@ -1769,10 +1769,10 @@ CREATE TABLE user_avatar_fetch_state (
 );
 
 CREATE TABLE user_avatar_source (
-    xmpp_localpart text NOT NULL,
+    user_jid text NOT NULL,
     source text NOT NULL,
     updated_at text DEFAULT to_char((now() AT TIME ZONE 'UTC'::text), 'YYYY-MM-DD"T"HH24:MI:SS"Z"'::text) NOT NULL,
-    CONSTRAINT user_avatar_source_pkey PRIMARY KEY (xmpp_localpart),
+    CONSTRAINT user_avatar_source_pkey PRIMARY KEY (user_jid),
     CONSTRAINT user_avatar_source_source_check CHECK ((source = ANY (ARRAY['oidc'::text, 'user'::text])))
 );
 

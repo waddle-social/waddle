@@ -99,7 +99,10 @@ async fn community_feed_url_handler(
     Query(query): Query<FeedUrlQuery>,
     headers: HeaderMap,
 ) -> Response {
-    let tenant = state.auth_state.tenant_or_fallback(tenant);
+    let tenant = match state.auth_state.tenant_or_fallback(tenant) {
+        Ok(tenant) => tenant,
+        Err(error) => return error.into_response(),
+    };
     let Some(session_id) =
         extract_session_header(&headers).or_else(|| extract_session_cookie(&headers))
     else {
@@ -178,7 +181,10 @@ async fn community_feed_handler(
     tenant: Option<Extension<ResolvedTenant>>,
     Path(token): Path<String>,
 ) -> Response {
-    let tenant = state.auth_state.tenant_or_fallback(tenant);
+    let tenant = match state.auth_state.tenant_or_fallback(tenant) {
+        Ok(tenant) => tenant,
+        Err(error) => return error.into_response(),
+    };
     let community_jid = match verify_feed_token(&state.token_key, &token) {
         Ok(jid) => jid,
         Err(error) => {

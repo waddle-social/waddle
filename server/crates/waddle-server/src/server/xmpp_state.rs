@@ -69,7 +69,7 @@ impl waddle_xmpp::AppState for XmppAppState {
     ///
     /// Returns the RFC 8414 OAuth authorization server metadata endpoint URL.
     fn oauth_discovery_url(&self) -> String {
-        super::xmpp_auth_state::oauth_discovery_url(&self.domain)
+        super::xmpp_auth_state::oauth_discovery_url(&self.base_url)
     }
 
     /// List all relations a subject has on an object.
@@ -197,7 +197,7 @@ impl waddle_xmpp::AppState for XmppAppState {
     ) -> Result<waddle_xmpp::UploadSlotInfo, XmppError> {
         super::xmpp_upload_state::create_upload_slot(
             &self.global_db_actor,
-            &self.domain,
+            &self.base_url,
             requester_jid,
             filename,
             size,

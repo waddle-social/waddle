@@ -215,3 +215,39 @@ async fn admin_users_list_shows_only_the_requesting_tenant() {
         ]
     );
 }
+
+#[tokio::test]
+async fn avatar_source_rows_are_keyed_by_account_jid() {
+    use waddle_server::db::actor::DbExecute;
+
+    let actor = actor("avatar_source_by_jid").await;
+    let insert = |jid: &'static str| {
+        let actor = actor.clone();
+        async move {
+            actor
+                .ask(DbExecute {
+                    sql: "INSERT INTO user_avatar_source (user_jid, source) VALUES (?, 'user')"
+                        .to_owned(),
+                    params: vec![Value::from(jid.to_owned())],
+                })
+                .await
+        }
+    };
+
+    insert("alice@a.test").await.expect("a.test row");
+    insert("alice@b.test")
+        .await
+        .expect("the same localpart at another tenant is another row");
+    assert!(
+        insert("alice@a.test").await.is_err(),
+        "one account has one row"
+    );
+    assert_eq!(
+        texts(
+            &actor,
+            "SELECT user_jid FROM user_avatar_source ORDER BY user_jid"
+        )
+        .await,
+        vec!["alice@a.test".to_owned(), "alice@b.test".to_owned()]
+    );
+}

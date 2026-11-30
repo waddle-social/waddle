@@ -18,7 +18,10 @@ pub(super) async fn callback_handler(
     tenant: Option<Extension<ResolvedTenant>>,
     Query(query): Query<CallbackQuery>,
 ) -> impl IntoResponse {
-    let tenant = state.tenant_or_fallback(tenant);
+    let tenant = match state.tenant_or_fallback(tenant) {
+        Ok(tenant) => tenant,
+        Err(error) => return error.into_response(),
+    };
     let trusted_web_origins = state.trusted_web_origins_for(&tenant);
     if let Some(err) = query.error {
         let msg = query
@@ -324,13 +327,7 @@ pub(super) async fn callback_handler(
         }
     }
 
-    let membership_config = state
-        .bootstrap_membership
-        .for_tenant(
-            tenant.tenant_id == state.tenant_resolver.fallback_tenant().tenant_id,
-            &tenant.owners,
-        )
-        .serving(tenant.xmpp_domain.as_str());
+    let membership_config = state.membership_config_for(&tenant);
     if let Err(err) = reconcile_user_membership_for_tenant(
         &state.permission_actor,
         &tenant.tenant_id,
