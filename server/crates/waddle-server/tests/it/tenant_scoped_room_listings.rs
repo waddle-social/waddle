@@ -12,7 +12,8 @@
 //!   is refused, rather than answered with the default tenant's rooms.
 //! * The extension host's channel listing is the invoking account's own
 //!   tenant's: the rooms of its catalog, at its MUC service. An invoker no
-//!   tenant serves is refused.
+//!   tenant serves is refused. Its Space listing is likewise the Spaces
+//!   service of that tenant, decided by that tenant's authorization store.
 #![cfg(feature = "test-support")]
 
 // The fixture serves several suites; each uses a part of it.
@@ -22,6 +23,7 @@ mod s2s_inbound_muc_support;
 
 use std::sync::Arc;
 
+use jid::BareJid;
 use minidom::Element;
 use s2s_inbound_muc_support::{error_condition, remote_get, Hosted, Wiring, BOB, MUC};
 use waddle_extensions::host_tools::InvocationKind;
@@ -38,6 +40,7 @@ use waddle_server::server::tenancy_bootstrap::{TenantFederationSpec, TenantManif
 use waddle_server::test_support::{
     websocket_state_with_tenants, websocket_state_with_tenants_running_s2s, WebSocketState,
 };
+use waddle_xmpp::pubsub::NodeConfig;
 use xmpp_parsers::disco::DiscoItemsResult;
 
 const DISCO_ITEMS: &str = "http://jabber.org/protocol/disco#items";
@@ -280,5 +283,81 @@ async fn the_extension_host_lists_no_channels_for_an_invoker_no_tenant_serves() 
     assert!(
         matches!(sessionless, Err(ExtensionHostAdapterError::NotAuthorized)),
         "{sessionless:?}"
+    );
+}
+
+/// Create the Space `node` at the Spaces service `service`, and make
+/// `account` a member of it in the store of `tenant`.
+async fn space(state: &WebSocketState, tenant: &str, service: &str, node: &str, account: &str) {
+    let service: BareJid = service.parse().expect("a Spaces service");
+    let storage = &state.deps.protocol.pubsub_storage;
+    storage
+        .get_or_create_node(&service, node)
+        .await
+        .expect("the Space node");
+    storage
+        .update_node_config(&service, node, &NodeConfig::spaces_public())
+        .await
+        .expect("the Space's configuration");
+    state
+        .deps
+        .app_state
+        .permission_actor
+        .ask(ForTenant::new(
+            waddle_broker_core::identity::TenantId::parse(tenant).expect("tenant id"),
+            WriteTuple {
+                tuple: Tuple::new(
+                    Object::new(ObjectType::Space, node),
+                    Relation::new("member"),
+                    Subject::user(account),
+                ),
+            },
+        ))
+        .await
+        .expect("member tuple");
+}
+
+#[tokio::test]
+async fn the_extension_host_lists_the_spaces_of_the_invokers_own_tenant() {
+    let state = websocket_state_with_tenants(&manifests()).await;
+    space(
+        &state,
+        TENANT_A,
+        "spaces.example.com",
+        "alpha",
+        "alice@example.com",
+    )
+    .await;
+    space(
+        &state,
+        TENANT_B,
+        "spaces.tenantb.test",
+        "beta",
+        "bella@tenantb.test",
+    )
+    .await;
+    let host = ExtensionHostAdapter::new(Arc::clone(&state));
+    let spaces = |listed: Vec<waddle_server::server::extension_host_adapter::HostSpace>| {
+        listed
+            .into_iter()
+            .map(|space| format!("{}@{}", space.node, space.service))
+            .collect::<Vec<_>>()
+    };
+
+    let a = host
+        .list_spaces(&invocation("alice@example.com"))
+        .await
+        .expect("tenant A's Space list");
+    assert_eq!(spaces(a), ["alpha@spaces.example.com"]);
+    let b = host
+        .list_spaces(&invocation("bella@tenantb.test"))
+        .await
+        .expect("tenant B's Space list");
+    assert_eq!(spaces(b), ["beta@spaces.tenantb.test"]);
+
+    let stranger = host.list_spaces(&invocation("mallory@stranger.test")).await;
+    assert!(
+        matches!(stranger, Err(ExtensionHostAdapterError::NotAuthorized)),
+        "{stranger:?}"
     );
 }

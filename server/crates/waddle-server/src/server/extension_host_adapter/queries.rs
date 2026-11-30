@@ -3,7 +3,7 @@ use tracing::warn;
 use waddle_xmpp::roster::{RosterItem, Subscription};
 
 use crate::db::blocking::DatabaseBlockingStorage;
-use crate::permissions::{Object, ObjectType, Permission};
+use crate::permissions::Permission;
 
 use super::conversions::{
     host_muc_affiliation, host_muc_role, host_presence_show, host_presence_show_str,
@@ -72,7 +72,7 @@ impl ExtensionHostAdapter {
         &self,
         invocation: &ExtensionInvocation,
     ) -> Result<Vec<HostSpace>, ExtensionHostAdapterError> {
-        let spaces_jid = self.spaces_jid()?;
+        let spaces_jid = self.spaces_jid(invocation)?;
         let nodes = self
             .state
             .deps
@@ -100,11 +100,7 @@ impl ExtensionHostAdapter {
                 continue;
             }
             if !self
-                .allowed(
-                    invocation,
-                    Object::new(ObjectType::Space, &node),
-                    Permission::View,
-                )
+                .space_allowed(invocation, &spaces_jid, &node, Permission::View)
                 .await?
             {
                 continue;
