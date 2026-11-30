@@ -2022,7 +2022,6 @@ async fn a_room_leaving_a_space_is_told_to_its_subscribers_here_and_at_other_ser
 /// room: whether the room was open to other servers can no longer be read
 /// when its notification is decided.
 #[tokio::test]
-#[ignore = "item-not-found since tenant-scoped rooms (#2984)"]
 async fn deleting_a_channel_tells_the_spaces_local_subscribers_it_left() {
     const NODE_CHANNELS_DELETE: &str = "urn:waddle:admin:channels:delete:0";
     const NS_COMMANDS: &str = "http://jabber.org/protocol/commands";

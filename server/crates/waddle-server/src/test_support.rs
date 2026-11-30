@@ -792,8 +792,10 @@ pub async fn websocket_state_with_federation_and_database_pubsub(
         config,
     ));
     app_state.pubsub_storage = pubsub.clone();
-    // The Spaces service the state's service domains name, which admin
-    // commands address as startup has them address it.
+    // The MUC and Spaces services the state's service domains name, which
+    // admin commands address as startup has them address them: the default
+    // tenant's scope serves the rooms at `app_state.muc_domain` only.
+    app_state.muc_domain = "muc.example.com".parse().expect("the MUC service domain");
     app_state.spaces_jid = "spaces.example.com"
         .parse()
         .expect("the Spaces service JID");
