@@ -93,7 +93,7 @@ async fn node_retirement_preserves_terminal_history_and_does_not_count_noops() {
             .await
             .expect("database"),
         &rand::random::<[u8; 32]>(),
-        "push.example.com".parse().expect("service"),
+        "push.example.com".parse::<jid::BareJid>().expect("service"),
         std::sync::Arc::new(waddle_xmpp::pubsub::InMemoryPubSubStorage::new()),
     )
     .await

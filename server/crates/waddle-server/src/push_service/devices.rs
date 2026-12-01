@@ -1265,7 +1265,9 @@ mod tests {
                 .await
                 .expect("push service db"),
             test_secret_key(),
-            "push.example.com".parse().expect("push service jid"),
+            "push.example.com"
+                .parse::<BareJid>()
+                .expect("push service jid"),
             Arc::new(FailingNodeConfigPubSubStorage::new()),
         )
         .await
