@@ -69,6 +69,7 @@ pub(crate) async fn multi_tenant_state(
         TenantHostResolver::multi_tenant(state.tenant_resolver.fallback_tenant(), manifests)
             .expect("tenant resolver");
     state.tenant_resolver = Arc::new(resolver);
+    state.reconcile_tenant_runtimes();
     Arc::new(state)
 }
 

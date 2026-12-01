@@ -591,6 +591,7 @@ pub async fn start_with_config_and_owner_outbox(
     state.broker_permission_backend = broker_permission_backend.clone();
     state.tenant_registry = tenant_registry.clone();
     state.tenant_resolver = Arc::clone(&tenant_resolver);
+    state.reconcile_tenant_runtimes();
     tenant_membership_source.attach_tenant_resolver(Arc::clone(&tenant_resolver));
     if let Some(tenants_dir) = server_config.tenancy.tenants_dir.clone() {
         super::tenant_routing::spawn_tenants_dir_reloader(
@@ -608,6 +609,7 @@ pub async fn start_with_config_and_owner_outbox(
         .as_deref()
         .map(crate::permissions::host_grant::FederationSnapshot::of);
     let state = Arc::new(state);
+    super::tenant_runtime::spawn_tenant_runtime_reconciler(Arc::clone(&state), stop_token.clone());
     if let Some(matched) = global_adopt_matched {
         state.note_lineage_adopt_match(matched);
     }

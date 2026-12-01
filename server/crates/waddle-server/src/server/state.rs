@@ -168,6 +168,11 @@ pub struct AppState {
     /// Strict `Host`-derived multi-tenant resolver shared across HTTP, CORS, and
     /// WebSocket handlers.
     pub tenant_resolver: Arc<crate::server::tenant_routing::TenantHostResolver>,
+    /// Each served tenant's storage handles and service addresses. Today every
+    /// runtime shares this deployment's objects; see
+    /// [`crate::server::tenant_runtime`]. Read it through
+    /// [`Self::tenant_runtime`].
+    pub tenant_runtimes: Arc<crate::server::tenant_runtime::TenantRuntimes>,
     /// Startup broker credential custody service, published once the
     /// extension inference host is wired.
     broker_custody: OnceLock<Arc<waddle_broker::custody::BrokerCustodyService>>,
@@ -321,6 +326,30 @@ impl AppState {
                 },
             ),
         );
+        let tenant_runtimes = {
+            use crate::server::tenant_runtime::{
+                SharedTenantServices, TenantRuntimeInput, TenantRuntimes,
+            };
+            let default_tenant = tenant_resolver.fallback_tenant().tenant_id;
+            let inputs = [TenantRuntimeInput {
+                tenant_id: default_tenant.clone(),
+                spaces_jid: spaces_jid.clone(),
+                muc_domain: muc_domain.clone(),
+            }];
+            Arc::new(TenantRuntimes::new(
+                SharedTenantServices {
+                    db: Arc::clone(&db_pool),
+                    inbox_storage: Arc::clone(&inbox_storage),
+                    pubsub_storage: Arc::clone(&pubsub_storage),
+                    spaces_metadata_store: Arc::clone(&spaces_metadata_store),
+                    channel_space_link_store: Arc::clone(&channel_space_link_store),
+                    room_registry: room_registry.clone(),
+                    permission_actor: permission_actor.clone(),
+                },
+                default_tenant,
+                &inputs,
+            ))
+        };
         Self {
             db_pool,
             blob_storage,
@@ -359,6 +388,7 @@ impl AppState {
             broker_permission_backend: None,
             tenant_registry: None,
             tenant_resolver,
+            tenant_runtimes,
             broker_custody: OnceLock::new(),
         }
     }

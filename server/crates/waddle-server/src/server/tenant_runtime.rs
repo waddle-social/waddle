@@ -1,0 +1,404 @@
+//! The tenant-scoped services of one tenant, injected at construction
+//! (ADR-0022 "Design" item 1, PR 1 stage 1).
+//!
+//! [`AppState`] is per deployment: one database pool, one room registry, one
+//! set of stores. ADR-0022 moves every durable table into the owning
+//! tenant's database, so each tenant needs its own handle to storage. A
+//! [`TenantRuntime`] names that tenant-scoped subset; [`TenantRuntimes`] holds
+//! one per served tenant, the way
+//! [`TenantExtensions`](crate::server::tenant_extensions::TenantExtensions)
+//! holds one extension runtime per tenant: a copy-on-write map that readers
+//! snapshot without holding a lock across an await, and that a routing-table
+//! reload reconciles.
+//!
+//! # No behaviour change yet
+//!
+//! Every runtime today shares the deployment's objects: `db` is the one
+//! shared [`DatabasePool`], and the stores, room registry and permission actor
+//! are clones of the deployment's. Only `spaces_jid` and `muc_domain` differ
+//! per tenant, because they already do in the routing table. Later PRs replace
+//! these fields tenant by tenant (a per-tenant database handle in `db`, then
+//! per-tenant stores and actors) without changing how consumers reach them: a
+//! consumer asks [`AppState::tenant_runtime`] for the tenant it acts for and
+//! reads the field it needs. The tenant comes from the authenticated session,
+//! the managed room or the admin scope, never from request data, and the
+//! lookup is one hash probe with no domain scan.
+
+use std::collections::HashMap;
+use std::sync::{Arc, RwLock};
+
+use jid::{BareJid, DomainPart};
+use kameo::actor::ActorRef;
+use tracing::info;
+use waddle_broker_core::identity::TenantId;
+use waddle_xmpp::inbox::storage::InboxStorage;
+use waddle_xmpp::muc::room_registry_actor::RoomRegistryActor;
+use waddle_xmpp::pubsub::PubSubStorage;
+
+use crate::channel_space_links::ChannelSpaceLinkStore;
+use crate::db::DatabasePool;
+use crate::permissions::PermissionActor;
+use crate::server::state::AppState;
+use crate::server::tenant_scope::TenantScope;
+use crate::spaces_metadata::SpacesMetadataStore;
+
+/// One tenant's storage handles, room registry and service addresses.
+pub struct TenantRuntime {
+    tenant_id: TenantId,
+    /// The tenant's database. For now the deployment's shared pool; a later
+    /// PR swaps it for a per-tenant handle.
+    pub db: Arc<DatabasePool>,
+    /// The tenant's inbox projection storage.
+    pub inbox_storage: Arc<dyn InboxStorage>,
+    /// The tenant's PubSub/PEP storage.
+    pub pubsub_storage: Arc<dyn PubSubStorage>,
+    /// The tenant's Spaces metadata storage.
+    pub spaces_metadata_store: Arc<dyn SpacesMetadataStore>,
+    /// The tenant's channel to Space link storage.
+    pub channel_space_link_store: Arc<dyn ChannelSpaceLinkStore>,
+    /// The tenant's MUC room registry.
+    pub room_registry: ActorRef<RoomRegistryActor>,
+    /// The tenant's Spaces (XEP-0503) service address.
+    pub spaces_jid: BareJid,
+    /// The tenant's MUC (XEP-0045) service domain.
+    pub muc_domain: DomainPart,
+    /// The tenant's permission actor handle.
+    pub permission_actor: ActorRef<PermissionActor>,
+}
+
+impl TenantRuntime {
+    /// The tenant this runtime serves.
+    pub fn tenant_id(&self) -> &TenantId {
+        &self.tenant_id
+    }
+}
+
+impl std::fmt::Debug for TenantRuntime {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("TenantRuntime")
+            .field("tenant_id", &self.tenant_id)
+            .field("spaces_jid", &self.spaces_jid)
+            .field("muc_domain", &self.muc_domain)
+            .finish_non_exhaustive()
+    }
+}
+
+/// The deployment's objects every runtime is cloned from, until a later PR
+/// gives each tenant its own.
+#[derive(Clone)]
+pub(crate) struct SharedTenantServices {
+    pub(crate) db: Arc<DatabasePool>,
+    pub(crate) inbox_storage: Arc<dyn InboxStorage>,
+    pub(crate) pubsub_storage: Arc<dyn PubSubStorage>,
+    pub(crate) spaces_metadata_store: Arc<dyn SpacesMetadataStore>,
+    pub(crate) channel_space_link_store: Arc<dyn ChannelSpaceLinkStore>,
+    pub(crate) room_registry: ActorRef<RoomRegistryActor>,
+    pub(crate) permission_actor: ActorRef<PermissionActor>,
+}
+
+/// What differs between tenants today: the service addresses of one served
+/// tenant.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct TenantRuntimeInput {
+    pub(crate) tenant_id: TenantId,
+    pub(crate) spaces_jid: BareJid,
+    pub(crate) muc_domain: DomainPart,
+}
+
+/// The tenants a [`TenantRuntimes::reconcile`] pass added, rebuilt or removed.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct TenantRuntimeChanges {
+    /// Tenants that had no runtime and now have one.
+    pub added: Vec<TenantId>,
+    /// Tenants whose runtime was rebuilt because their service addresses changed.
+    pub rebuilt: Vec<TenantId>,
+    /// Tenants that no longer have a runtime.
+    pub removed: Vec<TenantId>,
+}
+
+type RuntimeMap = HashMap<TenantId, Arc<TenantRuntime>>;
+
+/// Every served tenant's runtime, keyed by tenant. Copy-on-write: a reader
+/// clones the current map's `Arc` and a reconcile swaps in a new one.
+pub struct TenantRuntimes {
+    shared: SharedTenantServices,
+    default_tenant: TenantId,
+    runtimes: RwLock<Arc<RuntimeMap>>,
+}
+
+impl std::fmt::Debug for TenantRuntimes {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("TenantRuntimes")
+            .field("default_tenant", &self.default_tenant)
+            .field("runtimes", &self.snapshot())
+            .finish_non_exhaustive()
+    }
+}
+
+impl TenantRuntimes {
+    /// A registry cloning each runtime from `shared`, serving `inputs` now.
+    /// `default_tenant` names the runtime [`Self::default`] returns and
+    /// should be one of `inputs`.
+    pub(crate) fn new(
+        shared: SharedTenantServices,
+        default_tenant: TenantId,
+        inputs: &[TenantRuntimeInput],
+    ) -> Self {
+        let runtimes = Self {
+            shared,
+            default_tenant,
+            runtimes: RwLock::new(Arc::new(HashMap::new())),
+        };
+        runtimes.reconcile(inputs);
+        runtimes
+    }
+
+    fn snapshot(&self) -> Arc<RuntimeMap> {
+        self.runtimes
+            .read()
+            .map_or_else(|_| Arc::new(HashMap::new()), |guard| Arc::clone(&guard))
+    }
+
+    fn build(&self, input: &TenantRuntimeInput) -> Arc<TenantRuntime> {
+        let shared = &self.shared;
+        Arc::new(TenantRuntime {
+            tenant_id: input.tenant_id.clone(),
+            db: Arc::clone(&shared.db),
+            inbox_storage: Arc::clone(&shared.inbox_storage),
+            pubsub_storage: Arc::clone(&shared.pubsub_storage),
+            spaces_metadata_store: Arc::clone(&shared.spaces_metadata_store),
+            channel_space_link_store: Arc::clone(&shared.channel_space_link_store),
+            room_registry: shared.room_registry.clone(),
+            spaces_jid: input.spaces_jid.clone(),
+            muc_domain: input.muc_domain.clone(),
+            permission_actor: shared.permission_actor.clone(),
+        })
+    }
+
+    /// The runtime of `tenant_id`, or `None` when no served tenant has it.
+    pub fn get(&self, tenant_id: &TenantId) -> Option<Arc<TenantRuntime>> {
+        self.snapshot().get(tenant_id).cloned()
+    }
+
+    /// The default tenant's runtime.
+    pub fn default(&self) -> Option<Arc<TenantRuntime>> {
+        self.get(&self.default_tenant)
+    }
+
+    /// The tenant ids served now, in no particular order.
+    pub fn tenant_ids(&self) -> Vec<TenantId> {
+        self.snapshot().keys().cloned().collect()
+    }
+
+    /// Bring the runtimes in line with `inputs`, the tenants served now. A
+    /// runtime whose service addresses are unchanged is kept as it is, so an
+    /// `Arc` a consumer holds stays current; a changed tenant is rebuilt and a
+    /// tenant no longer served is dropped.
+    pub(crate) fn reconcile(&self, inputs: &[TenantRuntimeInput]) -> TenantRuntimeChanges {
+        let current = self.snapshot();
+        let mut next = RuntimeMap::new();
+        let mut changes = TenantRuntimeChanges::default();
+        for input in inputs {
+            match current.get(&input.tenant_id) {
+                Some(existing)
+                    if existing.spaces_jid == input.spaces_jid
+                        && existing.muc_domain == input.muc_domain =>
+                {
+                    next.insert(input.tenant_id.clone(), Arc::clone(existing));
+                }
+                Some(_) => {
+                    next.insert(input.tenant_id.clone(), self.build(input));
+                    changes.rebuilt.push(input.tenant_id.clone());
+                }
+                None => {
+                    next.insert(input.tenant_id.clone(), self.build(input));
+                    changes.added.push(input.tenant_id.clone());
+                }
+            }
+        }
+        for tenant_id in current.keys() {
+            if !next.contains_key(tenant_id) {
+                changes.removed.push(tenant_id.clone());
+            }
+        }
+        if changes != TenantRuntimeChanges::default() {
+            info!(
+                added = changes.added.len(),
+                rebuilt = changes.rebuilt.len(),
+                removed = changes.removed.len(),
+                "reconciled tenant runtimes"
+            );
+            if let Ok(mut guard) = self.runtimes.write() {
+                *guard = Arc::new(next);
+            }
+        }
+        changes
+    }
+}
+
+impl AppState {
+    /// The inputs of every tenant served now: the default tenant with the
+    /// deployment's own service addresses, and each other active tenant of the
+    /// routing table with its own.
+    pub(crate) fn tenant_runtime_inputs(&self) -> Vec<TenantRuntimeInput> {
+        let default_tenant = self.tenant_resolver.fallback_tenant().tenant_id;
+        let mut inputs = vec![TenantRuntimeInput {
+            tenant_id: default_tenant.clone(),
+            spaces_jid: self.spaces_jid.clone(),
+            muc_domain: self.muc_domain.clone(),
+        }];
+        inputs.extend(
+            self.tenant_resolver
+                .active_tenants()
+                .into_iter()
+                .filter(|tenant| tenant.tenant_id != default_tenant)
+                .map(|tenant| TenantRuntimeInput {
+                    tenant_id: tenant.tenant_id,
+                    spaces_jid: tenant.spaces_jid,
+                    muc_domain: tenant.muc_domain,
+                }),
+        );
+        inputs
+    }
+
+    /// Bring [`Self::tenant_runtimes`] in line with the routing table now.
+    pub(crate) fn reconcile_tenant_runtimes(&self) -> TenantRuntimeChanges {
+        self.tenant_runtimes
+            .reconcile(&self.tenant_runtime_inputs())
+    }
+
+    /// The runtime of `tenant_id`, or `None` when no served tenant has it.
+    pub fn tenant_runtime(&self, tenant_id: &TenantId) -> Option<Arc<TenantRuntime>> {
+        self.tenant_runtimes.get(tenant_id)
+    }
+
+    /// The runtime of the tenant `scope` administers.
+    pub(crate) fn tenant_runtime_for_scope(
+        &self,
+        scope: &TenantScope,
+    ) -> Option<Arc<TenantRuntime>> {
+        self.tenant_runtime(scope.tenant.tenant_id())
+    }
+}
+
+/// Follow each tenants-directory reload: reconcile the runtimes with the
+/// routing table until `stop` is cancelled. A single-tenant deployment has no
+/// reloads, so no task is spawned.
+pub(crate) fn spawn_tenant_runtime_reconciler(
+    state: Arc<AppState>,
+    stop: tokio_util::sync::CancellationToken,
+) {
+    if !state.tenant_resolver.is_multi_tenant() {
+        return;
+    }
+    let mut updates = state.tenant_resolver.subscribe_table_updates();
+    updates.mark_unchanged();
+    // A reload between startup's reconcile and this subscription is marked
+    // seen above, so reconcile once more against the table read after it.
+    state.reconcile_tenant_runtimes();
+    tokio::spawn(async move {
+        loop {
+            tokio::select! {
+                () = stop.cancelled() => break,
+                changed = updates.changed() => {
+                    if changed.is_err() {
+                        break;
+                    }
+                }
+            }
+            state.reconcile_tenant_runtimes();
+        }
+    });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::server::topology::tenant_tests::multi_tenant_state;
+
+    fn id(raw: &str) -> TenantId {
+        TenantId::parse(raw).expect("tenant id")
+    }
+
+    fn input(tenant: &str, spaces: &str, muc: &str) -> TenantRuntimeInput {
+        TenantRuntimeInput {
+            tenant_id: id(tenant),
+            spaces_jid: spaces.parse().expect("spaces jid"),
+            muc_domain: muc.parse().expect("muc domain"),
+        }
+    }
+
+    fn shared_of(state: &AppState) -> SharedTenantServices {
+        SharedTenantServices {
+            db: Arc::clone(&state.db_pool),
+            inbox_storage: Arc::clone(&state.inbox_storage),
+            pubsub_storage: Arc::clone(&state.pubsub_storage),
+            spaces_metadata_store: Arc::clone(&state.spaces_metadata_store),
+            channel_space_link_store: Arc::clone(&state.channel_space_link_store),
+            room_registry: state.room_registry.clone(),
+            permission_actor: state.permission_actor.clone(),
+        }
+    }
+
+    #[tokio::test]
+    async fn serves_the_default_tenant_and_shares_the_deployment_objects() {
+        let state = multi_tenant_state(&[], Vec::new()).await;
+        let runtime = state
+            .tenant_runtimes
+            .default()
+            .expect("default tenant runtime");
+        assert_eq!(runtime.tenant_id(), &id("localhost"));
+        assert!(Arc::ptr_eq(&runtime.db, &state.db_pool));
+        assert!(Arc::ptr_eq(&runtime.inbox_storage, &state.inbox_storage));
+        assert_eq!(runtime.spaces_jid, state.spaces_jid);
+        assert_eq!(runtime.muc_domain, state.muc_domain);
+    }
+
+    #[tokio::test]
+    async fn get_returns_only_served_tenants() {
+        let state = multi_tenant_state(&[], Vec::new()).await;
+        assert!(state.tenant_runtime(&id("localhost")).is_some());
+        assert!(state.tenant_runtime(&id("elsewhere.example")).is_none());
+    }
+
+    #[tokio::test]
+    async fn reconcile_adds_rebuilds_and_removes_tenants() {
+        let state = multi_tenant_state(&[], Vec::new()).await;
+        let a = input("a.example", "spaces.a.example", "muc.a.example");
+        let b = input("b.example", "spaces.b.example", "muc.b.example");
+        let runtimes =
+            TenantRuntimes::new(shared_of(&state), id("a.example"), &[a.clone(), b.clone()]);
+        assert_eq!(runtimes.tenant_ids().len(), 2);
+        assert_eq!(
+            runtimes.default().expect("default").tenant_id(),
+            &id("a.example")
+        );
+
+        let kept = runtimes.get(&id("a.example")).expect("a");
+        let unchanged = runtimes.reconcile(&[a, b]);
+        assert_eq!(unchanged, TenantRuntimeChanges::default());
+        assert!(Arc::ptr_eq(
+            &kept,
+            &runtimes.get(&id("a.example")).expect("a")
+        ));
+
+        let moved = input("a.example", "spaces2.a.example", "muc.a.example");
+        let changes = runtimes.reconcile(&[moved]);
+        assert_eq!(changes.rebuilt, vec![id("a.example")]);
+        assert_eq!(changes.removed, vec![id("b.example")]);
+        assert!(changes.added.is_empty());
+        assert!(runtimes.get(&id("b.example")).is_none());
+        let rebuilt = runtimes.get(&id("a.example")).expect("a");
+        assert!(!Arc::ptr_eq(&kept, &rebuilt));
+        assert_eq!(rebuilt.spaces_jid.to_string(), "spaces2.a.example");
+    }
+
+    #[tokio::test]
+    async fn app_state_reconcile_follows_the_routing_table() {
+        let state = multi_tenant_state(&[], Vec::new()).await;
+        assert_eq!(
+            state.reconcile_tenant_runtimes(),
+            TenantRuntimeChanges::default()
+        );
+    }
+}

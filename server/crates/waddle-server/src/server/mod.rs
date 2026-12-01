@@ -35,6 +35,7 @@ pub mod tenancy_bootstrap;
 pub mod tenant_extensions;
 pub mod tenant_inference_policy;
 pub mod tenant_routing;
+pub mod tenant_runtime;
 pub(crate) mod tenant_scope;
 pub(crate) mod topology;
 mod trace;
