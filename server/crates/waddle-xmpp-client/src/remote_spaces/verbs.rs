@@ -1,7 +1,7 @@
 //! The verbs: add and remove a channel, a Space or a whole server, follow and
 //! unfollow a Space, and keep followed Spaces in sync.
 
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex};
 
 use jid::{BareJid, DomainRef};
 
@@ -65,7 +65,7 @@ impl RemoteSpaces {
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, Vec<FollowedSpace>> {
-        self.followed.lock().unwrap_or_else(PoisonError::into_inner)
+        self.followed.lock().expect("lock must not be poisoned")
     }
 
     fn find(&self, address: &SpaceAddress) -> Option<FollowedSpace> {

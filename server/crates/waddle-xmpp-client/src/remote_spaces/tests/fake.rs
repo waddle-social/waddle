@@ -3,7 +3,7 @@
 
 use std::collections::BTreeMap;
 use std::collections::HashSet;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex};
 
 use jid::BareJid;
 use minidom::rxml::NcName;
@@ -109,7 +109,7 @@ pub(super) struct FakeDriver {
 
 impl FakeDriver {
     pub(super) fn with<R>(&self, f: impl FnOnce(&mut Server) -> R) -> R {
-        f(&mut self.server.lock().unwrap_or_else(PoisonError::into_inner))
+        f(&mut self.server.lock().expect("lock must not be poisoned"))
     }
 
     /// A server with a MUC service, a Spaces service and the given Spaces.
@@ -527,7 +527,7 @@ pub(super) struct CountingStore {
 
 impl CountingStore {
     pub(super) fn saves(&self) -> usize {
-        *self.saves.lock().unwrap_or_else(PoisonError::into_inner)
+        *self.saves.lock().expect("lock must not be poisoned")
     }
 }
 
@@ -537,7 +537,7 @@ impl FollowedSpaceStore for CountingStore {
     }
 
     fn save(&self, account: &BareJid, spaces: &[FollowedSpace]) {
-        *self.saves.lock().unwrap_or_else(PoisonError::into_inner) += 1;
+        *self.saves.lock().expect("lock must not be poisoned") += 1;
         self.inner.save(account, spaces);
     }
 }

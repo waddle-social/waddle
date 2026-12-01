@@ -7,7 +7,7 @@
 //! through the platform's [`WaddleFollowedSpaceStore`], and feeds PubSub
 //! notifications from followed Spaces to the [`WaddleRemoteSpaceListener`].
 
-use std::sync::{Arc, Mutex as StdMutex, PoisonError};
+use std::sync::{Arc, Mutex as StdMutex};
 
 use jid::BareJid;
 use minidom::Element;
@@ -100,7 +100,7 @@ impl RemoteSpaceState {
         let listener = self
             .listener
             .lock()
-            .unwrap_or_else(PoisonError::into_inner)
+            .expect("lock must not be poisoned")
             .clone();
         if let Some(listener) = listener {
             for event in events {
@@ -193,7 +193,7 @@ impl WaddleClient {
             .remote_spaces
             .listener
             .lock()
-            .unwrap_or_else(PoisonError::into_inner) = Some(Arc::new(listener));
+            .expect("lock must not be poisoned") = Some(Arc::new(listener));
     }
 
     /// The Spaces the account follows, as persisted.
