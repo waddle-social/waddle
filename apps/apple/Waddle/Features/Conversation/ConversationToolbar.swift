@@ -1,18 +1,17 @@
 import SwiftUI
 import WaddleKit
 
-/// Conversation toolbar: the title (iPhone and iPad), calls, search, pins
-/// for rooms, and details. On an iPhone, a room's pins and details fold
-/// into a More menu (see `ConversationToolbarLayout`).
+/// The conversation's title on iOS, plus calls, search, pins and details.
 struct ConversationToolbar: ToolbarContent {
     let conversation: ConversationID
-    let subtitle: String?
-    /// Details push onto a phone stack rather than open in the inspector.
+    /// Leaves room for the title when the actions use stack navigation.
     let isCompact: Bool
     /// No other call is in the slot and the session is online.
     let canCall: Bool
     /// The room has a call in progress, so the call buttons join it.
     var roomHasCall = false
+    /// A call stage filling the pane keeps the conversation out of reach.
+    var isCovered = false
     /// Starts a call, or joins the room's; `true` for video.
     let onCall: (Bool) -> Void
     let onSearch: () -> Void
@@ -22,13 +21,16 @@ struct ConversationToolbar: ToolbarContent {
     var body: some ToolbarContent {
         #if os(iOS)
         ToolbarItem(placement: .principal) {
-            ConversationTitleView(conversation: conversation, subtitle: subtitle)
+            ConversationTitleView(conversation: conversation)
+                .accessibilityHidden(isCovered)
         }
         #endif
         let layout = ConversationToolbarLayout(isRoom: conversation.isRoom, isCompact: isCompact)
         ToolbarItemGroup(placement: .primaryAction) {
             ForEach(layout.inline, id: \.self) { action in
                 control(for: action)
+                    .disabled(isCovered)
+                    .accessibilityHidden(isCovered)
             }
             if !layout.more.isEmpty {
                 Menu {
@@ -39,6 +41,8 @@ struct ConversationToolbar: ToolbarContent {
                     Label("More", systemImage: "ellipsis")
                 }
                 .help("More actions")
+                .disabled(isCovered)
+                .accessibilityHidden(isCovered)
             }
         }
     }
@@ -91,15 +95,17 @@ struct ConversationToolbar: ToolbarContent {
     }
 }
 
+#if os(iOS)
 /// Two-line title: name with `#` or presence, and a member count or
 /// availability underneath.
 struct ConversationTitleView: View {
     @Environment(SessionCoordinator.self) private var session
+    @State private var lastCallExpiry = Date.distantPast
     let conversation: ConversationID
-    let subtitle: String?
 
     var body: some View {
         let header = ConversationHeaderText.make(for: conversation, session: session)
+        let subtitle = ConversationHeaderText.subtitle(for: conversation, session: session, now: max(.now, lastCallExpiry))
         VStack(spacing: 0) {
             HStack(spacing: Theme.Spacing.xs) {
                 leadingMark(isChannel: header.isChannel)
@@ -109,7 +115,7 @@ struct ConversationTitleView: View {
                     .lineLimit(1)
             }
             if let subtitle {
-                Text(subtitle)
+                Text(subtitle.text)
                     .huddleText(Theme.Typography.caption.sized(WaddleTokens.FontSize.xxs))
                     .foregroundStyle(Theme.Colors.fgMuted)
                     .lineLimit(1)
@@ -117,6 +123,11 @@ struct ConversationTitleView: View {
         }
         .accessibilityElement(children: .combine)
         .accessibilityAddTraits(.isHeader)
+        .task(id: subtitle?.expiresAt) {
+            guard let due = subtitle?.expiresAt else { return }
+            try? await Task.sleep(for: .seconds(max(0, due.timeIntervalSinceNow)))
+            if !Task.isCancelled { lastCallExpiry = due }
+        }
     }
 
     @ViewBuilder
@@ -136,3 +147,4 @@ struct ConversationTitleView: View {
         }
     }
 }
+#endif
