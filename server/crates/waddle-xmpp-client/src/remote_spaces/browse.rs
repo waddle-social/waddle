@@ -58,7 +58,11 @@ pub fn choose_services(
         .filter(|(_, info)| is_pubsub_service(info))
         .min_by_key(rank)
         .map(|(jid, _)| jid.clone());
-    ServerServices { domain, muc, spaces }
+    ServerServices {
+        domain,
+        muc,
+        spaces,
+    }
 }
 
 fn is_pubsub_service(info: &DiscoInfoResult) -> bool {
@@ -165,13 +169,17 @@ async fn list_spaces<D: CommandDriver>(
         })
         .take(MAX_LISTED)
         .collect();
-    let spaces = map_limited(nodes, SPACE_READ_CONCURRENCY, |(node, item_name)| async move {
-        let address = SpaceAddress {
-            service: service.clone(),
-            node,
-        };
-        describe_space(driver, domain, address, item_name).await
-    })
+    let spaces = map_limited(
+        nodes,
+        SPACE_READ_CONCURRENCY,
+        |(node, item_name)| async move {
+            let address = SpaceAddress {
+                service: service.clone(),
+                node,
+            };
+            describe_space(driver, domain, address, item_name).await
+        },
+    )
     .await;
     Ok(spaces.into_iter().flatten().collect())
 }

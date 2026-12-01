@@ -64,16 +64,20 @@ pub(super) fn stanza_error(condition: &str) -> ClientError {
     })
 }
 
+type ItemEntry = (String, Option<String>, Option<String>);
+type RoomEntry = (String, Option<String>);
+type SpaceSpec<'a> = (&'a str, &'a str, &'a [(&'a str, Option<&'a str>)]);
+
 /// What the fake server knows.
 #[derive(Default)]
 pub(super) struct Server {
     /// `disco#items` answers keyed by (entity, node).
-    pub items: BTreeMap<(String, Option<String>), Vec<(String, Option<String>, Option<String>)>>,
+    pub items: BTreeMap<(String, Option<String>), Vec<ItemEntry>>,
     /// `disco#info` answers: identities (category, type), features, and
     /// pubsub meta-data fields.
     pub infos: BTreeMap<(String, Option<String>), Info>,
     /// Rooms each Space node lists: (room, name).
-    pub spaces: BTreeMap<(String, String), Vec<(String, Option<String>)>>,
+    pub spaces: BTreeMap<(String, String), Vec<RoomEntry>>,
     /// Space nodes whose items read fails.
     pub unreadable: HashSet<(String, String)>,
     /// The account's bookmarks: room, (name, autojoin, nick).
@@ -109,7 +113,7 @@ impl FakeDriver {
     }
 
     /// A server with a MUC service, a Spaces service and the given Spaces.
-    pub(super) fn remote(spaces: &[(&str, &str, &[(&str, Option<&str>)])]) -> Self {
+    pub(super) fn remote(spaces: &[SpaceSpec<'_>]) -> Self {
         let driver = Self::default();
         driver.with(|server| {
             server.items.insert(
@@ -242,7 +246,7 @@ fn result(children: Vec<Element>) -> Element {
 impl Server {
     fn answer(&mut self, iq: &Element) -> ClientResult<Element> {
         if let Some(query) = iq.get_child("query", DISCO_INFO_NS) {
-            return Ok(self.disco_info(iq, query));
+            return self.disco_info(iq, query);
         }
         if let Some(query) = iq.get_child("query", DISCO_ITEMS_NS) {
             return self.disco_items(iq, query);
@@ -269,14 +273,12 @@ impl Server {
         Err(stanza_error("feature-not-implemented"))
     }
 
-    fn disco_info(&self, iq: &Element, query: &Element) -> Element {
+    fn disco_info(&self, iq: &Element, query: &Element) -> ClientResult<Element> {
         let to = iq.attr("to").unwrap_or_default().to_owned();
         let node = query.attr("node").map(str::to_owned);
-        let info = self
-            .infos
-            .get(&(to, node.clone()))
-            .cloned()
-            .unwrap_or_default();
+        let Some(info) = self.infos.get(&(to, node.clone())).cloned() else {
+            return Err(stanza_error("service-unavailable"));
+        };
         let mut children: Vec<Element> = info
             .identities
             .iter()
@@ -299,13 +301,9 @@ impl Server {
                 "field",
                 DATA_FORMS_NS,
                 &[("var", "FORM_TYPE"), ("type", "hidden")],
-                vec![el(
-                    "value",
-                    DATA_FORMS_NS,
-                    &[],
-                    Vec::new(),
-                )
-                .tap_text(PUBSUB_METADATA_FORM_TYPE)],
+                vec![
+                    el("value", DATA_FORMS_NS, &[], Vec::new()).tap_text(PUBSUB_METADATA_FORM_TYPE)
+                ],
             )];
             fields.extend(info.meta.iter().map(|(var, value)| {
                 el(
@@ -321,7 +319,7 @@ impl Server {
         if let Some(node) = node.as_deref() {
             attrs.push(("node", node));
         }
-        result(vec![el("query", DISCO_INFO_NS, &attrs, children)])
+        Ok(result(vec![el("query", DISCO_INFO_NS, &attrs, children)]))
     }
 
     fn disco_items(&self, iq: &Element, query: &Element) -> ClientResult<Element> {
@@ -360,19 +358,14 @@ impl Server {
                     if let Some(name) = name {
                         attrs.push(("name", name));
                     }
-                    let nick_child = nick.iter().map(|nick| {
-                        el("nick", BOOKMARKS_NS, &[], Vec::new()).tap_text(nick)
-                    });
+                    let nick_child = nick
+                        .iter()
+                        .map(|nick| el("nick", BOOKMARKS_NS, &[], Vec::new()).tap_text(nick));
                     el(
                         "item",
                         PUBSUB_NS,
                         &[("id", jid)],
-                        vec![el(
-                            "conference",
-                            BOOKMARKS_NS,
-                            &attrs,
-                            nick_child.collect(),
-                        )],
+                        vec![el("conference", BOOKMARKS_NS, &attrs, nick_child.collect())],
                     )
                 })
                 .collect();
@@ -424,8 +417,11 @@ impl Server {
         }
         let node = subscribe.attr("node").unwrap_or_default().to_owned();
         let subid = format!("sub-{}", self.subscriptions.len() + 1);
-        self.subscriptions
-            .push((to.unwrap_or_default().to_owned(), node.clone(), subid.clone()));
+        self.subscriptions.push((
+            to.unwrap_or_default().to_owned(),
+            node.clone(),
+            subid.clone(),
+        ));
         Ok(result(vec![el(
             "pubsub",
             PUBSUB_NS,

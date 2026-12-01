@@ -270,9 +270,7 @@ impl RemoteSpaces {
         let subscription_id = parse_pubsub_subscribe_result(&reply).and_then(|sub| sub.subid);
         let rooms = match known_rooms {
             Some(rooms) => rooms,
-            None => fetch_space_rooms(driver, address)
-                .await
-                .unwrap_or_default(),
+            None => fetch_space_rooms(driver, address).await.unwrap_or_default(),
         };
         let existing_name = self.find(address).and_then(|space| space.name);
         self.put(FollowedSpace {
