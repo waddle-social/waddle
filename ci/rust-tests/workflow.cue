@@ -12,7 +12,7 @@ import (
 // existing CUE definitions while generating this focused workflow directly.
 let _testTask = server.tasks.nixTestShards
 
-// Client releases share the repository. Only server tags qualify PostgreSQL.
+// Client releases share the repository. Only server tags qualify the server.
 let _serverReleaseOrDispatch = "github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/waddle-server-v')"
 
 let _setupSteps = [
@@ -82,41 +82,23 @@ workflow: {
 				},
 			]])
 		}
-		"xmpp-postgres": {
-			name: "Server XMPP (standalone PostgreSQL)"
-			if: "${{ \(_serverReleaseOrDispatch) }}"
-			"runs-on": [
-				"nscloud-ubuntu-24.04-amd64-32x64-with-features",
-				"namespace-features:container.privileged=true",
-			]
-			"timeout-minutes": 60
-			permissions: {contents: "read", "id-token": "write"}
-			steps: list.Concat([_setupSteps, [{
-				name: "Run default-feature server XMPP tests with PostgreSQL"
-				shell: "bash"
-				run: "nix build --no-link --print-build-logs .#checks.x86_64-linux.waddle-server-xmpp-server-tests"
-			}]])
-		}
 		nixTest: {
 			name:              "nixTest"
 			"runs-on":         "ubuntu-24.04"
 			"timeout-minutes": 5
 			if:                "${{ always() && (\(_serverReleaseOrDispatch)) }}"
-			needs: ["nixTest-builder", "xmpp-postgres"]
+			needs: ["nixTest-builder"]
 			steps: [{
-				name:  "Require the clustered and standalone PostgreSQL suites"
+				name:  "Require the four test shards"
 				shell: "bash"
-				env: {
-					SHARD_RESULT: "${{ needs['nixTest-builder'].result }}"
-					XMPP_RESULT: "${{ needs['xmpp-postgres'].result }}"
-				}
+				env: SHARD_RESULT: "${{ needs['nixTest-builder'].result }}"
 				run: #"""
 					set -euo pipefail
-					if [[ "$SHARD_RESULT" != success || "$XMPP_RESULT" != success ]]; then
-					  echo "PostgreSQL results: shards=${SHARD_RESULT:-missing}, standalone=${XMPP_RESULT:-missing}" >&2
+					if [[ "$SHARD_RESULT" != success ]]; then
+					  echo "Test shard result: ${SHARD_RESULT:-missing}" >&2
 					  exit 1
 					fi
-					echo "All four test shards, inventory checks, and standalone PostgreSQL tests passed."
+					echo "All four test shards and inventory checks passed."
 					"""#
 			}]
 		}

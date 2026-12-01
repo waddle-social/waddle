@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Pin the calling build shell before PostgreSQL and nextest start.
+"""Pin the calling build shell before nextest starts.
 
 Invoke directly from checkPhase, before preCheck, passing --parent-pid "$$",
 without a pipeline or command substitution. The shell and every later child

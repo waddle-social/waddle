@@ -2,17 +2,15 @@
 """Reject ingress transactions that start outside the typed entry.
 
 `ingress_substrate/typed_entry.rs` is where an ingress correctness
-transaction begins: the entry acquires the transaction, bounds it, attests
-its connection on an attested pool, and proves the protocol epoch before it
-hands out the witness ingress repositories need. In the ingress modules this
-check finds five kinds of code that could stand in for the entry:
+transaction begins: the entry acquires the transaction, bounds it, and proves
+the protocol epoch before it hands out the witness ingress repositories need.
+In the ingress modules this check finds four kinds of code that could stand in
+for the entry:
 
-- `attest`: a call of `attest_transaction(`.
 - `begin`: a transaction opened directly on a database handle
-  (`.begin()`, `.begin_immediate()`, `.begin_discard_postgres_on_drop()`,
-  `.begin_catalog_fenced()`, `.begin_catalog_fenced_read_only()`). A
-  `.begin()` whose receiver is named `uow` is the ingress unit of work's own
-  begin, which goes through the entry, and is not counted.
+  (`.begin()`, `.begin_immediate()`). A `.begin()` whose receiver is named
+  `uow` is the ingress unit of work's own begin, which goes through the entry,
+  and is not counted.
 - `epoch-lock`: a call of a function that takes the epoch row lock on a
   transaction without the entry's witness (`acquire_epoch_lock_first(`,
   `acquire_supported_epoch_lock_first(`, `install_epoch_proof(`,
@@ -41,8 +39,8 @@ occurrences of that kind, so a new one in an allowlisted file, or a stale
 entry, also fails.
 
 Occurrences are found in code only: comments and string literals are
-ignored, and so are function definitions. `attest` is checked in every file.
-The other kinds skip test code, which opens fixtures directly:
+ignored, and so are function definitions. Test code, which opens fixtures
+directly, is skipped:
 test-only files (`tests.rs`, `*_tests.rs`, `test_support.rs`,
 `*_test_hooks.rs`, and anything under a `tests` or `*_tests` directory) and
 `#[cfg(test)] mod` blocks.
@@ -66,16 +64,14 @@ ENTERED_FIRST = re.compile(rf"^\w+\s*:\s*&mut\s+(?:\w+::)*{ENTERED}\s*<[^>]*>\s*
 ENTERED_LITERAL = re.compile(rf"\b{ENTERED}\s*\{{")
 ENTERED_DEFINITION = re.compile(rf"\b(?:struct|impl(?:<[^>]*>)?(?:\s+[\w:]+(?:<[^>]*>)?\s+for)?)\s+$")
 
-ATTEST = "attest"
 BEGIN = "begin"
 EPOCH_LOCK = "epoch-lock"
 AUTOCOMMIT = "autocommit"
 BARE_TRANSACTION = "bare-transaction"
 PATTERNS = {
-    ATTEST: re.compile(r"\battest_transaction\s*\("),
     BEGIN: re.compile(
         r"(?P<receiver>\b\w+)?\s*\.\s*begin"
-        r"(?P<suffix>_immediate|_discard_postgres_on_drop|_catalog_fenced(?:_read_only)?)?"
+        r"(?P<suffix>_immediate)?"
         r"\s*\("
     ),
     EPOCH_LOCK: re.compile(
@@ -131,9 +127,7 @@ def is_test_file(relative: Path) -> bool:
 
 def occurrence_lines(source: str, kind: str) -> list[int]:
     """Lines holding one occurrence of `kind`, in code and not a definition."""
-    code = code_only(source)
-    if kind != ATTEST:
-        code = without_test_modules(code)
+    code = without_test_modules(code_only(source))
     lines = []
     for match in PATTERNS[kind].finditer(code):
         if kind == BEGIN:
@@ -146,11 +140,6 @@ def occurrence_lines(source: str, kind: str) -> list[int]:
             start = match.start()
         lines.append(code.count("\n", 0, start) + 1)
     return lines
-
-
-def call_lines(source: str) -> list[int]:
-    """Lines holding an `attest_transaction(` call, not its definition."""
-    return occurrence_lines(source, ATTEST)
 
 
 def untyped_raw_methods(source: str) -> list[tuple[int, str]]:
@@ -216,12 +205,10 @@ def check(server: Path) -> tuple[list[str], int]:
         return [str(error)], len(files)
 
     failures = []
-    if not call_lines((server / ENTRY).read_text()):
-        failures.append(f"{ENTRY}: the typed entry no longer calls attest_transaction(")
     for entry, kind in allowed:
         if entry == ENTRY or server / entry not in files:
             failures.append(f"{ALLOWLIST}: {entry} is not an ingress source file outside the entry")
-        elif kind != ATTEST and is_test_file(entry):
+        elif is_test_file(entry):
             failures.append(f"{ALLOWLIST}: {entry} is test code, where {kind} is not checked")
     repository = server / RAW_REPOSITORY
     if repository.is_file():
@@ -242,10 +229,10 @@ def check(server: Path) -> tuple[list[str], int]:
         relative = path.relative_to(server)
         if relative == ENTRY:
             continue
+        if is_test_file(relative):
+            continue
         source = path.read_text()
         for kind in KINDS:
-            if kind != ATTEST and is_test_file(relative):
-                continue
             lines = occurrence_lines(source, kind)
             expected = allowed.get((relative, kind), 0)
             if len(lines) == expected:
