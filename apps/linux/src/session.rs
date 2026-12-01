@@ -133,6 +133,12 @@ pub enum SessionEvent {
     },
     /// A XEP-0353 invitation or XEP-0166 session event for the call slot.
     Call(Box<CallEvent>),
+    /// A Space this account follows on another server added, removed or
+    /// renamed a room.
+    RemoteSpace {
+        space: crate::remote_servers::SpaceKey,
+        event: crate::remote_servers::SpaceEvent,
+    },
 }
 
 /// Who this account is in conversations.
@@ -280,7 +286,10 @@ impl Session {
             // park the session (that suppresses push; see #1987).
             resumable: false,
         };
-        let client = WaddleClient::new(config, Box::new(Forwarder(sender)));
+        let client = WaddleClient::new(config, Box::new(Forwarder(sender.clone())));
+        let followed = crate::account_files::Paths::system()
+            .followed_spaces(&crate::accounts::AccountKey::of(account));
+        let hooks = Self::remote_hooks(&client, sender, followed);
         let session = Self {
             client,
             transfers,
@@ -290,7 +299,13 @@ impl Session {
                 nick: account.session.username.clone(),
             },
         };
-        session.connect();
+        // The store is set before the first connection, so no followed-Space
+        // verb can run against the in-memory default.
+        let first = Arc::clone(&session.client);
+        runtime::spawn(async move {
+            hooks.await;
+            first.connect().await
+        });
         (session, receiver)
     }
 

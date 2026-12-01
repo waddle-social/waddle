@@ -198,6 +198,8 @@ mod imp {
         pub rows: RefCell<Option<gio::ListStore>>,
         /// Pins, search and jumps (see ui/message_tools.rs).
         pub tools: RefCell<crate::ui::message_tools::ToolsState>,
+        /// The Spaces followed on other servers (see ui/remote_servers.rs).
+        pub remote: RefCell<crate::ui::remote_servers::RemoteState>,
         /// Room rosters and the account's standing (see ui/rooms.rs).
         pub rooms: RefCell<crate::ui::rooms::RoomsState>,
         /// The unread overview (see ui/inbox.rs).
