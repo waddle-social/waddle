@@ -1,14 +1,14 @@
 use super::allocation::{allocate_sqlite, decode_ordinal, preserve_sqlite};
-use super::decode::decode_sqlite_message_row;
+use super::decode::decode_message_row;
 use super::schema::SELECT_COLUMNS;
 use super::write::{
     find_origin_tombstone_sqlite, insert_sqlite_message_on_connection, InsertConflict,
     MessageInsert,
 };
-use crate::mam::storage::MamStorageError;
+use crate::mam::storage::{MamSql, MamSqlError, MamSqlExecutor, MamStorageError};
 use chrono::{DateTime, Utc};
 use jid::BareJid;
-use sqlx::{Connection, Row, SqliteConnection};
+use sqlx::SqliteConnection;
 use std::num::TryFromIntError;
 use thiserror::Error;
 use waddle_xmpp_core::mam::{ArchiveOrdinal, ArchivedMessage, ArchivedRichMessage};
@@ -54,10 +54,10 @@ pub enum MamTxEncodingError {
 
 #[derive(Debug, Error)]
 pub enum MamTxStoreError {
-    #[error("MAM archive store requires an SQLx-tracked transaction")]
+    #[error("MAM archive store requires a caller-owned transaction")]
     TransactionRequired,
     #[error("MAM archive database error: {0}")]
-    Database(#[from] sqlx::Error),
+    Database(#[from] MamSqlError),
     #[error("MAM archive encoding error: {0}")]
     Encoding(#[from] MamTxEncodingError),
     #[error("MAM archive row could not be decoded")]
@@ -146,27 +146,36 @@ fn same_projection(
         && xml(stored)? == xml(expected)?)
 }
 
-/// Store using a caller-owned, SQLx-tracked transaction. The depth-check
-/// limitation and caller duties are the same as for
-/// [`store_archived_message_on_connection`].
-/// MAM currently has unbounded retention, so absent recorded identities are repaired.
+/// [`store_archived_message`] on an sqlx-tracked SQLite transaction.
 pub async fn store_archived_message_on_sqlite_connection(
     conn: &mut SqliteConnection,
     archive: &BareJid,
     message: &ArchivedMessage,
     expectation: ArchiveExpectation,
 ) -> Result<MamTxStoreOutcome, MamTxStoreError> {
-    require_transaction(conn.is_in_transaction())?;
+    store_archived_message(conn, archive, message, expectation).await
+}
+
+/// Store using a caller-owned transaction on any [`MamSqlExecutor`]. The
+/// caller owns commit and rollback.
+/// MAM currently has unbounded retention, so absent recorded identities are repaired.
+pub async fn store_archived_message(
+    conn: &mut dyn MamSqlExecutor,
+    archive: &BareJid,
+    message: &ArchivedMessage,
+    expectation: ArchiveExpectation,
+) -> Result<MamTxStoreOutcome, MamTxStoreError> {
+    require_transaction(conn.in_transaction())?;
     let (message, stanza_id) = expected_message(archive, message, &expectation)?;
-    let existing = sqlx::query(&format!(
-        "SELECT {SELECT_COLUMNS} FROM main.mam_messages WHERE id = $1"
-    ))
-    .bind(&stanza_id.id)
-    .fetch_optional(&mut *conn)
-    .await?;
+    let mut existing = MamSql::new(format!(
+        "SELECT {SELECT_COLUMNS} FROM main.mam_messages WHERE id = "
+    ));
+    existing.push_bind(&stanza_id.id);
+    let existing = existing.fetch_optional(&mut *conn).await?;
     if let Some(row) = existing {
-        let recorded_archive: String = row.try_get("room_jid")?;
-        let stored_ordinal = row.try_get("archive_seq")?;
+        // SELECT_COLUMNS order: room_jid is column 1, archive_seq is column 16.
+        let recorded_archive = row.get_text(1)?;
+        let stored_ordinal = row.get_i64(16)?;
         if matches!(expectation, ArchiveExpectation::Fresh)
             || recorded_archive != archive.to_string()
         {
@@ -185,7 +194,7 @@ pub async fn store_archived_message_on_sqlite_connection(
                 });
             }
         }
-        let stored = decode_sqlite_message_row(&row)?;
+        let stored = decode_message_row(&row)?;
         if stored
             .rich
             .as_ref()
@@ -241,15 +250,10 @@ pub async fn store_archived_message_on_sqlite_connection(
     .map_err(|error| match &expectation {
         ArchiveExpectation::Existing {
             ordinal: Some(_), ..
-        } if error
-            .as_database_error()
-            .is_some_and(|error| error.is_unique_violation()) =>
-        {
-            MamTxStoreError::OrdinalConflict {
-                stanza_id: stanza_id.clone(),
-                ordinal,
-            }
-        }
+        } if error.is_unique_violation() => MamTxStoreError::OrdinalConflict {
+            stanza_id: stanza_id.clone(),
+            ordinal,
+        },
         _ => MamTxStoreError::Database(error),
     })?
     .is_none()

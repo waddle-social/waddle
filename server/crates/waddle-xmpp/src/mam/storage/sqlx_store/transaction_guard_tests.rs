@@ -36,9 +36,12 @@ fn assert_store_refused(result: Result<MamTxStoreOutcome, MamTxStoreError>) {
     assert!(matches!(result, Err(MamTxStoreError::TransactionRequired)));
 }
 
-fn assert_lock_refused(result: Result<(), sqlx::Error>) {
-    assert!(matches!(result, Err(sqlx::Error::InvalidArgument(message))
-        if message == "MAM archive counter lock requires an SQLx-tracked transaction"));
+fn assert_lock_refused(result: Result<(), crate::mam::MamSqlError>) {
+    let error = result.expect_err("lock outside a transaction is refused");
+    assert_eq!(
+        error.to_string(),
+        "MAM archive counter lock requires a caller-owned transaction"
+    );
 }
 
 #[tokio::test]

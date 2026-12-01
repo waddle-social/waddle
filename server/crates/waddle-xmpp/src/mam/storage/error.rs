@@ -47,3 +47,9 @@ impl From<sqlx::Error> for MamStorageError {
         Self::Database(error.to_string())
     }
 }
+
+impl From<super::MamSqlError> for MamStorageError {
+    fn from(error: super::MamSqlError) -> Self {
+        Self::Database(error.to_string())
+    }
+}

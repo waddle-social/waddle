@@ -17,7 +17,13 @@ impl IngressUowError {
             }
             Self::Substrate(IngressSubstrateError::Database { retry_class }) => *retry_class,
             Self::MamStore(waddle_xmpp::mam::MamTxStoreError::Database(error)) => {
-                DbRetryClass::from_sqlx_error(error)
+                if let Some(error) = error.downcast_ref::<DatabaseError>() {
+                    DbRetryClass::from_database_error(error)
+                } else if let Some(error) = error.downcast_ref::<sqlx::Error>() {
+                    DbRetryClass::from_sqlx_error(error)
+                } else {
+                    DbRetryClass::NotRetryable
+                }
             }
             Self::Inbox(crate::inbox::InboxTxError::Database(error)) => {
                 DbRetryClass::from_database_error(error)
@@ -32,9 +38,16 @@ impl From<waddle_xmpp::mam::MamTxStoreError> for IngressUowError {
     /// contended per-archive ordinal counter) is the same bounded Phase B
     /// wait as any other; it surfaces as `Timeout`, never as a storage fault.
     fn from(error: waddle_xmpp::mam::MamTxStoreError) -> Self {
-        if let waddle_xmpp::mam::MamTxStoreError::Database(sqlx::Error::Database(database)) = &error
-        {
-            if matches!(database.code().as_deref(), Some("57014" | "55P03")) {
+        if let waddle_xmpp::mam::MamTxStoreError::Database(source) = &error {
+            let timed_out = match source.downcast_ref::<DatabaseError>() {
+                Some(error) => super::retry::is_database_timeout(error),
+                None => matches!(
+                    source.downcast_ref::<sqlx::Error>(),
+                    Some(sqlx::Error::Database(database))
+                        if matches!(database.code().as_deref(), Some("57014" | "55P03"))
+                ),
+            };
+            if timed_out {
                 return Self::Timeout;
             }
         }

@@ -10,6 +10,7 @@ pub mod entity_caps;
 pub(crate) mod last_activity;
 pub mod lineage;
 pub mod local_space_subscriptions;
+mod mam_executor;
 mod migrations;
 pub mod placement_fence;
 mod pool;

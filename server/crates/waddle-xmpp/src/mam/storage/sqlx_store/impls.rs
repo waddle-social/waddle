@@ -59,7 +59,7 @@ impl MamStorage for SqlxMamStorage {
     ) -> Result<MamResult, MamStorageError> {
         let mut conn = self.pool.acquire().await?;
         super::query_connection::query_sqlite_connection(
-            &mut conn,
+            &mut *conn,
             archive_jid,
             archive_kind,
             query,
@@ -73,7 +73,7 @@ impl MamStorage for SqlxMamStorage {
         archive_id: &str,
     ) -> Result<Option<ArchivedMessage>, MamStorageError> {
         let mut conn = self.pool.acquire().await?;
-        super::lookup::get_sqlite(&mut conn, archive_id).await
+        super::lookup::get_sqlite(&mut *conn, archive_id).await
     }
 
     async fn get_message_by_stanza_id(
@@ -82,7 +82,7 @@ impl MamStorage for SqlxMamStorage {
         stanza_id: &str,
     ) -> Result<Option<ArchivedMessage>, MamStorageError> {
         let mut conn = self.pool.acquire().await?;
-        super::lookup::get_sqlite_by_stanza_id(&mut conn, archive_jid, stanza_id).await
+        super::lookup::get_sqlite_by_stanza_id(&mut *conn, archive_jid, stanza_id).await
     }
 
     async fn get_message_by_message_id(
@@ -91,7 +91,7 @@ impl MamStorage for SqlxMamStorage {
         message_id: &str,
     ) -> Result<Option<ArchivedMessage>, MamStorageError> {
         let mut conn = self.pool.acquire().await?;
-        super::lookup::get_sqlite_by_message_id(&mut conn, archive_jid, message_id).await
+        super::lookup::get_sqlite_by_message_id(&mut *conn, archive_jid, message_id).await
     }
 
     async fn get_message_by_sender_and_origin_id(
@@ -103,7 +103,7 @@ impl MamStorage for SqlxMamStorage {
     ) -> Result<Option<ArchivedMessage>, MamStorageError> {
         let mut conn = self.pool.acquire().await?;
         super::lookup::get_sqlite_by_sender_and_origin_id(
-            &mut conn,
+            &mut *conn,
             archive_jid,
             archive_kind,
             sender,
@@ -118,13 +118,13 @@ impl MamStorage for SqlxMamStorage {
         stanza_id: &str,
     ) -> Result<Option<ArchivedMessage>, MamStorageError> {
         let mut conn = self.pool.acquire().await?;
-        super::lookup::sqlite(&mut conn, archive_jid, stanza_id).await
+        super::lookup::sqlite(&mut *conn, archive_jid, stanza_id).await
     }
 
     #[instrument(skip(self, room_jid), fields(room = %room_jid))]
     async fn count_messages(&self, room_jid: &BareJid) -> Result<u32, MamStorageError> {
         let mut conn = self.pool.acquire().await?;
-        super::query_connection::count_sqlite_connection(&mut conn, room_jid).await
+        super::query_connection::count_sqlite_connection(&mut *conn, room_jid).await
     }
 
     #[instrument(skip(self, tombstone))]
