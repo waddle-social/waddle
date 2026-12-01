@@ -644,6 +644,213 @@ enum RevocationControl {
     AckTimeout,
 }
 
+async fn explicit_revocation_retires_accepted_outbox_after_crash_gap(
+    fixture: Fixture,
+    control: RevocationControl,
+) {
+    fixture.attach_upstream_custody().await;
+    fixture
+        .backing
+        .set_affiliation(
+            &fixture.service,
+            &fixture.node,
+            &fixture.owner,
+            Affiliation::None,
+        )
+        .await
+        .expect("fail projection after queue commit");
+    let first = fixture.claim().await;
+    assert!(matches!(
+        fixture.publish(&first).await,
+        NotificationOutboxPublishOutcome::RetryScheduled { .. }
+    ));
+    assert_eq!(
+        fixture
+            .push_db
+            .count("push_publish_jobs WHERE acceptance_scope = 'canonical'")
+            .await,
+        1
+    );
+    fixture
+        .push
+        .remove_registered_nodes_for_owner(
+            &fixture.owner,
+            fixture.service.as_str(),
+            Some(&fixture.node),
+        )
+        .await
+        .expect("explicit registration revocation");
+    fixture
+        .subscriptions
+        .remove(
+            &fixture.owner.to_string(),
+            &fixture.service.to_string(),
+            Some(&fixture.node),
+        )
+        .await
+        .expect("revoked user registration");
+    assert_eq!(
+        fixture
+            .outbox_db
+            .count("ingress_effect_descendants WHERE settled_at IS NULL")
+            .await,
+        1,
+        "foreign provider revocation cannot settle upstream custody"
+    );
+    let resumed = fixture.claim().await;
+    if control == RevocationControl::Stale {
+        assert!(matches!(
+            fixture.publish(&first).await,
+            NotificationOutboxPublishOutcome::RetryScheduled { .. }
+        ));
+        assert_eq!(fixture.outbox_db.count("notification_outbox WHERE status = 'in-progress' AND queue_acceptance_may_exist = 1").await, 1);
+        assert_eq!(
+            fixture
+                .outbox_db
+                .count("ingress_effect_descendants WHERE settled_at IS NULL")
+                .await,
+            1,
+            "stale proof cannot settle successor custody"
+        );
+        assert_eq!(
+            fixture
+                .push_db
+                .count("push_publish_jobs WHERE upstream_completed = 0")
+                .await,
+            1
+        );
+    }
+    if control == RevocationControl::AckFailure {
+        match fixture.push_db.db.driver() {
+            waddle_server::db::DatabaseDriver::Sqlite => fixture.push_db.execute("CREATE TRIGGER reject_ack BEFORE UPDATE OF upstream_completed ON push_publish_jobs BEGIN SELECT RAISE(ABORT, 'ACK failure'); END", ()).await,
+        }
+    }
+    let mut held = if control == RevocationControl::AckTimeout {
+        let mut tx = fixture
+            .push_db
+            .db
+            .begin_immediate()
+            .await
+            .expect("held provider row");
+        tx.execute(
+            "UPDATE push_publish_jobs SET upstream_completed = upstream_completed",
+            (),
+        )
+        .await
+        .expect("provider lock");
+        Some(tx)
+    } else {
+        None
+    };
+    let outcome = if control == RevocationControl::Renamed {
+        fixture
+            .outbox
+            .publish_claimed_job(
+                &resumed,
+                &fixture.push,
+                &fixture.subscriptions,
+                &fixture.inbox,
+                &InMemoryBlockingStorage::new(),
+                &"new-push.example.com"
+                    .parse::<BareJid>()
+                    .expect("renamed service"),
+            )
+            .await
+            .expect("renamed completion")
+    } else if control == RevocationControl::AckTimeout {
+        tokio::time::timeout(std::time::Duration::from_secs(4), fixture.publish(&resumed))
+            .await
+            .expect("postcommit ACK is bounded")
+    } else {
+        fixture.publish(&resumed).await
+    };
+    if control == RevocationControl::AckTimeout {
+        assert_eq!(
+            fixture
+                .push_db
+                .count("push_publish_jobs WHERE upstream_completed = 0")
+                .await,
+            1,
+            "held provider row retains proof while ACK times out"
+        );
+    }
+    if let Some(tx) = held.take() {
+        tx.rollback().await.expect("release provider lock");
+    }
+    assert!(
+        matches!(outcome, NotificationOutboxPublishOutcome::Failed { .. }),
+        "exact explicitly cancelled acceptance must retire the outbox without recreating work"
+    );
+    if control == RevocationControl::AckFailure {
+        assert_eq!(
+            fixture
+                .push_db
+                .count("push_publish_jobs WHERE upstream_completed = 0")
+                .await,
+            1,
+            "ACK failure never reopens completed owner"
+        );
+    } else if control != RevocationControl::AckTimeout {
+        assert_eq!(
+            fixture
+                .push_db
+                .count("push_publish_jobs WHERE upstream_completed = 1")
+                .await,
+            1
+        );
+    }
+    assert_eq!(fixture.outbox_db.count("notification_outbox WHERE status = 'failed' AND queue_acceptance_may_exist = 0 AND claim_token IS NULL").await, 1);
+    assert_eq!(fixture.push_db.count("push_publish_jobs").await, 1);
+    assert_eq!(fixture.push_db.count("push_delivery_attempts").await, 0);
+    assert!(fixture
+        .outbox
+        .claim_due_outbox_jobs(DrainScope::All, 1)
+        .await
+        .expect("terminal owner")
+        .is_empty());
+    assert_eq!(
+        fixture
+            .outbox_db
+            .count("ingress_effect_descendants WHERE settled_at IS NOT NULL")
+            .await,
+        1,
+        "exact proof settles the separate upstream descendant"
+    );
+    let budget = waddle_server::ingress_substrate::AliasGcBudget {
+        deadline: tokio::time::Instant::now() + std::time::Duration::from_secs(10),
+        lock_timeout: std::time::Duration::from_secs(1),
+        statement_timeout: std::time::Duration::from_secs(2),
+        scan_timeout: std::time::Duration::from_secs(2),
+        progress: waddle_server::ingress_substrate::AliasGcProgress::default(),
+    };
+    assert_eq!(
+        waddle_server::ingress_substrate::gc_expired_aliases(
+            &fixture.outbox_db.db,
+            chrono::Utc::now() + chrono::Duration::days(9),
+            budget
+        )
+        .await
+        .expect("settled tail permits GC")
+        .deleted_messages,
+        1
+    );
+    drop(held);
+    fixture.close().await;
+}
+
+#[tokio::test]
+async fn sqlite_explicit_revocation_retires_crash_gap_outbox() {
+    explicit_revocation_retires_accepted_outbox_after_crash_gap(
+        Fixture::new(
+            IngressFixture::sqlite().await,
+            IngressFixture::sqlite().await,
+        )
+        .await,
+        RevocationControl::Normal,
+    )
+    .await;
+}
+
 async fn generic_failed_acceptance_is_not_revocation_proof(fixture: Fixture) {
     fixture.attach_upstream_custody().await;
     fixture
@@ -767,4 +974,25 @@ async fn sqlite_generic_failure_text_does_not_retire_uncertain_outbox() {
         .await,
     )
     .await;
+}
+
+async fn controlled_revocation(control: RevocationControl) {
+    let fixture = Fixture::new(
+        IngressFixture::sqlite().await,
+        IngressFixture::sqlite().await,
+    )
+    .await;
+    explicit_revocation_retires_accepted_outbox_after_crash_gap(fixture, control).await;
+}
+#[tokio::test]
+async fn sqlite_stale_revocation_proof_cannot_clear_successor_uncertainty() {
+    controlled_revocation(RevocationControl::Stale).await;
+}
+#[tokio::test]
+async fn sqlite_revocation_proof_survives_configured_service_rename() {
+    controlled_revocation(RevocationControl::Renamed).await;
+}
+#[tokio::test]
+async fn sqlite_remote_ack_failure_does_not_reopen_completed_outbox() {
+    controlled_revocation(RevocationControl::AckFailure).await;
 }

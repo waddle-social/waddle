@@ -196,6 +196,36 @@ async fn ingress_owner_acceptance_sqlite() {
     relayed_owner_acceptance(IngressFixture::sqlite().await).await;
 }
 
+async fn unsupported_epoch(fixture: IngressFixture) {
+    // The Postgres activation guard admits exactly one +1 step per
+    // transaction, so walk 0 -> 1 -> 2 -> 3 instead of jumping straight past
+    // the supported epoch.
+    let sql = match fixture.db.driver() {
+        waddle_server::db::DatabaseDriver::Sqlite => "UPDATE ingress_protocol_epoch SET epoch = epoch + 1, activated_at = ?, lineage_uuid = ? WHERE id = 1",
+    };
+    for _ in 0..3 {
+        fixture
+            .execute(
+                sql,
+                waddle_server::db_params![
+                    chrono::Utc::now().to_rfc3339(),
+                    uuid::Uuid::new_v4().to_string()
+                ],
+            )
+            .await;
+    }
+    let failure = commit_submission(&fixture.uow, &fixture.submission(None, "not committed"), 5)
+        .await
+        .expect_err("unsupported epoch");
+    assert_eq!(failure.class(), IngressDecisionClass::EpochUnsupported);
+    assert_eq!(fixture.count("ingress_messages").await, 0);
+    fixture.close().await;
+}
+#[tokio::test]
+async fn ingress_epoch_unsupported_sqlite() {
+    unsupported_epoch(IngressFixture::sqlite().await).await;
+}
+
 async fn local_room_commit(
     fixture: IngressFixture,
     fence: waddle_server::ingress::effects::room::RoomFenceRequirement,

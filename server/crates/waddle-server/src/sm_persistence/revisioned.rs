@@ -29,6 +29,7 @@ mod types;
 
 pub use frontier::ExposureFrontier;
 pub use implementation::RevisionedSmStorage;
+pub use schema::bootstrap_revisioned_sm_owner_schema;
 pub use types::{
     ApplyResult, Capture, Effect, Mutation, Readback, Request, Revision, RevisionError,
 };

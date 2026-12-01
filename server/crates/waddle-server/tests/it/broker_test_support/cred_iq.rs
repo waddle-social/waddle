@@ -17,7 +17,7 @@ use waddle_broker::{
     seal_credential_for_broker, AuthProvenance, BrokerCustodyService, BrokerSubkeyRing,
     CellAssertedAdminFlags, ClientSealContext, ColonyBrokerClaims, ColonyJwtVerifier,
     DestructionLedgerStore, DeviceKeyRegistry, Key256, KeyHierarchyService, LocalKmsProvider,
-    RootBkskPinSet, RootBkskSigner, SecretBytes,
+    RootBkskPinSet, RootBkskSigner, SecretBytes, TursoLedgerStore,
 };
 use waddle_broker_core::identity::{AccountId, TenantId};
 use waddle_server::credential_iq::{CredentialIqContext, CredentialIqHandler};
@@ -75,6 +75,58 @@ pub struct CredIqTestHarness {
 }
 
 impl CredIqTestHarness {
+    pub async fn new(kid: &str) -> (Self, Arc<TursoLedgerStore>) {
+        let now_s = 1_760_000_000u64;
+        let now_ms = (now_s * 1000) as i64;
+        let (jwk, enc) = make_jwk(kid);
+        let root = RootBkskSigner::generate().expect("root");
+        let pins = RootBkskPinSet::new(&[root.public_key_sec1()]).expect("pins");
+
+        let kms = Arc::new(LocalKmsProvider::new());
+        let hierarchy = Arc::new(KeyHierarchyService::new("example.com", kms));
+        let ledger = Arc::new(
+            TursoLedgerStore::open_in_dir(&tempfile::tempdir().expect("ledger directory").keep())
+                .await
+                .expect("ledger"),
+        );
+        let custody = Arc::new(
+            BrokerCustodyService::new(
+                hierarchy,
+                Arc::clone(&ledger) as Arc<dyn DestructionLedgerStore>,
+            )
+            .await
+            .expect("custody"),
+        );
+        let ring = Arc::new(BrokerSubkeyRing::new("example.com"));
+        let bundle = ring
+            .rotate_subkey(&root, 1, now_ms - 1_000, now_ms + 86_400_000)
+            .expect("subkey");
+        let verifier = Arc::new(ColonyJwtVerifier::new(
+            "https://colony.example.com",
+            "urn:waddle:broker:example.com",
+            JwkSet { keys: vec![jwk] },
+        ));
+        let handler =
+            CredentialIqHandler::new(custody, ring, verifier, Arc::new(DeviceKeyRegistry::new()));
+        let acct = AccountId::new_v4();
+        let tenant_id = TenantId::parse("example.com").expect("tenant");
+
+        (
+            Self {
+                now_s,
+                now_ms,
+                kid: kid.to_owned(),
+                enc,
+                pins,
+                bundle,
+                acct,
+                tenant_id,
+                handler,
+            },
+            ledger,
+        )
+    }
+
     pub fn seal_member_payload(&self, nonce: &str, plaintext: &[u8]) -> SealedPayloadXml {
         let seal_ctx = ClientSealContext {
             trust_domain: "example.com".to_owned(),

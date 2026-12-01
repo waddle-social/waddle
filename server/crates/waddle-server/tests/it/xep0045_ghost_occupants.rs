@@ -12,3 +12,9 @@ mod ingress_support;
 #[path = "ingress_cases/muc_progress_support.rs"]
 pub mod muc_progress_support;
 use ingress_support::IngressFixture;
+
+#[tokio::test]
+async fn xep0045_seated_ghost_occupant_is_never_evicted_sqlite() {
+    muc_progress_support::seated_ghost_occupant_is_never_evicted(IngressFixture::sqlite().await)
+        .await;
+}

@@ -30,42 +30,6 @@ pub struct Managed {
 }
 
 impl Managed {
-    /// The fixture's scope on one replica that hosts its room for
-    /// `home-b.test`, with [`GUEST`] an effective member of the room.
-    /// `None` without PostgreSQL.
-    pub async fn start(label: &str, adjust: impl FnOnce(&mut Spec)) -> Option<Self> {
-        let wiring = Wiring::new(adjust).await;
-        let mut deployment = Deployment::start_running(label, 1, &wiring.config).await?;
-        // Grants are written under the trusted-home list of the snapshot
-        // the replica runs, as a replica's own writer issues them; the
-        // grant fixture's default policy lists no trusted home.
-        let homes: Vec<&str> = wiring
-            .config
-            .admission()
-            .trusted_homes()
-            .iter()
-            .map(|home| home.as_str())
-            .collect();
-        deployment.grants.policy = super::host_grant_support::issuance_policy(&homes);
-        deployment
-            .grants
-            .set(OWNER, GUEST, RoomAffiliation::Member)
-            .await
-            .expect("the remote membership");
-        deployment
-            .grants
-            .activate_current(&deployment.grants.scope)
-            .await;
-        // A managed room needs its `federated` setting like any other; the
-        // fixture's catalog row is written without it.
-        deployment.replicas[0]
-            .federate(&deployment.grants.scope.channel_id, true)
-            .await;
-        let state = Arc::clone(&deployment.replicas[0].state);
-        let hosted = Hosted::serve(wiring, state, RouterLimits::default()).await;
-        Some(Self { deployment, hosted })
-    }
-
     pub fn room(&self) -> BareJid {
         self.deployment.room().clone()
     }

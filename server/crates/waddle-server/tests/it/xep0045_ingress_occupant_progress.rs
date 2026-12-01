@@ -42,6 +42,16 @@ replay_case!(
 );
 
 #[tokio::test]
+async fn xep0045_ingress_occupant_progress_departed_occupant_sqlite() {
+    muc_progress_support::departed_occupant_maintenance(IngressFixture::sqlite().await).await;
+}
+
+#[tokio::test]
 async fn xep0045_ingress_occupant_progress_maintenance_sqlite() {
     muc_progress_support::maintenance(IngressFixture::sqlite().await).await;
+}
+
+#[tokio::test]
+async fn xep0045_archived_reflection_replay_sqlite() {
+    muc_progress_support::archived_reflection_replay(IngressFixture::sqlite().await).await;
 }

@@ -34,6 +34,19 @@ fn offline_plan(fixture: &IngressFixture, origin: &str) -> IngressSubmission {
     )
 }
 
+async fn backdate_pending(fixture: &IngressFixture) -> chrono::DateTime<chrono::Utc> {
+    let received_at = chrono::DateTime::from_timestamp_millis(1_700_000_000_123)
+        .expect("canonical receipt timestamp");
+    let sql = match fixture.db.driver() {
+        waddle_server::db::DatabaseDriver::Sqlite =>
+            "UPDATE ingress_messages SET created_at = strftime('%Y-%m-%dT%H:%M:%fZ', ?) WHERE terminal_at IS NULL",
+    };
+    fixture
+        .execute(sql, waddle_server::db_params![received_at.to_rfc3339()])
+        .await;
+    received_at
+}
+
 async fn wait_for_terminal_count(fixture: &IngressFixture, expected: i64) {
     tokio::time::timeout(Duration::from_secs(15), async {
         loop {
@@ -49,6 +62,185 @@ async fn wait_for_terminal_count(fixture: &IngressFixture, expected: i64) {
     })
     .await
     .expect("maintenance recovers the recorded notification obligations");
+}
+
+async fn lost_offline_notification_candidate_recovers_once(
+    fixture: IngressFixture,
+    extension: bool,
+) {
+    let store = NotificationOutboxStore::try_new(fixture.db.clone())
+        .await
+        .expect("notification schema");
+    let environment: Arc<dyn RecoveryEnvironment> = Arc::new(OfflineRecoveryEnvironment {
+        connections: ConnectionRegistry::new(),
+        pending: Arc::new(
+            DatabasePendingDeliveryStorage::open(
+                Some(fixture.db.database_url()),
+                QuotaPolicy::Unlimited,
+            )
+            .await
+            .expect("pending storage"),
+        ),
+    });
+    let authority = fixture.authority().await;
+    authority.bind_recovery_environment(Arc::downgrade(&environment));
+    let submission = if extension {
+        extension_recovery_support::offline_submission(
+            extension_recovery_support::extension_submission(
+                &fixture,
+                "push-recovery-original",
+                "canonical offline body",
+            )
+            .await,
+            "push-recovery-original",
+        )
+    } else {
+        offline_plan(&fixture, "push-recovery-original")
+    };
+    let decision = authority.commit(&submission).await;
+    assert_eq!(decision.class, IngressDecisionClass::Accepted);
+    assert_eq!(fixture.count("ingress_effect_intents").await, 3);
+    assert_eq!(fixture.count("ingress_effect_receipts").await, 0);
+    assert_eq!(fixture.count("pending_delivery").await, 0);
+    assert_eq!(
+        store.count_all_candidates().await.expect("candidate count"),
+        0
+    );
+    // Deliberately discard Phase C: only the public maintenance executor can enqueue this notification.
+    drop(decision);
+    if extension {
+        extension_recovery_support::revoke_after_commit(&fixture, &submission).await;
+        assert_eq!(
+            authority.commit(&submission).await.class,
+            IngressDecisionClass::PrincipalMissing
+        );
+    }
+    // No push policy store exists in the recovery environment: only the frozen
+    // Inserted obligation can authorize materializing this candidate.
+    let canonical_receipt_at = backdate_pending(&fixture).await;
+    authority.trigger_maintenance();
+    wait_for_terminal_count(&fixture, 1).await;
+    assert_eq!(fixture.count("pending_delivery").await, 1);
+    assert_eq!(
+        store.count_all_candidates().await.expect("candidate count"),
+        1
+    );
+    assert_eq!(fixture.count("ingress_effect_receipts").await, 3);
+    let socket_identity_filter = "notification_candidates WHERE recipient_bare_jid = 'juliet@example.com' AND sender_jid = 'romeo@example.com/phone' AND conversation_jid = 'romeo@example.com' AND stanza_id_by = 'juliet@example.com' AND stanza_id = 'push-recovery-original' AND class = 'dm' AND reason = 'offline_dm'";
+    let extension_identity_filter = "notification_candidates WHERE recipient_bare_jid = 'juliet@example.com' AND sender_jid = 'romeo@example.com/extension-host' AND conversation_jid = 'romeo@example.com' AND stanza_id_by = 'juliet@example.com' AND stanza_id = 'push-recovery-original' AND class = 'dm' AND reason = 'offline_dm'";
+    let identity_filter = if extension {
+        extension_identity_filter
+    } else {
+        socket_identity_filter
+    };
+    assert_eq!(
+        fixture.count(identity_filter).await,
+        1,
+        "the recorded recipient and stanza identity reach the XEP-0357 outbox"
+    );
+    let created_at = fixture.optional_text("SELECT CAST(created_at_ms AS TEXT) FROM notification_candidates WHERE stanza_id = 'push-recovery-original'").await;
+
+    assert_eq!(
+        created_at,
+        Some(canonical_receipt_at.timestamp_millis().to_string()),
+        "recovered candidates retain canonical receipt ordering"
+    );
+
+    // A separate lost obligation proves the next pass completed, rather than relying on a sleep.
+    let sentinel = offline_plan(&fixture, "push-recovery-second-pass");
+    assert_eq!(
+        authority.commit(&sentinel).await.class,
+        IngressDecisionClass::Accepted
+    );
+    backdate_pending(&fixture).await;
+    authority.trigger_maintenance();
+    wait_for_terminal_count(&fixture, 2).await;
+    assert_eq!(
+        store.count_all_candidates().await.expect("candidate count"),
+        2
+    );
+    assert_eq!(
+        fixture.count(identity_filter).await,
+        1,
+        "a second pass creates no duplicate original candidate"
+    );
+    assert_eq!(fixture.optional_text("SELECT CAST(created_at_ms AS TEXT) FROM notification_candidates WHERE stanza_id = 'push-recovery-original'").await, created_at, "a second pass does not replace the original candidate");
+    assert_eq!(fixture.count("pending_delivery").await, 2);
+    assert_eq!(fixture.count("ingress_effect_receipts").await, 6);
+    assert!(authority.drain_and_join(Duration::from_secs(15)).await);
+    drop(authority);
+    drop(environment);
+    drop(store);
+    fixture.close().await;
+}
+
+#[tokio::test]
+async fn sqlite_lost_offline_notification_candidate_recovers_once() {
+    lost_offline_notification_candidate_recovers_once(IngressFixture::sqlite().await, false).await;
+}
+
+#[tokio::test]
+async fn sqlite_extension_frozen_notification_recovers_after_revocation() {
+    lost_offline_notification_candidate_recovers_once(IngressFixture::sqlite().await, true).await;
+}
+
+#[tokio::test]
+async fn sqlite_retraction_discharges_a_frozen_offline_candidate_intent() {
+    use waddle_xmpp::ingress::{DigestContext, DigestInput};
+    use waddle_xmpp::xep::xep0424::build_retract_element;
+
+    let fixture = IngressFixture::sqlite().await;
+    let store = NotificationOutboxStore::try_new(fixture.db.clone())
+        .await
+        .expect("notification schema");
+    let environment: Arc<dyn RecoveryEnvironment> = Arc::new(OfflineRecoveryEnvironment {
+        connections: ConnectionRegistry::new(),
+        pending: Arc::new(
+            DatabasePendingDeliveryStorage::open(
+                Some(fixture.db.database_url()),
+                QuotaPolicy::Unlimited,
+            )
+            .await
+            .expect("pending storage"),
+        ),
+    });
+    let authority = fixture.authority().await;
+    authority.bind_recovery_environment(Arc::downgrade(&environment));
+    let mut submission = offline_plan(&fixture, "retraction-with-frozen-candidate");
+    submission
+        .plan
+        .sanitized_message
+        .payloads
+        .push(build_retract_element("earlier-message"));
+    submission.digest_input = DigestInput::from_parsed(
+        &submission.plan.sanitized_message,
+        &DigestContext {
+            target: submission.target.clone(),
+            server_authorities: vec![fixture.principal.bare_jid().clone()],
+            stanza_lang: None,
+        },
+    )
+    .expect("retraction digest");
+    assert_eq!(
+        authority.commit(&submission).await.class,
+        IngressDecisionClass::Accepted
+    );
+    assert_eq!(fixture.count("ingress_effect_intents").await, 3);
+
+    backdate_pending(&fixture).await;
+    authority.trigger_maintenance();
+    wait_for_terminal_count(&fixture, 1).await;
+    assert_eq!(fixture.count("pending_delivery").await, 1);
+    assert_eq!(fixture.count("ingress_effect_receipts").await, 3);
+    assert_eq!(
+        store.count_all_candidates().await.expect("candidate count"),
+        0
+    );
+    assert!(authority.drain_and_join(Duration::from_secs(15)).await);
+    drop(authority);
+    drop(environment);
+    drop(store);
+    fixture.close().await;
 }
 
 #[cfg(feature = "test-support")]

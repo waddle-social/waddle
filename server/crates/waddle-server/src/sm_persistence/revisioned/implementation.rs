@@ -229,7 +229,7 @@ async fn reserve_acknowledgement_window(
     current: &Capture,
     h: u32,
 ) -> Result<(), RevisionError> {
-    let sql = { "SELECT outbound_count, last_acked FROM sm_sessions WHERE stream_id = ?" };
+    let sql = "SELECT outbound_count, last_acked FROM sm_sessions WHERE stream_id = ?";
     let mut rows = tx
         .query(sql, crate::db_params![current.revision.stream.as_str()])
         .await

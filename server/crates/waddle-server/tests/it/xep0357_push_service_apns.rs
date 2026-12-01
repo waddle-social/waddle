@@ -1260,6 +1260,232 @@ async fn execute_offline_notification(
     );
 }
 
+#[tokio::test]
+async fn offline_propose_reaches_only_pushkit_and_plain_dm_reaches_only_alert_token() {
+    use waddle_server::notification_activity::NoopActivityReader;
+    use waddle_server::notification_outbox::{
+        NoopDndReader, NoopRoomPolicy, NotificationClass, NotificationDrainDeps,
+        NotificationOutboxStore,
+    };
+    use waddle_server::notification_settings_projection::NotificationSettingsProjectionStore;
+    use waddle_server::pending_delivery::DatabasePendingDeliveryStorage;
+    use waddle_server::push_registrations::DatabasePushRegistrationStore;
+    use waddle_xmpp::pending_delivery::QuotaPolicy;
+    use waddle_xmpp::xep::xep0191::InMemoryBlockingStorage;
+    use waddle_xmpp::xep::xep0353::CallOffer;
+
+    let fixture = ingress_support::IngressFixture::sqlite().await;
+    let recipient: BareJid = "juliet@example.com".parse().expect("recipient");
+    fixture.execute("INSERT INTO users (jid, username, xmpp_localpart, localpart_key, tenant_id, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)", db_params![recipient.to_string(), "juliet", "juliet", "juliet", recipient.domain().to_string(), chrono::Utc::now().to_rfc3339(), chrono::Utc::now().to_rfc3339()]).await;
+    assert_eq!(
+        fixture
+            .count("sessions WHERE user_jid = 'juliet@example.com'")
+            .await,
+        0,
+        "recipient account has no session"
+    );
+    let sender = FakeApnsSender::default();
+    let inbox = Arc::new(
+        waddle_server::inbox::DatabaseInboxStorage::from_database(fixture.db.clone())
+            .await
+            .expect("inbox"),
+    );
+    let push = DatabasePushServiceStore::new_with_secret_key(
+        fixture.db.clone(),
+        b"waddle-push-service-test-secret-key",
+    )
+    .await
+    .expect("push store")
+    .with_inbox_storage(inbox.clone())
+    .with_apns_provider(
+        counting_tokens(),
+        Arc::new(sender.clone()),
+        ApnsTopic::parse(BUNDLE_ID).expect("bundle topic"),
+    )
+    .expect("valid alert and VoIP topics");
+    let subscriptions = DatabasePushRegistrationStore::try_new(fixture.db.clone())
+        .await
+        .expect("registration store");
+    let alert_node = push
+        .ensure_node(&recipient, BUNDLE_ID)
+        .await
+        .expect("alert node");
+    let voip_node = push
+        .ensure_node(&recipient, "social.waddle.app.voip")
+        .await
+        .expect("VoIP node");
+    for (node, token) in [(alert_node.node(), TOKEN_A), (voip_node.node(), TOKEN_B)] {
+        register_apple_device(&push, &recipient, node, "iphone", "prod", token).await;
+        push.register_first_party_node_for_owner(&recipient, PUSH_SERVICE_JID, node, None)
+            .await
+            .expect("enable node");
+    }
+    let outbox = NotificationOutboxStore::try_new(fixture.db.clone())
+        .await
+        .expect("outbox");
+    let environment: Arc<dyn waddle_server::ingress::RecoveryEnvironment> =
+        Arc::new(OfflinePushEnvironment {
+            connections: waddle_xmpp::registry::ConnectionRegistry::new(),
+            pending: Arc::new(
+                DatabasePendingDeliveryStorage::open(
+                    Some(fixture.db.database_url()),
+                    QuotaPolicy::Unlimited,
+                )
+                .await
+                .expect("pending delivery"),
+            ),
+        });
+    let authority = fixture.authority().await;
+    authority.bind_recovery_environment(Arc::downgrade(&environment));
+    let service: BareJid = PUSH_SERVICE_JID.parse().expect("push service");
+    let blocking = InMemoryBlockingStorage::new();
+    let settings = NotificationSettingsProjectionStore::new(fixture.db.clone());
+    let offer = offline_submission(
+        &fixture,
+        "offline-call-archive",
+        Some(CallOffer::audio_video()),
+    );
+    execute_offline_notification(&fixture, &authority, environment.as_ref(), &offer, 1).await;
+    let candidates = outbox.pending_candidates(16).await.expect("call candidate");
+    assert_eq!(candidates.len(), 1);
+    assert_eq!(candidates[0].class(), NotificationClass::Call);
+    assert!(
+        inbox.list(&recipient).await.expect("inbox").is_empty(),
+        "call never projects into inbox"
+    );
+    let created_at_ms = fixture.optional_text("SELECT CAST(created_at_ms AS TEXT) FROM notification_candidates WHERE stanza_id = 'offline-call-archive'")
+        .await.expect("receipt timestamp").parse::<u64>().expect("timestamp");
+    let expires = created_at_ms / 1000 + 45;
+    assert_eq!(
+        outbox
+            .drain_pending_candidates_into_outbox(
+                &subscriptions,
+                &blocking,
+                &settings,
+                NotificationDrainDeps::new(&NoopRoomPolicy, &NoopDndReader, &NoopActivityReader),
+                &service,
+                DrainBatch {
+                    scope: DrainScope::All,
+                    batch_size: 16
+                },
+            )
+            .await
+            .expect("drain call candidate"),
+        1
+    );
+    let jobs = outbox
+        .claim_due_outbox_jobs(DrainScope::All, 16)
+        .await
+        .expect("claim call jobs");
+    assert_eq!(jobs.len(), 2, "one job for each registered node");
+    for job in jobs {
+        outbox
+            .publish_claimed_job(
+                &job,
+                &push,
+                &subscriptions,
+                inbox.as_ref(),
+                &blocking,
+                &service,
+            )
+            .await
+            .expect("publish call with zero unread");
+    }
+    push.drain_queued_notification_publish_jobs(16)
+        .await
+        .expect("provider drain");
+    assert!(
+        sender.calls_for(TOKEN_A).is_empty(),
+        "alert token receives no call"
+    );
+    let calls = sender.calls_for(TOKEN_B);
+    assert_eq!(calls.len(), 1, "one request reaches PushKit token");
+    let call = &calls[0];
+    assert_eq!(call.push_type, ApnsPushType::Voip);
+    assert_eq!(call.topic, "social.waddle.app.voip");
+    assert_eq!(call.priority, ApnsPriority::Immediate);
+    assert_eq!(call.expiration, expires);
+    assert!(call.collapse_id.is_none());
+    assert_eq!(
+        call.payload,
+        serde_json::json!({
+            "waddle": {
+                "v": 1, "class": "call", "conversation": "romeo@example.com",
+                "item": "offline-call-archive", "node": voip_node.node(),
+                "call": { "sid": "call-session-1", "video": true, "expires": expires }
+            }
+        })
+    );
+    for leaked in ["aps", "body", "sender", "display", "private direct-message"] {
+        assert!(
+            !call.raw_payload.contains(leaked),
+            "call payload leaked {leaked}"
+        );
+    }
+    let dm = offline_submission(&fixture, "offline-dm-archive", None);
+    execute_offline_notification(&fixture, &authority, environment.as_ref(), &dm, 2).await;
+    seed_unread_entries(&push, &recipient, "romeo@example.com", 1).await;
+    assert_eq!(
+        outbox
+            .drain_pending_candidates_into_outbox(
+                &subscriptions,
+                &blocking,
+                &settings,
+                NotificationDrainDeps::new(&NoopRoomPolicy, &NoopDndReader, &NoopActivityReader),
+                &service,
+                DrainBatch {
+                    scope: DrainScope::All,
+                    batch_size: 16
+                },
+            )
+            .await
+            .expect("drain DM candidate"),
+        1
+    );
+    for job in outbox
+        .claim_due_outbox_jobs(DrainScope::All, 16)
+        .await
+        .expect("claim DM jobs")
+    {
+        outbox
+            .publish_claimed_job(
+                &job,
+                &push,
+                &subscriptions,
+                inbox.as_ref(),
+                &blocking,
+                &service,
+            )
+            .await
+            .expect("publish DM");
+    }
+    push.drain_queued_notification_publish_jobs(16)
+        .await
+        .expect("DM provider drain");
+    let alerts = sender.calls_for(TOKEN_A);
+    assert_eq!(alerts.len(), 1, "plain DM reaches alert token");
+    assert_eq!(alerts[0].push_type, ApnsPushType::Alert);
+    assert_eq!(
+        alerts[0].payload["aps"]["alert"]["loc-key"],
+        "WADDLE_PUSH_DM"
+    );
+    assert_eq!(alerts[0].payload["waddle"]["item"], "offline-dm-archive");
+    assert_eq!(
+        sender.calls_for(TOKEN_B).len(),
+        1,
+        "PushKit token receives no plain DM"
+    );
+    assert_eq!(fixture.count("pending_delivery").await, 2);
+    assert!(authority.drain_and_join(Duration::from_secs(15)).await);
+    drop(authority);
+    drop(environment);
+    drop(outbox);
+    drop(subscriptions);
+    drop(push);
+    drop(inbox);
+    fixture.close().await;
+}
+
 fn item_with_call_context(item_id: &str, class: &str, call: Option<Element>) -> PubSubItem {
     let mut context = Element::builder("context", WADDLE_PUSH_CONTEXT_NS)
         .attr(
