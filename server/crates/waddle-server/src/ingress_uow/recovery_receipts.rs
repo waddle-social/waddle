@@ -1,5 +1,4 @@
 //! Atomic notification candidate and recovery writes beneath the canonical lock.
-use crate::db::DatabaseDriver;
 use crate::ingress_substrate::DefinerApiCandidateContext;
 use crate::ingress_substrate::MessageEnvelope;
 use std::collections::BTreeSet;
@@ -29,42 +28,8 @@ async fn pending_notification_sources(
     };
     let (routes, route_seed) = pending_route_notification_sources(tx, row).await?;
     let mut sources = Vec::new();
-    let (transaction, prepared) = tx.prepared_parts();
-    if let Some(api) = prepared.and_then(DefinerApiCandidateContext::from_prepared) {
-        let function = api.qualified_function("waddle_ingress_list_pending_archive_sources");
-        let (mut after_message, mut after_kind, mut after_hash, mut after_pending) =
-            (None::<String>, None::<i32>, None::<Vec<u8>>, None::<String>);
-        loop {
-            let mut rows = transaction
-                .query(
-                    &format!(
-                        "SELECT message_key, kind, semantic_identity_hash, payload_version, payload, pending_row_id FROM {function}(?::text, ?::text, ?::uuid, ?::integer, ?::bytea, ?::text, 256)"
-                    ),
-                    crate::db_params![
-                        row.recipient.to_string(),
-                        row.id.as_str(),
-                        after_message.clone(),
-                        after_kind,
-                        after_hash.clone(),
-                        after_pending.clone(),
-                    ],
-                )
-                .await?;
-            let mut count = 0usize;
-            while let Some(source) = rows.next().await? {
-                after_message = Some(source.get(0)?);
-                after_kind = Some(source.get(1)?);
-                after_hash = Some(source.get(2)?);
-                after_pending = Some(source.get(5)?);
-                append_pending_archive_source(&source, row, &routes, &mut sources)?;
-                count += 1;
-            }
-            drop(rows);
-            if count < 256 {
-                break;
-            }
-        }
-    } else {
+    let (transaction, _prepared) = tx.prepared_parts();
+    {
         let mut rows = transaction
             .query(
                 "SELECT CAST(d.message_key AS TEXT), d.kind, d.semantic_identity_hash, i.payload_version, i.payload, d.pending_row_id FROM ingress_archive_dispatch d JOIN ingress_effect_intents i ON i.message_key = d.message_key AND i.kind = d.kind AND i.semantic_identity_hash = d.semantic_identity_hash WHERE d.archive_jid = ? AND d.pending_row_id <> '' AND d.archive_seq IN (SELECT archive_seq FROM ingress_archive_dispatch WHERE archive_jid = ? AND pending_row_id = ?) ORDER BY d.message_key, d.kind, d.semantic_identity_hash, d.pending_row_id",
@@ -153,40 +118,8 @@ async fn pending_route_notification_sources(
     let archive_receipt = crate::ingress::receipt_key(&archive_lookup)?;
     let mut sources = Vec::new();
     let mut seeded = false;
-    let (transaction, prepared) = tx.prepared_parts();
-    if let Some(api) = prepared.and_then(DefinerApiCandidateContext::from_prepared) {
-        let function = api.qualified_function("waddle_ingress_list_pending_route_sources");
-        let (mut after_message, mut after_hash) = (None::<String>, None::<Vec<u8>>);
-        loop {
-            let mut rows = transaction
-                .query(
-                    &format!(
-                        "SELECT message_key, route_kind, route_hash, route_payload_version, route_payload, archive_payload_version, archive_payload FROM {function}(?::integer, ?::integer, ?::bytea, ?::uuid, ?::bytea, 256)"
-                    ),
-                    crate::db_params![
-                        IngressEffectKind::RouteDirect.storage_tag(),
-                        IngressEffectKind::ArchiveAuthoritative.storage_tag(),
-                        archive_receipt.semantic_identity_hash.to_vec(),
-                        after_message.clone(),
-                        after_hash.clone(),
-                    ],
-                )
-                .await?;
-            let mut count = 0usize;
-            while let Some(source) = rows.next().await? {
-                after_message = Some(source.get(0)?);
-                after_hash = Some(source.get(2)?);
-                let (candidate, is_seeded) = decode_pending_route_source(&source, row)?;
-                seeded |= is_seeded;
-                sources.push(candidate);
-                count += 1;
-            }
-            drop(rows);
-            if count < 256 {
-                break;
-            }
-        }
-    } else {
+    let (transaction, _prepared) = tx.prepared_parts();
+    {
         let mut rows = transaction
             .query(
                 "SELECT CAST(r.message_key AS TEXT), r.kind, r.semantic_identity_hash, r.payload_version, r.payload, a.payload_version, a.payload FROM ingress_effect_intents r JOIN ingress_effect_intents a ON a.message_key = r.message_key WHERE r.kind = ? AND a.kind = ? AND a.semantic_identity_hash = ? ORDER BY r.message_key, r.semantic_identity_hash",
@@ -249,9 +182,7 @@ async fn lock_pending_notification_row(
     tx: &mut IngressUowTransaction<'_>,
     expected: &waddle_xmpp::pending_delivery::PendingRow,
 ) -> Result<bool, IngressUowError> {
-    let query = if tx.transaction_mut().driver() == DatabaseDriver::Postgres {
-        "SELECT recipient_jid, original_receipt_at, payload_kind, archive_stanza_by, archive_stanza_id, flushed_in_session, notification_outboxed_at_ms FROM pending_delivery WHERE row_id = ? FOR UPDATE NOWAIT"
-    } else {
+    let query = {
         "SELECT recipient_jid, original_receipt_at, payload_kind, archive_stanza_by, archive_stanza_id, flushed_in_session, notification_outboxed_at_ms FROM pending_delivery WHERE row_id = ?"
     };
     let mut rows = tx
@@ -628,167 +559,6 @@ impl RecoveryReceiptRepository {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[tokio::test]
-    async fn postgres_pending_recovery_uses_read_committed_before_epoch_reads() {
-        let Some(fixture) =
-            crate::ingress::test_support::IngressFixture::postgres("pending_recovery_isolation")
-                .await
-        else {
-            return;
-        };
-        let pool = sqlx::postgres::PgPoolOptions::new()
-            .max_connections(1)
-            .after_connect(|connection, _| {
-                Box::pin(async move {
-                    sqlx::query(
-                        "SET SESSION CHARACTERISTICS AS TRANSACTION ISOLATION LEVEL REPEATABLE READ",
-                    )
-                    .execute(connection)
-                    .await?;
-                    Ok(())
-                })
-            })
-            .connect(fixture.db.database_url())
-            .await
-            .expect("fixture-local repeatable-read pool");
-        let db = crate::db::Database::from_postgres_pool("recovery-isolation", pool.clone());
-        let uow = super::super::IngressUnitOfWork::open(db, fixture.uow.lineage.clone())
-            .expect("same attested fixture lineage");
-        let mut ordinary = uow.begin().await.expect("ordinary epoch-proven UoW");
-        assert_eq!(isolation(&mut ordinary).await, "read committed");
-        ordinary.commit().await.expect("ordinary commit");
-
-        // BEGIN must override the session default before timeout and epoch
-        // SELECTs: PostgreSQL rejects a later isolation change after any read.
-        let mut recovery = uow
-            .begin_read_committed_with_timeouts(
-                std::time::Duration::from_millis(100),
-                std::time::Duration::from_millis(250),
-            )
-            .await
-            .expect("recovery begins before its first snapshot is pinned");
-        assert_eq!(isolation(&mut recovery).await, "read committed");
-        recovery.commit().await.expect("recovery commit");
-        let mut ordinary = uow
-            .begin()
-            .await
-            .expect("ordinary isolation after recovery");
-        assert_eq!(isolation(&mut ordinary).await, "read committed");
-        ordinary.commit().await.expect("final ordinary commit");
-        let session_default: String = sqlx::query_scalar("SHOW default_transaction_isolation")
-            .fetch_one(&pool)
-            .await
-            .expect("session default");
-        assert_eq!(session_default, "repeatable read");
-        drop(uow);
-        pool.close().await;
-        fixture.close().await;
-    }
-
-    #[tokio::test]
-    async fn postgres_ordinary_begin_reads_committed_epoch_after_waiting_on_transition() {
-        for timed in [false, true] {
-            let name = if timed {
-                "ordinary_timed_epoch_isolation"
-            } else {
-                "ordinary_epoch_isolation"
-            };
-            let Some(fixture) = crate::ingress::test_support::IngressFixture::postgres(name).await
-            else {
-                return;
-            };
-            let application_name = format!("waddle-uow-rc-{}", uuid::Uuid::new_v4());
-            let writer_application_name = application_name.clone();
-            let pool = sqlx::postgres::PgPoolOptions::new()
-                .max_connections(1)
-                .after_connect(move |connection, _| {
-                    let application_name = writer_application_name.clone();
-                    Box::pin(async move {
-                        sqlx::query(
-                            "SET SESSION CHARACTERISTICS AS TRANSACTION ISOLATION LEVEL REPEATABLE READ",
-                        )
-                        .execute(&mut *connection)
-                        .await?;
-                        sqlx::query("SELECT set_config('application_name', $1, false)")
-                            .bind(application_name)
-                            .execute(&mut *connection)
-                            .await?;
-                        Ok(())
-                    })
-                })
-                .connect(fixture.db.database_url())
-                .await
-                .expect("fixture-local repeatable-read pool");
-            let admin = sqlx::PgPool::connect(fixture.db.database_url())
-                .await
-                .expect("fixture-local wait observer");
-            let db = crate::db::Database::from_postgres_pool("ordinary-isolation", pool.clone());
-            let uow = super::super::IngressUnitOfWork::open(db, fixture.uow.lineage.clone())
-                .expect("same attested fixture lineage");
-
-            let mut transition = fixture
-                .db
-                .begin_immediate()
-                .await
-                .expect("epoch transition");
-            transition
-                .execute(
-                    "UPDATE ingress_protocol_epoch SET epoch = 1, activated_at = now(), lineage_uuid = ?::uuid WHERE id = 1",
-                    crate::db_params![uuid::Uuid::new_v4().to_string()],
-                )
-                .await
-                .expect("hold valid epoch transition uncommitted");
-            let writer = tokio::spawn(async move {
-                let mut tx = if timed {
-                    uow.begin_with_timeouts(
-                        std::time::Duration::from_secs(5),
-                        std::time::Duration::from_secs(7),
-                    )
-                    .await
-                } else {
-                    uow.begin().await
-                }
-                .expect("ordinary UoW observes the committed epoch");
-                let epoch = tx.protocol_epoch();
-                let isolation = isolation(&mut tx).await;
-                tx.commit().await.expect("commit ordinary UoW");
-                (epoch, isolation)
-            });
-            let mut observed_wait = false;
-            for _ in 0..400 {
-                let waiting: i64 = sqlx::query_scalar(
-                    "SELECT COUNT(*) FROM pg_stat_activity WHERE wait_event_type = 'Lock' AND query LIKE $1 AND application_name = $2",
-                )
-                .bind("%SELECT epoch FROM ingress_protocol_epoch WHERE id = 1 FOR SHARE%")
-                .bind(&application_name)
-                .fetch_one(&admin)
-                .await
-                .expect("poll epoch row lock waiter");
-                if waiting > 0 {
-                    observed_wait = true;
-                    break;
-                }
-                tokio::time::sleep(std::time::Duration::from_millis(25)).await;
-            }
-            assert!(
-                observed_wait,
-                "ordinary UoW must wait for the epoch transition"
-            );
-            transition.commit().await.expect("commit epoch transition");
-            let (epoch, isolation) = writer.await.expect("ordinary UoW task");
-            assert_eq!(epoch, waddle_xmpp::ingress::ProtocolEpoch::from_storage(1));
-            assert_eq!(isolation, "read committed");
-            let session_default: String = sqlx::query_scalar("SHOW default_transaction_isolation")
-                .fetch_one(&pool)
-                .await
-                .expect("session default");
-            assert_eq!(session_default, "repeatable read");
-            admin.close().await;
-            pool.close().await;
-            fixture.close().await;
-        }
-    }
 
     async fn isolation(tx: &mut IngressUowTransaction<'_>) -> String {
         let mut rows = tx

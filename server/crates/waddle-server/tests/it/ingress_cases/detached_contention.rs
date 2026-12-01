@@ -132,10 +132,3 @@ async fn progress_lock_contention(fixture: IngressFixture) {
 async fn ingress_detached_progress_lock_contention_sqlite() {
     progress_lock_contention(IngressFixture::sqlite().await).await;
 }
-
-#[tokio::test]
-async fn ingress_detached_progress_lock_contention_postgres() {
-    if let Some(fixture) = IngressFixture::postgres("detached_contention").await {
-        progress_lock_contention(fixture).await;
-    }
-}

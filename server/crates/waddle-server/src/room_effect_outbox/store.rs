@@ -68,148 +68,7 @@ pub struct RoomEffectOutboxStore {
     db: Database,
 }
 
-/// Evidence that an outbox relation was verified on one attested main pool.
-/// This does not confer lifecycle, node, claim, or delivery authority and does
-/// not expose mutation, drain, or unbranded transaction methods.
-pub struct VerifiedRoomEffectOutbox {
-    capability: crate::db::physical_attestation::AttestedPostgresWriterCapability,
-    _db: Database,
-}
-
-impl VerifiedRoomEffectOutbox {
-    /// Test that this evidence belongs to the exact attested main pool.
-    pub fn belongs_to_main_pool(&self, candidate: &Database) -> bool {
-        candidate.is_main_lane()
-            && candidate
-                .verify_attested_pg_writer_capability(&self.capability)
-                .is_ok()
-    }
-}
-
-/// Read-only evidence that the exact attested main schema contains the
-/// owner-prepared room, lifecycle, admin receipt, destroy, and effect tables.
-/// It exposes no store, transaction, enqueue, claim, drain, or delivery API.
-pub struct VerifiedMucRoomRuntime {
-    effect_outbox: VerifiedRoomEffectOutbox,
-}
-
-impl VerifiedMucRoomRuntime {
-    pub fn belongs_to_main_pool(&self, candidate: &Database) -> bool {
-        self.effect_outbox.belongs_to_main_pool(candidate)
-    }
-
-    /// The room-runtime proof includes the effect relation in the same
-    /// read-only transaction. Trusted DDL and ACL changes must be quiescent.
-    pub fn effect_outbox(&self) -> &VerifiedRoomEffectOutbox {
-        &self.effect_outbox
-    }
-}
-
 impl RoomEffectOutboxStore {
-    pub async fn try_new(db: Database) -> Result<Self, RoomEffectOutboxError> {
-        if db.uses_attested_postgres_pool() {
-            return Err(RoomEffectOutboxError::OwnerPreparationRequired);
-        }
-        schema::initialize(&db).await?;
-        Ok(Self { db })
-    }
-
-    /// Prepare a fresh outbox or verify an already prepared one without
-    /// rewriting retained effects. The caller supplies a trusted physical
-    /// identity and fences old writers and privileged schema changes.
-    /// The NOLOGIN schema owner requires `pg_control_system()` EXECUTE.
-    pub async fn initialize_owner(
-        db: &Database,
-        identity: &crate::db::lineage::PgIdentity,
-    ) -> Result<(), RoomEffectOutboxError> {
-        schema::initialize_owner(db, identity).await
-    }
-
-    /// Verify a prepared outbox through the exact attested main-lane handle.
-    /// This alone does not authorize queue mutation or effect delivery.
-    pub async fn attach_existing(
-        db: Database,
-    ) -> Result<VerifiedRoomEffectOutbox, super::RoomEffectRuntimeAttachError> {
-        super::runtime_attach::verify(&db).await?;
-        let capability = db
-            .attested_pg_writer_capability()
-            .ok_or(super::RoomEffectRuntimeAttachError::AttestedPostgresRequired)?;
-        Ok(VerifiedRoomEffectOutbox {
-            capability,
-            _db: db,
-        })
-    }
-
-    /// Open the serving store on an owner-prepared outbox. The runtime role
-    /// holds no DDL privilege, so the relation is verified through the exact
-    /// attested main-lane handle instead of being created. Queue mutation and
-    /// effect delivery remain gated by the lifecycle and claim authority each
-    /// operation presents.
-    pub async fn attach_serving(db: Database) -> Result<Self, super::RoomEffectRuntimeAttachError> {
-        super::runtime_attach::verify(&db).await?;
-        Ok(Self { db })
-    }
-
-    /// Verify the complete owner-prepared MUC room runtime schema through one
-    /// bounded, read-only transaction on the exact attested main pool. This is
-    /// structural evidence only; it does not select a startup store or grant
-    /// mutation, claim, or delivery authority.
-    pub async fn verify_muc_room_runtime(
-        db: Database,
-    ) -> Result<VerifiedMucRoomRuntime, super::RoomEffectRuntimeAttachError> {
-        let capability = super::runtime_attach::verify_muc_room_runtime(&db).await?;
-        Ok(VerifiedMucRoomRuntime {
-            effect_outbox: VerifiedRoomEffectOutbox {
-                capability,
-                _db: db,
-            },
-        })
-    }
-
-    /// Verify the owner-prepared MUC room schema for the serving room store.
-    /// The checks are those of [`Self::verify_muc_room_runtime`], except
-    /// that the schema ACL also admits `pg_monitor` holding non-grantable
-    /// USAGE granted by the schema owner, which room observation preparation
-    /// grants on every prepared schema.
-    pub async fn verify_muc_room_serving(
-        db: Database,
-    ) -> Result<VerifiedMucRoomRuntime, super::RoomEffectRuntimeAttachError> {
-        let capability = super::runtime_attach::verify_muc_room_serving(&db).await?;
-        Ok(VerifiedMucRoomRuntime {
-            effect_outbox: VerifiedRoomEffectOutbox {
-                capability,
-                _db: db,
-            },
-        })
-    }
-
-    /// Diagnose the unselected A/H role profile against the prepared MUC
-    /// schema. The returned evidence grants no mutation or serving authority.
-    pub async fn verify_muc_room_runtime_v1(
-        db: Database,
-        profile: &crate::pubsub::RestrictedServingProfileV1,
-    ) -> Result<VerifiedMucRoomRuntime, super::RoomEffectRuntimeAttachError> {
-        let capability = super::runtime_attach::verify_muc_room_runtime_v1(&db, profile).await?;
-        Ok(VerifiedMucRoomRuntime {
-            effect_outbox: VerifiedRoomEffectOutbox {
-                capability,
-                _db: db,
-            },
-        })
-    }
-
-    /// Diagnose the effect relation against the partial v2 role profile. The
-    /// evidence exposes no mutation or serving authority.
-    pub async fn verify_effect_outbox_v2(
-        db: Database,
-        profile: &crate::pubsub::RestrictedServingProfileV2,
-    ) -> Result<VerifiedRoomEffectOutbox, super::RoomEffectRuntimeAttachError> {
-        let capability = super::runtime_attach::verify_effect_outbox_v2(&db, profile).await?;
-        Ok(VerifiedRoomEffectOutbox {
-            capability,
-            _db: db,
-        })
-    }
     pub fn database(&self) -> &Database {
         &self.db
     }
@@ -1110,6 +969,11 @@ impl RoomEffectOutboxStore {
             )
             .await?;
         Ok(r.next().await?.is_some())
+    }
+
+    pub async fn try_new(db: Database) -> Result<Self, RoomEffectOutboxError> {
+        schema::initialize(&db).await?;
+        Ok(Self { db })
     }
 }
 fn select_columns() -> &'static str {

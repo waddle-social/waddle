@@ -215,26 +215,6 @@ async fn committed_inbox_push_existing_thread_reply_count_sqlite() {
     assert_committed_projection_push("sqlite::memory:", Conversation::Thread).await;
 }
 
-async fn postgres_push(conversation: Conversation) {
-    let Some(url) = waddle_ws_test_support::require_test_postgres_url() else {
-        eprintln!("skipping: WADDLE_TEST_POSTGRES_URL not set (committed inbox push contents)");
-        return;
-    };
-    assert_committed_projection_push(&url, conversation).await;
-}
-#[tokio::test]
-async fn committed_inbox_push_fresh_recipient_postgres() {
-    postgres_push(Conversation::Fresh).await;
-}
-#[tokio::test]
-async fn committed_inbox_push_existing_conversation_postgres() {
-    postgres_push(Conversation::Existing).await;
-}
-#[tokio::test]
-async fn committed_inbox_push_existing_thread_reply_count_postgres() {
-    postgres_push(Conversation::Thread).await;
-}
-
 #[tokio::test]
 async fn committed_inbox_push_requires_the_projection_outcome() {
     let registry = test_registry();

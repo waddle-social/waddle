@@ -55,32 +55,24 @@ pub struct DurableSmSelection {
 }
 
 impl DurableSmSelection {
-    /// Open the durable store over the ingress database. On the attested
-    /// runtime pool the store attaches to owner-prepared relations, whose
-    /// sessions without an authority record the owner phase has drained.
-    /// Otherwise the store creates its relations and drains those sessions
-    /// itself.
+    /// Open the durable store over the ingress database, creating its
+    /// relations and draining sessions without an authority record.
     pub async fn open(db: &Database) -> Result<Self, DurableSmError> {
         let bounds = default_bounds()?;
-        let store = if db.uses_attested_postgres_pool() {
-            DurableSmStore::attach_runtime(db.clone(), bounds).await?
-        } else {
-            let store = DurableSmStore::open(db.clone(), bounds).await?;
-            let drained = super::legacy_drain::drain_legacy_sm_sessions(db)
-                .await
-                .map_err(Box::new)?;
-            if drained.sessions > 0 {
-                tracing::info!(
-                    sessions = drained.sessions,
-                    stored = drained.stored,
-                    released = drained.released,
-                    acknowledged = drained.acknowledged,
-                    dropped = drained.dropped,
-                    "moved stream-management sessions without a durable record to offline storage"
-                );
-            }
-            store
-        };
+        let store = DurableSmStore::open(db.clone(), bounds).await?;
+        let drained = super::legacy_drain::drain_legacy_sm_sessions(db)
+            .await
+            .map_err(Box::new)?;
+        if drained.sessions > 0 {
+            tracing::info!(
+                sessions = drained.sessions,
+                stored = drained.stored,
+                released = drained.released,
+                acknowledged = drained.acknowledged,
+                dropped = drained.dropped,
+                "moved stream-management sessions without a durable record to offline storage"
+            );
+        }
         Ok(Self {
             store: Arc::new(store),
         })

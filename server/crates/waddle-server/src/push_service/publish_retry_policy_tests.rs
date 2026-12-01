@@ -77,15 +77,6 @@ async fn sqlite_expired_batch_backoff_uses_each_rows_durable_count() {
 }
 
 #[tokio::test]
-async fn postgres_expired_batch_backoff_uses_each_rows_durable_count() {
-    if let Some(fixture) =
-        crate::ingress::test_support::IngressFixture::postgres("push_batch_backoff").await
-    {
-        expired_batch_backoff_uses_each_rows_durable_count(fixture).await;
-    }
-}
-
-#[tokio::test]
 async fn node_retirement_preserves_terminal_history_and_does_not_count_noops() {
     let telemetry = waddle_xmpp::telemetry::test_support::acquire().await;
     let store = DatabasePushServiceStore::new_with_secret_key_and_pubsub(

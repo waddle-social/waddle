@@ -1,9 +1,18 @@
 use thiserror::Error;
 use waddle_xmpp::ownership::account_resource_transition::AccountResourceRestoreError;
 
-use super::runtime_attach::AccountBindingAttachError;
 use crate::db::DatabaseError;
 use crate::ingress_substrate::{GuardedStoreWriterError, IngressSubstrateError};
+
+impl From<GuardedStoreWriterError> for AccountBindingStoreError {
+    fn from(error: GuardedStoreWriterError) -> Self {
+        match error {
+            GuardedStoreWriterError::Database(error) => Self::Database(error),
+            GuardedStoreWriterError::BoundsUnproven => Self::BoundsUnproven,
+            GuardedStoreWriterError::EpochUnproven(error) => Self::EpochUnproven(error),
+        }
+    }
+}
 
 /// A failure of the account binding store that is not a decision about the
 /// resource. Returned before a commit is attempted, it means nothing
@@ -24,10 +33,6 @@ pub enum AccountBindingStoreError {
     /// implement, or the connection is not the attested one.
     #[error("the account binding write could not prove the live protocol epoch")]
     EpochUnproven(#[source] IngressSubstrateError),
-    #[error("the account binding schema could not be verified for runtime attachment")]
-    RuntimeAttach(#[from] AccountBindingAttachError),
-    #[error("a clustered account binding store requires PostgreSQL")]
-    ClusterRequiresPostgres,
     /// A clustered write named a standalone process identity, so no claim
     /// row can prove this node may write the account.
     #[error("a clustered account binding write requires a clustered claim identity")]
@@ -56,14 +61,4 @@ pub enum AccountBindingStoreError {
     /// The in-memory store was told to refuse, to exercise callers.
     #[error("the account binding store is unavailable")]
     Unavailable,
-}
-
-impl From<GuardedStoreWriterError> for AccountBindingStoreError {
-    fn from(error: GuardedStoreWriterError) -> Self {
-        match error {
-            GuardedStoreWriterError::Database(error) => Self::Database(error),
-            GuardedStoreWriterError::BoundsUnproven => Self::BoundsUnproven,
-            GuardedStoreWriterError::EpochUnproven(error) => Self::EpochUnproven(error),
-        }
-    }
 }

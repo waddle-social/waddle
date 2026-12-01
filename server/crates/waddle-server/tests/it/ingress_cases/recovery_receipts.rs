@@ -295,36 +295,16 @@ async fn missing_identity(fixture: IngressFixture) {
 }
 
 macro_rules! dialect_tests {
-    ($sqlite:ident, $postgres:ident, $test:ident $(, $argument:expr)?) => {
+    ($sqlite:ident, $test:ident $(, $argument:expr)?) => {
         #[tokio::test]
         async fn $sqlite() { $test(IngressFixture::sqlite().await $(, $argument)?).await; }
-        #[tokio::test]
-        async fn $postgres() {
-            if let Some(fixture) = IngressFixture::postgres(stringify!($test)).await {
-                $test(fixture $(, $argument)?).await;
-            }
-        }
     };
 }
 
-dialect_tests!(recovery_success_sqlite, recovery_success_postgres, success);
-dialect_tests!(
-    recovery_exact_duplicate_sqlite,
-    recovery_exact_duplicate_postgres,
-    duplicate,
-    false
-);
-dialect_tests!(
-    recovery_cross_archive_duplicate_sqlite,
-    recovery_cross_archive_duplicate_postgres,
-    duplicate,
-    true
-);
-dialect_tests!(
-    recovery_missing_identity_sqlite,
-    recovery_missing_identity_postgres,
-    missing_identity
-);
+dialect_tests!(recovery_success_sqlite, success);
+dialect_tests!(recovery_exact_duplicate_sqlite, duplicate, false);
+dialect_tests!(recovery_cross_archive_duplicate_sqlite, duplicate, true);
+dialect_tests!(recovery_missing_identity_sqlite, missing_identity);
 
 fn rebuild(
     envelope: &waddle_server::ingress_substrate::MessageEnvelope,
@@ -552,7 +532,6 @@ async fn retraction_discharges_frozen_groupchat_candidate(fixture: IngressFixtur
 
 dialect_tests!(
     recovery_retraction_groupchat_sqlite,
-    recovery_retraction_groupchat_postgres,
     retraction_discharges_frozen_groupchat_candidate
 );
 
@@ -619,14 +598,12 @@ async fn reconcile_completed_groupchat_candidate(fixture: IngressFixture, retrac
 #[cfg(feature = "test-support")]
 dialect_tests!(
     reconcile_completed_groupchat_retraction_sqlite,
-    reconcile_completed_groupchat_retraction_postgres,
     reconcile_completed_groupchat_candidate,
     Some("earlier-message")
 );
 #[cfg(feature = "test-support")]
 dialect_tests!(
     reconcile_completed_groupchat_message_sqlite,
-    reconcile_completed_groupchat_message_postgres,
     reconcile_completed_groupchat_candidate,
     None
 );
@@ -821,33 +798,11 @@ async fn concurrent_execute_sweep(fixture: IngressFixture) {
     fixture.close().await;
 }
 
-dialect_tests!(
-    recovery_phase_c_lost_sqlite,
-    recovery_phase_c_lost_postgres,
-    lost_phase_c
-);
-dialect_tests!(
-    recovery_completed_orphan_sqlite,
-    recovery_completed_orphan_postgres,
-    completed_orphan
-);
-dialect_tests!(
-    recovery_deferred_deliver_sqlite,
-    recovery_deferred_deliver_postgres,
-    deferred,
-    true
-);
-dialect_tests!(
-    recovery_deferred_suppressed_sqlite,
-    recovery_deferred_suppressed_postgres,
-    deferred,
-    false
-);
-dialect_tests!(
-    recovery_concurrent_sqlite,
-    recovery_concurrent_postgres,
-    concurrent_execute_sweep
-);
+dialect_tests!(recovery_phase_c_lost_sqlite, lost_phase_c);
+dialect_tests!(recovery_completed_orphan_sqlite, completed_orphan);
+dialect_tests!(recovery_deferred_deliver_sqlite, deferred, true);
+dialect_tests!(recovery_deferred_suppressed_sqlite, deferred, false);
+dialect_tests!(recovery_concurrent_sqlite, concurrent_execute_sweep);
 
 async fn canonical_gone(fixture: IngressFixture) {
     use waddle_server::ingress::{RecoveryPolicyDecision, RecoverySweepOutcome};
@@ -875,8 +830,4 @@ async fn canonical_gone(fixture: IngressFixture) {
     fixture.close().await;
 }
 
-dialect_tests!(
-    recovery_canonical_gone_sqlite,
-    recovery_canonical_gone_postgres,
-    canonical_gone
-);
+dialect_tests!(recovery_canonical_gone_sqlite, canonical_gone);

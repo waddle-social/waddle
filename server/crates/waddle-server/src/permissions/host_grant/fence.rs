@@ -57,6 +57,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock, RwLock, Weak};
 use std::time::{Duration, Instant};
 
+use super::attachment::HostGrantAttachmentGate;
 use super::boot_clock::{suspend_counted, BootInstant};
 
 use tokio::sync::{watch, Notify};
@@ -66,7 +67,6 @@ use super::enrolled::EnrolledScopes;
 use super::error::HostGrantError;
 use super::model::{GrantGeneration, ScopeLifecycleId};
 use super::rate_limited::RateLimitedWarning;
-use super::runtime_attach::HostGrantAttachmentGate;
 use super::store::{corrupt, HostGrantStore};
 use crate::db::Transaction;
 use crate::ingress_substrate::set_local_transaction_timeouts;

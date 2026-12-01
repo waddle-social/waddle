@@ -5,7 +5,7 @@
 //! ## Storage
 //!
 //! The [`storage`] module provides persistent storage backends for archived
-//! messages. The primary implementation uses sqlx-backed storage for SQLite and Postgres.
+//! messages. The primary implementation uses sqlx-backed SQLite storage.
 //!
 //! ## IQ Handling
 //!
@@ -17,12 +17,9 @@ pub mod projection;
 pub mod storage;
 
 pub use storage::{
-    lock_archive_sequence_on_connection, lock_archive_sequence_on_connection_in_schema,
-    lock_archive_sequence_on_sqlite_connection, store_archived_message_on_connection,
-    store_archived_message_on_connection_in_schema, store_archived_message_on_sqlite_connection,
-    ArchiveExpectation, InMemoryMamStorage, MamArchiveKind, MamSchemaBootstrapError,
-    MamSchemaVerificationError, MamStorage, MamStorageError, MamTxStoreError, MamTxStoreOutcome,
-    SqlxMamStorage, StoreOutcome, TerminalTombstoneOutcome,
+    lock_archive_sequence_on_sqlite_connection, store_archived_message_on_sqlite_connection,
+    ArchiveExpectation, InMemoryMamStorage, MamArchiveKind, MamStorage, MamStorageError,
+    MamTxStoreError, MamTxStoreOutcome, SqlxMamStorage, StoreOutcome, TerminalTombstoneOutcome,
 };
 pub use waddle_xmpp_core::mam::{
     archived_inner_message, build_fin_iq, build_metadata_iq, build_query_form_iq,

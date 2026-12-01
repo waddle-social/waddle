@@ -11,12 +11,6 @@ mod reflection_dispatch;
 pub(crate) use capture::TEST_CAPTURE_LIMIT;
 pub use capture::{IngressEffectCapture, IngressEffectCaptureSnapshot};
 pub mod commit;
-#[cfg(feature = "test-support")]
-mod shared_correctness;
-#[cfg(feature = "test-support")]
-pub(crate) use shared_correctness::with_mam_rollback_gate;
-#[cfg(feature = "test-support")]
-pub(crate) use shared_correctness::{DarkSharedCorrectness, DarkSharedCorrectnessError};
 mod commit_mailbox;
 mod commit_room;
 mod commit_stream;
@@ -30,7 +24,6 @@ mod execute_uow;
 pub(crate) use execute_uow::ambiguous_offline_pending_id;
 mod frame_receipt_retry;
 pub(crate) mod gc;
-mod host_grant_plan;
 pub mod identity;
 mod invitation_authority;
 pub(crate) mod live_delivery;
@@ -38,9 +31,7 @@ pub mod nested;
 pub mod principal;
 mod receipt_custody;
 #[cfg(feature = "test-support")]
-pub(crate) use receipt_custody::receipt_operation as receipt_operation_for_test;
-#[cfg(feature = "test-support")]
-pub use receipt_custody::{ReceiptCustodyProbe, ReceiptCustodyUnresolved};
+pub use receipt_custody::ReceiptCustodyProbe;
 pub(crate) mod room_manifest_replay;
 pub use principal::{ExtensionPrincipal, IngressPrincipal, RemoteOccupantPrincipal};
 pub(crate) mod maintenance;
@@ -84,11 +75,8 @@ pub use identity::{IngressCanonicalRef, IngressStreamIdentity, RemoteIngressTarg
 pub use submission::IngressSubmission;
 
 use crate::config::{IngressConfig, IngressConfigError, LineageConfig};
-use crate::db::DatabaseDriver;
-use crate::db::{Database, DatabaseConfig, DatabaseError};
-use crate::ingress_uow::{
-    IngressUnitOfWork, IngressUowError, SmIngressRepository, SmIngressStreamRepository,
-};
+use crate::db::{Database, DatabaseError};
+use crate::ingress_uow::{IngressUowError, SmIngressRepository, SmIngressStreamRepository};
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex as StdMutex, Weak};
 use std::time::Duration;
@@ -134,6 +122,7 @@ mod room_canonical;
 pub(crate) mod storage_hint;
 
 mod contract;
+use crate::ingress_uow::IngressUnitOfWork;
 use contract::non_advancing;
 #[cfg(any(test, feature = "test-support"))]
 pub(crate) use contract::test_lineage_config;

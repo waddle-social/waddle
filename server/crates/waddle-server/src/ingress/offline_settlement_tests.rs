@@ -146,12 +146,6 @@ async fn rollback(fixture: IngressFixture, retry_class: Option<crate::ingress_uo
 async fn offline_atomic_rollback_sqlite() {
     rollback(IngressFixture::sqlite().await, None).await;
 }
-#[tokio::test]
-async fn offline_atomic_rollback_postgres() {
-    if let Some(fixture) = IngressFixture::postgres("offline_atomic_rollback").await {
-        rollback(fixture, None).await;
-    }
-}
 
 #[tokio::test]
 async fn offline_atomic_contention_retry_rolls_back_sqlite() {
@@ -160,13 +154,6 @@ async fn offline_atomic_contention_retry_rolls_back_sqlite() {
         Some(crate::ingress_uow::DbRetryClass::SqliteContention),
     )
     .await;
-}
-
-#[tokio::test]
-async fn offline_atomic_deadlock_retry_rolls_back_postgres() {
-    if let Some(fixture) = IngressFixture::postgres("offline_atomic_deadlock_retry").await {
-        rollback(fixture, Some(crate::ingress_uow::DbRetryClass::Deadlock)).await;
-    }
 }
 
 async fn stale_completed_decision(fixture: IngressFixture) {
@@ -253,13 +240,6 @@ async fn stale_completed_decision(fixture: IngressFixture) {
 #[tokio::test]
 async fn offline_stale_completed_decision_sqlite() {
     stale_completed_decision(IngressFixture::sqlite().await).await;
-}
-
-#[tokio::test]
-async fn offline_stale_completed_decision_postgres() {
-    if let Some(fixture) = IngressFixture::postgres("offline_stale_completed").await {
-        stale_completed_decision(fixture).await;
-    }
 }
 
 struct QuotaEnvironment {
@@ -487,20 +467,6 @@ async fn quota_refusal_settles_receipts_and_bounces_once_sqlite() {
 }
 
 #[tokio::test]
-async fn quota_refusal_settles_receipts_and_bounces_once_postgres() {
-    if let Some(fixture) = IngressFixture::postgres("quota_refusal_bounces_once").await {
-        quota_refusal(fixture, false).await;
-    }
-}
-
-#[tokio::test]
 async fn quota_refusal_is_not_recovered_when_capacity_returns_sqlite() {
     quota_refusal(IngressFixture::sqlite().await, true).await;
-}
-
-#[tokio::test]
-async fn quota_refusal_is_not_recovered_when_capacity_returns_postgres() {
-    if let Some(fixture) = IngressFixture::postgres("quota_refusal_capacity_returns").await {
-        quota_refusal(fixture, true).await;
-    }
 }

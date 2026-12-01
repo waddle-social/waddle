@@ -1,11 +1,9 @@
 //! Integration suites for this crate.
 
-pub mod account_claim_binding_lab;
 pub mod identity_profile;
 pub mod ingress_alias_outcomes;
 pub mod ingress_ordinal;
 pub mod ingress_semantic_digest;
-pub mod p3_joint_identity_pg;
 pub mod rfc7395_keepalive;
 pub mod s2s_codec;
 pub mod s2s_pre_authentication;

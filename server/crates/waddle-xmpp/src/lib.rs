@@ -37,7 +37,6 @@ pub mod muc;
 pub mod ownership;
 pub mod parser;
 pub mod pending_delivery;
-pub mod postgres_identity;
 pub mod presence;
 pub mod prometheus;
 pub mod protocol;
@@ -62,10 +61,6 @@ pub use app_state::{
 
 pub use error::{StanzaErrorCondition, StanzaErrorType, XmppError};
 pub use parser::ns;
-pub use postgres_identity::{
-    ClusterColocationIdentities, PostgresBoundaryIdentity, PostgresDatabaseIdentity,
-    PostgresDatabaseName, PostgresSchemaIdentity, PostgresSchemaName,
-};
 pub use routing::{RouterConfig, RoutingDestination, RoutingResult, StanzaRouter};
 pub use types::*;
 pub use waddle_xmpp_core::{

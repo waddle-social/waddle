@@ -30,30 +30,14 @@ pub struct DurableSmStore {
 }
 
 impl DurableSmStore {
-    /// Open the store on a database this process may run DDL on: SQLite, or
-    /// PostgreSQL without a restricted runtime role. The authority relations
-    /// are created if absent.
+    /// Open the store, creating its authority relations if absent.
     ///
     /// The store also creates the portable `sm_sessions` and `sm_unacked`
     /// relations it writes, so it is usable on a database no portable store
     /// has opened.
     pub async fn open(db: Database, bounds: ExposureBounds) -> Result<Self, DurableSmError> {
-        if db.uses_attested_postgres_pool() {
-            return Err(DurableSmError::AttestedPoolRequiresAttach);
-        }
         crate::sm_persistence::bootstrap_portable_sm_owner_schema(&db).await?;
         bootstrap_schema_owner(&db).await?;
-        Ok(Self { db, bounds })
-    }
-
-    /// Attach to the owner-prepared relations on the attested runtime pool.
-    /// The schema and the runtime role's exact privileges are verified in one
-    /// read-only snapshot; nothing is created.
-    pub(crate) async fn attach_runtime(
-        db: Database,
-        bounds: ExposureBounds,
-    ) -> Result<Self, DurableSmError> {
-        crate::sm_persistence::verify_durable_runtime_postgres_schema(&db).await?;
         Ok(Self { db, bounds })
     }
 

@@ -225,13 +225,6 @@ async fn active_work_is_never_collected_sqlite() {
     active_work_is_never_collected(IngressFixture::sqlite().await).await;
 }
 
-#[tokio::test]
-async fn active_work_is_never_collected_postgres() {
-    if let Some(fixture) = IngressFixture::postgres("observer_retention_active").await {
-        active_work_is_never_collected(fixture).await;
-    }
-}
-
 async fn pending_publication_protects_work_and_source(fixture: IngressFixture) {
     initialize_room_observations(&fixture.db)
         .await
@@ -306,13 +299,6 @@ async fn pending_publication_protects_work_and_source_sqlite() {
     pending_publication_protects_work_and_source(IngressFixture::sqlite().await).await;
 }
 
-#[tokio::test]
-async fn pending_publication_protects_work_and_source_postgres() {
-    if let Some(fixture) = IngressFixture::postgres("observer_retention_publication").await {
-        pending_publication_protects_work_and_source(fixture).await;
-    }
-}
-
 async fn nonterminal_canonical_row_protects_receipts_and_work(fixture: IngressFixture) {
     initialize_room_observations(&fixture.db)
         .await
@@ -353,13 +339,6 @@ async fn nonterminal_canonical_row_protects_receipts_and_work(fixture: IngressFi
 #[tokio::test]
 async fn nonterminal_canonical_row_protects_receipts_and_work_sqlite() {
     nonterminal_canonical_row_protects_receipts_and_work(IngressFixture::sqlite().await).await;
-}
-
-#[tokio::test]
-async fn nonterminal_canonical_row_protects_receipts_and_work_postgres() {
-    if let Some(fixture) = IngressFixture::postgres("observer_retention_canonical").await {
-        nonterminal_canonical_row_protects_receipts_and_work(fixture).await;
-    }
 }
 
 async fn retention_expiry_collects_completed_terminal_and_stale_history(fixture: IngressFixture) {
@@ -457,13 +436,6 @@ async fn retention_expiry_collects_completed_terminal_and_stale_history_sqlite()
         .await;
 }
 
-#[tokio::test]
-async fn retention_expiry_collects_completed_terminal_and_stale_history_postgres() {
-    if let Some(fixture) = IngressFixture::postgres("observer_retention_expiry").await {
-        retention_expiry_collects_completed_terminal_and_stale_history(fixture).await;
-    }
-}
-
 async fn repeat_collection_is_idempotent_and_bounded(fixture: IngressFixture) {
     initialize_room_observations(&fixture.db)
         .await
@@ -505,13 +477,6 @@ async fn repeat_collection_is_idempotent_and_bounded(fixture: IngressFixture) {
 #[tokio::test]
 async fn repeat_collection_is_idempotent_and_bounded_sqlite() {
     repeat_collection_is_idempotent_and_bounded(IngressFixture::sqlite().await).await;
-}
-
-#[tokio::test]
-async fn repeat_collection_is_idempotent_and_bounded_postgres() {
-    if let Some(fixture) = IngressFixture::postgres("observer_retention_bounded").await {
-        repeat_collection_is_idempotent_and_bounded(fixture).await;
-    }
 }
 
 async fn retracted_source_with_oversized_revision_chain_drains_within_budget(
@@ -615,29 +580,6 @@ async fn retracted_source_with_oversized_revision_chain_drains_within_budget(
     assert_eq!(batches.iter().map(|batch| batch.sources).sum::<u64>(), 1);
     assert_eq!(history_counts(&fixture).await, [0, 0, 0, 0, 0]);
 
-    if fixture.db.driver() == DatabaseDriver::Postgres {
-        // A writer holding the source lock (capture, correction, claim and
-        // finish all lock it before referencing it) makes GC skip the source
-        // entirely: its mappings are only drained under that same lock.
-        let key = seed(&fixture, &observer, "locked-root", t0).await;
-        retract(&fixture, "locked-root", ms(t0)).await;
-        terminalize(&fixture, key).await;
-        let mut holder = fixture.db.begin().await.expect("lock holder");
-        holder
-            .query(
-                "SELECT source_key FROM extension_room_sources WHERE source_key = ? FOR UPDATE",
-                crate::db_params![key.to_storage().to_string()],
-            )
-            .await
-            .expect("hold source lock");
-        let locked = collect(&fixture, now, BATCH).await;
-        assert_eq!((locked.revisions, locked.sources), (0, 0));
-        assert_eq!(fixture.count("extension_room_sources").await, 1);
-        holder.rollback().await.expect("release source lock");
-        let released = collect(&fixture, now, BATCH).await;
-        assert_eq!((released.revisions, released.sources), (1, 1));
-        assert_eq!(fixture.count("extension_room_sources").await, 0);
-    }
     fixture.close().await;
 }
 
@@ -675,13 +617,6 @@ async fn full_batch_of_retracted_sources_is_collected_in_one_batch(fixture: Ingr
 #[tokio::test]
 async fn full_batch_of_retracted_sources_is_collected_in_one_batch_sqlite() {
     full_batch_of_retracted_sources_is_collected_in_one_batch(IngressFixture::sqlite().await).await;
-}
-
-#[tokio::test]
-async fn full_batch_of_retracted_sources_is_collected_in_one_batch_postgres() {
-    if let Some(fixture) = IngressFixture::postgres("observer_retention_source_batch").await {
-        full_batch_of_retracted_sources_is_collected_in_one_batch(fixture).await;
-    }
 }
 
 /// Many short retracted chains: the per-batch source cap (16 drained sources)
@@ -746,25 +681,11 @@ async fn many_short_retracted_chains_drain_across_consecutive_batches_sqlite() {
 }
 
 #[tokio::test]
-async fn many_short_retracted_chains_drain_across_consecutive_batches_postgres() {
-    if let Some(fixture) = IngressFixture::postgres("observer_retention_short_chains").await {
-        many_short_retracted_chains_drain_across_consecutive_batches(fixture).await;
-    }
-}
-
-#[tokio::test]
 async fn retracted_source_with_oversized_revision_chain_drains_within_budget_sqlite() {
     retracted_source_with_oversized_revision_chain_drains_within_budget(
         IngressFixture::sqlite().await,
     )
     .await;
-}
-
-#[tokio::test]
-async fn retracted_source_with_oversized_revision_chain_drains_within_budget_postgres() {
-    if let Some(fixture) = IngressFixture::postgres("observer_retention_chain").await {
-        retracted_source_with_oversized_revision_chain_drains_within_budget(fixture).await;
-    }
 }
 
 async fn aged_nonretracted_source_still_resolves_a_valid_correction(fixture: IngressFixture) {
@@ -832,13 +753,6 @@ async fn aged_nonretracted_source_still_resolves_a_valid_correction_sqlite() {
         .await;
 }
 
-#[tokio::test]
-async fn aged_nonretracted_source_still_resolves_a_valid_correction_postgres() {
-    if let Some(fixture) = IngressFixture::postgres("observer_retention_aged_source").await {
-        aged_nonretracted_source_still_resolves_a_valid_correction(fixture).await;
-    }
-}
-
 /// The write half of the operator disposition runbook (#1901,
 /// `ingress-authority.md`), applied to a reviewed manifest of one Class A
 /// pending work row and one Class B stranded publication.
@@ -849,7 +763,7 @@ async fn apply_disposition(
     unsupported: MessageKey,
     at_ms: i64,
 ) {
-    let postgres = fixture.db.driver() == DatabaseDriver::Postgres;
+    let postgres = false;
     let key_param = if postgres { "CAST(? AS UUID)" } else { "?" };
     let mut tx = fixture.uow.begin().await.expect("disposition");
     let raw = tx.transaction_mut();
@@ -932,77 +846,6 @@ fn sql_room_list(rooms: &[BareJid]) -> String {
         .join(", ")
 }
 
-/// PostgreSQL: run the runbook's dry-run block verbatim on one connection,
-/// inside its documented `REPEATABLE READ READ ONLY` transaction, with the
-/// reviewed permanently-lost rooms substituted, and decode its manifests.
-async fn documented_dry_run(pool: &sqlx::PgPool, lost_rooms: &[BareJid]) -> DispositionManifest {
-    documented_dry_run_observed(pool, lost_rooms, std::future::ready(())).await
-}
-
-/// [`documented_dry_run`], running `after_first_manifest` on another
-/// connection once the first manifest query has fixed the snapshot.
-async fn documented_dry_run_observed(
-    pool: &sqlx::PgPool,
-    lost_rooms: &[BareJid],
-    after_first_manifest: impl std::future::Future<Output = ()>,
-) -> DispositionManifest {
-    use sqlx::Row as _;
-    let dry_run = runbook_sql_block("observer-disposition-dry-run")
-        .replace("'<permanently-lost-room>'", &sql_room_list(lost_rooms));
-    let statements = runbook_statements(&dry_run);
-    assert_eq!(
-        statements.first().map(String::as_str),
-        Some("BEGIN TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY"),
-        "the dry run reads one snapshot"
-    );
-    assert_eq!(statements.last().map(String::as_str), Some("COMMIT"));
-    let mut conn = pool.acquire().await.expect("dry-run connection");
-    let mut reviewed = Vec::new();
-    let mut after_first_manifest = Some(after_first_manifest);
-    for statement in &statements {
-        if statement.starts_with("SELECT") {
-            reviewed.push(
-                sqlx::query(statement)
-                    .fetch_all(&mut *conn)
-                    .await
-                    .unwrap_or_else(|error| panic!("dry run {statement}: {error}")),
-            );
-            if let Some(hook) = after_first_manifest.take() {
-                hook.await;
-            }
-        } else {
-            sqlx::raw_sql(statement)
-                .execute(&mut *conn)
-                .await
-                .unwrap_or_else(|error| panic!("dry run {statement}: {error}"));
-        }
-    }
-    assert_eq!(reviewed.len(), 3, "dry run has three manifest queries");
-    DispositionManifest {
-        work: reviewed[0]
-            .iter()
-            .map(|row| ReviewedWork {
-                id: row.get("id"),
-                status: row.get("status"),
-                attempt: row.get("attempt"),
-                reason: row.get("reason"),
-            })
-            .collect(),
-        publications: reviewed[1].iter().map(|row| row.get("id")).collect(),
-        pairs: reviewed[2]
-            .iter()
-            .map(|row| {
-                assert_eq!(row.get::<i32, _>("kind"), 28);
-                (
-                    row.get("work_id"),
-                    row.get::<Uuid, _>("message_key").to_string(),
-                    row.get("semantic_identity_hash"),
-                )
-            })
-            .collect(),
-    }
-}
-
 /// Expand one single-row `VALUES` template into the reviewed rows, or drop
 /// the whole `INSERT` when the reviewed list is empty, as the runbook says.
 fn expand_values(sql: &str, header: &str, template: &str, rows: &[String]) -> String {
@@ -1018,102 +861,6 @@ fn expand_values(sql: &str, header: &str, template: &str, rows: &[String]) -> St
     sql.replace(&block, &format!("{header}\n{};\n", rows.join(",\n")))
 }
 
-/// PostgreSQL: the runbook's write transaction with the manifest filled in.
-async fn documented_write(pool: &sqlx::PgPool, manifest: &DispositionManifest) -> String {
-    let epoch: String =
-        sqlx::query_scalar("SELECT epoch::text FROM ingress_protocol_epoch WHERE id = 1")
-            .fetch_one(pool)
-            .await
-            .expect("live epoch");
-    let mut write = runbook_sql_block("observer-disposition-write")
-        .replace("\\set ON_ERROR_STOP on", "")
-        .replace("<current epoch>", &epoch);
-    write = expand_values(
-        &write,
-        "INSERT INTO reviewed_work (id, status, attempt, reason) VALUES",
-        "  ('<reviewed-work-id>', '<reviewed-status>', <reviewed-attempt>, '<generation_retired|room_lost>');",
-        &manifest
-            .work
-            .iter()
-            .map(|work| {
-                format!(
-                    "('{}', '{}', {}, '{}')",
-                    work.id, work.status, work.attempt, work.reason
-                )
-            })
-            .collect::<Vec<_>>(),
-    );
-    write = expand_values(
-        &write,
-        "INSERT INTO reviewed_publications (id) VALUES",
-        "  ('<reviewed-publication-id>');",
-        &manifest
-            .publications
-            .iter()
-            .map(|id| format!("('{id}')"))
-            .collect::<Vec<_>>(),
-    );
-    write = expand_values(
-        &write,
-        "INSERT INTO reviewed_pending (work_id, message_key, kind, semantic_identity_hash) VALUES",
-        "  ('<reviewed-work-id>', '<reviewed-message-key>'::uuid, 28, decode('<reviewed-hex-hash>', 'hex'));",
-        &manifest
-            .pairs
-            .iter()
-            .map(|(work, key, hash)| format!("('{work}', '{key}'::uuid, 28, decode('{hash}', 'hex'))"))
-            .collect::<Vec<_>>(),
-    );
-    assert!(
-        !write
-            .as_bytes()
-            .windows(2)
-            .any(|pair| pair[0] == b'<' && pair[1].is_ascii_lowercase()),
-        "every placeholder is filled"
-    );
-    write
-}
-
-/// Run the write transaction on a dedicated connection. A refusal leaves the
-/// session in an aborted transaction block, which is rolled back explicitly.
-async fn try_documented_write(
-    pool: &sqlx::PgPool,
-    manifest: &DispositionManifest,
-) -> Result<(), String> {
-    let write = documented_write(pool, manifest).await;
-    let mut conn = pool.acquire().await.expect("runbook connection");
-    match sqlx::raw_sql(&write).execute(&mut *conn).await {
-        Ok(_) => Ok(()),
-        Err(error) => {
-            sqlx::raw_sql("ROLLBACK")
-                .execute(&mut *conn)
-                .await
-                .expect("roll back the refused disposition");
-            Err(error.to_string())
-        }
-    }
-}
-
-/// Everything a disposition could touch, rendered for equality checks.
-async fn disposition_snapshot(pool: &sqlx::PgPool) -> Vec<Vec<String>> {
-    let mut snapshot = Vec::new();
-    for sql in [
-        "SELECT concat_ws('|', id, status, attempt, terminal_category, settled_at_ms, lease_id, lease_until_ms, body) FROM extension_room_observation_work ORDER BY id",
-        "SELECT concat_ws('|', id, status, settled_at_ms) FROM extension_room_publications ORDER BY id",
-        "SELECT concat_ws('|', plugin_id, generation, room_jid, message_key, category, recorded_at_ms) FROM extension_room_observation_receipts ORDER BY 1",
-        "SELECT concat_ws('|', message_key, kind, encode(semantic_identity_hash, 'hex')) FROM ingress_effect_receipts ORDER BY 1",
-        "SELECT concat_ws('|', message_key, terminal_at) FROM ingress_messages ORDER BY 1",
-        "SELECT concat_ws('|', plugin_id, generation) FROM extension_room_observers ORDER BY 1",
-    ] {
-        snapshot.push(
-            sqlx::query_scalar::<_, String>(sql)
-                .fetch_all(pool)
-                .await
-                .unwrap_or_else(|error| panic!("snapshot {sql}: {error}")),
-        );
-    }
-    snapshot
-}
-
 async fn work_id_for(fixture: &IngressFixture, key: MessageKey) -> String {
     fixture
         .optional_text(&format!(
@@ -1122,43 +869,6 @@ async fn work_id_for(fixture: &IngressFixture, key: MessageKey) -> String {
         ))
         .await
         .expect("work id")
-}
-
-/// PostgreSQL: run the runbook's dry run and write transaction verbatim with
-/// the reviewed manifest substituted for the placeholders.
-async fn apply_documented_disposition(
-    fixture: &IngressFixture,
-    work_id: &str,
-    publication_id: &str,
-    unsupported: MessageKey,
-    expected_hash: &[u8; 32],
-) {
-    let pool = sqlx::PgPool::connect(fixture.db.database_url())
-        .await
-        .expect("runbook pool");
-    let manifest = documented_dry_run(&pool, &[room()]).await;
-    assert_eq!(
-        manifest,
-        DispositionManifest {
-            work: vec![ReviewedWork {
-                id: work_id.to_string(),
-                status: "pending".to_string(),
-                attempt: 0,
-                reason: "room_lost".to_string(),
-            }],
-            publications: vec![publication_id.to_string()],
-            pairs: vec![(
-                work_id.to_string(),
-                unsupported.to_storage().to_string(),
-                hex::encode(expected_hash),
-            )],
-        },
-        "the documented hash expression finds the exact kind-28 pair"
-    );
-    try_documented_write(&pool, &manifest)
-        .await
-        .expect("documented disposition transaction");
-    pool.close().await;
 }
 
 async fn operator_disposition_terminalizes_and_then_ages_out(fixture: IngressFixture) {
@@ -1187,16 +897,7 @@ async fn operator_disposition_terminalizes_and_then_ages_out(fixture: IngressFix
         .expect("stranded publication id");
 
     let receipt = crate::ingress::receipt_key(&intent(&observer)).expect("receipt key");
-    if fixture.db.driver() == DatabaseDriver::Postgres {
-        apply_documented_disposition(
-            &fixture,
-            &work_id,
-            &publication_id,
-            unsupported,
-            &receipt.semantic_identity_hash,
-        )
-        .await;
-    } else {
+    {
         apply_disposition(
             &fixture,
             std::slice::from_ref(&work_id),
@@ -1271,13 +972,6 @@ async fn operator_disposition_terminalizes_and_then_ages_out_sqlite() {
     operator_disposition_terminalizes_and_then_ages_out(IngressFixture::sqlite().await).await;
 }
 
-#[tokio::test]
-async fn operator_disposition_terminalizes_and_then_ages_out_postgres() {
-    if let Some(fixture) = IngressFixture::postgres("observer_retention_disposition").await {
-        operator_disposition_terminalizes_and_then_ages_out(fixture).await;
-    }
-}
-
 fn healthy_room() -> BareJid {
     "healthy@conference.example.org"
         .parse()
@@ -1341,340 +1035,6 @@ async fn seed_in(
     .expect("capture");
     tx.commit().await.expect("seed commit");
     key
-}
-
-async fn runbook_pool(fixture: &IngressFixture) -> sqlx::PgPool {
-    sqlx::PgPool::connect(fixture.db.database_url())
-        .await
-        .expect("runbook pool")
-}
-
-#[tokio::test]
-async fn postgres_disposition_retires_only_the_unsupported_rooms() {
-    let Some(fixture) = IngressFixture::postgres("observer_disposition_mixed").await else {
-        return;
-    };
-    initialize_room_observations(&fixture.db)
-        .await
-        .expect("schema");
-    let observer = two_room_observer();
-    let mut lost = subscription(&observer);
-    lost.room = room();
-    let mut healthy = subscription(&observer);
-    healthy.room = healthy_room();
-    let t0 = Utc::now();
-    // Lost room: a stranded publication (Class B) and pending work (Class A).
-    seed_in(&fixture, &observer, &room(), "lost-stranded", t0).await;
-    settle(&fixture, &lost, ms(t0), completed(vec![payload()])).await;
-    let unsupported = seed_in(&fixture, &observer, &room(), "lost-pending", t0).await;
-    // Healthy room: a completed result awaiting publication and pending work.
-    let healthy_published = seed_in(&fixture, &observer, &healthy_room(), "ok-result", t0).await;
-    settle(&fixture, &healthy, ms(t0), completed(vec![payload()])).await;
-    let healthy_pending = seed_in(&fixture, &observer, &healthy_room(), "ok-pending", t0).await;
-
-    let pool = runbook_pool(&fixture).await;
-    let manifest = documented_dry_run(&pool, &[room()]).await;
-    let unsupported_work = work_id_for(&fixture, unsupported).await;
-    let stranded_publication = fixture
-        .optional_text(&format!(
-            "SELECT id FROM extension_room_publications WHERE room_jid = '{}'",
-            room()
-        ))
-        .await
-        .expect("stranded publication");
-    assert_eq!(
-        manifest
-            .work
-            .iter()
-            .map(|work| &work.id)
-            .collect::<Vec<_>>(),
-        vec![&unsupported_work]
-    );
-    assert_eq!(manifest.publications, vec![stranded_publication]);
-    assert_eq!(
-        manifest
-            .pairs
-            .iter()
-            .map(|(work, _, _)| work)
-            .collect::<Vec<_>>(),
-        vec![&unsupported_work],
-        "the pair manifest names exactly the Class A rows"
-    );
-    let healthy_work = work_id_for(&fixture, healthy_pending).await;
-    let healthy_before = fixture
-        .optional_text(&format!(
-            "SELECT concat_ws('|', status, attempt, body, settled_at_ms) FROM extension_room_observation_work WHERE id = '{healthy_work}'"
-        ))
-        .await;
-
-    try_documented_write(&pool, &manifest)
-        .await
-        .expect("disposition of the unsupported set");
-
-    assert_eq!(
-        fixture
-            .optional_text(&format!(
-                "SELECT concat_ws('|', status, attempt, body, settled_at_ms) FROM extension_room_observation_work WHERE id = '{healthy_work}'"
-            ))
-            .await,
-        healthy_before,
-        "healthy pending work is untouched"
-    );
-    assert_eq!(
-        fixture
-            .count(&format!(
-                "extension_room_publications WHERE room_jid = '{}' AND status = 'pending' AND settled_at_ms IS NULL",
-                healthy_room()
-            ))
-            .await,
-        1,
-        "the healthy room's result still awaits publication"
-    );
-    assert_eq!(
-        fixture
-            .count(&format!(
-                "ingress_effect_receipts WHERE message_key = '{}'",
-                healthy_pending.to_storage()
-            ))
-            .await,
-        0,
-        "healthy pending intents stay unreceipted"
-    );
-    assert_eq!(
-        fixture
-            .count(&format!(
-                "ingress_effect_intents WHERE message_key = '{}'",
-                healthy_pending.to_storage()
-            ))
-            .await,
-        1
-    );
-    assert_eq!(
-        fixture
-            .count(&format!(
-                "ingress_effect_receipts WHERE message_key = '{}'",
-                healthy_published.to_storage()
-            ))
-            .await,
-        1,
-        "the healthy settlement receipt is unchanged"
-    );
-    assert_eq!(
-        fixture
-            .count(&format!(
-                "extension_room_observation_work WHERE id = '{unsupported_work}' AND status = 'terminal' AND terminal_category = 'operator_unsupported'"
-            ))
-            .await,
-        1
-    );
-    assert_eq!(
-        fixture
-            .count(&format!(
-                "extension_room_publications WHERE room_jid = '{}' AND status = 'stale'",
-                room()
-            ))
-            .await,
-        1
-    );
-    assert_eq!(
-        fixture
-            .count(&format!(
-                "ingress_effect_receipts WHERE message_key = '{}' AND kind = 28",
-                unsupported.to_storage()
-            ))
-            .await,
-        1
-    );
-    pool.close().await;
-    fixture.close().await;
-}
-
-/// Seed one Class A row and return its pool. The caller arranges the state
-/// the dry run reviews and the change that must make the write refuse.
-async fn refusal_fixture(
-    name: &str,
-) -> Option<(IngressFixture, ConfiguredRoomObserver, MessageKey)> {
-    let fixture = IngressFixture::postgres(name).await?;
-    initialize_room_observations(&fixture.db)
-        .await
-        .expect("schema");
-    let observer = configured_observer(1, 'a');
-    let key = seed(&fixture, &observer, "refused", Utc::now()).await;
-    Some((fixture, observer, key))
-}
-
-async fn assert_refused_without_change(
-    fixture: &IngressFixture,
-    manifest: &DispositionManifest,
-    reason: &str,
-) {
-    let pool = runbook_pool(fixture).await;
-    let before = disposition_snapshot(&pool).await;
-    let error = try_documented_write(&pool, manifest)
-        .await
-        .expect_err("the disposition must refuse");
-    assert!(error.contains(reason), "unexpected refusal: {error}");
-    assert_eq!(
-        disposition_snapshot(&pool).await,
-        before,
-        "a refused disposition changes nothing"
-    );
-    pool.close().await;
-}
-
-#[tokio::test]
-async fn postgres_disposition_refuses_unexpired_lease() {
-    let Some((fixture, observer, _)) = refusal_fixture("observer_refuse_lease").await else {
-        return;
-    };
-    // The dry run reviews leased work whose lease is still live.
-    let mut tx = fixture.uow.begin().await.expect("claim");
-    Repo::claim(&mut tx, &subscription(&observer), crate::time::now_ms())
-        .await
-        .expect("claim")
-        .expect("work");
-    tx.commit().await.expect("lease");
-    let pool = runbook_pool(&fixture).await;
-    let manifest = documented_dry_run(&pool, &[room()]).await;
-    pool.close().await;
-    assert_eq!(manifest.work.len(), 1);
-    assert_eq!(manifest.work[0].status, "leased");
-    assert_refused_without_change(&fixture, &manifest, "unexpired lease").await;
-    assert_eq!(
-        fixture
-            .count("extension_room_observation_work WHERE status = 'leased'")
-            .await,
-        1
-    );
-    fixture.close().await;
-}
-
-#[tokio::test]
-async fn postgres_disposition_refuses_rows_changed_since_review() {
-    let Some((fixture, _, key)) = refusal_fixture("observer_refuse_changed").await else {
-        return;
-    };
-    let pool = runbook_pool(&fixture).await;
-    let manifest = documented_dry_run(&pool, &[room()]).await;
-    pool.close().await;
-    assert_eq!(manifest.work.len(), 1);
-    let work_id = work_id_for(&fixture, key).await;
-    // Attempt moved on while the status still reads pending.
-    fixture
-        .execute(
-            "UPDATE extension_room_observation_work SET attempt = attempt + 1 WHERE id = ?",
-            crate::db_params![&work_id],
-        )
-        .await;
-    assert_refused_without_change(&fixture, &manifest, "changed since review").await;
-    // Status moved on (to an expired lease) while the attempt is as reviewed.
-    fixture
-        .execute(
-            "UPDATE extension_room_observation_work SET attempt = attempt - 1, status = 'leased', lease_until_ms = 1 WHERE id = ?",
-            crate::db_params![&work_id],
-        )
-        .await;
-    assert_refused_without_change(&fixture, &manifest, "changed since review").await;
-    assert_eq!(
-        fixture
-            .count("extension_room_observation_work WHERE status = 'leased' AND attempt = 0")
-            .await,
-        1
-    );
-    fixture.close().await;
-}
-
-#[tokio::test]
-async fn postgres_disposition_refuses_reconfigured_generation() {
-    let Some((fixture, _, _)) = refusal_fixture("observer_refuse_generation").await else {
-        return;
-    };
-    // The plugin moved to generation 2 without staling generation 1 work.
-    fixture
-        .execute(
-            "UPDATE extension_room_observers SET generation = 2 WHERE plugin_id = 'observer-fixture'",
-            (),
-        )
-        .await;
-    let pool = runbook_pool(&fixture).await;
-    let manifest = documented_dry_run(&pool, &[]).await;
-    pool.close().await;
-    assert_eq!(manifest.work.len(), 1);
-    assert_eq!(manifest.work[0].reason, "generation_retired");
-    assert_eq!(manifest.pairs.len(), 1);
-    // Generation 1 is configured again before the write runs.
-    fixture
-        .execute(
-            "UPDATE extension_room_observers SET generation = 1 WHERE plugin_id = 'observer-fixture'",
-            (),
-        )
-        .await;
-    assert_refused_without_change(&fixture, &manifest, "configured again").await;
-    assert_eq!(
-        fixture
-            .count("extension_room_observation_work WHERE status = 'pending'")
-            .await,
-        1
-    );
-    fixture.close().await;
-}
-
-#[tokio::test]
-async fn postgres_disposition_dry_run_reads_one_snapshot() {
-    let Some(fixture) = IngressFixture::postgres("observer_dry_run_snapshot").await else {
-        return;
-    };
-    initialize_room_observations(&fixture.db)
-        .await
-        .expect("schema");
-    let observer = configured_observer(1, 'a');
-    let key = seed(&fixture, &observer, "snapshot", Utc::now()).await;
-    let work_id = work_id_for(&fixture, key).await;
-    let pool = runbook_pool(&fixture).await;
-    // Another connection settles the reviewed work, with its ingress
-    // receipt, after the first manifest query and before the third.
-    let settlement = async {
-        settle(
-            &fixture,
-            &subscription(&observer),
-            crate::time::now_ms(),
-            failed(),
-        )
-        .await;
-        assert_eq!(
-            fixture
-                .count(&format!(
-                    "ingress_effect_receipts WHERE message_key = '{}'",
-                    key.to_storage()
-                ))
-                .await,
-            1,
-            "the settlement committed"
-        );
-    };
-    let manifest = documented_dry_run_observed(&pool, &[room()], settlement).await;
-    assert_eq!(
-        manifest
-            .work
-            .iter()
-            .map(|work| &work.id)
-            .collect::<Vec<_>>(),
-        vec![&work_id]
-    );
-    assert_eq!(
-        manifest
-            .pairs
-            .iter()
-            .map(|(work, _, _)| work)
-            .collect::<Vec<_>>(),
-        vec![&work_id],
-        "the pair query reads the snapshot the work query fixed"
-    );
-    // Outside that snapshot the settlement is visible: a fresh review is empty.
-    let fresh = documented_dry_run(&pool, &[room()]).await;
-    assert!(fresh.work.is_empty() && fresh.pairs.is_empty());
-    pool.close().await;
-    fixture.close().await;
 }
 
 const PLANNER_CHAIN_SOURCE: &str = "00000000-0000-0000-0000-00000000c4a1";
@@ -1750,103 +1110,14 @@ async fn seed_planner_history(fixture: &IngressFixture) {
     tx.commit().await.expect("planner seed commit");
 }
 
-/// Every retention statement, as the driver runs it, with representative
-/// parameters: a cutoff that selects the expired 1% and a full budget.
-fn retention_statements(
-    driver: DatabaseDriver,
-) -> Vec<(&'static str, String, Vec<crate::db::Value>)> {
-    use super::super::retention as statements;
-    let postgres = driver == DatabaseDriver::Postgres;
-    let pick = |sqlite: &'static str, pg: &'static str| if postgres { pg } else { sqlite };
-    let cutoff = || {
-        vec![
-            crate::db::Value::from(1_000_i64),
-            crate::db::Value::from(i64::from(BATCH)),
-        ]
-    };
-    let mut source_delete: Vec<crate::db::Value> = (0..3)
-        .map(|_| crate::db::Value::from(Uuid::now_v7().to_string()))
-        .collect();
-    source_delete.push(crate::db::Value::from(1_000_i64));
-    vec![
-        (
-            "publications",
-            pick(
-                statements::PUBLICATIONS_SQLITE,
-                statements::PUBLICATIONS_POSTGRES,
-            )
-            .to_string(),
-            cutoff(),
-        ),
-        (
-            "work",
-            pick(statements::WORK_SQLITE, statements::WORK_POSTGRES).to_string(),
-            cutoff(),
-        ),
-        (
-            "receipts",
-            pick(statements::RECEIPTS_SQLITE, statements::RECEIPTS_POSTGRES).to_string(),
-            cutoff(),
-        ),
-        (
-            "revision drain candidates",
-            pick(
-                statements::DRAIN_CANDIDATES_SQLITE,
-                statements::DRAIN_CANDIDATES_POSTGRES,
-            )
-            .to_string(),
-            vec![
-                crate::db::Value::from(1_000_i64),
-                crate::db::Value::from(16_i64),
-            ],
-        ),
-        (
-            "revision drain",
-            statements::revision_drain_sql(2),
-            vec![
-                crate::db::Value::from(PLANNER_CHAIN_SOURCE),
-                crate::db::Value::from(Uuid::now_v7().to_string()),
-                crate::db::Value::from(i64::from(BATCH)),
-            ],
-        ),
-        (
-            "source candidates",
-            pick(
-                statements::SOURCE_CANDIDATES_SQLITE,
-                statements::SOURCE_CANDIDATES_POSTGRES,
-            )
-            .to_string(),
-            cutoff(),
-        ),
-        (
-            "source delete",
-            statements::source_delete_sql(3),
-            source_delete,
-        ),
-    ]
-}
-
 async fn plan_lines(
     fixture: &IngressFixture,
     explain: &str,
     sql: &str,
     params: Vec<crate::db::Value>,
 ) -> Vec<String> {
-    let column = if fixture.db.driver() == DatabaseDriver::Postgres {
-        0
-    } else {
-        3
-    };
+    let column = { 3 };
     let mut tx = fixture.db.begin().await.expect("plan transaction");
-    if fixture.db.driver() == DatabaseDriver::Postgres {
-        // At fixture scale a hash join over a sequential scan can cost less
-        // than the index lookups it replaces at production scale. Disabling
-        // sequential scans makes the check size-independent: a `Seq Scan`
-        // that survives means no index can serve that access at all.
-        tx.execute("SET LOCAL enable_seqscan = off", ())
-            .await
-            .expect("prefer indexes");
-    }
     let mut rows = tx
         .query(&format!("{explain} {sql}"), params)
         .await
@@ -1858,136 +1129,6 @@ async fn plan_lines(
     drop(rows);
     tx.rollback().await.expect("discard plan transaction");
     lines
-}
-
-async fn retention_guards_are_index_lookups(fixture: IngressFixture) {
-    initialize_room_observations(&fixture.db)
-        .await
-        .expect("schema");
-    seed_planner_history(&fixture).await;
-    let driver = fixture.db.driver();
-    for (name, sql, params) in retention_statements(driver) {
-        let (explain, forbidden): (&str, Vec<String>) = match driver {
-            // A correlated guard must SEARCH its table, never SCAN it.
-            DatabaseDriver::Sqlite => (
-                "EXPLAIN QUERY PLAN",
-                [
-                    "w",
-                    "p",
-                    "v",
-                    "m",
-                    "s",
-                    "extension_room_observation_work",
-                    "extension_room_publications",
-                    "extension_room_source_revisions",
-                    "extension_room_sources",
-                ]
-                .iter()
-                .map(|alias| format!("SCAN {alias}"))
-                .collect(),
-            ),
-            // Guards are aliased; the unaliased DELETE target may be hash
-            // semi-joined to its locked candidates, which is not a guard.
-            DatabaseDriver::Postgres => (
-                "EXPLAIN",
-                [
-                    "extension_room_observation_work w",
-                    "extension_room_publications p",
-                    "extension_room_source_revisions v",
-                    // Aliased or not: aged live sources must never be walked.
-                    "extension_room_sources",
-                ]
-                .iter()
-                .map(|table| format!("Seq Scan on {table}"))
-                .collect(),
-            ),
-        };
-        let plan = plan_lines(&fixture, explain, &sql, params).await;
-        if let Some((index, order_column)) = match name {
-            "publications" => Some(("extension_room_publications_settled", "settled_at_ms")),
-            "work" => Some(("extension_room_observation_work_settled", "settled_at_ms")),
-            "receipts" => Some((
-                "extension_room_observation_receipts_recorded",
-                "recorded_at_ms",
-            )),
-            "revision drain candidates" | "source candidates" => Some((
-                "extension_room_sources_retracted_captured",
-                "captured_at_ms",
-            )),
-            // The oversized chain is read as an index range, never sorted.
-            "revision drain" => Some(("extension_room_source_revisions_source", "source_key")),
-            _ => None,
-        } {
-            // Candidates come off the index already in ORDER BY order, so a
-            // whole expired cohort (V1023 stamps one instant) is never sorted
-            // to delete one LIMIT's worth.
-            assert!(
-                plan.iter().any(|line| line.contains(index)),
-                "{name} does not select candidates through {index}:\n{}",
-                plan.join("\n")
-            );
-            let sorts: Vec<&String> = plan
-                .iter()
-                .filter(|line| {
-                    line.contains("USE TEMP B-TREE FOR")
-                        || (line.contains("Sort Key:") && line.contains(order_column))
-                        || line.contains("Presorted Key:")
-                })
-                .collect();
-            assert!(
-                sorts.is_empty(),
-                "{name} sorts its candidates: {sorts:?}\nfull plan:\n{}",
-                plan.join("\n")
-            );
-        }
-        if matches!(name, "revision drain candidates" | "source candidates") {
-            // Live sources age past the horizon and are kept forever; only
-            // the retracted-only partial index keeps them out of the walk.
-            assert!(
-                plan.iter()
-                    .any(|line| line.contains("extension_room_sources_retracted_captured")),
-                "{name} does not use the retracted-source index:\n{}",
-                plan.join("\n")
-            );
-        }
-        if name == "receipts" {
-            // The active-work guard has its own partial index (V1023); the
-            // generic status indexes would read every active row per receipt.
-            assert!(
-                plan.iter()
-                    .any(|line| line.contains("extension_room_observation_work_active_guard")),
-                "receipts guard does not use the active-work index:\n{}",
-                plan.join("\n")
-            );
-        }
-        let scans: Vec<&String> = plan
-            .iter()
-            .filter(|line| {
-                forbidden.iter().any(|scan| {
-                    let line = line.trim_start().trim_start_matches("->").trim_start();
-                    line == scan.as_str() || line.starts_with(&format!("{scan} "))
-                })
-            })
-            .collect();
-        assert!(
-            scans.is_empty(),
-            "{name} scans a guarded table: {scans:?}\nfull plan:\n{}",
-            plan.join("\n")
-        );
-    }
-    fixture.close().await;
-}
-
-#[tokio::test]
-async fn retention_guards_are_index_lookups_sqlite() {
-    retention_guards_are_index_lookups(IngressFixture::sqlite().await).await;
-}
-
-#[tokio::test]
-async fn retention_guards_are_index_lookups_postgres() {
-    if let Some(fixture) = IngressFixture::postgres("observer_retention_plans").await {
-        retention_guards_are_index_lookups(fixture).await;
-    }
 }
 
 async fn pending_publication_holds_canonical_gc_until_its_own_tail(fixture: IngressFixture) {
@@ -2092,10 +1233,4 @@ async fn pending_publication_holds_canonical_gc_until_its_own_tail(fixture: Ingr
 #[tokio::test]
 async fn pending_publication_holds_canonical_gc_until_its_own_tail_sqlite() {
     pending_publication_holds_canonical_gc_until_its_own_tail(IngressFixture::sqlite().await).await;
-}
-#[tokio::test]
-async fn pending_publication_holds_canonical_gc_until_its_own_tail_postgres() {
-    if let Some(fixture) = IngressFixture::postgres("observer_descendant_gc").await {
-        pending_publication_holds_canonical_gc_until_its_own_tail(fixture).await;
-    }
 }

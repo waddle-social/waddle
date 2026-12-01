@@ -155,11 +155,6 @@ async fn presence_after_committed_message_flushes_checkpoint_before_ack() {
 }
 
 #[tokio::test]
-async fn presence_after_committed_message_flushes_checkpoint_before_ack_postgres() {
-    recovery::postgres_case(presence_after_committed_message_flushes_checkpoint_case).await;
-}
-
-#[tokio::test]
 async fn non_advancing_resumable_message_leaves_an_ordinary_hole() {
     let state = create_test_websocket_state().await;
     let mut conn = connection(&state, true).await;
@@ -654,85 +649,6 @@ async fn ingress_reply_transport_loss_leaves_canonical_row_non_terminal() {
         false,
     )
     .await;
-}
-
-async fn postgres_connection_reply_receipt(transport_lost: bool, nested_owner: bool) {
-    postgres_connection_reply_receipt_with_remote(transport_lost, nested_owner, false).await;
-}
-
-async fn postgres_connection_reply_receipt_with_remote(
-    transport_lost: bool,
-    nested_owner: bool,
-    remote_owner: bool,
-) {
-    let Some(database_url) = waddle_ws_test_support::require_test_postgres_url() else {
-        eprintln!(
-            "skipping PostgreSQL connection reply receipt test: WADDLE_TEST_POSTGRES_URL not set"
-        );
-        return;
-    };
-    let admin = sqlx::PgPool::connect(&database_url)
-        .await
-        .expect("postgres admin");
-    let schema = format!("ingress_reply_{}", uuid::Uuid::new_v4().simple());
-    sqlx::query(&format!("CREATE SCHEMA {schema}"))
-        .execute(&admin)
-        .await
-        .expect("schema");
-    let mut url = url::Url::parse(&database_url).expect("database URL");
-    url.query_pairs_mut()
-        .append_pair("options", &format!("-c search_path={schema}"));
-    let pool = Arc::new(
-        DatabasePool::try_new(
-            DatabaseConfig::new(crate::db::DatabaseDriver::Postgres, url.to_string()),
-            PoolConfig,
-        )
-        .await
-        .expect("postgres pool"),
-    );
-    let state = create_test_websocket_state_with_extension_manager(
-        empty_extension_manager().await,
-        TestStateOverrides {
-            db_pool: Some(pool),
-            ..Default::default()
-        },
-    )
-    .await;
-    connection_reply_receipt_after_transport_write_with_remote(
-        state.clone(),
-        transport_lost,
-        false,
-        nested_owner,
-        remote_owner,
-    )
-    .await;
-    // Receipt retries can still query this schema after the assertions pass.
-    // Join them before schema teardown takes exclusive table locks.
-    assert!(
-        state
-            .deps
-            .protocol
-            .ingress
-            .drain_and_join(std::time::Duration::from_secs(5))
-            .await,
-        "ingress tasks must stop before dropping the PostgreSQL schema"
-    );
-    drop(state);
-    sqlx::query(&format!("DROP SCHEMA {schema} CASCADE"))
-        .execute(&admin)
-        .await
-        .expect("drop schema");
-    admin.close().await;
-}
-
-#[tokio::test]
-async fn ingress_reply_receipt_waits_for_successful_connection_batch_write_postgres() {
-    postgres_connection_reply_receipt(false, false).await;
-}
-
-#[tokio::test]
-async fn ingress_reply_transport_loss_leaves_canonical_row_non_terminal_postgres() {
-    postgres_connection_reply_receipt(true, false).await;
 }
 
 #[tokio::test]

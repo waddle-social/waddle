@@ -207,7 +207,6 @@ pub(crate) async fn claim_invite_for_message(
         .map_err(|_| InviteStorageError::ActorUnavailable)?;
     let mut transaction = database.begin_immediate().await?;
     let lock = match database.driver() {
-        DatabaseDriver::Postgres => "SELECT message_key FROM ingress_messages WHERE message_key = CAST(? AS UUID) FOR UPDATE",
         DatabaseDriver::Sqlite => "SELECT message_key FROM ingress_messages WHERE message_key = ?",
     };
     if transaction
@@ -231,7 +230,6 @@ pub(crate) async fn claim_invite_for_message(
         ]
     };
     let select = match database.driver() {
-        DatabaseDriver::Postgres => "SELECT claimed FROM muc_invite_claims WHERE message_key = CAST(? AS UUID) AND room_jid = ? AND invitee_jid = ? AND inviter_jid = ?",
         DatabaseDriver::Sqlite => "SELECT claimed FROM muc_invite_claims WHERE message_key = ? AND room_jid = ? AND invitee_jid = ? AND inviter_jid = ?",
     };
     if let Some(row) = transaction.query(select, identity()).await?.next().await? {
@@ -254,7 +252,6 @@ pub(crate) async fn claim_invite_for_message(
     let affected = transaction.execute(delete, params).await?;
     let claimed = affected > 0;
     let insert = match database.driver() {
-        DatabaseDriver::Postgres => "INSERT INTO muc_invite_claims (message_key, room_jid, invitee_jid, inviter_jid, claimed) VALUES (CAST(? AS UUID), ?, ?, ?, ?)",
         DatabaseDriver::Sqlite => "INSERT INTO muc_invite_claims (message_key, room_jid, invitee_jid, inviter_jid, claimed) VALUES (?, ?, ?, ?, ?)",
     };
     let mut params = identity();

@@ -1,6 +1,6 @@
 use super::{
-    async_trait, debug, info, instrument, BareJid, Database, DatabaseConfig, DatabaseDriver,
-    InsertOutcome, IntoParams, PendingDeliveryStorage, PendingPayload, PendingRow, PendingRowId,
+    async_trait, debug, info, instrument, BareJid, Database, DatabaseDriver, InsertOutcome,
+    IntoParams, PendingDeliveryStorage, PendingPayload, PendingRow, PendingRowId,
     PendingStorageError, QuotaPolicy, SmSessionId,
 };
 use crate::db::Rows;
@@ -13,7 +13,6 @@ mod ack_windows;
 mod custody;
 mod recovery_order;
 mod retired;
-mod runtime_attach;
 mod schema;
 
 use super::codec::{decode_row, serialize_message, PAYLOAD_KIND_ARCHIVED, PAYLOAD_KIND_TRANSIENT};
@@ -33,5 +32,4 @@ pub(crate) use implementation::insert_in_transaction;
 pub(crate) use implementation::mark_notification_outboxed_in_transaction;
 pub use implementation::DatabasePendingDeliveryStorage;
 pub(crate) use implementation::PendingInsertFence;
-pub use runtime_attach::PendingRuntimeAttachError;
 pub use schema::bootstrap_schema_owner as bootstrap_pending_delivery_owner_schema;

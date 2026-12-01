@@ -8,7 +8,7 @@ use tokio::sync::Barrier;
 use waddle_broker::{
     BrokerCustodyService, BrokerError, CredentialLifecycleStatus, DestructionLedgerStore,
     EnrollCredentialInput, KeyHierarchyService, KmsError, LocalKmsProvider, SecretBytes,
-    SqliteCompatLedgerStore, TursoLedgerStore,
+    TursoLedgerStore,
 };
 use waddle_broker_core::identity::{AccountId, TenantId};
 use waddle_broker_core::permission::{
@@ -141,10 +141,11 @@ impl PermissionBackend for RecordingPermissionBackend {
 async fn lifecycle_rotate_replace_and_revoke_invalidate_prior_versions() {
     let kms = Arc::new(LocalKmsProvider::new());
     let hierarchy = Arc::new(KeyHierarchyService::new("waddle.social", kms));
+    let ledger_dir = TempDir::new().expect("tempdir");
     let ledger = Arc::new(
-        SqliteCompatLedgerStore::connect_in_memory()
+        TursoLedgerStore::open_in_dir(ledger_dir.path())
             .await
-            .expect("sqlite compat store"),
+            .expect("turso ledger store"),
     );
     let svc = BrokerCustodyService::new(hierarchy, ledger)
         .await
@@ -221,10 +222,11 @@ async fn lifecycle_rotate_replace_and_revoke_invalidate_prior_versions() {
 async fn destruction_ledger_and_retired_account_jids_restore_enforcement() {
     let kms = Arc::new(LocalKmsProvider::new());
     let hierarchy = Arc::new(KeyHierarchyService::new("waddle.social", kms));
+    let store_dir = TempDir::new().expect("tempdir");
     let store = Arc::new(
-        SqliteCompatLedgerStore::connect_in_memory()
+        TursoLedgerStore::open_in_dir(store_dir.path())
             .await
-            .expect("sqlite compat"),
+            .expect("turso ledger store"),
     );
     let svc = BrokerCustodyService::new(hierarchy, store.clone())
         .await
@@ -246,7 +248,8 @@ async fn destruction_ledger_and_retired_account_jids_restore_enforcement() {
         .expect("enroll alice");
 
     // Take backup before retiring alice.
-    let backup = store.snapshot_envelopes().await.expect("snapshot");
+    let backup = store_dir.path().join("vault.backup");
+    store.snapshot_vault_to(&backup).await.expect("snapshot");
 
     // Retire alice (`broker_retired_accounts` + destruction ledger + KMS shred).
     let deleted = svc
@@ -257,7 +260,7 @@ async fn destruction_ledger_and_retired_account_jids_restore_enforcement() {
 
     // Restore stale backup containing alice's credential.
     store
-        .restore_envelopes_snapshot(&backup)
+        .replace_vault_from_backup(&backup)
         .await
         .expect("restore snapshot");
     svc.begin_restore().await.expect("begin restore");
@@ -727,32 +730,12 @@ async fn concurrent_nonce_replay_same_payload_cas_turso() {
 }
 
 #[tokio::test]
-async fn concurrent_nonce_replay_same_payload_cas_sqlite_compat() {
-    let store = Arc::new(
-        SqliteCompatLedgerStore::connect_in_memory()
-            .await
-            .expect("sqlite compat"),
-    );
-    run_concurrent_same_payload_cas(store).await;
-}
-
-#[tokio::test]
 async fn concurrent_nonce_replay_mutated_payload_cas_turso() {
     let dir = TempDir::new().expect("tempdir");
     let store = Arc::new(
         TursoLedgerStore::open_in_dir(dir.path())
             .await
             .expect("turso"),
-    );
-    run_concurrent_mutated_payload_cas(store).await;
-}
-
-#[tokio::test]
-async fn concurrent_nonce_replay_mutated_payload_cas_sqlite_compat() {
-    let store = Arc::new(
-        SqliteCompatLedgerStore::connect_in_memory()
-            .await
-            .expect("sqlite compat"),
     );
     run_concurrent_mutated_payload_cas(store).await;
 }

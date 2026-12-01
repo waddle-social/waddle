@@ -3,8 +3,6 @@
 //! - `TestServer` spawns the `waddle-server` binary with test env vars and
 //!   waits for it to become ready.
 //! - `WsXmppClient` connects via WebSocket and authenticates with SCRAM-SHA-256.
-//! - `require_test_postgres_url` is the one reader of the Postgres test-database
-//!   environment for every test crate in the workspace.
 //! - [`iq`] sends typed IQs over a connected client and [`stanza`] builds the
 //!   requests and reply checks suites share.
 //!
@@ -30,10 +28,6 @@ use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 use tokio::time::timeout;
 use tokio_tungstenite::{connect_async, tungstenite};
-
-mod test_postgres;
-
-pub use test_postgres::{require_test_postgres_url, skip_unavailable_test_postgres_proxy_target};
 
 /// Re-exported so suites can match on raw frames from
 /// [`WsXmppClient::recv_raw_timeout`] without a direct dependency.
@@ -319,14 +313,7 @@ impl TestServer {
                 "integration-test-occupant-id-secret-32-bytes-long",
             )
             .env("WADDLE_HTTP_PORT_FILE", &port_file);
-        // Shared-owner PostgreSQL startup refuses every per-store URL, so
-        // PubSub stays in memory only for SQLite servers.
-        let postgres = extra_envs
-            .iter()
-            .any(|(key, value)| *key == "WADDLE_DB_DRIVER" && value.starts_with("postgres"));
-        if !postgres {
-            command.env("WADDLE_XMPP_PUBSUB_DATABASE_URL", "sqlite::memory:");
-        }
+        command.env("WADDLE_XMPP_PUBSUB_DATABASE_URL", "sqlite::memory:");
         for (key, value) in extra_envs {
             command.env(*key, *value);
         }

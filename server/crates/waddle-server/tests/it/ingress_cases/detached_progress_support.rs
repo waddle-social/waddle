@@ -30,15 +30,6 @@ pub fn resources() -> [FullJid; 3] {
     .map(|jid| jid.parse().expect("resource JID"))
 }
 
-pub async fn registry(fixture: &IngressFixture) -> Arc<InMemorySmSessionRegistry> {
-    let persistence = Arc::new(
-        DatabaseSmPersistence::open(Some(fixture.db.database_url()))
-            .await
-            .expect("SM persistence"),
-    );
-    Arc::new(InMemorySmSessionRegistry::new().with_persistence(persistence))
-}
-
 pub async fn attach(sm: &InMemorySmSessionRegistry, jid: &FullJid) {
     sm.store_session(DetachedSession {
         promotion_custody: waddle_xmpp::stream_management::PromotionCaptureCustody::never_claimed(),
@@ -157,75 +148,6 @@ pub async fn retry_decision(
     decision
 }
 
-/// A retried delivery keeps both the SM append and its committed ingress
-/// progress; XEP-0198 retransmission never authorizes a second append to the
-/// finished stream.
-pub async fn restart_and_retry(fixture: IngressFixture) {
-    let [a, b, _] = resources();
-    let connections = ConnectionRegistry::new();
-    let sm = registry(&fixture).await;
-    attach(&sm, &a).await;
-    let mut submission = fixture.submission(Some("detached-restart"), "canonical body");
-    route(&mut submission, &[a.clone(), b.clone()], 1);
-    let first = commit_submission(&fixture.uow, &submission, 5)
-        .await
-        .expect("first commit");
-    execute(&fixture, &first, &connections, &sm).await;
-    assert_pending(&fixture, 1, 0).await;
-    assert_eq!(queued(&sm, &a).await.unacked_stanzas.len(), 1);
-    attach(&sm, &b).await;
-    // The authenticated digest is unchanged; today's provisional routed stanza
-    // can drift independently and must never replace the committed envelope.
-    let mut provisional = submission.plan.sanitized_message.clone();
-    provisional.bodies.insert(
-        xmpp_parsers::message::Lang::new(),
-        "policy drift".to_owned(),
-    );
-    submission.plan.plan = vec![detached_effect(
-        &[a.clone(), b.clone()],
-        EffectMessageIdentity::capture_ordinal(1),
-        provisional,
-    )];
-    let retry = retry_decision(&fixture, &submission).await;
-    assert_eq!(retry.message_key, first.message_key);
-    assert_eq!(retry.external.len(), 1);
-    let ExternalEffect::Delivery(ExternalDeliveryEffect::QueueDetached { resources, .. }) =
-        &retry.external[0]
-    else {
-        panic!("detached retry");
-    };
-    assert_eq!(
-        resources,
-        std::slice::from_ref(&b),
-        "ordinary replay trims the committed A progress"
-    );
-    execute(&fixture, &retry, &connections, &sm).await;
-    assert_eq!(queued(&sm, &a).await.unacked_stanzas.len(), 1);
-    let b_session = queued(&sm, &b).await;
-    assert_eq!(b_session.unacked_stanzas.len(), 1);
-    let stanza: minidom::Element = b_session.unacked_stanzas[0]
-        .stanza_xml
-        .parse()
-        .expect("SM wire XML");
-    let delivered = xmpp_parsers::message::Message::try_from(stanza).expect("SM message");
-    let delivered: minidom::Element = delivered.into();
-    let canonical: minidom::Element = submission.plan.sanitized_message.clone().into();
-    assert_eq!(
-        delivered, canonical,
-        "SM replay carries exactly the canonical envelope"
-    );
-    assert_eq!(fixture.count("ingress_delivery_receipts").await, 2);
-    assert_eq!(fixture.count("ingress_effect_receipts").await, 1);
-    assert_eq!(
-        fixture
-            .count("ingress_messages WHERE terminal_at IS NOT NULL")
-            .await,
-        1
-    );
-    drop(sm);
-    fixture.close().await;
-}
-
 fn archived_submission(fixture: &IngressFixture, stamp: &str) -> IngressSubmission {
     use waddle_server::ingress::effects::direct::DurableDirectEffect;
     use waddle_server::ingress::DurableEffect;
@@ -293,63 +215,4 @@ fn archived_submission(fixture: &IngressFixture, stamp: &str) -> IngressSubmissi
         &StanzaId::new(format!("{stamp}-{recipient}"), recipient.into()),
     );
     submission
-}
-
-/// Provisional sender/recipient archive identities differ on a duplicate;
-/// the retry must retain both assigning authorities' original XEP-0359 IDs.
-pub async fn cross_archive_retry(fixture: IngressFixture) {
-    use waddle_xmpp_core::xep0359::{extract_stanza_ids, StanzaId};
-    let [a, b, _] = resources();
-    let connections = ConnectionRegistry::new();
-    let sm = registry(&fixture).await;
-    attach(&sm, &a).await;
-    let first_submission = archived_submission(&fixture, "recorded-stamp");
-    let first = commit_submission(&fixture.uow, &first_submission, 5)
-        .await
-        .expect("archive commit");
-    execute(&fixture, &first, &connections, &sm).await;
-    assert_pending(&fixture, 1, 2).await;
-    attach(&sm, &b).await;
-    let retry_submission = archived_submission(&fixture, "discarded-provisional-stamp");
-    let retry = commit_submission(&fixture.uow, &retry_submission, 5)
-        .await
-        .expect("cross-archive duplicate");
-    assert!(retry.class.advances(), "{retry:?}");
-    assert_ne!(retry.class, IngressDecisionClass::Accepted);
-    assert_eq!(retry.message_key, first.message_key);
-    assert_eq!(retry.archive_ids, first.archive_ids);
-    execute(&fixture, &retry, &connections, &sm).await;
-    assert_eq!(queued(&sm, &a).await.unacked_stanzas.len(), 1);
-    let session = queued(&sm, &b).await;
-    assert_eq!(session.unacked_stanzas.len(), 1);
-    let element: minidom::Element = session.unacked_stanzas[0]
-        .stanza_xml
-        .parse()
-        .expect("SM XML");
-    let delivered = xmpp_parsers::message::Message::try_from(element).expect("delivered message");
-    let stamps = extract_stanza_ids(&delivered);
-    assert_eq!(stamps.len(), 1);
-    let sender_archive = jid::Jid::from(fixture.principal.bare_jid().clone());
-    assert!(stamps.iter().all(|stamp| stamp.by != sender_archive));
-    assert!(stamps.contains(&StanzaId::new(
-        "recorded-stamp-juliet@example.com",
-        b.to_bare().into()
-    )));
-    assert_eq!(fixture.count("mam_messages").await, 2);
-    assert_eq!(
-        fixture
-            .count("mam_messages WHERE id LIKE 'discarded-provisional-stamp%'")
-            .await,
-        0
-    );
-    assert_eq!(fixture.count("ingress_delivery_receipts").await, 2);
-    assert_eq!(fixture.count("ingress_effect_receipts").await, 3);
-    assert_eq!(
-        fixture
-            .count("ingress_messages WHERE terminal_at IS NOT NULL")
-            .await,
-        1
-    );
-    drop(sm);
-    fixture.close().await;
 }

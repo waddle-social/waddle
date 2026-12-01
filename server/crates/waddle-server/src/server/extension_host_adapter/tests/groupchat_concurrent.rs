@@ -155,18 +155,6 @@ async fn extension_groupchat_two_bots_sqlite() {
     two_bots(IngressFixture::sqlite().await).await;
 }
 #[tokio::test]
-async fn extension_groupchat_two_bots_postgres() {
-    if let Some(f) = IngressFixture::postgres("two_bots").await {
-        two_bots(f).await;
-    }
-}
-#[tokio::test]
 async fn extension_groupchat_concurrent_sqlite() {
     concurrent(IngressFixture::sqlite().await).await;
-}
-#[tokio::test]
-async fn extension_groupchat_concurrent_postgres() {
-    if let Some(f) = IngressFixture::postgres("concurrent_bot").await {
-        concurrent(f).await;
-    }
 }

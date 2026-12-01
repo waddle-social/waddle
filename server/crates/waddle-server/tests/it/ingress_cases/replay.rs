@@ -191,12 +191,6 @@ async fn archive_free_invitation_retry(fixture: IngressFixture) {
 async fn ingress_archive_free_invitation_retry_sqlite() {
     archive_free_invitation_retry(IngressFixture::sqlite().await).await;
 }
-#[tokio::test]
-async fn ingress_archive_free_invitation_retry_postgres() {
-    if let Some(fixture) = IngressFixture::postgres("archive_free_invitation_retry").await {
-        archive_free_invitation_retry(fixture).await;
-    }
-}
 
 #[cfg(feature = "test-support")]
 fn room_projection(
@@ -406,11 +400,4 @@ async fn displayed_marker_replay(fixture: IngressFixture) {
 #[tokio::test]
 async fn ingress_displayed_marker_replay_sqlite() {
     displayed_marker_replay(IngressFixture::sqlite().await).await;
-}
-#[cfg(feature = "test-support")]
-#[tokio::test]
-async fn ingress_displayed_marker_replay_postgres() {
-    if let Some(fixture) = IngressFixture::postgres("displayed_marker_replay").await {
-        displayed_marker_replay(fixture).await;
-    }
 }

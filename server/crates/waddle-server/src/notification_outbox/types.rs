@@ -556,12 +556,6 @@ impl NotificationOutboxPruneOutcome {
 pub enum NotificationOutboxError {
     #[error("invalid call invitation data")]
     InvalidCallData,
-    #[error("notification outbox owner preparation requires a trusted non-attested handle")]
-    OwnerPreparationRequiresTrustedHandle,
-    #[error("notification outbox owner identity or database role is unsafe")]
-    UnsafeOwnerBoundary,
-    #[error("notification outbox shared-owner attachment requires the sealed owner main lane")]
-    SharedOwnerMainLaneRequired,
     #[error("invalid durable notification delivery identity")]
     InvalidDeliveryIdentity,
     #[error("invalid frozen notification payload")]

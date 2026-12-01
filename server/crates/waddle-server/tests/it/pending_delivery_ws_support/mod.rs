@@ -24,25 +24,6 @@ pub struct PendingFixture {
 }
 
 impl PendingFixture {
-    pub async fn start() -> Self {
-        let directory = tempfile::tempdir().expect("pending database directory");
-        let database_url = format!(
-            "sqlite://{}?mode=rwc",
-            directory.path().join("pending.db").display()
-        );
-        let server = TestServer::start_persistent_with_extra_accounts(&database_url, ACCOUNTS);
-        let storage =
-            DatabasePendingDeliveryStorage::open(Some(&database_url), QuotaPolicy::Unlimited)
-                .await
-                .expect("pending inspection storage");
-        Self {
-            server,
-            storage,
-            recipient: "bob@localhost".parse().expect("recipient JID"),
-            directory,
-        }
-    }
-
     pub async fn connect(&self, username: &str, resource: &str) -> WsXmppClient {
         WsXmppClient::connect_and_auth(
             &self.server.ws_url(),

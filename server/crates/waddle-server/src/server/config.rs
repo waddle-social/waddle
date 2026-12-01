@@ -1,6 +1,4 @@
 use crate::config::DEFAULT_TURSO_DATA_DIR;
-use crate::db::lineage::PgSchemaName;
-use crate::db::physical_attestation::{validate_identifier, PgRoleName};
 use anyhow::Context;
 use jid::{BareJid, DomainPart};
 use std::path::PathBuf;
@@ -21,60 +19,6 @@ pub enum ResolvedXmppDatabaseUrl {
     EphemeralFallback,
 }
 
-/// Independent operator handoff required to attach the dark attested MAM
-/// adapter. These values are never inferred from the database URL, catalogs,
-/// or `search_path`.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct MamOwnerClaimHandoff {
-    pub(crate) mam_owner: PgRoleName,
-    pub(crate) claim_schema: PgSchemaName,
-}
-
-impl MamOwnerClaimHandoff {
-    pub fn new(mam_owner: PgRoleName, claim_schema: PgSchemaName) -> anyhow::Result<Self> {
-        validate_identifier(&claim_schema.0, "MAM claim schema")
-            .context("invalid MAM claim schema in operator handoff")?;
-        Ok(Self {
-            mam_owner,
-            claim_schema,
-        })
-    }
-
-    fn from_env() -> anyhow::Result<Option<Self>> {
-        const OWNER_ENV: &str = "WADDLE_XMPP_MAM_SCHEMA_OWNER";
-        const CLAIM_SCHEMA_ENV: &str = "WADDLE_XMPP_MAM_CLAIM_SCHEMA";
-
-        let owner = nonempty_env(OWNER_ENV)?;
-        let claim_schema = nonempty_env(CLAIM_SCHEMA_ENV)?;
-        match (owner, claim_schema) {
-            (None, None) => Ok(None),
-            (Some(owner), Some(claim_schema)) => {
-                let mam_owner = PgRoleName::new(owner).context("invalid MAM schema owner")?;
-                Self::new(mam_owner, PgSchemaName(claim_schema)).map(Some)
-            }
-            _ => anyhow::bail!(
-                "{OWNER_ENV} and {CLAIM_SCHEMA_ENV} must be supplied together as the MAM owner handoff"
-            ),
-        }
-    }
-}
-
-fn nonempty_env(name: &str) -> anyhow::Result<Option<String>> {
-    match std::env::var(name) {
-        Ok(value) => {
-            let value = value.trim();
-            if value.is_empty() {
-                anyhow::bail!("{name} must not be empty when supplied");
-            }
-            Ok(Some(value.to_owned()))
-        }
-        Err(std::env::VarError::NotPresent) => Ok(None),
-        Err(std::env::VarError::NotUnicode(_)) => {
-            anyhow::bail!("{name} must be valid Unicode")
-        }
-    }
-}
-
 impl ResolvedXmppDatabaseUrl {
     pub fn as_deref(&self) -> Option<&str> {
         match self {
@@ -93,74 +37,6 @@ impl ResolvedXmppDatabaseUrl {
     pub const fn is_ephemeral_fallback(&self) -> bool {
         matches!(self, Self::EphemeralFallback)
     }
-}
-
-/// XMPP server configuration loaded from environment variables.
-#[derive(Debug, Clone)]
-pub struct XmppConfig {
-    /// Whether XMPP server is enabled (default: true)
-    pub enabled: bool,
-    /// XMPP server domain (default: "localhost")
-    pub domain: String,
-    /// Bare JID of the community spaces (XEP-0503) service for this
-    /// deployment. Defaults to `spaces.<domain>`; overridable via
-    /// `WADDLE_SPACES_JID` for deployments whose spaces component lives
-    /// on a non-default subdomain.
-    pub spaces_jid: BareJid,
-    /// Domain of the MUC (XEP-0045) service for this deployment.
-    /// Defaults to `muc.<domain>`; overridable via `WADDLE_MUC_DOMAIN`.
-    pub muc_domain: DomainPart,
-    /// MAM database URL (prefers dedicated XMPP DSN, otherwise the main runtime DSN)
-    pub mam_database_url: ResolvedXmppDatabaseUrl,
-    /// Explicit operator identity handoff for dark attested MAM attachment.
-    /// Legacy startup does not consume it.
-    pub mam_owner_claim_handoff: Option<MamOwnerClaimHandoff>,
-    /// Operator-supplied login that ran the owner phase
-    /// (`WADDLE_DB_MIGRATOR_LOGIN`). The restricted runtime verifies that it
-    /// is the sole login able to assume the schema owner; it is never
-    /// inferred from the runtime connection. Owner startup does not consume it.
-    pub designated_migrator: Option<PgRoleName>,
-    /// Inbox database URL (prefers dedicated XMPP DSN, otherwise the main runtime DSN)
-    pub inbox_database_url: ResolvedXmppDatabaseUrl,
-    /// Spaces-metadata database URL — prefers dedicated XMPP DSN, otherwise
-    /// the main runtime DSN. Resolution order matches
-    /// `resolve_xmpp_database_url`:
-    /// `WADDLE_XMPP_SPACES_METADATA_DATABASE_URL` → `WADDLE_DATABASE_URL`.
-    /// When unset, the store falls back to in-memory SQLite — suitable
-    /// for tests only.
-    pub spaces_metadata_database_url: ResolvedXmppDatabaseUrl,
-    /// Channel-space-link database URL — prefers dedicated XMPP DSN,
-    /// otherwise the main runtime DSN. Resolution order:
-    /// `WADDLE_XMPP_CHANNEL_SPACE_LINKS_DATABASE_URL` →
-    /// `WADDLE_DATABASE_URL`. When unset, the store falls back to
-    /// in-memory SQLite — suitable for tests only.
-    pub channel_space_links_database_url: ResolvedXmppDatabaseUrl,
-    /// XEP-0160 offline-message (`pending_delivery`) database URL.
-    /// `WADDLE_XMPP_PENDING_DELIVERY_DATABASE_URL` overrides `WADDLE_DATABASE_URL`
-    /// only when colocated: SQLite requires the same URL; PostgreSQL requires
-    /// the same live database/schema identity. Startup rejects split stores on
-    /// every backend, even without clustering. When unset, shares the global
-    /// database pool; memory storage is used only when that pool is in memory.
-    pub pending_delivery_database_url: ResolvedXmppDatabaseUrl,
-    /// XEP-0198 stream-management persistence database URL.
-    /// `WADDLE_XMPP_SM_DATABASE_URL` overrides `WADDLE_DATABASE_URL` only
-    /// when colocated: SQLite requires the same URL; PostgreSQL requires the
-    /// same live database/schema identity. Startup rejects split stores before
-    /// hydration on every backend, even without clustering. Persistence shares
-    /// the global database pool, including private in-memory databases in tests.
-    pub sm_database_url: ResolvedXmppDatabaseUrl,
-    /// PubSub/PEP database URL (prefers dedicated XMPP DSN, otherwise the main runtime DSN)
-    pub pubsub_database_url: ResolvedXmppDatabaseUrl,
-    /// Trusted public RFC 7395 endpoint used by clients. Its scheme is the
-    /// authoritative source for transport-security decisions; the unrelated
-    /// HTTP application base URL and client-controlled forwarding headers are
-    /// not.
-    pub public_websocket_url: Url,
-    /// Whether native JID authentication is enabled (default: true)
-    /// When enabled, users can authenticate with SCRAM-SHA-256 using native credentials.
-    pub native_auth_enabled: bool,
-    /// ACME configuration for managed TLS certificates.
-    pub acme: XmppAcmeConfig,
 }
 
 #[derive(Debug, Clone)]
@@ -188,8 +64,6 @@ impl Default for XmppConfig {
             spaces_jid,
             muc_domain,
             mam_database_url: ResolvedXmppDatabaseUrl::EphemeralFallback,
-            mam_owner_claim_handoff: None,
-            designated_migrator: None,
             inbox_database_url: ResolvedXmppDatabaseUrl::EphemeralFallback,
             spaces_metadata_database_url: ResolvedXmppDatabaseUrl::EphemeralFallback,
             channel_space_links_database_url: ResolvedXmppDatabaseUrl::EphemeralFallback,
@@ -228,30 +102,6 @@ fn derived_muc_domain(xmpp_domain: &str) -> anyhow::Result<DomainPart> {
 }
 
 impl XmppConfig {
-    /// One-main-pool owner startup cannot honor per-store URL overrides.
-    /// Check them before the owner performs any schema mutation.
-    pub fn validate_shared_owner_locations(&self) -> anyhow::Result<()> {
-        for (name, location) in [
-            ("MAM", &self.mam_database_url),
-            ("inbox", &self.inbox_database_url),
-            ("PubSub", &self.pubsub_database_url),
-            ("spaces metadata", &self.spaces_metadata_database_url),
-            (
-                "channel-space links",
-                &self.channel_space_links_database_url,
-            ),
-            ("SM", &self.sm_database_url),
-            ("pending delivery", &self.pending_delivery_database_url),
-        ] {
-            if !matches!(location, ResolvedXmppDatabaseUrl::InheritedGlobal(_)) {
-                anyhow::bail!(
-                    "shared owner PostgreSQL startup requires inherited global {name} storage"
-                );
-            }
-        }
-        Ok(())
-    }
-
     /// Load XMPP configuration from environment variables.
     ///
     /// Returns an error when `WADDLE_SPACES_JID` or `WADDLE_MUC_DOMAIN`
@@ -282,11 +132,6 @@ impl XmppConfig {
         .unwrap_or_else(|| derived_muc_domain(&domain))?;
 
         let mam_database_url = resolve_xmpp_database_url("WADDLE_XMPP_MAM_DATABASE_URL");
-        let mam_owner_claim_handoff = MamOwnerClaimHandoff::from_env()?;
-        let designated_migrator = nonempty_env("WADDLE_DB_MIGRATOR_LOGIN")?
-            .map(PgRoleName::new)
-            .transpose()
-            .context("invalid WADDLE_DB_MIGRATOR_LOGIN")?;
         let inbox_database_url = resolve_xmpp_database_url("WADDLE_XMPP_INBOX_DATABASE_URL");
         let spaces_metadata_database_url =
             resolve_xmpp_database_url("WADDLE_XMPP_SPACES_METADATA_DATABASE_URL");
@@ -327,8 +172,6 @@ impl XmppConfig {
             spaces_jid,
             muc_domain,
             mam_database_url,
-            mam_owner_claim_handoff,
-            designated_migrator,
             inbox_database_url,
             spaces_metadata_database_url,
             channel_space_links_database_url,
@@ -556,4 +399,64 @@ mod tests {
             ResolvedXmppDatabaseUrl::EphemeralFallback
         );
     }
+}
+
+/// XMPP server configuration loaded from environment variables.
+#[derive(Debug, Clone)]
+pub struct XmppConfig {
+    /// Whether XMPP server is enabled (default: true)
+    pub enabled: bool,
+    /// XMPP server domain (default: "localhost")
+    pub domain: String,
+    /// Bare JID of the community spaces (XEP-0503) service for this
+    /// deployment. Defaults to `spaces.<domain>`; overridable via
+    /// `WADDLE_SPACES_JID` for deployments whose spaces component lives
+    /// on a non-default subdomain.
+    pub spaces_jid: BareJid,
+    /// Domain of the MUC (XEP-0045) service for this deployment.
+    /// Defaults to `muc.<domain>`; overridable via `WADDLE_MUC_DOMAIN`.
+    pub muc_domain: DomainPart,
+    /// MAM database URL (prefers dedicated XMPP DSN, otherwise the main runtime DSN)
+    pub mam_database_url: ResolvedXmppDatabaseUrl,
+    /// Inbox database URL (prefers dedicated XMPP DSN, otherwise the main runtime DSN)
+    pub inbox_database_url: ResolvedXmppDatabaseUrl,
+    /// Spaces-metadata database URL — prefers dedicated XMPP DSN, otherwise
+    /// the main runtime DSN. Resolution order matches
+    /// `resolve_xmpp_database_url`:
+    /// `WADDLE_XMPP_SPACES_METADATA_DATABASE_URL` → `WADDLE_DATABASE_URL`.
+    /// When unset, the store falls back to in-memory SQLite — suitable
+    /// for tests only.
+    pub spaces_metadata_database_url: ResolvedXmppDatabaseUrl,
+    /// Channel-space-link database URL — prefers dedicated XMPP DSN,
+    /// otherwise the main runtime DSN. Resolution order:
+    /// `WADDLE_XMPP_CHANNEL_SPACE_LINKS_DATABASE_URL` →
+    /// `WADDLE_DATABASE_URL`. When unset, the store falls back to
+    /// in-memory SQLite — suitable for tests only.
+    pub channel_space_links_database_url: ResolvedXmppDatabaseUrl,
+    /// XEP-0160 offline-message (`pending_delivery`) database URL.
+    /// `WADDLE_XMPP_PENDING_DELIVERY_DATABASE_URL` overrides `WADDLE_DATABASE_URL`
+    /// only when colocated: SQLite requires the same URL; PostgreSQL requires
+    /// the same live database/schema identity. Startup rejects split stores on
+    /// every backend, even without clustering. When unset, shares the global
+    /// database pool; memory storage is used only when that pool is in memory.
+    pub pending_delivery_database_url: ResolvedXmppDatabaseUrl,
+    /// XEP-0198 stream-management persistence database URL.
+    /// `WADDLE_XMPP_SM_DATABASE_URL` overrides `WADDLE_DATABASE_URL` only
+    /// when colocated: SQLite requires the same URL; PostgreSQL requires the
+    /// same live database/schema identity. Startup rejects split stores before
+    /// hydration on every backend, even without clustering. Persistence shares
+    /// the global database pool, including private in-memory databases in tests.
+    pub sm_database_url: ResolvedXmppDatabaseUrl,
+    /// PubSub/PEP database URL (prefers dedicated XMPP DSN, otherwise the main runtime DSN)
+    pub pubsub_database_url: ResolvedXmppDatabaseUrl,
+    /// Trusted public RFC 7395 endpoint used by clients. Its scheme is the
+    /// authoritative source for transport-security decisions; the unrelated
+    /// HTTP application base URL and client-controlled forwarding headers are
+    /// not.
+    pub public_websocket_url: Url,
+    /// Whether native JID authentication is enabled (default: true)
+    /// When enabled, users can authenticate with SCRAM-SHA-256 using native credentials.
+    pub native_auth_enabled: bool,
+    /// ACME configuration for managed TLS certificates.
+    pub acme: XmppAcmeConfig,
 }

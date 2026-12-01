@@ -163,14 +163,6 @@ impl Server {
             .expect("the request is recorded")
     }
 
-    /// A replica of this server with its lease registered.
-    pub async fn replica(&self) -> (ReplicaLease, RequestedEndings) {
-        let mut lease = ReplicaLease::new(&self.state);
-        lease.keep(self.db()).await.expect("the lease registers");
-        let endings = RequestedEndings::new(lease.replica());
-        (lease, endings)
-    }
-
     /// The full JIDs of `account` the session registry holds as detached.
     pub async fn detached(&self, account: &BareJid) -> Vec<FullJid> {
         self.state

@@ -608,48 +608,6 @@ async fn a_demotion_lowers_the_role_and_voids_an_administration_decided_before_i
     deployment.close().await;
 }
 
-#[tokio::test]
-async fn the_sweep_changes_nothing_while_the_grants_cannot_be_read() {
-    let Some(deployment) = Deployment::start("hg_revoke_unreadable", 1).await else {
-        return;
-    };
-    let room = deployment.room().clone();
-    let server = &deployment.replicas[0];
-    let mut alice = server.client("alice", "phone").await;
-    let joined = join(&mut alice, &room, "alice").await;
-    assert_eq!(error_condition(&joined), None, "{joined:?}");
-
-    // A room in line with its grants is left alone.
-    assert!(sweep_host_grant_room(&server.state, &room).await);
-    assert!(seated(&server.state, &room, PEER).await);
-
-    // The grants cannot be read (the host-grant relations are locked by
-    // another session): the sweep reports that it did not finish and
-    // removes nobody, however long that lasts.
-    let blocker = sqlx::PgPool::connect(deployment.grants.ingress.db.database_url())
-        .await
-        .expect("blocking connection");
-    let mut held = blocker.begin().await.expect("blocking transaction");
-    sqlx::query("LOCK TABLE host_grants IN ACCESS EXCLUSIVE MODE")
-        .execute(&mut *held)
-        .await
-        .expect("lock");
-    assert!(!sweep_host_grant_room(&server.state, &room).await);
-    assert!(seated(&server.state, &room, PEER).await);
-    held.rollback().await.expect("release");
-    blocker.close().await;
-    assert!(
-        presence_from(&mut alice, &room, "alice", QUIET)
-            .await
-            .is_none(),
-        "an unreadable store removed an occupant"
-    );
-    assert!(sweep_host_grant_room(&server.state, &room).await);
-    assert!(seated(&server.state, &room, PEER).await);
-    drop(alice);
-    deployment.close().await;
-}
-
 /// A member of a domain this deployment does not serve.
 const REMOTE_MEMBER: &str = "guest@remote.example";
 
@@ -1188,27 +1146,6 @@ async fn a_room_message_archived_before_a_revoke_is_not_delivered_after_it() {
 const REPLICA_DATABASE: &str = "WADDLE_REVOCATION_REPLICA_DATABASE";
 const REPLICA_DEPLOYMENT: &str = "WADDLE_REVOCATION_REPLICA_DEPLOYMENT";
 const REPLICA_ENDPOINT_FILE: &str = "WADDLE_REVOCATION_REPLICA_ENDPOINT_FILE";
-
-/// The body of a second replica process: a replica of the deployment on the
-/// given database, served until the process is killed. Run by the suite
-/// itself it does nothing.
-#[tokio::test]
-async fn second_replica_process_entry() {
-    let Ok(database) = std::env::var(REPLICA_DATABASE) else {
-        return;
-    };
-    let variable = |name: &str| std::env::var(name).unwrap_or_else(|_| panic!("{name} is set"));
-    let deployment = variable(REPLICA_DEPLOYMENT)
-        .parse()
-        .expect("deployment UUID");
-    let endpoint_file = std::path::PathBuf::from(variable(REPLICA_ENDPOINT_FILE));
-    let replica = Replica::start(&database, deployment).await;
-    // The endpoint appears in one step, once the replica serves.
-    let staged = endpoint_file.with_extension("staged");
-    std::fs::write(&staged, &replica.url).expect("write the endpoint");
-    std::fs::rename(&staged, &endpoint_file).expect("publish the endpoint");
-    tokio::time::sleep(Duration::from_secs(600)).await;
-}
 
 /// A second replica of a deployment, as a separate operating-system process
 /// of this test binary.

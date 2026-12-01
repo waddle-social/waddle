@@ -1,10 +1,10 @@
 //! Apply approved local projections and their completion under one canonical lock.
 use crate::ingress::decision::IngressDecision;
 use crate::ingress_uow::CarbonReceiptRepository;
+use crate::ingress_uow::IngressUnitOfWork;
 use crate::ingress_uow::{
     settle_recorded, CanonicalMessageRepository, DeliveryEffectRepository, EffectDeliveryBinding,
-    EffectIntentRepository, EffectReceiptRepository, IngressUnitOfWork, IngressUowError,
-    ProjectionRepository,
+    EffectIntentRepository, EffectReceiptRepository, IngressUowError, ProjectionRepository,
 };
 use crate::server::routes::interpret::effects::direct::ExternalDirectEffect;
 use crate::server::routes::interpret::effects::{

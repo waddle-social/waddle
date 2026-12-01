@@ -1,8 +1,8 @@
 use super::tx_write::{
-    store_archived_message_on_connection, store_archived_message_on_sqlite_connection,
-    ArchiveExpectation, MamTxStoreError, MamTxStoreOutcome,
+    store_archived_message_on_sqlite_connection, ArchiveExpectation, MamTxStoreError,
+    MamTxStoreOutcome,
 };
-use super::{MamDatabaseBackend, SqlxMamStorage};
+use super::SqlxMamStorage;
 use crate::mam::storage::{MamArchiveKind, MamStorage, StoreOutcome};
 use chrono::{Duration, Utc};
 use jid::BareJid;
@@ -23,43 +23,19 @@ async fn store_expected(
     message: &ArchivedMessage,
     expectation: ArchiveExpectation,
 ) -> Result<MamTxStoreOutcome, MamTxStoreError> {
-    match &storage.backend {
-        MamDatabaseBackend::Postgres(pool) => {
-            let mut tx = pool.begin().await?;
-            let result =
-                store_archived_message_on_connection(&mut tx, archive, message, expectation)
-                    .await?;
-            tx.commit().await?;
-            Ok(result)
-        }
-        MamDatabaseBackend::Sqlite(pool) => {
-            let mut tx = pool.begin().await?;
-            let result =
-                store_archived_message_on_sqlite_connection(&mut tx, archive, message, expectation)
-                    .await?;
-            tx.commit().await?;
-            Ok(result)
-        }
-    }
+    let mut tx = storage.pool.begin().await?;
+    let result =
+        store_archived_message_on_sqlite_connection(&mut tx, archive, message, expectation).await?;
+    tx.commit().await?;
+    Ok(result)
 }
 
 async fn delete(storage: &SqlxMamStorage, id: &str) {
-    match &storage.backend {
-        MamDatabaseBackend::Postgres(pool) => {
-            sqlx::query("DELETE FROM mam_messages WHERE id = $1")
-                .bind(id)
-                .execute(pool)
-                .await
-                .expect("delete row");
-        }
-        MamDatabaseBackend::Sqlite(pool) => {
-            sqlx::query("DELETE FROM mam_messages WHERE id = $1")
-                .bind(id)
-                .execute(pool)
-                .await
-                .expect("delete row");
-        }
-    }
+    sqlx::query("DELETE FROM mam_messages WHERE id = $1")
+        .bind(id)
+        .execute(&storage.pool)
+        .await
+        .expect("delete row");
 }
 
 async fn repair_contract(storage: SqlxMamStorage) {
@@ -157,113 +133,6 @@ async fn repair_contract(storage: SqlxMamStorage) {
 #[tokio::test]
 async fn sqlite_repair_preserves_position_and_tail_high_water_mark() {
     repair_contract(SqlxMamStorage::open_in_memory().await.expect("schema")).await;
-}
-
-#[tokio::test]
-async fn postgres_repair_preserves_position_and_tail_high_water_mark() {
-    let Some(url) = waddle_ws_test_support::require_test_postgres_url() else {
-        eprintln!("skipping Postgres MAM ordinal test: WADDLE_TEST_POSTGRES_URL is unset");
-        return;
-    };
-    repair_contract(SqlxMamStorage::open(&url).await.expect("schema")).await;
-}
-
-#[tokio::test]
-async fn postgres_allocation_serializes_commit_and_rollback_leaves_no_phantom_row() {
-    let Some(url) = waddle_ws_test_support::require_test_postgres_url() else {
-        eprintln!(
-            "skipping Postgres MAM ordinal concurrency test: WADDLE_TEST_POSTGRES_URL is unset"
-        );
-        return;
-    };
-    let storage = SqlxMamStorage::open(&url).await.expect("schema");
-    let pool = storage.postgres_pool().expect("postgres");
-    let archive: BareJid = format!("concurrent-{}@example.com", uuid::Uuid::now_v7())
-        .parse()
-        .expect("archive");
-    let first = message(&archive, &uuid::Uuid::now_v7().to_string());
-    let second = message(&archive, &uuid::Uuid::now_v7().to_string());
-    let mut tx1 = pool.begin().await.expect("begin first");
-    let first_result =
-        store_archived_message_on_connection(&mut tx1, &archive, &first, ArchiveExpectation::Fresh)
-            .await
-            .expect("first insert");
-    let MamTxStoreOutcome::Inserted {
-        ordinal: first_ordinal,
-        ..
-    } = first_result
-    else {
-        panic!("inserted")
-    };
-    let mut tx2 = pool.begin().await.expect("begin second");
-    let second_ordinal = {
-        let second_insert = store_archived_message_on_connection(
-            &mut tx2,
-            &archive,
-            &second,
-            ArchiveExpectation::Fresh,
-        );
-        tokio::pin!(second_insert);
-        assert!(
-            tokio::time::timeout(std::time::Duration::from_millis(100), &mut second_insert)
-                .await
-                .is_err(),
-            "second allocator must wait for the first transaction"
-        );
-        tx1.commit().await.expect("commit first");
-        let MamTxStoreOutcome::Inserted {
-            ordinal: second_ordinal,
-            ..
-        } = second_insert.await.expect("second insert")
-        else {
-            panic!("inserted")
-        };
-        second_ordinal
-    };
-    assert!(second_ordinal > first_ordinal);
-    tx2.commit().await.expect("commit second");
-
-    let rolled_back = message(&archive, &uuid::Uuid::now_v7().to_string());
-    let mut tx = pool.begin().await.expect("begin rollback");
-    store_archived_message_on_connection(
-        &mut tx,
-        &archive,
-        &rolled_back,
-        ArchiveExpectation::Fresh,
-    )
-    .await
-    .expect("rollback insert");
-    tx.rollback().await.expect("rollback");
-    assert!(storage
-        .get_message(&rolled_back.id)
-        .await
-        .expect("lookup")
-        .is_none());
-    // The counter is transactional: rollback restores it. A deleted committed row
-    // creates a real gap, which must not affect cursor pagination.
-    delete(&storage, &second.id).await;
-    let last = message(&archive, &uuid::Uuid::now_v7().to_string());
-    let StoreOutcome::Stored { ordinal, .. } = storage
-        .store_message(&archive, &last)
-        .await
-        .expect("after gap")
-    else {
-        panic!("stored")
-    };
-    assert!(ordinal > second_ordinal);
-    let result = storage
-        .query_messages(
-            &archive,
-            MamArchiveKind::Room,
-            &MamQuery {
-                after_id: Some(first.id.clone()),
-                ..MamQuery::default()
-            },
-        )
-        .await
-        .expect("page after gap");
-    assert_eq!(result.messages.len(), 1);
-    assert_eq!(result.messages[0].id, last.id);
 }
 
 #[tokio::test]
@@ -447,9 +316,7 @@ async fn projection_conflict(storage: SqlxMamStorage) {
         stored.timestamp.timestamp_micros(),
         original.timestamp.timestamp_micros()
     );
-    if matches!(&storage.backend, MamDatabaseBackend::Sqlite(_)) {
-        assert_eq!(stored.timestamp, original.timestamp);
-    }
+    assert_eq!(stored.timestamp, original.timestamp);
     assert_eq!(
         storage
             .query_messages(&archive, MamArchiveKind::Personal, &MamQuery::default())
@@ -464,12 +331,4 @@ async fn projection_conflict(storage: SqlxMamStorage) {
 #[tokio::test]
 async fn sqlite_existing_archive_rejects_changed_projection() {
     projection_conflict(SqlxMamStorage::open_in_memory().await.expect("schema")).await;
-}
-
-#[tokio::test]
-async fn postgres_existing_archive_rejects_changed_projection() {
-    let Some(url) = waddle_ws_test_support::require_test_postgres_url() else {
-        return;
-    };
-    projection_conflict(SqlxMamStorage::open(&url).await.expect("schema")).await;
 }

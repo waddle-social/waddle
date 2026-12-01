@@ -156,20 +156,6 @@ async fn sqlite_room_reflection_append_authority() {
 }
 
 #[tokio::test]
-async fn postgres_room_reflection_append_authority() {
-    if let Some(fixture) = IngressFixture::postgres("room_reflection_auth").await {
-        room_authority(fixture, false).await;
-    }
-}
-
-#[tokio::test]
 async fn sqlite_archived_room_occupant_and_reflection_append_authority() {
     room_authority(IngressFixture::sqlite().await, true).await;
-}
-
-#[tokio::test]
-async fn postgres_archived_room_occupant_and_reflection_append_authority() {
-    if let Some(fixture) = IngressFixture::postgres("archived_room_auth").await {
-        room_authority(fixture, true).await;
-    }
 }

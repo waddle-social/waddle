@@ -7,49 +7,14 @@ use kameo::actor::Spawn;
 
 struct Fixture {
     actor: ActorRef<DbActor>,
-    postgres: Option<(sqlx::PgPool, String)>,
 }
 
 impl Fixture {
     async fn open(driver: DatabaseDriver) -> Option<Self> {
-        let (database, postgres) = match driver {
-            DatabaseDriver::Sqlite => (
-                Database::in_memory("muc-invite-ledger")
-                    .await
-                    .expect("open SQLite ledger"),
-                None,
-            ),
-            DatabaseDriver::Postgres => {
-                let Some(database_url) = waddle_ws_test_support::require_test_postgres_url() else {
-                    eprintln!("skipping PostgreSQL invitation ledger test: WADDLE_TEST_POSTGRES_URL not set");
-                    return None;
-                };
-                let admin = sqlx::PgPool::connect(&database_url)
-                    .await
-                    .expect("connect PostgreSQL fixture admin");
-                let schema = format!("muc_invites_{}", uuid::Uuid::new_v4().simple());
-                sqlx::query(&format!("CREATE SCHEMA {schema}"))
-                    .execute(&admin)
-                    .await
-                    .expect("create isolated ledger schema");
-                let mut url = url::Url::parse(&database_url).expect("PostgreSQL URL");
-                let retained: Vec<_> = url
-                    .query_pairs()
-                    .filter(|(key, _)| key != "options")
-                    .map(|(key, value)| (key.into_owned(), value.into_owned()))
-                    .collect();
-                url.query_pairs_mut()
-                    .clear()
-                    .extend_pairs(retained)
-                    .append_pair("options", &format!("-c search_path={schema}"));
-                let database = Database::from_config(
-                    "muc-invite-ledger",
-                    &DatabaseConfig::new(driver, url.to_string()),
-                )
+        let database = match driver {
+            DatabaseDriver::Sqlite => Database::in_memory("muc-invite-ledger")
                 .await
-                .expect("open isolated PostgreSQL ledger");
-                (database, Some((admin, schema)))
-            }
+                .expect("open SQLite ledger"),
         };
         MigrationRunner::single()
             .run(&database)
@@ -57,18 +22,11 @@ impl Fixture {
             .expect("migrate invitation ledger");
         Some(Self {
             actor: DbActor::spawn(DbActor::new(database)),
-            postgres,
         })
     }
 
     async fn close(self) {
         self.actor.kill();
-        if let Some((admin, schema)) = self.postgres {
-            sqlx::query(&format!("DROP SCHEMA {schema} CASCADE"))
-                .execute(&admin)
-                .await
-                .expect("drop isolated ledger schema");
-        }
     }
 }
 
@@ -163,9 +121,4 @@ async fn assert_frozen_timestamp_dedup_and_claim(driver: DatabaseDriver) {
 #[tokio::test]
 async fn sqlite_record_invite_at_preserves_frozen_timestamp_dedup_and_claim() {
     assert_frozen_timestamp_dedup_and_claim(DatabaseDriver::Sqlite).await;
-}
-
-#[tokio::test]
-async fn postgres_record_invite_at_preserves_frozen_timestamp_dedup_and_claim() {
-    assert_frozen_timestamp_dedup_and_claim(DatabaseDriver::Postgres).await;
 }

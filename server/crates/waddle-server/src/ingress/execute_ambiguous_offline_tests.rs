@@ -414,13 +414,6 @@ async fn sqlite_ambiguous_fallback_preserves_transient_storage_policy() {
 }
 
 #[tokio::test]
-async fn postgres_expired_start_hands_off_to_pending_notification_recovery() {
-    if let Some(fixture) = IngressFixture::postgres("ambiguous_offline").await {
-        run_handoff(fixture, None, false, false, false).await;
-    }
-}
-
-#[tokio::test]
 async fn sqlite_settled_route_with_expired_start_cannot_recreate_pending_delivery() {
     run_handoff(IngressFixture::sqlite().await, None, true, false, false).await;
 }
@@ -428,13 +421,6 @@ async fn sqlite_settled_route_with_expired_start_cannot_recreate_pending_deliver
 #[tokio::test]
 async fn sqlite_expired_siblings_share_archived_pending_custody() {
     run_handoff(IngressFixture::sqlite().await, None, false, true, false).await;
-}
-
-#[tokio::test]
-async fn postgres_expired_siblings_share_archived_pending_custody() {
-    if let Some(fixture) = IngressFixture::postgres("ambiguous_siblings").await {
-        run_handoff(fixture, None, false, true, false).await;
-    }
 }
 
 #[tokio::test]
@@ -450,32 +436,11 @@ async fn sqlite_transient_sibling_handoff_survives_consumption() {
 }
 
 #[tokio::test]
-async fn postgres_transient_sibling_handoff_survives_consumption() {
-    if let Some(fixture) = IngressFixture::postgres("transient_sibling_handoff").await {
-        run_handoff(fixture, Some(Hint::NoPermanentStore), false, true, false).await;
-    }
-}
-
-#[tokio::test]
 async fn sqlite_expired_initial_reservation_hands_off_offline() {
     run_handoff(IngressFixture::sqlite().await, None, false, false, true).await;
 }
 
 #[tokio::test]
-async fn postgres_expired_initial_reservation_hands_off_offline() {
-    if let Some(fixture) = IngressFixture::postgres("initial_reservation_handoff").await {
-        run_handoff(fixture, None, false, false, true).await;
-    }
-}
-
-#[tokio::test]
 async fn sqlite_accepted_resource_with_expired_marker_cannot_handoff() {
     run_handoff(IngressFixture::sqlite().await, None, true, true, false).await;
-}
-
-#[tokio::test]
-async fn postgres_accepted_resource_with_expired_marker_cannot_handoff() {
-    if let Some(fixture) = IngressFixture::postgres("resource_proof_before_handoff").await {
-        run_handoff(fixture, None, true, true, false).await;
-    }
 }

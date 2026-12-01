@@ -35,13 +35,6 @@ fn storage_error(error: crate::db::DatabaseError) -> PendingStorageError {
     PendingStorageError::Other(error.to_string())
 }
 
-/// The lock key that serialises an insert for `recipient` with the
-/// retirement of its account, when it differs from `recipient` as written:
-/// the account's canonical JID.
-pub(super) fn retirement_lock_key(recipient: &BareJid) -> Option<String> {
-    retirement_key_of(recipient).filter(|key| *key != recipient.to_string())
-}
-
 /// Whether a store's database holds the ledger of retired account JIDs,
 /// once the store has seen it there.
 ///
@@ -73,9 +66,6 @@ impl RetiredLedger {
 /// JIDs.
 async fn ledger_present(tx: &mut Transaction<'_>) -> Result<bool, PendingStorageError> {
     let sql = match tx.driver() {
-        DatabaseDriver::Postgres => {
-            "SELECT 1 WHERE to_regclass('retired_account_jids') IS NOT NULL"
-        }
         DatabaseDriver::Sqlite => {
             "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'retired_account_jids'"
         }

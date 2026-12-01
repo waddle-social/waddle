@@ -1,22 +1,14 @@
-use super::quote_postgres_identifier;
 use super::substrate::acquire_supported_epoch_lock_first;
 use super::substrate::{
     acquire_supported_epoch_in_prepared_transaction,
-    lock_message_for_child_in_prepared_transaction, prepared_ingress_relation,
-    prepared_ingress_sql, PreparedAttestedReceiptWriter, PreparedIngressRelation,
+    lock_message_for_child_in_prepared_transaction, PreparedAttestedReceiptWriter,
 };
 use super::{
-    decode_stored_alias, discard_database_error, Database, DatabaseDriver, IngressOrdinal,
-    IngressSubstrateError, MessageKey, SemanticDigest, SmIngressId, Transaction, Uuid,
-    WireHandledCount,
+    decode_stored_alias, discard_database_error, Database, IngressOrdinal, IngressSubstrateError,
+    MessageKey, SemanticDigest, SmIngressId, Transaction, Uuid, WireHandledCount,
 };
-use crate::db::physical_attestation::AttestedPostgresWriterCapability;
 use crate::ingress::room_manifest::{FrozenRoomManifest, StoredRoomManifest};
 use crate::ingress_substrate::EnteredTransaction;
-use crate::ingress_substrate::{
-    begin_ingress_entry, IngressEntryAcquisition, IngressEntryAuthority, IngressEntryClamp,
-    IngressEntryError, IngressEntryRequest,
-};
 use xmpp_parsers::message::Message;
 
 #[cfg(feature = "test-support")]
@@ -347,42 +339,10 @@ pub(crate) async fn record_room_envelope_in_prepared_transaction(
     if updated == stored {
         return Ok(());
     }
-    if let Some(prepared) = prepared.filter(|prepared| prepared.uses_definer_api_candidate()) {
-        let function = format!(
-            "{}.waddle_ingress_update_message_envelope",
-            quote_postgres_identifier(prepared.schema())
-        );
-        let _ = candidate_boolean(
-            tx,
-            &format!("SELECT {function}(?::uuid, ?::smallint, ?::bytea)"),
-            crate::db_params![
-                key.to_storage().to_string(),
-                updated.version().to_storage(),
-                serialize_envelope(&updated)?,
-            ],
-        )
-        .await?;
-        return Ok(());
-    }
-    const POSTGRES: &str = "UPDATE ingress_messages SET envelope_version = ?, envelope = ? WHERE message_key = ?::uuid";
     const SQLITE: &str =
         "UPDATE ingress_messages SET envelope_version = ?, envelope = ? WHERE message_key = ?";
-    let qualified;
-    let postgres = if prepared.is_some() {
-        qualified = format!(
-            "UPDATE {} SET envelope_version = ?, envelope = ? WHERE message_key = ?::uuid",
-            prepared_ingress_relation(prepared, PreparedIngressRelation::Messages)
-        );
-        qualified.as_str()
-    } else {
-        POSTGRES
-    };
     tx.execute(
-        if tx.driver() == DatabaseDriver::Postgres {
-            postgres
-        } else {
-            SQLITE
-        },
+        { SQLITE },
         crate::db_params![
             updated.version().to_storage(),
             serialize_envelope(&updated)?,
@@ -576,54 +536,13 @@ pub async fn load_envelope(
 
 pub(crate) async fn load_envelope_in_prepared_transaction(
     tx: &mut Transaction<'_>,
-    prepared: Option<&PreparedAttestedReceiptWriter>,
+    _prepared: Option<&PreparedAttestedReceiptWriter>,
     key: MessageKey,
 ) -> Result<Option<MessageEnvelope>, IngressSubstrateError> {
-    const POSTGRES: &str =
-        "SELECT envelope_version::int, envelope FROM ingress_messages WHERE message_key = ?::uuid";
     const SQLITE: &str =
         "SELECT envelope_version, envelope FROM ingress_messages WHERE message_key = ?";
-    if let Some(prepared) = prepared.filter(|prepared| prepared.uses_definer_api_candidate()) {
-        let function = format!(
-            "{}.waddle_ingress_load_message_envelope",
-            quote_postgres_identifier(prepared.schema())
-        );
-        let mut rows = tx
-            .query(
-                &format!("SELECT envelope_version, envelope FROM {function}(?::uuid)"),
-                crate::db_params![key.to_storage().to_string()],
-            )
-            .await
-            .map_err(discard_database_error)?;
-        let Some(row) = rows.next().await.map_err(discard_database_error)? else {
-            return Ok(None);
-        };
-        let version: Option<i64> = row.get(0).map_err(discard_database_error)?;
-        let bytes: Option<Vec<u8>> = row.get(1).map_err(discard_database_error)?;
-        if rows.next().await.map_err(discard_database_error)?.is_some() {
-            return Err(IngressSubstrateError::InvalidDefinerApiResult);
-        }
-        return decode_envelope(key, version, bytes);
-    }
-    let qualified;
-    let postgres = if prepared.is_some() {
-        qualified = format!(
-            "SELECT envelope_version::int, envelope FROM {} WHERE message_key = ?::uuid",
-            prepared_ingress_relation(prepared, PreparedIngressRelation::Messages)
-        );
-        qualified.as_str()
-    } else {
-        POSTGRES
-    };
     let mut rows = tx
-        .query(
-            if tx.driver() == DatabaseDriver::Postgres {
-                postgres
-            } else {
-                SQLITE
-            },
-            crate::db_params![key.to_storage().to_string()],
-        )
+        .query({ SQLITE }, crate::db_params![key.to_storage().to_string()])
         .await
         .map_err(discard_database_error)?;
     let Some(row) = rows.next().await.map_err(discard_database_error)? else {
@@ -655,66 +574,23 @@ fn decode_envelope(
     }
 }
 
-async fn candidate_boolean(
-    tx: &mut EnteredTransaction<'_>,
-    query: &str,
-    params: impl crate::db::IntoParams,
-) -> Result<bool, IngressSubstrateError> {
-    let mut rows = tx
-        .query(query, params)
-        .await
-        .map_err(discard_database_error)?;
-    let row = rows
-        .next()
-        .await
-        .map_err(discard_database_error)?
-        .ok_or(IngressSubstrateError::InvalidDefinerApiResult)?;
-    let result: bool = row.get(0).map_err(discard_database_error)?;
-    if rows.next().await.map_err(discard_database_error)?.is_some() {
-        return Err(IngressSubstrateError::InvalidDefinerApiResult);
-    }
-    Ok(result)
-}
-
 /// Resolve a reserved wire count within the checkpoint's unambiguous SM window.
 /// Pending messages may already belong to the next wrap while an earlier IQ
 /// keeps the checkpoint behind; replays can likewise belong to the prior wrap.
 pub(super) async fn wire_generation(
     tx: &mut EnteredTransaction<'_>,
-    prepared: Option<&PreparedAttestedReceiptWriter>,
+    _prepared: Option<&PreparedAttestedReceiptWriter>,
     id: SmIngressId,
     h: WireHandledCount,
 ) -> Result<i64, IngressSubstrateError> {
-    const POSTGRES: (&str, &str) = (
-        "SELECT checkpoint_h, wire_generation FROM ",
-        " WHERE sm_ingress_id = ?::uuid FOR UPDATE",
-    );
     const SQLITE: &str =
         "SELECT checkpoint_h, wire_generation FROM ingress_sm_streams WHERE sm_ingress_id = ?";
-    let sql = prepared_ingress_sql(
-        tx.driver(),
-        prepared,
-        PreparedIngressRelation::SmStreams,
-        POSTGRES,
-        SQLITE,
-    );
-    let mut rows =
-        if let Some(prepared) = prepared.filter(|prepared| prepared.uses_definer_api_candidate()) {
-            let function = format!(
-                "{}.waddle_ingress_lock_sm_stream",
-                quote_postgres_identifier(prepared.schema())
-            );
-            tx.query(
-                &format!("SELECT checkpoint_h, wire_generation FROM {function}(?::uuid)"),
-                crate::db_params![id.to_storage().to_string()],
-            )
+    let sql = SQLITE;
+    let mut rows = {
+        tx.query(sql, crate::db_params![id.to_storage().to_string()])
             .await
             .map_err(discard_database_error)?
-        } else {
-            tx.query(&sql, crate::db_params![id.to_storage().to_string()])
-                .await
-                .map_err(discard_database_error)?
-        };
+    };
     let row = rows
         .next()
         .await
@@ -755,22 +631,12 @@ pub(crate) async fn lookup_wire_binding_in_prepared_transaction(
     id: SmIngressId,
     h: WireHandledCount,
 ) -> Result<Option<(MessageKey, IngressOrdinal)>, IngressSubstrateError> {
-    const POSTGRES: (&str, &str) = (
-        "SELECT message_key::text, ingress_ordinal::text FROM ",
-        " WHERE sm_ingress_id = ?::uuid AND wire_generation = ? AND wire_h = ?",
-    );
     const SQLITE: &str = "SELECT message_key, ingress_ordinal FROM ingress_sm_refs WHERE sm_ingress_id = ? AND wire_generation = ? AND wire_h = ?";
     let generation = wire_generation(tx, prepared, id, h).await?;
-    let sql = prepared_ingress_sql(
-        tx.driver(),
-        prepared,
-        PreparedIngressRelation::SmRefs,
-        POSTGRES,
-        SQLITE,
-    );
+    let sql = SQLITE;
     let mut rows = tx
         .query(
-            &sql,
+            sql,
             crate::db_params![
                 id.to_storage().to_string(),
                 generation,
@@ -812,37 +678,15 @@ pub(crate) async fn advance_frontier_in_prepared_transaction(
     offered: IngressOrdinal,
     checkpoint_h: WireHandledCount,
 ) -> Result<FrontierOutcome, IngressSubstrateError> {
-    const READ_POSTGRES: (&str, &str) = (
-        "SELECT handled_ordinal::text FROM ",
-        " WHERE sm_ingress_id = ?::uuid FOR UPDATE",
-    );
     const READ_SQLITE: &str =
         "SELECT handled_ordinal FROM ingress_sm_streams WHERE sm_ingress_id = ?";
     acquire_supported_epoch_in_prepared_transaction(tx, prepared).await?;
-    let read = prepared_ingress_sql(
-        tx.driver(),
-        prepared,
-        PreparedIngressRelation::SmStreams,
-        READ_POSTGRES,
-        READ_SQLITE,
-    );
-    let mut rows =
-        if let Some(prepared) = prepared.filter(|prepared| prepared.uses_definer_api_candidate()) {
-            let function = format!(
-                "{}.waddle_ingress_lock_sm_stream",
-                quote_postgres_identifier(prepared.schema())
-            );
-            tx.query(
-                &format!("SELECT handled_ordinal::text FROM {function}(?::uuid)"),
-                crate::db_params![id.to_storage().to_string()],
-            )
+    let read = READ_SQLITE;
+    let mut rows = {
+        tx.query(read, crate::db_params![id.to_storage().to_string()])
             .await
             .map_err(discard_database_error)?
-        } else {
-            tx.query(&read, crate::db_params![id.to_storage().to_string()])
-                .await
-                .map_err(discard_database_error)?
-        };
+    };
     let stored: String = rows
         .next()
         .await
@@ -864,57 +708,20 @@ pub(crate) async fn advance_frontier_in_prepared_transaction(
     if stored != offered - 1 {
         return Ok(FrontierOutcome::Stale { stored });
     }
-    const WRITE_POSTGRES: (&str, &str) = (
-        "UPDATE ",
-        " SET handled_ordinal = ?::numeric, row_revision = row_revision + 1, updated_at = now() WHERE sm_ingress_id = ?::uuid AND handled_ordinal = ?::numeric",
-    );
     const WRITE_SQLITE: &str = "UPDATE ingress_sm_streams SET handled_ordinal = ?, row_revision = row_revision + 1, updated_at = CURRENT_TIMESTAMP WHERE sm_ingress_id = ? AND handled_ordinal = ?";
-    let changed =
-        if let Some(prepared) = prepared.filter(|prepared| prepared.uses_definer_api_candidate()) {
-            let function = format!(
-                "{}.waddle_ingress_advance_sm_frontier",
-                quote_postgres_identifier(prepared.schema())
-            );
-            let mut rows = tx
-                .query(
-                    &format!("SELECT {function}(?::uuid, ?::numeric, ?::numeric)"),
-                    crate::db_params![
-                        id.to_storage().to_string(),
-                        offered.to_string(),
-                        stored.to_string()
-                    ],
-                )
-                .await
-                .map_err(discard_database_error)?;
-            let row = rows
-                .next()
-                .await
-                .map_err(discard_database_error)?
-                .ok_or(IngressSubstrateError::InvalidDefinerApiResult)?;
-            let changed: bool = row.get(0).map_err(discard_database_error)?;
-            if rows.next().await.map_err(discard_database_error)?.is_some() {
-                return Err(IngressSubstrateError::InvalidDefinerApiResult);
-            }
-            u64::from(changed)
-        } else {
-            let write = prepared_ingress_sql(
-                tx.driver(),
-                prepared,
-                PreparedIngressRelation::SmStreams,
-                WRITE_POSTGRES,
-                WRITE_SQLITE,
-            );
-            tx.execute(
-                &write,
-                crate::db_params![
-                    offered.to_string(),
-                    id.to_storage().to_string(),
-                    stored.to_string()
-                ],
-            )
-            .await
-            .map_err(discard_database_error)?
-        };
+    let changed = {
+        let write = WRITE_SQLITE;
+        tx.execute(
+            write,
+            crate::db_params![
+                offered.to_string(),
+                id.to_storage().to_string(),
+                stored.to_string()
+            ],
+        )
+        .await
+        .map_err(discard_database_error)?
+    };
     Ok(if changed == 1 {
         flush_checkpoint_in_prepared_transaction(tx, prepared, id, checkpoint_h).await?;
         FrontierOutcome::Advanced
@@ -937,36 +744,14 @@ pub(crate) async fn flush_checkpoint_in_prepared_transaction(
     id: SmIngressId,
     h: WireHandledCount,
 ) -> Result<(), IngressSubstrateError> {
-    const READ_POSTGRES: (&str, &str) = (
-        "SELECT checkpoint_h FROM ",
-        " WHERE sm_ingress_id = ?::uuid FOR UPDATE",
-    );
     const READ_SQLITE: &str = "SELECT checkpoint_h FROM ingress_sm_streams WHERE sm_ingress_id = ?";
     acquire_supported_epoch_in_prepared_transaction(tx, prepared).await?;
-    let read = prepared_ingress_sql(
-        tx.driver(),
-        prepared,
-        PreparedIngressRelation::SmStreams,
-        READ_POSTGRES,
-        READ_SQLITE,
-    );
-    let mut rows =
-        if let Some(prepared) = prepared.filter(|prepared| prepared.uses_definer_api_candidate()) {
-            let function = format!(
-                "{}.waddle_ingress_lock_sm_stream",
-                quote_postgres_identifier(prepared.schema())
-            );
-            tx.query(
-                &format!("SELECT checkpoint_h FROM {function}(?::uuid)"),
-                crate::db_params![id.to_storage().to_string()],
-            )
+    let read = READ_SQLITE;
+    let mut rows = {
+        tx.query(read, crate::db_params![id.to_storage().to_string()])
             .await
             .map_err(discard_database_error)?
-        } else {
-            tx.query(&read, crate::db_params![id.to_storage().to_string()])
-                .await
-                .map_err(discard_database_error)?
-        };
+    };
     let row = rows
         .next()
         .await
@@ -984,46 +769,11 @@ pub(crate) async fn flush_checkpoint_in_prepared_transaction(
     if offered == stored {
         return Ok(());
     }
-    if let Some(prepared) = prepared.filter(|prepared| prepared.uses_definer_api_candidate()) {
-        let function = format!(
-            "{}.waddle_ingress_update_sm_checkpoint",
-            quote_postgres_identifier(prepared.schema())
-        );
-        let mut rows = tx
-            .query(
-                &format!("SELECT {function}(?::uuid, ?::bigint, ?::bigint)"),
-                crate::db_params![
-                    id.to_storage().to_string(),
-                    i64::from(offered),
-                    i64::from(offered < stored)
-                ],
-            )
-            .await
-            .map_err(discard_database_error)?;
-        let row = rows
-            .next()
-            .await
-            .map_err(discard_database_error)?
-            .ok_or(IngressSubstrateError::InvalidDefinerApiResult)?;
-        let _: bool = row.get(0).map_err(discard_database_error)?;
-        if rows.next().await.map_err(discard_database_error)?.is_some() {
-            return Err(IngressSubstrateError::InvalidDefinerApiResult);
-        }
-    } else {
-        const POSTGRES: (&str, &str) = (
-            "UPDATE ",
-            " SET checkpoint_h = ?, wire_generation = wire_generation + ? WHERE sm_ingress_id = ?::uuid",
-        );
+    {
         const SQLITE: &str = "UPDATE ingress_sm_streams SET checkpoint_h = ?, wire_generation = wire_generation + ? WHERE sm_ingress_id = ?";
-        let write = prepared_ingress_sql(
-            tx.driver(),
-            prepared,
-            PreparedIngressRelation::SmStreams,
-            POSTGRES,
-            SQLITE,
-        );
+        let write = SQLITE;
         tx.execute(
-            &write,
+            write,
             crate::db_params![
                 i64::from(offered),
                 i64::from(offered < stored),
@@ -1045,23 +795,13 @@ pub async fn load_stream_checkpoint(
 
 pub(crate) async fn load_stream_checkpoint_in_prepared_transaction(
     tx: &mut EnteredTransaction<'_>,
-    prepared: Option<&PreparedAttestedReceiptWriter>,
+    _prepared: Option<&PreparedAttestedReceiptWriter>,
     id: SmIngressId,
 ) -> Result<Option<WireHandledCount>, IngressSubstrateError> {
-    const POSTGRES: (&str, &str) = (
-        "SELECT checkpoint_h FROM ",
-        " WHERE sm_ingress_id = ?::uuid",
-    );
     const SQLITE: &str = "SELECT checkpoint_h FROM ingress_sm_streams WHERE sm_ingress_id = ?";
-    let sql = prepared_ingress_sql(
-        tx.driver(),
-        prepared,
-        PreparedIngressRelation::SmStreams,
-        POSTGRES,
-        SQLITE,
-    );
+    let sql = SQLITE;
     let mut rows = tx
-        .query(&sql, crate::db_params![id.to_storage().to_string()])
+        .query(sql, crate::db_params![id.to_storage().to_string()])
         .await
         .map_err(discard_database_error)?;
     let Some(row) = rows.next().await.map_err(discard_database_error)? else {
@@ -1072,6 +812,18 @@ pub(crate) async fn load_stream_checkpoint_in_prepared_transaction(
         .map(WireHandledCount::from_storage)
         .map(Some)
         .map_err(|_| IngressSubstrateError::InvalidStoredStream)
+}
+
+/// Record one effect receipt in its own writer transaction.
+pub async fn record_receipt_pooled(
+    db: &Database,
+    key: MessageKey,
+    kind: EffectReceiptKind,
+    hash: &[u8; 32],
+) -> Result<(), IngressSubstrateError> {
+    let mut tx = super::typed_entry::begin_unattested_receipt_writer(db).await?;
+    record_receipt(&mut tx, key, kind, hash).await?;
+    tx.commit().await.map_err(discard_database_error)
 }
 
 pub async fn record_receipt(
@@ -1093,27 +845,10 @@ pub(crate) async fn record_receipt_in_prepared_transaction(
     key: MessageKey,
     kind: EffectReceiptKind,
     hash: &[u8; 32],
-    attested_schema: Option<&str>,
+    _attested_schema: Option<&str>,
 ) -> Result<(), IngressSubstrateError> {
-    const POSTGRES: &str = "INSERT INTO ingress_effect_receipts (message_key, kind, semantic_identity_hash) VALUES (?::uuid, ?, ?) ON CONFLICT (message_key, kind, semantic_identity_hash) DO NOTHING";
     const SQLITE: &str = "INSERT INTO ingress_effect_receipts (message_key, kind, semantic_identity_hash) VALUES (?, ?, ?) ON CONFLICT (message_key, kind, semantic_identity_hash) DO NOTHING";
-    let qualified_postgres;
-    let sql = if tx.driver() == DatabaseDriver::Postgres {
-        match attested_schema {
-            Some(schema) => {
-                qualified_postgres = format!(
-                    "INSERT INTO {}.ingress_effect_receipts \
-                     (message_key, kind, semantic_identity_hash) VALUES (?::uuid, ?, ?) \
-                     ON CONFLICT (message_key, kind, semantic_identity_hash) DO NOTHING",
-                    quote_postgres_identifier(schema)
-                );
-                qualified_postgres.as_str()
-            }
-            None => POSTGRES,
-        }
-    } else {
-        SQLITE
-    };
+    let sql = { SQLITE };
     tx.execute(
         sql,
         crate::db_params![
@@ -1139,142 +874,12 @@ pub async fn receipts_complete(
 pub(crate) async fn receipts_complete_in_schema(
     tx: &mut EnteredTransaction<'_>,
     key: MessageKey,
-    attested_schema: Option<&str>,
+    _attested_schema: Option<&str>,
 ) -> Result<bool, IngressSubstrateError> {
-    const POSTGRES: &str = "SELECT NOT EXISTS (SELECT 1 FROM ingress_effect_intents i WHERE i.message_key = ?::uuid AND NOT EXISTS (SELECT 1 FROM ingress_effect_receipts r WHERE r.message_key = i.message_key AND r.kind = i.kind AND r.semantic_identity_hash = i.semantic_identity_hash))";
     const SQLITE: &str = "SELECT NOT EXISTS (SELECT 1 FROM ingress_effect_intents i WHERE i.message_key = ? AND NOT EXISTS (SELECT 1 FROM ingress_effect_receipts r WHERE r.message_key = i.message_key AND r.kind = i.kind AND r.semantic_identity_hash = i.semantic_identity_hash))";
-    let qualified_postgres;
-    let sql = if tx.driver() == DatabaseDriver::Postgres {
-        match attested_schema {
-            Some(schema) => {
-                let schema = quote_postgres_identifier(schema);
-                qualified_postgres = format!(
-                    "SELECT NOT EXISTS (SELECT 1 FROM {schema}.ingress_effect_intents i \
-                     WHERE i.message_key = ?::uuid AND NOT EXISTS (SELECT 1 \
-                     FROM {schema}.ingress_effect_receipts r WHERE r.message_key = i.message_key \
-                     AND r.kind = i.kind AND r.semantic_identity_hash = i.semantic_identity_hash))"
-                );
-                qualified_postgres.as_str()
-            }
-            None => POSTGRES,
-        }
-    } else {
-        SQLITE
-    };
+    let sql = { SQLITE };
     let mut rows = tx
         .query(sql, crate::db_params![key.to_storage().to_string()])
-        .await
-        .map_err(discard_database_error)?;
-    rows.next()
-        .await
-        .map_err(discard_database_error)?
-        .ok_or(IngressSubstrateError::InvalidStoredStream)?
-        .get(0)
-        .map_err(discard_database_error)
-}
-
-pub async fn record_receipt_pooled(
-    db: &Database,
-    key: MessageKey,
-    kind: EffectReceiptKind,
-    hash: &[u8; 32],
-) -> Result<(), IngressSubstrateError> {
-    if let Some(capability) = db.attested_pg_writer_capability() {
-        return record_receipt_pooled_attested(db, &capability, key, kind, hash).await;
-    }
-
-    let mut tx = super::typed_entry::begin_unattested_receipt_writer(db).await?;
-    record_receipt(&mut tx, key, kind, hash).await?;
-    tx.commit().await.map_err(discard_database_error)
-}
-
-async fn record_receipt_pooled_attested(
-    db: &Database,
-    capability: &AttestedPostgresWriterCapability,
-    key: MessageKey,
-    kind: EffectReceiptKind,
-    hash: &[u8; 32],
-) -> Result<(), IngressSubstrateError> {
-    let mut entry = begin_ingress_entry(
-        db,
-        IngressEntryRequest {
-            authority: IngressEntryAuthority::InstalledGuard(capability),
-            acquisition: IngressEntryAcquisition::Immediate,
-            acquisition_deadline: None,
-            explicit_timeouts: None,
-            clamp: IngressEntryClamp::Writer,
-        },
-    )
-    .await
-    .map_err(IngressEntryError::into_substrate_error)?;
-    let (tx, prepared) = entry.parts_mut();
-    let schema = prepared.map(PreparedAttestedReceiptWriter::schema);
-    record_receipt_in_prepared_transaction(tx, key, kind, hash, schema).await?;
-    let commit = entry.commit().await;
-    #[cfg(feature = "test-support")]
-    let acknowledgement_lost = take_pooled_receipt_commit_ack_loss();
-    #[cfg(not(feature = "test-support"))]
-    let acknowledgement_lost = false;
-    if commit.is_ok() && !acknowledgement_lost {
-        return Ok(());
-    }
-    if exact_receipt_exists_after_commit_error(db, capability, key, kind, hash)
-        .await
-        .unwrap_or(false)
-    {
-        Ok(())
-    } else {
-        Err(IngressSubstrateError::ReceiptCommitIndeterminate)
-    }
-}
-
-async fn exact_receipt_exists_after_commit_error(
-    db: &Database,
-    capability: &AttestedPostgresWriterCapability,
-    key: MessageKey,
-    kind: EffectReceiptKind,
-    hash: &[u8; 32],
-) -> Result<bool, IngressSubstrateError> {
-    let mut entry = begin_ingress_entry(
-        db,
-        IngressEntryRequest {
-            authority: IngressEntryAuthority::InstalledGuard(capability),
-            acquisition: IngressEntryAcquisition::Deferred,
-            acquisition_deadline: None,
-            explicit_timeouts: None,
-            clamp: IngressEntryClamp::Writer,
-        },
-    )
-    .await
-    .map_err(IngressEntryError::into_substrate_error)?;
-    let (tx, prepared) = entry.parts_mut();
-    let schema = prepared
-        .map(PreparedAttestedReceiptWriter::schema)
-        .ok_or(IngressSubstrateError::SchemaIdentityMismatch)?;
-    exact_receipt_exists(tx, key, kind, hash, schema).await
-}
-
-async fn exact_receipt_exists(
-    tx: &mut EnteredTransaction<'_>,
-    key: MessageKey,
-    kind: EffectReceiptKind,
-    hash: &[u8; 32],
-    attested_schema: &str,
-) -> Result<bool, IngressSubstrateError> {
-    let sql = format!(
-        "SELECT EXISTS (SELECT 1 FROM {}.ingress_effect_receipts \
-         WHERE message_key = ?::uuid AND kind = ? AND semantic_identity_hash = ?)",
-        quote_postgres_identifier(attested_schema)
-    );
-    let mut rows = tx
-        .query(
-            &sql,
-            crate::db_params![
-                key.to_storage().to_string(),
-                kind.to_storage(),
-                hash.to_vec()
-            ],
-        )
         .await
         .map_err(discard_database_error)?;
     rows.next()
@@ -1293,28 +898,10 @@ pub(super) async fn complete_message_envelope(
     digest: &SemanticDigest,
     envelope: Option<&MessageEnvelope>,
 ) -> Result<(), IngressSubstrateError> {
-    const POSTGRES: &str = "SELECT message_key::text, digest_version, digest FROM ingress_messages WHERE message_key = ?::uuid FOR UPDATE";
     const SQLITE: &str =
         "SELECT message_key, digest_version, digest FROM ingress_messages WHERE message_key = ?";
-    let qualified;
-    let postgres = if prepared.is_some() {
-        qualified = format!(
-            "SELECT message_key::text, digest_version, digest FROM {} WHERE message_key = ?::uuid FOR UPDATE",
-            prepared_ingress_relation(prepared, PreparedIngressRelation::Messages)
-        );
-        qualified.as_str()
-    } else {
-        POSTGRES
-    };
     let mut rows = tx
-        .query(
-            if tx.driver() == DatabaseDriver::Postgres {
-                postgres
-            } else {
-                SQLITE
-            },
-            crate::db_params![key.to_storage().to_string()],
-        )
+        .query({ SQLITE }, crate::db_params![key.to_storage().to_string()])
         .await
         .map_err(discard_database_error)?;
     let row = rows
@@ -1338,24 +925,9 @@ pub(super) async fn complete_message_envelope(
             Err(IngressSubstrateError::MessageContentConflict)
         };
     }
-    const WRITE_POSTGRES: &str = "UPDATE ingress_messages SET envelope_version = ?, envelope = ? WHERE message_key = ?::uuid AND envelope IS NULL";
     const WRITE_SQLITE: &str = "UPDATE ingress_messages SET envelope_version = ?, envelope = ? WHERE message_key = ? AND envelope IS NULL";
-    let qualified;
-    let postgres = if prepared.is_some() {
-        qualified = format!(
-            "UPDATE {} SET envelope_version = ?, envelope = ? WHERE message_key = ?::uuid AND envelope IS NULL",
-            prepared_ingress_relation(prepared, PreparedIngressRelation::Messages)
-        );
-        qualified.as_str()
-    } else {
-        WRITE_POSTGRES
-    };
     tx.execute(
-        if tx.driver() == DatabaseDriver::Postgres {
-            postgres
-        } else {
-            WRITE_SQLITE
-        },
+        { WRITE_SQLITE },
         crate::db_params![
             envelope.version().to_storage(),
             serialize_envelope(envelope)?,

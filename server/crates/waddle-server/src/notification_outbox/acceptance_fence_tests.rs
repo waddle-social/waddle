@@ -203,21 +203,9 @@ async fn sqlite_stale_claim_cannot_enter_or_clear_queue_boundary() {
     stale_claim_neither_enters_nor_clears_boundary(IngressFixture::sqlite().await).await;
 }
 #[tokio::test]
-async fn postgres_stale_claim_cannot_enter_or_clear_queue_boundary() {
-    if let Some(fixture) = IngressFixture::postgres("queue_acceptance_fence").await {
-        stale_claim_neither_enters_nor_clears_boundary(fixture).await;
-    }
-}
-#[tokio::test]
 async fn sqlite_cancellation_after_boundary_keeps_uncertain_custody() {
     cancelled_boundary_retains_uncertainty_without_a_local_queue(IngressFixture::sqlite().await)
         .await;
-}
-#[tokio::test]
-async fn postgres_cancellation_after_boundary_keeps_uncertain_custody() {
-    if let Some(fixture) = IngressFixture::postgres("queue_acceptance_cancel").await {
-        cancelled_boundary_retains_uncertainty_without_a_local_queue(fixture).await;
-    }
 }
 
 async fn legacy_unknown_work_cannot_coalesce_new_obligations(fixture: IngressFixture) {
@@ -273,80 +261,4 @@ async fn legacy_unknown_work_cannot_coalesce_new_obligations(fixture: IngressFix
 #[tokio::test]
 async fn sqlite_unknown_legacy_job_cannot_coalesce_new_work() {
     legacy_unknown_work_cannot_coalesce_new_obligations(IngressFixture::sqlite().await).await;
-}
-#[tokio::test]
-async fn postgres_unknown_legacy_job_cannot_coalesce_new_work() {
-    if let Some(fixture) = IngressFixture::postgres("legacy_queue_coalescing").await {
-        legacy_unknown_work_cannot_coalesce_new_obligations(fixture).await;
-    }
-}
-
-#[tokio::test]
-async fn postgres_queue_boundary_committing_while_cap_waits_keeps_custody() {
-    let telemetry = waddle_xmpp::telemetry::test_support::acquire().await;
-    let Some(fixture) = IngressFixture::postgres("queue_cap_boundary_race").await else {
-        return;
-    };
-    let (store, mut job) = claimed(&fixture).await;
-    fixture
-        .execute(
-            "UPDATE notification_outbox SET attempt_count = 4 WHERE job_id = ?",
-            crate::db_params![job.job_id.as_str()],
-        )
-        .await;
-    job.attempt_count = 4;
-    let mut boundary = fixture.db.begin().await.expect("boundary transaction");
-    boundary.execute("UPDATE notification_outbox SET queue_acceptance_may_exist = 1 WHERE job_id = ? AND claim_token = ?", crate::db_params![job.job_id.as_str(), job.claim_token.as_deref()]).await.expect("boundary marker before commit");
-    let mut rows = boundary
-        .query("SELECT txid_current()::text", ())
-        .await
-        .expect("boundary transaction id");
-    let xid: String = rows
-        .next()
-        .await
-        .expect("row")
-        .expect("xid")
-        .get(0)
-        .expect("xid value");
-    drop(rows);
-    let retry_store = store.clone();
-    let retry_job = job.clone();
-    let retry = tokio::spawn(async move {
-        retry_store
-            .schedule_retry_or_fail(&retry_job, "known refusal at cap".into())
-            .await
-    });
-    tokio::time::timeout(std::time::Duration::from_secs(10), async {
-        loop {
-            let conn = fixture.db.guard().await.expect("waiter connection");
-            let mut rows = conn.query("SELECT COUNT(*) FROM pg_locks WHERE locktype = 'transactionid' AND transactionid::text = ? AND NOT granted", crate::db_params![xid.as_str()]).await.expect("cap waiter");
-            let waiting: i64 = rows.next().await.expect("row").expect("count").get(0).expect("waiting count");
-            if waiting > 0 { break; }
-            drop(rows);
-            drop(conn);
-            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
-        }
-    }).await.expect("cap waits for the boundary transaction's current uncertainty marker");
-    boundary
-        .commit()
-        .await
-        .expect("possible acceptance becomes durable");
-    assert_eq!(
-        retry.await.expect("retry task").expect("fenced retry"),
-        Some(5),
-        "the cap parks using the current uncertainty marker after acquiring the row lock"
-    );
-    assert_eq!(fixture.count("notification_outbox WHERE status = 'failed' AND attempt_count = 5 AND queue_acceptance_may_exist = 1 AND claim_token IS NULL").await, 1);
-    assert_eq!(
-        telemetry.counter_sum("xmpp.push.disposition", &[("disposition", "parked")]),
-        Some(1)
-    );
-    assert_eq!(
-        telemetry
-            .counter_sum("xmpp.push.outbox_dead_lettered", &[])
-            .unwrap_or(0),
-        0
-    );
-    drop(store);
-    fixture.close().await;
 }

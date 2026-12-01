@@ -477,22 +477,10 @@ async fn unloaded_group_dm_is_refused_before_loading(f: IngressFixture) {
 async fn extension_groupchat_unloaded_group_dm_refused_sqlite() {
     unloaded_group_dm_is_refused_before_loading(IngressFixture::sqlite().await).await;
 }
-#[tokio::test]
-async fn extension_groupchat_unloaded_group_dm_refused_postgres() {
-    if let Some(f) = IngressFixture::postgres("groupchat_unloaded_group_dm").await {
-        unloaded_group_dm_is_refused_before_loading(f).await;
-    }
-}
 
 #[tokio::test]
 async fn extension_groupchat_group_dm_refused_sqlite() {
     group_dm_refuses_the_bot(IngressFixture::sqlite().await).await;
-}
-#[tokio::test]
-async fn extension_groupchat_group_dm_refused_postgres() {
-    if let Some(f) = IngressFixture::postgres("groupchat_group_dm").await {
-        group_dm_refuses_the_bot(f).await;
-    }
 }
 
 #[tokio::test]
@@ -500,20 +488,8 @@ async fn extension_groupchat_sends_share_a_lingering_occupancy_sqlite() {
     sends_share_a_lingering_occupancy(IngressFixture::sqlite().await).await;
 }
 #[tokio::test]
-async fn extension_groupchat_sends_share_a_lingering_occupancy_postgres() {
-    if let Some(f) = IngressFixture::postgres("groupchat_linger").await {
-        sends_share_a_lingering_occupancy(f).await;
-    }
-}
-#[tokio::test]
 async fn extension_groupchat_provider_revocation_sqlite() {
     provider_grant_revocation(IngressFixture::sqlite().await).await;
-}
-#[tokio::test]
-async fn extension_groupchat_provider_revocation_postgres() {
-    if let Some(f) = IngressFixture::postgres("groupchat_provider").await {
-        provider_grant_revocation(f).await;
-    }
 }
 
 async fn requester_uses_plugin_sender(f: IngressFixture) {
@@ -552,12 +528,6 @@ async fn requester_uses_plugin_sender(f: IngressFixture) {
 #[tokio::test]
 async fn extension_groupchat_requester_sender_sqlite() {
     requester_uses_plugin_sender(IngressFixture::sqlite().await).await;
-}
-#[tokio::test]
-async fn extension_groupchat_requester_sender_postgres() {
-    if let Some(f) = IngressFixture::postgres("groupchat_requester").await {
-        requester_uses_plugin_sender(f).await;
-    }
 }
 
 /// A managed room nobody is in goes dormant and is evicted. A bot send loads
@@ -782,33 +752,15 @@ pub(super) async fn close_node(adapter: ExtensionHostAdapter, f: IngressFixture)
 async fn extension_groupchat_restart_drops_a_lingering_bot_sqlite() {
     restart_drops_a_lingering_bot(IngressFixture::sqlite().await).await;
 }
-#[tokio::test]
-async fn extension_groupchat_restart_drops_a_lingering_bot_postgres() {
-    if let Some(f) = IngressFixture::postgres("groupchat_restart").await {
-        restart_drops_a_lingering_bot(f).await;
-    }
-}
 
 #[tokio::test]
 async fn extension_groupchat_send_survives_a_racing_eviction_sqlite() {
     send_survives_a_racing_eviction(IngressFixture::sqlite().await).await;
 }
-#[tokio::test]
-async fn extension_groupchat_send_survives_a_racing_eviction_postgres() {
-    if let Some(f) = IngressFixture::postgres("groupchat_racing_eviction").await {
-        send_survives_a_racing_eviction(f).await;
-    }
-}
 
 #[tokio::test]
 async fn extension_groupchat_send_loads_an_evicted_room_sqlite() {
     send_loads_an_evicted_room(IngressFixture::sqlite().await).await;
-}
-#[tokio::test]
-async fn extension_groupchat_send_loads_an_evicted_room_postgres() {
-    if let Some(f) = IngressFixture::postgres("groupchat_evicted").await {
-        send_loads_an_evicted_room(f).await;
-    }
 }
 
 /// The room's bot listing names the bot before anyone sees it join: a
@@ -862,12 +814,6 @@ async fn join_is_listed_before_it_is_seen(f: IngressFixture) {
 #[tokio::test]
 async fn extension_groupchat_join_is_listed_before_it_is_seen_sqlite() {
     join_is_listed_before_it_is_seen(IngressFixture::sqlite().await).await;
-}
-#[tokio::test]
-async fn extension_groupchat_join_is_listed_before_it_is_seen_postgres() {
-    if let Some(f) = IngressFixture::postgres("groupchat_listed_join").await {
-        join_is_listed_before_it_is_seen(f).await;
-    }
 }
 
 /// A send cancelled while its join presences route, after one route has
@@ -933,12 +879,6 @@ async fn cancelled_join_routing_still_leaves(f: IngressFixture) {
 async fn extension_groupchat_cancelled_join_routing_still_leaves_sqlite() {
     cancelled_join_routing_still_leaves(IngressFixture::sqlite().await).await;
 }
-#[tokio::test]
-async fn extension_groupchat_cancelled_join_routing_still_leaves_postgres() {
-    if let Some(f) = IngressFixture::postgres("groupchat_cancelled_join").await {
-        cancelled_join_routing_still_leaves(f).await;
-    }
-}
 
 /// A join route to another node that never finishes holds the bot's leave
 /// for a bounded time only.
@@ -974,10 +914,4 @@ async fn hung_join_route_bounds_the_leave(f: IngressFixture) {
 #[tokio::test]
 async fn extension_groupchat_hung_join_route_bounds_the_leave_sqlite() {
     hung_join_route_bounds_the_leave(IngressFixture::sqlite().await).await;
-}
-#[tokio::test]
-async fn extension_groupchat_hung_join_route_bounds_the_leave_postgres() {
-    if let Some(f) = IngressFixture::postgres("groupchat_hung_join").await {
-        hung_join_route_bounds_the_leave(f).await;
-    }
 }

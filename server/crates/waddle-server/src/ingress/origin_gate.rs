@@ -24,9 +24,10 @@ use waddle_xmpp::ingress::mailbox::{
 
 use super::decision::PendingRoomAcceptance;
 use super::IngressAuthority;
+use crate::ingress_uow::IngressUnitOfWork;
 use crate::ingress_uow::{
-    CanonicalMessageRepository, IngressUnitOfWork, IngressUowError, IngressUowTransaction,
-    LockedMailboxLane, MailboxRepository, RoomOwnerDecision,
+    CanonicalMessageRepository, IngressUowError, IngressUowTransaction, LockedMailboxLane,
+    MailboxRepository, RoomOwnerDecision,
 };
 
 /// Why a pending acceptance can never be proven by this origin.

@@ -150,9 +150,3 @@ async fn signed_replay(f: IngressFixture) {
 async fn extension_groupchat_signed_expiry_replay_sqlite() {
     signed_replay(IngressFixture::sqlite().await).await;
 }
-#[tokio::test]
-async fn extension_groupchat_signed_expiry_replay_postgres() {
-    if let Some(f) = IngressFixture::postgres("groupchat_signed").await {
-        signed_replay(f).await;
-    }
-}

@@ -117,13 +117,6 @@ async fn sqlite_ingress_cancelled_dm_call_offer_replays_and_receipts_once() {
     cancelled_call_offer_replays(IngressFixture::sqlite().await).await;
 }
 
-#[tokio::test]
-async fn postgres_ingress_cancelled_dm_call_offer_replays_and_receipts_once() {
-    if let Some(fixture) = IngressFixture::postgres("dm_call_retry").await {
-        cancelled_call_offer_replays(fixture).await;
-    }
-}
-
 async fn fail_call_receipt(fixture: &IngressFixture, receipt: &EffectReceiptKey) {
     // SQL literals encode storage bytes, never an XMPP payload.
     let hash = hex::encode(receipt.semantic_identity_hash);
@@ -131,19 +124,12 @@ async fn fail_call_receipt(fixture: &IngressFixture, receipt: &EffectReceiptKey)
         crate::db::DatabaseDriver::Sqlite => {
             fixture.execute(&format!("CREATE TRIGGER fail_call_receipt BEFORE INSERT ON ingress_effect_receipts WHEN NEW.semantic_identity_hash = X'{hash}' BEGIN SELECT RAISE(FAIL, 'injected call receipt failure'); END"), ()).await;
         }
-        crate::db::DatabaseDriver::Postgres => {
-            fixture.execute(&format!("CREATE FUNCTION fail_call_receipt() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN IF NEW.semantic_identity_hash = decode('{hash}', 'hex') THEN RAISE EXCEPTION 'injected call receipt failure'; END IF; RETURN NEW; END $$"), ()).await;
-            fixture.execute("CREATE TRIGGER fail_call_receipt BEFORE INSERT ON ingress_effect_receipts FOR EACH ROW EXECUTE FUNCTION fail_call_receipt()", ()).await;
-        }
     }
 }
 
 async fn allow_call_receipt(fixture: &IngressFixture) {
     let sql = match fixture.db.driver() {
         crate::db::DatabaseDriver::Sqlite => "DROP TRIGGER fail_call_receipt",
-        crate::db::DatabaseDriver::Postgres => {
-            "DROP TRIGGER fail_call_receipt ON ingress_effect_receipts"
-        }
     };
     fixture.execute(sql, ()).await;
 }
@@ -340,11 +326,4 @@ async fn confirmed_proceed_state_supersedes_pending_transition(fixture: IngressF
 #[tokio::test]
 async fn sqlite_ingress_proceed_replay_preserves_later_receipted_call_state() {
     confirmed_proceed_state_supersedes_pending_transition(IngressFixture::sqlite().await).await;
-}
-
-#[tokio::test]
-async fn postgres_ingress_proceed_replay_preserves_later_receipted_call_state() {
-    if let Some(fixture) = IngressFixture::postgres("call_supersession").await {
-        confirmed_proceed_state_supersedes_pending_transition(fixture).await;
-    }
 }

@@ -194,13 +194,6 @@ async fn sqlite_notification_ancestry_fanout_coalescing_and_late_parent() {
     notification_ancestry_fanout_coalescing_and_late_parent(IngressFixture::sqlite().await).await;
 }
 
-#[tokio::test]
-async fn postgres_notification_ancestry_fanout_coalescing_and_late_parent() {
-    if let Some(fixture) = IngressFixture::postgres("notification_ancestry").await {
-        notification_ancestry_fanout_coalescing_and_late_parent(fixture).await;
-    }
-}
-
 async fn notification_provider_binding_and_revocation(
     fixture: IngressFixture,
     known_failed_owner: bool,
@@ -401,22 +394,8 @@ async fn sqlite_notification_provider_binding_and_revocation() {
 }
 
 #[tokio::test]
-async fn postgres_notification_provider_binding_and_revocation() {
-    if let Some(fixture) = IngressFixture::postgres("notification_binding").await {
-        notification_provider_binding_and_revocation(fixture, false).await;
-    }
-}
-
-#[tokio::test]
 async fn sqlite_known_failed_outbox_retirement_ack_preserves_terminal_history() {
     notification_provider_binding_and_revocation(IngressFixture::sqlite().await, true).await;
-}
-
-#[tokio::test]
-async fn postgres_known_failed_outbox_retirement_ack_preserves_terminal_history() {
-    if let Some(fixture) = IngressFixture::postgres("known_failed_outbox_ack").await {
-        notification_provider_binding_and_revocation(fixture, true).await;
-    }
 }
 
 async fn notification_lost_backing_marker_preserves_newer_wire(fixture: IngressFixture) {
@@ -539,145 +518,6 @@ async fn notification_lost_backing_marker_preserves_newer_wire(fixture: IngressF
 #[tokio::test]
 async fn sqlite_notification_lost_backing_marker_preserves_newer_wire() {
     notification_lost_backing_marker_preserves_newer_wire(IngressFixture::sqlite().await).await;
-}
-#[tokio::test]
-async fn postgres_notification_lost_backing_marker_preserves_newer_wire() {
-    if let Some(fixture) = IngressFixture::postgres("notification_version").await {
-        notification_lost_backing_marker_preserves_newer_wire(fixture).await;
-    }
-}
-
-#[tokio::test]
-async fn postgres_parked_parent_contention_does_not_block_fresh_outbox_work() {
-    use crate::ingress_uow::EffectDescendantRepository;
-    use crate::notification_outbox::test_support::inbox_with_unread;
-    use crate::push_service::test_support::{
-        fcm_registration, with_fake_fcm, FakeFcmSender, FCM_TEST_APP_ID,
-    };
-    use crate::push_service::DatabasePushServiceStore;
-    use waddle_xmpp::push::{InMemoryPushStore, PushSubscription};
-    let Some(fixture) = IngressFixture::postgres("parked_outbox_fairness").await else {
-        return;
-    };
-    let outbox = NotificationOutboxStore::try_new(fixture.db.clone())
-        .await
-        .expect("outbox");
-    let provider_db = Database::in_memory("parked-fairness-provider")
-        .await
-        .expect("provider db");
-    crate::push_registrations::DatabasePushRegistrationStore::try_new(provider_db.clone())
-        .await
-        .expect("registration schema");
-    let push = with_fake_fcm(
-        DatabasePushServiceStore::new_with_secret_key(provider_db, &rand::random::<[u8; 32]>())
-            .await
-            .expect("push"),
-        FakeFcmSender::default(),
-    );
-    let parked_candidate = candidate("parked-parent-contention");
-    let owner = parked_candidate.recipient_bare_jid.clone();
-    let service: BareJid = "push.example.com".parse().expect("service");
-    let node = push
-        .ensure_node(&owner, FCM_TEST_APP_ID)
-        .await
-        .expect("node");
-    push.upsert_device(&owner, fcm_registration("fairness-device", node.node()))
-        .await
-        .expect("device");
-    push.register_first_party_node_for_owner(&owner, service.as_str(), node.node(), None)
-        .await
-        .expect("registration");
-    let registrations = InMemoryPushStore::new();
-    registrations
-        .register(PushSubscription {
-            user_jid: owner.to_string(),
-            service_jid: service.to_string(),
-            node: Some(node.node().to_string()),
-            publish_options: None,
-            endpoint: None,
-            p256dh: None,
-            auth_key: None,
-        })
-        .await
-        .expect("user registration");
-    let target = NotificationOutboxTarget::new(
-        service.clone(),
-        PushServiceNodeName::try_new(node.node()).expect("node"),
-    );
-    let parent = attach(&fixture, &parked_candidate).await;
-    fanout(&outbox, &parked_candidate, std::slice::from_ref(&target)).await;
-    let parked = outbox
-        .claim_due_outbox_jobs(DrainScope::All, 1)
-        .await
-        .expect("claim")
-        .remove(0);
-    let inbox = inbox_with_unread(&owner, &parked_candidate.conversation_jid, 1).await;
-    let blocking = waddle_xmpp::xep::xep0191::InMemoryBlockingStorage::new();
-    outbox
-        .publish_claimed_job(&parked, &push, &registrations, &inbox, &blocking, &service)
-        .await
-        .expect("canonical acceptance");
-    // The separate provider store can finish while the upstream owner retains
-    // custody after losing its acceptance reply and exhausting its budget.
-    push.drain_queued_notification_publish_jobs(1)
-        .await
-        .expect("provider completion");
-    fixture.execute("UPDATE notification_outbox SET status = 'failed', queue_acceptance_may_exist = 1, attempt_count = 5, published_at_ms = NULL WHERE job_id = ?", crate::db_params![parked.job_id.as_str()]).await;
-    let fresh = candidate("unrelated-fresh-owner");
-    attach(&fixture, &fresh).await;
-    fanout(&outbox, &fresh, &[target]).await;
-    let mut held_parent = EnteredTransaction::from_fixture_transaction(
-        fixture.db.begin().await.expect("hold parent"),
-    );
-    EffectDescendantRepository::lock_raw(&mut held_parent, parent)
-        .await
-        .expect("parent lock");
-    let outcomes = tokio::time::timeout(
-        std::time::Duration::from_secs(2),
-        outbox.drain_due_outbox_jobs(
-            &push,
-            &registrations,
-            &inbox,
-            &blocking,
-            &service,
-            DrainBatch {
-                scope: DrainScope::All,
-                batch_size: 1,
-            },
-        ),
-    )
-    .await
-    .expect("parked parent must not stall drain")
-    .expect("isolated parent contention");
-    assert!(
-        matches!(outcomes.as_slice(), [NotificationOutboxPublishOutcome::Published { job_id, .. }] if job_id != parked.job_id())
-    );
-    assert_eq!(
-        fixture
-            .count("notification_outbox WHERE status = 'failed' AND queue_acceptance_may_exist = 1")
-            .await,
-        1,
-        "contended parked custody stays intact"
-    );
-    held_parent.commit().await.expect("release parent");
-    let reconciled = outbox
-        .drain_due_outbox_jobs(
-            &push,
-            &registrations,
-            &inbox,
-            &blocking,
-            &service,
-            DrainBatch {
-                scope: DrainScope::All,
-                batch_size: 1,
-            },
-        )
-        .await
-        .expect("reconcile after release");
-    assert!(
-        matches!(reconciled.as_slice(), [NotificationOutboxPublishOutcome::Published { job_id, .. }] if job_id == parked.job_id())
-    );
-    fixture.close().await;
 }
 
 // Production pruning deliberately fails fast after 100ms. Under test load,
@@ -887,20 +727,6 @@ async fn sqlite_explicit_revocation_retires_parked_boundary_without_provider_row
     .await;
 }
 
-#[tokio::test]
-async fn postgres_explicit_revocation_retires_parked_boundary_without_provider_row() {
-    if let Some(fixture) = IngressFixture::postgres("parked_boundary_revocation").await {
-        explicit_revocation_retires_parked_boundary_without_provider_row(fixture, false).await;
-    }
-}
-
-#[tokio::test]
-async fn postgres_outbox_parent_contention_rolls_back_explicit_disable_and_allows_retry() {
-    if let Some(fixture) = IngressFixture::postgres("outbox_retirement_atomicity").await {
-        explicit_revocation_retires_parked_boundary_without_provider_row(fixture, true).await;
-    }
-}
-
 async fn explicit_retirement_only_rewrites_failed_jobs_with_outstanding_custody(
     fixture: IngressFixture,
 ) {
@@ -975,11 +801,4 @@ async fn sqlite_retirement_preserves_settled_failure_history() {
         IngressFixture::sqlite().await,
     )
     .await;
-}
-
-#[tokio::test]
-async fn postgres_retirement_preserves_settled_failure_history() {
-    if let Some(fixture) = IngressFixture::postgres("outbox_terminal_history").await {
-        explicit_retirement_only_rewrites_failed_jobs_with_outstanding_custody(fixture).await;
-    }
 }

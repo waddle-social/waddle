@@ -213,30 +213,12 @@ async fn ingress_extension_admission_sqlite() {
     admission(IngressFixture::sqlite().await).await;
 }
 #[tokio::test]
-async fn ingress_extension_admission_postgres() {
-    if let Some(f) = IngressFixture::postgres("extension_admission").await {
-        admission(f).await;
-    }
-}
-#[tokio::test]
 async fn ingress_extension_refusal_sqlite() {
     refusal(IngressFixture::sqlite().await).await;
 }
 #[tokio::test]
-async fn ingress_extension_refusal_postgres() {
-    if let Some(f) = IngressFixture::postgres("extension_refusal").await {
-        refusal(f).await;
-    }
-}
-#[tokio::test]
 async fn ingress_extension_namespaces_sqlite() {
     namespaces(IngressFixture::sqlite().await).await;
-}
-#[tokio::test]
-async fn ingress_extension_namespaces_postgres() {
-    if let Some(f) = IngressFixture::postgres("extension_namespaces").await {
-        namespaces(f).await;
-    }
 }
 
 async fn requester_fence(fixture: IngressFixture) {
@@ -290,10 +272,4 @@ async fn requester_fence(fixture: IngressFixture) {
 #[tokio::test]
 async fn ingress_extension_requester_fence_sqlite() {
     requester_fence(IngressFixture::sqlite().await).await;
-}
-#[tokio::test]
-async fn ingress_extension_requester_fence_postgres() {
-    if let Some(f) = IngressFixture::postgres("extension_requester").await {
-        requester_fence(f).await;
-    }
 }

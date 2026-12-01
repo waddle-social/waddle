@@ -12,11 +12,12 @@ use waddle_xmpp::protocol::Blocklist;
 
 use crate::ingress::recorded::RouteProgress;
 use crate::ingress::recovery_rebuild;
+use crate::ingress_uow::IngressUnitOfWork;
 use crate::ingress_uow::{
     settle_recorded, ArchiveDispatchRepository, CanonicalMessageRepository,
-    DeliveryProgressRepository, EffectIntentRepository, EffectReceiptRepository, IngressUnitOfWork,
-    IngressUowError, PendingReceiptRepository, RecoveryReceiptRepository, SendAttemptRepository,
-    SendAttemptStatus, SendObligation,
+    DeliveryProgressRepository, EffectIntentRepository, EffectReceiptRepository, IngressUowError,
+    PendingReceiptRepository, RecoveryReceiptRepository, SendAttemptRepository, SendAttemptStatus,
+    SendObligation,
 };
 use crate::server::routes::interpret::Deps;
 

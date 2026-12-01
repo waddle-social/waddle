@@ -85,34 +85,13 @@ async fn rich_target_correction_read_failure_sqlite() {
 }
 
 #[tokio::test]
-async fn rich_target_correction_read_failure_postgres() {
-    if let Some(fixture) = IngressFixture::postgres("rich_correction").await {
-        rich_target_read(fixture, false, true).await;
-    }
-}
-
-#[tokio::test]
 async fn rich_target_retraction_read_failure_sqlite() {
     rich_target_read(IngressFixture::sqlite().await, true, true).await;
 }
 
 #[tokio::test]
-async fn rich_target_retraction_read_failure_postgres() {
-    if let Some(fixture) = IngressFixture::postgres("rich_retraction").await {
-        rich_target_read(fixture, true, true).await;
-    }
-}
-
-#[tokio::test]
 async fn rich_target_missing_target_commits_semantic_denial_sqlite() {
     rich_target_read(IngressFixture::sqlite().await, false, false).await;
-}
-
-#[tokio::test]
-async fn rich_target_missing_target_commits_semantic_denial_postgres() {
-    if let Some(fixture) = IngressFixture::postgres("rich_missing").await {
-        rich_target_read(fixture, false, false).await;
-    }
 }
 
 async fn groupchat_rich_target_failure(fixture: IngressFixture, stop_actor: bool) {
@@ -260,20 +239,6 @@ async fn rich_target_room_archive_read_failure_sqlite() {
 }
 
 #[tokio::test]
-async fn rich_target_room_archive_read_failure_postgres() {
-    if let Some(fixture) = IngressFixture::postgres("rich_room_read").await {
-        groupchat_rich_target_failure(fixture, false).await;
-    }
-}
-
-#[tokio::test]
 async fn rich_target_room_actor_failure_sqlite() {
     groupchat_rich_target_failure(IngressFixture::sqlite().await, true).await;
-}
-
-#[tokio::test]
-async fn rich_target_room_actor_failure_postgres() {
-    if let Some(fixture) = IngressFixture::postgres("rich_room_actor").await {
-        groupchat_rich_target_failure(fixture, true).await;
-    }
 }

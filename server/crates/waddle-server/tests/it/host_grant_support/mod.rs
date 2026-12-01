@@ -103,53 +103,6 @@ pub struct GrantFixture {
 }
 
 impl GrantFixture {
-    /// A database with one enrolled scope that is still closed: its first
-    /// projection has not been activated. `None` when the lane does not
-    /// provide PostgreSQL and does not require it.
-    pub async fn enrolled(label: &str) -> Option<Self> {
-        Self::enrolled_under(label, served().into()).await
-    }
-
-    /// [`Self::enrolled`] on a replica whose attachment decides under
-    /// `principals`: its served account domains and the S2S snapshot it
-    /// runs.
-    pub async fn enrolled_under(label: &str, principals: PrincipalPolicy) -> Option<Self> {
-        let ingress = IngressFixture::postgres(label).await?;
-        let store = HostGrantStore::open(ingress.db.clone()).expect("host-grant store");
-        assert!(ingress.uow.attach_host_grants(
-            HostGrantAttachment::unfenced_for_test(&store, principals)
-                .await
-                .expect("attachment bound to the fixture's authority")
-        ));
-        let policy = issuance_policy(&[]);
-        let scope = enroll(&store, &policy).await;
-        Some(Self {
-            ingress,
-            store,
-            policy,
-            scope,
-        })
-    }
-
-    /// A database with one enrolled scope whose bootstrap grants are
-    /// effective. The fixture activates the scope itself, standing in for a
-    /// verified projection: these suites exercise the canonical store and
-    /// SQL admission, which do not read SpiceDB.
-    pub async fn active(label: &str) -> Option<Self> {
-        Self::active_under(label, served().into()).await
-    }
-
-    /// [`Self::active`] on a replica whose attachment decides under
-    /// `principals`.
-    pub async fn active_under(label: &str, principals: PrincipalPolicy) -> Option<Self> {
-        let fixture = Self::enrolled_under(label, principals).await?;
-        assert_eq!(
-            fixture.activate_current(&fixture.scope).await,
-            Activation::Activated
-        );
-        Some(fixture)
-    }
-
     /// Enroll another scope, with its own room, in the same database.
     pub async fn enroll_another(&self) -> EnrolledScope {
         enroll(&self.store, &self.policy).await

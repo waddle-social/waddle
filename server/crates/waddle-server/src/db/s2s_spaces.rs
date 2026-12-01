@@ -48,7 +48,7 @@ use uuid::Uuid;
 
 use super::{Database, DatabaseDriver, Row, Transaction};
 use crate::permissions::host_grant::{
-    guard_queue_key, AuthorityIncarnation, GrantGeneration, ScopeLifecycleId, StreamEvidence,
+    AuthorityIncarnation, GrantGeneration, ScopeLifecycleId, StreamEvidence,
     HOST_GRANT_POLICY_VERSION,
 };
 use crate::s2s::conn::AuthenticationStrength;
@@ -375,18 +375,10 @@ struct Offer<'a> {
 /// PostgreSQL. SQLite's immediate transaction already holds the database's
 /// write lock.
 async fn advisory_lock(
-    db: &Database,
-    tx: &mut Transaction<'_>,
-    key: String,
+    _db: &Database,
+    _tx: &mut Transaction<'_>,
+    _key: String,
 ) -> Result<(), SpaceStoreError> {
-    if db.driver() == DatabaseDriver::Postgres {
-        tx.query(
-            "SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended(?, 0))",
-            crate::db_params![key],
-        )
-        .await
-        .map_err(storage)?;
-    }
     Ok(())
 }
 
@@ -424,29 +416,9 @@ async fn begin_for_subscription<'a>(
     grant: Option<SpaceSubscriptionGrant>,
 ) -> Result<Option<Transaction<'a>>, SpaceStoreError> {
     let mut tx = db.begin_immediate().await.map_err(storage)?;
-    if let Some(grant) = grant {
-        if db.driver() != DatabaseDriver::Postgres {
-            return Ok(None);
-        }
-        tx.execute(
-            "SELECT pg_catalog.pg_advisory_xact_lock_shared(?)",
-            crate::db_params![guard_queue_key(grant.lifecycle)],
-        )
-        .await
-        .map_err(storage)?;
-        let mut rows = tx
-            .query(
-                "SELECT lifecycle_id FROM host_grant_scopes WHERE lifecycle_id = ? FOR SHARE",
-                crate::db_params![grant.lifecycle.to_storage()],
-            )
-            .await
-            .map_err(storage)?;
-        let exists = rows.next().await.map_err(storage)?.is_some();
-        drop(rows);
-        if !exists {
-            tx.rollback().await.map_err(storage)?;
-            return Ok(None);
-        }
+    if grant.is_some() {
+        // Host grants exist only on PostgreSQL; none is ever held here.
+        return Ok(None);
     }
     let key = ["waddle.s2s.space_subscriptions.domain:", domain].concat();
     advisory_lock(db, &mut tx, key).await?;
@@ -616,18 +588,14 @@ async fn delete_rows(
 /// immediate transactions run one at a time.
 async fn sweep_rows(
     tx: &mut Transaction<'_>,
-    driver: DatabaseDriver,
+    _driver: DatabaseDriver,
     filter: &str,
     mut params: Vec<super::Value>,
     order: &str,
     most: usize,
     removed: &mut Vec<RemovedSubscription>,
 ) -> Result<usize, SpaceStoreError> {
-    let skip_locked = if driver == DatabaseDriver::Postgres {
-        " FOR UPDATE SKIP LOCKED"
-    } else {
-        ""
-    };
+    let skip_locked = { "" };
     let sql = [
         "DELETE FROM s2s_space_subscriptions \
          WHERE (service_jid, node_name, subscriber_jid) IN \
@@ -1185,56 +1153,6 @@ impl SpaceSubscriptions {
         Ok(removed == 1)
     }
 
-    /// Retain the exact live preference through the synchronous TLS transfer.
-    pub(crate) async fn hold_protected_delivery(
-        &self,
-        service: &BareJid,
-        node: &str,
-        account: &BareJid,
-        grant: SpaceSubscriptionGrant,
-        version: &crate::permissions::host_grant::SpaceBookmarkVersion,
-        has_payload: bool,
-    ) -> Result<Option<Transaction<'_>>, SpaceStoreError> {
-        if self.db.driver() != DatabaseDriver::Postgres
-            || version.lifecycle != grant.lifecycle
-            || version.incarnation != grant.incarnation
-        {
-            return Ok(None);
-        }
-        let mut tx = self.db.begin().await.map_err(storage)?;
-        tx.execute(
-            "SELECT pg_catalog.pg_advisory_xact_lock_shared(?)",
-            crate::db_params![crate::permissions::host_grant::SPACE_BOOKMARK_RESTORE_LOCK],
-        )
-        .await
-        .map_err(storage)?;
-        let current = hold_bookmark_delivery_version(&mut tx, service, node, version, has_payload)
-            .await
-            .map_err(storage)?;
-        if !current {
-            tx.rollback().await.map_err(storage)?;
-            return Ok(None);
-        }
-        let mut rows = tx.query(
-            "SELECT 1 FROM s2s_space_subscriptions \
-             WHERE service_jid = ? AND node_name = ? AND subscriber_jid = ? \
-             AND grant_lifecycle_id = ? AND grant_authority_incarnation = ? AND grant_generation = ? \
-             AND subscribed_at_ms >= ? FOR SHARE",
-            crate::db_params![
-                service.as_str(), node, account.as_str(), grant.lifecycle.to_storage(),
-                grant.incarnation.to_storage(), grant.generation.value(),
-                chrono::Utc::now().timestamp_millis().saturating_sub(SUBSCRIPTION_LIFETIME_MS)
-            ],
-        ).await.map_err(storage)?;
-        let present = rows.next().await.map_err(storage)?.is_some();
-        drop(rows);
-        if !present {
-            tx.rollback().await.map_err(storage)?;
-            return Ok(None);
-        }
-        Ok(Some(tx))
-    }
-
     /// The subscriptions remote accounts made to the node `node` of
     /// `service` created at `node_created_at_ms` that have not lapsed at
     /// `now_ms`, at most [`MAX_REMOTE_SUBSCRIBERS_PER_SPACE`] of them, in the
@@ -1276,29 +1194,13 @@ impl SpaceSubscriptions {
 
 /// Held while one Space is deleted ([`lock_space_deletion`]); released by
 /// [`SpaceDeletionLock::release`].
-pub struct SpaceDeletionLock<'a>(DeletionHold<'a>);
-
-enum DeletionHold<'a> {
-    /// On PostgreSQL: a transaction holding the deletion's advisory lock,
-    /// whose connection is discarded rather than reused if it is dropped
-    /// before it ends, so the lock never outlives its holder.
-    Postgres(Transaction<'a>),
-    /// On SQLite, which one process serves: the process's lock of the
-    /// Space's deletion, released when dropped.
-    Process {
-        _held: tokio::sync::OwnedMutexGuard<()>,
-    },
+pub struct SpaceDeletionLock {
+    _held: tokio::sync::OwnedMutexGuard<()>,
 }
 
-impl SpaceDeletionLock<'_> {
+impl SpaceDeletionLock {
     /// Let the next deletion of the Space run.
-    pub async fn release(self) {
-        if let DeletionHold::Postgres(tx) = self.0 {
-            if let Err(error) = tx.rollback().await {
-                tracing::warn!(%error, "releasing a Space deletion lock failed");
-            }
-        }
-    }
+    pub async fn release(self) {}
 }
 
 /// The process's lock of the deletion of the Space `key` names, shared by
@@ -1326,19 +1228,14 @@ fn process_lock(key: String) -> Result<Arc<tokio::sync::Mutex<()>>, SpaceStoreEr
 /// of its own, not the Space's lock under which subscriptions are counted,
 /// which the deletion takes in turn when it closes the Space to other
 /// servers; on SQLite, a lock in this process.
-pub async fn lock_space_deletion<'a>(
-    db: &'a Database,
+pub async fn lock_space_deletion(
+    _db: &Database,
     service: &BareJid,
     node: &str,
-) -> Result<SpaceDeletionLock<'a>, SpaceStoreError> {
+) -> Result<SpaceDeletionLock, SpaceStoreError> {
     let key = ["waddle.spaces.deletion:", service.as_str(), "/", node].concat();
-    if db.driver() == DatabaseDriver::Postgres {
-        let mut tx = db.begin_discard_postgres_on_drop().await.map_err(storage)?;
-        advisory_lock(db, &mut tx, key).await?;
-        return Ok(SpaceDeletionLock(DeletionHold::Postgres(tx)));
-    }
     let lock = process_lock(key)?;
-    Ok(SpaceDeletionLock(DeletionHold::Process {
+    Ok(SpaceDeletionLock {
         _held: lock.lock_owned().await,
-    }))
+    })
 }

@@ -23,143 +23,17 @@ pub fn fixture_occupant_id_secret() -> waddle_xmpp::xep::xep0421::OccupantIdSecr
     .expect("fixture occupant-id secret")
 }
 
-/// A PostgreSQL database that one test creates and drops.
-///
-/// Migrations and store bootstrap take database-scoped advisory locks (the
-/// catalog mutation fence and the per-store schema gates) with bounded
-/// try-locks. Tests sharing one database therefore contend with each other
-/// even when their tables live in separate schemas; a private database gives
-/// each test its own advisory-lock namespace as well as its own catalog.
-pub struct IsolatedPostgresDatabase {
-    cluster: sqlx::PgPool,
-    cluster_url: String,
-    name: String,
-    url: String,
-    /// Cleared once `drop_database` has removed the database.
-    owns_database: bool,
-}
-
-impl IsolatedPostgresDatabase {
-    /// Returns `None` when no test database is configured and the lane does
-    /// not require one. `label` only makes the database name recognisable.
-    pub async fn create(label: &str) -> Option<Self> {
-        let Some(cluster_url) = waddle_ws_test_support::require_test_postgres_url() else {
-            eprintln!("skipping {label}: WADDLE_TEST_POSTGRES_URL not set");
-            return None;
-        };
-        // PostgreSQL identifiers hold 63 bytes: a 4-byte prefix, at most 26
-        // bytes of the ASCII label, a separator and the 32-byte UUID. The
-        // server folds the unquoted name to lower case, and the connection
-        // URL must name the database exactly as stored.
-        let name = format!(
-            "wti_{:.26}_{}",
-            label.to_ascii_lowercase(),
-            Uuid::new_v4().simple()
-        );
-        let cluster = sqlx::PgPool::connect(&cluster_url)
-            .await
-            .expect("Postgres cluster");
-        // template0 accepts no connections, so a session attached to the
-        // default template cannot make concurrent creations fail.
-        sqlx::query(&format!("CREATE DATABASE {name} TEMPLATE template0"))
-            .execute(&cluster)
-            .await
-            .expect("isolated database");
-        let mut url = url::Url::parse(&cluster_url).expect("Postgres URL");
-        url.set_path(&format!("/{name}"));
-        Some(Self {
-            cluster,
-            cluster_url,
-            name,
-            url: url.to_string(),
-            owns_database: true,
-        })
-    }
-
-    pub fn url(&self) -> &str {
-        &self.url
-    }
-
-    /// Dropped pools close their connections asynchronously, so sessions of
-    /// the finished test can still be attached; `FORCE` ends them.
-    pub async fn drop_database(mut self) {
-        sqlx::query(&format!("DROP DATABASE {} WITH (FORCE)", self.name))
-            .execute(&self.cluster)
-            .await
-            .expect("drop isolated database");
-        self.owns_database = false;
-        self.cluster.close().await;
-    }
-}
-
-/// A test that panics, or returns without `drop_database`, still removes its
-/// database. The test's own runtime may be shutting down, so the bounded,
-/// best-effort drop runs on a separate thread and runtime.
-impl Drop for IsolatedPostgresDatabase {
-    fn drop(&mut self) {
-        if !self.owns_database {
-            return;
-        }
-        let cluster_url = self.cluster_url.clone();
-        let name = self.name.clone();
-        let cleanup = std::thread::Builder::new()
-            .name("isolated-database-cleanup".to_owned())
-            .spawn(move || {
-                let Ok(runtime) = tokio::runtime::Builder::new_current_thread()
-                    .enable_all()
-                    .build()
-                else {
-                    eprintln!("could not create the cleanup runtime for database {name}");
-                    return;
-                };
-                runtime.block_on(async move {
-                    let cleanup = async {
-                        let pool = sqlx::postgres::PgPoolOptions::new()
-                            .max_connections(1)
-                            .acquire_timeout(std::time::Duration::from_secs(3))
-                            .connect(&cluster_url)
-                            .await?;
-                        sqlx::query(&format!("DROP DATABASE IF EXISTS {name} WITH (FORCE)"))
-                            .execute(&pool)
-                            .await?;
-                        pool.close().await;
-                        Ok::<(), sqlx::Error>(())
-                    };
-                    match tokio::time::timeout(std::time::Duration::from_secs(15), cleanup).await {
-                        Ok(Ok(())) => {}
-                        Ok(Err(error)) => eprintln!("could not drop database {name}: {error}"),
-                        Err(_) => eprintln!("dropping database {name} timed out"),
-                    }
-                });
-            });
-        match cleanup {
-            Ok(thread) => {
-                if thread.join().is_err() {
-                    eprintln!("isolated database cleanup thread panicked");
-                }
-            }
-            Err(error) => eprintln!("could not start isolated database cleanup: {error}"),
-        }
-    }
-}
-
 pub struct IngressFixture {
     pub db: Database,
     pub uow: IngressUnitOfWork,
     pub principal: AuthenticatedPrincipalRef,
     lineage: LineageConfig,
-    postgres: Option<IsolatedPostgresDatabase>,
     sqlite_directory: Option<tempfile::TempDir>,
 }
 
 impl IngressFixture {
-    /// Attach ingress repositories to an already migrated, enrolled database,
-    /// retaining any fixture-owned PostgreSQL database for cleanup.
-    pub async fn existing(
-        db: Database,
-        lineage: LineageConfig,
-        postgres: Option<IsolatedPostgresDatabase>,
-    ) -> Self {
+    /// Attach ingress repositories to an already migrated, enrolled database.
+    pub async fn existing(db: Database, lineage: LineageConfig) -> Self {
         let uow =
             IngressUnitOfWork::open(db.clone(), lineage.clone()).expect("ingress unit of work");
         uow.bind_occupant_id_secret(fixture_occupant_id_secret());
@@ -173,7 +47,6 @@ impl IngressFixture {
             db,
             uow,
             principal,
-            postgres,
             sqlite_directory: None,
             lineage,
         };
@@ -192,29 +65,15 @@ impl IngressFixture {
         let db = Database::from_config("ingress-test", &config)
             .await
             .expect("SQLite fixture database");
-        let mut fixture = Self::initialize(db, None).await;
+        let mut fixture = Self::initialize(db).await;
         fixture.sqlite_directory = Some(directory);
         fixture
-    }
-
-    pub async fn postgres(test_name: &str) -> Option<Self> {
-        Self::postgres_with_pool(test_name, 10).await
-    }
-
-    pub async fn postgres_with_pool(test_name: &str, pool_size: u32) -> Option<Self> {
-        let database = IsolatedPostgresDatabase::create(test_name).await?;
-        let mut config = DatabaseConfig::new(DatabaseDriver::Postgres, database.url().to_owned());
-        config.pool_size = pool_size;
-        let db = Database::from_config("ingress-test", &config)
-            .await
-            .expect("Postgres database");
-        Some(Self::initialize(db, Some(database)).await)
     }
 
     /// Build the schema from the baseline, then open the stores whose
     /// constructors check their own tables. The baseline expects an empty
     /// schema, so it runs first.
-    async fn initialize(db: Database, postgres: Option<IsolatedPostgresDatabase>) -> Self {
+    async fn initialize(db: Database) -> Self {
         MigrationRunner::single()
             .run(&db)
             .await
@@ -235,7 +94,7 @@ impl IngressFixture {
         lineage::enroll(&db, &lineage)
             .await
             .expect("enroll lineage");
-        Self::existing(db, lineage, postgres).await
+        Self::existing(db, lineage).await
     }
 
     pub fn submission(&self, origin: Option<&str>, body: &str) -> IngressSubmission {
@@ -348,8 +207,5 @@ impl IngressFixture {
         drop(self.uow);
         drop(self.db);
         drop(self.sqlite_directory);
-        if let Some(database) = self.postgres {
-            database.drop_database().await;
-        }
     }
 }

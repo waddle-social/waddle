@@ -1284,11 +1284,11 @@ async fn run_delete(
 /// until the answer is released ([`crate::db::s2s_spaces::lock_space_deletion`]):
 /// two deletions of one Space never interleave, so one that fails never
 /// puts back what it removed beside one that completed.
-async fn lock_deletion<'a>(
-    state: &'a AppState,
+async fn lock_deletion(
+    state: &AppState,
     service: SpaceService<'_>,
     node: &str,
-) -> Result<crate::db::s2s_spaces::SpaceDeletionLock<'a>, AdminErr> {
+) -> Result<crate::db::s2s_spaces::SpaceDeletionLock, AdminErr> {
     crate::db::s2s_spaces::lock_space_deletion(state.db_pool.global(), service.spaces_jid, node)
         .await
         .map_err(|e| internal_err(format!("the Space's deletion lock was not taken: {e}")))

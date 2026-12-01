@@ -132,12 +132,6 @@ async fn resumable_wire_binding(fixture: IngressFixture) {
 async fn ingress_wire_binding_sqlite() {
     resumable_wire_binding(IngressFixture::sqlite().await).await;
 }
-#[tokio::test]
-async fn ingress_wire_binding_postgres() {
-    if let Some(fixture) = IngressFixture::postgres("wire_binding").await {
-        resumable_wire_binding(fixture).await;
-    }
-}
 
 async fn committed_rejection_wire_replay(fixture: IngressFixture) {
     use waddle_server::ingress::IngressStreamIdentity;
@@ -248,12 +242,6 @@ async fn committed_rejection_wire_replay(fixture: IngressFixture) {
 async fn ingress_committed_rejection_wire_replay_sqlite() {
     committed_rejection_wire_replay(IngressFixture::sqlite().await).await;
 }
-#[tokio::test]
-async fn ingress_committed_rejection_wire_replay_postgres() {
-    if let Some(fixture) = IngressFixture::postgres("committed_rejection_wire_replay").await {
-        committed_rejection_wire_replay(fixture).await;
-    }
-}
 
 async fn ordinal_collision_rolls_back(fixture: IngressFixture) {
     use waddle_server::ingress::IngressStreamIdentity;
@@ -320,10 +308,4 @@ async fn ordinal_collision_rolls_back(fixture: IngressFixture) {
 #[tokio::test]
 async fn ingress_ordinal_collision_sqlite() {
     ordinal_collision_rolls_back(IngressFixture::sqlite().await).await;
-}
-#[tokio::test]
-async fn ingress_ordinal_collision_postgres() {
-    if let Some(fixture) = IngressFixture::postgres("ordinal_collision").await {
-        ordinal_collision_rolls_back(fixture).await;
-    }
 }

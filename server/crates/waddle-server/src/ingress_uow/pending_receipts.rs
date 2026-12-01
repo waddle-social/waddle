@@ -1,6 +1,5 @@
 //! Typed pending-delivery storage operations under the ingress canonical lock.
 use super::IngressUowTransaction;
-use crate::db::DatabaseDriver;
 use crate::pending_delivery::database;
 use waddle_xmpp::pending_delivery::storage::PendingStorageError;
 use waddle_xmpp::pending_delivery::{InsertOutcome, PendingRow, PendingRowId, QuotaPolicy};
@@ -20,6 +19,21 @@ impl PendingReceiptRepository {
         database::contains_in_transaction(tx.transaction_mut(), id).await
     }
 
+    pub(crate) async fn insert(
+        tx: &mut IngressUowTransaction<'_>,
+        row: &PendingRow,
+        quota: QuotaPolicy,
+    ) -> Result<InsertOutcome, PendingStorageError> {
+        database::insert_in_transaction(tx.transaction_mut(), row, quota, None).await
+    }
+
+    pub(crate) async fn mark_notification_outboxed(
+        tx: &mut IngressUowTransaction<'_>,
+        id: &PendingRowId,
+    ) -> Result<u64, PendingStorageError> {
+        database::mark_notification_outboxed_in_transaction(tx.transaction_mut(), id).await
+    }
+
     /// Reuse custody for the same recipient archive copy across resource
     /// handoffs. Hold the pending row through ingress settlement so a consumer
     /// cannot delete it between proving custody and recording route progress.
@@ -28,7 +42,7 @@ impl PendingReceiptRepository {
         recipient: &jid::BareJid,
         stanza_id: &waddle_xmpp_core::xep0359::StanzaId,
     ) -> Result<Option<ArchivedPendingCustody>, super::IngressUowError> {
-        let postgres = tx.transaction_mut().driver() == DatabaseDriver::Postgres;
+        let postgres = false;
         if postgres {
             // Same recipient lock as insert_in_transaction, including the
             // absent-row case and competing canonical message transactions.
@@ -64,20 +78,5 @@ impl PendingReceiptRepository {
                 })
             })
             .transpose()
-    }
-
-    pub(crate) async fn insert(
-        tx: &mut IngressUowTransaction<'_>,
-        row: &PendingRow,
-        quota: QuotaPolicy,
-    ) -> Result<InsertOutcome, PendingStorageError> {
-        database::insert_in_transaction(tx.transaction_mut(), row, quota, None).await
-    }
-
-    pub(crate) async fn mark_notification_outboxed(
-        tx: &mut IngressUowTransaction<'_>,
-        id: &PendingRowId,
-    ) -> Result<u64, PendingStorageError> {
-        database::mark_notification_outboxed_in_transaction(tx.transaction_mut(), id).await
     }
 }

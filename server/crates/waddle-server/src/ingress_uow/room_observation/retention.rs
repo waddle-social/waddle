@@ -19,7 +19,7 @@
 //! batch under `BEGIN IMMEDIATE`.
 
 use crate::db::Value;
-use crate::db::{DatabaseDriver, DatabaseError, Transaction};
+use crate::db::{DatabaseError, Transaction};
 
 use super::ObservationError;
 
@@ -50,11 +50,6 @@ pub(super) const PUBLICATIONS_SQLITE: &str = "DELETE FROM extension_room_publica
     SELECT p.id FROM extension_room_publications p
     WHERE p.status IN ('published', 'stale') AND p.settled_at_ms <= ?
     ORDER BY p.settled_at_ms, p.id LIMIT ?)";
-pub(super) const PUBLICATIONS_POSTGRES: &str =
-    "DELETE FROM extension_room_publications WHERE id IN (
-    SELECT p.id FROM extension_room_publications p
-    WHERE p.status IN ('published', 'stale') AND p.settled_at_ms <= ?
-    ORDER BY p.settled_at_ms, p.id LIMIT ? FOR UPDATE OF p SKIP LOCKED)";
 
 pub(super) const WORK_SQLITE: &str = "DELETE FROM extension_room_observation_work WHERE id IN (
     SELECT w.id FROM extension_room_observation_work w
@@ -64,14 +59,6 @@ pub(super) const WORK_SQLITE: &str = "DELETE FROM extension_room_observation_wor
       AND NOT EXISTS (SELECT 1 FROM ingress_messages m
         WHERE m.message_key = w.message_key AND m.terminal_at IS NULL)
     ORDER BY w.settled_at_ms, w.id LIMIT ?)";
-pub(super) const WORK_POSTGRES: &str = "DELETE FROM extension_room_observation_work WHERE id IN (
-    SELECT w.id FROM extension_room_observation_work w
-    WHERE w.status IN ('completed', 'terminal', 'stale') AND w.settled_at_ms <= ?
-      AND NOT EXISTS (SELECT 1 FROM extension_room_publications p
-        WHERE p.work_id = w.id AND p.status = 'pending')
-      AND NOT EXISTS (SELECT 1 FROM ingress_messages m
-        WHERE m.message_key = CAST(w.message_key AS UUID) AND m.terminal_at IS NULL)
-    ORDER BY w.settled_at_ms, w.id LIMIT ? FOR UPDATE OF w SKIP LOCKED)";
 
 pub(super) const RECEIPTS_SQLITE: &str = "DELETE FROM extension_room_observation_receipts
   WHERE (plugin_id, generation, room_jid, message_key) IN (
@@ -85,19 +72,6 @@ pub(super) const RECEIPTS_SQLITE: &str = "DELETE FROM extension_room_observation
       AND NOT EXISTS (SELECT 1 FROM ingress_messages m
         WHERE m.message_key = r.message_key AND m.terminal_at IS NULL)
     ORDER BY r.recorded_at_ms, r.plugin_id, r.generation, r.room_jid, r.message_key LIMIT ?)";
-pub(super) const RECEIPTS_POSTGRES: &str = "DELETE FROM extension_room_observation_receipts
-  WHERE (plugin_id, generation, room_jid, message_key) IN (
-    SELECT r.plugin_id, r.generation, r.room_jid, r.message_key
-    FROM extension_room_observation_receipts r
-    WHERE r.recorded_at_ms <= ?
-      AND NOT EXISTS (SELECT 1 FROM extension_room_observation_work w
-        WHERE w.plugin_id = r.plugin_id AND w.generation = r.generation
-          AND w.room_jid = r.room_jid AND w.message_key = r.message_key
-          AND w.status IN ('pending', 'leased', 'started'))
-      AND NOT EXISTS (SELECT 1 FROM ingress_messages m
-        WHERE m.message_key = CAST(r.message_key AS UUID) AND m.terminal_at IS NULL)
-    ORDER BY r.recorded_at_ms, r.plugin_id, r.generation, r.room_jid, r.message_key
-    LIMIT ? FOR UPDATE OF r SKIP LOCKED)";
 
 /// Retracted sources drained per batch. The row budget bounds the deleted
 /// mappings; this bounds the `IN` list of the drain statement.
@@ -119,16 +93,6 @@ pub(super) const DRAIN_CANDIDATES_SQLITE: &str = "SELECT s.source_key FROM exten
       AND NOT EXISTS (SELECT 1 FROM extension_room_publications p
         WHERE p.source_key = s.source_key)
     ORDER BY s.captured_at_ms, s.source_key LIMIT ?";
-pub(super) const DRAIN_CANDIDATES_POSTGRES: &str =
-    "SELECT s.source_key FROM extension_room_sources s
-    WHERE s.retracted = 1 AND s.captured_at_ms <= ?
-      AND EXISTS (SELECT 1 FROM extension_room_source_revisions v
-        WHERE v.source_key = s.source_key)
-      AND NOT EXISTS (SELECT 1 FROM extension_room_observation_work w
-        WHERE w.source_key = s.source_key)
-      AND NOT EXISTS (SELECT 1 FROM extension_room_publications p
-        WHERE p.source_key = s.source_key)
-    ORDER BY s.captured_at_ms, s.source_key LIMIT ? FOR UPDATE OF s SKIP LOCKED";
 
 /// Delete up to the remaining budget of the locked sources' mappings, read in
 /// `extension_room_source_revisions_source` order so no chain is sorted.
@@ -158,16 +122,6 @@ pub(super) const SOURCE_CANDIDATES_SQLITE: &str =
       AND NOT EXISTS (SELECT 1 FROM extension_room_publications p
         WHERE p.source_key = s.source_key)
     ORDER BY s.captured_at_ms, s.source_key LIMIT ?";
-pub(super) const SOURCE_CANDIDATES_POSTGRES: &str =
-    "SELECT s.source_key FROM extension_room_sources s
-    WHERE s.retracted = 1 AND s.captured_at_ms <= ?
-      AND NOT EXISTS (SELECT 1 FROM extension_room_source_revisions v
-        WHERE v.source_key = s.source_key)
-      AND NOT EXISTS (SELECT 1 FROM extension_room_observation_work w
-        WHERE w.source_key = s.source_key)
-      AND NOT EXISTS (SELECT 1 FROM extension_room_publications p
-        WHERE p.source_key = s.source_key)
-    ORDER BY s.captured_at_ms, s.source_key LIMIT ? FOR UPDATE OF s SKIP LOCKED";
 const SOURCE_DELETE_SUFFIX: &str = ") AND retracted = 1 AND captured_at_ms <= ?
       AND NOT EXISTS (SELECT 1 FROM extension_room_source_revisions v
         WHERE v.source_key = extension_room_sources.source_key)
@@ -181,13 +135,6 @@ const SOURCE_DELETE_SUFFIX: &str = ") AND retracted = 1 AND captured_at_ms <= ?
 pub(super) fn source_delete_sql(count: usize) -> String {
     let placeholders = vec!["?"; count].join(", ");
     format!("DELETE FROM extension_room_sources WHERE source_key IN ({placeholders}{SOURCE_DELETE_SUFFIX}")
-}
-
-fn dialect(driver: DatabaseDriver, sqlite: &'static str, postgres: &'static str) -> &'static str {
-    match driver {
-        DatabaseDriver::Sqlite => sqlite,
-        DatabaseDriver::Postgres => postgres,
-    }
 }
 
 fn retention_error(error: DatabaseError) -> ObservationError {
@@ -237,33 +184,15 @@ pub(super) async fn collect_expired(
     limit: u32,
 ) -> Result<ObserverRetentionBatch, ObservationError> {
     let cutoff_ms = now_ms.saturating_sub(OBSERVER_HISTORY_RETENTION.num_milliseconds());
-    let driver = tx.driver();
+    let _driver = tx.driver();
     let mut batch = ObserverRetentionBatch::default();
     let remaining = |batch: &ObserverRetentionBatch| {
         u32::try_from(u64::from(limit).saturating_sub(batch.total())).unwrap_or(0)
     };
     // Publications first: a settled publication no longer protects its work.
-    batch.publications = delete_batch(
-        tx,
-        dialect(driver, PUBLICATIONS_SQLITE, PUBLICATIONS_POSTGRES),
-        cutoff_ms,
-        limit,
-    )
-    .await?;
-    batch.work = delete_batch(
-        tx,
-        dialect(driver, WORK_SQLITE, WORK_POSTGRES),
-        cutoff_ms,
-        remaining(&batch),
-    )
-    .await?;
-    batch.receipts = delete_batch(
-        tx,
-        dialect(driver, RECEIPTS_SQLITE, RECEIPTS_POSTGRES),
-        cutoff_ms,
-        remaining(&batch),
-    )
-    .await?;
+    batch.publications = delete_batch(tx, PUBLICATIONS_SQLITE, cutoff_ms, limit).await?;
+    batch.work = delete_batch(tx, WORK_SQLITE, cutoff_ms, remaining(&batch)).await?;
+    batch.receipts = delete_batch(tx, RECEIPTS_SQLITE, cutoff_ms, remaining(&batch)).await?;
     let revision_budget = remaining(&batch);
     // The drain caps how many sources one batch touches, independently of the
     // row budget. Reaching that cap means more drainable sources may remain,
@@ -272,7 +201,7 @@ pub(super) async fn collect_expired(
     if revision_budget > 0 {
         let drained = locked_source_keys(
             tx,
-            dialect(driver, DRAIN_CANDIDATES_SQLITE, DRAIN_CANDIDATES_POSTGRES),
+            DRAIN_CANDIDATES_SQLITE,
             cutoff_ms,
             REVISION_DRAIN_SOURCES,
         )
@@ -289,7 +218,7 @@ pub(super) async fn collect_expired(
     if remaining > 0 {
         let candidates = locked_source_keys(
             tx,
-            dialect(driver, SOURCE_CANDIDATES_SQLITE, SOURCE_CANDIDATES_POSTGRES),
+            SOURCE_CANDIDATES_SQLITE,
             cutoff_ms,
             i64::from(remaining),
         )

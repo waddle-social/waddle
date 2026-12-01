@@ -11,7 +11,7 @@ use serde_json::json;
 use super::analysis;
 use super::model::{AuditError, FIELD_BYTES};
 use super::report::{publish, Report, Status};
-use super::source::{read, Driver};
+use super::source::Driver;
 
 const CORPUS_BYTES: u64 = 4 * 1024 * 1024;
 
@@ -37,73 +37,6 @@ struct Args {
     /// Deadline for connection and snapshot reads; local artifact I/O is separate.
     #[arg(long, default_value_t = 30, value_parser = clap::value_parser!(u64).range(1..=300))]
     timeout_seconds: u64,
-}
-
-pub async fn run() -> ExitCode {
-    let args = match Args::try_parse() {
-        Ok(args) => args,
-        Err(error)
-            if matches!(
-                error.kind(),
-                ErrorKind::DisplayHelp | ErrorKind::DisplayVersion
-            ) =>
-        {
-            let _ = error.print();
-            return ExitCode::SUCCESS;
-        }
-        Err(_) => {
-            eprintln!("identity audit incomplete: configuration");
-            return ExitCode::from(2);
-        }
-    };
-    match execute(args).await {
-        Ok(report) => {
-            let code = match report.status {
-                Status::CompleteNoFindings => 0,
-                Status::CompleteWithFindings => 1,
-            };
-            println!(
-                "{}",
-                json!({"status":report.status,"account_rows":report.accounts.len(),"collision_groups":report.collisions.len(),"frames":report.frames.len()})
-            );
-            ExitCode::from(code)
-        }
-        Err(error) => {
-            // Deliberately do not format underlying SQLx, XML, file or CLI values.
-            eprintln!("identity audit incomplete: {error}");
-            println!("{}", json!({"status":"incomplete","error":error}));
-            ExitCode::from(2)
-        }
-    }
-}
-
-async fn execute(args: Args) -> Result<Report, AuditError> {
-    if args.oidc_home_domain.is_empty() || args.oidc_home_domain.len() > FIELD_BYTES {
-        return Err(AuditError::Configuration);
-    }
-    let url = std::env::var("WADDLE_IDENTITY_AUDIT_DATABASE_URL")
-        .map_err(|_| AuditError::Configuration)?;
-    let rows = tokio::time::timeout(
-        Duration::from_secs(args.timeout_seconds),
-        read(args.driver, &url, &args.oidc_home_domain, args.max_rows),
-    )
-    .await
-    .map_err(|_| AuditError::Timeout)??;
-    let frames = match &args.frames {
-        Some(path) => analysis::frames(&corpus(path)?)?,
-        None => Vec::new(),
-    };
-    let (accounts, collisions) = analysis::accounts(rows);
-    let report = Report::new(
-        args.driver,
-        args.oidc_home_domain,
-        accounts,
-        collisions,
-        frames,
-        args.frames.is_some(),
-    );
-    publish(&args.report, &report)?;
-    Ok(report)
 }
 
 fn corpus(path: &Path) -> Result<Vec<String>, AuditError> {

@@ -106,11 +106,10 @@ impl RemoteRecipientRepository {
 
 fn dialect_sql(
     tx: &mut IngressUowTransaction<'_>,
-    postgres: &'static str,
+    _postgres: &'static str,
     sqlite: &'static str,
 ) -> &'static str {
     match tx.transaction_mut().driver() {
-        DatabaseDriver::Postgres => postgres,
         DatabaseDriver::Sqlite => sqlite,
     }
 }
@@ -169,12 +168,5 @@ mod tests {
     #[tokio::test]
     async fn recipient_is_asserted_in_its_own_tenant_only_sqlite() {
         recipient_is_asserted_in_its_own_tenant_only(IngressFixture::sqlite().await).await;
-    }
-
-    #[tokio::test]
-    async fn recipient_is_asserted_in_its_own_tenant_only_postgres() {
-        if let Some(f) = IngressFixture::postgres("recipient_tenant").await {
-            recipient_is_asserted_in_its_own_tenant_only(f).await;
-        }
     }
 }

@@ -1,6 +1,5 @@
-//! Shared tenant-scoped data operations contract implemented by both
-//! `TursoTenantStore` (per-tenant WAL `.db`) and `PostgresTenantStore`
-//! (multi-tenant `tenant_id`-scoped tables).
+//! Shared tenant-scoped data operations contract implemented by
+//! `TursoTenantStore` (per-tenant WAL `.db`).
 
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
@@ -54,7 +53,7 @@ pub struct TenantJobRecord {
 
 /// Backend-agnostic tenant-scoped CRUD/queue contract extending [`TenantStore`].
 /// Every method requires a fenced [`TenantQueryScope`] so no cross-tenant read
-/// or write can occur on either Turso or PostgreSQL.
+/// or write can occur on a tenant store.
 #[async_trait]
 pub trait TenantDataOps: TenantStore {
     async fn upsert_user(

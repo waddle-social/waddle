@@ -371,20 +371,8 @@ async fn sqlite_legacy_candidate_receipt_gap_preserves_evidence() {
     pending_candidate_receipt_gap(IngressFixture::sqlite().await).await;
 }
 #[tokio::test]
-async fn postgres_legacy_candidate_receipt_gap_preserves_evidence() {
-    if let Some(fixture) = IngressFixture::postgres("legacy_candidate_ancestry").await {
-        pending_candidate_receipt_gap(fixture).await;
-    }
-}
-#[tokio::test]
 async fn sqlite_legacy_provider_pending_and_repeat_startup_are_honest() {
     pending_provider_and_restart_reconcile(IngressFixture::sqlite().await).await;
-}
-#[tokio::test]
-async fn postgres_legacy_provider_pending_and_repeat_startup_are_honest() {
-    if let Some(fixture) = IngressFixture::postgres("legacy_provider_ancestry").await {
-        pending_provider_and_restart_reconcile(fixture).await;
-    }
 }
 
 async fn malformed_legacy_candidate_boot_isolated_and_retained(fixture: IngressFixture) {
@@ -584,12 +572,6 @@ async fn malformed_legacy_candidate_boot_isolated_and_retained(fixture: IngressF
 async fn sqlite_malformed_legacy_candidate_boot_isolated_and_retained() {
     malformed_legacy_candidate_boot_isolated_and_retained(IngressFixture::sqlite().await).await;
 }
-#[tokio::test]
-async fn postgres_malformed_legacy_candidate_boot_isolated_and_retained() {
-    if let Some(fixture) = IngressFixture::postgres("malformed_notification").await {
-        malformed_legacy_candidate_boot_isolated_and_retained(fixture).await;
-    }
-}
 
 async fn scanned_parent_collected_before_adoption(fixture: IngressFixture) {
     let store = NotificationOutboxStore::try_new(fixture.db.clone())
@@ -610,9 +592,7 @@ async fn scanned_parent_collected_before_adoption(fixture: IngressFixture) {
         }
     }
     let now = chrono::Utc::now();
-    let recorded = load_page(&fixture.db, None, None)
-        .await
-        .expect("startup scan");
+    let recorded = load_page(&fixture.db, None).await.expect("startup scan");
     assert_eq!(recorded.len(), 2);
     let collected = crate::ingress_substrate::gc_expired_aliases(&fixture.db, now, budget())
         .await
@@ -640,13 +620,6 @@ async fn scanned_parent_collected_before_adoption(fixture: IngressFixture) {
 #[tokio::test]
 async fn sqlite_scanned_parent_collected_before_adoption_is_benign() {
     scanned_parent_collected_before_adoption(IngressFixture::sqlite().await).await;
-}
-
-#[tokio::test]
-async fn postgres_scanned_parent_collected_before_adoption_is_benign() {
-    if let Some(fixture) = IngressFixture::postgres("adoption_gc_race").await {
-        scanned_parent_collected_before_adoption(fixture).await;
-    }
 }
 
 async fn malformed_audit_before_stale_check_rebuild(fixture: IngressFixture) {
@@ -766,127 +739,6 @@ async fn malformed_audit_before_stale_check_rebuild(fixture: IngressFixture) {
 #[tokio::test]
 async fn sqlite_malformed_audit_survives_all_stale_check_rebuilds() {
     malformed_audit_before_stale_check_rebuild(IngressFixture::sqlite().await).await;
-}
-
-#[tokio::test]
-async fn postgres_malformed_audit_survives_stale_check_rebuild() {
-    if let Some(fixture) = IngressFixture::postgres("quarantine_stale_check").await {
-        malformed_audit_before_stale_check_rebuild(fixture).await;
-    }
-}
-
-#[tokio::test]
-async fn postgres_canonical_candidate_lock_fences_other_parent_quarantine() {
-    let Some(fixture) = IngressFixture::postgres("candidate_quarantine_lock").await else {
-        return;
-    };
-    let store = NotificationOutboxStore::try_new(fixture.db.clone())
-        .await
-        .expect("outbox");
-    let item = candidate("shared-quarantine-target");
-    let first = legacy_parent(&fixture, &item).await;
-    let second = legacy_parent(&fixture, &item).await;
-    store.insert_candidate(&item).await.expect("candidate");
-    store
-        .execute(
-            "UPDATE notification_candidates SET sender_jid = ? WHERE stanza_id = ?",
-            crate::db_params!["invalid sender", item.archive_stanza_id.id.clone()],
-        )
-        .await
-        .expect("malformed snapshot");
-    let mut rows = store.query("SELECT recipient_bare_jid,conversation_jid,sender_jid,thread_id,stanza_id_by,stanza_id,class,reason,policy_error_count,noping,no_store,no_permanent_store,last_message_body,reaction,delivery_id,outboxed_at_ms,suppressed_reason,quarantined_at_ms FROM notification_candidates WHERE stanza_id = ?", crate::db_params![item.archive_stanza_id.id.clone()]).await.expect("startup snapshot");
-    let snapshot = rows.next().await.expect("row").expect("candidate");
-    drop(rows);
-    store
-        .execute(
-            "UPDATE notification_candidates SET sender_jid = ? WHERE stanza_id = ?",
-            crate::db_params![
-                item.sender_jid.to_string(),
-                item.archive_stanza_id.id.clone()
-            ],
-        )
-        .await
-        .expect("operator repair after startup scan");
-    let recorded = load_page(&fixture.db, None, None)
-        .await
-        .expect("recorded authority");
-    let first_recorded = recorded
-        .iter()
-        .find(|row| row.message == first)
-        .expect("first parent");
-    let second_recorded = recorded
-        .iter()
-        .find(|row| row.message == second)
-        .expect("second parent");
-    let mut tx = EnteredTransaction::from_fixture_transaction(
-        fixture
-            .db
-            .begin_immediate()
-            .await
-            .expect("canonical acceptance"),
-    );
-    NotificationOutboxStore::attach_candidate_lineage_in_transaction(
-        &mut tx,
-        first,
-        &first_recorded.intent.semantic_key(),
-        &item,
-    )
-    .await
-    .expect("canonical candidate custody");
-    assert!(
-        matches!(
-            store
-                .quarantine_recorded_candidate(second_recorded, &snapshot)
-                .await,
-            Err(IngressUowError::Database {
-                retry_class: crate::ingress_uow::DbRetryClass::CanonicalLockContention
-            })
-        ),
-        "quarantine cannot interleave with candidate acceptance by another parent"
-    );
-    tx.commit().await.expect("acceptance commit");
-    assert_eq!(
-        fixture
-            .count("notification_candidates WHERE quarantined_at_ms IS NOT NULL")
-            .await,
-        0
-    );
-    assert_eq!(
-        fixture
-            .count("ingress_effect_descendants WHERE settled_at IS NULL")
-            .await,
-        1,
-        "failed quarantine leaves no partial reference"
-    );
-    store
-        .quarantine_recorded_candidate(second_recorded, &snapshot)
-        .await
-        .expect("quarantine after acceptance releases lock");
-    let mut tx = EnteredTransaction::from_fixture_transaction(
-        fixture
-            .db
-            .begin_immediate()
-            .await
-            .expect("duplicate replay"),
-    );
-    assert!(matches!(
-        NotificationOutboxStore::attach_candidate_lineage_in_transaction(
-            &mut tx,
-            first,
-            &first_recorded.intent.semantic_key(),
-            &item
-        )
-        .await,
-        Err(IngressUowError::EffectIntentConflict)
-    ));
-    drop(tx);
-    assert_eq!(
-        fixture
-            .count("ingress_effect_descendants WHERE settled_at IS NULL")
-            .await,
-        2
-    );
-    fixture.close().await;
 }
 
 async fn ambiguous_legacy_jobs_preserve_candidate(fixture: IngressFixture, mixed: bool) {
@@ -1053,22 +905,8 @@ async fn sqlite_unrelated_legacy_completion_never_discharges_candidate() {
 }
 
 #[tokio::test]
-async fn postgres_unrelated_legacy_completion_never_discharges_candidate() {
-    if let Some(fixture) = IngressFixture::postgres("unrelated_legacy_job").await {
-        ambiguous_legacy_jobs_preserve_candidate(fixture, false).await;
-    }
-}
-
-#[tokio::test]
 async fn sqlite_mixed_legacy_fanout_keeps_ambiguous_custody_pending() {
     ambiguous_legacy_jobs_preserve_candidate(IngressFixture::sqlite().await, true).await;
-}
-
-#[tokio::test]
-async fn postgres_mixed_legacy_fanout_keeps_ambiguous_custody_pending() {
-    if let Some(fixture) = IngressFixture::postgres("mixed_legacy_jobs").await {
-        ambiguous_legacy_jobs_preserve_candidate(fixture, true).await;
-    }
 }
 
 async fn legacy_archive_aliases_share_candidate_custody(
@@ -1185,22 +1023,10 @@ async fn legacy_archive_aliases_share_candidate_custody(
 async fn sqlite_legacy_archive_aliases_retain_shared_candidate_custody() {
     legacy_archive_aliases_share_candidate_custody(IngressFixture::sqlite().await, false).await;
 }
-#[tokio::test]
-async fn postgres_legacy_archive_aliases_retain_shared_candidate_custody() {
-    if let Some(f) = IngressFixture::postgres("legacy_cross_archive").await {
-        legacy_archive_aliases_share_candidate_custody(f, false).await;
-    }
-}
 
 #[tokio::test]
 async fn sqlite_legacy_stored_archive_alias_preserves_intrinsic_validation() {
     legacy_archive_aliases_share_candidate_custody(IngressFixture::sqlite().await, true).await;
-}
-#[tokio::test]
-async fn postgres_legacy_stored_archive_alias_preserves_intrinsic_validation() {
-    if let Some(f) = IngressFixture::postgres("legacy_stored_alias").await {
-        legacy_archive_aliases_share_candidate_custody(f, true).await;
-    }
 }
 
 async fn malformed_cross_archive_candidate_retains_exact_row_and_parents(fixture: IngressFixture) {
@@ -1268,12 +1094,6 @@ async fn malformed_cross_archive_candidate_retains_exact_row_and_parents(fixture
 async fn sqlite_malformed_cross_archive_alias_keeps_exact_quarantine_identity() {
     malformed_cross_archive_candidate_retains_exact_row_and_parents(IngressFixture::sqlite().await)
         .await;
-}
-#[tokio::test]
-async fn postgres_malformed_cross_archive_alias_keeps_exact_quarantine_identity() {
-    if let Some(f) = IngressFixture::postgres("malformed_cross_archive").await {
-        malformed_cross_archive_candidate_retains_exact_row_and_parents(f).await;
-    }
 }
 
 async fn retract_ancestry_uses_new_class(fixture: IngressFixture) {
@@ -1343,11 +1163,4 @@ async fn retract_ancestry_uses_new_class(fixture: IngressFixture) {
 #[tokio::test]
 async fn sqlite_retract_legacy_ancestry_uses_missed_call_class() {
     retract_ancestry_uses_new_class(IngressFixture::sqlite().await).await;
-}
-
-#[tokio::test]
-async fn postgres_retract_legacy_ancestry_uses_missed_call_class() {
-    if let Some(fixture) = IngressFixture::postgres("retract_ancestry").await {
-        retract_ancestry_uses_new_class(fixture).await;
-    }
 }

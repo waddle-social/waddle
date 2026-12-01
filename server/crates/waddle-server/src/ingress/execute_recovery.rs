@@ -1,8 +1,9 @@
 //! Commit notification work and its recorded obligations under one canonical lock.
 use crate::ingress::decision::IngressDecision;
+use crate::ingress_uow::IngressUnitOfWork;
 use crate::ingress_uow::{
-    settle_recorded, CanonicalMessageRepository, EffectReceiptRepository, IngressUnitOfWork,
-    IngressUowError, RecoveryCompletion, RecoveryReceiptRepository,
+    settle_recorded, CanonicalMessageRepository, EffectReceiptRepository, IngressUowError,
+    RecoveryCompletion, RecoveryReceiptRepository,
 };
 use crate::notification_outbox::NotificationCandidateInsertOutcome;
 use crate::server::routes::interpret::effects::room::ExternalRoomEffect;

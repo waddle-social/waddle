@@ -99,11 +99,12 @@ use waddle_xmpp::muc::durable::RoomClaimFenceContext;
 use waddle_xmpp::muc::room_actor::{GetOccupantByJid, RoomActor};
 use waddle_xmpp::muc::room_registry_actor::{GetRoom, RoomRegistryActor};
 
-use crate::ingress_uow::{IngressUnitOfWork, IngressUowError};
+use crate::ingress_uow::IngressUowError;
 use crate::server::routes::interpret::Deps;
 
 use super::recovery_executor::AttemptClassification;
 use super::{recovery_reachability, RouteProgress};
+use crate::ingress_uow::IngressUnitOfWork;
 
 /// Bounded budget for one room probe, matching the statement budget every
 /// recovery transaction runs under. A slower answer is not proof of absence.

@@ -240,30 +240,12 @@ async fn sqlite_observer_frozen_membership_restores_missing_plugin() {
     frozen_membership(IngressFixture::sqlite().await).await;
 }
 #[tokio::test]
-async fn postgres_observer_frozen_membership_restores_missing_plugin() {
-    if let Some(fixture) = IngressFixture::postgres("observer_membership").await {
-        frozen_membership(fixture).await;
-    }
-}
-#[tokio::test]
 async fn sqlite_observer_zero_membership_stays_empty_after_install() {
     zero_membership(IngressFixture::sqlite().await).await;
 }
 #[tokio::test]
-async fn postgres_observer_zero_membership_stays_empty_after_install() {
-    if let Some(fixture) = IngressFixture::postgres("observer_zero").await {
-        zero_membership(fixture).await;
-    }
-}
-#[tokio::test]
 async fn sqlite_observer_revoked_grant_at_retry_stays_unresolved() {
     revoked_membership(IngressFixture::sqlite().await).await;
-}
-#[tokio::test]
-async fn postgres_observer_revoked_grant_at_retry_stays_unresolved() {
-    if let Some(fixture) = IngressFixture::postgres("observer_revoked").await {
-        revoked_membership(fixture).await;
-    }
 }
 
 #[path = "execute_observer_xep0045_tests.rs"]

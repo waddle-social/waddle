@@ -287,28 +287,10 @@ async fn headless_blocklist_failure_sqlite() {
     blocklist_failure(IngressFixture::sqlite().await).await;
 }
 #[tokio::test]
-async fn headless_blocklist_failure_postgres() {
-    if let Some(fixture) = IngressFixture::postgres("headless_blocklist").await {
-        blocklist_failure(fixture).await;
-    }
-}
-#[tokio::test]
 async fn detached_inventory_failure_sqlite() {
     detached_inventory_failure(IngressFixture::sqlite().await).await;
 }
 #[tokio::test]
-async fn detached_inventory_failure_postgres() {
-    if let Some(fixture) = IngressFixture::postgres("detached_inventory").await {
-        detached_inventory_failure(fixture).await;
-    }
-}
-#[tokio::test]
 async fn nonexistent_bounce_recorded_as_rejection_sqlite() {
     nonexistent_rejection(IngressFixture::sqlite().await).await;
-}
-#[tokio::test]
-async fn nonexistent_bounce_recorded_as_rejection_postgres() {
-    if let Some(fixture) = IngressFixture::postgres("nonexistent_bounce").await {
-        nonexistent_rejection(fixture).await;
-    }
 }

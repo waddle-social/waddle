@@ -321,7 +321,6 @@ pub(super) async fn token_exists(
 /// transaction already excludes every other writer.
 fn for_update(driver: DatabaseDriver) -> &'static str {
     match driver {
-        DatabaseDriver::Postgres => " FOR UPDATE",
         DatabaseDriver::Sqlite => "",
     }
 }

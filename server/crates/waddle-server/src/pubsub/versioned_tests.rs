@@ -294,34 +294,6 @@ async fn sqlite_schema_reset_drops_push_watermark_with_backing_item() {
 }
 
 #[tokio::test]
-async fn versioned_push_pubsub_postgres_orders_concurrent_retries_and_tombstones() {
-    let Some(url) = waddle_ws_test_support::require_test_postgres_url() else {
-        return;
-    };
-    let schema = format!("pubsub_versioned_{}", uuid::Uuid::new_v4().simple());
-    let admin = sqlx::PgPool::connect(&url).await.expect("admin");
-    sqlx::query(&format!("CREATE SCHEMA {schema}"))
-        .execute(&admin)
-        .await
-        .expect("schema");
-    let mut scoped = url::Url::parse(&url).expect("url");
-    scoped
-        .query_pairs_mut()
-        .append_pair("options", &format!("-c search_path={schema}"));
-    let storage = Arc::new(
-        DatabasePubSubStorage::open(Some(scoped.as_str()))
-            .await
-            .expect("storage"),
-    );
-    exercise_ordering(storage.clone()).await;
-    exercise_rollback(&storage).await;
-    sqlx::query(&format!("DROP SCHEMA {schema} CASCADE"))
-        .execute(&admin)
-        .await
-        .expect("cleanup");
-}
-
-#[tokio::test]
 async fn versioned_push_pubsub_stamp_and_item_roll_back_together() {
     let storage = DatabasePubSubStorage::open(None).await.expect("storage");
     exercise_rollback(&storage).await;
@@ -342,10 +314,6 @@ async fn exercise_rollback(storage: &DatabasePubSubStorage) {
     match storage.db.driver() {
         crate::db::DatabaseDriver::Sqlite => {
             storage.execute("CREATE TRIGGER fail_push_item BEFORE INSERT ON pubsub_items BEGIN SELECT RAISE(ABORT, 'injected item failure'); END", ()).await.expect("inject failure");
-        }
-        crate::db::DatabaseDriver::Postgres => {
-            storage.execute("CREATE FUNCTION reject_push_item() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'injected item failure'; END $$", ()).await.expect("failure function");
-            storage.execute("CREATE TRIGGER fail_push_item BEFORE INSERT ON pubsub_items FOR EACH ROW EXECUTE FUNCTION reject_push_item()", ()).await.expect("inject failure");
         }
     }
     let version = PublicationVersion::try_new(1, uuid::Uuid::new_v4()).expect("version");
@@ -369,10 +337,6 @@ async fn exercise_rollback(storage: &DatabasePubSubStorage) {
     match storage.db.driver() {
         crate::db::DatabaseDriver::Sqlite => storage
             .execute("DROP TRIGGER fail_push_item", ())
-            .await
-            .expect("remove injection"),
-        crate::db::DatabaseDriver::Postgres => storage
-            .execute("DROP TRIGGER fail_push_item ON pubsub_items", ())
             .await
             .expect("remove injection"),
     };
@@ -512,8 +476,9 @@ async fn assert_digest_only_metadata(
     node: &PublicationNode,
 ) {
     let column_query = match storage.db.driver() {
-        crate::db::DatabaseDriver::Sqlite => "SELECT name FROM pragma_table_info('pubsub_push_publications') ORDER BY name",
-        crate::db::DatabaseDriver::Postgres => "SELECT column_name FROM information_schema.columns WHERE table_schema = current_schema() AND table_name = 'pubsub_push_publications' ORDER BY column_name",
+        crate::db::DatabaseDriver::Sqlite => {
+            "SELECT name FROM pragma_table_info('pubsub_push_publications') ORDER BY name"
+        }
     };
     let mut rows = storage
         .query(column_query, ())

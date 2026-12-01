@@ -4,32 +4,21 @@ use super::{
     NotificationOutboxError, NotificationOutboxPruneOutcome, NotificationOutboxStore, Row,
     STATUS_FAILED, STATUS_PUBLISHED,
 };
-#[cfg(feature = "test-support")]
-use crate::db::physical_attestation::AttestedPostgresWriterCapability;
 use crate::db::DatabaseDriver;
 use crate::ingress_substrate::EnteredTransaction;
 use crate::ingress_substrate::ALIAS_RETENTION;
 use crate::ingress_substrate::{DefinerApiCandidateContext, PreparedAttestedReceiptWriter};
 use crate::ingress_uow::EffectDescendantRepository;
 use crate::ingress_uow::IngressUowError;
-#[cfg(feature = "test-support")]
-use crate::ingress_uow::RelationGuardCapability;
 
 #[derive(Clone, Copy)]
 struct PruneMode<'a> {
-    #[cfg(feature = "test-support")]
-    candidate: Option<(
-        &'a AttestedPostgresWriterCapability,
-        &'a RelationGuardCapability,
-    )>,
     marker: std::marker::PhantomData<&'a ()>,
 }
 
 impl PruneMode<'_> {
     fn ordinary() -> Self {
         Self {
-            #[cfg(feature = "test-support")]
-            candidate: None,
             marker: std::marker::PhantomData,
         }
     }
@@ -43,29 +32,6 @@ impl NotificationOutboxStore {
     ) -> Result<NotificationOutboxPruneOutcome, NotificationOutboxError> {
         self.prune_completed_before_mode(cutoff_ms, batch_size, PruneMode::ordinary())
             .await
-    }
-
-    #[cfg(feature = "test-support")]
-    #[expect(
-        dead_code,
-        reason = "the relation-guard pruning candidate remains unselected outside its focused tests"
-    )]
-    pub(crate) async fn prune_completed_before_with_candidate(
-        &self,
-        cutoff_ms: i64,
-        batch_size: usize,
-        capability: &AttestedPostgresWriterCapability,
-        relation_guard: &RelationGuardCapability,
-    ) -> Result<NotificationOutboxPruneOutcome, NotificationOutboxError> {
-        self.prune_completed_before_mode(
-            cutoff_ms,
-            batch_size,
-            PruneMode {
-                candidate: Some((capability, relation_guard)),
-                marker: std::marker::PhantomData,
-            },
-        )
-        .await
     }
 
     async fn prune_completed_before_mode(
@@ -327,18 +293,6 @@ impl NotificationOutboxStore {
     > {
         let timeout = std::time::Duration::from_millis(100);
         tokio::time::timeout(timeout, async {
-            #[cfg(feature = "test-support")]
-            if let Some((capability, relation_guard)) = mode.candidate {
-                let (tx, prepared) =
-                    crate::ingress_uow::begin_raw_ingress_writer_with_definer_api_candidate(
-                        &self.db,
-                        capability,
-                        relation_guard,
-                    )
-                    .await?;
-                return Ok::<_, NotificationOutboxError>((tx, Some(prepared)));
-            }
-            #[cfg(not(feature = "test-support"))]
             let _ = mode;
             let mut tx = crate::ingress_uow::begin_raw_ingress_writer(&self.db).await?;
             crate::ingress_uow::bound_raw_transaction(&mut tx).await?;
@@ -353,30 +307,8 @@ impl NotificationOutboxStore {
         mode: PruneMode<'_>,
     ) -> Result<bool, NotificationOutboxError> {
         let (mut tx, prepared) = self.begin_prune_transaction(mode).await?;
-        let candidate_schema = prepared
-            .as_ref()
-            .and_then(DefinerApiCandidateContext::from_prepared)
-            .map(|api| api.schema().to_owned());
-        let sql = if let Some(schema) = candidate_schema {
-            let relation = format!(
-                "{}.ingress_effect_descendants",
-                crate::ingress_substrate::quote_postgres_identifier(&schema)
-            );
-            let mut rows = tx
-                .query(
-                    "SELECT 1 WHERE to_regclass(?) IS NOT NULL",
-                    crate::db_params![relation],
-                )
-                .await?;
-            let exists = rows.next().await?.is_some();
-            drop(rows);
-            tx.commit().await?;
-            return Ok(exists);
-        } else if tx.driver() == DatabaseDriver::Postgres {
-            "SELECT 1 WHERE to_regclass('ingress_effect_descendants') IS NOT NULL"
-        } else {
-            "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'ingress_effect_descendants'"
-        };
+        let _ = prepared;
+        let sql = "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'ingress_effect_descendants'";
         let mut rows = tx.query(sql, ()).await?;
         let exists = rows.next().await?.is_some();
         drop(rows);
@@ -385,10 +317,8 @@ impl NotificationOutboxStore {
     }
 }
 
-fn prune_row_lock(driver: DatabaseDriver) -> &'static str {
-    if driver == DatabaseDriver::Postgres {
-        " FOR UPDATE SKIP LOCKED"
-    } else {
+fn prune_row_lock(_driver: DatabaseDriver) -> &'static str {
+    {
         ""
     }
 }

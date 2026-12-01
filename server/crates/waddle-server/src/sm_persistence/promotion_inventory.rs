@@ -20,9 +20,6 @@ pub(crate) async fn acknowledge(
     mode: SmAcknowledgementMode,
 ) -> Result<(), SmPersistenceError> {
     let sql = match driver {
-        DatabaseDriver::Postgres => {
-            "SELECT outbound_count, last_acked FROM sm_sessions WHERE stream_id = ? FOR UPDATE"
-        }
         DatabaseDriver::Sqlite => {
             "SELECT outbound_count, last_acked FROM sm_sessions WHERE stream_id = ?"
         }
@@ -95,9 +92,6 @@ pub(crate) async fn require_settled(
     driver: DatabaseDriver,
 ) -> Result<(), SmPersistenceError> {
     let sql = match driver {
-        DatabaseDriver::Postgres => {
-            "SELECT stream_id FROM sm_sessions WHERE stream_id = ? FOR UPDATE"
-        }
         DatabaseDriver::Sqlite => "SELECT stream_id FROM sm_sessions WHERE stream_id = ?",
     };
     let mut source = tx
@@ -172,10 +166,6 @@ pub(crate) async fn append(
     driver: DatabaseDriver,
 ) -> Result<PromotionAppendOutcome, SmPersistenceError> {
     let sql = match driver {
-        DatabaseDriver::Postgres => {
-            "SELECT outbound_count, max_resume_secs, max_resume_duration_ms \
-            FROM sm_sessions WHERE stream_id = ? FOR UPDATE"
-        }
         DatabaseDriver::Sqlite => {
             "SELECT outbound_count, max_resume_secs, max_resume_duration_ms \
             FROM sm_sessions WHERE stream_id = ?"

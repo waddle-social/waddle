@@ -15,8 +15,8 @@ use waddle_xmpp::pending_delivery::SmSessionId;
 use waddle_xmpp::stream_management::persistence::{PersistedSession, PersistedUnackedStanza};
 
 use super::recipient_route_interlock_candidate::{
-    lock_route_set, lock_stream_gate, read_snapshot_inventory, storage, validated_schema,
-    CandidateRouteError, CandidateSnapshotLedger, CandidateSnapshotOutcome,
+    lock_route_set, lock_stream_gate, storage, validated_schema, CandidateRouteError,
+    CandidateSnapshotLedger, CandidateSnapshotOutcome,
 };
 use crate::db::{DatabaseDriver, Transaction};
 
@@ -75,128 +75,6 @@ pub struct Capture {
 pub enum CaptureMode {
     Current,
     ReopenTerminal,
-}
-
-/// Capture actual portable rows and revision while holding the ordered locks.
-/// Reopening requires a distinct persisted occupancy generation; every prior
-/// generation remains recorded even after the session row is deleted.
-pub async fn capture<'a>(
-    mut tx: Transaction<'a>,
-    schema: &str,
-    stream: &SmSessionId,
-    mode: CaptureMode,
-) -> Result<(Transaction<'a>, Capture), CandidateRouteError> {
-    match capture_in_transaction(&mut tx, schema, stream, mode).await {
-        Ok(capture) => Ok((tx, capture)),
-        Err(error) => {
-            tx.rollback().await.map_err(storage)?;
-            Err(error)
-        }
-    }
-}
-
-async fn capture_in_transaction(
-    tx: &mut Transaction<'_>,
-    schema: &str,
-    stream: &SmSessionId,
-    mode: CaptureMode,
-) -> Result<Capture, CandidateRouteError> {
-    let old = read_snapshot_inventory(tx, schema, stream, false).await?;
-    let (bare, _, _) = old.session.as_ref().ok_or(CandidateRouteError::Identity)?;
-    let recipient = bare.parse().map_err(|_| CandidateRouteError::Identity)?;
-    if !lock_route_set(tx, schema, &old.routes()?, &[recipient]).await? {
-        return Err(CandidateRouteError::Closed);
-    }
-    lock_stream_gate(tx, stream).await?;
-    let current = read_snapshot_inventory(tx, schema, stream, true).await?;
-    if current != old {
-        return Err(CandidateRouteError::Retry);
-    }
-    let schema = validated_schema(schema)?;
-    let mut rows = tx.query(
-        &format!("SELECT stream_id, user_id, full_jid, occupancy_session, inbound_count, outbound_count, last_acked, max_resume_secs, detached_at_ms, max_resume_duration_ms, carbons_enabled, roster_interested, blocklist_interested, presence_available, presence_show, presence_status, presence_priority, replay_gap_through, presence_payloads FROM {schema}.sm_sessions WHERE stream_id = ?"),
-        crate::db_params![stream.as_str()],
-    ).await.map_err(storage)?;
-    let row = rows
-        .next()
-        .await
-        .map_err(storage)?
-        .ok_or(CandidateRouteError::Identity)?;
-    let occupancy: Option<String> = row.get(3).map_err(storage)?;
-    let occupancy = occupancy.ok_or(CandidateRouteError::GenerationChanged)?;
-    let session = super::codec::decode_session(&row).map_err(storage)?;
-    let mut rows = tx.query(
-        &format!("SELECT bare_jid, auth_context_id, auth_context_version, principal_auth_epoch FROM {schema}.sm_sessions WHERE stream_id = ?"),
-        crate::db_params![stream.as_str()],
-    ).await.map_err(storage)?;
-    let row = rows
-        .next()
-        .await
-        .map_err(storage)?
-        .ok_or(CandidateRouteError::Identity)?;
-    let principal = super::codec::decode_session_principal(&row).map_err(storage)?;
-    let projection =
-        super::codec::bounded_provenance_projection(DatabaseDriver::Postgres, "provenance");
-    let mut rows = tx.query(
-        &format!("SELECT stream_id, sequence, stanza_xml, original_receipt_at_ms, ingress_receipts, {projection} FROM {schema}.sm_unacked WHERE stream_id = ? ORDER BY sequence"),
-        crate::db_params![stream.as_str()],
-    ).await.map_err(storage)?;
-    let mut unacked = Vec::new();
-    while let Some(row) = rows.next().await.map_err(storage)? {
-        unacked.push(super::codec::decode_unacked(&row).map_err(storage)?);
-    }
-    let mut rows = tx.query(
-        &format!("SELECT generation::text, occupancy_session, full_jid, revision, terminal FROM {schema}.sm_snapshot_candidate_authority WHERE stream_id = ? FOR UPDATE"),
-        crate::db_params![stream.as_str()],
-    ).await.map_err(storage)?;
-    let authority = rows.next().await.map_err(storage)?;
-    let (generation, revision) = if let Some(row) = authority {
-        let generation: String = row.get(0).map_err(storage)?;
-        let saved_occupancy: String = row.get(1).map_err(storage)?;
-        let full_jid: String = row.get(2).map_err(storage)?;
-        let revision: i64 = row.get(3).map_err(storage)?;
-        let terminal: bool = row.get(4).map_err(storage)?;
-        if terminal {
-            if !matches!(mode, CaptureMode::ReopenTerminal) {
-                return Err(CandidateRouteError::Terminal);
-            }
-            let generation = insert_generation(tx, &schema, stream, &occupancy).await?;
-            tx.execute(
-                &format!("UPDATE {schema}.sm_snapshot_candidate_authority SET generation = ?::uuid, occupancy_session = ?, full_jid = ?, revision = 0, terminal = FALSE WHERE stream_id = ?"),
-                crate::db_params![generation.to_string(), occupancy, session.jid.to_string(), stream.as_str()],
-            ).await.map_err(storage)?;
-            (generation, 0)
-        } else {
-            if matches!(mode, CaptureMode::ReopenTerminal)
-                || saved_occupancy != occupancy
-                || full_jid != session.jid.to_string()
-            {
-                return Err(CandidateRouteError::GenerationChanged);
-            }
-            (generation.parse().map_err(storage)?, revision)
-        }
-    } else {
-        if matches!(mode, CaptureMode::ReopenTerminal) {
-            return Err(CandidateRouteError::GenerationChanged);
-        }
-        let generation = insert_generation(tx, &schema, stream, &occupancy).await?;
-        tx.execute(
-            &format!("INSERT INTO {schema}.sm_snapshot_candidate_authority (stream_id, generation, occupancy_session, full_jid, revision, terminal) VALUES (?, ?::uuid, ?, ?, 0, FALSE)"),
-            crate::db_params![stream.as_str(), generation.to_string(), occupancy, session.jid.to_string()],
-        ).await.map_err(storage)?;
-        (generation, 0)
-    };
-    Ok(Capture {
-        revision: Revision {
-            stream: stream.clone(),
-            generation,
-            revision,
-            principal: principal.clone(),
-        },
-        principal,
-        session,
-        unacked,
-    })
 }
 
 async fn insert_generation(
@@ -263,54 +141,12 @@ pub async fn readback(
     })
 }
 
-/// Apply real portable snapshot SQL, frame ownership, revision advance, and
-/// operation receipt in one transaction. Only the two modes whose result can
-/// be represented by this receipt are admitted in this bounded candidate.
-pub async fn store<'a>(
-    mut tx: Transaction<'a>,
-    schema: &str,
-    input: SnapshotInput<'_>,
-    ledger: CandidateSnapshotLedger,
-) -> Result<(Transaction<'a>, CandidateSnapshotOutcome), CandidateRouteError> {
-    let result = async {
-        let op = operation(
-            input.operation_id,
-            input.revision,
-            input.principal,
-            input.session,
-            input.unacked,
-            &ledger,
-        )?;
-        if operation_applied(&mut tx, schema, &op).await? {
-            return Ok(CandidateSnapshotOutcome::AlreadyApplied);
-        }
-        super::recipient_route_interlock_candidate::store_snapshot_in_transaction(
-            &mut tx,
-            schema,
-            input.principal,
-            input.session,
-            input.unacked,
-            ledger,
-            Some(&op),
-        )
-        .await
-    }
-    .await;
-    match result {
-        Ok(outcome) => Ok((tx, outcome)),
-        Err(error) => {
-            tx.rollback().await.map_err(storage)?;
-            Err(error)
-        }
-    }
-}
-
 pub(super) async fn operation_applied(
     tx: &mut Transaction<'_>,
     schema: &str,
     op: &Operation,
 ) -> Result<bool, CandidateRouteError> {
-    if tx.driver() != DatabaseDriver::Postgres {
+    {
         return Err(CandidateRouteError::PostgresRequired);
     }
     let schema = validated_schema(schema)?;
@@ -506,36 +342,4 @@ fn operation(
         revision: revision.clone(),
         digest: Sha256::digest(encoded).to_vec(),
     })
-}
-
-/// Retire a participating generation and delete its portable session and queue
-/// atomically. Other deletion/claim/ACK/append paths do not use this function.
-pub async fn retire<'a>(
-    mut tx: Transaction<'a>,
-    schema: &str,
-    captured: &Capture,
-) -> Result<Transaction<'a>, CandidateRouteError> {
-    let result = async {
-        let old = read_snapshot_inventory(&mut tx, schema, &captured.revision.stream, false).await?;
-        let (bare, _, _) = old.session.as_ref().ok_or(CandidateRouteError::GenerationChanged)?;
-        let recipient = bare.parse().map_err(|_| CandidateRouteError::Identity)?;
-        if !lock_route_set(&mut tx, schema, &old.routes()?, &[recipient]).await? { return Err(CandidateRouteError::Closed); }
-        lock_stream_gate(&mut tx, &captured.revision.stream).await?;
-        let op = Operation { id: Uuid::nil(), revision: captured.revision.clone(), digest: Vec::new() };
-        check_revision(&mut tx, schema, &captured.session, &op).await?;
-        let current = read_snapshot_inventory(&mut tx, schema, &captured.revision.stream, true).await?;
-        if current != old { return Err(CandidateRouteError::Retry); }
-        let schema = validated_schema(schema)?;
-        tx.execute(&format!("DELETE FROM {schema}.sm_unacked WHERE stream_id = ?"), crate::db_params![captured.revision.stream.as_str()]).await.map_err(storage)?;
-        tx.execute(&format!("DELETE FROM {schema}.sm_sessions WHERE stream_id = ?"), crate::db_params![captured.revision.stream.as_str()]).await.map_err(storage)?;
-        tx.execute(&format!("UPDATE {schema}.sm_snapshot_candidate_authority SET terminal = TRUE, revision = revision + 1 WHERE stream_id = ?"), crate::db_params![captured.revision.stream.as_str()]).await.map_err(storage)?;
-        Ok(())
-    }.await;
-    match result {
-        Ok(()) => Ok(tx),
-        Err(error) => {
-            tx.rollback().await.map_err(storage)?;
-            Err(error)
-        }
-    }
 }

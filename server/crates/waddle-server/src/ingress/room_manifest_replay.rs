@@ -20,12 +20,11 @@ use waddle_xmpp::Stanza;
 use waddle_xmpp_core::OccupancySessionGeneration;
 
 use crate::ingress_substrate::MessageEnvelope;
-use crate::ingress_uow::{
-    CarbonReceiptRepository, DeliveryPolicyDiscardReason, IngressUnitOfWork, IngressUowError,
-};
+use crate::ingress_uow::{CarbonReceiptRepository, DeliveryPolicyDiscardReason, IngressUowError};
 use crate::server::routes::interpret::SmIngressAppendContext;
 
 use super::{EffectReceiptKey, FrozenRoomManifest, SealedSeat};
+use crate::ingress_uow::IngressUnitOfWork;
 
 const PROBE_TIMEOUT: Duration = Duration::from_millis(250);
 

@@ -47,9 +47,7 @@ impl DatabaseAccountBindingStore {
     /// without a restricted runtime role, the relations are created if
     /// absent.
     pub async fn open(db: Database) -> Result<Self, AccountBindingStoreError> {
-        if db.uses_attested_postgres_pool() {
-            super::runtime_attach::verify(&db).await?;
-        } else {
+        {
             bootstrap_schema_owner(&db).await?;
         }
         Ok(Self { db })
@@ -89,7 +87,6 @@ impl DatabaseAccountBindingStore {
 /// transaction already excludes every other writer.
 fn for_update(driver: DatabaseDriver) -> &'static str {
     match driver {
-        DatabaseDriver::Postgres => " FOR UPDATE",
         DatabaseDriver::Sqlite => "",
     }
 }

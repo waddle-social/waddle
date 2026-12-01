@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Contract tests for the Postgres shard lane's CI helpers and the source
+# Contract tests for the CI shard helpers and the source
 # structure checks that run in the clippy lanes. The rustTests release workflow
 # runs this before compiling. The mainChecks publish gate also runs these
 # database-free contracts.
@@ -20,18 +20,11 @@ for contract in \
   test_pin_nextest_shard \
   test_run_nextest_shards \
   test_check_required_tests \
-  test_check_test_postgres_env \
   test_check_ingress_typed_entry \
   test_check_rust_structure \
-  test_check_postgres_test_group \
-  test_schema_catalog \
-  test_schema_baseline; do
+  test_schema_catalog; do
   python3 "scripts/${contract}.py"
 done
-
-# Check detected Postgres-backed tests against the serialized `postgres`
-# group or the schema-isolated allowlist. Review new fixtures and callers too.
-python3 scripts/check_postgres_test_group.py
 
 # The rustTests workflow runs this helper outside the dev shell. Use the
 # pinned CUE from the flake when the ambient CLI is absent or a different

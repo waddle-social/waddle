@@ -86,13 +86,6 @@ async fn sqlite_subject_failure_bounce_receipts_only_after_frame_delivery() {
     rejected_subject_receipt(test_support::IngressFixture::sqlite().await).await;
 }
 
-#[tokio::test]
-async fn postgres_subject_failure_bounce_receipts_only_after_frame_delivery() {
-    if let Some(fixture) = test_support::IngressFixture::postgres("subject_bounce_receipt").await {
-        rejected_subject_receipt(fixture).await;
-    }
-}
-
 /// The real room actor accepts planning reads but refuses its Phase-C subject write.
 #[derive(Default)]
 struct FailingSubjectStore {
@@ -666,13 +659,6 @@ async fn sqlite_subject_broadcast_waits_for_actor_persistence_failure() {
 }
 
 #[tokio::test]
-async fn postgres_subject_broadcast_waits_for_actor_persistence_failure() {
-    if let Some(fixture) = test_support::IngressFixture::postgres("subject_actor_failure").await {
-        subject_broadcast_after_actor_commit(fixture, true, false).await;
-    }
-}
-
-#[tokio::test]
 async fn sqlite_subject_broadcast_follows_actor_persistence_success() {
     subject_broadcast_after_actor_commit(
         test_support::IngressFixture::sqlite().await,
@@ -683,21 +669,7 @@ async fn sqlite_subject_broadcast_follows_actor_persistence_success() {
 }
 
 #[tokio::test]
-async fn postgres_subject_broadcast_follows_actor_persistence_success() {
-    if let Some(fixture) = test_support::IngressFixture::postgres("subject_actor_success").await {
-        subject_broadcast_after_actor_commit(fixture, false, false).await;
-    }
-}
-
-#[tokio::test]
 async fn sqlite_subject_failure_same_origin_retry_terminalizes_without_second_bounce() {
     subject_broadcast_after_actor_commit(test_support::IngressFixture::sqlite().await, true, true)
         .await;
-}
-
-#[tokio::test]
-async fn postgres_subject_failure_same_origin_retry_terminalizes_without_second_bounce() {
-    if let Some(fixture) = test_support::IngressFixture::postgres("subject_actor_retry").await {
-        subject_broadcast_after_actor_commit(fixture, true, true).await;
-    }
 }

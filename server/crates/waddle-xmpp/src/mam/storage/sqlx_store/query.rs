@@ -1,5 +1,5 @@
 use jid::BareJid;
-use sqlx::{Postgres, QueryBuilder, Sqlite};
+use sqlx::{QueryBuilder, Sqlite};
 use waddle_xmpp_core::mam::{ArchiveOrdinal, MamQuery};
 
 use crate::mam::MamArchiveKind;
@@ -64,25 +64,6 @@ pub(super) fn escape_like_pattern(value: &str) -> String {
         .replace(LIKE_ESCAPE, "\\\\")
         .replace('%', "\\%")
         .replace('_', "\\_")
-}
-
-/// Bind every whitespace-separated XEP-0431 term as a literal,
-/// case-insensitive substring match on PostgreSQL. `%`, `_` and `\\` in
-/// the term are escaped so they match themselves rather than acting as
-/// `LIKE` wildcards, matching the in-memory `matches_fulltext` matcher.
-fn push_postgres_fulltext_filter<'args>(
-    builder: &mut QueryBuilder<'args, Postgres>,
-    query: &'args MamQuery,
-) {
-    let Some(fulltext) = query.fulltext.as_ref() else {
-        return;
-    };
-    for term in fulltext.as_str().split_whitespace() {
-        builder
-            .push(" AND LOWER(body) LIKE ")
-            .push_bind(format!("%{}%", escape_like_pattern(&term.to_lowercase())))
-            .push(" ESCAPE '\\'");
-    }
 }
 
 /// Bind every whitespace-separated XEP-0431 term as a literal,
@@ -256,33 +237,4 @@ pub(super) fn push_sqlite_mam_filters<'args>(
     }
     push_common_mam_filters!(builder, query, with_filter);
     push_sqlite_fulltext_filter(builder, query);
-}
-
-pub(super) fn push_postgres_mam_filters<'args>(
-    builder: &mut QueryBuilder<'args, Postgres>,
-    archive_jid: &'args str,
-    query: &'args MamQuery,
-    with_filter: Option<&'args WithFilter>,
-    filter_before: Option<ArchiveOrdinal>,
-    filter_after: Option<ArchiveOrdinal>,
-) {
-    builder.push_bind(archive_jid);
-    if let Some(start) = query.start {
-        builder.push(" AND timestamp >= ").push_bind(start);
-    }
-    if let Some(end) = query.end {
-        builder.push(" AND timestamp <= ").push_bind(end);
-    }
-    if let Some(cursor) = filter_before {
-        builder
-            .push(" AND archive_seq < ")
-            .push_bind(cursor.to_storage());
-    }
-    if let Some(cursor) = filter_after {
-        builder
-            .push(" AND archive_seq > ")
-            .push_bind(cursor.to_storage());
-    }
-    push_common_mam_filters!(builder, query, with_filter);
-    push_postgres_fulltext_filter(builder, query);
 }

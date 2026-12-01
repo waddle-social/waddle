@@ -15,17 +15,11 @@ mod carbon_receipts;
 pub(crate) use carbon_receipts::CarbonReceiptRepository;
 mod durable_more;
 mod effect_descendants;
-#[cfg(feature = "test-support")]
-pub(crate) use effect_descendants::begin_raw_ingress_writer_with_capability;
-#[cfg(feature = "test-support")]
-pub(crate) use effect_descendants::begin_raw_ingress_writer_with_definer_api_candidate;
+pub(crate) use effect_descendants::bound_raw_transaction;
 pub(crate) use effect_descendants::canonical_nowait_error;
-pub(crate) use effect_descendants::{begin_raw_ingress_writer, bound_raw_transaction};
 mod error;
 pub use effect_descendants::{EffectDeliveryBinding, EffectDescendantRepository};
 mod extension_grants;
-mod host_grant_admission;
-pub(crate) use host_grant_admission::HostGrantAdmissionRepository;
 mod mailbox;
 pub use mailbox::{
     DeadLetteredMailboxEntry, LockedMailboxLane, MailboxAppendOutcome, MailboxCutoverRefusal,
@@ -45,12 +39,6 @@ pub(crate) use room_observation::ObserverRetentionBatch;
 pub use room_observation::{
     initialize_room_observations, CapturedRoomSource, ObservationWork, RoomObservationRepository,
 };
-pub use room_observation::{
-    prepare_dark_room_observation_schema, verify_attested_room_observation_schema,
-    verify_attested_room_observation_schema_v1, RoomObservationSchemaError,
-    RoomObservationSchemaEvidence, ROOM_OBSERVATION_OWNER_STATE_TABLE,
-    ROOM_OBSERVATION_SCHEMA_REVISION,
-};
 pub use room_observation::{ObservationError, RoomPublication};
 mod pending_receipts;
 mod policy_discard;
@@ -65,22 +53,19 @@ pub(crate) use recovery_receipts::{
     RecoveryReceiptRepository,
 };
 mod send_attempts;
-pub(crate) use send_attempts::{send_attempt_blocks_delivery, SendAttemptStatus};
 #[cfg(feature = "test-support")]
-pub(crate) use send_attempts::{start_fresh_postgres, start_fresh_sqlite};
+pub(crate) use send_attempts::start_fresh_sqlite;
+pub(crate) use send_attempts::{send_attempt_blocks_delivery, SendAttemptStatus};
 pub use send_attempts::{SendAttemptRepository, SendClaim, SendLease, SendObligation};
 mod projections;
 pub(crate) use projections::ProjectionRepository;
 mod remote_recipients;
 pub(crate) use remote_recipients::{RecipientAssertion, RemoteRecipientRepository};
-mod relation_guard;
-pub use relation_guard::{RelationGuardCapability, RelationGuardCapabilityError};
 mod settlement;
 pub(crate) use settlement::settle_recorded;
 mod standalone_receipt_writer;
 pub(crate) use standalone_receipt_writer::StandaloneReceiptWriter;
 
-pub use error::IngressUowError;
 pub use extension_grants::{
     ConfiguredPluginGrants, GrantAssertion, GrantAssertionFailure, GrantSync,
 };
@@ -117,21 +102,20 @@ pub(crate) async fn candidate_boolean(
     Ok(result)
 }
 
-pub(super) const DEFINER_API_PAGE_SIZE: i64 = 256;
-
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::Notify;
 
 use crate::config::LineageConfig;
-use crate::db::physical_attestation::AttestedPostgresWriterCapability;
 use crate::db::{lineage, Database, DatabaseDriver};
 use crate::ingress_substrate::{
     begin_ingress_entry, set_local_transaction_timeouts, EnteredTransaction,
-    IngressEntryAcquisition, IngressEntryAuthority, IngressEntryClamp, IngressEntryRequest,
-    IngressEntryTransaction, PreparedAttestedReceiptWriter,
+    IngressEntryAcquisition, IngressEntryRequest, IngressEntryTransaction,
+    PreparedAttestedReceiptWriter,
 };
 use crate::notification_outbox::NotificationClass;
+pub(crate) use effect_descendants::begin_raw_ingress_writer;
+pub use error::IngressUowError;
 use uuid::Uuid;
 use waddle_xmpp::ingress::ProtocolEpoch;
 use waddle_xmpp_core::xep0359::StanzaId;
@@ -140,58 +124,6 @@ use waddle_xmpp_core::xep0359::StanzaId;
 #[derive(Clone)]
 pub enum IngressFencing {
     SingleNode,
-}
-
-/// Dialect-aware factory for ingress transactions bound to one lineage policy.
-#[derive(Clone)]
-pub struct IngressUnitOfWork {
-    /// Local scheduling hint shared by every transaction from this authority.
-    notification_outbox_wake: Arc<Notify>,
-    observations: std::sync::Arc<std::sync::atomic::AtomicBool>,
-    db: Arc<Database>,
-    standalone_receipt_writer: StandaloneReceiptWriter,
-    lineage: LineageConfig,
-    /// Rooms whose durable occupancy this node has seated in its room actor,
-    /// with the room claim epoch it did so under. Shared by every clone.
-    seated_rooms: Arc<
-        std::sync::Mutex<
-            std::collections::HashMap<jid::BareJid, waddle_xmpp::ownership::ClaimEpoch>,
-        >,
-    >,
-    /// Milliseconds since the Unix epoch at which a transaction last proved
-    /// the mailbox epoch; zero before any did. See
-    /// [`Self::mailbox_acceptance_active_now`].
-    mailbox_epoch_proven_at_ms: Arc<std::sync::atomic::AtomicI64>,
-    /// Set once a transaction has seen the host-grant relations on an
-    /// unattested PostgreSQL handle, so later transactions do not look for
-    /// them again. Shared by every clone.
-    host_grant_relations: Arc<std::sync::atomic::AtomicBool>,
-    /// What this replica established about the host-grant store; empty
-    /// until [`Self::attach_host_grants`]. A room an enrolled scope manages
-    /// is admitted only while it holds an attachment. Shared by every clone.
-    host_grant_gate: Arc<crate::permissions::host_grant::HostGrantAttachmentGate>,
-    /// Optional full-identity writer capability retained by the exact
-    /// physically attested pool.
-    attested_pg_writer: Option<AttestedPostgresWriterCapability>,
-    /// The server's canonical node identity source. Bound once at
-    /// construction so claim fences can only be minted against the real
-    /// rotation gate, never a caller-constructed one.
-    fencing: IngressFencing,
-    /// The deployment secret room-authored stanzas derive their XEP-0421
-    /// occupant-id from. Bound once at boot; invitation reconstruction
-    /// refuses to run until it is, so a stanza is never rebuilt without the
-    /// `<occupant-id/>` the live relay stamped. Shared by every clone.
-    occupant_id_secret: Arc<std::sync::OnceLock<waddle_xmpp::xep::xep0421::OccupantIdSecret>>,
-}
-
-/// A private witness that the repository owns the complete transaction.
-pub(crate) struct OwnedAliasScope(());
-
-/// The epoch guard an ingress transaction is opened under.
-#[derive(Clone, Copy)]
-enum EpochPreparation<'g> {
-    InstalledGuard,
-    RelationGuard(&'g RelationGuardCapability),
 }
 
 impl IngressUnitOfWork {
@@ -210,35 +142,6 @@ impl IngressUnitOfWork {
     pub(crate) fn enable_room_observations(&self) {
         self.observations
             .store(true, std::sync::atomic::Ordering::Release);
-    }
-
-    /// Open against the supplied database admission lane in single-node mode.
-    ///
-    /// A full `Database` handle retains its main lane even when it also owns
-    /// a reserved ingress lane. Only the attested `IngressAuthority` assembly
-    /// path accepts that reserved lane; direct UoWs continue to use whichever
-    /// admission class their supplied handle represents.
-    ///
-    /// A unit of work opened this way cannot mint claim fences; use
-    /// [`Self::open_with_node_identity`] where fenced SM writes are needed.
-    pub fn open(db: Database, lineage: LineageConfig) -> Result<Self, IngressUowError> {
-        let attested_pg_writer = db.attested_pg_writer_capability();
-        let db = Arc::new(db);
-        let standalone_receipt_writer = StandaloneReceiptWriter::from_shared(Arc::clone(&db));
-        Ok(Self {
-            notification_outbox_wake: Arc::new(Notify::new()),
-            observations: Default::default(),
-            db,
-            standalone_receipt_writer,
-            lineage,
-            attested_pg_writer,
-            seated_rooms: Default::default(),
-            mailbox_epoch_proven_at_ms: Default::default(),
-            host_grant_relations: Default::default(),
-            host_grant_gate: Default::default(),
-            fencing: IngressFencing::SingleNode,
-            occupant_id_secret: Default::default(),
-        })
     }
 
     /// Bind the secret that reconstructed room-authored stanzas derive their
@@ -273,17 +176,6 @@ impl IngressUnitOfWork {
     /// The gate that holds this replica's host-grant attachment.
     pub fn host_grant_gate(&self) -> Arc<crate::permissions::host_grant::HostGrantAttachmentGate> {
         Arc::clone(&self.host_grant_gate)
-    }
-
-    /// Whether this unit of work can carry remote room acceptance through
-    /// the durable mailbox: clustered fencing on PostgreSQL, where lanes
-    /// exist. A single-node deployment seals a room acceptance in its own
-    /// transaction and SQLite has no lanes, so neither uses the mailbox.
-    /// Whether a given transaction uses the mailbox also depends on its
-    /// protocol epoch; see [`Self::mailbox_acceptance_active`].
-    pub fn mailbox_acceptance_enabled(&self) -> bool {
-        self.db.driver() == DatabaseDriver::Postgres
-            && !matches!(self.fencing, IngressFencing::SingleNode)
     }
 
     /// Whether a transaction opened now would carry remote room acceptance
@@ -358,21 +250,6 @@ impl IngressUnitOfWork {
             && transaction.protocol_epoch() >= crate::ingress_substrate::mailbox_acceptance_epoch()
     }
 
-    /// Enable the full-identity writer path using the capability retained
-    /// by this unit of work's exact physically attested PostgreSQL pool.
-    #[cfg(feature = "test-support")]
-    pub(crate) fn with_attested_pg_writer(mut self) -> Result<Self, IngressUowError> {
-        if self.db.driver() != DatabaseDriver::Postgres {
-            return Err(IngressUowError::PostgresRequired);
-        }
-        self.attested_pg_writer = Some(
-            self.db
-                .attested_pg_writer_capability()
-                .ok_or(IngressUowError::AttestedPoolRequired)?,
-        );
-        Ok(self)
-    }
-
     /// Ownership fencing configured for transactions opened by this factory.
     pub fn fencing(&self) -> &IngressFencing {
         &self.fencing
@@ -384,43 +261,8 @@ impl IngressUnitOfWork {
     /// held until commit or drop, making the installed GUC proof describe the
     /// exact live epoch observed by this transaction.
     pub async fn begin(&self) -> Result<IngressUowTransaction<'_>, IngressUowError> {
-        self.begin_inner(
-            None,
-            EpochPreparation::InstalledGuard,
-            IngressEntryAcquisition::WriterDefault,
-        )
-        .await
-    }
-
-    /// Verify the dark candidate guard on this UOW's exact attested database
-    /// handle. Call this on its main lane, which must retain a reserved ingress
-    /// lane on the same pool. This does not enable the relation path for
-    /// ordinary startup. Verification uses one lease from each lane so the
-    /// owner locks precede the RR snapshot without self-deadlocking a one-slot
-    /// admission lane.
-    pub async fn verify_relation_guard_capability(
-        &self,
-    ) -> Result<RelationGuardCapability, RelationGuardCapabilityError> {
-        RelationGuardCapability::verify(&self.db, &self.lineage).await
-    }
-
-    /// Explicitly begin with the verifier-issued candidate relation guard.
-    /// `begin()` remains on the registered V1009 row-lock protocol.
-    pub async fn begin_with_relation_guard(
-        &self,
-        capability: &RelationGuardCapability,
-    ) -> Result<IngressUowTransaction<'_>, IngressUowError> {
-        let writer = self
-            .attested_pg_writer
-            .as_ref()
-            .ok_or(IngressUowError::AttestedPoolRequired)?;
-        capability.verify_for_database(&self.db, writer)?;
-        self.begin_inner(
-            Some((Duration::from_secs(3), Duration::from_secs(5))),
-            EpochPreparation::RelationGuard(capability),
-            IngressEntryAcquisition::WriterDefault,
-        )
-        .await
+        self.begin_inner(None, IngressEntryAcquisition::WriterDefault)
+            .await
     }
 
     /// Bound even the initial epoch lock wait before taking any row locks.
@@ -434,7 +276,6 @@ impl IngressUnitOfWork {
     ) -> Result<IngressUowTransaction<'_>, IngressUowError> {
         self.begin_inner(
             Some((lock, statement)),
-            EpochPreparation::InstalledGuard,
             IngressEntryAcquisition::WriterDefault,
         )
         .await
@@ -452,12 +293,8 @@ impl IngressUnitOfWork {
         lock: Duration,
         statement: Duration,
     ) -> Result<IngressUowTransaction<'_>, IngressUowError> {
-        self.begin_inner(
-            Some((lock, statement)),
-            EpochPreparation::InstalledGuard,
-            IngressEntryAcquisition::Deferred,
-        )
-        .await
+        self.begin_inner(Some((lock, statement)), IngressEntryAcquisition::Deferred)
+            .await
     }
 
     /// Fresh source rediscovery must see parents committed after an earlier
@@ -469,70 +306,24 @@ impl IngressUnitOfWork {
     ) -> Result<IngressUowTransaction<'_>, IngressUowError> {
         self.begin_inner(
             Some((lock, statement)),
-            EpochPreparation::InstalledGuard,
             IngressEntryAcquisition::WriterDefault,
         )
         .await
     }
 
-    /// The fixture's sealed marker binds this experiment to its attested
-    /// reserved ingress lane. The installed-guard entrypoints remain unchanged.
-    #[cfg(feature = "test-support")]
-    pub(crate) async fn begin_in_relation_guard_lab<'a>(
-        &'a self,
-        fixture: &'a crate::test_support::relation_guard_lab::RelationGuardLabToken,
-    ) -> Result<CandidateTransaction<'a>, IngressUowError> {
-        if !fixture.permits(&self.db) || self.attested_pg_writer.is_none() {
-            return Err(IngressUowError::AttestedPoolRequired);
-        }
-        let transaction = tokio::time::timeout(
-            Duration::from_secs(5),
-            self.begin_with_relation_guard(fixture.capability()),
-        )
-        .await
-        .map_err(|_| IngressUowError::Timeout)??;
-        Ok(CandidateTransaction { transaction })
-    }
-
-    /// Open through the typed ingress entry, then attest lineage.
-    ///
     /// `bounds` is `(lock, statement)`: the lock bound is also the deadline
-    /// for acquiring the transaction. The installed guard applies both as
-    /// transaction timeouts; the relation guard keeps its own fixed clamp.
+    /// for acquiring the transaction.
     async fn begin_inner(
         &self,
         bounds: Option<(Duration, Duration)>,
-        preparation: EpochPreparation<'_>,
         acquisition: IngressEntryAcquisition,
     ) -> Result<IngressUowTransaction<'_>, IngressUowError> {
-        let (authority, explicit_timeouts, clamp) = match (preparation, &self.attested_pg_writer) {
-            (EpochPreparation::InstalledGuard, None) => (
-                IngressEntryAuthority::Unattested,
-                bounds,
-                IngressEntryClamp::Writer,
-            ),
-            (EpochPreparation::InstalledGuard, Some(capability)) => (
-                IngressEntryAuthority::InstalledGuard(capability),
-                bounds,
-                IngressEntryClamp::Writer,
-            ),
-            (EpochPreparation::RelationGuard(guard), Some(_)) => (
-                IngressEntryAuthority::RelationGuard(guard),
-                None,
-                IngressEntryClamp::RelationGuard,
-            ),
-            (EpochPreparation::RelationGuard(_), None) => {
-                return Err(IngressUowError::AttestedPoolRequired)
-            }
-        };
         let mut entry = begin_ingress_entry(
             &self.db,
             IngressEntryRequest {
-                authority,
                 acquisition,
                 acquisition_deadline: bounds.map(|(lock, _)| lock),
-                explicit_timeouts,
-                clamp,
+                explicit_timeouts: bounds,
             },
         )
         .await?;
@@ -543,18 +334,9 @@ impl IngressUnitOfWork {
         let lineage = if self.db.is_in_memory_sqlite() {
             IngressLineage::Ephemeral
         } else {
-            let verified = match &self.attested_pg_writer {
-                Some(capability) => capability
-                    .attested_lineage_for_deployment(self.lineage.deployment_uuid)
-                    .map_err(IngressUowError::Lineage)?,
-                None => lineage::verify_in_transaction(
-                    entry.transaction_mut(),
-                    self.db.driver(),
-                    &self.lineage,
-                )
+            let verified = lineage::verify_in_transaction(entry.transaction_mut(), &self.lineage)
                 .await
-                .map_err(IngressUowError::Lineage)?,
-            };
+                .map_err(IngressUowError::Lineage)?;
             IngressLineage::Attested(verified)
         };
 
@@ -565,10 +347,45 @@ impl IngressUnitOfWork {
             lineage,
             identity: Uuid::new_v4(),
             fencing: self.fencing.clone(),
-            host_grant_relations: Arc::clone(&self.host_grant_relations),
             host_grant_gate: Arc::clone(&self.host_grant_gate),
             recorded_notification_candidates: Vec::new(),
         })
+    }
+
+    /// Open against the supplied database admission lane in single-node mode.
+    ///
+    /// A full `Database` handle retains its main lane even when it also owns
+    /// a reserved ingress lane. Only the attested `IngressAuthority` assembly
+    /// path accepts that reserved lane; direct UoWs continue to use whichever
+    /// admission class their supplied handle represents.
+    ///
+    /// A unit of work opened this way cannot mint claim fences; use
+    /// [`Self::open_with_node_identity`] where fenced SM writes are needed.
+    pub fn open(db: Database, lineage: LineageConfig) -> Result<Self, IngressUowError> {
+        let db = Arc::new(db);
+        let standalone_receipt_writer = StandaloneReceiptWriter::from_shared(Arc::clone(&db));
+        Ok(Self {
+            notification_outbox_wake: Arc::new(Notify::new()),
+            observations: Default::default(),
+            db,
+            standalone_receipt_writer,
+            lineage,
+            seated_rooms: Default::default(),
+            mailbox_epoch_proven_at_ms: Default::default(),
+            host_grant_gate: Default::default(),
+            fencing: IngressFencing::SingleNode,
+            occupant_id_secret: Default::default(),
+        })
+    }
+
+    /// Whether this unit of work can carry remote room acceptance through
+    /// the durable mailbox: clustered fencing on PostgreSQL, where lanes
+    /// exist. A single-node deployment seals a room acceptance in its own
+    /// transaction and SQLite has no lanes, so neither uses the mailbox.
+    /// Whether a given transaction uses the mailbox also depends on its
+    /// protocol epoch; see [`Self::mailbox_acceptance_active`].
+    pub fn mailbox_acceptance_enabled(&self) -> bool {
+        false && !matches!(self.fencing, IngressFencing::SingleNode)
     }
 }
 
@@ -607,7 +424,6 @@ pub struct IngressUowTransaction<'a> {
     /// construction; single-node transactions cannot mint claim fences.
     fencing: IngressFencing,
     /// Shared with the unit of work; see its field of the same name.
-    host_grant_relations: Arc<std::sync::atomic::AtomicBool>,
     /// Shared with the unit of work; see its field of the same name.
     host_grant_gate: Arc<crate::permissions::host_grant::HostGrantAttachmentGate>,
 }
@@ -712,40 +528,10 @@ impl<'a> IngressUowTransaction<'a> {
         self.host_grant_gate.current()
     }
 
-    /// The gate that holds this replica's host-grant attachment.
-    pub(crate) fn host_grant_gate(
-        &self,
-    ) -> Arc<crate::permissions::host_grant::HostGrantAttachmentGate> {
-        Arc::clone(&self.host_grant_gate)
-    }
-
     pub(crate) fn receipt_schema(&self) -> Option<&str> {
         self.entry
             .prepared()
             .map(PreparedAttestedReceiptWriter::schema)
-    }
-
-    pub(crate) fn uses_definer_api_candidate(&self) -> bool {
-        self.entry
-            .prepared()
-            .is_some_and(PreparedAttestedReceiptWriter::uses_definer_api_candidate)
-    }
-
-    /// Select the unregistered function-owner API only in its disposable
-    /// candidate fixture. This flag belongs to this already-prepared UOW and
-    /// cannot create a second connection or transaction.
-    #[cfg(feature = "test-support")]
-    pub fn enable_definer_api_candidate_for_test(&mut self) -> Result<(), IngressUowError> {
-        if self.entry.transaction_mut().driver() != DatabaseDriver::Postgres {
-            return Err(IngressUowError::PostgresRequired);
-        }
-        let prepared = self
-            .entry
-            .prepared_mut()
-            .filter(|prepared| prepared.uses_relation_guard())
-            .ok_or(IngressUowError::AttestedPoolRequired)?;
-        prepared.enable_definer_api_candidate_for_test();
-        Ok(())
     }
 
     /// Test-only source-alias fixture access; not a runtime repository API.
@@ -831,7 +617,42 @@ mod tests;
 mod lock_timeout_tests;
 
 #[cfg(test)]
-mod canonical_qualified_tests;
-
-#[cfg(test)]
 mod raw_writer_tests;
+
+/// Dialect-aware factory for ingress transactions bound to one lineage policy.
+#[derive(Clone)]
+pub struct IngressUnitOfWork {
+    /// Local scheduling hint shared by every transaction from this authority.
+    notification_outbox_wake: Arc<Notify>,
+    observations: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    db: Arc<Database>,
+    standalone_receipt_writer: StandaloneReceiptWriter,
+    lineage: LineageConfig,
+    /// Rooms whose durable occupancy this node has seated in its room actor,
+    /// with the room claim epoch it did so under. Shared by every clone.
+    seated_rooms: Arc<
+        std::sync::Mutex<
+            std::collections::HashMap<jid::BareJid, waddle_xmpp::ownership::ClaimEpoch>,
+        >,
+    >,
+    /// Milliseconds since the Unix epoch at which a transaction last proved
+    /// the mailbox epoch; zero before any did. See
+    /// [`Self::mailbox_acceptance_active_now`].
+    mailbox_epoch_proven_at_ms: Arc<std::sync::atomic::AtomicI64>,
+    /// Set once a transaction has seen the host-grant relations on an
+    /// unattested PostgreSQL handle, so later transactions do not look for
+    /// them again. Shared by every clone.
+    /// What this replica established about the host-grant store; empty
+    /// until [`Self::attach_host_grants`]. A room an enrolled scope manages
+    /// is admitted only while it holds an attachment. Shared by every clone.
+    host_grant_gate: Arc<crate::permissions::host_grant::HostGrantAttachmentGate>,
+    /// The server's canonical node identity source. Bound once at
+    /// construction so claim fences can only be minted against the real
+    /// rotation gate, never a caller-constructed one.
+    fencing: IngressFencing,
+    /// The deployment secret room-authored stanzas derive their XEP-0421
+    /// occupant-id from. Bound once at boot; invitation reconstruction
+    /// refuses to run until it is, so a stanza is never rebuilt without the
+    /// `<occupant-id/>` the live relay stamped. Shared by every clone.
+    occupant_id_secret: Arc<std::sync::OnceLock<waddle_xmpp::xep::xep0421::OccupantIdSecret>>,
+}

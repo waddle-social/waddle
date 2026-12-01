@@ -753,34 +753,13 @@ async fn sqlite_archive_dispatch_resource_order() {
 }
 
 #[tokio::test]
-async fn postgres_archive_dispatch_resource_order() {
-    if let Some(fixture) = IngressFixture::postgres("dispatch").await {
-        resource_order(fixture).await;
-    }
-}
-
-#[tokio::test]
 async fn sqlite_archive_dispatch_pending_barrier() {
     wildcard_and_pending(IngressFixture::sqlite().await).await;
 }
 
 #[tokio::test]
-async fn postgres_archive_dispatch_pending_barrier() {
-    if let Some(fixture) = IngressFixture::postgres("pending").await {
-        wildcard_and_pending(fixture).await;
-    }
-}
-
-#[tokio::test]
 async fn sqlite_archive_dispatch_promoted_pending() {
     independent_pending(IngressFixture::sqlite().await).await;
-}
-
-#[tokio::test]
-async fn postgres_archive_dispatch_promoted_pending() {
-    if let Some(fixture) = IngressFixture::postgres("promoted").await {
-        independent_pending(fixture).await;
-    }
 }
 
 #[tokio::test]
@@ -791,11 +770,4 @@ async fn sqlite_archive_dispatch_completed_send_attempt_of_a_live_holder() {
 #[tokio::test]
 async fn sqlite_archive_dispatch_pending_resource_order() {
     pending_resource_order(IngressFixture::sqlite().await).await;
-}
-
-#[tokio::test]
-async fn postgres_archive_dispatch_pending_resource_order() {
-    if let Some(fixture) = IngressFixture::postgres("pending_resource").await {
-        pending_resource_order(fixture).await;
-    }
 }

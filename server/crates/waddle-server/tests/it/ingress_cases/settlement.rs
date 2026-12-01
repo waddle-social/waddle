@@ -138,10 +138,3 @@ async fn two_resource_inbox_push(fixture: IngressFixture) {
 async fn ingress_settlement_two_resource_inbox_push_sqlite() {
     two_resource_inbox_push(IngressFixture::sqlite().await).await;
 }
-
-#[tokio::test]
-async fn ingress_settlement_two_resource_inbox_push_postgres() {
-    if let Some(fixture) = IngressFixture::postgres("settlement_inbox").await {
-        two_resource_inbox_push(fixture).await;
-    }
-}

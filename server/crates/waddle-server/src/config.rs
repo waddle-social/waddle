@@ -6,7 +6,6 @@ use crate::auth::ProviderRegistry;
 use crate::db::lineage::DeploymentUuid;
 use crate::db::lineage::LineageAction;
 use crate::db::DatabaseDriver;
-use crate::db::DEFAULT_CONTROL_PLANE_POOL_SIZE;
 use crate::db::DEFAULT_POOL_SIZE;
 use crate::db::MAIN_POOL_ACQUIRE_TIMEOUT;
 use crate::push_service::ApnsConfig;
@@ -1056,12 +1055,6 @@ fn parse_host_grant_restore_epoch(
 
 const SESSION_KEY_MIN_BYTES: usize = 32;
 
-/// The session key from `WADDLE_SESSION_KEY`, under the rules the server
-/// applies to it. The owner phase seals the VAPID signing key under it.
-pub(crate) fn session_key_from_env() -> Result<String, String> {
-    parse_session_key(std::env::var("WADDLE_SESSION_KEY").ok().as_deref())
-}
-
 fn parse_session_key(raw: Option<&str>) -> Result<String, String> {
     let value = raw.filter(|value| !value.is_empty()).ok_or_else(|| {
         "WADDLE_SESSION_KEY is required (generate with: openssl rand -base64 48)".to_string()
@@ -1720,7 +1713,7 @@ mod tests {
 /// [`DatabaseRuntimeConfig::from_env`].
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum DatabaseRuntimeConfigError {
-    /// `WADDLE_DB_DRIVER` is not `sqlite`/`postgres`/`postgresql`.
+    /// `WADDLE_DB_DRIVER` is not `sqlite`.
     #[error("invalid WADDLE_DB_DRIVER: {0}")]
     InvalidDriver(String),
     /// A `WADDLE_DB_*_POOL_SIZE` var is set but is not a base-10 unsigned
@@ -1732,7 +1725,7 @@ pub enum DatabaseRuntimeConfigError {
     PoolSizeZero { key: &'static str, value: u32 },
     /// `WADDLE_DATABASE_URL` or `WADDLE_DB_DRIVER` is set but blank
     /// (empty or whitespace-only) after trimming. An empty-templated
-    /// secret/value in a Postgres deployment must fail loudly, never
+    /// secret/value must fail loudly, never
     /// silently fall back to the sqlite defaults — unset is the only
     /// condition that takes the default.
     #[error("{name} is set but empty; unset it to use the default, or provide a value")]
@@ -1944,13 +1937,6 @@ pub struct DatabaseRuntimeConfig {
     /// Main/shared pool connection cap (`WADDLE_DB_POOL_SIZE`, default
     /// [`crate::db::DEFAULT_POOL_SIZE`]).
     pub pool_size: u32,
-    /// Dedicated control-plane pool size (`WADDLE_DB_CONTROL_PLANE_POOL_SIZE`,
-    /// default [`crate::db::DEFAULT_CONTROL_PLANE_POOL_SIZE`]). Only used
-    /// when `driver` is Postgres — the clustering control plane has no
-    /// SQLite equivalent, so this value is parsed and validated regardless
-    /// of driver (a fat-fingered value should still fail fast) but is simply
-    /// unused by the SQLite path.
-    pub control_plane_pool_size: u32,
     /// Main-pool connection acquire timeout (`WADDLE_DB_ACQUIRE_TIMEOUT_SECS`,
     /// default [`MAIN_POOL_ACQUIRE_TIMEOUT`] = sqlx's 30 s). Applies to the
     /// global database's main pool only; the control-plane pool keeps its
@@ -1973,7 +1959,6 @@ impl Default for DatabaseRuntimeConfig {
             driver: DatabaseDriver::Sqlite,
             database_url: "sqlite::memory:".to_string(),
             pool_size: DEFAULT_POOL_SIZE,
-            control_plane_pool_size: DEFAULT_CONTROL_PLANE_POOL_SIZE,
             acquire_timeout: MAIN_POOL_ACQUIRE_TIMEOUT,
             turso: None,
         }
@@ -1998,7 +1983,7 @@ impl DatabaseRuntimeConfig {
 
         // Unset falls back to the sqlite default; set-but-blank (empty or
         // whitespace-only after trimming) is a typed error, never a silent
-        // fallback — an empty-templated secret in a Postgres deployment must
+        // fallback — an empty-templated secret must
         // never silently boot sqlite::memory:.
         let mut turso_driver_selected = false;
         let driver = match vars.get("WADDLE_DB_DRIVER") {
@@ -2037,9 +2022,6 @@ impl DatabaseRuntimeConfig {
                 } else {
                     match driver {
                         DatabaseDriver::Sqlite => "sqlite::memory:".to_string(),
-                        DatabaseDriver::Postgres => {
-                            "postgres://postgres:postgres@localhost:5432/waddle".to_string()
-                        }
                     }
                 }
             }
@@ -2055,18 +2037,12 @@ impl DatabaseRuntimeConfig {
         };
 
         let pool_size = db_pool_size_var(&vars, "WADDLE_DB_POOL_SIZE", DEFAULT_POOL_SIZE)?;
-        let control_plane_pool_size = db_pool_size_var(
-            &vars,
-            "WADDLE_DB_CONTROL_PLANE_POOL_SIZE",
-            DEFAULT_CONTROL_PLANE_POOL_SIZE,
-        )?;
         let acquire_timeout = db_acquire_timeout_var(&vars)?;
 
         Ok(Self {
             driver,
             database_url,
             pool_size,
-            control_plane_pool_size,
             acquire_timeout,
             turso,
         })
@@ -2137,23 +2113,17 @@ mod database_runtime_config_tests {
         assert_eq!(config.driver, DatabaseDriver::Sqlite);
         assert_eq!(config.database_url, "sqlite::memory:");
         assert_eq!(config.pool_size, crate::db::DEFAULT_POOL_SIZE);
-        assert_eq!(
-            config.control_plane_pool_size,
-            crate::db::DEFAULT_CONTROL_PLANE_POOL_SIZE
-        );
     }
 
     #[test]
     fn parses_pool_size_overrides() {
         let config = DatabaseRuntimeConfig::from_vars([
-            ("WADDLE_DB_DRIVER", "postgres"),
+            ("WADDLE_DB_DRIVER", "sqlite"),
             ("WADDLE_DB_POOL_SIZE", "25"),
-            ("WADDLE_DB_CONTROL_PLANE_POOL_SIZE", "6"),
         ])
         .unwrap();
-        assert_eq!(config.driver, DatabaseDriver::Postgres);
+        assert_eq!(config.driver, DatabaseDriver::Sqlite);
         assert_eq!(config.pool_size, 25);
-        assert_eq!(config.control_plane_pool_size, 6);
     }
 
     #[test]
@@ -2163,19 +2133,6 @@ mod database_runtime_config_tests {
             err,
             DatabaseRuntimeConfigError::PoolSizeZero {
                 key: "WADDLE_DB_POOL_SIZE",
-                value: 0
-            }
-        ));
-    }
-
-    #[test]
-    fn rejects_zero_control_plane_pool_size() {
-        let err = DatabaseRuntimeConfig::from_vars([("WADDLE_DB_CONTROL_PLANE_POOL_SIZE", "0")])
-            .unwrap_err();
-        assert!(matches!(
-            err,
-            DatabaseRuntimeConfigError::PoolSizeZero {
-                key: "WADDLE_DB_CONTROL_PLANE_POOL_SIZE",
                 value: 0
             }
         ));

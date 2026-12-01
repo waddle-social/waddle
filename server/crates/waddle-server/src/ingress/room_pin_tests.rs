@@ -175,11 +175,7 @@ async fn room_pin_seam(mut fixture: IngressFixture, retract: bool, fail_pin: boo
         submission.plan.room_execution = RoomExecutionPath::Local {
             room: room.clone(),
             client_origin: None,
-            fence: if fixture.db.driver() == crate::db::DatabaseDriver::Postgres {
-                effects::room::RoomFenceRequirement::Guarded(fence)
-            } else {
-                effects::room::RoomFenceRequirement::Unfenced
-            },
+            fence: { effects::room::RoomFenceRequirement::Unfenced },
             snapshot_generation: 0,
             manifest_snapshot: None,
         };
@@ -581,30 +577,12 @@ async fn pinned_retraction_plan_commit_execute_sqlite() {
     room_pin_seam(IngressFixture::sqlite().await, true, false, false).await;
 }
 #[tokio::test]
-async fn pinned_retraction_plan_commit_execute_postgres() {
-    if let Some(fixture) = IngressFixture::postgres("pinned_retraction").await {
-        room_pin_seam(fixture, true, false, false).await;
-    }
-}
-#[tokio::test]
 async fn pin_system_broadcast_plan_commit_execute_sqlite() {
     room_pin_seam(IngressFixture::sqlite().await, false, false, false).await;
 }
 #[tokio::test]
-async fn pin_system_broadcast_plan_commit_execute_postgres() {
-    if let Some(fixture) = IngressFixture::postgres("pin_broadcast").await {
-        room_pin_seam(fixture, false, false, false).await;
-    }
-}
-#[tokio::test]
 async fn pin_projection_commit_failure_plan_commit_execute_sqlite() {
     room_pin_seam(IngressFixture::sqlite().await, false, true, false).await;
-}
-#[tokio::test]
-async fn pin_projection_commit_failure_plan_commit_execute_postgres() {
-    if let Some(fixture) = IngressFixture::postgres("pin_failure").await {
-        room_pin_seam(fixture, false, true, false).await;
-    }
 }
 
 struct FailingPinStore;
@@ -651,12 +629,6 @@ impl waddle_xmpp::muc::durable::MucDurableStore for FailingPinStore {
 #[tokio::test]
 async fn unpin_system_broadcast_plan_commit_execute_sqlite() {
     room_pin_seam(IngressFixture::sqlite().await, false, false, true).await;
-}
-#[tokio::test]
-async fn unpin_system_broadcast_plan_commit_execute_postgres() {
-    if let Some(fixture) = IngressFixture::postgres("unpin_broadcast").await {
-        room_pin_seam(fixture, false, false, true).await;
-    }
 }
 
 #[derive(Default)]
@@ -823,22 +795,8 @@ async fn pin_snapshot_failure_plan_is_nonadvancing_sqlite() {
 }
 
 #[tokio::test]
-async fn pin_snapshot_failure_plan_is_nonadvancing_postgres() {
-    if let Some(fixture) = IngressFixture::postgres("pin_snapshot_failure").await {
-        room_pin_snapshot_failure(fixture, false).await;
-    }
-}
-
-#[tokio::test]
 async fn unpin_snapshot_failure_plan_is_nonadvancing_sqlite() {
     room_pin_snapshot_failure(IngressFixture::sqlite().await, true).await;
-}
-
-#[tokio::test]
-async fn unpin_snapshot_failure_plan_is_nonadvancing_postgres() {
-    if let Some(fixture) = IngressFixture::postgres("unpin_snapshot_failure").await {
-        room_pin_snapshot_failure(fixture, true).await;
-    }
 }
 
 /// Queue a real blocked actor operation only after the prerequisite effect has
@@ -1170,30 +1128,12 @@ async fn pin_secondary_snapshot_failure_nonadvancing_retry_sqlite() {
     secondary_room_snapshot_failure(IngressFixture::sqlite().await, false, false).await;
 }
 #[tokio::test]
-async fn pin_secondary_snapshot_failure_nonadvancing_retry_postgres() {
-    if let Some(fixture) = IngressFixture::postgres("pin_secondary_snapshot").await {
-        secondary_room_snapshot_failure(fixture, false, false).await;
-    }
-}
-#[tokio::test]
 async fn unpin_secondary_snapshot_failure_nonadvancing_retry_sqlite() {
     secondary_room_snapshot_failure(IngressFixture::sqlite().await, false, true).await;
 }
 #[tokio::test]
-async fn unpin_secondary_snapshot_failure_nonadvancing_retry_postgres() {
-    if let Some(fixture) = IngressFixture::postgres("unpin_secondary_snapshot").await {
-        secondary_room_snapshot_failure(fixture, false, true).await;
-    }
-}
-#[tokio::test]
 async fn subject_snapshot_failure_nonadvancing_retry_sqlite() {
     secondary_room_snapshot_failure(IngressFixture::sqlite().await, true, false).await;
-}
-#[tokio::test]
-async fn subject_snapshot_failure_nonadvancing_retry_postgres() {
-    if let Some(fixture) = IngressFixture::postgres("subject_snapshot").await {
-        secondary_room_snapshot_failure(fixture, true, false).await;
-    }
 }
 
 async fn room_pin_preview_lookup_failure(fixture: IngressFixture) {
@@ -1321,10 +1261,4 @@ async fn room_pin_preview_lookup_failure(fixture: IngressFixture) {
 #[tokio::test]
 async fn sqlite_room_pin_preview_lookup_failure_retry() {
     room_pin_preview_lookup_failure(IngressFixture::sqlite().await).await;
-}
-#[tokio::test]
-async fn postgres_room_pin_preview_lookup_failure_retry() {
-    if let Some(fixture) = IngressFixture::postgres("pin_preview_failure").await {
-        room_pin_preview_lookup_failure(fixture).await;
-    }
 }

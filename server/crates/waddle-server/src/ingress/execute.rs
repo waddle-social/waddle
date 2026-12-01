@@ -14,8 +14,8 @@ use waddle_xmpp::Stanza;
 
 use crate::db::Database;
 use crate::ingress_uow::{
-    CanonicalMessageRepository, EffectReceiptRepository, IngressUnitOfWork, IngressUowError,
-    IngressUowTransaction, StandaloneReceiptWriter,
+    CanonicalMessageRepository, EffectReceiptRepository, IngressUowError, IngressUowTransaction,
+    StandaloneReceiptWriter,
 };
 use crate::server::routes::interpret::effects::delivery::ExternalDeliveryEffect;
 use crate::server::routes::interpret::effects::direct::ExternalDirectEffect;
@@ -270,6 +270,7 @@ mod detached_fault_tests;
 mod custody_tests;
 
 mod implementation;
+use crate::ingress_uow::IngressUnitOfWork;
 use implementation::classify_outcome;
 use implementation::completed_receipts;
 pub use implementation::execute_effects;

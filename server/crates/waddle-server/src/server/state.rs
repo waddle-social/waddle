@@ -137,11 +137,6 @@ pub struct AppState {
     /// the stream-management authority. Read it through
     /// [`Self::account_authority`].
     account_authority: OnceLock<AccountAuthoritySelection>,
-    /// The gate of the host-grant attachment, published when the ingress
-    /// authority is opened on PostgreSQL. Readiness fails while it has not
-    /// verified an authority that changed under the running replica.
-    pub(crate) host_grant_gate:
-        OnceLock<Arc<crate::permissions::host_grant::HostGrantAttachmentGate>>,
     /// The WebSocket state built over this state, bound once it exists. A
     /// write made outside a session's request (an admin command that takes
     /// a room out of a Space) notifies the node's subscribers through it,
@@ -364,7 +359,6 @@ impl AppState {
             lineage_config,
             lineage_startup: OnceLock::new(),
             lineage_latched: OnceLock::new(),
-            host_grant_gate: OnceLock::new(),
             notifications: OnceLock::new(),
             lineage_adopt_matched: Mutex::new(HashSet::new()),
             runtime_progress: Arc::new(RuntimeProgress::new()),
@@ -523,14 +517,6 @@ impl AppState {
         if let Ok(mut builder) = self.lineage_registry_builder.lock() {
             if let Some(builder) = builder.as_mut() {
                 builder.register_probe(store, attestor);
-            }
-        }
-    }
-
-    pub fn register_lineage_control_plane(&self, store: DurableStore, database: Database) {
-        if let Ok(mut builder) = self.lineage_registry_builder.lock() {
-            if let Some(builder) = builder.as_mut() {
-                builder.register_control_plane(store, database);
             }
         }
     }

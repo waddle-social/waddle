@@ -128,10 +128,3 @@ async fn receipted_aggregate_sender_copies(fixture: IngressFixture) {
 async fn sqlite_receipted_aggregate_sender_copies() {
     receipted_aggregate_sender_copies(IngressFixture::sqlite().await).await;
 }
-
-#[tokio::test]
-async fn postgres_receipted_aggregate_sender_copies() {
-    if let Some(fixture) = IngressFixture::postgres("sender_copy_suppression").await {
-        receipted_aggregate_sender_copies(fixture).await;
-    }
-}

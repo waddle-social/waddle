@@ -436,7 +436,7 @@ impl BrokerCustodyService {
     }
 
     /// Deletes a tenant across broker custody, KMS, `TenantStore` (Turso WAL
-    /// purge / Postgres purge), and `PermissionBackend` (OpenFGA `DeleteStore`
+    /// purge), and `PermissionBackend` (OpenFGA `DeleteStore`
     /// / SpiceDB purge).
     pub async fn delete_tenant(
         &self,

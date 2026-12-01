@@ -1,6 +1,5 @@
 //! Durable policy resolution of remaining work, without claiming socket delivery.
 use super::{EffectReceiptRepository, IngressUowError, IngressUowTransaction};
-use crate::db::DatabaseDriver;
 use crate::ingress::EffectReceiptKey;
 use waddle_xmpp::ingress::MessageKey;
 
@@ -28,31 +27,7 @@ impl EffectReceiptRepository {
         receipt: &EffectReceiptKey,
         reason: PolicyDiscardReason,
     ) -> Result<bool, IngressUowError> {
-        if tx.uses_definer_api_candidate() {
-            let (transaction, prepared) = tx.prepared_parts();
-            let prepared = prepared
-                .ok_or(crate::ingress_substrate::IngressSubstrateError::InvalidDefinerApiResult)?;
-            let api = crate::ingress_substrate::DefinerApiCandidateContext::from_prepared(prepared)
-                .ok_or(crate::ingress_substrate::IngressSubstrateError::InvalidDefinerApiResult)?;
-            let query = format!(
-                "SELECT {}(?::uuid, ?::integer, ?::bytea, ?::text)",
-                api.qualified_function("waddle_ingress_effect_receipt_exists"),
-            );
-            return super::candidate_boolean(
-                transaction,
-                &query,
-                crate::db_params![
-                    key.to_storage().to_string(),
-                    receipt.kind.to_storage(),
-                    receipt.semantic_identity_hash.to_vec(),
-                    reason.as_storage()
-                ],
-            )
-            .await;
-        }
-        let sql = if tx.transaction_mut().driver() == DatabaseDriver::Postgres {
-            "SELECT 1 FROM ingress_effect_receipts WHERE message_key = ?::uuid AND kind = ? AND semantic_identity_hash = ? AND policy_discard_reason = ?"
-        } else {
+        let sql = {
             "SELECT 1 FROM ingress_effect_receipts WHERE message_key = ? AND kind = ? AND semantic_identity_hash = ? AND policy_discard_reason = ?"
         };
         let mut rows = tx
@@ -79,31 +54,7 @@ impl EffectReceiptRepository {
         reason: PolicyDiscardReason,
     ) -> Result<(), IngressUowError> {
         let (transaction, prepared) = tx.prepared_parts();
-        if let Some(prepared) = prepared.filter(|prepared| prepared.uses_definer_api_candidate()) {
-            let api = crate::ingress_substrate::DefinerApiCandidateContext::from_prepared(prepared)
-                .ok_or(crate::ingress_substrate::IngressSubstrateError::InvalidDefinerApiResult)?;
-            let query = format!(
-                "SELECT {}(?::uuid, ?::integer, ?::bytea, ?::text)",
-                api.qualified_function("waddle_ingress_record_policy_discard"),
-            );
-            let _ = super::candidate_boolean(
-                transaction,
-                &query,
-                crate::db_params![
-                    key.to_storage().to_string(),
-                    receipt.kind.to_storage(),
-                    receipt.semantic_identity_hash.to_vec(),
-                    reason.as_storage()
-                ],
-            )
-            .await?;
-            return Ok(());
-        }
-        let key_param = if transaction.driver() == DatabaseDriver::Postgres {
-            "?::uuid"
-        } else {
-            "?"
-        };
+        let key_param = { "?" };
         let receipts = crate::ingress_substrate::prepared_ingress_relation(
             prepared,
             crate::ingress_substrate::PreparedIngressRelation::EffectReceipts,

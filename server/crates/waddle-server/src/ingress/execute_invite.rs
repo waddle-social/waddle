@@ -8,10 +8,11 @@ use waddle_xmpp::Stanza;
 use crate::ingress::append_authority::AppendAuthority;
 use crate::ingress::decision::IngressDecision;
 use crate::ingress::live_delivery;
+use crate::ingress_uow::IngressUnitOfWork;
 use crate::ingress_uow::{
     settle_recorded, ArchiveDispatchRepository, CanonicalMessageRepository, EffectIntentRepository,
-    EffectReceiptRepository, IngressUnitOfWork, IngressUowError, IngressUowTransaction,
-    PendingReceiptRepository, SendAttemptRepository, SendObligation,
+    EffectReceiptRepository, IngressUowError, IngressUowTransaction, PendingReceiptRepository,
+    SendAttemptRepository, SendObligation,
 };
 use crate::server::routes::interpret::effects::invite::MucUserRoute;
 use crate::server::routes::interpret::effects::{EffectOutcome, SettledCompletion, SettledOutcome};

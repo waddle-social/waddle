@@ -1,8 +1,8 @@
 use super::contract::{test_lineage_config, RETIREMENT_BATCH_SIZE};
 use super::{
-    Arc, Database, DatabaseConfig, Duration, IngressAuthority, IngressConfig,
-    IngressRetirementOutcome, IngressUnitOfWork, IngressUowError, SmIngressId, SmIngressRepository,
-    SmSessionId, WireHandledCount,
+    Arc, Database, Duration, IngressAuthority, IngressConfig, IngressRetirementOutcome,
+    IngressUnitOfWork, IngressUowError, SmIngressId, SmIngressRepository, SmSessionId,
+    WireHandledCount,
 };
 
 async fn authority() -> IngressAuthority {
@@ -365,57 +365,6 @@ async fn sqlite_enrollment_checkpoint_and_retirement() {
         .await
         .expect("migrate ingress");
     enrollment_checkpoint_and_retirement_round_trip(&authority).await;
-}
-
-#[tokio::test]
-async fn postgres_enrollment_checkpoint_and_retirement() {
-    postgres_retirement_test(false).await;
-}
-
-#[tokio::test]
-async fn postgres_retirement_preserves_committed_batches_after_cancellation() {
-    postgres_retirement_test(true).await;
-}
-
-async fn postgres_retirement_test(batches: bool) {
-    let Some(database_url) = waddle_ws_test_support::require_test_postgres_url() else {
-        eprintln!("skipping postgres retirement test: WADDLE_TEST_POSTGRES_URL not set");
-        return;
-    };
-    let admin = sqlx::PgPool::connect(&database_url)
-        .await
-        .expect("postgres admin");
-    let schema = format!("ingress_lifecycle_{}", uuid::Uuid::new_v4().simple());
-    sqlx::query(&format!("CREATE SCHEMA {schema}"))
-        .execute(&admin)
-        .await
-        .expect("create schema");
-    let mut url = url::Url::parse(&database_url).expect("database URL");
-    url.query_pairs_mut()
-        .append_pair("options", &format!("-c search_path={schema}"));
-    let config = DatabaseConfig::new(crate::db::DatabaseDriver::Postgres, url.to_string());
-    let db = Database::from_config("ingress-lifecycle", &config)
-        .await
-        .expect("database");
-    crate::db::MigrationRunner::single()
-        .run(&db)
-        .await
-        .expect("migrate");
-    let lineage = test_lineage_config();
-    let mut authority = IngressAuthority::for_test(db.clone()).await;
-    {
-        authority.uow = IngressUnitOfWork::open(db, lineage).expect("unit of work");
-    }
-    if batches {
-        retirement_preserves_committed_batches(&authority).await;
-    } else {
-        enrollment_checkpoint_and_retirement_round_trip(&authority).await;
-    }
-    drop(authority);
-    sqlx::query(&format!("DROP SCHEMA {schema} CASCADE"))
-        .execute(&admin)
-        .await
-        .expect("drop schema");
 }
 
 /// SQLite has one writer: the authority shares the global handle, so even

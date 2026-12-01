@@ -102,12 +102,6 @@ async fn receipts_terminalization(fixture: IngressFixture) {
 async fn ingress_receipts_terminalization_sqlite() {
     receipts_terminalization(IngressFixture::sqlite().await).await;
 }
-#[tokio::test]
-async fn ingress_receipts_terminalization_postgres() {
-    if let Some(fixture) = IngressFixture::postgres("receipts_terminalization").await {
-        receipts_terminalization(fixture).await;
-    }
-}
 
 async fn external_reply_execution(fixture: IngressFixture) {
     use waddle_server::ingress::execute::execute_effects;
@@ -234,10 +228,4 @@ async fn external_reply_execution(fixture: IngressFixture) {
 #[tokio::test]
 async fn ingress_external_reply_execution_sqlite() {
     external_reply_execution(IngressFixture::sqlite().await).await;
-}
-#[tokio::test]
-async fn ingress_external_reply_execution_postgres() {
-    if let Some(fixture) = IngressFixture::postgres("external_reply_execution").await {
-        external_reply_execution(fixture).await;
-    }
 }

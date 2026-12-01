@@ -362,10 +362,3 @@ async fn host_owned_progress(fixture: IngressFixture) {
 async fn sqlite_muc_occupant_progress_host_owned_copy() {
     host_owned_progress(IngressFixture::sqlite().await).await;
 }
-
-#[tokio::test]
-async fn postgres_muc_occupant_progress_host_owned_copy() {
-    if let Some(fixture) = IngressFixture::postgres("muc_host_owned_progress").await {
-        host_owned_progress(fixture).await;
-    }
-}

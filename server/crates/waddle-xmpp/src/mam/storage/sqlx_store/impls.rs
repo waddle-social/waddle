@@ -8,7 +8,7 @@ use waddle_xmpp_core::xep0359::OriginId;
 use crate::mam::storage::{MamStorage, MamStorageError, StoreOutcome, TerminalTombstoneOutcome};
 use crate::muc::RoomClaimFenceContext;
 
-use super::{MamDatabaseBackend, SqlxMamStorage};
+use super::SqlxMamStorage;
 
 #[async_trait]
 impl MamStorage for SqlxMamStorage {
@@ -27,7 +27,7 @@ impl MamStorage for SqlxMamStorage {
         message: &ArchivedMessage,
     ) -> Result<StoreOutcome, MamStorageError> {
         record_archive_span_fields(archive_jid, message);
-        super::write::store_message(&self.backend, archive_jid, message).await
+        super::write::store_message(&self.pool, archive_jid, message).await
     }
 
     #[instrument(
@@ -46,10 +46,8 @@ impl MamStorage for SqlxMamStorage {
         fence: &RoomClaimFenceContext,
     ) -> Result<StoreOutcome, MamStorageError> {
         record_archive_span_fields(archive_jid, message);
-        if !self.fencing_enabled {
-            return self.store_message(archive_jid, message).await;
-        }
-        super::write::store_message_fenced(&self.backend, archive_jid, message, fence).await
+        let _ = fence;
+        self.store_message(archive_jid, message).await
     }
 
     #[instrument(skip(self, archive_jid), fields(archive = %archive_jid))]
@@ -59,29 +57,14 @@ impl MamStorage for SqlxMamStorage {
         archive_kind: MamArchiveKind,
         query: &MamQuery,
     ) -> Result<MamResult, MamStorageError> {
-        match &self.backend {
-            MamDatabaseBackend::Sqlite(pool) => {
-                let mut conn = pool.acquire().await?;
-                super::query_connection::query_sqlite_connection(
-                    &mut conn,
-                    archive_jid,
-                    archive_kind,
-                    query,
-                )
-                .await
-            }
-            MamDatabaseBackend::Postgres(pool) => {
-                let mut conn = pool.acquire().await?;
-                super::query_connection::query_postgres_connection(
-                    &mut conn,
-                    None,
-                    archive_jid,
-                    archive_kind,
-                    query,
-                )
-                .await
-            }
-        }
+        let mut conn = self.pool.acquire().await?;
+        super::query_connection::query_sqlite_connection(
+            &mut conn,
+            archive_jid,
+            archive_kind,
+            query,
+        )
+        .await
     }
 
     #[instrument(skip(self))]
@@ -89,16 +72,8 @@ impl MamStorage for SqlxMamStorage {
         &self,
         archive_id: &str,
     ) -> Result<Option<ArchivedMessage>, MamStorageError> {
-        match &self.backend {
-            MamDatabaseBackend::Sqlite(pool) => {
-                let mut conn = pool.acquire().await?;
-                super::lookup::get_sqlite(&mut conn, archive_id).await
-            }
-            MamDatabaseBackend::Postgres(pool) => {
-                let mut conn = pool.acquire().await?;
-                super::lookup::get_postgres(&mut conn, None, archive_id).await
-            }
-        }
+        let mut conn = self.pool.acquire().await?;
+        super::lookup::get_sqlite(&mut conn, archive_id).await
     }
 
     async fn get_message_by_stanza_id(
@@ -106,17 +81,8 @@ impl MamStorage for SqlxMamStorage {
         archive_jid: &BareJid,
         stanza_id: &str,
     ) -> Result<Option<ArchivedMessage>, MamStorageError> {
-        match &self.backend {
-            MamDatabaseBackend::Sqlite(pool) => {
-                let mut conn = pool.acquire().await?;
-                super::lookup::get_sqlite_by_stanza_id(&mut conn, archive_jid, stanza_id).await
-            }
-            MamDatabaseBackend::Postgres(pool) => {
-                let mut conn = pool.acquire().await?;
-                super::lookup::get_postgres_by_stanza_id(&mut conn, None, archive_jid, stanza_id)
-                    .await
-            }
-        }
+        let mut conn = self.pool.acquire().await?;
+        super::lookup::get_sqlite_by_stanza_id(&mut conn, archive_jid, stanza_id).await
     }
 
     async fn get_message_by_message_id(
@@ -124,17 +90,8 @@ impl MamStorage for SqlxMamStorage {
         archive_jid: &BareJid,
         message_id: &str,
     ) -> Result<Option<ArchivedMessage>, MamStorageError> {
-        match &self.backend {
-            MamDatabaseBackend::Sqlite(pool) => {
-                let mut conn = pool.acquire().await?;
-                super::lookup::get_sqlite_by_message_id(&mut conn, archive_jid, message_id).await
-            }
-            MamDatabaseBackend::Postgres(pool) => {
-                let mut conn = pool.acquire().await?;
-                super::lookup::get_postgres_by_message_id(&mut conn, None, archive_jid, message_id)
-                    .await
-            }
-        }
+        let mut conn = self.pool.acquire().await?;
+        super::lookup::get_sqlite_by_message_id(&mut conn, archive_jid, message_id).await
     }
 
     async fn get_message_by_sender_and_origin_id(
@@ -144,31 +101,15 @@ impl MamStorage for SqlxMamStorage {
         sender: &jid::Jid,
         origin_id: &OriginId,
     ) -> Result<Option<ArchivedMessage>, MamStorageError> {
-        match &self.backend {
-            MamDatabaseBackend::Sqlite(pool) => {
-                let mut conn = pool.acquire().await?;
-                super::lookup::get_sqlite_by_sender_and_origin_id(
-                    &mut conn,
-                    archive_jid,
-                    archive_kind,
-                    sender,
-                    origin_id,
-                )
-                .await
-            }
-            MamDatabaseBackend::Postgres(pool) => {
-                let mut conn = pool.acquire().await?;
-                super::lookup::get_postgres_by_sender_and_origin_id(
-                    &mut conn,
-                    None,
-                    archive_jid,
-                    archive_kind,
-                    sender,
-                    origin_id,
-                )
-                .await
-            }
-        }
+        let mut conn = self.pool.acquire().await?;
+        super::lookup::get_sqlite_by_sender_and_origin_id(
+            &mut conn,
+            archive_jid,
+            archive_kind,
+            sender,
+            origin_id,
+        )
+        .await
     }
 
     async fn get_message_by_archive_or_stanza_id(
@@ -176,30 +117,14 @@ impl MamStorage for SqlxMamStorage {
         archive_jid: &BareJid,
         stanza_id: &str,
     ) -> Result<Option<ArchivedMessage>, MamStorageError> {
-        match &self.backend {
-            MamDatabaseBackend::Sqlite(pool) => {
-                let mut conn = pool.acquire().await?;
-                super::lookup::sqlite(&mut conn, archive_jid, stanza_id).await
-            }
-            MamDatabaseBackend::Postgres(pool) => {
-                let mut conn = pool.acquire().await?;
-                super::lookup::postgres(&mut conn, None, archive_jid, stanza_id).await
-            }
-        }
+        let mut conn = self.pool.acquire().await?;
+        super::lookup::sqlite(&mut conn, archive_jid, stanza_id).await
     }
 
     #[instrument(skip(self, room_jid), fields(room = %room_jid))]
     async fn count_messages(&self, room_jid: &BareJid) -> Result<u32, MamStorageError> {
-        match &self.backend {
-            MamDatabaseBackend::Sqlite(pool) => {
-                let mut conn = pool.acquire().await?;
-                super::query_connection::count_sqlite_connection(&mut conn, room_jid).await
-            }
-            MamDatabaseBackend::Postgres(pool) => {
-                let mut conn = pool.acquire().await?;
-                super::query_connection::count_postgres_connection(&mut conn, None, room_jid).await
-            }
-        }
+        let mut conn = self.pool.acquire().await?;
+        super::query_connection::count_sqlite_connection(&mut conn, room_jid).await
     }
 
     #[instrument(skip(self, tombstone))]
@@ -208,7 +133,7 @@ impl MamStorage for SqlxMamStorage {
         archive_id: &str,
         tombstone: waddle_xmpp_core::mam::ArchivedTombstone,
     ) -> Result<bool, MamStorageError> {
-        super::write::replace_with_tombstone(&self.backend, archive_id, tombstone).await
+        super::write::replace_with_tombstone(&self.pool, archive_id, tombstone).await
     }
 
     #[instrument(skip(self, tombstone))]
@@ -217,7 +142,7 @@ impl MamStorage for SqlxMamStorage {
         archive_id: &str,
         tombstone: waddle_xmpp_core::mam::ArchivedTombstone,
     ) -> Result<TerminalTombstoneOutcome, MamStorageError> {
-        super::write::replace_with_terminal_tombstone(&self.backend, archive_id, tombstone).await
+        super::write::replace_with_terminal_tombstone(&self.pool, archive_id, tombstone).await
     }
 }
 

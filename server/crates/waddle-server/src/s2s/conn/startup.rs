@@ -12,7 +12,7 @@ use crate::s2s::config::{ConfigError, PeerScope, S2sActivation, S2sConfig};
 use crate::s2s::verify::TlsSettings;
 use crate::server::XmppConfig;
 
-/// The `LISTEN_FD_NAMES` name of an inherited S2S listener.
+/// The inherited-listener name of the S2S socket.
 pub const S2S_LISTENER_NAME: &str = "s2s";
 
 /// Why S2S could not start. The process does not start either: an operator

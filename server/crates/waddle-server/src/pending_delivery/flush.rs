@@ -1113,10 +1113,9 @@ pub(super) fn classify_archive_lookup(
         // rest of the claimed batch) for retry instead of
         // destroying queued mail during a MAM outage.
         //
-        // `NotOwner`/`ClusterColocationMismatch` (ADR-0017 Phase 3
-        // Slice 7 FIX 1) are defensive-only here: both are only ever
-        // returned by `store_message_fenced` (a write path), never by
-        // this read lookup. Matched exhaustively so a future
+        // `NotOwner` (ADR-0017 Phase 3 Slice 7 FIX 1) is defensive-only
+        // here: it is only ever returned by `store_message_fenced` (a write
+        // path), never by this read lookup. Matched exhaustively so a future
         // `MamStorageError` variant forces this classification to be
         // revisited; treated as transient (not a poison pill) since
         // treating a fencing/co-location condition as "permanently
@@ -1125,10 +1124,7 @@ pub(super) fn classify_archive_lookup(
         Err(
             error @ (waddle_xmpp::mam::storage::MamStorageError::Database(_)
             | waddle_xmpp::mam::storage::MamStorageError::OrdinalExhausted
-            | waddle_xmpp::mam::storage::MamStorageError::NotOwner { .. }
-            | waddle_xmpp::mam::storage::MamStorageError::ClusterColocationMismatch {
-                ..
-            }),
+            | waddle_xmpp::mam::storage::MamStorageError::NotOwner { .. }),
         ) => {
             warn!(
                 error = %error,

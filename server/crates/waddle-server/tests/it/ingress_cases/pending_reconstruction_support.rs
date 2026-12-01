@@ -93,20 +93,6 @@ pub(super) fn pending_plan(
     submission
 }
 
-pub(super) async fn storage(
-    fixture: &IngressFixture,
-    quota: QuotaPolicy,
-) -> Arc<dyn PendingDeliveryStorage> {
-    NotificationOutboxStore::try_new(fixture.db.clone())
-        .await
-        .expect("outbox schema");
-    Arc::new(
-        DatabasePendingDeliveryStorage::open(Some(fixture.db.database_url()), quota)
-            .await
-            .expect("pending schema"),
-    )
-}
-
 pub(super) async fn execute(
     fixture: &IngressFixture,
     storage: &Arc<dyn PendingDeliveryStorage>,

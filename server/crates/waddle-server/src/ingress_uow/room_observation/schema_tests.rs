@@ -1927,18 +1927,6 @@ impl Fixture {
     }
 }
 
-#[tokio::test]
-async fn postgres17_room_observation_owner_and_attested_verifier_contract() {
-    let Some(url) = waddle_ws_test_support::require_test_postgres_url() else {
-        eprintln!("skipping room-observation PostgreSQL fixture: test URL not set");
-        return;
-    };
-    let mut fixture = Fixture::new(url).await;
-    let result = fixture.exercise().await;
-    fixture.cleanup().await;
-    result.expect("room-observation PostgreSQL owner and verifier contract");
-}
-
 async fn activity_checkpoint(admin: &PgPool) -> Result<String> {
     Ok(
         sqlx::query_scalar("SELECT pg_catalog.clock_timestamp()::text")

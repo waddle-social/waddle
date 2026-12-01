@@ -232,7 +232,6 @@ pub(crate) fn bounded_provenance_projection(
     let max = waddle_xmpp::stream_management::MAX_SM_PROVENANCE_BYTES;
     match driver {
         crate::db::DatabaseDriver::Sqlite => format!("CASE WHEN typeof({column}) = 'blob' AND length({column}) <= {max} THEN {column} ELSE NULL END"),
-        crate::db::DatabaseDriver::Postgres => format!("CASE WHEN length({column}) <= {max} THEN {column} ELSE NULL END"),
     }
 }
 

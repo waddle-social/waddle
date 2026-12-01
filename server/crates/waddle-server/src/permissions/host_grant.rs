@@ -76,14 +76,10 @@ mod principal;
 mod projection;
 mod rate_limited;
 mod restore;
-mod runtime_attach;
 mod standing;
 mod store;
 mod witness;
 
-pub(crate) use admission::{
-    admit_room_acceptance, managing_scope, AdmissionRelations, ManagingScope, RoomManagement,
-};
 pub use admission::{AdmissionDenial, AdmissionWitness, RoomAcceptance, RoomAdmission};
 pub use authority::{
     HostGrantAuthority, ProjectionContradiction, Reconciliation, VerifiedProjection,
@@ -119,6 +115,8 @@ impl SpaceReplyAuthority {
         }
     }
 }
+mod attachment;
+pub use attachment::{HostGrantAttachment, HostGrantAttachmentGate};
 pub use gate::{
     HostGrantGate, HostGrantUnavailable, ManagedRoomGrants, ManagedSpaceGrant,
     RemoteSpaceDeletionGrant, RoomGate, StoredRoomGrants,
@@ -160,10 +158,6 @@ pub use restore::{
     ReopenSelection, RestoreDeclaration, RestoreEpoch, RestoreFenceRefusal, RestoreFenceReport,
     HOST_GRANT_RESTORE_FENCE_DEADLINE, HOST_GRANT_RESTORE_FENCE_SCOPE_ALLOWANCE,
     HOST_GRANT_RESTORE_SCAN_TIMEOUT,
-};
-pub use runtime_attach::{
-    verification_retried, GateReadiness, GateState, HostGrantAttachment, HostGrantAttachmentGate,
-    ReplicaFailure, INCOMPLETE_READINESS_GRACE, MAX_INCOMPLETE_PASSES, REVERIFY_INTERVAL,
 };
 pub use standing::{RoomGrants, RoomLookup, SpaceAffiliationListing, SpaceAffiliationPlan};
 pub(crate) use store::SPACE_BOOKMARK_RESTORE_LOCK;

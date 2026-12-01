@@ -1,6 +1,6 @@
 //! Isolate malformed scheduling data without inventing a terminal disposition.
 use super::{
-    begin_bounded, target, DatabaseDriver, Digest, EffectDescendantRepository, IngressUowError,
+    begin_bounded, target, Digest, EffectDescendantRepository, IngressUowError,
     NotificationOutboxError, NotificationOutboxStore, Recorded, Sha256, SuppressedReason, Uuid,
 };
 use crate::db::Row;
@@ -59,9 +59,7 @@ pub(super) async fn lock_scanned_parent_with_api(
                     Ok(false)
                 };
             }
-            let query = if tx.driver() == DatabaseDriver::Postgres {
-                "SELECT 1 FROM ingress_effect_intents WHERE message_key = ?::uuid AND kind = ? AND semantic_identity_hash = ?"
-            } else {
+            let query = {
                 "SELECT 1 FROM ingress_effect_intents WHERE message_key = ? AND kind = ? AND semantic_identity_hash = ?"
             };
             let mut rows = tx
@@ -99,14 +97,11 @@ impl NotificationOutboxStore {
         let thread: String = candidate_row.get(3)?;
         let class: String = candidate_row.get(6)?;
         let mut tx = begin_bounded(&self.db).await?;
-        self.verify_owner_transaction(&mut tx).await?;
         if !lock_scanned_parent(&mut tx, recorded).await? {
             tx.commit().await?;
             return Ok(());
         }
-        let query = if tx.driver() == DatabaseDriver::Postgres {
-            "SELECT suppressed_reason,quarantined_at_ms FROM notification_candidates WHERE recipient_bare_jid = ? AND conversation_jid = ? AND thread_id = ? AND stanza_id_by = ? AND stanza_id = ? AND class = ? FOR UPDATE NOWAIT"
-        } else {
+        let query = {
             "SELECT suppressed_reason,quarantined_at_ms FROM notification_candidates WHERE recipient_bare_jid = ? AND conversation_jid = ? AND thread_id = ? AND stanza_id_by = ? AND stanza_id = ? AND class = ?"
         };
         let mut rows = tx

@@ -237,42 +237,6 @@ async fn stream_lookup_failure_case(state: Arc<WebSocketState>) {
     );
 }
 
-async fn postgres_state() -> Option<(Arc<WebSocketState>, sqlx::PgPool, String)> {
-    let database_url = waddle_ws_test_support::require_test_postgres_url()?;
-    let admin = sqlx::PgPool::connect(&database_url)
-        .await
-        .expect("postgres");
-    let schema = format!("ingress_frame_{}", uuid::Uuid::new_v4().simple());
-    sqlx::query(&format!("CREATE SCHEMA {schema}"))
-        .execute(&admin)
-        .await
-        .expect("schema");
-    let mut url = url::Url::parse(&database_url).expect("URL");
-    url.query_pairs_mut()
-        .append_pair("options", &format!("-c search_path={schema}"));
-    let pool = Arc::new(
-        crate::db::DatabasePool::try_new(
-            crate::db::DatabaseConfig::new(crate::db::DatabaseDriver::Postgres, url.to_string()),
-            crate::db::PoolConfig,
-        )
-        .await
-        .expect("pool"),
-    );
-    Some((
-        create_test_websocket_state_with_db_pool(pool).await,
-        admin,
-        schema,
-    ))
-}
-
-async fn cleanup(admin: sqlx::PgPool, schema: String) {
-    sqlx::query(&format!("DROP SCHEMA {schema} CASCADE"))
-        .execute(&admin)
-        .await
-        .expect("drop schema");
-    admin.close().await;
-}
-
 #[tokio::test]
 async fn ingress_digest_limits_advance_resumable_sqlite() {
     resource_limit_case(create_test_websocket_state().await, true).await;
@@ -282,32 +246,8 @@ async fn ingress_digest_limits_reject_ephemeral_sqlite() {
     resource_limit_case(create_test_websocket_state().await, false).await;
 }
 #[tokio::test]
-async fn ingress_digest_limits_advance_resumable_postgres() {
-    let Some((state, admin, schema)) = postgres_state().await else {
-        return;
-    };
-    resource_limit_case(state, true).await;
-    cleanup(admin, schema).await;
-}
-#[tokio::test]
-async fn ingress_digest_limits_reject_ephemeral_postgres() {
-    let Some((state, admin, schema)) = postgres_state().await else {
-        return;
-    };
-    resource_limit_case(state, false).await;
-    cleanup(admin, schema).await;
-}
-#[tokio::test]
 async fn ingress_stream_lookup_failure_meters_storage_once_sqlite() {
     stream_lookup_failure_case(create_test_websocket_state().await).await;
-}
-#[tokio::test]
-async fn ingress_stream_lookup_failure_meters_storage_once_postgres() {
-    let Some((state, admin, schema)) = postgres_state().await else {
-        return;
-    };
-    stream_lookup_failure_case(state).await;
-    cleanup(admin, schema).await;
 }
 
 #[test]

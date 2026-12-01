@@ -224,20 +224,8 @@ async fn sqlite_online_full_dm_receipts_direct_route_and_terminalizes() {
     direct_receipt(IngressFixture::sqlite().await, false).await;
 }
 #[tokio::test]
-async fn postgres_online_full_dm_receipts_direct_route_and_terminalizes() {
-    if let Some(fixture) = IngressFixture::postgres("online_full_dm_receipt").await {
-        direct_receipt(fixture, false).await;
-    }
-}
-#[tokio::test]
 async fn sqlite_partial_multi_resource_dm_keeps_direct_route_pending() {
     direct_receipt(IngressFixture::sqlite().await, true).await;
-}
-#[tokio::test]
-async fn postgres_partial_multi_resource_dm_keeps_direct_route_pending() {
-    if let Some(fixture) = IngressFixture::postgres("partial_direct_receipt").await {
-        direct_receipt(fixture, true).await;
-    }
 }
 
 #[tokio::test]
@@ -432,11 +420,4 @@ async fn archived_reflection_rechecks_completed_receipt(fixture: IngressFixture)
 #[tokio::test]
 async fn sqlite_archived_reflection_rechecks_completed_receipt() {
     archived_reflection_rechecks_completed_receipt(IngressFixture::sqlite().await).await;
-}
-
-#[tokio::test]
-async fn postgres_archived_reflection_rechecks_completed_receipt() {
-    if let Some(fixture) = IngressFixture::postgres("reflection_completion").await {
-        archived_reflection_rechecks_completed_receipt(fixture).await;
-    }
 }

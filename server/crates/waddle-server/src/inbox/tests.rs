@@ -178,102 +178,6 @@ async fn groupchat_notification_recovery_in_transaction_rolls_back_or_commits() 
 }
 
 #[tokio::test]
-async fn transaction_taking_inbox_helpers_work_on_postgres() {
-    let Some(database_url) = waddle_ws_test_support::require_test_postgres_url() else {
-        eprintln!(
-            "skipping: WADDLE_TEST_POSTGRES_URL not set \
-             (postgres-backed transaction-taking inbox helpers)"
-        );
-        return;
-    };
-
-    let storage = DatabaseInboxStorage::open(Some(&database_url))
-        .await
-        .expect("open postgres storage");
-    let database = storage.database();
-    let run_id = uuid::Uuid::new_v4();
-    let user = jid(&format!("inbox-tx-{run_id}@example.com"));
-    let room = jid(&format!("room-{run_id}@muc.example.com"));
-
-    {
-        let mut tx = database
-            .begin()
-            .await
-            .expect("begin postgres rollback transaction");
-        upsert_in_transaction(
-            &mut tx,
-            &user,
-            InboxEntry::new(room.clone(), ConversationKind::MucRoom, "rollback", 10),
-            true,
-        )
-        .await
-        .expect("upsert postgres rollback transaction");
-        insert_groupchat_notification_recovery_in_transaction(
-            &mut tx,
-            groupchat_notification_recovery(user.clone(), room.clone(), "rollback"),
-        )
-        .await
-        .expect("insert postgres recovery before rollback");
-    }
-    assert!(storage
-        .list(&user)
-        .await
-        .expect("list postgres rollback result")
-        .is_empty());
-    assert_eq!(
-        groupchat_notification_recovery_row_count_for_user(&storage, &user).await,
-        0
-    );
-
-    let mut tx = database
-        .begin()
-        .await
-        .expect("begin postgres commit transaction");
-    let entry = upsert_in_transaction(
-        &mut tx,
-        &user,
-        InboxEntry::new(room.clone(), ConversationKind::MucRoom, "commit", 20),
-        true,
-    )
-    .await
-    .expect("upsert postgres commit transaction");
-    let recovery = groupchat_notification_recovery(user.clone(), room.clone(), "commit");
-    insert_groupchat_notification_recovery_in_transaction(&mut tx, recovery)
-        .await
-        .expect("insert postgres recovery before commit");
-    tx.commit().await.expect("commit postgres transaction");
-
-    assert_eq!(entry.unread, 1);
-    assert_eq!(
-        storage
-            .list(&user)
-            .await
-            .expect("list postgres commit result")
-            .len(),
-        1
-    );
-    assert_eq!(
-        groupchat_notification_recovery_row_count_for_user(&storage, &user).await,
-        1
-    );
-
-    storage
-        .execute(
-            "DELETE FROM groupchat_notification_recovery WHERE recipient_bare_jid = ?",
-            crate::db_params![user.to_string()],
-        )
-        .await
-        .expect("delete postgres recovery test rows");
-    storage
-        .execute(
-            "DELETE FROM inbox_entries WHERE user_jid = ?",
-            crate::db_params![user.to_string()],
-        )
-        .await
-        .expect("delete postgres inbox test rows");
-}
-
-#[tokio::test]
 async fn sqlx_inbox_storage_round_trips_entries() {
     let storage = DatabaseInboxStorage::open(Some("sqlite::memory:"))
         .await
@@ -829,15 +733,6 @@ async fn sqlx_inbox_storage_tracks_groupchat_notification_recovery() {
     .await;
 }
 
-#[tokio::test]
-async fn postgres_inbox_storage_tracks_groupchat_notification_recovery() {
-    if let Some(fixture) =
-        crate::ingress::test_support::IngressFixture::postgres("inbox_recovery").await
-    {
-        tracks_groupchat_notification_recovery(fixture).await;
-    }
-}
-
 #[tokio::test(flavor = "multi_thread")]
 async fn sqlx_inbox_storage_persists_file_backing() {
     let artifacts = PathBuf::from(
@@ -884,57 +779,6 @@ async fn sqlx_inbox_storage_persists_file_backing() {
     ] {
         let _ = std::fs::remove_file(cleanup);
     }
-}
-
-/// Regression for #456: `inbox_entries.last_updated` is an i64
-/// timestamp. Postgres `INTEGER` is int4, so fresh and existing
-/// Postgres tables must expose this column as BIGINT.
-#[tokio::test]
-async fn sqlx_inbox_postgres_handles_i32_overflow_last_updated() {
-    let Some(database_url) = waddle_ws_test_support::require_test_postgres_url() else {
-        eprintln!(
-            "skipping: WADDLE_TEST_POSTGRES_URL not set \
-             (postgres-backed regression for inbox_entries.last_updated BIGINT)"
-        );
-        return;
-    };
-
-    let storage = DatabaseInboxStorage::open(Some(&database_url))
-        .await
-        .expect("open postgres inbox storage");
-    let run_id = uuid::Uuid::new_v4();
-    let user = jid(&format!("inbox-{run_id}@example.com"));
-    let partner = jid(&format!("partner-{run_id}@example.com"));
-    let last_updated = i64::from(i32::MAX) + 86_400;
-
-    let stored = storage
-        .upsert(
-            &user,
-            InboxEntry::new(
-                partner.clone(),
-                ConversationKind::Direct,
-                format!("stanza-{run_id}"),
-                last_updated,
-            ),
-            false,
-        )
-        .await
-        .expect("BIGINT last_updated accepts values past i32::MAX");
-    assert_eq!(stored.last_updated, last_updated);
-
-    let listed = storage.list(&user).await.expect("list postgres inbox");
-    assert_eq!(listed.len(), 1);
-    assert_eq!(listed[0].partner, partner);
-    assert_eq!(listed[0].last_updated, last_updated);
-
-    let deleted = storage
-        .execute(
-            "DELETE FROM inbox_entries WHERE user_jid = ? AND partner_jid = ?",
-            crate::db_params![user.to_string(), partner.to_string()],
-        )
-        .await
-        .expect("cleanup inbox postgres row");
-    assert_eq!(deleted, 1);
 }
 
 /// Existing `groupchat_notification_recovery` tables are migrated to the
@@ -1099,106 +943,6 @@ async fn sqlite_migration_replaces_legacy_recoveries_with_required_message_keys(
     std::fs::remove_file(&path).ok();
 }
 
-#[tokio::test]
-async fn postgres_migration_replaces_legacy_recoveries_with_required_message_keys() {
-    let Some(database_url) = waddle_ws_test_support::require_test_postgres_url() else {
-        eprintln!("skipping: WADDLE_TEST_POSTGRES_URL not set (recovery message-key migration)");
-        return;
-    };
-    let schema = format!(
-        "waddle_test_inbox_recovery_key_{}",
-        uuid::Uuid::new_v4().simple()
-    );
-    let admin = sqlx::PgPool::connect(&database_url)
-        .await
-        .expect("connect postgres admin pool");
-    sqlx::query(&format!("CREATE SCHEMA {schema}"))
-        .execute(&admin)
-        .await
-        .expect("create isolated postgres schema");
-    let scoped_url = postgres_url_with_search_path(&database_url, &schema);
-
-    sqlx::query(&format!(
-        "CREATE TABLE {schema}.groupchat_notification_recovery (\
-         recipient_bare_jid TEXT NOT NULL, room_jid TEXT NOT NULL, \
-         thread_id TEXT NOT NULL DEFAULT '', stanza_id_by TEXT NOT NULL, \
-         stanza_id TEXT NOT NULL, sender_jid TEXT NOT NULL, \
-         is_live_occupant INTEGER NOT NULL, room_members_only INTEGER NOT NULL, \
-         sender_can_broadcast_channel_mention INTEGER NOT NULL, \
-         created_at_ms BIGINT NOT NULL, completed_at_ms BIGINT, \
-         PRIMARY KEY (recipient_bare_jid, room_jid, thread_id, stanza_id_by, stanza_id))"
-    ))
-    .execute(&admin)
-    .await
-    .expect("create legacy postgres recovery table");
-    sqlx::query(&format!(
-        "INSERT INTO {schema}.groupchat_notification_recovery (\
-         recipient_bare_jid, room_jid, stanza_id_by, stanza_id, sender_jid, \
-         is_live_occupant, room_members_only, sender_can_broadcast_channel_mention, \
-         created_at_ms) VALUES ('legacy@example.com', 'room@muc.example.com', \
-         'room@muc.example.com', 'legacy', 'room@muc.example.com/alice', 1, 0, 1, 41)"
-    ))
-    .execute(&admin)
-    .await
-    .expect("insert legacy postgres recovery row");
-
-    let storage = DatabaseInboxStorage::open(Some(&scoped_url))
-        .await
-        .expect("migrate isolated postgres inbox schema");
-    assert_eq!(groupchat_notification_recovery_row_count(&storage).await, 0);
-    let nullable: String = sqlx::query_scalar(&format!(
-        "SELECT is_nullable FROM information_schema.columns \
-         WHERE table_schema = '{schema}' \
-           AND table_name = 'groupchat_notification_recovery' \
-           AND column_name = 'message_key'"
-    ))
-    .fetch_one(&admin)
-    .await
-    .expect("inspect postgres message_key nullability");
-    assert_eq!(nullable, "NO");
-
-    let recovery = groupchat_notification_recovery(
-        jid("keyed@example.com"),
-        jid("room@muc.example.com"),
-        "keyed",
-    );
-    storage
-        .insert_groupchat_notification_recovery(recovery.clone())
-        .await
-        .expect("insert keyed postgres recovery");
-    drop(storage);
-    let reopened = DatabaseInboxStorage::open(Some(&scoped_url))
-        .await
-        .expect("reopen migrated postgres inbox schema");
-    assert_eq!(
-        reopened
-            .list_pending_groupchat_notification_recoveries(16)
-            .await
-            .expect("keyed row survives idempotent postgres initialization"),
-        vec![recovery]
-    );
-    drop(reopened);
-
-    sqlx::query(&format!("DROP SCHEMA {schema} CASCADE"))
-        .execute(&admin)
-        .await
-        .expect("drop isolated postgres schema");
-}
-
-fn postgres_url_with_search_path(database_url: &str, schema: &str) -> String {
-    let mut url = url::Url::parse(database_url).expect("parse postgres URL");
-    let retained: Vec<(String, String)> = url
-        .query_pairs()
-        .filter(|(key, _)| key != "options")
-        .map(|(key, value)| (key.into_owned(), value.into_owned()))
-        .collect();
-    url.query_pairs_mut()
-        .clear()
-        .extend_pairs(retained.iter().map(|(key, value)| (key, value)))
-        .append_pair("options", &format!("-c search_path={schema}"));
-    url.to_string()
-}
-
 /// Issue #919 migration regression: an existing `inbox_entries` table
 /// created BEFORE the four `call_*` columns landed must be migrated
 /// forward. Without the targeted ALTERs, every `list*` SELECT errors
@@ -1361,20 +1105,6 @@ async fn inbox_upsert_a_b_retry_a_preserves_latest_sqlite() {
         DatabaseInboxStorage::open(Some("sqlite::memory:"))
             .await
             .expect("sqlite inbox"),
-    )
-    .await;
-}
-
-#[tokio::test]
-async fn inbox_upsert_a_b_retry_a_preserves_latest_postgres() {
-    let Some(url) = waddle_ws_test_support::require_test_postgres_url() else {
-        eprintln!("skipping: WADDLE_TEST_POSTGRES_URL not set (monotonic inbox upsert)");
-        return;
-    };
-    assert_inbox_upsert_is_monotonic(
-        DatabaseInboxStorage::open(Some(&url))
-            .await
-            .expect("postgres inbox"),
     )
     .await;
 }

@@ -4,10 +4,10 @@ use jid::{BareJid, FullJid};
 use waddle_sfu::{CallGeneration, CallId, ParticipantSid, RoomSid, SessionBinding};
 use waddle_xmpp_core::OccupancySessionGeneration;
 
+use super::CallTeardownOutboxError;
 use super::{
     CallTeardownIntent, CallTeardownIntentId, CallTeardownJob, CallTeardownLastError,
-    CallTeardownOutboxError, CallTeardownProducingNode, CallTeardownStatus, ClaimToken,
-    TeardownTarget,
+    CallTeardownProducingNode, CallTeardownStatus, ClaimToken, TeardownTarget,
 };
 use crate::db::Row;
 

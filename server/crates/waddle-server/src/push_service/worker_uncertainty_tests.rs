@@ -1088,26 +1088,7 @@ async fn explicit_revocation_settles_capped_known_failure_custody(fixture: Ingre
         )
         .await
         .expect("last pre-dispatch attempt");
-    if fixture.db.driver() == crate::db::DatabaseDriver::Postgres {
-        // Exercise the real atomic fallback: the queued job reaches its cap
-        // while Foundation holds its canonical parents, so repair can stop
-        // dispatch but cannot settle custody in that transaction.
-        let mut held = fixture.db.begin().await.expect("hold canonical parents");
-        let mut rows = held.query("SELECT message_key FROM ingress_messages WHERE message_key IN (SELECT message_key FROM ingress_effect_descendants WHERE descendant_key = ?) FOR UPDATE", crate::db_params![state.delivery.to_string()]).await.expect("parent locks");
-        while rows.next().await.expect("locked parent").is_some() {}
-        drop(rows);
-        tokio::time::timeout(
-            std::time::Duration::from_secs(2),
-            state.push.record_publish_job_failure_by_id(
-                &state.job.to_string(),
-                "contended pre-dispatch failure",
-            ),
-        )
-        .await
-        .expect("repair must not wait for canonical locks")
-        .expect("bounded repair");
-        held.commit().await.expect("release parents");
-    } else {
+    {
         // SQLite's database writer lock cannot represent this independent
         // parent-row contention; seed the same durable atomic-repair state.
         state.push.execute("UPDATE push_publish_jobs SET status = 'failed', attempt_count = ?, next_retry_at_ms = NULL, last_error = 'contended pre-dispatch failure' WHERE job_id = ?", crate::db_params![PUBLISH_JOB_MAX_TRANSIENT_ATTEMPTS, state.job.to_string()]).await.expect("seed capped known failure awaiting custody repair");
@@ -1246,323 +1227,76 @@ async fn known_failure_custody_reconciliation_preserves_uncertain_and_history(
     fixture.close().await;
 }
 
-#[tokio::test]
-async fn postgres_contended_failed_custody_rotates_after_fresh_provider_work() {
-    use crate::push_service::test_support::{
-        fcm_registration, with_fake_fcm, FakeFcmSender, FCM_TEST_APP_ID,
-    };
-    let Some(fixture) = IngressFixture::postgres("pushcustodyrotate").await else {
-        return;
-    };
-    let blocked = seed(&fixture, "contended-known-custody").await;
-    let available = seed(&fixture, "available-known-custody").await;
-    seed_failed_custody(&blocked, false, 0).await;
-    seed_failed_custody(&available, false, 1).await;
-    let sender = FakeFcmSender::default();
-    let push = with_fake_fcm(blocked.push.clone(), sender.clone());
-    let fresh = push
-        .ensure_node(&owner(), FCM_TEST_APP_ID)
-        .await
-        .expect("fresh node");
-    push.upsert_device(&owner(), fcm_registration("fresh-phone", fresh.node()))
-        .await
-        .expect("fresh device");
-    push.enqueue_notification_publish_job_from_user_server(
-        fresh.node(),
-        &notification_item("fresh-before-custody-repair"),
-        &owner(),
-    )
-    .await
-    .expect("fresh work");
-    let mut held = fixture.db.begin().await.expect("hold canonical parents");
-    let mut rows = held.query("SELECT message_key FROM ingress_messages WHERE message_key IN (SELECT message_key FROM ingress_effect_descendants WHERE descendant_key = ?) FOR UPDATE", crate::db_params![blocked.delivery.to_string()]).await.expect("parent row locks");
-    while rows.next().await.expect("locked parent").is_some() {}
-    drop(rows);
-    let results = tokio::time::timeout(
-        std::time::Duration::from_secs(2),
-        push.drain_queued_notification_publish_jobs(1),
-    )
-    .await
-    .expect("contended custody must not stall fresh work")
-    .expect("fresh batch");
-    assert_eq!(results.len(), 1);
-    assert_eq!(results[0].item_id(), "fresh-before-custody-repair");
-    assert_eq!(sender.sent(), 1);
-    assert_eq!(scalar_i64(&push, "SELECT COUNT(*) FROM ingress_effect_descendants WHERE descendant_key = ? AND settled_at IS NULL", crate::db_params![blocked.delivery.to_string()]).await, 2);
-    assert_eq!(scalar_i64(&push, "SELECT COUNT(*) FROM ingress_effect_descendants WHERE descendant_key = ? AND settled_at IS NULL", crate::db_params![available.delivery.to_string()]).await, 2, "the bounded sweep first tried the contended row");
-    assert!(tokio::time::timeout(
-        std::time::Duration::from_secs(2),
-        push.drain_queued_notification_publish_jobs(1)
-    )
-    .await
-    .expect("sweep rotates past contended ancestry")
-    .expect("next batch")
-    .is_empty());
-    assert_eq!(scalar_i64(&push, "SELECT COUNT(*) FROM ingress_effect_descendants WHERE descendant_key = ? AND settled_at IS NULL", crate::db_params![available.delivery.to_string()]).await, 0, "next bounded batch reaches another failed acceptance");
-    assert_eq!(scalar_i64(&push, "SELECT COUNT(*) FROM ingress_effect_descendants WHERE descendant_key = ? AND settled_at IS NULL", crate::db_params![blocked.delivery.to_string()]).await, 2);
-    held.commit().await.expect("release canonical parents");
-    assert!(push
-        .drain_queued_notification_publish_jobs(1)
-        .await
-        .expect("repair after release")
-        .is_empty());
-    assert_eq!(scalar_i64(&push, "SELECT COUNT(*) FROM ingress_effect_descendants WHERE descendant_key = ? AND settled_at IS NULL", crate::db_params![blocked.delivery.to_string()]).await, 0);
-    assert_eq!(
-        sender.sent(),
-        1,
-        "custody sweeps never replay provider requests"
-    );
-    assert_failure_history_preserved(&blocked, false).await;
-    assert_failure_history_preserved(&available, false).await;
-    fixture.close().await;
-}
-
-#[tokio::test]
-async fn postgres_locked_failed_provider_row_does_not_block_fresh_work_or_custody_sweep() {
-    use crate::push_service::test_support::{
-        fcm_registration, with_fake_fcm, FakeFcmSender, FCM_TEST_APP_ID,
-    };
-    let Some(fixture) = IngressFixture::postgres("pushlockedchild").await else {
-        return;
-    };
-    let blocked = seed(&fixture, "locked-failed-provider-row").await;
-    seed_failed_custody(&blocked, false, 0).await;
-    let sender = FakeFcmSender::default();
-    let push = with_fake_fcm(blocked.push.clone(), sender.clone());
-    let fresh = push
-        .ensure_node(&owner(), FCM_TEST_APP_ID)
-        .await
-        .expect("fresh node");
-    push.upsert_device(&owner(), fcm_registration("fresh-phone", fresh.node()))
-        .await
-        .expect("fresh device");
-    push.enqueue_notification_publish_job_from_user_server(
-        fresh.node(),
-        &notification_item("fresh-before-locked-child"),
-        &owner(),
-    )
-    .await
-    .expect("fresh work");
-    let mut held = fixture.db.begin().await.expect("hold failed provider row");
-    let mut rows = held
-        .query(
-            "SELECT job_id FROM push_publish_jobs WHERE job_id = ? FOR UPDATE",
-            crate::db_params![blocked.job.to_string()],
-        )
-        .await
-        .expect("provider row lock");
-    assert!(rows.next().await.expect("row").is_some());
-    drop(rows);
-    let results = tokio::time::timeout(
-        std::time::Duration::from_secs(2),
-        push.drain_queued_notification_publish_jobs(1),
-    )
-    .await
-    .expect("held failed provider row must not stall fresh work")
-    .expect("fresh batch");
-    assert_eq!(results.len(), 1);
-    assert_eq!(results[0].item_id(), "fresh-before-locked-child");
-    assert_eq!(sender.sent(), 1);
-    assert_eq!(scalar_i64(&push, "SELECT COUNT(*) FROM ingress_effect_descendants WHERE descendant_key = ? AND settled_at IS NULL", crate::db_params![blocked.delivery.to_string()]).await, 2, "the locked child is skipped without settling canonical custody");
-    assert_failure_history_preserved(&blocked, false).await;
-    held.commit().await.expect("release failed provider row");
-    assert!(tokio::time::timeout(
-        std::time::Duration::from_secs(2),
-        push.drain_queued_notification_publish_jobs(1)
-    )
-    .await
-    .expect("released child is repairable")
-    .expect("custody repair batch")
-    .is_empty());
-    assert_eq!(scalar_i64(&push, "SELECT COUNT(*) FROM ingress_effect_descendants WHERE descendant_key = ? AND settled_at IS NULL", crate::db_params![blocked.delivery.to_string()]).await, 0);
-    assert_eq!(
-        sender.sent(),
-        1,
-        "repair cannot send another provider request"
-    );
-    assert_failure_history_preserved(&blocked, false).await;
-    fixture.close().await;
-}
-
-async fn postgres_failed_custody_owner_or_node_lock_is_bounded(owner_lock: bool) {
-    use crate::push_service::test_support::{
-        fcm_registration, with_fake_fcm, FakeFcmSender, FCM_TEST_APP_ID,
-    };
-    let schema = if owner_lock {
-        "pushcustodyowner"
-    } else {
-        "pushcustodynode"
-    };
-    let Some(fixture) = IngressFixture::postgres(schema).await else {
-        return;
-    };
-    let blocked = seed(&fixture, "contended-known-custody-lock").await;
-    seed_failed_custody(&blocked, false, 0).await;
-    let sender = FakeFcmSender::default();
-    let push = with_fake_fcm(blocked.push.clone(), sender.clone());
-    let independent_owner: BareJid = "independent@example.com".parse().expect("other owner");
-    let fresh = push
-        .ensure_node(&independent_owner, FCM_TEST_APP_ID)
-        .await
-        .expect("independent owner's node");
-    push.upsert_device(
-        &independent_owner,
-        fcm_registration("independent-phone", fresh.node()),
-    )
-    .await
-    .expect("independent device");
-    push.enqueue_notification_publish_job_from_user_server(
-        fresh.node(),
-        &notification_item("independent-before-custody-lock"),
-        &independent_owner,
-    )
-    .await
-    .expect("independent work");
-
-    let mut held = fixture.db.begin().await.expect("hold scheduler lock row");
-    let (sql, key) = if owner_lock {
-        (
-            "SELECT owner_bare_jid FROM push_owner_locks WHERE owner_bare_jid = ? FOR UPDATE",
-            owner().to_string(),
-        )
-    } else {
-        (
-            "SELECT node FROM push_node_locks WHERE node = ? FOR UPDATE",
-            blocked.node.node().to_string(),
-        )
-    };
-    let mut rows = held
-        .query(sql, crate::db_params![key])
-        .await
-        .expect("scheduler row lock");
-    assert!(rows.next().await.expect("locked row").is_some());
-    drop(rows);
-    let results = tokio::time::timeout(
-        std::time::Duration::from_secs(2),
-        push.drain_queued_notification_publish_jobs(1),
-    )
-    .await
-    .expect("owner/node contention is bounded by the ancestry transaction deadlines")
-    .expect("independent work completes");
-    assert_eq!(results.len(), 1);
-    assert_eq!(results[0].item_id(), "independent-before-custody-lock");
-    assert_eq!(sender.sent(), 1);
-    assert_eq!(scalar_i64(&push, "SELECT COUNT(*) FROM ingress_effect_descendants WHERE descendant_key = ? AND settled_at IS NULL", crate::db_params![blocked.delivery.to_string()]).await, 2, "lock contention cannot release canonical custody");
-    assert_failure_history_preserved(&blocked, false).await;
-
-    held.commit().await.expect("release scheduler lock row");
-    assert!(tokio::time::timeout(
-        std::time::Duration::from_secs(2),
-        push.drain_queued_notification_publish_jobs(1),
-    )
-    .await
-    .expect("released scheduler lock permits custody repair")
-    .expect("custody repair")
-    .is_empty());
-    assert_eq!(scalar_i64(&push, "SELECT COUNT(*) FROM ingress_effect_descendants WHERE descendant_key = ? AND settled_at IS NULL", crate::db_params![blocked.delivery.to_string()]).await, 0);
-    assert_eq!(sender.sent(), 1, "custody repair never replays a send");
-    assert_failure_history_preserved(&blocked, false).await;
-    fixture.close().await;
-}
-
-#[tokio::test]
-async fn postgres_failed_custody_owner_lock_does_not_block_independent_owner() {
-    postgres_failed_custody_owner_or_node_lock_is_bounded(true).await;
-}
-
-#[tokio::test]
-async fn postgres_failed_custody_node_lock_does_not_block_independent_owner() {
-    postgres_failed_custody_owner_or_node_lock_is_bounded(false).await;
-}
-
 macro_rules! backend_tests {
-    ($sqlite:ident, $postgres:ident, $helper:ident, $fixture:literal) => {
+    ($sqlite:ident, $helper:ident, $fixture:literal) => {
         #[tokio::test]
         async fn $sqlite() {
             $helper(IngressFixture::sqlite().await).await;
-        }
-        #[tokio::test]
-        async fn $postgres() {
-            if let Some(fixture) = IngressFixture::postgres($fixture).await {
-                $helper(fixture).await;
-            }
         }
     };
 }
 backend_tests!(
     sqlite_sticky_uncertainty_survives_known_failures,
-    postgres_sticky_uncertainty_survives_known_failures,
     sticky_uncertainty_survives_known_failures,
     "pushsticky"
 );
 backend_tests!(
     sqlite_automatic_disable_cannot_settle_earlier_unknown_send,
-    postgres_automatic_disable_cannot_settle_earlier_unknown_send,
     automatic_disable_cannot_settle_earlier_unknown_send,
     "pushauto"
 );
 backend_tests!(
     sqlite_known_failure_after_uncertainty_emits_retry_and_parked_dispositions,
-    postgres_known_failure_after_uncertainty_emits_retry_and_parked_dispositions,
     known_failure_after_uncertainty_emits_retry_and_parked_dispositions,
     "pushknowndisposition"
 );
 backend_tests!(
     sqlite_parse_failure_cannot_fail_successor_claim,
-    postgres_parse_failure_cannot_fail_successor_claim,
     parse_failure_cannot_fail_successor_claim,
     "pushparse"
 );
 backend_tests!(
     sqlite_prior_delivery_completes_after_all_devices_become_inactive,
-    postgres_prior_delivery_completes_after_all_devices_become_inactive,
     prior_delivery_completes_after_all_devices_become_inactive,
     "pushpriorinactive"
 );
 backend_tests!(
     sqlite_known_failure_success_and_explicit_cancellation_controls,
-    postgres_known_failure_success_and_explicit_cancellation_controls,
     known_failure_success_and_explicit_cancellation_controls,
     "pushctrl"
 );
 
 backend_tests!(
     sqlite_transient_attempt_budget_bounds_all_failure_classes,
-    postgres_transient_attempt_budget_bounds_all_failure_classes,
     transient_attempt_budget_bounds_all_failure_classes,
     "pushbudget"
 );
 backend_tests!(
     sqlite_no_device_attempt_budget_is_bounded,
-    postgres_no_device_attempt_budget_is_bounded,
     no_device_attempt_budget_is_bounded,
     "pushnodevice"
 );
 
 backend_tests!(
     sqlite_explicit_revocation_settles_capped_known_failure_custody,
-    postgres_explicit_revocation_settles_capped_known_failure_custody,
     explicit_revocation_settles_capped_known_failure_custody,
     "pushknownrevoke"
 );
 
 backend_tests!(
     sqlite_scheduling_uses_typed_retry_evidence,
-    postgres_scheduling_uses_typed_retry_evidence,
     scheduling_uses_typed_retry_evidence,
     "pushtypedretry"
 );
 
 backend_tests!(
     sqlite_known_failure_custody_reconciliation_preserves_uncertain_and_history,
-    postgres_known_failure_custody_reconciliation_preserves_uncertain_and_history,
     known_failure_custody_reconciliation_preserves_uncertain_and_history,
     "pushcustodyrepair"
 );
 
 backend_tests!(
     sqlite_direct_stale_claim_recovery_respects_persisted_exponential_backoff,
-    postgres_direct_stale_claim_recovery_respects_persisted_exponential_backoff,
     direct_stale_claim_recovery_respects_persisted_exponential_backoff,
     "pushdirectbackoff"
 );

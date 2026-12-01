@@ -12,7 +12,6 @@ use waddle_tenancy::data_ops::{
     RemoteParticipantRecord, TenantAuthIdentityRecord, TenantDataOps, TenantJobRecord,
     TenantSpaceRecord, TenantUserRecord,
 };
-use waddle_tenancy::postgres_store::{PostgresTenantStore, SqliteCompatPostgresStore};
 use waddle_tenancy::registry::TenantRegistry;
 use waddle_tenancy::turso_store::{TursoPoolConfig, TursoTenantStore};
 
@@ -328,36 +327,6 @@ async fn turso_tenant_store_satisfies_shared_storage_contract() {
     assert!(!db_path.exists());
     assert!(!dir.path().join("tenant-a.example.db-wal").exists());
     assert!(!dir.path().join("tenant-a.example.db-shm").exists());
-}
-
-#[tokio::test]
-async fn postgres_compat_store_satisfies_shared_storage_contract() {
-    let store = SqliteCompatPostgresStore::new_in_memory(None)
-        .await
-        .expect("compat store");
-    run_shared_storage_contract(&store).await;
-}
-
-#[tokio::test]
-async fn live_postgres_tenant_store_contract_when_env_configured() {
-    let Some(url) = waddle_ws_test_support::require_test_postgres_url() else {
-        return;
-    };
-    let pool = sqlx::PgPool::connect(&url)
-        .await
-        .expect("connect WADDLE_TEST_POSTGRES_URL");
-    let store = PostgresTenantStore::new(pool, None);
-    store.ensure_schema().await.expect("ensure schema");
-    let _ = store
-        .delete_tenant(&TenantId::parse("tenant-a.example").expect("valid"))
-        .await;
-    let _ = store
-        .delete_tenant(&TenantId::parse("tenant-b.example").expect("valid"))
-        .await;
-    run_shared_storage_contract(&store).await;
-    let _ = store
-        .delete_tenant(&TenantId::parse("tenant-b.example").expect("valid"))
-        .await;
 }
 
 #[tokio::test]

@@ -188,10 +188,3 @@ async fn callback_retries_after_cancel_and_lease_expiry(fixture: IngressFixture)
 async fn callback_retries_after_cancel_and_lease_expiry_sqlite() {
     callback_retries_after_cancel_and_lease_expiry(IngressFixture::sqlite().await).await;
 }
-
-#[tokio::test]
-async fn callback_retries_after_cancel_and_lease_expiry_postgres() {
-    if let Some(fixture) = IngressFixture::postgres("observer_callback_cancel").await {
-        callback_retries_after_cancel_and_lease_expiry(fixture).await;
-    }
-}

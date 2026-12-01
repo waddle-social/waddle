@@ -6374,6 +6374,8 @@ dependencies = [
 [[package]]
 name = "sqlx-postgres"
 version = "0.8.6"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "db58fcd5a53cf07c184b154801ff91347e4c30d17a3562a635ff028ad5deda46"
 dependencies = [
  "atoi",
  "base64 0.22.1",
@@ -7956,7 +7958,6 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2 0.11.0",
- "sqlx",
  "subtle",
  "tempfile",
  "thiserror 2.0.18",
@@ -8038,24 +8039,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "waddle-native-fixture"
-version = "0.0.0"
-dependencies = [
- "anyhow",
- "hex",
- "libc",
- "prescience",
- "serde",
- "serde_json",
- "sha2 0.10.9",
- "sqlx",
- "tempfile",
- "tokio",
- "url",
- "uuid",
-]
-
-[[package]]
 name = "waddle-server"
 version = "0.1.0"
 dependencies = [
@@ -8132,7 +8115,6 @@ dependencies = [
  "waddle-broker-core",
  "waddle-ecdysis",
  "waddle-extensions",
- "waddle-native-fixture",
  "waddle-sfu",
  "waddle-tenancy",
  "waddle-ws-test-support",
@@ -8184,7 +8166,6 @@ dependencies = [
  "ring",
  "serde",
  "serde_json",
- "sqlx",
  "tempfile",
  "thiserror 2.0.18",
  "tokio",
@@ -8193,7 +8174,6 @@ dependencies = [
  "turso",
  "uuid",
  "waddle-broker-core",
- "waddle-ws-test-support",
  "x509-parser 0.18.1",
 ]
 
@@ -8267,7 +8247,6 @@ dependencies = [
  "waddle-broker-core",
  "waddle-extensions",
  "waddle-sfu",
- "waddle-ws-test-support",
  "waddle-xmpp-core",
  "xmpp-parsers",
  "zeroize",

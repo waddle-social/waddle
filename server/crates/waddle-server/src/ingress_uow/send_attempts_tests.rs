@@ -245,34 +245,13 @@ async fn sqlite_send_attempt_exclusion() {
 }
 
 #[tokio::test]
-async fn postgres_send_attempt_exclusion() {
-    if let Some(fixture) = IngressFixture::postgres("send_exclusion").await {
-        exclusion(fixture).await;
-    }
-}
-
-#[tokio::test]
 async fn sqlite_send_attempt_expiry_and_stale_tokens() {
     expiry_and_stale_tokens(IngressFixture::sqlite().await).await;
 }
 
 #[tokio::test]
-async fn postgres_send_attempt_expiry_and_stale_tokens() {
-    if let Some(fixture) = IngressFixture::postgres("send_expiry").await {
-        expiry_and_stale_tokens(fixture).await;
-    }
-}
-
-#[tokio::test]
 async fn sqlite_send_attempt_rollback_and_foreign_key() {
     rollback_and_foreign_key(IngressFixture::sqlite().await).await;
-}
-
-#[tokio::test]
-async fn postgres_send_attempt_rollback_and_foreign_key() {
-    if let Some(fixture) = IngressFixture::postgres("send_rollback").await {
-        rollback_and_foreign_key(fixture).await;
-    }
 }
 
 async fn identity_independence(fixture: IngressFixture) {
@@ -435,20 +414,6 @@ async fn sqlite_send_attempt_identity_independence() {
 }
 
 #[tokio::test]
-async fn postgres_send_attempt_identity_independence() {
-    if let Some(fixture) = IngressFixture::postgres("send_identity").await {
-        identity_independence(fixture).await;
-    }
-}
-
-#[tokio::test]
 async fn sqlite_send_attempt_deletion_cascades() {
     deletion_cascades(IngressFixture::sqlite().await).await;
-}
-
-#[tokio::test]
-async fn postgres_send_attempt_deletion_cascades() {
-    if let Some(fixture) = IngressFixture::postgres("send_cascade").await {
-        deletion_cascades(fixture).await;
-    }
 }

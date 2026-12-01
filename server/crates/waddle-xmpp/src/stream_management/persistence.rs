@@ -48,7 +48,6 @@ use xmpp_parsers::presence::Show;
 use crate::auth::AuthenticatedPrincipalRef;
 use crate::ownership::{ClaimEpoch, CurrentNodeIdentityGuard, Entity, NodeIdentity};
 use crate::pending_delivery::SmSessionId;
-use crate::postgres_identity::ClusterColocationIdentities;
 use crate::Stanza;
 
 /// Immutable ownership context authorizing one clustered SM persistence write.
@@ -136,24 +135,6 @@ pub enum SmPersistenceError {
         "fencing check failed: this node does not hold entity '{entity}' at the expected claim epoch"
     )]
     NotOwner { entity: Entity },
-
-    /// Startup-time misconfiguration (ADR-0017 Phase 3 Slice 4 FIX 4): the
-    /// physical SM storage identity does not match the clustering global
-    /// database identity while clustering is enabled. The Postgres-fenced
-    /// `SmPersistenceStorage`'s fencing `SELECT ... FOR SHARE` targets
-    /// `clustering_claims`, which lives in the clustering global database —
-    /// clustered SM persistence and the claims tables must be co-located in
-    /// the same Postgres schema boundary, never two independently opened
-    /// ones (a second, unrelated boundary might not even have a
-    /// `clustering_claims` table to fence against).
-    ///
-    #[error(
-        "clustered SM persistence must be co-located with the clustering claims tables: \
-         physical SM storage identity does not match the clustering global database identity"
-    )]
-    ClusterColocationMismatch {
-        identities: Box<ClusterColocationIdentities>,
-    },
 
     /// Clustering cannot use the portable SQLite/in-memory persistence
     /// implementation because its ownership fence lives in Postgres.

@@ -61,11 +61,8 @@
 use chrono::Utc;
 use jid::BareJid;
 
-use std::time::Duration;
-
 use super::directory::canonical_account_jid;
 use crate::db::{Database, DatabaseDriver, DatabaseError, Transaction};
-use crate::ingress_substrate::set_local_transaction_timeouts;
 
 /// The condition a provisioning statement carries: the ledger does not hold
 /// the JID. Its one parameter is the JID's canonical form
@@ -88,17 +85,6 @@ pub(crate) fn retirement_key(localpart: &str, domain: &str) -> Option<String> {
 pub(crate) fn retirement_key_of(jid: &BareJid) -> Option<String> {
     retirement_key(jid.node()?.as_str(), jid.domain().as_str())
 }
-
-/// Longest a retirement waits for the lock on the account tables. Writers
-/// of those tables that arrive meanwhile wait behind it, so this is also the
-/// longest a retirement can hold up a login before it gives up.
-const RETIREMENT_LOCK_TIMEOUT: Duration = Duration::from_secs(2);
-/// Longest any one statement of a retirement runs.
-const RETIREMENT_STATEMENT_TIMEOUT: Duration = Duration::from_secs(5);
-/// Longest any one statement of the sweep of other spellings runs. Its read
-/// scans the offline store's recipients; it holds no lock on the account
-/// tables, so a longer bound than the retirement's holds up no login.
-const OFFLINE_SWEEP_STATEMENT_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// Why an account could not be retired.
 #[derive(Debug, thiserror::Error)]
@@ -173,30 +159,6 @@ pub async fn retire_account(
     let key = canonical.to_string();
 
     let mut tx = match db.driver() {
-        DatabaseDriver::Postgres => {
-            let mut tx = db.begin().await?;
-            // While this transaction waits for the table lock, PostgreSQL
-            // queues every later writer of the account tables behind it,
-            // logins included. The wait is bounded, and so is every
-            // statement that follows.
-            if !set_local_transaction_timeouts(
-                &mut tx,
-                RETIREMENT_LOCK_TIMEOUT,
-                RETIREMENT_STATEMENT_TIMEOUT,
-            )
-            .await?
-            {
-                return Err(RetireAccountError::BoundsUnproven);
-            }
-            // Provisioning inserts into these tables; the lock makes each
-            // one finish before this transaction writes, or wait for it.
-            tx.execute(
-                "LOCK TABLE users, native_users IN SHARE ROW EXCLUSIVE MODE",
-                (),
-            )
-            .await?;
-            tx
-        }
         DatabaseDriver::Sqlite => db.begin_immediate().await?,
     };
     let outcome = retire_in(&mut tx, &canonical, &key, &localpart_key).await;
@@ -302,13 +264,6 @@ async fn retire_in(
     // after this commit: finding it means reading every recipient of the
     // store, which this transaction must not do while it holds the lock on
     // the account tables.
-    if tx.driver() == DatabaseDriver::Postgres {
-        tx.execute(
-            "SELECT pg_advisory_xact_lock(hashtext(?))",
-            crate::db_params![canonical.as_str()],
-        )
-        .await?;
-    }
     let offline_messages = tx
         .execute(
             "DELETE FROM pending_delivery WHERE recipient_jid = ?",
@@ -367,19 +322,6 @@ pub async fn sweep_offline_spellings(
     let key = canonical.to_string();
 
     let mut tx = match db.driver() {
-        DatabaseDriver::Postgres => {
-            let mut tx = db.begin().await?;
-            if !set_local_transaction_timeouts(
-                &mut tx,
-                RETIREMENT_LOCK_TIMEOUT,
-                OFFLINE_SWEEP_STATEMENT_TIMEOUT,
-            )
-            .await?
-            {
-                return Err(OfflineSweepError::BoundsUnproven);
-            }
-            tx
-        }
         DatabaseDriver::Sqlite => db.begin_immediate().await?,
     };
     let outcome = sweep_in(&mut tx, &canonical, &key).await;

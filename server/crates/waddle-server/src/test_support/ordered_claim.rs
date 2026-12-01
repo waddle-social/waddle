@@ -31,10 +31,6 @@ impl OrderedClaimObservationLab {
 }
 
 impl OrderedClaimLab {
-    pub async fn from_pool(pool: &DatabasePool) -> Result<Self, OrderedClaimError> {
-        Ok(Self(OrderedClaimAuthority::from_pool(pool).await?))
-    }
-
     pub fn attempt(
         &self,
         recipient: BareJid,
@@ -44,63 +40,6 @@ impl OrderedClaimLab {
         self.0
             .attempt(recipient, session, limit)
             .map(OrderedClaimAttemptLab)
-    }
-
-    pub async fn claim(
-        &self,
-        attempt: &OrderedClaimAttemptLab,
-    ) -> Result<Vec<OrderedClaimObservationLab>, OrderedClaimError> {
-        self.0.claim(&attempt.0).await.map(wrap)
-    }
-
-    /// Simulate a lost reply after a known successful commit.
-    pub async fn claim_with_lost_commit_ack(
-        &self,
-        attempt: &OrderedClaimAttemptLab,
-    ) -> Result<Vec<OrderedClaimObservationLab>, OrderedClaimError> {
-        ordered_claim::with_lost_commit_ack(self.0.claim(&attempt.0))
-            .await
-            .map(wrap)
-    }
-
-    /// Change only this transaction's search path after attestation.
-    pub async fn claim_with_search_path(
-        &self,
-        attempt: &OrderedClaimAttemptLab,
-        path: String,
-    ) -> Result<Vec<OrderedClaimObservationLab>, OrderedClaimError> {
-        ordered_claim::with_search_path(path, self.0.claim(&attempt.0))
-            .await
-            .map(wrap)
-    }
-
-    /// Observe under the same test-only transaction-local path perturbation.
-    pub async fn observe_with_search_path(
-        &self,
-        attempt: &OrderedClaimAttemptLab,
-        path: String,
-    ) -> Result<Vec<OrderedClaimObservationLab>, OrderedClaimError> {
-        ordered_claim::with_search_path(path, self.0.observe(&attempt.0))
-            .await
-            .map(wrap)
-    }
-
-    pub async fn observe(
-        &self,
-        attempt: &OrderedClaimAttemptLab,
-    ) -> Result<Vec<OrderedClaimObservationLab>, OrderedClaimError> {
-        self.0.observe(&attempt.0).await.map(wrap)
-    }
-
-    pub async fn observe_row(
-        &self,
-        attempt: &OrderedClaimAttemptLab,
-        row_id: &PendingRowId,
-    ) -> Result<Option<OrderedClaimObservationLab>, OrderedClaimError> {
-        self.0
-            .observe_row(&attempt.0, row_id)
-            .await
-            .map(|row| row.map(OrderedClaimObservationLab))
     }
 }
 

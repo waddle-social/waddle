@@ -32,10 +32,8 @@ use waddle_xmpp_core::{Affiliation, OccupancySeatId, OccupancySessionGeneration,
 use xmpp_parsers::presence::Presence;
 
 use super::{IngressUowError, IngressUowTransaction};
-use crate::db::{DatabaseDriver, Transaction};
-use crate::ingress_substrate::{
-    prepared_ingress_relation, PreparedAttestedReceiptWriter, PreparedIngressRelation,
-};
+use crate::db::Transaction;
+use crate::ingress_substrate::PreparedAttestedReceiptWriter;
 
 /// Largest serialized request or response stanza a row holds: the inbound
 /// frame size limit.
@@ -296,21 +294,10 @@ struct Relations {
 }
 
 fn relations(
-    tx: &Transaction<'_>,
-    prepared: Option<&PreparedAttestedReceiptWriter>,
+    _tx: &Transaction<'_>,
+    _prepared: Option<&PreparedAttestedReceiptWriter>,
 ) -> Result<Relations, RoomRequestError> {
-    if tx.driver() != DatabaseDriver::Postgres {
-        return Err(RoomRequestError::PostgresRequired);
-    }
-    if prepared.is_some_and(PreparedAttestedReceiptWriter::uses_definer_api_candidate) {
-        return Err(RoomRequestError::DefinerApiUnsupported);
-    }
-    Ok(Relations {
-        requests: prepared_ingress_relation(prepared, PreparedIngressRelation::RoomRequests),
-        responses: prepared_ingress_relation(prepared, PreparedIngressRelation::RoomResponses),
-        occupants: prepared_ingress_relation(prepared, PreparedIngressRelation::RoomOccupants),
-        entries: prepared_ingress_relation(prepared, PreparedIngressRelation::MailboxEntries),
-    })
+    Err(RoomRequestError::PostgresRequired)
 }
 
 const REQUEST_COLUMNS: &str = "request_key::text, request_kind::int, room_jid, occupant_jid, \

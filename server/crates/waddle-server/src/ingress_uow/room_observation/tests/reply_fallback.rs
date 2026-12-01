@@ -198,13 +198,6 @@ async fn reply_inputs_preserve_raw_identity_and_correction_fences_sqlite() {
     reply_inputs_preserve_raw_identity_and_correction_fences(IngressFixture::sqlite().await).await;
 }
 
-#[tokio::test]
-async fn reply_inputs_preserve_raw_identity_and_correction_fences_postgres() {
-    if let Some(fixture) = IngressFixture::postgres("observation_reply_input").await {
-        reply_inputs_preserve_raw_identity_and_correction_fences(fixture).await;
-    }
-}
-
 async fn invalid_reply_range_still_schedules_the_full_body(fixture: IngressFixture) {
     initialize_room_observations(&fixture.db)
         .await
@@ -249,11 +242,4 @@ async fn invalid_reply_range_still_schedules_the_full_body(fixture: IngressFixtu
 #[tokio::test]
 async fn invalid_reply_range_still_schedules_the_full_body_sqlite() {
     invalid_reply_range_still_schedules_the_full_body(IngressFixture::sqlite().await).await;
-}
-
-#[tokio::test]
-async fn invalid_reply_range_still_schedules_the_full_body_postgres() {
-    if let Some(fixture) = IngressFixture::postgres("observation_reply_invalid").await {
-        invalid_reply_range_still_schedules_the_full_body(fixture).await;
-    }
 }

@@ -4,13 +4,12 @@
 //! committed. The primary key lets exactly one of a commit and an
 //! abandonment marker exist, which is what resolves an unknown commit.
 
+use super::error::DurableSmError;
+use crate::db::Transaction;
 use chrono::{DateTime, Utc};
 use uuid::Uuid;
 use waddle_xmpp::ownership::{SessionGeneration, SmSessionKey};
 use waddle_xmpp::stream_management::durable::{SmOperationId, SmOrdinal};
-
-use super::error::DurableSmError;
-use crate::db::Transaction;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum OperationKind {

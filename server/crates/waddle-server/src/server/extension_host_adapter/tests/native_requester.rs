@@ -145,20 +145,8 @@ async fn extension_native_requester_direct_sqlite() {
     native_direct(IngressFixture::sqlite().await).await;
 }
 #[tokio::test]
-async fn extension_native_requester_direct_postgres() {
-    if let Some(f) = IngressFixture::postgres("native_direct").await {
-        native_direct(f).await;
-    }
-}
-#[tokio::test]
 async fn extension_native_requester_groupchat_sqlite() {
     native_groupchat(IngressFixture::sqlite().await).await;
-}
-#[tokio::test]
-async fn extension_native_requester_groupchat_postgres() {
-    if let Some(f) = IngressFixture::postgres("native_groupchat").await {
-        native_groupchat(f).await;
-    }
 }
 
 async fn missing_requester_denied(f: IngressFixture) {
@@ -201,13 +189,6 @@ async fn extension_native_requester_missing_denied_sqlite() {
     missing_requester_denied(IngressFixture::sqlite().await).await;
 }
 
-#[tokio::test]
-async fn extension_native_requester_missing_denied_postgres() {
-    if let Some(f) = IngressFixture::postgres("native_missing").await {
-        missing_requester_denied(f).await;
-    }
-}
-
 /// The requester `romeo@example.com` has no account; `romeo` of another
 /// tenant does. A tool call never binds to that other tenant's account.
 async fn other_tenant_account_is_not_the_requester(f: IngressFixture) {
@@ -247,11 +228,4 @@ async fn other_tenant_account_is_not_the_requester(f: IngressFixture) {
 #[tokio::test]
 async fn extension_requester_ignores_other_tenant_account_sqlite() {
     other_tenant_account_is_not_the_requester(IngressFixture::sqlite().await).await;
-}
-
-#[tokio::test]
-async fn extension_requester_ignores_other_tenant_account_postgres() {
-    if let Some(f) = IngressFixture::postgres("requester_tenant").await {
-        other_tenant_account_is_not_the_requester(f).await;
-    }
 }

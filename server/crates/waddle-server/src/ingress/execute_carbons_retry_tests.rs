@@ -100,10 +100,3 @@ async fn local_carbons_retry_on_remote_owner(fixture: IngressFixture) {
 async fn sqlite_local_carbons_retry_on_remote_owner_filters_unrecorded_relay() {
     local_carbons_retry_on_remote_owner(IngressFixture::sqlite().await).await;
 }
-
-#[tokio::test]
-async fn postgres_local_carbons_retry_on_remote_owner_filters_unrecorded_relay() {
-    if let Some(fixture) = IngressFixture::postgres("carbons_owner_moved").await {
-        local_carbons_retry_on_remote_owner(fixture).await;
-    }
-}

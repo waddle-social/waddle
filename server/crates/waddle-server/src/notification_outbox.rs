@@ -39,16 +39,9 @@ mod prune;
 mod publish;
 mod publisher_persistence;
 mod remote;
-pub(crate) mod runtime_attach;
-#[cfg(all(test, feature = "test-support"))]
-#[path = "notification_outbox/runtime_attach_tests.rs"]
-mod runtime_attach_tests;
 mod schema;
 mod summary_body;
 pub(crate) use summary_body::selected_message_body;
-pub(crate) const fn outbox_schema_gate() -> (i32, i32) {
-    schema::OUTBOX_SCHEMA_GATE
-}
 #[cfg(test)]
 mod test_support;
 mod types;
@@ -79,7 +72,6 @@ pub use payload::{
 };
 pub(crate) use publisher_persistence::retire_registration_outbox_tx;
 pub use remote::{RemotePushPublication, RemotePushPublishOutcome, RemotePushPublisher};
-pub use runtime_attach::NotificationOutboxRuntimeAttachError;
 pub(crate) use types::SuppressedReason;
 pub use types::{
     DrainBatch, DrainScope, NotificationCandidateInsertOutcome, NotificationClass,
@@ -107,38 +99,14 @@ use unanswered::DueCallKey;
 #[derive(Clone)]
 pub struct NotificationOutboxStore {
     db: Database,
-    owner_preparation: Option<OwnerPreparationProof>,
     remote_publisher: remote::RemotePublisherSlot,
     push_display_names: display_names::PushDisplayNamesSlot,
-}
-
-/// Proof that this exact URL-opened owner pool completed the legacy outbox
-/// initializer before its admission lanes were sealed. It holds no pool.
-#[derive(Debug)]
-pub(crate) struct PreparedLegacyOwnerOutbox {
-    pool_identity: std::sync::Weak<()>,
-}
-
-#[derive(Clone)]
-struct OwnerSchemaIdentity {
-    oid: i64,
-    name: String,
-    search_path_json: String,
-    temp_schema_oid: i64,
-}
-
-#[derive(Clone)]
-struct OwnerPreparationProof {
-    identity: Option<crate::db::lineage::PgIdentity>,
-    probe_key: (i32, i32),
-    schema_identity: std::sync::Arc<tokio::sync::Mutex<Option<OwnerSchemaIdentity>>>,
 }
 
 impl NotificationOutboxStore {
     pub async fn try_new(db: Database) -> Result<Self, NotificationOutboxError> {
         let store = Self {
             db,
-            owner_preparation: None,
             remote_publisher: Default::default(),
             push_display_names: Default::default(),
         };
@@ -146,173 +114,11 @@ impl NotificationOutboxStore {
         Ok(store)
     }
 
-    pub(crate) async fn prepare_legacy_owner_shared(
-        db: &Database,
-    ) -> Result<PreparedLegacyOwnerOutbox, NotificationOutboxError> {
-        if db.driver() != crate::db::DatabaseDriver::Postgres
-            || !db.is_main_lane()
-            || db.ingress_pool_size().is_some()
-            || db.uses_attested_postgres_pool()
-        {
-            return Err(NotificationOutboxError::SharedOwnerMainLaneRequired);
-        }
-        let identity = db
-            .owner_startup_identity()
-            .ok_or(NotificationOutboxError::SharedOwnerMainLaneRequired)?;
-        let temporary = Self {
-            db: db.clone(),
-            owner_preparation: None,
-            remote_publisher: Default::default(),
-            push_display_names: Default::default(),
-        };
-        temporary.initialize_legacy_postgres_inline().await?;
-        drop(temporary);
-        Ok(PreparedLegacyOwnerOutbox {
-            pool_identity: identity,
-        })
-    }
-
-    /// Bind the already prepared legacy outbox to sealed owner admission.
-    /// The only production sealing path completes the legacy initializer before it
-    /// publishes the pool. This check performs no owner DDL or adoption.
-    pub(crate) async fn attach_prepared_shared_owner(
-        db: Database,
-        prepared: PreparedLegacyOwnerOutbox,
-    ) -> Result<Self, NotificationOutboxError> {
-        if db.driver() != crate::db::DatabaseDriver::Postgres
-            || !db.is_main_lane()
-            || db.ingress_pool_size().is_none()
-            || db.uses_attested_postgres_pool()
-        {
-            return Err(NotificationOutboxError::SharedOwnerMainLaneRequired);
-        }
-        let identity = db
-            .owner_startup_identity()
-            .ok_or(NotificationOutboxError::SharedOwnerMainLaneRequired)?;
-        if !std::sync::Weak::ptr_eq(&identity, &prepared.pool_identity) {
-            return Err(NotificationOutboxError::SharedOwnerMainLaneRequired);
-        }
-        let store = Self {
-            db,
-            owner_preparation: None,
-            remote_publisher: Default::default(),
-            push_display_names: Default::default(),
-        };
-        store.validate_typed_schema_contract()?;
-        let mut tx = store.db.begin().await?;
-        tx.execute(
-            "SET TRANSACTION ISOLATION LEVEL READ COMMITTED READ ONLY",
-            (),
-        )
-        .await?;
-        let mut rows = tx
-            .query("SELECT pg_catalog.current_schema()::text", ())
-            .await?;
-        let schema = rows
-            .next()
-            .await?
-            .ok_or(NotificationOutboxError::SharedOwnerMainLaneRequired)?
-            .get::<String>(0)?;
-        drop(rows);
-        crate::db::physical_attestation::validate_identifier(
-            &schema,
-            "legacy notification outbox schema",
-        )
-        .map_err(|_| NotificationOutboxError::UnsafeOwnerBoundary)?;
-        let qualified = crate::db::physical_attestation::quote_identifier(&schema);
-        for table in [
-            "notification_candidates",
-            "notification_outbox_lineage",
-            "notification_outbox",
-        ] {
-            let sql = format!("SELECT 1 FROM {qualified}.\"{table}\" LIMIT 0");
-            let rows = tx.query(&sql, ()).await?;
-            drop(rows);
-        }
-        tx.rollback().await?;
-        Ok(store)
-    }
-
-    pub(crate) fn belongs_to_shared_owner_main(&self, main: &Database) -> bool {
-        self.db.is_main_lane()
-            && self.db.ingress_pool_size().is_some()
-            && self
-                .db
-                .owner_startup_identity()
-                .zip(main.owner_startup_identity())
-                .is_some_and(|(left, right)| std::sync::Weak::ptr_eq(&left, &right))
-    }
-
-    /// Bootstrap or upgrade the notification outbox with a trusted owner
-    /// handle. PostgreSQL preparation serializes schema changes, scheduler-ID
-    /// assignment, and legacy ancestry adoption under the outbox owner gate.
-    /// Restricted runtime handles must use [`Self::attach_existing`].
-    pub async fn prepare_owner(
-        db: &Database,
-        identity: &crate::db::lineage::PgIdentity,
-    ) -> Result<Self, NotificationOutboxError> {
-        if db.driver() != crate::db::DatabaseDriver::Postgres {
-            return Self::try_new(db.clone()).await;
-        }
-        if db.uses_attested_postgres_pool() {
-            return Err(NotificationOutboxError::OwnerPreparationRequiresTrustedHandle);
-        }
-        let store = Self {
-            db: db.clone(),
-            owner_preparation: None,
-            remote_publisher: Default::default(),
-            push_display_names: Default::default(),
-        };
-        store.validate_typed_schema_contract()?;
-        let mut preparing = store.clone();
-        preparing.owner_preparation = Some(OwnerPreparationProof {
-            identity: Some(identity.clone()),
-            probe_key: fresh_owner_probe_key(),
-            schema_identity: std::sync::Arc::new(tokio::sync::Mutex::new(None)),
-        });
-        tokio::spawn(async move {
-            preparing
-                .initialize_postgres_prepared_owner(schema::OUTBOX_SCHEMA_GATE_WAIT)
-                .await
-        })
-        .await
-        .map_err(|error| {
-            DatabaseError::QueryFailed(format!("outbox owner preparation task failed: {error}"))
-        })??;
-        Ok(store)
-    }
-
-    /// Attach a restricted, physically attested PostgreSQL main-pool handle
-    /// to an owner-prepared outbox. This performs read-only validation only.
-    pub async fn attach_existing(
-        db: Database,
-    ) -> Result<Self, NotificationOutboxRuntimeAttachError> {
-        runtime_attach::attach_existing(db).await
-    }
-
-    /// Hold the outbox owner gate while a second owner phase relies on the
-    /// completed preparation marker. The caller must keep `tx` open through
-    /// its dependent writes so legacy outbox initialization cannot invalidate
-    /// the marker between validation and adoption.
-    pub(crate) async fn verify_owner_preparation_complete_tx(
-        tx: &mut crate::db::Transaction<'_>,
-        identity: &crate::db::lineage::PgIdentity,
-    ) -> Result<(), NotificationOutboxRuntimeAttachError> {
-        runtime_attach::verify_owner_preparation_complete_tx(tx, identity).await
-    }
-
     async fn execute(
         &self,
         sql: &str,
         params: impl IntoParams,
     ) -> Result<u64, NotificationOutboxError> {
-        if self.owner_preparation.is_some() {
-            let mut tx = self.db.begin().await?;
-            self.verify_owner_transaction(&mut tx).await?;
-            let affected = tx.execute(sql, params).await?;
-            tx.commit().await?;
-            return Ok(affected);
-        }
         let conn = self.db.guard().await?;
         Ok(conn.execute(sql, params).await?)
     }
@@ -322,27 +128,7 @@ impl NotificationOutboxStore {
         sql: &str,
         params: impl IntoParams,
     ) -> Result<Rows, NotificationOutboxError> {
-        if self.owner_preparation.is_some() {
-            let mut tx = self.db.begin().await?;
-            self.verify_owner_transaction(&mut tx).await?;
-            let rows = tx.query(sql, params).await?;
-            tx.commit().await?;
-            return Ok(rows);
-        }
         let conn = self.db.guard().await?;
         Ok(conn.query(sql, params).await?)
-    }
-}
-
-fn fresh_owner_probe_key() -> (i32, i32) {
-    let bytes = uuid::Uuid::new_v4().into_bytes();
-    let key = (
-        i32::from_be_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]),
-        i32::from_be_bytes([bytes[4], bytes[5], bytes[6], bytes[7]]),
-    );
-    if key == schema::OUTBOX_SCHEMA_GATE {
-        fresh_owner_probe_key()
-    } else {
-        key
     }
 }

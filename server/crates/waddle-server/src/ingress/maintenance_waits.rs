@@ -7,10 +7,11 @@ use waddle_xmpp::ingress::{IngressEffectIntent, MessageKey};
 
 use crate::ingress::{receipt_key, RouteProgress};
 use crate::ingress_substrate::RecoveryEvidence;
+use crate::ingress_uow::IngressUnitOfWork;
 use crate::ingress_uow::{
     CanonicalMessageRepository, DeliveryProgressRepository, EffectIntentRepository,
-    EffectReceiptRepository, IngressUnitOfWork, IngressUowError, SendAttemptRepository,
-    SendAttemptStatus, SendObligation,
+    EffectReceiptRepository, IngressUowError, SendAttemptRepository, SendAttemptStatus,
+    SendObligation,
 };
 
 pub(super) async fn known_wait(

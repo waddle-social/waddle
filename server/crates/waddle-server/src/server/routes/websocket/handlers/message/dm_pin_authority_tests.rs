@@ -496,48 +496,18 @@ async fn sqlite_dm_pin_delivery_receipts_terminalize() {
     dm_pin_receipts(IngressFixture::sqlite().await, false, false).await;
 }
 #[tokio::test]
-async fn postgres_dm_pin_delivery_receipts_terminalize() {
-    if let Some(f) = IngressFixture::postgres("dm_pin_receipts").await {
-        dm_pin_receipts(f, false, false).await;
-    }
-}
-#[tokio::test]
 async fn sqlite_committed_unpin_replay_receipts_absent_target() {
     dm_pin_receipts(IngressFixture::sqlite().await, true, false).await;
-}
-#[tokio::test]
-async fn postgres_committed_unpin_replay_receipts_absent_target() {
-    if let Some(f) = IngressFixture::postgres("dm_unpin_replay").await {
-        dm_pin_receipts(f, true, false).await;
-    }
 }
 #[tokio::test]
 async fn sqlite_retraction_cascade_replay_unpins_tombstones() {
     dm_pin_receipts(IngressFixture::sqlite().await, true, true).await;
 }
 #[tokio::test]
-async fn postgres_retraction_cascade_replay_unpins_tombstones() {
-    if let Some(f) = IngressFixture::postgres("dm_cascade_replay").await {
-        dm_pin_receipts(f, true, true).await;
-    }
-}
-#[tokio::test]
 async fn sqlite_dm_pin_lookup_failure_is_nonadvancing_and_retries() {
     dm_pin_lookup_failure(IngressFixture::sqlite().await, false).await;
 }
 #[tokio::test]
-async fn postgres_dm_pin_lookup_failure_is_nonadvancing_and_retries() {
-    if let Some(f) = IngressFixture::postgres("dm_pin_lookup").await {
-        dm_pin_lookup_failure(f, false).await;
-    }
-}
-#[tokio::test]
 async fn sqlite_dm_unpin_lookup_failure_is_nonadvancing_and_retries() {
     dm_pin_lookup_failure(IngressFixture::sqlite().await, true).await;
-}
-#[tokio::test]
-async fn postgres_dm_unpin_lookup_failure_is_nonadvancing_and_retries() {
-    if let Some(f) = IngressFixture::postgres("dm_unpin_lookup").await {
-        dm_pin_lookup_failure(f, true).await;
-    }
 }

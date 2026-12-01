@@ -306,20 +306,8 @@ async fn sqlite_malformed_unknown_prefix_does_not_starve_valid_jobs() {
     .await;
 }
 #[tokio::test]
-async fn postgres_malformed_unknown_prefix_does_not_starve_valid_jobs() {
-    if let Some(f) = IngressFixture::postgres("malformed_due_prefix").await {
-        malformed_prefix_preserves_unknown_custody_and_unblocks_neighbor(f).await;
-    }
-}
-#[tokio::test]
 async fn sqlite_failed_unknown_legacy_row_is_not_pruned() {
     orphaned_failed_unknown_row_keeps_its_evidence(IngressFixture::sqlite().await).await;
-}
-#[tokio::test]
-async fn postgres_failed_unknown_legacy_row_is_not_pruned() {
-    if let Some(f) = IngressFixture::postgres("failed_unknown_prune").await {
-        orphaned_failed_unknown_row_keeps_its_evidence(f).await;
-    }
 }
 
 async fn malformed_snapshot_cannot_overwrite_concurrent_repair_or_claim(
@@ -429,17 +417,4 @@ async fn malformed_snapshot_cannot_overwrite_concurrent_repair_or_claim(
     );
     drop(store);
     fixture.close().await;
-}
-
-#[tokio::test]
-async fn postgres_malformed_snapshot_cannot_fail_repaired_job() {
-    if let Some(f) = IngressFixture::postgres("malformed_repair_fence").await {
-        malformed_snapshot_cannot_overwrite_concurrent_repair_or_claim(f, true).await;
-    }
-}
-#[tokio::test]
-async fn postgres_malformed_snapshot_cannot_clear_successor_claim() {
-    if let Some(f) = IngressFixture::postgres("malformed_claim_fence").await {
-        malformed_snapshot_cannot_overwrite_concurrent_repair_or_claim(f, false).await;
-    }
 }

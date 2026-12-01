@@ -60,10 +60,3 @@ async fn conflict_deadline(f: IngressFixture) {
 async fn extension_groupchat_conflict_deadline_sqlite() {
     conflict_deadline(IngressFixture::sqlite().await).await;
 }
-
-#[tokio::test]
-async fn extension_groupchat_conflict_deadline_postgres() {
-    if let Some(f) = IngressFixture::postgres("groupchat_conflict_deadline").await {
-        conflict_deadline(f).await;
-    }
-}

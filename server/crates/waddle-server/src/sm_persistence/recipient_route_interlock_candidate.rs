@@ -92,7 +92,7 @@ pub(super) async fn lock_route_set(
 ) -> Result<bool, CandidateRouteError> {
     use std::collections::BTreeSet;
 
-    if tx.driver() != DatabaseDriver::Postgres {
+    {
         return Err(CandidateRouteError::PostgresRequired);
     }
     let mut isolation = tx
@@ -248,52 +248,6 @@ pub async fn append_complete_sources_if_open(
     insert_owner(tx, schema, stanza, recipient).await
 }
 
-/// Exercise the real promotion suffix allocator under the same route locks.
-/// The caller must roll back after any error or cancellation, including a SQL
-/// conflict. Committing an interrupted append can leave owner or watermark
-/// state incomplete; this borrowed transaction interface remains unselected.
-pub async fn append_promotion_if_open(
-    tx: &mut Transaction<'_>,
-    schema: &str,
-    recipient: &BareJid,
-    stanza: PersistedUnackedStanza,
-) -> Result<waddle_xmpp::stream_management::persistence::PromotionAppendOutcome, CandidateRouteError>
-{
-    use waddle_xmpp::stream_management::persistence::PromotionAppendOutcome;
-
-    let full = frame_resource(&stanza, recipient)?;
-    let routes = frame_routes(&stanza, &full)?;
-    if !lock_source_recipient_set(tx, schema, &routes).await? {
-        return Err(CandidateRouteError::Closed);
-    }
-    lock_stream_gate(tx, &stanza.stream_id).await?;
-    require_session(tx, schema, &stanza.stream_id, &full).await?;
-    let outcome = super::promotion_inventory::append(tx, stanza.clone(), DatabaseDriver::Postgres)
-        .await
-        .map_err(storage)?;
-    match outcome {
-        PromotionAppendOutcome::Appended => insert_owner(tx, schema, &stanza, recipient).await?,
-        PromotionAppendOutcome::AlreadyRecorded => {
-            let schema = validated_schema(schema)?;
-            let mut rows = tx.query(
-                &format!("SELECT recipient FROM {schema}.sm_recipient_route_frame_owners WHERE stream_id = ? AND sequence = ?"),
-                crate::db_params![stanza.stream_id.as_str(), i64::from(stanza.sequence)],
-            ).await.map_err(storage)?;
-            let owner = rows
-                .next()
-                .await
-                .map_err(storage)?
-                .ok_or(CandidateRouteError::UnsupportedProvenance)?;
-            let owner: String = owner.get(0).map_err(storage)?;
-            if owner != recipient.to_string() {
-                return Err(CandidateRouteError::Identity);
-            }
-        }
-        PromotionAppendOutcome::Retired => {}
-    }
-    Ok(outcome)
-}
-
 pub(super) async fn lock_stream_gate(
     tx: &mut Transaction<'_>,
     stream: &waddle_xmpp::pending_delivery::SmSessionId,
@@ -405,151 +359,6 @@ pub enum CandidateSnapshotOutcome {
     AlreadyApplied,
 }
 
-/// Replace a portable snapshot under its complete old/new route inventory.
-///
-/// The operation owns its transaction until the complete mutation succeeds.
-/// Cancellation drops that transaction; an error explicitly rolls it back.
-/// A conflict winner may be read only after the returned error, using a fresh
-/// transaction. Success returns the transaction and is not a commit; an
-/// uncertain COMMIT requires positive reconciliation by the owner. This dark
-/// laboratory assumes every competing SM writer uses the same gates. The
-/// inventory recheck does not prove that the caller's snapshot includes writes
-/// already committed before discovery; selecting this path requires a separate
-/// captured-occurrence or generation authority for that input.
-pub async fn store_snapshot_if_open<'a>(
-    mut tx: Transaction<'a>,
-    schema: &str,
-    principal: Option<&waddle_xmpp::auth::AuthenticatedPrincipalRef>,
-    session: &waddle_xmpp::stream_management::persistence::PersistedSession,
-    unacked: &[PersistedUnackedStanza],
-    ledger: CandidateSnapshotLedger,
-) -> Result<(Transaction<'a>, CandidateSnapshotOutcome), CandidateRouteError> {
-    match store_snapshot_in_transaction(&mut tx, schema, principal, session, unacked, ledger, None)
-        .await
-    {
-        Ok(outcome) => Ok((tx, outcome)),
-        Err(error) => {
-            tx.rollback().await.map_err(storage)?;
-            Err(error)
-        }
-    }
-}
-
-pub(super) async fn store_snapshot_in_transaction(
-    tx: &mut Transaction<'_>,
-    schema: &str,
-    principal: Option<&waddle_xmpp::auth::AuthenticatedPrincipalRef>,
-    session: &waddle_xmpp::stream_management::persistence::PersistedSession,
-    unacked: &[PersistedUnackedStanza],
-    ledger: CandidateSnapshotLedger,
-    revision: Option<&super::snapshot_revision_candidate::Operation>,
-) -> Result<CandidateSnapshotOutcome, CandidateRouteError> {
-    use super::atomic_store::{Ledger, PreparedSnapshot, SnapshotApplyError, StoreOutcome};
-
-    if principal.is_some_and(|principal| principal.bare_jid() != &session.jid.to_bare()) {
-        return Err(CandidateRouteError::Identity);
-    }
-    let prepared = PreparedSnapshot::new(principal, session, unacked).map_err(storage)?;
-    let mut routes = Vec::new();
-    for frame in unacked {
-        if frame.stream_id != session.stream_id
-            || frame_resource(frame, &session.jid.to_bare())? != session.jid
-        {
-            return Err(CandidateRouteError::Identity);
-        }
-        routes.extend(frame_routes(frame, &session.jid)?);
-    }
-    let ledger = match ledger {
-        CandidateSnapshotLedger::Untouched => Ledger::Untouched,
-        CandidateSnapshotLedger::Exclusive(append) => Ledger::Exclusive(Box::new(append)),
-        CandidateSnapshotLedger::NewDelivery(append) => Ledger::NewDelivery(Box::new(append)),
-        CandidateSnapshotLedger::Drained(appends) => Ledger::Drained(appends),
-    };
-    let appends: Vec<_> = match &ledger {
-        Ledger::Untouched => Vec::new(),
-        Ledger::Exclusive(append) | Ledger::NewDelivery(append) => vec![append.as_ref()],
-        Ledger::Drained(appends) => appends.iter().collect(),
-    };
-    for append in appends {
-        if append.accepting_stream != session.stream_id
-            || append.key.resource != session.jid
-            || append.disposition
-                != waddle_xmpp::stream_management::persistence::IngressCustodyDisposition::Pending
-        {
-            return Err(CandidateRouteError::Identity);
-        }
-        routes.push((append.key.message_key.to_storage(), session.jid.to_bare()));
-    }
-
-    let old = read_snapshot_inventory(tx, schema, &session.stream_id, false).await?;
-    if let Some((bare, full, _)) = &old.session {
-        if *bare != session.jid.to_bare().to_string() || *full != session.jid.to_string() {
-            return Err(CandidateRouteError::Identity);
-        }
-    } else if principal.is_none() {
-        return Err(CandidateRouteError::Identity);
-    }
-    routes.extend(old.routes()?);
-    let mut recipients = vec![session.jid.to_bare()];
-    if let Some((bare, _, _)) = &old.session {
-        recipients.push(bare.parse().map_err(|_| CandidateRouteError::Identity)?);
-    }
-    if !lock_route_set(tx, schema, &routes, &recipients).await? {
-        return Err(CandidateRouteError::Closed);
-    }
-    // New-delivery authorization's source is already in `routes`. This call
-    // deliberately precedes the gate; no helper below may discover a source.
-    if let Ledger::NewDelivery(append) = &ledger {
-        if super::ingress_append::authorize_new_delivery(tx, &append.key)
-            .await
-            .map_err(storage)?
-            == super::ingress_append::NewDeliveryAuthorization::AlreadyResolved
-        {
-            return Ok(CandidateSnapshotOutcome::AlreadyResolved);
-        }
-    }
-    lock_stream_gate(tx, &session.stream_id).await?;
-    if let Some(operation) = revision {
-        if super::snapshot_revision_candidate::operation_applied(tx, schema, operation).await? {
-            return Ok(CandidateSnapshotOutcome::AlreadyApplied);
-        }
-        super::snapshot_revision_candidate::check_revision(tx, schema, session, operation).await?;
-    }
-    let current = read_snapshot_inventory(tx, schema, &session.stream_id, true).await?;
-    if current != old {
-        return Err(CandidateRouteError::Retry);
-    }
-
-    let outcome = match super::atomic_store::apply_snapshot_in_transaction(tx, &prepared, &ledger)
-        .await
-    {
-        Ok(StoreOutcome::Committed { withheld }) => CandidateSnapshotOutcome::Applied { withheld },
-        Ok(
-            StoreOutcome::ObligationAlreadyResolved
-            | StoreOutcome::ObligationAlreadyAllocated { .. },
-        ) => {
-            return Err(CandidateRouteError::Storage(
-                "unexpected snapshot apply outcome".into(),
-            ));
-        }
-        Err(SnapshotApplyError::LedgerError { conflict: true, .. }) => {
-            return Err(CandidateRouteError::LedgerConflict)
-        }
-        Err(SnapshotApplyError::LedgerError {
-            error,
-            conflict: false,
-        }) => return Err(storage(error)),
-        Err(SnapshotApplyError::Storage(error)) => return Err(storage(error)),
-    };
-    for frame in unacked {
-        insert_owner(tx, schema, frame, &session.jid.to_bare()).await?;
-    }
-    if let Some(operation) = revision {
-        super::snapshot_revision_candidate::record_operation(tx, schema, operation).await?;
-    }
-    Ok(outcome)
-}
-
 #[derive(PartialEq, Eq)]
 pub(super) struct SnapshotInventory {
     pub(super) session: Option<(String, String, String)>,
@@ -604,54 +413,6 @@ impl SnapshotInventory {
         }
         Ok(routes)
     }
-}
-
-pub(super) async fn read_snapshot_inventory(
-    tx: &mut Transaction<'_>,
-    schema: &str,
-    stream: &waddle_xmpp::pending_delivery::SmSessionId,
-    lock_session: bool,
-) -> Result<SnapshotInventory, CandidateRouteError> {
-    let schema = validated_schema(schema)?;
-    let suffix = if lock_session { " FOR UPDATE" } else { "" };
-    let mut sessions = tx.query(
-        &format!("SELECT s.bare_jid, s.full_jid, pg_catalog.row_to_json(s)::text FROM {schema}.sm_sessions s WHERE s.stream_id = ?{suffix}"),
-        crate::db_params![stream.as_str()],
-    ).await.map_err(storage)?;
-    let session = match sessions.next().await.map_err(storage)? {
-        Some(row) => {
-            let bare: Option<String> = row.get(0).map_err(storage)?;
-            let full: String = row.get(1).map_err(storage)?;
-            let state: String = row.get(2).map_err(storage)?;
-            Some((
-                bare.ok_or(CandidateRouteError::UnsupportedProvenance)?,
-                full,
-                state,
-            ))
-        }
-        None => None,
-    };
-    let bounded =
-        super::codec::bounded_provenance_projection(DatabaseDriver::Postgres, "u.provenance");
-    let mut rows = tx.query(
-        &format!("SELECT u.sequence, u.stanza_xml, u.original_receipt_at_ms, u.ingress_receipts, {bounded}, f.recipient FROM {schema}.sm_unacked u LEFT JOIN {schema}.sm_recipient_route_frame_owners f ON f.stream_id = u.stream_id AND f.sequence = u.sequence WHERE u.stream_id = ? ORDER BY u.sequence"),
-        crate::db_params![stream.as_str()],
-    ).await.map_err(storage)?;
-    let mut frames = Vec::new();
-    while let Some(row) = rows.next().await.map_err(storage)? {
-        frames.push(SnapshotFrame {
-            sequence: row.get(0).map_err(storage)?,
-            stanza_xml: row.get(1).map_err(storage)?,
-            receipt_ms: row.get(2).map_err(storage)?,
-            ingress_receipts: row.get(3).map_err(storage)?,
-            provenance: row.get(4).map_err(storage)?,
-            owner: row.get(5).map_err(storage)?,
-        });
-    }
-    let inventory = SnapshotInventory { session, frames };
-    // Malformed or untracked inventory never authorizes destructive replacement.
-    inventory.routes()?;
-    Ok(inventory)
 }
 
 /// Close the recipient route and exercise the real pending-delivery insert in

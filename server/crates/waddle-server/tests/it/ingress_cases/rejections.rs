@@ -101,9 +101,3 @@ async fn semantic_rejections(fixture: IngressFixture) {
 async fn ingress_semantic_rejections_sqlite() {
     semantic_rejections(IngressFixture::sqlite().await).await;
 }
-#[tokio::test]
-async fn ingress_semantic_rejections_postgres() {
-    if let Some(fixture) = IngressFixture::postgres("semantic_rejections").await {
-        semantic_rejections(fixture).await;
-    }
-}

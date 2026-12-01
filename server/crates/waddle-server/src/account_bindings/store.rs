@@ -1,5 +1,7 @@
 //! The repository contract shared by the database and in-memory stores.
 
+use super::error::AccountBindingStoreError;
+use super::row::StoredResource;
 use async_trait::async_trait;
 use jid::{BareJid, FullJid};
 use waddle_xmpp::ownership::account_coordinator::{BindingFenceError, Presentation};
@@ -7,9 +9,6 @@ use waddle_xmpp::ownership::account_resource_transition::{
     AccountResourceExecution, AccountResourceOperation, AccountResourceRevision,
 };
 use waddle_xmpp::ownership::{BindingRef, SmSessionKey, UserClaimIdentity};
-
-use super::error::AccountBindingStoreError;
-use super::row::StoredResource;
 
 /// The result of one store execution. `stored` is the row as the commit
 /// left it; it is absent for a rejection and for a replayed outcome, which

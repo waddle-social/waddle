@@ -25,18 +25,6 @@ impl AuthTable {
     }
 }
 
-fn auth_table_reference(database: &Database, table: AuthTable) -> String {
-    match database.attested_pg_writer_capability() {
-        Some(capability) => {
-            // The schema comes from PhysicalAttestationConfig's validated
-            // identifier grammar, and table names are private literals here.
-            let schema = &capability.identity().schema.name.0;
-            format!("\"{schema}\".\"{}\"", table.name())
-        }
-        None => table.name().to_owned(),
-    }
-}
-
 fn mark_actor_result<T>(result: Result<T, DatabaseError>) -> Result<T, DatabaseError> {
     if result.is_err() {
         crate::telemetry::mark_span_error("database actor operation failed");
@@ -333,4 +321,8 @@ impl kameo::message::Message<GetIdleMs> for DbActor {
     ) -> Self::Reply {
         self.last_accessed.elapsed().as_millis() as u64
     }
+}
+
+fn auth_table_reference(_database: &Database, table: AuthTable) -> String {
+    table.name().to_owned()
 }

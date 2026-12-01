@@ -143,13 +143,6 @@ async fn sqlite_observer_retry_preserves_payload_without_synchronous_invocation(
         .await;
 }
 
-#[tokio::test]
-async fn postgres_observer_retry_preserves_payload_without_synchronous_invocation() {
-    if let Some(fixture) = IngressFixture::postgres("observer_retry").await {
-        observer_retry_preserves_payload_without_synchronous_invocation(fixture).await;
-    }
-}
-
 #[test]
 fn observer_warning_reply_does_not_receipt_failed_invocation() {
     let effect = ExternalEffect::Room(ExternalRoomEffect::ObserveRoomMessage {
@@ -322,22 +315,8 @@ async fn sqlite_two_observer_plugins_record_distinct_obligations() {
 }
 
 #[tokio::test]
-async fn postgres_two_observer_plugins_record_distinct_obligations() {
-    if let Some(fixture) = IngressFixture::postgres("two_observer_plugins").await {
-        two_observer_plugins_record_distinct_obligations(fixture).await;
-    }
-}
-
-#[tokio::test]
 async fn sqlite_room_observer_maximum_body_commits_and_replays_envelope() {
     observer_maximum_body_envelope(IngressFixture::sqlite().await).await;
-}
-
-#[tokio::test]
-async fn postgres_room_observer_maximum_body_commits_and_replays_envelope() {
-    if let Some(fixture) = IngressFixture::postgres("observer_max_body").await {
-        observer_maximum_body_envelope(fixture).await;
-    }
 }
 
 #[path = "execute_observer_membership_tests.rs"]
@@ -365,10 +344,4 @@ async fn non_room_envelope(fixture: IngressFixture) {
 #[tokio::test]
 async fn sqlite_observer_non_room_first_commit_persists_sanitized_envelope() {
     non_room_envelope(IngressFixture::sqlite().await).await;
-}
-#[tokio::test]
-async fn postgres_observer_non_room_first_commit_persists_sanitized_envelope() {
-    if let Some(fixture) = IngressFixture::postgres("observer_non_room").await {
-        non_room_envelope(fixture).await;
-    }
 }

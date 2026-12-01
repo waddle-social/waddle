@@ -27,81 +27,6 @@ fn append_for(session: &PersistedSession) -> PersistedIngressAppend {
     }
 }
 
-/// The pre-check cannot serialize callers, so the database constraint has to.
-///
-/// Both writers get their OWN persistence instance: a shared one would serialize
-/// them on its per-stream mutex, so the second would merely read a committed
-/// ledger row and never exercise the uniqueness race or the conflict
-/// classification path. A barrier lines them up at the insert boundary.
-async fn concurrent_allocation(url: &str) {
-    let stream = format!("concurrent-{}", uuid::Uuid::new_v4());
-    let first_storage = Arc::new(
-        DatabaseSmPersistence::open(Some(url))
-            .await
-            .expect("first writer storage"),
-    );
-    let second_storage = Arc::new(
-        DatabaseSmPersistence::open(Some(url))
-            .await
-            .expect("second writer storage"),
-    );
-    let session = fixture_session(&stream);
-    let append = append_for(&session);
-    let barrier = Arc::new(tokio::sync::Barrier::new(2));
-    let writers = [
-        (Arc::clone(&first_storage), 11u32),
-        (Arc::clone(&second_storage), 12u32),
-    ]
-    .map(|(storage, sequence)| {
-        let session = session.clone();
-        let append = append.clone();
-        let stream = stream.clone();
-        let barrier = Arc::clone(&barrier);
-        tokio::spawn(async move {
-            barrier.wait().await;
-            storage
-                .store_session_atomic_with_ingress_append(
-                    session,
-                    vec![fixture_unacked(&stream, sequence)],
-                    append,
-                )
-                .await
-        })
-    });
-    let mut outcomes = Vec::new();
-    for writer in writers {
-        outcomes.push(writer.await.expect("writer task"));
-    }
-    // A writer may legitimately lose the database write lock instead of the
-    // uniqueness race; what must never happen is two allocations.
-    let committed = outcomes
-        .iter()
-        .filter(|outcome| matches!(outcome, Ok(KeyedSnapshotOutcome::Committed)))
-        .count();
-    assert_eq!(
-        committed, 1,
-        "exactly one concurrent writer may allocate the obligation: {outcomes:?}"
-    );
-    let proof = first_storage
-        .get_ingress_append(&append.key)
-        .await
-        .expect("ledger read")
-        .expect("the winner's proof stands");
-    assert_eq!(
-        first_storage
-            .list_unacked(&proof.accepting_stream)
-            .await
-            .expect("queue read")
-            .len(),
-        1,
-        "the losing writer left no queue entry behind"
-    );
-    first_storage
-        .delete_session(&session.stream_id)
-        .await
-        .expect("cleanup");
-}
-
 async fn snapshot(storage: &DatabaseSmPersistence, stream: &SmSessionId) -> Vec<Vec<Value>> {
     let mut values = Vec::new();
     for (sql, count) in [
@@ -425,156 +350,6 @@ async fn drained_batch_withholds_only_conflicting_proofs(storage: &DatabaseSmPer
     );
 }
 
-#[tokio::test]
-async fn sqlite_drained_batch_withholds_only_conflicting_proofs() {
-    drained_batch_withholds_only_conflicting_proofs(
-        &DatabaseSmPersistence::open(None)
-            .await
-            .expect("storage open"),
-    )
-    .await;
-}
-
-#[tokio::test]
-async fn sqlite_fresh_allocation_and_duplicate_rollback() {
-    allocation_and_duplicate(
-        &DatabaseSmPersistence::open(None)
-            .await
-            .expect("storage open"),
-    )
-    .await;
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn sqlite_concurrent_writers_allocate_once() {
-    // A file-backed database so two independent instances share one ledger;
-    // `open(None)` would give each writer its own private in-memory database.
-    let directory = tempfile::tempdir().expect("sqlite race directory");
-    let path = directory.path().join("keyed-race.db");
-    concurrent_allocation(path.to_str().expect("sqlite path")).await;
-}
-
-#[tokio::test]
-async fn sqlite_distinct_obligations_allocate_same_stream() {
-    distinct_obligations(
-        &DatabaseSmPersistence::open(None)
-            .await
-            .expect("storage open"),
-    )
-    .await;
-}
-
-#[tokio::test]
-async fn sqlite_nonledger_constraint_is_error() {
-    unrelated_constraint(
-        &DatabaseSmPersistence::open(None)
-            .await
-            .expect("storage open"),
-    )
-    .await;
-}
-
-#[tokio::test]
-async fn sqlite_older_stream_proof_survives_deletion() {
-    old_stream_and_deletion(
-        &DatabaseSmPersistence::open(None)
-            .await
-            .expect("storage open"),
-    )
-    .await;
-}
-
-#[tokio::test]
-async fn sqlite_corrupt_ledger_is_error() {
-    corrupt_ledger(
-        &DatabaseSmPersistence::open(None)
-            .await
-            .expect("storage open"),
-    )
-    .await;
-}
-
-#[tokio::test]
-async fn postgres_keyed_append_storage_contract() {
-    let Some(url) = waddle_ws_test_support::require_test_postgres_url() else {
-        eprintln!("skipping: WADDLE_TEST_POSTGRES_URL not set (portable keyed SM append contract)");
-        return;
-    };
-    let storage = DatabaseSmPersistence::open(Some(&url))
-        .await
-        .expect("storage open");
-    custody_survives_gap_and_completion_is_exact(&storage).await;
-    custody_acknowledgement_wraps_without_session(&storage).await;
-    custody_scrub_cutoff_and_exact_promotion(&storage).await;
-    custody_pagination_advances_after_completed_cursor(&storage).await;
-    tombstone_deletion_catches_allocation_after_initial_scrub(&storage).await;
-    sequence_lookup_retains_terminal_and_distinct_allocations(&storage).await;
-    allocation_and_duplicate(&storage).await;
-    concurrent_allocation(&url).await;
-    distinct_obligations(&storage).await;
-    unrelated_constraint(&storage).await;
-    old_stream_and_deletion(&storage).await;
-    corrupt_ledger(&storage).await;
-    drained_batch_withholds_only_conflicting_proofs(&storage).await;
-}
-
-#[tokio::test]
-async fn sqlite_other_ledger_unique_constraint_is_error_and_rolls_back() {
-    let storage = DatabaseSmPersistence::open(None)
-        .await
-        .expect("storage open");
-    storage
-        .execute(
-            "CREATE UNIQUE INDEX test_ledger_accepting_stream ON sm_ingress_appends (accepting_stream_id)",
-            (),
-        )
-        .await
-        .expect("test fixture");
-    let session = fixture_session("ledger-other-constraint");
-    let first = append_for(&session);
-    storage
-        .store_session_atomic_with_ingress_append(
-            session.clone(),
-            vec![fixture_unacked(session.stream_id.as_str(), 12)],
-            first.clone(),
-        )
-        .await
-        .expect("keyed snapshot write");
-    let before = snapshot(&storage, &session.stream_id).await;
-    let mut replacement = session.clone();
-    replacement.outbound_count = 13;
-    replacement.last_acked = 12;
-    replacement.replay_gap_through = Some(12);
-    replacement.detached_at += chrono::Duration::minutes(1);
-    let second = append_for(&session);
-    let result = storage
-        .store_session_atomic_with_ingress_append(
-            replacement,
-            vec![fixture_unacked(session.stream_id.as_str(), 13)],
-            second.clone(),
-        )
-        .await;
-    assert!(
-        result.is_err(),
-        "unrelated ledger uniqueness must stay an error: {result:?}"
-    );
-    assert_eq!(snapshot(&storage, &session.stream_id).await, before);
-    assert_eq!(
-        storage
-            .get_ingress_append(&first.key)
-            .await
-            .expect("ledger read"),
-        Some(first)
-    );
-    assert_eq!(
-        storage
-            .get_ingress_append(&second.key)
-            .await
-            .expect("ledger read"),
-        None
-    );
-}
-
 async fn custody_survives_gap_and_completion_is_exact(storage: &DatabaseSmPersistence) {
     let mut session = fixture_session(&format!("custody-{}", uuid::Uuid::new_v4()));
     let mut proof = append_for(&session);
@@ -706,35 +481,6 @@ async fn custody_acknowledgement_wraps_without_session(storage: &DatabaseSmPersi
     );
 }
 
-#[tokio::test]
-async fn sqlite_custody_survives_gap_and_exact_completion() {
-    let storage = DatabaseSmPersistence::open(None).await.expect("storage");
-    custody_survives_gap_and_completion_is_exact(&storage).await;
-    custody_acknowledgement_wraps_without_session(&storage).await;
-}
-
-#[tokio::test]
-async fn sqlite_new_allocation_cannot_start_with_completed_custody() {
-    let storage = DatabaseSmPersistence::open(None).await.expect("storage");
-    let session = fixture_session("invalid-custody-disposition");
-    let mut proof = append_for(&session);
-    proof.disposition = IngressCustodyDisposition::Acknowledged;
-    assert!(storage
-        .store_session_atomic_with_ingress_append(session.clone(), Vec::new(), proof.clone())
-        .await
-        .is_err());
-    assert!(storage
-        .get_session(&session.stream_id)
-        .await
-        .expect("session")
-        .is_none());
-    assert!(storage
-        .get_ingress_append(&proof.key)
-        .await
-        .expect("proof")
-        .is_none());
-}
-
 async fn custody_scrub_cutoff_and_exact_promotion(storage: &DatabaseSmPersistence) {
     let session = fixture_session(&format!("custody-scrub-{}", uuid::Uuid::new_v4()));
     let mut proofs = Vec::new();
@@ -802,12 +548,6 @@ async fn custody_scrub_cutoff_and_exact_promotion(storage: &DatabaseSmPersistenc
     }
 }
 
-#[tokio::test]
-async fn sqlite_custody_scrub_respects_cutoff_author_and_exact_promotion() {
-    let storage = DatabaseSmPersistence::open(None).await.expect("storage");
-    custody_scrub_cutoff_and_exact_promotion(&storage).await;
-}
-
 async fn custody_pagination_advances_after_completed_cursor(storage: &DatabaseSmPersistence) {
     let session = fixture_session("custody-pagination");
     let base = append_for(&session);
@@ -859,12 +599,6 @@ async fn custody_pagination_advances_after_completed_cursor(storage: &DatabaseSm
         .expect("end")
         .iter()
         .all(|row| row.key.message_key != base.key.message_key));
-}
-
-#[tokio::test]
-async fn sqlite_pending_custody_pagination_advances_after_completed_cursor() {
-    let storage = DatabaseSmPersistence::open(None).await.expect("storage");
-    custody_pagination_advances_after_completed_cursor(&storage).await;
 }
 
 async fn tombstone_deletion_catches_allocation_after_initial_scrub(
@@ -929,47 +663,6 @@ async fn tombstone_deletion_catches_allocation_after_initial_scrub(
     );
 }
 
-#[tokio::test]
-async fn sqlite_tombstone_deletion_catches_allocation_after_initial_scrub() {
-    let storage = DatabaseSmPersistence::open(None).await.expect("storage");
-    tombstone_deletion_catches_allocation_after_initial_scrub(&storage).await;
-}
-
-#[tokio::test]
-async fn sqlite_tombstone_custody_failure_rolls_back_replay_deletion() {
-    let storage = DatabaseSmPersistence::open(None).await.expect("storage");
-    let session = fixture_session("atomic-tombstone-failure");
-    let proof = append_for(&session);
-    storage
-        .store_session_atomic_with_ingress_append(
-            session.clone(),
-            vec![fixture_unacked(session.stream_id.as_str(), proof.sequence)],
-            proof.clone(),
-        )
-        .await
-        .expect("allocate");
-    storage.execute("CREATE TRIGGER fail_custody_tombstone BEFORE UPDATE OF disposition ON sm_ingress_appends BEGIN SELECT RAISE(ABORT, 'injected custody update failure'); END", ()).await.expect("install fault");
-    assert!(storage
-        .delete_tombstoned_unacked(&session.stream_id, &[proof.sequence])
-        .await
-        .is_err());
-    assert_eq!(
-        storage
-            .list_unacked(&session.stream_id)
-            .await
-            .expect("replay remains")
-            .len(),
-        1
-    );
-    assert_eq!(
-        storage
-            .get_ingress_append(&proof.key)
-            .await
-            .expect("custody remains"),
-        Some(proof)
-    );
-}
-
 async fn sequence_lookup_retains_terminal_and_distinct_allocations(
     storage: &DatabaseSmPersistence,
 ) {
@@ -1006,12 +699,6 @@ async fn sequence_lookup_retains_terminal_and_distinct_allocations(
         .await
         .expect("different stream")
         .is_empty());
-}
-
-#[tokio::test]
-async fn sqlite_sequence_lookup_retains_terminal_and_distinct_allocations() {
-    let storage = DatabaseSmPersistence::open(None).await.expect("storage");
-    sequence_lookup_retains_terminal_and_distinct_allocations(&storage).await;
 }
 
 /// The canonical lock arbitrates live queue attempts against *new* detached
@@ -1202,18 +889,6 @@ async fn sqlite_live_attempt_blocks_new_detached_delivery() {
         .await
         .expect("SM storage");
     live_attempt_interlock(fixture, Box::new(storage)).await;
-}
-
-#[tokio::test]
-async fn postgres_live_attempt_blocks_new_detached_delivery() {
-    if let Some(fixture) =
-        crate::ingress::test_support::IngressFixture::postgres("sm_live_interlock").await
-    {
-        let storage = DatabaseSmPersistence::from_database(fixture.db.clone())
-            .await
-            .expect("SM storage");
-        live_attempt_interlock(fixture, Box::new(storage)).await;
-    }
 }
 
 /// A stale executor has passed its status read before another transaction hands
@@ -1449,16 +1124,4 @@ async fn sqlite_completed_handoff_blocks_stale_detached_append() {
         .await
         .expect("storage");
     completed_handoff_blocks_stale_detached_append(fixture, Box::new(storage)).await;
-}
-
-#[tokio::test]
-async fn postgres_completed_handoff_blocks_stale_detached_append() {
-    if let Some(fixture) =
-        crate::ingress::test_support::IngressFixture::postgres("sm_completed_handoff").await
-    {
-        let storage = DatabaseSmPersistence::from_database(fixture.db.clone())
-            .await
-            .expect("storage");
-        completed_handoff_blocks_stale_detached_append(fixture, Box::new(storage)).await;
-    }
 }

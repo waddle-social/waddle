@@ -126,9 +126,3 @@ async fn quota_refusal(f: IngressFixture) {
 async fn extension_direct_quota_sqlite() {
     quota_refusal(IngressFixture::sqlite().await).await;
 }
-#[tokio::test]
-async fn extension_direct_quota_postgres() {
-    if let Some(f) = IngressFixture::postgres("extension_direct_quota").await {
-        quota_refusal(f).await;
-    }
-}

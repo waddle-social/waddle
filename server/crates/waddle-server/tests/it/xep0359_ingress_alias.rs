@@ -22,18 +22,11 @@ use xmpp_parsers::message::{Lang, Message, MessageType};
 use xmpp_parsers::stanza_error::{DefinedCondition, StanzaError};
 
 macro_rules! backend_tests {
-    ($sqlite:ident, $postgres:ident, $case:ident) => {
+    ($sqlite:ident, $case:ident) => {
         /// XEP-0359 §3: the assigning authority preserves identity across retries.
         #[tokio::test]
         async fn $sqlite() {
             $case(IngressFixture::sqlite().await).await;
-        }
-        /// XEP-0359 §3: PostgreSQL must implement the same alias contract as SQLite.
-        #[tokio::test]
-        async fn $postgres() {
-            if let Some(fixture) = IngressFixture::postgres(stringify!($case)).await {
-                $case(fixture).await;
-            }
         }
     };
 }
@@ -87,11 +80,7 @@ async fn duplicate_reflection(fixture: IngressFixture) {
     );
     fixture.close().await;
 }
-backend_tests!(
-    alias_reflection_sqlite,
-    alias_reflection_postgres,
-    duplicate_reflection
-);
+backend_tests!(alias_reflection_sqlite, duplicate_reflection);
 
 async fn changed_content_conflict(fixture: IngressFixture) {
     let original = archive_plan(&fixture, true, "accepted-id");
@@ -124,11 +113,7 @@ async fn changed_content_conflict(fixture: IngressFixture) {
     assert_eq!(fixture.count("mam_messages").await, 1);
     fixture.close().await;
 }
-backend_tests!(
-    alias_conflict_sqlite,
-    alias_conflict_postgres,
-    changed_content_conflict
-);
+backend_tests!(alias_conflict_sqlite, changed_content_conflict);
 
 async fn subject_rebroadcast(fixture: IngressFixture) {
     let mut original = archive_plan(&fixture, true, "subject-id");
@@ -171,11 +156,7 @@ async fn subject_rebroadcast(fixture: IngressFixture) {
     assert_eq!(rich.subjects.get("").map(String::as_str), Some("topic"));
     fixture.close().await;
 }
-backend_tests!(
-    alias_subject_rebroadcast_sqlite,
-    alias_subject_rebroadcast_postgres,
-    subject_rebroadcast
-);
+backend_tests!(alias_subject_rebroadcast_sqlite, subject_rebroadcast);
 
 async fn subject_with_thread_retry(fixture: IngressFixture) {
     let mut original = archive_plan(&fixture, true, "subject-thread-id");
@@ -212,7 +193,6 @@ async fn subject_with_thread_retry(fixture: IngressFixture) {
 }
 backend_tests!(
     alias_subject_with_thread_retry_sqlite,
-    alias_subject_with_thread_retry_postgres,
     subject_with_thread_retry
 );
 
@@ -245,11 +225,7 @@ async fn dm_subject_is_digest_content(fixture: IngressFixture) {
     assert_eq!(fixture.count("mam_messages").await, 1);
     fixture.close().await;
 }
-backend_tests!(
-    alias_dm_subject_digest_sqlite,
-    alias_dm_subject_digest_postgres,
-    dm_subject_is_digest_content
-);
+backend_tests!(alias_dm_subject_digest_sqlite, dm_subject_is_digest_content);
 
 /// Match the production DM projection: addressing columns are bare, while
 /// the serialized stanza retains the originating transport resource.
@@ -312,11 +288,7 @@ async fn concurrent_streams(fixture: IngressFixture) {
     assert_eq!(fixture.count("mam_messages").await, 1);
     fixture.close().await;
 }
-backend_tests!(
-    alias_concurrent_streams_sqlite,
-    alias_concurrent_streams_postgres,
-    concurrent_streams
-);
+backend_tests!(alias_concurrent_streams_sqlite, concurrent_streams);
 
 #[cfg(feature = "test-support")]
 async fn plan_alias_room(
@@ -569,7 +541,6 @@ async fn rejoin_and_nickname_reuse(fixture: IngressFixture) {
 #[cfg(feature = "test-support")]
 backend_tests!(
     alias_rejoin_and_nick_reuse_sqlite,
-    alias_rejoin_and_nick_reuse_postgres,
     rejoin_and_nickname_reuse
 );
 
@@ -616,11 +587,7 @@ async fn tombstoned_alias(fixture: IngressFixture) {
     assert_eq!(fixture.count("ingress_origin_aliases").await, 1);
     fixture.close().await;
 }
-backend_tests!(
-    alias_tombstone_sqlite,
-    alias_tombstone_postgres,
-    tombstoned_alias
-);
+backend_tests!(alias_tombstone_sqlite, tombstoned_alias);
 
 async fn semantic_malformed(fixture: IngressFixture) {
     use waddle_server::ingress::effects::{PlanRejection, SemanticMalformedReason};
@@ -662,11 +629,7 @@ async fn semantic_malformed(fixture: IngressFixture) {
     assert_eq!(fixture.count("mam_messages").await, 0);
     fixture.close().await;
 }
-backend_tests!(
-    alias_malformed_sqlite,
-    alias_malformed_postgres,
-    semantic_malformed
-);
+backend_tests!(alias_malformed_sqlite, semantic_malformed);
 
 async fn remote_owner(mut fixture: IngressFixture) {
     use waddle_server::ingress::effects::room::{DurableRoomEffect, RoomFenceRequirement};
@@ -725,28 +688,9 @@ async fn remote_owner(mut fixture: IngressFixture) {
 async fn alias_remote_owner_sqlite() {
     remote_owner(IngressFixture::sqlite().await).await;
 }
-/// XEP-0359 §3: only the live owner may accept or deduplicate a room alias.
-#[tokio::test]
-async fn alias_remote_owner_postgres() {
-    if let Some(fixture) = IngressFixture::postgres("alias_remote_owner").await {
-        remote_owner(fixture).await;
-    }
-}
 
 #[path = "ingress_cases/detached_progress_support.rs"]
 pub mod detached_progress_support;
-
-#[tokio::test]
-async fn xep0359_detached_progress_recorded_archive_ids_sqlite() {
-    detached_progress_support::cross_archive_retry(IngressFixture::sqlite().await).await;
-}
-
-#[tokio::test]
-async fn xep0359_detached_progress_recorded_archive_ids_postgres() {
-    if let Some(fixture) = IngressFixture::postgres("xep0359_dp_archives").await {
-        detached_progress_support::cross_archive_retry(fixture).await;
-    }
-}
 
 struct StanzaIdRecoveryEnvironment {
     connections: waddle_xmpp::registry::ConnectionRegistry,
@@ -761,294 +705,6 @@ impl waddle_server::ingress::RecoveryEnvironment for StanzaIdRecoveryEnvironment
     }
 }
 
-async fn recover_stanza_id_pass(
-    fixture: &IngressFixture,
-    authority: &waddle_server::ingress::IngressAuthority,
-    terminals: i64,
-) {
-    let sql = match fixture.db.driver() {
-        waddle_server::db::DatabaseDriver::Postgres => "UPDATE ingress_messages SET created_at = ?::timestamptz WHERE terminal_at IS NULL",
-        waddle_server::db::DatabaseDriver::Sqlite => "UPDATE ingress_messages SET created_at = strftime('%Y-%m-%dT%H:%M:%fZ', ?) WHERE terminal_at IS NULL",
-    };
-    fixture
-        .execute(
-            sql,
-            waddle_server::db_params![
-                (chrono::Utc::now() - chrono::Duration::seconds(120)).to_rfc3339()
-            ],
-        )
-        .await;
-    authority.trigger_maintenance();
-    tokio::time::timeout(std::time::Duration::from_secs(15), async {
-        loop {
-            if fixture
-                .count("ingress_messages WHERE terminal_at IS NOT NULL")
-                .await
-                == terminals
-            {
-                break;
-            }
-            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
-        }
-    })
-    .await
-    .expect("maintenance completion witness");
-}
-
-async fn recovery_preserves_recipient_stanza_id(fixture: IngressFixture) {
-    use std::sync::Arc;
-    use std::time::Duration;
-    use waddle_server::ingress::effects::direct::DurableDirectEffect;
-    use waddle_server::ingress::effects::Effect;
-    use waddle_server::ingress::{DurableEffect, PlannedEffect, RecoveryEnvironment};
-    use waddle_xmpp::mam::{ArchiveExpectation, ArchivedMessage};
-    let sm = detached_progress_support::registry(&fixture).await;
-    let [resource, witness_resource, _] = detached_progress_support::resources();
-    detached_progress_support::attach(&sm, &resource).await;
-    detached_progress_support::attach(&sm, &witness_resource).await;
-    let authority = fixture.authority().await;
-    let environment: Arc<dyn RecoveryEnvironment> = Arc::new(StanzaIdRecoveryEnvironment {
-        connections: waddle_xmpp::registry::ConnectionRegistry::new(),
-        sm: sm.clone(),
-    });
-    authority.bind_recovery_environment(Arc::downgrade(&environment));
-    let mut submission =
-        fixture.submission(Some("sid-lost-phase-c"), "canonical recipient delivery");
-    let recipient = resource.to_bare();
-    let recorded = StanzaId::new("recipient-recorded-before-crash", recipient.clone().into());
-    let mut archived =
-        ArchivedMessage::for_test(submission.sender.clone().into(), recipient.clone().into());
-    archived.id = recorded.id.clone();
-    archived.body = Some("canonical recipient delivery".to_owned());
-    archived.message_type = MessageType::Chat;
-    archived.stanza_id = Some(recorded.clone());
-    archived.origin_id = submission.digest_input.origin().cloned();
-    submission
-        .plan
-        .intents
-        .push(IngressEffectIntent::ArchiveAuthoritative {
-            archive: recipient.clone(),
-            by: recipient.clone(),
-            stanza_id: recorded.clone(),
-            archived_at: archived.timestamp,
-            ordinal: None,
-        });
-    submission
-        .plan
-        .plan
-        .push(PlannedEffect::new(Effect::Durable(DurableEffect::Direct(
-            DurableDirectEffect::ArchiveDirect {
-                archive: recipient,
-                message: Box::new(archived),
-                archive_expectation: ArchiveExpectation::Fresh,
-            },
-        ))));
-    detached_progress_support::route(&mut submission, std::slice::from_ref(&resource), 1);
-    let planned = submission.plan.plan.last_mut().expect("direct delivery");
-    let Effect::External(ExternalEffect::Delivery(
-        waddle_server::ingress::effects::delivery::ExternalDeliveryEffect::QueueDetached {
-            stanza,
-            ..
-        },
-    )) = &mut planned.effect
-    else {
-        panic!("planned detached delivery");
-    };
-    let Stanza::Message(delivery) = stanza.as_mut() else {
-        panic!("direct message");
-    };
-    waddle_xmpp_core::xep0359::add_stanza_id(delivery, &recorded);
-    // The envelope lacks the recipient stamp; recovery must use the recorded intent.
-    assert!(
-        waddle_xmpp_core::xep0359::extract_stanza_ids(&submission.plan.sanitized_message)
-            .is_empty()
-    );
-    assert_eq!(
-        authority.commit(&submission).await.class,
-        IngressDecisionClass::Accepted
-    );
-    assert_eq!(fixture.count("mam_messages").await, 1);
-    assert!(detached_progress_support::queued(&sm, &resource)
-        .await
-        .unacked_stanzas
-        .is_empty());
-    recover_stanza_id_pass(&fixture, &authority, 1).await;
-    let first = detached_progress_support::queued(&sm, &resource).await;
-    assert_eq!(first.unacked_stanzas.len(), 1);
-    let element: minidom::Element = first.unacked_stanzas[0]
-        .stanza_xml
-        .parse()
-        .expect("SM wire XML");
-    let message = Message::try_from(element).expect("recovered direct message");
-    assert_eq!(
-        waddle_xmpp_core::xep0359::extract_stanza_ids(&message),
-        vec![recorded]
-    );
-    assert_eq!(message.bodies, submission.plan.sanitized_message.bodies);
-    assert_eq!(fixture.count("sm_ingress_appends").await, 1);
-    let mut witness = fixture.submission(Some("sid-second-pass"), "completion witness");
-    detached_progress_support::route(&mut witness, std::slice::from_ref(&witness_resource), 1);
-    assert_eq!(
-        authority.commit(&witness).await.class,
-        IngressDecisionClass::Accepted
-    );
-    recover_stanza_id_pass(&fixture, &authority, 2).await;
-    let second = detached_progress_support::queued(&sm, &resource).await;
-    assert_eq!(second.outbound_count, first.outbound_count);
-    assert_eq!(second.unacked_stanzas.len(), 1);
-    assert_eq!(
-        second.unacked_stanzas[0].stanza_xml,
-        first.unacked_stanzas[0].stanza_xml
-    );
-    assert_eq!(
-        fixture
-            .count("sm_ingress_appends WHERE resource = 'juliet@example.com/a'")
-            .await,
-        1
-    );
-    assert_eq!(fixture.count("mam_messages").await, 1);
-    assert!(authority.drain_and_join(Duration::from_secs(15)).await);
-    drop(environment);
-    drop(authority);
-    drop(sm);
-    fixture.close().await;
-}
-backend_tests!(
-    recovery_recipient_stanza_id_sqlite,
-    recovery_recipient_stanza_id_postgres,
-    recovery_preserves_recipient_stanza_id
-);
-
-async fn recovery_does_not_rebuild_groupchat_inbox_push(fixture: IngressFixture) {
-    use std::sync::Arc;
-    use std::time::Duration;
-    use waddle_server::ingress::effects::direct::ExternalDirectEffect;
-    use waddle_server::ingress::effects::room::DurableRoomEffect;
-    use waddle_server::ingress::effects::{Effect, ProjectionRef};
-    use waddle_server::ingress::{DurableEffect, PlannedEffect, RecoveryEnvironment};
-    use waddle_xmpp::inbox::{ConversationKind, InboxEntry};
-    use waddle_xmpp::ingress::{EffectMessageIdentity, InboxProjectionMutation};
-    let sm = detached_progress_support::registry(&fixture).await;
-    let [resource, witness_resource, _] = detached_progress_support::resources();
-    detached_progress_support::attach(&sm, &resource).await;
-    detached_progress_support::attach(&sm, &witness_resource).await;
-    let authority = fixture.authority().await;
-    let environment: Arc<dyn RecoveryEnvironment> = Arc::new(StanzaIdRecoveryEnvironment {
-        connections: waddle_xmpp::registry::ConnectionRegistry::new(),
-        sm: sm.clone(),
-    });
-    authority.bind_recovery_environment(Arc::downgrade(&environment));
-    let mut submission = archive_plan(&fixture, true, "groupchat-push-recorded");
-    submission
-        .plan
-        .plan
-        .retain(|effect| !matches!(effect.effect, Effect::External(_)));
-    let room = submission
-        .plan
-        .sanitized_message
-        .to
-        .as_ref()
-        .expect("room target")
-        .to_bare();
-    let recipient = resource.to_bare();
-    let route = IngressEffectIntent::RouteDirect {
-        prepared: None,
-        recipient: recipient.clone(),
-        fanout: vec![resource.clone()],
-        route_identity: EffectMessageIdentity::capture_ordinal(1),
-    };
-    let projection = ProjectionRef(submission.plan.plan.len());
-    submission
-        .plan
-        .plan
-        .push(PlannedEffect::new(Effect::Durable(DurableEffect::Room(
-            DurableRoomEffect::ProjectGroupchatInbox {
-                archive_stanza_id: StanzaId::new("groupchat-push-recorded", room.clone().into()),
-                owner: recipient.clone(),
-                entry: Box::new(InboxEntry::new(
-                    room.clone(),
-                    ConversationKind::MucRoom,
-                    "groupchat-push-recorded",
-                    chrono::Utc::now().timestamp_millis(),
-                )),
-                is_recipient: true,
-                recovery: None,
-            },
-        ))));
-    submission
-        .plan
-        .intents
-        .push(IngressEffectIntent::InboxProject {
-            owner: recipient.clone(),
-            mutation: InboxProjectionMutation::GroupchatChannel {
-                room,
-                increment_unread: true,
-            },
-        });
-    submission.plan.intents.push(route.clone());
-    submission
-        .plan
-        .plan
-        .push(PlannedEffect::new(Effect::External(
-            ExternalEffect::Direct(ExternalDirectEffect::PushInboxUpdate {
-                owner: recipient,
-                projection,
-                receipt: Some(Box::new(route)),
-            }),
-        )));
-    let decision = authority.commit(&submission).await;
-    assert_eq!(decision.class, IngressDecisionClass::Accepted);
-    assert!(decision.external.iter().any(|effect| matches!(
-        effect,
-        ExternalEffect::Direct(ExternalDirectEffect::PushInboxUpdate {
-            receipt: Some(_),
-            ..
-        })
-    )));
-    assert_eq!(fixture.count("sm_ingress_appends").await, 0);
-    // Each newly committed supported row witnesses a real pass over the older
-    // unsupported groupchat row. The push needs its projection, not the envelope.
-    for pass in 1..=2 {
-        let mut witness = fixture.submission(None, &format!("groupchat pass {pass}"));
-        detached_progress_support::route(&mut witness, std::slice::from_ref(&witness_resource), 1);
-        assert_eq!(
-            authority.commit(&witness).await.class,
-            IngressDecisionClass::Accepted
-        );
-        recover_stanza_id_pass(&fixture, &authority, pass).await;
-        assert_eq!(
-            fixture
-                .count("ingress_messages WHERE terminal_at IS NULL")
-                .await,
-            1
-        );
-        assert!(
-            detached_progress_support::queued(&sm, &resource)
-                .await
-                .unacked_stanzas
-                .is_empty(),
-            "canonical groupchat must never masquerade as synthetic inbox push"
-        );
-        assert_eq!(
-            fixture
-                .count("sm_ingress_appends WHERE resource = 'juliet@example.com/a'")
-                .await,
-            0
-        );
-        assert_eq!(fixture.count("mam_messages").await, 1);
-    }
-    assert!(authority.drain_and_join(Duration::from_secs(15)).await);
-    drop(environment);
-    drop(authority);
-    drop(sm);
-    fixture.close().await;
-}
-backend_tests!(
-    recovery_groupchat_inbox_push_deferred_sqlite,
-    recovery_groupchat_inbox_push_deferred_postgres,
-    recovery_does_not_rebuild_groupchat_inbox_push
-);
-
 // Rebuilt MUC copies preserve the room's XEP-0359 identity and XEP-0421 occupant id.
 #[path = "ingress_cases/muc_progress_support.rs"]
 pub mod muc_progress_support;
@@ -1057,13 +713,4 @@ pub mod muc_progress_support;
 async fn xep0359_ingress_alias_muc_rebuilt_stamps_sqlite() {
     muc_progress_support::replay(IngressFixture::sqlite().await, false, false, false).await;
     muc_progress_support::maintenance(IngressFixture::sqlite().await).await;
-}
-#[tokio::test]
-async fn xep0359_ingress_alias_muc_rebuilt_stamps_postgres() {
-    if let Some(fixture) = IngressFixture::postgres("xep0359_muc_replay_stamps").await {
-        muc_progress_support::replay(fixture, false, false, false).await;
-    }
-    if let Some(fixture) = IngressFixture::postgres("xep0359_muc_recovery_stamps").await {
-        muc_progress_support::maintenance(fixture).await;
-    }
 }

@@ -185,50 +185,9 @@ async fn replayed_frame_receipt_case(state: Arc<WebSocketState>) {
     wait_for_receipts(&state).await;
 }
 
-async fn postgres_state() -> Option<(Arc<WebSocketState>, sqlx::PgPool, String)> {
-    let database_url = waddle_ws_test_support::require_test_postgres_url()?;
-    let admin = sqlx::PgPool::connect(&database_url)
-        .await
-        .expect("postgres");
-    let schema = format!("ingress_replay_{}", uuid::Uuid::new_v4().simple());
-    sqlx::query(&format!("CREATE SCHEMA {schema}"))
-        .execute(&admin)
-        .await
-        .expect("schema");
-    let mut url = url::Url::parse(&database_url).expect("URL");
-    url.query_pairs_mut()
-        .append_pair("options", &format!("-c search_path={schema}"));
-    let pool = Arc::new(
-        crate::db::DatabasePool::try_new(
-            crate::db::DatabaseConfig::new(crate::db::DatabaseDriver::Postgres, url.to_string()),
-            crate::db::PoolConfig,
-        )
-        .await
-        .expect("pool"),
-    );
-    Some((
-        create_test_websocket_state_with_db_pool(pool).await,
-        admin,
-        schema,
-    ))
-}
-
 #[tokio::test]
 async fn ingress_replayed_frame_completes_receipts_sqlite() {
     replayed_frame_receipt_case(create_test_websocket_state().await).await;
-}
-
-#[tokio::test]
-async fn ingress_replayed_frame_completes_receipts_postgres() {
-    let Some((state, admin, schema)) = postgres_state().await else {
-        return;
-    };
-    replayed_frame_receipt_case(state).await;
-    sqlx::query(&format!("DROP SCHEMA {schema} CASCADE"))
-        .execute(&admin)
-        .await
-        .expect("drop schema");
-    admin.close().await;
 }
 
 #[derive(Clone, Copy)]
@@ -389,33 +348,6 @@ async fn ingress_resume_h_completes_carrier_before_removal_sqlite() {
     receipt_boundary_case(create_test_websocket_state().await, ReceiptBoundary::Resume).await;
 }
 
-async fn postgres_receipt_boundary(boundary: ReceiptBoundary) {
-    let Some((state, admin, schema)) = postgres_state().await else {
-        return;
-    };
-    receipt_boundary_case(state, boundary).await;
-    sqlx::query(&format!("DROP SCHEMA {schema} CASCADE"))
-        .execute(&admin)
-        .await
-        .expect("drop schema");
-    admin.close().await;
-}
-
-#[tokio::test]
-async fn ingress_written_carrier_survives_later_batch_failure_postgres() {
-    postgres_receipt_boundary(ReceiptBoundary::LaterWriteFailure).await;
-}
-
-#[tokio::test]
-async fn ingress_ack_completes_carrier_before_removal_postgres() {
-    postgres_receipt_boundary(ReceiptBoundary::Ack).await;
-}
-
-#[tokio::test]
-async fn ingress_resume_h_completes_carrier_before_removal_postgres() {
-    postgres_receipt_boundary(ReceiptBoundary::Resume).await;
-}
-
 #[tokio::test]
 async fn ingress_ack_receipt_failure_advances_and_retries_sqlite() {
     receipt_boundary_case(
@@ -423,11 +355,6 @@ async fn ingress_ack_receipt_failure_advances_and_retries_sqlite() {
         ReceiptBoundary::AckPersistenceFailure,
     )
     .await;
-}
-
-#[tokio::test]
-async fn ingress_ack_receipt_failure_advances_and_retries_postgres() {
-    postgres_receipt_boundary(ReceiptBoundary::AckPersistenceFailure).await;
 }
 
 async fn ack_deletion_failure_case(mut state: Arc<WebSocketState>) {
@@ -626,17 +553,4 @@ async fn ack_deletion_failure_case(mut state: Arc<WebSocketState>) {
 #[tokio::test]
 async fn ingress_ack_deletion_failure_gates_fresh_cleanup_sqlite() {
     ack_deletion_failure_case(create_test_websocket_state().await).await;
-}
-
-#[tokio::test]
-async fn ingress_ack_deletion_failure_gates_fresh_cleanup_postgres() {
-    let Some((state, admin, schema)) = postgres_state().await else {
-        return;
-    };
-    ack_deletion_failure_case(state).await;
-    sqlx::query(&format!("DROP SCHEMA {schema} CASCADE"))
-        .execute(&admin)
-        .await
-        .expect("drop schema");
-    admin.close().await;
 }

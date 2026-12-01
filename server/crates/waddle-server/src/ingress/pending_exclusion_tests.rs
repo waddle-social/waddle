@@ -188,40 +188,14 @@ async fn specialized_replay(fixture: IngressFixture, live: bool, decline: bool) 
 }
 
 macro_rules! dialect_tests {
-    ($sqlite:ident, $postgres:ident, $live:expr, $decline:expr) => {
+    ($sqlite:ident, $live:expr, $decline:expr) => {
         #[tokio::test]
         async fn $sqlite() {
             specialized_replay(IngressFixture::sqlite().await, $live, $decline).await;
         }
-        #[tokio::test]
-        async fn $postgres() {
-            if let Some(fixture) = IngressFixture::postgres(stringify!($postgres)).await {
-                specialized_replay(fixture, $live, $decline).await;
-            }
-        }
     };
 }
-dialect_tests!(
-    sqlite_invite_live_exclusion,
-    postgres_invite_live_exclusion,
-    true,
-    false
-);
-dialect_tests!(
-    sqlite_invite_offline_exclusion,
-    postgres_invite_offline_exclusion,
-    false,
-    false
-);
-dialect_tests!(
-    sqlite_decline_live_exclusion,
-    postgres_decline_live_exclusion,
-    true,
-    true
-);
-dialect_tests!(
-    sqlite_decline_offline_exclusion,
-    postgres_decline_offline_exclusion,
-    false,
-    true
-);
+dialect_tests!(sqlite_invite_live_exclusion, true, false);
+dialect_tests!(sqlite_invite_offline_exclusion, false, false);
+dialect_tests!(sqlite_decline_live_exclusion, true, true);
+dialect_tests!(sqlite_decline_offline_exclusion, false, true);

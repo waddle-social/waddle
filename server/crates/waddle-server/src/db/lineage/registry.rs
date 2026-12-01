@@ -3,21 +3,17 @@ use std::sync::Arc;
 
 use async_trait::async_trait;
 use futures::future::join_all;
-use sqlx::postgres::PgPool;
 use sqlx::sqlite::SqlitePool;
 
 use crate::config::LineageConfig;
 use crate::db::{Database, DatabaseDriver, DatabaseError};
 
-use super::{
-    verify, verify_via_control_plane, verify_via_pg_pool, verify_via_sqlite_pool, AttestedLineage,
-};
+use super::{verify, verify_via_sqlite_pool, AttestedLineage};
 
 /// A durable storage boundary whose readiness is attested by this process.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum DurableStore {
     Global,
-    ControlPlane,
     Mam,
     Sm,
     PendingDelivery,
@@ -31,7 +27,6 @@ impl fmt::Display for DurableStore {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter.write_str(match self {
             Self::Global => "global",
-            Self::ControlPlane => "control_plane",
             Self::Mam => "mam",
             Self::Sm => "sm",
             Self::PendingDelivery => "pending_delivery",
@@ -49,12 +44,8 @@ pub enum LineageStatus {
     Initializing,
     MissingLineage,
     DeploymentUuidMismatch,
-    SystemIdentifierUnavailable,
-    /// Persisted PG identity (system identifier, database, or schema) does
-    /// not match the live connection — the clone/restore/mis-point class.
-    IdentityMismatch,
     /// The lineage table or row is structurally unusable (unknown format,
-    /// invalid UUIDs, NULL identity fields, multiple rows, missing columns).
+    /// invalid UUIDs, multiple rows, missing columns).
     MalformedLineage,
     /// A transport-level failure (connection loss, pool exhaustion) kept the
     /// probe from reaching the database at all. Transient by construction.
@@ -69,8 +60,6 @@ impl LineageStatus {
             Self::Initializing => "initializing",
             Self::MissingLineage => "missing_lineage",
             Self::DeploymentUuidMismatch => "deployment_uuid_mismatch",
-            Self::SystemIdentifierUnavailable => "system_identifier_unavailable",
-            Self::IdentityMismatch => "identity_mismatch",
             Self::MalformedLineage => "malformed_lineage",
             Self::ProbeError => "probe_error",
             Self::ProbeTimeout => "probe_timeout",
@@ -85,13 +74,6 @@ impl LineageStatus {
 pub trait LineageAttestor: Send + Sync {
     async fn attest(&self, config: &LineageConfig) -> Result<AttestedLineage, DatabaseError>;
     fn driver(&self) -> DatabaseDriver;
-
-    /// Whether a previously proven identity may survive an unavailable probe.
-    /// Attested pool hooks can turn an identity refusal into a checkout timeout,
-    /// so that pool must not treat such uncertainty as a proven identity.
-    fn allow_sticky_unavailable(&self) -> bool {
-        true
-    }
 }
 
 #[derive(Clone)]
@@ -100,25 +82,13 @@ pub struct DatabaseLineageAttestor {
 }
 
 #[derive(Clone)]
-pub struct ControlPlaneLineageAttestor {
-    database: Database,
-}
-
-#[derive(Clone)]
 pub enum SqlxLineageBackend {
     Sqlite(SqlitePool),
-    Postgres(PgPool),
 }
 
 #[derive(Clone)]
 pub struct SqlxLineageAttestor {
     backend: SqlxLineageBackend,
-}
-
-impl ControlPlaneLineageAttestor {
-    pub fn new(database: Database) -> Self {
-        Self { database }
-    }
 }
 
 impl DatabaseLineageAttestor {
@@ -133,67 +103,16 @@ impl SqlxLineageAttestor {
             backend: SqlxLineageBackend::Sqlite(pool),
         }
     }
-
-    pub fn from_postgres(pool: PgPool) -> Self {
-        Self {
-            backend: SqlxLineageBackend::Postgres(pool),
-        }
-    }
 }
 
 #[async_trait]
 impl LineageAttestor for DatabaseLineageAttestor {
     async fn attest(&self, config: &LineageConfig) -> Result<AttestedLineage, DatabaseError> {
-        let Some(capability) = self.database.attested_pg_writer_capability() else {
-            return verify(&self.database, config).await;
-        };
-        let expected = capability.attested_lineage_for_deployment(config.deployment_uuid)?;
-        crate::db::bootstrap::verify_store_lineage_runtime(&self.database, config, &expected)
-            .await
-            .map_err(|error| match error {
-                crate::db::bootstrap::RuntimeAttachmentError::Database(error) => error,
-                _ => crate::db::physical_attestation::PhysicalAttestationError::Mismatch {
-                    field: "runtime lineage attachment",
-                }
-                .into(),
-            })
+        verify(&self.database, config).await
     }
 
     fn driver(&self) -> DatabaseDriver {
         self.database.driver()
-    }
-
-    fn allow_sticky_unavailable(&self) -> bool {
-        !self.database.uses_attested_postgres_pool()
-    }
-}
-
-#[async_trait]
-impl LineageAttestor for ControlPlaneLineageAttestor {
-    async fn attest(&self, config: &LineageConfig) -> Result<AttestedLineage, DatabaseError> {
-        if !self.database.uses_attested_postgres_pool() {
-            return verify_via_control_plane(&self.database, config).await;
-        }
-        let (database, expected) = self
-            .database
-            .attested_control_plane_lineage_view(config.deployment_uuid)?;
-        crate::db::bootstrap::verify_store_lineage_runtime(&database, config, &expected)
-            .await
-            .map_err(|error| match error {
-                crate::db::bootstrap::RuntimeAttachmentError::Database(error) => error,
-                _ => crate::db::physical_attestation::PhysicalAttestationError::Mismatch {
-                    field: "control-plane runtime lineage attachment",
-                }
-                .into(),
-            })
-    }
-
-    fn driver(&self) -> DatabaseDriver {
-        self.database.driver()
-    }
-
-    fn allow_sticky_unavailable(&self) -> bool {
-        !self.database.uses_attested_postgres_pool()
     }
 }
 
@@ -202,14 +121,12 @@ impl LineageAttestor for SqlxLineageAttestor {
     async fn attest(&self, config: &LineageConfig) -> Result<AttestedLineage, DatabaseError> {
         match &self.backend {
             SqlxLineageBackend::Sqlite(pool) => verify_via_sqlite_pool(pool, config).await,
-            SqlxLineageBackend::Postgres(pool) => verify_via_pg_pool(pool, config).await,
         }
     }
 
     fn driver(&self) -> DatabaseDriver {
         match &self.backend {
             SqlxLineageBackend::Sqlite(_) => DatabaseDriver::Sqlite,
-            SqlxLineageBackend::Postgres(_) => DatabaseDriver::Postgres,
         }
     }
 }
@@ -220,9 +137,7 @@ pub enum LineageTopology {
     Probe {
         attestor: Arc<dyn LineageAttestor>,
         /// Set once on the first successful attestation. A pool's identity
-        /// is treated as stable across transport failures for legacy pools.
-        /// Physically attested pools refuse sticky success when a later probe
-        /// is unavailable because their checkout hook may conceal a refusal.
+        /// is treated as stable across transport failures.
         last_good: std::sync::OnceLock<AttestedLineage>,
     },
     Alias {
@@ -259,10 +174,6 @@ impl LineageRegistryBuilder {
 
     pub fn register_database(&mut self, store: DurableStore, database: Database) {
         self.register_probe(store, Arc::new(DatabaseLineageAttestor::new(database)));
-    }
-
-    pub fn register_control_plane(&mut self, store: DurableStore, database: Database) {
-        self.register_probe(store, Arc::new(ControlPlaneLineageAttestor::new(database)));
     }
 
     pub fn register_alias(&mut self, store: DurableStore, of: DurableStore) {
@@ -303,8 +214,8 @@ impl LineageRegistry {
 
     /// `probe_timeout` bounds EACH boundary's probe individually so one
     /// stalled pool cannot withhold another boundary's already-definitive
-    /// answer from the report. A timed-out probe uses a proven result only
-    /// when that attestor permits sticky unavailability.
+    /// answer from the report. A timed-out probe keeps a previously proven
+    /// result.
     pub async fn attest(
         &self,
         config: &LineageConfig,
@@ -322,26 +233,22 @@ impl LineageRegistry {
                 LineageTopology::Alias { .. } | LineageTopology::Ephemeral => None,
             });
         let results = join_all(probes.map(|(store, attestor, last_good)| async move {
-            let allow_sticky = attestor.allow_sticky_unavailable();
             let outcome = tokio::time::timeout(probe_timeout, attestor.attest(config)).await;
-            (store, last_good, allow_sticky, outcome)
+            (store, last_good, outcome)
         }))
         .await;
-        for (store, last_good, allow_sticky, outcome) in results {
+        for (store, last_good, outcome) in results {
             let result = match outcome {
                 Ok(result) => result,
-                // A legacy probe may treat a stall as reachability. An
-                // attested pool must fail closed: its hook can conceal a
-                // definite identity refusal behind the same timeout.
-                Err(_) => match (allow_sticky, last_good.get()) {
-                    (true, Some(_)) => {
+                Err(_) => match last_good.get() {
+                    Some(_) => {
                         tracing::warn!(
                             store = %store,
                             "lineage probe timed out on a previously proven boundary; keeping the proven attestation"
                         );
                         continue;
                     }
-                    _ => {
+                    None => {
                         failures.push((store, LineageStatus::ProbeTimeout));
                         continue;
                     }
@@ -351,10 +258,9 @@ impl LineageRegistry {
                 Ok(attested) => {
                     let _ = last_good.set(attested);
                 }
-                // Legacy sticky success applies only to a whitelisted
-                // transport-level error on an already proven boundary.
-                // Attested-pool hook errors are ambiguous and do not stick.
-                Err(error) => match (allow_sticky && is_transport_error(&error), last_good.get()) {
+                // Sticky success applies only to a whitelisted transport-level
+                // error on an already proven boundary.
+                Err(error) => match (is_transport_error(&error), last_good.get()) {
                     (false, _) | (_, None) => {
                         tracing::warn!(
                             store = %store,
@@ -384,19 +290,10 @@ fn status_for_error(error: &DatabaseError) -> LineageStatus {
         | DatabaseError::Lineage(super::LineageError::DeploymentUuidUnconfigured { .. }) => {
             LineageStatus::DeploymentUuidMismatch
         }
-        DatabaseError::Lineage(super::LineageError::SystemIdentifierUnavailable) => {
-            LineageStatus::SystemIdentifierUnavailable
-        }
-        DatabaseError::Lineage(
-            super::LineageError::SystemIdentifierMismatch { .. }
-            | super::LineageError::DatabaseIdentityMismatch { .. }
-            | super::LineageError::SchemaIdentityMismatch { .. },
-        ) => LineageStatus::IdentityMismatch,
         DatabaseError::Lineage(
             super::LineageError::UnknownFormat { .. }
             | super::LineageError::MalformedTable { .. }
-            | super::LineageError::InvalidUuid { .. }
-            | super::LineageError::InvalidPostgresIdentity { .. },
+            | super::LineageError::InvalidUuid { .. },
         ) => LineageStatus::MalformedLineage,
         error if is_transport_error(error) => LineageStatus::ProbeError,
         _ => LineageStatus::VerificationFailed,
@@ -411,28 +308,15 @@ fn status_for_error(error: &DatabaseError) -> LineageStatus {
 fn is_transport_error(error: &DatabaseError) -> bool {
     match error {
         DatabaseError::ConnectionFailed(_) => true,
-        DatabaseError::Internal(source)
-        | DatabaseError::PhysicalAttestation(
-            crate::db::physical_attestation::PhysicalAttestationError::Database(source),
-        ) => match source {
+        DatabaseError::Internal(source) => matches!(
+            source,
             sqlx::Error::Io(_)
-            | sqlx::Error::Tls(_)
-            | sqlx::Error::Protocol(_)
-            | sqlx::Error::PoolTimedOut
-            | sqlx::Error::PoolClosed
-            | sqlx::Error::WorkerCrashed => true,
-            // A Postgres restart/failover terminates in-flight queries with
-            // an ErrorResponse, not an I/O error: the shutdown/connect codes
-            // of class 57 (57P01 admin_shutdown, 57P02 crash_shutdown,
-            // 57P03 cannot_connect_now) and class 08 (connection exception)
-            // are reachability, not an answer about the data. Deliberately
-            // NOT the whole class 57: 57014 query_canceled is an answer
-            // (statement_timeout behind a lock) and must stay definitive.
-            sqlx::Error::Database(database_error) => database_error.code().is_some_and(|code| {
-                matches!(code.as_ref(), "57P01" | "57P02" | "57P03") || code.starts_with("08")
-            }),
-            _ => false,
-        },
+                | sqlx::Error::Tls(_)
+                | sqlx::Error::Protocol(_)
+                | sqlx::Error::PoolTimedOut
+                | sqlx::Error::PoolClosed
+                | sqlx::Error::WorkerCrashed
+        ),
         _ => false,
     }
 }
@@ -480,56 +364,10 @@ impl LineageReport {
 
 #[cfg(test)]
 mod transport_classification_tests {
-    use super::{is_transport_error, status_for_error, LineageStatus};
-    use crate::db::physical_attestation::PhysicalAttestationError;
+    use super::is_transport_error;
+    use super::status_for_error;
+    use super::LineageStatus;
     use crate::db::DatabaseError;
-
-    #[derive(Debug)]
-    struct FakePgError(&'static str);
-
-    impl std::fmt::Display for FakePgError {
-        fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-            write!(formatter, "fake pg error {}", self.0)
-        }
-    }
-
-    impl std::error::Error for FakePgError {}
-
-    impl sqlx::error::DatabaseError for FakePgError {
-        fn message(&self) -> &str {
-            "fake pg error"
-        }
-
-        fn code(&self) -> Option<std::borrow::Cow<'_, str>> {
-            Some(std::borrow::Cow::Borrowed(self.0))
-        }
-
-        fn kind(&self) -> sqlx::error::ErrorKind {
-            sqlx::error::ErrorKind::Other
-        }
-
-        fn as_error(&self) -> &(dyn std::error::Error + Send + Sync + 'static) {
-            self
-        }
-
-        fn as_error_mut(&mut self) -> &mut (dyn std::error::Error + Send + Sync + 'static) {
-            self
-        }
-
-        fn into_error(self: Box<Self>) -> Box<dyn std::error::Error + Send + Sync + 'static> {
-            self
-        }
-    }
-
-    fn database_error(code: &'static str) -> DatabaseError {
-        DatabaseError::Internal(sqlx::Error::Database(Box::new(FakePgError(code))))
-    }
-
-    fn attestor_error(code: &'static str) -> DatabaseError {
-        DatabaseError::PhysicalAttestation(PhysicalAttestationError::Database(
-            sqlx::Error::Database(Box::new(FakePgError(code))),
-        ))
-    }
 
     #[test]
     fn pool_and_io_class_errors_are_transport() {
@@ -539,40 +377,10 @@ mod transport_classification_tests {
         assert!(is_transport_error(&DatabaseError::ConnectionFailed(
             "refused".to_string()
         )));
-        assert!(is_transport_error(&DatabaseError::PhysicalAttestation(
-            PhysicalAttestationError::Database(sqlx::Error::PoolTimedOut)
-        )));
     }
 
     #[test]
-    fn postgres_shutdown_and_connection_sqlstates_are_transport() {
-        // 57P01 admin_shutdown / 57P03 cannot_connect_now: a restart or
-        // failover terminating the in-flight query.
-        assert!(is_transport_error(&database_error("57P01")));
-        assert!(is_transport_error(&database_error("57P03")));
-        // Class 08: connection exception.
-        assert!(is_transport_error(&database_error("08006")));
-        assert!(is_transport_error(&attestor_error("57P01")));
-        assert!(is_transport_error(&attestor_error("08006")));
-        assert_eq!(
-            status_for_error(&attestor_error("57P01")),
-            LineageStatus::ProbeError
-        );
-        // 57014 query_canceled is the DATABASE answering (statement_timeout
-        // behind a lock) — definitive, never sticky.
-        assert!(!is_transport_error(&database_error("57014")));
-        assert!(!is_transport_error(&attestor_error("57014")));
-    }
-
-    #[test]
-    fn data_answering_sqlstates_are_definitive() {
-        // undefined_table: the database ANSWERED that `_lineage` is gone —
-        // the wipe/restore class must never ride the sticky path.
-        assert!(!is_transport_error(&database_error("42P01")));
-        // insufficient_privilege.
-        assert!(!is_transport_error(&database_error("42501")));
-        assert!(!is_transport_error(&attestor_error("42501")));
-        // And typed lineage refusals are always definitive.
+    fn typed_lineage_refusals_are_definitive() {
         assert!(!is_transport_error(&DatabaseError::Lineage(
             super::super::LineageError::MissingRow
         )));

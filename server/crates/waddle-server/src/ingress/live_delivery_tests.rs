@@ -87,13 +87,6 @@ async fn sqlite_concurrent_live_sends_and_missing_receipt_repair_enqueue_once() 
 }
 
 #[tokio::test]
-async fn postgres_concurrent_live_sends_and_missing_receipt_repair_enqueue_once() {
-    if let Some(fixture) = IngressFixture::postgres("live_sends").await {
-        concurrent_and_receipt_repair(fixture).await;
-    }
-}
-
-#[tokio::test]
 async fn definite_queue_failure_releases_and_unknown_completion_retries_after_deadline() {
     let fixture = IngressFixture::sqlite().await;
     let authority = fixture.authority().await;
@@ -220,7 +213,7 @@ async fn wrong_resource_receipt_and_stanza_cannot_allocate_send_lease() {
 async fn detached_custody_wins_before_live_claim(fixture: IngressFixture) {
     let authority = fixture.authority().await;
     let (context, target, stanza) = recorded(&fixture).await;
-    let postgres = fixture.db.driver() == crate::db::DatabaseDriver::Postgres;
+    let postgres = false;
     let mut custody = if postgres {
         fixture.db.begin().await
     } else {
@@ -269,13 +262,6 @@ async fn detached_custody_wins_before_live_claim(fixture: IngressFixture) {
 #[tokio::test]
 async fn sqlite_detached_custody_prevents_live_send_even_without_progress() {
     detached_custody_wins_before_live_claim(IngressFixture::sqlite().await).await;
-}
-
-#[tokio::test]
-async fn postgres_detached_custody_prevents_live_send_even_without_progress() {
-    if let Some(fixture) = IngressFixture::postgres("live_custody_interlock").await {
-        detached_custody_wins_before_live_claim(fixture).await;
-    }
 }
 
 #[tokio::test]

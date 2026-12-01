@@ -102,10 +102,3 @@ async fn sqlite_retention_collects_only_settled_send_attempts() {
     retention_preserves_unresolved_and_collects_settled_attempts(IngressFixture::sqlite().await)
         .await;
 }
-
-#[tokio::test]
-async fn postgres_retention_collects_only_settled_send_attempts() {
-    if let Some(fixture) = IngressFixture::postgres("send_attempt_retention").await {
-        retention_preserves_unresolved_and_collects_settled_attempts(fixture).await;
-    }
-}

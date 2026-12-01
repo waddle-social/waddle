@@ -67,14 +67,6 @@ impl ExtensionGrantRepository {
         // Serialize complete-set reconciliation with other configuration and
         // revocation writers. Grant assertions remain compatible share readers;
         // individual revoked rows still wait for their admission share locks.
-        if tx.transaction_mut().driver() == DatabaseDriver::Postgres {
-            tx.transaction_mut()
-                .execute(
-                    "LOCK TABLE extension_grants IN SHARE ROW EXCLUSIVE MODE",
-                    (),
-                )
-                .await?;
-        }
         let mut rows = tx.transaction_mut().query(
             "SELECT grant_id, plugin_id, scope, room_jid FROM extension_grants WHERE tenant_id = ? AND revoked_at IS NULL ORDER BY grant_id",
             crate::db_params![tenant.as_str()],
@@ -249,11 +241,10 @@ impl ExtensionGrantRepository {
 
 fn dialect_sql(
     tx: &mut IngressUowTransaction<'_>,
-    postgres: &'static str,
+    _postgres: &'static str,
     sqlite: &'static str,
 ) -> &'static str {
     match tx.transaction_mut().driver() {
-        DatabaseDriver::Postgres => postgres,
         DatabaseDriver::Sqlite => sqlite,
     }
 }

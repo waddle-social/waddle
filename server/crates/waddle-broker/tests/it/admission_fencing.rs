@@ -1,5 +1,5 @@
 //! Comprehensive M4 tests for 3-fence `AdmissionLedgerStore` (Turso WAL &
-//! SqliteCompat), `BrokerReplicaFence`, device-signed invocation, payer
+//! Turso), `BrokerReplicaFence`, device-signed invocation, payer
 //! separation, principal denial, `unknown_after_send` quarantine, tenant
 //! deletion cascade, and deterministic `Barrier` + PObserve trace verification.
 
@@ -18,7 +18,6 @@ use waddle_broker::admission::invocation::{
     validate_principal_and_payer, validate_signed_invocation, InvocationError, InvocationPrincipal,
     PayerSelection, SignedInferenceInvocation,
 };
-use waddle_broker::admission::postgres::SqliteCompatAdmissionLedgerStore;
 use waddle_broker::admission::replica_fence::BrokerReplicaFence;
 use waddle_broker::admission::service::{
     AdmissionBarrierHooks, AdmissionServiceError, AdmitInvocationInput, BrokerAdmissionService,
@@ -268,17 +267,12 @@ where
 }
 
 #[tokio::test]
-async fn admission_ledger_three_fence_turso_and_sqlite_compat() {
+async fn admission_ledger_three_fence_turso() {
     let dir = TempDir::new().expect("tempdir");
     let turso_store = TursoAdmissionLedgerStore::open(dir.path().join("admission.db"))
         .await
         .expect("open turso admission store");
     exercise_three_fence_contract(&turso_store).await;
-
-    let sqlite_store = SqliteCompatAdmissionLedgerStore::in_memory()
-        .await
-        .expect("open sqlite compat store");
-    exercise_three_fence_contract(&sqlite_store).await;
 }
 
 #[tokio::test]
@@ -437,9 +431,10 @@ async fn replica_fence_closes_before_mutation_and_aborts_peer_streams() {
 
 #[tokio::test]
 async fn run_step_ledger_bounds_multi_turn_steps_tokens_and_spend() {
-    let store = SqliteCompatAdmissionLedgerStore::in_memory()
+    let store_dir = TempDir::new().expect("tempdir");
+    let store = TursoAdmissionLedgerStore::open(store_dir.path().join("admission.db"))
         .await
-        .expect("open sqlite compat");
+        .expect("open turso admission store");
     let tenant = test_tenant("acme.example");
     let cred = CredentialKey {
         credential_id: Uuid::new_v4(),
@@ -538,10 +533,11 @@ async fn run_step_ledger_bounds_multi_turn_steps_tokens_and_spend() {
 
 #[tokio::test]
 async fn payer_separation_never_silently_switches_member_to_tenant() {
+    let ledger_dir = TempDir::new().expect("tempdir");
     let ledger = Arc::new(
-        SqliteCompatAdmissionLedgerStore::in_memory()
+        TursoAdmissionLedgerStore::open(ledger_dir.path().join("admission.db"))
             .await
-            .expect("sqlite compat"),
+            .expect("open turso admission store"),
     );
     let perms = Arc::new(LocalPermissionBackend::new(AuthzCallerRole::Broker));
     let tenant = test_tenant("acme.example");
@@ -933,9 +929,10 @@ async fn quarantine_unknown_after_send_transitions_and_blocks_redispatch() {
 
 #[tokio::test]
 async fn quarantine_budget_conserves_reserved_spend_conservatively() {
-    let store = SqliteCompatAdmissionLedgerStore::in_memory()
+    let store_dir = TempDir::new().expect("tempdir");
+    let store = TursoAdmissionLedgerStore::open(store_dir.path().join("admission.db"))
         .await
-        .expect("sqlite compat");
+        .expect("open turso admission store");
     let tenant = test_tenant("acme.example");
     let cred = CredentialKey {
         credential_id: Uuid::new_v4(),
@@ -1551,10 +1548,11 @@ async fn e2e_gate2_dual_broker_race_single_provider_dispatch_and_pobserve() {
 
 #[tokio::test]
 async fn signed_invocation_binding_rejects_cross_account_signer_and_tampered_fields() {
+    let ledger_dir = TempDir::new().expect("tempdir");
     let ledger = Arc::new(
-        SqliteCompatAdmissionLedgerStore::in_memory()
+        TursoAdmissionLedgerStore::open(ledger_dir.path().join("admission.db"))
             .await
-            .expect("sqlite compat"),
+            .expect("open turso admission store"),
     );
     let perms = Arc::new(LocalPermissionBackend::new(AuthzCallerRole::Broker));
     let tenant = test_tenant("acme.example");
@@ -1850,17 +1848,12 @@ where
 }
 
 #[tokio::test]
-async fn cross_tenant_run_id_hijack_fails_closed_on_turso_and_sqlite_compat() {
+async fn cross_tenant_run_id_hijack_fails_closed_on_turso() {
     let dir = TempDir::new().expect("tempdir");
     let turso_store = TursoAdmissionLedgerStore::open(dir.path().join("run_isolation.db"))
         .await
         .expect("open turso");
     exercise_cross_tenant_run_id_hijack_denied(&turso_store).await;
-
-    let sqlite_store = SqliteCompatAdmissionLedgerStore::in_memory()
-        .await
-        .expect("open sqlite compat");
-    exercise_cross_tenant_run_id_hijack_denied(&sqlite_store).await;
 }
 
 #[tokio::test]

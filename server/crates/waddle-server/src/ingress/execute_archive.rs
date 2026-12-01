@@ -1,8 +1,9 @@
 //! Store a frozen system archive only after its authorizing room mutation.
 use crate::ingress::decision::IngressDecision;
+use crate::ingress_uow::IngressUnitOfWork;
 use crate::ingress_uow::{
-    settle_recorded, CanonicalMessageRepository, EffectIntentRepository, IngressUnitOfWork,
-    IngressUowError, IngressUowTransaction, MamArchiveRepository,
+    settle_recorded, CanonicalMessageRepository, EffectIntentRepository, IngressUowError,
+    IngressUowTransaction, MamArchiveRepository,
 };
 use crate::server::routes::interpret::effects::room::{ExternalRoomEffect, RoomFenceRequirement};
 use crate::server::routes::interpret::effects::{EffectOutcome, SettledCompletion, SettledOutcome};

@@ -96,19 +96,3 @@ async fn sqlite_ingress_begin_with_timeouts_maps_pool_checkout_expiry_to_timeout
         .expect("open SQLite database");
     assert_ingress_checkout_timeout(db).await;
 }
-
-#[tokio::test]
-async fn postgres_ingress_begin_with_timeouts_bounds_pool_checkout() {
-    let Some(database_url) = waddle_ws_test_support::require_test_postgres_url() else {
-        eprintln!("skipping postgres_ingress_begin_with_timeouts_bounds_pool_checkout: WADDLE_TEST_POSTGRES_URL not set");
-        return;
-    };
-    let config = DatabaseConfig {
-        pool_size: 1,
-        ..DatabaseConfig::new(DatabaseDriver::Postgres, database_url)
-    };
-    let db = Database::from_config("ingress-checkout-timeout", &config)
-        .await
-        .expect("open PostgreSQL database");
-    assert_ingress_checkout_timeout(db).await;
-}

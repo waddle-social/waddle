@@ -14,12 +14,13 @@ use waddle_xmpp::mam::{ArchiveOrdinal, ArchivedMessage};
 
 use crate::ingress_uow::{
     ArchiveDispatchObligation, ArchiveDispatchRepository, DispatchReadiness, DispatchTarget,
-    IngressUnitOfWork, IngressUowError, IngressUowTransaction,
+    IngressUowError, IngressUowTransaction,
 };
 use crate::server::routes::interpret::effects::delivery::ExternalDeliveryEffect;
 use crate::server::routes::interpret::effects::ExternalEffect;
 
 use super::{EffectReceiptKey, IngressDecision};
+use crate::ingress_uow::IngressUnitOfWork;
 
 /// Bounded backoffs for fair execution rounds or one remote admission request.
 #[derive(Clone, Default)]

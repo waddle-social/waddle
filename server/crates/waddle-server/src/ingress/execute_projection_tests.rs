@@ -446,7 +446,6 @@ async fn preview_atomicity(fixture: IngressFixture) {
     // A newer correction must survive an old outstanding Current mutation.
     let seed_archive = match fixture.db.driver() {
         crate::db::DatabaseDriver::Sqlite => "INSERT INTO mam_messages (id, room_jid, timestamp, from_jid, to_jid, body, archive_seq) VALUES (?, ?, ?, ?, ?, ?, ?)",
-        crate::db::DatabaseDriver::Postgres => "INSERT INTO mam_messages (id, room_jid, timestamp, from_jid, to_jid, body, archive_seq) VALUES (?, ?, ?::timestamptz, ?, ?, ?, ?)",
     };
     for (id, ordinal) in [("original-archive", 1_i64), ("newer", 2_i64)] {
         fixture
@@ -503,18 +502,6 @@ async fn sqlite_activity_projection_and_receipt_commit_or_rollback_together() {
     activity_atomicity(IngressFixture::sqlite().await).await;
 }
 #[tokio::test]
-async fn postgres_activity_projection_and_receipt_commit_or_rollback_together() {
-    if let Some(fixture) = IngressFixture::postgres("atomic_activity").await {
-        activity_atomicity(fixture).await;
-    }
-}
-#[tokio::test]
 async fn sqlite_preview_projection_and_receipt_commit_or_rollback_together() {
     preview_atomicity(IngressFixture::sqlite().await).await;
-}
-#[tokio::test]
-async fn postgres_preview_projection_and_receipt_commit_or_rollback_together() {
-    if let Some(fixture) = IngressFixture::postgres("atomic_preview").await {
-        preview_atomicity(fixture).await;
-    }
 }

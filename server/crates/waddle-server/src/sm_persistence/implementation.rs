@@ -16,7 +16,7 @@ use super::{
     show_wire_str,
 };
 use super::{info, instrument};
-use super::{Database, DatabaseConfig, DatabaseDriver, IntoParams};
+use super::{Database, IntoParams};
 use super::{DateTime, Utc};
 use super::{
     IngressCustodyDisposition, KeyedSnapshotOutcome, PersistedDetachedAppend,
@@ -78,72 +78,6 @@ pub struct DatabaseSmPersistence {
 impl DatabaseSmPersistence {
     pub fn database(&self) -> Database {
         self.db.clone()
-    }
-
-    /// Attach an existing owner-prepared portable PostgreSQL SM schema.
-    ///
-    /// This validates a structural snapshot on the supplied attested main
-    /// lane. It does not run owner bootstrap, establish writer privileges, or
-    /// enable fenced SM and must not be used as a production readiness check.
-    pub async fn attach_existing_postgres(
-        db: Database,
-    ) -> Result<Self, super::SmRuntimeAttachError> {
-        super::runtime_attach::verify(&db, false).await?;
-        Ok(Self {
-            db,
-            stream_locks: Arc::new(StreamLockMap::new()),
-        })
-    }
-
-    /// Attach the production writer only after the schema and effective
-    /// runtime privileges have been checked in one read-only snapshot.
-    pub(crate) async fn attach_runtime_postgres(
-        db: Database,
-    ) -> Result<Self, super::SmRuntimeAttachError> {
-        super::runtime_attach::verify(&db, true).await?;
-        Ok(Self {
-            db,
-            stream_locks: Arc::new(StreamLockMap::new()),
-        })
-    }
-
-    /// Open against `database_url`. Supported schemes:
-    ///
-    /// - `postgres://…` / `postgresql://…` → Postgres adapter
-    /// - `sqlite://…`, bare path, or `:memory:` → SQLite adapter
-    ///
-    /// `None` falls back to in-memory SQLite suitable only for tests.
-    /// `libsql://…` URLs are NOT supported by the current
-    /// [`crate::db::DatabaseDriver`] enum and would silently route to
-    /// the SQLite adapter (which doesn't speak the libSQL wire
-    /// protocol). Reject them explicitly so misconfigured deployments
-    /// fail loudly at startup. (Copilot review on PR #344.)
-    pub async fn open(database_url: Option<&str>) -> Result<Self, SmPersistenceError> {
-        let db = match database_url {
-            Some(url) => {
-                let driver = if url.starts_with("postgres://") || url.starts_with("postgresql://") {
-                    DatabaseDriver::Postgres
-                } else if url.starts_with("libsql://") || url.starts_with("libsql+") {
-                    return Err(SmPersistenceError::Other(format!(
-                        "libsql:// URL '{url}' is not supported by the current \
-                         crate::db::DatabaseDriver (SQLite or Postgres only); \
-                         use sqlite:// or postgres:// instead"
-                    )));
-                } else {
-                    DatabaseDriver::Sqlite
-                };
-                Database::from_config(
-                    "sm_persistence",
-                    &DatabaseConfig::new(driver, url.to_string()),
-                )
-                .await
-                .map_err(|e| SmPersistenceError::Other(e.to_string()))?
-            }
-            None => Database::in_memory("sm_persistence")
-                .await
-                .map_err(|e| SmPersistenceError::Other(e.to_string()))?,
-        };
-        Self::from_database(db).await
     }
 
     pub(crate) async fn from_database(db: Database) -> Result<Self, SmPersistenceError> {

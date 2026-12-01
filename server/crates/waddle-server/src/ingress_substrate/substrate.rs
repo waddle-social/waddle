@@ -25,7 +25,6 @@ use super::{Database, DatabaseDriver, DatabaseError, Row, Transaction};
 use super::{DateTime, Duration, Utc};
 use super::{Digest, Sha256};
 use super::{SmIngressAppendKey, SmIngressReceiptKind};
-use crate::db::physical_attestation::AttestedPostgresWriterCapability;
 
 /// The time an origin-id alias remains available after its message becomes
 /// terminal.  The garbage collector receives `now` and binds the derived
@@ -324,50 +323,6 @@ impl PostgresIngressSubstrate {
         Ok(Self { db })
     }
 
-    /// Start a transaction, taking SQLite's write reservation immediately.
-    /// PostgreSQL begins at READ COMMITTED and locks the supported live epoch.
-    ///
-    /// On a physically attested pool the transaction begins through the typed
-    /// ingress entry instead, which attests its connection before the epoch
-    /// is proven. Either way the result is the handle the write methods
-    /// require, so they cannot run on a transaction opened any other way.
-    pub async fn begin(&self) -> Result<EnteredTransaction<'_>, IngressSubstrateError> {
-        match self.db.attested_pg_writer_capability() {
-            Some(capability) => self.begin_attested(&capability).await,
-            None => super::typed_entry::begin_unattested_substrate_writer(&self.db).await,
-        }
-    }
-
-    /// Start a writer with a capability the caller supplies rather than the
-    /// one the database handle retains, so fixtures can present a capability
-    /// from another pool and observe the refusal.
-    #[cfg(feature = "test-support")]
-    pub(crate) async fn begin_with_attested_pg_writer(
-        &self,
-        capability: &AttestedPostgresWriterCapability,
-    ) -> Result<EnteredTransaction<'_>, IngressSubstrateError> {
-        self.begin_attested(capability).await
-    }
-
-    async fn begin_attested(
-        &self,
-        capability: &AttestedPostgresWriterCapability,
-    ) -> Result<EnteredTransaction<'_>, IngressSubstrateError> {
-        let entry = super::begin_ingress_entry(
-            &self.db,
-            super::IngressEntryRequest {
-                authority: super::IngressEntryAuthority::InstalledGuard(capability),
-                acquisition: super::IngressEntryAcquisition::Immediate,
-                acquisition_deadline: None,
-                explicit_timeouts: None,
-                clamp: super::IngressEntryClamp::Writer,
-            },
-        )
-        .await
-        .map_err(super::IngressEntryError::into_substrate_error)?;
-        Ok(entry.into_parts().0)
-    }
-
     pub async fn record_message(
         &self,
         tx: &mut EnteredTransaction<'_>,
@@ -447,9 +402,6 @@ async fn acquire_epoch_lock_first_in_prepared_transaction(
     tx: &mut Transaction<'_>,
     prepared: Option<&PreparedAttestedReceiptWriter>,
 ) -> Result<ProtocolEpoch, IngressSubstrateError> {
-    if let Some(prepared) = prepared.filter(|prepared| prepared.uses_relation_guard()) {
-        return Ok(prepared.protocol_epoch());
-    }
     read_live_epoch_for_share_in_prepared_transaction(tx, prepared)
         .await
         .map_err(|error| match error {
@@ -495,27 +447,10 @@ pub(in crate::ingress_substrate) async fn read_live_epoch_for_share(
 
 async fn read_live_epoch_for_share_in_prepared_transaction(
     tx: &mut Transaction<'_>,
-    prepared: Option<&PreparedAttestedReceiptWriter>,
+    _prepared: Option<&PreparedAttestedReceiptWriter>,
 ) -> Result<ProtocolEpoch, EpochLockError> {
-    let qualified;
-    let postgres = if prepared.is_some() {
-        qualified = format!(
-            "SELECT epoch FROM {} WHERE id = 1 FOR SHARE",
-            prepared_ingress_relation(prepared, PreparedIngressRelation::Epoch)
-        );
-        qualified.as_str()
-    } else {
-        READ_EPOCH_POSTGRES
-    };
     let mut rows = tx
-        .query(
-            if tx.driver() == DatabaseDriver::Postgres {
-                postgres
-            } else {
-                READ_EPOCH_SQLITE
-            },
-            (),
-        )
+        .query({ READ_EPOCH_SQLITE }, ())
         .await
         .map_err(EpochLockError::Database)?;
     let live_epoch: i64 = rows
@@ -588,72 +523,17 @@ async fn record_message_after_epoch_lock(
 
 pub(in crate::ingress_substrate) async fn insert_message(
     tx: &mut EnteredTransaction<'_>,
-    prepared: Option<&PreparedAttestedReceiptWriter>,
+    _prepared: Option<&PreparedAttestedReceiptWriter>,
     message_key: MessageKey,
     digest: &SemanticDigest,
     envelope: Option<&MessageEnvelope>,
     source: Option<&CanonicalSourceBinding>,
 ) -> Result<bool, IngressSubstrateError> {
     let (digest_version, digest_bytes) = digest.to_storage();
-    if let Some(prepared) = prepared.filter(|prepared| prepared.uses_definer_api_candidate()) {
-        let function = format!(
-            "{}.waddle_ingress_insert_message",
-            quote_postgres_identifier(prepared.schema())
-        );
-        let sql = format!(
-            "SELECT {function}(?::uuid, ?::integer, ?::bytea, ?::smallint, ?::bytea, \
-             ?::text, ?::uuid, ?::numeric, ?::numeric, ?::uuid, ?::numeric)"
-        );
-        let principal = source.map(|source| source.principal());
-        let sm_occurrence = source.and_then(CanonicalSourceBinding::sm_occurrence);
-        let mut rows = tx
-            .query(
-                &sql,
-                crate::db_params![
-                    message_key.to_storage().to_string(),
-                    i32::from(digest_version),
-                    digest_bytes.to_vec(),
-                    envelope.map(|value| value.version().to_storage()),
-                    envelope.map(authority::serialize_envelope).transpose()?,
-                    principal.map(|principal| principal.bare_jid().to_string()),
-                    principal.map(|principal| principal.auth_context_id().as_uuid().to_string()),
-                    principal.map(|principal| principal.auth_context_version().get().to_string()),
-                    principal.map(|principal| principal.auth_epoch().get().to_string()),
-                    sm_occurrence.map(|(id, _)| id.to_storage().to_string()),
-                    sm_occurrence.map(|(_, ordinal)| ordinal.to_storage().to_string()),
-                ],
-            )
-            .await
-            .map_err(discard_database_error)?;
-        let row = rows
-            .next()
-            .await
-            .map_err(discard_database_error)?
-            .ok_or(IngressSubstrateError::InvalidDefinerApiResult)?;
-        let inserted: bool = row.get(0).map_err(discard_database_error)?;
-        if rows.next().await.map_err(discard_database_error)?.is_some() {
-            return Err(IngressSubstrateError::InvalidDefinerApiResult);
-        }
-        return Ok(inserted);
-    }
 
-    let qualified;
-    let postgres = if prepared.is_some() {
-        qualified = format!(
-            "INSERT INTO {} (message_key, digest_version, digest, envelope_version, envelope, source_binding_version, source_bare_jid, source_auth_context_id, source_auth_context_version, source_auth_epoch, source_sm_ingress_id, source_ingress_ordinal) VALUES (?::uuid, ?, ?, ?, ?, ?, ?, ?::uuid, ?::numeric, ?::numeric, ?::uuid, ?::numeric) ON CONFLICT (message_key) DO NOTHING",
-            prepared_ingress_relation(prepared, PreparedIngressRelation::Messages)
-        );
-        qualified.as_str()
-    } else {
-        INSERT_MESSAGE_POSTGRES
-    };
     let inserted = tx
         .execute(
-            if tx.driver() == DatabaseDriver::Postgres {
-                postgres
-            } else {
-                INSERT_MESSAGE_SQLITE
-            },
+            { INSERT_MESSAGE_SQLITE },
             crate::db_params![
                 message_key.to_storage().to_string(),
                 i32::from(digest_version),
@@ -680,17 +560,11 @@ pub(in crate::ingress_substrate) async fn insert_message(
 
 async fn assert_source_principal_if_recorded(
     tx: &mut EnteredTransaction<'_>,
-    prepared: Option<&PreparedAttestedReceiptWriter>,
+    _prepared: Option<&PreparedAttestedReceiptWriter>,
     message_key: MessageKey,
     source: &CanonicalSourceBinding,
 ) -> Result<(), IngressSubstrateError> {
-    let pg = format!(
-        "SELECT source_binding_version::int, source_bare_jid, source_auth_context_id::text, source_auth_context_version::text, source_auth_epoch::text FROM {} WHERE message_key = ?::uuid FOR UPDATE",
-        prepared_ingress_relation(prepared, PreparedIngressRelation::Messages)
-    );
-    let sql = if tx.driver() == DatabaseDriver::Postgres {
-        pg.as_str()
-    } else {
+    let sql = {
         "SELECT source_binding_version, source_bare_jid, source_auth_context_id, source_auth_context_version, source_auth_epoch FROM ingress_messages WHERE message_key = ?"
     };
     let mut rows = tx
@@ -775,13 +649,6 @@ pub(crate) async fn resolve_alias_in_prepared_transaction(
     source: Option<&CanonicalSourceBinding>,
     mint: impl FnOnce() -> MessageKey,
 ) -> Result<AliasResolution, IngressSubstrateError> {
-    if let Some(prepared) = prepared.filter(|prepared| prepared.uses_definer_api_candidate()) {
-        return resolve_alias_via_definer_api(
-            tx, prepared, sender, target, origin_id, digest, source, mint,
-        )
-        .await;
-    }
-
     acquire_supported_epoch_in_prepared_transaction(tx, prepared).await?;
     let alias_key = AliasStorageKey::new(sender, target, origin_id);
     if let Some(stored) = locked_alias(tx, prepared, &alias_key).await? {
@@ -799,23 +666,9 @@ pub(crate) async fn resolve_alias_in_prepared_transaction(
     if !insert_message(tx, prepared, candidate_key, digest, None, source).await? {
         return Err(IngressSubstrateError::MessageContentConflict);
     }
-    let qualified;
-    let postgres = if prepared.is_some() {
-        qualified = format!(
-            "INSERT INTO {} (alias_key_hash, sender_bare_jid, target_kind, target_jid, origin_id, message_key) VALUES (?, ?, ?, ?, ?, ?::uuid) ON CONFLICT (alias_key_hash) DO NOTHING",
-            prepared_ingress_relation(prepared, PreparedIngressRelation::Aliases)
-        );
-        qualified.as_str()
-    } else {
-        INSERT_ALIAS_POSTGRES
-    };
     let inserted = tx
         .execute(
-            if tx.driver() == DatabaseDriver::Postgres {
-                postgres
-            } else {
-                INSERT_ALIAS_SQLITE
-            },
+            { INSERT_ALIAS_SQLITE },
             crate::db_params![
                 alias_key.hash.to_vec(),
                 alias_key.sender.to_string(),
@@ -831,22 +684,8 @@ pub(crate) async fn resolve_alias_in_prepared_transaction(
         return Ok(candidate);
     }
 
-    let qualified;
-    let postgres = if prepared.is_some() {
-        qualified = format!(
-            "DELETE FROM {} WHERE message_key = ?::uuid",
-            prepared_ingress_relation(prepared, PreparedIngressRelation::Messages)
-        );
-        qualified.as_str()
-    } else {
-        DELETE_CANDIDATE_POSTGRES
-    };
     tx.execute(
-        if tx.driver() == DatabaseDriver::Postgres {
-            postgres
-        } else {
-            DELETE_CANDIDATE_SQLITE
-        },
+        { DELETE_CANDIDATE_SQLITE },
         crate::db_params![candidate_key.to_storage().to_string()],
     )
     .await
@@ -859,191 +698,6 @@ pub(crate) async fn resolve_alias_in_prepared_transaction(
         assert_source_principal_if_recorded(tx, prepared, stored.key, source).await?;
     }
     Ok(resolve_alias(true, digest, Some(&stored), || candidate_key))
-}
-
-/// Resolve an origin alias through the dark fixed SECURITY DEFINER API.
-///
-/// The first call is a read-only miss probe so the application-owned key mint
-/// remains lazy. A second call with that key performs the insert and rechecks
-/// the alias under the function's canonical parent lock, all inside the same
-/// caller-owned transaction.
-#[allow(clippy::too_many_arguments)]
-pub(crate) async fn resolve_alias_via_definer_api(
-    tx: &mut EnteredTransaction<'_>,
-    prepared: &PreparedAttestedReceiptWriter,
-    sender: &BareJid,
-    target: &NormalizedTarget,
-    origin_id: &OriginId,
-    digest: &SemanticDigest,
-    source: Option<&CanonicalSourceBinding>,
-    mint: impl FnOnce() -> MessageKey,
-) -> Result<AliasResolution, IngressSubstrateError> {
-    if tx.driver() != DatabaseDriver::Postgres {
-        return Err(IngressSubstrateError::SchemaIdentityMismatch);
-    }
-
-    let probe = call_definer_alias_api(
-        tx, prepared, sender, target, origin_id, digest, source, None,
-    )
-    .await?;
-    let result = match probe {
-        DefinerAliasResult::Missing => {
-            call_definer_alias_api(
-                tx,
-                prepared,
-                sender,
-                target,
-                origin_id,
-                digest,
-                source,
-                Some(mint()),
-            )
-            .await?
-        }
-        result => result,
-    };
-
-    match result {
-        DefinerAliasResult::Inserted(key) => Ok(AliasResolution::Aliased(
-            waddle_xmpp::ingress::AliasOutcome::Inserted(key),
-        )),
-        DefinerAliasResult::Existing(stored) => {
-            Ok(resolve_alias(true, digest, Some(&stored), MessageKey::new))
-        }
-        DefinerAliasResult::Missing => Err(IngressSubstrateError::AliasMissingAfterConflict),
-    }
-}
-
-enum DefinerAliasResult {
-    Missing,
-    Inserted(MessageKey),
-    Existing(StoredAlias),
-}
-
-#[allow(clippy::too_many_arguments)]
-async fn call_definer_alias_api(
-    tx: &mut EnteredTransaction<'_>,
-    prepared: &PreparedAttestedReceiptWriter,
-    sender: &BareJid,
-    target: &NormalizedTarget,
-    origin_id: &OriginId,
-    digest: &SemanticDigest,
-    source: Option<&CanonicalSourceBinding>,
-    candidate: Option<MessageKey>,
-) -> Result<DefinerAliasResult, IngressSubstrateError> {
-    let function = format!(
-        "{}.waddle_ingress_resolve_origin",
-        quote_postgres_identifier(prepared.schema())
-    );
-    let sql = format!(
-        "SELECT canonical_message_key::text, outcome, stored_digest_version, stored_digest \
-         FROM {function}(?::uuid, ?::integer, ?::bytea, ?::bytea, ?::text, ?::integer, \
-         ?::text, ?::text, ?::text, ?::uuid, ?::numeric, ?::numeric, ?::uuid, ?::numeric)"
-    );
-    let alias = AliasStorageKey::new(sender, target, origin_id);
-    let target = &alias.target;
-    let principal = source.map(|source| source.principal());
-    let sm_occurrence = source.and_then(CanonicalSourceBinding::sm_occurrence);
-    let (digest_version, digest_bytes) = digest.to_storage();
-    let mut rows = tx
-        .query(
-            &sql,
-            crate::db_params![
-                candidate.map(|key| key.to_storage().to_string()),
-                i32::from(digest_version),
-                digest_bytes.to_vec(),
-                alias.hash.to_vec(),
-                sender.to_string(),
-                target.kind(),
-                target.jid().to_owned(),
-                origin_id.as_str().to_owned(),
-                principal.map(|principal| principal.bare_jid().to_string()),
-                principal.map(|principal| principal.auth_context_id().as_uuid().to_string()),
-                principal.map(|principal| principal.auth_context_version().get().to_string()),
-                principal.map(|principal| principal.auth_epoch().get().to_string()),
-                sm_occurrence.map(|(id, _)| id.to_storage().to_string()),
-                sm_occurrence.map(|(_, ordinal)| ordinal.to_storage().to_string()),
-            ],
-        )
-        .await
-        .map_err(discard_database_error)?;
-    let row = rows
-        .next()
-        .await
-        .map_err(discard_database_error)?
-        .ok_or(IngressSubstrateError::AliasMissingAfterConflict)?;
-    let key_text: Option<String> = row.get(0).map_err(discard_database_error)?;
-    let outcome: String = row.get(1).map_err(discard_database_error)?;
-    let stored_version: Option<i32> = row.get(2).map_err(discard_database_error)?;
-    let stored_bytes: Option<Vec<u8>> = row.get(3).map_err(discard_database_error)?;
-    if rows.next().await.map_err(discard_database_error)?.is_some() {
-        return Err(IngressSubstrateError::InvalidDefinerApiResult);
-    }
-    let key = key_text
-        .map(|key| {
-            key.parse::<Uuid>()
-                .map(MessageKey::from_storage)
-                .map_err(|_| IngressSubstrateError::InvalidStoredMessageKey)
-        })
-        .transpose()?;
-
-    match outcome.as_str() {
-        "missing"
-            if key.is_none()
-                && stored_version.is_none()
-                && stored_bytes.is_none()
-                && candidate.is_none() =>
-        {
-            Ok(DefinerAliasResult::Missing)
-        }
-        "inserted" => {
-            let key = key.ok_or(IngressSubstrateError::InvalidStoredMessageKey)?;
-            if Some(key) != candidate {
-                return Err(IngressSubstrateError::InvalidDefinerApiResult);
-            }
-            if stored_version != Some(i32::from(digest_version))
-                || stored_bytes.as_deref() != Some(digest_bytes.as_slice())
-            {
-                return Err(IngressSubstrateError::InvalidDefinerApiResult);
-            }
-            Ok(DefinerAliasResult::Inserted(key))
-        }
-        "existing" | "digest_conflict" => {
-            let key = key.ok_or(IngressSubstrateError::InvalidStoredMessageKey)?;
-            let version = stored_version
-                .and_then(|value| u8::try_from(value).ok())
-                .ok_or(IngressSubstrateError::InvalidStoredDigest)?;
-            let bytes: [u8; 32] = stored_bytes
-                .and_then(|bytes| bytes.try_into().ok())
-                .ok_or(IngressSubstrateError::InvalidStoredDigest)?;
-            let stored = SemanticDigest::from_storage(version, bytes)
-                .map_err(|_| IngressSubstrateError::InvalidStoredDigest)?;
-            if (outcome == "existing") != (stored == *digest) {
-                return Err(IngressSubstrateError::InvalidStoredDigest);
-            }
-            Ok(DefinerAliasResult::Existing(StoredAlias {
-                key,
-                digest: stored,
-            }))
-        }
-        "message_key_conflict"
-            if key.is_none() && stored_version.is_none() && stored_bytes.is_none() =>
-        {
-            Err(IngressSubstrateError::MessageContentConflict)
-        }
-        "alias_identity_conflict" if key.is_some() => {
-            Err(IngressSubstrateError::AliasIdentityConflict)
-        }
-        "source_binding_conflict" if key.is_some() => {
-            Err(IngressSubstrateError::SourceBindingConflict)
-        }
-        "principal_assertion_failed"
-            if key.is_none() && stored_version.is_none() && stored_bytes.is_none() =>
-        {
-            Err(IngressSubstrateError::PrincipalAssertionFailed)
-        }
-        _ => Err(IngressSubstrateError::InvalidDefinerApiResult),
-    }
 }
 
 /// Prove an existing relayed origin against its exact canonical parent.
@@ -1067,19 +721,10 @@ pub(crate) async fn assert_relayed_alias_in_prepared_transaction(
     }
 
     let alias_key = AliasStorageKey::new(sender, target, origin_id);
-    let postgres = format!(
-        "SELECT m.message_key::text, m.digest_version, m.digest, a.sender_bare_jid, a.target_kind, a.target_jid, a.origin_id FROM {} a JOIN {} m USING (message_key) WHERE a.alias_key_hash = ? AND a.message_key = ?::uuid FOR UPDATE OF a NOWAIT",
-        prepared_ingress_relation(prepared, PreparedIngressRelation::Aliases),
-        prepared_ingress_relation(prepared, PreparedIngressRelation::Messages),
-    );
     const SQLITE: &str = "SELECT m.message_key, m.digest_version, m.digest, a.sender_bare_jid, a.target_kind, a.target_jid, a.origin_id FROM ingress_origin_aliases a JOIN ingress_messages m USING (message_key) WHERE a.alias_key_hash = ? AND a.message_key = ?";
     let mut rows = tx
         .query(
-            if tx.driver() == DatabaseDriver::Postgres {
-                &postgres
-            } else {
-                SQLITE
-            },
+            { SQLITE },
             crate::db_params![
                 alias_key.hash.to_vec(),
                 message_key.to_storage().to_string()
@@ -1141,83 +786,11 @@ pub(crate) async fn insert_sm_ref_in_prepared_transaction(
         return Ok(MessageWriteOutcome::MessageVanished);
     }
     let generation = authority::wire_generation(tx, prepared, sm_ingress_id, wire_h).await?;
-    if let Some(prepared) = prepared.filter(|prepared| prepared.uses_definer_api_candidate()) {
-        let function = format!(
-            "{}.waddle_ingress_insert_sm_ref",
-            quote_postgres_identifier(prepared.schema())
-        );
-        let mut rows = tx
-            .query(
-                &format!("SELECT {function}(?::uuid, ?::numeric, ?::bigint, ?::bigint, ?::uuid)"),
-                crate::db_params![
-                    sm_ingress_id.to_storage().to_string(),
-                    ordinal.to_storage().to_string(),
-                    i64::from(wire_h.to_storage()),
-                    generation,
-                    message_key.to_storage().to_string(),
-                ],
-            )
-            .await
-            .map_err(discard_database_error)?;
-        let row = rows
-            .next()
-            .await
-            .map_err(discard_database_error)?
-            .ok_or(IngressSubstrateError::InvalidDefinerApiResult)?;
-        let inserted: bool = row.get(0).map_err(discard_database_error)?;
-        if rows.next().await.map_err(discard_database_error)?.is_some() {
-            return Err(IngressSubstrateError::InvalidDefinerApiResult);
-        }
-        if inserted {
-            super::retention::invalidate_retention_in_prepared_transaction(
-                tx,
-                Some(prepared),
-                message_key,
-            )
-            .await?;
-            return Ok(MessageWriteOutcome::Recorded);
-        }
-        let read = prepared_ingress_sql(
-            tx.driver(),
-            Some(prepared),
-            PreparedIngressRelation::SmRefs,
-            READ_SM_REF_POSTGRES,
-            READ_SM_REF_SQLITE,
-        );
-        let existing = stored_child_message_key(
-            tx,
-            &read,
-            crate::db_params![
-                sm_ingress_id.to_storage().to_string(),
-                ordinal.to_storage().to_string(),
-            ],
-        )
-        .await?;
-        if existing == Some(message_key)
-            && authority::lookup_wire_binding_in_prepared_transaction(
-                tx,
-                Some(prepared),
-                sm_ingress_id,
-                wire_h,
-            )
-            .await?
-                == Some((message_key, ordinal))
-        {
-            return Ok(MessageWriteOutcome::AlreadyRecorded);
-        }
-        return Err(IngressSubstrateError::SmOrdinalConflict);
-    }
 
-    let insert = prepared_ingress_sql(
-        tx.driver(),
-        prepared,
-        PreparedIngressRelation::SmRefs,
-        INSERT_SM_REF_POSTGRES,
-        INSERT_SM_REF_SQLITE,
-    );
+    let insert = INSERT_SM_REF_SQLITE;
     let inserted = tx
         .execute(
-            &insert,
+            insert,
             crate::db_params![
                 sm_ingress_id.to_storage().to_string(),
                 ordinal.to_storage().to_string(),
@@ -1233,16 +806,10 @@ pub(crate) async fn insert_sm_ref_in_prepared_transaction(
             .await?;
         return Ok(MessageWriteOutcome::Recorded);
     }
-    let read = prepared_ingress_sql(
-        tx.driver(),
-        prepared,
-        PreparedIngressRelation::SmRefs,
-        READ_SM_REF_POSTGRES,
-        READ_SM_REF_SQLITE,
-    );
+    let read = READ_SM_REF_SQLITE;
     let existing = stored_child_message_key(
         tx,
-        &read,
+        read,
         crate::db_params![
             sm_ingress_id.to_storage().to_string(),
             ordinal.to_storage().to_string(),
@@ -1298,75 +865,11 @@ async fn record_delivery_after_epoch_lock(
     if !lock_message_for_child_in_prepared_transaction(tx, prepared, message_key).await? {
         return Ok(MessageWriteOutcome::MessageVanished);
     }
-    if let Some(prepared) = prepared.filter(|prepared| prepared.uses_definer_api_candidate()) {
-        let function = format!(
-            "{}.waddle_ingress_record_delivery",
-            quote_postgres_identifier(prepared.schema())
-        );
-        let mut rows = tx
-            .query(
-                &format!("SELECT {function}(?::uuid, ?::uuid)"),
-                crate::db_params![
-                    delivery_key.to_storage().to_string(),
-                    message_key.to_storage().to_string(),
-                ],
-            )
-            .await
-            .map_err(discard_database_error)?;
-        let row = rows
-            .next()
-            .await
-            .map_err(discard_database_error)?
-            .ok_or(IngressSubstrateError::InvalidDefinerApiResult)?;
-        let inserted: bool = row.get(0).map_err(discard_database_error)?;
-        if rows.next().await.map_err(discard_database_error)?.is_some() {
-            return Err(IngressSubstrateError::InvalidDefinerApiResult);
-        }
-        if inserted {
-            return Ok(MessageWriteOutcome::Recorded);
-        }
-        let function = format!(
-            "{}.waddle_ingress_lookup_delivery",
-            quote_postgres_identifier(prepared.schema())
-        );
-        let mut rows = tx
-            .query(
-                &format!("SELECT {function}(?::uuid)::text"),
-                crate::db_params![delivery_key.to_storage().to_string()],
-            )
-            .await
-            .map_err(discard_database_error)?;
-        let row = rows
-            .next()
-            .await
-            .map_err(discard_database_error)?
-            .ok_or(IngressSubstrateError::InvalidDefinerApiResult)?;
-        let existing_text: Option<String> = row.get(0).map_err(discard_database_error)?;
-        if rows.next().await.map_err(discard_database_error)?.is_some() {
-            return Err(IngressSubstrateError::InvalidDefinerApiResult);
-        }
-        let existing = existing_text
-            .map(|key| {
-                key.parse::<Uuid>()
-                    .map(MessageKey::from_storage)
-                    .map_err(|_| IngressSubstrateError::InvalidStoredMessageKey)
-            })
-            .transpose()?;
-        return if existing == Some(message_key) {
-            Ok(MessageWriteOutcome::AlreadyRecorded)
-        } else {
-            Err(IngressSubstrateError::DeliveryKeyConflict)
-        };
-    }
 
-    let insert = prepared_ingress_sql(
-        tx.driver(), prepared, PreparedIngressRelation::Deliveries,
-        ("INSERT INTO ", " (delivery_key, message_key) VALUES (?::uuid, ?::uuid) ON CONFLICT (delivery_key) DO NOTHING"),
-        INSERT_DELIVERY_SQLITE,
-    );
+    let insert = INSERT_DELIVERY_SQLITE;
     let inserted = tx
         .execute(
-            &insert,
+            insert,
             crate::db_params![
                 delivery_key.to_storage().to_string(),
                 message_key.to_storage().to_string(),
@@ -1377,19 +880,10 @@ async fn record_delivery_after_epoch_lock(
     if inserted == 1 {
         return Ok(MessageWriteOutcome::Recorded);
     }
-    let read = prepared_ingress_sql(
-        tx.driver(),
-        prepared,
-        PreparedIngressRelation::Deliveries,
-        (
-            "SELECT message_key::text FROM ",
-            " WHERE delivery_key = ?::uuid",
-        ),
-        READ_DELIVERY_SQLITE,
-    );
+    let read = READ_DELIVERY_SQLITE;
     let existing = stored_child_message_key(
         tx,
-        &read,
+        read,
         crate::db_params![delivery_key.to_storage().to_string()],
     )
     .await?;
@@ -1419,19 +913,10 @@ pub(crate) async fn terminalize_message_in_prepared_transaction(
     if !lock_message_for_child_in_prepared_transaction(tx, prepared, message_key).await? {
         return Ok(TerminalizeOutcome::MessageVanished);
     }
-    let sql = prepared_ingress_sql(
-        tx.driver(),
-        prepared,
-        PreparedIngressRelation::Messages,
-        (
-            "UPDATE ",
-            " SET terminal_at = ?::timestamptz WHERE message_key = ?::uuid AND terminal_at IS NULL",
-        ),
-        TERMINALIZE_MESSAGE_SQLITE,
-    );
+    let sql = TERMINALIZE_MESSAGE_SQLITE;
     let changed = tx
         .execute(
-            &sql,
+            sql,
             crate::db_params![
                 proven_terminal_at.to_rfc3339(),
                 message_key.to_storage().to_string(),
@@ -1602,144 +1087,6 @@ pub(in crate::ingress_substrate) async fn should_sweep_orphans(budget: &AliasGcB
     due
 }
 
-pub(in crate::ingress_substrate) async fn gc_orphan_proof_batch(
-    db: &Database,
-    budget: &AliasGcBudget,
-) -> Result<OrphanSweepStep, AliasGcError> {
-    #[cfg(test)]
-    if FAIL_ORPHAN_SWEEP.try_with(|fail| *fail).unwrap_or(false) {
-        return Err(AliasGcError::Substrate(IngressSubstrateError::Database {
-            retry_class: DbRetryClass::SerializationFailure,
-        }));
-    }
-    // Serialize windows sharing a traversal so a slower pass cannot rewind it.
-    let mut cursor = budget.progress.orphan_cursor.lock().await;
-    // READ COMMITTED and the epoch share lock with its proof are held
-    // through commit, so the orphan scan starts from a snapshot taken after
-    // the epoch lock and activation cannot change the live epoch between the
-    // canonical-parent scan and deletion of its orphan proof. This
-    // transaction only deletes `sm_ingress_appends`, which V1009 does not
-    // guard, but it reads guarded canonical state. A physically attested
-    // pool begins through the typed ingress entry, which also attests the
-    // connection.
-    let mut tx = if let Some(capability) = db.attested_pg_writer_capability() {
-        if Instant::now() >= budget.deadline {
-            return Ok(OrphanSweepStep::BudgetExpired { deleted: 0 });
-        }
-        begin_attested_gc_writer(db, &capability, budget).await?
-    } else {
-        let unproven = super::typed_entry::open_unattested_gc_writer(db, budget).await?;
-        if Instant::now() >= budget.deadline {
-            return Ok(OrphanSweepStep::BudgetExpired { deleted: 0 });
-        }
-        unproven.prove_epoch().await?
-    };
-    if Instant::now() >= budget.deadline {
-        return Ok(OrphanSweepStep::BudgetExpired { deleted: 0 });
-    }
-    install_gc_timeouts(&mut tx, budget, budget.scan_timeout).await?;
-    let mut rows = if let Some(after) = cursor.as_ref() {
-        tx.query(
-            dialect_sql(
-                tx.driver(),
-                GC_ORPHAN_WINDOW_AFTER_POSTGRES,
-                GC_ORPHAN_WINDOW_AFTER_SQLITE,
-            ),
-            crate::db_params![
-                after.message_key.to_storage().to_string(),
-                i64::from(after.kind.to_storage()),
-                after.semantic_identity_hash.to_vec(),
-                after.resource.to_string(),
-                GC_BATCH_LIMIT as i64,
-            ],
-        )
-        .await
-    } else {
-        tx.query(
-            dialect_sql(
-                tx.driver(),
-                GC_ORPHAN_WINDOW_POSTGRES,
-                GC_ORPHAN_WINDOW_SQLITE,
-            ),
-            crate::db_params![GC_BATCH_LIMIT as i64],
-        )
-        .await
-    }
-    .map_err(gc_error_from_database)?;
-    let mut window = Vec::new();
-    while let Some(row) = rows.next().await.map_err(gc_error_from_database)? {
-        let message_key: String = row.get(0).map_err(gc_error_from_database)?;
-        let kind: i64 = row.get(1).map_err(gc_error_from_database)?;
-        let hash: Vec<u8> = row.get(2).map_err(gc_error_from_database)?;
-        let resource: String = row.get(3).map_err(gc_error_from_database)?;
-        let key = SmIngressAppendKey {
-            message_key: message_key
-                .parse::<Uuid>()
-                .map(MessageKey::from_storage)
-                .map_err(|_| IngressSubstrateError::InvalidStoredMessageKey)?,
-            kind: SmIngressReceiptKind::from_storage(
-                i32::try_from(kind).map_err(|_| IngressSubstrateError::InvalidStoredEnvelope)?,
-            ),
-            semantic_identity_hash: hash
-                .try_into()
-                .map_err(|_| IngressSubstrateError::InvalidStoredDigest)?,
-            resource: resource
-                .parse()
-                .map_err(|_| IngressSubstrateError::InvalidStoredEnvelope)?,
-        };
-        let orphan: bool = row.get(4).map_err(gc_error_from_database)?;
-        window.push((key, orphan));
-    }
-    drop(rows);
-    install_gc_timeouts(&mut tx, budget, budget.statement_timeout).await?;
-    let mut deleted = 0;
-    let mut finished_window = true;
-    for (key, orphan) in &window {
-        if Instant::now() >= budget.deadline {
-            // Keep committed deletions useful even when the cooperative budget
-            // cannot drain a whole window. Retry the remaining window next pass.
-            finished_window = false;
-            break;
-        }
-        if !orphan {
-            continue;
-        }
-        let affected = tx
-            .execute(
-                dialect_sql(
-                    tx.driver(),
-                    GC_DELETE_ORPHAN_PROOFS_POSTGRES,
-                    GC_DELETE_ORPHAN_PROOFS_SQLITE,
-                ),
-                crate::db_params![
-                    key.message_key.to_storage().to_string(),
-                    i64::from(key.kind.to_storage()),
-                    key.semantic_identity_hash.to_vec(),
-                    key.resource.to_string(),
-                ],
-            )
-            .await
-            .map_err(gc_error_from_database)?;
-        deleted += usize::try_from(affected).map_err(|_| {
-            AliasGcError::Substrate(IngressSubstrateError::Database {
-                retry_class: DbRetryClass::NotRetryable,
-            })
-        })?;
-    }
-    tx.commit().await.map_err(gc_error_from_database)?;
-    // Cursor advancement and the caller's accounting immediately follow commit
-    // without an intervening suspension point.
-    if !finished_window {
-        return Ok(OrphanSweepStep::BudgetExpired { deleted });
-    }
-    if window.len() == GC_BATCH_LIMIT {
-        *cursor = window.last().map(|(key, _)| key.clone());
-        return Ok(OrphanSweepStep::Advanced { deleted });
-    }
-    *cursor = None;
-    Ok(OrphanSweepStep::Finished { deleted })
-}
-
 pub(in crate::ingress_substrate) async fn gc_canonical_candidates(
     db: &Database,
     now: DateTime<Utc>,
@@ -1811,173 +1158,6 @@ pub(in crate::ingress_substrate) struct BatchOutcome {
 
 /// Upper bound on messages examined per GC scan.
 pub(in crate::ingress_substrate) const GC_BATCH_LIMIT: usize = 256;
-
-pub(in crate::ingress_substrate) async fn gc_candidate_batch(
-    db: &Database,
-    now: DateTime<Utc>,
-    cutoff: &str,
-    candidates: Vec<MessageKey>,
-    budget: &AliasGcBudget,
-) -> Result<BatchOutcome, AliasGcFailure> {
-    let mut deleted_messages = 0usize;
-    let mut processed = 0usize;
-    let mut skipped_locked = 0usize;
-    for message_key in candidates {
-        if Instant::now() >= budget.deadline {
-            return Ok(BatchOutcome {
-                deleted_messages,
-                processed,
-                skipped_locked,
-                deadline_reached: true,
-            });
-        }
-        // GC is an epoch-aware writer. On a physically attested pool its
-        // deleting transaction begins through the typed ingress entry, which
-        // attests the connection before proving the epoch; elsewhere the
-        // entry module's unattested begin installs the proof.
-        let begun = match db.attested_pg_writer_capability() {
-            Some(capability) => begin_attested_gc_writer(db, &capability, budget).await,
-            None => match super::typed_entry::open_unattested_gc_writer(db, budget).await {
-                Ok(unproven) => unproven.prove_epoch().await,
-                Err(error) => Err(error),
-            },
-        };
-        let mut tx = begun.map_err(|error| gc_failure(deleted_messages, error))?;
-        match lock_eligible_terminal_message(&mut tx, message_key, cutoff)
-            .await
-            .map_err(|error| gc_failure(deleted_messages, error))?
-        {
-            CandidateLock::Eligible => {}
-            CandidateLock::Skipped(reason) => {
-                if reason == SkipReason::LockedElsewhere {
-                    skipped_locked += 1;
-                }
-                tx.commit()
-                    .await
-                    .map_err(|error| gc_database_failure(deleted_messages, error))?;
-                continue;
-            }
-        }
-        // Inspect the immutable mapping only after locking the source. A stale
-        // candidate that has become a child must never be reclaimed alone.
-        let pair = rejection_pair(&mut tx, message_key)
-            .await
-            .map_err(|error| gc_failure(deleted_messages, error))?;
-        let child = match pair {
-            RejectionPair::Retained => {
-                tx.commit()
-                    .await
-                    .map_err(|error| gc_database_failure(deleted_messages, error))?;
-                continue;
-            }
-            RejectionPair::Standalone => None,
-            RejectionPair::Source(child) => {
-                match lock_eligible_terminal_message(&mut tx, child, cutoff)
-                    .await
-                    .map_err(|error| gc_failure(deleted_messages, error))?
-                {
-                    CandidateLock::Eligible => Some(child),
-                    CandidateLock::Skipped(reason) => {
-                        if reason == SkipReason::LockedElsewhere {
-                            skipped_locked += 1;
-                        }
-                        tx.commit()
-                            .await
-                            .map_err(|error| gc_database_failure(deleted_messages, error))?;
-                        continue;
-                    }
-                }
-            }
-        };
-        // No chain is reclaimed as a pair. Mapping insertion takes the source
-        // lock, so these reads remain stable until the transaction completes.
-        let standalone_blocked = child.is_none()
-            && owner_result_retains_source(&mut tx, message_key)
-                .await
-                .map_err(|error| gc_database_failure(deleted_messages, error))?;
-        let child_blocked = if let Some(child) = child {
-            owner_result_retains_source(&mut tx, child)
-                .await
-                .map_err(|error| gc_database_failure(deleted_messages, error))?
-        } else {
-            false
-        };
-        if standalone_blocked || child_blocked {
-            tx.commit()
-                .await
-                .map_err(|error| gc_database_failure(deleted_messages, error))?;
-            continue;
-        }
-        let members = [Some(message_key), child];
-        let mut ready = true;
-        for member in members.into_iter().flatten() {
-            // Recompute custody and both retention clocks while both canonical
-            // locks are held. NULL clocks are adopted for a full new tail.
-            refresh_retention(&mut tx, member, now)
-                .await
-                .map_err(|error| gc_failure(deleted_messages, error.into()))?;
-            let complete =
-                crate::ingress_uow::EffectReceiptRepository::receipts_complete_on_transaction(
-                    &mut tx, member,
-                )
-                .await
-                .map_err(|error| gc_failure(deleted_messages, error.into()))?;
-            let expired = gc_message_expired(&mut tx, member, cutoff)
-                .await
-                .map_err(|error| gc_database_failure(deleted_messages, error))?;
-            ready &= complete && expired;
-        }
-        if !ready {
-            tx.commit()
-                .await
-                .map_err(|error| gc_database_failure(deleted_messages, error))?;
-            processed += 1;
-            continue;
-        }
-        // The mapping cascades only inside this transaction. Delete the child
-        // first, then its source, or roll back every change to both rows.
-        let mut deleted = 0u64;
-        let mut lost_eligibility = false;
-        for member in [child, Some(message_key)].into_iter().flatten() {
-            let count = delete_gc_message(&mut tx, member)
-                .await
-                .map_err(|error| gc_database_failure(deleted_messages, error))?;
-            if count != 1 {
-                lost_eligibility = true;
-                break;
-            }
-            deleted += count;
-        }
-        if lost_eligibility {
-            tx.rollback()
-                .await
-                .map_err(|error| gc_database_failure(deleted_messages, error))?;
-            continue;
-        }
-        tx.commit()
-            .await
-            .map_err(|error| gc_database_failure(deleted_messages, error))?;
-        let deleted = usize::try_from(deleted).map_err(|_| {
-            gc_failure(
-                deleted_messages,
-                IngressSubstrateError::Database {
-                    retry_class: DbRetryClass::NotRetryable,
-                }
-                .into(),
-            )
-        })?;
-        budget.progress.record(deleted);
-        deleted_messages += deleted;
-        processed += 1;
-    }
-
-    Ok(BatchOutcome {
-        deleted_messages,
-        processed,
-        skipped_locked,
-        deadline_reached: false,
-    })
-}
 
 async fn gc_message_expired(
     tx: &mut EnteredTransaction<'_>,
@@ -2054,114 +1234,44 @@ impl<'a> DefinerApiCandidateContext<'a> {
             .then_some(Self { prepared })
     }
 
-    pub(crate) fn schema(&self) -> &str {
-        self.prepared.schema()
-    }
-
     pub(crate) fn prepared(&self) -> &'a PreparedAttestedReceiptWriter {
         self.prepared
     }
 
-    pub(crate) fn qualified_function(&self, function: &'static str) -> String {
-        format!("{}.{}", quote_postgres_identifier(self.schema()), function)
+    pub(crate) fn qualified_function(&self, _function: &'static str) -> String {
+        match *self.prepared {}
     }
 }
 
 /// The relations selected by prepared ingress UoW statements.
 #[derive(Clone, Copy)]
 pub(crate) enum PreparedIngressRelation {
-    Epoch,
     Messages,
-    Aliases,
-    SmRefs,
     SmStreams,
     Sessions,
     Effects,
     Deliveries,
-    DeliveryReceipts,
     CarbonReceipts,
     EffectReceipts,
     EffectDescendants,
-    OwnerRejections,
     SendAttempts,
     SmAppends,
-    PendingDelivery,
     InboxEntries,
     ArchiveDispatch,
-    MailboxLanes,
-    MailboxEntries,
-    RoomRequests,
-    RoomResponses,
-    RoomOccupants,
-    HostGrantAuthority,
-    HostGrantScopes,
-    HostGrantRooms,
-    HostGrants,
-}
-
-/// Only a prepared transaction can supply a schema; callers cannot pass an
-/// untrusted schema string through the ingress repository boundary.
-pub(crate) fn prepared_ingress_relation(
-    prepared: Option<&PreparedAttestedReceiptWriter>,
-    relation: PreparedIngressRelation,
-) -> String {
-    let name = match relation {
-        PreparedIngressRelation::Epoch => "ingress_protocol_epoch",
-        PreparedIngressRelation::Messages => "ingress_messages",
-        PreparedIngressRelation::Aliases => "ingress_origin_aliases",
-        PreparedIngressRelation::SmRefs => "ingress_sm_refs",
-        PreparedIngressRelation::SmStreams => "ingress_sm_streams",
-        PreparedIngressRelation::Sessions => "sessions",
-        PreparedIngressRelation::Effects => "ingress_effect_intents",
-        PreparedIngressRelation::Deliveries => "ingress_deliveries",
-        PreparedIngressRelation::DeliveryReceipts => "ingress_delivery_receipts",
-        PreparedIngressRelation::CarbonReceipts => "ingress_carbon_receipts",
-        PreparedIngressRelation::EffectReceipts => "ingress_effect_receipts",
-        PreparedIngressRelation::EffectDescendants => "ingress_effect_descendants",
-        PreparedIngressRelation::OwnerRejections => "ingress_owner_rejections",
-        PreparedIngressRelation::SendAttempts => "ingress_send_attempts",
-        PreparedIngressRelation::SmAppends => "sm_ingress_appends",
-        PreparedIngressRelation::PendingDelivery => "pending_delivery",
-        PreparedIngressRelation::InboxEntries => "inbox_entries",
-        PreparedIngressRelation::ArchiveDispatch => "ingress_archive_dispatch",
-        PreparedIngressRelation::MailboxLanes => "ingress_mailbox_lanes",
-        PreparedIngressRelation::MailboxEntries => "ingress_mailbox_entries",
-        PreparedIngressRelation::RoomRequests => "ingress_room_requests",
-        PreparedIngressRelation::RoomResponses => "ingress_room_responses",
-        PreparedIngressRelation::RoomOccupants => "ingress_room_occupants",
-        PreparedIngressRelation::HostGrantAuthority => "host_grant_authority",
-        PreparedIngressRelation::HostGrantScopes => "host_grant_scopes",
-        PreparedIngressRelation::HostGrantRooms => "host_grant_rooms",
-        PreparedIngressRelation::HostGrants => "host_grants",
-    };
-    match prepared {
-        Some(prepared) => format!("{}.{name}", quote_postgres_identifier(prepared.schema())),
-        None => name.to_owned(),
-    }
 }
 
 /// Build PostgreSQL from fixed text on either side of an allowlisted relation.
 /// Raw transactions select its bare name; SQLite uses its original statement.
 pub(crate) fn prepared_ingress_sql(
     driver: DatabaseDriver,
-    prepared: Option<&PreparedAttestedReceiptWriter>,
-    relation: PreparedIngressRelation,
-    postgres: (&'static str, &'static str),
+    _prepared: Option<&PreparedAttestedReceiptWriter>,
+    _relation: PreparedIngressRelation,
+    _postgres: (&'static str, &'static str),
     sqlite: &'static str,
 ) -> std::borrow::Cow<'static, str> {
     match driver {
-        DatabaseDriver::Postgres => std::borrow::Cow::Owned(format!(
-            "{}{}{}",
-            postgres.0,
-            prepared_ingress_relation(prepared, relation),
-            postgres.1
-        )),
         DatabaseDriver::Sqlite => std::borrow::Cow::Borrowed(sqlite),
     }
-}
-
-pub(crate) fn quote_postgres_identifier(identifier: &str) -> String {
-    format!("\"{}\"", identifier.replace('"', "\"\""))
 }
 
 pub(in crate::ingress_substrate) async fn install_gc_timeouts(
@@ -2275,29 +1385,11 @@ impl<'a> AliasStorageKey<'a> {
 
 pub(in crate::ingress_substrate) async fn locked_alias(
     tx: &mut EnteredTransaction<'_>,
-    prepared: Option<&PreparedAttestedReceiptWriter>,
+    _prepared: Option<&PreparedAttestedReceiptWriter>,
     key: &AliasStorageKey<'_>,
 ) -> Result<Option<StoredAlias>, IngressSubstrateError> {
-    let qualified;
-    let postgres = if prepared.is_some() {
-        qualified = format!(
-            "SELECT m.message_key::text, m.digest_version, m.digest, a.sender_bare_jid, a.target_kind, a.target_jid, a.origin_id FROM {} a JOIN {} m USING (message_key) WHERE a.alias_key_hash = ? FOR UPDATE OF m",
-            prepared_ingress_relation(prepared, PreparedIngressRelation::Aliases),
-            prepared_ingress_relation(prepared, PreparedIngressRelation::Messages),
-        );
-        qualified.as_str()
-    } else {
-        LOCK_ALIAS_POSTGRES
-    };
     let mut rows = tx
-        .query(
-            if tx.driver() == DatabaseDriver::Postgres {
-                postgres
-            } else {
-                LOCK_ALIAS_SQLITE
-            },
-            crate::db_params![key.hash.to_vec()],
-        )
+        .query({ LOCK_ALIAS_SQLITE }, crate::db_params![key.hash.to_vec()])
         .await
         .map_err(discard_database_error)?;
     match rows.next().await.map_err(discard_database_error)? {
@@ -2391,50 +1483,12 @@ pub(in crate::ingress_substrate) async fn stored_child_message_key(
 
 pub(crate) async fn lock_message_for_child_in_prepared_transaction(
     tx: &mut EnteredTransaction<'_>,
-    prepared: Option<&PreparedAttestedReceiptWriter>,
+    _prepared: Option<&PreparedAttestedReceiptWriter>,
     message_key: MessageKey,
 ) -> Result<bool, IngressSubstrateError> {
-    if let Some(prepared) = prepared.filter(|prepared| prepared.uses_definer_api_candidate()) {
-        let function = format!(
-            "{}.waddle_ingress_lock_message",
-            quote_postgres_identifier(prepared.schema())
-        );
-        let mut rows = tx
-            .query(
-                &format!("SELECT {function}(?::uuid)"),
-                crate::db_params![message_key.to_storage().to_string()],
-            )
-            .await
-            .map_err(discard_database_error)?;
-        let row = rows
-            .next()
-            .await
-            .map_err(discard_database_error)?
-            .ok_or(IngressSubstrateError::InvalidDefinerApiResult)?;
-        let found: bool = row.get(0).map_err(discard_database_error)?;
-        if rows.next().await.map_err(discard_database_error)?.is_some() {
-            return Err(IngressSubstrateError::InvalidDefinerApiResult);
-        }
-        return Ok(found);
-    }
-
-    let qualified;
-    let postgres = if prepared.is_some() {
-        qualified = format!(
-            "SELECT 1 FROM {} WHERE message_key = ?::uuid FOR UPDATE",
-            prepared_ingress_relation(prepared, PreparedIngressRelation::Messages)
-        );
-        qualified.as_str()
-    } else {
-        LOCK_MESSAGE_POSTGRES
-    };
     let mut rows = tx
         .query(
-            if tx.driver() == DatabaseDriver::Postgres {
-                postgres
-            } else {
-                LOCK_MESSAGE_SQLITE
-            },
+            { LOCK_MESSAGE_SQLITE },
             crate::db_params![message_key.to_storage().to_string()],
         )
         .await
@@ -2452,21 +1506,12 @@ pub(in crate::ingress_substrate) async fn message_exists(
 
 async fn message_exists_in_prepared_transaction(
     tx: &mut EnteredTransaction<'_>,
-    prepared: Option<&PreparedAttestedReceiptWriter>,
+    _prepared: Option<&PreparedAttestedReceiptWriter>,
     message_key: MessageKey,
 ) -> Result<bool, IngressSubstrateError> {
-    let sql = prepared_ingress_sql(
-        tx.driver(),
-        prepared,
-        PreparedIngressRelation::Messages,
-        ("SELECT 1 FROM ", " WHERE message_key = ?::uuid"),
-        MESSAGE_EXISTS_SQLITE,
-    );
+    let sql = MESSAGE_EXISTS_SQLITE;
     let mut rows = tx
-        .query(
-            &sql,
-            crate::db_params![message_key.to_storage().to_string()],
-        )
+        .query(sql, crate::db_params![message_key.to_storage().to_string()])
         .await
         .map_err(discard_database_error)?;
     Ok(rows.next().await.map_err(discard_database_error)?.is_some())
@@ -2572,17 +1617,7 @@ pub(in crate::ingress_substrate) async fn gc_retained_child_sql(
     drop(rows);
     // Mailbox tables exist only on PostgreSQL, from the migration that
     // introduces them onward.
-    let has_mailbox = if tx.driver() == DatabaseDriver::Postgres {
-        let mut rows = tx
-            .query(
-                "SELECT 1 WHERE to_regclass('ingress_mailbox_entries') IS NOT NULL",
-                (),
-            )
-            .await?;
-        rows.next().await?.is_some()
-    } else {
-        false
-    };
+    let has_mailbox = { false };
     // Direct requests exist from a later migration than the mailbox.
     let has_direct = if has_mailbox {
         let mut rows = tx
@@ -2765,41 +1800,6 @@ pub(in crate::ingress_substrate) fn gc_failure(
     }
 }
 
-/// Begin a GC writing transaction on a physically attested pool through the
-/// typed ingress entry. The GC's own lock and statement budgets are the
-/// transaction's bounds, unclamped, and cover the entry's preparation.
-/// Entry refusals keep the GC's classification: a database failure, whether
-/// before or during preparation, still separates lock from statement
-/// timeouts.
-async fn begin_attested_gc_writer<'a>(
-    db: &'a Database,
-    capability: &AttestedPostgresWriterCapability,
-    budget: &AliasGcBudget,
-) -> Result<EnteredTransaction<'a>, AliasGcError> {
-    use super::{
-        begin_ingress_entry, IngressEntryAcquisition, IngressEntryAuthority, IngressEntryClamp,
-        IngressEntryError, IngressEntryRequest,
-    };
-    let entry = begin_ingress_entry(
-        db,
-        IngressEntryRequest {
-            authority: IngressEntryAuthority::InstalledGuard(capability),
-            acquisition: IngressEntryAcquisition::Immediate,
-            acquisition_deadline: None,
-            explicit_timeouts: Some((budget.lock_timeout, budget.statement_timeout)),
-            clamp: IngressEntryClamp::CallerBounds,
-        },
-    )
-    .await
-    .map_err(|error| match error {
-        IngressEntryError::Database(error) | IngressEntryError::PreparationDatabase(error) => {
-            gc_error_from_database(error)
-        }
-        other => AliasGcError::Substrate(other.into_substrate_error()),
-    })?;
-    Ok(entry.into_parts().0)
-}
-
 pub(in crate::ingress_substrate) fn gc_database_failure(
     deleted_messages: usize,
     error: DatabaseError,
@@ -2849,64 +1849,33 @@ pub(in crate::ingress_substrate) async fn acquire_gc_epoch_lock_first(
 
 pub(in crate::ingress_substrate) fn dialect_sql(
     driver: DatabaseDriver,
-    postgres: &'static str,
+    _postgres: &'static str,
     sqlite: &'static str,
 ) -> &'static str {
     match driver {
-        DatabaseDriver::Postgres => postgres,
         DatabaseDriver::Sqlite => sqlite,
     }
 }
-pub(in crate::ingress_substrate) const READ_EPOCH_POSTGRES: &str =
-    r#"SELECT epoch FROM ingress_protocol_epoch WHERE id = 1 FOR SHARE"#;
 pub(in crate::ingress_substrate) const READ_EPOCH_SQLITE: &str =
     r#"SELECT epoch FROM ingress_protocol_epoch WHERE id = 1 "#;
-pub(in crate::ingress_substrate) const INSERT_MESSAGE_POSTGRES: &str = r#"
-        INSERT INTO ingress_messages (message_key, digest_version, digest, envelope_version, envelope, source_binding_version, source_bare_jid, source_auth_context_id, source_auth_context_version, source_auth_epoch, source_sm_ingress_id, source_ingress_ordinal)
-        VALUES (?::uuid, ?, ?, ?, ?, ?, ?, ?::uuid, ?::numeric, ?::numeric, ?::uuid, ?::numeric)
-        ON CONFLICT (message_key) DO NOTHING
-        "#;
 pub(in crate::ingress_substrate) const INSERT_MESSAGE_SQLITE: &str = r#"
         INSERT INTO ingress_messages (message_key, digest_version, digest, envelope_version, envelope, source_binding_version, source_bare_jid, source_auth_context_id, source_auth_context_version, source_auth_epoch, source_sm_ingress_id, source_ingress_ordinal)
         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT (message_key) DO NOTHING
         "#;
-pub(in crate::ingress_substrate) const INSERT_ALIAS_POSTGRES: &str = r#"
-            INSERT INTO ingress_origin_aliases
-                (alias_key_hash, sender_bare_jid, target_kind, target_jid, origin_id, message_key)
-            VALUES (?, ?, ?, ?, ?, ?::uuid)
-            ON CONFLICT (alias_key_hash) DO NOTHING
-            "#;
 pub(in crate::ingress_substrate) const INSERT_ALIAS_SQLITE: &str = r#"
             INSERT INTO ingress_origin_aliases
                 (alias_key_hash, sender_bare_jid, target_kind, target_jid, origin_id, message_key)
             VALUES (?, ?, ?, ?, ?, ?)
             ON CONFLICT (alias_key_hash) DO NOTHING
             "#;
-pub(in crate::ingress_substrate) const DELETE_CANDIDATE_POSTGRES: &str =
-    r#"DELETE FROM ingress_messages WHERE message_key = ?::uuid"#;
 pub(in crate::ingress_substrate) const DELETE_CANDIDATE_SQLITE: &str =
     r#"DELETE FROM ingress_messages WHERE message_key = ?"#;
-pub(in crate::ingress_substrate) const INSERT_SM_REF_POSTGRES: (&str, &str) = (
-    r#"
-            INSERT INTO "#,
-    r#" (sm_ingress_id, ingress_ordinal, wire_h, wire_generation, message_key)
-            VALUES (?::uuid, ?::numeric, ?, ?, ?::uuid)
-            ON CONFLICT (sm_ingress_id, ingress_ordinal) DO NOTHING
-            "#,
-);
 pub(in crate::ingress_substrate) const INSERT_SM_REF_SQLITE: &str = r#"
             INSERT INTO ingress_sm_refs (sm_ingress_id, ingress_ordinal, wire_h, wire_generation, message_key)
             VALUES (?, ?, ?, ?, ?)
             ON CONFLICT (sm_ingress_id, ingress_ordinal) DO NOTHING
             "#;
-pub(in crate::ingress_substrate) const READ_SM_REF_POSTGRES: (&str, &str) = (
-    r#"
-        SELECT message_key::text FROM "#,
-    r#"
-        WHERE sm_ingress_id = ?::uuid AND ingress_ordinal = ?::numeric
-        "#,
-);
 pub(in crate::ingress_substrate) const READ_SM_REF_SQLITE: &str = r#"
         SELECT message_key FROM ingress_sm_refs
         WHERE sm_ingress_id = ? AND ingress_ordinal = ?
@@ -3030,14 +1999,6 @@ pub(in crate::ingress_substrate) const GC_DELETE_MESSAGE_SQLITE: &str = r#"
                       SELECT 1 FROM ingress_deliveries d WHERE d.message_key = m.message_key
                   )
                 "#;
-pub(in crate::ingress_substrate) const LOCK_ALIAS_POSTGRES: &str = r#"
-            SELECT m.message_key::text, m.digest_version, m.digest,
-                   a.sender_bare_jid, a.target_kind, a.target_jid, a.origin_id
-            FROM ingress_origin_aliases a
-            JOIN ingress_messages m USING (message_key)
-            WHERE a.alias_key_hash = ?
-            FOR UPDATE OF m
-            "#;
 pub(in crate::ingress_substrate) const LOCK_ALIAS_SQLITE: &str = r#"
             SELECT m.message_key, m.digest_version, m.digest,
                    a.sender_bare_jid, a.target_kind, a.target_jid, a.origin_id
@@ -3046,8 +2007,6 @@ pub(in crate::ingress_substrate) const LOCK_ALIAS_SQLITE: &str = r#"
             WHERE a.alias_key_hash = ?
 
             "#;
-pub(in crate::ingress_substrate) const LOCK_MESSAGE_POSTGRES: &str =
-    r#"SELECT 1 FROM ingress_messages WHERE message_key = ?::uuid FOR UPDATE"#;
 pub(in crate::ingress_substrate) const LOCK_MESSAGE_SQLITE: &str =
     r#"SELECT 1 FROM ingress_messages WHERE message_key = ? "#;
 pub(in crate::ingress_substrate) const MESSAGE_EXISTS_SQLITE: &str =
@@ -3172,3 +2131,322 @@ pub(in crate::ingress_substrate) const GC_CHECK_CANDIDATE_SQLITE: &str = r#"
                       AND terminal_at IS NOT NULL
                       AND (retention_eligible_at IS NULL OR retention_eligible_at <= ?)
                     "#;
+
+pub(in crate::ingress_substrate) async fn gc_orphan_proof_batch(
+    db: &Database,
+    budget: &AliasGcBudget,
+) -> Result<OrphanSweepStep, AliasGcError> {
+    #[cfg(test)]
+    if FAIL_ORPHAN_SWEEP.try_with(|fail| *fail).unwrap_or(false) {
+        return Err(AliasGcError::Substrate(IngressSubstrateError::Database {
+            retry_class: DbRetryClass::SerializationFailure,
+        }));
+    }
+    // Serialize windows sharing a traversal so a slower pass cannot rewind it.
+    let mut cursor = budget.progress.orphan_cursor.lock().await;
+    // READ COMMITTED and the epoch share lock with its proof are held
+    // through commit, so the orphan scan starts from a snapshot taken after
+    // the epoch lock and activation cannot change the live epoch between the
+    // canonical-parent scan and deletion of its orphan proof. This
+    // transaction only deletes `sm_ingress_appends`, which V1009 does not
+    // guard, but it reads guarded canonical state. A physically attested
+    // pool begins through the typed ingress entry, which also attests the
+    // connection.
+    let mut tx = {
+        let unproven = super::typed_entry::open_unattested_gc_writer(db, budget).await?;
+        if Instant::now() >= budget.deadline {
+            return Ok(OrphanSweepStep::BudgetExpired { deleted: 0 });
+        }
+        unproven.prove_epoch().await?
+    };
+    if Instant::now() >= budget.deadline {
+        return Ok(OrphanSweepStep::BudgetExpired { deleted: 0 });
+    }
+    install_gc_timeouts(&mut tx, budget, budget.scan_timeout).await?;
+    let mut rows = if let Some(after) = cursor.as_ref() {
+        tx.query(
+            dialect_sql(
+                tx.driver(),
+                GC_ORPHAN_WINDOW_AFTER_POSTGRES,
+                GC_ORPHAN_WINDOW_AFTER_SQLITE,
+            ),
+            crate::db_params![
+                after.message_key.to_storage().to_string(),
+                i64::from(after.kind.to_storage()),
+                after.semantic_identity_hash.to_vec(),
+                after.resource.to_string(),
+                GC_BATCH_LIMIT as i64,
+            ],
+        )
+        .await
+    } else {
+        tx.query(
+            dialect_sql(
+                tx.driver(),
+                GC_ORPHAN_WINDOW_POSTGRES,
+                GC_ORPHAN_WINDOW_SQLITE,
+            ),
+            crate::db_params![GC_BATCH_LIMIT as i64],
+        )
+        .await
+    }
+    .map_err(gc_error_from_database)?;
+    let mut window = Vec::new();
+    while let Some(row) = rows.next().await.map_err(gc_error_from_database)? {
+        let message_key: String = row.get(0).map_err(gc_error_from_database)?;
+        let kind: i64 = row.get(1).map_err(gc_error_from_database)?;
+        let hash: Vec<u8> = row.get(2).map_err(gc_error_from_database)?;
+        let resource: String = row.get(3).map_err(gc_error_from_database)?;
+        let key = SmIngressAppendKey {
+            message_key: message_key
+                .parse::<Uuid>()
+                .map(MessageKey::from_storage)
+                .map_err(|_| IngressSubstrateError::InvalidStoredMessageKey)?,
+            kind: SmIngressReceiptKind::from_storage(
+                i32::try_from(kind).map_err(|_| IngressSubstrateError::InvalidStoredEnvelope)?,
+            ),
+            semantic_identity_hash: hash
+                .try_into()
+                .map_err(|_| IngressSubstrateError::InvalidStoredDigest)?,
+            resource: resource
+                .parse()
+                .map_err(|_| IngressSubstrateError::InvalidStoredEnvelope)?,
+        };
+        let orphan: bool = row.get(4).map_err(gc_error_from_database)?;
+        window.push((key, orphan));
+    }
+    drop(rows);
+    install_gc_timeouts(&mut tx, budget, budget.statement_timeout).await?;
+    let mut deleted = 0;
+    let mut finished_window = true;
+    for (key, orphan) in &window {
+        if Instant::now() >= budget.deadline {
+            // Keep committed deletions useful even when the cooperative budget
+            // cannot drain a whole window. Retry the remaining window next pass.
+            finished_window = false;
+            break;
+        }
+        if !orphan {
+            continue;
+        }
+        let affected = tx
+            .execute(
+                dialect_sql(
+                    tx.driver(),
+                    GC_DELETE_ORPHAN_PROOFS_POSTGRES,
+                    GC_DELETE_ORPHAN_PROOFS_SQLITE,
+                ),
+                crate::db_params![
+                    key.message_key.to_storage().to_string(),
+                    i64::from(key.kind.to_storage()),
+                    key.semantic_identity_hash.to_vec(),
+                    key.resource.to_string(),
+                ],
+            )
+            .await
+            .map_err(gc_error_from_database)?;
+        deleted += usize::try_from(affected).map_err(|_| {
+            AliasGcError::Substrate(IngressSubstrateError::Database {
+                retry_class: DbRetryClass::NotRetryable,
+            })
+        })?;
+    }
+    tx.commit().await.map_err(gc_error_from_database)?;
+    // Cursor advancement and the caller's accounting immediately follow commit
+    // without an intervening suspension point.
+    if !finished_window {
+        return Ok(OrphanSweepStep::BudgetExpired { deleted });
+    }
+    if window.len() == GC_BATCH_LIMIT {
+        *cursor = window.last().map(|(key, _)| key.clone());
+        return Ok(OrphanSweepStep::Advanced { deleted });
+    }
+    *cursor = None;
+    Ok(OrphanSweepStep::Finished { deleted })
+}
+
+pub(in crate::ingress_substrate) async fn gc_candidate_batch(
+    db: &Database,
+    now: DateTime<Utc>,
+    cutoff: &str,
+    candidates: Vec<MessageKey>,
+    budget: &AliasGcBudget,
+) -> Result<BatchOutcome, AliasGcFailure> {
+    let mut deleted_messages = 0usize;
+    let mut processed = 0usize;
+    let mut skipped_locked = 0usize;
+    for message_key in candidates {
+        if Instant::now() >= budget.deadline {
+            return Ok(BatchOutcome {
+                deleted_messages,
+                processed,
+                skipped_locked,
+                deadline_reached: true,
+            });
+        }
+        // GC is an epoch-aware writer; the entry module's unattested begin
+        // installs the proof.
+        let begun = match super::typed_entry::open_unattested_gc_writer(db, budget).await {
+            Ok(unproven) => unproven.prove_epoch().await,
+            Err(error) => Err(error),
+        };
+        let mut tx = begun.map_err(|error| gc_failure(deleted_messages, error))?;
+        match lock_eligible_terminal_message(&mut tx, message_key, cutoff)
+            .await
+            .map_err(|error| gc_failure(deleted_messages, error))?
+        {
+            CandidateLock::Eligible => {}
+            CandidateLock::Skipped(reason) => {
+                if reason == SkipReason::LockedElsewhere {
+                    skipped_locked += 1;
+                }
+                tx.commit()
+                    .await
+                    .map_err(|error| gc_database_failure(deleted_messages, error))?;
+                continue;
+            }
+        }
+        // Inspect the immutable mapping only after locking the source. A stale
+        // candidate that has become a child must never be reclaimed alone.
+        let pair = rejection_pair(&mut tx, message_key)
+            .await
+            .map_err(|error| gc_failure(deleted_messages, error))?;
+        let child = match pair {
+            RejectionPair::Retained => {
+                tx.commit()
+                    .await
+                    .map_err(|error| gc_database_failure(deleted_messages, error))?;
+                continue;
+            }
+            RejectionPair::Standalone => None,
+            RejectionPair::Source(child) => {
+                match lock_eligible_terminal_message(&mut tx, child, cutoff)
+                    .await
+                    .map_err(|error| gc_failure(deleted_messages, error))?
+                {
+                    CandidateLock::Eligible => Some(child),
+                    CandidateLock::Skipped(reason) => {
+                        if reason == SkipReason::LockedElsewhere {
+                            skipped_locked += 1;
+                        }
+                        tx.commit()
+                            .await
+                            .map_err(|error| gc_database_failure(deleted_messages, error))?;
+                        continue;
+                    }
+                }
+            }
+        };
+        // No chain is reclaimed as a pair. Mapping insertion takes the source
+        // lock, so these reads remain stable until the transaction completes.
+        let standalone_blocked = child.is_none()
+            && owner_result_retains_source(&mut tx, message_key)
+                .await
+                .map_err(|error| gc_database_failure(deleted_messages, error))?;
+        let child_blocked = if let Some(child) = child {
+            owner_result_retains_source(&mut tx, child)
+                .await
+                .map_err(|error| gc_database_failure(deleted_messages, error))?
+        } else {
+            false
+        };
+        if standalone_blocked || child_blocked {
+            tx.commit()
+                .await
+                .map_err(|error| gc_database_failure(deleted_messages, error))?;
+            continue;
+        }
+        let members = [Some(message_key), child];
+        let mut ready = true;
+        for member in members.into_iter().flatten() {
+            // Recompute custody and both retention clocks while both canonical
+            // locks are held. NULL clocks are adopted for a full new tail.
+            refresh_retention(&mut tx, member, now)
+                .await
+                .map_err(|error| gc_failure(deleted_messages, error.into()))?;
+            let complete =
+                crate::ingress_uow::EffectReceiptRepository::receipts_complete_on_transaction(
+                    &mut tx, member,
+                )
+                .await
+                .map_err(|error| gc_failure(deleted_messages, error.into()))?;
+            let expired = gc_message_expired(&mut tx, member, cutoff)
+                .await
+                .map_err(|error| gc_database_failure(deleted_messages, error))?;
+            ready &= complete && expired;
+        }
+        if !ready {
+            tx.commit()
+                .await
+                .map_err(|error| gc_database_failure(deleted_messages, error))?;
+            processed += 1;
+            continue;
+        }
+        // The mapping cascades only inside this transaction. Delete the child
+        // first, then its source, or roll back every change to both rows.
+        let mut deleted = 0u64;
+        let mut lost_eligibility = false;
+        for member in [child, Some(message_key)].into_iter().flatten() {
+            let count = delete_gc_message(&mut tx, member)
+                .await
+                .map_err(|error| gc_database_failure(deleted_messages, error))?;
+            if count != 1 {
+                lost_eligibility = true;
+                break;
+            }
+            deleted += count;
+        }
+        if lost_eligibility {
+            tx.rollback()
+                .await
+                .map_err(|error| gc_database_failure(deleted_messages, error))?;
+            continue;
+        }
+        tx.commit()
+            .await
+            .map_err(|error| gc_database_failure(deleted_messages, error))?;
+        let deleted = usize::try_from(deleted).map_err(|_| {
+            gc_failure(
+                deleted_messages,
+                IngressSubstrateError::Database {
+                    retry_class: DbRetryClass::NotRetryable,
+                }
+                .into(),
+            )
+        })?;
+        budget.progress.record(deleted);
+        deleted_messages += deleted;
+        processed += 1;
+    }
+
+    Ok(BatchOutcome {
+        deleted_messages,
+        processed,
+        skipped_locked,
+        deadline_reached: false,
+    })
+}
+
+/// Only a prepared transaction can supply a schema; callers cannot pass an
+/// untrusted schema string through the ingress repository boundary.
+pub(crate) fn prepared_ingress_relation(
+    prepared: Option<&PreparedAttestedReceiptWriter>,
+    relation: PreparedIngressRelation,
+) -> String {
+    let name = match relation {
+        PreparedIngressRelation::Messages => "ingress_messages",
+        PreparedIngressRelation::SmStreams => "ingress_sm_streams",
+        PreparedIngressRelation::Sessions => "sessions",
+        PreparedIngressRelation::Effects => "ingress_effect_intents",
+        PreparedIngressRelation::Deliveries => "ingress_deliveries",
+        PreparedIngressRelation::CarbonReceipts => "ingress_carbon_receipts",
+        PreparedIngressRelation::EffectReceipts => "ingress_effect_receipts",
+        PreparedIngressRelation::EffectDescendants => "ingress_effect_descendants",
+        PreparedIngressRelation::SendAttempts => "ingress_send_attempts",
+        PreparedIngressRelation::SmAppends => "sm_ingress_appends",
+        PreparedIngressRelation::InboxEntries => "inbox_entries",
+        PreparedIngressRelation::ArchiveDispatch => "ingress_archive_dispatch",
+    };
+    let _ = prepared;
+    name.to_owned()
+}

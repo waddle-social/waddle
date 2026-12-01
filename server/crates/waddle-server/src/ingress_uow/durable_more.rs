@@ -87,9 +87,6 @@ impl MamArchiveRepository {
         // tombstone. Lock before decoding so a concurrent moderator cannot
         // change the payload between this check and the update.
         let sql = match tx.transaction_mut().driver() {
-            DatabaseDriver::Postgres => {
-                "SELECT rich_payload, from_jid, message_type, stanza_id, origin_id FROM mam_messages WHERE room_jid = ? AND id = ? FOR UPDATE"
-            }
             DatabaseDriver::Sqlite => {
                 "SELECT rich_payload, from_jid, message_type, stanza_id, origin_id FROM mam_messages WHERE room_jid = ? AND id = ?"
             }

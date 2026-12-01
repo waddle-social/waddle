@@ -692,7 +692,7 @@ async fn add_late_parent_to_marked_pending(
         )
         .await;
 
-    let postgres = fixture.db.driver() == crate::db::DatabaseDriver::Postgres;
+    let postgres = false;
     if postgres {
         fixture.execute("CREATE FUNCTION fail_late_handoff() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'injected late lineage failure'; END $$", ()).await;
         fixture.execute("CREATE TRIGGER fail_late_handoff BEFORE INSERT ON ingress_effect_descendants FOR EACH ROW EXECUTE FUNCTION fail_late_handoff()", ()).await;
@@ -791,13 +791,6 @@ async fn sqlite_ambiguous_recovery_creates_one_push_candidate_after_pending_cons
 }
 
 #[tokio::test]
-async fn postgres_ambiguous_recovery_creates_one_push_candidate_after_pending_consumption() {
-    if let Some(fixture) = IngressFixture::postgres("ambiguous_push_candidate").await {
-        recovered_start_notification(fixture, RecipientPolicy::Notify).await;
-    }
-}
-
-#[tokio::test]
 async fn sqlite_expired_initial_claim_recovers_one_push_candidate_without_a_sink() {
     recovered_attempt_notification(
         IngressFixture::sqlite().await,
@@ -805,14 +798,6 @@ async fn sqlite_expired_initial_claim_recovers_one_push_candidate_without_a_sink
         CrashPhase::ClaimOnly,
     )
     .await;
-}
-
-#[tokio::test]
-async fn postgres_expired_initial_claim_recovers_one_push_candidate_without_a_sink() {
-    if let Some(fixture) = IngressFixture::postgres("expired_initial_claim_push").await {
-        recovered_attempt_notification(fixture, RecipientPolicy::Notify, CrashPhase::ClaimOnly)
-            .await;
-    }
 }
 
 #[tokio::test]
@@ -827,19 +812,6 @@ async fn sqlite_ambiguous_handoff_survives_gc_before_delayed_notification_recove
 }
 
 #[tokio::test]
-async fn postgres_ambiguous_handoff_survives_gc_before_delayed_notification_recovery() {
-    if let Some(fixture) = IngressFixture::postgres("delayed_ambiguous_push").await {
-        recovered_attempt_notification_with_delay(
-            fixture,
-            RecipientPolicy::Notify,
-            CrashPhase::Started,
-            RecoveryTiming::Delayed,
-        )
-        .await;
-    }
-}
-
-#[tokio::test]
 async fn sqlite_marked_ambiguous_handoff_preserves_unknown_fanout_after_consumption() {
     recovered_attempt_notification_with_delay(
         IngressFixture::sqlite().await,
@@ -851,19 +823,6 @@ async fn sqlite_marked_ambiguous_handoff_preserves_unknown_fanout_after_consumpt
 }
 
 #[tokio::test]
-async fn postgres_marked_ambiguous_handoff_preserves_unknown_fanout_after_consumption() {
-    if let Some(fixture) = IngressFixture::postgres("unknown_ambiguous_push").await {
-        recovered_attempt_notification_with_delay(
-            fixture,
-            RecipientPolicy::Notify,
-            CrashPhase::Started,
-            RecoveryTiming::DelayedUnknownFanout,
-        )
-        .await;
-    }
-}
-
-#[tokio::test]
 async fn sqlite_periodic_duplicate_retains_legacy_candidate_without_prior_bridge() {
     recovered_attempt_notification_with_delay(
         IngressFixture::sqlite().await,
@@ -872,19 +831,6 @@ async fn sqlite_periodic_duplicate_retains_legacy_candidate_without_prior_bridge
         RecoveryTiming::DelayedMissingBridge,
     )
     .await;
-}
-
-#[tokio::test]
-async fn postgres_periodic_duplicate_retains_legacy_candidate_without_prior_bridge() {
-    if let Some(fixture) = IngressFixture::postgres("missing_ambiguous_bridge").await {
-        recovered_attempt_notification_with_delay(
-            fixture,
-            RecipientPolicy::Notify,
-            CrashPhase::Started,
-            RecoveryTiming::DelayedMissingBridge,
-        )
-        .await;
-    }
 }
 
 #[tokio::test]

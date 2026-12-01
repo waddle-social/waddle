@@ -8,7 +8,6 @@ pub(crate) use authority::MucArchiveContext;
 mod canonical_sender;
 pub(crate) use canonical_sender::canonical_sender_pooled;
 mod maintenance;
-mod owned_alias;
 mod retention;
 #[cfg(test)]
 mod source_alias;
@@ -16,17 +15,8 @@ pub use maintenance::{
     receipt_complete_nonterminal_keys, recovery_evidence_pooled,
     unreceipted_nonterminal_candidates, RecoveryCandidate, RecoveryEvidence,
 };
-pub(crate) use owned_alias::{resolve_prepared_origin_in_scope, OriginCandidate};
-#[cfg(test)]
-pub(crate) use owned_alias::{
-    AliasGate as OwnedAliasGate, SavepointPhase as OwnedAliasSavepointPhase,
-    AFTER_INSERT as OWNED_ALIAS_AFTER_INSERT, AFTER_LOCK as OWNED_ALIAS_AFTER_LOCK,
-    AFTER_MISS as OWNED_ALIAS_AFTER_MISS, AFTER_PROBE as OWNED_ALIAS_AFTER_PROBE,
-    STALL_SAVEPOINT as OWNED_ALIAS_STALL_SAVEPOINT,
-};
 pub(crate) use retention::{
     invalidate_retention, invalidate_retention_in_prepared_transaction, refresh_retention,
-    refresh_retention_in_prepared_transaction,
     refresh_retention_in_prepared_transaction_with_db_clock, refresh_retention_with_db_clock,
 };
 #[cfg(test)]
@@ -119,7 +109,7 @@ pub use substrate::gc_expired_aliases;
 use substrate::gc_retained_child_sql;
 pub use substrate::insert_sm_ref;
 pub use substrate::mailbox_acceptance_epoch;
-pub(crate) use substrate::quote_postgres_identifier;
+pub(crate) use substrate::prepared_ingress_relation;
 pub use substrate::record_delivery;
 pub use substrate::record_message;
 #[allow(unused_imports)] // exported for dark tests and the future activation slice.
@@ -146,16 +136,16 @@ pub use substrate::EPOCH_GUARDED_TABLES;
 pub use substrate::INGRESS_GUARDED_TABLES;
 pub(crate) use substrate::{
     assert_relayed_alias_in_prepared_transaction, insert_sm_ref_in_prepared_transaction,
-    lock_message_for_child_in_prepared_transaction, prepared_ingress_relation,
-    prepared_ingress_sql, record_delivery_in_prepared_transaction,
-    record_message_in_prepared_transaction, resolve_alias_in_prepared_transaction,
-    terminalize_message_in_prepared_transaction, PreparedIngressRelation,
+    lock_message_for_child_in_prepared_transaction, prepared_ingress_sql,
+    record_delivery_in_prepared_transaction, record_message_in_prepared_transaction,
+    resolve_alias_in_prepared_transaction, terminalize_message_in_prepared_transaction,
+    PreparedIngressRelation,
 };
 #[cfg(test)]
 pub(crate) use typed_entry::acquire_within_deadline;
 pub use typed_entry::EnteredTransaction;
 pub(crate) use typed_entry::{
     begin_guarded_store_writer, begin_ingress_entry, begin_unattested_raw_writer,
-    GuardedStoreWriterError, IngressEntryAcquisition, IngressEntryAuthority, IngressEntryClamp,
-    IngressEntryError, IngressEntryRequest, IngressEntryTransaction, PreparedAttestedReceiptWriter,
+    GuardedStoreWriterError, IngressEntryAcquisition, IngressEntryError, IngressEntryRequest,
+    IngressEntryTransaction, PreparedAttestedReceiptWriter,
 };

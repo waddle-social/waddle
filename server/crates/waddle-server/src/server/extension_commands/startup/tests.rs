@@ -158,13 +158,6 @@ async fn sqlite_startup_sync_uses_complete_loaded_configuration() {
     startup_sync(IngressFixture::sqlite().await).await;
 }
 
-#[tokio::test]
-async fn postgres_startup_sync_uses_complete_loaded_configuration() {
-    if let Some(fixture) = IngressFixture::postgres("extension_startup_sync").await {
-        startup_sync(fixture).await;
-    }
-}
-
 /// A tenant's runtime holds room grants only for rooms of its own MUC
 /// service: a provider room the catalog configures at another tenant's
 /// service grants that tenant's runtime nothing there.

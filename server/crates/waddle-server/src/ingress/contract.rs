@@ -6,7 +6,6 @@ use super::frame_receipt_retry;
 use super::gc;
 use super::receipt_custody;
 use super::CancellationToken;
-use super::DatabaseDriver;
 use super::DeliveryExecutionContext;
 use super::Deps;
 use super::Duration;
@@ -20,7 +19,7 @@ use super::RecoveryEnvironment;
 use super::SmSessionId;
 use super::{AliasOutcomeClass, IngressDecision, IngressDecisionClass};
 use super::{Arc, StdMutex, Weak};
-use super::{Database, DatabaseConfig, DatabaseError};
+use super::{Database, DatabaseError};
 use super::{IngressConfig, IngressConfigError, LineageConfig};
 use super::{IngressUnitOfWork, IngressUowError, SmIngressRepository, SmIngressStreamRepository};
 use super::{Mutex, RwLock};
@@ -34,10 +33,6 @@ pub enum IngressStartupError {
     NodeIdentityMissing,
     #[error("failed to open the dedicated ingress pool")]
     Pool(#[source] DatabaseError),
-    #[error("an attested PostgreSQL ingress lane is required for this constructor")]
-    AttestedIngressPoolRequired,
-    #[error("an owner PostgreSQL ingress lane is required for this constructor")]
-    OwnerSharedIngressPoolRequired,
     #[error("receipt continuation fatal fence was already bound")]
     ReceiptFenceAlreadyBound,
     #[error(transparent)]
@@ -137,57 +132,6 @@ impl IngressAuthority {
         self.receipt_custody.test_capacity(batches, receipts);
     }
 
-    #[cfg(feature = "test-support")]
-    pub(crate) fn receipt_custody_test_unresolved(&self) -> Vec<super::ReceiptCustodyUnresolved> {
-        self.receipt_custody.test_unresolved()
-    }
-
-    /// Test-only selection over the actual live executor. Matching lineage is
-    /// a fixture check, not a restricted-serving or shared-pool claim.
-    #[cfg(feature = "test-support")]
-    pub(crate) async fn select_pinned_receipt_for_test(
-        &self,
-        authority: crate::db::physical_attestation::PinnedReceiptAuthority,
-        grant: crate::singleton_lease::LeaseGrant,
-    ) -> bool {
-        if self.clustered || self.database.driver() != DatabaseDriver::Postgres {
-            return false;
-        }
-        // Selection must not race a live execution that already chose the
-        // ordinary receipt path before this test-only binding is installed.
-        let Ok(executing) = self.executing.try_write() else {
-            return false;
-        };
-        if !*executing || self.cancellation.is_cancelled() || self.force_stop.is_cancelled() {
-            return false;
-        }
-        let Ok(transaction) = self.uow.begin().await else {
-            return false;
-        };
-        let matches = match transaction.lineage() {
-            crate::ingress_uow::IngressLineage::Attested(lineage) => {
-                authority.matches_lineage(lineage)
-            }
-            crate::ingress_uow::IngressLineage::Ephemeral => false,
-        };
-        if transaction.commit().await.is_err() || !matches {
-            return false;
-        }
-        self.receipt_custody.select_pinned(authority, grant)
-    }
-
-    #[cfg(feature = "test-support")]
-    pub(crate) fn receipt_custody_shares_ingress_lane(&self, database: &Database) -> bool {
-        self.database.shares_ingress_lane(database)
-            && self
-                .uow
-                .standalone_receipt_writer()
-                .shares_ingress_lane(database)
-            && self
-                .receipt_custody
-                .shares_writer(self.uow.standalone_receipt_writer())
-    }
-
     pub(crate) fn bind_room_observers(
         &self,
         actors: Arc<crate::room_observation::RoomObservationActors>,
@@ -267,78 +211,6 @@ impl IngressAuthority {
     /// Bind the boot-created environment without retaining the WebSocket state.
     pub fn bind_recovery_environment(&self, environment: Weak<dyn RecoveryEnvironment>) {
         self.recovery.bind(environment);
-    }
-
-    pub async fn try_new(
-        config: IngressConfig,
-        database: Database,
-        lineage: LineageConfig,
-    ) -> Result<Self, IngressStartupError> {
-        config.validate()?;
-        // This legacy constructor rebuilds PostgreSQL pools from the retained
-        // DSN, so it must never detach an attested pool's identity from its
-        // checkout hooks. Shared attested pools use the reserved-lane
-        // constructor below.
-        if database.attested_pg_writer_capability().is_some() {
-            return Err(IngressStartupError::AttestedIngressPoolRequired);
-        }
-        if database.ingress_pool_size().is_some() {
-            return Err(IngressStartupError::OwnerSharedIngressPoolRequired);
-        }
-        // SQLite is a single-writer database: the authority shares the global
-        // handle (which also keeps a private in-memory database reachable).
-        // PostgreSQL gets a dedicated, bounded pool so ingress transactions
-        // never starve or are starved by the general-purpose pool.
-        let database = match database.driver() {
-            DatabaseDriver::Sqlite => database,
-            DatabaseDriver::Postgres => {
-                let mut pool_config =
-                    DatabaseConfig::new(database.driver(), database.database_url());
-                pool_config.pool_size = config.pool_size;
-                Database::from_config("ingress", &pool_config)
-                    .await
-                    .map_err(IngressStartupError::Pool)?
-            }
-        };
-        Self::finish_startup(config, database, lineage).await
-    }
-
-    /// Construct ingress over the reserved lane of a hook-bearing PostgreSQL
-    /// pool. This remains an assembly API until startup can pass trusted owner
-    /// identity configuration into `attested_pool`; it never opens or retargets
-    /// a pool itself.
-    pub async fn try_new_with_attested_database(
-        config: IngressConfig,
-        database: Database,
-        lineage: LineageConfig,
-    ) -> Result<Self, IngressStartupError> {
-        config.validate()?;
-        if database.driver() != DatabaseDriver::Postgres
-            || !database.is_ingress_lane()
-            || database.ingress_pool_size() != Some(config.pool_size)
-            || database.attested_pg_writer_capability().is_none()
-        {
-            return Err(IngressStartupError::AttestedIngressPoolRequired);
-        }
-        Self::finish_startup(config, database, lineage).await
-    }
-
-    /// Bind ordinary owner startup to the reserved ingress lane of its one
-    /// physical main pool. This makes no restricted-role or epoch claim.
-    pub async fn try_new_with_owner_shared_database(
-        config: IngressConfig,
-        database: Database,
-        lineage: LineageConfig,
-    ) -> Result<Self, IngressStartupError> {
-        config.validate()?;
-        if database.driver() != DatabaseDriver::Postgres
-            || !database.is_ingress_lane()
-            || database.ingress_pool_size() != Some(config.pool_size)
-            || database.attested_pg_writer_capability().is_some()
-        {
-            return Err(IngressStartupError::OwnerSharedIngressPoolRequired);
-        }
-        Self::finish_startup(config, database, lineage).await
     }
 
     async fn finish_startup(
@@ -730,15 +602,8 @@ impl IngressAuthority {
         }
         let mut execution_deps = deps.clone();
         execution_deps.ingress_delivery_stop = Some(self.force_stop.clone());
-        if self.receipt_custody.pinned_selected() && !self.receipt_custody.has_fatal_fence() {
-            return ExecutionReport::new(deps.delivery_execution_context.into());
-        }
-        // A missing lifecycle fence or clustered node keeps the existing
-        // path. A pinned receipt selector is available only to dark tests.
-        if self.clustered
-            || !self.receipt_custody.has_fatal_fence()
-            || !self.receipt_custody.can_retain()
-        {
+        // A missing lifecycle fence or clustered node keeps the existing path.
+        if self.clustered || !self.receipt_custody.has_fatal_fence() {
             return execute::execute_effects_with_writer(
                 &self.uow,
                 &self.database,
@@ -876,6 +741,15 @@ impl IngressAuthority {
         }
         self.force_stop.cancel();
         false
+    }
+
+    pub async fn try_new(
+        config: IngressConfig,
+        database: Database,
+        lineage: LineageConfig,
+    ) -> Result<Self, IngressStartupError> {
+        config.validate()?;
+        Self::finish_startup(config, database, lineage).await
     }
 }
 

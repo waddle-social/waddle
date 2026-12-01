@@ -24,7 +24,7 @@ use jid::{BareJid, FullJid};
 use thiserror::Error;
 use xmpp_parsers::muc::user::Affiliation;
 
-use crate::db::{Database, DatabaseDriver, Row};
+use crate::db::{Database, Row};
 
 /// The longest occupant or room address a row stores, in bytes. Two such
 /// addresses keep the primary key below PostgreSQL's B-tree entry limit
@@ -288,15 +288,6 @@ const COLUMNS: &str = "occupant_jid, room_jid, nick, phase, affiliation, attempt
 
 const KEY_CLAUSE: &str = "occupant_jid = ? AND room_jid = ?";
 
-/// The seed of the PostgreSQL advisory lock key a join takes on its
-/// account (`hashtextextended(account, seed)`). Every advisory lock of the
-/// database shares one 64-bit key space, and a seed of its own makes it
-/// unlikely, not impossible, that an account's key equals another lock's
-/// key or another account's. Such a collision only makes the two lock
-/// holders wait for each other: each join still counts and inserts under
-/// its own account's lock, so the bounds hold either way.
-const ACCOUNT_LOCK_SEED: i64 = 0x7332_735f_726f_6f6d;
-
 impl SqlRemoteRoomStore {
     pub fn new(db: Database) -> Self {
         Self { db }
@@ -435,23 +426,6 @@ impl RemoteRoomStore for SqlRemoteRoomStore {
         // total reads at most `limits.total`, so no join counts the whole
         // table.
         let mut transaction = self.db.begin_immediate().await.map_err(storage)?;
-        if self.db.driver() == DatabaseDriver::Postgres {
-            transaction
-                .execute(
-                    "SET TRANSACTION ISOLATION LEVEL READ COMMITTED READ WRITE",
-                    crate::db_params![],
-                )
-                .await
-                .map_err(storage)?;
-            transaction
-                .query(
-                    "SELECT pg_catalog.pg_advisory_xact_lock(\
-                     pg_catalog.hashtextextended(?, ?))",
-                    crate::db_params![account.as_str(), ACCOUNT_LOCK_SEED],
-                )
-                .await
-                .map_err(storage)?;
-        }
         let resource = count_where(
             &mut transaction,
             " WHERE occupant_jid = ?",

@@ -30,7 +30,7 @@ use uuid::Uuid;
 use waddle_xmpp::Stanza;
 use waddle_xmpp_core::OccupancySessionGeneration;
 
-use crate::db::{Database, DatabaseDriver, Row};
+use crate::db::{Database, Row};
 use crate::permissions::host_grant::{SeatEvidence, StreamEvidence};
 use crate::s2s::conn::AuthenticationStrength;
 use crate::s2s::verify::TrustProfileKind;
@@ -206,12 +206,6 @@ const COLUMNS: &str = "room_jid, occupant_jid, nick, session_id, strength, trust
      snapshot_generation, owner_id, lost_at_ms, updated_at_ms";
 
 const KEY_CLAUSE: &str = "room_jid = ? AND occupant_jid = ?";
-
-/// The seed of the PostgreSQL advisory lock key a join takes on its remote
-/// domain (`hashtextextended(domain, seed)`). Every advisory lock of the
-/// database shares one 64-bit key space; a collision with another lock
-/// only makes the two holders wait for each other.
-const PEER_LOCK_SEED: i64 = 0x7332_735f_7365_6174;
 
 impl SqlSeatStore {
     pub fn new(db: Database) -> Self {
@@ -398,23 +392,6 @@ impl SeatStore for SqlSeatStore {
         // exceeded briefly by the joins of other peers in flight at once.
         // Each count reads at most its bound's rows through an index.
         let mut transaction = self.db.begin_immediate().await.map_err(storage)?;
-        if self.db.driver() == DatabaseDriver::Postgres {
-            transaction
-                .execute(
-                    "SET TRANSACTION ISOLATION LEVEL READ COMMITTED READ WRITE",
-                    crate::db_params![],
-                )
-                .await
-                .map_err(storage)?;
-            transaction
-                .query(
-                    "SELECT pg_catalog.pg_advisory_xact_lock(\
-                     pg_catalog.hashtextextended(?, ?))",
-                    crate::db_params![peer, PEER_LOCK_SEED],
-                )
-                .await
-                .map_err(storage)?;
-        }
         // A seat that exists is the caller's to take over or to leave: it
         // is answered before any bound, which its own row would otherwise
         // count against.

@@ -331,30 +331,12 @@ async fn ingress_muc_direct_registry_failure_retry_sqlite() {
     actor_failure(IngressFixture::sqlite().await, false).await;
 }
 #[tokio::test]
-async fn ingress_muc_direct_registry_failure_retry_postgres() {
-    if let Some(fixture) = IngressFixture::postgres("muc_direct_registry").await {
-        actor_failure(fixture, false).await;
-    }
-}
-#[tokio::test]
 async fn ingress_muc_direct_snapshot_failure_retry_sqlite() {
     actor_failure(IngressFixture::sqlite().await, true).await;
 }
 #[tokio::test]
-async fn ingress_muc_direct_snapshot_failure_retry_postgres() {
-    if let Some(fixture) = IngressFixture::postgres("muc_direct_snapshot").await {
-        actor_failure(fixture, true).await;
-    }
-}
-#[tokio::test]
 async fn ingress_muc_direct_decline_ledger_failure_retry_sqlite() {
     ledger_failure(IngressFixture::sqlite().await).await;
-}
-#[tokio::test]
-async fn ingress_muc_direct_decline_ledger_failure_retry_postgres() {
-    if let Some(fixture) = IngressFixture::postgres("muc_direct_decline").await {
-        ledger_failure(fixture).await;
-    }
 }
 
 async fn missing_room(fixture: IngressFixture) {
@@ -388,13 +370,6 @@ async fn missing_room(fixture: IngressFixture) {
 #[tokio::test]
 async fn ingress_muc_direct_missing_room_commits_denial_sqlite() {
     missing_room(IngressFixture::sqlite().await).await;
-}
-
-#[tokio::test]
-async fn ingress_muc_direct_missing_room_commits_denial_postgres() {
-    if let Some(fixture) = IngressFixture::postgres("muc_direct_missing").await {
-        missing_room(fixture).await;
-    }
 }
 
 async fn decline_claim_crash_replay(fixture: IngressFixture, receipt: bool, two_inviters: bool) {
@@ -560,31 +535,13 @@ async fn ingress_muc_decline_claim_crash_replay_sqlite() {
     decline_claim_crash_replay(IngressFixture::sqlite().await, true, false).await;
 }
 #[tokio::test]
-async fn ingress_muc_decline_claim_crash_replay_postgres() {
-    if let Some(fixture) = IngressFixture::postgres("decline_claim_replay").await {
-        decline_claim_crash_replay(fixture, true, false).await;
-    }
-}
-#[tokio::test]
 async fn ingress_muc_decline_unreceipted_claim_crash_replay_sqlite() {
     decline_claim_crash_replay(IngressFixture::sqlite().await, false, false).await;
-}
-#[tokio::test]
-async fn ingress_muc_decline_unreceipted_claim_crash_replay_postgres() {
-    if let Some(fixture) = IngressFixture::postgres("decline_claim_no_receipt").await {
-        decline_claim_crash_replay(fixture, false, false).await;
-    }
 }
 
 #[tokio::test]
 async fn ingress_muc_decline_two_inviters_replay_sqlite() {
     decline_claim_crash_replay(IngressFixture::sqlite().await, false, true).await;
-}
-#[tokio::test]
-async fn ingress_muc_decline_two_inviters_replay_postgres() {
-    if let Some(fixture) = IngressFixture::postgres("decline_two_inviters").await {
-        decline_claim_crash_replay(fixture, false, true).await;
-    }
 }
 
 async fn losing_decline_replay(fixture: IngressFixture) {
@@ -702,12 +659,6 @@ async fn losing_decline_replay(fixture: IngressFixture) {
 #[tokio::test]
 async fn ingress_muc_decline_losing_claim_replay_sqlite() {
     losing_decline_replay(IngressFixture::sqlite().await).await;
-}
-#[tokio::test]
-async fn ingress_muc_decline_losing_claim_replay_postgres() {
-    if let Some(fixture) = IngressFixture::postgres("decline_losing_claim").await {
-        losing_decline_replay(fixture).await;
-    }
 }
 
 async fn decline_delivery_failure_retains_winner(fixture: IngressFixture) {
@@ -852,10 +803,4 @@ async fn decline_delivery_failure_retains_winner(fixture: IngressFixture) {
 #[tokio::test]
 async fn ingress_muc_decline_delivery_failure_retains_winner_sqlite() {
     decline_delivery_failure_retains_winner(IngressFixture::sqlite().await).await;
-}
-#[tokio::test]
-async fn ingress_muc_decline_delivery_failure_retains_winner_postgres() {
-    if let Some(fixture) = IngressFixture::postgres("decline_delivery_failure_winner").await {
-        decline_delivery_failure_retains_winner(fixture).await;
-    }
 }

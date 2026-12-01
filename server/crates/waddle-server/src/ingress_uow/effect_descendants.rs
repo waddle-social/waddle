@@ -8,20 +8,14 @@ use sha2::{Digest, Sha256};
 use uuid::Uuid;
 use waddle_xmpp::ingress::{DeliveryKey, IngressEffectKey, MessageKey};
 
-#[cfg(feature = "test-support")]
-use super::RelationGuardCapability;
 use super::{IngressUowError, IngressUowTransaction};
-use crate::db::physical_attestation::AttestedPostgresWriterCapability;
-use crate::db::{Database, DatabaseDriver, IntoParams, Transaction};
+use crate::db::{Database, IntoParams, Transaction};
 use crate::ingress_substrate::DefinerApiCandidateContext;
 use crate::ingress_substrate::{
-    acquire_epoch_lock_first, prepared_ingress_relation, prepared_ingress_sql,
-    supported_protocol_epoch, PreparedAttestedReceiptWriter, PreparedIngressRelation,
+    acquire_epoch_lock_first, prepared_ingress_sql, supported_protocol_epoch,
+    PreparedAttestedReceiptWriter, PreparedIngressRelation,
 };
-use crate::ingress_substrate::{
-    begin_ingress_entry, begin_unattested_raw_writer, EnteredTransaction, IngressEntryAcquisition,
-    IngressEntryAuthority, IngressEntryClamp, IngressEntryRequest,
-};
+use crate::ingress_substrate::{begin_unattested_raw_writer, EnteredTransaction};
 
 #[derive(Debug, Default, Clone, Copy)]
 pub struct EffectDescendantRepository;
@@ -32,94 +26,12 @@ pub enum EffectDeliveryBinding {
     AwaitingDurableOwner,
 }
 
-/// Begin a scheduler transaction that may write canonical descendants.
-///
-/// This must happen at the actual transaction boundary: PostgreSQL cannot
-/// change isolation after a snapshot has been taken, and an epoch request
-/// made after scheduler locks can deadlock with epoch activation.
-///
-/// The database handle decides the path. A physically attested pool begins
-/// through the typed ingress entry, so the transaction's connection is
-/// attested and its epoch proven before any scheduler lock; such a pool
-/// always carries the ingress foundation. Every other handle probes for the
-/// descendant foundation first, so standalone stores without it remain
-/// usable. Both paths live in the typed entry module, and the returned
-/// handle is what the raw descendant repository methods require.
+/// Begin a raw scheduler writer. Stores that schedule ingress descendants may
+/// run standalone, so the handle needs no ingress foundation.
 pub(crate) async fn begin_raw_ingress_writer(
     db: &Database,
 ) -> Result<EnteredTransaction<'_>, IngressUowError> {
-    match db.attested_pg_writer_capability() {
-        Some(capability) => begin_attested_raw_ingress_writer(db, &capability).await,
-        None => Ok(begin_unattested_raw_writer(db).await?),
-    }
-}
-
-/// Begin a raw writer on a physically attested pool through the typed
-/// ingress entry. The caller's statements are not schema-qualified: the
-/// entry pins the transaction's `search_path` to the attested schema, so
-/// they resolve there and the prepared-writer witness is not needed.
-async fn begin_attested_raw_ingress_writer<'a>(
-    db: &'a Database,
-    capability: &AttestedPostgresWriterCapability,
-) -> Result<EnteredTransaction<'a>, IngressUowError> {
-    let entry = begin_ingress_entry(
-        db,
-        IngressEntryRequest {
-            authority: IngressEntryAuthority::InstalledGuard(capability),
-            acquisition: IngressEntryAcquisition::Immediate,
-            acquisition_deadline: None,
-            explicit_timeouts: None,
-            clamp: IngressEntryClamp::Writer,
-        },
-    )
-    .await?;
-    Ok(entry.into_parts().0)
-}
-
-/// Begin an attested raw writer with a capability the caller supplies
-/// rather than the one the database handle retains, so fixtures can present
-/// a capability from another pool and observe the refusal.
-#[cfg(feature = "test-support")]
-pub(crate) async fn begin_raw_ingress_writer_with_capability<'a>(
-    db: &'a Database,
-    capability: &AttestedPostgresWriterCapability,
-) -> Result<EnteredTransaction<'a>, IngressUowError> {
-    if db.driver() != DatabaseDriver::Postgres {
-        return Err(IngressUowError::PostgresRequired);
-    }
-    begin_attested_raw_ingress_writer(db, capability).await
-}
-
-/// Begin a raw writer prepared for the dark SECURITY DEFINER API experiment.
-/// The returned writer and prepared identity refer to this exact caller-owned
-/// transaction; callers must retain both through commit/rollback.
-#[cfg(feature = "test-support")]
-pub(crate) async fn begin_raw_ingress_writer_with_definer_api_candidate<'a>(
-    db: &'a Database,
-    capability: &AttestedPostgresWriterCapability,
-    relation_guard: &RelationGuardCapability,
-) -> Result<(EnteredTransaction<'a>, PreparedAttestedReceiptWriter), IngressUowError> {
-    if db.driver() != DatabaseDriver::Postgres {
-        return Err(IngressUowError::PostgresRequired);
-    }
-    db.verify_attested_pg_writer_capability(capability)
-        .map_err(DatabaseError::from)?;
-    relation_guard.verify_for_database(db, capability)?;
-    let entry = begin_ingress_entry(
-        db,
-        IngressEntryRequest {
-            authority: IngressEntryAuthority::RelationGuard(relation_guard),
-            acquisition: IngressEntryAcquisition::Immediate,
-            acquisition_deadline: None,
-            explicit_timeouts: None,
-            clamp: IngressEntryClamp::Writer,
-        },
-    )
-    .await?;
-    let (transaction, prepared) = entry.into_parts();
-    let mut prepared = prepared.ok_or(IngressUowError::AttestedPoolRequired)?;
-    prepared.enable_definer_api_candidate_for_test();
-    Ok((transaction, prepared))
+    Ok(begin_unattested_raw_writer(db).await?)
 }
 
 impl EffectDescendantRepository {
@@ -127,26 +39,16 @@ impl EffectDescendantRepository {
         transaction: &mut IngressUowTransaction<'_>,
         message_key: MessageKey,
     ) -> Result<(), IngressUowError> {
-        let (tx, prepared) = transaction.prepared_parts();
-        match prepared {
-            Some(prepared) if prepared.uses_relation_guard() => {
-                lock_nowait_prepared(tx, prepared, message_key).await
-            }
-            _ => Self::lock_nowait_on(tx, message_key).await,
-        }
+        let (tx, _prepared) = transaction.prepared_parts();
+        Self::lock_nowait_on(tx, message_key).await
     }
 
     pub async fn lock_all_nowait(
         transaction: &mut IngressUowTransaction<'_>,
         descendant: Uuid,
     ) -> Result<(), IngressUowError> {
-        let (tx, prepared) = transaction.prepared_parts();
-        match prepared {
-            Some(prepared) if prepared.uses_relation_guard() => {
-                lock_all_nowait_prepared(tx, prepared, descendant).await
-            }
-            _ => Self::lock_all_nowait_on(tx, descendant).await,
-        }
+        let (tx, _prepared) = transaction.prepared_parts();
+        Self::lock_all_nowait_on(tx, descendant).await
     }
 
     pub async fn copy(
@@ -154,13 +56,8 @@ impl EffectDescendantRepository {
         source: Uuid,
         target: Uuid,
     ) -> Result<(), IngressUowError> {
-        let (tx, prepared) = transaction.prepared_parts();
-        match prepared {
-            Some(prepared) if prepared.uses_relation_guard() => {
-                copy_prepared(tx, prepared, source, target).await
-            }
-            _ => Self::copy_on(tx, source, target).await,
-        }
+        let (tx, _prepared) = transaction.prepared_parts();
+        Self::copy_on(tx, source, target).await
     }
 
     pub async fn settle_all(
@@ -168,13 +65,8 @@ impl EffectDescendantRepository {
         descendant: Uuid,
         now: DateTime<Utc>,
     ) -> Result<(), IngressUowError> {
-        let (tx, prepared) = transaction.prepared_parts();
-        match prepared {
-            Some(prepared) if prepared.uses_relation_guard() => {
-                settle_all_prepared(tx, prepared, descendant, now).await
-            }
-            _ => Self::settle_all_on(tx, descendant, now).await,
-        }
+        let (tx, _prepared) = transaction.prepared_parts();
+        Self::settle_all_on(tx, descendant, now).await
     }
 
     /// Fixed API variants for raw callers that retain the same prepared
@@ -435,11 +327,7 @@ impl EffectDescendantRepository {
         message_key: MessageKey,
     ) -> Result<(), IngressUowError> {
         install_epoch_proof(tx).await?;
-        let query = sql(
-            tx,
-            "SELECT 1 FROM ingress_messages WHERE message_key = ?::uuid FOR UPDATE NOWAIT",
-            "SELECT 1 FROM ingress_messages WHERE message_key = ?",
-        );
+        let query = "SELECT 1 FROM ingress_messages WHERE message_key = ?";
         let mut rows = tx
             .query(
                 query,
@@ -479,13 +367,8 @@ impl EffectDescendantRepository {
         message_key: MessageKey,
         effect: &IngressEffectKey,
     ) -> Result<EffectDeliveryBinding, IngressUowError> {
-        let (tx, prepared) = transaction.prepared_parts();
-        match prepared {
-            Some(prepared) if prepared.uses_relation_guard() => {
-                bind_effect_prepared(tx, prepared, message_key, effect).await
-            }
-            _ => Self::bind_effect_on(tx, message_key, effect).await,
-        }
+        let (tx, _prepared) = transaction.prepared_parts();
+        Self::bind_effect_on(tx, message_key, effect).await
     }
 
     async fn bind_effect_on(
@@ -518,13 +401,8 @@ impl EffectDescendantRepository {
         effect: &IngressEffectKey,
         descendant: Uuid,
     ) -> Result<(), IngressUowError> {
-        let (tx, prepared) = transaction.prepared_parts();
-        match prepared {
-            Some(prepared) if prepared.uses_relation_guard() => {
-                attach_prepared(tx, prepared, message_key, effect, descendant).await
-            }
-            _ => Self::attach_on(tx, message_key, effect, descendant).await,
-        }
+        let (tx, _prepared) = transaction.prepared_parts();
+        Self::attach_on(tx, message_key, effect, descendant).await
     }
 
     /// Bind scheduling custody to one recorded canonical effect and its target.
@@ -539,9 +417,7 @@ impl EffectDescendantRepository {
         {
             return Err(IngressUowError::EffectIntentConflict);
         }
-        let query = sql(tx,
-            "INSERT INTO ingress_effect_descendants (message_key, kind, semantic_identity_hash, descendant_key) VALUES (?::uuid, ?, ?, ?) ON CONFLICT DO NOTHING",
-            "INSERT INTO ingress_effect_descendants (message_key, kind, semantic_identity_hash, descendant_key) VALUES (?, ?, ?, ?) ON CONFLICT DO NOTHING");
+        let query = "INSERT INTO ingress_effect_descendants (message_key, kind, semantic_identity_hash, descendant_key) VALUES (?, ?, ?, ?) ON CONFLICT DO NOTHING";
         let inserted = tx
             .execute(
                 query,
@@ -607,9 +483,7 @@ impl EffectDescendantRepository {
         }
         Self::lock_all_on(tx, descendant).await?;
         let keys = ancestor_keys(tx, descendant).await?;
-        let query = sql(tx,
-            "UPDATE ingress_effect_descendants SET settled_at = ?::timestamptz WHERE descendant_key = ? AND settled_at IS NULL",
-            "UPDATE ingress_effect_descendants SET settled_at = ? WHERE descendant_key = ? AND settled_at IS NULL");
+        let query = "UPDATE ingress_effect_descendants SET settled_at = ? WHERE descendant_key = ? AND settled_at IS NULL";
         tx.execute(
             query,
             crate::db_params![now.to_rfc3339(), descendant.to_string()],
@@ -682,256 +556,12 @@ impl EffectDescendantRepository {
     }
 }
 
-async fn lock_nowait_prepared(
-    tx: &mut EnteredTransaction<'_>,
-    prepared: &PreparedAttestedReceiptWriter,
-    message_key: MessageKey,
-) -> Result<(), IngressUowError> {
-    if prepared.uses_definer_api_candidate() {
-        let api = DefinerApiCandidateContext::from_prepared(prepared)
-            .ok_or(IngressSubstrateError::InvalidDefinerApiResult)?;
-        return EffectDescendantRepository::lock_message_with_candidate_api(tx, &api, message_key)
-            .await;
-    }
-    let query = prepared_ingress_sql(
-        tx.driver(),
-        Some(prepared),
-        PreparedIngressRelation::Messages,
-        (
-            "SELECT 1 FROM ",
-            " WHERE message_key = ?::uuid FOR UPDATE NOWAIT",
-        ),
-        "SELECT 1 FROM ingress_messages WHERE message_key = ?",
-    );
-    let mut rows = tx
-        .query(
-            &query,
-            crate::db_params![message_key.to_storage().to_string()],
-        )
-        .await
-        .map_err(canonical_nowait_error)?;
-    if rows.next().await.map_err(canonical_nowait_error)?.is_none() {
-        return Err(IngressUowError::EffectIntentMessageMissing);
-    }
-    Ok(())
-}
-
-async fn lock_all_nowait_prepared(
-    tx: &mut EnteredTransaction<'_>,
-    prepared: &PreparedAttestedReceiptWriter,
-    descendant: Uuid,
-) -> Result<(), IngressUowError> {
-    if prepared.uses_definer_api_candidate() {
-        let api = DefinerApiCandidateContext::from_prepared(prepared)
-            .ok_or(IngressSubstrateError::InvalidDefinerApiResult)?;
-        return EffectDescendantRepository::lock_all_with_candidate_api(tx, &api, descendant).await;
-    }
-    for key in ancestor_keys_in_prepared(tx, Some(prepared), descendant).await? {
-        lock_nowait_prepared(tx, prepared, key).await?;
-    }
-    Ok(())
-}
-
-async fn copy_prepared(
-    tx: &mut EnteredTransaction<'_>,
-    prepared: &PreparedAttestedReceiptWriter,
-    source: Uuid,
-    target: Uuid,
-) -> Result<(), IngressUowError> {
-    if prepared.uses_definer_api_candidate() {
-        let api = DefinerApiCandidateContext::from_prepared(prepared)
-            .ok_or(IngressSubstrateError::InvalidDefinerApiResult)?;
-        return EffectDescendantRepository::copy_with_candidate_api(tx, &api, source, target).await;
-    }
-    lock_all_nowait_prepared(tx, prepared, source).await?;
-    let keys = ancestor_keys_in_prepared(tx, Some(prepared), source).await?;
-    let relation =
-        prepared_ingress_relation(Some(prepared), PreparedIngressRelation::EffectDescendants);
-    let query = format!(
-        "INSERT INTO {relation} (message_key, kind, semantic_identity_hash, descendant_key) \
-         SELECT message_key, kind, semantic_identity_hash, ? FROM {relation} \
-         WHERE descendant_key = ? AND settled_at IS NULL ON CONFLICT DO NOTHING"
-    );
-    tx.execute(
-        &query,
-        crate::db_params![target.to_string(), source.to_string()],
-    )
-    .await?;
-    for key in keys {
-        crate::ingress_substrate::invalidate_retention_in_prepared_transaction(
-            tx,
-            Some(prepared),
-            key,
-        )
-        .await?;
-    }
-    Ok(())
-}
-
-async fn settle_all_prepared(
-    tx: &mut EnteredTransaction<'_>,
-    prepared: &PreparedAttestedReceiptWriter,
-    descendant: Uuid,
-    now: DateTime<Utc>,
-) -> Result<(), IngressUowError> {
-    if prepared.uses_definer_api_candidate() {
-        let api = DefinerApiCandidateContext::from_prepared(prepared)
-            .ok_or(IngressSubstrateError::InvalidDefinerApiResult)?;
-        return EffectDescendantRepository::settle_with_candidate_api(tx, &api, descendant, now)
-            .await;
-    }
-    lock_all_nowait_prepared(tx, prepared, descendant).await?;
-    let keys = ancestor_keys_in_prepared(tx, Some(prepared), descendant).await?;
-    let query = prepared_ingress_sql(
-        tx.driver(),
-        Some(prepared),
-        PreparedIngressRelation::EffectDescendants,
-        (
-            "UPDATE ",
-            " SET settled_at = ?::timestamptz WHERE descendant_key = ? AND settled_at IS NULL",
-        ),
-        "UPDATE ingress_effect_descendants SET settled_at = ? WHERE descendant_key = ? AND settled_at IS NULL",
-    );
-    tx.execute(
-        &query,
-        crate::db_params![now.to_rfc3339(), descendant.to_string()],
-    )
-    .await?;
-    for key in keys {
-        crate::ingress_substrate::refresh_retention_in_prepared_transaction(
-            tx,
-            Some(prepared),
-            key,
-            now,
-        )
-        .await?;
-    }
-    Ok(())
-}
-
-async fn bind_effect_prepared(
-    tx: &mut EnteredTransaction<'_>,
-    prepared: &PreparedAttestedReceiptWriter,
-    message_key: MessageKey,
-    effect: &IngressEffectKey,
-) -> Result<EffectDeliveryBinding, IngressUowError> {
-    lock_nowait_prepared(tx, prepared, message_key).await?;
-    ensure_intent_in_prepared(tx, Some(prepared), message_key, effect).await?;
-    if matches!(
-        effect,
-        IngressEffectKey::CallSignal(..)
-            | IngressEffectKey::Pin(..)
-            | IngressEffectKey::DmPinMutation(..)
-            | IngressEffectKey::DmCallThreadState(..)
-    ) {
-        return Ok(EffectDeliveryBinding::AwaitingDurableOwner);
-    }
-    let key = DeliveryKey::effect(message_key, effect);
-    let outcome = crate::ingress_substrate::record_delivery_in_prepared_transaction(
-        tx,
-        Some(prepared),
-        key,
-        message_key,
-    )
-    .await?;
-    if outcome == MessageWriteOutcome::MessageVanished {
-        return Err(IngressUowError::EffectIntentMessageMissing);
-    }
-    Ok(EffectDeliveryBinding::Bound(key))
-}
-
-async fn attach_prepared(
-    tx: &mut EnteredTransaction<'_>,
-    prepared: &crate::ingress_substrate::PreparedAttestedReceiptWriter,
-    message_key: MessageKey,
-    effect: &IngressEffectKey,
-    descendant: Uuid,
-) -> Result<(), IngressUowError> {
-    if bind_effect_prepared(tx, prepared, message_key, effect).await?
-        == EffectDeliveryBinding::AwaitingDurableOwner
-    {
-        return Err(IngressUowError::EffectIntentConflict);
-    }
-    if prepared.uses_definer_api_candidate() {
-        let api = DefinerApiCandidateContext::from_prepared(prepared)
-            .ok_or(IngressSubstrateError::InvalidDefinerApiResult)?;
-        let _inserted = EffectDescendantRepository::attach_with_candidate_api(
-            tx,
-            &api,
-            message_key,
-            effect.storage_kind(),
-            &identity_hash(effect),
-            descendant,
-        )
-        .await?;
-        return Ok(());
-    }
-    let query = prepared_ingress_sql(
-        tx.driver(),
-        Some(prepared),
-        PreparedIngressRelation::EffectDescendants,
-        ("INSERT INTO ", " (message_key, kind, semantic_identity_hash, descendant_key) VALUES (?::uuid, ?, ?, ?) ON CONFLICT DO NOTHING"),
-        "INSERT INTO ingress_effect_descendants (message_key, kind, semantic_identity_hash, descendant_key) VALUES (?, ?, ?, ?) ON CONFLICT DO NOTHING",
-    );
-    let inserted = tx
-        .execute(
-            &query,
-            crate::db_params![
-                message_key.to_storage().to_string(),
-                effect.storage_kind(),
-                identity_hash(effect).to_vec(),
-                descendant.to_string()
-            ],
-        )
-        .await?;
-    if inserted > 0 {
-        crate::ingress_substrate::invalidate_retention_in_prepared_transaction(
-            tx,
-            Some(prepared),
-            message_key,
-        )
-        .await?;
-    }
-    Ok(())
-}
-
 async fn ensure_intent(
     tx: &mut EnteredTransaction<'_>,
     message_key: MessageKey,
     effect: &IngressEffectKey,
 ) -> Result<(), IngressUowError> {
     ensure_intent_in_prepared(tx, None, message_key, effect).await
-}
-
-async fn ensure_intent_in_prepared(
-    tx: &mut EnteredTransaction<'_>,
-    prepared: Option<&crate::ingress_substrate::PreparedAttestedReceiptWriter>,
-    message_key: MessageKey,
-    effect: &IngressEffectKey,
-) -> Result<(), IngressUowError> {
-    if let Some(prepared) = prepared.filter(|prepared| prepared.uses_definer_api_candidate()) {
-        let api = DefinerApiCandidateContext::from_prepared(prepared)
-            .ok_or(IngressSubstrateError::InvalidDefinerApiResult)?;
-        return ensure_intent_with_candidate_api(tx, &api, message_key, effect).await;
-    }
-    let query = crate::ingress_substrate::prepared_ingress_sql(tx.driver(), prepared,
-        crate::ingress_substrate::PreparedIngressRelation::Effects,
-        ("SELECT 1 FROM ", " WHERE message_key = ?::uuid AND kind = ? AND semantic_identity_hash = ?"),
-        "SELECT 1 FROM ingress_effect_intents WHERE message_key = ? AND kind = ? AND semantic_identity_hash = ?");
-    let mut rows = tx
-        .query(
-            &query,
-            crate::db_params![
-                message_key.to_storage().to_string(),
-                effect.storage_kind(),
-                identity_hash(effect).to_vec()
-            ],
-        )
-        .await?;
-    if rows.next().await?.is_none() {
-        return Err(IngressUowError::EffectIntentConflict);
-    }
-    Ok(())
 }
 
 fn identity_hash(effect: &IngressEffectKey) -> [u8; 32] {
@@ -945,12 +575,6 @@ async fn install_epoch_proof(tx: &mut Transaction<'_>) -> Result<(), IngressUowE
     if live > supported {
         return Err(IngressUowError::EpochUnsupported { live, supported });
     }
-    if tx.driver() == DatabaseDriver::Postgres {
-        let mut rows = tx.query("SELECT set_config('waddle.protocol_epoch', ?, true), set_config('waddle.protocol_epoch_xid', pg_current_xact_id()::text, true)", crate::db_params![live.to_storage().to_string()]).await?;
-        rows.next()
-            .await?
-            .ok_or(IngressUowError::EpochProofMissing)?;
-    }
     Ok(())
 }
 
@@ -960,11 +584,8 @@ async fn table_exists(tx: &mut Transaction<'_>) -> Result<bool, IngressUowError>
 }
 
 async fn descendant_foundation_exists(tx: &mut Transaction<'_>) -> Result<bool, IngressUowError> {
-    let query = sql(
-        tx,
-        "SELECT 1 WHERE to_regclass('ingress_effect_descendants') IS NOT NULL",
-        "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'ingress_effect_descendants'",
-    );
+    let query =
+        "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'ingress_effect_descendants'";
     let mut rows = tx.query(query, ()).await?;
     Ok(rows.next().await?.is_some())
 }
@@ -982,43 +603,6 @@ async fn ancestor_keys(
     descendant: Uuid,
 ) -> Result<Vec<MessageKey>, IngressUowError> {
     ancestor_keys_in_prepared(tx, None, descendant).await
-}
-
-async fn ancestor_keys_in_prepared(
-    tx: &mut EnteredTransaction<'_>,
-    prepared: Option<&PreparedAttestedReceiptWriter>,
-    descendant: Uuid,
-) -> Result<Vec<MessageKey>, IngressUowError> {
-    let query = prepared_ingress_sql(
-        tx.driver(),
-        prepared,
-        PreparedIngressRelation::EffectDescendants,
-        (
-            "SELECT DISTINCT message_key::text FROM ",
-            " WHERE descendant_key = ? AND settled_at IS NULL ORDER BY message_key::text",
-        ),
-        "SELECT DISTINCT message_key FROM ingress_effect_descendants WHERE descendant_key = ? AND settled_at IS NULL ORDER BY message_key",
-    );
-    let mut rows = tx
-        .query(&query, crate::db_params![descendant.to_string()])
-        .await?;
-    let mut keys = Vec::new();
-    while let Some(row) = rows.next().await? {
-        let value: String = row.get(0)?;
-        keys.push(MessageKey::from_storage(
-            value
-                .parse()
-                .map_err(|_| IngressSubstrateError::InvalidStoredMessageKey)?,
-        ));
-    }
-    Ok(keys)
-}
-
-fn sql<'a>(tx: &Transaction<'_>, postgres: &'a str, sqlite: &'a str) -> &'a str {
-    match tx.driver() {
-        DatabaseDriver::Postgres => postgres,
-        DatabaseDriver::Sqlite => sqlite,
-    }
 }
 
 async fn candidate_boolean(
@@ -1062,4 +646,65 @@ pub(crate) fn canonical_nowait_error(error: DatabaseError) -> IngressUowError {
         }
     }
     error.into()
+}
+
+async fn ancestor_keys_in_prepared(
+    tx: &mut EnteredTransaction<'_>,
+    prepared: Option<&PreparedAttestedReceiptWriter>,
+    descendant: Uuid,
+) -> Result<Vec<MessageKey>, IngressUowError> {
+    let query = prepared_ingress_sql(
+        tx.driver(),
+        prepared,
+        PreparedIngressRelation::EffectDescendants,
+        (
+            "SELECT DISTINCT message_key::text FROM ",
+            " WHERE descendant_key = ? AND settled_at IS NULL ORDER BY message_key::text",
+        ),
+        "SELECT DISTINCT message_key FROM ingress_effect_descendants WHERE descendant_key = ? AND settled_at IS NULL ORDER BY message_key",
+    );
+    let mut rows = tx
+        .query(&query, crate::db_params![descendant.to_string()])
+        .await?;
+    let mut keys = Vec::new();
+    while let Some(row) = rows.next().await? {
+        let value: String = row.get(0)?;
+        keys.push(MessageKey::from_storage(
+            value
+                .parse()
+                .map_err(|_| IngressSubstrateError::InvalidStoredMessageKey)?,
+        ));
+    }
+    Ok(keys)
+}
+
+async fn ensure_intent_in_prepared(
+    tx: &mut EnteredTransaction<'_>,
+    prepared: Option<&crate::ingress_substrate::PreparedAttestedReceiptWriter>,
+    message_key: MessageKey,
+    effect: &IngressEffectKey,
+) -> Result<(), IngressUowError> {
+    if let Some(prepared) = prepared.filter(|prepared| prepared.uses_definer_api_candidate()) {
+        let api = DefinerApiCandidateContext::from_prepared(prepared)
+            .ok_or(IngressSubstrateError::InvalidDefinerApiResult)?;
+        return ensure_intent_with_candidate_api(tx, &api, message_key, effect).await;
+    }
+    let query = crate::ingress_substrate::prepared_ingress_sql(tx.driver(), prepared,
+        crate::ingress_substrate::PreparedIngressRelation::Effects,
+        ("SELECT 1 FROM ", " WHERE message_key = ?::uuid AND kind = ? AND semantic_identity_hash = ?"),
+        "SELECT 1 FROM ingress_effect_intents WHERE message_key = ? AND kind = ? AND semantic_identity_hash = ?");
+    let mut rows = tx
+        .query(
+            &query,
+            crate::db_params![
+                message_key.to_storage().to_string(),
+                effect.storage_kind(),
+                identity_hash(effect).to_vec()
+            ],
+        )
+        .await?;
+    if rows.next().await?.is_none() {
+        return Err(IngressUowError::EffectIntentConflict);
+    }
+    Ok(())
 }

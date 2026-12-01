@@ -169,20 +169,8 @@ async fn extension_host_owned_groupchat_copy_sqlite() {
     user_groupchat_with_bot(IngressFixture::sqlite().await, true).await;
 }
 #[tokio::test]
-async fn extension_host_owned_groupchat_copy_postgres() {
-    if let Some(f) = IngressFixture::postgres("host_owned_copy").await {
-        user_groupchat_with_bot(f, true).await;
-    }
-}
-#[tokio::test]
 async fn extension_host_owned_groupchat_only_bot_and_sender_sqlite() {
     user_groupchat_with_bot(IngressFixture::sqlite().await, false).await;
-}
-#[tokio::test]
-async fn extension_host_owned_groupchat_only_bot_and_sender_postgres() {
-    if let Some(f) = IngressFixture::postgres("host_owned_only_bot").await {
-        user_groupchat_with_bot(f, false).await;
-    }
 }
 
 async fn table_rows(state: &WebSocketState, table: &str) -> i64 {

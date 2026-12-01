@@ -21,20 +21,6 @@ use super::{ensure_fixed_test_account, fixed_test_account_enabled};
 use super::{resolve_server_owner_jids, AppState, AppStateDeps};
 use super::{select_websocket_mam_storage, start_http_server, HttpServerDeps, MamStartupStorage};
 
-/// Longest startup waits for the first load of the host-grant enrolled set.
-/// The load is retried every second meanwhile; a replica that cannot load
-/// it exits, like one whose database is unreachable, so the orchestrator's
-/// restart backoff retries a full startup instead of serving rooms whose
-/// management it cannot tell.
-const HOST_GRANT_ENROLLED_SET_STARTUP_WAIT: std::time::Duration =
-    std::time::Duration::from_secs(30);
-
-#[derive(Debug, thiserror::Error)]
-pub enum RestrictedStartupError {
-    #[error("the restricted runtime attaches its own notification outbox; an owner-prepared handle was supplied")]
-    OwnerOutboxSupplied,
-}
-
 /// Start HTTP and XMPP services with inherited listeners and graceful shutdown.
 ///
 /// On SIGTERM: graceful drain and exit.
@@ -70,50 +56,8 @@ pub async fn start_with_config(
     server_config: ServerConfig,
     lineage_config: crate::config::LineageConfig,
     global_adopt_matched: Option<crate::db::lineage::LineageUuid>,
-    inherited: Option<waddle_ecdysis::ListenerSet>,
-) -> Result<crate::telemetry::MetricsFlush> {
-    start_with_config_and_owner_outbox(
-        db_pool,
-        xmpp_config,
-        server_config,
-        lineage_config,
-        global_adopt_matched,
-        None,
-        inherited,
-    )
-    .await
-}
-
-/// Start with the outbox prepared on this exact owner pool before lane seal.
-pub async fn start_with_config_and_owner_outbox(
-    db_pool: DatabasePool,
-    xmpp_config: XmppConfig,
-    server_config: ServerConfig,
-    lineage_config: crate::config::LineageConfig,
-    global_adopt_matched: Option<crate::db::lineage::LineageUuid>,
-    owner_outbox: Option<crate::notification_outbox::NotificationOutboxStore>,
     mut inherited: Option<waddle_ecdysis::ListenerSet>,
 ) -> Result<crate::telemetry::MetricsFlush> {
-    if db_pool.global().uses_attested_postgres_pool() {
-        // The restricted runtime role holds no DDL privilege. Every store
-        // below attaches to relations the owner phase prepared.
-        //
-        // An owner-prepared outbox handle belongs to an owner pool. This
-        // role attaches the outbox itself on its attested main lane.
-        if owner_outbox.is_some() {
-            return Err(RestrictedStartupError::OwnerOutboxSupplied.into());
-        }
-    } else {
-        let shared_owner = db_pool.global().ingress_pool_size().is_some();
-        let matching_outbox = owner_outbox
-            .as_ref()
-            .is_some_and(|outbox| outbox.belongs_to_shared_owner_main(db_pool.global()));
-        if (shared_owner && !matching_outbox) || (!shared_owner && owner_outbox.is_some()) {
-            anyhow::bail!(
-                "shared owner startup requires its prepared outbox on the exact main pool"
-            );
-        }
-    }
     // Set up Ecdysis graceful shutdown coordinator
     let shutdown = waddle_ecdysis::GracefulShutdown::from_env();
     let stop_token = shutdown.stop_token();
@@ -186,28 +130,13 @@ pub async fn start_with_config_and_owner_outbox(
 
     // Wrap db_pool in Arc for shared ownership between HTTP and XMPP states
     let db_pool = Arc::new(db_pool);
-    if db_pool.global().uses_attested_postgres_pool() {
-        crate::muc_destroy_completion_outbox::MucDestroyCompletionOutboxStore::attach_existing(
-            db_pool.global().clone(),
-        )
-        .await
-        .inspect_err(|_| {
-            waddle_xmpp::telemetry::authority::record_restricted_attach_failure(
-                waddle_xmpp::telemetry::attributes::RestrictedStore::MucDestroyOutbox,
-            )
-        })
-        .map_err(|error| {
-            anyhow::anyhow!("failed to attach MUC destroy completion outbox: {error}")
-        })?;
-    } else {
-        crate::muc_destroy_completion_outbox::MucDestroyCompletionOutboxStore::try_new(
-            db_pool.global().clone(),
-        )
-        .await
-        .map_err(|error| {
-            anyhow::anyhow!("failed to initialize MUC destroy completion outbox: {error}")
-        })?;
-    }
+    crate::muc_destroy_completion_outbox::MucDestroyCompletionOutboxStore::try_new(
+        db_pool.global().clone(),
+    )
+    .await
+    .map_err(|error| {
+        anyhow::anyhow!("failed to initialize MUC destroy completion outbox: {error}")
+    })?;
     // Every account provisioning, session creation and offline-store write
     // reads the ledger of retired JIDs; a role that cannot is refused here,
     // by name, before any of them runs.
@@ -309,32 +238,8 @@ pub async fn start_with_config_and_owner_outbox(
         }
         None => None,
     };
-    // PostgreSQL holds the canonical grants of enrolled host-grant scopes.
-    // Legacy tuple writes to their objects are refused from that store, so
-    // the refusal survives a restart; SQLite holds no such scope. Legacy
-    // reads and the host-grant gate decide whether an object is enrolled
-    // from one in-memory enrolled set, which the replica loads before it
-    // serves and refreshes in the background.
-    let host_grant_store =
-        crate::permissions::host_grant::HostGrantStore::open((*global_db).clone()).ok();
-    let host_grants = match &host_grant_store {
-        Some(store) => {
-            let enrolled = crate::permissions::host_grant::EnrolledScopes::watch(store.clone());
-            if !enrolled
-                .wait_loaded(HOST_GRANT_ENROLLED_SET_STARTUP_WAIT)
-                .await
-            {
-                return Err(anyhow::anyhow!(
-                    "the host-grant enrolled set could not be loaded; refusing to serve until it is"
-                ));
-            }
-            crate::permissions::host_grant::HostGrantGate::with_enrolled_scopes(
-                store.clone(),
-                enrolled,
-            )
-        }
-        None => crate::permissions::host_grant::HostGrantGate::default(),
-    };
+    // SQLite holds no enrolled host-grant scope, so nothing is managed.
+    let host_grants = crate::permissions::host_grant::HostGrantGate::default();
     // The resolver is built before the permission actor so the actor holds it
     // from its first message: its legacy host-grant refusals resolve a tenant's
     // channels and Spaces to room addresses with it, and an actor without one
@@ -378,11 +283,6 @@ pub async fn start_with_config_and_owner_outbox(
             ),
         )
     };
-    let permission_actor_impl = match &host_grant_store {
-        Some(store) => permission_actor_impl
-            .with_host_grant_authority(store.clone(), host_grants.enrolled().clone()),
-        None => permission_actor_impl,
-    };
     let permission_actor_impl =
         permission_actor_impl.with_tenant_resolver(Arc::clone(&tenant_resolver));
     let permission_actor_impl = with_replica_privileged_issuance(
@@ -417,10 +317,7 @@ pub async fn start_with_config_and_owner_outbox(
             anyhow::anyhow!("Failed to record the permission schema version: {error}")
         })?;
     // The host-grant restore fence runs when the ingress authority attaches
-    // to the grant store (`http::attach_host_grant_store`), so the binding
-    // the attachment keeps is the one the fence verified. A refusal leaves
-    // managed rooms unavailable on this replica and does not stop it.
-    // Membership reconciliation (reads every user row and provisions
+    // to the grant store     // Membership reconciliation (reads every user row and provisions
     // permission tuples) moved behind the startup lineage attestation gate
     // in `create_websocket_state` — it mutates application state and must
     // not run against a database this node cannot vouch for.
@@ -550,26 +447,12 @@ pub async fn start_with_config_and_owner_outbox(
     // other boundary: an in-memory SQLite global (bare dev runs, the WS
     // integration harness) is non-durable and exempt from attestation.
     let global = db_pool.global();
-    if let Some(capability) = global.attested_pg_writer_capability() {
-        let expected =
-            capability.attested_lineage_for_deployment(state.lineage_config.deployment_uuid)?;
-        crate::db::bootstrap::verify_global_runtime(global, &state.lineage_config, &expected)
-            .await?;
-        state.register_lineage_database(crate::db::lineage::DurableStore::Global, global.clone());
-    } else {
-        super::bootstrap_and_register_store_lineage(
-            &state,
-            crate::db::lineage::DurableStore::Global,
-            global.clone(),
-        )
-        .await?;
-    }
-    if db_pool.global().has_control_plane_pool() {
-        state.register_lineage_control_plane(
-            crate::db::lineage::DurableStore::ControlPlane,
-            db_pool.global().clone(),
-        );
-    }
+    super::bootstrap_and_register_store_lineage(
+        &state,
+        crate::db::lineage::DurableStore::Global,
+        global.clone(),
+    )
+    .await?;
     register_inbox_lineage(&state, &inbox_startup).await?;
     if space_stores_attached {
         state.register_lineage_alias(
@@ -608,13 +491,9 @@ pub async fn start_with_config_and_owner_outbox(
         .await?;
     }
     // Co-location-check MAM storage against the global database.
-    let websocket_mam_startup = select_websocket_mam_storage(
-        &xmpp_config.mam_database_url,
-        xmpp_config.mam_owner_claim_handoff.as_ref(),
-        db_pool.global(),
-    )
-    .await?;
-    super::bootstrap_mam_lineage(&state, &websocket_mam_startup).await?;
+    let websocket_mam_startup =
+        select_websocket_mam_storage(&xmpp_config.mam_database_url, db_pool.global()).await?;
+    bootstrap_mam_lineage(&state, &websocket_mam_startup).await?;
     let acme_runtime = start_acme_runtime(&xmpp_config, stop_token.clone());
 
     // Start HTTP server
@@ -690,7 +569,6 @@ pub async fn start_with_config_and_owner_outbox(
             xmpp_config: http_xmpp_config,
             mam_storage: http_mam_storage,
             pubsub_database_storage: http_pubsub_database_storage,
-            owner_outbox,
             acme_http01_challenge_service,
             listener: http_listener,
             shutdown_handle: http_shutdown_handle,
@@ -790,129 +668,14 @@ pub(super) fn validate_node_shutdown(
     Ok(())
 }
 
-/// Preserve the configured location's provenance before constructing PubSub.
-/// Restricted runtime attachment must share the exact attested main pool;
-/// opening an equal-looking URL would create another authority domain.
-pub async fn create_pubsub_storage(
-    global: &crate::db::Database,
-    location: &ResolvedXmppDatabaseUrl,
-) -> Result<(Arc<crate::pubsub::DatabasePubSubStorage>, bool)> {
-    if global.uses_attested_postgres_pool() {
-        if !matches!(location, ResolvedXmppDatabaseUrl::InheritedGlobal(_)) {
-            anyhow::bail!("restricted PubSub storage must inherit the global database location");
-        }
-        let storage = crate::pubsub::DatabasePubSubStorage::attach_existing(global.clone())
-            .await
-            .inspect_err(|_| {
-                waddle_xmpp::telemetry::authority::record_restricted_attach_failure(
-                    waddle_xmpp::telemetry::attributes::RestrictedStore::PubSub,
-                )
-            })
-            .map_err(|error| anyhow::anyhow!("failed to attach PubSub storage: {error}"))?;
-        Ok((Arc::new(storage), true))
-    } else if global.ingress_pool_size().is_some() {
-        if !matches!(location, ResolvedXmppDatabaseUrl::InheritedGlobal(_)) {
-            anyhow::bail!("shared owner PubSub storage must inherit the global database location");
-        }
-        let storage = crate::pubsub::DatabasePubSubStorage::initialize_shared_owner(global.clone())
-            .await
-            .map_err(|error| {
-                anyhow::anyhow!("failed to initialize shared PubSub storage: {error}")
-            })?;
-        Ok((Arc::new(storage), true))
-    } else {
-        let storage = crate::pubsub::build_database_pubsub_storage(location.clone_resolved_url())
-            .await
-            .map_err(|error| anyhow::anyhow!("failed to initialize PubSub storage: {error}"))?;
-        Ok((storage, false))
-    }
-}
-
-/// Select both space stores together so a restricted runtime cannot attach
-/// one store while opening a separate owner-capable pool for the other.
-pub(crate) async fn create_space_stores(
-    global: &crate::db::Database,
-    spaces_location: &ResolvedXmppDatabaseUrl,
-    links_location: &ResolvedXmppDatabaseUrl,
-) -> Result<(
-    DatabaseSpacesMetadataStore,
-    crate::channel_space_links::DatabaseChannelSpaceLinkStore,
-    bool,
-)> {
-    if global.uses_attested_postgres_pool() {
-        if !matches!(spaces_location, ResolvedXmppDatabaseUrl::InheritedGlobal(_))
-            || !matches!(links_location, ResolvedXmppDatabaseUrl::InheritedGlobal(_))
-        {
-            anyhow::bail!(
-                "restricted space stores require both database locations to inherit the global pool"
-            );
-        }
-        let spaces = DatabaseSpacesMetadataStore::attach_existing(global.clone())
-            .await
-            .inspect_err(|_| {
-                waddle_xmpp::telemetry::authority::record_restricted_attach_failure(
-                    waddle_xmpp::telemetry::attributes::RestrictedStore::Spaces,
-                )
-            })
-            .map_err(|error| {
-                anyhow::anyhow!("failed to attach spaces metadata storage: {error}")
-            })?;
-        let links = crate::channel_space_links::DatabaseChannelSpaceLinkStore::attach_existing(
-            global.clone(),
-        )
-        .await
-        .inspect_err(|_| {
-            waddle_xmpp::telemetry::authority::record_restricted_attach_failure(
-                waddle_xmpp::telemetry::attributes::RestrictedStore::Spaces,
-            )
-        })
-        .map_err(|error| anyhow::anyhow!("failed to attach channel-space link storage: {error}"))?;
-        Ok((spaces, links, true))
-    } else if global.ingress_pool_size().is_some() {
-        if !matches!(spaces_location, ResolvedXmppDatabaseUrl::InheritedGlobal(_))
-            || !matches!(links_location, ResolvedXmppDatabaseUrl::InheritedGlobal(_))
-        {
-            anyhow::bail!("shared owner space stores must inherit the global database location");
-        }
-        let spaces = DatabaseSpacesMetadataStore::initialize_owner(global.clone()).await?;
-        let links = crate::channel_space_links::DatabaseChannelSpaceLinkStore::initialize_owner(
-            global.clone(),
-        )
-        .await?;
-        Ok((spaces, links, true))
-    } else {
-        let spaces = DatabaseSpacesMetadataStore::open(spaces_location.as_deref())
-            .await
-            .map_err(|error| {
-                anyhow::anyhow!("failed to initialize spaces metadata storage: {error}")
-            })?;
-        let links = crate::channel_space_links::DatabaseChannelSpaceLinkStore::open(
-            links_location.as_deref(),
-        )
-        .await
-        .map_err(|error| {
-            anyhow::anyhow!("failed to initialize channel-space link storage: {error}")
-        })?;
-        Ok((spaces, links, false))
-    }
-}
-
 pub(crate) async fn register_inbox_lineage(
     state: &AppState,
     startup: &http::InboxStartup,
 ) -> Result<()> {
     use crate::db::lineage::DurableStore;
 
-    match startup {
-        http::InboxStartup::AttachedGlobal(_) => {
-            state.register_lineage_alias(DurableStore::Inbox, DurableStore::Global);
-            Ok(())
-        }
-        http::InboxStartup::OwnerInitialized(storage) => {
-            bootstrap_and_register_store_lineage(state, DurableStore::Inbox, storage.database())
-                .await
-        }
-    }
+    bootstrap_and_register_store_lineage(state, DurableStore::Inbox, startup.storage().database())
+        .await
 }
 
 /// Bootstrap DDL plus the one-shot operator action for one durable boundary.
@@ -965,55 +728,6 @@ pub(in crate::server) async fn bootstrap_and_register_store_lineage(
         state.register_lineage_database(store, database);
     }
     Ok(())
-}
-
-pub(in crate::server) async fn bootstrap_mam_lineage(
-    state: &AppState,
-    storage: &MamStartupStorage,
-) -> Result<()> {
-    if let Some(alias_target) = storage.lineage_alias_target() {
-        state.register_lineage_alias(crate::db::lineage::DurableStore::Mam, alias_target);
-        return Ok(());
-    }
-    let MamStartupStorage::Legacy(storage) = storage else {
-        unreachable!("shared MAM storage returns before legacy lineage handling")
-    };
-    if let Some(pool) = storage.sqlite_pool() {
-        let in_memory = crate::db::lineage::sqlite_pool_is_in_memory(pool).await?;
-        let database = crate::db::Database::from_sqlite_pool(
-            "mam",
-            pool.clone(),
-            if in_memory {
-                crate::db::SqlitePoolStorage::InMemory
-            } else {
-                crate::db::SqlitePoolStorage::Persistent
-            },
-        );
-        if in_memory {
-            state.register_lineage_ephemeral(crate::db::lineage::DurableStore::Mam);
-        } else {
-            bootstrap_store_lineage(state, crate::db::lineage::DurableStore::Mam, database).await?;
-            state.register_lineage_probe(
-                crate::db::lineage::DurableStore::Mam,
-                Arc::new(crate::db::lineage::SqlxLineageAttestor::from_sqlite(
-                    pool.clone(),
-                )),
-            );
-        }
-        return Ok(());
-    }
-    if let Some(pool) = storage.postgres_pool() {
-        let database = crate::db::Database::from_postgres_pool("mam", pool.clone());
-        bootstrap_store_lineage(state, crate::db::lineage::DurableStore::Mam, database).await?;
-        state.register_lineage_probe(
-            crate::db::lineage::DurableStore::Mam,
-            Arc::new(crate::db::lineage::SqlxLineageAttestor::from_postgres(
-                pool.clone(),
-            )),
-        );
-        return Ok(());
-    }
-    anyhow::bail!("MAM storage did not expose a lineage backend")
 }
 
 /// Every trusted home of the S2S snapshot must be a remote domain host
@@ -1136,4 +850,75 @@ fn start_s2s_router(
             stop: Some(stop),
         },
     ))
+}
+
+pub(in crate::server) async fn bootstrap_mam_lineage(
+    state: &AppState,
+    storage: &MamStartupStorage,
+) -> Result<()> {
+    if let Some(alias_target) = storage.lineage_alias_target() {
+        state.register_lineage_alias(crate::db::lineage::DurableStore::Mam, alias_target);
+        return Ok(());
+    }
+    let MamStartupStorage::Legacy(storage) = storage;
+    let Some(pool) = storage.sqlite_pool() else {
+        anyhow::bail!("MAM storage did not expose a lineage backend")
+    };
+    let in_memory = crate::db::lineage::sqlite_pool_is_in_memory(pool).await?;
+    let database = crate::db::Database::from_sqlite_pool(
+        "mam",
+        pool.clone(),
+        if in_memory {
+            crate::db::SqlitePoolStorage::InMemory
+        } else {
+            crate::db::SqlitePoolStorage::Persistent
+        },
+    );
+    if in_memory {
+        state.register_lineage_ephemeral(crate::db::lineage::DurableStore::Mam);
+    } else {
+        bootstrap_store_lineage(state, crate::db::lineage::DurableStore::Mam, database).await?;
+        state.register_lineage_probe(
+            crate::db::lineage::DurableStore::Mam,
+            Arc::new(crate::db::lineage::SqlxLineageAttestor::from_sqlite(
+                pool.clone(),
+            )),
+        );
+    }
+    Ok(())
+}
+
+/// Open PubSub storage at the configured location.
+pub async fn create_pubsub_storage(
+    _global: &crate::db::Database,
+    location: &ResolvedXmppDatabaseUrl,
+) -> Result<(Arc<crate::pubsub::DatabasePubSubStorage>, bool)> {
+    let storage = crate::pubsub::build_database_pubsub_storage(location.clone_resolved_url())
+        .await
+        .map_err(|error| anyhow::anyhow!("failed to initialize PubSub storage: {error}"))?;
+    Ok((storage, false))
+}
+
+/// Open both space stores at their configured locations.
+pub(crate) async fn create_space_stores(
+    _global: &crate::db::Database,
+    spaces_location: &ResolvedXmppDatabaseUrl,
+    links_location: &ResolvedXmppDatabaseUrl,
+) -> Result<(
+    DatabaseSpacesMetadataStore,
+    crate::channel_space_links::DatabaseChannelSpaceLinkStore,
+    bool,
+)> {
+    let spaces = DatabaseSpacesMetadataStore::open(spaces_location.as_deref())
+        .await
+        .map_err(|error| {
+            anyhow::anyhow!("failed to initialize spaces metadata storage: {error}")
+        })?;
+    let links =
+        crate::channel_space_links::DatabaseChannelSpaceLinkStore::open(links_location.as_deref())
+            .await
+            .map_err(|error| {
+                anyhow::anyhow!("failed to initialize channel-space link storage: {error}")
+            })?;
+    Ok((spaces, links, false))
 }

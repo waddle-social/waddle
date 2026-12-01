@@ -94,10 +94,3 @@ async fn committed_groupchat_observers(fixture: IngressFixture) {
 async fn sqlite_xep0045_committed_groupchat_observed_once_per_plugin_across_replay() {
     committed_groupchat_observers(IngressFixture::sqlite().await).await;
 }
-
-#[tokio::test]
-async fn postgres_xep0045_committed_groupchat_observed_once_per_plugin_across_replay() {
-    if let Some(fixture) = IngressFixture::postgres("xep0045_observers").await {
-        committed_groupchat_observers(fixture).await;
-    }
-}

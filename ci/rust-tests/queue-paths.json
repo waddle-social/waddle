@@ -362,7 +362,6 @@
     "server/scripts/check-ingress-typed-entry.py",
     "server/scripts/check-poison-recovery.py",
     "server/scripts/check-rust-structure.py",
-    "server/scripts/check-test-postgres-env.py",
     "server/scripts/ingress-typed-entry-allowlist.txt",
     "server/scripts/observer_release.py",
     "server/vendor/**",

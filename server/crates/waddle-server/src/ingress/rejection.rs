@@ -121,62 +121,6 @@ pub(super) fn mailbox_full_plan(plan: &IngressPlan, sender: &jid::FullJid) -> In
     )
 }
 
-/// The decision class a host-grant refusal commits under.
-pub(super) fn host_grant_refusal_class(
-    refusal: super::commit_room::HostGrantRefusal,
-) -> IngressDecisionClass {
-    use super::commit_room::HostGrantRefusal;
-    use crate::permissions::host_grant::AdmissionDenial;
-    match refusal {
-        HostGrantRefusal::Denied(AdmissionDenial::SenderNotAdmitted) => {
-            IngressDecisionClass::AuthorizationDenied
-        }
-        HostGrantRefusal::Denied(
-            AdmissionDenial::ScopeClosed | AdmissionDenial::AuthorityChanged,
-        )
-        | HostGrantRefusal::AuthorityUnavailable
-        | HostGrantRefusal::UnsupportedAcceptance => IngressDecisionClass::PolicyDenied,
-    }
-}
-
-/// The plan of a stanza the host-grant authority refuses for a managed room:
-/// an error to the sender and no other work. The caller commits it as an
-/// ordinary denial, so nothing the stanza asked for is accepted.
-///
-/// - The sender holds no grant that allows the send: `forbidden`, type
-///   `auth`.
-/// - The scope admits nothing, this replica has not verified its privileges
-///   on the grant store or no longer reads the authority it verified, or
-///   the acceptance is not one a managed room takes: `service-unavailable`,
-///   type `cancel`.
-///
-/// A committed denial owns the stanza's origin identity: a retransmission
-/// resolves to it and is answered with the same error whatever has changed
-/// since. No refusal is therefore of type `wait`, which would invite the
-/// retry that can never succeed.
-pub(super) fn host_grant_refused_plan(
-    plan: &IngressPlan,
-    sender: &jid::FullJid,
-    refusal: super::commit_room::HostGrantRefusal,
-) -> IngressPlan {
-    use super::commit_room::HostGrantRefusal;
-    use crate::permissions::host_grant::AdmissionDenial;
-    let (kind, condition) = match refusal {
-        HostGrantRefusal::Denied(AdmissionDenial::SenderNotAdmitted) => {
-            (FrozenStanzaErrorType::Auth, StanzaErrorCondition::Forbidden)
-        }
-        HostGrantRefusal::Denied(
-            AdmissionDenial::ScopeClosed | AdmissionDenial::AuthorityChanged,
-        )
-        | HostGrantRefusal::AuthorityUnavailable
-        | HostGrantRefusal::UnsupportedAcceptance => (
-            FrozenStanzaErrorType::Cancel,
-            StanzaErrorCondition::ServiceUnavailable,
-        ),
-    };
-    refusal_plan(plan, sender, FrozenStanzaError::new(kind, condition))
-}
-
 /// `plan` reduced to one error reply to `sender`.
 fn refusal_plan(
     plan: &IngressPlan,
@@ -411,15 +355,6 @@ mod tests {
     #[tokio::test]
     async fn sqlite_malformed_rejection_receipts_only_after_frame_write() {
         malformed_reply_receipt(crate::ingress::test_support::IngressFixture::sqlite().await).await;
-    }
-
-    #[tokio::test]
-    async fn postgres_malformed_rejection_receipts_only_after_frame_write() {
-        if let Some(fixture) =
-            crate::ingress::test_support::IngressFixture::postgres("malformed_reply_receipt").await
-        {
-            malformed_reply_receipt(fixture).await;
-        }
     }
 
     #[test]

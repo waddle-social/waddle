@@ -221,10 +221,3 @@ async fn authoritative_dispositions(fixture: IngressFixture) {
 async fn sqlite_call_policies_clear_uncertainty_and_settle_ancestry() {
     authoritative_dispositions(IngressFixture::sqlite().await).await;
 }
-
-#[tokio::test]
-async fn postgres_call_policies_clear_uncertainty_and_settle_ancestry() {
-    if let Some(fixture) = IngressFixture::postgres("pushcallpolicies").await {
-        authoritative_dispositions(fixture).await;
-    }
-}

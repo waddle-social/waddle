@@ -144,7 +144,6 @@ pub(crate) async fn retained_payload_bytes(
     stream_id: &SmSessionId,
 ) -> Result<u64, SmPersistenceError> {
     let length = match tx.driver() {
-        DatabaseDriver::Postgres => "octet_length(stanza_xml)",
         DatabaseDriver::Sqlite => "length(CAST(stanza_xml AS BLOB))",
     };
     let bigint = crate::db::i64_sql_type(tx.driver());

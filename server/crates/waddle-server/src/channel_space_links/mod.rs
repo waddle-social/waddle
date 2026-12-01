@@ -38,7 +38,6 @@ mod tests;
 pub use storage::InMemoryChannelSpaceLinkStore;
 
 mod links;
-pub use crate::spaces_metadata::SpaceStoreAttachError as ChannelSpaceLinkAttachError;
 pub use links::build_channel_space_link_store;
 use links::decode_row;
 use links::ensure_sqlite_parent_dir;
@@ -49,5 +48,4 @@ pub use links::ChannelSpaceLink;
 pub use links::ChannelSpaceLinkError;
 pub use links::ChannelSpaceLinkStore;
 pub use links::DatabaseChannelSpaceLinkStore;
-pub(crate) use links::CHANNEL_SPACE_LINK_CONTRACT;
 use links::SELECT_COLS;

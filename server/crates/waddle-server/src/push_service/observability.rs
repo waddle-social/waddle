@@ -56,9 +56,6 @@ impl PushProviderQueueObservation {
 pub(crate) async fn ancestry_tables(db: &Database) -> Result<(bool, bool), DatabaseError> {
     let conn = db.guard().await?;
     let sql = match db.driver() {
-        DatabaseDriver::Postgres => {
-            "SELECT to_regclass('notification_outbox_lineage') IS NOT NULL, to_regclass('ingress_effect_descendants') IS NOT NULL"
-        }
         DatabaseDriver::Sqlite => {
             "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'notification_outbox_lineage'), EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'ingress_effect_descendants')"
         }
@@ -87,7 +84,6 @@ impl DatabasePushServiceStore {
         };
         let registration_schema = if self.pubsub_boundary.is_some() {
             let probe = match self.db.driver() {
-                DatabaseDriver::Postgres => "SELECT 1 WHERE to_regclass('push_registrations') IS NOT NULL",
                 DatabaseDriver::Sqlite => "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'push_registrations'",
             };
             self.query(probe, ())
@@ -387,13 +383,6 @@ mod tests {
             IngressFixture::sqlite().await,
         )
         .await;
-    }
-
-    #[tokio::test]
-    async fn postgres_push_queue_observation_tracks_retained_capacity_and_unsettled_lineage() {
-        if let Some(fixture) = IngressFixture::postgres("push_queue_observation").await {
-            push_queue_observation_tracks_retained_capacity_and_unsettled_lineage(fixture).await;
-        }
     }
 
     #[tokio::test]

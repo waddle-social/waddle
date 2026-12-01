@@ -29,7 +29,6 @@ pub mod ingress;
 pub mod ingress_substrate;
 /// Atomic PostgreSQL ingress transaction seam (#1654).
 pub mod ingress_uow;
-pub mod mam_runtime;
 pub mod metrics;
 pub mod muc_destroy_completion_outbox;
 /// File-armed seam on the owner-IQ room destroy reply, for the cluster
@@ -41,9 +40,6 @@ pub mod notification_activity;
 pub mod notification_outbox;
 pub mod notification_settings_projection;
 pub mod occupancy_authority;
-/// Operator subcommands of the server binary that prepare a PostgreSQL
-/// database for the restricted runtime role.
-pub mod owner_cli;
 pub mod pending_delivery;
 pub mod pep_feed_bridge;
 pub mod permissions;
@@ -64,7 +60,6 @@ pub mod s2s;
 pub mod server;
 /// The one enclosing graceful-shutdown deadline every stage derives from.
 pub mod shutdown_deadline;
-pub mod singleton_lease;
 /// Durable XEP-0198 session authority: lifecycle, owner fence, counters and
 /// retained frames. Serving paths reach it only through its typed selector.
 pub mod sm_authority;

@@ -159,20 +159,6 @@ async fn ingress_group_dm_invite_blocklist_failure_retry_sqlite() {
     blocklist_failure(IngressFixture::sqlite().await, true).await;
 }
 
-#[tokio::test]
-async fn ingress_muc_invite_blocklist_failure_retry_postgres() {
-    if let Some(fixture) = IngressFixture::postgres("muc_invite_blocklist").await {
-        blocklist_failure(fixture, false).await;
-    }
-}
-
-#[tokio::test]
-async fn ingress_group_dm_invite_blocklist_failure_retry_postgres() {
-    if let Some(fixture) = IngressFixture::postgres("group_dm_invite_blocklist").await {
-        blocklist_failure(fixture, true).await;
-    }
-}
-
 async fn invite_plan(
     state: &WebSocketState,
     message: &xmpp_parsers::message::Message,
@@ -294,12 +280,6 @@ async fn directory_failure(fixture: IngressFixture, group_dm: bool) {
 async fn ingress_muc_invite_directory_failure_retry_sqlite() {
     directory_failure(IngressFixture::sqlite().await, false).await;
 }
-#[tokio::test]
-async fn ingress_muc_invite_directory_failure_retry_postgres() {
-    if let Some(fixture) = IngressFixture::postgres("muc_invite_directory").await {
-        directory_failure(fixture, false).await;
-    }
-}
 
 use jid::BareJid;
 #[derive(Default)]
@@ -384,20 +364,6 @@ async fn ingress_muc_invite_snapshot_failure_retry_sqlite() {
 #[tokio::test]
 async fn ingress_group_dm_invite_snapshot_failure_retry_sqlite() {
     snapshot_failure(IngressFixture::sqlite().await, true).await;
-}
-
-#[tokio::test]
-async fn ingress_muc_invite_snapshot_failure_retry_postgres() {
-    if let Some(fixture) = IngressFixture::postgres("muc_invite_snapshot").await {
-        snapshot_failure(fixture, false).await;
-    }
-}
-
-#[tokio::test]
-async fn ingress_group_dm_invite_snapshot_failure_retry_postgres() {
-    if let Some(fixture) = IngressFixture::postgres("group_dm_invite_snapshot").await {
-        snapshot_failure(fixture, true).await;
-    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -531,22 +497,10 @@ async fn membership_cancel_replay(fixture: IngressFixture, cancel_after: CancelA
 async fn ingress_group_dm_invite_membership_cancel_replay_sqlite() {
     membership_cancel_replay(IngressFixture::sqlite().await, CancelAfter::Membership).await;
 }
-#[tokio::test]
-async fn ingress_group_dm_invite_membership_cancel_replay_postgres() {
-    if let Some(fixture) = IngressFixture::postgres("group_dm_invite_membership_replay").await {
-        membership_cancel_replay(fixture, CancelAfter::Membership).await;
-    }
-}
 
 #[tokio::test]
 async fn ingress_group_dm_invite_ledger_cancel_replay_sqlite() {
     membership_cancel_replay(IngressFixture::sqlite().await, CancelAfter::LedgerReceipt).await;
-}
-#[tokio::test]
-async fn ingress_group_dm_invite_ledger_cancel_replay_postgres() {
-    if let Some(fixture) = IngressFixture::postgres("group_dm_invite_ledger_replay").await {
-        membership_cancel_replay(fixture, CancelAfter::LedgerReceipt).await;
-    }
 }
 
 #[derive(Default)]
@@ -592,12 +546,6 @@ async fn invitee_context_failure(fixture: IngressFixture) {
 async fn ingress_group_dm_invite_invitee_context_failure_retry_sqlite() {
     invitee_context_failure(IngressFixture::sqlite().await).await;
 }
-#[tokio::test]
-async fn ingress_group_dm_invite_invitee_context_failure_retry_postgres() {
-    if let Some(fixture) = IngressFixture::postgres("group_dm_invitee_context").await {
-        invitee_context_failure(fixture).await;
-    }
-}
 
 #[tokio::test]
 async fn ingress_group_dm_invite_ledger_without_receipt_replay_sqlite() {
@@ -606,12 +554,6 @@ async fn ingress_group_dm_invite_ledger_without_receipt_replay_sqlite() {
         CancelAfter::LedgerWithoutReceipt,
     )
     .await;
-}
-#[tokio::test]
-async fn ingress_group_dm_invite_ledger_without_receipt_replay_postgres() {
-    if let Some(fixture) = IngressFixture::postgres("group_dm_invite_unreceipted_ledger").await {
-        membership_cancel_replay(fixture, CancelAfter::LedgerWithoutReceipt).await;
-    }
 }
 
 #[path = "invite_recorded_policy_tests.rs"]
@@ -731,20 +673,8 @@ async fn ingress_group_dm_invite_fallback_receipt_replay_sqlite() {
     fallback_receipt_replay(IngressFixture::sqlite().await, false).await;
 }
 #[tokio::test]
-async fn ingress_group_dm_invite_fallback_receipt_replay_postgres() {
-    if let Some(fixture) = IngressFixture::postgres("invite_fallback_receipt").await {
-        fallback_receipt_replay(fixture, false).await;
-    }
-}
-#[tokio::test]
 async fn ingress_group_dm_invite_partial_fallback_receipt_replay_sqlite() {
     fallback_receipt_replay(IngressFixture::sqlite().await, true).await;
-}
-#[tokio::test]
-async fn ingress_group_dm_invite_partial_fallback_receipt_replay_postgres() {
-    if let Some(fixture) = IngressFixture::postgres("invite_partial_fallback_receipt").await {
-        fallback_receipt_replay(fixture, true).await;
-    }
 }
 
 async fn full_history_timestamp_replay(fixture: IngressFixture) {
@@ -791,22 +721,10 @@ async fn full_history_timestamp_replay(fixture: IngressFixture) {
 async fn ingress_group_dm_invite_full_history_timestamp_replay_sqlite() {
     full_history_timestamp_replay(IngressFixture::sqlite().await).await;
 }
-#[tokio::test]
-async fn ingress_group_dm_invite_full_history_timestamp_replay_postgres() {
-    if let Some(fixture) = IngressFixture::postgres("invite_full_timestamp").await {
-        full_history_timestamp_replay(fixture).await;
-    }
-}
 
 #[tokio::test]
 async fn ingress_group_dm_invite_directory_failure_retry_sqlite() {
     directory_failure(IngressFixture::sqlite().await, true).await;
-}
-#[tokio::test]
-async fn ingress_group_dm_invite_directory_failure_retry_postgres() {
-    if let Some(fixture) = IngressFixture::postgres("group_invite_directory").await {
-        directory_failure(fixture, true).await;
-    }
 }
 async fn registry_failure(fixture: IngressFixture, group_dm: bool) {
     let state = shared_state(&fixture).await;
@@ -831,18 +749,6 @@ async fn ingress_muc_invite_registry_failure_retry_sqlite() {
 #[tokio::test]
 async fn ingress_group_dm_invite_registry_failure_retry_sqlite() {
     registry_failure(IngressFixture::sqlite().await, true).await;
-}
-#[tokio::test]
-async fn ingress_muc_invite_registry_failure_retry_postgres() {
-    if let Some(fixture) = IngressFixture::postgres("muc_registry_failure").await {
-        registry_failure(fixture, false).await;
-    }
-}
-#[tokio::test]
-async fn ingress_group_dm_invite_registry_failure_retry_postgres() {
-    if let Some(fixture) = IngressFixture::postgres("group_registry_failure").await {
-        registry_failure(fixture, true).await;
-    }
 }
 
 async fn invite_directory_semantic_denial(fixture: IngressFixture, group_dm: bool) {
@@ -874,16 +780,4 @@ async fn ingress_muc_invite_missing_account_denial_sqlite() {
 #[tokio::test]
 async fn ingress_group_dm_invite_missing_account_denial_sqlite() {
     invite_directory_semantic_denial(IngressFixture::sqlite().await, true).await;
-}
-#[tokio::test]
-async fn ingress_muc_invite_missing_account_denial_postgres() {
-    if let Some(fixture) = IngressFixture::postgres("muc_missing_account").await {
-        invite_directory_semantic_denial(fixture, false).await;
-    }
-}
-#[tokio::test]
-async fn ingress_group_dm_invite_missing_account_denial_postgres() {
-    if let Some(fixture) = IngressFixture::postgres("group_missing_account").await {
-        invite_directory_semantic_denial(fixture, true).await;
-    }
 }

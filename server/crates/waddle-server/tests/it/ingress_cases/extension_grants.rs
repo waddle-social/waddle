@@ -301,35 +301,11 @@ async fn sqlite_extension_grants_lifecycle() {
 }
 
 #[tokio::test]
-async fn postgres_extension_grants_lifecycle() {
-    let Some(fixture) = IngressFixture::postgres("extension_grants").await else {
-        return;
-    };
-    exercise(fixture).await;
-}
-
-#[tokio::test]
 async fn sqlite_extension_grants_native_requester() {
     native_requester(IngressFixture::sqlite().await).await;
 }
 
 #[tokio::test]
-async fn postgres_extension_grants_native_requester() {
-    let Some(fixture) = IngressFixture::postgres("extension_grants_native").await else {
-        return;
-    };
-    native_requester(fixture).await;
-}
-
-#[tokio::test]
 async fn sqlite_extension_grants_are_tenant_scoped() {
     tenant_scoped(IngressFixture::sqlite().await).await;
-}
-
-#[tokio::test]
-async fn postgres_extension_grants_are_tenant_scoped() {
-    let Some(fixture) = IngressFixture::postgres("extension_grants_tenants").await else {
-        return;
-    };
-    tenant_scoped(fixture).await;
 }

@@ -94,10 +94,3 @@ async fn committed_moderation_survives_planned_retraction(fixture: IngressFixtur
 async fn ingress_moderation_survives_retraction_sqlite() {
     committed_moderation_survives_planned_retraction(IngressFixture::sqlite().await).await;
 }
-
-#[tokio::test]
-async fn ingress_moderation_survives_retraction_postgres() {
-    if let Some(fixture) = IngressFixture::postgres("moderation_preserved").await {
-        committed_moderation_survives_planned_retraction(fixture).await;
-    }
-}

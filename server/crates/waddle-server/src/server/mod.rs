@@ -19,12 +19,8 @@ mod http;
 mod liveness;
 pub(crate) mod process_metrics;
 pub(crate) mod profile_publish_route;
-pub mod push_notification_custody;
-pub mod push_notification_owner;
-pub mod push_notification_runtime;
 pub(crate) mod room_permissions;
 mod room_registry_gauge;
-pub mod runtime_owner;
 pub(crate) mod session_janitors;
 pub(crate) mod space_deletion_delivery;
 mod state;
@@ -74,8 +70,7 @@ pub use routes::interpret::{build_plan_deps, plan_message_dispatch};
 pub use routes::websocket::{spawn_decoupled_streaming_inference, StreamingInferenceSession};
 pub mod xmpp_state;
 
-pub use config::{MamOwnerClaimHandoff, ResolvedXmppDatabaseUrl, XmppAcmeConfig, XmppConfig};
-pub use routes::webhook_delivery::WebhookDeliveryAttachError;
+pub use config::{ResolvedXmppDatabaseUrl, XmppAcmeConfig};
 pub use state::{resolve_server_owner_jids, AppState, AppStateDeps};
 
 use crate::config::ServerConfig;
@@ -97,12 +92,11 @@ mod tests;
 mod lifecycle;
 #[cfg(feature = "test-support")]
 pub(crate) use config::resolve_xmpp_database_url_values;
+pub use config::XmppConfig;
 #[cfg(feature = "test-support")]
 pub use fixed_account::{seed_fixed_test_account, FixedTestAccountConfig};
 #[cfg(feature = "test-support")]
 pub(crate) use health::attested_readiness_response;
-#[cfg(feature = "test-support")]
-pub(crate) use http::select_mam_storage_for_test;
 #[cfg(feature = "test-support")]
 pub(crate) use http::{
     attach_pending_startup_for_test, attach_sm_startup_for_test, create_ingress_authority_for_test,
@@ -110,7 +104,6 @@ pub(crate) use http::{
 #[cfg(feature = "test-support")]
 pub(crate) use http::{create_ingress_inbox_storage, InboxStartup};
 use lifecycle::bootstrap_and_register_store_lineage;
-use lifecycle::bootstrap_mam_lineage;
 pub(crate) use lifecycle::bootstrap_store_lineage;
 #[cfg(feature = "test-support")]
 pub use lifecycle::create_pubsub_storage;
@@ -120,7 +113,5 @@ pub(crate) use lifecycle::create_space_stores;
 pub(crate) use lifecycle::register_inbox_lineage;
 pub use lifecycle::start;
 pub use lifecycle::start_with_config;
-pub use lifecycle::start_with_config_and_owner_outbox;
 #[cfg(feature = "test-support")]
 pub(crate) use lifecycle::with_replica_privileged_issuance;
-pub use lifecycle::RestrictedStartupError;

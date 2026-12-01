@@ -13,7 +13,6 @@ use super::{
     NotificationOutboxStore, PubSubItem, Row, STATUS_FAILED, STATUS_IN_PROGRESS, STATUS_PUBLISHED,
     STATUS_QUEUED,
 };
-use crate::db::DatabaseDriver;
 use crate::ingress_substrate::DefinerApiCandidateContext;
 use crate::ingress_substrate::EnteredTransaction;
 use crate::ingress_uow::EffectDescendantRepository;
@@ -369,11 +368,7 @@ impl NotificationOutboxStore {
         let selected_token: Option<String> = selected.get(14)?;
         let mut tx = crate::ingress_uow::begin_raw_ingress_writer(&self.db).await?;
         lock_outbox_ancestry_tx(&mut tx, &job_id).await?;
-        let lock = if tx.driver() == DatabaseDriver::Postgres {
-            " FOR UPDATE"
-        } else {
-            ""
-        };
+        let lock = { "" };
         let mut rows = tx.query(
             &format!("SELECT job_id, recipient_bare_jid, push_service_jid, node, conversation_jid, sender_jid, sender_jids, thread_id, class, message_count, context_xml, status, attempt_count, policy_error_count, claim_token, summary_sender_jid, summary_body, approved_payload_xml, approved_publish_options_xml, queue_acceptance_may_exist, claimed_at_ms, next_attempt_at_ms FROM notification_outbox WHERE job_id = ?{lock}"),
             crate::db_params![job_id.as_str()],
@@ -439,11 +434,7 @@ impl NotificationOutboxStore {
         batch_size: usize,
     ) -> Result<Vec<NotificationOutboxJob>, NotificationOutboxError> {
         let mut tx = self.db.begin_immediate().await?;
-        let lock = if tx.driver() == DatabaseDriver::Postgres {
-            " FOR UPDATE SKIP LOCKED"
-        } else {
-            ""
-        };
+        let lock = { "" };
         let mut rows = tx.query(
             &format!("SELECT job_id, recipient_bare_jid, push_service_jid, node, conversation_jid, sender_jid, sender_jids, thread_id, class, message_count, context_xml, status, attempt_count, policy_error_count, claim_token, summary_sender_jid, summary_body, approved_payload_xml, approved_publish_options_xml, queue_acceptance_may_exist, next_attempt_at_ms FROM notification_outbox WHERE status = ? AND queue_acceptance_may_exist = 1 AND approved_payload_xml IS NOT NULL ORDER BY COALESCE(next_attempt_at_ms, 0), job_id LIMIT ?{lock}"),
             crate::db_params![STATUS_FAILED, batch_size.clamp(1, 1_000)],
@@ -508,11 +499,7 @@ impl NotificationOutboxStore {
     ) -> Result<Option<bool>, NotificationOutboxError> {
         let mut tx = crate::ingress_uow::begin_raw_ingress_writer(&self.db).await?;
         lock_outbox_ancestry_tx(&mut tx, job.job_id.as_str()).await?;
-        let lock = if tx.driver() == DatabaseDriver::Postgres {
-            " FOR UPDATE"
-        } else {
-            ""
-        };
+        let lock = { "" };
         let mut rows = tx
             .query(
                 &format!("SELECT queue_acceptance_may_exist FROM notification_outbox WHERE job_id = ? AND status = ? AND claim_token = ?{lock}"),
@@ -566,11 +553,7 @@ impl NotificationOutboxStore {
         };
         let mut tx = crate::ingress_uow::begin_raw_ingress_writer(&self.db).await?;
         lock_outbox_ancestry_tx(&mut tx, job.job_id.as_str()).await?;
-        let row_lock = if tx.driver() == DatabaseDriver::Postgres {
-            " FOR UPDATE"
-        } else {
-            ""
-        };
+        let row_lock = { "" };
         let mut rows = tx
             .query(
                 &format!("SELECT queue_acceptance_may_exist FROM notification_outbox WHERE job_id = ?{row_lock}"),
@@ -643,11 +626,7 @@ impl NotificationOutboxStore {
     ) -> Result<Option<PublisherRetryTransition>, NotificationOutboxError> {
         let mut tx = crate::ingress_uow::begin_raw_ingress_writer(&self.db).await?;
         lock_outbox_ancestry_tx(&mut tx, job.job_id.as_str()).await?;
-        let row_lock = if tx.driver() == DatabaseDriver::Postgres {
-            " FOR UPDATE"
-        } else {
-            ""
-        };
+        let row_lock = { "" };
         let mut rows = tx
             .query(
                 &format!("SELECT queue_acceptance_may_exist FROM notification_outbox WHERE job_id = ?{row_lock}"),
@@ -767,9 +746,7 @@ pub(super) async fn lock_outbox_ancestry_with_api(
         } else {
             EffectDescendantRepository::lock_all_nowait_raw(tx, id).await?;
         }
-        let sql = if tx.driver() == DatabaseDriver::Postgres {
-            "SELECT candidate_delivery_id FROM notification_outbox_lineage WHERE job_id = ? AND settled_at_ms IS NULL ORDER BY candidate_delivery_id FOR UPDATE"
-        } else {
+        let sql = {
             "SELECT candidate_delivery_id FROM notification_outbox_lineage WHERE job_id = ? AND settled_at_ms IS NULL ORDER BY candidate_delivery_id"
         };
         let mut rows = tx.query(sql, crate::db_params![job_id]).await?;
@@ -827,20 +804,15 @@ pub(crate) async fn retire_registration_outbox_with_api(
     service: Option<&BareJid>,
     node: Option<&str>,
 ) -> Result<u64, NotificationOutboxError> {
-    let exists = if tx.driver() == DatabaseDriver::Postgres {
-        "SELECT 1 WHERE to_regclass('notification_outbox') IS NOT NULL"
-    } else {
-        "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'notification_outbox'"
-    };
+    let exists =
+        { "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'notification_outbox'" };
     let mut rows = tx.query(exists, ()).await?;
     let initialized = rows.next().await?.is_some();
     drop(rows);
     if !initialized {
         return Ok(0);
     }
-    let foundation_exists = if tx.driver() == DatabaseDriver::Postgres {
-        "SELECT 1 WHERE to_regclass('ingress_effect_descendants') IS NOT NULL"
-    } else {
+    let foundation_exists = {
         "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'ingress_effect_descendants'"
     };
     let mut rows = tx.query(foundation_exists, ()).await?;
@@ -903,15 +875,7 @@ pub(super) async fn settle_outbox_if_unowned_with_api(
     api: Option<&DefinerApiCandidateContext<'_>>,
     job_id: &str,
 ) -> Result<(), NotificationOutboxError> {
-    let has_queue = if tx.driver() == DatabaseDriver::Postgres {
-        let mut rows = tx
-            .query("SELECT to_regclass('push_publish_jobs')::text", ())
-            .await?;
-        match rows.next().await? {
-            Some(row) => row.get::<Option<String>>(0)?.is_some(),
-            None => false,
-        }
-    } else {
+    let has_queue = {
         let mut rows = tx
             .query(
                 "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'push_publish_jobs'",

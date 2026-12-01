@@ -14,7 +14,6 @@ use async_trait::async_trait;
 use jid::BareJid;
 
 use crate::ownership::Entity;
-use crate::postgres_identity::ClusterColocationIdentities;
 
 use super::{
     InsertOutcome, PendingRow, PendingRowId, QuotaPolicy, SmSessionId, TombstoneScrubbedPendingRows,
@@ -167,22 +166,6 @@ pub enum PendingStorageError {
         "fencing check failed: this node does not hold entity '{entity}' at the expected claim epoch"
     )]
     NotOwner { entity: Entity },
-
-    /// ADR-0017 Phase 3 Slice 5 FIX 3: clustered fencing for
-    /// `pending_delivery` requires this storage's own database to be
-    /// co-located with the clustering global database (the fencing
-    /// `SELECT ... FOR SHARE` targets `clustering_claims`, which only
-    /// exists there) — mirroring
-    /// `SmPersistenceError::ClusterColocationMismatch`'s identical
-    /// invariant for `PostgresFencedSmPersistence`.
-    #[error(
-        "clustered pending_delivery fencing must be co-located with the clustering claims \
-         tables: physical pending_delivery storage identity does not match the clustering global \
-         database identity"
-    )]
-    ClusterColocationMismatch {
-        identities: Box<ClusterColocationIdentities>,
-    },
 }
 
 /// Outcome of releasing sequence-bound pending rows during terminal recovery.

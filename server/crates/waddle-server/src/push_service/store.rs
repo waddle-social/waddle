@@ -20,11 +20,10 @@ use waddle_xmpp::push::vapid::VapidSigner;
 use waddle_xmpp::push::WebPushSender;
 use waddle_xmpp::XmppError;
 
-use crate::db::{CatalogFenceLock, Database, IntoParams};
+use crate::db::{Database, IntoParams};
 
 use super::apns_dispatch::ApnsProvider;
 use super::fcm_dispatch::FcmProvider;
-use super::owner::PUSH_SCHEMA_ADVISORY_LOCK_KEY;
 use super::secrets::PushSecretCipher;
 use super::tenancy::{PushServices, PushTenantIdentities};
 
@@ -172,72 +171,6 @@ impl DatabasePushServiceStore {
         }
     }
 
-    /// Prepare the PostgreSQL Push Service schema through its trusted owner
-    /// handle. This performs all local schema and data migrations atomically;
-    /// canonical notification ancestry adoption is a separate owner phase
-    /// that must run after notification outbox preparation.
-    pub async fn initialize_owner(
-        db: &Database,
-        identity: &crate::db::lineage::PgIdentity,
-    ) -> Result<(), super::PushServiceOwnerError> {
-        super::owner::initialize_owner(db, identity).await
-    }
-
-    /// Adopt trusted cross-store notification ancestry through the owner
-    /// handle after notification outbox preparation. Runtime attachment never
-    /// performs this data migration.
-    pub async fn adopt_notification_ancestry_owner(
-        db: &Database,
-        identity: &crate::db::lineage::PgIdentity,
-    ) -> Result<(), super::PushServiceOwnerError> {
-        super::owner::adopt_notification_ancestry_owner(db, identity).await
-    }
-
-    /// Attach the functional Push Service store to an owner-prepared schema
-    /// through the exact physically attested main pool. This path is
-    /// PostgreSQL-only, read-only during verification, and performs no DDL or
-    /// ancestry migration. It certifies the local Push Service marker only;
-    /// restricted startup must attach the notification outbox separately
-    /// before serving, and legacy raw startup must not run concurrently with
-    /// restricted serving.
-    pub async fn attach_existing(
-        db: Database,
-        secret_key: &[u8],
-        services: impl Into<PushServices>,
-        pubsub_storage: Arc<dyn PubSubStorage>,
-    ) -> Result<Self, super::PushServiceAttachError> {
-        Self::attach_existing_inner(
-            db,
-            secret_key,
-            Some(PushServicePubSubBoundary {
-                services: services.into(),
-                storage: pubsub_storage,
-            }),
-        )
-        .await
-    }
-
-    /// Attach without the PubSub server boundary for administrative and
-    /// focused storage callers that do not dispatch XEP-0060 publications.
-    /// This certifies the local Push Service marker only; restricted startup
-    /// must attach the notification outbox separately before serving, and
-    /// legacy raw startup must not run concurrently with restricted serving.
-    pub async fn attach_existing_without_pubsub(
-        db: Database,
-        secret_key: &[u8],
-    ) -> Result<Self, super::PushServiceAttachError> {
-        Self::attach_existing_inner(db, secret_key, None).await
-    }
-
-    async fn attach_existing_inner(
-        db: Database,
-        secret_key: &[u8],
-        pubsub_boundary: Option<PushServicePubSubBoundary>,
-    ) -> Result<Self, super::PushServiceAttachError> {
-        super::runtime_attach::verify(&db).await?;
-        Ok(Self::uninitialized(db, secret_key, pubsub_boundary))
-    }
-
     /// Install the shared XMPP inbox projection used to calculate the
     /// account-wide APNs badge immediately before provider dispatch.
     pub fn with_inbox_storage(mut self, inbox_storage: Arc<dyn InboxStorage>) -> Self {
@@ -360,68 +293,6 @@ impl DatabasePushServiceStore {
             signer.current_public_key(),
             signer.current_kid(),
         ))
-    }
-
-    async fn initialize(&self) -> Result<(), XmppError> {
-        if self.db.uses_attested_postgres_pool() {
-            return Err(XmppError::internal(
-                "attested Push Service databases must use attach_existing",
-            ));
-        }
-        let driver = self.db.driver();
-        let mut tx = match driver {
-            DatabaseDriver::Sqlite => self.db.begin_immediate().await,
-            DatabaseDriver::Postgres => {
-                self.db
-                    .begin_catalog_fenced(&[CatalogFenceLock::Exclusive(
-                        PUSH_SCHEMA_ADVISORY_LOCK_KEY,
-                    )])
-                    .await
-            }
-        }
-        .map_err(|error| XmppError::internal(error.to_string()))?;
-        if driver == DatabaseDriver::Postgres {
-            tx.execute("SET LOCAL lock_timeout = '3s'", ())
-                .await
-                .map_err(|error| XmppError::internal(error.to_string()))?;
-            tx.execute("SET LOCAL statement_timeout = '30000ms'", ())
-                .await
-                .map_err(|error| XmppError::internal(error.to_string()))?;
-            let mut rows = tx
-                .query("SELECT pg_catalog.current_schema()::text", ())
-                .await
-                .map_err(|error| XmppError::internal(error.to_string()))?;
-            let schema = rows
-                .next()
-                .await
-                .map_err(|error| XmppError::internal(error.to_string()))?
-                .and_then(|row| row.get::<Option<String>>(0).ok().flatten())
-                .ok_or_else(|| {
-                    XmppError::internal("PostgreSQL Push Service schema is unavailable")
-                })?;
-            drop(rows);
-            super::owner::verify_no_temp_push_relations_tx(&mut tx)
-                .await
-                .map_err(|error| XmppError::internal(error.to_string()))?;
-            super::owner::lock_existing_push_relations_tx(&mut tx, &schema)
-                .await
-                .map_err(|error| XmppError::internal(error.to_string()))?;
-            // A legacy raw writer can still mutate the schema and local
-            // migration rows. Invalidate any prior owner completion before
-            // the first such mutation; this path never restores readiness.
-            super::owner::invalidate_completion_marker_tx(&mut tx, &schema)
-                .await
-                .map_err(|error| XmppError::internal(error.to_string()))?;
-        }
-        Self::initialize_schema_tx(driver, &mut tx).await?;
-        tx.commit()
-            .await
-            .map_err(|error| XmppError::internal(error.to_string()))?;
-        // Preserve the historical raw-store startup behavior. The trusted
-        // owner initializer deliberately keeps this cross-store mutation out
-        // of its schema transaction so it can run after outbox preparation.
-        self.adopt_notification_ancestry().await?;
-        Ok(())
     }
 
     pub(super) async fn initialize_schema_tx(
@@ -640,9 +511,7 @@ impl DatabasePushServiceStore {
         // The old unique node/item pair proves which pending acceptance owns
         // legacy attempts. Preserve it before removing that uniqueness.
         tx.execute("UPDATE push_delivery_attempts SET publish_job_id = (SELECT job_id FROM push_publish_jobs WHERE push_publish_jobs.node = push_delivery_attempts.node AND push_publish_jobs.item_id = push_delivery_attempts.item_id AND push_publish_jobs.acceptance_scope = 'legacy' LIMIT 1) WHERE publish_job_id IS NULL", ()).await.map_err(|error| XmppError::internal(error.to_string()))?;
-        if tx.driver() == DatabaseDriver::Postgres {
-            tx.execute("ALTER TABLE push_publish_jobs DROP CONSTRAINT IF EXISTS push_publish_jobs_node_item_id_key", ()).await.map_err(|error| XmppError::internal(error.to_string()))?;
-        } else {
+        {
             let mut rows = tx.query("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'push_publish_jobs'", ()).await.map_err(|error| XmppError::internal(error.to_string()))?;
             let legacy_unique = match rows
                 .next()
@@ -711,9 +580,6 @@ impl DatabasePushServiceStore {
         column_def: &str,
     ) -> Result<(), XmppError> {
         let alter_sql = match tx.driver() {
-            DatabaseDriver::Postgres => {
-                format!("ALTER TABLE {table} ADD COLUMN IF NOT EXISTS {column_def}")
-            }
             DatabaseDriver::Sqlite => {
                 format!("ALTER TABLE {table} ADD COLUMN {column_def}")
             }
@@ -790,6 +656,24 @@ impl DatabasePushServiceStore {
         conn.query(sql, params)
             .await
             .map_err(|error| XmppError::internal(error.to_string()))
+    }
+
+    async fn initialize(&self) -> Result<(), XmppError> {
+        let driver = self.db.driver();
+        let mut tx = self
+            .db
+            .begin_immediate()
+            .await
+            .map_err(|error| XmppError::internal(error.to_string()))?;
+        Self::initialize_schema_tx(driver, &mut tx).await?;
+        tx.commit()
+            .await
+            .map_err(|error| XmppError::internal(error.to_string()))?;
+        // Preserve the historical raw-store startup behavior. The trusted
+        // owner initializer deliberately keeps this cross-store mutation out
+        // of its schema transaction so it can run after outbox preparation.
+        self.adopt_notification_ancestry().await?;
+        Ok(())
     }
 }
 
@@ -1091,14 +975,6 @@ mod tests {
             false,
         )
         .await;
-    }
-    #[tokio::test]
-    async fn postgres_disposition_upgrade_defaults_to_unresolved_and_reinitializes() {
-        if let Some(f) =
-            crate::ingress::test_support::IngressFixture::postgres("disposition_upgrade").await
-        {
-            disposition_schema_upgrade(f, false).await;
-        }
     }
     #[tokio::test]
     async fn sqlite_unique_constraint_rebuild_preserves_disposition_ack_and_frozen_fields() {

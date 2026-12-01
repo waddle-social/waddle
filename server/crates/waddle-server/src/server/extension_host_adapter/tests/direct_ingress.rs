@@ -246,13 +246,6 @@ async fn extension_direct_offline_replay_sqlite() {
     direct_offline_replay(IngressFixture::sqlite().await).await;
 }
 
-#[tokio::test]
-async fn extension_direct_offline_replay_postgres() {
-    if let Some(f) = IngressFixture::postgres("extension_direct").await {
-        direct_offline_replay(f).await;
-    }
-}
-
 async fn revoked_between_sends(f: IngressFixture) {
     let adapter = adapter(&f).await;
     adapter
@@ -296,13 +289,6 @@ async fn revoked_between_sends(f: IngressFixture) {
 #[tokio::test]
 async fn extension_direct_revocation_sqlite() {
     revoked_between_sends(IngressFixture::sqlite().await).await;
-}
-
-#[tokio::test]
-async fn extension_direct_revocation_postgres() {
-    if let Some(f) = IngressFixture::postgres("extension_direct_revoked").await {
-        revoked_between_sends(f).await;
-    }
 }
 
 async fn blocked_requester(f: IngressFixture) {
@@ -351,11 +337,4 @@ async fn blocked_requester(f: IngressFixture) {
 #[tokio::test]
 async fn extension_direct_blocking_sqlite() {
     blocked_requester(IngressFixture::sqlite().await).await;
-}
-
-#[tokio::test]
-async fn extension_direct_blocking_postgres() {
-    if let Some(f) = IngressFixture::postgres("extension_direct_blocking").await {
-        blocked_requester(f).await;
-    }
 }

@@ -16,8 +16,7 @@ use waddle_server::ingress::{
 use waddle_server::ingress_uow::EffectReceiptRepository;
 use waddle_server::test_support::{
     bind_receipt_custody_fatal_fence, create_ingress_authority_at_startup,
-    receipt_custody_capacity, receipt_custody_probe, receipt_custody_shares_ingress_lane,
-    websocket_state,
+    receipt_custody_capacity, receipt_custody_probe, websocket_state,
 };
 use waddle_xmpp::ingress::{
     DmCallThreadKey, IngressEffectIntent, PendingDmCallOffer, PlannedDmCallState,
@@ -241,13 +240,6 @@ async fn sqlite_fatal_fence_stops_retained_insert() {
 }
 
 #[tokio::test]
-async fn postgres_fatal_fence_stops_retained_insert() {
-    if let Some(fixture) = IngressFixture::postgres("receipt_custody_fatal").await {
-        fatal_fence_before_insert(fixture).await;
-    }
-}
-
-#[tokio::test]
 async fn fatal_fence_stops_retry_after_simulated_lost_ack() {
     let fixture = IngressFixture::sqlite().await;
     fixture
@@ -312,132 +304,6 @@ async fn missing_fatal_fence_uses_existing_executor() {
 #[tokio::test]
 async fn sqlite_caller_cancellation_after_proof() {
     cancellation_after_proof(IngressFixture::sqlite().await).await;
-}
-
-#[tokio::test]
-async fn postgres_caller_cancellation_after_proof() {
-    if let Some(fixture) = IngressFixture::postgres("receipt_custody_cancel").await {
-        cancellation_after_proof(fixture).await;
-    }
-}
-
-#[tokio::test]
-async fn postgres_owner_shared_ingress_lane_continues_after_caller_cancellation() {
-    use waddle_server::config::{IngressConfig, LineageConfig};
-    use waddle_server::db::bootstrap::bootstrap_shared_owner_postgres;
-    use waddle_server::db::{DatabaseConfig, DatabaseDriver};
-    use waddle_server::ingress_uow::IngressLineage;
-
-    let Some(fixture) = IngressFixture::postgres("receipt_custody_owner_shared").await else {
-        return;
-    };
-    let tx = fixture.uow.begin().await.expect("read attested lineage");
-    let IngressLineage::Attested(lineage) = tx.lineage() else {
-        panic!("PostgreSQL fixture must attest lineage");
-    };
-    let lineage = LineageConfig {
-        deployment_uuid: Some(lineage.deployment_uuid),
-        action: None,
-    };
-    tx.commit().await.expect("close lineage read");
-    let ingress_config = IngressConfig::default();
-    let config = DatabaseConfig::new(DatabaseDriver::Postgres, fixture.db.database_url());
-    let (pool, _, outbox) = bootstrap_shared_owner_postgres(
-        config,
-        &lineage,
-        false,
-        b"test-key",
-        1,
-        ingress_config.pool_size,
-    )
-    .await
-    .expect("bootstrap and seal shared owner pool");
-    let authority = create_ingress_authority_at_startup(&ingress_config, &pool, &lineage)
-        .await
-        .expect("select owner-shared ingress authority");
-    let ingress = pool.ingress();
-    assert!(receipt_custody_shares_ingress_lane(&authority, &ingress));
-    assert!(!receipt_custody_shares_ingress_lane(
-        &authority,
-        pool.global()
-    ));
-    let socket = websocket_state().await;
-    let registry = ConnectionRegistry::new();
-    let mut deps = Deps::new(&registry, "example.com");
-    deps.web_socket_state = Some(&socket);
-
-    // Saturate the one-slot main lane. Both the ordinary executor and frame
-    // completion must still persist through the authority's reserved lane.
-    let (generic, _) = call_decision_named(&fixture, "writer-generic-lane").await;
-    let (mut frame, _) = call_decision_named(&fixture, "writer-frame-lane").await;
-    frame.external[0] = ExternalEffect::Frame(Box::new(Stanza::Message(
-        xmpp_parsers::message::Message::new(None),
-    )));
-    let main = pool.global().begin().await.expect("occupy main lane");
-    let generic_report = tokio::time::timeout(
-        Duration::from_secs(2),
-        authority.execute(&generic, &ImmediateSink, &deps),
-    )
-    .await
-    .expect("generic receipt must not wait for the main lane");
-    assert_eq!(generic_report.outcomes[0].1, ExternalOutcome::Done);
-    assert!(generic_report.receipt_failures.is_empty());
-    let mut frame_report = tokio::time::timeout(
-        Duration::from_secs(2),
-        authority.execute(&frame, &ImmediateSink, &deps),
-    )
-    .await
-    .expect("prepare frame on the ingress lane");
-    assert_eq!(
-        frame_report.outcomes[0].1,
-        ExternalOutcome::AwaitingFrameDelivery
-    );
-    assert_eq!(fixture.count("ingress_effect_receipts").await, 1);
-    assert!(tokio::time::timeout(
-        Duration::from_secs(2),
-        authority.complete_frame_obligations(&mut frame_report),
-    )
-    .await
-    .expect("frame receipt must not wait for the main lane")
-    .expect("complete written frame"));
-    assert_eq!(fixture.count("ingress_effect_receipts").await, 2);
-    main.rollback().await.expect("release main lane");
-
-    bind_receipt_custody_fatal_fence(&authority, &socket);
-    let (decision, state) = call_decision(&fixture).await;
-    let message = decision.message_key.expect("message");
-    let key = &decision.external_receipts[0][0];
-    let probe = receipt_custody_probe(&authority, message, false);
-    let mut execution = Box::pin(authority.execute(&decision, &ImmediateSink, &deps));
-    tokio::select! {
-        _ = probe.wait_for_attempt() => {},
-        _ = &mut execution => panic!("execution completed before receipt custody"),
-    }
-    assert!(socket
-        .deps
-        .protocol
-        .pending_dm_call_offers
-        .contains_key(&state.key));
-    drop(execution);
-    probe.release_attempt();
-    assert!(authority.drain_and_join(Duration::from_secs(10)).await);
-    let mut tx = fixture.uow.begin().await.expect("inspect exact receipt");
-    assert!(EffectReceiptRepository::contains(
-        &mut tx,
-        message,
-        key.kind,
-        &key.semantic_identity_hash,
-    )
-    .await
-    .expect("receipt through the shared ingress lane"));
-    tx.commit().await.expect("close receipt read");
-    drop(deps);
-    drop(socket);
-    drop(authority);
-    drop(ingress);
-    drop(outbox);
-    drop(pool);
-    fixture.close().await;
 }
 
 #[tokio::test]
@@ -524,13 +390,6 @@ async fn frame_receipt_partial_progress_retries_without_rewriting_frames() {
 #[tokio::test]
 async fn sqlite_uncertain_ack_retries_only_receipt() {
     lost_ack_retries_exact_insert(IngressFixture::sqlite().await).await;
-}
-
-#[tokio::test]
-async fn postgres_uncertain_ack_retries_only_receipt() {
-    if let Some(fixture) = IngressFixture::postgres("receipt_custody_ack").await {
-        lost_ack_retries_exact_insert(fixture).await;
-    }
 }
 
 #[tokio::test]
@@ -724,93 +583,6 @@ async fn rejected_receipt_does_not_skip_a_later_independent_frame() {
     .await
     .expect("later frame receipt"));
     tx.commit().await.expect("close inspection");
-    assert!(authority.drain_and_join(Duration::from_secs(10)).await);
-    drop(deps);
-    drop(socket);
-    drop(authority);
-    fixture.close().await;
-}
-
-#[tokio::test]
-async fn postgres_blocked_receipt_does_not_stall_a_healthy_key() {
-    let Some(fixture) = IngressFixture::postgres("receipt_custody_independence").await else {
-        return;
-    };
-    let authority = fixture.authority().await;
-    let socket = websocket_state().await;
-    bind_receipt_custody_fatal_fence(&authority, &socket);
-    let registry = ConnectionRegistry::new();
-    let mut deps = Deps::new(&registry, "example.com");
-    deps.web_socket_state = Some(&socket);
-    let (blocked, _) = call_decision_named(&fixture, "blocked-custody").await;
-    let (healthy, _) = call_decision_named(&fixture, "healthy-custody").await;
-    let key = blocked.external_receipts[0][0].clone();
-    let message = blocked.message_key.expect("blocked message");
-    // Receipt writes require a transaction the ingress substrate opened.
-    let blocking_store =
-        waddle_server::ingress_substrate::PostgresIngressSubstrate::open(fixture.db.clone())
-            .expect("ingress substrate");
-    let mut blocker = blocking_store.begin().await.expect("blocking transaction");
-    waddle_server::ingress_substrate::record_receipt(
-        &mut blocker,
-        message,
-        key.kind,
-        &key.semantic_identity_hash,
-    )
-    .await
-    .expect("hold uncommitted unique receipt key");
-    let blocker_pid = {
-        let mut rows = blocker
-            .query("SELECT pg_backend_pid()", ())
-            .await
-            .expect("blocker pid query");
-        rows.next()
-            .await
-            .expect("blocker pid row")
-            .expect("blocker pid exists")
-            .get::<i64>(0)
-            .expect("blocker pid")
-    };
-    let probe = receipt_custody_probe(&authority, message, false);
-    let mut waiting = Box::pin(authority.execute(&blocked, &ImmediateSink, &deps));
-    tokio::select! {
-        _ = probe.wait_for_attempt() => {},
-        _ = &mut waiting => panic!("blocked receipt completed before insertion"),
-    }
-    probe.stop_pausing_attempts();
-    probe.release_attempt();
-    tokio::time::timeout(Duration::from_secs(2), async {
-        loop {
-            let sql = format!(
-                "pg_stat_activity WHERE {blocker_pid} = ANY(pg_blocking_pids(pid)) \
-                 AND query LIKE 'INSERT INTO ingress_effect_receipts%'"
-            );
-            if fixture.count(&sql).await > 0 {
-                break;
-            }
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
-    })
-    .await
-    .expect("receipt insert waits on the exact locked key");
-    let result = tokio::time::timeout(
-        Duration::from_secs(2),
-        authority.execute(&healthy, &ImmediateSink, &deps),
-    )
-    .await
-    .expect("independent key must complete before blocker release");
-    assert_eq!(result.outcomes[0].1, ExternalOutcome::Done);
-    assert!(result.receipt_failures.is_empty());
-    assert!(
-        tokio::time::timeout(Duration::from_millis(10), &mut waiting)
-            .await
-            .is_err()
-    );
-    blocker.commit().await.expect("release locked key");
-    let result = tokio::time::timeout(Duration::from_secs(5), waiting)
-        .await
-        .expect("blocked key completes after release");
-    assert_eq!(result.outcomes[0].1, ExternalOutcome::Done);
     assert!(authority.drain_and_join(Duration::from_secs(10)).await);
     drop(deps);
     drop(socket);

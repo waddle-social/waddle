@@ -439,11 +439,3 @@ async fn frozen_carbon_destinations_retry(fixture: ingress_support::IngressFixtu
 async fn sqlite_xep0280_closed_resource_preserves_destinations_and_retries_missing_only() {
     frozen_carbon_destinations_retry(ingress_support::IngressFixture::sqlite().await).await;
 }
-
-#[tokio::test]
-async fn postgres_xep0280_closed_resource_preserves_destinations_and_retries_missing_only() {
-    if let Some(fixture) = ingress_support::IngressFixture::postgres("xep0280_partial_carbon").await
-    {
-        frozen_carbon_destinations_retry(fixture).await;
-    }
-}

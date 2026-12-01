@@ -19,7 +19,6 @@ pub use admission::invocation::{
     validate_principal_and_payer, validate_signed_invocation, InvocationError, InvocationPrincipal,
     PayerSelection, SignedInferenceInvocation, MAX_INVOCATION_TTL_MS,
 };
-pub use admission::postgres::{PostgresAdmissionLedgerStore, SqliteCompatAdmissionLedgerStore};
 pub use admission::replica_fence::{
     BrokerReplicaFence, FenceTicket, BROKER_FENCE_ACK_DEADLINE, BROKER_FENCE_EXPIRY_GRACE,
     BROKER_FENCE_LEASE_MARGIN, BROKER_FENCE_LEASE_TTL, BROKER_FENCE_TICK,
@@ -77,7 +76,6 @@ pub use kms::local::LocalKmsProvider;
 pub use kms::scaleway::{ScalewayKmsConfig, ScalewayKmsProvider};
 pub use kms::vault::{VaultTransitConfig, VaultTransitKmsProvider};
 pub use kms::{KmsKeyRef, KmsProvider, WrappedKeyBlob};
-pub use ledger::postgres::{PostgresLedgerStore, SqliteCompatLedgerStore};
 pub use ledger::turso::TursoLedgerStore;
 pub use ledger::{
     DestructionLedgerStore, DestructionReason, DestructionRecord, DestructionTargetKind,
