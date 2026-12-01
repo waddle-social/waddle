@@ -103,9 +103,9 @@ describe("graph parity", () => {
     expect(lanes.some(lane => Object.hasOwn(lane.workflow.jobs, "publishContainerImage"))).toBe(false);
   });
 
-  test("PostgreSQL qualification and native proofs stay out of the merge queue", () => {
+  test("release qualification and native proofs stay out of the merge queue", () => {
     const queueWorkflows = readLanes().map(lane => lane.file);
-    for (const suite of ["roomchildcontract", "spacefanoutcontract", "parentmovenative", "federationgrantfence"]) {
+    for (const suite of ["parentmovenative", "federationgrantfence"]) {
       const file = `waddle-server-${suite}.yml`;
       expect(queueWorkflows).not.toContain(file);
       const workflow = Bun.YAML.parse(readFileSync(`.github/workflows/${file}`, "utf8")) as any;
@@ -118,9 +118,7 @@ describe("graph parity", () => {
     expect(workflow.on.release.types).toEqual(["published"]);
     const checkout = workflow.jobs["nixTest-builder"].steps[0];
     expect(checkout.with.ref).toBe("${{ github.sha }}");
-    expect(workflow.jobs["xmpp-postgres"].steps[0].with.ref).toBe(checkout.with.ref);
-    expect(workflow.jobs["xmpp-postgres"].steps.at(-1).run).toContain(".#checks.x86_64-linux.waddle-server-xmpp-server-tests");
-    expect(workflow.jobs.nixTest.needs.sort()).toEqual(["nixTest-builder", "xmpp-postgres"]);
+    expect(workflow.jobs.nixTest.needs).toEqual(["nixTest-builder"]);
     for (const job of Object.values(workflow.jobs) as { if: string }[]) {
       expect(job.if).toContain("github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/waddle-server-v')");
     }

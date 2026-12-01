@@ -579,8 +579,7 @@ Pull requests no longer start these lanes:
 | --- | --- | --- | --- |
 | `waddle-integration` (a copy of every PR lane) | all of them | merge groups, dispatch | the original workflows |
 | `namespaceRustChecks` `clippy`, `doctest` | Namespace profile | `main` (`mainClippy`, `mainDoctest`) | `nixClippy`, `nixDoctest`: same workspace, features and lints |
-| `xmppServerCompliance` | Namespace profile | `main`, dispatch | none on pull requests; the Postgres, all-features shards run post-merge as `nixTestLocal` (2026-11) |
-| `roomChildContract`, `spaceFanoutContract` | Namespace profile | `main`, dispatch | none; they gate nothing |
+| `xmppServerCompliance` | Namespace profile | `main`, dispatch | none on pull requests; the all-features shards run post-merge as `nixTestLocal` (2026-11) |
 | `parentMoveNativePullRequest` | GitHub | `main`, dispatch (`parentMoveNative`) | its build closure repeats `nixClippy`, `nixFmt` and `nixBuildImageStream` |
 | Android `deviceTests` | Namespace profile | `main`, dispatch | Android `pullRequest` |
 
@@ -621,9 +620,8 @@ GitHub job slots for these checks.
 `namespaceRustChecks` keeps the default-feature suite on pull requests (since
 2026-11-25 as the `nixDefaultTest` job): it is the only pull-request
 lane that builds the default features, and it is a publish gate on `main`.
-On `main`, `roomChildContract`, `spaceFanoutContract` and
-`xmppServerCompliance` use GitHub runners, so they no longer take Namespace
-runners from the publishing pipeline that the same push starts.
+On `main`, `xmppServerCompliance` uses GitHub runners, so it no longer takes
+Namespace runners from the publishing pipeline that the same push starts.
 
 These are design expectations, not measurements. The account's Namespace
 concurrency limit is unverified (see the 64 vCPU observation above); if it is
