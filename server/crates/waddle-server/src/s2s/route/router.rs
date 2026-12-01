@@ -37,6 +37,7 @@ use super::occupancy::{
     MAX_JOIN_ID_BYTES,
 };
 use super::placement::{PlacementBounds, Placements};
+use super::policy::InboundPolicies;
 use super::principal::RemotePrincipal;
 use super::publications::{
     self, PublicationAnswer, PublicationAnswers, PublicationOutcome, PUBLICATION_ID_PREFIX,
@@ -741,6 +742,9 @@ struct Inner {
     /// The account side; while it is not attached, account traffic is
     /// refused in both directions (ADR-0020 D7).
     accounts: OnceLock<Arc<dyn LocalAccounts>>,
+    /// The policies every request of a remote server passes before it is
+    /// answered.
+    policies: InboundPolicies,
     /// Who learns how push services answer this server's publications.
     publications: OnceLock<Arc<dyn PublicationAnswers>>,
     /// The remote requests to local resources this replica registered.
@@ -882,6 +886,7 @@ impl S2sRouter {
             .room_requests_per_room
             .min(options.limits.room_requests_per_peer / 2)
             .max(1);
+        let policies = InboundPolicies::from_config(&options.config);
         let inner = Arc::new(Inner {
             config: options.config,
             served: options.served,
@@ -892,6 +897,7 @@ impl S2sRouter {
             transport: OnceLock::new(),
             local: OnceLock::new(),
             accounts: OnceLock::new(),
+            policies,
             publications: OnceLock::new(),
             inbound_requests: Mutex::new(accounts::InboundRequests::default()),
             account_shares: accounts::AccountShares::default(),

@@ -782,6 +782,106 @@ is off they are unreachable:
   day (at most 512). The offline store's own quota (1,000 rows per account
   by default) bounds the messages stored.
 
+## Rate limit on profile reads
+
+A remote server may read a local account's vCard, vCard4 and nick from the
+bare JID ([profile reads](#profile-reads-of-a-bare-jid)). Each read costs
+the account side a store read, so one remote domain must not be able to
+hammer it. The router asks an ordered chain of inbound request policies
+(`s2s/route/policy.rs`, `InboundPolicies`) before it asks the account side
+for an answer, and the first policy in the chain is the profile-read rate
+limit (`s2s/route/rate_limit.rs`). The vCard handlers know nothing of it;
+a further policy or request kind is a change to the chain.
+
+- **Algorithm.** A token bucket per (served domain, remote domain), refilled
+  at `per_domain_per_minute` up to `per_domain_burst`, and a global bucket
+  per served domain over all its remote domains (`global_per_minute`,
+  `global_burst`). A read is allowed when both hold a token and costs one
+  from each; a read the domain's own bucket refuses never spends global
+  tokens. The core takes the time as an argument and is unit-tested with an
+  injected clock.
+- **Bounds.** At most `max_tracked_domains` (default 1,024) pair buckets are
+  kept. Making room drops buckets that are full again first (forgetting one
+  costs nothing, a new bucket starts full), then the pair used longest ago,
+  which starts over with a full bucket. Global buckets are one per served
+  domain.
+- **Order.** The limit is decided after D1 (a domain that is not admitted
+  gets nothing) and before the account is looked up, so the refusal is the
+  same for an account that exists, one without a card and one that does not
+  exist, and the limiter reveals nothing about any account.
+- **Error.** `<resource-constraint/>` with type `wait`. RFC 6120 §8.3.3.18
+  defines it as "the server or recipient is busy or lacks the system
+  resources necessary to service the request; the associated error type
+  SHOULD be `wait`", which is what a rate limit says: try again later.
+  `<policy-violation/>` (§8.3.3.12) says the entity violated a local service
+  policy, with type `modify` or `wait`; a well-behaved remote server that
+  asks often has violated nothing and must not be told to change its
+  request, and the condition would invite a requester to read the refusal
+  as a statement about the account. The router already answers its other
+  rates and pending-request bounds with `resource-constraint` and `wait`.
+  Neither XEP-0158 nor XEP-0368 defines a rate-limit condition. There is no
+  `retry-after` element: no standard shape exists.
+- **Configuration.** The S2S configuration file's `[profile_requests]` table
+  sets the values for every served domain, and each
+  `[[profile_requests.servers]]` entry (naming a served domain, once)
+  overrides any of them for that domain; an entry inherits what it does not
+  set from the table. Defaults: 20 reads a minute per remote domain, burst
+  60, 300 a minute and burst 300 for all remote domains together, 1,024
+  tracked domains. Zero values, values above 1,000,000, a global value below
+  the per-domain one and an entry for a domain that is not served are
+  refused at load.
+
+  ```toml
+  [profile_requests]
+  per_domain_per_minute = 60
+  per_domain_burst = 150
+  global_per_minute = 600
+  global_burst = 600
+
+  [[profile_requests.servers]]
+  domain = "chat.example.net"
+  per_domain_per_minute = 20
+  ```
+- **Telemetry.** `waddle.s2s.route.profile_requests.allowed` and
+  `.limited`, counters without attributes (no domain or JID is an
+  attribute). A sustained `limited` rate for one deployment is the signal to
+  raise the allowance or to look at the asker.
+
+### Recommended values
+
+A remote server sends us profile reads when its users see ours: a remote
+member joining a room that has `M` of our members costs up to `3M` reads
+at once (vCard, vCard4 and nick), clients cache a positive answer for the
+session and a refusal for ten minutes, and a restart of the remote server
+brings every one of its clients back with empty caches. Steady state is a
+trickle (new sessions and new members), so the burst is what matters, and
+because the answer is a `wait` error a client that is refused retries
+later; a limited read costs a delayed name or avatar, never a failure.
+The burst is sized for one joiner seeing a good share of our members; the
+per-minute rate for a few joiners an hour; the global bucket for the
+number of remote domains that are active at once.
+
+| Local users | Per domain per minute | Per domain burst | Global per minute | Global burst | Reasoning |
+| --- | --- | --- | --- | --- | --- |
+| ~10 | 20 (default) | 60 (default) | 300 (default) | 300 (default) | One joiner sees at most 10 members, 30 reads; the default burst leaves room for two joiners at once. A handful of remote domains, so the global bucket is never reached. |
+| ~1,000 | 60 | 150 | 600 | 600 | A joiner sees up to ~50 of our members in the rooms it shares, 100 to 150 reads; the rate covers several joiners a minute. Tens of active remote domains. |
+| ~10,000 | 120 | 300 | 3,000 | 1,500 | A joiner in large rooms sees a few hundred members; a remote restart refills caches over minutes, not at once. Hundreds of remote domains, of which tens are busy; 3,000 a minute is 50 store reads a second, far below what the stores serve. |
+
+The values bound abuse, not capacity: a vCard read is one indexed row. A
+deployment that sees `limited` rise for a known friendly domain should
+raise that domain's served-domain entry before the table.
+
+Not implemented, and recommended if one remote domain is seen to need more
+than the table above gives: scale a domain's per-minute rate by the number of
+local users that share a room with it, `rate = base * clamp(shared / 50, 1,
+8)`, so that a domain that legitimately sees many of our members earns a
+larger allowance than one that shares one room. It needs the occupancy
+table's per-domain seat count on the hot path and a decision on its
+staleness, so it stays a follow-up.
+
+Evidence: `s2s/route/rate_limit.rs` and `s2s/route/policy.rs` (unit tests) and
+`s2s_account_profile_rate_limit_ws.rs`.
+
 ## Behaviour with S2S off
 
 Without a router none of this runs: the remote route stays

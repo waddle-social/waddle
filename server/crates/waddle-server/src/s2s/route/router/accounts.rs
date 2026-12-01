@@ -5,6 +5,7 @@
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
+use std::time::Instant;
 
 use jid::{BareJid, Jid};
 use waddle_xmpp::identity::CanonicalDomain;
@@ -19,6 +20,7 @@ use super::super::correlation::{
     CorrelationDirection, CorrelationError, CorrelationKey, PendingRequest, RequestKind,
 };
 use super::super::local::{LocalDeliveryOutcome, LocalOrigin};
+use super::super::policy::{InboundContext, InboundRequestKind, PolicyDecision};
 use super::super::principal::RemotePrincipal;
 use super::super::reach::{ProfileRequest, Refusal};
 use super::super::replies;
@@ -184,6 +186,25 @@ impl Inner {
             return;
         };
         let home = stream.local().as_domain_ref().to_owned();
+        // The inbound policies decide before anything is read for the
+        // answer, so that a refusal is the same for every account.
+        let context = InboundContext {
+            served: stream.local(),
+            peer: principal.home(),
+            request: InboundRequestKind::ProfileRead(request),
+        };
+        if let PolicyDecision::Refuse(refusal) = self.policies.check(&context, Instant::now()) {
+            tracing::debug!(
+                ?refusal,
+                "refusing a profile read of a local account by policy"
+            );
+            let (kind, condition, text) = refusal.stanza_error();
+            let error = replies::error(&home, kind, condition, text);
+            if let Some(reply) = replies::error_reply(&stanza, error) {
+                self.reply(stream, reply);
+            }
+            return;
+        }
         let iq = iq.as_ref().clone();
         let account = to.to_bare();
         let asker = principal.clone();

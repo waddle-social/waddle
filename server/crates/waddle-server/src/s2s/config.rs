@@ -28,6 +28,7 @@ mod document;
 mod error;
 mod limits;
 mod load;
+mod profile_requests;
 mod snapshot;
 
 pub use admission::{
@@ -40,4 +41,8 @@ pub use limits::{
     MAX_TOTAL_MATERIAL_BYTES, MIN_INPUT_BYTES_PER_SECOND, NO_ENDPOINT_WAIT, STREAM_CODEC_LIMITS,
 };
 pub use load::{S2sActivation, CONFIG_FILE_VARIABLE, ENABLED_VARIABLE};
+pub use profile_requests::{
+    ProfileRequestLimits, ProfileRequestRates, RequestRate, DEFAULT_TRACKED_DOMAINS,
+    MAX_REQUESTS_PER_MINUTE, MAX_TRACKED_DOMAINS,
+};
 pub use snapshot::{ConfiguredEndpoint, DialbackSettings, S2sConfig, MIN_DIALBACK_SECRET_BYTES};

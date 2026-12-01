@@ -46,8 +46,10 @@ mod local_rooms;
 mod local_spaces;
 mod occupancy;
 mod placement;
+mod policy;
 mod principal;
 mod publications;
+mod rate_limit;
 mod reach;
 mod replies;
 mod room_delivery;
@@ -77,11 +79,16 @@ pub use occupancy::{
     InsertOutcome, Occupancy, OccupancyPhase, RemoteRoomStore, RoomLimits, RoomStoreError,
     RoomVerdict, SqlRemoteRoomStore, MAX_JOIN_ID_BYTES, MAX_OCCUPANCY_ADDRESS_BYTES,
 };
+pub use policy::{
+    InboundContext, InboundPolicies, InboundRequestKind, InboundRequestPolicy, PolicyDecision,
+    PolicyRefusal, RateScope,
+};
 pub use principal::{CarriedPrincipal, PrincipalError, RemotePrincipal};
 pub use publications::{
     id as publication_id, job_of as publication_job, PublicationAnswer, PublicationAnswers,
     PublicationOutcome, PUBLICATION_ID_PREFIX,
 };
+pub use rate_limit::ProfileRateLimit;
 pub use reach::{
     reach, InboundReach, LocalTarget, ProfileRequest, Reachable, Refusal, RoomOperation,
     SpaceOperation,
