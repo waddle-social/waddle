@@ -305,10 +305,10 @@ private fun StatusLine(state: BrowseServerUiState, onRetry: () -> Unit, modifier
             ChangeStatus.Working -> Note(stringResource(R.string.browse_working_change), colors.fgMuted)
             is ChangeStatus.Added -> Note(addedMessage(change), colors.fg)
             is ChangeStatus.Removed -> Note(removedMessage(change), colors.fg)
-            is ChangeStatus.Failed -> Note(
-                "${stringResource(browseFailureTitleOf(change.failure))}. ${stringResource(browseFailureDetailOf(change.failure))}",
-                colors.dangerText,
-            )
+            is ChangeStatus.Failed -> {
+                val title = stringResource(browseFailureTitleOf(change.failure))
+                Note("$title. ${stringResource(browseFailureDetailOf(change.failure))}", colors.dangerText)
+            }
             ChangeStatus.Offline -> Note(stringResource(R.string.browse_offline), colors.dangerText)
         }
     }
@@ -401,6 +401,10 @@ private fun serverMeta(spaces: Int, rooms: Int): String = stringResource(
 )
 
 @Composable
+private fun spaceMeta(rooms: Int): String =
+    stringResource(R.string.browse_space_meta, pluralStringResource(R.plurals.browse_rooms, rooms, rooms))
+
+@Composable
 private fun SpaceCard(space: BrowsedSpace, state: BrowseServerUiState, adding: Boolean, actions: BrowseServerActions) {
     val rooms = space.rooms
     GroupedSection(title = null) {
@@ -409,7 +413,7 @@ private fun SpaceCard(space: BrowsedSpace, state: BrowseServerUiState, adding: B
             supporting = if (rooms == null) {
                 stringResource(R.string.browse_space_meta_unknown)
             } else {
-                stringResource(R.string.browse_space_meta, pluralStringResource(R.plurals.browse_rooms, rooms.size, rooms.size))
+                spaceMeta(rooms.size)
             },
             trailing = {
                 if (state.spaceAdded(space)) {
@@ -503,7 +507,7 @@ private fun ServerCard(server: YourServer, busy: Boolean, actions: BrowseServerA
             GroupDivider()
             GroupedRow(
                 title = space.title,
-                supporting = stringResource(R.string.browse_space_meta, pluralStringResource(R.plurals.browse_rooms, space.rooms.size, space.rooms.size)),
+                supporting = spaceMeta(space.rooms.size),
                 trailing = {
                     RemoveButton(
                         text = stringResource(R.string.browse_remove_space),

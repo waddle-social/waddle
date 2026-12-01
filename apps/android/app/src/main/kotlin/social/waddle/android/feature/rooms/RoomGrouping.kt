@@ -68,7 +68,10 @@ fun groupRooms(rooms: List<RoomActivity>, followed: List<FollowedSpaceView>): Gr
                             rooms = members.sortedWith(ROOM_BY_NAME),
                         )
                     }
-                    .sortedWith(compareBy<RoomGroup> { it.space == null }.thenBy(String.CASE_INSENSITIVE_ORDER) { it.name.orEmpty() }),
+                    .sortedWith(
+                        compareBy<RoomGroup> { it.space == null }
+                            .thenBy(String.CASE_INSENSITIVE_ORDER) { it.name.orEmpty() },
+                    ),
             )
         }
     return GroupedRooms(home = home, servers = servers)
@@ -140,9 +143,12 @@ fun yourServersOf(rooms: List<RoomActivity>, followed: List<FollowedSpaceView>):
     return domains.map { domain ->
         YourServer(
             domain = domain,
-            spaces = followed.filter { it.server == domain }.sortedWith(compareBy(String.CASE_INSENSITIVE_ORDER) { it.title }),
+            spaces = followed.filter { it.server == domain }
+                .sortedWith(compareBy(String.CASE_INSENSITIVE_ORDER) { it.title }),
             looseRooms = remote
-                .filter { serverDomainForHost(it.server.orEmpty()) == domain && normalizedBareJid(it.roomJid) !in listed }
+                .filter { room ->
+                    serverDomainForHost(room.server.orEmpty()) == domain && normalizedBareJid(room.roomJid) !in listed
+                }
                 .sortedWith(ROOM_BY_NAME),
         )
     }

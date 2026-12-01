@@ -121,7 +121,7 @@ internal class RemoteSpaceVerbs(
         }
     } catch (cancellation: CancellationException) {
         throw cancellation
-    } catch (error: WaddleException.NotConnected) {
+    } catch (_: WaddleException.NotConnected) {
         RemoteSpaceResult.NotConnected
     } catch (error: WaddleException) {
         RemoteSpaceResult.Failed(remoteServerFailureOf(error))

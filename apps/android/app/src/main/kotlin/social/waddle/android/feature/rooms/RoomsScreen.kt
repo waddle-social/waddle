@@ -3,8 +3,8 @@ package social.waddle.android.feature.rooms
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.consumeWindowInsets
@@ -208,7 +208,8 @@ fun RoomsContent(
             else -> items(items = listItems, key = RoomListItem::key, contentType = { it::class }) { item ->
                 when (item) {
                     is RoomListItem.ServerHeading -> ServerHeading(item.domain)
-                    is RoomListItem.GroupHeading -> GroupHeading(item.name ?: stringResource(R.string.rooms_group_other))
+                    is RoomListItem.GroupHeading ->
+                        GroupHeading(item.name ?: stringResource(R.string.rooms_group_other))
                     is RoomListItem.Row -> Column(
                         Modifier
                             .animateItem()

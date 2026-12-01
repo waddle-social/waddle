@@ -158,13 +158,7 @@ internal class ConnectionLoop(
         val ownFullJid = "${config.jid}/${config.resource}"
         val client = clientFactory.create(config, bridge)
         try {
-            try {
-                callbacks.onClientCreated(client)
-            } catch (cancellation: CancellationException) {
-                throw cancellation
-            } catch (_: Throwable) {
-                // The client still connects; only followed Spaces lose persistence.
-            }
+            prepare(client)
             return coroutineScope {
                 // Ready work (the pipeline, the presence collector) lives in
                 // the attempt scope, not under the consumer: the attempt ends
@@ -215,6 +209,17 @@ internal class ConnectionLoop(
                 runCatching { client.disconnect() }
             }
             (client as? AutoCloseable)?.close()
+        }
+    }
+
+    /** Per-client setup before it connects; a failure of it is not the attempt's. */
+    private suspend fun prepare(client: WaddleClientInterface) {
+        try {
+            callbacks.onClientCreated(client)
+        } catch (cancellation: CancellationException) {
+            throw cancellation
+        } catch (_: Throwable) {
+            // The client still connects; only followed Spaces lose persistence.
         }
     }
 

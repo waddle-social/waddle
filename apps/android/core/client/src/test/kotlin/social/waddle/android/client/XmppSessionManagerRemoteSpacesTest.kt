@@ -64,6 +64,21 @@ class XmppSessionManagerRemoteSpacesTest {
     }
 
     @Test
+    fun `a later session's client gets them too`() = runTest {
+        val harness = Harness(this)
+        harness.loginReady(this)
+        harness.manager.logout()
+        runCurrent()
+
+        harness.loginReady(this)
+
+        assertEquals(2, harness.factory.clients.size)
+        assertNotNull(harness.client.installedFollowedSpaceStore)
+        assertNotNull(harness.client.installedRemoteSpaceListener)
+        harness.manager.logout()
+    }
+
+    @Test
     fun `browsing lists the server's Spaces and rooms with their joinable state`() = runTest {
         val harness = Harness(this)
         harness.loginReady(this)
@@ -299,7 +314,9 @@ class XmppSessionManagerRemoteSpacesTest {
             harness.manager.followedSpaces.value.single().rooms.map { it.name },
         )
 
-        harness.client.followed = harness.client.followed.map { it.copy(rooms = it.rooms.filter { r -> r.jid != chat }) }
+        harness.client.followed = harness.client.followed.map { followedSpace ->
+            followedSpace.copy(rooms = followedSpace.rooms.filter { it.jid != chat })
+        }
         listener.onRemoteSpaceEvent(WaddleRemoteSpaceEvent.RoomRemoved(space = general, room = chat))
         runCurrent()
         assertEquals(listOf(lounge), harness.manager.followedSpaces.value.single().rooms.map { it.jid })

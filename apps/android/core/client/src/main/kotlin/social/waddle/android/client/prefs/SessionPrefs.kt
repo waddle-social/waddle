@@ -142,7 +142,11 @@ class SessionPrefs(
         dataStore.edit { prefs ->
             val all = decodeFollowedSpaces(prefs[KEY_FOLLOWED_SPACES]).toMutableMap()
             if (spaces.isEmpty()) all.remove(account) else all[account] = spaces
-            if (all.isEmpty()) prefs.remove(KEY_FOLLOWED_SPACES) else prefs[KEY_FOLLOWED_SPACES] = json.encodeToString(all)
+            if (all.isEmpty()) {
+                prefs.remove(KEY_FOLLOWED_SPACES)
+            } else {
+                prefs[KEY_FOLLOWED_SPACES] = json.encodeToString(all)
+            }
         }
     }
 
