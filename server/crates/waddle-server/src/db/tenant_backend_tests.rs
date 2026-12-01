@@ -4,7 +4,6 @@ use waddle_tenancy::tenant_schema::{TENANT_BASELINE_SQL, TENANT_SCHEMA_VERSION};
 use waddle_tenancy::{build_template, provision_from_template, TenantDb, TenantDbOptions};
 
 use super::{Database, DatabaseErrorKind};
-use crate::db_params;
 
 async fn tenant_database(dir: &std::path::Path) -> Database {
     let template = dir.join("template.db");
@@ -155,4 +154,84 @@ async fn sqlite_backend_is_not_baseline_and_classifies_constraints() {
         .await
         .expect_err("duplicate");
     assert_eq!(error.kind(), DatabaseErrorKind::Constraint);
+}
+
+#[tokio::test]
+async fn mam_archives_and_queries_on_the_tenant_backend() {
+    use waddle_xmpp::mam::{
+        query_archive, store_archived_message, ArchiveExpectation, ArchivedMessage, MamArchiveKind,
+        MamQuery, MamTxStoreError, MamTxStoreOutcome,
+    };
+
+    let dir = tempfile::tempdir().expect("tempdir");
+    let db = tenant_database(dir.path()).await;
+    let archive: jid::BareJid = "alice@example.com".parse().expect("archive jid");
+    let message = |id: &str, body: &str| ArchivedMessage {
+        id: id.to_owned(),
+        body: Some(body.to_owned()),
+        ..ArchivedMessage::for_test(
+            "bob@example.com/phone".parse().expect("from"),
+            "alice@example.com".parse().expect("to"),
+        )
+    };
+
+    // Writes require a transaction, which a plain guard is not.
+    let mut guard = db.guard().await.expect("guard");
+    assert!(matches!(
+        store_archived_message(
+            &mut guard,
+            &archive,
+            &message("m0", "refused"),
+            ArchiveExpectation::Fresh
+        )
+        .await,
+        Err(MamTxStoreError::TransactionRequired)
+    ));
+
+    let mut tx = db.begin_immediate().await.expect("begin");
+    for (id, body) in [("m1", "one"), ("m2", "two")] {
+        let outcome = store_archived_message(
+            &mut tx,
+            &archive,
+            &message(id, body),
+            ArchiveExpectation::Fresh,
+        )
+        .await
+        .expect("store");
+        assert!(matches!(outcome, MamTxStoreOutcome::Inserted { .. }));
+    }
+    // The same archive id again is a conflict.
+    assert!(matches!(
+        store_archived_message(
+            &mut tx,
+            &archive,
+            &message("m1", "one"),
+            ArchiveExpectation::Fresh
+        )
+        .await,
+        Err(MamTxStoreError::Conflict { .. })
+    ));
+    tx.commit().await.expect("commit");
+
+    let mut tx = db.begin_read().await.expect("begin read");
+    let result = query_archive(
+        &mut tx,
+        &archive,
+        MamArchiveKind::Personal,
+        &MamQuery::default(),
+    )
+    .await
+    .expect("query");
+    let bodies: Vec<_> = result
+        .messages
+        .iter()
+        .map(|message| message.body.clone().expect("body"))
+        .collect();
+    assert_eq!(bodies, ["one", "two"]);
+    let ordinals: Vec<_> = result
+        .messages
+        .iter()
+        .map(|message| message.ordinal.expect("ordinal").to_storage())
+        .collect();
+    assert_eq!(ordinals, [1, 2]);
 }

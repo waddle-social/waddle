@@ -534,14 +534,6 @@ impl<'a> Transaction<'a> {
         })
     }
 
-    /// Reach the raw SQLite connection for connection-taking repositories.
-    pub(crate) fn sqlite_connection(&mut self) -> Option<&mut sqlx::SqliteConnection> {
-        match &mut self.inner {
-            TransactionInner::Sqlite(tx) => Some(&mut **tx),
-            TransactionInner::Tenant(..) => None,
-        }
-    }
-
     /// Execute a write statement inside the transaction.
     pub async fn execute(
         &mut self,

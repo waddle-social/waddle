@@ -49,11 +49,7 @@ impl MamArchiveRepository {
         ordered.sort();
         ordered.dedup();
         for archive in ordered {
-            let connection = transaction
-                .transaction_mut()
-                .sqlite_connection()
-                .ok_or(IngressUowError::PostgresRequired)?;
-            waddle_xmpp::mam::lock_archive_sequence_on_sqlite_connection(connection, archive)
+            waddle_xmpp::mam::lock_archive_sequence(&mut **transaction.transaction_mut(), archive)
                 .await
                 .map_err(waddle_xmpp::mam::MamTxStoreError::Database)?;
         }
@@ -66,12 +62,8 @@ impl MamArchiveRepository {
         message: &ArchivedMessage,
         expectation: ArchiveExpectation,
     ) -> Result<MamTxStoreOutcome, IngressUowError> {
-        let connection = transaction
-            .transaction_mut()
-            .sqlite_connection()
-            .ok_or(IngressUowError::PostgresRequired)?;
-        let outcome = waddle_xmpp::mam::store_archived_message_on_sqlite_connection(
-            connection,
+        let outcome = waddle_xmpp::mam::store_archived_message(
+            &mut **transaction.transaction_mut(),
             archive_jid,
             message,
             expectation,

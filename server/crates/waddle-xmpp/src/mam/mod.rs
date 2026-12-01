@@ -17,9 +17,11 @@ pub mod projection;
 pub mod storage;
 
 pub use storage::{
-    lock_archive_sequence_on_sqlite_connection, store_archived_message_on_sqlite_connection,
-    ArchiveExpectation, InMemoryMamStorage, MamArchiveKind, MamStorage, MamStorageError,
-    MamTxStoreError, MamTxStoreOutcome, SqlxMamStorage, StoreOutcome, TerminalTombstoneOutcome,
+    lock_archive_sequence, lock_archive_sequence_on_sqlite_connection, query_archive,
+    store_archived_message, store_archived_message_on_sqlite_connection, ArchiveExpectation,
+    InMemoryMamStorage, MamArchiveKind, MamRow, MamSql, MamSqlError, MamSqlExecutor, MamStorage,
+    MamStorageError, MamTxStoreError, MamTxStoreOutcome, MamValue, SqlxMamStorage, StoreOutcome,
+    TerminalTombstoneOutcome,
 };
 pub use waddle_xmpp_core::mam::{
     archived_inner_message, build_fin_iq, build_metadata_iq, build_query_form_iq,

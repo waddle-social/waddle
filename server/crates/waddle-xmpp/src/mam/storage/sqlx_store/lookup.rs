@@ -1,13 +1,13 @@
 use jid::BareJid;
-use sqlx::{QueryBuilder, Sqlite, SqliteConnection};
+use sqlx::SqliteConnection;
 use waddle_xmpp_core::mam::ArchivedMessage;
 use waddle_xmpp_core::xep0359::{OriginId, StanzaId};
 
-use super::decode::decode_sqlite_message_row;
+use super::decode::decode_message_row;
 use super::query::escape_like_pattern;
 use super::schema::SELECT_COLUMNS;
 use super::SqlxMamStorage;
-use crate::mam::storage::{MamArchiveKind, MamStorageError};
+use crate::mam::storage::{MamArchiveKind, MamSql, MamSqlExecutor, MamStorageError};
 
 impl SqlxMamStorage {
     /// Read a message by archive primary key on a caller-owned SQLite connection.
@@ -65,23 +65,23 @@ impl SqlxMamStorage {
 }
 
 pub(super) async fn get_sqlite(
-    conn: &mut SqliteConnection,
+    conn: &mut dyn MamSqlExecutor,
     archive_id: &str,
 ) -> Result<Option<ArchivedMessage>, MamStorageError> {
-    let mut query = QueryBuilder::<Sqlite>::new(format!(
+    let mut query = MamSql::new(format!(
         "SELECT {SELECT_COLUMNS} FROM main.mam_messages WHERE id = "
     ));
     query.push_bind(archive_id);
-    let row = query.build().fetch_optional(conn).await?;
-    row.as_ref().map(decode_sqlite_message_row).transpose()
+    let row = query.fetch_optional(conn).await?;
+    row.as_ref().map(decode_message_row).transpose()
 }
 
 pub(super) async fn get_sqlite_by_stanza_id(
-    conn: &mut SqliteConnection,
+    conn: &mut dyn MamSqlExecutor,
     archive: &BareJid,
     stanza_id: &str,
 ) -> Result<Option<ArchivedMessage>, MamStorageError> {
-    let mut query = QueryBuilder::<Sqlite>::new(format!(
+    let mut query = MamSql::new(format!(
         "SELECT {SELECT_COLUMNS} FROM main.mam_messages WHERE room_jid = "
     ));
     query
@@ -91,16 +91,16 @@ pub(super) async fn get_sqlite_by_stanza_id(
         .push(" OR origin_id = ")
         .push_bind(stanza_id)
         .push(") ORDER BY archive_seq DESC LIMIT 1");
-    let row = query.build().fetch_optional(conn).await?;
-    row.as_ref().map(decode_sqlite_message_row).transpose()
+    let row = query.fetch_optional(conn).await?;
+    row.as_ref().map(decode_message_row).transpose()
 }
 
 pub(super) async fn get_sqlite_by_message_id(
-    conn: &mut SqliteConnection,
+    conn: &mut dyn MamSqlExecutor,
     archive: &BareJid,
     message_id: &str,
 ) -> Result<Option<ArchivedMessage>, MamStorageError> {
-    let mut query = QueryBuilder::<Sqlite>::new(format!(
+    let mut query = MamSql::new(format!(
         "SELECT {SELECT_COLUMNS} FROM main.mam_messages WHERE room_jid = "
     ));
     query
@@ -108,12 +108,12 @@ pub(super) async fn get_sqlite_by_message_id(
         .push(" AND stanza_id = ")
         .push_bind(message_id)
         .push(" ORDER BY archive_seq DESC LIMIT 1");
-    let row = query.build().fetch_optional(conn).await?;
-    row.as_ref().map(decode_sqlite_message_row).transpose()
+    let row = query.fetch_optional(conn).await?;
+    row.as_ref().map(decode_message_row).transpose()
 }
 
 pub(super) async fn get_sqlite_by_sender_and_origin_id(
-    conn: &mut SqliteConnection,
+    conn: &mut dyn MamSqlExecutor,
     archive: &BareJid,
     archive_kind: MamArchiveKind,
     sender: &jid::Jid,
@@ -122,7 +122,7 @@ pub(super) async fn get_sqlite_by_sender_and_origin_id(
     let sender_full = sender.to_string();
     let sender_bare = sender.to_bare().to_string();
     let resource_prefix = format!("{}/%", escape_like_pattern(&sender_bare));
-    let mut query = QueryBuilder::<Sqlite>::new(format!(
+    let mut query = MamSql::new(format!(
         "SELECT {SELECT_COLUMNS} FROM main.mam_messages WHERE room_jid = "
     ));
     query
@@ -149,12 +149,12 @@ pub(super) async fn get_sqlite_by_sender_and_origin_id(
         .push(" ORDER BY CASE WHEN origin_id = ")
         .push_bind(origin_id.as_str())
         .push(" THEN 0 ELSE 1 END, archive_seq ASC LIMIT 1");
-    let row = query.build().fetch_optional(conn).await?;
-    row.as_ref().map(decode_sqlite_message_row).transpose()
+    let row = query.fetch_optional(conn).await?;
+    row.as_ref().map(decode_message_row).transpose()
 }
 
 pub(super) async fn sqlite(
-    conn: &mut SqliteConnection,
+    conn: &mut dyn MamSqlExecutor,
     archive: &BareJid,
     id: &str,
 ) -> Result<Option<ArchivedMessage>, MamStorageError> {
@@ -162,18 +162,18 @@ pub(super) async fn sqlite(
 }
 
 async fn sqlite_in_relation(
-    conn: &mut SqliteConnection,
+    conn: &mut dyn MamSqlExecutor,
     relation: &'static str,
     archive: &BareJid,
     id: &str,
 ) -> Result<Option<ArchivedMessage>, MamStorageError> {
-    let row = sqlx::query(&format!(
-        "SELECT {SELECT_COLUMNS} FROM {relation} WHERE room_jid = ? AND (id = ? OR stanza_id = ?) ORDER BY archive_seq DESC LIMIT 1"
-    ))
-    .bind(archive.as_str())
-    .bind(id)
-    .bind(id)
-    .fetch_optional(conn)
-    .await?;
-    row.as_ref().map(decode_sqlite_message_row).transpose()
+    let row = conn
+        .fetch_optional(
+            &format!(
+                "SELECT {SELECT_COLUMNS} FROM {relation} WHERE room_jid = ? AND (id = ? OR stanza_id = ?) ORDER BY archive_seq DESC LIMIT 1"
+            ),
+            vec![archive.as_str().into(), id.into(), id.into()],
+        )
+        .await?;
+    row.as_ref().map(decode_message_row).transpose()
 }

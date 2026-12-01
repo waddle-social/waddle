@@ -16,11 +16,12 @@ use std::str::FromStr;
 use sqlx::sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePool, SqlitePoolOptions};
 use tracing::info;
 
-pub use allocation::lock_archive_sequence_on_sqlite_connection;
+pub use allocation::{lock_archive_sequence, lock_archive_sequence_on_sqlite_connection};
+pub use query_connection::query_archive;
 use schema::{ensure_sqlite_parent_dir, is_in_memory_sqlite};
 pub use tx_write::{
-    store_archived_message_on_sqlite_connection, ArchiveExpectation, MamTxStoreError,
-    MamTxStoreOutcome,
+    store_archived_message, store_archived_message_on_sqlite_connection, ArchiveExpectation,
+    MamTxStoreError, MamTxStoreOutcome,
 };
 
 use super::MamStorageError;

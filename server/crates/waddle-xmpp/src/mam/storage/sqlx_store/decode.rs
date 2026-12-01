@@ -1,37 +1,33 @@
 use std::str::FromStr;
 
 use chrono::{DateTime, Utc};
-use sqlx::sqlite::SqliteRow;
-use sqlx::Row;
 use waddle_xmpp_core::mam::{ArchiveOrdinal, ArchivedMessage};
 
-use crate::mam::storage::MamStorageError;
+use crate::mam::storage::{MamRow, MamStorageError};
 
-pub(super) fn decode_sqlite_message_row(
-    row: &SqliteRow,
-) -> Result<ArchivedMessage, MamStorageError> {
-    let timestamp = DateTime::parse_from_rfc3339(&row.try_get::<String, _>(2)?)
+pub(super) fn decode_message_row(row: &MamRow) -> Result<ArchivedMessage, MamStorageError> {
+    let timestamp = DateTime::parse_from_rfc3339(&row.get_text(2)?)
         .map_err(|error| MamStorageError::Serialization(format!("Invalid timestamp: {error}")))?
         .with_timezone(&Utc);
 
-    let rich_payload: Option<String> = row.try_get(13)?;
-    let nickname_generation = decode_nickname_generation(row.try_get::<Option<i64>, _>(14)?)?;
-    let thread_id_raw: Option<String> = row.try_get(7)?;
-    let parent_thread_id_raw: Option<String> = row.try_get(15)?;
+    let rich_payload: Option<String> = row.get_opt_text(13)?;
+    let nickname_generation = decode_nickname_generation(row.get_opt_i64(14)?)?;
+    let thread_id_raw: Option<String> = row.get_opt_text(7)?;
+    let parent_thread_id_raw: Option<String> = row.get_opt_text(15)?;
     let thread = decode_thread_columns(thread_id_raw, parent_thread_id_raw)?;
-    let reply_to_id_raw: Option<String> = row.try_get(8)?;
-    let reply_to_jid_raw: Option<String> = row.try_get(9)?;
+    let reply_to_id_raw: Option<String> = row.get_opt_text(8)?;
+    let reply_to_jid_raw: Option<String> = row.get_opt_text(9)?;
     let reply = decode_reply_columns(reply_to_id_raw, reply_to_jid_raw)?;
-    let from_raw: String = row.try_get(3)?;
-    let to_raw: String = row.try_get(4)?;
-    let archive_jid_raw: String = row.try_get(1)?;
+    let from_raw: String = row.get_text(3)?;
+    let to_raw: String = row.get_text(4)?;
+    let archive_jid_raw: String = row.get_text(1)?;
     let archive_jid_for_decode = parse_archived_addressing("room_jid", &archive_jid_raw)?;
-    let stanza_id_raw: Option<String> = row.try_get(6)?;
-    let origin_id_raw: Option<String> = row.try_get(10)?;
-    let message_type_raw: String = row.try_get(11)?;
+    let stanza_id_raw: Option<String> = row.get_opt_text(6)?;
+    let origin_id_raw: Option<String> = row.get_opt_text(10)?;
+    let message_type_raw: String = row.get_text(11)?;
     Ok(ArchivedMessage {
-        id: row.try_get(0)?,
-        ordinal: Some(ArchiveOrdinal::from_storage(row.try_get(16)?)?),
+        id: row.get_text(0)?,
+        ordinal: Some(ArchiveOrdinal::from_storage(row.get_i64(16)?)?),
         timestamp,
         from: parse_archived_addressing("from_jid", &from_raw)?,
         to: parse_archived_addressing("to_jid", &to_raw)?,
@@ -39,14 +35,14 @@ pub(super) fn decode_sqlite_message_row(
         // between `NULL` (no `<body>` element) and `''` (empty
         // `<body></body>`). Explicit type to avoid ambiguity with
         // sqlx's inference.
-        body: row.try_get::<Option<String>, _>(5)?,
+        body: row.get_opt_text(5)?,
         stanza_id: stanza_id_raw
             .map(|id| waddle_xmpp_core::xep0359::StanzaId::new(id, archive_jid_for_decode.clone())),
         thread,
         reply,
         origin_id: origin_id_raw.map(waddle_xmpp_core::xep0359::OriginId::new),
         message_type: parse_archived_message_type(&message_type_raw)?,
-        stanza_xml: row.try_get(12)?,
+        stanza_xml: row.get_opt_text(12)?,
         rich: decode_rich_payload(rich_payload.as_deref())?,
         nickname_generation,
     })
