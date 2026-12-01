@@ -6,14 +6,50 @@ public struct SidebarRoomGroups: Sendable {
         public enum ID: Hashable, Sendable {
             case space(String)
             case standalone
+            /// A Space followed on another server: the server's domain and the Space's key.
+            case remoteSpace(server: String, key: String)
+            /// A server's rooms that no followed Space lists.
+            case remoteRooms(server: String)
+        }
+
+        /// Where a group of rooms on another server sits.
+        public struct Remote: Hashable, Sendable {
+            public let server: String
+            /// Nil for the server's rooms that no followed Space lists.
+            public let spaceKey: String?
+            public let name: String
         }
 
         public let space: Space?
+        public let remote: Remote?
         public let rooms: [Room]
         public let activity: Activity
 
-        public var id: ID { space.map { .space($0.id) } ?? .standalone }
-        public var title: String { space?.name ?? "Standalone rooms" }
+        init(space: Space?, remote: Remote?, rooms: [Room], activity: Activity) {
+            self.space = space
+            self.remote = remote
+            self.rooms = rooms
+            self.activity = activity
+        }
+
+        public var id: ID {
+            if let remote {
+                return remote.spaceKey.map { .remoteSpace(server: remote.server, key: $0) }
+                    ?? .remoteRooms(server: remote.server)
+            }
+            return space.map { .space($0.id) } ?? .standalone
+        }
+        public var title: String { remote?.name ?? space?.name ?? "Standalone rooms" }
+    }
+
+    /// One other server and its groups: a group per followed Space, then the
+    /// rooms no followed Space lists.
+    public struct Server: Identifiable, Sendable {
+        public let domain: String
+        public let groups: [Group]
+
+        public var id: String { domain }
+        public var roomCount: Int { groups.reduce(0) { $0 + $1.rooms.count } }
     }
 
     public struct Room: Identifiable, Sendable {
@@ -65,7 +101,10 @@ public struct SidebarRoomGroups: Sendable {
         }
     }
 
+    /// The account's own server's groups.
     public let groups: [Group]
+    /// The other servers the account has rooms on, by domain.
+    public let servers: [Server]
 
     /// The sidebar's label follows the selected room's space when it has one.
     @MainActor
@@ -82,9 +121,22 @@ public struct SidebarRoomGroups: Sendable {
 
     /// The group to reveal when a conversation outside the sidebar is selected.
     @MainActor
-    public static func groupID(for conversation: ConversationID, in directory: DirectoryStore) -> Group.ID? {
+    public static func groupID(
+        for conversation: ConversationID, in directory: DirectoryStore, home: BareJID? = nil,
+        followed: [FollowedRemoteSpace] = []
+    ) -> Group.ID? {
         guard let room = directory.channels.first(where: { $0.conversation == conversation }) else { return nil }
+        if let home, let server = RemotePlacement(home: home, directory: directory).server(of: room) {
+            return remoteID(of: room, server: server, followed: followed)
+        }
         return groupID(for: room) { id in directory.spaces.contains { $0.id == id } }
+    }
+
+    private static func remoteID(of channel: Channel, server: String, followed: [FollowedRemoteSpace]) -> Group.ID {
+        guard let space = followed.first(where: { $0.rooms.contains { $0.jid == channel.roomJID } }) else {
+            return .remoteRooms(server: server)
+        }
+        return .remoteSpace(server: server, key: space.address.key)
     }
 
     private static func groupID(for channel: Channel, hasSpace: (String) -> Bool) -> Group.ID {
@@ -97,10 +149,21 @@ public struct SidebarRoomGroups: Sendable {
         let spaces = session.directory.spaces.filter { $0.id != Space.standaloneID }
         let spaceIDs = Set(spaces.map(\.id))
         let inboxThreads = session.inbox.roomThreadEntries()
+        let placement = RemotePlacement(home: session.account.jid, directory: session.directory)
+        let followed = session.remoteServers.followed
         var rooms: [Group.ID: [Room]] = [:]
         var activity: [Group.ID: Activity] = [:]
+        var remoteGroups: [Group.ID: Group.Remote] = [:]
         for channel in session.directory.channels {
-            let group = Self.groupID(for: channel, hasSpace: spaceIDs.contains)
+            let group: Group.ID
+            if let server = placement.server(of: channel) {
+                group = Self.remoteID(of: channel, server: server, followed: followed)
+                let space = followed.first { $0.address.key == (group.remoteSpaceKey ?? "") }
+                remoteGroups[group] = Group.Remote(
+                    server: server, spaceKey: space?.address.key, name: space?.displayName ?? "Channels")
+            } else {
+                group = Self.groupID(for: channel, hasSpace: spaceIDs.contains)
+            }
             let people = GroupCallRoster.presenceRows(
                 session.calls.listedGroupCallParticipants(in: channel.roomJID), own: session.account.jid
             ).count
@@ -123,11 +186,33 @@ public struct SidebarRoomGroups: Sendable {
         }
         var groups = spaces.map { space in
             let id = Group.ID.space(space.id)
-            return Group(space: space, rooms: rooms[id] ?? [], activity: activity[id] ?? Activity())
+            return Group(space: space, remote: nil, rooms: rooms[id] ?? [], activity: activity[id] ?? Activity())
         }
         if let standalone = rooms[.standalone] {
-            groups.append(Group(space: nil, rooms: standalone, activity: activity[.standalone] ?? Activity()))
+            groups.append(Group(space: nil, remote: nil, rooms: standalone, activity: activity[.standalone] ?? Activity()))
         }
         self.groups = groups
+        var idsByServer: [String: [Group.ID]] = [:]
+        for (id, remote) in remoteGroups { idsByServer[remote.server, default: []].append(id) }
+        self.servers = idsByServer.map { domain, ids in
+            // Followed Spaces by name, then the rooms no Space lists.
+            let ordered = ids.sorted { lhs, rhs in
+                guard let a = remoteGroups[lhs], let b = remoteGroups[rhs] else { return false }
+                if (a.spaceKey == nil) != (b.spaceKey == nil) { return a.spaceKey != nil }
+                return a.name.compare(b.name, options: [.caseInsensitive, .diacriticInsensitive]) == .orderedAscending
+            }
+            let groups = ordered.map { id in
+                Group(space: nil, remote: remoteGroups[id], rooms: rooms[id] ?? [], activity: activity[id] ?? Activity())
+            }
+            return Server(domain: domain, groups: groups)
+        }
+        .sorted { $0.domain < $1.domain }
+    }
+}
+
+private extension SidebarRoomGroups.Group.ID {
+    var remoteSpaceKey: String? {
+        if case let .remoteSpace(_, key) = self { return key }
+        return nil
     }
 }

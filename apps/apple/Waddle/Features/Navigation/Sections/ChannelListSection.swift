@@ -9,12 +9,28 @@ struct ChannelListSection: View {
     let isSearching: Bool
 
     var body: some View {
+        let servers = isSearching ? [] : SidebarRoomGroups(session: session).servers
+        let remoteRooms = Set(servers.flatMap { $0.groups.flatMap { $0.rooms.map(\.id) } })
+        let homeChannels = channels.filter { !remoteRooms.contains($0.roomJID) }
         NavigationSectionHeader(title: "Rooms", addLabel: "New room", action: createRoom)
-        if channels.isEmpty && !isSearching {
+        if homeChannels.isEmpty && servers.isEmpty && !isSearching {
             emptyContent
         }
-        ForEach(channels) { channel in
+        ForEach(homeChannels) { channel in
             ChannelNavigationRow(channel: channel, style: .phone)
+        }
+        ForEach(servers) { server in
+            SidebarServerHeading(domain: server.domain)
+            ForEach(server.groups) { group in
+                Text(group.title)
+                    .huddleText(Theme.Typography.caption)
+                    .foregroundStyle(Theme.Colors.fgMuted)
+                    .padding(.leading, Theme.Spacing.l)
+                    .navigationListRow(top: Theme.Spacing.xs)
+                ForEach(group.rooms) { room in
+                    ChannelNavigationRow(channel: room.channel, style: .phone)
+                }
+            }
         }
         if !session.directory.leftRooms.isEmpty && !isSearching {
             NavigationEmptyAction(title: "Rooms you left", symbol: "arrow.uturn.backward") {
