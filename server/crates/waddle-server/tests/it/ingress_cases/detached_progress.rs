@@ -389,4 +389,3 @@ async fn live_effects_complete_independently(fixture: IngressFixture) {
 async fn detached_progress_live_effects_complete_independently_sqlite() {
     live_effects_complete_independently(IngressFixture::sqlite().await).await;
 }
-
