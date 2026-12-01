@@ -71,7 +71,6 @@ struct SplitShell: View {
     private var detail: some View {
         if let conversation = navigation.selection {
             ConversationScreen(conversation: conversation)
-                .id(conversation)
         } else {
             switch navigation.splitSection {
             case .home:

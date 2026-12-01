@@ -14,7 +14,7 @@ public final class RoomBotStore {
         let task: Task<Void, Never>
     }
 
-    private struct Listing {
+    private struct Listing: Equatable {
         let bots: [RoomBot]
         let epoch: Int
     }
@@ -76,7 +76,9 @@ public final class RoomBotStore {
             pending[room] = nil
             guard let listed else { return }
             let sorted = listed.sorted { $0.displayName.localizedCaseInsensitiveCompare($1.displayName) == .orderedAscending }
-            listings[room] = Listing(bots: sorted, epoch: epoch)
+            let listing = Listing(bots: sorted, epoch: epoch)
+            guard listings[room] != listing else { return }
+            listings[room] = listing
         }
         let request = Request(room: room, epoch: epoch, id: id, task: task)
         pending[room] = request

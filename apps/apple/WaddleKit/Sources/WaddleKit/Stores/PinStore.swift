@@ -27,7 +27,7 @@ public final class PinStore {
 
     /// Seeds from a snapshot unless live events arrived since `fetchedAt`.
     public func seed(_ entries: [PinEntry], in room: BareJID, fetchedAt: Int) {
-        guard (version[room] ?? 0) == fetchedAt else { return }
+        guard (version[room] ?? 0) == fetchedAt, pins[room] != entries else { return }
         pins[room] = entries
     }
 

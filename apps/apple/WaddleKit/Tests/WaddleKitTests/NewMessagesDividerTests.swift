@@ -30,6 +30,54 @@ struct NewMessagesDividerTests {
         coordinator.timelines.timeline(for: roomConversation).item(withID: id)?.presentationID
     }
 
+    @Test func openingAnUnreadRoomLoadsItsStateInRequestOrder() async throws {
+        let (coordinator, port) = online()
+        let screen = ConversationScreenID()
+        let pin = PinEntry(targetStanzaID: "s1", pinner: nil, pinnedAt: nil,
+                           preview: PinPreview(author: nil, authorNick: "bob", text: "s1", messageTimestamp: nil))
+        let bot = RoomBot(jid: bare("helper@extensions.waddle.test"), name: "Helper")
+        let cursor = DisplayedCursor(conversation: room, stanzaID: "s3", stanzaIDBy: room)
+        port.historyPages = [archived(["s1", "s2", "s3"])]
+        port.pinsByConversation[room] = [pin]
+        port.roomBots[room] = [bot]
+        port.conversationRequests = []
+        coordinator.handle(.inboxPush(InboxEntry(
+            partner: room, kind: .room, lastStanzaID: "s3", lastUpdated: 3, unread: 2, preview: "s3")))
+
+        await coordinator.open(roomConversation, screen: screen)
+
+        #expect(port.conversationRequests == [
+            .join(room),
+            .history(roomConversation, before: nil, max: SessionCoordinator.historyPageSize),
+            .markInboxRead(room, threadID: nil),
+            .displayed("s3", roomConversation),
+            .supportsDisplayedCursorPublish,
+            .publishDisplayedCursor(cursor),
+            .pins(room),
+            .roomBots(room),
+        ])
+        #expect(coordinator.visibleConversation == roomConversation)
+        #expect(coordinator.unread.activeConversation == roomConversation)
+        #expect(coordinator.unread.count(for: roomConversation) == 0)
+        #expect(coordinator.inbox.entry(for: room)?.unread == 0)
+        #expect(!coordinator.inbox.isUnreadOnServer(room))
+        #expect(coordinator.history.state(of: roomConversation).hasLoadedLatest)
+        let firstUnread = try #require(row("s2", in: coordinator))
+        #expect(coordinator.unreadAnchor(for: roomConversation) == firstUnread)
+        #expect(coordinator.pins.pins(in: room) == [pin])
+        #expect(coordinator.roomBots.bots(in: room) == [bot])
+
+        coordinator.close(roomConversation, screen: screen)
+        port.conversationRequests = []
+        await coordinator.open(roomConversation, screen: ConversationScreenID())
+
+        // The fake has not echoed our join, but the loaded archive needs no new read.
+        #expect(port.conversationRequests == [.join(room), .pins(room), .roomBots(room)])
+        #expect(coordinator.unreadAnchor(for: roomConversation) == firstUnread)
+        #expect(coordinator.pins.pins(in: room) == [pin])
+        #expect(coordinator.roomBots.bots(in: room) == [bot])
+    }
+
     @Test func aSecondScreenOpeningTheConversationStillShowsTheDivider() async {
         let (coordinator, port) = online()
         port.historyPages = [archived(["s1", "s2", "s3"])]

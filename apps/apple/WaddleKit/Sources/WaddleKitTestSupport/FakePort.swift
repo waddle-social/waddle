@@ -98,6 +98,19 @@ final class FakePort: XmppPort {
     var reactions: [(target: String, emojis: [String])] = []
     var corrections: [(target: String, body: String, options: OutboundOptions)] = []
     var retractions: [String] = []
+    enum ConversationRequest: Equatable {
+        case join(BareJID)
+        case history(ConversationID, before: String?, max: Int)
+        case markInboxRead(BareJID, threadID: String?)
+        case displayed(String, ConversationID)
+        case supportsDisplayedCursorPublish
+        case publishDisplayedCursor(DisplayedCursor)
+        case pins(BareJID)
+        case roomBots(BareJID)
+    }
+    /// Set to an empty array to record the order across conversation requests.
+    var conversationRequests: [ConversationRequest]?
+
     var displayed: [(id: String, conversation: ConversationID)] = []
     var publishedCursors: [DisplayedCursor] = []
     var chatStates: [(ChatState, ConversationID)] = []
@@ -264,7 +277,10 @@ final class FakePort: XmppPort {
         pinWrites.append(PinWrite(pinned: pinned, targetID: targetID, conversation: conversation))
         return true
     }
-    func fetchPins(in room: BareJID) async throws -> [PinEntry] { pinsByConversation[room] ?? [] }
+    func fetchPins(in room: BareJID) async throws -> [PinEntry] {
+        conversationRequests?.append(.pins(room))
+        return pinsByConversation[room] ?? []
+    }
 
     /// While set, history fetches suspend until `releaseHistory()`.
     var holdsHistory = false
@@ -277,6 +293,7 @@ final class FakePort: XmppPort {
     }
 
     func fetchHistory(of conversation: ConversationID, before cursor: String?, max: Int) async throws -> ArchivePage {
+        conversationRequests?.append(.history(conversation, before: cursor, max: max))
         historyRequests.append((conversation, cursor))
         if holdsHistory {
             await withCheckedContinuation { heldHistory.append($0) }
@@ -309,16 +326,21 @@ final class FakePort: XmppPort {
     }
 
     func sendDisplayed(stanzaID: String, in conversation: ConversationID) async -> Bool {
+        conversationRequests?.append(.displayed(stanzaID, conversation))
         displayed.append((stanzaID, conversation))
         return true
     }
 
     func publishDisplayedCursor(_ cursor: DisplayedCursor) async -> Bool {
+        conversationRequests?.append(.publishDisplayedCursor(cursor))
         publishedCursors.append(cursor)
         return true
     }
 
-    func supportsDisplayedCursorPublish() async -> Bool { true }
+    func supportsDisplayedCursorPublish() async -> Bool {
+        conversationRequests?.append(.supportsDisplayedCursorPublish)
+        return true
+    }
     func fetchDisplayedCursors() async throws -> [DisplayedCursor] { cursors }
     func subscribeDisplayedCursors() async -> Bool { true }
     func fetchInbox() async throws -> [InboxEntry] {
@@ -328,6 +350,7 @@ final class FakePort: XmppPort {
     }
 
     func markInboxRead(partner: BareJID, threadID: String?) async throws {
+        conversationRequests?.append(.markInboxRead(partner, threadID: threadID))
         inboxReadRequests.append((partner, threadID))
         await inboxReadResponses.wait()
         if failingInboxReads > 0 {
@@ -411,6 +434,7 @@ final class FakePort: XmppPort {
     }
 
     func joinRoom(_ room: BareJID, nick: String) async {
+        conversationRequests?.append(.join(room))
         await holdDirectoryVerb("joinRoom")
         joined.append(room)
     }

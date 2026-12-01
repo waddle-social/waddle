@@ -89,9 +89,14 @@ public final class UnreadStore {
         }
     }
 
+    /// The displayed read after history loads can revisit an already cleared badge.
     public func clear(_ conversation: ConversationID) {
-        setCount(0, for: conversation)
-        roomActivity.remove(conversation)
+        if counts[conversation] != nil || mentionCounts[conversation] != nil {
+            setCount(0, for: conversation)
+        }
+        if roomActivity.contains(conversation) {
+            roomActivity.remove(conversation)
+        }
     }
 
     /// Absolute set from an authoritative source (inbox, read sync), unless
