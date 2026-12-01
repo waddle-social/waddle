@@ -622,8 +622,58 @@ internal open class UniffiForeignFutureResultVoid(
 internal interface UniffiForeignFutureCompleteVoid : com.sun.jna.Callback {
     fun callback(`callbackData`: Long,`result`: UniffiForeignFutureResultVoid.UniffiByValue,)
 }
+internal interface UniffiCallbackInterfaceWaddleFollowedSpaceStoreMethod0 : com.sun.jna.Callback {
+    fun callback(`uniffiHandle`: Long,`account`: RustBuffer.ByValue,`uniffiOutReturn`: RustBuffer,uniffiCallStatus: UniffiRustCallStatus,)
+}
+internal interface UniffiCallbackInterfaceWaddleFollowedSpaceStoreMethod1 : com.sun.jna.Callback {
+    fun callback(`uniffiHandle`: Long,`account`: RustBuffer.ByValue,`spaces`: RustBuffer.ByValue,`uniffiOutReturn`: Pointer,uniffiCallStatus: UniffiRustCallStatus,)
+}
+internal interface UniffiCallbackInterfaceWaddleRemoteSpaceListenerMethod0 : com.sun.jna.Callback {
+    fun callback(`uniffiHandle`: Long,`event`: RustBuffer.ByValue,`uniffiOutReturn`: Pointer,uniffiCallStatus: UniffiRustCallStatus,)
+}
 internal interface UniffiCallbackInterfaceWaddleEventListenerMethod0 : com.sun.jna.Callback {
     fun callback(`uniffiHandle`: Long,`event`: RustBuffer.ByValue,`uniffiOutReturn`: Pointer,uniffiCallStatus: UniffiRustCallStatus,)
+}
+@Structure.FieldOrder("uniffiFree", "uniffiClone", "load", "save")
+internal open class UniffiVTableCallbackInterfaceWaddleFollowedSpaceStore(
+    @JvmField internal var `uniffiFree`: UniffiCallbackInterfaceFree? = null,
+    @JvmField internal var `uniffiClone`: UniffiCallbackInterfaceClone? = null,
+    @JvmField internal var `load`: UniffiCallbackInterfaceWaddleFollowedSpaceStoreMethod0? = null,
+    @JvmField internal var `save`: UniffiCallbackInterfaceWaddleFollowedSpaceStoreMethod1? = null,
+) : Structure() {
+    class UniffiByValue(
+        `uniffiFree`: UniffiCallbackInterfaceFree? = null,
+        `uniffiClone`: UniffiCallbackInterfaceClone? = null,
+        `load`: UniffiCallbackInterfaceWaddleFollowedSpaceStoreMethod0? = null,
+        `save`: UniffiCallbackInterfaceWaddleFollowedSpaceStoreMethod1? = null,
+    ): UniffiVTableCallbackInterfaceWaddleFollowedSpaceStore(`uniffiFree`,`uniffiClone`,`load`,`save`,), Structure.ByValue
+
+   internal fun uniffiSetValue(other: UniffiVTableCallbackInterfaceWaddleFollowedSpaceStore) {
+        `uniffiFree` = other.`uniffiFree`
+        `uniffiClone` = other.`uniffiClone`
+        `load` = other.`load`
+        `save` = other.`save`
+    }
+
+}
+@Structure.FieldOrder("uniffiFree", "uniffiClone", "onRemoteSpaceEvent")
+internal open class UniffiVTableCallbackInterfaceWaddleRemoteSpaceListener(
+    @JvmField internal var `uniffiFree`: UniffiCallbackInterfaceFree? = null,
+    @JvmField internal var `uniffiClone`: UniffiCallbackInterfaceClone? = null,
+    @JvmField internal var `onRemoteSpaceEvent`: UniffiCallbackInterfaceWaddleRemoteSpaceListenerMethod0? = null,
+) : Structure() {
+    class UniffiByValue(
+        `uniffiFree`: UniffiCallbackInterfaceFree? = null,
+        `uniffiClone`: UniffiCallbackInterfaceClone? = null,
+        `onRemoteSpaceEvent`: UniffiCallbackInterfaceWaddleRemoteSpaceListenerMethod0? = null,
+    ): UniffiVTableCallbackInterfaceWaddleRemoteSpaceListener(`uniffiFree`,`uniffiClone`,`onRemoteSpaceEvent`,), Structure.ByValue
+
+   internal fun uniffiSetValue(other: UniffiVTableCallbackInterfaceWaddleRemoteSpaceListener) {
+        `uniffiFree` = other.`uniffiFree`
+        `uniffiClone` = other.`uniffiClone`
+        `onRemoteSpaceEvent` = other.`onRemoteSpaceEvent`
+    }
+
 }
 @Structure.FieldOrder("uniffiFree", "uniffiClone", "onEvent")
 internal open class UniffiVTableCallbackInterfaceWaddleEventListener(
@@ -911,6 +961,32 @@ external fun uniffi_waddle_xmpp_client_ffi_checksum_method_waddleclient_fetch_pu
 ): Int
 external fun uniffi_waddle_xmpp_client_ffi_checksum_method_waddleclient_register_push_device(
 ): Int
+external fun uniffi_waddle_xmpp_client_ffi_checksum_method_waddleclient_add_channel(
+): Int
+external fun uniffi_waddle_xmpp_client_ffi_checksum_method_waddleclient_add_everything(
+): Int
+external fun uniffi_waddle_xmpp_client_ffi_checksum_method_waddleclient_add_space(
+): Int
+external fun uniffi_waddle_xmpp_client_ffi_checksum_method_waddleclient_browse_server(
+): Int
+external fun uniffi_waddle_xmpp_client_ffi_checksum_method_waddleclient_follow_space(
+): Int
+external fun uniffi_waddle_xmpp_client_ffi_checksum_method_waddleclient_followed_spaces(
+): Int
+external fun uniffi_waddle_xmpp_client_ffi_checksum_method_waddleclient_remove_channel(
+): Int
+external fun uniffi_waddle_xmpp_client_ffi_checksum_method_waddleclient_remove_server(
+): Int
+external fun uniffi_waddle_xmpp_client_ffi_checksum_method_waddleclient_remove_space(
+): Int
+external fun uniffi_waddle_xmpp_client_ffi_checksum_method_waddleclient_set_followed_space_store(
+): Int
+external fun uniffi_waddle_xmpp_client_ffi_checksum_method_waddleclient_set_remote_space_listener(
+): Int
+external fun uniffi_waddle_xmpp_client_ffi_checksum_method_waddleclient_sync_space(
+): Int
+external fun uniffi_waddle_xmpp_client_ffi_checksum_method_waddleclient_unfollow_space(
+): Int
 external fun uniffi_waddle_xmpp_client_ffi_checksum_method_waddleclient_create_room(
 ): Int
 external fun uniffi_waddle_xmpp_client_ffi_checksum_method_waddleclient_destroy_room(
@@ -977,6 +1053,12 @@ external fun uniffi_waddle_xmpp_client_ffi_checksum_constructor_waddleclient_new
 ): Int
 external fun uniffi_waddle_xmpp_client_ffi_checksum_constructor_waddlehomeserverlookup_new(
 ): Int
+external fun uniffi_waddle_xmpp_client_ffi_checksum_method_waddlefollowedspacestore_load(
+): Int
+external fun uniffi_waddle_xmpp_client_ffi_checksum_method_waddlefollowedspacestore_save(
+): Int
+external fun uniffi_waddle_xmpp_client_ffi_checksum_method_waddleremotespacelistener_on_remote_space_event(
+): Int
 external fun uniffi_waddle_xmpp_client_ffi_checksum_method_waddleeventlistener_on_event(
 ): Int
 external fun ffi_waddle_xmpp_client_ffi_uniffi_contract_version(
@@ -996,6 +1078,8 @@ internal object UniffiLib {
     init {
         Native.register(UniffiLib::class.java, findLibraryName(componentName = "waddle_xmpp_client"))
         uniffiCallbackInterfaceWaddleEventListener.register(this)
+        uniffiCallbackInterfaceWaddleFollowedSpaceStore.register(this)
+        uniffiCallbackInterfaceWaddleRemoteSpaceListener.register(this)
 
     }
     external fun uniffi_waddle_xmpp_client_ffi_fn_clone_waddleclient(`handle`: Long,uniffi_out_err: UniffiRustCallStatus,
@@ -1242,6 +1326,32 @@ external fun uniffi_waddle_xmpp_client_ffi_fn_method_waddleclient_fetch_push_vap
 ): Long
 external fun uniffi_waddle_xmpp_client_ffi_fn_method_waddleclient_register_push_device(`ptr`: Long,`pushServiceJid`: RustBuffer.ByValue,`appId`: RustBuffer.ByValue,`environment`: RustBuffer.ByValue,`credentials`: RustBuffer.ByValue,
 ): Long
+external fun uniffi_waddle_xmpp_client_ffi_fn_method_waddleclient_add_channel(`ptr`: Long,`roomJid`: RustBuffer.ByValue,`name`: RustBuffer.ByValue,
+): Long
+external fun uniffi_waddle_xmpp_client_ffi_fn_method_waddleclient_add_everything(`ptr`: Long,`domain`: RustBuffer.ByValue,
+): Long
+external fun uniffi_waddle_xmpp_client_ffi_fn_method_waddleclient_add_space(`ptr`: Long,`space`: RustBuffer.ByValue,`name`: RustBuffer.ByValue,
+): Long
+external fun uniffi_waddle_xmpp_client_ffi_fn_method_waddleclient_browse_server(`ptr`: Long,`domain`: RustBuffer.ByValue,
+): Long
+external fun uniffi_waddle_xmpp_client_ffi_fn_method_waddleclient_follow_space(`ptr`: Long,`space`: RustBuffer.ByValue,`name`: RustBuffer.ByValue,`joinRooms`: Byte,
+): Long
+external fun uniffi_waddle_xmpp_client_ffi_fn_method_waddleclient_followed_spaces(`ptr`: Long,
+): Long
+external fun uniffi_waddle_xmpp_client_ffi_fn_method_waddleclient_remove_channel(`ptr`: Long,`roomJid`: RustBuffer.ByValue,
+): Long
+external fun uniffi_waddle_xmpp_client_ffi_fn_method_waddleclient_remove_server(`ptr`: Long,`domain`: RustBuffer.ByValue,
+): Long
+external fun uniffi_waddle_xmpp_client_ffi_fn_method_waddleclient_remove_space(`ptr`: Long,`space`: RustBuffer.ByValue,
+): Long
+external fun uniffi_waddle_xmpp_client_ffi_fn_method_waddleclient_set_followed_space_store(`ptr`: Long,`store`: Long,
+): Long
+external fun uniffi_waddle_xmpp_client_ffi_fn_method_waddleclient_set_remote_space_listener(`ptr`: Long,`listener`: Long,uniffi_out_err: UniffiRustCallStatus,
+): Unit
+external fun uniffi_waddle_xmpp_client_ffi_fn_method_waddleclient_sync_space(`ptr`: Long,`space`: RustBuffer.ByValue,
+): Long
+external fun uniffi_waddle_xmpp_client_ffi_fn_method_waddleclient_unfollow_space(`ptr`: Long,`space`: RustBuffer.ByValue,
+): Long
 external fun uniffi_waddle_xmpp_client_ffi_fn_method_waddleclient_create_room(`ptr`: Long,`localpart`: RustBuffer.ByValue,`nick`: RustBuffer.ByValue,`patch`: RustBuffer.ByValue,
 ): Long
 external fun uniffi_waddle_xmpp_client_ffi_fn_method_waddleclient_destroy_room(`ptr`: Long,`roomJid`: RustBuffer.ByValue,`reason`: RustBuffer.ByValue,
@@ -1310,6 +1420,10 @@ external fun uniffi_waddle_xmpp_client_ffi_fn_method_waddlehomeserverlookup_host
 ): RustBuffer.ByValue
 external fun uniffi_waddle_xmpp_client_ffi_fn_method_waddlehomeserverlookup_resolve(`ptr`: Long,`hostMetaJson`: RustBuffer.ByValue,`hostMetaXrd`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus,
 ): RustBuffer.ByValue
+external fun uniffi_waddle_xmpp_client_ffi_fn_init_callback_vtable_waddlefollowedspacestore(`vtable`: UniffiVTableCallbackInterfaceWaddleFollowedSpaceStore,
+): Unit
+external fun uniffi_waddle_xmpp_client_ffi_fn_init_callback_vtable_waddleremotespacelistener(`vtable`: UniffiVTableCallbackInterfaceWaddleRemoteSpaceListener,
+): Unit
 external fun uniffi_waddle_xmpp_client_ffi_fn_init_callback_vtable_waddleeventlistener(`vtable`: UniffiVTableCallbackInterfaceWaddleEventListener,
 ): Unit
 external fun uniffi_waddle_xmpp_client_ffi_fn_func_expand_community_event(`event`: RustBuffer.ByValue,`fromMs`: Long,`toMs`: Long,uniffi_out_err: UniffiRustCallStatus,
@@ -1803,6 +1917,45 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if (lib.uniffi_waddle_xmpp_client_ffi_checksum_method_waddleclient_register_push_device() != 54628) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
+    if (lib.uniffi_waddle_xmpp_client_ffi_checksum_method_waddleclient_add_channel() != 3688) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_waddle_xmpp_client_ffi_checksum_method_waddleclient_add_everything() != 64759) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_waddle_xmpp_client_ffi_checksum_method_waddleclient_add_space() != 63548) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_waddle_xmpp_client_ffi_checksum_method_waddleclient_browse_server() != 43920) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_waddle_xmpp_client_ffi_checksum_method_waddleclient_follow_space() != 36641) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_waddle_xmpp_client_ffi_checksum_method_waddleclient_followed_spaces() != 7797) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_waddle_xmpp_client_ffi_checksum_method_waddleclient_remove_channel() != 4479) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_waddle_xmpp_client_ffi_checksum_method_waddleclient_remove_server() != 22659) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_waddle_xmpp_client_ffi_checksum_method_waddleclient_remove_space() != 52208) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_waddle_xmpp_client_ffi_checksum_method_waddleclient_set_followed_space_store() != 3073) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_waddle_xmpp_client_ffi_checksum_method_waddleclient_set_remote_space_listener() != 49186) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_waddle_xmpp_client_ffi_checksum_method_waddleclient_sync_space() != 35032) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_waddle_xmpp_client_ffi_checksum_method_waddleclient_unfollow_space() != 62862) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
     if (lib.uniffi_waddle_xmpp_client_ffi_checksum_method_waddleclient_create_room() != 54669) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
@@ -1900,6 +2053,15 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_waddle_xmpp_client_ffi_checksum_constructor_waddlehomeserverlookup_new() != 35339) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_waddle_xmpp_client_ffi_checksum_method_waddlefollowedspacestore_load() != 63999) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_waddle_xmpp_client_ffi_checksum_method_waddlefollowedspacestore_save() != 53774) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_waddle_xmpp_client_ffi_checksum_method_waddleremotespacelistener_on_remote_space_event() != 63579) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_waddle_xmpp_client_ffi_checksum_method_waddleeventlistener_on_event() != 13709) {
@@ -3297,6 +3459,85 @@ public interface WaddleClientInterface {
      * per-device `disable_push_device` opt-out.
      */
     suspend fun `registerPushDevice`(`pushServiceJid`: kotlin.String, `appId`: kotlin.String, `environment`: WaddlePushEnvironment, `credentials`: WaddlePushDeviceCredentials): WaddleRegisterDeviceResult?
+
+    /**
+     * Add one channel: join it and bookmark it with autojoin.
+     */
+    suspend fun `addChannel`(`roomJid`: kotlin.String, `name`: kotlin.String?)
+
+    /**
+     * Add everything a server lists: follow every public Space, join the
+     * rooms the server hosts, and join its public rooms that are in no
+     * Space.
+     */
+    suspend fun `addEverything`(`domain`: kotlin.String): WaddleAddOutcome
+
+    /**
+     * Add a Space and its rooms: follow it and join every room its server
+     * hosts.
+     */
+    suspend fun `addSpace`(`space`: WaddleSpaceAddress, `name`: kotlin.String?): WaddleAddOutcome
+
+    /**
+     * Browse another server by its domain: its Spaces with their rooms, and
+     * its public rooms that are in no Space. Each room says whether the
+     * server hosts it (`joinable`).
+     */
+    suspend fun `browseServer`(`domain`: kotlin.String): WaddleServerListing
+
+    /**
+     * Follow a Space. With `join_rooms` its rooms the server hosts are
+     * joined too, and rooms it adds later; without, rooms are only
+     * recorded. A subscription is not a room grant, so each room is its own
+     * join, decided by its host.
+     */
+    suspend fun `followSpace`(`space`: WaddleSpaceAddress, `name`: kotlin.String?, `joinRooms`: kotlin.Boolean): WaddleAddOutcome
+
+    /**
+     * The Spaces the account follows, as persisted.
+     */
+    suspend fun `followedSpaces`(): List<WaddleFollowedSpace>
+
+    /**
+     * Remove one channel: leave it and delete its bookmark.
+     */
+    suspend fun `removeChannel`(`roomJid`: kotlin.String)
+
+    /**
+     * Remove a whole server: every Space followed from it and every room
+     * bookmarked on it.
+     */
+    suspend fun `removeServer`(`domain`: kotlin.String): WaddleRemovalOutcome
+
+    /**
+     * Remove a Space: unsubscribe, leave its rooms and delete their
+     * bookmarks.
+     */
+    suspend fun `removeSpace`(`space`: WaddleSpaceAddress): WaddleRemovalOutcome
+
+    /**
+     * Use `store` to persist the Spaces this account follows. Call it
+     * before the first remote-space verb; the record it holds is loaded
+     * then. Without a store the record lasts as long as the process.
+     */
+    suspend fun `setFollowedSpaceStore`(`store`: WaddleFollowedSpaceStore)
+
+    /**
+     * Receive room changes of followed Spaces as they arrive.
+     */
+    fun `setRemoteSpaceListener`(`listener`: WaddleRemoteSpaceListener)
+
+    /**
+     * Read a followed Space again and apply what changed since it was last
+     * applied. A reading that lists no rooms removes none. The changes are
+     * returned, not sent to the listener.
+     */
+    suspend fun `syncSpace`(`space`: WaddleSpaceAddress): List<WaddleRemoteSpaceEvent>
+
+    /**
+     * Stop following a Space. Its rooms stay joined and bookmarked.
+     */
+    suspend fun `unfollowSpace`(`space`: WaddleSpaceAddress)
 
     /**
      * XEP-0045 §10.1 room creation: join `localpart@<muc service>`
@@ -6657,6 +6898,326 @@ open class WaddleClient: Disposable, AutoCloseable, WaddleClientInterface
 
 
     /**
+     * Add one channel: join it and bookmark it with autojoin.
+     */
+    @Throws(WaddleException::class)
+    @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
+    override suspend fun `addChannel`(`roomJid`: kotlin.String, `name`: kotlin.String?) {
+        return uniffiRustCallAsync(
+        callWithHandle { uniffiHandle ->
+            UniffiLib.uniffi_waddle_xmpp_client_ffi_fn_method_waddleclient_add_channel(
+                uniffiHandle,
+                FfiConverterString.lower(`roomJid`),FfiConverterOptionalString.lower(`name`),
+            )
+        },
+        { future, callback, continuation -> UniffiLib.ffi_waddle_xmpp_client_ffi_rust_future_poll_void(future, callback, continuation) },
+        { future, continuation -> UniffiLib.ffi_waddle_xmpp_client_ffi_rust_future_complete_void(future, continuation) },
+        { future -> UniffiLib.ffi_waddle_xmpp_client_ffi_rust_future_free_void(future) },
+        // lift function
+        { Unit },
+
+        // Error FFI converter
+        WaddleException.ErrorHandler,
+    )
+    }
+
+
+    /**
+     * Add everything a server lists: follow every public Space, join the
+     * rooms the server hosts, and join its public rooms that are in no
+     * Space.
+     */
+    @Throws(WaddleException::class)
+    @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
+    override suspend fun `addEverything`(`domain`: kotlin.String) : WaddleAddOutcome {
+        return uniffiRustCallAsync(
+        callWithHandle { uniffiHandle ->
+            UniffiLib.uniffi_waddle_xmpp_client_ffi_fn_method_waddleclient_add_everything(
+                uniffiHandle,
+                FfiConverterString.lower(`domain`),
+            )
+        },
+        { future, callback, continuation -> UniffiLib.ffi_waddle_xmpp_client_ffi_rust_future_poll_rust_buffer(future, callback, continuation) },
+        { future, continuation -> UniffiLib.ffi_waddle_xmpp_client_ffi_rust_future_complete_rust_buffer(future, continuation) },
+        { future -> UniffiLib.ffi_waddle_xmpp_client_ffi_rust_future_free_rust_buffer(future) },
+        // lift function
+        { FfiConverterTypeWaddleAddOutcome.lift(it) },
+        // Error FFI converter
+        WaddleException.ErrorHandler,
+    )
+    }
+
+
+    /**
+     * Add a Space and its rooms: follow it and join every room its server
+     * hosts.
+     */
+    @Throws(WaddleException::class)
+    @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
+    override suspend fun `addSpace`(`space`: WaddleSpaceAddress, `name`: kotlin.String?) : WaddleAddOutcome {
+        return uniffiRustCallAsync(
+        callWithHandle { uniffiHandle ->
+            UniffiLib.uniffi_waddle_xmpp_client_ffi_fn_method_waddleclient_add_space(
+                uniffiHandle,
+                FfiConverterTypeWaddleSpaceAddress.lower(`space`),FfiConverterOptionalString.lower(`name`),
+            )
+        },
+        { future, callback, continuation -> UniffiLib.ffi_waddle_xmpp_client_ffi_rust_future_poll_rust_buffer(future, callback, continuation) },
+        { future, continuation -> UniffiLib.ffi_waddle_xmpp_client_ffi_rust_future_complete_rust_buffer(future, continuation) },
+        { future -> UniffiLib.ffi_waddle_xmpp_client_ffi_rust_future_free_rust_buffer(future) },
+        // lift function
+        { FfiConverterTypeWaddleAddOutcome.lift(it) },
+        // Error FFI converter
+        WaddleException.ErrorHandler,
+    )
+    }
+
+
+    /**
+     * Browse another server by its domain: its Spaces with their rooms, and
+     * its public rooms that are in no Space. Each room says whether the
+     * server hosts it (`joinable`).
+     */
+    @Throws(WaddleException::class)
+    @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
+    override suspend fun `browseServer`(`domain`: kotlin.String) : WaddleServerListing {
+        return uniffiRustCallAsync(
+        callWithHandle { uniffiHandle ->
+            UniffiLib.uniffi_waddle_xmpp_client_ffi_fn_method_waddleclient_browse_server(
+                uniffiHandle,
+                FfiConverterString.lower(`domain`),
+            )
+        },
+        { future, callback, continuation -> UniffiLib.ffi_waddle_xmpp_client_ffi_rust_future_poll_rust_buffer(future, callback, continuation) },
+        { future, continuation -> UniffiLib.ffi_waddle_xmpp_client_ffi_rust_future_complete_rust_buffer(future, continuation) },
+        { future -> UniffiLib.ffi_waddle_xmpp_client_ffi_rust_future_free_rust_buffer(future) },
+        // lift function
+        { FfiConverterTypeWaddleServerListing.lift(it) },
+        // Error FFI converter
+        WaddleException.ErrorHandler,
+    )
+    }
+
+
+    /**
+     * Follow a Space. With `join_rooms` its rooms the server hosts are
+     * joined too, and rooms it adds later; without, rooms are only
+     * recorded. A subscription is not a room grant, so each room is its own
+     * join, decided by its host.
+     */
+    @Throws(WaddleException::class)
+    @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
+    override suspend fun `followSpace`(`space`: WaddleSpaceAddress, `name`: kotlin.String?, `joinRooms`: kotlin.Boolean) : WaddleAddOutcome {
+        return uniffiRustCallAsync(
+        callWithHandle { uniffiHandle ->
+            UniffiLib.uniffi_waddle_xmpp_client_ffi_fn_method_waddleclient_follow_space(
+                uniffiHandle,
+                FfiConverterTypeWaddleSpaceAddress.lower(`space`),FfiConverterOptionalString.lower(`name`),FfiConverterBoolean.lower(`joinRooms`),
+            )
+        },
+        { future, callback, continuation -> UniffiLib.ffi_waddle_xmpp_client_ffi_rust_future_poll_rust_buffer(future, callback, continuation) },
+        { future, continuation -> UniffiLib.ffi_waddle_xmpp_client_ffi_rust_future_complete_rust_buffer(future, continuation) },
+        { future -> UniffiLib.ffi_waddle_xmpp_client_ffi_rust_future_free_rust_buffer(future) },
+        // lift function
+        { FfiConverterTypeWaddleAddOutcome.lift(it) },
+        // Error FFI converter
+        WaddleException.ErrorHandler,
+    )
+    }
+
+
+    /**
+     * The Spaces the account follows, as persisted.
+     */
+    @Throws(WaddleException::class)
+    @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
+    override suspend fun `followedSpaces`() : List<WaddleFollowedSpace> {
+        return uniffiRustCallAsync(
+        callWithHandle { uniffiHandle ->
+            UniffiLib.uniffi_waddle_xmpp_client_ffi_fn_method_waddleclient_followed_spaces(
+                uniffiHandle,
+
+            )
+        },
+        { future, callback, continuation -> UniffiLib.ffi_waddle_xmpp_client_ffi_rust_future_poll_rust_buffer(future, callback, continuation) },
+        { future, continuation -> UniffiLib.ffi_waddle_xmpp_client_ffi_rust_future_complete_rust_buffer(future, continuation) },
+        { future -> UniffiLib.ffi_waddle_xmpp_client_ffi_rust_future_free_rust_buffer(future) },
+        // lift function
+        { FfiConverterSequenceTypeWaddleFollowedSpace.lift(it) },
+        // Error FFI converter
+        WaddleException.ErrorHandler,
+    )
+    }
+
+
+    /**
+     * Remove one channel: leave it and delete its bookmark.
+     */
+    @Throws(WaddleException::class)
+    @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
+    override suspend fun `removeChannel`(`roomJid`: kotlin.String) {
+        return uniffiRustCallAsync(
+        callWithHandle { uniffiHandle ->
+            UniffiLib.uniffi_waddle_xmpp_client_ffi_fn_method_waddleclient_remove_channel(
+                uniffiHandle,
+                FfiConverterString.lower(`roomJid`),
+            )
+        },
+        { future, callback, continuation -> UniffiLib.ffi_waddle_xmpp_client_ffi_rust_future_poll_void(future, callback, continuation) },
+        { future, continuation -> UniffiLib.ffi_waddle_xmpp_client_ffi_rust_future_complete_void(future, continuation) },
+        { future -> UniffiLib.ffi_waddle_xmpp_client_ffi_rust_future_free_void(future) },
+        // lift function
+        { Unit },
+
+        // Error FFI converter
+        WaddleException.ErrorHandler,
+    )
+    }
+
+
+    /**
+     * Remove a whole server: every Space followed from it and every room
+     * bookmarked on it.
+     */
+    @Throws(WaddleException::class)
+    @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
+    override suspend fun `removeServer`(`domain`: kotlin.String) : WaddleRemovalOutcome {
+        return uniffiRustCallAsync(
+        callWithHandle { uniffiHandle ->
+            UniffiLib.uniffi_waddle_xmpp_client_ffi_fn_method_waddleclient_remove_server(
+                uniffiHandle,
+                FfiConverterString.lower(`domain`),
+            )
+        },
+        { future, callback, continuation -> UniffiLib.ffi_waddle_xmpp_client_ffi_rust_future_poll_rust_buffer(future, callback, continuation) },
+        { future, continuation -> UniffiLib.ffi_waddle_xmpp_client_ffi_rust_future_complete_rust_buffer(future, continuation) },
+        { future -> UniffiLib.ffi_waddle_xmpp_client_ffi_rust_future_free_rust_buffer(future) },
+        // lift function
+        { FfiConverterTypeWaddleRemovalOutcome.lift(it) },
+        // Error FFI converter
+        WaddleException.ErrorHandler,
+    )
+    }
+
+
+    /**
+     * Remove a Space: unsubscribe, leave its rooms and delete their
+     * bookmarks.
+     */
+    @Throws(WaddleException::class)
+    @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
+    override suspend fun `removeSpace`(`space`: WaddleSpaceAddress) : WaddleRemovalOutcome {
+        return uniffiRustCallAsync(
+        callWithHandle { uniffiHandle ->
+            UniffiLib.uniffi_waddle_xmpp_client_ffi_fn_method_waddleclient_remove_space(
+                uniffiHandle,
+                FfiConverterTypeWaddleSpaceAddress.lower(`space`),
+            )
+        },
+        { future, callback, continuation -> UniffiLib.ffi_waddle_xmpp_client_ffi_rust_future_poll_rust_buffer(future, callback, continuation) },
+        { future, continuation -> UniffiLib.ffi_waddle_xmpp_client_ffi_rust_future_complete_rust_buffer(future, continuation) },
+        { future -> UniffiLib.ffi_waddle_xmpp_client_ffi_rust_future_free_rust_buffer(future) },
+        // lift function
+        { FfiConverterTypeWaddleRemovalOutcome.lift(it) },
+        // Error FFI converter
+        WaddleException.ErrorHandler,
+    )
+    }
+
+
+    /**
+     * Use `store` to persist the Spaces this account follows. Call it
+     * before the first remote-space verb; the record it holds is loaded
+     * then. Without a store the record lasts as long as the process.
+     */
+    @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
+    override suspend fun `setFollowedSpaceStore`(`store`: WaddleFollowedSpaceStore) {
+        return uniffiRustCallAsync(
+        callWithHandle { uniffiHandle ->
+            UniffiLib.uniffi_waddle_xmpp_client_ffi_fn_method_waddleclient_set_followed_space_store(
+                uniffiHandle,
+                FfiConverterTypeWaddleFollowedSpaceStore.lower(`store`),
+            )
+        },
+        { future, callback, continuation -> UniffiLib.ffi_waddle_xmpp_client_ffi_rust_future_poll_void(future, callback, continuation) },
+        { future, continuation -> UniffiLib.ffi_waddle_xmpp_client_ffi_rust_future_complete_void(future, continuation) },
+        { future -> UniffiLib.ffi_waddle_xmpp_client_ffi_rust_future_free_void(future) },
+        // lift function
+        { Unit },
+
+        // Error FFI converter
+        UniffiNullRustCallStatusErrorHandler,
+    )
+    }
+
+
+    /**
+     * Receive room changes of followed Spaces as they arrive.
+     */override fun `setRemoteSpaceListener`(`listener`: WaddleRemoteSpaceListener)
+        =
+    callWithHandle {
+    uniffiRustCall() { _status ->
+    UniffiLib.uniffi_waddle_xmpp_client_ffi_fn_method_waddleclient_set_remote_space_listener(
+        it,
+        FfiConverterTypeWaddleRemoteSpaceListener.lower(`listener`),_status)
+}
+    }
+
+
+
+
+    /**
+     * Read a followed Space again and apply what changed since it was last
+     * applied. A reading that lists no rooms removes none. The changes are
+     * returned, not sent to the listener.
+     */
+    @Throws(WaddleException::class)
+    @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
+    override suspend fun `syncSpace`(`space`: WaddleSpaceAddress) : List<WaddleRemoteSpaceEvent> {
+        return uniffiRustCallAsync(
+        callWithHandle { uniffiHandle ->
+            UniffiLib.uniffi_waddle_xmpp_client_ffi_fn_method_waddleclient_sync_space(
+                uniffiHandle,
+                FfiConverterTypeWaddleSpaceAddress.lower(`space`),
+            )
+        },
+        { future, callback, continuation -> UniffiLib.ffi_waddle_xmpp_client_ffi_rust_future_poll_rust_buffer(future, callback, continuation) },
+        { future, continuation -> UniffiLib.ffi_waddle_xmpp_client_ffi_rust_future_complete_rust_buffer(future, continuation) },
+        { future -> UniffiLib.ffi_waddle_xmpp_client_ffi_rust_future_free_rust_buffer(future) },
+        // lift function
+        { FfiConverterSequenceTypeWaddleRemoteSpaceEvent.lift(it) },
+        // Error FFI converter
+        WaddleException.ErrorHandler,
+    )
+    }
+
+
+    /**
+     * Stop following a Space. Its rooms stay joined and bookmarked.
+     */
+    @Throws(WaddleException::class)
+    @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
+    override suspend fun `unfollowSpace`(`space`: WaddleSpaceAddress) {
+        return uniffiRustCallAsync(
+        callWithHandle { uniffiHandle ->
+            UniffiLib.uniffi_waddle_xmpp_client_ffi_fn_method_waddleclient_unfollow_space(
+                uniffiHandle,
+                FfiConverterTypeWaddleSpaceAddress.lower(`space`),
+            )
+        },
+        { future, callback, continuation -> UniffiLib.ffi_waddle_xmpp_client_ffi_rust_future_poll_void(future, callback, continuation) },
+        { future, continuation -> UniffiLib.ffi_waddle_xmpp_client_ffi_rust_future_complete_void(future, continuation) },
+        { future -> UniffiLib.ffi_waddle_xmpp_client_ffi_rust_future_free_void(future) },
+        // lift function
+        { Unit },
+
+        // Error FFI converter
+        WaddleException.ErrorHandler,
+    )
+    }
+
+
+    /**
      * XEP-0045 §10.1 room creation: join `localpart@<muc service>`
      * with `nick` (creating the room), then run the §10.1.3/§10.2
      * reserved-room sequence — fetch the config form, merge the
@@ -7912,6 +8473,69 @@ public object FfiConverterTypeWaddleActivity: FfiConverterRustBuffer<WaddleActiv
             FfiConverterString.write(value.`general`, buf)
             FfiConverterOptionalString.write(value.`specific`, buf)
             FfiConverterOptionalString.write(value.`text`, buf)
+    }
+}
+
+
+
+/**
+ * What adding a channel, Space or whole server did.
+ */
+data class WaddleAddOutcome (
+    /**
+     * Spaces now followed.
+     */
+    var `followed`: List<WaddleSpaceAddress>
+    ,
+    /**
+     * Rooms joined and bookmarked with autojoin.
+     */
+    var `joined`: List<BareJid>
+    ,
+    /**
+     * Rooms whose join or bookmark failed.
+     */
+    var `failed`: List<BareJid>
+    ,
+    /**
+     * Rooms listed on another server, left alone.
+     */
+    var `otherServer`: List<BareJid>
+
+){
+
+
+
+
+
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeWaddleAddOutcome: FfiConverterRustBuffer<WaddleAddOutcome> {
+    override fun read(buf: ByteBuffer): WaddleAddOutcome {
+        return WaddleAddOutcome(
+            FfiConverterSequenceTypeWaddleSpaceAddress.read(buf),
+            FfiConverterSequenceTypeBareJid.read(buf),
+            FfiConverterSequenceTypeBareJid.read(buf),
+            FfiConverterSequenceTypeBareJid.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: WaddleAddOutcome) = (
+            FfiConverterSequenceTypeWaddleSpaceAddress.allocationSize(value.`followed`) +
+            FfiConverterSequenceTypeBareJid.allocationSize(value.`joined`) +
+            FfiConverterSequenceTypeBareJid.allocationSize(value.`failed`) +
+            FfiConverterSequenceTypeBareJid.allocationSize(value.`otherServer`)
+    )
+
+    override fun write(value: WaddleAddOutcome, buf: ByteBuffer) {
+            FfiConverterSequenceTypeWaddleSpaceAddress.write(value.`followed`, buf)
+            FfiConverterSequenceTypeBareJid.write(value.`joined`, buf)
+            FfiConverterSequenceTypeBareJid.write(value.`failed`, buf)
+            FfiConverterSequenceTypeBareJid.write(value.`otherServer`, buf)
     }
 }
 
@@ -11293,6 +11917,113 @@ public object FfiConverterTypeWaddleFeedPost: FfiConverterRustBuffer<WaddleFeedP
 
 
 /**
+ * A room as the last-applied listing of a followed Space had it.
+ */
+data class WaddleFollowedRoom (
+    var `jid`: BareJid
+    ,
+    var `name`: kotlin.String?
+
+){
+
+
+
+
+
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeWaddleFollowedRoom: FfiConverterRustBuffer<WaddleFollowedRoom> {
+    override fun read(buf: ByteBuffer): WaddleFollowedRoom {
+        return WaddleFollowedRoom(
+            FfiConverterTypeBareJid.read(buf),
+            FfiConverterOptionalString.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: WaddleFollowedRoom) = (
+            FfiConverterTypeBareJid.allocationSize(value.`jid`) +
+            FfiConverterOptionalString.allocationSize(value.`name`)
+    )
+
+    override fun write(value: WaddleFollowedRoom, buf: ByteBuffer) {
+            FfiConverterTypeBareJid.write(value.`jid`, buf)
+            FfiConverterOptionalString.write(value.`name`, buf)
+    }
+}
+
+
+
+/**
+ * A Space the account follows. This is what a [`WaddleFollowedSpaceStore`]
+ * persists, and what a sidebar groups rooms under.
+ */
+data class WaddleFollowedSpace (
+    var `address`: WaddleSpaceAddress
+    ,
+    var `name`: kotlin.String?
+    ,
+    /**
+     * The host's id of the subscription.
+     */
+    var `subscriptionId`: kotlin.String?
+    ,
+    /**
+     * The rooms the Space listed when last applied.
+     */
+    var `rooms`: List<WaddleFollowedRoom>
+    ,
+    /**
+     * Rooms the Space adds later are joined too.
+     */
+    var `joinNew`: kotlin.Boolean
+
+){
+
+
+
+
+
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeWaddleFollowedSpace: FfiConverterRustBuffer<WaddleFollowedSpace> {
+    override fun read(buf: ByteBuffer): WaddleFollowedSpace {
+        return WaddleFollowedSpace(
+            FfiConverterTypeWaddleSpaceAddress.read(buf),
+            FfiConverterOptionalString.read(buf),
+            FfiConverterOptionalString.read(buf),
+            FfiConverterSequenceTypeWaddleFollowedRoom.read(buf),
+            FfiConverterBoolean.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: WaddleFollowedSpace) = (
+            FfiConverterTypeWaddleSpaceAddress.allocationSize(value.`address`) +
+            FfiConverterOptionalString.allocationSize(value.`name`) +
+            FfiConverterOptionalString.allocationSize(value.`subscriptionId`) +
+            FfiConverterSequenceTypeWaddleFollowedRoom.allocationSize(value.`rooms`) +
+            FfiConverterBoolean.allocationSize(value.`joinNew`)
+    )
+
+    override fun write(value: WaddleFollowedSpace, buf: ByteBuffer) {
+            FfiConverterTypeWaddleSpaceAddress.write(value.`address`, buf)
+            FfiConverterOptionalString.write(value.`name`, buf)
+            FfiConverterOptionalString.write(value.`subscriptionId`, buf)
+            FfiConverterSequenceTypeWaddleFollowedRoom.write(value.`rooms`, buf)
+            FfiConverterBoolean.write(value.`joinNew`, buf)
+    }
+}
+
+
+
+/**
  * `urn:waddle:in-call:0` presence flags carried ALONGSIDE `<muji/>`
  * (never inside it): raised hand and self-reported mute. Presence is
  * last-writer-wins, so every update re-stamps BOTH flags.
@@ -13817,6 +14548,176 @@ public object FfiConverterTypeWaddleRegisterDeviceResult: FfiConverterRustBuffer
 
 
 /**
+ * A room a server or Space lists. Listing a room admits nobody: the room's
+ * host decides each join.
+ */
+data class WaddleRemoteRoom (
+    var `jid`: BareJid
+    ,
+    var `name`: kotlin.String?
+    ,
+    /**
+     * `true` when the browsed server itself hosts the room, so adding the
+     * Space or server joins it. `false` for a room a Space lists on
+     * another server: show it, never join it in bulk.
+     */
+    var `joinable`: kotlin.Boolean
+
+){
+
+
+
+
+
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeWaddleRemoteRoom: FfiConverterRustBuffer<WaddleRemoteRoom> {
+    override fun read(buf: ByteBuffer): WaddleRemoteRoom {
+        return WaddleRemoteRoom(
+            FfiConverterTypeBareJid.read(buf),
+            FfiConverterOptionalString.read(buf),
+            FfiConverterBoolean.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: WaddleRemoteRoom) = (
+            FfiConverterTypeBareJid.allocationSize(value.`jid`) +
+            FfiConverterOptionalString.allocationSize(value.`name`) +
+            FfiConverterBoolean.allocationSize(value.`joinable`)
+    )
+
+    override fun write(value: WaddleRemoteRoom, buf: ByteBuffer) {
+            FfiConverterTypeBareJid.write(value.`jid`, buf)
+            FfiConverterOptionalString.write(value.`name`, buf)
+            FfiConverterBoolean.write(value.`joinable`, buf)
+    }
+}
+
+
+
+/**
+ * A public Space of a server with the rooms it lists.
+ */
+data class WaddleRemoteSpace (
+    var `address`: WaddleSpaceAddress
+    ,
+    var `title`: kotlin.String?
+    ,
+    var `description`: kotlin.String?
+    ,
+    /**
+     * The Space's rooms; `None` when they could not be read.
+     */
+    var `rooms`: List<WaddleRemoteRoom>?
+
+){
+
+
+
+
+
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeWaddleRemoteSpace: FfiConverterRustBuffer<WaddleRemoteSpace> {
+    override fun read(buf: ByteBuffer): WaddleRemoteSpace {
+        return WaddleRemoteSpace(
+            FfiConverterTypeWaddleSpaceAddress.read(buf),
+            FfiConverterOptionalString.read(buf),
+            FfiConverterOptionalString.read(buf),
+            FfiConverterOptionalSequenceTypeWaddleRemoteRoom.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: WaddleRemoteSpace) = (
+            FfiConverterTypeWaddleSpaceAddress.allocationSize(value.`address`) +
+            FfiConverterOptionalString.allocationSize(value.`title`) +
+            FfiConverterOptionalString.allocationSize(value.`description`) +
+            FfiConverterOptionalSequenceTypeWaddleRemoteRoom.allocationSize(value.`rooms`)
+    )
+
+    override fun write(value: WaddleRemoteSpace, buf: ByteBuffer) {
+            FfiConverterTypeWaddleSpaceAddress.write(value.`address`, buf)
+            FfiConverterOptionalString.write(value.`title`, buf)
+            FfiConverterOptionalString.write(value.`description`, buf)
+            FfiConverterOptionalSequenceTypeWaddleRemoteRoom.write(value.`rooms`, buf)
+    }
+}
+
+
+
+/**
+ * What removing a Space or whole server did.
+ */
+data class WaddleRemovalOutcome (
+    /**
+     * Spaces no longer followed.
+     */
+    var `unfollowed`: List<WaddleSpaceAddress>
+    ,
+    /**
+     * Spaces whose host could not be told to end the subscription; they
+     * are no longer followed here regardless.
+     */
+    var `unsubscribeFailed`: List<WaddleSpaceAddress>
+    ,
+    /**
+     * Rooms left, with their bookmarks deleted.
+     */
+    var `removed`: List<BareJid>
+    ,
+    /**
+     * Rooms whose bookmark could not be deleted.
+     */
+    var `failed`: List<BareJid>
+
+){
+
+
+
+
+
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeWaddleRemovalOutcome: FfiConverterRustBuffer<WaddleRemovalOutcome> {
+    override fun read(buf: ByteBuffer): WaddleRemovalOutcome {
+        return WaddleRemovalOutcome(
+            FfiConverterSequenceTypeWaddleSpaceAddress.read(buf),
+            FfiConverterSequenceTypeWaddleSpaceAddress.read(buf),
+            FfiConverterSequenceTypeBareJid.read(buf),
+            FfiConverterSequenceTypeBareJid.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: WaddleRemovalOutcome) = (
+            FfiConverterSequenceTypeWaddleSpaceAddress.allocationSize(value.`unfollowed`) +
+            FfiConverterSequenceTypeWaddleSpaceAddress.allocationSize(value.`unsubscribeFailed`) +
+            FfiConverterSequenceTypeBareJid.allocationSize(value.`removed`) +
+            FfiConverterSequenceTypeBareJid.allocationSize(value.`failed`)
+    )
+
+    override fun write(value: WaddleRemovalOutcome, buf: ByteBuffer) {
+            FfiConverterSequenceTypeWaddleSpaceAddress.write(value.`unfollowed`, buf)
+            FfiConverterSequenceTypeWaddleSpaceAddress.write(value.`unsubscribeFailed`, buf)
+            FfiConverterSequenceTypeBareJid.write(value.`removed`, buf)
+            FfiConverterSequenceTypeBareJid.write(value.`failed`, buf)
+    }
+}
+
+
+
+/**
  * XEP-0461 reply target attached to an outbound message.
  */
 data class WaddleReplyTarget (
@@ -14457,6 +15358,74 @@ public object FfiConverterTypeWaddleSendOptions: FfiConverterRustBuffer<WaddleSe
 
 
 /**
+ * Everything a user can add from a server.
+ */
+data class WaddleServerListing (
+    /**
+     * The browsed server's canonical domain.
+     */
+    var `domain`: kotlin.String
+    ,
+    /**
+     * Its XEP-0045 MUC service, when it lists one.
+     */
+    var `mucService`: BareJid?
+    ,
+    /**
+     * Its XEP-0503 Spaces service, when it lists one.
+     */
+    var `spacesService`: BareJid?
+    ,
+    var `spaces`: List<WaddleRemoteSpace>
+    ,
+    /**
+     * Public rooms of its MUC service that no listed Space holds.
+     */
+    var `looseRooms`: List<WaddleRemoteRoom>
+
+){
+
+
+
+
+
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeWaddleServerListing: FfiConverterRustBuffer<WaddleServerListing> {
+    override fun read(buf: ByteBuffer): WaddleServerListing {
+        return WaddleServerListing(
+            FfiConverterString.read(buf),
+            FfiConverterOptionalTypeBareJid.read(buf),
+            FfiConverterOptionalTypeBareJid.read(buf),
+            FfiConverterSequenceTypeWaddleRemoteSpace.read(buf),
+            FfiConverterSequenceTypeWaddleRemoteRoom.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: WaddleServerListing) = (
+            FfiConverterString.allocationSize(value.`domain`) +
+            FfiConverterOptionalTypeBareJid.allocationSize(value.`mucService`) +
+            FfiConverterOptionalTypeBareJid.allocationSize(value.`spacesService`) +
+            FfiConverterSequenceTypeWaddleRemoteSpace.allocationSize(value.`spaces`) +
+            FfiConverterSequenceTypeWaddleRemoteRoom.allocationSize(value.`looseRooms`)
+    )
+
+    override fun write(value: WaddleServerListing, buf: ByteBuffer) {
+            FfiConverterString.write(value.`domain`, buf)
+            FfiConverterOptionalTypeBareJid.write(value.`mucService`, buf)
+            FfiConverterOptionalTypeBareJid.write(value.`spacesService`, buf)
+            FfiConverterSequenceTypeWaddleRemoteSpace.write(value.`spaces`, buf)
+            FfiConverterSequenceTypeWaddleRemoteRoom.write(value.`looseRooms`, buf)
+    }
+}
+
+
+
+/**
  * XEP-0446 / XEP-0447 shared-file metadata exposed to Swift.
  */
 data class WaddleSharedFile (
@@ -14593,6 +15562,53 @@ public object FfiConverterTypeWaddleSpace: FfiConverterRustBuffer<WaddleSpace> {
             FfiConverterString.write(value.`serviceJid`, buf)
             FfiConverterString.write(value.`name`, buf)
             FfiConverterOptionalString.write(value.`description`, buf)
+    }
+}
+
+
+
+/**
+ * A Space on a Spaces service (XEP-0503): the PubSub node holding its rooms.
+ */
+data class WaddleSpaceAddress (
+    /**
+     * The Spaces service, a domain-only bare JID such as `spaces.example.org`.
+     */
+    var `service`: BareJid
+    ,
+    /**
+     * The Space's PubSub node.
+     */
+    var `node`: kotlin.String
+
+){
+
+
+
+
+
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeWaddleSpaceAddress: FfiConverterRustBuffer<WaddleSpaceAddress> {
+    override fun read(buf: ByteBuffer): WaddleSpaceAddress {
+        return WaddleSpaceAddress(
+            FfiConverterTypeBareJid.read(buf),
+            FfiConverterString.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: WaddleSpaceAddress) = (
+            FfiConverterTypeBareJid.allocationSize(value.`service`) +
+            FfiConverterString.allocationSize(value.`node`)
+    )
+
+    override fun write(value: WaddleSpaceAddress, buf: ByteBuffer) {
+            FfiConverterTypeBareJid.write(value.`service`, buf)
+            FfiConverterString.write(value.`node`, buf)
     }
 }
 
@@ -18870,6 +19886,151 @@ public object FfiConverterTypeWaddleReferenceType : FfiConverterRustBuffer<Waddl
 
 
 /**
+ * A change to the rooms of a followed Space.
+ */
+sealed class WaddleRemoteSpaceEvent {
+
+    /**
+     * The Space lists a room it did not. `joined` is `true` when this
+     * client joined it (hosted by the Space's server, and the user chose
+     * to join new rooms).
+     */
+    data class RoomAdded(
+        val `space`: social.waddle.client.ffi.WaddleSpaceAddress,
+        val `room`: social.waddle.client.ffi.BareJid,
+        val `name`: kotlin.String?,
+        val `joined`: kotlin.Boolean) : WaddleRemoteSpaceEvent()
+
+    {
+
+
+        companion object
+    }
+
+    /**
+     * The Space no longer lists a room; it was left and its bookmark deleted.
+     */
+    data class RoomRemoved(
+        val `space`: social.waddle.client.ffi.WaddleSpaceAddress,
+        val `room`: social.waddle.client.ffi.BareJid) : WaddleRemoteSpaceEvent()
+
+    {
+
+
+        companion object
+    }
+
+    /**
+     * The Space gave a room another name.
+     */
+    data class RoomRenamed(
+        val `space`: social.waddle.client.ffi.WaddleSpaceAddress,
+        val `room`: social.waddle.client.ffi.BareJid,
+        val `name`: kotlin.String?) : WaddleRemoteSpaceEvent()
+
+    {
+
+
+        companion object
+    }
+
+
+
+
+
+
+
+
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeWaddleRemoteSpaceEvent : FfiConverterRustBuffer<WaddleRemoteSpaceEvent>{
+    override fun read(buf: ByteBuffer): WaddleRemoteSpaceEvent {
+        return when(buf.getInt()) {
+            1 -> WaddleRemoteSpaceEvent.RoomAdded(
+                FfiConverterTypeWaddleSpaceAddress.read(buf),
+                FfiConverterTypeBareJid.read(buf),
+                FfiConverterOptionalString.read(buf),
+                FfiConverterBoolean.read(buf),
+                )
+            2 -> WaddleRemoteSpaceEvent.RoomRemoved(
+                FfiConverterTypeWaddleSpaceAddress.read(buf),
+                FfiConverterTypeBareJid.read(buf),
+                )
+            3 -> WaddleRemoteSpaceEvent.RoomRenamed(
+                FfiConverterTypeWaddleSpaceAddress.read(buf),
+                FfiConverterTypeBareJid.read(buf),
+                FfiConverterOptionalString.read(buf),
+                )
+            else -> throw RuntimeException("invalid enum value, something is very wrong!!")
+        }
+    }
+
+    override fun allocationSize(value: WaddleRemoteSpaceEvent) = when(value) {
+        is WaddleRemoteSpaceEvent.RoomAdded -> {
+            // Add the size for the Int that specifies the variant plus the size needed for all fields
+            (
+                4UL
+                + FfiConverterTypeWaddleSpaceAddress.allocationSize(value.`space`)
+                + FfiConverterTypeBareJid.allocationSize(value.`room`)
+                + FfiConverterOptionalString.allocationSize(value.`name`)
+                + FfiConverterBoolean.allocationSize(value.`joined`)
+            )
+        }
+        is WaddleRemoteSpaceEvent.RoomRemoved -> {
+            // Add the size for the Int that specifies the variant plus the size needed for all fields
+            (
+                4UL
+                + FfiConverterTypeWaddleSpaceAddress.allocationSize(value.`space`)
+                + FfiConverterTypeBareJid.allocationSize(value.`room`)
+            )
+        }
+        is WaddleRemoteSpaceEvent.RoomRenamed -> {
+            // Add the size for the Int that specifies the variant plus the size needed for all fields
+            (
+                4UL
+                + FfiConverterTypeWaddleSpaceAddress.allocationSize(value.`space`)
+                + FfiConverterTypeBareJid.allocationSize(value.`room`)
+                + FfiConverterOptionalString.allocationSize(value.`name`)
+            )
+        }
+    }
+
+    override fun write(value: WaddleRemoteSpaceEvent, buf: ByteBuffer) {
+        when(value) {
+            is WaddleRemoteSpaceEvent.RoomAdded -> {
+                buf.putInt(1)
+                FfiConverterTypeWaddleSpaceAddress.write(value.`space`, buf)
+                FfiConverterTypeBareJid.write(value.`room`, buf)
+                FfiConverterOptionalString.write(value.`name`, buf)
+                FfiConverterBoolean.write(value.`joined`, buf)
+                Unit
+            }
+            is WaddleRemoteSpaceEvent.RoomRemoved -> {
+                buf.putInt(2)
+                FfiConverterTypeWaddleSpaceAddress.write(value.`space`, buf)
+                FfiConverterTypeBareJid.write(value.`room`, buf)
+                Unit
+            }
+            is WaddleRemoteSpaceEvent.RoomRenamed -> {
+                buf.putInt(3)
+                FfiConverterTypeWaddleSpaceAddress.write(value.`space`, buf)
+                FfiConverterTypeBareJid.write(value.`room`, buf)
+                FfiConverterOptionalString.write(value.`name`, buf)
+                Unit
+            }
+        }.let { /* this makes the `when` an expression, which ensures it is exhaustive */ }
+    }
+}
+
+
+
+
+
+/**
  * Whether the user is in a room, as their own XEP-0402 bookmark
  * records it for every client of the account.
  */
@@ -19787,6 +20948,154 @@ internal object uniffiCallbackInterfaceWaddleEventListener {
  * @suppress
  */
 public object FfiConverterTypeWaddleEventListener: FfiConverterCallbackInterface<WaddleEventListener>()
+
+
+
+
+
+/**
+ * Durable storage of the Spaces an account follows, implemented by the
+ * platform (a file, a database). The core calls `load` once when the
+ * account first uses remote Spaces and `save` after every change. Losing
+ * the record only stops automatic changes: joins and bookmarks are the
+ * user's own and live on the server.
+ */
+public interface WaddleFollowedSpaceStore {
+
+    fun `load`(`account`: BareJid): List<WaddleFollowedSpace>
+
+    fun `save`(`account`: BareJid, `spaces`: List<WaddleFollowedSpace>)
+
+    companion object
+}
+
+
+
+// Put the implementation in an object so we don't pollute the top-level namespace
+internal object uniffiCallbackInterfaceWaddleFollowedSpaceStore {
+    internal object `load`: UniffiCallbackInterfaceWaddleFollowedSpaceStoreMethod0 {
+        override fun callback(`uniffiHandle`: Long,`account`: RustBuffer.ByValue,`uniffiOutReturn`: RustBuffer,uniffiCallStatus: UniffiRustCallStatus,) {
+            val uniffiObj = FfiConverterTypeWaddleFollowedSpaceStore.handleMap.get(uniffiHandle)
+            val makeCall = { ->
+                uniffiObj.`load`(
+                    FfiConverterTypeBareJid.lift(`account`),
+                )
+            }
+            val writeReturn = { value: List<WaddleFollowedSpace> -> uniffiOutReturn.setValue(FfiConverterSequenceTypeWaddleFollowedSpace.lower(value)) }
+            uniffiTraitInterfaceCall(uniffiCallStatus, makeCall, writeReturn)
+        }
+    }
+    internal object `save`: UniffiCallbackInterfaceWaddleFollowedSpaceStoreMethod1 {
+        override fun callback(`uniffiHandle`: Long,`account`: RustBuffer.ByValue,`spaces`: RustBuffer.ByValue,`uniffiOutReturn`: Pointer,uniffiCallStatus: UniffiRustCallStatus,) {
+            val uniffiObj = FfiConverterTypeWaddleFollowedSpaceStore.handleMap.get(uniffiHandle)
+            val makeCall = { ->
+                uniffiObj.`save`(
+                    FfiConverterTypeBareJid.lift(`account`),
+                    FfiConverterSequenceTypeWaddleFollowedSpace.lift(`spaces`),
+                )
+            }
+            val writeReturn = { _: Unit -> Unit }
+            uniffiTraitInterfaceCall(uniffiCallStatus, makeCall, writeReturn)
+        }
+    }
+
+    internal object uniffiFree: UniffiCallbackInterfaceFree {
+        override fun callback(handle: Long) {
+            FfiConverterTypeWaddleFollowedSpaceStore.handleMap.remove(handle)
+        }
+    }
+
+    internal object uniffiClone: UniffiCallbackInterfaceClone {
+        override fun callback(handle: Long): Long {
+            return FfiConverterTypeWaddleFollowedSpaceStore.handleMap.clone(handle)
+        }
+    }
+
+    internal var vtable = UniffiVTableCallbackInterfaceWaddleFollowedSpaceStore.UniffiByValue(
+        uniffiFree,
+        uniffiClone,
+        `load`,
+        `save`,
+    )
+
+    // Registers the foreign callback with the Rust side.
+    // This method is generated for each callback interface.
+    internal fun register(lib: UniffiLib) {
+        lib.uniffi_waddle_xmpp_client_ffi_fn_init_callback_vtable_waddlefollowedspacestore(vtable)
+    }
+}
+
+/**
+ * The ffiConverter which transforms the Callbacks in to handles to pass to Rust.
+ *
+ * @suppress
+ */
+public object FfiConverterTypeWaddleFollowedSpaceStore: FfiConverterCallbackInterface<WaddleFollowedSpaceStore>()
+
+
+
+
+
+/**
+ * Receives room changes of followed Spaces that arrive while connected
+ * (PubSub notifications, and the re-read of every followed Space when a
+ * session becomes ready).
+ */
+public interface WaddleRemoteSpaceListener {
+
+    fun `onRemoteSpaceEvent`(`event`: WaddleRemoteSpaceEvent)
+
+    companion object
+}
+
+
+
+// Put the implementation in an object so we don't pollute the top-level namespace
+internal object uniffiCallbackInterfaceWaddleRemoteSpaceListener {
+    internal object `onRemoteSpaceEvent`: UniffiCallbackInterfaceWaddleRemoteSpaceListenerMethod0 {
+        override fun callback(`uniffiHandle`: Long,`event`: RustBuffer.ByValue,`uniffiOutReturn`: Pointer,uniffiCallStatus: UniffiRustCallStatus,) {
+            val uniffiObj = FfiConverterTypeWaddleRemoteSpaceListener.handleMap.get(uniffiHandle)
+            val makeCall = { ->
+                uniffiObj.`onRemoteSpaceEvent`(
+                    FfiConverterTypeWaddleRemoteSpaceEvent.lift(`event`),
+                )
+            }
+            val writeReturn = { _: Unit -> Unit }
+            uniffiTraitInterfaceCall(uniffiCallStatus, makeCall, writeReturn)
+        }
+    }
+
+    internal object uniffiFree: UniffiCallbackInterfaceFree {
+        override fun callback(handle: Long) {
+            FfiConverterTypeWaddleRemoteSpaceListener.handleMap.remove(handle)
+        }
+    }
+
+    internal object uniffiClone: UniffiCallbackInterfaceClone {
+        override fun callback(handle: Long): Long {
+            return FfiConverterTypeWaddleRemoteSpaceListener.handleMap.clone(handle)
+        }
+    }
+
+    internal var vtable = UniffiVTableCallbackInterfaceWaddleRemoteSpaceListener.UniffiByValue(
+        uniffiFree,
+        uniffiClone,
+        `onRemoteSpaceEvent`,
+    )
+
+    // Registers the foreign callback with the Rust side.
+    // This method is generated for each callback interface.
+    internal fun register(lib: UniffiLib) {
+        lib.uniffi_waddle_xmpp_client_ffi_fn_init_callback_vtable_waddleremotespacelistener(vtable)
+    }
+}
+
+/**
+ * The ffiConverter which transforms the Callbacks in to handles to pass to Rust.
+ *
+ * @suppress
+ */
+public object FfiConverterTypeWaddleRemoteSpaceListener: FfiConverterCallbackInterface<WaddleRemoteSpaceListener>()
 
 
 
@@ -21522,6 +22831,70 @@ public object FfiConverterOptionalSequenceTypeWaddleMdsDisplayedEntry: FfiConver
 /**
  * @suppress
  */
+public object FfiConverterOptionalSequenceTypeWaddleRemoteRoom: FfiConverterRustBuffer<List<WaddleRemoteRoom>?> {
+    override fun read(buf: ByteBuffer): List<WaddleRemoteRoom>? {
+        if (buf.get().toInt() == 0) {
+            return null
+        }
+        return FfiConverterSequenceTypeWaddleRemoteRoom.read(buf)
+    }
+
+    override fun allocationSize(value: List<WaddleRemoteRoom>?): ULong {
+        if (value == null) {
+            return 1UL
+        } else {
+            return 1UL + FfiConverterSequenceTypeWaddleRemoteRoom.allocationSize(value)
+        }
+    }
+
+    override fun write(value: List<WaddleRemoteRoom>?, buf: ByteBuffer) {
+        if (value == null) {
+            buf.put(0)
+        } else {
+            buf.put(1)
+            FfiConverterSequenceTypeWaddleRemoteRoom.write(value, buf)
+        }
+    }
+}
+
+
+
+
+/**
+ * @suppress
+ */
+public object FfiConverterOptionalTypeBareJid: FfiConverterRustBuffer<BareJid?> {
+    override fun read(buf: ByteBuffer): BareJid? {
+        if (buf.get().toInt() == 0) {
+            return null
+        }
+        return FfiConverterTypeBareJid.read(buf)
+    }
+
+    override fun allocationSize(value: BareJid?): ULong {
+        if (value == null) {
+            return 1UL
+        } else {
+            return 1UL + FfiConverterTypeBareJid.allocationSize(value)
+        }
+    }
+
+    override fun write(value: BareJid?, buf: ByteBuffer) {
+        if (value == null) {
+            buf.put(0)
+        } else {
+            buf.put(1)
+            FfiConverterTypeBareJid.write(value, buf)
+        }
+    }
+}
+
+
+
+
+/**
+ * @suppress
+ */
 public object FfiConverterOptionalTypeJid: FfiConverterRustBuffer<Jid?> {
     override fun read(buf: ByteBuffer): Jid? {
         if (buf.get().toInt() == 0) {
@@ -22282,6 +23655,62 @@ public object FfiConverterSequenceTypeWaddleFeedEntry: FfiConverterRustBuffer<Li
 /**
  * @suppress
  */
+public object FfiConverterSequenceTypeWaddleFollowedRoom: FfiConverterRustBuffer<List<WaddleFollowedRoom>> {
+    override fun read(buf: ByteBuffer): List<WaddleFollowedRoom> {
+        val len = buf.getInt()
+        return List<WaddleFollowedRoom>(len) {
+            FfiConverterTypeWaddleFollowedRoom.read(buf)
+        }
+    }
+
+    override fun allocationSize(value: List<WaddleFollowedRoom>): ULong {
+        val sizeForLength = 4UL
+        val sizeForItems = value.map { FfiConverterTypeWaddleFollowedRoom.allocationSize(it) }.sum()
+        return sizeForLength + sizeForItems
+    }
+
+    override fun write(value: List<WaddleFollowedRoom>, buf: ByteBuffer) {
+        buf.putInt(value.size)
+        value.iterator().forEach {
+            FfiConverterTypeWaddleFollowedRoom.write(it, buf)
+        }
+    }
+}
+
+
+
+
+/**
+ * @suppress
+ */
+public object FfiConverterSequenceTypeWaddleFollowedSpace: FfiConverterRustBuffer<List<WaddleFollowedSpace>> {
+    override fun read(buf: ByteBuffer): List<WaddleFollowedSpace> {
+        val len = buf.getInt()
+        return List<WaddleFollowedSpace>(len) {
+            FfiConverterTypeWaddleFollowedSpace.read(buf)
+        }
+    }
+
+    override fun allocationSize(value: List<WaddleFollowedSpace>): ULong {
+        val sizeForLength = 4UL
+        val sizeForItems = value.map { FfiConverterTypeWaddleFollowedSpace.allocationSize(it) }.sum()
+        return sizeForLength + sizeForItems
+    }
+
+    override fun write(value: List<WaddleFollowedSpace>, buf: ByteBuffer) {
+        buf.putInt(value.size)
+        value.iterator().forEach {
+            FfiConverterTypeWaddleFollowedSpace.write(it, buf)
+        }
+    }
+}
+
+
+
+
+/**
+ * @suppress
+ */
 public object FfiConverterSequenceTypeWaddleInboxEntry: FfiConverterRustBuffer<List<WaddleInboxEntry>> {
     override fun read(buf: ByteBuffer): List<WaddleInboxEntry> {
         val len = buf.getInt()
@@ -22590,6 +24019,62 @@ public object FfiConverterSequenceTypeWaddleReference: FfiConverterRustBuffer<Li
 /**
  * @suppress
  */
+public object FfiConverterSequenceTypeWaddleRemoteRoom: FfiConverterRustBuffer<List<WaddleRemoteRoom>> {
+    override fun read(buf: ByteBuffer): List<WaddleRemoteRoom> {
+        val len = buf.getInt()
+        return List<WaddleRemoteRoom>(len) {
+            FfiConverterTypeWaddleRemoteRoom.read(buf)
+        }
+    }
+
+    override fun allocationSize(value: List<WaddleRemoteRoom>): ULong {
+        val sizeForLength = 4UL
+        val sizeForItems = value.map { FfiConverterTypeWaddleRemoteRoom.allocationSize(it) }.sum()
+        return sizeForLength + sizeForItems
+    }
+
+    override fun write(value: List<WaddleRemoteRoom>, buf: ByteBuffer) {
+        buf.putInt(value.size)
+        value.iterator().forEach {
+            FfiConverterTypeWaddleRemoteRoom.write(it, buf)
+        }
+    }
+}
+
+
+
+
+/**
+ * @suppress
+ */
+public object FfiConverterSequenceTypeWaddleRemoteSpace: FfiConverterRustBuffer<List<WaddleRemoteSpace>> {
+    override fun read(buf: ByteBuffer): List<WaddleRemoteSpace> {
+        val len = buf.getInt()
+        return List<WaddleRemoteSpace>(len) {
+            FfiConverterTypeWaddleRemoteSpace.read(buf)
+        }
+    }
+
+    override fun allocationSize(value: List<WaddleRemoteSpace>): ULong {
+        val sizeForLength = 4UL
+        val sizeForItems = value.map { FfiConverterTypeWaddleRemoteSpace.allocationSize(it) }.sum()
+        return sizeForLength + sizeForItems
+    }
+
+    override fun write(value: List<WaddleRemoteSpace>, buf: ByteBuffer) {
+        buf.putInt(value.size)
+        value.iterator().forEach {
+            FfiConverterTypeWaddleRemoteSpace.write(it, buf)
+        }
+    }
+}
+
+
+
+
+/**
+ * @suppress
+ */
 public object FfiConverterSequenceTypeWaddleRoomBot: FfiConverterRustBuffer<List<WaddleRoomBot>> {
     override fun read(buf: ByteBuffer): List<WaddleRoomBot> {
         val len = buf.getInt()
@@ -22748,6 +24233,34 @@ public object FfiConverterSequenceTypeWaddleSpace: FfiConverterRustBuffer<List<W
         buf.putInt(value.size)
         value.iterator().forEach {
             FfiConverterTypeWaddleSpace.write(it, buf)
+        }
+    }
+}
+
+
+
+
+/**
+ * @suppress
+ */
+public object FfiConverterSequenceTypeWaddleSpaceAddress: FfiConverterRustBuffer<List<WaddleSpaceAddress>> {
+    override fun read(buf: ByteBuffer): List<WaddleSpaceAddress> {
+        val len = buf.getInt()
+        return List<WaddleSpaceAddress>(len) {
+            FfiConverterTypeWaddleSpaceAddress.read(buf)
+        }
+    }
+
+    override fun allocationSize(value: List<WaddleSpaceAddress>): ULong {
+        val sizeForLength = 4UL
+        val sizeForItems = value.map { FfiConverterTypeWaddleSpaceAddress.allocationSize(it) }.sum()
+        return sizeForLength + sizeForItems
+    }
+
+    override fun write(value: List<WaddleSpaceAddress>, buf: ByteBuffer) {
+        buf.putInt(value.size)
+        value.iterator().forEach {
+            FfiConverterTypeWaddleSpaceAddress.write(it, buf)
         }
     }
 }
@@ -23038,6 +24551,34 @@ public object FfiConverterSequenceTypeWaddleCalendarDate: FfiConverterRustBuffer
 /**
  * @suppress
  */
+public object FfiConverterSequenceTypeWaddleRemoteSpaceEvent: FfiConverterRustBuffer<List<WaddleRemoteSpaceEvent>> {
+    override fun read(buf: ByteBuffer): List<WaddleRemoteSpaceEvent> {
+        val len = buf.getInt()
+        return List<WaddleRemoteSpaceEvent>(len) {
+            FfiConverterTypeWaddleRemoteSpaceEvent.read(buf)
+        }
+    }
+
+    override fun allocationSize(value: List<WaddleRemoteSpaceEvent>): ULong {
+        val sizeForLength = 4UL
+        val sizeForItems = value.map { FfiConverterTypeWaddleRemoteSpaceEvent.allocationSize(it) }.sum()
+        return sizeForLength + sizeForItems
+    }
+
+    override fun write(value: List<WaddleRemoteSpaceEvent>, buf: ByteBuffer) {
+        buf.putInt(value.size)
+        value.iterator().forEach {
+            FfiConverterTypeWaddleRemoteSpaceEvent.write(it, buf)
+        }
+    }
+}
+
+
+
+
+/**
+ * @suppress
+ */
 public object FfiConverterSequenceTypeWaddleWeekday: FfiConverterRustBuffer<List<WaddleWeekday>> {
     override fun read(buf: ByteBuffer): List<WaddleWeekday> {
         val len = buf.getInt()
@@ -23056,6 +24597,34 @@ public object FfiConverterSequenceTypeWaddleWeekday: FfiConverterRustBuffer<List
         buf.putInt(value.size)
         value.iterator().forEach {
             FfiConverterTypeWaddleWeekday.write(it, buf)
+        }
+    }
+}
+
+
+
+
+/**
+ * @suppress
+ */
+public object FfiConverterSequenceTypeBareJid: FfiConverterRustBuffer<List<BareJid>> {
+    override fun read(buf: ByteBuffer): List<BareJid> {
+        val len = buf.getInt()
+        return List<BareJid>(len) {
+            FfiConverterTypeBareJid.read(buf)
+        }
+    }
+
+    override fun allocationSize(value: List<BareJid>): ULong {
+        val sizeForLength = 4UL
+        val sizeForItems = value.map { FfiConverterTypeBareJid.allocationSize(it) }.sum()
+        return sizeForLength + sizeForItems
+    }
+
+    override fun write(value: List<BareJid>, buf: ByteBuffer) {
+        buf.putInt(value.size)
+        value.iterator().forEach {
+            FfiConverterTypeBareJid.write(it, buf)
         }
     }
 }
