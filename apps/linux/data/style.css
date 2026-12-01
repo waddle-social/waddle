@@ -187,6 +187,12 @@ headerbar {
   box-shadow: inset 3px 0 0 var(--wd-action);
 }
 
+.space-heading {
+  font-size: 0.78em;
+  font-weight: 600;
+  color: var(--wd-fg-soft);
+}
+
 .section-heading {
   font-size: 0.78em;
   font-weight: 700;

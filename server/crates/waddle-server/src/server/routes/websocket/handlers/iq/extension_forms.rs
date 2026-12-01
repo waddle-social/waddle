@@ -77,8 +77,13 @@ pub(super) fn extension_route_disco_node(
     )
 }
 
-pub(super) fn extension_features_for_disco(state: &WebSocketState) -> Vec<Feature> {
-    extension_namespaces_for_disco(state.deps.protocol.extension_manager.extension_features())
+/// The extension payload namespaces the tenant whose account domain is
+/// `domain` advertises: none when it has no extensions.
+pub(super) fn extension_features_for_disco(state: &WebSocketState, domain: &str) -> Vec<Feature> {
+    state
+        .extension_runtime_for_account_domain(domain)
+        .map(|(_, runtime)| extension_namespaces_for_disco(runtime.manager().extension_features()))
+        .unwrap_or_default()
 }
 
 pub(super) fn extension_namespaces_for_disco(namespaces: Vec<String>) -> Vec<Feature> {

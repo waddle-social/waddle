@@ -251,7 +251,7 @@ impl Cluster {
 
     fn provider(&self, plugin: PluginId) -> InvocationContext {
         InvocationContext {
-            tenant_id: None,
+            tenant_id: Some(super::direct_ingress::tenant()),
             waddle_id: waddle_extensions::WaddleId::try_new("extension-space").expect("waddle"),
             plugin_id: plugin,
             requester: None,
@@ -301,7 +301,10 @@ impl Cluster {
     }
 
     fn bot(&self, plugin: &PluginId) -> jid::FullJid {
-        self.origin.adapter.plugin_actor_jid(plugin).expect("bot")
+        self.origin
+            .adapter
+            .plugin_actor_jid(&super::direct_ingress::tenant(), plugin)
+            .expect("bot")
     }
 
     async fn bot_joined(fixture: &GroupchatFixture, bot: &jid::FullJid) -> bool {
@@ -583,9 +586,13 @@ async fn denials_cross_nodes(f: IngressFixture) {
         .expect("the owner planned and joined");
     assert!(Cluster::bot_joined(&cluster.owner, &bot).await);
     let mut tx = f.uow.begin().await.expect("revocation transaction");
-    ExtensionGrantRepository::sync_configured(&mut tx, &[])
-        .await
-        .expect("revoke plugin grants");
+    ExtensionGrantRepository::sync_configured(
+        &mut tx,
+        &"example.com".parse::<jid::DomainPart>().expect("tenant"),
+        &[],
+    )
+    .await
+    .expect("revoke plugin grants");
     tx.commit().await.expect("durable revocation");
     gate.release();
     denied(
@@ -611,6 +618,7 @@ async fn denials_cross_nodes(f: IngressFixture) {
     let mut tx = f.uow.begin().await.expect("regrant transaction");
     ExtensionGrantRepository::sync_configured(
         &mut tx,
+        &"example.com".parse::<jid::DomainPart>().expect("tenant"),
         &[ConfiguredPluginGrants {
             plugin: direct_ingress::plugin(),
             can_send: true,
@@ -785,15 +793,21 @@ async fn stale_relay_ref_relooks_up(f: IngressFixture) {
 
 async fn signed_on_owner(f: IngressFixture) {
     let mut cluster = Cluster::new(&f).await;
+    let extensions = crate::server::routes::websocket::test_state::default_extensions_for(
+        &cluster.owner.adapter.state,
+        super::groupchat_signed::signed_manager().await,
+    )
+    .await;
     Arc::get_mut(&mut cluster.owner.adapter.state)
         .expect("unique owner state")
         .deps
         .protocol
-        .extension_manager = super::groupchat_signed::signed_manager().await;
+        .extensions = extensions;
     let plugin = PluginId::try_new("message-hook-fixture").expect("fixture plugin");
     let mut tx = f.uow.begin().await.expect("grant tx");
     ExtensionGrantRepository::sync_configured(
         &mut tx,
+        &"example.com".parse::<jid::DomainPart>().expect("tenant"),
         &[ConfiguredPluginGrants {
             plugin: plugin.clone(),
             can_send: true,
@@ -1066,9 +1080,13 @@ async fn revoked_join_waits_for_slow_remote_join(f: IngressFixture) {
         .await
         .expect("planning detached the slow join");
     let mut tx = f.uow.begin().await.expect("revocation transaction");
-    ExtensionGrantRepository::sync_configured(&mut tx, &[])
-        .await
-        .expect("revoke plugin grants");
+    ExtensionGrantRepository::sync_configured(
+        &mut tx,
+        &"example.com".parse::<jid::DomainPart>().expect("tenant"),
+        &[],
+    )
+    .await
+    .expect("revoke plugin grants");
     tx.commit().await.expect("durable revocation");
     gate.release();
     let result = tokio::time::timeout(Duration::from_secs(5), sending)

@@ -64,7 +64,7 @@ pub use migrations::{
 pub use migrations::{
     select_schema_baseline_from_env, BaselineAction, BaselineActionError, BASELINE_ACTION_ENV,
     BASELINE_VERSION, INITIAL_SCHEMA_VERSION, TENANT_SCOPED_CHANNELS_VERSION,
-    TENANT_SCOPED_TUPLES_VERSION,
+    TENANT_SCOPED_EXTENSIONS_VERSION, TENANT_SCOPED_TUPLES_VERSION,
 };
 pub use pool::{DatabasePool, PoolConfig, PoolHealth};
 pub use schema::{i64_sql_type, null_safe_eq, widen_postgres_i64_column_to_bigint};

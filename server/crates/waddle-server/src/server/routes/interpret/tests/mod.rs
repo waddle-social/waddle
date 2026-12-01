@@ -252,7 +252,7 @@ fn offline_pass_deps<'a>(
         sm_session_registry: None,
         mam_storage: Some(mam),
         inbox_storage: Some(inbox),
-        extension_manager: None,
+        extensions: None,
         room_registry: None,
         web_socket_state: None,
         authenticated_principal: None,

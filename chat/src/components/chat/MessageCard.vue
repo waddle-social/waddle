@@ -32,6 +32,7 @@ import type {
   MessageReference,
 } from "@/lib/chat-ui";
 import { messageMentionsBareJid } from "@/lib/mentions";
+import RemoteMark from "@/components/ui/RemoteMark.vue";
 import { addressLabel, messageAuthorLabel, personLabel } from "@/lib/display-names";
 import { barePeerJid, jidLocalpart } from "@/lib/xmpp/jid";
 import type { ComposerLinkPreviewLookup, ComposerLinkPreviewSendPayload } from "@/lib/link-preview-composer";
@@ -777,6 +778,7 @@ watch(bubbleEl, (row, previous) => {
           :aria-label="`${authorLabel}, open profile`"
           @click.stop="emitAvatarClick"
         >{{ authorLabel }}</button>
+        <RemoteMark :jid="avatarJid" />
         <span class="wd-msg__time">
           {{ formatTimelineTimeOfDay(message.createdAt) }}
         </span>
@@ -841,6 +843,7 @@ watch(bubbleEl, (row, previous) => {
           :aria-label="`${authorLabel}, open profile`"
           @click.stop="emitAvatarClick"
         >{{ authorLabel }}</button>
+        <RemoteMark :jid="avatarJid" />
         <span
           v-if="authorBadge"
           :class="c.badge"

@@ -604,12 +604,16 @@ async fn delivered_copy_remains_once_with_deferred_observer(f: IngressFixture) {
     // A detached session is what makes the frozen copy REBUILDABLE and
     // deliverable inside the same attempt.
     store_detached(&sm, &occupant).await;
+    let extensions = crate::server::routes::websocket::test_state::default_extensions_for(
+        &state,
+        Arc::new(ExtensionManager::with_observer_test_plugins(vec![plugin.clone()]).await),
+    )
+    .await;
     Arc::get_mut(&mut state)
         .expect("unique state")
         .deps
         .protocol
-        .extension_manager =
-        Arc::new(ExtensionManager::with_observer_test_plugins(vec![plugin.clone()]).await);
+        .extensions = extensions;
 
     // `Case::Partial` differs from `Case::Lost` only in keeping the body, which
     // the observer hook carries.

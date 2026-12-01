@@ -142,6 +142,7 @@ final class FakePort: XmppPort {
     let calendar = FakeEvents()
     let planning = FakePlanning()
     let admin = FakeAdmin()
+    let remoteServers = FakeRemoteServers()
     /// When set, discovery fails with it.
     var topologyFailure: PortError?
     private(set) var heldDirectoryRequests: [CheckedContinuation<Void, Never>] = []

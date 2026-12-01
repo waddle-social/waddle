@@ -138,21 +138,17 @@ impl WaddleWindow {
                 }
             });
 
-        // "Rooms" and "Direct Messages" above the first row of each kind.
+        // "Rooms" and "Direct Messages" above the first row of each, and a
+        // server then its Space above rooms from another server.
         let window = self.downgrade();
         imp.room_list.set_header_func(move |row, before| {
             let Some(window) = window.upgrade() else {
                 return;
             };
-            let kind_at = |row: &gtk::ListBoxRow| {
-                window
-                    .conversation_at(row.index())
-                    .map(|conversation| conversation.kind)
-            };
-            let kind = kind_at(row);
-            let starts_section = kind.is_some() && before.and_then(kind_at) != kind;
-            match kind.filter(|_| starts_section) {
-                Some(kind) => row.set_header(Some(&section_header(kind))),
+            match window.sidebar_header(row.index(), before.map(|row| row.index())) {
+                Some(header) => {
+                    row.set_header(Some(&super::remote_servers::header_widget(&header)))
+                }
                 None => row.set_header(None::<&gtk::Widget>),
             }
         });
@@ -169,6 +165,7 @@ impl WaddleWindow {
         self.setup_presence_input();
         self.setup_message_tools();
         self.setup_room_tools();
+        self.setup_remote_tools();
         self.setup_shortcuts();
         self.setup_link();
     }
@@ -187,6 +184,7 @@ impl WaddleWindow {
         self.clear_membership();
         self.clear_directory_search();
         imp.conversations.replace(Vec::new());
+        self.reset_remote();
         imp.timelines.replace(Default::default());
         imp.thread_roots.replace(Default::default());
         imp.thread_updates.replace(Default::default());
@@ -295,6 +293,7 @@ impl WaddleWindow {
             SessionEvent::DeliveryAcked(id) => self.on_delivery_ack(&id),
             SessionEvent::DeliveryFailed(id) => self.on_delivery_failed(&id),
             SessionEvent::Call(event) => self.on_call_event(&event),
+            SessionEvent::RemoteSpace { event, .. } => self.on_space_event(event, generation),
         }
     }
 
@@ -423,14 +422,21 @@ impl WaddleWindow {
         self.revalidate_avatars();
         let window = self.clone();
         glib::MainContext::default().spawn_local(async move {
-            let ((rooms, members_only), inbox, (bookmarks, directs)) =
-                tokio::join!(session.rooms(), session.inbox(), session.notify_bookmarks());
+            let ((rooms, members_only), inbox, (bookmarks, directs), followed) = tokio::join!(
+                session.rooms(),
+                session.inbox(),
+                session.notify_bookmarks(),
+                session.followed_spaces()
+            );
             let imp = window.imp();
             if imp.generation.get() != generation
                 || imp.connect_epoch.get() != connect_epoch
                 || !imp.connected.get()
             {
                 return;
+            }
+            if let Ok(followed) = followed {
+                window.set_followed(followed);
             }
             for room in rooms.iter().filter(|room| room.autojoin) {
                 window.ensure_room_joined(room);
@@ -505,6 +511,7 @@ impl WaddleWindow {
         while let Some(row) = imp.room_list.first_child() {
             imp.room_list.remove(&row);
         }
+        self.sort_conversations();
         let current = imp.current.borrow().clone();
         {
             let unread = imp.unread.borrow();
@@ -1035,23 +1042,6 @@ fn conversation_row(
         row.add_suffix(&icon);
     }
     row
-}
-
-fn section_header(kind: Kind) -> gtk::Label {
-    let label = gtk::Label::builder()
-        .label(match kind {
-            Kind::Room => "Rooms",
-            Kind::Direct => "Direct Messages",
-        })
-        .xalign(0.0)
-        .margin_start(16)
-        .margin_top(12)
-        .margin_bottom(6)
-        .build();
-    label.add_css_class("section-heading");
-    label.add_css_class("heading");
-    label.add_css_class("dim-label");
-    label
 }
 
 pub(super) fn boxed(item: TimelineItem, layout: Layout) -> glib::BoxedAnyObject {

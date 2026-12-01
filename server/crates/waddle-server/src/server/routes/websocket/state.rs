@@ -1,8 +1,8 @@
 use super::{
     warn, ActorRef, AppState, Arc, AuthState, BareJid, Blocklist, CommandRegistry, ConnectionPhase,
-    ConnectionRegistry, ExtensionManager, FullJid, InMemorySmSessionRegistry, InboundEvent,
-    InboxStorage, MamStorage, OccupantIdSecret, PubSubStorage, RoomRegistryActor, Session,
-    StanzaDispatcher, StreamManagementState, XmppStateMachine,
+    ConnectionRegistry, FullJid, InMemorySmSessionRegistry, InboundEvent, InboxStorage, MamStorage,
+    OccupantIdSecret, PubSubStorage, RoomRegistryActor, Session, StanzaDispatcher,
+    StreamManagementState, XmppStateMachine,
 };
 use crate::call_teardown_outbox::CallTeardownOutboxStore;
 use crate::call_teardown_outbox::CallTeardownPersistenceSupervisor;
@@ -1610,8 +1610,9 @@ pub struct ProtocolServices {
         Arc<dyn waddle_xmpp::pending_delivery::storage::PendingDeliveryStorage>,
     /// Registry for ad-hoc commands exposed over the WebSocket transport.
     pub command_registry: Arc<CommandRegistry>,
-    /// Runtime extension manager for message embeds + feature advertisements.
-    pub extension_manager: Arc<ExtensionManager>,
+    /// Each tenant's extension runtime. Every caller resolves the runtime
+    /// of the tenant of its authenticated context.
+    pub extensions: Arc<crate::server::tenant_extensions::TenantExtensions>,
     /// Extension bots' manifest avatars, fetched and served in-band.
     pub(crate) bot_avatars: Arc<BotAvatars>,
     /// Sans-I/O stanza dispatcher. Handlers migrated so far (ping, session,

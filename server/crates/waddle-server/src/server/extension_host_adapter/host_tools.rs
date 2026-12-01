@@ -230,12 +230,18 @@ impl ext_host::ExtensionHostTools for ExtensionHostAdapter {
         request: ext_host::PubSubGetItemsRequest,
     ) -> Result<ext_host::PubSubGetItemsResponse, ext_host::HostToolError> {
         // Authorization: reads are limited to the PubSub nodes explicitly
-        // declared by the calling extension's manifest.
-        let manifest = self
+        // declared by the calling extension's manifest, in the runtime of
+        // the invocation's tenant.
+        let Some(tenant_id) = context.tenant_id.as_ref() else {
+            return Err(host_tool_error(ExtensionHostAdapterError::NotAuthorized));
+        };
+        let runtime = self
             .state
-            .deps
-            .protocol
-            .extension_manager
+            .tenant_by_id(tenant_id)
+            .and_then(|tenant| self.state.extension_runtime(&tenant))
+            .ok_or_else(|| host_tool_error(ExtensionHostAdapterError::NotAuthorized))?;
+        let manifest = runtime
+            .manager()
             .manifest_for_plugin(context.plugin_id.as_str())
             .ok_or_else(|| {
                 host_tool_error(ExtensionHostAdapterError::Protocol(format!(
@@ -254,15 +260,7 @@ impl ext_host::ExtensionHostTools for ExtensionHostAdapter {
             ));
         }
 
-        let owner: BareJid = self
-            .state
-            .deps
-            .default_services
-            .extensions
-            .parse()
-            .map_err(|error: jid::Error| {
-                host_tool_error(ExtensionHostAdapterError::Protocol(error.to_string()))
-            })?;
+        let owner = runtime.extensions_service().clone();
         // A node bound to a room serves only a room that serves extension
         // state: never a room an enrolled host-grant scope manages, nor one
         // whose management cannot be told now.
@@ -373,11 +371,17 @@ impl ExtensionHostAdapter {
         &self,
         context: &ext_host::InvocationContext,
     ) -> Result<ExtensionInvocation, ext_host::HostToolError> {
+        // The tenant is the one the invoking runtime is bound to; a context
+        // without one acts for no tenant and is denied.
+        let Some(tenant_id) = context.tenant_id.clone() else {
+            return Err(host_tool_error(ExtensionHostAdapterError::NotAuthorized));
+        };
         if context.kind == ext_host::InvocationKind::ProviderWebhook {
             let actor_jid = self
-                .plugin_actor_jid(&context.plugin_id)
+                .plugin_actor_jid(&tenant_id, &context.plugin_id)
                 .map_err(host_tool_error)?;
             return Ok(ExtensionInvocation {
+                tenant_id,
                 session: None,
                 actor_jid,
                 plugin_id: context.plugin_id.clone(),
@@ -390,6 +394,7 @@ impl ExtensionHostAdapter {
             return Err(host_tool_error(ExtensionHostAdapterError::NotAuthorized));
         };
         self.invocation_for_requester(
+            tenant_id,
             requester,
             context.plugin_id.clone(),
             context.source_room.clone(),
@@ -400,6 +405,7 @@ impl ExtensionHostAdapter {
 
     async fn invocation_for_requester(
         &self,
+        tenant_id: waddle_broker_core::identity::TenantId,
         requester: &BareJid,
         plugin_id: waddle_extensions::PluginId,
         source_room: Option<BareJid>,
@@ -408,7 +414,13 @@ impl ExtensionHostAdapter {
         let Some(localpart) = requester.node() else {
             return Err(host_tool_error(ExtensionHostAdapterError::NotAuthorized));
         };
-        if requester.domain().as_str() != self.state.deps.auth_state.xmpp_domain {
+        // The requester is an account of the invoking tenant, never of
+        // another tenant this process serves.
+        let tenant = self
+            .state
+            .tenant_by_id(&tenant_id)
+            .ok_or_else(|| host_tool_error(ExtensionHostAdapterError::NotAuthorized))?;
+        if requester.domain().as_str() != tenant.domain() {
             return Err(host_tool_error(ExtensionHostAdapterError::NotAuthorized));
         }
         let session = self
@@ -421,6 +433,7 @@ impl ExtensionHostAdapter {
                 host_tool_error(ExtensionHostAdapterError::Protocol(error.to_string()))
             })?;
         Ok(ExtensionInvocation {
+            tenant_id,
             session: Some(session),
             actor_jid,
             plugin_id,

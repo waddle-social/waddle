@@ -2356,3 +2356,30 @@ impl MetricAttribute for TenantManifestRejection {
         }
     }
 }
+
+/// `reason` — why a tenant's extensions were disabled. Each fault disables
+/// only that tenant's extensions; its manifest stays accepted.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TenantExtensionsFault {
+    /// The manifest's `extensions.enabledPlugins` names an invalid plugin id.
+    InvalidPluginEntry,
+    /// The tenant's extension runtime could not be built.
+    LoadFailed,
+}
+
+impl TenantExtensionsFault {
+    pub const ALL: [Self; 2] = [Self::InvalidPluginEntry, Self::LoadFailed];
+}
+
+impl sealed::Sealed for TenantExtensionsFault {}
+impl MetricAttribute for TenantExtensionsFault {
+    fn key(&self) -> &'static str {
+        "reason"
+    }
+    fn value(&self) -> &'static str {
+        match self {
+            Self::InvalidPluginEntry => "invalid_plugin_entry",
+            Self::LoadFailed => "load_failed",
+        }
+    }
+}

@@ -17,6 +17,9 @@ pub(crate) struct ExtensionPubSubContext {
     pub(crate) owner: jid::BareJid,
     pub(crate) app_state: Arc<AppState>,
     pub(crate) extension_manager: Arc<ExtensionManager>,
+    /// The MUC service of the runtime's tenant; a room-bound node of
+    /// another service is never written.
+    pub(crate) muc_domain: jid::DomainPart,
     pub(crate) plugin_id: waddle_extensions::PluginId,
     pub(crate) authenticated_user_id: Option<String>,
 }
@@ -53,6 +56,9 @@ async fn authorize_extension_pubsub_publish(
     let room_jid = waddle_xmpp::identity::CanonicalBareJid::parse_exact(room.as_str())
         .map(waddle_xmpp::identity::CanonicalBareJid::into_bare_jid)
         .map_err(|error| format!("invalid channel JID in PubSub node: {error}"))?;
+    if room_jid.domain().as_str() != context.muc_domain.as_str() {
+        return Err("PubSub node is bound to a room of another service".to_string());
+    }
     let Some(channel_id) = waddle_xmpp::parse_managed_room_jid(&room_jid) else {
         return Err("PubSub node is not bound to a managed channel".to_string());
     };

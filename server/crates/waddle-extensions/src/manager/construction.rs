@@ -4,10 +4,9 @@ use super::{
     bail, effective_module_config_json, push_feature_namespace, remove_invalid_cached_extension,
     runtime_grants_for_module, validate_manifest_against_module, Arc, BareJid, CommandNode,
     DenyingExtensionHostTools, DenyingExtensionInferenceHost, Digest, ExtensionCapability,
-    ExtensionConfig, ExtensionHostTools, ExtensionInferenceHost, ExtensionManager,
-    ExtensionManifest, ExtensionModuleConfig, HashMap, HashSet, LoadedExtension,
-    OciExtensionPuller, Path, PayloadNamespace, PluginId, Result, Sha256, WasmExtensionActor,
-    WasmRuntime,
+    ExtensionConfig, ExtensionHostTools, ExtensionInferenceHost, ExtensionLoader, ExtensionManager,
+    ExtensionManifest, ExtensionModuleConfig, HashMap, HashSet, OciExtensionPuller,
+    PayloadNamespace, PluginId, Result, Sha256, WasmExtensionActor,
 };
 use crate::types::CommandDescriptor;
 use crate::types::ConfiguredRoomObserver;
@@ -60,27 +59,53 @@ impl ExtensionManager {
         inference_host: Arc<dyn ExtensionInferenceHost>,
     ) -> Result<Self> {
         if !config.enabled {
-            return Ok(Self {
-                actors: Vec::new(),
-                feature_namespaces: Vec::new(),
-                route_descriptors: Vec::new(),
-                launch_signing_key: None,
-                tenant_id: None,
-                resource_controller: None,
-                inference_host,
-            });
+            return Ok(Self::empty(inference_host));
+        }
+        let loader = ExtensionLoader::try_new()?;
+        Self::from_config_with_loader(&loader, config, host_tools, inference_host).await
+    }
+
+    /// A manager with no extension loaded.
+    #[must_use]
+    pub fn empty(inference_host: Arc<dyn ExtensionInferenceHost>) -> Self {
+        Self {
+            actors: Vec::new(),
+            feature_namespaces: Vec::new(),
+            route_descriptors: Vec::new(),
+            launch_signing_key: None,
+            tenant_id: None,
+            resource_controller: None,
+            inference_host,
+        }
+    }
+
+    /// Load configured components through a shared [`ExtensionLoader`]: its
+    /// engine runs them and a component already compiled by it is reused.
+    /// Each manager still initializes its own actors.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error for invalid configuration, artifact loading/verification
+    /// failures, Wasm initialization failures, invalid manifests/routes, or duplicate
+    /// extension identifiers.
+    pub async fn from_config_with_loader(
+        loader: &ExtensionLoader,
+        config: ExtensionConfig,
+        host_tools: Arc<dyn ExtensionHostTools>,
+        inference_host: Arc<dyn ExtensionInferenceHost>,
+    ) -> Result<Self> {
+        if !config.enabled {
+            return Ok(Self::empty(inference_host));
         }
         config.validate().map_err(anyhow::Error::msg)?;
 
-        let runtime = WasmRuntime::try_new()?;
         let puller = OciExtensionPuller::new(&config.cache_dir);
         let mut actors = Vec::new();
         let mut registry = ExtensionRegistry::default();
 
         for module in &config.modules {
             let actor =
-                load_extension_actor(module, &runtime, &puller, &host_tools, &inference_host)
-                    .await?;
+                load_extension_actor(module, loader, &puller, &host_tools, &inference_host).await?;
             registry.register(module, &actor)?;
             actors.push(Arc::new(actor));
         }
@@ -94,6 +119,48 @@ impl ExtensionManager {
             resource_controller: None,
             inference_host,
         })
+    }
+
+    /// [`Self::from_config_with_loader`] with every actor bound to `tenant_id`
+    /// and its [`waddle_broker_core::quotas::TenantResourceController`].
+    ///
+    /// # Errors
+    ///
+    /// Returns an error for invalid configuration, artifact loading/verification
+    /// failures, Wasm initialization failures, invalid manifests/routes, or duplicate
+    /// extension identifiers.
+    pub async fn from_config_for_tenant_with_loader(
+        loader: &ExtensionLoader,
+        tenant_id: waddle_broker_core::identity::TenantId,
+        config: ExtensionConfig,
+        host_tools: Arc<dyn ExtensionHostTools>,
+        inference_host: Arc<dyn ExtensionInferenceHost>,
+        resource_controller: Arc<waddle_broker_core::quotas::TenantResourceController>,
+    ) -> Result<Self> {
+        let mgr = Self::from_config_with_loader(loader, config, host_tools, inference_host).await?;
+        Ok(mgr.bound_to_tenant(tenant_id, resource_controller))
+    }
+
+    fn bound_to_tenant(
+        mut self,
+        tenant_id: waddle_broker_core::identity::TenantId,
+        resource_controller: Arc<waddle_broker_core::quotas::TenantResourceController>,
+    ) -> Self {
+        self.tenant_id = Some(tenant_id.clone());
+        self.resource_controller = Some(Arc::clone(&resource_controller));
+        self.actors = self
+            .actors
+            .into_iter()
+            .map(|actor| match Arc::try_unwrap(actor) {
+                Ok(inner) => Arc::new(
+                    inner
+                        .with_tenant_id(tenant_id.clone())
+                        .with_resource_controller(Arc::clone(&resource_controller)),
+                ),
+                Err(shared) => shared,
+            })
+            .collect();
+        self
     }
 
     /// Install or replace the brokered [`ExtensionInferenceHost`] across all actors.
@@ -151,22 +218,8 @@ impl ExtensionManager {
         inference_host: Arc<dyn ExtensionInferenceHost>,
         resource_controller: Arc<waddle_broker_core::quotas::TenantResourceController>,
     ) -> Result<Self> {
-        let mut mgr = Self::from_config_with_hosts(config, host_tools, inference_host).await?;
-        mgr.tenant_id = Some(tenant_id.clone());
-        mgr.resource_controller = Some(Arc::clone(&resource_controller));
-        mgr.actors = mgr
-            .actors
-            .into_iter()
-            .map(|actor| match Arc::try_unwrap(actor) {
-                Ok(inner) => Arc::new(
-                    inner
-                        .with_tenant_id(tenant_id.clone())
-                        .with_resource_controller(Arc::clone(&resource_controller)),
-                ),
-                Err(shared) => shared,
-            })
-            .collect();
-        Ok(mgr)
+        let mgr = Self::from_config_with_hosts(config, host_tools, inference_host).await?;
+        Ok(mgr.bound_to_tenant(tenant_id, resource_controller))
     }
 
     /// Install or replace the canonical [`waddle_broker_core::identity::TenantId`]
@@ -412,7 +465,7 @@ impl ExtensionRegistry {
 
 async fn load_extension_actor(
     module: &ExtensionModuleConfig,
-    runtime: &WasmRuntime,
+    loader: &ExtensionLoader,
     puller: &OciExtensionPuller,
     host_tools: &Arc<dyn ExtensionHostTools>,
     inference_host: &Arc<dyn ExtensionInferenceHost>,
@@ -431,17 +484,16 @@ async fn load_extension_actor(
         ))
     })?;
 
-    let loaded = LoadedExtension::load(runtime, &wasm_path)
-        .map_err(|error| {
-            if module.local_path.is_none() {
-                remove_invalid_cached_extension(module, &wasm_path);
-            }
-            error.context(format!(
-                "failed to compile extension component for {}",
-                module.name
-            ))
-        })?
-        .with_limits(module.runtime_limits.clone())?;
+    let (loaded, artifact) = loader.load(&wasm_path).map_err(|error| {
+        if module.local_path.is_none() {
+            remove_invalid_cached_extension(module, &wasm_path);
+        }
+        error.context(format!(
+            "failed to compile extension component for {}",
+            module.name
+        ))
+    })?;
+    let loaded = loaded.with_limits(module.runtime_limits.clone())?;
 
     let actor = WasmExtensionActor::initialize(loaded, &config_json)
         .await
@@ -451,7 +503,7 @@ async fn load_extension_actor(
 
     let manifest = actor.manifest();
     validate_manifest_against_module(module, &manifest)?;
-    let observer = configured_room_observer(module, &manifest, &wasm_path, &config_json)?;
+    let observer = configured_room_observer(module, &manifest, &artifact, &config_json)?;
     Ok(actor
         .with_room_observer(observer)
         .with_grants(runtime_grants_for_module(module, &manifest))
@@ -477,7 +529,7 @@ fn parse_provider_room_grants(module: &ExtensionModuleConfig) -> Result<Vec<Bare
 fn configured_room_observer(
     module: &ExtensionModuleConfig,
     manifest: &ExtensionManifest,
-    wasm_path: &Path,
+    artifact: &super::loader::ArtifactDigest,
     effective_config: &str,
 ) -> Result<Option<ConfiguredRoomObserver>> {
     let Some(observation) = &module.room_observation else {
@@ -492,7 +544,6 @@ fn configured_room_observer(
             manifest.id
         );
     }
-    let artifact = Sha256::digest(std::fs::read(wasm_path)?);
     // Frozen identity includes effective secrets without persisting or logging their values.
     let identity_input = serde_json::to_vec(&(
         hex::encode(artifact),

@@ -85,7 +85,7 @@ pub(crate) async fn iq_reply_from_oneshot(
     }
 }
 
-fn sleep_ms(ms: u32) -> (impl core::future::Future<Output = ()>, impl FnOnce()) {
+pub(crate) fn sleep_ms(ms: u32) -> (impl core::future::Future<Output = ()>, impl FnOnce()) {
     let timer_id = Rc::new(std::cell::Cell::new(None::<f64>));
     let timer_id_for_set = timer_id.clone();
     let promise = js_sys::Promise::new(&mut move |resolve, _reject| {
@@ -117,7 +117,7 @@ fn global_timer_fn(name: &str) -> Option<js_sys::Function> {
         .and_then(|value| value.dyn_into::<js_sys::Function>().ok())
 }
 
-async fn send_iq_roundtrip(
+pub(crate) async fn send_iq_roundtrip(
     inner: &Rc<RefCell<WaddleClientInner>>,
     stanza: Element,
 ) -> Result<Result<Element, ClientError>, JsValue> {

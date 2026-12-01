@@ -133,13 +133,24 @@ impl LoadedExtension {
     /// Returns an error if the component cannot be read/compiled or its WASI and
     /// extension host imports cannot be linked.
     pub fn load(runtime: &WasmRuntime, wasm_path: &Path) -> Result<Self> {
-        let engine = runtime.engine().clone();
-        let component = Component::from_file(&engine, wasm_path)
+        let component = Component::from_file(runtime.engine(), wasm_path)
             .map_err(anyhow::Error::from)
             .with_context(|| {
                 format!("failed to load WASM component from {}", wasm_path.display())
             })?;
+        Self::from_component(runtime, component)
+    }
 
+    /// Link an already compiled component of `runtime`'s engine. The component
+    /// holds no guest state: every invocation instantiates it in a fresh
+    /// [`Store`], so one compiled component may back the actors of several
+    /// tenants.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the WASI and extension host imports cannot be linked.
+    pub fn from_component(runtime: &WasmRuntime, component: Component) -> Result<Self> {
+        let engine = runtime.engine().clone();
         let mut linker = Linker::<HostState>::new(&engine);
         add_narrow_wasi_to_linker(&mut linker)
             .map_err(anyhow::Error::from)

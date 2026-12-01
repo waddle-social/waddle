@@ -1,5 +1,5 @@
 use super::{
-    ActorRef, ArchiveIdRewrite, BlockingStorage, ConnectionRegistry, ExtensionManager, FullJid,
+    ActorRef, ArchiveIdRewrite, BlockingStorage, ConnectionRegistry, FullJid,
     InMemorySmSessionRegistry, InboundEvent, InboxStorage, MamStorage, RoomRegistryActor,
     StanzaDispatcher, WebSocketState,
 };
@@ -194,9 +194,7 @@ impl HostOwnedResources {
     pub(super) fn owns_configured_bot(target: &FullJid, state: &WebSocketState) -> bool {
         target.resource().as_str() == RESOURCE
             && state
-                .deps
-                .default_services
-                .extension_bot(&jid::Jid::from(target.clone()))
+                .tenant_extension_bot(&jid::Jid::from(target.clone()))
                 .is_some()
     }
 
@@ -215,7 +213,7 @@ impl HostOwnedResources {
 /// Typed dependency context for the interpreter.
 ///
 /// Grows as later migration steps add storage/actor handles
-/// (`extension_manager`, etc.). Threading dependencies through one
+/// (`extensions`, etc.). Threading dependencies through one
 /// struct rather than as loose function parameters keeps the call-site
 /// churn small.
 #[derive(Clone)]
@@ -263,10 +261,10 @@ pub struct Deps<'a> {
     /// Waddle inbox-projection backend. `None` in unit tests; always
     /// supplied in production.
     pub inbox_storage: Option<&'a Arc<dyn InboxStorage>>,
-    /// Wasm-extension manager for XEP-0372/etc. link enrichment.
-    /// `None` in unit tests that don't exercise the
-    /// [`OutboundEvent::RequestEnrichment`] arm.
-    pub extension_manager: Option<&'a Arc<ExtensionManager>>,
+    /// Every tenant's extension runtime. A path that needs one takes the
+    /// runtime of the tenant its authenticated context belongs to. `None`
+    /// in unit tests that don't exercise extensions.
+    pub extensions: Option<&'a Arc<crate::server::tenant_extensions::TenantExtensions>>,
     /// MUC room-registry actor. Used by the
     /// [`OutboundEvent::DispatchToRoom`] arm to look up the per-room
     /// actor and ask it for a frozen
@@ -415,7 +413,7 @@ impl<'a> Deps<'a> {
             sm_session_registry: None,
             mam_storage: None,
             inbox_storage: None,
-            extension_manager: None,
+            extensions: None,
             room_registry: None,
             web_socket_state: None,
             authenticated_principal: None,
@@ -461,7 +459,7 @@ impl<'a> Deps<'a> {
             sm_session_registry: None,
             mam_storage: None,
             inbox_storage: None,
-            extension_manager: None,
+            extensions: None,
             room_registry: None,
             web_socket_state: None,
             authenticated_principal: None,
@@ -499,7 +497,7 @@ impl<'a> Deps<'a> {
             sm_session_registry: None,
             mam_storage: Some(mam_storage),
             inbox_storage: Some(inbox_storage),
-            extension_manager: None,
+            extensions: None,
             room_registry: None,
             web_socket_state: None,
             authenticated_principal: None,
@@ -522,9 +520,9 @@ impl<'a> Deps<'a> {
     /// Build a `Deps` for unit tests that exercise the
     /// [`OutboundEvent::RequestEnrichment`] arm.
     #[cfg(test)]
-    pub fn test_with_extension_manager(
+    pub fn test_with_extensions(
         connection_registry: &'a ConnectionRegistry,
-        extension_manager: &'a Arc<ExtensionManager>,
+        extensions: &'a Arc<crate::server::tenant_extensions::TenantExtensions>,
     ) -> Self {
         Self {
             dispatch_probe_budget: None,
@@ -535,7 +533,7 @@ impl<'a> Deps<'a> {
             sm_session_registry: None,
             mam_storage: None,
             inbox_storage: None,
-            extension_manager: Some(extension_manager),
+            extensions: Some(extensions),
             room_registry: None,
             web_socket_state: None,
             authenticated_principal: None,

@@ -1254,9 +1254,7 @@ async fn handle_iq_disco_info_answers_for_extension_bots() {
     let extensions = state.deps.default_services.extensions.clone();
     let bot = format!("{FIXTURE_BOT_PLUGIN}@{extensions}");
     let manifest = state
-        .deps
-        .protocol
-        .extension_manager
+        .default_extension_manager()
         .manifest_for_plugin(FIXTURE_BOT_PLUGIN)
         .expect("fixture manifest is loaded");
     assert!(!manifest.name.as_str().is_empty());
@@ -1413,16 +1411,20 @@ async fn handle_iq_disco_items_lists_room_bots() {
         fixture.clone(),
         waddle_extensions::PluginId::try_new("uninstalled").expect("plugin"),
     ] {
-        crate::server::extension_bot_rooms::record(db, &room, &plugin)
-            .await
-            .expect("record bot room");
+        crate::server::extension_bot_rooms::record(
+            db,
+            state.tenant_of(&room).domain(),
+            &room,
+            &plugin,
+        )
+        .await
+        .expect("record bot room");
     }
     let bot = format!(
         "{FIXTURE_BOT_PLUGIN}@{}",
         state.deps.default_services.extensions
     );
-    let name =
-        crate::server::extension_bot::bot_name(&state.deps.protocol.extension_manager, &fixture);
+    let name = crate::server::extension_bot::bot_name(&state.default_extension_manager(), &fixture);
     let list = |requester: &FullJid| {
         let (state, phase) = (Arc::clone(&state), ready_phase(requester));
         async move {
@@ -1557,7 +1559,7 @@ async fn handle_iq_answers_profiles_for_extension_bots() {
     let bot = format!("{FIXTURE_BOT_PLUGIN}@{extensions}");
     let installed = crate::server::extension_bot::installed_bot(
         &state.deps.default_services,
-        &state.deps.protocol.extension_manager,
+        &state.default_extension_manager(),
         &bot.parse().expect("bot jid"),
     )
     .expect("fixture bot is installed");

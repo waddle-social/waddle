@@ -708,17 +708,18 @@ pub(super) async fn dispatch_to_room(
     // no extension is handed it as its requester: an extension decides for
     // the accounts it knows, and its hooks have not been reviewed to act for
     // a principal that holds none here.
-    if state.tenant_of(&room_jid).serves(&sender_full.to_bare()) {
-        let _extension_outcome = state
-            .deps
-            .protocol
-            .extension_manager
-            .process_message_enrichments_for_waddle_with_requester(
-                &mut prototype,
-                waddle_id,
-                Some(sender_full.to_bare()),
-            )
-            .await;
+    let room_tenant = state.tenant_of(&room_jid);
+    if room_tenant.serves(&sender_full.to_bare()) {
+        if let Some(runtime) = state.extension_runtime(&room_tenant) {
+            let _extension_outcome = runtime
+                .manager()
+                .process_message_enrichments_for_waddle_with_requester(
+                    &mut prototype,
+                    waddle_id,
+                    Some(sender_full.to_bare()),
+                )
+                .await;
+        }
     }
     // 6. Rich-target validation against the room archive. Runs only
     //    after the gate has admitted the sender, so non-occupants /

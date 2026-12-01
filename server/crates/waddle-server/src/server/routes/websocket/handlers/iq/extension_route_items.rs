@@ -5,6 +5,8 @@ use super::{
     WebSocketState,
 };
 use crate::server::routes::websocket::ResolvedPrincipal;
+use crate::server::tenant_extensions::TenantExtensionRuntime;
+use std::sync::Arc;
 use waddle_xmpp::identity::CanonicalBareJid;
 
 /// The room an extension route node names, from the first route whose
@@ -13,13 +15,11 @@ use waddle_xmpp::identity::CanonicalBareJid;
 /// affiliation is written to the node as named, so a spelling the `jid`
 /// parser would fold (`Room@muc.example.com`) must not stand for the room.
 fn extension_route_room_for_node(
-    state: &WebSocketState,
+    runtime: &TenantExtensionRuntime,
     node: &str,
 ) -> Option<Result<BareJid, ()>> {
-    state
-        .deps
-        .protocol
-        .extension_manager
+    runtime
+        .manager()
         .route_descriptors()
         .iter()
         .find_map(|route| {
@@ -87,22 +87,50 @@ pub(crate) enum ExtensionRouteRoom {
     },
 }
 
-/// The room behind the node `node` of the extensions service `owner`.
+/// Whose extensions service an address is.
+enum RouteOwner {
+    /// No tenant's extensions service.
+    NotExtensions,
+    /// The extensions service of a tenant that runs no extensions now.
+    NoRuntime,
+    /// The extensions service of the tenant running this runtime.
+    Runtime(Arc<TenantExtensionRuntime>),
+}
+
+fn route_owner(state: &WebSocketState, owner: &BareJid) -> RouteOwner {
+    let Some(tenant) = state
+        .tenant_for_address(owner)
+        .filter(|tenant| tenant.services().extensions == owner.as_str())
+    else {
+        return RouteOwner::NotExtensions;
+    };
+    match state.extension_runtime(&tenant) {
+        Some(runtime) => RouteOwner::Runtime(runtime),
+        None => RouteOwner::NoRuntime,
+    }
+}
+
+/// The room behind the node `node` of the extensions service `owner`,
+/// decided by the routes of the runtime of the tenant `owner` belongs to.
+/// A node of a tenant's extensions service is never read through another
+/// tenant's routes, and one of a tenant that runs no extensions serves
+/// nothing.
 pub(crate) async fn extension_route_room(
     state: &WebSocketState,
     owner: &BareJid,
     node: &str,
 ) -> ExtensionRouteRoom {
-    // Extension routes are the default tenant's (extension tenancy follows).
-    if owner.as_str() != state.deps.default_services.extensions {
-        return ExtensionRouteRoom::NotRoomBound;
-    }
-    let room_jid = match extension_route_room_for_node(state, node) {
+    let runtime = match route_owner(state, owner) {
+        RouteOwner::NotExtensions => return ExtensionRouteRoom::NotRoomBound,
+        RouteOwner::NoRuntime => return ExtensionRouteRoom::Denied,
+        RouteOwner::Runtime(runtime) => runtime,
+    };
+    let room_jid = match extension_route_room_for_node(&runtime, node) {
         None => return ExtensionRouteRoom::NotRoomBound,
         Some(Err(())) => return ExtensionRouteRoom::Denied,
         Some(Ok(room_jid)) => room_jid,
     };
-    if room_jid.domain().as_str() != state.deps.default_services.muc {
+    if !runtime.serves_room(&room_jid) {
         return ExtensionRouteRoom::Denied;
     }
     let Some(channel_id) = waddle_xmpp::parse_managed_room_jid(&room_jid) else {
@@ -230,12 +258,15 @@ pub(super) async fn handle_extension_route_items(
     request: PubSubItemsRead<'_>,
 ) -> Vec<String> {
     let node = request.node;
-    let room_jid = match extension_route_room_for_node(state, node) {
+    let RouteOwner::Runtime(runtime) = route_owner(state, request.target_jid) else {
+        return vec![iq_to_xml(build_pubsub_error(iq, PubSubError::NodeNotFound))];
+    };
+    let room_jid = match extension_route_room_for_node(&runtime, node) {
         Some(Ok(room_jid)) => room_jid,
         Some(Err(())) => return vec![iq_to_xml(build_pubsub_error(iq, PubSubError::InvalidJid))],
         None => return vec![iq_to_xml(build_pubsub_error(iq, PubSubError::NodeNotFound))],
     };
-    if room_jid.domain().as_str() != muc_domain {
+    if room_jid.domain().as_str() != muc_domain || !runtime.serves_room(&room_jid) {
         return vec![iq_to_xml(build_pubsub_error(iq, PubSubError::InvalidJid))];
     }
     if waddle_xmpp::parse_managed_room_jid(&room_jid).is_none() {

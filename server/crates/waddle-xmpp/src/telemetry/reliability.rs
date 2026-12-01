@@ -165,6 +165,24 @@ pub fn add_tenant_manifest_rejected(reason: super::attributes::TenantManifestRej
     add_tenant_manifest_rejected_inner(1, reason);
 }
 
+fn add_tenant_extensions_disabled_inner(
+    count: u64,
+    reason: super::attributes::TenantExtensionsFault,
+) {
+    crate::counter_add!(
+        "xmpp.tenancy.extensions.disabled",
+        "{tenant}",
+        "Tenants whose extensions were disabled, by reason; each disables only that tenant's extensions.",
+        count,
+        reason,
+    );
+}
+
+/// Count one tenant whose extensions were disabled.
+pub fn add_tenant_extensions_disabled(reason: super::attributes::TenantExtensionsFault) {
+    add_tenant_extensions_disabled_inner(1, reason);
+}
+
 fn add_sm_unacked_evicted(count: u64, path: SmEvictionPath) {
     crate::counter_add!(
         "xmpp.sm.unacked_evicted",
@@ -397,6 +415,9 @@ pub fn register_reliability_counters() {
     }
     for reason in super::attributes::TenantManifestRejection::ALL {
         add_tenant_manifest_rejected_inner(0, reason);
+    }
+    for reason in super::attributes::TenantExtensionsFault::ALL {
+        add_tenant_extensions_disabled_inner(0, reason);
     }
     for outcome in SmResumeOutcome::ALL {
         add_sm_resume_results(0, outcome);
