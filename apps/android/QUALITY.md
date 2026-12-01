@@ -44,6 +44,7 @@ other session of the account is online.
 | Area | Web | Churn test | Screenshot | On device |
 | --- | --- | --- | --- | --- |
 | Channels, DMs, group DMs | ✅ | `XmppSessionManagerTest` | `timeline`, `dms`, `home` | — |
+| Browse another server from Rooms (domain → its Spaces and rooms, joinable state): add a channel, add a Space (follows it, joins its rooms) or add everything; remove a channel, a Space or the server; followed Spaces persist per account and room adds, removals and renames arrive live; the channel list groups remote rooms by server, then Space (in progress, #2993) | 🟡 | — | — | — |
 | Rooms on other servers (`urn:waddle:s2s:0`): join by address or `xmpp:` join URI from Rooms, per account; the room's refusal is shown; kept as an autojoin XEP-0402 bookmark and listed with its server. No click-to-load gate for media from other servers yet (web has one) | 🟡 | `XmppSessionManagerRemoteRoomTest`, `RoomAddressTest`, `RemoteRoomsTest` | — | — |
 | Grouped rows, day separators, unread divider, mentions | ✅ | `FeedEntriesTest` | `timeline` | — |
 | Replies, threads, reactions, corrections, retraction | ✅ | `XmppSessionManagerVerbsTest` | `timeline`, `message_actions` | — |
