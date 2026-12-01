@@ -3,7 +3,6 @@ import { dmPeerLabel } from "@/lib/display-names";
 import { knownChannelIdForRoomJid } from "@/lib/channel-room";
 import { roomLinkCandidates, roomLinksKey } from "@/lib/room-links";
 import { channelRoute } from "@/router/routes/channel";
-import { roomsRoute } from "@/router/routes/rooms";
 import { computed, onMounted, onUnmounted, provide, ref, watch } from "vue";
 import { mentionDirectoryKey } from "@/shell/controllers/use-mention-directory";
 import { remoteMediaPolicyKey, remoteMediaSource } from "@/lib/remote-media";
@@ -66,7 +65,7 @@ import AppSidebar from "@/components/community/AppSidebar.vue";
 import CallActivityDock from "@/components/calls/CallActivityDock.vue";
 import CallAudioPlaybackPrompt from "@/components/calls/CallAudioPlaybackPrompt.vue";
 import CurrentCallPanel from "@/components/calls/CurrentCallPanel.vue";
-import { navigate, useRouteMatch, type AdminMatch, type AdminPanel } from "@/router";
+import { buildHref, navigate, useRouteMatch, type AdminMatch, type AdminPanel } from "@/router";
 import { buildHomeDashboardProps } from "@/home/dashboard-props";
 import type { MessageThreadEntry } from "@/channels/threads";
 import { barePeerJid, jidLocalpart } from "@/lib/xmpp/jid";
@@ -418,8 +417,9 @@ provide(roomLinksKey, {
   candidates: () => linkableRooms.value,
   href: (roomJid) => {
     const channelId = linkedRoomId(roomJid);
-    if (channelId) return channelRoute.href({ params: { channelId } });
-    return remoteCommunities.offersRoom(roomJid) ? roomsRoute.href() : null;
+    // Under this tab's account, so a link opened in a new tab keeps it.
+    if (channelId) return buildHref(channelRoute.match({ params: { channelId } }));
+    return remoteCommunities.offersRoom(roomJid) ? buildHref({ id: "rooms" }) : null;
   },
   open: (roomJid) => {
     const channelId = linkedRoomId(roomJid);
