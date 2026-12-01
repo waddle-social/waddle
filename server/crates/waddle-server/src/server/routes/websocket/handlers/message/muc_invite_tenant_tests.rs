@@ -109,7 +109,7 @@ async fn tenant_stores_state() -> Arc<WebSocketState> {
 
 /// The accounts holding `relation` on channel `chan` in `tenant`'s store.
 async fn holders(state: &WebSocketState, tenant: &str, relation: &str) -> Vec<String> {
-    state
+    let mut holders = state
         .deps
         .app_state
         .permission_actor
@@ -124,7 +124,10 @@ async fn holders(state: &WebSocketState, tenant: &str, relation: &str) -> Vec<St
         .expect("list subjects")
         .into_iter()
         .map(|subject: AuthzSubject| subject.id)
-        .collect()
+        .collect::<Vec<_>>();
+    // The permission actor lists subjects in no defined order.
+    holders.sort();
+    holders
 }
 
 async fn grant(state: &WebSocketState, room: &str, account: &str) -> Result<(), String> {
