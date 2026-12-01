@@ -102,6 +102,8 @@
     </plurals>
     <string name="action_open_thread">Open thread</string>
     <string name="author_open_profile">%1$s, open profile</string>
+    <string name="remote_user_label">Remote user</string>
+    <string name="remote_user_detail">%1$s\nHome server: %2$s</string>
     <!-- Compact ages ("2h"): reply card -->
     <string name="age_now">now</string>
     <string name="age_minutes">%1$dm</string>

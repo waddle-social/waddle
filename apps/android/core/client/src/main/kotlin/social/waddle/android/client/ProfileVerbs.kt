@@ -6,6 +6,7 @@ import social.waddle.android.client.store.SessionStores
 import social.waddle.client.ffi.WaddleActivity
 import social.waddle.client.ffi.WaddleAvatar
 import social.waddle.client.ffi.WaddleClientInterface
+import social.waddle.client.ffi.WaddleException
 import social.waddle.client.ffi.WaddleMood
 import social.waddle.client.ffi.WaddleTune
 import social.waddle.client.ffi.WaddleVCard4
@@ -14,6 +15,10 @@ import java.util.Locale
 /** The vCard4 as Waddle may publish it: `fn` and `photo` omitted, so
  *  the server keeps the identity provider's values. */
 internal fun WaddleVCard4.withoutProviderOwnedFields(): WaddleVCard4 = copy(fullName = null, photoUri = null)
+
+/** The name a vCard4 gives its owner: FN, else the nickname; `null` when neither is set. */
+internal fun remoteNameOf(vcard: WaddleVCard4?): String? =
+    listOf(vcard?.fullName, vcard?.nickname).firstNotNullOfOrNull { it?.trim()?.takeIf(String::isNotEmpty) }
 
 /**
  * Profile-publishing passthroughs (XEP-0292 vCard4, XEP-0107/0108/0118
@@ -87,6 +92,33 @@ internal class ProfileVerbs(
         resolveAvatarForLease(own, lease)
         if (!activeSession.isCurrent(lease)) return VerbResult.NotConnected
         return VerbResult.Ok
+    }
+
+    /**
+     * Read a remote person's vCard4 (served over S2S) and record their
+     * name (FN, else nickname) in the display-name table. Fenced by the
+     * owner lease like every other call: a result that lands after a
+     * logout or relogin records nothing.
+     */
+    suspend fun resolveRemoteName(jid: String): RemoteNameLookup {
+        val lease = activeSession.captureOwnerLease() ?: return RemoteNameLookup.Failed
+        val vcard = try {
+            when (val result = activeSession.invokeIfCurrent(lease) { it.fetchVcard4(jid) }) {
+                ActiveSession.LeaseInvocation.Stale,
+                ActiveSession.LeaseInvocation.NotConnected,
+                -> return RemoteNameLookup.Failed
+                is ActiveSession.LeaseInvocation.Completed -> result.value
+            }
+        } catch (cancellation: CancellationException) {
+            throw cancellation
+        } catch (_: WaddleException.Stanza) {
+            return RemoteNameLookup.StanzaError
+        } catch (_: Throwable) {
+            return RemoteNameLookup.Failed
+        }
+        val name = remoteNameOf(vcard) ?: return RemoteNameLookup.NoName
+        val recorded = activeSession.applyIfCurrent(lease) { stores.displayNameStore.record(jid, name) }
+        return if (recorded) RemoteNameLookup.Found else RemoteNameLookup.Failed
     }
 
     /**

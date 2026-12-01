@@ -61,6 +61,7 @@ import social.waddle.android.ui.EmptyState
 import social.waddle.android.ui.GroupedRow
 import social.waddle.android.ui.HuddleFieldShape
 import social.waddle.android.ui.KickerText
+import social.waddle.android.ui.RemoteMarker
 import social.waddle.android.ui.SectionKicker
 import social.waddle.android.ui.SegmentedChoice
 import social.waddle.android.ui.WaddleTopBar
@@ -372,7 +373,16 @@ private fun LazyListScope.addMemberItems(state: MembersUiState, actions: Members
         ) {
             HuddleAvatar(jid = entry.jid, name = label, size = AvatarSize.MD)
             Column(modifier = Modifier.weight(1f)) {
-                Text(text = label, style = Waddle.type.body, color = Waddle.colors.fg, maxLines = 1)
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        text = label,
+                        style = Waddle.type.body,
+                        color = Waddle.colors.fg,
+                        maxLines = 1,
+                        modifier = Modifier.weight(1f, fill = false),
+                    )
+                    RemoteMarker(entry.jid)
+                }
                 Text(
                     text = entry.jid,
                     style = Waddle.type.time,
@@ -425,13 +435,17 @@ private fun MemberCard(row: MemberRow, onClick: () -> Unit) {
                 ground = colors.surface,
             )
             Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(Waddle.space.xxs)) {
-                Text(
-                    text = row.displayName,
-                    style = MaterialTheme.typography.titleMedium,
-                    color = colors.fg,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        text = row.displayName,
+                        style = MaterialTheme.typography.titleMedium,
+                        color = colors.fg,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false),
+                    )
+                    RemoteMarker(row.jid)
+                }
                 RoleLine(affiliation = row.affiliation, hats = row.hats)
                 Text(
                     text = statusOf(row),
