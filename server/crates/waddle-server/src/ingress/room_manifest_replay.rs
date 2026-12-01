@@ -1,6 +1,4 @@
 //! A sealed room child may reach only its frozen endpoint and occupancy.
-#[cfg(feature = "clustering")]
-use crate::ingress_uow::CanonicalMessageRepository;
 use crate::ingress_uow::IngressFencing;
 use crate::server::routes::interpret::Deps;
 use crate::server::routes::interpret::FullJidDeliveryOutcome;
@@ -181,74 +179,7 @@ async fn enqueue_at_durable_seat(
     }
 }
 
-/// Retire a frozen child whose occupant the room's durable occupancy no
-/// longer seats, on a node that cannot ask the actor the manifest was sealed
-/// by.
-///
-/// Nothing is retired while the claim the manifest was sealed under is still
-/// the room's claim: that owner's actor holds the roster and decides. Once
-/// the claim has moved, the successor's roster is the recorded occupancy, so
-/// the frozen occupant has left when the target has no row, when its row is
-/// another occupancy than the child was sealed for (another connection
-/// generation or another seat identity), and when the child records no seat
-/// to compare the row with. A row of the sealed occupancy stays owed; a row whose connection is gone is removed by the
-/// owner's ghost sweep or by the next owner's seating.
-#[cfg(feature = "clustering")]
-async fn retire_departed_durable_seat(
-    uow: &IngressUnitOfWork,
-    manifest: &FrozenRoomManifest,
-    key: waddle_xmpp::ingress::MessageKey,
-    progress: &super::recorded::RouteProgress,
-    sealed_seat: Option<SealedSeat>,
-    target: &FullJid,
-) -> Result<Option<Vec<IngressEffectIntent>>, IngressUowError> {
-    use crate::ingress_uow::RoomOccupantLookup;
-    let Some(sealed) = manifest.claim_fence.as_ref() else {
-        return Ok(None);
-    };
-    if !durable_occupancy_applies(uow, manifest) {
-        return Ok(None);
-    }
-    let mut transaction = uow
-        .begin_with_timeouts(Duration::from_millis(100), PROBE_TIMEOUT)
-        .await?;
-    let claim =
-        crate::ingress_uow::ClaimRepository::room_claim(&mut transaction, &manifest.room).await?;
-    let seat = crate::ingress_uow::RoomOccupantRepository::lookup(
-        &mut transaction,
-        &manifest.room,
-        target,
-    )
-    .await?;
-    transaction.commit().await?;
-    let sealed_claim_current = claim
-        .as_ref()
-        .is_some_and(|(owner, epoch)| *owner == sealed.owner && *epoch == sealed.epoch);
-    let frozen_occupant_left = match &seat {
-        RoomOccupantLookup::Absent => true,
-        RoomOccupantLookup::Seated(seat) => !frozen_seat_stands(sealed_seat, seat),
-        // An unreadable row proves neither a seat nor its absence.
-        RoomOccupantLookup::Unparseable => false,
-    };
-    if sealed_claim_current || !frozen_occupant_left {
-        return Ok(None);
-    }
-    crate::ingress_uow::run_with_retry(5, || {
-        super::execute_uow::record_policy_progress(
-            uow,
-            key,
-            progress,
-            std::slice::from_ref(target),
-            DeliveryPolicyDiscardReason::OccupancyDeparted,
-        )
-    })
-    .await
-    .map(Some)
-    .map_err(|failure| failure.last_error)
-}
-
 /// Without cluster claims a room has one owner and its actor decides.
-#[cfg(not(feature = "clustering"))]
 async fn retire_departed_durable_seat(
     _uow: &IngressUnitOfWork,
     _manifest: &FrozenRoomManifest,
@@ -281,18 +212,6 @@ async fn under_current_claim<R>(
     match uow.fencing() {
         IngressFencing::SingleNode if fence.is_none() => Ok(action.await),
         IngressFencing::SingleNode => Err(IngressUowError::ClaimFenceMissing),
-        #[cfg(feature = "clustering")]
-        crate::ingress_uow::IngressFencing::Clustered(_) => {
-            let fence = fence.ok_or(IngressUowError::ClaimFenceMissing)?;
-            let mut transaction = uow
-                .begin_with_timeouts(Duration::from_millis(100), PROBE_TIMEOUT)
-                .await?;
-            CanonicalMessageRepository::protect_room_acceptance(&mut transaction, room, fence)
-                .await?;
-            let outcome = action.await;
-            transaction.commit().await?;
-            Ok(outcome)
-        }
     }
 }
 
@@ -306,16 +225,6 @@ async fn enqueue_under_current_node(
     match uow.fencing() {
         IngressFencing::SingleNode if fence.is_none() => Ok(action()),
         IngressFencing::SingleNode => Err(IngressUowError::ClaimFenceMissing),
-        #[cfg(feature = "clustering")]
-        crate::ingress_uow::IngressFencing::Clustered(identity) => {
-            let expected = &fence.ok_or(IngressUowError::ClaimFenceMissing)?.owner;
-            let _publication = identity
-                .guard_if_current(expected)
-                .await
-                .ok_or(IngressUowError::AuthorityStopped)?;
-            // No await separates the active exact-owner proof and the sink.
-            Ok(action())
-        }
     }
 }
 
@@ -540,21 +449,6 @@ pub(super) async fn settle_superseded(
                         }
                     };
                     under_current_claim(&uow_owned, &room, fence.as_ref(), async {
-                        #[cfg(feature = "clustering")]
-                        let _publication = match uow_owned.fencing() {
-                            crate::ingress_uow::IngressFencing::Clustered(identity) => Some(
-                                identity
-                                    .guard_if_current(
-                                        &fence
-                                            .as_ref()
-                                            .ok_or(IngressUowError::ClaimFenceMissing)?
-                                            .owner,
-                                    )
-                                    .await
-                                    .ok_or(IngressUowError::AuthorityStopped)?,
-                            ),
-                            IngressFencing::SingleNode => None,
-                        };
                         crate::ingress_uow::run_with_retry(5, || {
                             super::execute_uow::record_policy_progress(
                                 &uow_owned,
@@ -1222,220 +1116,6 @@ mod tests {
         );
     }
 
-    #[cfg(feature = "clustering")]
-    #[tokio::test]
-    async fn xep0045_cancelled_caller_cannot_publish_after_queued_node_rotation() {
-        use waddle_xmpp::ownership::NodeIdentity;
-        let Some(mut fixture) =
-            super::super::test_support::IngressFixture::postgres("manifest_cancelled_enqueue")
-                .await
-        else {
-            return;
-        };
-        let room: jid::BareJid = "room@muc.example.test".parse().expect("room");
-        let fence = fixture.room_fence(&room).await;
-        let crate::ingress_uow::IngressFencing::Clustered(identity) = fixture.uow.fencing() else {
-            panic!("clustered fixture");
-        };
-        let identity = identity.clone();
-        let preceding_publication = identity
-            .guard_if_current(&fence.owner)
-            .await
-            .expect("preceding publication");
-        let writer_started = std::sync::Arc::new(tokio::sync::Notify::new());
-        let writer_signal = writer_started.clone();
-        let rotation = tokio::spawn(async move {
-            writer_signal.notify_one();
-            identity
-                .rotate(NodeIdentity::new("replacement", "new-incarnation"))
-                .await;
-        });
-        writer_started.notified().await;
-        let sink_waiting = std::sync::Arc::new(tokio::sync::Notify::new());
-        let waiting_signal = sink_waiting.clone();
-        let invoked = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-        let callback_invoked = invoked.clone();
-        let (completion, completed) = tokio::sync::oneshot::channel();
-        let uow = fixture.uow.clone();
-        let actor_action = tokio::spawn(async move {
-            let result = under_current_claim(&uow, &room, Some(&fence), async {
-                waiting_signal.notify_one();
-                enqueue_under_current_node(&uow, Some(&fence), || {
-                    callback_invoked.store(true, std::sync::atomic::Ordering::SeqCst);
-                    BroadcastOutcome::Delivered
-                })
-                .await
-            })
-            .await
-            .and_then(|outcome| outcome);
-            completion
-                .send(result)
-                .expect("test observes actor-owned action");
-        });
-        let caller = tokio::spawn(async move {
-            actor_action.await.expect("actor action join");
-        });
-        sink_waiting.notified().await;
-        caller.abort();
-        assert!(caller.await.expect_err("caller cancelled").is_cancelled());
-        drop(preceding_publication);
-        tokio::time::timeout(Duration::from_secs(1), rotation)
-            .await
-            .expect("rotation resolves")
-            .expect("rotation join");
-        let result = tokio::time::timeout(Duration::from_secs(1), completed)
-            .await
-            .expect("actor action survives caller cancellation")
-            .expect("completion");
-        assert!(
-            matches!(result, Err(IngressUowError::AuthorityStopped)),
-            "captured old actor owner cannot publish after rotation"
-        );
-        assert!(
-            !invoked.load(std::sync::atomic::Ordering::SeqCst),
-            "stale socket callback was never invoked"
-        );
-        fixture.close().await;
-    }
-
-    #[cfg(feature = "clustering")]
-    #[tokio::test]
-    async fn xep0045_room_claim_protection_does_not_deadlock_queued_node_rotation() {
-        use waddle_xmpp::ownership::NodeIdentity;
-        let Some(mut fixture) =
-            super::super::test_support::IngressFixture::postgres("manifest_rotation").await
-        else {
-            return;
-        };
-        let room: jid::BareJid = "room@muc.example.test".parse().expect("room");
-        let fence = fixture.room_fence(&room).await;
-        let crate::ingress_uow::IngressFencing::Clustered(identity) = fixture.uow.fencing() else {
-            panic!("clustered fixture");
-        };
-        let identity = identity.clone();
-        let preceding_publication = identity
-            .guard_if_current(&fence.owner)
-            .await
-            .expect("preceding publication");
-        let entered = std::sync::Arc::new(tokio::sync::Notify::new());
-        let enter_sink = std::sync::Arc::new(tokio::sync::Notify::new());
-        let uow = fixture.uow.clone();
-        let entered_action = entered.clone();
-        let enter_action = enter_sink.clone();
-        let sink_identity = identity.clone();
-        let sink_fence = fence.clone();
-        let child = tokio::spawn(async move {
-            under_current_claim(&uow, &room, Some(&fence), async {
-                entered_action.notify_one();
-                enter_action.notified().await;
-                sink_identity
-                    .guard_if_current(&sink_fence.owner)
-                    .await
-                    .is_some()
-            })
-            .await
-        });
-        entered.notified().await;
-        let rotation_started = std::sync::Arc::new(tokio::sync::Notify::new());
-        let started = rotation_started.clone();
-        let rotation = tokio::spawn(async move {
-            started.notify_one();
-            identity
-                .rotate(NodeIdentity::new("replacement", "replacement-epoch"))
-                .await;
-        });
-        rotation_started.notified().await;
-        drop(preceding_publication);
-        tokio::time::timeout(Duration::from_secs(1), rotation)
-            .await
-            .expect("outer claim row protection does not retain rotation gate")
-            .expect("rotation join");
-        enter_sink.notify_one();
-        let accepted = tokio::time::timeout(Duration::from_secs(1), child)
-            .await
-            .expect("inner node guard resolves after rotation")
-            .expect("child join")
-            .expect("protected action completes");
-        assert!(!accepted, "inner sink must reject the old node incarnation");
-        fixture.close().await;
-    }
-
-    #[cfg(feature = "clustering")]
-    #[tokio::test]
-    async fn xep0045_current_claim_blocks_takeover_until_child_acceptance_resolves() {
-        let Some(mut fixture) =
-            super::super::test_support::IngressFixture::postgres("manifest_current_claim").await
-        else {
-            return;
-        };
-        let room: jid::BareJid = "room@muc.example.test".parse().expect("room");
-        let fence = fixture.room_fence(&room).await;
-        let accepted = std::sync::Arc::new(tokio::sync::Notify::new());
-        let release = std::sync::Arc::new(tokio::sync::Notify::new());
-        let uow = fixture.uow.clone();
-        let child_room = room.clone();
-        let child_fence = fence.clone();
-        let child_started = accepted.clone();
-        let child_release = release.clone();
-        let child = tokio::spawn(async move {
-            under_current_claim(&uow, &child_room, Some(&child_fence), async move {
-                child_started.notify_one();
-                child_release.notified().await;
-                "durable child accepted"
-            })
-            .await
-        });
-        accepted.notified().await;
-        let db = fixture.db.clone();
-        let claim_entity = format!("room_actor:{room}");
-        let takeover = tokio::spawn(async move {
-            let connection = db.guard().await.expect("claim updater");
-            connection
-                .execute(
-                    "UPDATE clustering_claims SET claim_epoch = claim_epoch + 1 WHERE entity = ? /* manifest_current_claim_takeover */",
-                    crate::db_params![claim_entity],
-                )
-                .await
-                .expect("takeover completes");
-        });
-        let connection = fixture.db.guard().await.expect("lock observer");
-        tokio::time::timeout(Duration::from_secs(5), async {
-            loop {
-                let mut rows = connection.query("SELECT COUNT(*) FROM pg_stat_activity WHERE wait_event_type = 'Lock' AND query LIKE '%UPDATE clustering_claims SET claim_epoch%' AND query LIKE '%manifest_current_claim_takeover%'", ()).await.expect("lock waiters");
-                let count: i64 = rows.next().await.expect("row read").expect("count row").get(0).expect("count");
-                if count > 0 { break; }
-                tokio::task::yield_now().await;
-            }
-        }).await.expect("takeover waits on current claim");
-        drop(connection);
-        assert!(
-            !takeover.is_finished(),
-            "claim remains held throughout acceptance"
-        );
-        release.notify_one();
-        assert_eq!(
-            child
-                .await
-                .expect("child join")
-                .expect("accepted under current claim"),
-            "durable child accepted"
-        );
-        takeover.await.expect("takeover join");
-        let invoked = std::sync::atomic::AtomicBool::new(false);
-        assert!(
-            under_current_claim(&fixture.uow, &room, Some(&fence), async {
-                invoked.store(true, std::sync::atomic::Ordering::SeqCst);
-            })
-            .await
-            .is_err()
-        );
-        assert!(
-            !invoked.load(std::sync::atomic::Ordering::SeqCst),
-            "historical claim cannot enter sink after takeover"
-        );
-        fixture.close().await;
-    }
-
     #[test]
     fn xep0045_sealed_copy_rejects_a_new_resource_and_changed_canonical_content() {
         let room: jid::BareJid = "room@muc.example.test".parse().expect("room");
@@ -1507,7 +1187,3 @@ mod tests {
 #[cfg(test)]
 #[path = "room_manifest_replay_transient_tests.rs"]
 mod transient_tests;
-
-#[cfg(all(test, feature = "clustering"))]
-#[path = "room_manifest_replay_seat_tests.rs"]
-mod seat_tests;

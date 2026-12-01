@@ -185,22 +185,6 @@ async fn try_deliver_registered_remote_resource(
     target: &FullJid,
     stanza: &Stanza,
 ) -> bool {
-    #[cfg(feature = "clustering")]
-    {
-        let Some(addressing) = state.deps.app_state.clustering_claims.addressing() else {
-            return false;
-        };
-        addressing
-            .connection(target)
-            .deliver_to_registered_remote(
-                stanza,
-                waddle_xmpp::registry::DeliveryKind::DirectFrame,
-                None,
-            )
-            .await
-            .is_some()
-    }
-    #[cfg(not(feature = "clustering"))]
     {
         let _ = (state, target, stanza);
         false

@@ -362,20 +362,6 @@ struct CurrentWork {
 async fn current_owner(
     tx: &mut IngressUowTransaction<'_>,
 ) -> Result<NodeIdentity, ObservationError> {
-    #[cfg(feature = "clustering")]
-    if let Some(identity) = tx.bound_node_identity().cloned() {
-        let owner = tx
-            .retained_authority()
-            .map_or_else(|| identity.current(), |guard| guard.identity().clone());
-        let authority = tx
-            .acquire_authority(&owner)
-            .await
-            .map_err(|_| ObservationError::AuthorityStopped)?;
-        if let Some(authority) = authority {
-            tx.retain_authority(authority);
-        }
-        return Ok(owner);
-    }
     // The transaction is only used above in clustering builds.
     let _ = tx;
     Ok(NodeIdentity::local())

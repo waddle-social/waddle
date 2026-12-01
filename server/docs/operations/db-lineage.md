@@ -19,8 +19,7 @@ At readiness time, each durable database pool validates one row in `_lineage`:
 - `format` (lineage table schema version)
 
 Readiness fails if any attested value is missing, malformed, stale, or
-mismatched. A clustered deployment also fails readiness when any durable store
-uses SQLite instead of PostgreSQL.
+mismatched.
 
 The lineage table is created with bootstrap DDL outside the migration ledger and
 versions itself by its `format` column. Existing installations that lack the table
@@ -46,13 +45,6 @@ steps 2 and 4 in the SAME `helm upgrade` that carries the image bump.
 Single-node: a lineage-aware pod against an un-enrolled database stays
 alive but permanently unready (it never promotes to serving and starts no
 background janitors) until enrollment happens and the pod restarts.
-Clustered: `enroll` on that rollout is a HARD precondition — a clustered
-pod refuses to start at all against a database with no lineage row (it
-would otherwise write lease/registration rows before attestation), so
-omitting the action produces `CrashLoopBackOff`, not a 503. Enrollment is
-idempotent, so applying `enroll` to every replica of that one rollout is
-safe.
-
 This binds the configured `WADDLE_DEPLOYMENT_UUID` into `_lineage` and records the
 live PostgreSQL and schema identity.
 
@@ -137,15 +129,9 @@ writing anything — including the append-only migration ledger — and the
 log names the refusal. This surfaces as `CrashLoopBackOff` rather than a
 not-ready pod; fix the DSN/UUID (or perform adoption) and roll. A database
 with NO lineage row proceeds un-enrolled on single-node deployments (held
-not-ready by the readiness gate instead); a CLUSTERED deployment refuses a
-row-less database outright unless the rollout carries the `enroll` action.
+not-ready by the readiness gate instead).
 
 A database that is simply UNREACHABLE during startup attestation also fails
 startup (after a short bounded retry): the restart backoff is the retry
 loop, and the next boot runs a full bootstrap. Only definitive lineage
 refusals keep the pod alive-but-unready.
-
-## Clustering requirement
-
-Clustered Waddle deployments require PostgreSQL. SQLite is unsuitable and fails
-readiness in clustered mode.

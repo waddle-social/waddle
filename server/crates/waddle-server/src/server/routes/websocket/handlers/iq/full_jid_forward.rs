@@ -9,8 +9,6 @@ use super::{
     Jid, Stanza, WebSocketState,
 };
 use crate::db::blocking::BlockingStorageError;
-#[cfg(feature = "clustering")]
-use crate::server::routes::interpret::FullJidDeliveryOutcome;
 use crate::server::routes::interpret::OrderedRelayRouteOrigin;
 
 enum BlockDirection {
@@ -126,45 +124,6 @@ pub(super) async fn route_full_jid_iq(
     *iq.from_mut() = Some(Jid::from(sender_jid.clone()));
     *iq.to_mut() = Some(Jid::from(target.clone()));
     let stanza = Stanza::Iq(Box::new(iq.clone()));
-    #[cfg(feature = "clustering")]
-    if let (Some(origin), Some(addressing)) = (
-        ordered_relay_origin.as_ref(),
-        state.deps.app_state.clustering_claims.addressing(),
-    ) {
-        if let Some(outcome) = addressing
-            .connection(&target)
-            .deliver(&stanza, origin, None, None)
-            .await
-        {
-            return match outcome {
-                FullJidDeliveryOutcome::Delivered
-                | FullJidDeliveryOutcome::QueuedDetached
-                | FullJidDeliveryOutcome::Dropped => Vec::new(),
-                #[cfg(feature = "clustering")]
-                FullJidDeliveryOutcome::MaybeCommitted => Vec::new(),
-                FullJidDeliveryOutcome::Unavailable => fallback_iq_frames(&iq, state),
-            };
-        }
-        if let Some(outcome) = addressing
-            .connection(&target)
-            .deliver_to_registered_remote(
-                &stanza,
-                waddle_xmpp::registry::DeliveryKind::PeerStanza,
-                None,
-            )
-            .await
-        {
-            return match outcome {
-                FullJidDeliveryOutcome::Delivered
-                | FullJidDeliveryOutcome::QueuedDetached
-                | FullJidDeliveryOutcome::Dropped => Vec::new(),
-                #[cfg(feature = "clustering")]
-                FullJidDeliveryOutcome::MaybeCommitted => Vec::new(),
-                FullJidDeliveryOutcome::Unavailable => fallback_iq_frames(&iq, state),
-            };
-        }
-    }
-    #[cfg(not(feature = "clustering"))]
     let _ = ordered_relay_origin;
     let send = state
         .deps

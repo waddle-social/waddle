@@ -10,9 +10,6 @@ use std::sync::Arc;
 use waddle_xmpp::mam::ArchivedMessage;
 use waddle_xmpp_core::xep0359::StanzaId;
 
-#[cfg(feature = "clustering")]
-use waddle_xmpp::ownership::SharedNodeIdentity;
-
 /// Test-only owner of the opaque facade; it exposes no underlying handles.
 ///
 /// ```compile_fail
@@ -50,13 +47,7 @@ impl SharedPendingResolverFixture {
         lineage: LineageConfig,
         owner: Option<&crate::db::DarkMigrationOwnerConfig>,
     ) -> anyhow::Result<Self> {
-        let shared = SharedCorrectnessFixture::from_pool(
-            pool,
-            config,
-            lineage,
-            #[cfg(feature = "clustering")]
-            None,
-        )?;
+        let shared = SharedCorrectnessFixture::from_pool(pool, config, lineage)?;
         match pool.global().driver() {
             crate::db::DatabaseDriver::Postgres => {
                 let owner = owner.ok_or_else(|| anyhow::anyhow!("owner handoff required"))?;
@@ -143,14 +134,9 @@ impl SharedCorrectnessFixture {
         pool: &DatabasePool,
         config: &IngressConfig,
         lineage: LineageConfig,
-        #[cfg(feature = "clustering")] node_identity: Option<SharedNodeIdentity>,
     ) -> anyhow::Result<Self> {
         Ok(Self(DarkSharedCorrectness::from_pool(
-            pool,
-            config,
-            lineage,
-            #[cfg(feature = "clustering")]
-            node_identity,
+            pool, config, lineage,
         )?))
     }
 
@@ -162,15 +148,8 @@ impl SharedCorrectnessFixture {
         config: &IngressConfig,
         lineage: LineageConfig,
         owner: &crate::db::DarkMigrationOwnerConfig,
-        #[cfg(feature = "clustering")] node_identity: Option<SharedNodeIdentity>,
     ) -> anyhow::Result<Self> {
-        let fixture = Self::from_pool(
-            pool,
-            config,
-            lineage,
-            #[cfg(feature = "clustering")]
-            node_identity,
-        )?;
+        let fixture = Self::from_pool(pool, config, lineage)?;
         crate::db::bootstrap::verify_mam_runtime_attachment(pool.global(), owner).await?;
         Ok(fixture)
     }

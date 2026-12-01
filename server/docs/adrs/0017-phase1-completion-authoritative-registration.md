@@ -1,5 +1,9 @@
 # ADR-0017 Phase 1 Completion — Actor-Authoritative Registration
 
+> **Superseded by [ADR-0022](./0022-per-tenant-turso-storage.md):** the clustering layer
+> was removed. Waddle runs one process per deployment. This document is retained as a
+> historical record.
+
 Companion design note to [ADR-0017](./0017-horizontal-scaling-remote-actors.md).
 Status: **Phase 1 complete — Slices 0–3 landed.** Authoritative fail-closed
 registration (Slice 0), actor-sourced bare-JID selection (Slice 1), 1:1/DM/

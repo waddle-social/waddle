@@ -231,13 +231,6 @@ impl WebSocketLocalRooms {
 /// The carrier of a replica of `state`'s deployment: its cluster's, when
 /// the build clusters, and otherwise none.
 fn cluster_carrier(state: &Arc<WebSocketState>) -> Option<Arc<dyn RoomCarrier>> {
-    #[cfg(feature = "clustering")]
-    {
-        Some(Arc::new(super::s2s_room_relay::ClusterRoomCarrier::new(
-            state,
-        )))
-    }
-    #[cfg(not(feature = "clustering"))]
     {
         let _ = state;
         None
@@ -1426,10 +1419,6 @@ impl Asked<'_> {
             ));
         };
         let deps = build_interpret_deps(self.state, None);
-        #[cfg(feature = "clustering")]
-        let deps = deps.with_ordered_relay_origin(Some(
-            crate::server::routes::interpret::OrderedRelayRouteOrigin::room(&room),
-        ));
         let plan = plan_remote_occupant_groupchat(&deps, room.clone(), message).await;
         // A request for a room another replica holds was carried there
         // before it reached this host; the room's claim moved since.

@@ -259,7 +259,6 @@
     "server/charts/waddle-server/**",
     "server/crates/**",
     "server/crates/**/tests/**",
-    "server/crates/waddle-server/src/clustering/alert_metric_contract.json",
     "server/crates/waddle-server/src/server/routes/websocket/tests/**",
     "server/crates/waddle-server/src/shutdown_deadline.rs",
     "server/crates/waddle-server/tests/it/server_capability_manifest.rs",

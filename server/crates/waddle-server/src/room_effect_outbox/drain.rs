@@ -18,7 +18,6 @@ use kameo::actor::ActorRef;
 use tokio::sync::oneshot;
 use waddle_xmpp::muc::room_registry_actor::{LocalRoomJids, RoomRegistryActor};
 use waddle_xmpp::muc::RoomEffectReservation;
-use waddle_xmpp::ownership::{Entity, EntityType};
 use waddle_xmpp::registry::{
     OutboundWriteAcceptance, WriteAcceptanceEnqueueOutcome, WriteAcceptanceEnqueueRejection,
 };
@@ -39,11 +38,6 @@ const LOCAL_ACCEPTANCE_TIMEOUT: Duration = Duration::from_secs(5);
 const CLAIM_BATCH_CHUNK_SIZE: usize = 8;
 const OWNERSHIP_RETRY_DELAY_MS: i64 = 15_000;
 const OWNERSHIP_DEAD_LETTER_MS: i64 = 24 * 60 * 60 * 1_000;
-
-enum ClaimPresence {
-    Claimed,
-    Unclaimed,
-}
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct RoomEffectDrainSummary {
@@ -395,35 +389,23 @@ async fn drain_claimed(
                 store.clear_unowned_since(&claimed.row.key).await?;
             }
             Ok(_) => {
-                match room_claim_presence(state, &claimed.row.room_jid).await {
-                    Ok(ClaimPresence::Unclaimed) => {
-                        let unowned_since_ms = store
-                            .note_unowned_since_if_absent(
-                                &claimed.row.key,
-                                &claimed.lease_token,
-                                now_ms,
-                            )
-                            .await?
-                            .unwrap_or(now_ms);
-                        if now_ms.saturating_sub(unowned_since_ms) > OWNERSHIP_DEAD_LETTER_MS {
-                            tracing::warn!(
-                                room = %claimed.row.room_jid,
-                                lifecycle = %claimed.row.key.lifecycle,
-                                revision = claimed.row.key.revision.as_i64(),
-                                ordinal = claimed.row.key.ordinal.as_i64(),
-                                unowned_age_ms = now_ms.saturating_sub(unowned_since_ms),
-                                "room effect outbox row remained globally unowned for 24h; dead-lettering"
-                            );
-                            let _ = store
-                                .complete(&claimed.row.key, &claimed.lease_token)
-                                .await?;
-                            return Ok(ClaimDisposition::DeadLettered);
-                        }
-                    }
-                    Ok(ClaimPresence::Claimed) => {
-                        store.clear_unowned_since(&claimed.row.key).await?;
-                    }
-                    Err(()) => {}
+                let unowned_since_ms = store
+                    .note_unowned_since_if_absent(&claimed.row.key, &claimed.lease_token, now_ms)
+                    .await?
+                    .unwrap_or(now_ms);
+                if now_ms.saturating_sub(unowned_since_ms) > OWNERSHIP_DEAD_LETTER_MS {
+                    tracing::warn!(
+                        room = %claimed.row.room_jid,
+                        lifecycle = %claimed.row.key.lifecycle,
+                        revision = claimed.row.key.revision.as_i64(),
+                        ordinal = claimed.row.key.ordinal.as_i64(),
+                        unowned_age_ms = now_ms.saturating_sub(unowned_since_ms),
+                        "room effect outbox row remained globally unowned for 24h; dead-lettering"
+                    );
+                    let _ = store
+                        .complete(&claimed.row.key, &claimed.lease_token)
+                        .await?;
+                    return Ok(ClaimDisposition::DeadLettered);
                 }
                 let release_now_ms = actual_release_base_ms(now_ms);
                 store
@@ -759,12 +741,6 @@ async fn deliver_recipients_concurrently(
                     )
                     .await
                     {
-                        #[cfg(feature = "clustering")]
-                        RegisteredRemoteDelivery::Retryable => {
-                            return RecipientDeliveryOutcome::RemoteRetryable;
-                        }
-                        #[cfg(feature = "clustering")]
-                        RegisteredRemoteDelivery::Delivered => {}
                         RegisteredRemoteDelivery::Absent => {}
                     }
                 }
@@ -814,8 +790,6 @@ async fn deliver_recipients_concurrently(
                     acks.extend(recipient_acks)
                 }
                 RecipientDeliveryOutcome::LocalRetryable => local_retry = true,
-                #[cfg(feature = "clustering")]
-                RecipientDeliveryOutcome::RemoteRetryable => remote_retry = true,
             }
             if lease_lost || renewal_errored {
                 // Let in-flight futures finish (their frames are already
@@ -854,8 +828,6 @@ async fn deliver_recipients_concurrently(
 enum RecipientDeliveryOutcome {
     RecipientDone(Vec<oneshot::Receiver<()>>),
     LocalRetryable,
-    #[cfg(feature = "clustering")]
-    RemoteRetryable,
 }
 
 async fn renew_claim_lease(
@@ -898,37 +870,4 @@ async fn local_room_jids(
                 "room effect outbox could not resolve locally owned rooms"
             );
         })
-}
-
-async fn room_claim_presence(
-    state: &WebSocketState,
-    room_jid: &jid::BareJid,
-) -> Result<ClaimPresence, ()> {
-    let Some(claim_store) = state.deps.app_state.clustering_claims.claim_store.as_ref() else {
-        return Ok(ClaimPresence::Unclaimed);
-    };
-    let entity = Entity::new(EntityType::RoomActor, room_jid.to_string());
-    match tokio::time::timeout(OWNERSHIP_LOOKUP_TIMEOUT, claim_store.current_claim(&entity)).await {
-        Ok(Ok(claim)) => Ok(if claim.is_none() {
-            ClaimPresence::Unclaimed
-        } else {
-            ClaimPresence::Claimed
-        }),
-        Ok(Err(error)) => {
-            tracing::warn!(
-                room = %room_jid,
-                %error,
-                "room effect outbox could not confirm room claim absence; retaining row"
-            );
-            Err(())
-        }
-        Err(_) => {
-            tracing::warn!(
-                room = %room_jid,
-                timeout_ms = OWNERSHIP_LOOKUP_TIMEOUT.as_millis() as u64,
-                "room effect outbox room claim lookup timed out; retaining row"
-            );
-            Err(())
-        }
-    }
 }

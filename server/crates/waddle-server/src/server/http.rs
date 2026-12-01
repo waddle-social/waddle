@@ -2,13 +2,6 @@ use crate::auth::directory::ACCOUNT_KEY_BACKFILL_INTERVAL;
 use crate::call_teardown_outbox::CallTeardownIntent;
 use crate::call_teardown_outbox::CallTeardownOutboxStore;
 use crate::call_teardown_outbox::CallTeardownPersistenceSupervisor;
-#[cfg(feature = "clustering")]
-use crate::clustering::allowlist::PostgresAllowlistStore;
-#[cfg(feature = "clustering")]
-use crate::clustering::resume_asker::SwarmRemoteResumeAsker;
-#[cfg(feature = "clustering")]
-use crate::clustering::route_bridge::OrderedRelayDeliveryServices;
-use crate::clustering::ClusteringHandles;
 use crate::config::DatabaseRuntimeConfig;
 use crate::config::ServerConfig;
 use crate::db::actor::GetDatabase;
@@ -23,8 +16,6 @@ use crate::dnd_projection::DndProjectionStore;
 use crate::dnd_reader::PepDndReader;
 use crate::inbox::DatabaseInboxStorage;
 use crate::ingress::IngressAuthority;
-#[cfg(feature = "clustering")]
-use crate::ingress::IngressStartupError;
 use crate::mam_runtime::DatabaseMamStorage;
 use crate::notification_activity::NotificationActivityStore;
 use crate::notification_outbox::NotificationOutboxStore;
@@ -68,7 +59,7 @@ use crate::server::routes::websocket::{
 use crate::server::session_janitors::{
     spawn_auth_state_janitor, spawn_call_teardown_outbox_janitor,
     spawn_critical_registry_supervisor, spawn_destroy_completion_janitor,
-    spawn_graceful_shutdown_drain, spawn_notification_outbox_janitor, spawn_orphan_reaper_janitor,
+    spawn_graceful_shutdown_drain, spawn_notification_outbox_janitor,
     spawn_pending_delivery_claim_janitor, spawn_push_service_publish_job_janitor,
     spawn_room_dormancy_janitor, spawn_room_effect_outbox_janitor, spawn_sm_expiry_janitor,
     spawn_user_actor_reaper,
@@ -296,20 +287,12 @@ enum IngressColocationError {
         "an attested PostgreSQL {store} store must inherit WADDLE_DATABASE_URL without an explicit override"
     )]
     AttestedStoreRequiresInheritedGlobal { store: &'static str },
-    #[error("clustered attested stream management requires live claim handles")]
-    AttestedSmClaimsUnavailable,
     #[error("attested MAM storage must inherit WADDLE_DATABASE_URL without an explicit override")]
     AttestedMamRequiresInheritedGlobal,
     #[error("shared owner PostgreSQL {store} storage must inherit WADDLE_DATABASE_URL")]
     SharedOwnerRequiresInheritedGlobal { store: &'static str },
     #[error("attested MAM storage requires an independent operator owner/claim-schema handoff")]
     AttestedMamOwnerHandoffRequired,
-    #[cfg(feature = "clustering")]
-    #[error("clustered attested MAM storage requires live claim handles")]
-    AttestedMamClaimsUnavailable,
-    #[cfg(feature = "clustering")]
-    #[error("clustered pending delivery requires live claim handles")]
-    AttestedPendingClaimsUnavailable,
 }
 
 async fn ensure_postgres_ingress_colocation(
@@ -452,12 +435,9 @@ async fn ensure_mam_ingress_colocation(storage: &SqlxMamStorage, global: &Databa
 /// SQLite: MAM always lives in the global database (one pool, one file or one
 /// in-memory database); a different `WADDLE_XMPP_MAM_DATABASE_URL` is a typed
 /// configuration error. PostgreSQL: the configured URL must resolve to the
-/// same live database/schema identity as the global database. Cluster
-/// fencing is enabled only when the cluster has a live claim pair.
+/// same live database/schema identity as the global database.
 pub(crate) async fn create_websocket_mam_storage(
     database_url: Option<String>,
-    clustering_enabled: bool,
-    clustering_claim_pair_live: bool,
     global_db: &Database,
 ) -> Result<Arc<SqlxMamStorage>> {
     let storage = match global_db.driver() {
@@ -502,9 +482,7 @@ pub(crate) async fn create_websocket_mam_storage(
             opened
         }
     };
-    Ok(Arc::new(storage.with_cluster_fencing(
-        clustering_enabled && clustering_claim_pair_live,
-    )))
+    Ok(Arc::new(storage))
 }
 
 /// Selected MAM attachment for startup. The old legacy branch owns a child
@@ -544,8 +522,6 @@ impl MamStartupStorage {
 pub(crate) async fn select_websocket_mam_storage(
     selection: &ResolvedXmppDatabaseUrl,
     owner_handoff: Option<&MamOwnerClaimHandoff>,
-    clustering_enabled: bool,
-    clustering_claim_pair_live: bool,
     global_db: &Database,
 ) -> Result<MamStartupStorage> {
     if global_db.uses_attested_postgres_pool() {
@@ -554,28 +530,12 @@ pub(crate) async fn select_websocket_mam_storage(
         }
         let owner_handoff =
             owner_handoff.ok_or(IngressColocationError::AttestedMamOwnerHandoffRequired)?;
-        // A clustered node fences archive writes with claims, so its claim
-        // pair must be live. A node serving without clustering holds no
-        // claims and attaches the archive alone.
-        #[cfg(feature = "clustering")]
-        if clustering_enabled && !clustering_claim_pair_live {
-            return Err(IngressColocationError::AttestedMamClaimsUnavailable.into());
-        }
-        let storage = if clustering_enabled {
-            DatabaseMamStorage::attach(
-                global_db,
-                owner_handoff.mam_owner.clone(),
-                owner_handoff.claim_schema.clone(),
-            )
-            .await
-        } else {
-            DatabaseMamStorage::attach_single_node(
-                global_db,
-                owner_handoff.mam_owner.clone(),
-                owner_handoff.claim_schema.clone(),
-            )
-            .await
-        }
+        let storage = DatabaseMamStorage::attach(
+            global_db,
+            owner_handoff.mam_owner.clone(),
+            owner_handoff.claim_schema.clone(),
+        )
+        .await
         .inspect_err(|_| {
             waddle_xmpp::telemetry::authority::record_restricted_attach_failure(
                 waddle_xmpp::telemetry::attributes::RestrictedStore::Mam,
@@ -591,22 +551,11 @@ pub(crate) async fn select_websocket_mam_storage(
             }
             .into());
         }
-        let storage = DatabaseMamStorage::attach_legacy_owner(
-            global_db,
-            clustering_enabled,
-            clustering_claim_pair_live,
-        )
-        .await?;
+        let storage = DatabaseMamStorage::attach_legacy_owner(global_db).await?;
         return Ok(MamStartupStorage::OwnerShared(Arc::new(storage)));
     }
 
-    let storage = create_websocket_mam_storage(
-        selection.clone_resolved_url(),
-        clustering_enabled,
-        clustering_claim_pair_live,
-        global_db,
-    )
-    .await?;
+    let storage = create_websocket_mam_storage(selection.clone_resolved_url(), global_db).await?;
     Ok(MamStartupStorage::Legacy(storage))
 }
 
@@ -614,19 +563,11 @@ pub(crate) async fn select_websocket_mam_storage(
 pub(crate) async fn select_mam_storage_for_test(
     selection: &ResolvedXmppDatabaseUrl,
     owner_handoff: Option<&MamOwnerClaimHandoff>,
-    clustering_enabled: bool,
-    clustering_claim_pair_live: bool,
     global_db: &Database,
 ) -> Result<(bool, Option<crate::db::lineage::DurableStore>)> {
-    select_websocket_mam_storage(
-        selection,
-        owner_handoff,
-        clustering_enabled,
-        clustering_claim_pair_live,
-        global_db,
-    )
-    .await
-    .map(|storage| (storage.is_attested(), storage.lineage_alias_target()))
+    select_websocket_mam_storage(selection, owner_handoff, global_db)
+        .await
+        .map(|storage| (storage.is_attested(), storage.lineage_alias_target()))
 }
 
 /// Explicit dependency bundle for [`create_router`]. Grouped into a
@@ -798,10 +739,7 @@ pub(crate) async fn create_router(deps: RouterDeps) -> Result<Router> {
     // failure already failed startup outright, so reaching this point
     // unattested means the latched case.
     if lineage_attested {
-        promote_to_serving_and_spawn_janitors(
-            &websocket_state,
-            server_config.clustering.orphan_reaper_interval,
-        );
+        promote_to_serving_and_spawn_janitors(&websocket_state);
         super::space_deletion_delivery::spawn(
             Arc::clone(&websocket_state),
             s2s_router,
@@ -1086,26 +1024,8 @@ async fn open_ingress_authority(
     config: &ServerConfig,
     state: &AppState,
 ) -> Result<Arc<IngressAuthority>> {
-    #[cfg(feature = "clustering")]
-    let node_identity = if config.clustering.enabled {
-        Some(
-            state
-                .clustering_claims
-                .node_identity
-                .clone()
-                .ok_or(IngressStartupError::NodeIdentityMissing)?,
-        )
-    } else {
-        None
-    };
-    let authority = create_ingress_authority(
-        &config.ingress,
-        &state.db_pool,
-        &state.lineage_config,
-        #[cfg(feature = "clustering")]
-        node_identity,
-    )
-    .await?;
+    let authority =
+        create_ingress_authority(&config.ingress, &state.db_pool, &state.lineage_config).await?;
     authority.bind_receipt_fatal_fence(state.node_lifecycle.fatal_fence_token())?;
     Ok(Arc::new(authority))
 }
@@ -1114,17 +1034,12 @@ async fn create_ingress_authority(
     config: &crate::config::IngressConfig,
     pool: &crate::db::DatabasePool,
     lineage: &crate::config::LineageConfig,
-    #[cfg(feature = "clustering")] node_identity: Option<
-        waddle_xmpp::ownership::SharedNodeIdentity,
-    >,
 ) -> Result<IngressAuthority, crate::ingress::IngressStartupError> {
     if pool.global().uses_attested_postgres_pool() {
         return IngressAuthority::try_new_with_attested_database(
             config.clone(),
             pool.ingress(),
             lineage.clone(),
-            #[cfg(feature = "clustering")]
-            node_identity,
         )
         .await;
     }
@@ -1133,19 +1048,10 @@ async fn create_ingress_authority(
             config.clone(),
             pool.ingress(),
             lineage.clone(),
-            #[cfg(feature = "clustering")]
-            node_identity,
         )
         .await;
     }
-    IngressAuthority::try_new(
-        config.clone(),
-        pool.global().clone(),
-        lineage.clone(),
-        #[cfg(feature = "clustering")]
-        node_identity,
-    )
-    .await
+    IngressAuthority::try_new(config.clone(), pool.global().clone(), lineage.clone()).await
 }
 
 #[cfg(feature = "test-support")]
@@ -1154,14 +1060,7 @@ pub(crate) async fn create_ingress_authority_for_test(
     pool: &crate::db::DatabasePool,
     lineage: &crate::config::LineageConfig,
 ) -> Result<IngressAuthority, crate::ingress::IngressStartupError> {
-    create_ingress_authority(
-        config,
-        pool,
-        lineage,
-        #[cfg(feature = "clustering")]
-        None,
-    )
-    .await
+    create_ingress_authority(config, pool, lineage).await
 }
 
 struct WebSocketStorageDeps {
@@ -1187,16 +1086,6 @@ async fn create_websocket_state(
     } = storage;
     // Create connection registry for WebSocket message routing
     let connection_registry = Arc::new(ConnectionRegistry::new());
-    // ADR-0017 Phase 3 Slice 6: complete the cross-node resume bridge
-    // `clustering::start_if_enabled` handed the swarm's `RelayActor` empty
-    // (the connection registry didn't exist yet at that point in startup) —
-    // the same construction-order chicken-and-egg fix `local_claims` below
-    // already applies. A no-op when clustering is disabled or this binary
-    // lacks the `clustering` feature (`resume_bridge` is `None`).
-    #[cfg(feature = "clustering")]
-    if let Some(resume_bridge) = &state.clustering_claims.resume_bridge {
-        resume_bridge.wire(Arc::clone(&connection_registry));
-    }
 
     // ADR-0017 Phase 1: spawn the actor-backed per-user registry. It is
     // populated alongside `connection_registry` on the live register/
@@ -1213,46 +1102,6 @@ async fn create_websocket_state(
             waddle_xmpp::registry::UserRegistryActor::new(),
         )
     };
-    // ADR-0017 Phase 4 Slice 1b: wire the same clustering claim
-    // store/identity pair into UserRegistry that SM sessions and rooms use.
-    // A `None` pair (clustering disabled, non-Postgres, or non-clustering
-    // build) leaves the registry on its single-node in-process default.
-    // The single-node default is already observed: the registry constructs
-    // its own ObservedClaimStore-wrapped InProcessClaimStore, so no
-    // unconditional re-wiring is needed here (re-wiring after spawn races
-    // hydration; #1648 review).
-    if let Some((claim_store, node_identity)) = state.clustering_claims.claim_pair() {
-        // An account's claim also covers coordinator bindings the registry
-        // has no entry for, so the registry's release goes through the
-        // coordinator. The coordinator is published before this node
-        // serves a connection; until then the store is the cluster's own.
-        let coordinator_state = Arc::downgrade(&state);
-        let claim_store: Arc<dyn waddle_xmpp::ownership::ClaimStore> =
-            Arc::new(crate::account_coordinator::MirrorClaimStore::new(
-                claim_store,
-                Arc::new(move || {
-                    coordinator_state
-                        .upgrade()
-                        .and_then(|state| state.account_authority().coordinators().cloned())
-                }),
-            ));
-        if let Err(_error) = user_registry
-            .tell(waddle_xmpp::registry::WireUserClusteringClaims {
-                claim_store,
-                node_identity,
-            })
-            .mailbox_timeout(std::time::Duration::from_secs(2))
-            .await
-        {
-            warn!("failed to wire clustering claims into the user registry");
-        }
-    }
-    #[cfg(feature = "clustering")]
-    if let Some(user_local_claims) = &state.clustering_claims.user_local_claims {
-        user_local_claims.wire(user_registry.clone());
-        user_local_claims.wire_connection_registry(Arc::clone(&connection_registry));
-    }
-
     // Read the MUC room registry and PubSub storage off the shared
     // `AppState` — both are built in `start_with_config` so admin V2
     // handlers and the WebSocket transport operate on the same handles.
@@ -1331,15 +1180,9 @@ async fn create_websocket_state(
 
     let websocket_command_registry = Arc::new(waddle_xmpp::commands::CommandRegistry::new());
 
-    let call_teardown_node_identity = state
-        .clustering_claims
-        .node_identity
-        .clone()
-        .unwrap_or_else(|| {
-            waddle_xmpp::ownership::SharedNodeIdentity::new(
-                waddle_xmpp::ownership::NodeIdentity::local(),
-            )
-        });
+    let call_teardown_node_identity = waddle_xmpp::ownership::SharedNodeIdentity::new(
+        waddle_xmpp::ownership::NodeIdentity::local(),
+    );
     let call_teardown_db = state.db_pool.global().clone();
     let call_teardown_outbox = Arc::new(
         if call_teardown_db.uses_attested_postgres_pool() {
@@ -1481,27 +1324,15 @@ async fn create_websocket_state(
     // Open pending delivery before SM recovery so poison-source quarantine can
     // settle durable ACK windows through the same store used by live delivery.
     // Both stores register their pools before the startup attestation gate.
-    let pending_delivery_storage = create_pending_delivery_storage(
-        xmpp_config,
-        server_config,
-        &state.clustering_claims,
-        state.db_pool.global(),
-        &state,
-    )
-    .await?;
+    let pending_delivery_storage =
+        create_pending_delivery_storage(xmpp_config, state.db_pool.global(), &state).await?;
     let sm_session_registry = create_sm_session_registry(
         xmpp_config,
-        server_config,
-        &state.clustering_claims,
         state.db_pool.global(),
         &state,
         Arc::clone(&pending_delivery_storage),
     )
     .await?;
-    #[cfg(feature = "clustering")]
-    if let Some(local_claims) = &state.clustering_claims.local_claims {
-        local_claims.wire_connection_registry(Arc::clone(&connection_registry));
-    }
     // ---- Startup lineage attestation gate (#1652) ----
     // All durable stores are open and registered; seal the registry and run
     // the one startup attestation pass BEFORE anything mutates application
@@ -1509,9 +1340,8 @@ async fn create_websocket_state(
     // LiveKit reconciliation). A mis-provisioned database must not be
     // written to by a node that will never serve from it. Transient
     // transport errors get a short bounded retry; a definitive failure
-    // latches the lifecycle so no path (including clustering lease
-    // recovery) can ever promote this process to `Serving` — recovery is an
-    // operator restart after the cause is fixed.
+    // latches the lifecycle so no path can ever promote this process to
+    // `Serving` — recovery is an operator restart after the cause is fixed.
     state.seal_lineage_registry();
     let lineage_report = attest_startup_lineage(&state).await;
     let lineage_attested = lineage_report.is_attested();
@@ -2045,54 +1875,6 @@ async fn create_websocket_state(
         websocket_state.deps.protocol.sfu.clone(),
     )
     .await;
-    #[cfg(feature = "clustering")]
-    if let (Some(bridge), Some((claim_store, node_identity))) = (
-        &state.clustering_claims.ordered_relay_delivery_bridge,
-        state.clustering_claims.claim_pair(),
-    ) {
-        if let (Some(node_lease), Some(node_lease_ttl)) = (
-            &state.clustering_claims.node_lease,
-            state.clustering_claims.lease_ttl,
-        ) {
-            bridge.wire(Arc::new(OrderedRelayDeliveryServices {
-                occupancy_database: state.db_pool.global().clone(),
-                claim_store,
-                allowlist_store: Arc::new(PostgresAllowlistStore::new(
-                    state.db_pool.global().clone(),
-                )),
-                node_lease: Arc::clone(node_lease),
-                node_lease_ttl,
-                resource_presence: state.clustering_claims.resource_presence.clone(),
-                cluster_membership: state.clustering_claims.cluster_membership.clone(),
-                node_identity,
-                connection_registry: Arc::clone(&websocket_state.deps.protocol.connection_registry),
-                user_registry: websocket_state.deps.protocol.user_registry.clone(),
-                sm_session_registry: Arc::clone(&websocket_state.deps.protocol.sm_session_registry),
-                blocking_storage: Arc::clone(&websocket_state.deps.protocol.blocking_storage),
-                web_socket_state: Arc::downgrade(&websocket_state),
-            }));
-            // The durable mailbox: this node's poller finds the entries it
-            // owes a decision, and origin commits hint the owner through the
-            // relay. Both idle while remote room acceptance uses the relay.
-            websocket_state
-                .deps
-                .protocol
-                .ingress
-                .bind_mailbox_hints(Arc::clone(bridge) as Arc<_>);
-            // Room actors record the seats they grant and remove through
-            // the ingress authority, so a successor owner recovers them.
-            if let Some(store) = state.clustering_claims.muc_durable_store.as_ref() {
-                store.bind_occupancy_ledger(Arc::new(
-                    crate::ingress::room_request::IngressOccupancyLedger::new(Arc::clone(
-                        &websocket_state.deps.protocol.ingress,
-                    )),
-                ));
-            }
-            crate::clustering::route_bridge::spawn_mailbox_poller(Arc::clone(bridge));
-        } else {
-            warn!("ordered relay delivery bridge not wired: clustering node lease handle or TTL missing");
-        }
-    }
     deferred_extension_host_tools.set(Arc::new(extension_host_adapter::ExtensionHostAdapter::new(
         Arc::clone(&websocket_state),
     )));
@@ -2135,7 +1917,7 @@ async fn create_websocket_state(
 }
 
 /// Refuse application-route requests while this node is not admitting
-/// clients — the same [`crate::clustering::NodeLifecycle`] gate WebSocket
+/// clients — the same [`crate::node_lifecycle::NodeLifecycle`] gate WebSocket
 /// upgrades use. Keeps a lineage-latched, fenced, or draining node from
 /// reading or mutating application state over plain HTTP through a database
 /// it cannot vouch for. Operational endpoints are mounted outside this gate.
@@ -2162,16 +1944,13 @@ async fn admission_gate(
 /// Startup-only promotion plus the janitor fleet. Called exactly once per
 /// process, when startup attestation passed. Returns without spawning
 /// anything if a fence/drain/failure won the race to leave `Starting`.
-fn promote_to_serving_and_spawn_janitors(
-    websocket_state: &Arc<WebSocketState>,
-    orphan_reaper_interval: std::time::Duration,
-) {
+fn promote_to_serving_and_spawn_janitors(websocket_state: &Arc<WebSocketState>) {
     // Both critical registries have lifetime supervision before this runs.
     // Only after that fence is armed may a node still in `Starting`
     // transition to `Serving`. A lease fence/drain/failure that won during
     // slow startup remains authoritative until its own recovery path
     // explicitly serves.
-    if let crate::clustering::StartupServingTransition::Blocked(admission) = websocket_state
+    if let crate::node_lifecycle::StartupServingTransition::Blocked(admission) = websocket_state
         .deps
         .app_state
         .node_lifecycle
@@ -2180,10 +1959,8 @@ fn promote_to_serving_and_spawn_janitors(
         // A fence/drain/failure won the race during slow startup: preserve
         // the non-serving state, but STILL start the janitor fleet. The
         // janitors are fence-aware (they run through runtime fences and
-        // drains in steady state), and clustering's later lease-recovery
-        // `serve()` re-admits clients without re-running this function — a
-        // node recovered that way must not serve janitor-less forever.
-        // Lineage attestation already passed (the only caller gates on it),
+        // drains in steady state), so a later explicit `serve()` re-admits
+        // clients without re-running this function. Lineage attestation already passed (the only caller gates on it),
         // so the fail-closed no-janitors state applies solely to unattested
         // nodes.
         warn!(
@@ -2193,7 +1970,6 @@ fn promote_to_serving_and_spawn_janitors(
     }
     spawn_sm_expiry_janitor(websocket_state);
     crate::pubsub_item_expiry::spawn_pubsub_item_expiry_janitor(websocket_state);
-    spawn_orphan_reaper_janitor(websocket_state, orphan_reaper_interval);
     spawn_pending_delivery_claim_janitor(websocket_state);
     spawn_notification_outbox_janitor(websocket_state);
     spawn_call_teardown_outbox_janitor(websocket_state);
@@ -2209,11 +1985,7 @@ fn promote_to_serving_and_spawn_janitors(
     spawn_destroy_completion_janitor(websocket_state);
     spawn_room_dormancy_janitor(websocket_state);
     spawn_user_actor_reaper(websocket_state);
-    #[cfg(feature = "clustering")]
-    crate::server::session_janitors::spawn_remote_owner_mirror_janitor(websocket_state);
     crate::server::session_janitors::spawn_local_muc_departure_janitor(websocket_state);
-    #[cfg(feature = "clustering")]
-    crate::server::session_janitors::spawn_remote_muc_membership_reconciler(websocket_state);
     crate::server::state_inventory_metrics::spawn_state_inventory_publisher(websocket_state);
 }
 
@@ -2236,13 +2008,7 @@ async fn attest_startup_lineage(state: &AppState) -> LineageReport {
     // transient-only timeout that exit-and-retries forever).
     let completed: std::sync::Mutex<Option<LineageReport>> = std::sync::Mutex::new(None);
     let pass = async {
-        let mut last = registry
-            .attest(
-                &state.lineage_config,
-                state.clustering_enabled,
-                PROBE_TIMEOUT,
-            )
-            .await;
+        let mut last = registry.attest(&state.lineage_config, PROBE_TIMEOUT).await;
         if let Ok(mut slot) = completed.lock() {
             *slot = Some(last.clone());
         }
@@ -2251,13 +2017,7 @@ async fn attest_startup_lineage(state: &AppState) -> LineageReport {
                 break;
             }
             tokio::time::sleep(RETRY_DELAY).await;
-            last = registry
-                .attest(
-                    &state.lineage_config,
-                    state.clustering_enabled,
-                    PROBE_TIMEOUT,
-                )
-                .await;
+            last = registry.attest(&state.lineage_config, PROBE_TIMEOUT).await;
             if let Ok(mut slot) = completed.lock() {
                 *slot = Some(last.clone());
             }
@@ -2450,8 +2210,6 @@ fn sm_max_sessions_from_env() -> usize {
 
 async fn create_sm_session_registry(
     xmpp_config: &XmppConfig,
-    server_config: &ServerConfig,
-    clustering: &ClusteringHandles,
     global_db: &Database,
     state: &Arc<AppState>,
     pending: Arc<dyn waddle_xmpp::pending_delivery::storage::PendingDeliveryStorage>,
@@ -2467,8 +2225,6 @@ async fn create_sm_session_registry(
     }
     let sm_persistence = create_ingress_sm_storage(
         ingress_store_url(&sm_database_url, global_db, "SM")?,
-        server_config.clustering.enabled,
-        clustering,
         global_db,
     )
     .await?;
@@ -2476,14 +2232,11 @@ async fn create_sm_session_registry(
     // The durable session authority shares the ingress database with the
     // portable relations it writes.
     crate::sm_authority::check_durable_sm_mode_env()?;
-    let durable_sm =
-        crate::sm_authority::DurableSmSelection::open(global_db, server_config.clustering.enabled)
-            .await?;
-    if !durable_sm.store().is_clustered() {
+    let durable_sm = crate::sm_authority::DurableSmSelection::open(global_db).await?;
+    {
         let store = durable_sm.store();
         // No binding of a previous process of this single node exists any
-        // more, so the sessions it left owned are detached and resumable. A
-        // clustered node proves owner loss per session by its claim instead.
+        // more, so the sessions it left owned are detached and resumable.
         let detached = store
             .detach_owners_of_previous_process(chrono::Utc::now())
             .await?;
@@ -2499,54 +2252,20 @@ async fn create_sm_session_registry(
     // with the durable session authority.
     crate::account_coordinator::warn_if_removed_selector_set();
     crate::config::warn_if_removed_remote_room_acceptance_set();
-    let account_authority = crate::account_coordinator::AccountAuthoritySelection::open(
-        global_db,
-        clustering,
-        server_config.clustering.enabled,
-        true,
-    )
-    .await?;
+    let account_authority =
+        crate::account_coordinator::AccountAuthoritySelection::open(global_db, true).await?;
     if !state.publish_durable_sm(durable_sm) {
         warn!("a stream-management authority was already selected; keeping the first selection");
     }
     if !state.publish_account_authority(account_authority) {
         warn!("an account-resource authority was already selected; keeping the first selection");
     }
-    let mut sm_session_registry =
+    let sm_session_registry =
         waddle_xmpp::stream_management::InMemorySmSessionRegistry::with_capacity(
             sm_max_sessions_from_env(),
         )
         .with_persistence(Arc::clone(&sm_persistence))
         .with_pending_delivery_storage(pending);
-    // ADR-0017 Phase 3 Slice 5: wire the SAME `ClaimStore`/live-identity
-    // pair `clustering::start_if_enabled` constructed (never a second,
-    // independent store) into the session registry's own claim
-    // bookkeeping — without this, `claim_session` and reclaimed-claim settlement
-    // silently stay on the single-node `InProcessClaimStore` default even
-    // with clustering enabled and the fenced `SmPersistenceStorage` wired
-    // in above. A `None` pair
-    // (clustering disabled, non-Postgres, or a build without the
-    // `clustering` feature) leaves today's single-node default untouched.
-    // The registry's own single-node default is already an
-    // ObservedClaimStore-wrapped InProcessClaimStore (#1648).
-    if let Some((claim_store, node_identity)) = clustering.claim_pair() {
-        sm_session_registry = sm_session_registry.with_claim_store(claim_store, node_identity);
-    }
-    // ADR-0017 Phase 3 Slice 6: wire the cross-node resume live-handshake
-    // asker (over `RelayHandle`) alongside the claim store above — both are
-    // `None`/absent under the exact same conditions (clustering disabled,
-    // non-Postgres, or a build without the `clustering` feature), so the
-    // cross-node resume fallback never has anything to ask in those cases
-    // and single-node behavior stays byte-identical.
-    #[cfg(feature = "clustering")]
-    if let Some(stop_token) = &clustering.stop_token {
-        let asker = SwarmRemoteResumeAsker::new(
-            stop_token.clone(),
-            server_config.clustering.messaging.mailbox_timeout,
-            server_config.clustering.messaging.reply_timeout,
-        );
-        sm_session_registry = sm_session_registry.with_remote_resume_asker(Arc::new(asker));
-    }
     let sm_session_registry = Arc::new(sm_session_registry);
     // Under the durable selector a detached session lives in the authority,
     // not in this registry's maps; its detached readers and appenders reach
@@ -2557,17 +2276,6 @@ async fn create_sm_session_registry(
                 crate::sm_authority::DurableSmStore::clone(store),
             ),
         ));
-    }
-    // ADR-0017 Phase 3 Slice 5 (carried debt (b)): complete the
-    // `LocallyClaimedEntities` `clustering::start_if_enabled` handed to
-    // `self_fence::run_node_lease` empty — see
-    // `clustering::local_claims::SmSessionLocalClaims`'s doc comment for
-    // the full construction-order rationale. A no-op when clustering is
-    // disabled or this binary lacks the `clustering` feature
-    // (`clustering.local_claims` is `None`).
-    #[cfg(feature = "clustering")]
-    if let Some(local_claims) = &clustering.local_claims {
-        local_claims.wire(Arc::clone(&sm_session_registry));
     }
     Ok(sm_session_registry)
 }
@@ -2602,15 +2310,8 @@ fn ingress_store_url<'a>(
 pub(crate) async fn attach_sm_startup_for_test(
     selection: &ResolvedXmppDatabaseUrl,
     global: &Database,
-    clustering_enabled: bool,
 ) -> Result<Arc<dyn waddle_xmpp::stream_management::persistence::SmPersistenceStorage>> {
-    create_ingress_sm_storage(
-        ingress_store_url(selection, global, "SM")?,
-        clustering_enabled,
-        &ClusteringHandles::default(),
-        global,
-    )
-    .await
+    create_ingress_sm_storage(ingress_store_url(selection, global, "SM")?, global).await
 }
 
 #[cfg(feature = "test-support")]
@@ -2668,45 +2369,10 @@ async fn ensure_ingress_storage_colocation(
 
 async fn create_ingress_sm_storage(
     database_url: Option<&str>,
-    clustering_enabled: bool,
-    clustering: &ClusteringHandles,
     global: &Database,
 ) -> Result<Arc<dyn waddle_xmpp::stream_management::persistence::SmPersistenceStorage>> {
     ensure_ingress_storage_colocation(database_url, global).await?;
     if global.uses_attested_postgres_pool() {
-        // A clustered node fences every stream management write on its
-        // claims, so it attaches the fenced store with the live claim pair
-        // and the verified claim authority. Without them it must not fall
-        // back to portable persistence, and it never runs an owner
-        // initializer under the runtime credential.
-        if clustering_enabled {
-            #[cfg(feature = "clustering")]
-            {
-                let (claim_store, node_identity) = clustering
-                    .claim_pair()
-                    .ok_or(IngressColocationError::AttestedSmClaimsUnavailable)?;
-                let authority = clustering
-                    .claim_authority
-                    .as_ref()
-                    .ok_or(IngressColocationError::AttestedSmClaimsUnavailable)?;
-                return Ok(Arc::new(
-                    crate::sm_persistence_fenced::PostgresFencedSmPersistence::attach_runtime(
-                        global.clone(),
-                        claim_store,
-                        node_identity,
-                        authority,
-                    )
-                    .await
-                    .inspect_err(|_| {
-                        waddle_xmpp::telemetry::authority::record_restricted_attach_failure(
-                            waddle_xmpp::telemetry::attributes::RestrictedStore::StreamManagement,
-                        )
-                    })?,
-                ));
-            }
-            #[cfg(not(feature = "clustering"))]
-            return Err(IngressColocationError::AttestedSmClaimsUnavailable.into());
-        }
         return Ok(Arc::new(
             crate::sm_persistence::DatabaseSmPersistence::attach_runtime_postgres(global.clone())
                 .await
@@ -2717,12 +2383,9 @@ async fn create_ingress_sm_storage(
                 })?,
         ));
     }
-    Ok(crate::sm_persistence::open_for_cluster_mode_with_lineage(
-        clustering_enabled,
-        clustering.claim_pair(),
-        global,
-    )
-    .await?)
+    Ok(Arc::new(
+        crate::sm_persistence::DatabaseSmPersistence::from_database(global.clone()).await?,
+    ))
 }
 
 /// Pending rows and ingress receipts must be written in the same database.
@@ -2754,8 +2417,6 @@ async fn create_ingress_pending_storage(
 
 async fn create_pending_delivery_storage(
     xmpp_config: &XmppConfig,
-    server_config: &ServerConfig,
-    clustering: &ClusteringHandles,
     global_db: &Database,
     state: &Arc<AppState>,
 ) -> Result<Arc<dyn waddle_xmpp::pending_delivery::storage::PendingDeliveryStorage>> {
@@ -2774,24 +2435,6 @@ async fn create_pending_delivery_storage(
         global_db,
     )
     .await?;
-    #[cfg(feature = "clustering")]
-    let storage =
-        if server_config.clustering.enabled && global_db.driver() == DatabaseDriver::Postgres {
-            if let Some((claim_store, node_identity)) = clustering.claim_pair() {
-                storage.with_cluster_fencing(claim_store, node_identity)
-            } else if global_db.uses_attested_postgres_pool() {
-                return Err(IngressColocationError::AttestedPendingClaimsUnavailable.into());
-            } else {
-                warn!(
-                "clustered pending delivery has no claim handles; using unfenced promotion inserts"
-            );
-                storage
-            }
-        } else {
-            storage
-        };
-    #[cfg(not(feature = "clustering"))]
-    let _ = (server_config, clustering);
     let database = storage.database();
     if database.uses_attested_postgres_pool() {
         // `create_ingress_pending_storage` attached the exact global handle;
@@ -2859,7 +2502,7 @@ mod shutdown_bound_tests {
     use crate::shutdown_deadline::{ShutdownBudget, ShutdownDeadline};
 
     fn drain_deadline(drain: std::time::Duration) -> ShutdownDeadline {
-        ShutdownDeadline::new(ShutdownBudget::new(drain, std::time::Duration::ZERO))
+        ShutdownDeadline::new(ShutdownBudget::new(drain))
     }
 
     #[tokio::test(start_paused = true)]
@@ -2935,14 +2578,9 @@ mod ingress_colocation_tests {
         )
         .await
         .expect("global");
-        create_websocket_mam_storage(
-            Some(configured("WADDLE_XMPP_MAM_DATABASE_URL")),
-            false,
-            false,
-            &global,
-        )
-        .await
-        .expect("documented MAM boots");
+        create_websocket_mam_storage(Some(configured("WADDLE_XMPP_MAM_DATABASE_URL")), &global)
+            .await
+            .expect("documented MAM boots");
         create_ingress_inbox_storage(
             &ResolvedXmppDatabaseUrl::Explicit(configured("WADDLE_XMPP_INBOX_DATABASE_URL")),
             &global,
@@ -2967,7 +2605,7 @@ mod ingress_colocation_tests {
             .execute("CREATE TABLE shared_pool_marker (id INTEGER)")
             .await
             .expect("marker");
-        let mam = create_websocket_mam_storage(None, false, false, &global)
+        let mam = create_websocket_mam_storage(None, &global)
             .await
             .expect("shared fixture MAM");
         let count: i64 = sqlx::query_scalar(
@@ -2988,13 +2626,8 @@ mod ingress_colocation_tests {
         )
         .await
         .expect("global database");
-        let colocated = create_websocket_mam_storage(
-            Some(global.database_url().to_owned()),
-            false,
-            false,
-            &global,
-        )
-        .await;
+        let colocated =
+            create_websocket_mam_storage(Some(global.database_url().to_owned()), &global).await;
         assert!(colocated.is_ok());
         let separate =
             crate::db::Database::open_local("separate-mam", directory.path().join("mam.db"))
@@ -3012,15 +2645,10 @@ mod ingress_colocation_tests {
                 .await
                 .expect("seed legacy MAM object");
         }
-        let error = create_websocket_mam_storage(
-            Some(separate.database_url().to_owned()),
-            false,
-            false,
-            &global,
-        )
-        .await
-        .err()
-        .expect("reject separate file");
+        let error = create_websocket_mam_storage(Some(separate.database_url().to_owned()), &global)
+            .await
+            .err()
+            .expect("reject separate file");
         assert!(error.downcast_ref::<IngressColocationError>().is_some());
         let columns: Vec<String> = sqlx::query_scalar(
             "SELECT name FROM pragma_table_info('mam_messages') WHERE name LIKE 'origin_dedup_%' ORDER BY name",
@@ -3073,10 +2701,9 @@ mod ingress_colocation_tests {
         let global = crate::db::Database::from_config("ingress-colocation", &config)
             .await
             .expect("global");
-        let shared =
-            create_websocket_mam_storage(Some(global_url.to_string()), false, false, &global)
-                .await
-                .expect("colocated MAM");
+        let shared = create_websocket_mam_storage(Some(global_url.to_string()), &global)
+            .await
+            .expect("colocated MAM");
         let split_mam = SqlxMamStorage::open(separate_url.as_str())
             .await
             .expect("seed split MAM schema");
@@ -3087,11 +2714,10 @@ mod ingress_colocation_tests {
                 .await
                 .expect("seed legacy MAM object");
         }
-        let error =
-            create_websocket_mam_storage(Some(separate_url.to_string()), false, false, &global)
-                .await
-                .err()
-                .expect("reject split MAM before schema initialization");
+        let error = create_websocket_mam_storage(Some(separate_url.to_string()), &global)
+            .await
+            .err()
+            .expect("reject split MAM before schema initialization");
         assert!(matches!(
             error.downcast_ref::<IngressColocationError>(),
             Some(IngressColocationError::PostgresIdentity { .. })

@@ -1,7 +1,5 @@
 use super::effects::{EffectSink, IngressPlan, PlanFailure, PlanSink, RoomExecutionPath};
 use super::groupchat_archive::room_scoped_reply_to_attr;
-#[cfg(feature = "clustering")]
-use super::OrderedRelayRouteOrigin;
 use super::{
     build_plan_deps, default_room_pipeline_dispatcher, interpret_with_depth, set_reply_payload,
     set_thread_id, validate_groupchat_rich_targets, warn, ActorRef, BareJid, Deps, DisplayText,
@@ -186,10 +184,6 @@ pub(super) async fn plan_bot_groupchat_message(
     planned.host_sender = Some(HostOwnedResources::ExtensionBots(
         bot_ctx.sender_full.clone(),
     ));
-    #[cfg(feature = "clustering")]
-    if bot_ctx.claim_fence.is_some() {
-        planned.ordered_relay_origin = Some(OrderedRelayRouteOrigin::room(bot_ctx.room_jid));
-    }
     let deps = &planned;
     if let Some(room_actor) = bot_ctx.room_actor {
         if let Err(stanza_error) = validate_groupchat_rich_targets(
@@ -391,8 +385,6 @@ pub(crate) async fn plan_extension_bot_groupchat(
     commit_deadline: Option<tokio::time::Instant>,
     occupancy: &mut BotOccupancy,
 ) -> Result<PlannedExtensionBotGroupchat, ExtensionBotDispatchError> {
-    #[cfg(feature = "clustering")]
-    require_local_room(deps, &room_jid).await?;
     let preferred_nick = response.preferred_nick.clone();
     let plugin = response.plugin.clone();
     let (working, digest_input) =
@@ -820,40 +812,6 @@ async fn route_join_presences(
         );
     }
     routes.retain(|route| !route.is_finished());
-}
-
-/// The remote node owning `room`'s actor claim, or `None` when this node runs it.
-#[cfg(feature = "clustering")]
-pub(crate) async fn extension_room_owner(
-    state: &WebSocketState,
-    room: &BareJid,
-) -> Result<Option<waddle_xmpp::ownership::NodeIdentity>, PlanFailure> {
-    use crate::clustering::addressing::Ownership;
-    match state
-        .deps
-        .app_state
-        .clustering_claims
-        .room_owner(room)
-        .await
-        .map_err(|_| PlanFailure::OwnershipLookup)?
-    {
-        Ownership::NotClustered | Ownership::Unclaimed | Ownership::Local => Ok(None),
-        Ownership::Stale => Err(PlanFailure::RoomClaimStale),
-        Ownership::Remote(owner) => Ok(Some(owner)),
-    }
-}
-
-/// The host forwards remote-owned rooms before planning; a claim that moved
-/// since then must not run here.
-#[cfg(feature = "clustering")]
-async fn require_local_room(deps: &Deps<'_>, room: &BareJid) -> Result<(), PlanFailure> {
-    let Some(state) = deps.web_socket_state else {
-        return Ok(());
-    };
-    match extension_room_owner(state, room).await? {
-        None => Ok(()),
-        Some(_) => Err(PlanFailure::RoomOwnedRemotely),
-    }
 }
 
 #[cfg(test)]

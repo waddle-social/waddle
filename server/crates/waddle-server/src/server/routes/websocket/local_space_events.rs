@@ -35,31 +35,12 @@ pub(super) fn queue(
     };
     let registry = Arc::clone(&state.deps.protocol.connection_registry);
     let gate = state.deps.app_state.host_grants.clone();
-    #[cfg(feature = "clustering")]
-    let bridge = state
-        .deps
-        .app_state
-        .clustering_claims
-        .ordered_relay_delivery_bridge
-        .clone();
     let event = event.clone();
     let version = version.clone();
     tokio::spawn(async move {
         let _permit = permit;
         let fanout = deliver(&registry, &gate, &key, &event, &version, &audience, None);
-        #[cfg(not(feature = "clustering"))]
         fanout.await;
-        #[cfg(feature = "clustering")]
-        {
-            let peers = async {
-                if let Some(bridge) = bridge {
-                    bridge
-                        .offer_space_bookmark_publication(key.service(), key.node(), &version)
-                        .await;
-                }
-            };
-            tokio::join!(fanout, peers);
-        }
     });
 }
 
@@ -118,51 +99,5 @@ async fn deliver(
             }
         }
     })
-    .await;
-}
-
-#[cfg(feature = "clustering")]
-pub(crate) async fn deliver_hint(
-    state: &WebSocketState,
-    service: &BareJid,
-    node: &str,
-    notification: crate::permissions::host_grant::SpaceBookmarkNotification,
-    identity: &waddle_xmpp::ownership::SharedNodeIdentity,
-    stamp: &waddle_xmpp::ownership::NodeIdentityStamp,
-) {
-    use waddle_xmpp::pubsub::{build_pubsub_event, PubSubEvent};
-    use waddle_xmpp_core::pubsub::stanzas::build_pubsub_retract_event;
-
-    let Ok(key) = ScopeKey::new(service.clone(), node) else {
-        return;
-    };
-    let sender: jid::Jid = service.clone().into();
-    let event = if notification.version.present {
-        let Some(mut item) = notification.item else {
-            return;
-        };
-        item.publisher = None;
-        if !notification.deliver_payloads {
-            item.payload = None;
-        }
-        build_pubsub_event(
-            &sender,
-            &sender,
-            &PubSubEvent::new(node.to_owned(), vec![item]),
-        )
-    } else if notification.notify_retract {
-        build_pubsub_retract_event(&sender, &sender, node, notification.version.room.as_str())
-    } else {
-        return;
-    };
-    deliver(
-        &state.deps.protocol.connection_registry,
-        &state.deps.app_state.host_grants,
-        &key,
-        &event,
-        &notification.version,
-        &notification.local_audience,
-        Some((identity, stamp)),
-    )
     .await;
 }

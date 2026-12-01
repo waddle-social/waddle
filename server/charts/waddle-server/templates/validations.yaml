@@ -13,61 +13,20 @@
 {{- $rawDeploymentUuid := toString .Values.deployment.uuid -}}
 {{- $deploymentUuid := trim $rawDeploymentUuid -}}
 {{- /*
-  ADR-0017 Phase 3 Slice 10: the per-entity claim-release drain
-  (`clustering::drain::run_shutdown_drain`) runs on its own budget,
-  parallel to (not serialized after) the SM-session Q6 drain
-  config.drainTimeoutSeconds bounds — but the floor still has to cover it,
-  because a wedged claim-release drain must not itself blow past the pod's
-  terminationGracePeriodSeconds and get SIGKILLed before its own bounded
-  abandonment logic even gets to run. Included even while
-  clustering.enabled stays hard-locked false below (Phase 0 guard): the
-  ADR's own Implementation Plan text names claimReleaseBudget as a chart
-  value "consumed from Phase 3 on," so the floor accounts for it ahead of
-  Phase 4's chart unlock rather than needing a second validations.yaml
-  change then.
-
-  ADR-0017 Phase 3 Slice 10 FIX 2 (council-adjudicated): a draining node's
-  clustering-lease heartbeat only keeps renewing for the duration of its
-  OWN claim-release drain (bounded by claimReleaseBudgetSeconds here) —
-  `WADDLE_CLUSTERING_NODE_LEASE_TTL_MS` (the code-level default is 30s;
-  NOT currently a chart value, so it cannot be cross-validated in this
-  template the way claimReleaseBudgetSeconds is above) is the separate
-  floor that governs how long this node's `clustering_nodes` row stays
-  looking fresh to another node's orphan reaper. `config.rs`'s own
-  parse-time validation already requires
-  WADDLE_CLUSTERING_NODE_LEASE_TTL_MS >= claimReleaseBudgetSeconds * 3; an
-  operator raising claimReleaseBudgetSeconds well above its 5s default
-  (e.g. to fit a much larger claim set) MUST also raise
-  WADDLE_CLUSTERING_NODE_LEASE_TTL_MS to match once it becomes chart
-  -configurable — otherwise the server refuses to start once
-  clustering.enabled unlocks in Phase 4. Also size it against
-  config.drainTimeoutSeconds above (the separate Q6 SM-session drain
-  budget, which races the same shutdown token but is NOT itself bounded
-  by claimReleaseBudgetSeconds's heartbeat-renewal window): a node whose
-  Q6 drain legitimately outlasts WADDLE_CLUSTERING_NODE_LEASE_TTL_MS can
-  still go heartbeat-stale mid-drain even with this fix landed.
-*/ -}}
-{{- $claimReleaseBudget := int .Values.clustering.claimReleaseBudgetSeconds -}}
-{{- /*
   #2046 W1.10: one enclosing shutdown deadline. The server starts it at
   SIGTERM and derives every stage's budget from it
   (`waddle_server::shutdown_deadline`): connection drain (at most half of
-  drainTimeoutSeconds) and Q6 SM drain inside drainTimeoutSeconds, the room
-  drain inside claimReleaseBudgetSeconds, then identity retirement (the
-  disable() barrier, exact-owner demotion and retire_after_shutdown), then
-  the local terminal sweep and terminal departure write. $retireBudget and
-  $terminalSweepBudget reserve tail time for those stages; they are not
-  individual stage caps. Early or parallel drains can leave them more time.
+  drainTimeoutSeconds) and Q6 SM drain inside drainTimeoutSeconds, then
+  identity retirement and the local terminal sweep and terminal departure
+  write. $retireBudget and $terminalSweepBudget reserve tail time for those
+  stages; they are not individual stage caps. Early or parallel drains can
+  leave them more time.
   The server's deadline is exactly
-  drainTimeoutSeconds + claimReleaseBudgetSeconds + $retireBudget +
-  $terminalSweepBudget, so this floor is preStop + that deadline + the kill
-  margin. The kill margin is not free slack: it covers the post-deadline
-  exit tail (the pre-exit metrics flush, bounded at 5 s, then telemetry
-  shutdown). When the authority barrier and exact-owner demotion complete,
-  retirement makes remaining claims reclaimable before the deadline. If
-  either is unproven or retirement fails, claims wait for lease expiry and
-  orphan recovery instead. A stalled OTLP exporter can still be SIGKILLed
-  inside the margin, losing telemetry.
+  drainTimeoutSeconds + $retireBudget + $terminalSweepBudget, so this floor
+  is preStop + that deadline + the kill margin. The kill margin is not free
+  slack: it covers the post-deadline exit tail (the pre-exit metrics flush,
+  bounded at 5 s, then telemetry shutdown). A stalled OTLP exporter can still
+  be SIGKILLed inside the margin, losing telemetry.
   $retireBudget and $terminalSweepBudget mirror SHUTDOWN_RETIRE_BUDGET and
   SHUTDOWN_TERMINAL_SWEEP_BUDGET in
   crates/waddle-server/src/shutdown_deadline.rs;
@@ -76,9 +35,9 @@
 {{- $retireBudget := 5 -}}
 {{- $terminalSweepBudget := 2 -}}
 {{- $terminationGrace := int .Values.terminationGracePeriodSeconds -}}
-{{- $shutdownFloor := add $preStopSleep $drainTimeout $claimReleaseBudget $retireBudget $terminalSweepBudget $killMargin -}}
+{{- $shutdownFloor := add $preStopSleep $drainTimeout $retireBudget $terminalSweepBudget $killMargin -}}
 {{- if lt $terminationGrace $shutdownFloor -}}
-{{- fail (printf "terminationGracePeriodSeconds (%d) must be >= preStopSleepSeconds (%d) + config.drainTimeoutSeconds (%d) + clustering.claimReleaseBudgetSeconds (%d) + identity retirement (%d) + terminal sweep (%d) + kill margin (%d) = %d" $terminationGrace $preStopSleep $drainTimeout $claimReleaseBudget $retireBudget $terminalSweepBudget $killMargin $shutdownFloor) -}}
+{{- fail (printf "terminationGracePeriodSeconds (%d) must be >= preStopSleepSeconds (%d) + config.drainTimeoutSeconds (%d) + identity retirement (%d) + terminal sweep (%d) + kill margin (%d) = %d" $terminationGrace $preStopSleep $drainTimeout $retireBudget $terminalSweepBudget $killMargin $shutdownFloor) -}}
 {{- end -}}
 
 {{- if and (ne $rawDeploymentUuid "") (not (regexMatch $uuidPattern $rawDeploymentUuid)) -}}
@@ -106,40 +65,8 @@
 {{- end -}}
 {{- end -}}
 
-{{- if and (gt (int .Values.replicaCount) 1) (not .Values.clustering.enabled) -}}
-{{- fail (printf "replicaCount (%d) > 1 requires clustering.enabled=true so cross-node routing, claims, MUC, and SM state use the ordered relay/Postgres fabric." (int .Values.replicaCount)) -}}
-{{- end -}}
-
-{{- if .Values.clustering.enabled -}}
-{{- if eq $deploymentUuid "" -}}
-{{- fail "clustering.enabled=true requires deployment.uuid to be set to a stable non-empty RFC-4122 UUID for lineage comparison." -}}
-{{- end -}}
-{{- if ne .Values.database.driver "postgres" -}}
-{{- fail "clustering.enabled=true requires database.driver=postgres" -}}
-{{- end -}}
-{{- $hasS3 := and .Values.config.s3Endpoint .Values.config.s3Bucket -}}
-{{- $hasRwx := has "ReadWriteMany" .Values.persistence.accessModes -}}
-{{- if not (or $hasS3 $hasRwx) -}}
-{{- fail "clustering.enabled=true requires config.s3Endpoint+config.s3Bucket or persistence.accessModes containing ReadWriteMany; per-pod/local uploads are unsafe across replicas." -}}
-{{- end -}}
-{{- if eq (len .Values.clustering.listenAddrs) 0 -}}
-{{- fail "clustering.enabled=true requires at least one clustering.listenAddrs entry" -}}
-{{- end -}}
-{{- $rollingUpdate := default (dict) .Values.updateStrategy.rollingUpdate -}}
-{{- $maxSurge := int (default 1 $rollingUpdate.maxSurge) -}}
-{{- $requiredKeys := add (int .Values.replicaCount) $maxSurge (int .Values.clustering.keypairHeadroom) -}}
-{{- $keyPool := default "" .Values.secret.clusteringKeypairPool -}}
-{{- $keyPoolFromExternalSecret := or (ne .Values.secret.existingSecret "") (gt (len .Values.extraSecretRefs) 0) -}}
-{{- if $keyPool -}}
-{{- $keyCount := len (compact (splitList "," $keyPool)) -}}
-{{- if lt $keyCount $requiredKeys -}}
-{{- fail (printf "secret.clusteringKeypairPool has %d keys; clustering requires at least replicaCount (%d) + maxSurge (%d) + keypairHeadroom (%d) = %d" $keyCount (int .Values.replicaCount) $maxSurge (int .Values.clustering.keypairHeadroom) $requiredKeys) -}}
-{{- end -}}
-{{- else if not $keyPoolFromExternalSecret -}}
-{{- fail "clustering.enabled=true requires WADDLE_CLUSTERING_KEYPAIR_POOL from secret.clusteringKeypairPool, secret.existingSecret, or extraSecretRefs" -}}
-{{- else if lt (int .Values.clustering.enrolledKeyCount) $requiredKeys -}}
-{{- fail (printf "clustering.enrolledKeyCount (%d) must be at least replicaCount (%d) + maxSurge (%d) + keypairHeadroom (%d) = %d when WADDLE_CLUSTERING_KEYPAIR_POOL comes from an external Secret" (int .Values.clustering.enrolledKeyCount) (int .Values.replicaCount) $maxSurge (int .Values.clustering.keypairHeadroom) $requiredKeys) -}}
-{{- end -}}
+{{- if gt (int .Values.replicaCount) 1 -}}
+{{- fail (printf "replicaCount (%d) must be 1: a Waddle deployment is one process." (int .Values.replicaCount)) -}}
 {{- end -}}
 
 {{- if and (eq .Values.updateStrategy.type "RollingUpdate") .Values.persistence.enabled (has "ReadWriteOnce" .Values.persistence.accessModes) (not .Values.persistence.allowUnsafeRwoScale) -}}
@@ -314,10 +241,6 @@ role settings; refuse to render a Job or a Deployment that could only fail.
 {{- $operationId := toString $restricted.ownerJob.installationOperationId -}}
 {{- if or (not (regexMatch $uuid $operationId)) (eq $operationId $nil) -}}
 {{- fail "restrictedRuntime.ownerJob.installationOperationId must be a generated UUID" -}}
-{{- end -}}
-{{- $generation := toString $restricted.ownerJob.keypoolGeneration -}}
-{{- if and .Values.clustering.enabled (or (not (regexMatch $uuid $generation)) (eq $generation $nil)) -}}
-{{- fail "restrictedRuntime.ownerJob.keypoolGeneration must be a generated UUID when clustering is enabled" -}}
 {{- end -}}
 {{- if not $restricted.ownerJob.cutover -}}
 {{- fail "restrictedRuntime.ownerJob.cutover must hold the handoff's cutover record" -}}

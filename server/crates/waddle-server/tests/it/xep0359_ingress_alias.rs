@@ -673,9 +673,6 @@ async fn remote_owner(mut fixture: IngressFixture) {
     use waddle_server::ingress::effects::{DurableEffect, Effect};
     use waddle_server::ingress::{IngressCanonicalRef, IngressStreamIdentity};
     let room: BareJid = "room@muc.example.com".parse().expect("room");
-    #[cfg(feature = "clustering")]
-    let fence = fixture.room_fence(&room).await;
-    #[cfg(not(feature = "clustering"))]
     let _ = &mut fixture;
     let mut proxy = archive_plan(&fixture, false, "sender-archive");
     proxy.target = NormalizedTarget::Bare(room.clone());
@@ -693,19 +690,12 @@ async fn remote_owner(mut fixture: IngressFixture) {
             origin_id: proxy.digest_input.origin().cloned(),
         },
         room: room.clone(),
-        #[cfg(feature = "clustering")]
-        room_fence: fence.clone(),
     };
     if let Effect::Durable(DurableEffect::Room(DurableRoomEffect::ArchiveGroupchat {
         fence: requirement,
         ..
     })) = &mut owner.plan.plan[0].effect
     {
-        #[cfg(feature = "clustering")]
-        {
-            *requirement = RoomFenceRequirement::Guarded(fence);
-        }
-        #[cfg(not(feature = "clustering"))]
         {
             *requirement = RoomFenceRequirement::Unfenced;
         }
@@ -728,27 +718,9 @@ async fn remote_owner(mut fixture: IngressFixture) {
     assert_eq!(fixture.count("ingress_messages").await, 1);
     assert_eq!(fixture.count("ingress_origin_aliases").await, 1);
     assert_eq!(fixture.count("mam_messages").await, 2);
-    #[cfg(feature = "clustering")]
-    {
-        fixture
-            .execute(
-                "UPDATE clustering_claims SET claim_epoch = claim_epoch + 1",
-                (),
-            )
-            .await;
-        let deposed = commit_submission(&fixture.uow, &owner, 5)
-            .await
-            .expect_err("deposed owner");
-        assert_eq!(deposed.class(), IngressDecisionClass::ClaimFenceMissing);
-        assert!(!deposed.class().advances());
-        assert_eq!(fixture.count("ingress_messages").await, 1);
-        assert_eq!(fixture.count("mam_messages").await, 2);
-        assert_eq!(fixture.count("ingress_origin_aliases").await, 1);
-    }
     fixture.close().await;
 }
 /// XEP-0359 §3: a relayed retry preserves the room's assigning authority.
-#[cfg(not(feature = "clustering"))]
 #[tokio::test]
 async fn alias_remote_owner_sqlite() {
     remote_owner(IngressFixture::sqlite().await).await;

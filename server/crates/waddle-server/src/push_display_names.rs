@@ -36,9 +36,6 @@ impl PublishedPushDisplayNameResolver {
         let deps = &state.deps;
         Self {
             registry: deps.protocol.room_registry.clone(),
-            #[cfg(feature = "clustering")]
-            durable_rooms: deps.app_state.clustering_claims.muc_durable_store.clone(),
-            #[cfg(not(feature = "clustering"))]
             durable_rooms: None,
             mam: deps.protocol.mam_storage.clone(),
             pubsub: deps.protocol.pubsub_storage.clone(),

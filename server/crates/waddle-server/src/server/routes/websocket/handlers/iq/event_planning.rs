@@ -177,24 +177,6 @@ pub(super) async fn handle_room_pubsub(
             Some(decided)
         }
     };
-    // An alive actor can briefly remain on the previous owner after a
-    // distributed claim moves. Resolve ownership before consulting it.
-    #[cfg(feature = "clustering")]
-    let remote_access =
-        match crate::server::routes::interpret::extension_room_owner(state, room).await {
-            Ok(Some(_)) => match super::event_planning_access::remote_event_planning_access(
-                state, room, sender,
-            )
-            .await
-            {
-                Ok(Some(access)) => Some(access),
-                Ok(None) => return error(iq, PubSubError::NodeNotFound),
-                Err(()) => return error(iq, PubSubError::InternalServerError),
-            },
-            Ok(None) => None,
-            Err(_) => return error(iq, PubSubError::InternalServerError),
-        };
-    #[cfg(not(feature = "clustering"))]
     let remote_access: Option<super::event_planning_access::EventPlanningAccess> = None;
     let access = if let Some(access) = remote_access {
         access
@@ -209,22 +191,7 @@ pub(super) async fn handle_room_pubsub(
                 }
             }
             Ok(None) => {
-                #[cfg(feature = "clustering")]
-                {
-                    match super::event_planning_access::remote_event_planning_access(
-                        state, room, sender,
-                    )
-                    .await
-                    {
-                        Ok(Some(access)) => access,
-                        Ok(None) => return error(iq, PubSubError::NodeNotFound),
-                        Err(()) => return error(iq, PubSubError::InternalServerError),
-                    }
-                }
-                #[cfg(not(feature = "clustering"))]
-                {
-                    return error(iq, PubSubError::NodeNotFound);
-                }
+                return error(iq, PubSubError::NodeNotFound);
             }
             Err(cause) => {
                 warn!(%room, %cause, "Event planning room lookup failed");

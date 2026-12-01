@@ -86,7 +86,7 @@ fn config() -> AccountCoordinatorConfig {
 async fn harness(name: &str, config: AccountCoordinatorConfig) -> Harness {
     let db = Database::in_memory(name).await.expect("in-memory database");
     let store = Arc::new(
-        DatabaseAccountBindingStore::open(db.clone(), false)
+        DatabaseAccountBindingStore::open(db.clone())
             .await
             .expect("open the store"),
     );
@@ -1719,7 +1719,7 @@ async fn expired_binding_reaper_cursor_scans_short_pages_every_sweep_and_paginat
         .await
         .expect("in-memory database");
     let store = Arc::new(
-        DatabaseAccountBindingStore::open(db, false)
+        DatabaseAccountBindingStore::open(db)
             .await
             .expect("open store"),
     );

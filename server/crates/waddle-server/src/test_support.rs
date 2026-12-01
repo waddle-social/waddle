@@ -15,8 +15,6 @@ pub mod postgres_proxy;
 pub(crate) mod relation_guard_lab;
 #[cfg(feature = "test-support")]
 pub use relation_guard_lab::verify_disposable_relation_guard_chain;
-#[cfg(all(feature = "test-support", feature = "clustering"))]
-pub use relation_guard_lab::verify_recorded_room_archive;
 #[cfg(feature = "test-support")]
 mod ordered_claim;
 #[cfg(feature = "test-support")]
@@ -153,9 +151,8 @@ pub async fn prepare_paired_space_stores_owner_for_test(
 pub async fn attach_sm_startup(
     selection: &crate::server::ResolvedXmppDatabaseUrl,
     global: &Database,
-    clustering_enabled: bool,
 ) -> anyhow::Result<Arc<dyn waddle_xmpp::stream_management::persistence::SmPersistenceStorage>> {
-    crate::server::attach_sm_startup_for_test(selection, global, clustering_enabled).await
+    crate::server::attach_sm_startup_for_test(selection, global).await
 }
 
 /// Exercise the production pending-delivery store selection and attachment path.
@@ -187,18 +184,9 @@ pub async fn attach_webhook_delivery_ledger(
 pub async fn select_mam_storage_for_test(
     selection: &crate::server::ResolvedXmppDatabaseUrl,
     owner_handoff: Option<&crate::server::MamOwnerClaimHandoff>,
-    clustering_enabled: bool,
-    clustering_claim_pair_live: bool,
     global: &Database,
 ) -> anyhow::Result<(bool, Option<crate::db::lineage::DurableStore>)> {
-    crate::server::select_mam_storage_for_test(
-        selection,
-        owner_handoff,
-        clustering_enabled,
-        clustering_claim_pair_live,
-        global,
-    )
-    .await
+    crate::server::select_mam_storage_for_test(selection, owner_handoff, global).await
 }
 
 /// Exercise production ingress authority selection without starting HTTP.
@@ -301,25 +289,6 @@ pub fn published_push_display_name_resolver(
     state: &WebSocketState,
 ) -> impl crate::notification_outbox::PushDisplayNameResolver {
     crate::push_display_names::PublishedPushDisplayNameResolver::new(state)
-}
-
-/// Build a test state with a durable store for published room config reads.
-#[cfg(feature = "clustering")]
-pub async fn websocket_state_with_muc_durable_store(
-    store: Arc<dyn waddle_xmpp::muc::MucDurableStore>,
-) -> Arc<WebSocketState> {
-    create_test_websocket_state_with_ingress_factory(
-        empty_extension_manager().await,
-        TestStateOverrides {
-            clustering: Some(crate::clustering::ClusteringHandles {
-                muc_durable_store: Some(store),
-                ..Default::default()
-            }),
-            ..TestStateOverrides::default()
-        },
-        || std::future::ready(None),
-    )
-    .await
 }
 
 /// [`websocket_state`] whose stream-management session registry keeps its
@@ -506,26 +475,6 @@ pub fn host_rooms_for_remote_occupants_carrying(
         seats,
         Some(carrier),
     );
-}
-
-/// The owner side of a remote principal's room request carried over the
-/// cluster relay (`waddle.clustering.relay.remote_room_request.v1`), as
-/// the relay's handler runs it on the replica that receives the message.
-#[cfg(all(feature = "test-support", feature = "clustering"))]
-pub async fn relayed_remote_room_request(
-    state: &WebSocketState,
-    message: crate::clustering::relay::RelayRemoteRoomRequest,
-) -> crate::clustering::relay::RelayRemoteRoomRequestReply {
-    crate::server::routes::websocket::relayed_remote_room_request(state, message).await
-}
-
-/// Whether a failed ask of a room's owner over the cluster relay says that
-/// the owner did not answer or could not be reached, so that the router
-/// answers the room's requests without asking it for a while, rather than
-/// that it answered without taking the request.
-#[cfg(all(feature = "test-support", feature = "clustering"))]
-pub fn room_owner_silent(error: &crate::clustering::relay::RelayAskError) -> bool {
-    crate::server::routes::websocket::owner_silent(error)
 }
 
 /// The occupants told that a remote joiner left when its seat, given on a
@@ -819,7 +768,7 @@ pub async fn dispatch_bound_iq(
     ));
     conn.registry_owner = Some(register_test_connection(state, bound, sender).await);
     let frame = String::from(&minidom::Element::from(iq));
-    let lifecycle = crate::clustering::NodeLifecycle::new();
+    let lifecycle = crate::node_lifecycle::NodeLifecycle::new();
     let permit = lifecycle.admit().expect("serving permit");
     let stop = state.deps.shutdown.stop_token();
     crate::server::routes::websocket::handle_xmpp_frame_with_admission(
@@ -1137,7 +1086,7 @@ pub fn quiescent_pinned_receipt_ingress(
 pub async fn select_pinned_receipt_custody(
     authority: &IngressAuthority,
     pinned: crate::db::physical_attestation::PinnedReceiptAuthority,
-    grant: crate::clustering::singleton_lease::LeaseGrant,
+    grant: crate::singleton_lease::LeaseGrant,
 ) -> bool {
     authority
         .select_pinned_receipt_for_test(pinned, grant)
@@ -1807,8 +1756,6 @@ fn writer_capability(
 #[cfg(feature = "test-support")]
 pub struct WebSocketAdmissionTestConfig {
     pub capacity: crate::config::MaxWebSocketConnections,
-    /// `None` is standalone; `Some(None)` represents missing clustered identity.
-    pub clustered_identity: Option<Option<waddle_xmpp::ownership::SharedNodeIdentity>>,
     pub barriers: crate::websocket_transport::AdmissionTestBarriers,
     /// `None` keeps the test server's default keepalive policy.
     pub ws_keepalive: Option<waddle_xmpp::protocol::KeepaliveConfig>,

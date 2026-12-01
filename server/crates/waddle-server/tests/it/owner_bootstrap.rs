@@ -96,7 +96,7 @@ impl Fixture {
     }
 
     async fn bootstrap(&self) {
-        bootstrap_global_owner(&self.owner, &self.owner_config(), true)
+        bootstrap_global_owner(&self.owner, &self.owner_config())
             .await
             .expect("owner bootstrap");
         for table in ["_lineage", "_migrations"] {
@@ -413,7 +413,7 @@ async fn restricted_runtime_login_cannot_run_owner_bootstrap_or_mutate_ledger() 
     let fixture = Fixture::new(url).await;
     fixture.bootstrap().await;
     assert!(
-        bootstrap_global_owner(&fixture.runtime, &fixture.owner_config(), true)
+        bootstrap_global_owner(&fixture.runtime, &fixture.owner_config())
             .await
             .is_err()
     );
@@ -579,7 +579,7 @@ async fn sqlite_owner_bootstrap_and_read_only_verifier_preserve_single_node_beha
         deployment_uuid: Some(deployment_uuid),
         action: Some(LineageAction::Enroll),
     };
-    bootstrap_global_owner(&database, &owner_config, false)
+    bootstrap_global_owner(&database, &owner_config)
         .await
         .expect("SQLite owner bootstrap");
     let runtime_config = LineageConfig {

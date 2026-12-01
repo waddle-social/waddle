@@ -1,6 +1,4 @@
 //! Implementation behind the parent module facade.
-#[cfg(all(test, feature = "clustering"))]
-use super::canonical_reads;
 
 use super::carbons;
 use super::ArchiveDispatchRepository;
@@ -18,9 +16,6 @@ pub(in crate::ingress::append_authority) const AUTHORIZATION_READ_TIMEOUT: Durat
 pub(crate) enum AppendAuthorityRejection {
     IneligibleKind,
     NotMessage,
-    /// Only the clustering receivers hold a validated sender claim to compare.
-    #[cfg(feature = "clustering")]
-    SenderClaimMismatch,
     StanzaSenderMismatch,
     ServicesUnavailable,
     CanonicalReadFailed,
@@ -48,8 +43,6 @@ impl AppendAuthorityRejection {
             | Self::CanonicalSenderMismatch
             | Self::CarbonObligationMismatch => IngressAppendAuthorizationFailure::Unauthorized,
             Self::ArchivePositionMismatch => IngressAppendAuthorizationFailure::Unauthorized,
-            #[cfg(feature = "clustering")]
-            Self::SenderClaimMismatch => IngressAppendAuthorizationFailure::Unauthorized,
             Self::ServicesUnavailable | Self::CanonicalReadFailed | Self::CanonicalReadTimedOut => {
                 IngressAppendAuthorizationFailure::Indeterminate
             }
@@ -70,14 +63,6 @@ pub(crate) enum AppendAuthority {
     /// recovery pass does when it retires a child whose occupant has left.
     /// It is never exported to another node as a copy's obligation.
     LocalOnly,
-    /// A relayed claim that passed the synchronous checks only (sender claim and
-    /// stanza binding). The canonical read runs on the first
-    /// [`AppendAuthority::ensure_verified`], once per context clone-tree that
-    /// completes it: a caller cancelled inside the read leaves the cell
-    /// uninitialized, so a later caller reads again. The failure counter cannot
-    /// double-count, because recording and caching a result share no await.
-    #[cfg(feature = "clustering")]
-    Deferred(std::sync::Arc<DeferredAppendAuthority>),
 }
 
 impl std::fmt::Debug for AppendAuthority {
@@ -85,51 +70,11 @@ impl std::fmt::Debug for AppendAuthority {
         match self {
             Self::Verified => f.write_str("Verified"),
             Self::LocalOnly => f.write_str("LocalOnly"),
-            #[cfg(feature = "clustering")]
-            Self::Deferred(deferred) => f
-                .debug_struct("Deferred")
-                .field("resolved", &deferred.result.get())
-                .finish(),
-        }
-    }
-}
-
-/// The relayed claim and the database it is verified against. The cached
-/// result is shared by every clone of the context; see
-/// [`AppendAuthority::Deferred`] for why a cancelled read can repeat.
-#[cfg(feature = "clustering")]
-pub(crate) struct DeferredAppendAuthority {
-    pub(in crate::ingress::append_authority) db: Database,
-    pub(in crate::ingress::append_authority) occupant_id_secret:
-        waddle_xmpp::xep::xep0421::OccupantIdSecret,
-    pub(in crate::ingress::append_authority) obligation:
-        super::super::identity::IngressAppendObligationRef,
-    pub(in crate::ingress::append_authority) result:
-        tokio::sync::OnceCell<Result<(), AppendAuthorityRejection>>,
-}
-
-#[cfg(feature = "clustering")]
-impl DeferredAppendAuthority {
-    pub(crate) fn new(
-        db: Database,
-        occupant_id_secret: waddle_xmpp::xep::xep0421::OccupantIdSecret,
-        obligation: super::super::identity::IngressAppendObligationRef,
-    ) -> Self {
-        Self {
-            db,
-            occupant_id_secret,
-            obligation,
-            result: tokio::sync::OnceCell::new(),
         }
     }
 }
 
 impl AppendAuthority {
-    #[cfg(feature = "clustering")]
-    pub(crate) fn permits_remote_obligation(&self) -> bool {
-        !matches!(self, Self::LocalOnly)
-    }
-
     /// Resolve the canonical authority before the first action that trusts it.
     /// A deferred claim's completed read is cached, and its failure recorded
     /// once (see [`AppendAuthority::Deferred`] for cancellation).
@@ -143,28 +88,6 @@ impl AppendAuthority {
                 let _ = stanza;
                 Ok(())
             }
-            #[cfg(feature = "clustering")]
-            Self::Deferred(deferred) => deferred
-                .result
-                .get_or_init(|| {
-                    // Keep canonical decoding state off the caller's future:
-                    // unoptimized interpreter futures must fit the default stack.
-                    Box::pin(async {
-                        let result = check_canonical_obligation(
-                            &deferred.db,
-                            stanza,
-                            &deferred.obligation,
-                            Some(&deferred.occupant_id_secret),
-                        )
-                        .await;
-                        if let Err(reason) = &result {
-                            record_authorization_failure(reason, &deferred.obligation.sender_bare);
-                        }
-                        result
-                    })
-                })
-                .await
-                .clone(),
         }
     }
 }
@@ -238,8 +161,6 @@ pub(crate) async fn check_canonical_obligation(
     obligation: &super::super::identity::IngressAppendObligationRef,
     occupant_id_secret: Option<&waddle_xmpp::xep::xep0421::OccupantIdSecret>,
 ) -> Result<(), AppendAuthorityRejection> {
-    #[cfg(all(test, feature = "clustering"))]
-    canonical_reads::record();
     if obligation.receipt.kind.to_storage() == IngressEffectKind::RouteMucGroupchat.storage_tag()
         || (obligation.receipt.kind.to_storage() == IngressEffectKind::RouteDirect.storage_tag()
             && matches!(stanza, Stanza::Message(message) if message.type_ == xmpp_parsers::message::MessageType::Groupchat))

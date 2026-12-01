@@ -19,17 +19,6 @@ enum RecipientState {
     Blocked,
     AlreadyDelivered,
     BareGone,
-    #[cfg(feature = "clustering")]
-    GoneWithClaim(ClaimState),
-}
-
-#[cfg(feature = "clustering")]
-#[derive(Clone, Copy)]
-enum ClaimState {
-    Local,
-    Foreign,
-    Missing,
-    Stale,
 }
 
 /// The replay frames stored for the detached session of `target`.
@@ -49,35 +38,6 @@ async fn persisted_unacked(
 }
 
 async fn prepared_no_store_recovery(fixture: IngressFixture, recipient_state: RecipientState) {
-    #[cfg(feature = "clustering")]
-    let fixture = if let RecipientState::GoneWithClaim(claim) = recipient_state {
-        let mut fixture = fixture;
-        let fence = fixture
-            .room_fence(&"policy-test@muc.example.com".parse().expect("room"))
-            .await;
-        let owner = if matches!(claim, ClaimState::Foreign) {
-            waddle_xmpp::ownership::NodeIdentity::new("remote-owner", "remote-incarnation")
-        } else {
-            fence.owner
-        };
-        fixture
-            .execute(
-                "INSERT INTO clustering_nodes (node_id, node_epoch, expired) VALUES (?, ?, ? <> 0)",
-                crate::db_params![
-                    owner.node_id.clone(),
-                    owner.node_epoch.clone(),
-                    matches!(claim, ClaimState::Stale)
-                ],
-            )
-            .await;
-        if !matches!(claim, ClaimState::Missing) {
-            fixture.execute("INSERT INTO clustering_claims (entity, entity_type, node_id, node_epoch, claim_epoch) VALUES (?, ?, ?, ?, ?)",
-                crate::db_params!["user_actor:juliet@example.com", "user_actor", owner.node_id, owner.node_epoch, 23_i64]).await;
-        }
-        fixture
-    } else {
-        fixture
-    };
     let sm = persistent_sm(&fixture).await;
     let target: jid::FullJid = "juliet@example.com/phone".parse().expect("target");
     let mut state = state_for(&fixture, sm.clone()).await;
@@ -401,8 +361,6 @@ async fn prepared_no_store_recovery(fixture: IngressFixture, recipient_state: Re
         recipient_state,
         RecipientState::Gone | RecipientState::GoneThenLive
     );
-    #[cfg(feature = "clustering")]
-    let disappeared = disappeared || matches!(recipient_state, RecipientState::GoneWithClaim(_));
     if disappeared {
         sm.take_session(&target.to_string())
             .await
@@ -449,8 +407,6 @@ async fn prepared_no_store_recovery(fixture: IngressFixture, recipient_state: Re
         );
     }
     let rebind_live = matches!(recipient_state, RecipientState::GoneThenLive);
-    #[cfg(feature = "clustering")]
-    let rebind_live = rebind_live || matches!(recipient_state, RecipientState::GoneWithClaim(_));
     if rebind_live {
         let (sender, mut receiver) = tokio::sync::mpsc::channel(8);
         socket_tests::register_test_connection(&state, &target, sender).await;
@@ -571,10 +527,6 @@ async fn oversized_prepared_copy(fixture: IngressFixture) {
     submission.identity = IngressStreamIdentity::Resumable {
         stream_id,
         sm_ingress_id,
-        #[cfg(feature = "clustering")]
-        owner: waddle_xmpp::ownership::NodeIdentity::new("unused", "single-node"),
-        #[cfg(feature = "clustering")]
-        claim_epoch: waddle_xmpp::ownership::ClaimEpoch(1),
         reserved_wire_position: WireHandledCount::new(1),
         checkpoint_h: WireHandledCount::new(1),
     };
@@ -609,21 +561,6 @@ async fn sqlite_prepared_full_no_store_oversized_payload_never_advances_h() {
 async fn postgres_prepared_full_no_store_oversized_payload_never_advances_h() {
     if let Some(fixture) = IngressFixture::postgres("prp_big").await {
         oversized_prepared_copy(fixture).await;
-    }
-}
-
-#[cfg(feature = "clustering")]
-#[tokio::test]
-async fn postgres_prepared_full_no_store_terminal_policy_ignores_later_claim_and_rebind() {
-    for claim in [
-        ClaimState::Local,
-        ClaimState::Foreign,
-        ClaimState::Missing,
-        ClaimState::Stale,
-    ] {
-        if let Some(fixture) = IngressFixture::postgres("prp_claim").await {
-            prepared_no_store_recovery(fixture, RecipientState::GoneWithClaim(claim)).await;
-        }
     }
 }
 

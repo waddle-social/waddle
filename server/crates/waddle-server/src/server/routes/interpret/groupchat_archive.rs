@@ -11,10 +11,6 @@ use super::{
 };
 use std::collections::BTreeMap;
 use waddle_xmpp::mam::{MamStorageError, StoreOutcome, TerminalTombstoneOutcome};
-#[cfg(feature = "clustering")]
-use waddle_xmpp::muc::RoomClaimFenceContext;
-#[cfg(feature = "clustering")]
-use waddle_xmpp::ownership::{CurrentNodeIdentityGuard, SharedNodeIdentity};
 
 /// Archive fencing authority resolved for one room write. `Guarded` owns
 /// the identity-rotation read guard through the archive transaction, while
@@ -22,13 +18,6 @@ use waddle_xmpp::ownership::{CurrentNodeIdentityGuard, SharedNodeIdentity};
 /// fence from a genuinely unclustered `Unfenced` deployment.
 pub(super) enum RoomArchiveFence {
     Unfenced,
-    #[cfg(feature = "clustering")]
-    Guarded {
-        context: RoomClaimFenceContext,
-        _identity_guard: Option<CurrentNodeIdentityGuard>,
-    },
-    #[cfg(feature = "clustering")]
-    OwnershipLost,
 }
 
 /// Outcome of a groupchat archive write attempt (ADR-0017 Phase 3 Slice 7
@@ -59,78 +48,9 @@ pub(super) enum ArchiveGroupchatOutcome {
 /// durable store is configured, a missing, stale, or rotated fence resolves
 /// to `OwnershipLost`; it can never silently become an unfenced write.
 pub(super) async fn resolve_room_claim_fence(deps: &Deps<'_>, room: &BareJid) -> RoomArchiveFence {
-    #[cfg(feature = "clustering")]
-    {
-        if deps.effects.is_planning() {
-            if let super::effects::RoomExecutionPath::Local {
-                room: planned_room,
-                fence,
-                ..
-            } = deps.effects.room_execution()
-            {
-                if &planned_room == room {
-                    return match fence {
-                        super::effects::room::RoomFenceRequirement::Unfenced => {
-                            RoomArchiveFence::Unfenced
-                        }
-                        super::effects::room::RoomFenceRequirement::Guarded(context) => {
-                            RoomArchiveFence::Guarded {
-                                context,
-                                _identity_guard: None,
-                            }
-                        }
-                    };
-                }
-            }
-        }
-        let Some(state) = deps.web_socket_state else {
-            return RoomArchiveFence::Unfenced;
-        };
-        let clustering = &state.deps.app_state.clustering_claims;
-        let Some(store) = clustering.muc_durable_store.as_ref() else {
-            return RoomArchiveFence::Unfenced;
-        };
-        if deps.effects.is_planning() {
-            return match (
-                store.current_claim_fence(room),
-                clustering.node_identity.as_ref(),
-            ) {
-                (Some(context), Some(identity)) if context.owner == identity.current() => {
-                    RoomArchiveFence::Guarded {
-                        context,
-                        _identity_guard: None,
-                    }
-                }
-                _ => RoomArchiveFence::OwnershipLost,
-            };
-        }
-        guard_clustered_room_claim_fence(
-            store.current_claim_fence(room),
-            clustering.node_identity.as_ref(),
-        )
-        .await
-    }
-    #[cfg(not(feature = "clustering"))]
     {
         let _ = (deps, room);
         RoomArchiveFence::Unfenced
-    }
-}
-
-#[cfg(feature = "clustering")]
-async fn guard_clustered_room_claim_fence(
-    fence: Option<RoomClaimFenceContext>,
-    node_identity: Option<&SharedNodeIdentity>,
-) -> RoomArchiveFence {
-    let (Some(context), Some(node_identity)) = (fence, node_identity) else {
-        return RoomArchiveFence::OwnershipLost;
-    };
-    let Some(identity_guard) = node_identity.guard_if_current(&context.owner).await else {
-        return RoomArchiveFence::OwnershipLost;
-    };
-    RoomArchiveFence::Guarded {
-        context,
-        _identity_guard: Some(identity_guard),
     }
 }
 
@@ -163,10 +83,6 @@ pub(super) async fn archive_groupchat_message_with_effects(
     fence: &RoomArchiveFence,
     sender_item: Option<&waddle_xmpp_core::mam::ArchivedMucSender>,
 ) -> ArchiveGroupchatOutcome {
-    #[cfg(feature = "clustering")]
-    if matches!(fence, RoomArchiveFence::OwnershipLost) {
-        return ArchiveGroupchatOutcome::OwnershipLost;
-    }
     // XEP-0313 §MUC Archives: for non-anonymous rooms the *archived*
     // copy carries a room-authored `<x xmlns='muc#user'><item
     // jid='real-jid' affiliation role/></x>` disclosing the sender's
@@ -327,12 +243,6 @@ async fn finish_archive_groupchat_message_with_effects(
     let store_result = if let Some(deps) = deps {
         let requirement = match fence {
             RoomArchiveFence::Unfenced => super::effects::room::RoomFenceRequirement::Unfenced,
-            #[cfg(feature = "clustering")]
-            RoomArchiveFence::Guarded { context, .. } => {
-                super::effects::room::RoomFenceRequirement::Guarded(context.clone())
-            }
-            #[cfg(feature = "clustering")]
-            RoomArchiveFence::OwnershipLost => return ArchiveGroupchatOutcome::OwnershipLost,
         };
         match deps
             .effects
@@ -355,15 +265,7 @@ async fn finish_archive_groupchat_message_with_effects(
         }
     } else {
         match fence {
-            #[cfg(feature = "clustering")]
-            RoomArchiveFence::Guarded { context, .. } => {
-                mam_storage
-                    .store_message_fenced(room, &archived, context)
-                    .await
-            }
             RoomArchiveFence::Unfenced => mam_storage.store_message(room, &archived).await,
-            #[cfg(feature = "clustering")]
-            RoomArchiveFence::OwnershipLost => return ArchiveGroupchatOutcome::OwnershipLost,
         }
     };
     match store_result {
@@ -492,66 +394,6 @@ pub(super) async fn plan_groupchat_retraction_tombstone(
         GroupchatRetractionTombstoneOutcome::AlreadyTombstoned
     } else {
         GroupchatRetractionTombstoneOutcome::Replaced
-    }
-}
-
-#[cfg(all(test, feature = "clustering"))]
-mod room_archive_fence_tests {
-    use super::*;
-    use std::time::Duration;
-    use waddle_xmpp::ownership::{ClaimEpoch, Entity, EntityType, NodeIdentity};
-
-    fn fence(owner: NodeIdentity) -> RoomClaimFenceContext {
-        RoomClaimFenceContext::new(
-            Entity::new(EntityType::RoomActor, "room@muc.example.com"),
-            owner,
-            ClaimEpoch(7),
-        )
-    }
-
-    #[tokio::test]
-    async fn configured_cluster_without_a_room_fence_fails_closed() {
-        let identity = SharedNodeIdentity::new(NodeIdentity::new("node-a", "epoch-a"));
-        assert!(matches!(
-            guard_clustered_room_claim_fence(None, Some(&identity)).await,
-            RoomArchiveFence::OwnershipLost
-        ));
-    }
-
-    #[tokio::test]
-    async fn stale_room_fence_fails_closed_after_identity_rotation() {
-        let old = NodeIdentity::new("node-a", "epoch-a");
-        let identity = SharedNodeIdentity::new(NodeIdentity::new("node-a", "epoch-b"));
-        assert!(matches!(
-            guard_clustered_room_claim_fence(Some(fence(old)), Some(&identity)).await,
-            RoomArchiveFence::OwnershipLost
-        ));
-    }
-
-    #[tokio::test]
-    async fn guarded_room_fence_blocks_rotation_through_the_archive_boundary() {
-        let old = NodeIdentity::new("node-a", "epoch-a");
-        let replacement = NodeIdentity::new("node-a", "epoch-b");
-        let identity = SharedNodeIdentity::new(old.clone());
-        let guarded = guard_clustered_room_claim_fence(Some(fence(old)), Some(&identity)).await;
-        assert!(matches!(guarded, RoomArchiveFence::Guarded { .. }));
-
-        let rotating_identity = identity.clone();
-        let mut rotation = tokio::spawn(async move {
-            rotating_identity.rotate(replacement).await;
-        });
-        assert!(
-            tokio::time::timeout(Duration::from_millis(25), &mut rotation)
-                .await
-                .is_err(),
-            "identity rotation must wait while the MAM fence authority is live"
-        );
-
-        drop(guarded);
-        tokio::time::timeout(Duration::from_secs(1), rotation)
-            .await
-            .expect("rotation unblocks when archive authority drops")
-            .expect("rotation task completes");
     }
 }
 

@@ -3,8 +3,6 @@ use super::{
     DateTime, Duration, IngressCustodyDisposition, KeyedSnapshotOutcome, PersistedIngressAppend,
     PersistedSession, SmPersistenceError, SmPersistenceStorage, SmSessionId, Stanza, Utc,
 };
-#[cfg(feature = "clustering")]
-use super::{Database, DatabaseConfig, DatabaseDriver};
 use crate::db::Value;
 use std::sync::Arc;
 use waddle_xmpp::ingress::MessageKey;
@@ -502,10 +500,6 @@ async fn postgres_keyed_append_storage_contract() {
         eprintln!("skipping: WADDLE_TEST_POSTGRES_URL not set (portable keyed SM append contract)");
         return;
     };
-    #[cfg(feature = "clustering")]
-    let _table_lock = crate::clustering::claims::clustering_control_plane_table_lock()
-        .lock()
-        .await;
     let storage = DatabaseSmPersistence::open(Some(&url))
         .await
         .expect("storage open");
@@ -1222,38 +1216,6 @@ async fn postgres_live_attempt_blocks_new_detached_delivery() {
     }
 }
 
-#[cfg(feature = "clustering")]
-#[tokio::test]
-async fn postgres_fenced_live_attempt_blocks_new_detached_delivery() {
-    use crate::clustering::claims::PostgresClaimStore;
-    use crate::sm_persistence_fenced::PostgresFencedSmPersistence;
-    use waddle_xmpp::ownership::{ClaimStore, NodeIdentity, SharedNodeIdentity};
-    if let Some(fixture) =
-        crate::ingress::test_support::IngressFixture::postgres("sm_fenced_live_interlock").await
-    {
-        let fenced_db = Database::from_config(
-            "sm-fenced-live-interlock",
-            &DatabaseConfig::new(
-                DatabaseDriver::Postgres,
-                fixture.db.database_url().to_owned(),
-            )
-            .with_control_plane_pool(crate::db::DEFAULT_CONTROL_PLANE_POOL_SIZE),
-        )
-        .await
-        .expect("fenced database with control-plane pool");
-        let claims = Arc::new(PostgresClaimStore::new(fenced_db.clone()));
-        claims.ensure_schema().await.expect("claim schema");
-        let storage = PostgresFencedSmPersistence::open(
-            fenced_db,
-            claims,
-            SharedNodeIdentity::new(NodeIdentity::new("interlock", "fenced-owner")),
-        )
-        .await
-        .expect("fenced SM storage");
-        live_attempt_interlock(fixture, Box::new(storage)).await;
-    }
-}
-
 /// A stale executor has passed its status read before another transaction hands
 /// the obligation to offline custody and retires its expired send attempt.
 async fn completed_handoff_blocks_stale_detached_append(
@@ -1497,38 +1459,6 @@ async fn postgres_completed_handoff_blocks_stale_detached_append() {
         let storage = DatabaseSmPersistence::from_database(fixture.db.clone())
             .await
             .expect("storage");
-        completed_handoff_blocks_stale_detached_append(fixture, Box::new(storage)).await;
-    }
-}
-
-#[cfg(feature = "clustering")]
-#[tokio::test]
-async fn postgres_fenced_completed_handoff_blocks_stale_detached_append() {
-    use crate::clustering::claims::PostgresClaimStore;
-    use crate::sm_persistence_fenced::PostgresFencedSmPersistence;
-    use waddle_xmpp::ownership::{ClaimStore, NodeIdentity, SharedNodeIdentity};
-    if let Some(fixture) =
-        crate::ingress::test_support::IngressFixture::postgres("sm_fenced_handoff").await
-    {
-        let fenced_db = Database::from_config(
-            "sm-fenced-handoff",
-            &DatabaseConfig::new(
-                DatabaseDriver::Postgres,
-                fixture.db.database_url().to_owned(),
-            )
-            .with_control_plane_pool(crate::db::DEFAULT_CONTROL_PLANE_POOL_SIZE),
-        )
-        .await
-        .expect("fenced db");
-        let claims = Arc::new(PostgresClaimStore::new(fenced_db.clone()));
-        claims.ensure_schema().await.expect("claims");
-        let storage = PostgresFencedSmPersistence::open(
-            fenced_db,
-            claims,
-            SharedNodeIdentity::new(NodeIdentity::new("handoff", "fenced-owner")),
-        )
-        .await
-        .expect("fenced storage");
         completed_handoff_blocks_stale_detached_append(fixture, Box::new(storage)).await;
     }
 }

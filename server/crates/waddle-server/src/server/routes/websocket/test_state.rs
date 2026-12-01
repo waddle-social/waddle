@@ -8,7 +8,6 @@ use super::{ProtocolServices, WebSocketDeps, WebSocketState, XmppServiceDomains}
 use crate::auth::Session;
 use crate::call_teardown_outbox::CallTeardownOutboxStore;
 use crate::call_teardown_outbox::CallTeardownPersistenceSupervisor;
-use crate::clustering::ClusteringHandles;
 use crate::config::ServerConfig;
 use crate::db::DatabaseDriver;
 use crate::db::{DatabaseConfig, DatabasePool, MigrationRunner, PoolConfig};
@@ -60,7 +59,6 @@ pub(crate) struct TestStateOverrides {
     pub(crate) sasl2_test_capability: bool,
     pub(crate) database_pubsub_storage: Option<Arc<DatabasePubSubStorage>>,
     pub(crate) call_sfu: Option<Arc<dyn waddle_sfu::SfuService>>,
-    pub(crate) clustering: Option<ClusteringHandles>,
     pub(crate) sm_session_registry: Option<Arc<InMemorySmSessionRegistry>>,
     pub(crate) blocking_storage: Option<Arc<dyn waddle_xmpp::xep::xep0191::BlockingStorage>>,
     pub(crate) pending_delivery_storage:
@@ -242,7 +240,6 @@ where
         sasl2_test_capability,
         database_pubsub_storage: database_pubsub_storage_override,
         call_sfu,
-        clustering: clustering_override,
         sm_session_registry: sm_session_registry_override,
         blocking_storage: blocking_storage_override,
         pending_delivery_storage: pending_delivery_storage_override,
@@ -319,14 +316,7 @@ where
                 state.websocket_inventory =
                     crate::websocket_transport::IoCustodianInventory::new(config.capacity.get())
                         .expect("test capacity is nonzero");
-                state.clustering_enabled = config.clustered_identity.is_some();
-                if let Some(identity) = config.clustered_identity {
-                    state.clustering_claims.node_identity = identity;
-                }
                 state.websocket_admission_test_barriers = config.barriers;
-            }
-            if let Some(clustering) = clustering_override {
-                state.clustering_claims = clustering;
             }
             state.s2s_federation = s2s_federation;
             Arc::new(state)
@@ -338,8 +328,6 @@ where
     // already carries a selection keeps it.
     let account_authority = crate::account_coordinator::AccountAuthoritySelection::open(
         app_state.db_pool.global(),
-        &crate::clustering::ClusteringHandles::default(),
-        false,
         true,
     )
     .await
@@ -349,10 +337,9 @@ where
     // fixture selects a single-node one on its own database. A state that
     // already carries a selection keeps it.
     if !without_durable_sm && app_state.durable_sm().is_none() {
-        let selection =
-            crate::sm_authority::DurableSmSelection::open(app_state.db_pool.global(), false)
-                .await
-                .expect("open the durable SM store on the fixture database");
+        let selection = crate::sm_authority::DurableSmSelection::open(app_state.db_pool.global())
+            .await
+            .expect("open the durable SM store on the fixture database");
         app_state.publish_durable_sm(selection);
     }
     let mut auth_state_inner = AuthState::new(
@@ -441,15 +428,9 @@ where
         .adopt_notification_ancestry()
         .await
         .expect("canonical notification ancestry");
-    let call_teardown_node_identity = app_state
-        .clustering_claims
-        .node_identity
-        .clone()
-        .unwrap_or_else(|| {
-            waddle_xmpp::ownership::SharedNodeIdentity::new(
-                waddle_xmpp::ownership::NodeIdentity::local(),
-            )
-        });
+    let call_teardown_node_identity = waddle_xmpp::ownership::SharedNodeIdentity::new(
+        waddle_xmpp::ownership::NodeIdentity::local(),
+    );
     let call_teardown_outbox = Arc::new(
         CallTeardownOutboxStore::new_with_node_identity(
             app_state.db_pool.global().clone(),

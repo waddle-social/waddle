@@ -1,14 +1,4 @@
 //! RFC 0018 §3: a capture identity receipts only its complete frozen fanout.
-#[cfg(feature = "clustering")]
-use super::classify_outcome;
-#[cfg(feature = "clustering")]
-use super::completed_receipts;
-#[cfg(feature = "clustering")]
-use super::proven_receipts;
-#[cfg(feature = "clustering")]
-use super::EffectOutcome;
-#[cfg(feature = "clustering")]
-use super::ExternalDeliveryEffect;
 use super::{
     execute_effects, terminalize_if_complete, CanonicalMessageRepository, Deps, Duration, Effect,
     EffectReceiptRepository, ExternalEffect, FullJidDeliveryOutcome, ImmediateSink, PlannedEffect,
@@ -247,77 +237,6 @@ async fn sqlite_partial_multi_resource_dm_keeps_direct_route_pending() {
 async fn postgres_partial_multi_resource_dm_keeps_direct_route_pending() {
     if let Some(fixture) = IngressFixture::postgres("partial_direct_receipt").await {
         direct_receipt(fixture, true).await;
-    }
-}
-
-#[cfg(feature = "clustering")]
-async fn relayed_direct_receipt(fixture: IngressFixture) {
-    let mut submission = fixture.submission(Some("relayed-direct-receipt"), "remote online dm");
-    let recipient: jid::FullJid = "juliet@example.com/phone".parse().expect("recipient");
-    let identity = EffectMessageIdentity::capture_ordinal(7);
-    let intent = IngressEffectIntent::RouteDirect {
-        prepared: None,
-        recipient: recipient.to_bare(),
-        fanout: vec![recipient.clone()],
-        route_identity: identity.clone(),
-    };
-    let effect = ExternalEffect::Delivery(ExternalDeliveryEffect::RelayFullJid {
-        route_identity: Some(identity),
-        origin: None,
-        target: recipient,
-        stanza: Box::new(Stanza::Message(submission.plan.sanitized_message.clone())),
-        call_setup: None,
-    });
-    submission.plan.intents = vec![intent];
-    submission.plan.plan = vec![PlannedEffect::new(Effect::External(effect.clone()))];
-    let decision = commit_submission(&fixture.uow, &submission, 1)
-        .await
-        .expect("commit relay");
-    assert_eq!(decision.external_receipts[0].len(), 1);
-    // Phase C consumes this typed result only after the owner confirms delivery.
-    let outcome = EffectOutcome::Delivery(FullJidDeliveryOutcome::Delivered);
-    let proven = vec![proven_receipts(
-        &effect,
-        &outcome,
-        &decision.external_receipts[0],
-    )];
-    let classified = classify_outcome(&effect, outcome, &mut Vec::new());
-    let receipts = completed_receipts(&decision, &[(effect, classified)], &proven, 0);
-    assert_eq!(receipts.len(), 1);
-    let key = decision.message_key.expect("canonical message");
-    assert!(
-        !terminalize_if_complete(&fixture.uow, key, DeliveryExecutionContext::Live.into())
-            .await
-            .expect("await delivery receipt")
-    );
-    for receipt in receipts {
-        EffectReceiptRepository::record_receipt_pooled(
-            &fixture.db,
-            key,
-            receipt.kind,
-            &receipt.semantic_identity_hash,
-        )
-        .await
-        .expect("record remote delivery");
-    }
-    assert!(
-        terminalize_if_complete(&fixture.uow, key, DeliveryExecutionContext::Live.into())
-            .await
-            .expect("terminalize confirmed relay")
-    );
-    fixture.close().await;
-}
-
-#[cfg(feature = "clustering")]
-#[tokio::test]
-async fn sqlite_relay_full_jid_delivery_receipts_direct_route_and_terminalizes() {
-    relayed_direct_receipt(IngressFixture::sqlite().await).await;
-}
-#[cfg(feature = "clustering")]
-#[tokio::test]
-async fn postgres_relay_full_jid_delivery_receipts_direct_route_and_terminalizes() {
-    if let Some(fixture) = IngressFixture::postgres("relayed_direct_receipt").await {
-        relayed_direct_receipt(fixture).await;
     }
 }
 

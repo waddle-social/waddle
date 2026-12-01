@@ -1,27 +1,5 @@
 replicaCount: 1
 
-# ADR-0017 clustering. Multi-replica deployments must set this true and use
-# Postgres plus shared blob storage/RWX persistence so routing, claims, MUC,
-# and SM state have one durable source of truth.
-clustering:
-  enabled: false
-  swarmPort: 7900
-  listenAddrs:
-    - /ip4/0.0.0.0/tcp/7900
-  bootstrapPeers: []
-  # Required when the keypair pool is supplied by an external Secret. When
-  # secret.clusteringKeypairPool is set directly, the chart counts it.
-  enrolledKeyCount: 0
-  keypairHeadroom: 1
-  # ADR-0017 Phase 3 Slice 10: the per-entity claim-release drain budget
-  # ("claimReleaseBudget" in the ADR's own Implementation Plan text, named
-  # as a chart value "consumed from Phase 3 on"). Included in the
-  # terminationGracePeriodSeconds floor below (validations.yaml) even while
-  # clustering.enabled stays hard-locked false, mirroring
-  # WADDLE_CLUSTERING_POD_TEMPLATE_HASH's identical "ships ahead of Phase 4's
-  # chart unlock rather than needing a second chart change then" precedent.
-  claimReleaseBudgetSeconds: 5
-
 deployment:
   # Stable operator-provided UUID identifying this deployment.
   # Bound into DB lineage at enrollment and used for readiness lineage checks.
@@ -42,7 +20,7 @@ deployment:
 # RollingUpdate surges a second pod that deadlocks on Multi-Attach, so the
 # single-replica phases pin Recreate (a brief per-deploy connection gap
 # absorbed by XEP-0198 resume + client reconnect). Phase 4 flips this to
-# RollingUpdate once the RWO PVC requirement is dropped and clustering ships.
+# RollingUpdate once the RWO PVC requirement is dropped.
 updateStrategy:
   type: Recreate
 
@@ -83,11 +61,10 @@ podSecurityContext:
 # Must cover the configured shutdown waits: preStopSleepSeconds (endpoint
 # propagation) + the server's enclosing shutdown deadline (#2046 W1.10:
 # config.drainTimeoutSeconds for the connection + Q6 SM drain,
-# clustering.claimReleaseBudgetSeconds for the room claim-release drain,
 # 5 s reserved for identity retirement, 2 s reserved for the terminal sweep)
 # + a 5 s kill margin. The tail reservations are not individual stage caps.
-# Default = 5 + (30 + 5 + 5 + 2) + 5. validations.yaml enforces the floor.
-terminationGracePeriodSeconds: 52
+# Default = 5 + (30 + 5 + 2) + 5. validations.yaml enforces the floor.
+terminationGracePeriodSeconds: 47
 
 securityContext:
   runAsNonRoot: true
@@ -104,16 +81,6 @@ service:
   annotations: {}
   ports:
     http: 3000
-
-headlessService:
-  annotations: {}
-
-networkPolicy:
-  enabled: true
-
-podDisruptionBudget:
-  enabled: true
-  maxUnavailable: 1
 
 ingress:
   enabled: false
@@ -162,10 +129,8 @@ database:
   # Main/shared pool connection cap (ADR-0017 element 12). Matches the
   # historical hardcoded sqlx `.max_connections(10)`.
   poolSize: 10
-  # Dedicated control-plane pool size (ADR-0017 element 4/12) — hosts only
-  # node/claim liveness statements (keypair-slot lease heartbeat, claims CAS).
-  # Only opened when clustering.enabled is true on a Postgres deployment; a
-  # small default since this pool never carries bulk writes.
+  # Dedicated control-plane pool size. A small default since this pool never
+  # carries bulk writes.
   controlPlanePoolSize: 4
 
 # Restricted PostgreSQL runtime (#2116). Everything here is inert until a
@@ -230,9 +195,6 @@ restrictedRuntime:
     awaitOwnerJob: false
   ownerJob:
     enabled: false
-    # Generation the keypair-pool enrollment is recorded under. Generate one
-    # UUID per keypair pool and keep it.
-    keypoolGeneration: ""
     # Operation ID of the attestor installation. Generate one UUID and keep
     # it; a rerun with the same ID is safe.
     installationOperationId: ""
@@ -240,9 +202,7 @@ restrictedRuntime:
     # transition, the primary endpoint, the retired login and the cutoff
     # references.
     cutover: {}
-    # Extra `owner-phase` arguments, for example
-    # ["--legacy-keypair-slots", "retire", "--legacy-ttl", "30s"] on the
-    # first cutover of a clustered deployment.
+    # Extra `owner-phase` arguments.
     ownerPhaseExtraArgs: []
     # Pod failures tolerated before the Job fails. Exit codes 1 and 3 are
     # retried with the Job controller's backoff; 2 and 4 fail the Job at once.
@@ -355,18 +315,12 @@ secret:
   xmppInboxDatabaseUrl: ""
   xmppPubsubDatabaseUrl: ""
   spicedbPresharedKey: ""
-  # Comma-separated base64 ed25519 secret-key pool for
-  # WADDLE_CLUSTERING_KEYPAIR_POOL. Prefer an ExternalSecret via
-  # secret.existingSecret/extraSecretRefs in production.
-  clusteringKeypairPool: ""
 
 probes:
   # Liveness never touches the database: a short Postgres outage must leave
   # pods live and unready, not restart them. It fails only on a stalled
-  # runtime heartbeat, a finished clustering fatal fence, or a clustering
-  # scope that stopped while the process runs (e.g. after an outage longer
-  # than the 30s lease TTL) - states only a restart recovers. Readiness owns
-  # the database, lineage and claim checks and answers within 1.5s, inside
+  # runtime heartbeat, a state only a restart recovers. Readiness owns the
+  # database and lineage checks and answers within 1.5s, inside
   # timeoutSeconds.
   liveness:
     path: /health

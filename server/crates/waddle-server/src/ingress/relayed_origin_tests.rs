@@ -2,13 +2,11 @@ use super::commit::commit_submission;
 use super::test_support::IngressFixture;
 use super::{IngressCanonicalRef, IngressStreamIdentity, IngressSubmission};
 use crate::ingress_substrate::IngressSubstrateError;
-#[cfg(not(feature = "clustering"))]
 use crate::ingress_substrate::{CanonicalSourceBinding, MessageEnvelope};
 use crate::ingress_uow::{
     CanonicalMessageRepository, EffectIntentRepository, IngressUowError, ReconcileVerdict,
     SmIngressRepository, SmIngressStreamRepository,
 };
-#[cfg(not(feature = "clustering"))]
 use crate::ingress_uow::{
     ClosedRoomOwnerResultOutcome, ClosedRoomOwnerResultProposal, ClosedRoomOwnerResultSource,
     EffectReceiptRepository, RoomOwnerDecision,
@@ -16,7 +14,6 @@ use crate::ingress_uow::{
 use crate::server::routes::interpret::effects::{
     AuthorizationDeniedReason, PlanRejection, RoomExecutionPath,
 };
-#[cfg(not(feature = "clustering"))]
 use waddle_xmpp::ingress::IngressOrdinal;
 use waddle_xmpp::ingress::{
     DeliveryKey, DigestContext, DigestInput, FrozenStanzaError, FrozenStanzaErrorType,
@@ -25,7 +22,6 @@ use waddle_xmpp::ingress::{
 };
 use waddle_xmpp::pending_delivery::SmSessionId;
 
-#[cfg(not(feature = "clustering"))]
 mod synthetic_alias;
 
 fn groupchat(mut submission: IngressSubmission, room: &jid::BareJid) -> IngressSubmission {
@@ -88,7 +84,6 @@ fn replan_for_successor(
     submission
 }
 
-#[cfg(not(feature = "clustering"))]
 fn closed_owner_route(room: &jid::BareJid) -> IngressEffectIntent {
     IngressEffectIntent::RouteMucGroupchat {
         room: room.clone(),
@@ -101,7 +96,6 @@ fn closed_owner_route(room: &jid::BareJid) -> IngressEffectIntent {
     }
 }
 
-#[cfg(not(feature = "clustering"))]
 fn forbidden_owner_error() -> FrozenStanzaError {
     FrozenStanzaError::new(
         FrozenStanzaErrorType::Cancel,
@@ -118,7 +112,6 @@ async fn recorded_intents(fixture: &IngressFixture, key: MessageKey) -> Vec<Ingr
     intents
 }
 
-#[cfg(not(feature = "clustering"))]
 async fn seed_dark_source(
     fixture: &IngressFixture,
     submission: &IngressSubmission,
@@ -131,7 +124,6 @@ async fn seed_dark_source(
     seed_dark_source_with_binding(fixture, submission, &binding, record_dispatch).await
 }
 
-#[cfg(not(feature = "clustering"))]
 async fn seed_dark_source_with_binding(
     fixture: &IngressFixture,
     submission: &IngressSubmission,
@@ -210,7 +202,6 @@ async fn seed_dark_source_with_binding(
     key
 }
 
-#[cfg(not(feature = "clustering"))]
 #[derive(Debug, PartialEq, Eq)]
 struct SourceBindingRow {
     version: Option<i64>,
@@ -223,7 +214,6 @@ struct SourceBindingRow {
     owner_decision: Option<i64>,
 }
 
-#[cfg(not(feature = "clustering"))]
 async fn read_dark_source_binding(fixture: &IngressFixture, key: MessageKey) -> SourceBindingRow {
     let connection = fixture.db.guard().await.expect("source binding connection");
     let mut rows = connection
@@ -347,10 +337,6 @@ async fn sm_dispatch_replan_without_origin(fixture: IngressFixture) {
     first.identity = IngressStreamIdentity::Resumable {
         stream_id,
         sm_ingress_id,
-        #[cfg(feature = "clustering")]
-        owner: waddle_xmpp::ownership::NodeIdentity::new("unused", "unused"),
-        #[cfg(feature = "clustering")]
-        claim_epoch: waddle_xmpp::ownership::ClaimEpoch(1),
         reserved_wire_position: WireHandledCount::from_storage(7),
         checkpoint_h: WireHandledCount::from_storage(3),
     };
@@ -454,8 +440,6 @@ async fn counts(fixture: &IngressFixture) -> Vec<i64> {
 }
 
 async fn relayed_alias_guard(fixture: IngressFixture) {
-    #[cfg(feature = "clustering")]
-    let mut fixture = fixture;
     let room: jid::BareJid = "room@muc.example.com".parse().expect("room");
     let first = groupchat(fixture.submission(Some("first"), "same body"), &room);
     let key = commit_submission(&fixture.uow, &first, 1)
@@ -476,8 +460,6 @@ async fn relayed_alias_guard(fixture: IngressFixture) {
         .expect("second key");
     assert_ne!(key, other_key);
 
-    #[cfg(feature = "clustering")]
-    let room_fence = fixture.room_fence(&room).await;
     let mut relay = first.clone();
     relay.identity = IngressStreamIdentity::Relayed {
         canonical: IngressCanonicalRef {
@@ -486,8 +468,6 @@ async fn relayed_alias_guard(fixture: IngressFixture) {
             origin_id: relay.digest_input.origin().cloned(),
         },
         room: room.clone(),
-        #[cfg(feature = "clustering")]
-        room_fence,
     };
     relay.plan.intents.clear();
     relay.plan.room_execution = RoomExecutionPath::None;
@@ -598,49 +578,9 @@ async fn relayed_alias_guard(fixture: IngressFixture) {
     assert_eq!(fixture.count("ingress_messages").await, baseline[0]);
     assert_eq!(fixture.count("ingress_origin_aliases").await, baseline[1]);
 
-    #[cfg(feature = "clustering")]
-    {
-        use crate::ingress_uow::IngressFencing;
-        use waddle_xmpp::ownership::{ClaimEpoch, NodeIdentity};
-
-        let IngressFencing::Clustered(identity) = fixture.uow.fencing() else {
-            panic!("clustered room fixture");
-        };
-        let identity = identity.clone();
-        let successor = NodeIdentity::new("successor", "successor-incarnation");
-        fixture
-            .execute(
-                "UPDATE clustering_claims SET node_id = ?, node_epoch = ?, claim_epoch = ? WHERE entity = ?",
-                crate::db_params![
-                    successor.node_id.clone(),
-                    successor.node_epoch.clone(),
-                    18_i64,
-                    format!("room_actor:{room}"),
-                ],
-            )
-            .await;
-        identity.rotate(successor.clone()).await;
-        let stale = commit_submission(&fixture.uow, &relay, 1)
-            .await
-            .expect_err("old room claim must fail");
-        assert!(!stale.class().advances());
-        assert_eq!(fixture.count("ingress_messages").await, baseline[0]);
-        if let IngressStreamIdentity::Relayed { room_fence, .. } = &mut relay.identity {
-            room_fence.owner = successor;
-            room_fence.epoch = ClaimEpoch(18);
-        }
-        let successor_replay = commit_submission(&fixture.uow, &relay, 1)
-            .await
-            .expect("successor uses the same origin alias");
-        assert_eq!(successor_replay.message_key, Some(key));
-        assert!(successor_replay.class.advances());
-        assert_eq!(fixture.count("ingress_messages").await, baseline[0]);
-        assert_eq!(fixture.count("ingress_origin_aliases").await, baseline[1]);
-    }
     fixture.close().await;
 }
 
-#[cfg(not(feature = "clustering"))]
 #[tokio::test]
 async fn sqlite_relayed_origin_requires_exact_persisted_alias() {
     relayed_alias_guard(IngressFixture::sqlite().await).await;
@@ -742,7 +682,6 @@ async fn postgres_relayed_alias_lock_orders_parent_before_alias() {
     fixture.close().await;
 }
 
-#[cfg(not(feature = "clustering"))]
 #[tokio::test]
 async fn sqlite_dark_source_binding_replays_one_immutable_owner_result() {
     let fixture = IngressFixture::sqlite().await;
@@ -1036,7 +975,6 @@ async fn sqlite_dark_source_binding_replays_one_immutable_owner_result() {
     fixture.close().await;
 }
 
-#[cfg(not(feature = "clustering"))]
 #[tokio::test]
 async fn sqlite_closed_owner_result_replays_latched_acceptance_before_replanning() {
     let fixture = IngressFixture::sqlite().await;
@@ -1122,7 +1060,6 @@ async fn sqlite_closed_owner_result_replays_latched_acceptance_before_replanning
     fixture.close().await;
 }
 
-#[cfg(not(feature = "clustering"))]
 #[tokio::test]
 async fn sqlite_closed_owner_result_rejects_missing_or_wrong_room_dispatch() {
     let fixture = IngressFixture::sqlite().await;
@@ -1325,7 +1262,6 @@ async fn sqlite_closed_owner_result_rejects_missing_or_wrong_room_dispatch() {
     fixture.close().await;
 }
 
-#[cfg(not(feature = "clustering"))]
 #[tokio::test]
 async fn sqlite_closed_owner_rejection_binds_child_and_receipt_identity_atomically() {
     let fixture = IngressFixture::sqlite().await;
@@ -1580,7 +1516,6 @@ async fn sqlite_closed_owner_rejection_binds_child_and_receipt_identity_atomical
     fixture.close().await;
 }
 
-#[cfg(not(feature = "clustering"))]
 #[tokio::test]
 async fn postgres_closed_owner_result_serializes_acceptance_and_rejection() {
     let Some(fixture) = IngressFixture::postgres("closed_owner_result_serializes").await else {
@@ -1674,7 +1609,6 @@ async fn postgres_closed_owner_result_serializes_acceptance_and_rejection() {
     fixture.close().await;
 }
 
-#[cfg(not(feature = "clustering"))]
 #[tokio::test]
 async fn sqlite_dark_source_keeps_first_sm_coordinate_across_alias_retransmit() {
     let fixture = IngressFixture::sqlite().await;
@@ -1763,7 +1697,6 @@ async fn sqlite_dark_source_keeps_first_sm_coordinate_across_alias_retransmit() 
     fixture.close().await;
 }
 
-#[cfg(not(feature = "clustering"))]
 #[tokio::test]
 async fn sqlite_dark_source_binding_rejects_mismatch_and_legacy_rows() {
     use waddle_xmpp::auth::{

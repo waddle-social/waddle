@@ -743,7 +743,6 @@ schema.#Project & {
 				// lanes. Tests-only edits run through cloud rulesTest instead;
 				// this non-hermetic task still reads the current tests whenever
 				// an image publication runs.
-				"crates/waddle-server/src/clustering/alert_metric_contract.json",
 				"crates/waddle-xmpp/src/telemetry/push_gauge_contract.json",
 				schema.#ModuleFiles & {paths: [
 					"infrastructure/waddle.cloud/rules/mimir/*.yaml",
@@ -1099,7 +1098,7 @@ schema.#Project & {
 					telemetry_render="$(mktemp)"
 					telemetry_empty_render="$(mktemp)"
 					lineage_default_render="$(mktemp)"
-					lineage_cluster_render="$(mktemp)"
+					lineage_set_render="$(mktemp)"
 					missing_uuid_stderr="$(mktemp)"
 					malformed_uuid_stderr="$(mktemp)"
 					malformed_action_stderr="$(mktemp)"
@@ -1146,7 +1145,7 @@ schema.#Project & {
 					  > "${lineage_default_render}" ; then
 					  :
 					else
-					  echo "chart template must succeed with default lineage settings when clustering is off" >&2
+					  echo "chart template must succeed with default lineage settings" >&2
 					  exit 1
 					fi
 					if grep -q "WADDLE_DB_LINEAGE_ACTION" "${lineage_default_render}"; then
@@ -1160,42 +1159,22 @@ schema.#Project & {
 					if helm template waddle-server charts/waddle-server \
 					  --namespace waddle \
 					  --set spicedb.enabled=false \
-					  --set clustering.enabled=true \
 					  --set database.driver=postgres \
 					  --set deployment.uuid="${lineage_uuid}" \
 					  --set deployment.lineageAction=enroll \
-					  --set config.s3Endpoint=http://127.0.0.1 \
-					  --set config.s3Bucket=placeholder-bucket \
-					  --set-string secret.clusteringKeypairPool="one\\,two\\,three" \
 					  "${chart_secret_args[@]}" \
-					  > "${lineage_cluster_render}" ; then
+					  > "${lineage_set_render}" ; then
 					  :
 					else
-					  echo "clustered chart render must succeed with valid deployment.uuid" >&2
+					  echo "chart render must succeed with valid deployment.uuid" >&2
 					  exit 1
 					fi
-					if ! grep -q "WADDLE_DEPLOYMENT_UUID: \"${lineage_uuid}\"" "${lineage_cluster_render}"; then
-					  echo "WADDLE_DEPLOYMENT_UUID must render in clustered deployments with valid UUID" >&2
+					if ! grep -q "WADDLE_DEPLOYMENT_UUID: \"${lineage_uuid}\"" "${lineage_set_render}"; then
+					  echo "WADDLE_DEPLOYMENT_UUID must render with a valid UUID" >&2
 					  exit 1
 					fi
-					if ! grep -q 'WADDLE_DB_LINEAGE_ACTION: "enroll"' "${lineage_cluster_render}"; then
+					if ! grep -q 'WADDLE_DB_LINEAGE_ACTION: "enroll"' "${lineage_set_render}"; then
 					  echo "WADDLE_DB_LINEAGE_ACTION must render when deployment.lineageAction is set" >&2
-					  exit 1
-					fi
-					if helm template waddle-server charts/waddle-server \
-					  --namespace waddle \
-					  --set spicedb.enabled=false \
-					  --set clustering.enabled=true \
-					  --set database.driver=postgres \
-					  --set config.s3Endpoint=http://127.0.0.1 \
-					  --set config.s3Bucket=placeholder-bucket \
-					  --set-string secret.clusteringKeypairPool="one\\,two\\,three" \
-					  "${chart_secret_args[@]}" >/dev/null 2>"${missing_uuid_stderr}"; then
-					  echo "chart template must fail clustering without deployment.uuid" >&2
-					  exit 1
-					fi
-					if ! grep -q "clustering.enabled=true requires deployment.uuid to be set to a stable non-empty RFC-4122 UUID for lineage comparison." "${missing_uuid_stderr}"; then
-					  echo "chart template must explain clustering's deployment.uuid requirement" >&2
 					  exit 1
 					fi
 					if helm template waddle-server charts/waddle-server \
@@ -1360,7 +1339,7 @@ schema.#Project & {
 					helm lint charts/waddle-server \
 					  --set-string deployment.uuid=018f47b2-4b2e-7a3a-9a4c-52a5a6a9c1c1 \
 					  -f "${gitops_values}"
-					# CI-only stand-in: prod is clustered, so chart 0.4.4 hard-requires
+					# CI-only stand-in: chart 0.4.4 hard-requires
 					# deployment.uuid — the REAL value must land in the infrastructure
 					# repo's helmrelease values before this chart version rolls out
 					# (see docs/operations/db-lineage.md). Without this stand-in the
@@ -1637,7 +1616,7 @@ schema.#Project & {
 					gitops_values="$(mktemp).yaml"
 					gitops_render="$(mktemp)"
 					yq -o=yaml '.spec.values' ../infrastructure/waddle.cloud/gitops/waddle-server/helmrelease.yaml > "${gitops_values}"
-					# Chart >= 0.4.4 hard-requires deployment.uuid for the clustered
+					# Chart >= 0.4.4 hard-requires deployment.uuid for the
 					# prod values (#1652). Refuse to PUBLISH until the infrastructure
 					# repo's HelmRelease carries the real value: publishing without it
 					# would leave Flux unable to render the chart, silently stalling
@@ -1654,7 +1633,7 @@ schema.#Project & {
 					  -t decisionPollsDigest="${decision_polls_digest}" \
 					  -t githubDigest="${github_digest}" \
 					  -t jevJudgmentsDigest="${jev_judgments_digest}"
-					# CI-only stand-in: prod is clustered, so chart 0.4.4 hard-requires
+					# CI-only stand-in: chart 0.4.4 hard-requires
 					# deployment.uuid — the REAL value must land in the infrastructure
 					# repo's helmrelease values before this chart version rolls out
 					# (see docs/operations/db-lineage.md). Without this stand-in the

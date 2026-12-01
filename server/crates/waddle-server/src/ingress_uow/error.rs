@@ -61,9 +61,6 @@ pub enum IngressUowError {
 
     #[error("this operation requires single-node ingress fencing")]
     SingleNodeFencingRequired,
-    #[cfg(feature = "clustering")]
-    #[error("clustered ingress fencing requires PostgreSQL")]
-    ClusteredFencingRequiresPostgres,
     #[error("this repository operation requires PostgreSQL")]
     PostgresRequired,
     #[error("ingress writer requires a physically attested PostgreSQL pool")]
@@ -118,18 +115,12 @@ pub enum IngressUowError {
     PrincipalReferenceOutOfRange,
     #[error("stored principal expiry is malformed")]
     InvalidStoredPrincipalExpiry,
-    #[cfg(feature = "clustering")]
-    #[error("this unit of work has no bound canonical node identity")]
-    NodeIdentityUnbound,
     #[error("the exact ownership claim is not held")]
     ClaimFenceMissing,
     #[error(transparent)]
     Mailbox(#[from] super::MailboxError),
     #[error(transparent)]
     RoomRequest(#[from] super::RoomRequestError),
-    #[cfg(feature = "clustering")]
-    #[error(transparent)]
-    DirectRequest(#[from] super::DirectRequestError),
 }
 
 impl IngressUowError {

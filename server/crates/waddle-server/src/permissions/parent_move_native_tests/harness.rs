@@ -25,10 +25,10 @@ use super::super::{
     Relation, Subject, SubjectType, Tuple, WriteTuple,
 };
 use crate::channel_space_links::{ChannelSpaceLinkStore, DatabaseChannelSpaceLinkStore};
-use crate::clustering::{ClusteringHandles, NodeLifecycle};
 use crate::config::{LineageConfig, ServerConfig, SpiceDbConfig};
 use crate::db::{DatabaseConfig, DatabaseDriver, DatabasePool, MigrationRunner, PoolConfig};
 use crate::inbox::DatabaseInboxStorage;
+use crate::node_lifecycle::NodeLifecycle;
 use crate::pubsub::DatabasePubSubStorage;
 use crate::server::routes::websocket::test_state::{
     create_test_session, create_test_websocket_state_with_extension_manager,
@@ -185,9 +185,7 @@ impl Harness {
             server_owner_jids: Arc::from(Vec::<BareJid>::new()),
             node_lifecycle: NodeLifecycle::new(),
             max_websocket_connections: crate::config::MaxWebSocketConnections::default(),
-            clustering_claims: ClusteringHandles::default(),
             lineage_config: LineageConfig::default(),
-            clustering_enabled: false,
         }));
         app.seal_lineage_registry();
         let state = create_test_websocket_state_with_extension_manager(

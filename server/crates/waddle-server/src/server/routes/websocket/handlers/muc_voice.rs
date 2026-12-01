@@ -38,8 +38,6 @@ use super::message::muc_direct::{deliver_pm_to_session, message_error_frame};
 use crate::auth::Session;
 use crate::permissions::host_grant::PrincipalEvidence;
 use crate::server::routes::interpret::Deps;
-#[cfg(feature = "clustering")]
-use std::sync::Arc;
 
 /// A visitor may ask again this long after its last request in a room; a
 /// request sooner is refused, so one occupant cannot flood the moderators.
@@ -123,26 +121,7 @@ pub(crate) async fn handle_voice_form(
     .await
     {
         VoiceDecision::Answered(batch) => batch,
-        VoiceDecision::NotHere => {
-            #[cfg(feature = "clustering")]
-            {
-                use super::muc_voice_relay::{forward_voice_form, ForwardedVoice};
-                return match forward_voice_form(state, &room_jid, bound_jid, &incoming).await {
-                    ForwardedVoice::Frames(stanzas) => ResponseBatch::from(stanzas),
-                    ForwardedVoice::NoOwner => reject_room_not_found(&incoming, bound_jid, &deps),
-                    ForwardedVoice::Unavailable => ResponseBatch::from(vec![message_error_frame(
-                        &incoming,
-                        bound_jid,
-                        &deps,
-                        ErrorType::Wait,
-                        DefinedCondition::ResourceConstraint,
-                        "The room's owner is unavailable; try again shortly.",
-                    )]),
-                };
-            }
-            #[cfg(not(feature = "clustering"))]
-            reject_room_not_found(&incoming, bound_jid, &deps)
-        }
+        VoiceDecision::NotHere => reject_room_not_found(&incoming, bound_jid, &deps),
     }
 }
 
@@ -250,59 +229,6 @@ pub(crate) async fn decide_voice_form(
             VoiceDecision::Answered(
                 grant_voice(incoming, state, sender, room_jid, &nick, muc_domain).await,
             )
-        }
-    }
-}
-
-/// The decision of a form a replica carried here for one of its sessions:
-/// the frames the room answers the sender with. `None` when this node runs
-/// no actor for the room, and nothing was decided.
-#[cfg(feature = "clustering")]
-pub(crate) async fn relayed_voice_form(
-    state: &Arc<WebSocketState>,
-    message: crate::clustering::relay::RelayMucVoiceForm,
-) -> crate::clustering::relay::RelayMucVoiceFormReply {
-    use crate::clustering::codec::RemoteStanza;
-    use crate::clustering::relay::RelayMucVoiceFormReply;
-    let RemoteStanza(Stanza::Message(mut incoming)) = message.message else {
-        return RelayMucVoiceFormReply::Handled(Vec::new());
-    };
-    // The origin vouches for the session; the form says nothing of who sent it.
-    incoming.from = Some(Jid::from(message.sender.clone()));
-    incoming.to = Some(Jid::from(message.room.clone()));
-    let Ok(Some(form)) = parse_voice_form(&incoming) else {
-        return RelayMucVoiceFormReply::Handled(Vec::new());
-    };
-    let deps = build_interpret_deps(state, None);
-    let sender = VoiceSender {
-        jid: &message.sender,
-        evidence: &PrincipalEvidence::NoStream,
-    };
-    // The room's own tenant's MUC service.
-    let room_tenant = state.tenant_of(&message.room);
-    let muc_domain = room_tenant.services().muc.as_str();
-    let decision = decide_voice_form(
-        &incoming,
-        state,
-        &deps,
-        &sender,
-        &message.room,
-        form,
-        muc_domain,
-    )
-    .await;
-    match decision {
-        VoiceDecision::NotHere => RelayMucVoiceFormReply::NotOwner,
-        VoiceDecision::Answered(batch) => {
-            match super::super::s2s_rooms::settle_answered(state, batch).await {
-                Some(stanzas) => {
-                    RelayMucVoiceFormReply::Handled(stanzas.into_iter().map(RemoteStanza).collect())
-                }
-                None => {
-                    tracing::warn!(room = %message.room, "a relayed voice form's answer was not a stanza");
-                    RelayMucVoiceFormReply::Handled(Vec::new())
-                }
-            }
         }
     }
 }

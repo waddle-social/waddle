@@ -1,15 +1,6 @@
 //! Closed, unwired experiment. `FixtureConnection` is synthetic and cannot
 //! authorize a real connection or enqueue. No runtime writer calls this lab.
 
-#[cfg(feature = "clustering")]
-#[path = "direct_admission_lab/custody.rs"]
-mod custody;
-#[cfg(feature = "clustering")]
-pub use custody::{
-    custody_lab_postgres_ddl, CustodyBinding, CustodyDisposition, CustodyLab, CustodyLabError,
-    CustodyLabIdentity, CustodyRetention, SealedCustodyGate,
-};
-
 #[path = "direct_admission_lab/allocation.rs"]
 mod allocation;
 pub use allocation::{
@@ -509,24 +500,18 @@ fn decode(stored: Stored) -> Result<DirectAdmission, DirectAdmissionLabError> {
 #[derive(Clone, Copy)]
 enum PostgresLabTables {
     Direct,
-    #[cfg(feature = "clustering")]
-    Custody,
 }
 
 impl PostgresLabTables {
     fn admission(self) -> &'static str {
         match self {
             Self::Direct => "direct_admission_lab",
-            #[cfg(feature = "clustering")]
-            Self::Custody => "custody_lab_admission",
         }
     }
 
     fn quota(self) -> &'static str {
         match self {
             Self::Direct => "direct_admission_lab_quota",
-            #[cfg(feature = "clustering")]
-            Self::Custody => "custody_lab_quota",
         }
     }
 }

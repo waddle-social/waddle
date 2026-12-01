@@ -81,12 +81,10 @@ async fn create_test_upload_state_with(
         occupant_id_secret,
         permission_actor,
         server_owner_jids: Arc::from(Vec::<jid::BareJid>::new()),
-        node_lifecycle: crate::clustering::NodeLifecycle::new(),
+        node_lifecycle: crate::node_lifecycle::NodeLifecycle::new(),
         max_websocket_connections: crate::config::MaxWebSocketConnections::default(),
-        clustering_claims: crate::clustering::ClusteringHandles::default(),
         lineage_config: crate::config::LineageConfig::default(),
         server_hats: waddle_xmpp::xep::xep0317::ServerHats::default(),
-        clustering_enabled: false,
     });
     if let Some(manifests) = tenants {
         let resolver = crate::server::tenant_routing::TenantHostResolver::multi_tenant(

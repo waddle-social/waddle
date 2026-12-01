@@ -422,8 +422,6 @@ impl Replacements {
                     self.id(&mut recovery.key.archive_stanza_id);
                 }
             }
-            #[cfg(feature = "clustering")]
-            ExternalRoomEffect::RelayMucProxy { stanza, .. } => self.stanza(stanza),
             ExternalRoomEffect::RoomActorMutation {
                 mutation:
                     crate::server::routes::interpret::effects::room::RoomActorMutation::SetSubject {

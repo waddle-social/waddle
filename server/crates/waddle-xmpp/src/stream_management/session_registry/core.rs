@@ -1198,29 +1198,6 @@ impl InMemorySmSessionRegistry {
         {
             return Ok(ReclaimedClaimSettlement::TransientFailure);
         }
-        // The durable authority moves the session to detached under the
-        // claim just proven; it is then free to resume or expire there.
-        // Bounded like every other call made under the shard lock.
-        if let Some(durable) = self.durable_detached.get() {
-            let session_id = SmSessionId::new(stream_id.clone());
-            match tokio::time::timeout(
-                CLAIM_CALL_UNDER_SHARD_LOCK_TIMEOUT,
-                durable.record_owner_lost(self, &session_id, caller_fence),
-            )
-            .await
-            {
-                Ok(Ok(())) => {}
-                Ok(Err(error)) => {
-                    debug!(
-                        stream_id = %stream_id,
-                        %error,
-                        "settle_reclaimed_claim: durable owner loss could not be recorded; retaining the claim for retry"
-                    );
-                    return Ok(ReclaimedClaimSettlement::TransientFailure);
-                }
-                Err(_) => return Ok(ReclaimedClaimSettlement::TransientFailure),
-            }
-        }
         if self.node_identity.current() != *caller_fence.owner() {
             return Ok(ReclaimedClaimSettlement::StaleIdentity);
         }

@@ -417,67 +417,6 @@ async fn not_invoked_retries_before_ambiguous_lease_expiry_postgres() {
     }
 }
 
-#[cfg(feature = "clustering")]
-#[tokio::test]
-async fn node_rotation_fences_observation_reservations_and_results() {
-    use crate::ingress_uow::IngressFencing;
-    use waddle_xmpp::ownership::{NodeIdentity, SharedNodeIdentity};
-
-    let mut fixture = IngressFixture::sqlite().await;
-    let (observer, now) = seed(&fixture).await;
-    let subscription = subscription(&observer);
-    let identity = SharedNodeIdentity::new(NodeIdentity::new("node", "first"));
-    fixture.uow.fencing = IngressFencing::Clustered(identity.clone());
-    let mut tx = fixture.uow.begin().await.expect("claim");
-    let first = Repo::claim(&mut tx, &subscription, now)
-        .await
-        .expect("claim")
-        .expect("work");
-    tx.commit().await.expect("claim commit");
-    assert_eq!(fixture.count("extension_room_observation_work WHERE lease_node_id = 'node' AND lease_node_incarnation = 'first'").await, 1);
-    identity.rotate(NodeIdentity::new("node", "second")).await;
-    let mut tx = fixture.uow.begin().await.expect("stale start");
-    assert!(!Repo::start(&mut tx, &first, now).await.expect("old owner"));
-    tx.commit().await.expect("stale commit");
-    let mut tx = fixture.uow.begin().await.expect("reclaim");
-    let second = Repo::claim(&mut tx, &subscription, now + 180_001)
-        .await
-        .expect("reclaim")
-        .expect("work");
-    // Queue rotation behind the claim's retained guard. Starting in this
-    // transaction must reuse that guard, avoiding a recursive-reader deadlock.
-    let rotation = identity.rotate(NodeIdentity::new("node", "third"));
-    tokio::pin!(rotation);
-    assert!(futures::poll!(&mut rotation).is_pending());
-    assert!(Repo::start(&mut tx, &second, now + 180_001)
-        .await
-        .expect("current owner"));
-    tx.commit().await.expect("start commit");
-    rotation.await;
-    let mut tx = fixture.uow.begin().await.expect("stale completion");
-    let result = RoomObservationOutcome::Completed(RoomObservationResult {
-        payloads: vec![payload()],
-        usage: None,
-    });
-    assert!(!Repo::finish(&mut tx, &second, &result, now + 180_002)
-        .await
-        .expect("rotated owner"));
-    assert!(Repo::claim(&mut tx, &subscription, now + 1_000_000)
-        .await
-        .expect("expired started work after rotation quarantines")
-        .is_none());
-    tx.commit().await.expect("quarantine commit");
-    assert_eq!(
-        fixture
-            .count("extension_room_observation_work WHERE status = 'terminal' AND terminal_category = 'unknown_after_send' AND body = ''")
-            .await,
-        1
-    );
-    assert_eq!(fixture.count("ingress_effect_receipts").await, 1);
-    assert_eq!(fixture.count("extension_room_publications").await, 0);
-    fixture.close().await;
-}
-
 async fn unknown_started_outcome_remains_retryable_after_twenty_attempts(fixture: IngressFixture) {
     let (observer, now) = seed(&fixture).await;
     let subscription = subscription(&observer);

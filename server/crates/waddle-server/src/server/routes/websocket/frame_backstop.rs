@@ -20,7 +20,7 @@
 //! `info_span!` (→ OTEL span), a `warn!` with stable fields (→ OTLP log), and
 //! the [`metrics::record_stanza_handler_timeout`] counter (→ OTLP metric).
 
-use crate::clustering::NodeAdmissionPermit;
+use crate::node_lifecycle::NodeAdmissionPermit;
 use std::future::Future;
 use std::time::Duration;
 

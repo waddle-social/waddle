@@ -29,11 +29,6 @@ use waddle_xmpp::mam::{ArchiveExpectation, ArchivedMessage};
 use waddle_xmpp::pending_delivery::SmSessionId;
 use waddle_xmpp_core::xep0359::StanzaId;
 
-#[cfg(feature = "clustering")]
-use waddle_xmpp::ownership::{
-    ClaimEpoch, ClaimStore, EntityType, NodeIdentity, SharedNodeIdentity,
-};
-
 pub(super) fn submission(
     principal: &AuthenticatedPrincipalRef,
     stream: &SmSessionId,
@@ -144,10 +139,6 @@ pub(super) fn submission(
         identity: IngressStreamIdentity::Resumable {
             stream_id: stream.clone(),
             sm_ingress_id: sm,
-            #[cfg(feature = "clustering")]
-            owner: NodeIdentity::new("accept-owner", "accept-incarnation"),
-            #[cfg(feature = "clustering")]
-            claim_epoch: ClaimEpoch(7),
             reserved_wire_position: WireHandledCount::from_storage(1),
             checkpoint_h: WireHandledCount::from_storage(1),
         },
@@ -198,11 +189,6 @@ async fn run(fixture: &Fixture, url: &str) {
     crate::inbox::bootstrap_inbox_owner_schema(&owner)
         .await
         .expect("inbox owner schema");
-    #[cfg(feature = "clustering")]
-    crate::clustering::claims::PostgresClaimStore::new(owner.clone())
-        .ensure_schema()
-        .await
-        .expect("claim owner schema");
     let principal = AuthenticatedPrincipalRef::new(
         "alice@example.test".parse().expect("alice"),
         AuthContextId::new(uuid::Uuid::new_v4()),
@@ -213,8 +199,6 @@ async fn run(fixture: &Fixture, url: &str) {
     let sm = SmIngressId::new();
     sqlx::query(&format!("INSERT INTO {}.users (jid, username, xmpp_localpart, created_at, updated_at) VALUES ($1, 'alice', 'alice', $2, $2)", fixture.target)).bind(principal.bare_jid().to_string()).bind("2020-01-01T00:00:00Z").execute(&fixture.admin).await.expect("user");
     sqlx::query(&format!("INSERT INTO {}.sessions (id, user_jid, token_hash, auth_context_id, auth_context_version, principal_auth_epoch, created_at, last_used_at) VALUES ('s', $1, 'token', $2, 1, 1, $3, $3)", fixture.target)).bind(principal.bare_jid().to_string()).bind(principal.auth_context_id().as_uuid().to_string()).bind("2020-01-01T00:00:00Z").execute(&fixture.admin).await.expect("session");
-    #[cfg(feature = "clustering")]
-    sqlx::query(&format!("INSERT INTO {}.clustering_claims (entity, entity_type, node_id, node_epoch, claim_epoch) VALUES ($1, $2, 'accept-owner', 'accept-incarnation', 7)", fixture.target)).bind(format!("{}:{}", EntityType::SmSession.as_db_str(), stream.as_str())).bind(EntityType::SmSession.as_db_str()).execute(&fixture.admin).await.expect("claim");
     let attacker = format!("accept_shadow_{}", uuid::Uuid::new_v4().simple());
     sqlx::query(&format!("CREATE SCHEMA {attacker}"))
         .execute(&fixture.admin)
@@ -244,14 +228,6 @@ async fn run(fixture: &Fixture, url: &str) {
         .await
         .expect("shadow relation");
     }
-    #[cfg(feature = "clustering")]
-    sqlx::query(&format!(
-        "CREATE TABLE {attacker}.clustering_claims (LIKE {}.clustering_claims INCLUDING ALL)",
-        fixture.target
-    ))
-    .execute(&fixture.admin)
-    .await
-    .expect("shadow claims relation");
     // An unqualified principal or claim read must produce the opposite result.
     sqlx::query(&format!(
         "INSERT INTO {attacker}.sessions SELECT * FROM {}.sessions",
@@ -266,22 +242,6 @@ async fn run(fixture: &Fixture, url: &str) {
     .execute(&fixture.admin)
     .await
     .expect("expired shadow session");
-    #[cfg(feature = "clustering")]
-    {
-        sqlx::query(&format!(
-            "INSERT INTO {attacker}.clustering_claims SELECT * FROM {}.clustering_claims",
-            fixture.target
-        ))
-        .execute(&fixture.admin)
-        .await
-        .expect("shadow claim");
-        sqlx::query(&format!(
-            "UPDATE {attacker}.clustering_claims SET claim_epoch = 8"
-        ))
-        .execute(&fixture.admin)
-        .await
-        .expect("stale shadow claim");
-    }
     for sql in [
         format!("GRANT USAGE ON SCHEMA {attacker} TO {}", fixture.runtime),
         format!(
@@ -321,8 +281,6 @@ async fn run(fixture: &Fixture, url: &str) {
     for (table, column) in [
         ("ingress_protocol_epoch", "id"),
         ("sessions", "last_used_at"),
-        #[cfg(feature = "clustering")]
-        ("clustering_claims", "entity_type"),
     ] {
         sqlx::query(&format!(
             "GRANT UPDATE ({column}) ON {}.{table} TO {}",
@@ -332,14 +290,6 @@ async fn run(fixture: &Fixture, url: &str) {
         .await
         .expect("row lock grant");
     }
-    #[cfg(feature = "clustering")]
-    sqlx::query(&format!(
-        "GRANT SELECT ON {}.clustering_claims TO {}",
-        fixture.target, fixture.runtime
-    ))
-    .execute(&fixture.admin)
-    .await
-    .expect("claim reader grant");
     let (lineage_select, lineage_write): (bool, bool) = sqlx::query_as(
         "SELECT pg_catalog.has_table_privilege($1, $2, 'SELECT'), \
                 pg_catalog.has_any_column_privilege($1, $2, 'INSERT') OR \
@@ -369,14 +319,6 @@ async fn run(fixture: &Fixture, url: &str) {
         deployment_uuid: Some(fixture.lineage.deployment_uuid),
         action: None,
     };
-    #[cfg(feature = "clustering")]
-    let uow = IngressUnitOfWork::open_with_node_identity(
-        pool.ingress(),
-        lineage,
-        SharedNodeIdentity::new(NodeIdentity::new("accept-owner", "accept-incarnation")),
-    )
-    .expect("clustered UOW");
-    #[cfg(not(feature = "clustering"))]
     let uow = IngressUnitOfWork::open(pool.ingress(), lineage).expect("UOW");
     let path = format!("{attacker}, {}", fixture.target);
     let first_submission = submission(&principal, &stream, sm, "origin-1", "archive-1");
@@ -440,47 +382,6 @@ async fn run(fixture: &Fixture, url: &str) {
         "SELECT count(*) FROM {}.mam_messages m JOIN {}.ingress_archive_dispatch d ON d.archive_jid = m.room_jid AND d.archive_seq = m.archive_seq WHERE m.id = 'archive-1'", fixture.target, fixture.target
     )).fetch_one(&fixture.admin).await.expect("archive dispatch link");
     assert_eq!(archive_and_dispatch_match, 1);
-    #[cfg(feature = "clustering")]
-    {
-        sqlx::query(&format!(
-            "UPDATE {}.clustering_claims SET claim_epoch = 8",
-            fixture.target
-        ))
-        .execute(&fixture.admin)
-        .await
-        .expect("retire trusted claim");
-        sqlx::query(&format!(
-            "UPDATE {attacker}.clustering_claims SET claim_epoch = 7"
-        ))
-        .execute(&fixture.admin)
-        .await
-        .expect("matching shadow claim");
-        let mut offered = submission(&principal, &stream, sm, "stale-owner", "stale-archive");
-        if let IngressStreamIdentity::Resumable {
-            reserved_wire_position,
-            checkpoint_h,
-            ..
-        } = &mut offered.identity
-        {
-            *reserved_wire_position = WireHandledCount::from_storage(2);
-            *checkpoint_h = WireHandledCount::from_storage(2);
-        }
-        let error = commit_hooks::SEARCH_PATH
-            .scope(path.clone(), commit_submission(&uow, &offered, 1))
-            .await
-            .expect_err("shadow claim cannot restore authority");
-        assert_eq!(
-            error.class(),
-            crate::ingress::IngressDecisionClass::ClaimFenceMissing
-        );
-        sqlx::query(&format!(
-            "UPDATE {}.clustering_claims SET claim_epoch = 7",
-            fixture.target
-        ))
-        .execute(&fixture.admin)
-        .await
-        .expect("restore trusted claim");
-    }
     for (index, table) in [
         "ingress_effect_intents",
         "mam_archive_sequences",

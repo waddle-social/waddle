@@ -4,7 +4,7 @@
 # Unlike cargo test (threads in one process, binaries sequential), nextest
 # runs every test in its own process with cross-binary parallelism. That
 # defeats the process-local serial mutexes some Postgres-backed tests use,
-# and lets table-wide DELETEs in the clustering/xep0198 integration binaries
+# and lets table-wide DELETEs in the xep0198 integration binaries
 # interleave with other tests on the shared WADDLE_TEST_POSTGRES_URL
 # database. Tests that mutate shared application tables or assert
 # database-wide advisory-lock availability must run in this single-threaded
@@ -30,29 +30,6 @@ postgres = { max-threads = 1 }
 # They refuse to run unless WADDLE_TEST_SPICEDB_DISPOSABLE=1 marks it wipeable.
 spicedb-live = { max-threads = 1 }
 
-# The clustering e2e suites run an in-process + spawned-server cluster
-# with real-time lease heartbeats (1s interval, 10s TTL) and the
-# cross-node stale-retirement bounds from #1294. Co-scheduled CPU-heavy
-# tests can starve those heartbeats until a live remote resource is
-# conflict-force-detached mid-test (#1627: the phase-4 legs then time
-# out with zero frames). Same rationale as the xmpp_e2e_cue reservation
-# below: give them the machine. Settings resolve per-key from the first
-# matching override, so these suites still join the postgres group.
-[[profile.default.overrides]]
-filter = '''
-package(waddle-server) & binary(=it) & (
-    test(/^clustering_cluster_e2e::/)
-    | test(/^xep0198_durable_cross_node_resume::/)
-    | test(/^xep0045_xep0198_remote_acceptance::/)
-    | test(/^xep0045_room_request_lanes::/)
-    | test(/^xep0198_direct_lanes::/)
-    | test(/^account_coordinator_cluster::/)
-    | test(/^selector_cluster_characterization::/)
-    | test(/^restricted_clustered_startup::/)
-)
-'''
-threads-required = 'num-cpus'
-
 # These local full-server tests require each Pending observation within 1 s
 # to bound the work before the observed send against the real 15 s backstop.
 # Keep unrelated nextest jobs from starving that correctness precondition.
@@ -71,14 +48,7 @@ threads-required = 'num-cpus'
 [[profile.default.overrides]]
 filter = '''
 package(waddle-server) & binary(=it) & (
-    test(/^clustering_cluster_e2e::/)
-    | test(/^xep0198_durable_cross_node_resume::/)
-    | test(/^xep0045_xep0198_remote_acceptance::/)
-    | test(/^xep0045_room_request_lanes::/)
-    | test(/^xep0198_direct_lanes::/)
-    | test(/^selector_cluster_characterization::/)
-    | test(/^account_coordinator_cluster::/)
-    | test(/^ingress_schema_epoch0::/)
+    test(/^ingress_schema_epoch0::/)
     | test(/^ingress_commit::/)
     | test(/^xep0280_carbons_integration::/)
     | test(/^xep0424_ingress_tombstone::/)
@@ -116,7 +86,6 @@ package(waddle-server) & binary(=it) & (
     | test(/^room_effect_runtime_attach::/)
     | test(/^claim_occupancy_runtime_attach::/)
     | test(/^restricted_runtime_startup::/)
-    | test(/^restricted_clustered_startup::/)
     | test(/^xep0045_host_grant_audience::/)
     | test(/^xep0045_host_grant_admission::/)
     | test(/^[^:]+::.*notification_outbox::/)
@@ -130,7 +99,6 @@ filter = '''
 package(waddle-server) & (
     test(joins_beyond_the_bound_per_account_are_refused_whichever_resource_sends_them_on_postgresql)
     | test(concurrent_joins_of_one_account_hold_its_bound_exactly_on_postgresql)
-    | test(clustering::)
     | test(db::)
     | test(inbox::)
     | test(ingress_substrate::)
@@ -221,7 +189,7 @@ retries = { backoff = "fixed", count = 2, delay = "2s" }
 # serialized `postgres` group (time counts from each test's own start, not
 # from queueing behind the group), finish in seconds: the longest test
 # observed across 10,645 was about 61 s (docs/ci-performance.md), and the
-# longest single real-time budgets outside the cluster binaries are 120 s
+# longest single real-time budgets outside the CUE scenario suite are 120 s
 # (the spawned test server's startup, SERVER_STARTUP_TIMEOUT in
 # waddle-ws-test-support; a route-bridge retry join). Ten minutes is about
 # 10x the observed maximum and 5x the largest budget.
@@ -234,24 +202,13 @@ slow-timeout = { period = "60s", terminate-after = 10 }
 [profile.ci.junit]
 path = "junit.xml"
 
-# The multi-process cluster harness and the CUE scenario suite chain several
-# real-time phases per test: lease heartbeats with a 10 s TTL, stale
-# retirement bounds, and per-phase budgets of 30-180 s in
-# clustering_cluster_e2e.rs (one 180 s, two 120 s, one 90 s wait). Twenty
+# The CUE scenario suite chains several real-time phases per test. Twenty
 # minutes leaves room for every phase to use most of its budget on a loaded
 # runner while still failing a hung test well inside the lane's 55 minutes.
 [[profile.ci.overrides]]
 filter = '''
 package(waddle-server) & binary(=it) & (
-    test(/^clustering_cluster_e2e::/)
-    | test(/^xep0198_durable_cross_node_resume::/)
-    | test(/^xep0045_xep0198_remote_acceptance::/)
-    | test(/^xep0045_room_request_lanes::/)
-    | test(/^xep0198_direct_lanes::/)
-    | test(/^account_coordinator_cluster::/)
-    | test(/^selector_cluster_characterization::/)
-    | test(/^restricted_clustered_startup::/)
-    | test(/^xmpp_e2e_cue::/)
+    test(/^xmpp_e2e_cue::/)
 )
 '''
 slow-timeout = { period = "120s", terminate-after = 10 }

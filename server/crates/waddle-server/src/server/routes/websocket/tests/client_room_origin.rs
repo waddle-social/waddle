@@ -3,8 +3,6 @@ use super::super::state::{authenticated_client_room_origin, WsConnState};
 use super::{create_test_server_owner_session, create_test_websocket_state, snapshot_room};
 use crate::auth::Session;
 use crate::server::routes::interpret::effects::ClientRoomOrigin;
-#[cfg(feature = "clustering")]
-use crate::server::routes::interpret::effects::RoomExecutionPath;
 use crate::server::routes::websocket::WebSocketState;
 use jid::{BareJid, FullJid};
 use std::sync::{Arc, Mutex};
@@ -74,27 +72,6 @@ async fn local_join_and_following_groupchat_share_authenticated_origin() {
         vec![Some(expected.clone())],
         "the following groupchat plan must retain the joined connection origin"
     );
-
-    // Owner-side relay planning has no local connection generation, even when
-    // its sender JID matches the locally joined resource.
-    #[cfg(feature = "clustering")]
-    {
-        let deps = super::super::interpret_loop::build_interpret_deps(&state, None);
-        let mut relayed = xmpp_parsers::message::Message::new(Some(room.clone().into()));
-        relayed.from = Some(jid.into());
-        relayed.type_ = xmpp_parsers::message::MessageType::Groupchat;
-        relayed
-            .bodies
-            .insert(Default::default(), "relay".to_owned());
-        let plan = crate::server::routes::interpret::plan_muc_for_relay(&deps, room, relayed).await;
-        assert!(matches!(
-            plan.room_execution,
-            RoomExecutionPath::Local {
-                client_origin: None,
-                ..
-            }
-        ));
-    }
 }
 
 #[tokio::test]

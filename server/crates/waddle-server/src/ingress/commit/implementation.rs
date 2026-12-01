@@ -110,10 +110,6 @@ pub fn classify_failure(error: &IngressUowError) -> IngressDecisionClass {
         | IngressUowError::Substrate(IngressSubstrateError::UnsupportedLiveEpoch) => {
             IngressDecisionClass::EpochUnsupported
         }
-        #[cfg(feature = "clustering")]
-        IngressUowError::ClaimFenceMissing | IngressUowError::NodeIdentityUnbound => {
-            IngressDecisionClass::ClaimFenceMissing
-        }
         _ => IngressDecisionClass::Storage,
     }
 }
@@ -1080,41 +1076,6 @@ pub(in crate::ingress::commit) async fn commit_attempt(
         &repairable,
         &route_progress,
     );
-    #[cfg(feature = "clustering")]
-    let external = {
-        use crate::server::routes::interpret::effects::room::ExternalRoomEffect;
-        let mut external = external;
-        for effect in &mut external {
-            if let super::super::ExternalEffect::Room(ExternalRoomEffect::RelayMucProxy {
-                admission,
-                ..
-            }) = effect
-            {
-                *admission = Some(super::super::identity::IngressRelayAdmission {
-                    canonical: super::super::IngressCanonicalRef {
-                        message_key: key,
-                        sender_bare: submission.principal.bare_jid().clone(),
-                        origin_id: submission.digest_input.origin().cloned(),
-                    },
-                    principal: match &submission.principal {
-                        super::super::principal::IngressPrincipal::Authenticated(principal) => {
-                            principal.clone()
-                        }
-                        // Only a session of this deployment hands a
-                        // stanza to another replica's room; a remote
-                        // occupant is decided where its stream landed.
-                        super::super::principal::IngressPrincipal::Extension(_)
-                        | super::super::principal::IngressPrincipal::RoomResult(_)
-                        | super::super::principal::IngressPrincipal::Remote(_) => {
-                            return Err(IngressUowError::ExtensionRemoteRoomUnsupported)
-                        }
-                    },
-                    stanza_lang: submission.digest_input.stanza_lang().cloned(),
-                });
-            }
-        }
-        external
-    };
     let external_dependencies = super::super::suppression::external_effect_indices(
         &plan,
         Some(&submission.sender),
@@ -1126,13 +1087,6 @@ pub(in crate::ingress::commit) async fn commit_attempt(
     .into_iter()
     .map(|index| plan.plan[index].dependencies.clone())
     .collect();
-    #[cfg(feature = "clustering")]
-    let (external, external_dependencies) = super::super::commit_mailbox::without_relayed_dispatch(
-        external,
-        external_dependencies,
-        mailbox_transport,
-    );
-    #[cfg(not(feature = "clustering"))]
     let _ = mailbox_transport;
     let mut pending = Vec::new();
     for intent in &intents {

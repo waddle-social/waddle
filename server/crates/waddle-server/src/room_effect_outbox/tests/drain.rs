@@ -10,9 +10,8 @@ use waddle_xmpp::muc::{
     DestroyRecipient, MucConfigStatusCode, OccupantVoiceChange, RoomConfig, RoomLifecycleId,
     RoomLifecycleState, RoomMutationEffects, RoomRevision,
 };
-use waddle_xmpp::ownership::{ClaimStore, Entity, EntityType, InProcessClaimStore, NodeIdentity};
+use waddle_xmpp::ownership::{ClaimStore, InProcessClaimStore, NodeIdentity};
 use waddle_xmpp::registry::OutboundStanza;
-use waddle_xmpp::stream_management::InMemorySmSessionRegistry;
 use waddle_xmpp::{Stanza, Voice};
 use xmpp_parsers::minidom::Element;
 
@@ -21,24 +20,15 @@ use super::{
     producing_node, room_jid, store_with_db, AdminPresenceKind, OccupantPresenceUpdate,
     RoomEffectKey, RoomEffectLastError, RoomEffectOutboxStore, CLAIM_TIMEOUT_MS,
 };
-#[cfg(feature = "clustering")]
-use crate::clustering::route_bridge::OrderedRelayDeliveryBridge;
-#[cfg(feature = "clustering")]
-use crate::clustering::NodeId;
-#[cfg(feature = "clustering")]
-use crate::config::ClusteringMessagingConfig;
 use crate::room_effect_outbox::drain::{
     complete_after_write, drain_due_effects, drain_reservation_inline,
 };
 use crate::room_effect_outbox::RoomEffectEnqueue;
 use crate::server::routes::websocket::stanza_to_xml;
 use crate::server::routes::websocket::tests::{
-    create_test_websocket_state, create_test_websocket_state_with_clustering,
-    create_test_websocket_state_with_sfu, register_test_connection,
+    create_test_websocket_state, create_test_websocket_state_with_sfu, register_test_connection,
 };
 use crate::server::routes::websocket::WebSocketState;
-#[cfg(feature = "clustering")]
-use tokio_util::sync::CancellationToken;
 
 fn drain_room_jid() -> BareJid {
     BareJid::from_str("room@muc.example.com").expect("room JID")
@@ -1146,179 +1136,6 @@ async fn due_drain_dead_letters_old_unclaimed_nonterminal_rows() {
 }
 
 #[tokio::test]
-async fn due_drain_retains_old_nonterminal_rows_when_a_foreign_claim_exists() {
-    let room_jid = drain_room_jid();
-    let claim_store = Arc::new(InProcessClaimStore::new());
-    claim_store.ensure_schema().await.expect("claim schema");
-    claim_store
-        .acquire(
-            &Entity::new(EntityType::RoomActor, room_jid.to_string()),
-            &NodeIdentity::new("foreign-node", "foreign-epoch"),
-        )
-        .await
-        .expect("foreign room claim");
-    let state = create_test_websocket_state_with_clustering(
-        crate::clustering::ClusteringHandles {
-            claim_store: Some(claim_store as Arc<dyn ClaimStore>),
-            ..crate::clustering::ClusteringHandles::default()
-        },
-        Arc::new(InMemorySmSessionRegistry::new()),
-    )
-    .await;
-    let lifecycle = lifecycle();
-    let now_ms = 24 * 60 * 60 * 1_000 + 1;
-    insert_lifecycle_row(
-        state.as_ref(),
-        &room_jid,
-        lifecycle,
-        initial_revision(),
-        RoomLifecycleState::Active,
-    )
-    .await;
-    let reservation = enqueue_effects(
-        state.as_ref(),
-        lifecycle,
-        initial_revision(),
-        &config_effects_for(&room_jid, vec![full_jid("alice@example.test/device")]),
-        0,
-    )
-    .await;
-    state
-        .deps
-        .protocol
-        .room_effect_outbox
-        .arm_reservation(&reservation, 0)
-        .await
-        .expect("arm reservation");
-    let release_floor = crate::time::now_ms();
-
-    let summary = drain_due_effects(state.as_ref(), now_ms, 8)
-        .await
-        .expect("drain due");
-    assert_eq!(summary.drained, 0);
-    assert_eq!(summary.requeued, 1);
-    assert_eq!(summary.stale, 0);
-    assert_eq!(summary.dead_lettered, 0);
-    let row = state
-        .deps
-        .protocol
-        .room_effect_outbox
-        .find(&RoomEffectKey {
-            lifecycle,
-            revision: initial_revision(),
-            ordinal: reservation.ordinals[0],
-        })
-        .await
-        .expect("find requeued row")
-        .expect("requeued row");
-    assert!(
-        row.available_at_ms >= release_floor.saturating_add(15_000),
-        "foreign-claim ownership misses requeue from the actual release time"
-    );
-    assert!(row.lease_token.is_none());
-}
-
-#[tokio::test]
-async fn due_drain_does_not_dead_letter_old_rows_after_a_recent_claimed_observation() {
-    let room_jid = drain_room_jid();
-    let claim_store = Arc::new(InProcessClaimStore::new());
-    claim_store.ensure_schema().await.expect("claim schema");
-    let foreign = NodeIdentity::new("foreign-node", "foreign-epoch");
-    let entity = Entity::new(EntityType::RoomActor, room_jid.to_string());
-    claim_store
-        .acquire(&entity, &foreign)
-        .await
-        .expect("foreign room claim");
-    let state = create_test_websocket_state_with_clustering(
-        crate::clustering::ClusteringHandles {
-            claim_store: Some(claim_store.clone() as Arc<dyn ClaimStore>),
-            ..crate::clustering::ClusteringHandles::default()
-        },
-        Arc::new(InMemorySmSessionRegistry::new()),
-    )
-    .await;
-    let lifecycle = lifecycle();
-    insert_lifecycle_row(
-        state.as_ref(),
-        &room_jid,
-        lifecycle,
-        initial_revision(),
-        RoomLifecycleState::Active,
-    )
-    .await;
-    let reservation = enqueue_effects(
-        state.as_ref(),
-        lifecycle,
-        initial_revision(),
-        &config_effects_for(&room_jid, vec![full_jid("alice@example.test/device")]),
-        0,
-    )
-    .await;
-    state
-        .deps
-        .protocol
-        .room_effect_outbox
-        .arm_reservation(&reservation, 0)
-        .await
-        .expect("arm reservation");
-    let key = RoomEffectKey {
-        lifecycle,
-        revision: initial_revision(),
-        ordinal: reservation.ordinals[0],
-    };
-
-    let observed_claimed_at_ms = epoch_now_ms() + 24 * 60 * 60 * 1_000 + 1;
-    let summary = drain_due_effects(state.as_ref(), observed_claimed_at_ms, 8)
-        .await
-        .expect("drain due with foreign claim");
-    assert_eq!(summary.requeued, 1);
-    assert_eq!(summary.dead_lettered, 0);
-    assert_eq!(
-        state
-            .deps
-            .protocol
-            .room_effect_outbox
-            .find(&key)
-            .await
-            .expect("find retained row")
-            .expect("retained row")
-            .unowned_since_ms,
-        None,
-        "a live foreign claim must reset any pending claim-gap timer"
-    );
-
-    let foreign_claim = claim_store
-        .current_claim(&entity)
-        .await
-        .expect("current foreign claim")
-        .expect("foreign claim snapshot");
-    claim_store
-        .release(&entity, &foreign, foreign_claim.claim_epoch)
-        .await
-        .expect("release foreign claim");
-
-    let gap_now_ms = observed_claimed_at_ms + 15_000 + 2;
-    let summary = drain_due_effects(state.as_ref(), gap_now_ms, 8)
-        .await
-        .expect("drain due during claim gap");
-    assert_eq!(summary.requeued, 1);
-    assert_eq!(summary.dead_lettered, 0);
-    assert_eq!(
-        state
-            .deps
-            .protocol
-            .room_effect_outbox
-            .find(&key)
-            .await
-            .expect("find retained row after gap")
-            .expect("retained row after gap")
-            .unowned_since_ms,
-        Some(gap_now_ms),
-        "claim-gap age must start when the row becomes globally unowned, not when it was created"
-    );
-}
-
-#[tokio::test]
 async fn due_drain_never_dead_letters_old_terminal_rows() {
     let state = create_test_websocket_state().await;
     let room_jid = drain_room_jid();
@@ -1742,64 +1559,6 @@ async fn inline_self_removal_still_returns_initiator_frame_when_sibling_send_tim
             .await
             .expect("complete released inline retry"),
         "released retry rows should still hand the initiator a completion token without deleting the queued retry"
-    );
-}
-
-#[cfg(feature = "clustering")]
-#[tokio::test]
-async fn inline_room_effect_keeps_remote_write_accepted_retry_row_after_completion() {
-    let stop = CancellationToken::new();
-    stop.cancel();
-    let bridge = OrderedRelayDeliveryBridge::new(stop, &ClusteringMessagingConfig::default());
-    let remote = full_jid("remote@example.test/phone");
-    bridge
-        .test_insert_remote_owner_registration(
-            remote.clone(),
-            NodeId::new("unreachable-remote-socket".to_owned()),
-        )
-        .await;
-    let state = create_test_websocket_state_with_clustering(
-        crate::clustering::ClusteringHandles {
-            ordered_relay_delivery_bridge: Some(Arc::clone(&bridge)),
-            ..crate::clustering::ClusteringHandles::default()
-        },
-        Arc::new(InMemorySmSessionRegistry::new()),
-    )
-    .await;
-    let room_jid = drain_room_jid();
-    let initiator = full_jid("alice@example.test/web");
-    let lifecycle = create_owned_room_and_lifecycle_for(state.as_ref(), &room_jid).await;
-    let reservation = enqueue_effects(
-        state.as_ref(),
-        lifecycle,
-        initial_revision(),
-        &config_effects_for(&room_jid, vec![initiator.clone(), remote]),
-        0,
-    )
-    .await;
-
-    let mut frames = drain_reservation_inline(state.as_ref(), &reservation, Some(&initiator))
-        .await
-        .expect("inline drain with remote retry");
-    assert_eq!(frames.len(), 1, "the initiator frame still returns inline");
-    assert_eq!(frames.summary.inline, 1);
-    let completion = frames.remove(0).completion;
-    assert!(
-        !complete_after_write(state.as_ref(), &completion)
-            .await
-            .expect("complete released inline retry"),
-        "remote retry release must happen before the initiator completion can delete the durable row"
-    );
-    assert!(
-        state
-            .deps
-            .protocol
-            .room_effect_outbox
-            .find(&completion.key)
-            .await
-            .expect("find retained retry row")
-            .is_some(),
-        "the row must remain queued for janitor redelivery"
     );
 }
 

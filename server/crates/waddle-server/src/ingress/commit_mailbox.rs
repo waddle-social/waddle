@@ -106,33 +106,8 @@ fn lane_identity(submission: &IngressSubmission, room: &BareJid) -> MailboxLaneI
     }
 }
 
-/// The fence the origin presents: its own stream claim epoch and the room
-/// claim as the claims table records it in this transaction.
-#[cfg(feature = "clustering")]
-async fn origin_fence(
-    tx: &mut IngressUowTransaction<'_>,
-    submission: &IngressSubmission,
-    room: &BareJid,
-) -> Result<MailboxLaneFence, IngressUowError> {
-    use crate::ingress_uow::ClaimRepository;
-    use crate::server::routes::interpret::effects::PlanFailure;
-    let origin_epoch = match &submission.identity {
-        IngressStreamIdentity::Resumable { claim_epoch, .. } => *claim_epoch,
-        _ => waddle_xmpp::ownership::ClaimEpoch(0),
-    };
-    let (target_owner, target_epoch) = ClaimRepository::room_claim(tx, room)
-        .await?
-        .ok_or(IngressUowError::Plan(PlanFailure::RoomClaimStale))?;
-    Ok(MailboxLaneFence {
-        origin_epoch,
-        target_epoch,
-        target_owner,
-    })
-}
-
 /// Without clustering no room is owned by another node, and
 /// [`IngressUnitOfWork::mailbox_acceptance_active`] is never true.
-#[cfg(not(feature = "clustering"))]
 async fn origin_fence(
     _tx: &mut IngressUowTransaction<'_>,
     _submission: &IngressSubmission,
@@ -298,87 +273,6 @@ pub(super) enum OwnerOutcome<'a> {
     },
 }
 
-/// Lock the lane of the relayed message's entry as its target, after the
-/// owner has asserted its room claim and before it locks the canonical
-/// message. `None` when the origin appended no entry.
-#[cfg(feature = "clustering")]
-pub(super) async fn begin_owner(
-    uow: &IngressUnitOfWork,
-    tx: &mut IngressUowTransaction<'_>,
-    submission: &IngressSubmission,
-) -> Result<Option<OwnerAcceptance>, IngressUowError> {
-    use crate::ingress_uow::MailboxTargetFence;
-    if !uow.mailbox_acceptance_active(tx) {
-        return Ok(None);
-    }
-    let IngressStreamIdentity::Relayed {
-        canonical,
-        room_fence,
-        ..
-    } = &submission.identity
-    else {
-        return Ok(None);
-    };
-    let operation = MailboxOperationKey::RoomAcceptance(canonical.message_key);
-    let Some(entry) = MailboxRepository::lookup(tx, operation).await? else {
-        return Ok(None);
-    };
-    let lane = MailboxRepository::lock_lane_for_target(
-        tx,
-        entry.lane,
-        &MailboxTargetFence {
-            target_epoch: room_fence.epoch,
-            target_owner: room_fence.owner.clone(),
-        },
-    )
-    .await?;
-    Ok(Some(OwnerAcceptance { lane, operation }))
-}
-
-/// Refuse to accept a relayed groupchat message whose sender has no row in
-/// the room's durable occupancy.
-///
-/// The check applies once this node has seated the room's occupancy under
-/// the claim the commit asserts. From then on the room actor records a seat
-/// before it holds the occupant, so a sender the actor accepts has a row; a
-/// sender without one was accepted from actor state the table does not
-/// back, and a successor owner could not have reached the same decision.
-/// The commit fails without a decision and the worker retries the entry
-/// after the actor has reported its roster again.
-#[cfg(feature = "clustering")]
-pub(super) async fn assert_sender_seated(
-    uow: &IngressUnitOfWork,
-    tx: &mut IngressUowTransaction<'_>,
-    acceptance: &OwnerAcceptance,
-    submission: &IngressSubmission,
-) -> Result<(), IngressUowError> {
-    use crate::ingress_uow::{RoomOccupantRepository, RoomRequestError};
-    let IngressStreamIdentity::Relayed {
-        canonical,
-        room_fence,
-        ..
-    } = &submission.identity
-    else {
-        return Ok(());
-    };
-    let Ok(MailboxLaneIdentity {
-        recipient: MailboxLaneRecipient::Room { room, .. },
-        ..
-    }) = acceptance.lane.key().encoding().decode()
-    else {
-        return Err(MailboxError::InvalidStored.into());
-    };
-    if !uow.room_occupancy_seated(&room, room_fence.epoch) {
-        return Ok(());
-    }
-    if RoomOccupantRepository::bare_jid_occupies(tx, &room, &canonical.sender_bare).await? {
-        Ok(())
-    } else {
-        Err(RoomRequestError::SenderNotSeated.into())
-    }
-}
-
-#[cfg(not(feature = "clustering"))]
 pub(super) async fn assert_sender_seated(
     _uow: &IngressUnitOfWork,
     _tx: &mut IngressUowTransaction<'_>,
@@ -388,7 +282,6 @@ pub(super) async fn assert_sender_seated(
     Ok(())
 }
 
-#[cfg(not(feature = "clustering"))]
 pub(super) async fn begin_owner(
     _uow: &IngressUnitOfWork,
     _tx: &mut IngressUowTransaction<'_>,
@@ -506,43 +399,6 @@ async fn record_dispatch_arrival(
         }
     }
     Ok(())
-}
-
-/// Drop the relayed dispatch from the origin's external effects when the
-/// mailbox entry carries the stanza to its room owner.
-///
-/// `dependencies` is parallel to `external`. The owner reads the stanza from
-/// the canonical row its entry refers to, woken by the hint or found by its
-/// poller, so executing the relay as well would hand it the same request
-/// twice and make a relay reply look like evidence. The recorded
-/// `DispatchToRoomRemote` intent stays; the owner's decision receipts it.
-#[cfg(feature = "clustering")]
-pub(super) fn without_relayed_dispatch(
-    external: Vec<super::ExternalEffect>,
-    dependencies: Vec<Vec<crate::server::routes::interpret::effects::PlanEffectDependency>>,
-    mailbox_transport: bool,
-) -> (
-    Vec<super::ExternalEffect>,
-    Vec<Vec<crate::server::routes::interpret::effects::PlanEffectDependency>>,
-) {
-    use crate::clustering::ordered_relay::OrderedRelayMucProxyKind;
-    use crate::server::routes::interpret::effects::room::ExternalRoomEffect;
-    if !mailbox_transport {
-        return (external, dependencies);
-    }
-    external
-        .into_iter()
-        .zip(dependencies)
-        .filter(|(effect, _)| {
-            !matches!(
-                effect,
-                super::ExternalEffect::Room(ExternalRoomEffect::RelayMucProxy {
-                    kind: OrderedRelayMucProxyKind::GroupchatMessage,
-                    ..
-                })
-            )
-        })
-        .unzip()
 }
 
 /// Store the owner's frozen error as its own canonical message. It carries

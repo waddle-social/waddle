@@ -9,12 +9,12 @@ use std::time::Duration;
 
 use sqlx::postgres::{PgConnectOptions, PgPool};
 use uuid::Uuid;
-use waddle_server::clustering::singleton_lease::{
+use waddle_server::db::physical_attestation::CATALOG_MUTATION_ADVISORY_LOCK_KEY;
+use waddle_server::db::{Database, DatabaseConfig, DatabaseDriver};
+use waddle_server::singleton_lease::{
     prepare_owner_schema, GuardBackend, LeaseGrant, LeaseOutcome, LeaseReadback, LeaseRequest,
     ProcessIdentity, SingletonLeaseError, SingletonLeaseStore,
 };
-use waddle_server::db::physical_attestation::CATALOG_MUTATION_ADVISORY_LOCK_KEY;
-use waddle_server::db::{Database, DatabaseConfig, DatabaseDriver};
 
 const TTL: Duration = Duration::from_secs(30);
 

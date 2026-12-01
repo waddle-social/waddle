@@ -96,8 +96,7 @@ pub async fn start_with_config_and_owner_outbox(
 ) -> Result<crate::telemetry::MetricsFlush> {
     if db_pool.global().uses_attested_postgres_pool() {
         // The restricted runtime role holds no DDL privilege. Every store
-        // below, including the clustering stores, attaches to relations the
-        // owner phase prepared.
+        // below attaches to relations the owner phase prepared.
         //
         // An owner-prepared outbox handle belongs to an owner pool. This
         // role attaches the outbox itself on its attested main lane.
@@ -121,14 +120,11 @@ pub async fn start_with_config_and_owner_outbox(
     let sm_drain_complete = tokio_util::sync::CancellationToken::new();
     let connections_drained = Arc::new(std::sync::atomic::AtomicBool::new(false));
     // #2046 W1.10: one enclosing shutdown deadline, started by the first
-    // observer of SIGTERM/SIGQUIT. HTTP/Q6 and normal process-triggered
-    // clustering shutdown derive their limits from it. The outer clustering
-    // await also uses it when a terminal fence was already pending before
-    // process stop. The chart's grace-period floor adds the same terms.
+    // observer of SIGTERM/SIGQUIT. HTTP/Q6 derive their limits from it. The
+    // chart's grace-period floor adds the same terms.
     let shutdown_deadline = crate::shutdown_deadline::ShutdownDeadline::new(
         crate::shutdown_deadline::ShutdownBudget::new(
             session_janitors::max_drain_duration_from_env(),
-            server_config.clustering.node_lease.claim_release_budget,
         ),
     );
 
@@ -489,13 +485,9 @@ pub async fn start_with_config_and_owner_outbox(
     room_registry_gauge::spawn(room_registry_handle.clone(), stop_token.clone());
     let room_registry = room_registry_handle.actor_ref().clone();
 
-    // ADR-0017 Phase 2/3: conditionally start the owned libp2p swarm
-    // subsystem (node discovery only) plus the Phase 3 Slice 2 node-lease/
-    // self-fencing loop, gated behind `clustering.enabled` + the
-    // `clustering` build feature + the Postgres control plane. A no-op when
-    // disabled — the default single-replica path is byte-for-byte unchanged,
-    // and the typed node lifecycle simply stays serving after startup.
-    let node_lifecycle = crate::clustering::NodeLifecycle::starting();
+    // The typed node lifecycle starts in `Starting` and is promoted to
+    // `Serving` once every critical service is armed.
+    let node_lifecycle = crate::node_lifecycle::NodeLifecycle::starting();
     let lifecycle_on_shutdown = node_lifecycle.clone();
     let stop_token_for_lifecycle = stop_token.clone();
     let deadline_on_shutdown = shutdown_deadline.clone();
@@ -506,63 +498,6 @@ pub async fn start_with_config_and_owner_outbox(
         // Ecdysis shutdowns become `Draining` and are intentionally nonfatal.
         lifecycle_on_shutdown.begin_drain();
     });
-    // ADR-0017 Phase 3 Slice 10: `clustering_shutdown` is awaited after the
-    // HTTP server exits below — see that await's own comment for why this
-    // node's graceful per-entity claim drain must complete before process
-    // exit, not merely race it in the background.
-    let (clustering_handles, clustering_shutdown) = crate::clustering::start_if_enabled(
-        &server_config.clustering,
-        db_pool.global(),
-        &stop_token,
-        node_lifecycle.clone(),
-        crate::clustering::ShutdownSmDrain {
-            process_stop: stop_token.clone(),
-            complete: sm_drain_complete.clone(),
-            connections_drained: connections_drained.clone(),
-            connections: shutdown.handle(),
-            deadline: shutdown_deadline.clone(),
-        },
-    )
-    .await?;
-
-    // ADR-0017 Phase 3 Slice 7: wire the real, clustering-backed claim
-    // store/identity/durable store into the room registry spawned above —
-    // construction-order note: the registry is spawned before
-    // `start_if_enabled` runs (it needs no clustering handles to exist),
-    // mirroring `local_claims`/`resume_bridge`'s identical fill-in-later
-    // cell pattern. A `None` claim pair (clustering disabled, non-Postgres,
-    // or a build without the `clustering` feature) leaves the registry's
-    // single-node defaults (`InProcessClaimStore`, no durable store)
-    // untouched — today's behavior, unchanged.
-    // The registry's single-node default is already an
-    // ObservedClaimStore-wrapped InProcessClaimStore (#1648), so no
-    // unconditional re-wiring: re-wiring a spawned registry races its
-    // hydration and is only warranted when a real clustered pair exists.
-    #[cfg(feature = "clustering")]
-    if let Some((claim_store, node_identity)) = clustering_handles.claim_pair() {
-        // ADR-0017 Phase 3 Slice 10: rollout-aware acquire placement for
-        // the room re-election path — `None` (no backoff) whenever the
-        // node-lease handle itself is unavailable, mirroring every other
-        // `clustering_handles.*` optional-field fallback in this block.
-        let rollout_backoff = clustering_handles.node_lease.clone().map(|node_lease| {
-            Arc::new(crate::clustering::drain::PostgresRolloutBackoff::new(
-                node_lease,
-                clustering_handles.pod_template_hash.clone(),
-            )) as Arc<dyn waddle_xmpp::ownership::RolloutBackoff>
-        });
-        room_registry_handle
-            .wire_clustering_claims(
-                claim_store,
-                node_identity,
-                clustering_handles.muc_durable_store.clone(),
-                rollout_backoff,
-            )
-            .await;
-        if let Some(room_local_claims) = &clustering_handles.room_local_claims {
-            room_local_claims.wire(room_registry_handle.clone());
-        }
-    }
-
     // Create HTTP state (shares db_pool via Arc)
     let blob_storage = crate::storage::build_blob_storage()
         .map_err(|e| anyhow::anyhow!("Failed to initialize blob storage: {}", e))?;
@@ -583,9 +518,7 @@ pub async fn start_with_config_and_owner_outbox(
         server_owner_jids,
         node_lifecycle: node_lifecycle.clone(),
         max_websocket_connections: server_config.max_websocket_connections,
-        clustering_claims: clustering_handles,
         lineage_config: lineage_config.clone(),
-        clustering_enabled: server_config.clustering.enabled,
     });
     state.host_grants = host_grants;
     state.broker_permission_backend = broker_permission_backend.clone();
@@ -674,16 +607,10 @@ pub async fn start_with_config_and_owner_outbox(
         )
         .await?;
     }
-    // ADR-0017 Phase 3 Slice 7 FIX 1: co-location-check MAM storage against
-    // the clustering global database and enable fenced groupchat-archive
-    // writes when clustering is live, mirroring the
-    // `sm_persistence`/`pending_delivery` `open_for_cluster_mode` gating
-    // already established for their own durability stores.
+    // Co-location-check MAM storage against the global database.
     let websocket_mam_startup = select_websocket_mam_storage(
         &xmpp_config.mam_database_url,
         xmpp_config.mam_owner_claim_handoff.as_ref(),
-        server_config.clustering.enabled,
-        state.clustering_claims.claim_pair().is_some(),
         db_pool.global(),
     )
     .await?;
@@ -801,9 +728,7 @@ pub async fn start_with_config_and_owner_outbox(
         Ok(Err(e)) => {
             // Startup failed (e.g. the lineage attestation gate exiting on
             // an unreachable database) rather than a signal firing: cancel
-            // the stop token so the clustering drain below returns
-            // immediately instead of burning its full budget and logging a
-            // spurious drain-timeout on every crash-looping boot.
+            // the stop token.
             stop_token.cancel();
             Err(e)
         }
@@ -812,21 +737,6 @@ pub async fn start_with_config_and_owner_outbox(
             Err(anyhow::anyhow!("HTTP server task failed: {}", e))
         }
     };
-    // ADR-0017 Phase 3 Slice 10: the clustering node-lease loop runs its
-    // own per-entity graceful drain (mark draining, seal + batch-release
-    // owned `RoomActor` claims) on this same `stop_token` firing, in
-    // parallel with the HTTP/SM drain just awaited above, then attempts
-    // retirement and the terminal sweep. #2046 W1.10: wait for completion
-    // only until the shared deadline, not for a fresh budget after HTTP
-    // exit. A terminal wait entered before process stop can still be pending;
-    // timing out this await neither proves demotion completed nor cancels
-    // the task. It remains detached until completion or runtime teardown,
-    // with unfinished ownership left to lease expiry. Telemetry shutdown
-    // and runtime teardown follow this wait. A no-op when clustering is
-    // disabled.
-    clustering_shutdown
-        .await_drain_until(shutdown_deadline.start().deadline())
-        .await;
     // Join every S2S connection task within what remains of the shutdown
     // budget; the service has been draining since the stop token fired.
     if let Some(service) = s2s_service {
@@ -841,11 +751,9 @@ pub async fn start_with_config_and_owner_outbox(
         router.shutdown(shutdown_deadline.start().remaining()).await;
     }
 
-    // Issue #1388: both drains just awaited above (SM/Q6 via `http_handle`,
-    // clustering per-entity via `clustering_shutdown`) increment counters and
-    // histograms — including the tail-end-only `xmpp.sm.drain_timeout` and
-    // `waddle.clustering.drain_duration_ms` — right up to the moment they
-    // return. Flush the observations available after the bounded waits:
+    // Issue #1388: the drain just awaited above (SM/Q6 via `http_handle`)
+    // increments counters and histograms — including the tail-end-only
+    // `xmpp.sm.drain_timeout` — right up to the moment it returns. Flush the observations available after the bounded waits:
     // there may be no periodic export before exit, and a detached task
     // that outlasted its wait may still emit later observations.
     let metrics_flush = crate::telemetry::flush_metrics_before_exit().await;
@@ -863,7 +771,9 @@ pub async fn start_with_config_and_owner_outbox(
 
 /// An owner can signal the fatal fence before it obtains the lifecycle write
 /// lock. Do not report successful shutdown while that latch is still pending.
-pub(super) fn validate_node_shutdown(lifecycle: &crate::clustering::NodeLifecycle) -> Result<()> {
+pub(super) fn validate_node_shutdown(
+    lifecycle: &crate::node_lifecycle::NodeLifecycle,
+) -> Result<()> {
     let fatal = lifecycle.fatal_fence_token();
     if let Some(failure) = lifecycle.pending_websocket_owner_failure() {
         anyhow::bail!("critical node failure; cleanup completion is unconfirmed: {failure:?}");

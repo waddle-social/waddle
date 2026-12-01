@@ -32,9 +32,6 @@
       # Registry crates need the patched dependencies' real APIs even
       # when Crane replaces application sources with dependency stubs.
       patchedDependenciesDummyScript = ''
-        rm -rf "$out/vendor/libp2p-swarm"
-        cp -R ${./server/vendor/libp2p-swarm} "$out/vendor/libp2p-swarm"
-        chmod -R u+w "$out/vendor/libp2p-swarm"
         rm -rf "$out/vendor/sqlx-postgres"
         cp -R ${./server/vendor/sqlx-postgres} "$out/vendor/sqlx-postgres"
         chmod -R u+w "$out/vendor/sqlx-postgres"
@@ -739,7 +736,7 @@
             src = serverPackageSrc;
             extraDummyScript = patchedDependenciesDummyScript;
             strictDeps = true;
-            cargoExtraArgs = "--locked --package waddle-server --bin waddle-server --features clustering";
+            cargoExtraArgs = "--locked --package waddle-server --bin waddle-server";
             nativeBuildInputs = [
               pkgs.pkg-config
               pkgs.protobuf
@@ -1143,7 +1140,7 @@
             baseArgs
             // {
               CARGO_PROFILE = "ci";
-              cargoExtraArgs = "--locked --package waddle-server --bin waddle-server --features clustering";
+              cargoExtraArgs = "--locked --package waddle-server --bin waddle-server";
               cargoCheckExtraArgs = "";
               cargoBuildExtraArgs = "";
               cargoTestExtraArgs = "";
@@ -1353,7 +1350,7 @@
             }
           );
           # Default features, all targets, no PostgreSQL: Postgres-backed
-          # tests return early and `clustering` tests are not compiled. About
+          # tests return early. About
           # 180 `not(feature = ...)` sites compile only here; the all-features
           # shards cover the rest. Replaces an uncached Cargo build that
           # compiled all 675 packages for every source change.
@@ -1396,7 +1393,7 @@
               doInstallCargoArtifacts = false;
               CARGO_PROFILE = "ci";
               cargoArtifacts = ciServerArtifacts;
-              cargoExtraArgs = "--locked --package waddle-server --bin waddle-server --features clustering";
+              cargoExtraArgs = "--locked --package waddle-server --bin waddle-server";
             }
           );
           waddle-server-extension-modules = craneLib.cargoBuild (

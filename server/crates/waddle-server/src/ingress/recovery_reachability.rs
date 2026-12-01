@@ -47,15 +47,6 @@ pub(super) enum ResourceReachability {
     /// single-node case). Combined with local absence, this is the only
     /// outcome that permits taking something away.
     AbsentEverywhere,
-    /// A peer holds a socket or resumable session for this exact resource.
-    /// A stable fact about the cluster, rather than a failure to read it.
-    #[cfg(feature = "clustering")]
-    Reachable,
-    /// A probe could not answer: the membership read failed or was truncated,
-    /// a peer ask failed (`UnknownMessage` mid-rolling-update, a timeout, a
-    /// transport or decode failure), or the fan-out budget elapsed. TRANSIENT.
-    #[cfg(feature = "clustering")]
-    Unproven,
 }
 
 /// Whether THIS node can still hand the occupant its copy itself.
@@ -107,61 +98,12 @@ pub(super) async fn reachable_elsewhere(
     let reachability = reachable_on_a_peer(deps, occupant, budget).await;
     match reachability {
         ResourceReachability::AbsentEverywhere => {}
-        #[cfg(feature = "clustering")]
-        ResourceReachability::Reachable => {
-            increment_ingress_recovery_reachability_blocked(BlockReason::PeerPresent);
-        }
-        #[cfg(feature = "clustering")]
-        ResourceReachability::Unproven => {
-            increment_ingress_recovery_reachability_blocked(BlockReason::PeerProbeUnproven);
-        }
     }
     reachability
 }
 
-/// Whether any OTHER cluster node can still reach this exact RESOURCE.
-///
-/// The question is asked of every peer the control plane has not
-/// committed-expired, never of an ownership claim. A claim is per account and
-/// is routing authority, not socket liveness: in the production shape the
-/// room is hosted here while the user's claim sits elsewhere because a
-/// healthy `web-<uuid>` resource lives there, and a second, abandoned
-/// resource pins the row forever (#1803) — but in the symmetric failure the
-/// claim's owner is exactly what died, leaving a LIVE socket on a peer that
-/// no claim row names. Only that peer knows about it, so only that peer can
-/// be asked.
-#[cfg(feature = "clustering")]
-async fn reachable_on_a_peer(
-    deps: &Deps<'_>,
-    occupant: &FullJid,
-    budget: Duration,
-) -> ResourceReachability {
-    use crate::clustering::resource_presence::{
-        peer_resource_reachability, PeerResourceReachability,
-    };
-
-    let Some(state) = deps.web_socket_state else {
-        return ResourceReachability::Unproven;
-    };
-    let handles = &state.deps.app_state.clustering_claims;
-    let (membership, asker) = match (&handles.cluster_membership, &handles.resource_presence) {
-        // No clustering is configured at all, so this node is the whole
-        // cluster and there is no peer that could hold the socket.
-        (None, None) => return ResourceReachability::AbsentEverywhere,
-        (Some(membership), Some(asker)) => (membership, asker),
-        // Half-wired: the question cannot be asked, so nothing is proven.
-        _ => return ResourceReachability::Unproven,
-    };
-    match peer_resource_reachability(membership.as_ref(), asker.as_ref(), occupant, budget).await {
-        PeerResourceReachability::AbsentOnEveryPeer => ResourceReachability::AbsentEverywhere,
-        PeerResourceReachability::PresentOnAPeer => ResourceReachability::Reachable,
-        PeerResourceReachability::Unproven => ResourceReachability::Unproven,
-    }
-}
-
 /// Cluster peers exist only behind the `clustering` feature; without it this
 /// node is the only one there is.
-#[cfg(not(feature = "clustering"))]
 async fn reachable_on_a_peer(
     _deps: &Deps<'_>,
     _occupant: &FullJid,

@@ -27,35 +27,6 @@ enum CustodyTransition {
 }
 
 async fn retirement_authority(fixture: &IngressFixture) -> crate::ingress::IngressAuthority {
-    #[cfg(feature = "clustering")]
-    if fixture.db.driver() == crate::db::DatabaseDriver::Postgres {
-        use waddle_xmpp::ownership::{ClaimStore, NodeIdentity, SharedNodeIdentity};
-
-        crate::clustering::claims::PostgresClaimStore::new(fixture.db.clone())
-            .ensure_schema()
-            .await
-            .expect("retirement claim schema");
-        let tx = fixture.uow.begin().await.expect("read attested lineage");
-        let crate::ingress_uow::IngressLineage::Attested(lineage) = tx.lineage() else {
-            panic!("Postgres fixture must attest its durable lineage");
-        };
-        let config = crate::config::LineageConfig {
-            deployment_uuid: Some(lineage.deployment_uuid),
-            action: None,
-        };
-        tx.commit().await.expect("close lineage read");
-        return crate::ingress::IngressAuthority::try_new(
-            Default::default(),
-            fixture.db.clone(),
-            config,
-            Some(SharedNodeIdentity::new(NodeIdentity::new(
-                "custody-test",
-                "incarnation",
-            ))),
-        )
-        .await
-        .expect("node-bound retirement authority");
-    }
     fixture.authority().await
 }
 

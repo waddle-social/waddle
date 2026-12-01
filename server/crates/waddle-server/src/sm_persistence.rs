@@ -9,8 +9,6 @@
 //! drivers.
 
 use crate::db::Rows;
-#[cfg(feature = "clustering")]
-use crate::sm_persistence_fenced::PostgresFencedSmPersistence;
 use std::sync::Arc;
 
 use async_trait::async_trait;
@@ -58,16 +56,6 @@ mod schema;
 pub mod snapshot_revision_candidate;
 pub use runtime_attach::SmRuntimeAttachError;
 
-/// Verify the owner-prepared stream management relations and the runtime's
-/// write privileges on them in one read-only snapshot of the attested main
-/// pool. Shared by the portable and the claim-fenced stores, which use the
-/// same relations.
-#[cfg(feature = "clustering")]
-pub(crate) async fn verify_runtime_postgres_schema(
-    db: &crate::db::Database,
-) -> Result<(), SmRuntimeAttachError> {
-    runtime_attach::verify(db, true).await
-}
 /// Verify the durable session authority's owner-prepared relations, the
 /// portable relations it also writes, and the runtime's privileges on both.
 pub(crate) async fn verify_durable_runtime_postgres_schema(
@@ -86,5 +74,4 @@ use codec::{
 mod tests;
 
 mod implementation;
-pub use implementation::open_for_cluster_mode_with_lineage;
 pub use implementation::DatabaseSmPersistence;

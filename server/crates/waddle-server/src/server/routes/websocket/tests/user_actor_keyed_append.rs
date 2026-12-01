@@ -193,7 +193,7 @@ async fn local_actor_detach_recovery(
 async fn fail_live_write(socket: &mut DetachingSocket) {
     use crate::server::routes::websocket::outbound::{handle_outbound_stanza, OutboundAuthority};
     use crate::server::routes::websocket::timers::TransportTimers;
-    let lifecycle = crate::clustering::NodeLifecycle::new();
+    let lifecycle = crate::node_lifecycle::NodeLifecycle::new();
     let permit = lifecycle.admit().expect("live write permit");
     let shutdown = tokio_util::sync::CancellationToken::new();
     let mut sink = Box::pin(futures::sink::unfold((), |(), _: Message| async {

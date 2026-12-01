@@ -5,10 +5,6 @@ use std::time::Duration;
 use sqlx::postgres::types::Oid;
 use sqlx::{Connection, PgConnection};
 use uuid::Uuid;
-use waddle_server::clustering::singleton_lease::{
-    prepare_owner_schema, GuardBackend, LeaseGrant, LeaseOutcome, ProcessIdentity,
-    SingletonLeaseStore,
-};
 use waddle_server::db::physical_attestation::{
     pinned_attested_pool, GuardedReceiptOperationPins, PgRoleName, PhysicalAttestationConfig,
     PinnedCatalogError, PinnedReceiptAuthority, PinnedReceiptCommit, PinnedReceiptError,
@@ -18,6 +14,10 @@ use waddle_server::db::physical_attestation::{
 use waddle_server::db::{DarkMigrationLedgerPins, Database, DatabaseConfig, DatabaseDriver};
 use waddle_server::ingress_substrate::{EffectReceiptKind, INGRESS_GUARDED_TABLES};
 use waddle_server::pending_delivery::bootstrap_pending_delivery_owner_schema;
+use waddle_server::singleton_lease::{
+    prepare_owner_schema, GuardBackend, LeaseGrant, LeaseOutcome, ProcessIdentity,
+    SingletonLeaseStore,
+};
 use waddle_xmpp::ingress::MessageKey;
 
 use super::{

@@ -29,7 +29,7 @@
 //! One terminal slot retains a peer Close or read error behind prior inputs;
 //! an oversized Close is reported as `FrameTooLarge` rather than retained.
 
-use crate::clustering::{NodeAdmissionError, NodeAdmissionPermit, NodeLifecycle};
+use crate::node_lifecycle::{NodeAdmissionError, NodeAdmissionPermit, NodeLifecycle};
 use crate::permissions::host_grant::SpaceReplyAuthority;
 use crate::server::routes::websocket::supervised_io::{
     fixed_terminal_text, start_reserved_supervised_io, FixedTerminalText, OrderedInboundTerminal,

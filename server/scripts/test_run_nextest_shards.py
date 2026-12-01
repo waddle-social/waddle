@@ -17,9 +17,6 @@ BINARY = 'waddle-server::it'
 ANCHORS = (
     'waddle-server::it sqlx_cancelled_begin::cancelled_ordinary_begin_never_reuses_an_open_postgres_transaction',
     'waddle-server::it db_lineage_multiprocess::two_replicas_same_database_both_ready',
-    f'{BINARY} clustering_cluster_e2e::cross_node_resume_live_steal_handshake',
-    f'{BINARY} clustering_cluster_e2e::muc_join_routes_to_foreign_room_owner',
-    f'{BINARY} clustering_cluster_e2e::groupchat_fanout_reaches_foreign_node_occupant_and_terminalizes',
 )
 
 

@@ -548,8 +548,6 @@ async fn owner_grant_and_attested_ingress_lab() {
         },
         ingress.clone(),
         lineage.clone(),
-        #[cfg(feature = "clustering")]
-        None,
     )
     .await
     .expect("real attested ingress authority assembly");

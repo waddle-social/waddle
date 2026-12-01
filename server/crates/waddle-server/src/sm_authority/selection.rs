@@ -60,12 +60,12 @@ impl DurableSmSelection {
     /// sessions without an authority record the owner phase has drained.
     /// Otherwise the store creates its relations and drains those sessions
     /// itself.
-    pub async fn open(db: &Database, clustered: bool) -> Result<Self, DurableSmError> {
+    pub async fn open(db: &Database) -> Result<Self, DurableSmError> {
         let bounds = default_bounds()?;
         let store = if db.uses_attested_postgres_pool() {
-            DurableSmStore::attach_runtime(db.clone(), bounds, clustered).await?
+            DurableSmStore::attach_runtime(db.clone(), bounds).await?
         } else {
-            let store = DurableSmStore::open(db.clone(), bounds, clustered).await?;
+            let store = DurableSmStore::open(db.clone(), bounds).await?;
             let drained = super::legacy_drain::drain_legacy_sm_sessions(db)
                 .await
                 .map_err(Box::new)?;

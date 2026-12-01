@@ -50,7 +50,7 @@ cargo run --bin waddle-server
 cargo run --bin waddle
 
 # Run tests (default features; Postgres-backed tests skip without
-# WADDLE_TEST_POSTGRES_URL, and `clustering` tests are not compiled)
+# WADDLE_TEST_POSTGRES_URL)
 cargo nextest run
 
 # Run doctests (nextest cannot run them)
@@ -60,7 +60,7 @@ cargo test --doc
 Routine server CI and automatic rollouts from `main` use the **default-feature
 Turso/SQLite suite**. The namespace `test` task runs `cargo nextest run
 --workspace --all-targets --profile ci`. PostgreSQL-backed tests skip when
-no database is available. The default features leave `clustering` disabled.
+no database is available.
 Manual runs of the main workflow on other refs perform verification only.
 
 The `waddle-server-rustTests` workflow runs on published GitHub releases
@@ -70,7 +70,7 @@ test in `.config/required-cluster-tests.txt`.
 
 The standalone server XMPP checks use the SQLite test backend and enable
 `test-support`. The release workflow also checks this feature set against
-PostgreSQL to exercise the server with clustering disabled. The native
+PostgreSQL. The native
 PostgreSQL proofs for room children, space fanout,
 parent moves, and federation grant fencing are available by manual dispatch
 when qualifying a release candidate.

@@ -106,9 +106,6 @@ mod canonical;
 mod execution;
 #[path = "ingress_cases/fencing.rs"]
 mod fencing;
-#[cfg(feature = "clustering")]
-#[path = "ingress_cases/mailbox_acceptance.rs"]
-mod mailbox_acceptance;
 #[path = "ingress_cases/moderation.rs"]
 mod moderation;
 #[path = "ingress_cases/projections.rs"]
@@ -122,9 +119,6 @@ mod stream;
 #[path = "ingress_cases/tombstone.rs"]
 mod tombstone;
 
-#[cfg(feature = "clustering")]
-#[path = "ingress_cases/owner_pending.rs"]
-mod owner_pending;
 #[path = "ingress_cases/replay.rs"]
 mod replay;
 

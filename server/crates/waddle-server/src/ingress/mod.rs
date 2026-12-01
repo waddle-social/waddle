@@ -21,13 +21,9 @@ mod commit_mailbox;
 mod commit_room;
 mod commit_stream;
 pub mod decision;
-#[cfg(feature = "clustering")]
-pub mod direct_request;
 mod durable;
 pub mod mailbox_worker;
 pub mod origin_gate;
-#[cfg(feature = "clustering")]
-pub mod room_request;
 pub(crate) use durable::receipt_key;
 pub mod execute;
 mod execute_uow;
@@ -60,8 +56,6 @@ pub use recovery::{RecoveryPolicyDecision, RecoveryPreparation, RecoverySweepOut
 use recovery_environment::RecoveryBinding;
 pub use recovery_environment::RecoveryEnvironment;
 mod recorded;
-#[cfg(feature = "clustering")]
-pub mod recorded_room_archive;
 pub(crate) mod room_manifest;
 pub use recorded::{ProgressObligation, RouteProgress};
 pub use room_manifest::{
@@ -101,8 +95,6 @@ use std::time::Duration;
 use tokio::sync::{Mutex, RwLock};
 use tokio_util::sync::CancellationToken;
 use waddle_xmpp::ingress::{SmIngressId, WireHandledCount};
-#[cfg(feature = "clustering")]
-use waddle_xmpp::ownership::SharedNodeIdentity;
 use waddle_xmpp::pending_delivery::SmSessionId;
 
 #[cfg(test)]

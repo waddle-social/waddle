@@ -103,29 +103,7 @@ async fn invite_delivered(fixture: IngressFixture, live: bool) {
         &deps,
         Duration::from_secs(5),
     );
-    #[cfg(feature = "clustering")]
-    let (report, remote_calls) = if live {
-        use crate::server::routes::interpret::CONTROLLED_REGISTERED_REMOTE_DELIVERY;
-        let calls = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
-        let report = CONTROLLED_REGISTERED_REMOTE_DELIVERY
-            .scope(
-                (FullJidDeliveryOutcome::MaybeCommitted, calls.clone()),
-                attempt,
-            )
-            .await;
-        (report, Some(calls))
-    } else {
-        (attempt.await, None)
-    };
-    #[cfg(not(feature = "clustering"))]
     let report = attempt.await;
-    #[cfg(feature = "clustering")]
-    if let Some(calls) = remote_calls {
-        assert!(
-            calls.lock().expect("remote calls").is_empty(),
-            "local acceptance must not attempt the registered remote gateway"
-        );
-    }
     assert_eq!(report.outcomes[0].1, ExternalOutcome::Done);
     assert_eq!(rx.try_recv().is_ok(), live, "live invitation delivery");
     assert_eq!(
@@ -952,105 +930,6 @@ async fn postgres_invite_quota_recovers_generated_notification_after_restart() {
     }
 }
 
-#[cfg(feature = "clustering")]
-#[tokio::test]
-async fn sqlite_invite_remote_hosted_resource_uncertain_without_pending_fallback() {
-    use crate::server::routes::interpret::CONTROLLED_REGISTERED_REMOTE_DELIVERY;
-    use std::sync::{Arc, Mutex};
-    let fixture = IngressFixture::sqlite().await;
-    let state = crate::server::routes::websocket::tests::create_test_websocket_state().await;
-    let storage = invite_pending_storage(&fixture, QuotaPolicy::Unlimited).await;
-    let registry = ConnectionRegistry::new();
-    let target: jid::FullJid = "juliet@example.com/remote".parse().expect("remote target");
-    let (tx, mut mirror) = tokio::sync::mpsc::channel(4);
-    registry.register_entry(
-        target.clone(),
-        waddle_xmpp::registry::ConnectionEntry::remote_hosted(tx),
-    );
-    let submission = invite_submission(&fixture, &target);
-    let decision = commit_submission(&fixture.uow, &submission, 1)
-        .await
-        .expect("record invitation");
-    let mut deps = Deps::new(&registry, "example.com");
-    deps.web_socket_state = Some(&state);
-    deps.pending_delivery_storage = Some(&storage);
-    let calls = Arc::new(Mutex::new(Vec::new()));
-    let report = CONTROLLED_REGISTERED_REMOTE_DELIVERY
-        .scope(
-            (FullJidDeliveryOutcome::MaybeCommitted, calls.clone()),
-            execute_effects(
-                &fixture.uow,
-                &fixture.db,
-                &decision,
-                &ImmediateSink,
-                &deps,
-                Duration::from_secs(5),
-            ),
-        )
-        .await;
-    assert_eq!(
-        calls.lock().expect("remote calls").len(),
-        1,
-        "the remote-hosted invitation must reach its registered socket gateway"
-    );
-    assert_eq!(calls.lock().expect("remote calls")[0].0, target);
-    assert_eq!(report.outcomes[0].1, ExternalOutcome::Uncertain);
-    assert!(
-        mirror.try_recv().is_err(),
-        "the owner mirror is not a local socket"
-    );
-    assert_eq!(
-        fixture.count("pending_delivery").await,
-        0,
-        "an uncertain remote send cannot fall back to pending delivery"
-    );
-    assert_eq!(fixture.count("ingress_effect_receipts").await, 0);
-    fixture.close().await;
-}
-
-#[cfg(feature = "clustering")]
-#[tokio::test]
-async fn frozen_invitation_facade_returns_registered_remote_delivery() {
-    use crate::server::routes::interpret::{
-        deliver_frozen_invitation_resource, CONTROLLED_REGISTERED_REMOTE_DELIVERY,
-    };
-    use std::sync::{Arc, Mutex};
-    let fixture = IngressFixture::sqlite().await;
-    let registry = ConnectionRegistry::new();
-    let target: jid::FullJid = "juliet@example.com/remote".parse().expect("remote target");
-    let (tx, mut mirror) = tokio::sync::mpsc::channel(4);
-    registry.register_entry(
-        target.clone(),
-        waddle_xmpp::registry::ConnectionEntry::remote_hosted(tx),
-    );
-    let stanza = waddle_xmpp::Stanza::Message(
-        fixture
-            .submission(Some("remote-invite-route"), "invitation")
-            .plan
-            .sanitized_message,
-    );
-    let deps = Deps::new(&registry, "example.com");
-    let calls = Arc::new(Mutex::new(Vec::new()));
-    let outcome = CONTROLLED_REGISTERED_REMOTE_DELIVERY
-        .scope(
-            (FullJidDeliveryOutcome::Delivered, calls.clone()),
-            deliver_frozen_invitation_resource(&deps, &target, &stanza),
-        )
-        .await;
-    assert_eq!(outcome, FullJidDeliveryOutcome::Delivered);
-    {
-        let recorded = calls.lock().expect("remote calls");
-        assert_eq!(recorded.len(), 1);
-        assert_eq!(recorded[0].0, target);
-        assert!(matches!(recorded[0].1, waddle_xmpp::Stanza::Message(_)));
-    }
-    assert!(
-        mirror.try_recv().is_err(),
-        "remote mirror is not a local socket"
-    );
-    fixture.close().await;
-}
-
 async fn remote_carbons_failure(fixture: IngressFixture) {
     let registry = ConnectionRegistry::new();
     let deps = Deps::new(&registry, "example.com");
@@ -1158,82 +1037,6 @@ async fn postgres_remote_carbons_failure_retains_intent_and_retry_success_receip
     if let Some(fixture) = IngressFixture::postgres("remote_carbon_receipts").await {
         remote_carbons_failure(fixture).await;
     }
-}
-
-#[cfg(feature = "clustering")]
-#[tokio::test]
-async fn remote_carbons_planning_requires_owner_inventory_before_commit() {
-    use crate::clustering::route_bridge::{
-        OrderedRelayDeliveryBridge, RemoteResourceOriginSnapshot,
-    };
-    use crate::server::routes::interpret::{
-        interpret, OrderedRelayRouteOrigin, OrderedRelayRouteOriginKind,
-    };
-    use std::sync::Arc;
-    let bridge = OrderedRelayDeliveryBridge::new(
-        tokio_util::sync::CancellationToken::new(),
-        &crate::config::ClusteringMessagingConfig::default(),
-    );
-    let state =
-        crate::server::routes::websocket::tests::create_test_websocket_state_with_clustering(
-            crate::clustering::ClusteringHandles {
-                ordered_relay_delivery_bridge: Some(bridge),
-                ..Default::default()
-            },
-            Arc::new(waddle_xmpp::stream_management::InMemorySmSessionRegistry::new()),
-        )
-        .await;
-    let registry = ConnectionRegistry::new();
-    let sender: jid::FullJid = "romeo@example.com/phone".parse().expect("source");
-    let owner = sender.to_bare();
-    let sink = PlanSink::new();
-    sink.observe_sender(&sender);
-    let capture = crate::ingress::IngressEffectCapture::new();
-    let mut deps = Deps::new(&registry, "example.com");
-    deps.web_socket_state = Some(&state);
-    deps.effects = &sink;
-    deps.ingress_effect_capture = Some(capture.clone());
-    deps.ordered_relay_origin = Some(OrderedRelayRouteOrigin {
-        kind: OrderedRelayRouteOriginKind::RemoteResource(RemoteResourceOriginSnapshot {
-            jid: sender.clone(),
-            registration_id: serde_json::from_value(serde_json::json!(uuid::Uuid::new_v4()))
-                .expect("registration id"),
-            socket_generation: serde_json::from_value(serde_json::json!(1))
-                .expect("socket generation"),
-            user_owner: crate::clustering::NodeId::new("remote-owner".into()),
-        }),
-        sender_entity: waddle_xmpp::ownership::Entity::new(
-            waddle_xmpp::ownership::EntityType::UserActor,
-            owner.to_string(),
-        ),
-        inbound_sequence: 1,
-        handoff: None,
-    });
-    let mut message =
-        xmpp_parsers::message::Message::new(Some("juliet@example.com".parse().expect("recipient")));
-    message.from = Some(sender.clone().into());
-    interpret(
-        vec![waddle_xmpp::protocol::OutboundEvent::SendCarbons {
-            owner: owner.clone(),
-            message: Box::new(message),
-            kind: CarbonKind::Sent,
-            exclude: vec![sender.clone()],
-        }],
-        &deps,
-    )
-    .await;
-    assert!(
-        capture.snapshot().intents.is_empty(),
-        "an unreachable inventory cannot freeze a guessed audience"
-    );
-    assert!(
-        sink.take().0.is_empty(),
-        "no post-commit relay may choose new carbon targets"
-    );
-    assert_eq!(
-        sink.failure(),
-        Some(crate::server::routes::interpret::effects::PlanFailure::CarbonInventoryRead)
-    );
 }
 
 #[path = "pending_exclusion_tests.rs"]

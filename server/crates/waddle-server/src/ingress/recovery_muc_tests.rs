@@ -1,6 +1,4 @@
 //! Real room planning followed by maintenance, without client retransmission.
-#[cfg(feature = "clustering")]
-use super::InMemorySmSessionRegistry;
 use super::{
     append_count, build_interpret_deps, commit_submission, execute_effects,
     immediate_recovery_budget, pass, persistent_sm, retarget, run_maintenance_pass_with_cursor,
@@ -767,10 +765,6 @@ mod room_child_contract;
 
 #[path = "recovery_ghosts_tests.rs"]
 mod ghosts;
-
-#[cfg(feature = "clustering")]
-#[path = "recovery_muc_remote_tests.rs"]
-mod remote;
 
 paired!(
     sqlite_muc_recovery_subject_receipted,

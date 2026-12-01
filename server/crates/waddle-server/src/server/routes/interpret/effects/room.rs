@@ -1,12 +1,4 @@
 //! Typed room mutations and delivery work retained by an ingress plan.
-#[cfg(feature = "clustering")]
-pub use super::super::{OrderedRelayRouteOrigin, OrderedRelayRouteOriginKind};
-#[cfg(feature = "clustering")]
-use crate::clustering::ordered_relay::MucProxyOrigin;
-#[cfg(feature = "clustering")]
-use crate::clustering::ordered_relay::OrderedRelayMucProxyKind;
-#[cfg(feature = "clustering")]
-use crate::ingress::identity::IngressRelayAdmission;
 use crate::notification_outbox::NotificationCandidate;
 use jid::BareJid;
 use waddle_xmpp::inbox::storage::GroupchatNotificationRecoveryKey;
@@ -99,16 +91,6 @@ pub enum ExternalRoomEffect {
         candidate: Option<Box<NotificationCandidate>>,
         recovery: Option<PlannedGroupchatNotificationRecovery>,
     },
-    #[cfg(feature = "clustering")]
-    RelayMucProxy {
-        admission: Option<IngressRelayAdmission>,
-        room: BareJid,
-        stanza: Box<waddle_xmpp::Stanza>,
-        kind: OrderedRelayMucProxyKind,
-        muc_origin: MucProxyOrigin,
-        origin: super::super::OrderedRelayRouteOrigin,
-        reflect_replies_to_sender: bool,
-    },
 }
 
 pub(in super::super) fn planned_durable(effect: DurableRoomEffect) -> super::PlannedEffect {
@@ -138,11 +120,6 @@ pub(in super::super) fn external(
         ExternalRoomEffect::ObserveRoomMessage { room, message, .. } => {
             message_dependencies(room, message)
         }
-        #[cfg(feature = "clustering")]
-        ExternalRoomEffect::RelayMucProxy { room, stanza, .. } => match stanza.as_ref() {
-            waddle_xmpp::Stanza::Message(message) => message_dependencies(room, message),
-            _ => Vec::new(),
-        },
         ExternalRoomEffect::RoomActorMutation { .. }
         | ExternalRoomEffect::ArchiveAfterPin { .. } => Vec::new(),
         ExternalRoomEffect::NotificationCandidate {

@@ -98,16 +98,12 @@ mod extension_forms;
 mod extension_route_items;
 pub(crate) mod full_jid_forward;
 mod jingle_muji_gate;
-#[cfg(feature = "clustering")]
-pub(crate) mod jingle_muji_relay;
 mod last_activity;
 mod link_preview_lookup;
 pub(crate) mod link_preview_player_embed;
 mod link_preview_resolver;
 mod muc_admin;
 pub(crate) mod muc_admin_host_grant;
-#[cfg(feature = "clustering")]
-pub(crate) mod muc_admin_relay;
 mod muc_avatar;
 // XEP-0045 §7.8.2 (#1248): the members-only mediated-invite auto-add in
 // `handlers::message::muc_invite` persists the granted membership with

@@ -669,30 +669,6 @@ async fn completed_send_attempt_of_a_lost_holder(fixture: IngressFixture, cluste
         .expect("complete the desk attempt"));
     tx.commit().await.expect("commit completion");
 
-    #[cfg(feature = "clustering")]
-    let uow = if clustered {
-        let deployment = fixture
-            .optional_text("SELECT deployment_uuid FROM _lineage")
-            .await
-            .expect("deployment");
-        crate::ingress_uow::IngressUnitOfWork::open_with_node_identity(
-            fixture.db.clone(),
-            crate::config::LineageConfig {
-                deployment_uuid: Some(crate::db::lineage::DeploymentUuid(
-                    deployment.parse().expect("deployment UUID"),
-                )),
-                action: None,
-            },
-            waddle_xmpp::ownership::SharedNodeIdentity::new(NodeIdentity::new(
-                "survivor-node",
-                "first",
-            )),
-        )
-        .expect("node-bound UOW")
-    } else {
-        fixture.uow.clone()
-    };
-    #[cfg(not(feature = "clustering"))]
     let uow = fixture.uow.clone();
     let lease = |sql: &'static str| {
         let db = fixture.db.clone();
@@ -810,14 +786,6 @@ async fn postgres_archive_dispatch_promoted_pending() {
 #[tokio::test]
 async fn sqlite_archive_dispatch_completed_send_attempt_of_a_live_holder() {
     completed_send_attempt_of_a_lost_holder(IngressFixture::sqlite().await, false).await;
-}
-
-#[cfg(feature = "clustering")]
-#[tokio::test]
-async fn postgres_archive_dispatch_completed_send_attempt_of_a_lost_holder() {
-    if let Some(fixture) = IngressFixture::postgres("lost_holder").await {
-        completed_send_attempt_of_a_lost_holder(fixture, true).await;
-    }
 }
 
 #[tokio::test]

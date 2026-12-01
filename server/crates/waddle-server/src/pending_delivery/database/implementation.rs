@@ -324,30 +324,6 @@ impl DatabasePendingDeliveryStorage {
         })
     }
 
-    /// Attach clustering fencing (ADR-0017 Phase 3 Slice 5 FIX 3):
-    /// `insert_fenced` then runs the Q6 promotion insert under the origin
-    /// SM session's claim fence instead of the unfenced portable path.
-    /// Infallible — the co-location invariant is [`open_for_cluster_mode`]'s
-    /// job, checked before this storage was ever opened; call this
-    /// directly only if you have already verified co-location yourself.
-    ///
-    /// `#[cfg(feature = "clustering")]`: its sole caller
-    /// ([`super::super::open_for_cluster_mode`]'s clustering-gated branch) is
-    /// itself feature-gated, so this would otherwise be dead code on a
-    /// build without the `clustering` Cargo feature.
-    #[cfg(feature = "clustering")]
-    pub(crate) fn with_cluster_fencing(
-        mut self,
-        claim_store: std::sync::Arc<dyn ClaimStore>,
-        node_identity: SharedNodeIdentity,
-    ) -> Self {
-        self.fencing = Some(PendingDeliveryFencing {
-            claim_store,
-            node_identity,
-        });
-        self
-    }
-
     pub(in crate::pending_delivery::database) async fn insert_under_origin_fence(
         &self,
         row: PendingRow,

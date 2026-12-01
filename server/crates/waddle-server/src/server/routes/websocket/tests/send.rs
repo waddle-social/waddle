@@ -300,7 +300,7 @@ impl Sink<Message> for StalledSink {
 /// `Ready` only after it has revoked the permit, reproducing the gap hidden
 /// inside `SinkExt::send` between `poll_ready` and `start_send`.
 struct RevokeBeforeStartSendSink {
-    lifecycle: crate::clustering::NodeLifecycle,
+    lifecycle: crate::node_lifecycle::NodeLifecycle,
     sent: Vec<Message>,
 }
 
@@ -587,7 +587,7 @@ async fn ordinary_write_started_before_interrupting_stop_finishes_admission_firs
         }
     }
 
-    let lifecycle = crate::clustering::NodeLifecycle::new();
+    let lifecycle = crate::node_lifecycle::NodeLifecycle::new();
     let identity = SharedNodeIdentity::new(NodeIdentity::new("node", "first"));
     let inventory = crate::websocket_transport::IoCustodianInventory::new(1).expect("inventory");
     let shutdown = tokio_util::sync::CancellationToken::new();
@@ -750,7 +750,7 @@ where
     };
 
     let state = super::create_test_websocket_state().await;
-    let lifecycle = crate::clustering::NodeLifecycle::new();
+    let lifecycle = crate::node_lifecycle::NodeLifecycle::new();
     let permit = lifecycle.admit().expect("serving permit");
     let shutdown = tokio_util::sync::CancellationToken::new();
     let mut conn = super::super::state::WsConnState::new();
@@ -852,7 +852,7 @@ impl Sink<Message> for RevokeBeforeStartSendSink {
 
 #[tokio::test]
 async fn authority_bound_send_does_not_start_after_ready_revokes_its_generation() {
-    let lifecycle = crate::clustering::NodeLifecycle::new();
+    let lifecycle = crate::node_lifecycle::NodeLifecycle::new();
     let permit = lifecycle.admit().expect("serving permit");
     let shutdown = tokio_util::sync::CancellationToken::new();
     let mut sink = RevokeBeforeStartSendSink {
@@ -923,7 +923,7 @@ async fn live_admission_rejects_identity_aba_between_ready_and_start_send() {
         }
     }
 
-    let lifecycle = crate::clustering::NodeLifecycle::new();
+    let lifecycle = crate::node_lifecycle::NodeLifecycle::new();
     let initial = NodeIdentity::new("node", "first");
     let identity = SharedNodeIdentity::new(initial.clone());
     let inventory = crate::websocket_transport::IoCustodianInventory::new(1).expect("inventory");
@@ -1008,7 +1008,7 @@ async fn live_admission_holds_identity_revision_through_start_send() {
         }
     }
 
-    let lifecycle = crate::clustering::NodeLifecycle::new();
+    let lifecycle = crate::node_lifecycle::NodeLifecycle::new();
     let identity = SharedNodeIdentity::new(NodeIdentity::new("node", "first"));
     let stamp = identity.current_stamp().expect("active identity");
     let inventory = crate::websocket_transport::IoCustodianInventory::new(1).expect("inventory");
@@ -1065,7 +1065,7 @@ async fn live_admission_holds_identity_revision_through_start_send() {
 
 #[tokio::test]
 async fn force_detach_conflict_frames_are_suppressed_when_revoked_while_ready_is_pending() {
-    let lifecycle = crate::clustering::NodeLifecycle::new();
+    let lifecycle = crate::node_lifecycle::NodeLifecycle::new();
     let permit = lifecycle.admit().expect("serving permit");
     let shutdown = tokio_util::sync::CancellationToken::new();
     let mut sink = PendingReadySink { sent: Vec::new() };
@@ -1092,7 +1092,7 @@ async fn force_detach_conflict_frames_are_suppressed_when_revoked_while_ready_is
 
 #[tokio::test]
 async fn session_init_error_frames_are_suppressed_when_revoked_while_ready_is_pending() {
-    let lifecycle = crate::clustering::NodeLifecycle::new();
+    let lifecycle = crate::node_lifecycle::NodeLifecycle::new();
     let permit = lifecycle.admit().expect("serving permit");
     let shutdown = tokio_util::sync::CancellationToken::new();
     let mut sink = PendingReadySink { sent: Vec::new() };

@@ -33,7 +33,7 @@ struct Fixture {
 impl Fixture {
     async fn sqlite(name: &str) -> Self {
         let db = Database::in_memory(name).await.expect("in-memory database");
-        let store = DatabaseAccountBindingStore::open(db.clone(), false)
+        let store = DatabaseAccountBindingStore::open(db.clone())
             .await
             .expect("open the store");
         Self {
@@ -781,12 +781,12 @@ async fn sqlite_open_is_repeatable_and_adopts_existing_rows() {
     let db = Database::in_memory("account-bindings-open")
         .await
         .expect("in-memory database");
-    let first = DatabaseAccountBindingStore::open(db.clone(), false)
+    let first = DatabaseAccountBindingStore::open(db.clone())
         .await
         .expect("first open");
     let jid = resource("kept");
     let (binding, _) = activate(&first, &jid, &claim(1), INITIAL).await;
-    let second = DatabaseAccountBindingStore::open(db, false)
+    let second = DatabaseAccountBindingStore::open(db)
         .await
         .expect("second open over the same relations");
     let stored = second
@@ -798,18 +798,6 @@ async fn sqlite_open_is_repeatable_and_adopts_existing_rows() {
         stored.image.binding.expect("a current binding").binding_ref,
         binding
     );
-    assert!(!second.is_clustered());
-}
-
-#[tokio::test]
-async fn a_clustered_store_refuses_sqlite() {
-    let db = Database::in_memory("account-bindings-clustered")
-        .await
-        .expect("in-memory database");
-    assert!(matches!(
-        DatabaseAccountBindingStore::open(db, true).await,
-        Err(AccountBindingStoreError::ClusterRequiresPostgres)
-    ));
 }
 
 #[tokio::test]

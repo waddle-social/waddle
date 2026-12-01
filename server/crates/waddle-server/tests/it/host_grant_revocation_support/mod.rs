@@ -120,8 +120,6 @@ impl Replica {
                     deployment_uuid: Some(DeploymentUuid(deployment)),
                     action: None,
                 },
-                #[cfg(feature = "clustering")]
-                None,
             )
             .await
             .expect("replica ingress authority"),

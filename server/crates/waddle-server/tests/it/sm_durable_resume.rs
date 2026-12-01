@@ -68,7 +68,7 @@ fn ordinal(value: u64) -> SmOrdinal {
 async fn store(name: &str) -> DurableSmStore {
     let db = Database::in_memory(name).await.expect("in-memory database");
     let bounds = ExposureBounds::new(8, 8192).expect("test bounds");
-    DurableSmStore::open(db, bounds, false)
+    DurableSmStore::open(db, bounds)
         .await
         .expect("open durable SM store")
 }

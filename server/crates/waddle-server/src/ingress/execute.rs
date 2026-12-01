@@ -1,15 +1,5 @@
 //! Bounded post-commit execution. Failures never revise ingress authority.
 
-#[cfg(feature = "clustering")]
-use crate::clustering::relay::RelayAskError;
-#[cfg(feature = "clustering")]
-use crate::clustering::relay::RelayHandle;
-#[cfg(feature = "clustering")]
-use crate::clustering::relay::RelayReplyReceiptToken;
-#[cfg(feature = "clustering")]
-use crate::clustering::route_bridge::RelayFrameCompletion;
-#[cfg(feature = "clustering")]
-use crate::clustering::NodeId;
 use crate::ingress_substrate::EffectReceiptKind;
 use crate::ingress_substrate::TerminalizeOutcome;
 use crate::ingress_uow::DispatchReadiness;
@@ -133,15 +123,6 @@ mod tests {
                 expected
             );
         }
-        #[cfg(feature = "clustering")]
-        assert_eq!(
-            classify_outcome(
-                &frame(),
-                EffectOutcome::Delivery(FullJidDeliveryOutcome::MaybeCommitted),
-                &mut Vec::new()
-            ),
-            ExternalOutcome::Uncertain
-        );
     }
 
     #[test]
@@ -244,10 +225,6 @@ mod delivery_tests;
 #[path = "execute_carbons_retry_tests.rs"]
 mod carbons_retry_tests;
 
-#[cfg(all(test, feature = "clustering"))]
-#[path = "execute_carbon_fanout_tests.rs"]
-mod carbon_fanout_tests;
-
 #[cfg(test)]
 #[path = "execute_observer_tests.rs"]
 mod observer_tests;
@@ -284,17 +261,9 @@ mod dm_call_tests;
 #[path = "execute_activity_tests.rs"]
 mod activity_tests;
 
-#[cfg(all(test, feature = "clustering"))]
-#[path = "execute_groupchat_receipt_tests.rs"]
-mod groupchat_receipt_tests;
-
 #[cfg(test)]
 #[path = "execute_detached_fault_tests.rs"]
 mod detached_fault_tests;
-
-#[cfg(test)]
-#[path = "execute_relay_detached_tests.rs"]
-pub(crate) mod relay_detached_tests;
 
 #[cfg(test)]
 #[path = "execute_custody_tests.rs"]
@@ -317,8 +286,6 @@ pub use implementation::ExecutionReport;
 pub use implementation::ExternalOutcome;
 pub use implementation::FrameObligation;
 pub(super) use implementation::ProvenReceiptBatch;
-#[cfg(feature = "clustering")]
-pub use implementation::RelayFrameReceiptCompletion;
 pub(in crate::ingress) use implementation::{
     execute_admitted_effects, execute_effects_with_writer,
 };

@@ -1,8 +1,4 @@
 //! Implementation behind the parent module facade.
-#[cfg(all(test, feature = "clustering"))]
-use super::ControlledMucRelay;
-#[cfg(all(test, feature = "clustering"))]
-use super::{CONTROLLED_MUC_RELAY, CONTROLLED_REGISTERED_REMOTE_DELIVERY};
 
 use super::plan;
 use super::DispatchReadiness;
@@ -1166,41 +1162,6 @@ pub(crate) fn deliver_full_jid_via_ordered_relay_at<'a>(
             }
             return None;
         }
-        #[cfg(all(test, feature = "clustering"))]
-        if let Ok(controlled) = CONTROLLED_MUC_RELAY.try_with(|(outcome, targets)| {
-            targets
-                .lock()
-                .expect("controlled relay targets")
-                .push(target.clone());
-            outcome.clone()
-        }) {
-            return match controlled {
-                ControlledMucRelay::Outcome(outcome) => outcome,
-                ControlledMucRelay::Pending => std::future::pending().await,
-                ControlledMucRelay::OwnerRefresh(services) => Some(
-                    crate::clustering::route_bridge::tests::muc_refresh::deliver_after_owner_refresh(
-                        target, stanza, deps.ingress_append_context.clone(), services,
-                    ).await,
-                ),
-            };
-        }
-        #[cfg(feature = "clustering")]
-        {
-            let origin = deps.ordered_relay_origin.as_ref()?;
-            let state = deps.web_socket_state?;
-            let addressing = state.deps.app_state.clustering_claims.addressing()?;
-            addressing
-                .connection(target)
-                .deliver_at(
-                    stanza,
-                    origin,
-                    call_setup,
-                    deps.ingress_append_context.clone(),
-                    received_at,
-                )
-                .await
-        }
-        #[cfg(not(feature = "clustering"))]
         {
             let _ = (deps, target, stanza, call_setup, received_at);
             None
@@ -1383,25 +1344,6 @@ pub(crate) async fn deliver_direct_to_full_with_registered_remote_at(
     .await
     {
         return outcome;
-    }
-    #[cfg(feature = "clustering")]
-    if deps.ingress_append_context.is_some()
-        && matches!(stanza, Stanza::Message(message)
-        if matches!(message.type_, XmppMessageType::Chat | XmppMessageType::Normal | XmppMessageType::Headline))
-    {
-        if let (Some(origin), Some(addressing)) = (
-            deps.ordered_relay_origin.as_ref(),
-            deps.web_socket_state
-                .and_then(|state| state.deps.app_state.clustering_claims.addressing()),
-        ) {
-            if let Some(outcome) = addressing
-                .connection(target)
-                .deliver_processed(stanza, origin, deps.ingress_append_context.clone())
-                .await
-            {
-                return outcome;
-            }
-        }
     }
     if let Some(outcome) = deliver_registered_remote_resource_at(
         deps,
@@ -1617,43 +1559,6 @@ pub(crate) async fn deliver_registered_remote_resource_at(
         // its eventual executor resolves the remote socket registration.
         return None;
     }
-    #[cfg(all(test, feature = "clustering"))]
-    let _ = super::CONTROLLED_REGISTERED_REMOTE_OBLIGATIONS.try_with(|exported| {
-        exported
-            .lock()
-            .expect("controlled registered-remote obligations")
-            .push(
-                deps.ingress_append_context
-                    .as_ref()
-                    .filter(|context| context.authority.permits_remote_obligation())
-                    .map(|context| (context.message_key, context.receipt.clone())),
-            );
-    });
-    #[cfg(all(test, feature = "clustering"))]
-    if let Ok(outcome) = CONTROLLED_REGISTERED_REMOTE_DELIVERY.try_with(|(outcome, targets)| {
-        targets
-            .lock()
-            .expect("controlled registered-remote targets")
-            .push((target.clone(), stanza.clone()));
-        *outcome
-    }) {
-        return Some(outcome);
-    }
-    #[cfg(feature = "clustering")]
-    {
-        let state = deps.web_socket_state?;
-        let addressing = state.deps.app_state.clustering_claims.addressing()?;
-        addressing
-            .connection(target)
-            .deliver_to_registered_remote_at(
-                stanza,
-                kind,
-                deps.ingress_append_context.as_ref(),
-                received_at,
-            )
-            .await
-    }
-    #[cfg(not(feature = "clustering"))]
     {
         let _ = (deps, target, stanza, kind, received_at);
         None
@@ -1680,14 +1585,6 @@ pub(in crate::server::routes::interpret) fn deliver_bare_jid_via_ordered_relay<'
             }
             return None;
         }
-        #[cfg(feature = "clustering")]
-        {
-            let origin = deps.ordered_relay_origin.as_ref()?;
-            let state = deps.web_socket_state?;
-            let addressing = state.deps.app_state.clustering_claims.addressing()?;
-            addressing.account(target).deliver(stanza, origin).await
-        }
-        #[cfg(not(feature = "clustering"))]
         {
             let _ = (deps, target, stanza);
             None

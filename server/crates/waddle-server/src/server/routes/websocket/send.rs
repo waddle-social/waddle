@@ -1,6 +1,6 @@
 use super::connection::{RetirementFence, RetirementRefusal};
 use super::{debug, error, Arc, Message, Sink, SinkExt};
-use crate::clustering::NodeAdmissionPermit;
+use crate::node_lifecycle::NodeAdmissionPermit;
 use crate::permissions::host_grant::SpaceReplyAuthority;
 use crate::websocket_transport::{OutputError, WebSocketMessageSink};
 use waddle_xmpp::ownership::ConnectionRef;

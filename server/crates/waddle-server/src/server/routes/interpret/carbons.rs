@@ -2,10 +2,6 @@ use super::{
     build_carbon_envelope, debug, warn, Arc, BareJid, CarbonKind, ConnectionRegistry, Deps,
     FullJid, FullJidDeliveryOutcome, InMemorySmSessionRegistry, Message, Stanza, WebSocketState,
 };
-#[cfg(feature = "clustering")]
-use crate::clustering::route_bridge::RemoteCarbonFanout;
-#[cfg(feature = "clustering")]
-use crate::ingress::identity::IngressAppendObligationRef;
 use crate::ingress::IngressEffectCapture;
 use crate::ingress_uow::CarbonReceiptRepository;
 use waddle_xmpp::ingress::IngressEffectIntent;
@@ -188,76 +184,8 @@ pub(super) async fn relay_carbons_only(
     kind: CarbonKind,
     exclude: &[FullJid],
 ) -> Option<super::effects::EffectOutcome> {
-    #[cfg(feature = "clustering")]
-    if let Some(state) = deps.web_socket_state {
-        if let Some(addressing) = state.deps.app_state.clustering_claims.addressing() {
-            let ingress_append = match deps.ingress_append_context.as_ref() {
-                Some(context) => {
-                    let Some(sender) = message.from.as_ref().map(jid::Jid::to_bare) else {
-                        return Some(super::effects::EffectOutcome::Unavailable);
-                    };
-                    Some(IngressAppendObligationRef::from_context(context, sender))
-                }
-                None => None,
-            };
-            for source_jid in exclude {
-                if let Some(outcome) = addressing
-                    .account(owner)
-                    .fan_out_carbons(
-                        source_jid,
-                        message,
-                        kind,
-                        exclude.to_vec(),
-                        ingress_append.as_ref(),
-                    )
-                    .await
-                {
-                    return Some(remote_carbon_delivery(outcome, deps, owner, exclude, kind));
-                }
-            }
-        }
-    }
-    #[cfg(not(feature = "clustering"))]
     let _ = (deps, owner, message, kind, exclude);
     None
-}
-
-#[cfg(feature = "clustering")]
-pub(crate) fn remote_carbon_delivery(
-    outcome: RemoteCarbonFanout,
-    deps: &Deps<'_>,
-    owner: &BareJid,
-    exclude: &[FullJid],
-    kind: CarbonKind,
-) -> super::effects::EffectOutcome {
-    let (outcome, carbon_recipients) = match outcome {
-        crate::clustering::route_bridge::RemoteCarbonFanout::Applied { carbon_recipients } => {
-            (FullJidDeliveryOutcome::Delivered, carbon_recipients)
-        }
-        crate::clustering::route_bridge::RemoteCarbonFanout::Incomplete {
-            reason,
-            carbon_recipients,
-        } => {
-            warn!(%owner, %reason, "remote carbon fanout incomplete");
-            (FullJidDeliveryOutcome::Unavailable, carbon_recipients)
-        }
-        RemoteCarbonFanout::MaybeCommitted => (FullJidDeliveryOutcome::MaybeCommitted, Vec::new()),
-    };
-    if let Some(capture) = deps.ingress_effect_capture.as_ref() {
-        if let Some(excluded_source) = exclude.iter().find(|source| &source.to_bare() == owner) {
-            if !carbon_recipients.is_empty() {
-                capture.record_intent(IngressEffectIntent::Carbons {
-                    carbon_recipients: carbon_recipients.clone(),
-                    excluded_source: excluded_source.clone(),
-                    kind,
-                });
-            }
-        }
-    }
-    super::effects::EffectOutcome::CarbonFanout {
-        outcome,
-        recipients: carbon_recipients,
-    }
 }
 
 pub(crate) async fn send_carbons_to_registry(
@@ -596,20 +524,6 @@ async fn try_deliver_registered_remote_resource(
     target: &FullJid,
     stanza: &Stanza,
 ) -> Option<FullJidDeliveryOutcome> {
-    #[cfg(feature = "clustering")]
-    {
-        let state = web_socket_state?;
-        let addressing = state.deps.app_state.clustering_claims.addressing()?;
-        addressing
-            .connection(target)
-            .deliver_to_registered_remote(
-                stanza,
-                waddle_xmpp::registry::DeliveryKind::DirectFrame,
-                None,
-            )
-            .await
-    }
-    #[cfg(not(feature = "clustering"))]
     {
         let _ = (web_socket_state, target, stanza);
         None

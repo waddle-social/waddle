@@ -7,7 +7,7 @@ use std::collections::BTreeSet;
 
 use chrono::{DateTime, Utc};
 use jid::BareJid;
-#[cfg(all(test, not(feature = "clustering")))]
+#[cfg(test)]
 use jid::FullJid;
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
@@ -30,7 +30,7 @@ use crate::ingress_substrate::{
 };
 use crate::ingress_uow::{IngressUowError, IngressUowTransaction};
 use crate::server::routes::interpret::effects::room::PlannedGroupchatNotificationRecovery;
-#[cfg(all(test, not(feature = "clustering")))]
+#[cfg(test)]
 use waddle_xmpp::ingress::{DigestContext, DigestInput, FrozenStanzaError};
 
 /// Repository for MAM archive rows written inside the ingress transaction.
@@ -122,22 +122,6 @@ impl MamArchiveRepository {
             .await?
         };
         Ok(outcome)
-    }
-
-    /// Store a room archive row only after the exact room claim has been
-    /// asserted in this transaction.
-    #[cfg(feature = "clustering")]
-    pub async fn store_fenced(
-        transaction: &mut IngressUowTransaction<'_>,
-        fence: &RoomClaimFence<'_>,
-        archive_jid: &BareJid,
-        message: &ArchivedMessage,
-        expectation: ArchiveExpectation,
-    ) -> Result<MamTxStoreOutcome, IngressUowError> {
-        if fence.transaction_identity != transaction.identity() || fence.room != *archive_jid {
-            return Err(IngressUowError::ClaimFenceMissing);
-        }
-        Self::store(transaction, archive_jid, message, expectation).await
     }
 }
 
@@ -287,14 +271,14 @@ pub(crate) struct RoomOwnerState {
     pub decision: Option<RoomOwnerDecision>,
 }
 
-#[cfg(all(test, not(feature = "clustering")))]
+#[cfg(test)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct RelayedSourceAuthority {
     pub decision: RoomOwnerDecision,
     pub rejection_child: Option<MessageKey>,
 }
 
-#[cfg(all(test, not(feature = "clustering")))]
+#[cfg(test)]
 #[derive(Debug)]
 pub(crate) struct ClosedRoomOwnerResultSource<'a> {
     message_key: MessageKey,
@@ -305,7 +289,7 @@ pub(crate) struct ClosedRoomOwnerResultSource<'a> {
     stanza_lang: Option<&'a xmpp_parsers::message::Lang>,
 }
 
-#[cfg(all(test, not(feature = "clustering")))]
+#[cfg(test)]
 impl<'a> ClosedRoomOwnerResultSource<'a> {
     pub(crate) fn new(
         message_key: MessageKey,
@@ -326,7 +310,7 @@ impl<'a> ClosedRoomOwnerResultSource<'a> {
     }
 }
 
-#[cfg(all(test, not(feature = "clustering")))]
+#[cfg(test)]
 #[derive(Debug)]
 pub(crate) enum ClosedRoomOwnerResultProposal {
     Accepted {
@@ -337,7 +321,7 @@ pub(crate) enum ClosedRoomOwnerResultProposal {
     },
 }
 
-#[cfg(all(test, not(feature = "clustering")))]
+#[cfg(test)]
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) struct ClosedRoomOwnerResultOutcome {
     pub decision: RoomOwnerDecision,
@@ -348,64 +332,6 @@ pub(crate) struct ClosedRoomOwnerResultOutcome {
 }
 
 impl CanonicalMessageRepository {
-    /// Protect a room's current claim through a nested sink acceptance without
-    /// acquiring a second node publication guard. The inner sink owns that
-    /// guard; retaining one here would deadlock a queued identity rotation.
-    /// Epoch is already locked by the UoW. This takes only the exact claim row,
-    /// never the canonical row that the inner SM transaction must acquire.
-    #[cfg(feature = "clustering")]
-    pub(crate) async fn protect_room_acceptance(
-        transaction: &mut IngressUowTransaction<'_>,
-        room: &BareJid,
-        fence: &waddle_xmpp::muc::RoomClaimFenceContext,
-    ) -> Result<(), IngressUowError> {
-        let identity = transaction
-            .bound_node_identity()
-            .ok_or(IngressUowError::NodeIdentityUnbound)?
-            .current();
-        if !identity.is_active()
-            || identity != fence.owner
-            || fence.entity
-                != waddle_xmpp::ownership::Entity::new(EntityType::RoomActor, room.to_string())
-        {
-            return Err(IngressUowError::ClaimFenceMissing);
-        }
-        let (tx, prepared) = transaction.prepared_parts();
-        let sql = ingress_substrate::prepared_ingress_sql(
-            tx.driver(),
-            prepared,
-            ingress_substrate::PreparedIngressRelation::Claims,
-            (
-                "SELECT 1 FROM ",
-                " WHERE entity = ? AND node_id = ? AND node_epoch = ? AND claim_epoch = ? FOR SHARE",
-            ),
-            "SELECT 1 FROM clustering_claims WHERE entity = ? AND node_id = ? AND node_epoch = ? AND claim_epoch = ?",
-        );
-        let mut rows = tx
-            .query(
-                &sql,
-                crate::db_params![
-                    format!("{}:{room}", EntityType::RoomActor.as_db_str()),
-                    identity.node_id,
-                    identity.node_epoch,
-                    fence.epoch.0
-                ],
-            )
-            .await?;
-        if rows.next().await?.is_none() {
-            return Err(IngressUowError::ClaimFenceMissing);
-        }
-        drop(rows);
-        let current = transaction
-            .bound_node_identity()
-            .ok_or(IngressUowError::NodeIdentityUnbound)?
-            .current();
-        if !current.is_active() || current != fence.owner {
-            return Err(IngressUowError::ClaimFenceMissing);
-        }
-        Ok(())
-    }
-
     pub async fn lock(
         transaction: &mut IngressUowTransaction<'_>,
         message_key: MessageKey,
@@ -745,7 +671,7 @@ impl CanonicalMessageRepository {
     /// Lock and validate the exact canonical source before the room owner
     /// resolves acceptance versus a child rejection. This is called after the
     /// epoch, principal and room-claim fences and before any child row.
-    #[cfg(all(test, not(feature = "clustering")))]
+    #[cfg(test)]
     pub(crate) async fn assert_relayed_source(
         transaction: &mut IngressUowTransaction<'_>,
         message_key: MessageKey,
@@ -874,7 +800,7 @@ impl CanonicalMessageRepository {
     /// planner provenance, runtime grants, and the independent PostgreSQL
     /// commit-unknown pilot. This test harness composes stored effects and
     /// latches atomically; it does not establish those activation authorities.
-    #[cfg(all(test, not(feature = "clustering")))]
+    #[cfg(test)]
     pub(crate) async fn apply_closed_room_owner_result(
         transaction: &mut IngressUowTransaction<'_>,
         source: ClosedRoomOwnerResultSource<'_>,
@@ -1033,7 +959,7 @@ impl CanonicalMessageRepository {
         }
     }
 
-    #[cfg(all(test, not(feature = "clustering")))]
+    #[cfg(test)]
     async fn replay_closed_room_owner_result(
         transaction: &mut IngressUowTransaction<'_>,
         message_key: MessageKey,
@@ -1119,7 +1045,7 @@ impl CanonicalMessageRepository {
         }
     }
 
-    #[cfg(all(test, not(feature = "clustering")))]
+    #[cfg(test)]
     async fn stored_digest(
         transaction: &mut IngressUowTransaction<'_>,
         message_key: MessageKey,
@@ -1562,7 +1488,7 @@ impl CanonicalMessageRepository {
     }
 }
 
-#[cfg(all(test, not(feature = "clustering")))]
+#[cfg(test)]
 fn validate_room_owner_effects(
     effects: &[IngressEffectIntent],
     room: &BareJid,
@@ -1577,7 +1503,7 @@ fn validate_room_owner_effects(
     Ok(())
 }
 
-#[cfg(all(test, not(feature = "clustering")))]
+#[cfg(test)]
 fn owner_error_reply(
     source: &xmpp_parsers::message::Message,
     sender: &FullJid,
@@ -1597,7 +1523,7 @@ fn owner_error_reply(
     Ok(reply)
 }
 
-#[cfg(all(test, not(feature = "clustering")))]
+#[cfg(test)]
 async fn pending_room_effect_receipts(
     transaction: &mut IngressUowTransaction<'_>,
     message_key: MessageKey,
@@ -1965,19 +1891,6 @@ impl SmIngressStreamRepository {
             .map_err(|_| IngressUowError::InvalidStoredSmIngressId)
     }
 
-    /// Lock an existing enrolled stream. This path never enrolls a stream.
-    #[cfg(feature = "clustering")]
-    pub async fn lock(
-        transaction: &mut IngressUowTransaction<'_>,
-        fence: &SmClaimFence<'_>,
-        stream_id: &SmSessionId,
-    ) -> Result<Option<(SmIngressId, u64)>, IngressUowError> {
-        if fence.transaction_identity != transaction.identity() || fence.stream_id != *stream_id {
-            return Err(IngressUowError::ClaimFenceMissing);
-        }
-        Self::lock_stream(transaction, stream_id).await
-    }
-
     /// Lock a stream protected by this database's single-node write transaction.
     pub async fn lock_single_node(
         transaction: &mut IngressUowTransaction<'_>,
@@ -2133,43 +2046,6 @@ impl SmIngressStreamRepository {
             .map(SmIngressId::from_storage)
             .map(Some)
             .map_err(|_| IngressUowError::InvalidStoredSmIngressId)
-    }
-
-    /// Fence a retirement's unclaimed check against concurrent claim writes.
-    /// A missing row cannot be protected by a row lock, so this rare cleanup
-    /// path holds the claims table's SHARE lock through its ingress deletion.
-    #[cfg(feature = "clustering")]
-    pub async fn fence_claim_absence_for_retirement(
-        transaction: &mut IngressUowTransaction<'_>,
-        stream_id: &SmSessionId,
-    ) -> Result<bool, IngressUowError> {
-        if transaction.bound_node_identity().is_none() {
-            return Err(IngressUowError::NodeIdentityUnbound);
-        }
-        let (tx, prepared) = transaction.prepared_parts();
-        let claims = ingress_substrate::prepared_ingress_relation(
-            prepared,
-            ingress_substrate::PreparedIngressRelation::Claims,
-        );
-        let lock = format!("LOCK TABLE {claims} IN SHARE MODE");
-        tx.execute(&lock, ()).await?;
-        let sql = ingress_substrate::prepared_ingress_sql(
-            tx.driver(),
-            prepared,
-            ingress_substrate::PreparedIngressRelation::Claims,
-            ("SELECT 1 FROM ", " WHERE entity = ? AND entity_type = ?"),
-            "SELECT 1 FROM clustering_claims WHERE entity = ? AND entity_type = ?",
-        );
-        let mut rows = tx
-            .query(
-                &sql,
-                crate::db_params![
-                    format!("sm_session:{}", stream_id.as_str()),
-                    "sm_session".to_string(),
-                ],
-            )
-            .await?;
-        Ok(rows.next().await?.is_none())
     }
 
     /// Advance the contiguous ordinal and its exposable wire checkpoint atomically.
@@ -3279,272 +3155,6 @@ async fn lookup_message_key(
         .map(MessageKey::from_storage)
         .map_err(|_| ingress_substrate::IngressSubstrateError::InvalidStoredMessageKey)?;
     Ok(Some(key))
-}
-
-#[cfg(feature = "clustering")]
-use std::marker::PhantomData;
-#[cfg(feature = "clustering")]
-use waddle_xmpp::ownership::{ClaimEpoch, EntityType, NodeIdentity};
-
-/// Repository that proves exact SM ownership before a fenced SM write.
-#[cfg(feature = "clustering")]
-#[derive(Debug, Default, Clone, Copy)]
-pub struct ClaimRepository;
-
-/// Non-forgeable proof that this transaction holds one exact SM claim under
-/// current local node authority.
-///
-/// It can only be minted after both the node-authority currency check
-/// (against the canonical `SharedNodeIdentity` bound at
-/// [`super::IngressUnitOfWork::open_with_node_identity`]) and the
-/// `FOR SHARE` claim assertion. The minted `CurrentNodeIdentityGuard` is
-/// retained by the transaction itself — not this independently droppable
-/// value — so identity rotation or terminal disable cannot complete until
-/// the transaction commits or rolls back, the same
-/// publication-after-revocation gate the fenced SM persistence path holds
-/// through its transactions. Its lifetime is tied to the unit of work so a
-/// caller cannot carry it into another one.
-#[cfg(feature = "clustering")]
-#[derive(Debug)]
-pub struct SmClaimFence<'transaction> {
-    stream_id: SmSessionId,
-    transaction_identity: Uuid,
-    _transaction: PhantomData<&'transaction IngressUowTransaction<'transaction>>,
-}
-
-/// Non-forgeable proof that this transaction holds one exact room claim under
-/// current local node authority.
-///
-/// It can only be minted after both the node-authority currency check
-/// (against the canonical `SharedNodeIdentity` bound at
-/// [`super::IngressUnitOfWork::open_with_node_identity`]) and the
-/// `FOR SHARE` claim assertion. The minted `CurrentNodeIdentityGuard` is
-/// retained by the transaction itself — not this independently droppable
-/// value — so identity rotation or terminal disable cannot complete until
-/// the transaction commits or rolls back, the same
-/// publication-after-revocation gate the fenced room archive path holds
-/// through its transactions. Its lifetime is tied to the unit of work so a
-/// caller cannot carry it into another one.
-#[cfg(feature = "clustering")]
-#[derive(Debug)]
-pub struct RoomClaimFence<'transaction> {
-    room: BareJid,
-    transaction_identity: Uuid,
-    _transaction: PhantomData<&'transaction IngressUowTransaction<'transaction>>,
-}
-
-#[cfg(feature = "clustering")]
-impl ClaimRepository {
-    /// Assert the exact `(entity, node id, node incarnation, claim epoch)`
-    /// row under `FOR SHARE`, after proving `owner` is still this node's
-    /// current, active identity per the transaction's bound canonical
-    /// identity source. Locks are taken in the fixed order
-    /// epoch (at [`super::IngressUnitOfWork::begin`]) → exact claim
-    /// (here) → `sm_sessions`/child rows (fenced repositories).
-    pub async fn assert_sm_claim<'transaction>(
-        transaction: &mut IngressUowTransaction<'transaction>,
-        stream_id: &SmSessionId,
-        owner: &NodeIdentity,
-        claim_epoch: ClaimEpoch,
-    ) -> Result<SmClaimFence<'transaction>, IngressUowError> {
-        let authority = transaction.acquire_authority(owner).await?;
-        let entity = format!(
-            "{}:{}",
-            EntityType::SmSession.as_db_str(),
-            stream_id.as_str()
-        );
-        let (tx, prepared) = transaction.prepared_parts();
-        let sql = ingress_substrate::prepared_ingress_sql(
-            tx.driver(),
-            prepared,
-            ingress_substrate::PreparedIngressRelation::Claims,
-            (
-                "SELECT 1 FROM ",
-                " WHERE entity = ? AND node_id = ? AND node_epoch = ? AND claim_epoch = ? FOR SHARE",
-            ),
-            "SELECT 1 FROM clustering_claims WHERE entity = ? AND node_id = ? AND node_epoch = ? AND claim_epoch = ?",
-        );
-        let mut rows = tx
-            .query(
-                &sql,
-                crate::db_params![
-                    entity,
-                    owner.node_id.clone(),
-                    owner.node_epoch.clone(),
-                    claim_epoch.0,
-                ],
-            )
-            .await?;
-        if rows.next().await?.is_none() {
-            return Err(IngressUowError::ClaimFenceMissing);
-        }
-        drop(rows);
-        if let Some(authority) = authority {
-            transaction.retain_authority(authority);
-        }
-        Ok(SmClaimFence {
-            stream_id: stream_id.clone(),
-            transaction_identity: transaction.identity(),
-            _transaction: PhantomData,
-        })
-    }
-
-    /// Assert the exact `(entity, node id, node incarnation, claim epoch)`
-    /// row under `FOR SHARE`, after proving `owner` is still this node's
-    /// current, active identity per the transaction's bound canonical
-    /// identity source. Locks are taken in the fixed order
-    /// epoch (at [`super::IngressUnitOfWork::begin`]) → exact claim
-    /// (here) → room archive/child rows (fenced repositories).
-    pub async fn assert_room_claim<'transaction>(
-        transaction: &mut IngressUowTransaction<'transaction>,
-        room: &BareJid,
-        owner: &NodeIdentity,
-        claim_epoch: ClaimEpoch,
-    ) -> Result<RoomClaimFence<'transaction>, IngressUowError> {
-        let authority = transaction.acquire_authority(owner).await?;
-        let entity = format!("{}:{}", EntityType::RoomActor.as_db_str(), room);
-        let (tx, prepared) = transaction.prepared_parts();
-        let sql = ingress_substrate::prepared_ingress_sql(
-            tx.driver(),
-            prepared,
-            ingress_substrate::PreparedIngressRelation::Claims,
-            (
-                "SELECT 1 FROM ",
-                " WHERE entity = ? AND node_id = ? AND node_epoch = ? AND claim_epoch = ? FOR SHARE",
-            ),
-            "SELECT 1 FROM clustering_claims WHERE entity = ? AND node_id = ? AND node_epoch = ? AND claim_epoch = ?",
-        );
-        let mut rows = tx
-            .query(
-                &sql,
-                crate::db_params![
-                    entity,
-                    owner.node_id.clone(),
-                    owner.node_epoch.clone(),
-                    claim_epoch.0,
-                ],
-            )
-            .await?;
-        if rows.next().await?.is_none() {
-            return Err(IngressUowError::ClaimFenceMissing);
-        }
-        drop(rows);
-        if let Some(authority) = authority {
-            transaction.retain_authority(authority);
-        }
-        Ok(RoomClaimFence {
-            room: room.clone(),
-            transaction_identity: transaction.identity(),
-            _transaction: PhantomData,
-        })
-    }
-
-    /// Read which node incarnation holds the `UserActor` claim of an
-    /// account, and its epoch, without locking the claim row. The result is
-    /// a fence to present, not a proof that this node holds the claim.
-    pub(crate) async fn user_claim(
-        transaction: &mut IngressUowTransaction<'_>,
-        account: &BareJid,
-    ) -> Result<Option<(NodeIdentity, ClaimEpoch)>, IngressUowError> {
-        let entity = format!("{}:{}", EntityType::UserActor.as_db_str(), account);
-        let (tx, prepared) = transaction.prepared_parts();
-        let sql = ingress_substrate::prepared_ingress_sql(
-            tx.driver(),
-            prepared,
-            ingress_substrate::PreparedIngressRelation::Claims,
-            (
-                "SELECT node_id, node_epoch, claim_epoch FROM ",
-                " WHERE entity = ?",
-            ),
-            "SELECT node_id, node_epoch, claim_epoch FROM clustering_claims WHERE entity = ?",
-        );
-        let mut rows = tx.query(&sql, crate::db_params![entity]).await?;
-        let Some(row) = rows.next().await? else {
-            return Ok(None);
-        };
-        let node_id: String = row.get(0)?;
-        let node_epoch: String = row.get(1)?;
-        let claim_epoch: i64 = row.get(2)?;
-        Ok(Some((
-            NodeIdentity::new(node_id, node_epoch),
-            ClaimEpoch(claim_epoch),
-        )))
-    }
-
-    /// Assert the exact `UserActor` claim row of `account` under `FOR
-    /// SHARE`, after proving `owner` is still this node's current, active
-    /// identity. The claim cannot move before the transaction ends.
-    pub async fn assert_user_claim(
-        transaction: &mut IngressUowTransaction<'_>,
-        account: &BareJid,
-        owner: &NodeIdentity,
-        claim_epoch: ClaimEpoch,
-    ) -> Result<(), IngressUowError> {
-        let authority = transaction.acquire_authority(owner).await?;
-        let entity = format!("{}:{}", EntityType::UserActor.as_db_str(), account);
-        let (tx, prepared) = transaction.prepared_parts();
-        let sql = ingress_substrate::prepared_ingress_sql(
-            tx.driver(),
-            prepared,
-            ingress_substrate::PreparedIngressRelation::Claims,
-            (
-                "SELECT 1 FROM ",
-                " WHERE entity = ? AND node_id = ? AND node_epoch = ? AND claim_epoch = ? FOR SHARE",
-            ),
-            "SELECT 1 FROM clustering_claims WHERE entity = ? AND node_id = ? AND node_epoch = ? AND claim_epoch = ?",
-        );
-        let mut rows = tx
-            .query(
-                &sql,
-                crate::db_params![
-                    entity,
-                    owner.node_id.clone(),
-                    owner.node_epoch.clone(),
-                    claim_epoch.0,
-                ],
-            )
-            .await?;
-        if rows.next().await?.is_none() {
-            return Err(IngressUowError::ClaimFenceMissing);
-        }
-        drop(rows);
-        if let Some(authority) = authority {
-            transaction.retain_authority(authority);
-        }
-        Ok(())
-    }
-
-    /// Read which node incarnation holds a room's claim, and its epoch,
-    /// without locking the claim row. The result is a fence to present, not
-    /// a proof that this node holds the claim.
-    pub(crate) async fn room_claim(
-        transaction: &mut IngressUowTransaction<'_>,
-        room: &BareJid,
-    ) -> Result<Option<(NodeIdentity, ClaimEpoch)>, IngressUowError> {
-        let entity = format!("{}:{}", EntityType::RoomActor.as_db_str(), room);
-        let (tx, prepared) = transaction.prepared_parts();
-        let sql = ingress_substrate::prepared_ingress_sql(
-            tx.driver(),
-            prepared,
-            ingress_substrate::PreparedIngressRelation::Claims,
-            (
-                "SELECT node_id, node_epoch, claim_epoch FROM ",
-                " WHERE entity = ?",
-            ),
-            "SELECT node_id, node_epoch, claim_epoch FROM clustering_claims WHERE entity = ?",
-        );
-        let mut rows = tx.query(&sql, crate::db_params![entity]).await?;
-        let Some(row) = rows.next().await? else {
-            return Ok(None);
-        };
-        let node_id: String = row.get(0)?;
-        let node_epoch: String = row.get(1)?;
-        let claim_epoch: i64 = row.get(2)?;
-        Ok(Some((
-            NodeIdentity::new(node_id, node_epoch),
-            ClaimEpoch(claim_epoch),
-        )))
-    }
 }
 
 #[cfg(test)]

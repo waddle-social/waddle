@@ -18,10 +18,6 @@ use waddle_xmpp::muc::RoomClaimFenceContext;
 use waddle_xmpp_core::mam::ArchivedTombstone;
 use waddle_xmpp_core::xep0359::OriginId;
 
-#[cfg(feature = "clustering")]
-use crate::clustering::claims::{
-    attach_main_claim_occupancy, ClaimOccupancyAttachError, VerifiedMainClaimOccupancy,
-};
 use crate::db::lineage::PgSchemaName;
 use crate::db::physical_attestation::{
     quote_identifier, validate_identifier, AttestedPostgresWriterCapability, PgRoleName,
@@ -45,9 +41,6 @@ pub enum DatabaseMamStorageError {
     UnsafeMamPrivileges,
     #[error("the claim schema does not match verified main claim authority")]
     UnsafeClaimPrivileges,
-    #[cfg(feature = "clustering")]
-    #[error(transparent)]
-    ClaimAuthority(#[from] ClaimOccupancyAttachError),
     #[error("could not bound PostgreSQL waits for MAM")]
     ReadBounds,
     #[error(transparent)]
@@ -67,23 +60,13 @@ pub struct DatabaseMamStorage {
     authority: MamAuthority,
     mam_schema: String,
     mam_owner: PgRoleName,
-    #[cfg(feature = "clustering")]
-    claim_schema: String,
 }
 
 enum MamAuthority {
     Attested {
         capability: Box<AttestedPostgresWriterCapability>,
-        /// Present when the node serves clustered and fences archive writes
-        /// with claims. A single-node attachment holds none: its unfenced
-        /// operations work and a fenced one is refused.
-        #[cfg(feature = "clustering")]
-        claim_authority: Option<Box<VerifiedMainClaimOccupancy>>,
     },
-    LegacyOwner {
-        #[cfg(feature = "clustering")]
-        fencing_enabled: bool,
-    },
+    LegacyOwner {},
 }
 
 impl DatabaseMamStorage {
@@ -196,37 +179,13 @@ impl DatabaseMamStorage {
     /// including the seven tombstone-only message column updates.
     ///
     /// `mam_owner` and `claim_schema` are trusted provisioning inputs; neither
-    /// is inferred from the runtime connection's `search_path`. With the
-    /// clustering feature, the claim schema must name the attested main schema
-    /// and pass the full claim/occupancy structural verifier. Without it,
-    /// fenced writes retain the portable ordinary-store fallback. The caller
+    /// is inferred from the runtime connection's `search_path`. No claim
+    /// table is verified because a single node holds no claims. The caller
     /// must preserve owner/DDL/ACL quiescence for the attachment's lifetime.
     pub async fn attach(
         database: &Database,
         mam_owner: PgRoleName,
         claim_schema: PgSchemaName,
-    ) -> Result<Self, DatabaseMamStorageError> {
-        Self::attach_with_fencing(database, mam_owner, claim_schema, true).await
-    }
-
-    /// Attach for a node that serves without clustering. The schema, owner
-    /// and runtime-grant checks are those of [`Self::attach`]; no claim
-    /// table is verified because a single node holds no claims. Such a node
-    /// never builds a fence context, so a fenced store request is refused
-    /// as not owned. A clustered node must use [`Self::attach`].
-    pub async fn attach_single_node(
-        database: &Database,
-        mam_owner: PgRoleName,
-        claim_schema: PgSchemaName,
-    ) -> Result<Self, DatabaseMamStorageError> {
-        Self::attach_with_fencing(database, mam_owner, claim_schema, false).await
-    }
-
-    async fn attach_with_fencing(
-        database: &Database,
-        mam_owner: PgRoleName,
-        claim_schema: PgSchemaName,
-        claim_fencing: bool,
     ) -> Result<Self, DatabaseMamStorageError> {
         if database.driver() != DatabaseDriver::Postgres || !database.is_main_lane() {
             return Err(DatabaseMamStorageError::AttestedMainDatabaseRequired);
@@ -246,28 +205,14 @@ impl DatabaseMamStorage {
         if claim_schema.0 != mam_schema {
             return Err(DatabaseMamStorageError::UnsafeClaimPrivileges);
         }
-        #[cfg(feature = "clustering")]
-        let claim_authority = if claim_fencing {
-            Some(Box::new(
-                attach_main_claim_occupancy(database.clone()).await?,
-            ))
-        } else {
-            None
-        };
-        #[cfg(not(feature = "clustering"))]
-        let _ = claim_fencing;
 
         let storage = Self {
             database: database.clone(),
             authority: MamAuthority::Attested {
                 capability: Box::new(capability),
-                #[cfg(feature = "clustering")]
-                claim_authority,
             },
             mam_schema,
             mam_owner,
-            #[cfg(feature = "clustering")]
-            claim_schema: claim_schema.0,
         };
         storage.verify_attachment().await?;
         Ok(storage)
@@ -276,11 +221,7 @@ impl DatabaseMamStorage {
     /// Attach ordinary owner MAM to the sealed shared main lane. This uses
     /// the current owner credential and schema rather than an independent
     /// runtime handoff; it cannot accept an attested restricted handle.
-    pub async fn attach_legacy_owner(
-        database: &Database,
-        clustering_enabled: bool,
-        claims_live: bool,
-    ) -> Result<Self, DatabaseMamStorageError> {
+    pub async fn attach_legacy_owner(database: &Database) -> Result<Self, DatabaseMamStorageError> {
         if database.driver() != DatabaseDriver::Postgres
             || !database.is_main_lane()
             || database.ingress_pool_size().is_none()
@@ -313,52 +254,19 @@ impl DatabaseMamStorage {
             .map_err(|_| DatabaseMamStorageError::InvalidSchema)?;
         validate_identifier(&mam_schema, "MAM schema")
             .map_err(|_| DatabaseMamStorageError::InvalidSchema)?;
-        #[cfg(feature = "clustering")]
-        if clustering_enabled && claims_live {
-            let mut claims = transaction
-                .query(
-                    "SELECT EXISTS (SELECT 1 FROM pg_catalog.pg_class c \
-                     JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace \
-                     JOIN pg_catalog.pg_roles r ON r.oid = c.relowner \
-                     WHERE n.nspname = ? AND c.relname = 'clustering_claims' \
-                     AND c.relkind = 'r' AND c.relpersistence = 'p' AND r.rolname = ?)",
-                    crate::db_params![mam_schema.clone(), mam_owner.as_str().to_owned()],
-                )
-                .await?;
-            let present = claims
-                .next()
-                .await?
-                .ok_or(DatabaseMamStorageError::UnsafeClaimPrivileges)?
-                .get::<bool>(0)?;
-            if !present {
-                return Err(DatabaseMamStorageError::UnsafeClaimPrivileges);
-            }
-        }
         transaction.rollback().await?;
         let storage = Self {
             database: database.clone(),
-            authority: MamAuthority::LegacyOwner {
-                #[cfg(feature = "clustering")]
-                fencing_enabled: clustering_enabled && claims_live,
-            },
+            authority: MamAuthority::LegacyOwner {},
             mam_schema: mam_schema.clone(),
             mam_owner,
-            #[cfg(feature = "clustering")]
-            claim_schema: mam_schema,
         };
-        #[cfg(not(feature = "clustering"))]
-        let _ = (clustering_enabled, claims_live);
         storage.verify_attachment().await?;
         Ok(storage)
     }
 
     fn mam_schema(&self) -> &str {
         &self.mam_schema
-    }
-
-    #[cfg(feature = "clustering")]
-    fn claim_schema(&self) -> &str {
-        &self.claim_schema
     }
 
     async fn verify_attachment(&self) -> Result<(), DatabaseMamStorageError> {
@@ -420,40 +328,7 @@ impl DatabaseMamStorage {
             .await
             .map_err(|_| DatabaseMamStorageError::ReadBounds)?;
 
-        #[cfg(feature = "clustering")]
-        if check_claim_schema {
-            match &self.authority {
-                MamAuthority::Attested {
-                    claim_authority, ..
-                } if !claim_authority
-                    .as_ref()
-                    .is_some_and(|authority| authority.belongs_to_main_pool(&self.database)) =>
-                {
-                    return Err(DatabaseMamStorageError::UnsafeClaimPrivileges);
-                }
-                MamAuthority::LegacyOwner {
-                    fencing_enabled: false,
-                } => return Err(DatabaseMamStorageError::UnsafeClaimPrivileges),
-                _ => {}
-            }
-        }
-        #[cfg(not(feature = "clustering"))]
         let _ = check_claim_schema;
-        #[cfg(feature = "clustering")]
-        if check_claim_schema {
-            let claim_schema = quote_identifier(self.claim_schema());
-            // Room writes take claim locks before archive locks. Preserve that
-            // ordering here so a fenced MAM write cannot invert the room
-            // mutation lock order.
-            transaction
-                .execute(
-                    &format!(
-                        "LOCK TABLE {claim_schema}.\"clustering_claims\" IN ACCESS SHARE MODE"
-                    ),
-                    (),
-                )
-                .await?;
-        }
         let mam_schema = quote_identifier(self.mam_schema());
         for table in MAM_TABLES {
             transaction
@@ -570,45 +445,6 @@ impl MamStorage for DatabaseMamStorage {
         message: &ArchivedMessage,
         fence: &RoomClaimFenceContext,
     ) -> Result<StoreOutcome, MamStorageError> {
-        #[cfg(feature = "clustering")]
-        {
-            if matches!(
-                &self.authority,
-                MamAuthority::LegacyOwner {
-                    fencing_enabled: false
-                }
-            ) {
-                return self.store_message(archive_jid, message).await;
-            }
-            if matches!(
-                &self.authority,
-                MamAuthority::Attested {
-                    claim_authority: None,
-                    ..
-                }
-            ) {
-                // A single-node attachment holds no claims, and a node that
-                // serves without clustering never builds a fence context. A
-                // fenced request here means the caller believes this node
-                // holds a claim it cannot hold, so refuse the write instead
-                // of storing it without the fence the caller asked for.
-                return Err(MamStorageError::NotOwner {
-                    entity: fence.entity.clone(),
-                });
-            }
-            run_operation!(self, true, true, connection => {
-                SqlxMamStorage::store_message_fenced_on_postgres_connection_in_schema(
-                    connection,
-                    self.mam_schema(),
-                    self.claim_schema(),
-                    archive_jid,
-                    message,
-                    fence,
-                )
-                .await
-            })
-        }
-        #[cfg(not(feature = "clustering"))]
         {
             let _ = fence;
             self.store_message(archive_jid, message).await

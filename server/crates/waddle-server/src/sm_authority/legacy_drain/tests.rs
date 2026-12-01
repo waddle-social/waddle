@@ -72,7 +72,7 @@ async fn database() -> Database {
         .expect("global migrations");
     let bounds =
         waddle_xmpp::stream_management::durable::ExposureBounds::new(8, 8192).expect("test bounds");
-    crate::sm_authority::DurableSmStore::open(db.clone(), bounds, false)
+    crate::sm_authority::DurableSmStore::open(db.clone(), bounds)
         .await
         .expect("durable SM relations");
     crate::pending_delivery::bootstrap_pending_delivery_owner_schema(&db)

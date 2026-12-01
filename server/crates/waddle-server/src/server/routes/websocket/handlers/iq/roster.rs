@@ -6,8 +6,6 @@ use super::{
     RosterRowMutationKind, RosterSetResult, RosterStorageError, RosterVersion, Stanza,
     Subscription, SubscriptionStateMachine, SubscriptionType, WebSocketState, XmppError,
 };
-#[cfg(feature = "clustering")]
-use crate::clustering::route_bridge::RemoteResourceStateUpdate;
 
 pub(crate) mod push;
 use push::{send_roster_push_to_sibling_resources, send_roster_remove_subscription_side_effects};

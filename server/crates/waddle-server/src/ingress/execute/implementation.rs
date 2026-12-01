@@ -17,17 +17,7 @@ use super::ExternalDirectEffect;
 use super::IngressEffectExecutionPhase;
 use super::InviteLedgerError;
 use super::MessageKey;
-#[cfg(feature = "clustering")]
-use super::NodeId;
 use super::PlanEffectDependency;
-#[cfg(feature = "clustering")]
-use super::RelayAskError;
-#[cfg(feature = "clustering")]
-use super::RelayFrameCompletion;
-#[cfg(feature = "clustering")]
-use super::RelayHandle;
-#[cfg(feature = "clustering")]
-use super::RelayReplyReceiptToken;
 use super::SettledRefusal;
 use super::Stanza;
 use super::TerminalizeOutcome;
@@ -64,12 +54,6 @@ pub enum ExternalOutcome {
 pub enum ExecutionPersistenceFailure {
     #[error("post-commit persistence failed: {0}")]
     Storage(#[from] IngressUowError),
-    #[cfg(feature = "clustering")]
-    #[error("relay frame receipt confirmation failed: {0}")]
-    RelayConfirmation(#[from] RelayAskError),
-    #[cfg(feature = "clustering")]
-    #[error("relay owner could not persist reply receipts")]
-    RelayConfirmationDeclined,
     #[error("post-commit persistence budget exhausted")]
     BudgetExhausted,
     #[error("proven receipt continuation is unavailable")]
@@ -86,91 +70,6 @@ pub(in crate::ingress) struct ProvenReceiptBatch {
 impl ProvenReceiptBatch {
     pub(in crate::ingress) fn into_parts(self) -> (MessageKey, Vec<EffectReceiptKey>) {
         (self.message, self.receipts)
-    }
-}
-
-/// Owner receipts carried to the origin's actual response write boundary.
-#[cfg(feature = "clustering")]
-#[derive(Clone)]
-pub struct RelayFrameReceiptCompletion {
-    pub(in crate::ingress::execute) receipts:
-        Vec<waddle_xmpp::stream_management::SmIngressFrameReceipt>,
-    pub(in crate::ingress::execute) inner:
-        std::sync::Arc<tokio::sync::Mutex<RelayFrameReceiptTarget>>,
-}
-
-#[cfg(feature = "clustering")]
-pub(in crate::ingress::execute) enum RelayFrameReceiptTarget {
-    Local(RelayFrameCompletion),
-    Remote {
-        owner: NodeId,
-        token: RelayReplyReceiptToken,
-        stop_token: tokio_util::sync::CancellationToken,
-    },
-}
-
-#[cfg(feature = "clustering")]
-impl std::fmt::Debug for RelayFrameReceiptCompletion {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        formatter
-            .debug_struct("RelayFrameReceiptCompletion")
-            .finish_non_exhaustive()
-    }
-}
-
-#[cfg(feature = "clustering")]
-impl RelayFrameReceiptCompletion {
-    pub(crate) fn new(completion: RelayFrameCompletion) -> Self {
-        Self {
-            receipts: completion.report.frame_receipts(),
-            inner: std::sync::Arc::new(tokio::sync::Mutex::new(RelayFrameReceiptTarget::Local(
-                completion,
-            ))),
-        }
-    }
-
-    pub(crate) fn remote(
-        owner: NodeId,
-        token: RelayReplyReceiptToken,
-        receipts: Vec<waddle_xmpp::stream_management::SmIngressFrameReceipt>,
-        stop_token: tokio_util::sync::CancellationToken,
-    ) -> Self {
-        Self {
-            receipts,
-            inner: std::sync::Arc::new(tokio::sync::Mutex::new(RelayFrameReceiptTarget::Remote {
-                owner,
-                token,
-                stop_token,
-            })),
-        }
-    }
-
-    pub(crate) fn frame_receipts(
-        &self,
-    ) -> Vec<waddle_xmpp::stream_management::SmIngressFrameReceipt> {
-        self.receipts.clone()
-    }
-
-    pub async fn complete(&self) -> Result<bool, ExecutionPersistenceFailure> {
-        let mut target = self.inner.lock().await;
-        match &mut *target {
-            RelayFrameReceiptTarget::Local(completion) => {
-                let authority = std::sync::Arc::clone(&completion.authority);
-                Box::pin(authority.complete_frame_obligations(&mut completion.report)).await
-            }
-            RelayFrameReceiptTarget::Remote {
-                owner,
-                token,
-                stop_token,
-            } => {
-                let mut handle = RelayHandle::new(owner.clone(), stop_token.clone());
-                if handle.confirm_reply_receipt(*token).await? {
-                    Ok(true)
-                } else {
-                    Err(ExecutionPersistenceFailure::RelayConfirmationDeclined)
-                }
-            }
-        }
     }
 }
 
@@ -201,8 +100,6 @@ pub struct ExecutionReport {
     pub refusal: Option<SettledRefusal>,
     pub outcomes: Vec<(ExternalEffect, ExternalOutcome)>,
     pub frame_obligations: Vec<FrameObligation>,
-    #[cfg(feature = "clustering")]
-    pub(in crate::ingress::execute) relay_frame_completions: Vec<RelayFrameReceiptCompletion>,
     pub(in crate::ingress::execute) message_key: Option<MessageKey>,
     pub(in crate::ingress::execute) frame_completion_receipts: Vec<EffectReceiptKey>,
     /// A completed side effect can remain unresolved when its receipt write fails.
@@ -229,8 +126,6 @@ impl ExecutionReport {
             refusal: None,
             outcomes: Vec::new(),
             frame_obligations: Vec::new(),
-            #[cfg(feature = "clustering")]
-            relay_frame_completions: Vec::new(),
             message_key: None,
             frame_completion_receipts: Vec::new(),
             receipt_failures: Vec::new(),
@@ -250,10 +145,6 @@ impl ExecutionReport {
         // are cluster-global; resume uses the same authority confirmation path
         // even after the original owner's process and reply token have expired.
         let mut receipts = Vec::new();
-        #[cfg(feature = "clustering")]
-        for completion in &self.relay_frame_completions {
-            receipts.extend(completion.frame_receipts());
-        }
         if let Some(message_key) = self.message_key {
             receipts.extend(self.frame_completion_receipts.iter().map(|key| {
                 SmIngressFrameReceipt {
@@ -288,8 +179,6 @@ impl ExecutionReport {
                     refusal: None,
                     outcomes: Vec::new(),
                     frame_obligations: Vec::new(),
-                    #[cfg(feature = "clustering")]
-                    relay_frame_completions: Vec::new(),
                     message_key: Some(receipt.message_key),
                     frame_completion_receipts: vec![key],
                     receipt_failures: Vec::new(),
@@ -298,24 +187,6 @@ impl ExecutionReport {
             }
         }
         reports
-    }
-
-    #[cfg(feature = "clustering")]
-    pub(crate) fn retain_relay_frame_completion(
-        &mut self,
-        completion: RelayFrameReceiptCompletion,
-    ) {
-        self.relay_frame_completions.push(completion);
-    }
-
-    #[cfg(feature = "clustering")]
-    pub(in crate::ingress) async fn complete_relay_frame_obligations(
-        &self,
-    ) -> Result<(), ExecutionPersistenceFailure> {
-        for completion in &self.relay_frame_completions {
-            completion.complete().await?;
-        }
-        Ok(())
     }
 
     /// Call only after every frame in `frame_obligations` was successfully written.
@@ -826,14 +697,6 @@ async fn execute_effects_inner(
                             dependent.resolve_membership_outcome(room, member, *outcome);
                         }
                     }
-                    #[cfg(feature = "clustering")]
-                    let result = match result {
-                        EffectOutcome::RelayFrames { frames, completion } => {
-                            report.retain_relay_frame_completion(completion);
-                            EffectOutcome::ProvenancedFrames(frames)
-                        }
-                        result => result,
-                    };
                     let mut frames = Vec::new();
                     let outcome = classify_outcome(effect, result, &mut frames);
                     if frames.is_empty() {
@@ -1213,8 +1076,6 @@ pub(in crate::ingress::execute) fn classify_outcome(
                 SettledCompletion::Deferred | SettledCompletion::DeferredPending => ExternalOutcome::AwaitingPredecessor,
             }
         }
-        #[cfg(feature = "clustering")]
-        EffectOutcome::RelayFrames { .. } => ExternalOutcome::Failed,
         EffectOutcome::Frames(produced) => classify_outcome(
             effect,
             EffectOutcome::ProvenancedFrames(produced.into_iter().map(Into::into).collect()),

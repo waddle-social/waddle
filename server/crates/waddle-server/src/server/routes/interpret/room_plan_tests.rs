@@ -1,20 +1,10 @@
 use super::super::effects::room::DurableRoomEffect;
-#[cfg(feature = "clustering")]
-use super::super::effects::room::ExternalRoomEffect;
 use super::super::effects::{DurableEffect, Effect, ExternalEffect, PlanSink, RoomExecutionPath};
-#[cfg(feature = "clustering")]
-use super::super::room_routing::{ImmediateRoomRoute, PlannedRoomRoute, RoomMessageRoute};
-#[cfg(feature = "clustering")]
-use super::Deps;
-#[cfg(feature = "clustering")]
-use super::OrderedRelayRouteOrigin;
 use super::{
     dispatch_to_room, BareJid, FullJid, GetRoomSnapshot, IngressEffectIntent, Jid, Message,
     OutboundEvent, Stanza,
 };
 use crate::server::routes::interpret::interpret;
-#[cfg(feature = "clustering")]
-use crate::server::routes::interpret::OrderedRelayRouteOriginKind;
 use crate::server::routes::websocket::tests::{
     create_test_websocket_state, register_test_connection,
 };
@@ -25,8 +15,6 @@ use waddle_xmpp::mam::{
 use waddle_xmpp::muc::room_actor::{ChangeAffiliation, Join};
 use waddle_xmpp::muc::room_registry_actor::CreateRoom;
 use waddle_xmpp::protocol::XmppStateMachine;
-#[cfg(feature = "clustering")]
-use waddle_xmpp::stream_management::InMemorySmSessionRegistry;
 use xmpp_parsers::message::MessageType as XmppMessageType;
 
 fn message(room: &BareJid, sender: &FullJid) -> Message {
@@ -132,150 +120,6 @@ async fn plan_local_groupchat_prepares_archive_and_inboxes_without_delivery() {
             super::super::effects::direct::ExternalDirectEffect::PushInboxUpdate { .. }
         ))
     )));
-}
-
-#[cfg(feature = "clustering")]
-#[tokio::test]
-async fn plan_remote_groupchat_resolves_owner_without_a_proxy_bridge() {
-    use waddle_xmpp::ownership::{
-        ClaimStore, Entity, EntityType, InProcessClaimStore, NodeIdentity, SharedNodeIdentity,
-    };
-    let room: BareJid = "remote@muc.example.com".parse().expect("room");
-    let alice: FullJid = "alice@example.com/web".parse().expect("alice");
-    let store = Arc::new(InProcessClaimStore::new());
-    let remote = NodeIdentity::new("remote", "epoch");
-    store
-        .acquire(
-            &Entity::new(EntityType::RoomActor, room.to_string()),
-            &remote,
-        )
-        .await
-        .expect("room claim");
-    let state =
-        crate::server::routes::websocket::tests::create_test_websocket_state_with_clustering(
-            crate::clustering::ClusteringHandles {
-                claim_store: Some(store),
-                node_identity: Some(SharedNodeIdentity::new(NodeIdentity::new("local", "epoch"))),
-                ..Default::default()
-            },
-            Arc::new(InMemorySmSessionRegistry::new()),
-        )
-        .await;
-    let sink = PlanSink::new();
-    let capture = crate::ingress::IngressEffectCapture::new();
-    let mut deps = Deps::registry_only(&state.deps.protocol.connection_registry);
-    deps.effects = &sink;
-    deps.web_socket_state = Some(state.as_ref());
-    deps.room_registry = Some(&state.deps.protocol.room_registry);
-    deps.ingress_effect_capture = Some(capture.clone());
-    let sender_entity = Entity::new(EntityType::UserActor, alice.to_bare().to_string());
-    deps.ordered_relay_origin = Some(OrderedRelayRouteOrigin {
-        kind: OrderedRelayRouteOriginKind::Entity(sender_entity.clone()),
-        sender_entity,
-        inbound_sequence: 1,
-        handoff: None,
-    });
-    let outcome = dispatch_to_room(&deps, room.clone(), message(&room, &alice), 0).await;
-    assert!(outcome.frames.is_empty());
-    let captured = capture.snapshot();
-    assert!(!captured.overflowed);
-    let (plan, execution) = sink.take();
-    let expected_target =
-        waddle_xmpp::ingress::RelayTargetIdentity::owner_node(remote.node_id, remote.node_epoch);
-    assert!(
-        matches!(execution, RoomExecutionPath::Remote { room: planned, relay_target } if planned == room && relay_target == expected_target)
-    );
-    assert!(matches!(
-        &plan[0].effect,
-        Effect::External(ExternalEffect::Room(ExternalRoomEffect::RelayMucProxy {
-            reflect_replies_to_sender: true,
-            ..
-        }))
-    ));
-    assert_eq!(
-        plan[0].suppression,
-        super::super::effects::PlanSuppressionPolicy::Always,
-        "origin duplicates must reach owner reconciliation and sender reflection"
-    );
-    assert!(captured.intents.iter().any(|intent| matches!(intent,
-        IngressEffectIntent::DispatchToRoomRemote { room: planned, relay_target }
-        if planned == &room && relay_target == &expected_target)));
-}
-
-#[cfg(feature = "clustering")]
-#[tokio::test]
-async fn room_route_decisions_keep_missing_local_stale_and_failed_claims_distinct() {
-    use super::super::PlanningClaims;
-    use waddle_xmpp::ownership::{
-        Entity, EntityType, InProcessClaimStore, NodeIdentity, SharedNodeIdentity,
-    };
-    let room: BareJid = "decision@muc.example.com".parse().expect("room");
-    let alice: FullJid = "alice@example.com/web".parse().expect("alice");
-    let message = message(&room, &alice);
-    let origin_entity = Entity::new(EntityType::UserActor, alice.to_bare().to_string());
-    let origin = OrderedRelayRouteOrigin {
-        kind: OrderedRelayRouteOriginKind::Entity(origin_entity.clone()),
-        sender_entity: origin_entity,
-        inbound_sequence: 1,
-        handoff: None,
-    };
-    let local = NodeIdentity::new("local", "epoch");
-
-    let empty = Arc::new(InProcessClaimStore::new());
-    let empty_state =
-        crate::server::routes::websocket::tests::create_test_websocket_state_with_clustering(
-            crate::clustering::ClusteringHandles {
-                claim_store: Some(empty),
-                node_identity: Some(SharedNodeIdentity::new(local.clone())),
-                ..Default::default()
-            },
-            Arc::new(InMemorySmSessionRegistry::new()),
-        )
-        .await;
-    let mut deps = Deps::registry_only(&empty_state.deps.protocol.connection_registry);
-    deps.web_socket_state = Some(empty_state.as_ref());
-    deps.ordered_relay_origin = Some(origin.clone());
-    let route = RoomMessageRoute {
-        room: &room,
-        message: &message,
-    };
-    assert!(matches!(route.plan(&deps).await, PlannedRoomRoute::Local));
-    assert!(matches!(
-        route.execute(&deps).await,
-        ImmediateRoomRoute::Local
-    ));
-
-    let claims = Arc::new(PlanningClaims::new(local.clone()));
-    let state =
-        crate::server::routes::websocket::tests::create_test_websocket_state_with_clustering(
-            crate::clustering::ClusteringHandles {
-                claim_store: Some(claims.clone()),
-                node_identity: Some(SharedNodeIdentity::new(local)),
-                ..Default::default()
-            },
-            Arc::new(InMemorySmSessionRegistry::new()),
-        )
-        .await;
-    let mut deps = Deps::registry_only(&state.deps.protocol.connection_registry);
-    deps.web_socket_state = Some(state.as_ref());
-    deps.ordered_relay_origin = Some(origin);
-    assert!(matches!(route.plan(&deps).await, PlannedRoomRoute::Local));
-    claims.set_owner(NodeIdentity::new("remote", "new-epoch"));
-    assert!(
-        matches!(route.plan(&deps).await, PlannedRoomRoute::Remote(target)
-        if target == waddle_xmpp::ingress::RelayTargetIdentity::owner_node("remote", "new-epoch"))
-    );
-    claims.set_stale(true);
-    assert!(matches!(
-        route.plan(&deps).await,
-        PlannedRoomRoute::Unavailable(super::super::effects::PlanFailure::RoomClaimStale)
-    ));
-    claims.set_stale(false);
-    claims.fail_reads(true);
-    assert!(matches!(
-        route.plan(&deps).await,
-        PlannedRoomRoute::Unavailable(super::super::effects::PlanFailure::OwnershipLookup)
-    ));
 }
 
 #[tokio::test]
