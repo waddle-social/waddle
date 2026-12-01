@@ -301,8 +301,9 @@ earlier build saved, so its user signs in again.
 
 1. **App ID.** In Certificates, Identifiers & Profiles, enable Push
    Notifications on `social.waddle.app`.
-2. **App record.** In App Store Connect, the Waddle app (bundle ID
-   `social.waddle.app`) needs both the iOS and the macOS platform.
+2. **App record.** In App Store Connect, the app record (listed as
+   "Waddle Chat", bundle ID `social.waddle.app`) needs both the iOS and the
+   macOS platform.
 3. **Workflow.** In Xcode, *Integrate → Create Workflow…* (the first time
    Xcode Cloud is set up for Waddle) or *Integrate → Manage Workflows…*, and
    create a workflow on the Waddle product:
@@ -337,3 +338,24 @@ earlier build saved, so its user signs in again.
 `Waddle/PrivacyInfo.xcprivacy` declares the app's required-reason API use
 (`UserDefaults`, reason CA92.1). Update it when the app starts using another
 API on Apple's required-reason list.
+
+## Developer ID build
+
+`.github/workflows/waddle-apple-developerid.yml` builds the Mac app for
+download outside the App Store on pushes to `main`: signed with the team's
+Developer ID certificate, notarized, and packed into a signed disk image that
+the run keeps as an artifact. `scripts/developer-id-dmg.sh` does the work and
+also runs locally; `NOTARIZE=0` skips notarization to try the signing alone.
+
+This build signs manually, with the "Waddle Developer ID" provisioning
+profile (the app uses push, so it needs one). Everything else, Xcode Cloud
+included, signs automatically. The workflow's secrets live in the
+`apple-signing` GitHub environment, which admits only `main`:
+
+| Secret | Content |
+| --- | --- |
+| `DEVELOPER_ID_P12_BASE64`, `DEVELOPER_ID_P12_PASSWORD` | The Developer ID Application certificate and private key, exported from Keychain Access |
+| `DEVELOPER_ID_PROFILE_BASE64` | The "Waddle Developer ID" profile from Certificates, Identifiers & Profiles |
+| `APP_STORE_CONNECT_KEY_ID`, `APP_STORE_CONNECT_ISSUER_ID`, `APP_STORE_CONNECT_KEY_P8` | An App Store Connect team key, used for notarization |
+
+The certificate and the profile expire together, on 2031-08-22.
