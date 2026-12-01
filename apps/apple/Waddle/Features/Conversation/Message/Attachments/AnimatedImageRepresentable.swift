@@ -3,6 +3,7 @@ import SwiftUI
 import UIKit
 #elseif os(macOS)
 import AppKit
+import QuartzCore
 #endif
 
 /// Aspect-fit sizing for a platform image view, so it never asks for its
@@ -55,17 +56,13 @@ struct AnimatedImageRepresentable: UIViewRepresentable {
     }
 }
 #elseif os(macOS)
-/// An `NSImageView`, which plays GIFs natively while `animates` is on.
-/// Clicks pass through to the SwiftUI view around it.
+/// Plays prepared frames in Core Animation while the image is visible.
 struct AnimatedImageRepresentable: NSViewRepresentable {
     let image: DecodedAnimatedImage
     let animates: Bool
 
     func makeNSView(context: Context) -> PassthroughImageView {
-        let view = PassthroughImageView()
-        view.imageScaling = .scaleProportionallyUpOrDown
-        view.imageFrameStyle = .none
-        view.isEditable = false
+        let view = PassthroughImageView(frame: .zero)
         view.setContentHuggingPriority(.defaultLow, for: .horizontal)
         view.setContentHuggingPriority(.defaultLow, for: .vertical)
         view.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
@@ -74,12 +71,7 @@ struct AnimatedImageRepresentable: NSViewRepresentable {
     }
 
     func updateNSView(_ view: PassthroughImageView, context: Context) {
-        if view.image !== image.image {
-            view.image = image.image
-        }
-        if view.animates != animates {
-            view.animates = animates
-        }
+        view.update(image: image, animates: animates)
     }
 
     func sizeThatFits(_ proposal: ProposedViewSize, nsView: PassthroughImageView, context: Context) -> CGSize? {
@@ -87,11 +79,136 @@ struct AnimatedImageRepresentable: NSViewRepresentable {
     }
 }
 
-/// An image view that never takes the mouse, so a surrounding SwiftUI
-/// button still receives the click.
-final class PassthroughImageView: NSImageView {
+/// Leaves clicks to the surrounding SwiftUI view and frame changes to the compositor.
+final class PassthroughImageView: NSView {
+    private static let playbackKey = "imagePlayback"
+    private let frameLayer = CALayer()
+    private var image: DecodedAnimatedImage?
+    private var animates = false
+
+    var isPlaying: Bool { frameLayer.animation(forKey: Self.playbackKey) != nil }
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        wantsLayer = true
+        frameLayer.contentsGravity = .resizeAspect
+        frameLayer.frame = bounds
+        frameLayer.autoresizingMask = [.layerWidthSizable, .layerHeightSizable]
+        frameLayer.actions = ["contents": NSNull(), "bounds": NSNull(), "position": NSNull(), "contentsScale": NSNull()]
+        layer?.addSublayer(frameLayer)
+    }
+
+    required init?(coder _: NSCoder) { nil }
+
     override func hitTest(_ point: NSPoint) -> NSView? {
         nil
+    }
+
+    // The image view this replaces was an image to VoiceOver; a plain view is nothing.
+    override func isAccessibilityElement() -> Bool { true }
+
+    override func accessibilityRole() -> NSAccessibility.Role? { .image }
+
+    func update(image: DecodedAnimatedImage, animates: Bool) {
+        let first = image.frames[0]
+        if self.image?.frames.first !== first {
+            stopPlayback()
+            self.image = image
+            frameLayer.contents = first
+        }
+        self.animates = animates
+        updatePlayback()
+    }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        frameLayer.contentsScale = window?.backingScaleFactor ?? 1
+        observeVisibility()
+    }
+
+    override func viewDidMoveToSuperview() {
+        super.viewDidMoveToSuperview()
+        observeVisibility()
+    }
+
+    override func viewDidChangeBackingProperties() {
+        super.viewDidChangeBackingProperties()
+        frameLayer.contentsScale = window?.backingScaleFactor ?? 1
+    }
+
+    override func viewDidHide() {
+        super.viewDidHide()
+        stopPlayback()
+    }
+
+    override func viewDidUnhide() {
+        super.viewDidUnhide()
+        updatePlayback()
+    }
+
+    override func layout() {
+        super.layout()
+        frameLayer.frame = bounds
+        updatePlayback()
+    }
+
+    private func observeVisibility() {
+        let center = NotificationCenter.default
+        for event in [NSWindow.didChangeOcclusionStateNotification, NSView.frameDidChangeNotification, NSView.boundsDidChangeNotification] {
+            center.removeObserver(self, name: event, object: nil)
+        }
+        defer { updatePlayback() }
+        guard let window else { return }
+        center.addObserver(self, selector: #selector(visibilityChanged(_:)), name: NSWindow.didChangeOcclusionStateNotification, object: window)
+
+        // Scrolling can clip a retained timeline row without moving or detaching it.
+        var ancestor: NSView? = self
+        while let view = ancestor {
+            center.addObserver(self, selector: #selector(visibilityChanged(_:)), name: NSView.frameDidChangeNotification, object: view)
+            if let clip = view as? NSClipView {
+                clip.postsBoundsChangedNotifications = true
+                center.addObserver(self, selector: #selector(visibilityChanged(_:)), name: NSView.boundsDidChangeNotification, object: clip)
+            }
+            ancestor = view.superview
+        }
+    }
+
+    @objc private func visibilityChanged(_: Notification) {
+        updatePlayback()
+    }
+
+    private func updatePlayback() {
+        // A view that does not clip its drawing reports a visible rect that
+        // can lie wholly outside its own bounds.
+        guard animates, let image, image.frames.count > 1, image.delays.count == image.frames.count, image.duration > 0,
+              let window, window.isVisible, window.occlusionState.contains(.visible),
+              !visibleRect.intersection(bounds).isEmpty
+        else {
+            stopPlayback()
+            return
+        }
+        guard !isPlaying else { return }
+
+        let duration = image.duration
+        var elapsed = 0.0
+        // Discrete timing has a boundary at the end of the last frame as well.
+        var keyTimes = image.delays.map { delay in
+            defer { elapsed += delay }
+            return NSNumber(value: elapsed / duration)
+        }
+        keyTimes.append(1)
+        let animation = CAKeyframeAnimation(keyPath: "contents")
+        animation.calculationMode = .discrete
+        animation.values = image.frames
+        animation.keyTimes = keyTimes
+        animation.duration = duration
+        animation.repeatCount = .infinity
+        frameLayer.add(animation, forKey: Self.playbackKey)
+    }
+
+    private func stopPlayback() {
+        guard isPlaying else { return }
+        frameLayer.removeAnimation(forKey: Self.playbackKey)
     }
 }
 #endif
