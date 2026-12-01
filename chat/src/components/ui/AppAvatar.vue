@@ -41,7 +41,13 @@ const TINTS = ["1", "2", "3", "4", "5", "6"] as const;
 
 const messageSize = css({ width: "msgAvatar", height: "msgAvatar" });
 const huddleRing = css({ boxShadow: "0 0 0 2px {colors.live}" });
-const offline = css({ "& > img, & > [data-part=fallback]": { opacity: 0.55, filter: "grayscale(0.4)" } });
+const offline = css({
+  "& > img, & > [data-part=fallback]": { opacity: 0.55, filter: "grayscale(0.4)" },
+  // A dimmed photo must fade against the page, not the tint/identity colour
+  // behind it. `!important` beats the inline identity colour; Ark keeps the
+  // image `hidden` until it loads, so a failed image still gets its tint.
+  "&:has(> img:not([hidden]))": { background: "transparent !important" },
+});
 // The image is never lazy-loaded: Ark keeps it `hidden` until it loads, and a
 // hidden lazy image never loads, so a picture resolved after mount would stay
 // on initials.
