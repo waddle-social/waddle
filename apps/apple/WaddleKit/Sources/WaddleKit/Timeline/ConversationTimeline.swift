@@ -2,12 +2,25 @@ import Foundation
 import Observation
 
 /// The observable, ordered rows of one conversation. Written only by
-/// `TimelineStore`; views observe `items`.
+/// `TimelineStore`; views can observe the rows through `revision`.
 @MainActor
 @Observable
 public final class ConversationTimeline {
     public let conversation: ConversationID
-    public private(set) var items: [TimelineItem] = []
+    private struct PublishedItems {
+        let items: [TimelineItem]
+        let revision: UInt64
+    }
+
+    private var published = PublishedItems(items: [], revision: 0)
+
+    public var items: [TimelineItem] { published.items }
+
+    /// Tracks the same publication as `items` without reading the array.
+    public var revision: UInt64 { published.revision }
+
+    /// Archive copies can change thread summaries without changing `items`.
+    public private(set) var archivedRepliesRevision: UInt64 = 0
 
     @ObservationIgnored private var indexByAnyID: [String: Int] = [:]
     @ObservationIgnored private var archiveCopies: [Int: TimelineItem] = [:]
@@ -60,6 +73,7 @@ public final class ConversationTimeline {
     /// Every message in the thread rooted at `item` and in the sub-threads
     /// under it, each once, oldest first.
     public func threadDescendants(of item: TimelineItem) -> [TimelineItem] {
+        guard !repliesByThread.isEmpty, hasThread(for: item) else { return [] }
         var ids = item.targetableIDs
         ids.insert(item.id)
         var pending = Array(ids)
@@ -71,6 +85,22 @@ public final class ConversationTimeline {
             pending.append(contentsOf: childThreads[thread] ?? [])
         }
         return indices.sorted().compactMap { threadItem(at: $0) }
+    }
+
+    /// Most rows have no thread. Check their ids before collecting aliases or descendants.
+    private func hasThread(for item: TimelineItem) -> Bool {
+        func hasThread(_ id: String) -> Bool {
+            repliesByThread[id] != nil || childThreads[id] != nil
+        }
+        if hasThread(item.id) { return true }
+        if item.conversation.isRoom {
+            return item.roomStanzaID.map(hasThread) == true
+        }
+        let identity = item.identity
+        return identity.messageID.map(hasThread) == true
+            || identity.originID.map(hasThread) == true
+            || identity.stanzaID.map { hasThread($0.id) } == true
+            || identity.stanzaIDs.contains { hasThread($0.id) }
     }
 
     /// Number of messages under `item`, its sub-threads' included.
@@ -111,8 +141,10 @@ public final class ConversationTimeline {
         _ items: [TimelineItem], retainedReplies: [String: TimelineItem] = [:],
         archivedReplies: (String) -> [TimelineItem] = { _ in [] }
     ) {
-        self.items = items
-        archiveCopies = [:]
+        if published.items != items {
+            published = PublishedItems(items: items, revision: published.revision + 1)
+        }
+        var archiveCopies: [Int: TimelineItem] = [:]
         let threads = Set(items.lazy.filter { $0.threadCopySuppression?.prefersArchiveCopy(isEdited: true) == true }
             .compactMap(\.wireContainingThreadID))
         for thread in threads {
@@ -131,6 +163,8 @@ public final class ConversationTimeline {
                 archiveCopies[index] = copy.presented(as: roomRow.presentationID)
             }
         }
+        let archiveChanged = self.archiveCopies != archiveCopies
+        self.archiveCopies = archiveCopies
         // A room's canonical id wins over sender-chosen primary ids. A
         // colliding authored primary is ambiguous and resolves to nothing.
         var byID: [String: Int] = [:]
@@ -172,6 +206,7 @@ public final class ConversationTimeline {
             }
         }
         childThreads = children
+        if archiveChanged { archivedRepliesRevision += 1 }
     }
 
     /// Only replace rows already in the room window. Match against all

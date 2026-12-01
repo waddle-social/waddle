@@ -58,22 +58,21 @@ final class MessageTimelineKeyboardTests: XCTestCase {
         let timeline = sample.coordinator.timelines.timeline(for: conversation)
         let root = try XCTUnwrap(timeline.item(withID: "root"))
         let reply = try XCTUnwrap(timeline.item(withID: "reply-1"))
-        let entries = [root, reply].map {
-            TimelineFeedEntry(
-                item: $0, daySeparator: nil, unreadDivider: nil, startsGroup: true, thread: nil, replyParent: nil
-            )
-        }
+        let feed = TimelineFeed(
+            items: [root, reply],
+            layout: .init(unreadAnchorID: nil, groupingWindow: Theme.groupingWindow, newestFirst: false, calendar: .current)
+        )
         let composer = ComposerModel()
         let actions = MessageActionModel(conversation: conversation, composer: composer, thread: nil)
         var announcements: [String] = []
         let host = NSHostingView(rootView: sample.host(VStack {
             ScrollView {
-                ForEach(entries) { entry in
+                ForEach(feed.entries) { entry in
                     MessageRow(entry: entry) { _ in }
                 }
             }
             .scrollIndicators(.hidden)
-            .modifier(MessageTimelineKeyboard(entries: entries, newestFirst: false) { _ in })
+            .modifier(MessageTimelineKeyboard(feed: feed) { _ in })
             ConversationComposer(model: composer, conversation: conversation, thread: nil, placeholder: "Message")
         }
         .environment(actions)

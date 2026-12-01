@@ -241,6 +241,26 @@ struct ThreadArchivePagingTests {
         #expect(timeline.threadDescendants(of: root).map(\.body) == ["Fresh archive reply"])
     }
 
+    @Test func replacingAnArchivedReplyUpdatesTheThreadSummaryAtTheSameItemRevision() async throws {
+        let (session, port) = online()
+        await reconnectWithReplyOutsideTheRoomPage(session, port)
+        let timeline = session.timelines.timeline(for: roomConversation)
+        let root = try #require(timeline.item(withID: "root"))
+        let published = timeline.items
+        let itemRevision = timeline.revision
+        let archivedRepliesRevision = timeline.archivedRepliesRevision
+
+        var newer = reply(1)
+        newer.body = "New archive reply"
+        port.threadPages[thread.threadID] = page([newer], complete: true)
+        await session.loadThreadHistory(thread)
+
+        #expect(timeline.items == published)
+        #expect(timeline.revision == itemRevision)
+        #expect(timeline.archivedRepliesRevision == archivedRepliesRevision + 1)
+        #expect(timeline.threadSummary(for: root)?.latestReply?.snippet == .text("New archive reply"))
+    }
+
     @Test(arguments: [false, true])
     func evictingAClosedThreadKeepsItsConfirmedResidentReplyUntilTheNextGap(roomDeparture: Bool) async throws {
         let (session, port) = online()
