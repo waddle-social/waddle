@@ -25,30 +25,22 @@ final class ConversationPerformanceTests: XCTestCase {
         configuration.protocolClasses = [PerformanceImageProtocol.self]
         let imageSession = URLSession(configuration: configuration)
         defer { imageSession.invalidateAndCancel() }
-        let size = CGSize.desktop
         var renderedSelection: ConversationID?
-        let view = sample.host(ObservedSplitShell { renderedSelection = $0 })
-            .environment(\.remoteImageStore, RemoteImageStore(session: imageSession))
-            .frame(width: size.width, height: size.height)
-        let window = NSWindow(
-            contentRect: CGRect(origin: .zero, size: size), styleMask: [.titled, .fullSizeContentView],
-            backing: .buffered, defer: false
-        )
-        window.isReleasedWhenClosed = false
-        window.contentViewController = NSHostingController(rootView: view)
-        window.setContentSize(size)
-        placeOffScreen(window)
+        let window = HostedSplitShell.makeWindow(for: sample, imageStore: RemoteImageStore(session: imageSession)) {
+            renderedSelection = $0
+        }
         defer { window.close() }
         let content = try XCTUnwrap(window.contentView)
-        guard settleLayout(of: content, until: { renderedSelection == first && opens.count >= 1 }) else {
-            XCTFail("The initial conversation did not finish mounting: opens \(opens.count), rendered \(renderedSelection == first), pending layout \(hasPendingLayout(content))")
+        // A finished open says the switch reached the screen, beyond the shell seeing the selection.
+        guard HostedSplitShell.settleLayout(of: content, until: { renderedSelection == first && opens.count >= 1 }) else {
+            XCTFail("The initial conversation did not finish mounting: opens \(opens.count), rendered \(renderedSelection == first), pending layout \(HostedSplitShell.hasPendingLayout(content))")
             return
         }
         // Each room's first visit also loads its history; the measured switches are all return visits.
         for conversation in [second, first] {
             let opened = opens.count
             sample.navigation.selection = conversation
-            XCTAssertTrue(settleLayout(of: content, until: { renderedSelection == conversation && opens.count > opened }))
+            XCTAssertTrue(HostedSplitShell.settleLayout(of: content, until: { renderedSelection == conversation && opens.count > opened }))
         }
 
         let options = XCTMeasureOptions()
@@ -57,7 +49,7 @@ final class ConversationPerformanceTests: XCTestCase {
             let selection = sample.navigation.selection == first ? second : first
             let opened = opens.count
             sample.navigation.selection = selection
-            XCTAssertTrue(settleLayout(of: content, until: { renderedSelection == selection && opens.count > opened }))
+            XCTAssertTrue(HostedSplitShell.settleLayout(of: content, until: { renderedSelection == selection && opens.count > opened }))
         }
     }
 
@@ -105,43 +97,11 @@ final class ConversationPerformanceTests: XCTestCase {
             .begin(.openConversation), .end(.openConversation),
         ])
     }
-
-    /// The new screen opens its conversation once it is mounted, so a finished open
-    /// says the switch reached the screen and not only the shell. A second quiet pass catches layout invalidated by SwiftUI after the first pass.
-    private func settleLayout(of view: NSView, until didRender: () -> Bool) -> Bool {
-        let deadline = ContinuousClock.now + .seconds(30)
-        var wasSettled = false
-        repeat {
-            view.layoutSubtreeIfNeeded()
-            view.displayIfNeeded()
-            CATransaction.flush()
-            _ = RunLoop.current.run(mode: .default, before: Date(timeIntervalSinceNow: 0.001))
-            let isSettled = didRender() && !hasPendingLayout(view)
-            if isSettled && wasSettled { return true }
-            wasSettled = isSettled
-        } while ContinuousClock.now < deadline
-        return false
-    }
-
-    private func hasPendingLayout(_ view: NSView) -> Bool {
-        view.needsLayout || view.subviews.contains(where: hasPendingLayout)
-    }
 }
 
 /// Conversations the session finished opening. Written and read on the main actor.
 private final class OpenCounter: @unchecked Sendable {
     var count = 0
-}
-
-/// Confirms the shell saw the selection before the test checks for quiet layout.
-private struct ObservedSplitShell: View {
-    @Environment(NavigationModel.self) private var navigation
-    let didRender: (ConversationID?) -> Void
-
-    var body: some View {
-        SplitShell()
-            .onChange(of: navigation.selection, initial: true) { _, selection in didRender(selection) }
-    }
 }
 
 /// Lets rows decode a small still image through the normal preview loader without network traffic.

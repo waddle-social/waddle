@@ -28,6 +28,7 @@ struct SplitShell: View {
             NavigationStack {
                 CallSplitHost { detail }
                     .background(Theme.Colors.bg)
+                    .modifier(SplitConversationToolbar())
                     #if os(macOS)
                     // The title bar continues the page ground instead of the system grey.
                     .toolbarBackground(Theme.Colors.bg, for: .windowToolbar)

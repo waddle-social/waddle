@@ -21,8 +21,7 @@ struct ConversationScreen: View {
             ))
         )
         .id(conversation)
-        // The page ground: pushed on an iPhone stack or shown in the
-        // inspector, nothing else paints one behind the timeline.
+        // The timeline needs its own page ground when pushed on a stack.
         .background(Theme.Colors.bg)
     }
 }
@@ -36,16 +35,17 @@ private struct ConversationContent: View {
     @Environment(AppState.self) private var app
     @Environment(NavigationModel.self) private var navigation
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.hasSplitConversationToolbar) private var hasSplitConversationToolbar
     @State private var actions: MessageActionModel
-    @State private var showsPinsSheet = false
     /// Names this screen to the session: the split view can hold two
     /// screens for one conversation.
     @State private var screenID = ConversationScreenID()
     /// A focus request whose row is not loaded yet, while history pages in.
     @State private var pendingFocus: FocusRequest?
     @State private var showsRevealMiss = false
+    #if os(macOS)
     @State private var lastCallExpiry = Date.distantPast
-    private var placement = ConversationInspectorPlacement()
+    #endif
 
     let conversation: ConversationID
     let composer: ComposerModel
@@ -58,8 +58,10 @@ private struct ConversationContent: View {
 
     var body: some View {
         let header = ConversationHeaderText.make(for: conversation, session: session)
+        #if os(macOS)
         let subtitle = ConversationHeaderText.subtitle(for: conversation, session: session, now: max(.now, lastCallExpiry))
-        ConversationTimelineContainer(
+        #endif
+        let content = ConversationTimelineContainer(
             conversation: conversation, header: header, unreadAnchorID: session.unreadAnchor(for: conversation))
             // Opposite the jump-to-latest pill, which sits at the newest
             // edge: the top in the social order.
@@ -96,35 +98,14 @@ private struct ConversationContent: View {
             #endif
             #if os(macOS)
             .navigationSubtitle(subtitle?.text ?? "")
-            #endif
-            .toolbar {
-                ConversationToolbar(
-                    conversation: conversation,
-                    subtitle: subtitle?.text,
-                    isCompact: !placement.usesInspector,
-                    canCall: conversation.isRoom
-                        ? session.canJoinGroupCall(in: conversation.jid)
-                        : !session.calls.state.isLive && session.connection == .online,
-                    roomHasCall: conversation.isRoom && session.calls.groupPresence.hasCall(in: conversation.jid),
-                    onCall: startCall,
-                    onSearch: { navigation.sheet = .search(conversation) },
-                    onPins: showPins,
-                    onDetails: { navigation.showDetails(of: conversation, usesInspector: placement.usesInspector) }
-                )
-            }
             .task(id: subtitle?.expiresAt) {
                 guard let due = subtitle?.expiresAt else { return }
                 try? await Task.sleep(for: .seconds(max(0, due.timeIntervalSinceNow)))
                 if !Task.isCancelled { lastCallExpiry = due }
             }
+            #endif
             .environment(actions)
             .modifier(MessageActionDialogs(actions: actions))
-            .sheet(isPresented: $showsPinsSheet) {
-                PinnedMessagesSheet(conversation: conversation)
-                    .carryingCallDock()
-                    .environment(session)
-                    .environment(navigation)
-            }
             .task(id: conversation) {
                 // A screen that went before this ran has already closed.
                 guard !Task.isCancelled else { return }
@@ -154,6 +135,12 @@ private struct ConversationContent: View {
                 session.close(conversation, screen: screenID)
                 session.stopTyping(in: conversation, notify: true)
             }
+
+        if hasSplitConversationToolbar {
+            content
+        } else {
+            content.modifier(ConversationToolbarHost(conversation: conversation))
+        }
     }
 
     /// The social order puts the composer above the feed, newest first,
@@ -212,26 +199,5 @@ private struct ConversationContent: View {
         } else {
             showsRevealMiss = true
         }
-    }
-
-    private func showPins() {
-        if placement.usesInspector {
-            navigation.inspector = navigation.inspector == .pins ? nil : .pins
-        } else {
-            showsPinsSheet = true
-        }
-    }
-
-    /// The call shows in the dock above the shell, not in this screen. In
-    /// a room the buttons start the room's call, or join the one in progress.
-    private func startCall(video: Bool) {
-        guard !conversation.isRoom else {
-            let room = conversation.jid
-            Task { await session.joinGroupCall(in: room, video: video) }
-            return
-        }
-        let calls = session.calls
-        let peer = conversation.jid
-        Task { _ = await calls.startCall(to: peer, media: CallMedia(audio: true, video: video)) }
     }
 }
