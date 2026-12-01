@@ -10,6 +10,7 @@ pub mod quiesce;
 pub mod registry;
 pub mod spiffe_x509;
 pub mod tenant_db;
+pub mod tenant_schema;
 pub mod turso_store;
 
 pub use data_ops::{
