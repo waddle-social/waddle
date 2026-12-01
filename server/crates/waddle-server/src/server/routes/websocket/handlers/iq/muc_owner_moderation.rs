@@ -342,6 +342,7 @@ async fn wipe_destroyed_room_durable_state(
         }
         if let Err(error) = crate::server::extension_bot_rooms::delete_room(
             state.deps.app_state.db_pool.global(),
+            state.tenant_of(room_jid).domain(),
             room_jid,
         )
         .await

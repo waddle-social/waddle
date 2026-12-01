@@ -85,7 +85,14 @@ async fn host_query_mam_source_room_boundary_rejects_cross_room_roomless_and_con
 
     let host = ExtensionHostAdapter::new(Arc::clone(&state));
     let ctx_room_a = InvocationContext {
-        tenant_id: None,
+        tenant_id: Some(
+            state
+                .deps
+                .app_state
+                .tenant_resolver
+                .fallback_tenant()
+                .tenant_id,
+        ),
         waddle_id: WaddleId::try_new("example.com").expect("waddle"),
         plugin_id: PluginId::try_new("ai-chatbot").expect("plugin"),
         requester: Some(alice_bare.clone()),

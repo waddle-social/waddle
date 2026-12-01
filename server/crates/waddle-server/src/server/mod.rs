@@ -32,6 +32,7 @@ pub(crate) mod state_inventory;
 pub(crate) mod state_inventory_metrics;
 pub(crate) mod state_inventory_route;
 pub mod tenancy_bootstrap;
+pub mod tenant_extensions;
 pub mod tenant_inference_policy;
 pub mod tenant_routing;
 pub(crate) mod tenant_scope;

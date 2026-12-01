@@ -125,9 +125,22 @@ pub(super) fn prepare_extension_room_message(
         },
     )?;
     if let Some(envelope) = response.extensions.as_mut() {
-        let manager = deps
-            .extension_manager
+        // The envelope is validated and signed by the runtime of the invoking
+        // tenant (the account domain the dispatch acts for), with that
+        // tenant's launch-signing key, and only for a room of its own MUC
+        // service.
+        let runtime = deps
+            .web_socket_state
+            .zip(deps.extensions)
+            .and_then(|(state, extensions)| {
+                let tenant = state
+                    .tenant_for_domain(deps.local_domain)
+                    .filter(|tenant| tenant.domain() == deps.local_domain)?;
+                extensions.runtime(tenant.tenant_id())
+            })
+            .filter(|runtime| runtime.serves_room(room))
             .ok_or(ExtensionBotDispatchError::InvalidEnvelope)?;
+        let manager = runtime.manager();
         if !manager.validate_envelope_for_plugin(&response.plugin, envelope) {
             return Err(ExtensionBotDispatchError::InvalidEnvelope);
         }
@@ -576,6 +589,7 @@ pub(crate) async fn plan_extension_bot_groupchat(
         // listing on the hatted join must find this bot.
         if let Err(error) = crate::server::extension_bot_rooms::record(
             state.deps.app_state.db_pool.global(),
+            state.tenant_of(&room_jid).domain(),
             &room_jid,
             &plugin,
         )

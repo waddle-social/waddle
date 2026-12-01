@@ -293,6 +293,7 @@ carries a domain, an address or a stream id. None is zero-registered.
 | `xmpp.sm.resume.results` | counter | `{attempt}` | `outcome` | `xmpp_sm_resume_results_total` | Terminal XEP-0198 resume attempts by outcome. |
 | `xmpp.sm.unacked_evicted` | counter | `{stanza}` | `path` | `xmpp_sm_unacked_evicted_total` | XEP-0198 unacked stanzas evicted from an attached replay window, by path. |
 | `xmpp.tenancy.manifest.rejected` | counter | `{manifest}` | `reason` | `xmpp_tenancy_manifest_rejected_total` | Tenant manifests left out of a routing-table build (boot or `WADDLE_TENANTS_DIR` reload), by reason; each disables only its own tenant. |
+| `xmpp.tenancy.extensions.disabled` | counter | `{tenant}` | `reason` | `xmpp_tenancy_extensions_disabled_total` | Tenants whose extensions were disabled (an invalid `extensions.enabledPlugins` entry, or a runtime that failed to load), by reason; each disables only that tenant's extensions. |
 
 Declarations for the table above are in
 `waddle-xmpp/src/telemetry/reliability.rs` unless listed below:

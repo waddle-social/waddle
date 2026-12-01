@@ -3,6 +3,14 @@ use crate::ingress::test_support::IngressFixture;
 use crate::ingress_uow::{ConfiguredPluginGrants, ExtensionGrantRepository};
 use waddle_extensions::{ExtensionCapability, ExtensionConfig, ExtensionModuleConfig, PluginId};
 
+fn tenant() -> jid::DomainPart {
+    "example.com".parse().expect("tenant domain")
+}
+
+fn muc() -> jid::DomainPart {
+    "muc.example.com".parse().expect("MUC domain")
+}
+
 fn config(can_send: bool, rooms: &[&str]) -> ExtensionConfig {
     let capability = if can_send {
         ExtensionCapability::HostMessageSend
@@ -46,6 +54,7 @@ async fn startup_sync(fixture: IngressFixture) {
     let mut tx = fixture.uow.begin().await.expect("seed transaction");
     ExtensionGrantRepository::sync_configured(
         &mut tx,
+        &tenant(),
         &[
             ConfiguredPluginGrants {
                 plugin: removed.clone(),
@@ -66,7 +75,7 @@ async fn startup_sync(fixture: IngressFixture) {
     let manager = ExtensionManager::from_config(config(true, &["room@muc.example.com"]))
         .await
         .expect("loaded manager");
-    let result = sync_extension_grants(&manager, &fixture.uow)
+    let result = sync_extension_grants(&tenant(), Some((&manager, &muc())), &fixture.uow)
         .await
         .expect("sync startup");
     assert_eq!(
@@ -77,31 +86,31 @@ async fn startup_sync(fixture: IngressFixture) {
         }
     );
     let mut tx = fixture.uow.begin().await.expect("read grants");
-    let send = ExtensionGrantRepository::active_send_grant(&mut tx, &plugin)
+    let send = ExtensionGrantRepository::active_send_grant(&mut tx, &tenant(), &plugin)
         .await
         .expect("send lookup");
     assert!(send.is_some());
     assert!(
-        ExtensionGrantRepository::active_room_grant(&mut tx, &plugin, &room)
+        ExtensionGrantRepository::active_room_grant(&mut tx, &tenant(), &plugin, &room)
             .await
             .expect("room lookup")
             .is_some()
     );
     assert!(
-        ExtensionGrantRepository::active_room_grant(&mut tx, &plugin, &old_room)
+        ExtensionGrantRepository::active_room_grant(&mut tx, &tenant(), &plugin, &old_room)
             .await
             .expect("old room lookup")
             .is_none()
     );
     assert!(
-        ExtensionGrantRepository::active_send_grant(&mut tx, &removed)
+        ExtensionGrantRepository::active_send_grant(&mut tx, &tenant(), &removed)
             .await
             .expect("removed lookup")
             .is_none()
     );
     tx.commit().await.expect("read commit");
     assert_eq!(
-        sync_extension_grants(&manager, &fixture.uow)
+        sync_extension_grants(&tenant(), Some((&manager, &muc())), &fixture.uow)
             .await
             .expect("idempotent sync"),
         GrantSync::default()
@@ -111,7 +120,7 @@ async fn startup_sync(fixture: IngressFixture) {
         .await
         .expect("manifest without send despite config grant");
     assert_eq!(
-        sync_extension_grants(&no_send, &fixture.uow)
+        sync_extension_grants(&tenant(), Some((&no_send, &muc())), &fixture.uow)
             .await
             .expect("capability loss"),
         GrantSync {
@@ -120,7 +129,7 @@ async fn startup_sync(fixture: IngressFixture) {
         }
     );
     for enabled in [false, true] {
-        sync_extension_grants(&manager, &fixture.uow)
+        sync_extension_grants(&tenant(), Some((&manager, &muc())), &fixture.uow)
             .await
             .expect("restore grants");
         let mut empty_config = config(true, &["room@muc.example.com"]);
@@ -132,7 +141,7 @@ async fn startup_sync(fixture: IngressFixture) {
             .await
             .expect("disabled or empty manager");
         assert_eq!(
-            sync_extension_grants(&empty, &fixture.uow)
+            sync_extension_grants(&tenant(), Some((&empty, &muc())), &fixture.uow)
                 .await
                 .expect("revoke all"),
             GrantSync {
@@ -154,4 +163,40 @@ async fn postgres_startup_sync_uses_complete_loaded_configuration() {
     if let Some(fixture) = IngressFixture::postgres("extension_startup_sync").await {
         startup_sync(fixture).await;
     }
+}
+
+/// A tenant's runtime holds room grants only for rooms of its own MUC
+/// service: a provider room the catalog configures at another tenant's
+/// service grants that tenant's runtime nothing there.
+#[tokio::test]
+async fn provider_room_grants_stay_within_the_tenants_muc_service() {
+    let fixture = IngressFixture::sqlite().await;
+    let plugin = PluginId::try_new("message-hook-fixture").expect("plugin");
+    let own: jid::BareJid = "room@muc.example.com".parse().expect("own room");
+    let foreign: jid::BareJid = "room@muc.other.test".parse().expect("foreign room");
+    let manager = ExtensionManager::from_config(config(
+        true,
+        &["room@muc.example.com", "room@muc.other.test"],
+    ))
+    .await
+    .expect("loaded manager");
+    sync_extension_grants(&tenant(), Some((&manager, &muc())), &fixture.uow)
+        .await
+        .expect("sync");
+    let mut tx = fixture.uow.begin().await.expect("read grants");
+    assert!(
+        ExtensionGrantRepository::active_room_grant(&mut tx, &tenant(), &plugin, &own)
+            .await
+            .expect("own room lookup")
+            .is_some()
+    );
+    assert!(
+        ExtensionGrantRepository::active_room_grant(&mut tx, &tenant(), &plugin, &foreign)
+            .await
+            .expect("foreign room lookup")
+            .is_none(),
+        "a room of another tenant's MUC service is granted to no runtime of this tenant"
+    );
+    tx.commit().await.expect("read commit");
+    fixture.close().await;
 }

@@ -6,6 +6,9 @@ mod forms;
 pub(crate) mod pubsub;
 pub(crate) mod startup;
 
+use crate::server::tenant_extensions::{
+    ExtensionCommandInstaller, TenantExtensionRuntime, TenantExtensions,
+};
 use crate::server::AppState;
 use forms::{
     extension_command_action, extension_command_fields, extension_data_form, extension_session_id,
@@ -13,29 +16,81 @@ use forms::{
 use pubsub::{extension_command_result, ExtensionPubSubContext};
 use std::sync::Arc;
 use waddle_extensions::{
-    host_tools as ext_host, runtime as ext_runtime, ExtensionConfig, ExtensionManager,
-    FullJidValue, LaunchContext, LaunchId, RoomJid as ExtensionRoomJid, StanzaId, WaddleId,
-    INVOKE_COMMAND_NODE,
+    host_tools as ext_host, runtime as ext_runtime, ExtensionConfig, ExtensionLoader, FullJidValue,
+    LaunchContext, LaunchId, RoomJid as ExtensionRoomJid, StanzaId, WaddleId, INVOKE_COMMAND_NODE,
 };
 use waddle_xmpp::pubsub::PubSubStorage;
 
+/// Registers a tenant runtime's extension commands in the runtime's own
+/// command registry, each bound to the runtime's manager.
+pub(crate) struct ServerExtensionCommands {
+    pub(crate) pubsub_storage: Arc<dyn PubSubStorage>,
+    pub(crate) app_state: Arc<AppState>,
+}
+
+#[async_trait::async_trait]
+impl ExtensionCommandInstaller for ServerExtensionCommands {
+    async fn install(&self, runtime: &TenantExtensionRuntime) {
+        register_extension_commands(
+            runtime,
+            Arc::clone(&self.pubsub_storage),
+            Arc::clone(&self.app_state),
+        )
+        .await;
+    }
+}
+
+/// A submitted form named a room outside the runtime's tenant.
+#[derive(Debug)]
+struct ForeignFormRoom;
+
+/// The room a submitted form names, which must be a room of the runtime's
+/// tenant: a form never selects another tenant's room.
+fn form_room(
+    fields: &[waddle_extensions::FormFieldValue],
+    muc_domain: &jid::DomainPart,
+) -> Result<Option<ExtensionRoomJid>, ForeignFormRoom> {
+    let Some(room) = extension_field_value(fields, "room")
+        .or_else(|| extension_field_value(fields, "waddle#room_jid"))
+        .and_then(|value| ExtensionRoomJid::try_new(value).ok())
+    else {
+        return Ok(None);
+    };
+    let in_tenant = room
+        .as_str()
+        .parse::<jid::BareJid>()
+        .is_ok_and(|room| room.domain().as_str() == muc_domain.as_str());
+    if !in_tenant {
+        return Err(ForeignFormRoom);
+    }
+    Ok(Some(room))
+}
+
+fn foreign_form_room_result() -> waddle_xmpp::commands::CommandResult {
+    extension_warning_result("Extension room is not a room of this service")
+}
+
 pub(crate) async fn register_extension_commands(
-    extension_manager: Arc<ExtensionManager>,
-    command_registry: Arc<waddle_xmpp::commands::CommandRegistry>,
+    runtime: &TenantExtensionRuntime,
     pubsub_storage: Arc<dyn PubSubStorage>,
-    extension_pubsub_owner: jid::BareJid,
     app_state: Arc<AppState>,
 ) {
+    let extension_manager = Arc::clone(runtime.manager());
+    let command_registry = Arc::clone(runtime.commands());
+    let extension_pubsub_owner = runtime.extensions_service().clone();
+    let muc_domain = runtime.muc_domain().clone();
     let launch_manager = Arc::clone(&extension_manager);
     let launch_storage = Arc::clone(&pubsub_storage);
     let launch_owner = extension_pubsub_owner.clone();
     let launch_app_state = Arc::clone(&app_state);
+    let launch_muc_domain = muc_domain.clone();
     command_registry
         .register(INVOKE_COMMAND_NODE, "Invoke extension action", move |ctx| {
             let manager = Arc::clone(&launch_manager);
             let storage = Arc::clone(&launch_storage);
             let owner = launch_owner.clone();
             let app_state = Arc::clone(&launch_app_state);
+            let muc_domain = launch_muc_domain.clone();
             async move {
                 let submitted_form = ctx.command.form.as_ref();
                 let fields = extension_command_fields(submitted_form);
@@ -72,9 +127,10 @@ pub(crate) async fn register_extension_commands(
                 let Ok(waddle_id) = WaddleId::try_new(waddle_id) else {
                     return extension_warning_result("Extension launch waddle id is invalid");
                 };
-                let room = extension_field_value(&fields, "room")
-                    .or_else(|| extension_field_value(&fields, "waddle#room_jid"))
-                    .and_then(|value| ExtensionRoomJid::try_new(value).ok());
+                let room = match form_room(&fields, &muc_domain) {
+                    Ok(room) => room,
+                    Err(ForeignFormRoom) => return foreign_form_room_result(),
+                };
                 let source_stanza_id = extension_field_value(&fields, "source-stanza-id")
                     .or_else(|| extension_field_value(&fields, "waddle#message_stanza_id"))
                     .and_then(|value| StanzaId::try_new(value).ok());
@@ -125,6 +181,7 @@ pub(crate) async fn register_extension_commands(
                         owner,
                         app_state,
                         extension_manager: manager,
+                        muc_domain: muc_domain.clone(),
                         plugin_id: pubsub_plugin_id,
                         authenticated_user_id: ctx.authenticated_user_id,
                     }),
@@ -140,6 +197,7 @@ pub(crate) async fn register_extension_commands(
         let storage = Arc::clone(&pubsub_storage);
         let owner = extension_pubsub_owner.clone();
         let app_state = Arc::clone(&app_state);
+        let muc_domain = muc_domain.clone();
         let registered_node = descriptor.node.into_string();
         let registered_name = descriptor.name.into_string();
         let command_plugin_id = plugin_id.clone();
@@ -149,6 +207,7 @@ pub(crate) async fn register_extension_commands(
                 let storage = Arc::clone(&storage);
                 let owner = owner.clone();
                 let app_state = Arc::clone(&app_state);
+                let muc_domain = muc_domain.clone();
                 let registered_node = registered_node.clone();
                 let command_plugin_id = command_plugin_id.clone();
                 async move {
@@ -166,9 +225,10 @@ pub(crate) async fn register_extension_commands(
                     };
                     let submitted_form = ctx.command.form.as_ref();
                     let fields = extension_command_fields(submitted_form);
-                    let room = extension_field_value(&fields, "room")
-                        .or_else(|| extension_field_value(&fields, "waddle#room_jid"))
-                        .and_then(|value| ExtensionRoomJid::try_new(value).ok());
+                    let room = match form_room(&fields, &muc_domain) {
+                        Ok(room) => room,
+                        Err(ForeignFormRoom) => return foreign_form_room_result(),
+                    };
                     if let Err(err) =
                         validate_room_ai_output_mode(&registered_node, room.as_ref(), &fields)
                     {
@@ -211,6 +271,7 @@ pub(crate) async fn register_extension_commands(
                             owner,
                             app_state,
                             extension_manager: manager,
+                            muc_domain,
                             plugin_id: command_plugin_id,
                             authenticated_user_id: ctx.authenticated_user_id,
                         }),
@@ -223,62 +284,36 @@ pub(crate) async fn register_extension_commands(
     }
 }
 
-pub(crate) async fn build_extension_manager(
+/// The registry of every tenant's extension runtime, built from the
+/// deployment's catalog with one shared loader. Runtimes are built by
+/// [`TenantExtensions::reconcile`].
+pub(crate) fn tenant_extensions(
     server_config: &ServerConfig,
-    xmpp_domain: &str,
     deferred_extension_host_tools: Arc<DeferredExtensionHostTools>,
     deferred_extension_inference_host: Arc<DeferredExtensionInferenceHost>,
-) -> anyhow::Result<Arc<ExtensionManager>> {
-    let tenant_id = waddle_broker_core::identity::TenantId::parse(xmpp_domain)
-        .or_else(|_| {
-            waddle_broker_core::identity::TenantId::parse(&xmpp_domain.to_ascii_lowercase())
-        })
-        .map_err(|e| {
-            anyhow::anyhow!("invalid canonical tenant_id from xmpp_domain {xmpp_domain:?}: {e}")
+    installer: Arc<dyn ExtensionCommandInstaller>,
+) -> anyhow::Result<TenantExtensions> {
+    let loader = Arc::new(ExtensionLoader::try_new()?);
+    let catalog = if server_config.extensions.enabled {
+        server_config.extensions.validate().map_err(|error| {
+            anyhow::anyhow!("failed to initialize configured extensions: {error}")
         })?;
-    let resource_controller = Arc::new(
-        waddle_broker_core::quotas::TenantResourceController::new(
-            waddle_broker_core::quotas::TenantResourceQuotas::default(),
-        )
-        .map_err(|e| anyhow::anyhow!("invalid default tenant quotas: {e}"))?,
-    );
-    let manager = match ExtensionManager::from_config_for_tenant_with_hosts(
-        tenant_id.clone(),
-        server_config.extensions.clone(),
-        Arc::clone(&deferred_extension_host_tools) as Arc<dyn ext_host::ExtensionHostTools>,
-        Arc::clone(&deferred_extension_inference_host)
-            as Arc<dyn ext_runtime::ExtensionInferenceHost>,
-        Arc::clone(&resource_controller),
-    )
-    .await
-    {
-        Ok(mgr) => mgr.with_launch_signing_key(server_config.session_key.as_bytes()),
-        Err(error) => {
-            if server_config.extensions.enabled && !server_config.extensions.modules.is_empty() {
-                return Err(anyhow::anyhow!(
-                    "failed to initialize configured extensions: {error}"
-                ));
-            }
-            tracing::warn!(error = %error, "Failed to initialize disabled extension manager; continuing without extensions");
-            ExtensionManager::from_config_for_tenant_with_hosts(
-                tenant_id,
-                ExtensionConfig {
-                    enabled: false,
-                    cache_dir: String::new(),
-                    modules: Vec::new(),
-                },
-                Arc::clone(&deferred_extension_host_tools) as Arc<dyn ext_host::ExtensionHostTools>,
-                Arc::clone(&deferred_extension_inference_host)
-                    as Arc<dyn ext_runtime::ExtensionInferenceHost>,
-                resource_controller,
-            )
-            .await
-            .map(|mgr| mgr.with_launch_signing_key(server_config.session_key.as_bytes()))
-            .expect("BUG: failed to create disabled ExtensionManager")
+        server_config.extensions.clone()
+    } else {
+        ExtensionConfig {
+            enabled: false,
+            cache_dir: String::new(),
+            modules: Vec::new(),
         }
     };
-
-    Ok(Arc::new(manager))
+    Ok(TenantExtensions::new(
+        loader,
+        catalog,
+        server_config.session_key.as_bytes(),
+        deferred_extension_host_tools as Arc<dyn ext_host::ExtensionHostTools>,
+        deferred_extension_inference_host as Arc<dyn ext_runtime::ExtensionInferenceHost>,
+        installer,
+    ))
 }
 
 /// Reject private `/ai` output mode inside MUC rooms before extension execution
@@ -318,5 +353,41 @@ fn extension_warning_result(message: &str) -> waddle_xmpp::commands::CommandResu
         session_id: None,
         form: None,
         notes: vec![waddle_xmpp::commands::Note::error(message.to_string())],
+    }
+}
+
+#[cfg(test)]
+mod form_room_tests {
+    use super::form_room;
+    use waddle_extensions::{DataFormValue, FormFieldValue, UiActionId};
+
+    fn room_field(value: &str) -> FormFieldValue {
+        FormFieldValue {
+            name: UiActionId::try_new("room").expect("field name"),
+            values: vec![DataFormValue::new(value)],
+        }
+    }
+
+    fn muc() -> jid::DomainPart {
+        "muc.example.com".parse().expect("MUC domain")
+    }
+
+    #[test]
+    fn a_form_room_of_the_runtimes_tenant_is_accepted() {
+        let room = form_room(&[room_field("lounge@muc.example.com")], &muc())
+            .expect("a room of the tenant is accepted")
+            .expect("the form names a room");
+        assert_eq!(room.as_str(), "lounge@muc.example.com");
+    }
+
+    #[test]
+    fn a_form_room_of_another_tenant_is_rejected() {
+        assert!(form_room(&[room_field("lounge@muc.other.test")], &muc()).is_err());
+        assert!(form_room(&[room_field("lounge@example.com")], &muc()).is_err());
+    }
+
+    #[test]
+    fn a_form_without_a_room_names_none() {
+        assert!(matches!(form_room(&[], &muc()), Ok(None)));
     }
 }

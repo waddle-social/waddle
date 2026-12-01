@@ -120,6 +120,7 @@ impl GroupchatFixture {
         let mut tx = f.uow.begin().await.expect("grant transaction");
         ExtensionGrantRepository::sync_configured(
             &mut tx,
+            &"example.com".parse::<jid::DomainPart>().expect("tenant"),
             &[ConfiguredPluginGrants {
                 plugin: direct_ingress::plugin(),
                 can_send: true,
@@ -139,10 +140,11 @@ impl GroupchatFixture {
 
     pub fn invocation(&self) -> ExtensionInvocation {
         ExtensionInvocation {
+            tenant_id: super::direct_ingress::tenant(),
             session: None,
             actor_jid: self
                 .adapter
-                .plugin_actor_jid(&direct_ingress::plugin())
+                .plugin_actor_jid(&super::direct_ingress::tenant(), &direct_ingress::plugin())
                 .expect("plugin actor"),
             plugin_id: direct_ingress::plugin(),
             source_room: Some(self.room.clone()),
@@ -371,9 +373,13 @@ async fn sends_share_a_lingering_occupancy(f: IngressFixture) {
     );
     // Uninstall: the configured set no longer has the plugin.
     let mut tx = f.uow.begin().await.expect("sync transaction");
-    ExtensionGrantRepository::sync_configured(&mut tx, &[])
-        .await
-        .expect("uninstall");
+    ExtensionGrantRepository::sync_configured(
+        &mut tx,
+        &"example.com".parse::<jid::DomainPart>().expect("tenant"),
+        &[],
+    )
+    .await
+    .expect("uninstall");
     tx.commit().await.expect("uninstall commit");
     assert_eq!(f.count("extension_bot_rooms").await, 0);
     fixture.close(f).await;
@@ -388,6 +394,7 @@ async fn provider_grant_revocation(f: IngressFixture) {
     let mut tx = f.uow.begin().await.expect("sync transaction");
     ExtensionGrantRepository::sync_configured(
         &mut tx,
+        &"example.com".parse::<jid::DomainPart>().expect("tenant"),
         &[ConfiguredPluginGrants {
             plugin: direct_ingress::plugin(),
             can_send: true,
@@ -527,7 +534,7 @@ async fn requester_uses_plugin_sender(f: IngressFixture) {
     assert_eq!(f.count("ingress_messages").await, 1);
     let sender = fixture
         .adapter
-        .plugin_actor_jid(&invocation.plugin_id)
+        .plugin_actor_jid(&super::direct_ingress::tenant(), &invocation.plugin_id)
         .expect("plugin actor")
         .to_bare();
     assert_eq!(
@@ -716,6 +723,7 @@ pub(super) async fn managed_room(
     let mut tx = f.uow.begin().await.expect("grant transaction");
     ExtensionGrantRepository::sync_configured(
         &mut tx,
+        &"example.com".parse::<jid::DomainPart>().expect("tenant"),
         &[ConfiguredPluginGrants {
             plugin: direct_ingress::plugin(),
             can_send: true,
@@ -726,9 +734,10 @@ pub(super) async fn managed_room(
     .expect("provider room grant");
     tx.commit().await.expect("grant commit");
     let invocation = ExtensionInvocation {
+        tenant_id: super::direct_ingress::tenant(),
         session: None,
         actor_jid: adapter
-            .plugin_actor_jid(&direct_ingress::plugin())
+            .plugin_actor_jid(&super::direct_ingress::tenant(), &direct_ingress::plugin())
             .expect("plugin actor"),
         plugin_id: direct_ingress::plugin(),
         source_room: Some(room.clone()),
@@ -832,7 +841,7 @@ async fn join_is_listed_before_it_is_seen(f: IngressFixture) {
         Arc::new(move |_occupant, _presence| {
             let (db, room, listed) = (db.clone(), room.clone(), listed_tx.clone());
             Box::pin(async move {
-                let bots = crate::server::extension_bot_rooms::list(&db, &room)
+                let bots = crate::server::extension_bot_rooms::list(&db, "example.com", &room)
                     .await
                     .expect("bot listing");
                 let _ = listed.send(bots);

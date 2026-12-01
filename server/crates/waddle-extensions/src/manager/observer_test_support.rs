@@ -1,10 +1,8 @@
 //! Construction of real fixture actors with deterministic observation controls.
 
-use super::{
-    Arc, ExtensionCapability, ExtensionManager, HashSet, LoadedExtension, Path, WasmExtensionActor,
-    WasmRuntime,
-};
+use super::{Arc, ExtensionCapability, ExtensionManager, HashSet, Path, WasmExtensionActor};
 use crate::observer_test_support::ObserverTestPlugin;
+use crate::runtime::{LoadedExtension, WasmRuntime};
 
 impl ExtensionManager {
     /// Load real fixture actors with independent deterministic invocation controls.

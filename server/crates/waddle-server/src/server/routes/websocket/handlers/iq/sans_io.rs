@@ -457,7 +457,7 @@ async fn handle_sans_io_iq_with_relay_override(
             sm_session_registry: Some(&state.deps.protocol.sm_session_registry),
             mam_storage: Some(&state.deps.protocol.mam_storage),
             inbox_storage: Some(&state.deps.protocol.inbox_storage),
-            extension_manager: Some(&state.deps.protocol.extension_manager),
+            extensions: Some(&state.deps.protocol.extensions),
             room_registry: Some(&state.deps.protocol.room_registry),
             web_socket_state: Some(state),
             authenticated_principal: authenticated_session

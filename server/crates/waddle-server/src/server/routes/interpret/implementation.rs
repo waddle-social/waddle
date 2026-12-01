@@ -830,9 +830,9 @@ pub(in crate::server::routes::interpret) async fn enrich_message_event(
     // embeds it adds as the payload-count delta before/after.
     let started = std::time::Instant::now();
     let payloads_before = message.payloads.len();
-    let enriched = if deps.extension_manager.is_none() {
+    let enriched = if deps.extensions.is_none() {
         debug!(
-            "RequestEnrichment: no extension_manager in Deps; \
+            "RequestEnrichment: no extensions in Deps; \
              feeding original message back unchanged"
         );
         message

@@ -28,6 +28,7 @@ pub async fn extension_submission(
     let mut tx = fixture.uow.begin().await.expect("grant transaction");
     ExtensionGrantRepository::sync_configured(
         &mut tx,
+        &"example.com".parse::<jid::DomainPart>().expect("tenant"),
         &[ConfiguredPluginGrants {
             plugin: plugin.clone(),
             can_send: true,
@@ -36,10 +37,14 @@ pub async fn extension_submission(
     )
     .await
     .expect("configure send grant");
-    let grant = ExtensionGrantRepository::active_send_grant(&mut tx, &plugin)
-        .await
-        .expect("resolve send grant")
-        .expect("active grant");
+    let grant = ExtensionGrantRepository::active_send_grant(
+        &mut tx,
+        &"example.com".parse::<jid::DomainPart>().expect("tenant"),
+        &plugin,
+    )
+    .await
+    .expect("resolve send grant")
+    .expect("active grant");
     tx.commit().await.expect("persist grant");
     let mut submission = fixture.submission(Some(origin), body);
     let requester = fixture.principal.bare_jid().clone();
@@ -75,10 +80,14 @@ pub async fn revoke_after_commit(fixture: &IngressFixture, submission: &IngressS
     };
     let mut tx = fixture.uow.begin().await.expect("revoke transaction");
     assert_eq!(
-        ExtensionGrantRepository::sync_configured(&mut tx, &[])
-            .await
-            .expect("revoke grant")
-            .revoked,
+        ExtensionGrantRepository::sync_configured(
+            &mut tx,
+            &"example.com".parse::<jid::DomainPart>().expect("tenant"),
+            &[]
+        )
+        .await
+        .expect("revoke grant")
+        .revoked,
         1
     );
     tx.commit().await.expect("persist revocation");

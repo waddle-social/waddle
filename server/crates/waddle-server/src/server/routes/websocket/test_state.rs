@@ -82,6 +82,16 @@ pub(crate) struct TestStateOverrides {
     /// The route stanzas for unserved domains are offered to. Unset, S2S is
     /// disabled and the route refuses every stanza.
     pub(crate) remote_route: Option<Arc<dyn crate::destination::RemoteRoute>>,
+    /// Extension managers of tenants other than the default one, each served
+    /// as that tenant's runtime. A tenant the resolver does not serve is
+    /// skipped.
+    pub(crate) tenant_extension_managers: Vec<(
+        waddle_broker_core::identity::TenantId,
+        Arc<ExtensionManager>,
+    )>,
+    /// Every tenant's extension runtimes, in place of the ones built from
+    /// the extension managers.
+    pub(crate) extensions: Option<Arc<crate::server::tenant_extensions::TenantExtensions>>,
 }
 
 /// Push-service signing secret shared by every test state in this process, so
@@ -103,6 +113,103 @@ pub(crate) async fn empty_extension_manager() -> Arc<ExtensionManager> {
         })
         .await
         .expect("empty extension manager"),
+    )
+}
+
+/// The fixture tenant's extension input: the deployment default tenant at
+/// `example.com`.
+pub(crate) fn default_tenant_extensions_input(
+    app_state: &AppState,
+) -> crate::server::tenant_extensions::TenantExtensionsInput {
+    crate::server::tenant_extensions::TenantExtensionsInput {
+        tenant_id: app_state.tenant_resolver.fallback_tenant().tenant_id,
+        account_domain: <jid::DomainPart as std::str::FromStr>::from_str("example.com")
+            .expect("fixture domain"),
+        muc_domain: <jid::DomainPart as std::str::FromStr>::from_str("muc.example.com")
+            .expect("fixture MUC domain"),
+        extensions_service: "extensions.example.com"
+            .parse()
+            .expect("fixture extensions service"),
+        manifest: None,
+        deployment_default: true,
+    }
+}
+
+/// `extension_manager` as the default tenant's runtime and each of
+/// `others` as its tenant's, with their commands registered as production
+/// registers them.
+async fn tenant_extensions_fixture(
+    app_state: &Arc<AppState>,
+    extension_manager: Arc<ExtensionManager>,
+    others: Vec<(
+        waddle_broker_core::identity::TenantId,
+        Arc<ExtensionManager>,
+    )>,
+    pubsub_storage: Arc<dyn waddle_xmpp::pubsub::PubSubStorage>,
+) -> crate::server::tenant_extensions::TenantExtensions {
+    let default_service: jid::BareJid = "extensions.example.com"
+        .parse()
+        .expect("fixture extensions service");
+    let resolver = &app_state.tenant_resolver;
+    let mut tenants = vec![(
+        default_tenant_extensions_input(app_state),
+        extension_manager,
+    )];
+    for (tenant_id, manager) in others {
+        let input = resolver
+            .active_tenants()
+            .iter()
+            .find(|tenant| tenant.tenant_id == tenant_id)
+            .and_then(|tenant| {
+                crate::server::tenant_extensions::TenantExtensionsInput::from_resolver(
+                    resolver,
+                    tenant,
+                    &default_service,
+                )
+            });
+        if let Some(input) = input {
+            tenants.push((input, manager));
+        }
+    }
+    crate::server::tenant_extensions::TenantExtensions::fixed(
+        tenants,
+        &crate::server::extension_commands::ServerExtensionCommands {
+            pubsub_storage,
+            app_state: Arc::clone(app_state),
+        },
+    )
+    .await
+}
+
+/// `extension_manager` as the runtime of the default tenant of the built
+/// `state`, for a test that swaps the extensions of a state it built.
+#[cfg(test)]
+pub(crate) async fn default_extensions_for(
+    state: &WebSocketState,
+    extension_manager: Arc<ExtensionManager>,
+) -> Arc<crate::server::tenant_extensions::TenantExtensions> {
+    let tenant = state.default_tenant();
+    let input = crate::server::tenant_extensions::TenantExtensionsInput {
+        tenant_id: tenant.tenant_id().clone(),
+        account_domain: tenant.account_domain().clone(),
+        muc_domain: tenant.services().muc.parse().expect("fixture MUC domain"),
+        extensions_service: tenant
+            .services()
+            .extensions
+            .parse()
+            .expect("fixture extensions service"),
+        manifest: None,
+        deployment_default: true,
+    };
+    Arc::new(
+        crate::server::tenant_extensions::TenantExtensions::fixed(
+            vec![(input, extension_manager)],
+            &crate::server::extension_commands::ServerExtensionCommands {
+                pubsub_storage: Arc::clone(&state.deps.protocol.pubsub_storage),
+                app_state: Arc::clone(&state.deps.app_state),
+            },
+        )
+        .await,
     )
 }
 
@@ -145,6 +252,8 @@ where
         without_durable_sm,
         s2s_federation,
         remote_route,
+        tenant_extension_managers,
+        extensions: extensions_override,
     } = overrides;
     let db_pool = match db_pool_override {
         Some(db_pool) => db_pool,
@@ -364,11 +473,25 @@ where
         push: "push.example.com".to_string(),
         community: "community.example.com".to_string(),
     };
+    let pubsub_storage = shared_pubsub.unwrap_or(pubsub_storage);
+    let extensions = match extensions_override {
+        Some(extensions) => extensions,
+        None => Arc::new(
+            tenant_extensions_fixture(
+                &app_state,
+                extension_manager,
+                tenant_extension_managers,
+                Arc::clone(&pubsub_storage),
+            )
+            .await,
+        ),
+    };
     // Mirror `http.rs`: the bot hat is server-assigned for every bot JID.
     crate::server::extension_bot::install_bot_hats(
         &app_state.server_hats,
         service_domains.clone(),
-        Arc::clone(&extension_manager),
+        Arc::clone(&extensions),
+        Arc::clone(&app_state.tenant_resolver),
     );
 
     let state = Arc::new(WebSocketState {
@@ -431,7 +554,7 @@ where
                         .await;
                         registry
                     },
-                    extension_manager,
+                    extensions,
                     bot_avatars: Arc::new(
                         BotAvatars::loopback(),
                     ),
@@ -442,7 +565,7 @@ where
                     muji_pre_dispatch_action_rate_limit: Arc::new(
                         waddle_xmpp::protocol::handlers::session_initiate_rate_limit::MujiActionRateLimit::with_defaults(),
                     ),
-                    pubsub_storage: shared_pubsub.unwrap_or(pubsub_storage),
+                    pubsub_storage,
                     push_store: Arc::new(
                         DatabasePushRegistrationStore::try_new(
                             app_state.db_pool.global().clone(),
