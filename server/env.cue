@@ -1373,7 +1373,7 @@ schema.#Project & {
 					for env_name in WADDLE_SESSION_KEY WADDLE_OCCUPANT_ID_SECRET; do
 					  yq -e "select(.kind == \"Deployment\") | .spec.template.spec.containers[] | select(.name == \"waddle-server\") | (.env // [])[] | select(.name == \"${env_name}\" and .valueFrom.secretKeyRef.name == \"waddle-runtime-secrets\" and .valueFrom.secretKeyRef.optional == false)" "${gitops_render}" > /dev/null
 					done
-					for apns_env in 'WADDLE_APNS_KEY_PATH|/var/run/secrets/waddle-apns/AuthKey.p8' 'WADDLE_APNS_TEAM_ID|6KXCJGJ45W' 'WADDLE_APNS_KEY_ID|CJR7U5CXHP' 'WADDLE_APNS_BUNDLE_ID|p4x.waddle.social'; do
+					for apns_env in 'WADDLE_APNS_KEY_PATH|/var/run/secrets/waddle-apns/AuthKey.p8' 'WADDLE_APNS_TEAM_ID|F469T889XJ' 'WADDLE_APNS_KEY_ID|URPG5K3MR4' 'WADDLE_APNS_BUNDLE_ID|social.waddle.app'; do
 					  env_name="${apns_env%%|*}"
 					  env_value="${apns_env#*|}"
 					  yq -e "select(.kind == \"Deployment\") | .spec.template.spec.containers[] | select(.name == \"waddle-server\") | (.env // [])[] | select(.name == \"${env_name}\" and .value == \"${env_value}\")" "${gitops_render}" > /dev/null

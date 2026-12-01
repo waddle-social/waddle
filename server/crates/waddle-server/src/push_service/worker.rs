@@ -2417,7 +2417,7 @@ mod tests {
         let store = store().await;
         let owner = owner();
         let node = store
-            .ensure_node(&owner, "p4x.waddle.social")
+            .ensure_node(&owner, "social.waddle.app")
             .await
             .expect("node");
         store

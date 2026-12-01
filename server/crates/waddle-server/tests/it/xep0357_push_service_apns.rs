@@ -46,7 +46,7 @@ use waddle_xmpp::push::types::TransientFailure;
 use waddle_xmpp::xep::xep0004::NS_DATA_FORMS;
 use waddle_xmpp::xep::xep0357::NS_PUSH;
 
-const BUNDLE_ID: &str = "p4x.waddle.social";
+const BUNDLE_ID: &str = "social.waddle.app";
 const PUSH_SERVICE_JID: &str = "push.example.com";
 const TOKEN_A: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 const TOKEN_B: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
@@ -1311,7 +1311,7 @@ async fn offline_propose_reaches_only_pushkit_and_plain_dm_reaches_only_alert_to
         .await
         .expect("alert node");
     let voip_node = push
-        .ensure_node(&recipient, "p4x.waddle.social.voip")
+        .ensure_node(&recipient, "social.waddle.app.voip")
         .await
         .expect("VoIP node");
     for (node, token) in [(alert_node.node(), TOKEN_A), (voip_node.node(), TOKEN_B)] {
@@ -1402,7 +1402,7 @@ async fn offline_propose_reaches_only_pushkit_and_plain_dm_reaches_only_alert_to
     assert_eq!(calls.len(), 1, "one request reaches PushKit token");
     let call = &calls[0];
     assert_eq!(call.push_type, ApnsPushType::Voip);
-    assert_eq!(call.topic, "p4x.waddle.social.voip");
+    assert_eq!(call.topic, "social.waddle.app.voip");
     assert_eq!(call.priority, ApnsPriority::Immediate);
     assert_eq!(call.expiration, expires);
     assert!(call.collapse_id.is_none());
@@ -1524,7 +1524,7 @@ async fn call_payload_has_no_title_or_subtitle_with_rich_summary_and_names() {
     let store = store_with_apns(sender.clone(), counting_tokens()).await;
     let owner = owner();
     let node = store
-        .ensure_node(&owner, "p4x.waddle.social.voip")
+        .ensure_node(&owner, "social.waddle.app.voip")
         .await
         .expect("VoIP node");
     register_apple_device(&store, &owner, node.node(), "iphone", "prod", TOKEN_A).await;
@@ -1590,7 +1590,7 @@ async fn missed_call_is_an_alert_on_ordinary_nodes_and_not_applicable_to_fcm() {
         .await
         .expect("alert node");
     let voip = store
-        .ensure_node(&owner, "p4x.waddle.social.voip")
+        .ensure_node(&owner, "social.waddle.app.voip")
         .await
         .expect("VoIP node");
     register_apple_device(&store, &owner, alert.node(), "iphone", "prod", TOKEN_A).await;
@@ -1662,7 +1662,7 @@ async fn malformed_call_metadata_fails_without_sending_or_disabling_devices() {
     let store = store_with_apns(sender.clone(), counting_tokens()).await;
     let owner = owner();
     let node = store
-        .ensure_node(&owner, "p4x.waddle.social.voip")
+        .ensure_node(&owner, "social.waddle.app.voip")
         .await
         .expect("VoIP node");
     register_apple_device(&store, &owner, node.node(), "iphone", "prod", TOKEN_A).await;
@@ -1738,7 +1738,7 @@ async fn voip_node_skips_non_apns_devices_without_retry_or_disable() {
     let store = store_with_apns(sender.clone(), counting_tokens()).await;
     let owner = owner();
     let node = store
-        .ensure_node(&owner, "p4x.waddle.social.voip")
+        .ensure_node(&owner, "social.waddle.app.voip")
         .await
         .expect("VoIP node");
     register_apple_device(&store, &owner, node.node(), "iphone", "prod", TOKEN_A).await;
@@ -1828,7 +1828,7 @@ async fn notification_wake_state(
         .expect("APNs topics");
     let recipient: BareJid = "juliet@example.com".parse().expect("recipient");
     let node = push
-        .ensure_node(&recipient, "p4x.waddle.social.voip")
+        .ensure_node(&recipient, "social.waddle.app.voip")
         .await
         .expect("VoIP node");
     register_apple_device(&push, &recipient, node.node(), "phone", "prod", TOKEN_A).await;

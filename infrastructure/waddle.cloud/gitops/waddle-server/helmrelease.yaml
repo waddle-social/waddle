@@ -130,11 +130,11 @@ spec:
       - name: WADDLE_APNS_KEY_PATH
         value: /var/run/secrets/waddle-apns/AuthKey.p8
       - name: WADDLE_APNS_TEAM_ID
-        value: 6KXCJGJ45W
+        value: F469T889XJ
       - name: WADDLE_APNS_KEY_ID
-        value: CJR7U5CXHP
+        value: URPG5K3MR4
       - name: WADDLE_APNS_BUNDLE_ID
-        value: p4x.waddle.social
+        value: social.waddle.app
       - name: WADDLE_PROVIDER_GITHUB_WEBHOOK_EVENT_HEADER
         value: x-github-event
       - name: WADDLE_PROVIDER_GITHUB_WEBHOOK_DELIVERY_HEADER

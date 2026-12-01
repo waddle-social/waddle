@@ -110,7 +110,7 @@ These already exist in `waddle-infra` and are synced into `waddle-next` by
 | 1Password Item | Properties | Target K8s Secret (`waddle-next`) |
 | --- | --- | --- |
 | `server-runtime-production` | `r2-access-key-id`, `r2-secret-access-key`, `github-app-webhook-secret` | `waddle-runtime-secrets` |
-| `app-apple` | `file/notifications.p8` | `waddle-apns-production` |
+| `app-apple` | `file/notifications-F469T889XJ.p8` | `waddle-apns-production` |
 | `livekit-sfu` | `api-key`, `api-secret`, `webhook-secret`, `turn-shared-secret` | `waddle-livekit-config` |
 
 ### 1.3 Verify 1Password items and `ExternalSecret` mappings
@@ -627,7 +627,7 @@ Once legacy `waddle` is completely gone, clean up retired secrets in the
   - `waddle-next-openfga`
   - `waddle-next-runtime`
   - `waddle-next-scaleway-kms`
-  - `app-apple` (`file/notifications.p8`)
+  - `app-apple` (`file/notifications-F469T889XJ.p8`)
   - `livekit-sfu` (`api-key`, `api-secret`, `webhook-secret`, `turn-shared-secret`)
 - Confirm no orphaned Mayastor PVs remain:
 
