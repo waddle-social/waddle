@@ -166,6 +166,7 @@ async fn dispatch_web_device_owned(
     device: &dispatch::SealedActiveDevice,
     parsed: &dispatch::ParsedPushPayload,
     item_id: &str,
+    recipient: &str,
     provider: WebPushDispatchProvider<'_>,
 ) -> DispatchedAttempt {
     let target = match dispatch::WebPushTarget::try_from_sealed(device, provider.secrets) {
@@ -193,6 +194,7 @@ async fn dispatch_web_device_owned(
         &target,
         parsed,
         item_id,
+        recipient,
         provider.signer,
         provider.sub,
         provider.sender,
@@ -1002,6 +1004,7 @@ impl DatabasePushServiceStore {
         let item_id_arc: Arc<str> = Arc::from(job.item_id);
         let node_arc: Arc<str> = Arc::from(job.node);
         let app_id_arc: Arc<str> = Arc::from(job.app_id);
+        let recipient_arc: Arc<str> = Arc::from(recipient.to_string());
         let secrets = Arc::clone(&self.secrets);
         // `Arc` so the per-device fan-out clones a refcount, not the
         // parsed payload, for the web-arm log context.
@@ -1012,6 +1015,7 @@ impl DatabasePushServiceStore {
                 let item_id = Arc::clone(&item_id_arc);
                 let node = Arc::clone(&node_arc);
                 let app_id = Arc::clone(&app_id_arc);
+                let recipient = Arc::clone(&recipient_arc);
                 let secrets = Arc::clone(&secrets);
                 let web_provider = web_provider.clone();
                 let apns_provider = apns_provider.clone();
@@ -1062,6 +1066,7 @@ impl DatabasePushServiceStore {
                                 &device,
                                 parsed,
                                 &item_id,
+                                &recipient,
                                 WebPushDispatchProvider {
                                     signer,
                                     sender,
@@ -1153,6 +1158,7 @@ impl DatabasePushServiceStore {
                                     fcm_dispatch::FcmJobContext {
                                         item_id: &item_id,
                                         app_id: &app_id,
+                                        recipient: &recipient,
                                     },
                                     provider,
                                     &secrets,

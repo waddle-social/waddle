@@ -403,6 +403,7 @@ pub(crate) async fn dispatch_one_web_push(
     target: &WebPushTarget,
     parsed: &ParsedPushPayload,
     item_id: &str,
+    recipient: &str,
     signer: &Arc<dyn VapidSigner>,
     sub: &VapidSub,
     sender: &Arc<dyn WebPushSender>,
@@ -417,6 +418,7 @@ pub(crate) async fn dispatch_one_web_push(
         parsed.thread.as_deref(),
         envelope_item(parsed, item_id),
         parsed.message_count,
+        recipient,
     );
     let plaintext = envelope.to_plaintext();
     let payload = encrypt::encrypt(&target.keys, &plaintext, push_class.bucket_size())
@@ -428,7 +430,7 @@ pub(crate) async fn dispatch_one_web_push(
         .map_err(|err| XmppError::internal(format!("web push JWT sign failed: {err}")))?;
     let public_key = signer.current_public_key();
     let key_b64u = vapid_k_header(&public_key);
-    let topic = push_topic_for(push_class, &conversation_str);
+    let topic = push_topic_for(push_class, recipient, &conversation_str);
     let outcome = sender
         .send(WebPushRequest {
             endpoint: &target.endpoint,

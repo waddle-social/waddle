@@ -141,6 +141,8 @@ pub(super) struct FcmJobContext<'a> {
     pub(super) item_id: &'a str,
     /// `push_nodes.app_id`: the application the device registered with.
     pub(super) app_id: &'a str,
+    /// Bare JID of the account the push is for (the envelope's `to`).
+    pub(super) recipient: &'a str,
 }
 
 /// Typed result the worker wraps into its `DispatchedAttempt`.
@@ -318,6 +320,7 @@ pub(super) async fn dispatch_fcm_device(
             parsed.thread.as_deref(),
             envelope_item(parsed, job.item_id),
             parsed.message_count,
+            job.recipient,
         )
         .to_plaintext(),
     );
