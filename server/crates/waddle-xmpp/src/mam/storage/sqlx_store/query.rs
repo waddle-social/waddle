@@ -1,7 +1,7 @@
 use jid::BareJid;
-use sqlx::{QueryBuilder, Sqlite};
 use waddle_xmpp_core::mam::{ArchiveOrdinal, MamQuery};
 
+use crate::mam::storage::MamSql;
 use crate::mam::MamArchiveKind;
 
 /// Pre-computed bind values for the SQL `with` filter.
@@ -74,10 +74,7 @@ pub(super) fn escape_like_pattern(value: &str) -> String {
 /// and has no wildcard escape other than bracket classes, which lets
 /// each character of the term become a class of its case variants
 /// (see [`sqlite_fulltext_glob`]) with no custom SQL function.
-fn push_sqlite_fulltext_filter<'args>(
-    builder: &mut QueryBuilder<'args, Sqlite>,
-    query: &'args MamQuery,
-) {
+fn push_sqlite_fulltext_filter(builder: &mut MamSql, query: &MamQuery) {
     let Some(fulltext) = query.fulltext.as_ref() else {
         return;
     };
@@ -168,11 +165,8 @@ macro_rules! push_common_mam_filters {
         }
         if !$query.ids.is_empty() {
             $builder.push(" AND id IN (");
-            let mut ids = $builder.separated(", ");
-            for id in &$query.ids {
-                ids.push_bind(id.as_str());
-            }
-            ids.push_unseparated(")");
+            $builder.push_bind_list($query.ids.iter().map(String::as_str));
+            $builder.push(")");
         }
         if !$query.stanza_ids.is_empty() {
             // Room pins pass archive-primary IDs. DM pins pass the pair-stable
@@ -180,16 +174,10 @@ macro_rules! push_common_mam_filters {
             // participant's personal archive row. Match both so the same MAM
             // filter hydrates pinned bodies for rooms and DMs.
             $builder.push(" AND (id IN (");
-            let mut ids = $builder.separated(", ");
-            for id in &$query.stanza_ids {
-                ids.push_bind(id.as_str());
-            }
-            ids.push_unseparated(") OR stanza_id IN (");
-            let mut stanza_ids = $builder.separated(", ");
-            for id in &$query.stanza_ids {
-                stanza_ids.push_bind(id.as_str());
-            }
-            stanza_ids.push_unseparated("))");
+            $builder.push_bind_list($query.stanza_ids.iter().map(|id| id.as_str()));
+            $builder.push(") OR stanza_id IN (");
+            $builder.push_bind_list($query.stanza_ids.iter().map(|id| id.as_str()));
+            $builder.push("))");
         }
         if let Some(thread_id) = $query.thread_id.as_ref() {
             $builder
@@ -206,11 +194,11 @@ macro_rules! push_common_mam_filters {
     }};
 }
 
-pub(super) fn push_sqlite_mam_filters<'args>(
-    builder: &mut QueryBuilder<'args, Sqlite>,
-    archive_jid: &'args str,
-    query: &'args MamQuery,
-    with_filter: Option<&'args WithFilter>,
+pub(super) fn push_sqlite_mam_filters(
+    builder: &mut MamSql,
+    archive_jid: &str,
+    query: &MamQuery,
+    with_filter: Option<&WithFilter>,
     filter_before: Option<ArchiveOrdinal>,
     filter_after: Option<ArchiveOrdinal>,
 ) {

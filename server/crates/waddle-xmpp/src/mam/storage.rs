@@ -7,6 +7,7 @@
 //! - RSM (Result Set Management) pagination
 
 mod error;
+mod executor;
 mod in_memory;
 mod query_semantics;
 mod sqlx_store;
@@ -17,9 +18,11 @@ mod traits;
 mod tests;
 
 pub use error::MamStorageError;
+pub use executor::{MamRow, MamSql, MamSqlError, MamSqlExecutor, MamValue};
 pub use in_memory::InMemoryMamStorage;
 pub use sqlx_store::{
-    lock_archive_sequence_on_sqlite_connection, store_archived_message_on_sqlite_connection,
-    ArchiveExpectation, MamTxStoreError, MamTxStoreOutcome, SqlxMamStorage,
+    lock_archive_sequence, lock_archive_sequence_on_sqlite_connection, query_archive,
+    store_archived_message, store_archived_message_on_sqlite_connection, ArchiveExpectation,
+    MamTxStoreError, MamTxStoreOutcome, SqlxMamStorage,
 };
 pub use traits::{MamArchiveKind, MamStorage, StoreOutcome, TerminalTombstoneOutcome};

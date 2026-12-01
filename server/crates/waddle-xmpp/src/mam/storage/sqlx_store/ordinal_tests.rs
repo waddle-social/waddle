@@ -23,10 +23,14 @@ async fn store_expected(
     message: &ArchivedMessage,
     expectation: ArchiveExpectation,
 ) -> Result<MamTxStoreOutcome, MamTxStoreError> {
-    let mut tx = storage.pool.begin().await?;
+    let mut tx = storage
+        .pool
+        .begin()
+        .await
+        .map_err(crate::mam::MamSqlError::from)?;
     let result =
         store_archived_message_on_sqlite_connection(&mut tx, archive, message, expectation).await?;
-    tx.commit().await?;
+    tx.commit().await.map_err(crate::mam::MamSqlError::from)?;
     Ok(result)
 }
 
