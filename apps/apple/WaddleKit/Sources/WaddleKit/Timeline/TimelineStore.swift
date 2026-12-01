@@ -46,6 +46,7 @@ public final class TimelineStore {
     private let maxItemsPerConversation: Int
     private let maxPendingMutations: Int?
     private let usesArchivePresentationIDs: Bool
+    private let performanceSignposts: PerformanceSignposts
     private var timelines: [ConversationID: ConversationTimeline] = [:]
     private var entries: [ConversationID: [Entry]] = [:]
     private var parked: [ConversationID: [RankedMutation]] = [:]
@@ -62,9 +63,13 @@ public final class TimelineStore {
     /// Rows a conversation keeps once live inserts start trimming.
     public var capacity: Int { maxItemsPerConversation }
 
-    public init(maxItemsPerConversation: Int = 500, maxPendingMutations: Int = 200) {
+    public init(
+        maxItemsPerConversation: Int = 500, maxPendingMutations: Int = 200,
+        performanceSignposts: PerformanceSignposts = PerformanceSignposts()
+    ) {
         self.maxItemsPerConversation = maxItemsPerConversation
         self.maxPendingMutations = maxPendingMutations
+        self.performanceSignposts = performanceSignposts
         usesArchivePresentationIDs = false
     }
 
@@ -73,6 +78,7 @@ public final class TimelineStore {
         maxItemsPerConversation = .max
         maxPendingMutations = nil
         usesArchivePresentationIDs = true
+        performanceSignposts = PerformanceSignposts()
     }
 
     /// The observable timeline for `conversation`, created on first use.
@@ -673,20 +679,22 @@ public final class TimelineStore {
             conversationsChangedInBatch?.insert(conversation)
             return
         }
-        let list = entries[conversation] ?? []
-        let items = list.map { enriched($0, among: list) }
-        var retained: [String: TimelineItem] = [:]
-        if let evidence = residentThreadEvidence[conversation] {
-            let resident = Set(items.lazy.filter { $0.threadCopySuppression?.prefersArchiveCopy(isEdited: true) == true }
-                .map(\.presentationID))
-            let remaining = evidence.filter { resident.contains($0.key) }
-            residentThreadEvidence[conversation] = remaining.isEmpty ? nil : remaining
-            retained = remaining.compactMapValues {
-                $0.replacement.map { enriched($0, among: [], applyThreadSuppression: false) }
+        performanceSignposts.withInterval(.timelinePublish) {
+            let list = entries[conversation] ?? []
+            let items = list.map { enriched($0, among: list) }
+            var retained: [String: TimelineItem] = [:]
+            if let evidence = residentThreadEvidence[conversation] {
+                let resident = Set(items.lazy.filter { $0.threadCopySuppression?.prefersArchiveCopy(isEdited: true) == true }
+                    .map(\.presentationID))
+                let remaining = evidence.filter { resident.contains($0.key) }
+                residentThreadEvidence[conversation] = remaining.isEmpty ? nil : remaining
+                retained = remaining.compactMapValues {
+                    $0.replacement.map { enriched($0, among: [], applyThreadSuppression: false) }
+                }
             }
-        }
-        timeline(for: conversation).publish(items, retainedReplies: retained) { threadID in
-            archivedThreadReplies?(ThreadKey(room: conversation.jid, threadID: threadID)) ?? []
+            timeline(for: conversation).publish(items, retainedReplies: retained) { threadID in
+                archivedThreadReplies?(ThreadKey(room: conversation.jid, threadID: threadID)) ?? []
+            }
         }
     }
 

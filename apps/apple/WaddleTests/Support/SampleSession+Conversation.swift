@@ -83,3 +83,63 @@ extension SampleSession {
         )
     }
 }
+
+#if os(macOS)
+extension SampleSession {
+    // Home rooms let the sample show its image attachments without a consent prompt.
+    static let performanceRooms = [bare("general@muc.waddle.test"), bare("design@muc.waddle.test")]
+
+    /// Loads the room histories in batches, as settled archive pages.
+    func seedPerformanceRooms(image: SharedFile) {
+        coordinator.directory.apply(Topology(
+            spaces: [Space(id: "hq", serviceJID: nil, name: "Waddle HQ", summary: nil)],
+            channels: [
+                Channel(roomJID: Self.performanceRooms[0], name: "general", position: 0, spaceID: "hq"),
+                Channel(roomJID: Self.performanceRooms[1], name: "design", position: 1, spaceID: "hq"),
+            ]
+        ))
+        for room in Self.performanceRooms {
+            join(room, as: .member, role: .participant)
+            coordinator.timelines.ingest(contentsOf: Self.performanceMessages(in: room, indices: 0..<2_000, image: image))
+        }
+    }
+
+    /// Negative indices are older than the room's retained history.
+    static func performanceMessages(in room: BareJID, indices: Range<Int>, image: SharedFile) -> [WireMessage] {
+        let authors = ["mika", "jo", "priya"]
+        return indices.map { index in
+            let id = "performance-\(index)"
+            let stanza = StanzaID(id: id, by: room)
+            let hasImage = index.isMultiple(of: 8)
+            let body: String
+            let markupSpans: [MarkupSpan]
+            if hasImage {
+                body = "Here is the draft for update \(index)."
+                markupSpans = []
+            } else if index.isMultiple(of: 3) {
+                let draft = Draft(text: """
+                    **Release update \(index)**
+
+                    The server tests are green. Please check the chat history on each device.
+
+                    Once the remaining changes land on `main`, we can tag the build and post the notes.
+                    """)
+                let composed = MessageComposer.compose(draft)!
+                body = composed.body
+                markupSpans = composed.options.markupSpans
+            } else {
+                body = "I have checked the latest build. This is update \(index)."
+                markupSpans = []
+            }
+            return WireMessage(
+                source: .archive(mamID: id), type: .groupchat, from: room.with(resource: authors[abs(index / 3) % authors.count]),
+                to: ana.jid.with(resource: "mac"),
+                identity: MessageIdentity(messageID: nil, originID: nil, stanzaID: stanza, stanzaIDs: [stanza]),
+                timestamp: date(TimeInterval(index) * 60), body: body,
+                markupSpans: markupSpans,
+                sharedFiles: hasImage ? [image] : []
+            )
+        }
+    }
+}
+#endif
