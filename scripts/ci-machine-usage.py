@@ -9,7 +9,7 @@
 The runner benchmark (ci/runner-benchmark) runs the Rust shard lane on several
 Namespace machine shapes. `WADDLE_CI_METRIC` lines give each phase's duration;
 the samples give the cores and memory the whole machine had busy meanwhile,
-including PostgreSQL and the Nix daemon, which the lane's own per-process
+including the Nix daemon, which the lane's own per-process
 figures leave out.
 """
 

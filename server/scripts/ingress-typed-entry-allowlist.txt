@@ -1,37 +1,19 @@
 # Code in the ingress modules, outside the typed entry
 # (crates/waddle-server/src/ingress_substrate/typed_entry.rs), that may
-# attest a transaction, open one directly on a database handle, take the
-# epoch row lock without the entry's witness, run statements on an
-# autocommit connection, or take a bare transaction parameter.
+# open a transaction directly on a database handle, take the epoch row lock
+# without the entry's witness, run statements on an autocommit connection,
+# or take a bare transaction parameter.
 #
 # Format: `<path relative to server/>
-# <attest|begin|epoch-lock|autocommit|bare-transaction> <count>`.
-# scripts/check-ingress-typed-entry.py defines the five kinds and requires
+# <begin|epoch-lock|autocommit|bare-transaction> <count>`.
+# scripts/check-ingress-typed-entry.py defines the four kinds and requires
 # each listed file to hold exactly that many occurrences.
 
-# --- Read-only attach- and verify-time checks ------------------------------
-# These attest or open a read-only transaction, inspect catalog or archive
-# state, and write no ingress rows.
-
-# RelationGuardCapability::verify_inner: a READ ONLY lock transaction on the
-# main lane and a REPEATABLE READ READ ONLY snapshot on the reserved ingress
-# lane verify the candidate guard, its ACLs and the owner marker once, before
-# any relation-guard transaction is opened.
-crates/waddle-server/src/ingress_uow/relation_guard.rs attest 1
-crates/waddle-server/src/ingress_uow/relation_guard.rs begin 2
-
-# Room-observation schema. `initialize_room_observations` (SQLite immediate,
-# PostgreSQL catalog-fenced) and the owner preparation are owner-phase DDL
-# and never run under the runtime role; the attach-time verifier opens one
-# catalog-fenced read-only transaction, attests it, and checks lineage,
-# schema and the owner marker.
-crates/waddle-server/src/ingress_uow/room_observation/schema.rs attest 1
-crates/waddle-server/src/ingress_uow/room_observation/schema.rs begin 4
-
-# DarkSharedCorrectness::lookup_archive_or_stanza_id: READ COMMITTED READ ONLY
-# archive lookup on the main lane, always rolled back.
-crates/waddle-server/src/ingress/shared_correctness.rs attest 1
-crates/waddle-server/src/ingress/shared_correctness.rs begin 1
+# --- Schema initialization --------------------------------------------------
+# Room-observation schema: `initialize_room_observations` opens one
+# immediate transaction for its startup DDL. None of these relations is
+# epoch-guarded.
+crates/waddle-server/src/ingress_uow/room_observation/schema.rs begin 1
 
 # --- Readers ----------------------------------------------------------------
 # Plain pooled reads that take no epoch lock and write nothing.
@@ -63,7 +45,7 @@ crates/waddle-server/src/ingress_substrate/authority.rs epoch-lock 1
 crates/waddle-server/src/ingress_uow/effect_descendants.rs epoch-lock 4
 
 # `acquire_gc_epoch_lock_first` wraps the epoch read for the alias GC; the
-# entry module calls it when it opens a GC writer on an unattested handle.
+# entry module calls it when it opens a GC writer.
 crates/waddle-server/src/ingress_substrate/substrate.rs epoch-lock 1
 
 # `expired_candidates`: the alias GC's bounded candidate scan. It takes no
@@ -94,18 +76,12 @@ crates/waddle-server/src/ingress_substrate/maintenance.rs bare-transaction 3
 # which is private and called only from the typed descendant methods.
 crates/waddle-server/src/ingress_uow/effect_descendants.rs bare-transaction 4
 
-# The relation guard's prelock, epoch proof and owner-marker check: the entry
-# calls the first two while preparing a transaction, and attach-time
-# verification calls the third on its read-only snapshot.
-crates/waddle-server/src/ingress_uow/relation_guard.rs bare-transaction 3
-
 # `lookup_unclaimed_in_transaction` and `load_effects`: private SELECTs.
 crates/waddle-server/src/ingress_uow/repositories.rs bare-transaction 2
 
-# Room observation: owner-phase schema preparation and attach-time
-# verification, and retention of the observation tables. None of these
-# relations is epoch-guarded.
-crates/waddle-server/src/ingress_uow/room_observation/schema.rs bare-transaction 27
+# Room observation: schema initialization and retention of the observation
+# tables. None of these relations is epoch-guarded.
+crates/waddle-server/src/ingress_uow/room_observation/schema.rs bare-transaction 1
 crates/waddle-server/src/ingress_uow/room_observation/retention.rs bare-transaction 3
 crates/waddle-server/src/ingress_uow/room_observation/mod.rs bare-transaction 1
 
@@ -115,8 +91,8 @@ crates/waddle-server/src/ingress_uow/room_observation/mod.rs bare-transaction 1
 crates/waddle-server/src/ingress_uow/send_attempts.rs bare-transaction 1
 
 # --- Maintenance transactions outside the entry -----------------------------
-# These run on whatever pool the server serves on, including the attested
-# pool, and open their transactions directly. None touches a relation the
+# These run on whatever pool the server serves on and open their
+# transactions directly. None touches a relation the
 # V1009 epoch guard protects.
 
 # Ingress maintenance: `observer_retention_batch` deletes expired room

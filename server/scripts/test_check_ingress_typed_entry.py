@@ -14,41 +14,11 @@ sys.modules[spec.name] = check
 spec.loader.exec_module(check)
 
 
-class CallDetectionTests(unittest.TestCase):
-    def test_calls_are_found_in_every_spelling(self):
-        for source in (
-            "capability.attest_transaction(&mut tx).await?;",
-            "self.writer\n    .attest_transaction(tx)\n    .await?;",
-            "AttestedPostgresWriterCapability::attest_transaction(&capability, tx).await?;",
-            "capability.attest_transaction (tx).await?;",
-        ):
-            self.assertEqual(len(check.call_lines(source)), 1, source)
-
-    def test_comments_literals_definitions_and_other_names_are_ignored(self):
-        source = '''
-        // capability.attest_transaction(&mut tx)
-        /// Calls `attest_transaction(` through the entry.
-        /* attest_transaction(tx) */
-        let message = "attest_transaction(tx) failed";
-        let raw = r#"attest_transaction("tx")"#;
-        let quote = '"';
-        fn keep<'a>(x: &'a str) -> &'a str { x }
-        pub(crate) async fn attest_transaction(&self) {}
-        capability.reattest_transaction(tx);
-        '''
-        self.assertEqual(check.call_lines(source), [])
-
-    def test_line_numbers_point_at_the_call(self):
-        source = "// attest_transaction(\nlet a = 1;\ncapability\n    .attest_transaction(tx);\n"
-        self.assertEqual(check.call_lines(source), [4])
-
+class OccurrenceDetectionTests(unittest.TestCase):
     def test_direct_begins_are_found_in_every_spelling(self):
         for source in (
             "let tx = db.begin().await?;",
             "let tx = self.db\n    .begin_immediate()\n    .await?;",
-            "let tx = database.begin_discard_postgres_on_drop().await?;",
-            "let tx = db.begin_catalog_fenced(&[lock]).await?;",
-            "let tx = db.begin_catalog_fenced_read_only(&[lock]).await?;",
             "let tx = timeout(lock, self.main.begin()).await??;",
             "let tx = uow.begin_immediate().await?;",
             "let tx = pool().begin().await?;",
@@ -65,6 +35,7 @@ class CallDetectionTests(unittest.TestCase):
         let d = uow.begin_with_timeouts(lock, statement).await?;
         let e = begin_ingress_entry(db, request).await?;
         // let f = db.begin().await?;
+        let g = "db.begin()";
         async fn begin(&self) {}
         '''
         self.assertEqual(check.occurrence_lines(source, check.BEGIN), [])
@@ -112,7 +83,7 @@ class CallDetectionTests(unittest.TestCase):
         '''
         self.assertEqual(check.occurrence_lines(source, check.BARE_TRANSACTION), [])
 
-    def test_test_modules_hide_begins_and_epoch_locks_but_not_attestation(self):
+    def test_test_modules_hide_begins_and_epoch_locks(self):
         source = '''
         fn production() {}
         #[cfg(test)]
@@ -120,14 +91,12 @@ class CallDetectionTests(unittest.TestCase):
             async fn fixture() {
                 let tx = db.begin_immediate().await.expect("begin {");
                 acquire_epoch_lock_first(&mut tx).await;
-                capability.attest_transaction(&mut tx).await;
             }
         }
         async fn after() { let tx = db.begin().await; }
         '''
-        self.assertEqual(check.occurrence_lines(source, check.BEGIN), [11])
+        self.assertEqual(check.occurrence_lines(source, check.BEGIN), [10])
         self.assertEqual(check.occurrence_lines(source, check.EPOCH_LOCK), [])
-        self.assertEqual(len(check.occurrence_lines(source, check.ATTEST)), 1)
 
 
 class TypedHandleTests(unittest.TestCase):
@@ -170,7 +139,7 @@ class TreeTests(unittest.TestCase):
         self.directory = tempfile.TemporaryDirectory()
         self.addCleanup(self.directory.cleanup)
         self.server = Path(self.directory.name) / "server"
-        self.write(check.ENTRY, "async fn f() { capability.attest_transaction(tx).await; }\n")
+        self.write(check.ENTRY, "async fn f() { let tx = db.begin().await; }\n")
         self.allowlist = self.server / check.ALLOWLIST
         self.allowlist.parent.mkdir(parents=True)
         self.allowlist.write_text("# no attach-time checks\n")
@@ -189,27 +158,27 @@ class TreeTests(unittest.TestCase):
         result = self.run_check()
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
-    def test_call_in_each_ingress_module_fails_with_its_location(self):
+    def test_begin_in_each_ingress_module_fails_with_its_location(self):
         for module in check.INGRESS_MODULES:
             with self.subTest(module=module):
                 relative = check.SOURCE / module / "nested/writer.rs"
-                self.write(relative, "fn f() {\n    capability.attest_transaction(tx);\n}\n")
+                self.write(relative, "async fn f() {\n    let tx = db.begin().await;\n}\n")
                 result = self.run_check()
                 self.assertEqual(result.returncode, 1)
                 self.assertIn(f"{relative}:2:", result.stdout)
                 (self.server / relative).unlink()
 
-    def test_calls_outside_the_ingress_modules_are_not_scanned(self):
-        self.write(check.SOURCE / "mam_runtime.rs", "fn f() { capability.attest_transaction(tx); }\n")
+    def test_begins_outside_the_ingress_modules_are_not_scanned(self):
+        self.write(check.SOURCE / "mam_runtime.rs", "async fn f() { db.begin().await; }\n")
         self.assertEqual(self.run_check().returncode, 0)
 
     def test_allowlisted_file_passes_only_at_its_exact_count(self):
-        relative = check.SOURCE / "ingress_uow/relation_guard.rs"
-        self.allowlist.write_text(f"{relative} attest 1  # verify-time check\n")
-        self.write(relative, "fn f() { writer.attest_transaction(tx); }\n")
+        relative = check.SOURCE / "ingress_uow/verifier.rs"
+        self.allowlist.write_text(f"{relative} begin 1  # verify-time check\n")
+        self.write(relative, "async fn f() { db.begin().await; }\n")
         self.assertEqual(self.run_check().returncode, 0)
 
-        self.write(relative, "fn f() { writer.attest_transaction(a); writer.attest_transaction(b); }\n")
+        self.write(relative, "async fn f() { db.begin().await; db.begin().await; }\n")
         result = self.run_check()
         self.assertEqual(result.returncode, 1)
         self.assertIn("allowlisted for 1", result.stdout)
@@ -219,11 +188,12 @@ class TreeTests(unittest.TestCase):
 
     def test_stale_or_malformed_allowlist_entries_fail(self):
         for text in (
-            f"{check.SOURCE / 'ingress/missing.rs'} attest 1\n",
-            f"{check.ENTRY} attest 1\n",
-            f"{check.SOURCE / 'mam_runtime.rs'} attest 1\n",
+            f"{check.SOURCE / 'ingress/missing.rs'} begin 1\n",
+            f"{check.ENTRY} begin 1\n",
+            f"{check.SOURCE / 'mam_runtime.rs'} begin 1\n",
             f"{check.SOURCE / 'ingress/a.rs'} 1\n",
-            f"{check.SOURCE / 'ingress/a.rs'} attest 0\n",
+            f"{check.SOURCE / 'ingress/a.rs'} begin 0\n",
+            f"{check.SOURCE / 'ingress/a.rs'} attest 1\n",
             f"{check.SOURCE / 'ingress/a.rs'} commit 1\n",
             f"{check.SOURCE / 'ingress/a_tests.rs'} begin 1\n",
         ):
@@ -262,15 +232,13 @@ class TreeTests(unittest.TestCase):
         self.assertEqual(result.returncode, 1)
         self.assertIn("epoch-lock", result.stdout)
 
-    def test_test_files_may_begin_directly_but_not_attest(self):
+    def test_test_files_may_begin_directly(self):
         for name in ("ingress/tests.rs", "ingress/commit_tests.rs", "ingress_uow/tests/a.rs",
                      "ingress/test_support.rs", "ingress/execute_test_hooks.rs"):
             with self.subTest(name=name):
                 relative = check.SOURCE / name
                 self.write(relative, "async fn f() { db.begin().await; acquire_epoch_lock_first(tx).await; }\n")
                 self.assertEqual(self.run_check().returncode, 0)
-                self.write(relative, "async fn f() { capability.attest_transaction(tx).await; }\n")
-                self.assertEqual(self.run_check().returncode, 1)
                 (self.server / relative).unlink()
 
     def test_untyped_raw_repository_method_fails(self):
@@ -293,10 +261,6 @@ class TreeTests(unittest.TestCase):
         result = self.run_check()
         self.assertEqual(result.returncode, 1)
         self.assertIn(f"{relative}:2: EnteredTransaction constructed outside", result.stdout)
-
-    def test_entry_that_stops_attesting_fails(self):
-        self.write(check.ENTRY, "async fn f() {}\n")
-        self.assertEqual(self.run_check().returncode, 1)
 
     def test_missing_entry_or_allowlist_fails(self):
         self.allowlist.unlink()
