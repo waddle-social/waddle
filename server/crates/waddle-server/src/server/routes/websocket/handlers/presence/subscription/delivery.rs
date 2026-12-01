@@ -3,8 +3,6 @@ use super::{
     build_available_presence, build_subscription_presence, roster_storage, warn, BareJid, Element,
     FullJid, Jid, Stanza, SubscriptionType, WebSocketState,
 };
-#[cfg(feature = "clustering")]
-use crate::server::routes::interpret::FullJidDeliveryOutcome;
 use crate::server::routes::interpret::OrderedRelayRouteOrigin;
 use futures::StreamExt as _;
 
@@ -542,17 +540,6 @@ pub(in crate::server::routes::websocket::handlers::presence) async fn try_route_
     stanza: &Stanza,
     ordered_relay_origin: Option<&OrderedRelayRouteOrigin>,
 ) -> bool {
-    #[cfg(feature = "clustering")]
-    {
-        let Some(origin) = ordered_relay_origin else {
-            return false;
-        };
-        let Some(addressing) = app_state.clustering_claims.addressing() else {
-            return false;
-        };
-        remote_presence_outcome_consumed(addressing.account(target).deliver(stanza, origin).await)
-    }
-    #[cfg(not(feature = "clustering"))]
     {
         let _ = (app_state, target, stanza, ordered_relay_origin);
         false
@@ -565,57 +552,9 @@ pub(in crate::server::routes::websocket::handlers::presence) async fn try_route_
     stanza: &Stanza,
     ordered_relay_origin: Option<&OrderedRelayRouteOrigin>,
 ) -> bool {
-    #[cfg(feature = "clustering")]
-    {
-        let Some(origin) = ordered_relay_origin else {
-            return false;
-        };
-        let Some(addressing) = state.deps.app_state.clustering_claims.addressing() else {
-            return false;
-        };
-        remote_presence_outcome_consumed(
-            addressing
-                .connection(target)
-                .deliver(stanza, origin, None, None)
-                .await,
-        )
-    }
-    #[cfg(not(feature = "clustering"))]
     {
         let _ = (state, target, stanza, ordered_relay_origin);
         false
-    }
-}
-
-#[cfg(feature = "clustering")]
-fn remote_presence_outcome_consumed(outcome: Option<FullJidDeliveryOutcome>) -> bool {
-    outcome.is_some_and(|outcome| outcome.suppresses_fallback())
-}
-
-#[cfg(all(test, feature = "clustering"))]
-mod tests {
-    use super::*;
-    use crate::server::routes::interpret::FullJidDeliveryOutcome;
-
-    #[test]
-    fn remote_presence_consumes_only_definite_delivery_outcomes() {
-        assert!(remote_presence_outcome_consumed(Some(
-            FullJidDeliveryOutcome::Delivered
-        )));
-        assert!(remote_presence_outcome_consumed(Some(
-            FullJidDeliveryOutcome::QueuedDetached
-        )));
-        #[cfg(feature = "clustering")]
-        assert!(remote_presence_outcome_consumed(Some(
-            FullJidDeliveryOutcome::MaybeCommitted
-        )));
-        assert!(!remote_presence_outcome_consumed(Some(
-            FullJidDeliveryOutcome::Unavailable
-        )));
-        assert!(!remote_presence_outcome_consumed(Some(
-            FullJidDeliveryOutcome::Dropped
-        )));
-        assert!(!remote_presence_outcome_consumed(None));
     }
 }
 

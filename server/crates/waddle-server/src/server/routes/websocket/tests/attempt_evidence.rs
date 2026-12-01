@@ -5,7 +5,7 @@ use super::super::send::{
     send_ws_message_with_authority, AuthoritySendOutcome, InterruptedWrite, WebSocketWriteError,
 };
 use super::Arc;
-use crate::clustering::NodeLifecycle;
+use crate::node_lifecycle::NodeLifecycle;
 use crate::websocket_transport::{attempt_stage, AdmissionError, OutputError, WriteProgress};
 use axum::extract::ws::Message;
 use futures::Sink;
@@ -248,76 +248,6 @@ mod pump {
                 .await
                 .expect("written frame"),
             Some(Message::Text(stanza.into()))
-        );
-    }
-}
-
-#[cfg(feature = "clustering")]
-mod handoff {
-    use crate::server::routes::interpret::{
-        ordered_relay_handoff_channel, OrderedRelayHandoffHandle, OrderedRelayHandoffRefusal,
-        OrderedRelayInboundSequence, ORDERED_RELAY_HANDOFF_CAPACITY,
-    };
-
-    /// The completion queue is bounded by outstanding handoffs. At the bound
-    /// a new handoff is refused before anything is routed; every handoff
-    /// already granted still delivers its completion, and room returns only
-    /// when the connection has taken one.
-    #[tokio::test]
-    async fn a_full_handoff_queue_refuses_new_handoffs_and_keeps_granted_ones() {
-        let (tx, mut rx) = ordered_relay_handoff_channel();
-        let granted: Vec<_> = (0..ORDERED_RELAY_HANDOFF_CAPACITY as u32)
-            .map(|sequence| {
-                OrderedRelayHandoffHandle::reserve(OrderedRelayInboundSequence(sequence), &tx)
-                    .expect("within the bound")
-            })
-            .collect();
-        let overflow = OrderedRelayInboundSequence(ORDERED_RELAY_HANDOFF_CAPACITY as u32);
-        assert_eq!(
-            OrderedRelayHandoffHandle::reserve(overflow, &tx).err(),
-            Some(OrderedRelayHandoffRefusal::Full)
-        );
-
-        for handoff in &granted {
-            handoff.complete(Vec::new());
-            // A second completion of the same handoff delivers nothing more.
-            handoff.complete(Vec::new());
-        }
-        // Completed but not yet taken: the slots are still in use.
-        assert_eq!(
-            OrderedRelayHandoffHandle::reserve(overflow, &tx).err(),
-            Some(OrderedRelayHandoffRefusal::Full)
-        );
-
-        for sequence in 0..ORDERED_RELAY_HANDOFF_CAPACITY as u32 {
-            let completion = rx.try_recv().expect("every granted handoff completes");
-            assert_eq!(
-                completion.inbound_sequence,
-                OrderedRelayInboundSequence(sequence)
-            );
-        }
-        assert!(rx.try_recv().is_err(), "each handoff completed once");
-        assert!(OrderedRelayHandoffHandle::reserve(overflow, &tx).is_ok());
-    }
-
-    #[tokio::test]
-    async fn an_unused_handoff_returns_its_slot_and_a_closed_queue_refuses() {
-        let (tx, rx) = ordered_relay_handoff_channel();
-        let granted: Vec<_> = (0..ORDERED_RELAY_HANDOFF_CAPACITY as u32)
-            .map(|sequence| {
-                OrderedRelayHandoffHandle::reserve(OrderedRelayInboundSequence(sequence), &tx)
-                    .expect("within the bound")
-            })
-            .collect();
-        let next = OrderedRelayInboundSequence(u32::MAX);
-        assert!(OrderedRelayHandoffHandle::reserve(next, &tx).is_err());
-        drop(granted);
-        assert!(OrderedRelayHandoffHandle::reserve(next, &tx).is_ok());
-
-        drop(rx);
-        assert_eq!(
-            OrderedRelayHandoffHandle::reserve(next, &tx).err(),
-            Some(OrderedRelayHandoffRefusal::Closed)
         );
     }
 }

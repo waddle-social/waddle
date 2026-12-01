@@ -320,43 +320,11 @@ impl IngressFixture {
             .expect("text column")
     }
 
-    #[cfg(feature = "clustering")]
-    pub async fn room_fence(&mut self, room: &BareJid) -> waddle_xmpp::muc::RoomClaimFenceContext {
-        use waddle_xmpp::ownership::{
-            ClaimEpoch, ClaimStore, Entity, NodeIdentity, SharedNodeIdentity,
-        };
-        let owner = NodeIdentity::new("ingress-owner", "ingress-incarnation");
-        let epoch = ClaimEpoch(17);
-        waddle_server::clustering::claims::PostgresClaimStore::new(self.db.clone())
-            .ensure_schema()
-            .await
-            .expect("claim schema");
-        self.execute("INSERT INTO clustering_claims (entity, entity_type, node_id, node_epoch, claim_epoch) VALUES (?, ?, ?, ?, ?)", waddle_server::db_params![format!("room_actor:{room}"), "room_actor".to_string(), owner.node_id.clone(), owner.node_epoch.clone(), epoch.0]).await;
-        self.uow = IngressUnitOfWork::open_with_node_identity(
-            self.db.clone(),
-            self.lineage.clone(),
-            SharedNodeIdentity::new(owner.clone()),
-        )
-        .expect("clustered room UoW");
-        self.uow
-            .bind_occupant_id_secret(fixture_occupant_id_secret());
-        waddle_xmpp::muc::RoomClaimFenceContext::new(
-            Entity::new(
-                waddle_xmpp::ownership::EntityType::RoomActor,
-                room.to_string(),
-            ),
-            owner,
-            epoch,
-        )
-    }
-
     pub async fn authority(&self) -> waddle_server::ingress::IngressAuthority {
         waddle_server::ingress::IngressAuthority::try_new(
             Default::default(),
             self.db.clone(),
             self.lineage.clone(),
-            #[cfg(feature = "clustering")]
-            None,
         )
         .await
         .expect("restarted authority")

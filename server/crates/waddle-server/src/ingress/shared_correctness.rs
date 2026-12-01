@@ -22,9 +22,6 @@ pub(crate) async fn with_mam_rollback_gate<F: std::future::Future>(
     MAM_ROLLBACK_GATE.scope((entered, proceed), future).await
 }
 
-#[cfg(feature = "clustering")]
-use waddle_xmpp::ownership::SharedNodeIdentity;
-
 /// Refusal to construct or use the dark shared-pool facade.
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum DarkSharedCorrectnessError {
@@ -83,7 +80,6 @@ impl DarkSharedCorrectness {
         pool: &DatabasePool,
         config: &IngressConfig,
         lineage: LineageConfig,
-        #[cfg(feature = "clustering")] node_identity: Option<SharedNodeIdentity>,
     ) -> Result<Self, DarkSharedCorrectnessError> {
         config
             .validate()
@@ -118,14 +114,6 @@ impl DarkSharedCorrectness {
                 Some(capability)
             }
         };
-        #[cfg(feature = "clustering")]
-        let ingress = match node_identity {
-            Some(identity) => {
-                IngressUnitOfWork::open_with_node_identity(ingress, lineage, identity)?
-            }
-            None => IngressUnitOfWork::open(ingress, lineage)?,
-        };
-        #[cfg(not(feature = "clustering"))]
         let ingress = IngressUnitOfWork::open(ingress, lineage)?;
         Ok(Self {
             main,

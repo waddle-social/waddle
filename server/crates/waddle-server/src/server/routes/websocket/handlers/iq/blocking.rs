@@ -5,8 +5,6 @@ use super::{
     send_unavailable_presence_from_user_to_jid, service_unavailable_iq_error, warn, BareJid,
     FullJid, HashSet, IqConnState, Jid, Stanza, WebSocketState,
 };
-#[cfg(feature = "clustering")]
-use crate::clustering::route_bridge::RemoteResourceStateUpdate;
 
 pub(super) async fn handle_blocking_iq(
     iq: &xmpp_parsers::iq::Iq,
@@ -215,30 +213,6 @@ pub(super) async fn handle_blocking_iq(
     response
 }
 
-#[cfg(feature = "clustering")]
-async fn mirror_remote_blocklist_interest(
-    state: &WebSocketState,
-    jid: &FullJid,
-    owner: &waddle_xmpp::registry::LocalConnectionBindingId,
-) {
-    if let Some(bridge) = state
-        .deps
-        .app_state
-        .clustering_claims
-        .ordered_relay_delivery_bridge
-        .as_ref()
-    {
-        bridge
-            .update_remote_user_resource_if_owner(
-                jid,
-                owner,
-                RemoteResourceStateUpdate::BlocklistInterested,
-            )
-            .await;
-    }
-}
-
-#[cfg(not(feature = "clustering"))]
 async fn mirror_remote_blocklist_interest(
     _state: &WebSocketState,
     _jid: &FullJid,
@@ -435,46 +409,12 @@ async fn try_deliver_registered_remote_resource(
     target: &FullJid,
     stanza: &Stanza,
 ) -> bool {
-    #[cfg(feature = "clustering")]
-    {
-        let Some(addressing) = state.deps.app_state.clustering_claims.addressing() else {
-            return false;
-        };
-        addressing
-            .connection(target)
-            .deliver_to_registered_remote(
-                stanza,
-                waddle_xmpp::registry::DeliveryKind::DirectFrame,
-                None,
-            )
-            .await
-            .is_some()
-    }
-    #[cfg(not(feature = "clustering"))]
     {
         let _ = (state, target, stanza);
         false
     }
 }
 
-#[cfg(feature = "clustering")]
-async fn try_remote_owner_blocklist_push(
-    state: &WebSocketState,
-    source_jid: &FullJid,
-    user_bare: &BareJid,
-    blocked: bool,
-    jids: &[Jid],
-) -> bool {
-    let Some(addressing) = state.deps.app_state.clustering_claims.addressing() else {
-        return false;
-    };
-    addressing
-        .account(user_bare)
-        .push_blocklist(source_jid, blocked, jids)
-        .await
-}
-
-#[cfg(not(feature = "clustering"))]
 async fn try_remote_owner_blocklist_push(
     _state: &WebSocketState,
     _source_jid: &FullJid,

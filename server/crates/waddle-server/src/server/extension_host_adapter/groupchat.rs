@@ -57,8 +57,6 @@ impl HeldBot {
 #[derive(Default)]
 pub struct BotRoomLocks {
     entries: dashmap::DashMap<(PluginId, BareJid), Arc<tokio::sync::Mutex<HeldBot>>>,
-    #[cfg(feature = "clustering")]
-    pub(super) relayed: super::remote_room::RelayedRoomSends,
 }
 
 impl BotRoomLocks {
@@ -275,23 +273,6 @@ impl Drop for BotRoomCleanup {
             // A newer send used the occupancy; its own leave follows.
             if held.generation == generation {
                 leave(held, &state, &room, &sender).await;
-            }
-        };
-        // A test observing remote delivery keeps observing the detached leave.
-        #[cfg(all(test, feature = "clustering"))]
-        let cleanup = {
-            let controlled = interpret::CONTROLLED_REGISTERED_REMOTE_DELIVERY
-                .try_with(Clone::clone)
-                .ok();
-            async move {
-                match controlled {
-                    Some(controlled) => {
-                        interpret::CONTROLLED_REGISTERED_REMOTE_DELIVERY
-                            .scope(controlled, cleanup)
-                            .await
-                    }
-                    None => cleanup.await,
-                }
             }
         };
         runtime.spawn(cleanup);

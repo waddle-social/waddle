@@ -29,23 +29,6 @@ async fn private_event_discovery_denial<'a>(
         else {
             return Ok(false);
         };
-        #[cfg(feature = "clustering")]
-        if crate::server::routes::interpret::extension_room_owner(state, room)
-            .await
-            .map_err(|_| ())?
-            .is_some()
-        {
-            return super::super::event_planning_access::remote_event_planning_access(
-                state, room, requester,
-            )
-            .await
-            .map(|access| {
-                access.is_some_and(|access| {
-                    access.affiliation >= Affiliation::Member
-                        && access.generation.0 == expected_generation
-                })
-            });
-        }
         let Some(actor) = get_room_actor(state, room).await else {
             return Ok(false);
         };

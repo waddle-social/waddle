@@ -13,7 +13,7 @@ use super::{
     create_test_session, create_test_websocket_state, mpsc, Arc, ConnectionPhase, FullJid,
     OutboundStanza, WsConnState,
 };
-use crate::clustering::{CriticalNodeFailure, NodeLifecycle};
+use crate::node_lifecycle::{CriticalNodeFailure, NodeLifecycle};
 use crate::websocket_transport::StopReason;
 use axum::extract::ws::Message;
 use futures::SinkExt;

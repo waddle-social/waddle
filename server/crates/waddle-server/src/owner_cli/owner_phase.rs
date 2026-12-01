@@ -2,24 +2,14 @@
 
 use uuid::Uuid;
 
-#[cfg(feature = "clustering")]
-use crate::clustering::lease::{configured_peer_order, KeypoolOwnerError};
-use crate::config::{
-    host_grant_restore_epoch_from_env, session_key_from_env, ClusteringConfig, LineageConfig,
-};
+use crate::config::{host_grant_restore_epoch_from_env, session_key_from_env, LineageConfig};
 use crate::db::runtime_startup::database_identity_json;
 use crate::db::{Database, DatabaseError};
 use crate::server::runtime_owner::{
     prepare_restricted_runtime_owner, RestrictedRuntimeOwnerError, RestrictedRuntimeOwnerPlan,
 };
-#[cfg(feature = "clustering")]
-use crate::server::runtime_owner::{
-    AllowlistRemoval, ClusteringOwnerPlan, ExclusiveDatabase, LegacyKeypairSlots,
-};
 
 use super::args::OwnerPhaseArgs;
-#[cfg(feature = "clustering")]
-use super::args::{AllowlistArg, ClusteringArgs, ExclusiveDatabaseArg, LegacyKeypairSlotsArg};
 use super::connection::open_owner;
 use super::error::OwnerCliError;
 use super::output::write_output;
@@ -35,9 +25,8 @@ pub(super) async fn run(args: OwnerPhaseArgs) -> Result<(), OwnerCliError> {
     let session_key = session_key_from_env().map_err(OwnerCliError::Configuration)?;
     let host_grant_restore_epoch =
         host_grant_restore_epoch_from_env().map_err(OwnerCliError::Configuration)?;
-    let clustering = ClusteringConfig::from_env().map_err(OwnerCliError::Configuration)?;
-    // Generated per run: with it a clustered phase tells its own sessions
-    // from every other client's, including another session of this login.
+    // Generated per run: with it the phase tells its own sessions from every
+    // other client's, including another session of this login.
     let application_name = format!("waddle-owner-{}", Uuid::new_v4().simple());
     let plan = RestrictedRuntimeOwnerPlan {
         lineage,
@@ -47,16 +36,7 @@ pub(super) async fn run(args: OwnerPhaseArgs) -> Result<(), OwnerCliError> {
         attestation_definer: args.roles.attestor_definer_role.clone(),
         vapid_root_key: session_key.into_bytes(),
         host_grant_restore_epoch,
-        #[cfg(feature = "clustering")]
-        clustering: clustering_plan(&clustering, &args.clustering, &application_name)?,
     };
-    #[cfg(not(feature = "clustering"))]
-    if clustering.enabled {
-        return Err(OwnerCliError::Configuration(
-            "WADDLE_CLUSTERING_ENABLED is true, but this binary was built without clustering"
-                .to_owned(),
-        ));
-    }
 
     let owner = open_owner(&args.connection, &application_name).await?;
     let evidence = match prepare_restricted_runtime_owner(&owner, &plan).await {
@@ -82,77 +62,6 @@ pub(super) async fn run(args: OwnerPhaseArgs) -> Result<(), OwnerCliError> {
     println!("{identity}");
     eprintln!("owner phase complete: every schema is prepared and the runtime role is granted");
     Ok(())
-}
-
-/// The clustering section of the plan, present when the server is
-/// configured to cluster. PeerIds come from the server's own keypair pool,
-/// so the enrollment cannot name a pool the servers do not hold.
-#[cfg(feature = "clustering")]
-fn clustering_plan(
-    config: &ClusteringConfig,
-    args: &ClusteringArgs,
-    application_name: &str,
-) -> Result<Option<ClusteringOwnerPlan>, OwnerCliError> {
-    if !config.enabled {
-        return Ok(None);
-    }
-    let configuration = |message: &str| OwnerCliError::Configuration(message.to_owned());
-    if config.keypair_pool.is_empty() {
-        return Err(configuration(
-            "WADDLE_CLUSTERING_KEYPAIR_POOL is required when WADDLE_CLUSTERING_ENABLED is true",
-        ));
-    }
-    let keypool_generation = args.keypool_generation.ok_or_else(|| {
-        configuration(
-            "--keypool-generation (WADDLE_CLUSTERING_KEYPOOL_GENERATION) is required when \
-             WADDLE_CLUSTERING_ENABLED is true",
-        )
-    })?;
-    // The same derivation the runtime attachment compares with the
-    // enrollment. The entries are secrets, so the error quotes none.
-    let peer_ids = configured_peer_order(&config.keypair_pool).map_err(|_| {
-        configuration(
-            "WADDLE_CLUSTERING_KEYPAIR_POOL must hold distinct base64-encoded 32-byte ed25519 \
-             secrets",
-        )
-    })?;
-    let legacy_keypair_slots = match (args.legacy_keypair_slots, args.legacy_ttl) {
-        (LegacyKeypairSlotsArg::Refuse, None) => LegacyKeypairSlots::Refuse,
-        (LegacyKeypairSlotsArg::Refuse, Some(_)) => {
-            return Err(configuration(
-                "--legacy-ttl applies only with --legacy-keypair-slots retire",
-            ));
-        }
-        (LegacyKeypairSlotsArg::Retire, Some(legacy_ttl)) => {
-            LegacyKeypairSlots::Retire { legacy_ttl }
-        }
-        (LegacyKeypairSlotsArg::Retire, None) => {
-            return Err(configuration(
-                "--legacy-keypair-slots retire requires --legacy-ttl",
-            ));
-        }
-    };
-    let activation_delay = args
-        .keypool_activation_delay
-        .or(args.legacy_ttl)
-        .unwrap_or_default();
-    Ok(Some(ClusteringOwnerPlan {
-        peer_ids,
-        keypool_generation,
-        activation_delay,
-        legacy_keypair_slots,
-        lease_ttl: config.lease.lease_ttl,
-        allowlist: match args.allowlist {
-            AllowlistArg::Refuse => AllowlistRemoval::Refuse,
-            AllowlistArg::Reconcile => AllowlistRemoval::Reconcile,
-        },
-        exclusive_database: match args.exclusive_database {
-            ExclusiveDatabaseArg::Required => ExclusiveDatabase::Required {
-                owner_application_name: application_name.to_owned(),
-            },
-            ExclusiveDatabaseArg::NotChecked => ExclusiveDatabase::NotChecked,
-        },
-    }))
 }
 
 /// When the pending generation can be activated, on the database clock.
@@ -188,14 +97,10 @@ async fn pending_activation(owner: &Database) -> String {
 }
 
 fn not_exclusive(error: &RestrictedRuntimeOwnerError) -> bool {
-    match error {
-        RestrictedRuntimeOwnerError::DatabaseNotExclusive { .. } => true,
-        #[cfg(feature = "clustering")]
-        RestrictedRuntimeOwnerError::Keypool(KeypoolOwnerError::DatabaseNotExclusive {
-            ..
-        }) => true,
-        _ => false,
-    }
+    matches!(
+        error,
+        RestrictedRuntimeOwnerError::DatabaseNotExclusive { .. }
+    )
 }
 
 /// Name the sessions and prepared transactions that made the database

@@ -5,8 +5,6 @@ use super::{
     SubscriptionStateMachine, SubscriptionType, WebSocketState,
 };
 use crate::server::routes::interpret::OrderedRelayRouteOrigin;
-#[cfg(feature = "clustering")]
-use crate::server::routes::interpret::OrderedRelayRouteOriginKind;
 
 mod delivery;
 mod directed;
@@ -34,13 +32,8 @@ use delivery::{
     record_subscription_stanza_for_detached_resources_excluding, send_existing_subscription_ack,
     send_subscription_presence_side_effects, subscription_presence_recipients,
 };
-#[cfg(feature = "clustering")]
-use roster_state::send_current_roster_push_to_resources;
 use roster_state::update_subscription_roster_state;
 
 mod implementation;
 pub(super) use implementation::handle_subscription_presence;
-#[cfg(not(feature = "clustering"))]
-pub(super) use implementation::try_handle_remote_subscription_presence;
-#[cfg(feature = "clustering")]
 pub(super) use implementation::try_handle_remote_subscription_presence;

@@ -45,8 +45,6 @@ fn facade(pool: &DatabasePool, lineage: LineageConfig) -> SharedCorrectnessFixtu
             retry_attempts: 2,
         },
         lineage,
-        #[cfg(feature = "clustering")]
-        None,
     )
     .expect("closed facade")
 }
@@ -214,10 +212,6 @@ async fn sqlite_shared_facade_uses_exact_single_connection_and_replays() {
         sm_ingress_id: waddle_xmpp::ingress::SmIngressId::new(),
         reserved_wire_position: waddle_xmpp::ingress::WireHandledCount::from_storage(1),
         checkpoint_h: waddle_xmpp::ingress::WireHandledCount::from_storage(1),
-        #[cfg(feature = "clustering")]
-        owner: waddle_xmpp::ownership::NodeIdentity::new("fixture", "incarnation"),
-        #[cfg(feature = "clustering")]
-        claim_epoch: waddle_xmpp::ownership::ClaimEpoch(1),
     };
     assert!(matches!(
         facade.submit(&resumable).await,
@@ -694,8 +688,6 @@ async fn exercise_postgres(
             &ingress_config,
             lineage_config.clone(),
             &owner_config,
-            #[cfg(feature = "clustering")]
-            None,
         )
         .await
         .expect("read-only MAM attachment"),
@@ -923,8 +915,6 @@ async fn exercise_postgres(
         &ingress_config,
         lineage_config.clone(),
         &owner_config,
-        #[cfg(feature = "clustering")]
-        None,
     )
     .await
     .err()
@@ -1256,8 +1246,6 @@ async fn exercise_postgres(
         &ingress_config,
         lineage_config.clone(),
         &owner_config,
-        #[cfg(feature = "clustering")]
-        None,
     )
     .await
     .expect("MAM attachment uses main while ingress is occupied");

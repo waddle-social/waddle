@@ -26,9 +26,9 @@ use waddle_server::auth::{
     AuthProviderConfig, AuthProviderKind, AuthProviderTokenEndpointAuthMethod,
 };
 use waddle_server::config::{
-    AuthConfig, AuthzBackendSelection, BrokerRuntimeConfig, ClusteringConfig, IngressConfig,
-    LinkPreviewConfig, MaxWebSocketConnections, MultiTenantConfig, OpenFgaConfig,
-    OpenFgaConsistencySetting, ServerConfig, ServerMode, TursoRuntimeConfig,
+    AuthConfig, AuthzBackendSelection, BrokerRuntimeConfig, IngressConfig, LinkPreviewConfig,
+    MaxWebSocketConnections, MultiTenantConfig, OpenFgaConfig, OpenFgaConsistencySetting,
+    ServerConfig, ServerMode, TursoRuntimeConfig,
 };
 use waddle_server::db::actor::DbActor;
 use waddle_server::db::{Database, MigrationRunner};
@@ -123,7 +123,6 @@ fn make_openfga_server_config(
         )
         .expect("occupant secret"),
         ingress: IngressConfig::default(),
-        clustering: ClusteringConfig::default(),
         apns: None,
         fcm: None,
         trusted_web_origins: TrustedWebOrigins::try_new("https://next.apps.waddle.chat", None)

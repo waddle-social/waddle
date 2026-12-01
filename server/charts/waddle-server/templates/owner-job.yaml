@@ -3,14 +3,14 @@
   The owner entrypoint for the restricted runtime, run by an operator during
   a cutover and never by Helm or a schedule. The CronJob is suspended and its
   schedule never fires; `kubectl create job --from=cronjob/<name>` starts a
-  run. A Helm hook cannot be used: the clustered owner phase requires that
+  run. A Helm hook cannot be used: the owner phase requires that
   no other session is connected to the database, so the server must already
   be scaled to zero.
 
   Each step is the release image's own subcommand under its own login. Exit
   codes 2 (invalid input) and 4 (a verifier refused the database) fail the
   Job at once. Exit codes 1 (a database error or an unknown outcome) and 3
-  (keypair-pool generation pending) start a new pod under the Job's backoff,
+  start a new pod under the Job's backoff,
   which reruns every step; each step is repeatable.
 */}}
 {{- $restricted := .Values.restrictedRuntime }}
@@ -128,10 +128,6 @@ spec:
                 - owner-phase
                 - --identity-output
                 - /work/identity.json
-                {{- if .Values.clustering.enabled }}
-                - --keypool-generation
-                - {{ $restricted.ownerJob.keypoolGeneration | quote }}
-                {{- end }}
                 {{- range $restricted.ownerJob.ownerPhaseExtraArgs }}
                 - {{ . | quote }}
                 {{- end }}

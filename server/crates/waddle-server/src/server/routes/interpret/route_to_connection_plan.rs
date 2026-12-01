@@ -74,39 +74,6 @@ pub(in crate::server::routes::interpret) async fn remote_owner(
     deps: &Deps<'_>,
     target: &BareJid,
 ) -> bool {
-    #[cfg(feature = "clustering")]
-    {
-        let Some(state) = deps.web_socket_state else {
-            return false;
-        };
-        let handles = &state.deps.app_state.clustering_claims;
-        if handles.ordered_relay_delivery_bridge.is_none() || deps.ordered_relay_origin.is_none() {
-            return false;
-        }
-        if deps.ordered_relay_origin.as_ref().is_some_and(|origin| {
-            matches!(
-                origin.kind,
-                super::super::OrderedRelayRouteOriginKind::RemoteResource(_)
-            )
-        }) {
-            return true;
-        }
-        // Without a node identity this node cannot tell its own claim from
-        // another node's, so it never plans a relay.
-        if handles.node_identity.is_none() {
-            return false;
-        }
-        match handles.account_owner(target).await {
-            Ok(crate::clustering::addressing::Ownership::Remote(_)) => true,
-            Ok(_) => false,
-            Err(_) => {
-                deps.effects
-                    .fail_plan(super::super::effects::PlanFailure::OwnershipLookup);
-                false
-            }
-        }
-    }
-    #[cfg(not(feature = "clustering"))]
     {
         let _ = (deps, target);
         false

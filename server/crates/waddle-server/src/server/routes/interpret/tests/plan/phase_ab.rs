@@ -1,11 +1,5 @@
 //! RFC 0018 §2: pool stores are tripwires; only the authority transaction writes.
 
-#[cfg(feature = "clustering")]
-use super::InMemorySmSessionRegistry;
-#[cfg(feature = "clustering")]
-use super::OrderedRelayRouteOrigin;
-#[cfg(feature = "clustering")]
-use super::OrderedRelayRouteOriginKind;
 use super::{
     plan_message_dispatch, poison, Arc, Deps, Effect, ExternalEffect, InMemoryInboxStorage,
     InMemoryMamStorage, InMemoryPendingDeliveryStorage, InboxStorage, MamStorage,
@@ -17,7 +11,6 @@ use crate::ingress::execute::execute_effects;
 use crate::ingress::test_support::IngressFixture;
 use crate::ingress::{ImmediateSink, IngressDecisionClass};
 use crate::server::routes::websocket::interpret_loop::build_interpret_deps;
-#[cfg(not(feature = "clustering"))]
 use crate::server::routes::websocket::tests::create_test_websocket_state;
 use crate::server::routes::websocket::tests::{create_test_session, register_test_connection};
 use crate::server::routes::websocket::ResolvedPrincipal;
@@ -43,8 +36,6 @@ enum Scenario {
     Invite,
     Pin,
     Retraction,
-    #[cfg(feature = "clustering")]
-    RemoteRoom,
 }
 
 async fn phases_a_b_with_poisoned_stores(scenario: Scenario) {
@@ -52,38 +43,7 @@ async fn phases_a_b_with_poisoned_stores(scenario: Scenario) {
     // transaction fixture: poisoning pool writes must not poison legitimate
     // transaction-taking repository writes in Phase B.
     let fixture = IngressFixture::sqlite().await;
-    #[cfg(not(feature = "clustering"))]
     let state = create_test_websocket_state().await;
-    #[cfg(feature = "clustering")]
-    let state = {
-        use waddle_xmpp::ownership::{
-            ClaimStore, Entity, EntityType, InProcessClaimStore, NodeIdentity, SharedNodeIdentity,
-        };
-        let store = Arc::new(InProcessClaimStore::new());
-        let poison: Arc<dyn waddle_xmpp::muc::MucDurableStore> =
-            Arc::new(super::poison_muc::PoisonMuc::new(store.clone()));
-        let mut clustering = crate::clustering::ClusteringHandles {
-            muc_durable_store: Some(poison),
-            ..Default::default()
-        };
-        if matches!(scenario, Scenario::RemoteRoom) {
-            store
-                .acquire(
-                    &Entity::new(EntityType::RoomActor, "authority@muc.example.com"),
-                    &NodeIdentity::new("remote", "epoch"),
-                )
-                .await
-                .expect("remote claim");
-            clustering.claim_store = Some(store);
-            clustering.node_identity =
-                Some(SharedNodeIdentity::new(NodeIdentity::new("local", "epoch")));
-        }
-        crate::server::routes::websocket::tests::create_test_websocket_state_with_clustering(
-            clustering,
-            Arc::new(InMemorySmSessionRegistry::new()),
-        )
-        .await
-    };
     let session = create_test_session(&state, "romeo").await;
     create_test_session(&state, "juliet").await;
     create_test_session(&state, "guest").await;
@@ -135,11 +95,6 @@ async fn phases_a_b_with_poisoned_stores(scenario: Scenario) {
     match scenario {
         Scenario::OfflineDm => {}
         Scenario::LiveFullDm => message.to = Some(recipient.clone().into()),
-        #[cfg(feature = "clustering")]
-        Scenario::RemoteRoom => {
-            message.to = Some(room.clone().into());
-            message.type_ = XmppMessageType::Groupchat;
-        }
         Scenario::LocalRoom
         | Scenario::Subject
         | Scenario::Invite
@@ -229,23 +184,6 @@ async fn phases_a_b_with_poisoned_stores(scenario: Scenario) {
             Some(ResolvedPrincipal::from_authenticated_session(&session)),
         )
     };
-    #[cfg(feature = "clustering")]
-    let deps = {
-        let mut deps = deps;
-        if matches!(scenario, Scenario::RemoteRoom) {
-            let entity = waddle_xmpp::ownership::Entity::new(
-                waddle_xmpp::ownership::EntityType::UserActor,
-                sender.to_bare().to_string(),
-            );
-            deps.ordered_relay_origin = Some(OrderedRelayRouteOrigin {
-                kind: OrderedRelayRouteOriginKind::Entity(entity.clone()),
-                sender_entity: entity,
-                inbound_sequence: 1,
-                handoff: None,
-            });
-        }
-        deps
-    };
     let database = state.deps.app_state.db_pool.global();
     super::sqlite_writes::install(database).await;
     submission.target = NormalizedTarget::Bare(message.to.as_ref().expect("target").to_bare());
@@ -315,14 +253,6 @@ async fn phases_a_b_with_poisoned_stores(scenario: Scenario) {
         }
         Scenario::LocalRoom => {
             assert_eq!(fixture.count("mam_messages").await, 1)
-        }
-        #[cfg(feature = "clustering")]
-        Scenario::RemoteRoom => {
-            assert_eq!(fixture.count("mam_messages").await, 0);
-            assert!(submission.plan.intents.iter().any(|intent| matches!(
-                intent,
-                waddle_xmpp::ingress::IngressEffectIntent::DispatchToRoomRemote { .. }
-            )));
         }
         Scenario::Pin => assert!(actor
             .ask(waddle_xmpp::muc::room_actor::GetPinList)
@@ -446,11 +376,4 @@ async fn ingress_phase_ab_pin_bypasses_poisoned_pool_stores() {
 #[tokio::test]
 async fn ingress_phase_ab_retraction_bypasses_poisoned_pool_stores() {
     phases_a_b_with_poisoned_stores(Scenario::Retraction).await;
-}
-
-/// RFC 0018 §2: remote MUC responsibility commits before any relay ask.
-#[cfg(feature = "clustering")]
-#[tokio::test]
-async fn ingress_phase_ab_remote_muc_bypasses_poisoned_pool_stores() {
-    phases_a_b_with_poisoned_stores(Scenario::RemoteRoom).await;
 }

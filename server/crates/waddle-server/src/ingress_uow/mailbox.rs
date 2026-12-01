@@ -795,12 +795,7 @@ impl MailboxRepository {
             MailboxOperationParent::Request(key) => {
                 RoomRequestRepository::lock_parent(transaction, key).await
             }
-            #[cfg(feature = "clustering")]
-            MailboxOperationParent::Direct(key) => {
-                super::DirectRequestRepository::lock_parent(transaction, key).await
-            }
             // Direct requests exist only with clustering.
-            #[cfg(not(feature = "clustering"))]
             MailboxOperationParent::Direct(_) => Ok(false),
         }
     }

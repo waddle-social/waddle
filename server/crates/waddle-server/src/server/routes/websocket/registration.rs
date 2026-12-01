@@ -12,10 +12,8 @@ use super::{error, info, Blocklist, FullJid, WebSocketState};
 use crate::account_coordinator::{
     AccountCoordinatorError, CoordinatorBindingPublisher, PublishedBinding, RetireEvidence,
 };
-#[cfg(feature = "clustering")]
-use crate::clustering::route_bridge::RemoteResourceRegisterOutcome;
-use crate::clustering::NodeAdmissionPermit;
 use crate::db::DatabaseError;
+use crate::node_lifecycle::NodeAdmissionPermit;
 use crate::server::dual_registration::MirrorRegisterOutcome;
 use crate::sm_promotion::DisplacedPromotionDeps;
 #[cfg(test)]
@@ -123,23 +121,6 @@ async fn prepare_socket_bind(
         // end, and what they retained moves to offline delivery. The
         // incumbent has stopped, so its own teardown has run first.
         super::cleanup::replace_durable_resource_sessions(state, jid).await;
-    }
-    #[cfg(feature = "clustering")]
-    if !resumed {
-        if let Some(bridge) = state
-            .deps
-            .app_state
-            .clustering_claims
-            .ordered_relay_delivery_bridge
-            .as_ref()
-        {
-            if !bridge
-                .retire_remote_incumbent_before_local_bind(jid, generation)
-                .await
-            {
-                return Err(BindPreparationError::RetirementUnconfirmed);
-            }
-        }
     }
     if !complete_bind_retirements(state, jid, generation, &mut guard, resumed).await {
         return Err(BindPreparationError::RetirementUnconfirmed);
@@ -302,35 +283,14 @@ pub(super) enum RegistryRefusal {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum RemoteBindingRetirement {
     /// This build has no cluster relay, so no remote owner holds a proxy.
-    #[cfg(not(feature = "clustering"))]
     NoRemoteOwner,
-    #[cfg(feature = "clustering")]
-    Relay(crate::clustering::route_bridge::RemoteResourceUnregisterOutcome),
 }
 
 impl RemoteBindingRetirement {
     /// The retirement of a binding whose publisher did not answer.
     fn unknown() -> Self {
-        #[cfg(feature = "clustering")]
-        {
-            Self::Relay(
-                crate::clustering::route_bridge::RemoteResourceUnregisterOutcome::NotRegistered,
-            )
-        }
-        #[cfg(not(feature = "clustering"))]
         {
             Self::NoRemoteOwner
-        }
-    }
-}
-
-#[cfg(feature = "clustering")]
-impl RemoteBindingRetirement {
-    /// Whether a detached session's force-detach may be acknowledged after
-    /// this retirement.
-    pub(super) fn permits_detached_force_ack(self) -> bool {
-        match self {
-            Self::Relay(outcome) => outcome.permits_detached_force_ack(),
         }
     }
 }
@@ -952,32 +912,6 @@ pub(super) fn report_retirement<R: std::fmt::Debug, E: std::fmt::Debug>(
     }
 }
 
-#[cfg(feature = "clustering")]
-async fn unregister_remote_clustered_resource_if_owner(
-    state: &WebSocketState,
-    jid: &FullJid,
-    owner: &waddle_xmpp::registry::LocalConnectionBindingId,
-) -> RemoteBindingRetirement {
-    use crate::clustering::route_bridge::RemoteResourceUnregisterOutcome;
-    RemoteBindingRetirement::Relay(
-        match state
-            .deps
-            .app_state
-            .clustering_claims
-            .ordered_relay_delivery_bridge
-            .as_ref()
-        {
-            Some(bridge) => {
-                bridge
-                    .unregister_remote_user_resource_if_owner(jid, owner)
-                    .await
-            }
-            None => RemoteResourceUnregisterOutcome::NotRegistered,
-        },
-    )
-}
-
-#[cfg(not(feature = "clustering"))]
 async fn unregister_remote_clustered_resource_if_owner(
     _state: &WebSocketState,
     _jid: &FullJid,
@@ -1192,7 +1126,7 @@ pub(super) async fn register_bound_connection_after_frame<E>(
 where
     E: Into<SocketOutboundEndpoint>,
 {
-    let lifecycle = crate::clustering::NodeLifecycle::new();
+    let lifecycle = crate::node_lifecycle::NodeLifecycle::new();
     let permit = lifecycle.admit().expect("fresh serving lifecycle");
     let shutdown = tokio_util::sync::CancellationToken::new();
     register_bound_connection_after_frame_with_admission(
@@ -1681,65 +1615,6 @@ where
     RegistrationAfterFrame::Registered(sm_report.finalization)
 }
 
-#[cfg(feature = "clustering")]
-async fn register_remote_clustered_resource(
-    state: &WebSocketState,
-    jid: &FullJid,
-    entry: waddle_xmpp::registry::ConnectionEntry,
-    owner: waddle_xmpp::registry::LocalConnectionBindingId,
-) -> MirrorRegisterOutcome {
-    use crate::server::dual_registration::MirrorRegisterOutcome;
-    let Some(bridge) = state
-        .deps
-        .app_state
-        .clustering_claims
-        .ordered_relay_delivery_bridge
-        .as_ref()
-    else {
-        return MirrorRegisterOutcome::Failed;
-    };
-
-    // A foreign claim can expire between the initial mirror and the relay
-    // lookup, or while the failed relay exchange is in flight. NotRemote
-    // returns us to the local registry, whose OwnerStale CAS remains the sole
-    // takeover authority. Bound owner-movement races rather than spinning
-    // across an unstable claim or falling through to an unregistered socket.
-    for attempt in 0..RESUME_REGISTRATION_BUSY_ATTEMPTS {
-        match bridge
-            .try_register_remote_user_resource(jid, entry.clone(), owner)
-            .await
-        {
-            RemoteResourceRegisterOutcome::Registered => {
-                return MirrorRegisterOutcome::Registered;
-            }
-            RemoteResourceRegisterOutcome::Retryable => {
-                return MirrorRegisterOutcome::Busy;
-            }
-            RemoteResourceRegisterOutcome::Failed => {
-                return MirrorRegisterOutcome::Failed;
-            }
-            RemoteResourceRegisterOutcome::NotRemote => {
-                let outcome = retry_resumed_registration_busy(|| {
-                    crate::server::dual_registration::mirror_register_outcome(
-                        &state.deps.protocol.user_registry,
-                        jid.clone(),
-                        entry.clone(),
-                    )
-                })
-                .await;
-                if outcome != MirrorRegisterOutcome::ForeignOwner {
-                    return outcome;
-                }
-                if attempt + 1 < RESUME_REGISTRATION_BUSY_ATTEMPTS {
-                    tokio::time::sleep(resume_registration_busy_backoff(attempt)).await;
-                }
-            }
-        }
-    }
-    MirrorRegisterOutcome::Busy
-}
-
-#[cfg(not(feature = "clustering"))]
 async fn register_remote_clustered_resource(
     _state: &WebSocketState,
     _jid: &FullJid,

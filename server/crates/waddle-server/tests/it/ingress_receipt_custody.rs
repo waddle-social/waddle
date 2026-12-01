@@ -225,7 +225,7 @@ async fn fatal_fence_before_insert(fixture: IngressFixture) {
         .deps
         .app_state
         .node_lifecycle
-        .fail(waddle_server::clustering::CriticalNodeFailure::UserRegistryTerminated);
+        .fail(waddle_server::node_lifecycle::CriticalNodeFailure::UserRegistryTerminated);
     probe.release_attempt();
     assert!(!authority.drain_and_join(Duration::from_secs(10)).await);
     assert_eq!(fixture.count("ingress_effect_receipts").await, 0);
@@ -277,7 +277,7 @@ async fn fatal_fence_stops_retry_after_simulated_lost_ack() {
         .deps
         .app_state
         .node_lifecycle
-        .fail(waddle_server::clustering::CriticalNodeFailure::UserRegistryTerminated);
+        .fail(waddle_server::node_lifecycle::CriticalNodeFailure::UserRegistryTerminated);
     probe.release_attempt();
     assert!(!authority.drain_and_join(Duration::from_secs(10)).await);
     assert_eq!(fixture.count("receipt_insert_attempts").await, 1);
@@ -298,55 +298,6 @@ async fn missing_fatal_fence_uses_existing_executor() {
     deps.web_socket_state = Some(&socket);
     let (decision, _) = call_decision(&fixture).await;
     receipt_custody_capacity(&authority, 0, 0);
-    let report = authority.execute(&decision, &ImmediateSink, &deps).await;
-    assert_eq!(report.outcomes[0].1, ExternalOutcome::Done);
-    assert!(report.receipt_failures.is_empty());
-    assert_eq!(fixture.count("ingress_effect_receipts").await, 1);
-    assert!(authority.drain_and_join(Duration::from_secs(10)).await);
-    drop(deps);
-    drop(socket);
-    drop(authority);
-    fixture.close().await;
-}
-
-#[cfg(feature = "clustering")]
-#[tokio::test]
-async fn node_bound_clustered_authority_uses_existing_executor() {
-    use waddle_server::config::LineageConfig;
-    use waddle_server::ingress::IngressAuthority;
-    use waddle_server::ingress_uow::IngressLineage;
-    use waddle_xmpp::ownership::{NodeIdentity, SharedNodeIdentity};
-
-    let Some(fixture) = IngressFixture::postgres("receipt_custody_clustered").await else {
-        return;
-    };
-    let tx = fixture.uow.begin().await.expect("read attested lineage");
-    let IngressLineage::Attested(lineage) = tx.lineage() else {
-        panic!("PostgreSQL fixture must attest lineage");
-    };
-    let lineage = LineageConfig {
-        deployment_uuid: Some(lineage.deployment_uuid),
-        action: None,
-    };
-    tx.commit().await.expect("close lineage read");
-    let authority = IngressAuthority::try_new(
-        Default::default(),
-        fixture.db.clone(),
-        lineage,
-        Some(SharedNodeIdentity::new(NodeIdentity::new(
-            "custody-cluster-test",
-            "incarnation",
-        ))),
-    )
-    .await
-    .expect("node-bound authority");
-    let socket = websocket_state().await;
-    bind_receipt_custody_fatal_fence(&authority, &socket);
-    receipt_custody_capacity(&authority, 0, 0);
-    let registry = ConnectionRegistry::new();
-    let mut deps = Deps::new(&registry, "example.com");
-    deps.web_socket_state = Some(&socket);
-    let (decision, _) = call_decision(&fixture).await;
     let report = authority.execute(&decision, &ImmediateSink, &deps).await;
     assert_eq!(report.outcomes[0].1, ExternalOutcome::Done);
     assert!(report.receipt_failures.is_empty());

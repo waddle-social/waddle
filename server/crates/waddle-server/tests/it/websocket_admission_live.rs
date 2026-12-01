@@ -17,7 +17,6 @@ use waddle_server::websocket_transport::{
     AdmissionTestBarrier, AdmissionTestBarriers, CallbackWaiterTestControl, LiveActorTestTap,
 };
 use waddle_ws_test_support::WsXmppClient;
-use waddle_xmpp::ownership::{NodeIdentity, SharedNodeIdentity};
 use waddle_xmpp::protocol::KeepaliveConfig;
 use waddle_xmpp::registry::{ForceDetachOrigin, ForceDetachOutcome, ForceDetachRequest};
 
@@ -36,24 +35,18 @@ impl Drop for Harness {
     }
 }
 
-async fn start(
-    capacity: usize,
-    identity: Option<Option<SharedNodeIdentity>>,
-    barriers: AdmissionTestBarriers,
-) -> Harness {
-    start_with_keepalive(capacity, identity, barriers, None).await
+async fn start(capacity: usize, barriers: AdmissionTestBarriers) -> Harness {
+    start_with_keepalive(capacity, barriers, None).await
 }
 
 /// `keepalive` replaces the test server's default keepalive policy.
 async fn start_with_keepalive(
     capacity: usize,
-    identity: Option<Option<SharedNodeIdentity>>,
     barriers: AdmissionTestBarriers,
     keepalive: Option<KeepaliveConfig>,
 ) -> Harness {
     let state = websocket_state_with_admission(WebSocketAdmissionTestConfig {
         capacity: MaxWebSocketConnections::from_raw(Some(&capacity.to_string())).expect("capacity"),
-        clustered_identity: identity,
         barriers,
         ws_keepalive: keepalive,
     })
@@ -168,7 +161,7 @@ fn capacity_config_rejects_zero_and_invalid_input() {
 
 #[tokio::test]
 async fn malformed_upgrade_does_not_reserve_and_capacity_is_released_on_close() {
-    let h = start(1, None, AdmissionTestBarriers::default()).await;
+    let h = start(1, AdmissionTestBarriers::default()).await;
     let mut malformed = tokio::net::TcpStream::connect(h.addr)
         .await
         .expect("HTTP connection");
@@ -205,23 +198,10 @@ async fn malformed_upgrade_does_not_reserve_and_capacity_is_released_on_close() 
 }
 
 #[tokio::test]
-async fn clustering_requires_the_app_state_identity_source() {
-    let h = start(1, Some(None), AdmissionTestBarriers::default()).await;
-    assert_unavailable(connect(&h.url).await);
-    assert!(h
-        .state
-        .deps
-        .app_state
-        .websocket_inventory_for_test()
-        .is_empty());
-}
-
-#[tokio::test]
 async fn fence_and_recovery_during_parse_cannot_promote_an_old_request() {
     let barrier = Arc::new(AdmissionTestBarrier::default());
     let h = start(
         1,
-        None,
         AdmissionTestBarriers {
             before_parse: Some(Arc::clone(&barrier)),
             ..Default::default()
@@ -259,104 +239,10 @@ async fn fence_and_recovery_during_parse_cannot_promote_an_old_request() {
 }
 
 #[tokio::test]
-async fn identity_aba_during_parse_cannot_promote_an_old_request() {
-    let first = NodeIdentity::new("node", "first");
-    let identity = SharedNodeIdentity::new(first.clone());
-    let barrier = Arc::new(AdmissionTestBarrier::default());
-    let h = start(
-        1,
-        Some(Some(identity.clone())),
-        AdmissionTestBarriers {
-            before_parse: Some(Arc::clone(&barrier)),
-            ..Default::default()
-        },
-    )
-    .await;
-    let url = h.url.clone();
-    let request = tokio::spawn(async move { connect(&url).await });
-    wait_entered(&barrier).await;
-    identity.rotate(NodeIdentity::new("node", "second")).await;
-    identity.rotate(first).await;
-    barrier.release();
-    assert_unavailable(
-        tokio::time::timeout(DEADLINE, request)
-            .await
-            .expect("HTTP response")
-            .expect("request task"),
-    );
-    assert!(h
-        .state
-        .deps
-        .app_state
-        .websocket_inventory_for_test()
-        .is_empty());
-}
-
-#[tokio::test]
-async fn source_revocation_before_response_rejects_and_releases_reservation() {
-    let identity = SharedNodeIdentity::new(NodeIdentity::new("node", "first"));
-    let barrier = Arc::new(AdmissionTestBarrier::default());
-    let h = start(
-        1,
-        Some(Some(identity.clone())),
-        AdmissionTestBarriers {
-            before_response: Some(Arc::clone(&barrier)),
-            ..Default::default()
-        },
-    )
-    .await;
-    let url = h.url.clone();
-    let request = tokio::spawn(async move { connect(&url).await });
-    wait_entered(&barrier).await;
-    assert_eq!(
-        h.state.deps.app_state.websocket_inventory_for_test().len(),
-        1
-    );
-    identity.disable().await;
-    barrier.release();
-    assert_unavailable(
-        tokio::time::timeout(DEADLINE, request)
-            .await
-            .expect("HTTP response")
-            .expect("request task"),
-    );
-    wait_for_slots(&h.state, 0).await;
-}
-
-#[tokio::test]
-async fn source_revocation_in_callback_sends_close_and_releases_reservation() {
-    let identity = SharedNodeIdentity::new(NodeIdentity::new("node", "first"));
-    let barrier = Arc::new(AdmissionTestBarrier::default());
-    let h = start(
-        1,
-        Some(Some(identity.clone())),
-        AdmissionTestBarriers {
-            in_callback: Some(Arc::clone(&barrier)),
-            ..Default::default()
-        },
-    )
-    .await;
-    let mut socket = connect(&h.url).await.expect("HTTP 101");
-    wait_entered(&barrier).await;
-    assert_eq!(
-        h.state.deps.app_state.websocket_inventory_for_test().len(),
-        1
-    );
-    identity.disable().await;
-    barrier.release();
-    let frame = tokio::time::timeout(DEADLINE, socket.next())
-        .await
-        .expect("close frame");
-    assert!(matches!(frame, Some(Ok(Message::Close(_)))), "{frame:?}");
-    wait_for_slots(&h.state, 0).await;
-}
-
-#[tokio::test]
 async fn lifecycle_revocation_in_callback_sends_close_and_releases_reservation() {
     let barrier = Arc::new(AdmissionTestBarrier::default());
     let h = start(
         1,
-        None,
         AdmissionTestBarriers {
             in_callback: Some(Arc::clone(&barrier)),
             ..Default::default()
@@ -384,7 +270,6 @@ async fn capacity_remains_held_until_connection_cleanup_finishes() {
     let barrier = Arc::new(AdmissionTestBarrier::default());
     let h = start(
         1,
-        None,
         AdmissionTestBarriers {
             before_cleanup: Some(Arc::clone(&barrier)),
             ..Default::default()
@@ -417,7 +302,6 @@ async fn unpolled_upgrade_waiter_drop_keeps_owner_until_unstarted_socket_closes(
     });
     let h = start(
         1,
-        None,
         AdmissionTestBarriers {
             in_callback: Some(Arc::clone(&in_callback)),
             callback_waiter: Some(Arc::clone(&control)),
@@ -447,7 +331,6 @@ async fn dropping_waiter_during_handler_finishes_handler_then_cleanup() {
     let control = Arc::new(CallbackWaiterTestControl::default());
     let h = start(
         1,
-        None,
         AdmissionTestBarriers {
             in_inbound_handler: Some(Arc::clone(&handler)),
             before_cleanup: Some(Arc::clone(&cleanup)),
@@ -491,7 +374,6 @@ async fn dropping_waiter_during_cleanup_does_not_interrupt_cleanup() {
     let control = Arc::new(CallbackWaiterTestControl::default());
     let h = start(
         1,
-        None,
         AdmissionTestBarriers {
             before_cleanup: Some(Arc::clone(&cleanup)),
             after_cleanup: Some(Arc::clone(&after_cleanup)),
@@ -525,7 +407,6 @@ async fn owner_panic_keeps_guard_until_fenced(drop_waiter: bool, stopping: bool)
     let control = Arc::new(CallbackWaiterTestControl::default());
     let h = start(
         1,
-        None,
         AdmissionTestBarriers {
             owner_panic_active: Some(Arc::clone(&active)),
             owner_panic_caught: Some(Arc::clone(&caught)),
@@ -577,7 +458,7 @@ async fn owner_panic_keeps_guard_until_fenced(drop_waiter: bool, stopping: bool)
     assert!(h.state.deps.shutdown.stop_token().is_cancelled());
     assert_eq!(
         h.state.deps.app_state.node_lifecycle.critical_failure(),
-        Some(waddle_server::clustering::CriticalNodeFailure::WebSocketOwnerPanicked)
+        Some(waddle_server::node_lifecycle::CriticalNodeFailure::WebSocketOwnerPanicked)
     );
     assert!(permit.revalidate().is_err());
     assert_unavailable(connect(&h.url).await);
@@ -607,7 +488,6 @@ async fn lifecycle_revocation_before_response_rejects_and_releases_reservation()
     let barrier = Arc::new(AdmissionTestBarrier::default());
     let h = start(
         1,
-        None,
         AdmissionTestBarriers {
             before_response: Some(Arc::clone(&barrier)),
             ..Default::default()
@@ -649,7 +529,6 @@ type Peer =
 
 #[derive(Default)]
 struct ActorSetup {
-    identity: Option<Option<SharedNodeIdentity>>,
     barriers: AdmissionTestBarriers,
     keepalive: Option<KeepaliveConfig>,
 }
@@ -660,7 +539,6 @@ async fn start_actor(setup: ActorSetup) -> (Harness, Arc<LiveActorTestTap>) {
     let tap = Arc::new(LiveActorTestTap::default());
     let h = start_with_keepalive(
         4,
-        setup.identity,
         AdmissionTestBarriers {
             live_actor: Some(Arc::clone(&tap)),
             ..setup.barriers
@@ -776,7 +654,7 @@ fn assert_fenced_as_owner_panic(state: &WebSocketState) {
     assert!(state.deps.shutdown.stop_token().is_cancelled());
     assert_eq!(
         state.deps.app_state.node_lifecycle.critical_failure(),
-        Some(waddle_server::clustering::CriticalNodeFailure::WebSocketOwnerPanicked)
+        Some(waddle_server::node_lifecycle::CriticalNodeFailure::WebSocketOwnerPanicked)
     );
 }
 
@@ -937,7 +815,6 @@ async fn panic_during_settlement_fences_and_releases_the_slot() {
     let panic = PanicBarriers::new();
     let h = start(
         1,
-        None,
         AdmissionTestBarriers {
             owner_panic_settling: Some(Arc::clone(&settling)),
             ..panic.barriers()
@@ -971,7 +848,7 @@ fn cancel_owner_mid_loop() -> AfterCancellation {
         .build()
         .expect("runtime");
     let (h, peer) = runtime.block_on(async {
-        let h = start(1, None, AdmissionTestBarriers::default()).await;
+        let h = start(1, AdmissionTestBarriers::default()).await;
         let mut peer = connect(&h.url).await.expect("upgrade");
         round_trip(&mut peer).await;
         assert_connection_owned(&h.state);
@@ -1056,18 +933,6 @@ async fn full_actor_mailbox_does_not_delay_permit_revocation() {
         0,
     )
     .await;
-    assert_not_failed(&h.state);
-}
-
-#[tokio::test]
-async fn full_actor_mailbox_does_not_delay_identity_revocation() {
-    let identity = SharedNodeIdentity::new(NodeIdentity::new("node", "first"));
-    let (h, tap, _peer) = start_actor_hosted(ActorSetup {
-        identity: Some(Some(identity.clone())),
-        ..Default::default()
-    })
-    .await;
-    assert_control_precedes_full_mailbox(&h, &tap, identity.disable(), 0).await;
     assert_not_failed(&h.state);
 }
 

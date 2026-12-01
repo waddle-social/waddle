@@ -1,16 +1,10 @@
 //! Typed admission and canonical identities for the authority transaction.
-#[cfg(feature = "clustering")]
-use crate::db::Database;
 use crate::ingress_substrate::EffectReceiptKind;
 use crate::server::routes::interpret::SmIngressAppendContext;
 use jid::BareJid;
 use serde::{Deserialize, Serialize};
 use waddle_xmpp::auth::AuthenticatedPrincipalRef;
 use waddle_xmpp::ingress::{MessageKey, SmIngressId, WireHandledCount};
-#[cfg(feature = "clustering")]
-use waddle_xmpp::muc::durable::RoomClaimFenceContext;
-#[cfg(feature = "clustering")]
-use waddle_xmpp::ownership::{ClaimEpoch, NodeIdentity};
 use waddle_xmpp::pending_delivery::SmSessionId;
 use waddle_xmpp_core::xep0359::OriginId;
 
@@ -29,10 +23,6 @@ pub enum IngressStreamIdentity {
     Resumable {
         stream_id: SmSessionId,
         sm_ingress_id: SmIngressId,
-        #[cfg(feature = "clustering")]
-        owner: NodeIdentity,
-        #[cfg(feature = "clustering")]
-        claim_epoch: ClaimEpoch,
         reserved_wire_position: WireHandledCount,
         checkpoint_h: WireHandledCount,
     },
@@ -42,8 +32,6 @@ pub enum IngressStreamIdentity {
     Relayed {
         canonical: IngressCanonicalRef,
         room: BareJid,
-        #[cfg(feature = "clustering")]
-        room_fence: RoomClaimFenceContext,
     },
     /// A stanza an inbound S2S stream carried from an account at a domain
     /// this deployment does not serve, to a local room or to a local
@@ -119,19 +107,6 @@ impl IngressAppendObligationRef {
         Some(Self::from_context(context, sender)).filter(Self::kind_is_append_eligible)
     }
 
-    /// The obligation a copy carries to the node that hosts its target. A
-    /// context whose authority is local to this node exports none.
-    #[cfg(feature = "clustering")]
-    pub(crate) fn for_remote_message(
-        context: Option<&SmIngressAppendContext>,
-        stanza: &waddle_xmpp::Stanza,
-    ) -> Option<Self> {
-        Self::for_message(
-            context.filter(|context| context.authority.permits_remote_obligation()),
-            stanza,
-        )
-    }
-
     /// A context whose authority this node has already established: minted by
     /// its own ingress commit or verified against the canonical row.
     pub fn into_verified_context(self) -> SmIngressAppendContext {
@@ -142,26 +117,6 @@ impl IngressAppendObligationRef {
             archive_positions: self.archive_positions,
             dispatch_stream: self.dispatch_stream,
             authority: AppendAuthority::Verified,
-        }
-    }
-
-    /// A relayed claim whose canonical read is deferred to the first consumer
-    /// that trusts it (#1790). Call only after the synchronous checks passed.
-    #[cfg(feature = "clustering")]
-    pub(crate) fn into_deferred_context(
-        self,
-        db: Database,
-        occupant_id_secret: waddle_xmpp::xep::xep0421::OccupantIdSecret,
-    ) -> SmIngressAppendContext {
-        SmIngressAppendContext {
-            message_key: self.message_key,
-            receipt: self.receipt.clone(),
-            received_at: self.received_at,
-            archive_positions: self.archive_positions.clone(),
-            dispatch_stream: self.dispatch_stream.clone(),
-            authority: AppendAuthority::Deferred(std::sync::Arc::new(
-                super::append_authority::DeferredAppendAuthority::new(db, occupant_id_secret, self),
-            )),
         }
     }
 

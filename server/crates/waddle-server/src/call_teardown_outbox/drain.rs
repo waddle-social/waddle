@@ -12,7 +12,6 @@ use waddle_sfu::{
 };
 use waddle_xmpp::muc::room_actor::GetActiveMujiSessions;
 use waddle_xmpp::muc::room_registry_actor::{LocalRoomJids, RoomRegistryActor};
-use waddle_xmpp::ownership::{ClaimSnapshot, Entity, EntityType};
 
 use super::{
     CallTeardownIntent, CallTeardownLastError, CallTeardownOutboxError, CallTeardownRetryOutcome,
@@ -157,20 +156,12 @@ pub(super) async fn drain_due_at(
                 // nobody rejoined never re-enters LocalRoomJids and the
                 // ownership gate would starve the row until dead-letter
                 // (#1612 review rounds 12 and 14).
-                if executes_without_room_owner(&job.intent)
-                    && room_has_no_claim_at_all(state, &room_jid)
-                        .await
-                        .unwrap_or(false)
-                {
+                if executes_without_room_owner(&job.intent) {
                     // fall through to execution below
                 } else {
                     let old_enough =
                         now_ms.saturating_sub(job.created_at_ms) >= OWNERSHIP_DEAD_LETTER_MS;
-                    let globally_unclaimed = old_enough
-                        && room_is_globally_unclaimed(state, &room_jid)
-                            .await
-                            .unwrap_or(false);
-                    if globally_unclaimed {
+                    if old_enough {
                         tracing::warn!(
                             call_id = %job.intent.call_id,
                             intent_id = %job.intent_id.as_str(),
@@ -369,52 +360,6 @@ fn stale_superseded_by_live_participant(
     })
 }
 
-async fn room_is_globally_unclaimed(
-    state: &WebSocketState,
-    room_jid: &BareJid,
-) -> Result<bool, ()> {
-    let Some(claim_store) = state.deps.app_state.clustering_claims.claim_store.as_ref() else {
-        // Without clustering, the successful local-room snapshot above is
-        // the complete ownership view for this process.
-        return Ok(true);
-    };
-    let entity = Entity::new(EntityType::RoomActor, room_jid.to_string());
-    match tokio::time::timeout(
-        ROOM_OWNERSHIP_LOOKUP_TIMEOUT,
-        claim_store.current_claim(&entity),
-    )
-    .await
-    {
-        Ok(Ok(claim)) => Ok(claim_permits_dead_letter(claim.as_ref())),
-        Ok(Err(error)) => {
-            tracing::warn!(
-                room = %room_jid,
-                %error,
-                "call teardown outbox could not confirm global room ownership; retaining intent"
-            );
-            Err(())
-        }
-        Err(_) => {
-            tracing::warn!(
-                room = %room_jid,
-                "call teardown outbox global room-ownership lookup timed out; retaining intent"
-            );
-            Err(())
-        }
-    }
-}
-
-/// A stale lease also occurs transiently between an owner's lease
-/// expiring and its successor claiming (failover blip). Dead-lettering
-/// during that blip is accepted (#1449 review N4): it additionally
-/// requires the intent to be 24h old AND this node's local ownership
-/// check to have already missed, and a presence-clear that old has
-/// near-zero remaining value — the reconciler converged the room long
-/// ago.
-fn claim_permits_dead_letter(claim: Option<&ClaimSnapshot>) -> bool {
-    claim.is_none_or(|snapshot| !snapshot.owner_lease_fresh)
-}
-
 /// Targets allowed to execute on a node that does not own the room
 /// actor, provided the room has no claim at all. A completion-only
 /// retry needs no actor for its durable effect (the inbox summary).
@@ -434,43 +379,6 @@ fn executes_without_room_owner(intent: &CallTeardownIntent) -> bool {
         TeardownTarget::MujiPresenceClear { .. }
         | TeardownTarget::MujiPresenceClearOnly { .. }
         | TeardownTarget::MujiRoomSweep { .. } => false,
-    }
-}
-
-/// Strictly no claim row at all — NOT the stale-lease case, which is a
-/// transient failover window where a successor is about to take over.
-/// The completion-retry ownership bypass uses this so a non-owner
-/// cannot best-effort-complete (and mark done) a row during the blip
-/// that the room's next owner would have broadcast properly (#1612
-/// review round 13). Dead-lettering keeps the looser predicate.
-async fn room_has_no_claim_at_all(state: &WebSocketState, room_jid: &BareJid) -> Result<bool, ()> {
-    let Some(claim_store) = state.deps.app_state.clustering_claims.claim_store.as_ref() else {
-        return Ok(true);
-    };
-    let entity = Entity::new(EntityType::RoomActor, room_jid.to_string());
-    match tokio::time::timeout(
-        ROOM_OWNERSHIP_LOOKUP_TIMEOUT,
-        claim_store.current_claim(&entity),
-    )
-    .await
-    {
-        Ok(Ok(claim)) => Ok(claim.is_none()),
-        Ok(Err(error)) => {
-            tracing::warn!(
-                room = %room_jid,
-                %error,
-                "call teardown outbox could not confirm room claim absence; retaining intent"
-            );
-            Err(())
-        }
-        Err(_) => {
-            tracing::warn!(
-                room = %room_jid,
-                timeout_ms = ROOM_OWNERSHIP_LOOKUP_TIMEOUT.as_millis() as u64,
-                "call teardown outbox room claim-absence lookup timed out; retaining intent"
-            );
-            Err(())
-        }
     }
 }
 
@@ -740,29 +648,5 @@ async fn execute_intent(
             );
             IntentExecution::Retryable(CallTeardownRetryReason::LiveKitAdmin)
         }
-    }
-}
-
-#[cfg(test)]
-mod ownership_tests {
-    use super::claim_permits_dead_letter;
-    use waddle_xmpp::ownership::{ClaimEpoch, ClaimSnapshot, NodeIdentity};
-
-    #[test]
-    fn global_claim_dead_letter_requires_no_fresh_owner_lease() {
-        let fresh = ClaimSnapshot {
-            owner: NodeIdentity::new("fresh-node", "epoch-1"),
-            claim_epoch: ClaimEpoch(1),
-            owner_lease_fresh: true,
-        };
-        let stale = ClaimSnapshot {
-            owner: NodeIdentity::new("stale-node", "epoch-2"),
-            claim_epoch: ClaimEpoch(2),
-            owner_lease_fresh: false,
-        };
-
-        assert!(claim_permits_dead_letter(None));
-        assert!(!claim_permits_dead_letter(Some(&fresh)));
-        assert!(claim_permits_dead_letter(Some(&stale)));
     }
 }

@@ -1,7 +1,7 @@
-use crate::clustering::NodeAdmissionError;
-use crate::clustering::NodeLifecycle;
 use crate::db::lineage::{LineageReport, LineageStatus};
 use crate::db::PoolHealth;
+use crate::node_lifecycle::NodeAdmissionError;
+use crate::node_lifecycle::NodeLifecycle;
 use crate::server::liveness::{RuntimeProgress, RUNTIME_PROGRESS_STALL_LIMIT};
 use crate::server::tenant_routing::TenantHostResolver;
 use crate::server::AppState;
@@ -103,65 +103,34 @@ impl From<PoolHealth> for DatabaseHealthStatus {
 /// out of the endpoint set via `/ready` while they stay live; failing
 /// liveness on it would restart every replica at once and reconnect every
 /// client. It fails only for states a restart is the remedy for:
-/// - the runtime-progress heartbeat (`crate::server::liveness`) has stalled;
-/// - the node took a clustering fatal fence and its node-lease loop finished
-///   the terminal demotion ([`NodeLifecycle::is_terminally_fenced`]): it
-///   stays `FencedRecovering` with no re-registration loop left, so only a
-///   new incarnation can serve;
-/// - the clustering scope stopped while the process keeps running and the
-///   node-lease loop has exited
-///   ([`NodeLifecycle::is_clustering_stopped_while_process_runs`]), e.g. after
-///   the swarm's keypair-slot lease self-fenced during a Postgres outage
-///   longer than its TTL: the same unrecoverable state, reached without a
-///   fatal fence.
+/// - the runtime-progress heartbeat (`crate::server::liveness`) has stalled.
 pub(crate) async fn health_handler(State(state): State<Arc<AppState>>) -> impl IntoResponse {
-    liveness_response(&state.runtime_progress, &state.node_lifecycle)
+    liveness_response(&state.runtime_progress)
 }
 
 /// Why liveness fails. Rendered as the `error` field at the HTTP boundary.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum LivenessFailure {
-    TerminallyFenced,
-    /// Distinct from `TerminallyFenced` so operators can tell a fatal fence
-    /// from a clustering-scope stop (no fatal fence, e.g. keypair-slot lease
-    /// loss); both mean only a restart recovers the node.
-    ClusteringStopped,
-    RuntimeStalled {
-        stalled_ms: u64,
-    },
+    RuntimeStalled { stalled_ms: u64 },
 }
 
 impl LivenessFailure {
     fn as_str(self) -> &'static str {
         match self {
-            Self::TerminallyFenced => "terminally_fenced",
-            Self::ClusteringStopped => "clustering_stopped",
             Self::RuntimeStalled { .. } => "runtime_stalled",
         }
     }
 }
 
-fn liveness_failure(
-    progress: &RuntimeProgress,
-    lifecycle: &NodeLifecycle,
-) -> Option<LivenessFailure> {
-    if lifecycle.is_terminally_fenced() {
-        return Some(LivenessFailure::TerminallyFenced);
-    }
-    if lifecycle.is_clustering_stopped_while_process_runs() {
-        return Some(LivenessFailure::ClusteringStopped);
-    }
+fn liveness_failure(progress: &RuntimeProgress) -> Option<LivenessFailure> {
     let stalled_for = progress.stalled_for();
     (stalled_for > RUNTIME_PROGRESS_STALL_LIMIT).then(|| LivenessFailure::RuntimeStalled {
         stalled_ms: u64::try_from(stalled_for.as_millis()).unwrap_or(u64::MAX),
     })
 }
 
-fn liveness_response(
-    progress: &RuntimeProgress,
-    lifecycle: &NodeLifecycle,
-) -> (StatusCode, Json<serde_json::Value>) {
-    let Some(failure) = liveness_failure(progress, lifecycle) else {
+fn liveness_response(progress: &RuntimeProgress) -> (StatusCode, Json<serde_json::Value>) {
+    let Some(failure) = liveness_failure(progress) else {
         return (
             StatusCode::OK,
             Json(json!({
@@ -179,9 +148,8 @@ fn liveness_response(
         "version": env!("CARGO_PKG_VERSION"),
         "error": failure.as_str()
     });
-    if let LivenessFailure::RuntimeStalled { stalled_ms } = failure {
-        body["stalled_ms"] = json!(stalled_ms);
-    }
+    let LivenessFailure::RuntimeStalled { stalled_ms } = failure;
+    body["stalled_ms"] = json!(stalled_ms);
     (StatusCode::SERVICE_UNAVAILABLE, Json(body))
 }
 
@@ -366,11 +334,7 @@ async fn lineage_readiness(state: &AppState) -> Result<LineageReport, LineageSta
         return Err(LineageStatus::Initializing);
     };
     let report = registry
-        .attest(
-            &state.lineage_config,
-            state.clustering_enabled,
-            LINEAGE_PER_PROBE_TIMEOUT,
-        )
+        .attest(&state.lineage_config, LINEAGE_PER_PROBE_TIMEOUT)
         .await;
     // Live drift fails CLOSED, not just unready: a definitive lineage
     // failure appearing while this node is Serving (database restored or
@@ -589,67 +553,7 @@ mod readiness_generation_tests {
         )
     }
 
-    struct PostgresFixture {
-        db: Database,
-        admin: sqlx::PgPool,
-        schema: String,
-    }
-
-    fn postgres_url_with_search_path(database_url: &str, schema: &str) -> String {
-        let mut url = url::Url::parse(database_url).expect("parse postgres url");
-        let retained: Vec<(String, String)> = url
-            .query_pairs()
-            .filter(|(key, _)| key != "options")
-            .map(|(key, value)| (key.into_owned(), value.into_owned()))
-            .collect();
-        url.query_pairs_mut()
-            .clear()
-            .extend_pairs(retained.iter().map(|(key, value)| (key, value)))
-            .append_pair("options", &format!("-c search_path={schema}"));
-        url.to_string()
-    }
-
-    async fn postgres_fixture(prefix: &str) -> Option<PostgresFixture> {
-        let Some(database_url) = waddle_ws_test_support::require_test_postgres_url() else {
-            eprintln!(
-                "skipping: WADDLE_TEST_POSTGRES_URL not set \
-                 (readiness PostgreSQL colocation test)"
-            );
-            return None;
-        };
-        let admin = sqlx::PgPool::connect(&database_url)
-            .await
-            .expect("connect postgres admin pool");
-        let schema = format!(
-            "waddle_test_readiness_{prefix}_{}",
-            uuid::Uuid::new_v4().simple()
-        );
-        sqlx::query(&format!("CREATE SCHEMA {schema}"))
-            .execute(&admin)
-            .await
-            .expect("create isolated postgres schema");
-        let db = Database::from_config(
-            "readiness-postgres-test",
-            &DatabaseConfig::new(
-                DatabaseDriver::Postgres,
-                postgres_url_with_search_path(&database_url, &schema),
-            ),
-        )
-        .await
-        .expect("open isolated postgres database");
-        Some(PostgresFixture { db, admin, schema })
-    }
-
-    async fn drop_postgres_fixture(fixture: PostgresFixture) {
-        let PostgresFixture { db, admin, schema } = fixture;
-        drop(db);
-        sqlx::query(&format!("DROP SCHEMA IF EXISTS {schema} CASCADE"))
-            .execute(&admin)
-            .await
-            .expect("drop isolated postgres schema");
-    }
-
-    fn test_state(db_pool: Arc<DatabasePool>, clustering_enabled: bool) -> AppState {
+    fn test_state(db_pool: Arc<DatabasePool>) -> AppState {
         use jid::{BareJid, DomainPart};
 
         let blob_storage = crate::storage::build_blob_storage()
@@ -689,12 +593,10 @@ mod readiness_generation_tests {
             occupant_id_secret,
             permission_actor,
             server_owner_jids: Arc::from(Vec::new()),
-            node_lifecycle: crate::clustering::NodeLifecycle::new(),
+            node_lifecycle: crate::node_lifecycle::NodeLifecycle::new(),
             max_websocket_connections: crate::config::MaxWebSocketConnections::default(),
-            clustering_claims: crate::clustering::ClusteringHandles::default(),
             lineage_config: configured_lineage(),
             server_hats: waddle_xmpp::xep::xep0317::ServerHats::default(),
-            clustering_enabled,
         })
     }
 
@@ -744,9 +646,9 @@ mod readiness_generation_tests {
     }
 
     async fn assert_transition_during_health_returns_unavailable(
-        transition: impl FnOnce(&crate::clustering::NodeLifecycle),
-    ) -> crate::clustering::NodeAdmissionError {
-        let lifecycle = crate::clustering::NodeLifecycle::new();
+        transition: impl FnOnce(&crate::node_lifecycle::NodeLifecycle),
+    ) -> crate::node_lifecycle::NodeAdmissionError {
+        let lifecycle = crate::node_lifecycle::NodeLifecycle::new();
         let worker_lifecycle = lifecycle.clone();
         let (started_tx, started_rx) = tokio::sync::oneshot::channel();
         let (release_tx, release_rx) = tokio::sync::oneshot::channel();
@@ -787,7 +689,7 @@ mod readiness_generation_tests {
     #[tokio::test]
     async fn critical_failure_during_database_health_cannot_return_ready() {
         let _ = assert_transition_during_health_returns_unavailable(|lifecycle| {
-            lifecycle.fail(crate::clustering::CriticalNodeFailure::RoomRegistryTerminated);
+            lifecycle.fail(crate::node_lifecycle::CriticalNodeFailure::RoomRegistryTerminated);
         })
         .await;
     }
@@ -799,16 +701,16 @@ mod readiness_generation_tests {
             lifecycle.serve();
             assert_eq!(
                 lifecycle.admission(),
-                crate::clustering::NodeAdmission::Serving
+                crate::node_lifecycle::NodeAdmission::Serving
             );
         })
         .await;
-        assert_eq!(error, crate::clustering::NodeAdmissionError::Revoked);
+        assert_eq!(error, crate::node_lifecycle::NodeAdmissionError::Revoked);
     }
 
     #[tokio::test]
     async fn healthy_database_in_same_serving_generation_is_ready() {
-        let lifecycle = crate::clustering::NodeLifecycle::new();
+        let lifecycle = crate::node_lifecycle::NodeLifecycle::new();
         assert!(health_for_serving_generation(&lifecycle, async { true })
             .await
             .expect("serving generation"));
@@ -816,10 +718,7 @@ mod readiness_generation_tests {
 
     #[tokio::test]
     async fn readiness_returns_initializing_before_lineage_registry_is_sealed() {
-        let state = Arc::new(test_state(
-            sqlite_pool("readiness-initializing").await,
-            false,
-        ));
+        let state = Arc::new(test_state(sqlite_pool("readiness-initializing").await));
 
         let response = readiness_handler(State(state)).await.into_response();
         let json = response_json(response).await;
@@ -837,7 +736,7 @@ mod readiness_generation_tests {
             .await
             .expect("enroll lineage");
         let pool = sqlite_pool("readiness-attested-global").await;
-        let state = test_state(pool, false);
+        let state = test_state(pool);
         let mut registry = LineageRegistryBuilder::default();
         registry.register_probe(
             DurableStore::Global,
@@ -862,7 +761,7 @@ mod readiness_generation_tests {
             .expect("open sqlite database");
         ensure_table(&db).await.expect("bootstrap lineage table");
         let pool = sqlite_pool("readiness-missing-lineage-global").await;
-        let state = test_state(pool, false);
+        let state = test_state(pool);
         let mut registry = LineageRegistryBuilder::default();
         registry.register_probe(
             DurableStore::Inbox,
@@ -886,7 +785,7 @@ mod readiness_generation_tests {
             .expect("open sqlite database");
         ensure_table(&db).await.expect("bootstrap lineage table");
         let pool = sqlite_pool("readiness-live-drift-global").await;
-        let state = Arc::new(test_state(pool, false));
+        let state = Arc::new(test_state(pool));
         let mut registry = LineageRegistryBuilder::default();
         registry.register_probe(
             DurableStore::Inbox,
@@ -920,32 +819,6 @@ mod readiness_generation_tests {
     }
 
     #[tokio::test]
-    async fn readiness_rejects_clustered_sqlite_store() {
-        let db = Database::in_memory("readiness-clustered-sqlite")
-            .await
-            .expect("open sqlite database");
-        enroll(&db, &configured_lineage())
-            .await
-            .expect("enroll lineage");
-        let pool = sqlite_pool("readiness-clustered-sqlite-global").await;
-        let state = test_state(pool, true);
-        let mut registry = LineageRegistryBuilder::default();
-        registry.register_probe(
-            DurableStore::Mam,
-            Arc::new(DatabaseLineageAttestor::new(db)),
-        );
-        let _ = state.lineage_registry.set(registry.seal());
-
-        let response = readiness_handler(State(Arc::new(state)))
-            .await
-            .into_response();
-        let json = response_json(response).await;
-
-        assert_eq!(json["status"], "not_ready");
-        assert_eq!(json["lineage"]["mam"], "clustered_sqlite");
-    }
-
-    #[tokio::test]
     async fn readiness_rejects_deployment_uuid_mismatch() {
         let db = Database::in_memory("readiness-deployment-mismatch")
             .await
@@ -954,7 +827,7 @@ mod readiness_generation_tests {
             .await
             .expect("enroll lineage");
         let pool = sqlite_pool("readiness-deployment-mismatch-global").await;
-        let mut state = test_state(pool, false);
+        let mut state = test_state(pool);
         state.lineage_config = LineageConfig {
             deployment_uuid: Some(
                 DeploymentUuid::from_str("018f47b2-4b2e-7a3a-9a4c-52a5a6a90002")
@@ -981,7 +854,7 @@ mod readiness_generation_tests {
     #[tokio::test]
     async fn readiness_returns_probe_timeout_when_attestor_is_slow() {
         let pool = sqlite_pool("readiness-probe-timeout").await;
-        let state = test_state(pool, false);
+        let state = test_state(pool);
         let (started_tx, started_rx) = tokio::sync::oneshot::channel();
         let (_release_tx, release_rx) = tokio::sync::oneshot::channel();
         let mut registry = LineageRegistryBuilder::default();
@@ -1004,7 +877,7 @@ mod readiness_generation_tests {
     #[tokio::test]
     async fn readiness_revokes_probe_when_lifecycle_changes_during_lineage_attestation() {
         let pool = sqlite_pool("readiness-lifecycle-revoked").await;
-        let state = Arc::new(test_state(pool, false));
+        let state = Arc::new(test_state(pool));
         let (started_tx, started_rx) = tokio::sync::oneshot::channel();
         let (release_tx, release_rx) = tokio::sync::oneshot::channel();
         let mut registry = LineageRegistryBuilder::default();
@@ -1040,7 +913,7 @@ mod readiness_generation_tests {
         enroll(&lineage_db, &configured_lineage())
             .await
             .expect("enroll lineage");
-        let state = test_state(pool, false);
+        let state = test_state(pool);
         let mut registry = LineageRegistryBuilder::default();
         registry.register_probe(
             DurableStore::Global,
@@ -1054,118 +927,18 @@ mod readiness_generation_tests {
     #[tokio::test(start_paused = true)]
     async fn liveness_reports_a_stalled_runtime() {
         let progress = RuntimeProgress::new();
-        let lifecycle = crate::clustering::NodeLifecycle::new();
-        assert_eq!(liveness_response(&progress, &lifecycle).0, StatusCode::OK);
+        assert_eq!(liveness_response(&progress).0, StatusCode::OK);
 
         tokio::time::advance(RUNTIME_PROGRESS_STALL_LIMIT + std::time::Duration::from_secs(1))
             .await;
-        let (status, Json(body)) = liveness_response(&progress, &lifecycle);
+        let (status, Json(body)) = liveness_response(&progress);
         assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
         assert_eq!(body["status"], "unhealthy");
         assert_eq!(body["error"], "runtime_stalled");
         assert_eq!(body["stalled_ms"], 11_000);
 
         progress.record();
-        assert_eq!(liveness_response(&progress, &lifecycle).0, StatusCode::OK);
-    }
-
-    #[tokio::test]
-    async fn liveness_fails_once_a_fatal_terminal_fence_has_finished() {
-        let progress = RuntimeProgress::new();
-        let lifecycle = crate::clustering::NodeLifecycle::new();
-
-        // A fatal fence still being drained is not terminal yet.
-        lifecycle.fatal_fence_token().cancel();
-        lifecycle.begin_fenced_recovery();
-        assert_eq!(liveness_response(&progress, &lifecycle).0, StatusCode::OK);
-
-        lifecycle.mark_terminal_fence_finished();
-        let (status, Json(body)) = liveness_response(&progress, &lifecycle);
-        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
-        assert_eq!(body["status"], "unhealthy");
-        assert_eq!(body["error"], "terminally_fenced");
-        assert!(body.get("stalled_ms").is_none());
-    }
-
-    #[tokio::test]
-    async fn liveness_stays_up_after_an_ordinary_clustering_stop() {
-        // `TerminalFenceContext::finish` also runs when clustering stops
-        // without a fatal fence (process shutdown): that must not read as
-        // terminally fenced. Exception: a shutdown that finds the lease
-        // unavailable cancels the fatal fence before `finish`
-        // (`TerminalFenceContext::shutdown`), so `/health` returns 503 —
-        // harmless during a process stop, and the intended restart when only
-        // the clustering scope stopped.
-        let progress = RuntimeProgress::new();
-        let lifecycle = crate::clustering::NodeLifecycle::new();
-        lifecycle.begin_fenced_recovery();
-        lifecycle.mark_terminal_fence_finished();
-        assert!(!lifecycle.is_terminally_fenced());
-        assert_eq!(liveness_response(&progress, &lifecycle).0, StatusCode::OK);
-    }
-
-    #[tokio::test]
-    async fn liveness_fails_when_clustering_stopped_while_the_process_runs() {
-        let progress = RuntimeProgress::new();
-        let lifecycle = crate::clustering::NodeLifecycle::new();
-        let process_stop = tokio_util::sync::CancellationToken::new();
-        let clustering_stop = process_stop.child_token();
-        lifecycle.bind_clustering_scope(process_stop.clone(), clustering_stop.clone());
-
-        // Clustering stopped but the node-lease loop is still draining.
-        clustering_stop.cancel();
-        assert_eq!(liveness_response(&progress, &lifecycle).0, StatusCode::OK);
-
-        lifecycle.mark_node_lease_exited();
-        let (status, Json(body)) = liveness_response(&progress, &lifecycle);
-        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
-        assert_eq!(body["status"], "unhealthy");
-        assert_eq!(body["error"], "clustering_stopped");
-    }
-
-    #[tokio::test]
-    async fn liveness_stays_up_when_the_process_itself_is_stopping() {
-        let progress = RuntimeProgress::new();
-        let lifecycle = crate::clustering::NodeLifecycle::new();
-        let process_stop = tokio_util::sync::CancellationToken::new();
-        let clustering_stop = process_stop.child_token();
-        lifecycle.bind_clustering_scope(process_stop.clone(), clustering_stop.clone());
-
-        process_stop.cancel();
-        lifecycle.mark_node_lease_exited();
-        assert!(clustering_stop.is_cancelled());
-        assert!(!lifecycle.is_clustering_stopped_while_process_runs());
-        assert_eq!(liveness_response(&progress, &lifecycle).0, StatusCode::OK);
-    }
-
-    #[tokio::test]
-    async fn liveness_ignores_a_node_lease_exit_without_clustering() {
-        // No clustering scope bound (non-clustered deployment).
-        let progress = RuntimeProgress::new();
-        let lifecycle = crate::clustering::NodeLifecycle::new();
-        lifecycle.mark_node_lease_exited();
-        assert_eq!(liveness_response(&progress, &lifecycle).0, StatusCode::OK);
-    }
-
-    #[tokio::test]
-    async fn liveness_handler_reads_the_app_state_lifecycle() {
-        let state = Arc::new(test_state(
-            sqlite_pool("liveness-terminal-fence").await,
-            false,
-        ));
-        crate::server::liveness::spawn_runtime_progress_heartbeat(&state.runtime_progress);
-        let live = health_handler(State(Arc::clone(&state)))
-            .await
-            .into_response();
-        assert_eq!(live.status(), StatusCode::OK);
-
-        state.node_lifecycle.fatal_fence_token().cancel();
-        state.node_lifecycle.mark_terminal_fence_finished();
-        let live = health_handler(State(Arc::clone(&state)))
-            .await
-            .into_response();
-        assert_eq!(live.status(), StatusCode::SERVICE_UNAVAILABLE);
-        assert_eq!(response_json(live).await["error"], "terminally_fenced");
+        assert_eq!(liveness_response(&progress).0, StatusCode::OK);
     }
 
     #[tokio::test]
@@ -1245,41 +1018,5 @@ mod readiness_generation_tests {
         assert_eq!(live.status(), StatusCode::OK);
 
         held.rollback().await.expect("release the held connection");
-    }
-
-    #[tokio::test]
-    async fn readiness_reports_colocation_mismatch_for_distinct_postgres_schemas() {
-        let Some(global) = postgres_fixture("global").await else {
-            return;
-        };
-        let Some(mam) = postgres_fixture("mam").await else {
-            drop_postgres_fixture(global).await;
-            return;
-        };
-        enroll(&global.db, &configured_lineage())
-            .await
-            .expect("enroll global lineage");
-        enroll(&mam.db, &configured_lineage())
-            .await
-            .expect("enroll MAM lineage");
-
-        let pool = sqlite_pool("readiness-colocation-mismatch").await;
-        let state = test_state(pool, true);
-        let mut registry = LineageRegistryBuilder::default();
-        registry.register_database(DurableStore::Global, global.db.clone());
-        registry.register_database(DurableStore::Mam, mam.db.clone());
-        let _ = state.lineage_registry.set(registry.seal());
-
-        let response = readiness_handler(State(Arc::new(state)))
-            .await
-            .into_response();
-        assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
-        let json = response_json(response).await;
-
-        assert_eq!(json["status"], "not_ready");
-        assert_eq!(json["lineage"]["mam"], "colocation_mismatch");
-
-        drop_postgres_fixture(mam).await;
-        drop_postgres_fixture(global).await;
     }
 }

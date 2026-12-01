@@ -92,8 +92,6 @@ mod revocation_race;
 mod groupchat_ingress;
 mod groupchat_receipts;
 mod groupchat_recovery;
-#[cfg(feature = "clustering")]
-mod groupchat_remote;
 mod groupchat_signed;
 mod quota;
 

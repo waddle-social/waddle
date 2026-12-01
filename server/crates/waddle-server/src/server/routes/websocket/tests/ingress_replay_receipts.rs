@@ -105,7 +105,7 @@ async fn wait_for_receipts(state: &WebSocketState) {
 
 async fn replayed_frame_receipt_case(state: Arc<WebSocketState>) {
     let mut conn = connection(&state).await;
-    let lifecycle = crate::clustering::NodeLifecycle::new();
+    let lifecycle = crate::node_lifecycle::NodeLifecycle::new();
     let permit = lifecycle.admit().expect("permit");
     let shutdown = tokio_util::sync::CancellationToken::new();
     let mut responses = super::super::frame::handle_xmpp_frame_with_admission(
@@ -241,7 +241,7 @@ enum ReceiptBoundary {
 
 async fn receipt_boundary_case(state: Arc<WebSocketState>, boundary: ReceiptBoundary) {
     let mut conn = connection(&state).await;
-    let lifecycle = crate::clustering::NodeLifecycle::new();
+    let lifecycle = crate::node_lifecycle::NodeLifecycle::new();
     let permit = lifecycle.admit().expect("permit");
     let shutdown = tokio_util::sync::CancellationToken::new();
     let mut responses = super::super::frame::handle_xmpp_frame_with_admission(
@@ -447,7 +447,7 @@ async fn ack_deletion_failure_case(mut state: Arc<WebSocketState>) {
         .protocol
         .pending_delivery_storage = pending.clone();
     let mut conn = connection(&state).await;
-    let lifecycle = crate::clustering::NodeLifecycle::new();
+    let lifecycle = crate::node_lifecycle::NodeLifecycle::new();
     let permit = lifecycle.admit().expect("permit");
     let shutdown = tokio_util::sync::CancellationToken::new();
     let mut responses = super::super::frame::handle_xmpp_frame_with_admission(

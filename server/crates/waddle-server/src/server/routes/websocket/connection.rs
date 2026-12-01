@@ -27,7 +27,7 @@ use super::{
     Message, OutboundStanza, Response, Router, Sink, Stanza, State, StreamExt, WebSocket,
     WebSocketState, WebSocketUpgrade,
 };
-use crate::clustering::NodeAdmissionPermit;
+use crate::node_lifecycle::NodeAdmissionPermit;
 use crate::room_effect_outbox::drain::RoomEffectCompletion;
 use crate::server::routes::interpret::{
     OrderedRelayHandoffCompletion, OrderedRelayHandoffReceiver,
@@ -679,13 +679,16 @@ fn reader_end_cause(pump_stop: &PumpStop) -> RetirementCause {
         .map_or(RetirementCause::PumpExit, RetirementCause::from_pump_stop)
 }
 
-fn fence_panicked_owner(lifecycle: &crate::clustering::NodeLifecycle, stop: &CancellationToken) {
+fn fence_panicked_owner(
+    lifecycle: &crate::node_lifecycle::NodeLifecycle,
+    stop: &CancellationToken,
+) {
     // Another socket can hold the lifecycle read lock in synchronous
     // `start_send`. Wake the fatal and shutdown paths before waiting for it.
     lifecycle.note_websocket_owner_panic();
     lifecycle.fatal_fence_token().cancel();
     stop.cancel();
-    lifecycle.fail(crate::clustering::CriticalNodeFailure::WebSocketOwnerPanicked);
+    lifecycle.fail(crate::node_lifecycle::CriticalNodeFailure::WebSocketOwnerPanicked);
 }
 
 impl LiveWebSocketConnection {
@@ -2795,7 +2798,7 @@ mod admission_tests {
             .deps
             .app_state
             .node_lifecycle
-            .fail(crate::clustering::CriticalNodeFailure::UserRegistryTerminated);
+            .fail(crate::node_lifecycle::CriticalNodeFailure::UserRegistryTerminated);
         assert_eq!(
             app.oneshot(websocket_request())
                 .await
@@ -2820,8 +2823,8 @@ mod admission_tests {
         assert!(matches!(
             admission.revalidate(),
             Err(SocketAdmissionError::Lifecycle(
-                crate::clustering::NodeAdmissionError::NotServing(
-                    crate::clustering::NodeAdmission::FencedRecovering
+                crate::node_lifecycle::NodeAdmissionError::NotServing(
+                    crate::node_lifecycle::NodeAdmission::FencedRecovering
                 )
             ))
         ));
@@ -2829,7 +2832,7 @@ mod admission_tests {
         assert!(matches!(
             admission.revalidate(),
             Err(SocketAdmissionError::Lifecycle(
-                crate::clustering::NodeAdmissionError::Revoked
+                crate::node_lifecycle::NodeAdmissionError::Revoked
             ))
         ));
         let recovered = app
@@ -2838,11 +2841,11 @@ mod admission_tests {
             .reserve(state.deps.shutdown.stop_token())
             .expect("recovered admission");
         app.node_lifecycle
-            .fail(crate::clustering::CriticalNodeFailure::RoomRegistryTerminated);
+            .fail(crate::node_lifecycle::CriticalNodeFailure::RoomRegistryTerminated);
         assert!(matches!(
             recovered.revalidate(),
             Err(SocketAdmissionError::Lifecycle(
-                crate::clustering::NodeAdmissionError::Revoked
+                crate::node_lifecycle::NodeAdmissionError::Revoked
             ))
         ));
     }
@@ -3943,7 +3946,7 @@ mod tests {
 
     #[tokio::test]
     async fn panic_fence_signals_stop_before_waiting_for_admission_lock() {
-        let lifecycle = crate::clustering::NodeLifecycle::new();
+        let lifecycle = crate::node_lifecycle::NodeLifecycle::new();
         let permit = lifecycle.admit().expect("serving permit");
         let probe = permit.clone();
         let (entered, entered_rx) = oneshot::channel();
@@ -3970,12 +3973,12 @@ mod tests {
         assert!(lifecycle.fatal_fence_token().is_cancelled());
         assert_eq!(
             lifecycle.critical_failure(),
-            Some(crate::clustering::CriticalNodeFailure::WebSocketOwnerPanicked)
+            Some(crate::node_lifecycle::CriticalNodeFailure::WebSocketOwnerPanicked)
         );
         assert_eq!(
             lifecycle.admission(),
-            crate::clustering::NodeAdmission::Failed(
-                crate::clustering::CriticalNodeFailure::WebSocketOwnerPanicked
+            crate::node_lifecycle::NodeAdmission::Failed(
+                crate::node_lifecycle::CriticalNodeFailure::WebSocketOwnerPanicked
             )
         );
         assert!(!lifecycle.is_ready());
@@ -4013,23 +4016,23 @@ mod tests {
         assert!(!lifecycle.is_ready());
         assert_eq!(
             lifecycle.critical_failure(),
-            Some(crate::clustering::CriticalNodeFailure::WebSocketOwnerPanicked)
+            Some(crate::node_lifecycle::CriticalNodeFailure::WebSocketOwnerPanicked)
         );
     }
 
     #[test]
     fn shutdown_status_keeps_existing_critical_causes() {
         for failure in [
-            crate::clustering::CriticalNodeFailure::RoomRegistryTerminated,
-            crate::clustering::CriticalNodeFailure::UserRegistryTerminated,
+            crate::node_lifecycle::CriticalNodeFailure::RoomRegistryTerminated,
+            crate::node_lifecycle::CriticalNodeFailure::UserRegistryTerminated,
         ] {
-            let lifecycle = crate::clustering::NodeLifecycle::new();
+            let lifecycle = crate::node_lifecycle::NodeLifecycle::new();
             lifecycle.fail(failure);
             let error = crate::server::lifecycle::validate_node_shutdown(&lifecycle)
                 .expect_err("critical node failure");
             assert!(error.to_string().contains(&format!("{failure:?}")));
         }
-        let lifecycle = crate::clustering::NodeLifecycle::new();
+        let lifecycle = crate::node_lifecycle::NodeLifecycle::new();
         assert!(crate::server::lifecycle::validate_node_shutdown(&lifecycle).is_ok());
         lifecycle.fatal_fence_token().cancel();
         assert!(crate::server::lifecycle::validate_node_shutdown(&lifecycle).is_err());
@@ -4282,7 +4285,7 @@ mod tests {
     }
 
     struct RevokeWhileReadyPendingSink {
-        lifecycle: crate::clustering::NodeLifecycle,
+        lifecycle: crate::node_lifecycle::NodeLifecycle,
         start_send_called: bool,
     }
 
@@ -4493,7 +4496,7 @@ mod tests {
     #[tokio::test]
     async fn revocation_while_open_response_is_pending_closes_websocket_without_stream_error() {
         let state = super::super::tests::create_test_websocket_state().await;
-        let lifecycle = crate::clustering::NodeLifecycle::new();
+        let lifecycle = crate::node_lifecycle::NodeLifecycle::new();
         let permit = lifecycle.admit().expect("serving permit");
         let shutdown = tokio_util::sync::CancellationToken::new();
         let mut conn = WsConnState::new();
@@ -4538,7 +4541,7 @@ mod tests {
     #[tokio::test]
     async fn committed_open_keeps_system_shutdown_and_rfc7395_close_on_revocation() {
         let state = super::super::tests::create_test_websocket_state().await;
-        let lifecycle = crate::clustering::NodeLifecycle::new();
+        let lifecycle = crate::node_lifecycle::NodeLifecycle::new();
         let permit = lifecycle.admit().expect("serving permit");
         let shutdown = tokio_util::sync::CancellationToken::new();
         let mut conn = WsConnState::new();
@@ -4581,7 +4584,7 @@ mod tests {
 
     #[tokio::test]
     async fn force_detach_writes_conflict_then_framing_close_only_for_committed_stream() {
-        let lifecycle = crate::clustering::NodeLifecycle::new();
+        let lifecycle = crate::node_lifecycle::NodeLifecycle::new();
         let permit = lifecycle.admit().expect("serving permit");
         let shutdown = tokio_util::sync::CancellationToken::new();
         let mut conn = WsConnState::new();
@@ -4610,7 +4613,7 @@ mod tests {
 
     #[tokio::test]
     async fn force_detach_does_not_wait_for_a_blocked_conflict_write() {
-        let lifecycle = crate::clustering::NodeLifecycle::new();
+        let lifecycle = crate::node_lifecycle::NodeLifecycle::new();
         let permit = lifecycle.admit().expect("serving permit");
         let shutdown = tokio_util::sync::CancellationToken::new();
         let mut conn = WsConnState::new();
@@ -4636,7 +4639,7 @@ mod tests {
 
     #[tokio::test]
     async fn force_detach_suppresses_conflict_before_live_stream_commit() {
-        let lifecycle = crate::clustering::NodeLifecycle::new();
+        let lifecycle = crate::node_lifecycle::NodeLifecycle::new();
         let permit = lifecycle.admit().expect("serving permit");
         let shutdown = tokio_util::sync::CancellationToken::new();
         let mut conn = WsConnState::new();
@@ -4922,7 +4925,7 @@ mod tests {
     #[tokio::test]
     async fn revoked_consumed_handoff_is_abandoned_before_cleanup() {
         let state = super::super::tests::create_test_websocket_state().await;
-        let lifecycle = crate::clustering::NodeLifecycle::new();
+        let lifecycle = crate::node_lifecycle::NodeLifecycle::new();
         let permit = lifecycle.admit().expect("serving permit");
         let shutdown = tokio_util::sync::CancellationToken::new();
         let mut conn = WsConnState::new();
@@ -5703,7 +5706,7 @@ mod tests {
     async fn terminal_recovery_cap_discards_parked_mam_frames_and_promotes_prefix() {
         let metrics = waddle_xmpp::telemetry::test_support::acquire().await;
         let state = super::super::tests::create_test_websocket_state().await;
-        let lifecycle = crate::clustering::NodeLifecycle::new();
+        let lifecycle = crate::node_lifecycle::NodeLifecycle::new();
         let permit = lifecycle.admit().expect("serving permit");
         let shutdown = tokio_util::sync::CancellationToken::new();
         let jid: FullJid = "alice@example.com/terminal-cap".parse().expect("jid");
@@ -5897,7 +5900,7 @@ mod tests {
         expected_handled: u32,
     ) {
         let state = super::super::tests::create_test_websocket_state().await;
-        let lifecycle = crate::clustering::NodeLifecycle::new();
+        let lifecycle = crate::node_lifecycle::NodeLifecycle::new();
         let permit = lifecycle.admit().expect("serving permit");
         let shutdown = tokio_util::sync::CancellationToken::new();
         let mut conn = WsConnState::new();
@@ -5999,7 +6002,7 @@ mod tests {
     #[tokio::test]
     async fn revoked_generation_drops_deferred_transport_loss_suffix_without_advancing_h() {
         let state = super::super::tests::create_test_websocket_state().await;
-        let lifecycle = crate::clustering::NodeLifecycle::new();
+        let lifecycle = crate::node_lifecycle::NodeLifecycle::new();
         let permit = lifecycle.admit().expect("serving permit");
         let shutdown = tokio_util::sync::CancellationToken::new();
         let mut conn = WsConnState::new();

@@ -235,13 +235,7 @@ pub(super) async fn verify_muji_jingle_request(
             // do unconditionally, now with a WARN rather than in
             // silence.
             //
-            Err(_) => {
-                #[cfg(feature = "clustering")]
-                if invocation == GateInvocation::RelayedReplay {
-                    return allow_ungated();
-                }
-                GateOutcome::RoomNotLocal { room_jid }
-            }
+            Err(_) => GateOutcome::RoomNotLocal { room_jid },
         };
     }
     verify_room_membership(state, full_jid, &room_jid, is_session_initiate).await

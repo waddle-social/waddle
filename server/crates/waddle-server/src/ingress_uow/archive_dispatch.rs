@@ -719,26 +719,6 @@ WHERE p.archive_jid = ? AND p.archive_seq < ?
 
 const PREDECESSORS: &str = predecessors_sql!("");
 
-// A clustered owner commits a copy's completed send attempt right after the
-// socket accepted it, and the resource progress in a later transaction. While
-// the owner lives, the progress follows and the copy keeps holding later ones.
-// An owner lost between the two commits leaves the completed attempt as the
-// only delivery evidence (`ingress::live_delivery`), and the copy is already in
-// the resource's stream. A completed attempt whose holder incarnation is
-// committed as gone (its lease is expired or names a later epoch) therefore
-// releases later copies for that resource; recovery records the progress after
-// its grace. An attempt that only started has an unknown outcome and still
-// holds them, and a holder without a lease row has unknown liveness.
-#[cfg(feature = "clustering")]
-const PREDECESSORS_CLUSTERED: &str = predecessors_sql!(
-    "    AND NOT EXISTS (SELECT 1 FROM ingress_send_attempts a
-        JOIN clustering_nodes n ON n.node_id = a.node_id
-        WHERE p.resource <> '' AND a.message_key = p.message_key AND a.kind = p.kind
-            AND a.semantic_identity_hash = p.semantic_identity_hash AND a.recipient = p.resource
-            AND a.state = 2 AND (n.expired OR n.node_epoch <> a.node_incarnation))
-"
-);
-
 fn decode_message(stored: &str) -> Result<MessageKey, IngressUowError> {
     stored
         .parse()
@@ -890,13 +870,6 @@ async fn recorded_predecessors(
         .as_ref()
         .map(ToString::to_string)
         .unwrap_or_default();
-    #[cfg(feature = "clustering")]
-    let predecessors = if matches!(tx.fencing(), super::IngressFencing::Clustered(_)) {
-        PREDECESSORS_CLUSTERED
-    } else {
-        PREDECESSORS
-    };
-    #[cfg(not(feature = "clustering"))]
     let predecessors = PREDECESSORS;
     let mut candidates = Vec::new();
     let (transaction, prepared) = tx.prepared_parts();

@@ -9,8 +9,6 @@ use super::promotion_inventory;
 use super::Arc;
 use super::AuthenticatedPrincipalRef;
 use super::FullJid;
-#[cfg(feature = "clustering")]
-use super::PostgresFencedSmPersistence;
 use super::Rows;
 use super::SmSessionId;
 use super::{
@@ -148,9 +146,7 @@ impl DatabaseSmPersistence {
         Self::from_database(db).await
     }
 
-    pub(in crate::sm_persistence) async fn from_database(
-        db: Database,
-    ) -> Result<Self, SmPersistenceError> {
+    pub(crate) async fn from_database(db: Database) -> Result<Self, SmPersistenceError> {
         let storage = Self {
             db,
             stream_locks: Arc::new(StreamLockMap::new()),
@@ -856,64 +852,6 @@ impl SmPersistenceStorage for DatabaseSmPersistence {
         )
         .await
     }
-}
-
-/// Choose between the portable [`DatabaseSmPersistence`] and the
-/// Postgres-fenced `PostgresFencedSmPersistence` (ADR-0017 Phase 3 Slice
-/// 4), gated on `clustering.enabled` — matching element 1's "cluster mode
-/// selects a Postgres-only fenced implementation... The fenced impl is
-/// chosen when `clustering.enabled`" verbatim.
-///
-/// All `clustering`-feature conditional compilation is contained in this
-/// one function (rather than scattered across the call site in
-/// `server/http.rs`) so ordinary construction code stays a single,
-/// unconditional call regardless of build configuration — "config-driven,
-/// no cfg-flag leak into the hot path."
-///
-/// `claim_pair` is `Some((claim_store, node_identity))` only when the
-/// clustering subsystem actually started and handed back live handles
-/// (`clustering::ClusteringHandles::claim_pair`); it is `None` whenever
-/// clustering is disabled, this binary lacks the `clustering` feature, or
-/// (defensively) the subsystem started without producing handles. Any of
-/// those cases when clustering is disabled. When clustering is enabled,
-/// Postgres co-location and live claim handles are mandatory: falling back
-/// to portable persistence would make the claim reaper query a different
-/// (or nonexistent) `sm_sessions` table and violate ownership fencing.
-///
-/// `global_db` is the ingress database. The startup factory validates any
-/// configured SM URL before calling this constructor; both portable and fenced
-/// persistence share this handle so migration resets cover all retained sessions.
-pub async fn open_for_cluster_mode_with_lineage(
-    clustering_enabled: bool,
-    claim_pair: Option<(
-        std::sync::Arc<dyn waddle_xmpp::ownership::ClaimStore>,
-        waddle_xmpp::ownership::SharedNodeIdentity,
-    )>,
-    global_db: &Database,
-) -> Result<Arc<dyn SmPersistenceStorage>, SmPersistenceError> {
-    #[cfg(feature = "clustering")]
-    {
-        if clustering_enabled {
-            if global_db.driver() != DatabaseDriver::Postgres {
-                return Err(SmPersistenceError::ClusterRequiresPostgres);
-            }
-            let (claim_store, node_identity) =
-                claim_pair.ok_or(SmPersistenceError::ClusterClaimHandlesUnavailable)?;
-            let fenced =
-                PostgresFencedSmPersistence::open(global_db.clone(), claim_store, node_identity)
-                    .await?;
-            return Ok(Arc::new(fenced));
-        }
-    }
-    #[cfg(not(feature = "clustering"))]
-    {
-        let _ = claim_pair;
-        if clustering_enabled {
-            return Err(SmPersistenceError::ClusterClaimHandlesUnavailable);
-        }
-    }
-    let storage = DatabaseSmPersistence::from_database(global_db.clone()).await?;
-    Ok(Arc::new(storage))
 }
 
 /// Persist a replay frame inside a caller-owned transaction. Kept beside the

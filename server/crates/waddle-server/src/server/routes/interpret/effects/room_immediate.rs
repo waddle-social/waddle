@@ -71,48 +71,6 @@ pub(super) async fn execute_external(effect: ExternalRoomEffect, deps: &Deps<'_>
             .await
         }
         ExternalRoomEffect::NotificationCandidate { .. } => EffectOutcome::Unavailable,
-        #[cfg(feature = "clustering")]
-        ExternalRoomEffect::RelayMucProxy {
-            admission,
-            room,
-            stanza,
-            kind,
-            muc_origin,
-            origin,
-            reflect_replies_to_sender,
-        } => {
-            let Some(addressing) = deps
-                .web_socket_state
-                .and_then(|state| state.deps.app_state.clustering_claims.addressing())
-            else {
-                return EffectOutcome::Unavailable;
-            };
-            match addressing
-                .room(&room)
-                .command_if_remote(crate::clustering::addressing::RoomCommand {
-                    stanza: &stanza,
-                    kind,
-                    sender: muc_origin,
-                    origin: &origin,
-                    admission: admission.as_ref(),
-                })
-                .await
-            {
-                Some(
-                    crate::clustering::route_bridge::OrderedRelayMucProxyOutcome::PendingFrames {
-                        frames,
-                        completion,
-                    },
-                ) if reflect_replies_to_sender => EffectOutcome::RelayFrames { frames, completion },
-                Some(crate::clustering::route_bridge::OrderedRelayMucProxyOutcome::Delivered(
-                    replies,
-                )) if reflect_replies_to_sender => EffectOutcome::ProvenancedFrames(replies),
-                Some(crate::clustering::route_bridge::OrderedRelayMucProxyOutcome::Delivered(
-                    _,
-                )) => EffectOutcome::Completed,
-                _ => EffectOutcome::Unavailable,
-            }
-        }
     }
 }
 

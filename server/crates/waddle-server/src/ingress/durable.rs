@@ -120,26 +120,6 @@ pub(super) async fn apply_durable(
             }) => {
                 let expectation =
                     super::archive_authority::expectation(key, recorded, archive, message);
-                #[cfg(feature = "clustering")]
-                let outcome = if matches!(effect, DurableEffect::Room(_))
-                    && matches!(
-                        tx.fencing(),
-                        crate::ingress_uow::IngressFencing::Clustered(_)
-                    ) {
-                    MamArchiveRepository::store_fenced(
-                        tx,
-                        room_proof
-                            .as_ref()
-                            .ok_or(IngressUowError::ClaimFenceMissing)?,
-                        archive,
-                        message,
-                        expectation,
-                    )
-                    .await?
-                } else {
-                    MamArchiveRepository::store(tx, archive, message, expectation).await?
-                };
-                #[cfg(not(feature = "clustering"))]
                 let outcome = {
                     let _ = room_proof;
                     MamArchiveRepository::store(tx, archive, message, expectation).await?

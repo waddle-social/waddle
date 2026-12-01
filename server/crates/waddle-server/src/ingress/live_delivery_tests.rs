@@ -1,5 +1,3 @@
-#[cfg(feature = "clustering")]
-use super::IngressUnitOfWork;
 use super::{
     obligation, test_hooks, BroadcastOutcome, Duration, FullJid, FullJidDeliveryOutcome,
     IngressEffectIntent, NodeIdentity, SendAttemptRepository, SendClaim, SmIngressAppendContext,
@@ -385,77 +383,6 @@ async fn replaced_unstarted_lease_cannot_reach_socket_after_wait() {
     gate.release();
     assert_eq!(attempt.await, FullJidDeliveryOutcome::MaybeCommitted);
     authority.drain_and_join(Duration::from_secs(1)).await;
-}
-
-#[cfg(feature = "clustering")]
-#[tokio::test]
-async fn postgres_rotation_revokes_unstarted_claim_and_waits_for_started_sink() {
-    use waddle_xmpp::ownership::SharedNodeIdentity;
-    let Some(fixture) = IngressFixture::postgres("live_node_fence").await else {
-        return;
-    };
-    let mut authority = fixture.authority().await;
-    let old = NodeIdentity::new("live-node", "first");
-    let current = NodeIdentity::new("live-node", "second");
-    let shared = SharedNodeIdentity::new(old);
-    let deployment = fixture
-        .optional_text("SELECT deployment_uuid FROM _lineage")
-        .await
-        .expect("deployment");
-    authority.uow = IngressUnitOfWork::open_with_node_identity(
-        fixture.db.clone(),
-        crate::config::LineageConfig {
-            deployment_uuid: Some(crate::db::lineage::DeploymentUuid(
-                deployment.parse().expect("deployment UUID"),
-            )),
-            action: None,
-        },
-        shared.clone(),
-    )
-    .expect("node-bound UOW");
-    let (context, target, stanza) = recorded(&fixture).await;
-    let gate = test_hooks::pause_after_claim(context.message_key, target.clone());
-    let mut attempt = Box::pin(
-        authority.accept_live_delivery(&context, &target, &stanza, || {
-            panic!("rotated node cannot enqueue")
-        }),
-    );
-    tokio::select! {
-        _ = gate.wait_until_reached() => {},
-        outcome = &mut attempt => panic!("attempt completed before claim gate: {outcome:?}"),
-    }
-    shared.rotate(current.clone()).await;
-    gate.release();
-    assert_eq!(attempt.await, FullJidDeliveryOutcome::MaybeCommitted);
-    fixture
-        .execute("UPDATE ingress_send_attempts SET expires_at_ms = 0", ())
-        .await;
-    let gate = test_hooks::pause_after_start(context.message_key, target.clone());
-    let mut attempt = Box::pin(
-        authority.accept_live_delivery(&context, &target, &stanza, || {
-            assert_eq!(
-                shared.current(),
-                current,
-                "start guard must retain node authority through enqueue"
-            );
-            BroadcastOutcome::Delivered
-        }),
-    );
-    tokio::select! {
-        _ = gate.wait_until_reached() => {},
-        outcome = &mut attempt => panic!("attempt completed before start gate: {outcome:?}"),
-    }
-    let mut rotation = Box::pin(shared.rotate(NodeIdentity::new("live-node", "third")));
-    assert!(
-        futures::poll!(rotation.as_mut()).is_pending(),
-        "node rotation must wait for sink authority guard"
-    );
-    gate.release();
-    let (outcome, ()) = tokio::join!(attempt, rotation);
-    assert_eq!(outcome, FullJidDeliveryOutcome::Delivered);
-    authority.drain_and_join(Duration::from_secs(1)).await;
-    drop(authority);
-    fixture.close().await;
 }
 
 #[tokio::test]

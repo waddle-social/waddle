@@ -31,12 +31,6 @@ use waddle_xmpp::XmppError;
 
 use crate::account_bindings::bootstrap_account_binding_owner_schema;
 use crate::call_teardown_outbox::{CallTeardownOutboxError, CallTeardownOutboxStore};
-#[cfg(feature = "clustering")]
-pub use crate::clustering::allowlist::AllowlistRemoval;
-#[cfg(feature = "clustering")]
-pub use crate::clustering::lease::LegacyKeypairSlots;
-#[cfg(feature = "clustering")]
-use crate::clustering::lease::{KeypoolEnrollment, KeypoolPreparation, PostgresKeypairSlotLease};
 use crate::config::LineageConfig;
 use crate::db::bootstrap::{bootstrap_global_owner, OwnerBootstrapError};
 use crate::db::lineage::{self, AttestedLineage, PgIdentity};
@@ -87,79 +81,6 @@ pub struct RestrictedRuntimeOwnerPlan {
     /// authority; below it, the phase is refused. The runtime must be
     /// started with the same epoch.
     pub host_grant_restore_epoch: crate::permissions::host_grant::RestoreEpoch,
-    /// Present when the runtime serves with clustering enabled.
-    #[cfg(feature = "clustering")]
-    pub clustering: Option<ClusteringOwnerPlan>,
-}
-
-/// Clustering inputs for the owner phase.
-#[cfg(feature = "clustering")]
-#[derive(Clone, Debug)]
-pub struct ClusteringOwnerPlan {
-    /// PeerIds of the configured keypair pool, in pool order. They become
-    /// both the keypair-pool enrollment and the exact peer allowlist.
-    pub peer_ids: Vec<libp2p::PeerId>,
-    /// Generation the keypair-pool enrollment is recorded under. A database
-    /// already enrolled under another generation is refused.
-    pub keypool_generation: uuid::Uuid,
-    /// How long a newly enrolled generation stays pending. While it is
-    /// pending the phase ends with
-    /// [`RestrictedRuntimeOwnerError::KeypoolActivationPending`] and the
-    /// runtime refuses to attach; rerunning the phase after the delay
-    /// activates it.
-    pub activation_delay: std::time::Duration,
-    /// What to do with a keypair-slot table an unattested runtime created.
-    pub legacy_keypair_slots: LegacyKeypairSlots,
-    /// The keypair-slot lease lifetime the servers are configured with
-    /// (`WADDLE_CLUSTERING_LEASE_TTL_MS`). A retirement refuses a
-    /// `legacy_ttl` below it. If the retired deployment ran with a longer
-    /// lifetime, `legacy_ttl` must be that longer value.
-    pub lease_ttl: std::time::Duration,
-    /// What to do with enrolled PeerIds the plan does not name.
-    pub allowlist: AllowlistRemoval,
-    /// Whether the phase requires the database to itself.
-    pub exclusive_database: ExclusiveDatabase,
-}
-
-#[cfg(feature = "clustering")]
-impl ClusteringOwnerPlan {
-    /// A plan that activates immediately, refuses an unenrolled keypair-slot
-    /// table and PeerIds it does not name, assumes the default lease
-    /// lifetime, and requires an exclusive database.
-    /// `owner_application_name` is the `application_name` the owner handle's
-    /// sessions were opened with; it is unique to this run.
-    pub fn new(
-        peer_ids: Vec<libp2p::PeerId>,
-        keypool_generation: uuid::Uuid,
-        owner_application_name: String,
-    ) -> Self {
-        Self {
-            peer_ids,
-            keypool_generation,
-            activation_delay: std::time::Duration::ZERO,
-            legacy_keypair_slots: LegacyKeypairSlots::Refuse,
-            lease_ttl: crate::config::ClusteringLeaseConfig::default().lease_ttl,
-            allowlist: AllowlistRemoval::Refuse,
-            exclusive_database: ExclusiveDatabase::Required {
-                owner_application_name,
-            },
-        }
-    }
-}
-
-/// Whether the clustered owner phase checks that it has the database to
-/// itself: no other client session and no prepared transaction. The check
-/// runs before the phase changes anything and again, with the lease table
-/// locked, before an unenrolled lease table is retired.
-#[cfg(feature = "clustering")]
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum ExclusiveDatabase {
-    /// Every session of the owner handle was opened with this
-    /// `application_name`, generated for this run. Any other client session
-    /// on the database is refused, including one of the migrator login.
-    Required { owner_application_name: String },
-    /// The caller vouches that concurrent sessions are harmless.
-    NotChecked,
 }
 
 /// The owner phase that failed. Earlier phases have committed.
@@ -262,18 +183,6 @@ pub enum RestrictedRuntimeOwnerError {
          clustering section; a database enrolled for clustering is served with clustering"
     )]
     KeypoolEnrolledWithoutClusteringPlan { relation: String },
-    #[cfg(feature = "clustering")]
-    #[error("claim owner preparation failed")]
-    Claims(#[source] crate::clustering::claims::ClaimOwnerPreparationError),
-    #[cfg(feature = "clustering")]
-    #[error("peer allowlist owner preparation failed")]
-    PeerAllowlist(#[source] crate::clustering::allowlist::AllowlistOwnerPreparationError),
-    #[cfg(feature = "clustering")]
-    #[error("keypair-pool owner preparation failed")]
-    Keypool(#[source] crate::clustering::lease::KeypoolOwnerError),
-    #[cfg(feature = "clustering")]
-    #[error("durable room owner preparation failed")]
-    MucRooms(#[source] crate::muc_durable::MucOwnerPreparationError),
     #[error(
         "every schema is prepared, but the keypair-pool generation is still pending; rerun the \
          owner phase after its activation delay"
@@ -730,19 +639,8 @@ pub async fn prepare_restricted_runtime_owner(
     }
 
     refuse_public_schema_privileges(owner).await?;
-    #[cfg(feature = "clustering")]
-    if let Some(ClusteringOwnerPlan {
-        exclusive_database:
-            ExclusiveDatabase::Required {
-                owner_application_name,
-            },
-        ..
-    }) = &plan.clustering
-    {
-        require_exclusive_database(owner, owner_application_name).await?;
-    }
 
-    bootstrap_global_owner(owner, &plan.lineage, false)
+    bootstrap_global_owner(owner, &plan.lineage)
         .await
         .map_err(RestrictedRuntimeOwnerError::Global)?;
     let expected = lineage::verify(
@@ -766,20 +664,6 @@ pub async fn prepare_restricted_runtime_owner(
     // and again after the grants, so the phase never succeeds on a database
     // the runtime's attachments would refuse.
     verify_runtime_role(owner, &identity, plan).await?;
-
-    // A keypair-pool enrollment created with owner-privileged guards would
-    // fail the room observation preparation below, which refuses such
-    // triggers on relations the runtime writes.
-    #[cfg(feature = "clustering")]
-    if plan.clustering.is_some() {
-        PostgresKeypairSlotLease::convert_definer_guards_owner(
-            owner,
-            &identity,
-            plan.runtime.as_str(),
-        )
-        .await
-        .map_err(RestrictedRuntimeOwnerError::Keypool)?;
-    }
 
     // The registered migrations create the observation tables; the two
     // scheduling indexes come from the store's own initializer.
@@ -851,11 +735,6 @@ pub async fn prepare_restricted_runtime_owner(
     MucDestroyCompletionOutboxStore::try_new(owner.clone())
         .await
         .map_err(RestrictedRuntimeOwnerError::MucDestroy)?;
-    #[cfg(feature = "clustering")]
-    let keypool = match &plan.clustering {
-        Some(clustering) => Some(prepare_clustering(owner, &identity, plan, clustering).await?),
-        None => None,
-    };
     prepare_mam(owner, &identity, plan).await?;
     webhook_delivery::initialize_owner_schema(owner)
         .await
@@ -866,13 +745,6 @@ pub async fn prepare_restricted_runtime_owner(
     grant_runtime(owner, &identity, plan).await?;
     verify_runtime_role(owner, &identity, plan).await?;
     activate_ingress_protocol_epoch(owner, &identity, &expected).await?;
-
-    // Reported last so the grants are in place when the delay elapses: the
-    // rerun then only activates the generation.
-    #[cfg(feature = "clustering")]
-    if keypool == Some(KeypoolPreparation::Pending) {
-        return Err(RestrictedRuntimeOwnerError::KeypoolActivationPending);
-    }
 
     Ok(RestrictedRuntimeOwnerEvidence { lineage: expected })
 }
@@ -1003,106 +875,9 @@ async fn activate_ingress_protocol_epoch(
 }
 
 fn plan_is_clustered(plan: &RestrictedRuntimeOwnerPlan) -> bool {
-    #[cfg(feature = "clustering")]
-    {
-        plan.clustering.is_some()
-    }
-    #[cfg(not(feature = "clustering"))]
     {
         let _ = plan;
         false
-    }
-}
-
-/// Prepare the stores only a clustered runtime attaches to. Retained claims,
-/// nodes, steal intents, reaper cursors and durable rooms are adopted in
-/// place; the allowlist is reconciled to the plan; the keypair pool is
-/// enrolled, adopted or, under an explicit plan, rebuilt from an unenrolled
-/// lease table.
-#[cfg(feature = "clustering")]
-async fn prepare_clustering(
-    owner: &Database,
-    identity: &PgIdentity,
-    plan: &RestrictedRuntimeOwnerPlan,
-    clustering: &ClusteringOwnerPlan,
-) -> Result<KeypoolPreparation, RestrictedRuntimeOwnerError> {
-    crate::clustering::claims::prepare_claims_owner(owner, identity)
-        .await
-        .map_err(RestrictedRuntimeOwnerError::Claims)?;
-    // The enrollment is checked first: a plan that names another generation
-    // or PeerId order is refused before the allowlist is reconciled to it.
-    let keypool = PostgresKeypairSlotLease::prepare_keypool_owner(
-        owner,
-        identity,
-        &KeypoolEnrollment {
-            generation: clustering.keypool_generation,
-            peer_ids: &clustering.peer_ids,
-            runtime_role: plan.runtime.as_str(),
-            activation_delay: clustering.activation_delay,
-            legacy: clustering.legacy_keypair_slots,
-            lease_ttl: clustering.lease_ttl,
-            exclusive_owner_tag: match &clustering.exclusive_database {
-                ExclusiveDatabase::Required {
-                    owner_application_name,
-                } => Some(owner_application_name),
-                ExclusiveDatabase::NotChecked => None,
-            },
-        },
-    )
-    .await
-    .map_err(RestrictedRuntimeOwnerError::Keypool)?;
-    crate::clustering::allowlist::prepare_peer_allowlist_owner(
-        owner,
-        identity,
-        &clustering.peer_ids,
-        clustering.allowlist,
-    )
-    .await
-    .map_err(RestrictedRuntimeOwnerError::PeerAllowlist)?;
-    crate::muc_durable::PostgresMucRoomStore::prepare_owner(owner, identity)
-        .await
-        .map_err(RestrictedRuntimeOwnerError::MucRooms)?;
-    Ok(keypool)
-}
-
-/// Refuse while any other client session is connected to the database or a
-/// prepared transaction is pending in it: either could hold or later commit
-/// state the phase is about to adopt or retire. The owner handle's own
-/// sessions are recognised by the `application_name` generated for this run.
-#[cfg(feature = "clustering")]
-async fn require_exclusive_database(
-    owner: &Database,
-    owner_application_name: &str,
-) -> Result<(), RestrictedRuntimeOwnerError> {
-    let inspect = async {
-        let mut tx = owner.begin().await?;
-        let mut tagged = tx
-            .query(
-                "SELECT pg_catalog.current_setting('application_name') = ?",
-                crate::db_params![owner_application_name],
-            )
-            .await?;
-        let tagged = match tagged.next().await? {
-            Some(row) => row.get::<bool>(0)?,
-            None => false,
-        };
-        let counts =
-            crate::clustering::lease::foreign_sessions(&mut tx, owner_application_name).await?;
-        tx.rollback().await?;
-        Ok::<_, DatabaseError>((tagged, counts))
-    };
-    match inspect
-        .await
-        .map_err(RestrictedRuntimeOwnerError::ExclusiveDatabaseInspection)?
-    {
-        (false, _) => Err(RestrictedRuntimeOwnerError::OwnerSessionUntagged),
-        (true, (0, 0)) => Ok(()),
-        (true, (sessions, prepared_transactions)) => {
-            Err(RestrictedRuntimeOwnerError::DatabaseNotExclusive {
-                sessions,
-                prepared_transactions,
-            })
-        }
     }
 }
 

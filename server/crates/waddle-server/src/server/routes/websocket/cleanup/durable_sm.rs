@@ -17,9 +17,7 @@ use waddle_xmpp::stream_management::{
 };
 
 use super::super::replay::load_terminal_recovery_blocklist;
-use super::super::stream_management::{
-    claim_for_replacement, selected_store, DurableSmOwner, OwnerRelease,
-};
+use super::super::stream_management::{selected_store, DurableSmOwner, OwnerRelease};
 use super::{
     cleanup_invalidated_detached_session, debug, drain_outbound_into_replay, finish_detached_route,
     mpsc, redrive_terminal_pending_rows_to_live_resource, retire_binding, retire_ingress_stream,
@@ -332,11 +330,6 @@ pub(super) async fn settle_terminal_session(
         .protocol
         .sm_session_registry
         .current_sm_claim_fence(stream_id.as_str());
-    if store.is_clustered() && claim.is_none() {
-        // Another node holds the session's claim and settles it. A transfer
-        // here could not be followed by the release that ends it.
-        return false;
-    }
     let custody = async {
         let Some(record) = store.session(session).await? else {
             return Ok(None);
@@ -507,17 +500,6 @@ pub(crate) async fn run_durable_sm_sweep(state: &WebSocketState) {
             for session in due {
                 let stream_id = session.as_uuid().to_string();
                 let registry = &state.deps.protocol.sm_session_registry;
-                // A session whose owner's node was lost is detached without
-                // a claim holder. A clustered store expires it only under
-                // the session claim, which this node takes if it is free;
-                // a claim another node holds leaves the expiry to it.
-                let _claim_publication = if store.is_clustered()
-                    && registry.current_sm_claim_fence(&stream_id).is_none()
-                {
-                    registry.ensure_session_claim(&stream_id).await
-                } else {
-                    None
-                };
                 let claim = registry.current_sm_claim_fence(&stream_id);
                 match store.expire(session, claim.as_ref(), now).await {
                     Ok(_) => {}
@@ -575,23 +557,9 @@ pub(crate) async fn run_durable_sm_sweep(state: &WebSocketState) {
     }
 }
 
-/// Longest wait, per bind, for nodes holding the claims of the resource's
-/// durable sessions to release them. It leaves the rest of the bind's
-/// retirement budget to the remote incumbent's retirement.
-const REPLACEMENT_CLAIM_BUDGET: Duration = Duration::from_secs(5);
-
 /// End every durable session of `resource` because the resource is being
 /// bound again, and transfer what those sessions retained so the new binding
 /// receives it from offline delivery.
-///
-/// On a clustered store every write asserts the session's own claim, so each
-/// session is ended under its claim: this node takes it with the binder's
-/// authenticated account as the identity proof, asking a holder whose
-/// connection owns the session to detach it (that connection is closed with
-/// a conflict). A session whose holder does not release it within the budget
-/// is left as it is: the occupancy authority retires its generation at this
-/// bind, a later resume of it is refused for that reason, and it expires
-/// through its own resume window, transferring its frames then.
 ///
 /// Returns how many sessions this node ended.
 pub(crate) async fn replace_durable_resource_sessions(
@@ -601,9 +569,6 @@ pub(crate) async fn replace_durable_resource_sessions(
     let Some(store) = selected_store(state) else {
         return 0;
     };
-    if store.is_clustered() {
-        return replace_claimed_resource_sessions(state, store, resource).await;
-    }
     match store
         .replace_resource_sessions(resource, chrono::Utc::now())
         .await
@@ -620,62 +585,4 @@ pub(crate) async fn replace_durable_resource_sessions(
             0
         }
     }
-}
-
-/// Replace the resource's sessions one at a time, each under its own claim.
-/// Returns how many this node ended.
-async fn replace_claimed_resource_sessions(
-    state: &WebSocketState,
-    store: &DurableSmStore,
-    resource: &FullJid,
-) -> usize {
-    let sessions = match store.resource_sessions(resource).await {
-        Ok(sessions) => sessions,
-        Err(error) => {
-            warn!(jid = %resource, %error, "durable SM sessions of a rebound resource could not be read");
-            return 0;
-        }
-    };
-    let mut ended = 0;
-    let binder = resource.to_bare();
-    let deadline = tokio::time::Instant::now() + REPLACEMENT_CLAIM_BUDGET;
-    for record in sessions {
-        let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
-        let claim = match claim_for_replacement(state, store, &record, &binder, remaining).await {
-            Ok(claim) => claim,
-            Err(refusal) => {
-                debug!(
-                    jid = %resource,
-                    session = ?record.session,
-                    ?refusal,
-                    "durable SM session of a rebound resource is left to its claim holder"
-                );
-                continue;
-            }
-        };
-        let replaced = store
-            .replace_session(record.session, claim.fence.as_ref(), chrono::Utc::now())
-            .await;
-        drop(claim);
-        match replaced {
-            Ok(terminal) => {
-                ended += 1;
-                settle_terminal_session(state, store, terminal.session).await;
-            }
-            // Ended meanwhile, by its own expiry or another bind; whoever
-            // ended it settles it.
-            Err(LifecycleError::Rejected(
-                LifecycleRejection::Transition(_) | LifecycleRejection::UnknownSession,
-            )) => {}
-            Err(error) => {
-                warn!(
-                    jid = %resource,
-                    session = ?record.session,
-                    %error,
-                    "durable SM session of a rebound resource was not replaced"
-                );
-            }
-        }
-    }
-    ended
 }

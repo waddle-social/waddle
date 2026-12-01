@@ -57,23 +57,13 @@ static LEASE_FAILED: RateLimitedWarning = RateLimitedWarning::new();
 /// At most one warning a minute that a pass over the requests failed.
 static PASS_FAILED: RateLimitedWarning = RateLimitedWarning::new();
 
-/// How this replica is named in the command's report: its clustering node
-/// identity, or its host and process.
-fn node_label(state: &WebSocketState) -> String {
-    let label = match state.deps.app_state.clustering_claims.claim_pair() {
-        Some((_, identity)) => {
-            let identity = identity.current();
-            [identity.node_id.as_str(), identity.node_epoch.as_str()].join("/")
-        }
-        None => {
-            let host = std::env::var("HOSTNAME")
-                .ok()
-                .filter(|host| !host.trim().is_empty())
-                .unwrap_or_else(|| "localhost".to_owned());
-            [host, std::process::id().to_string()].join(":")
-        }
-    };
-    bounded_label(label)
+/// How this replica is named in the command's report: its host and process.
+fn node_label() -> String {
+    let host = std::env::var("HOSTNAME")
+        .ok()
+        .filter(|host| !host.trim().is_empty())
+        .unwrap_or_else(|| "localhost".to_owned());
+    bounded_label([host, std::process::id().to_string()].join(":"))
 }
 
 /// `label` cut to at most [`NODE_LABEL_LIMIT`] bytes on a character
@@ -99,12 +89,18 @@ pub struct ReplicaLease {
     registered: bool,
 }
 
+impl Default for ReplicaLease {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl ReplicaLease {
     /// A lease under a new replica identity, not yet registered.
-    pub fn new(state: &WebSocketState) -> Self {
+    pub fn new() -> Self {
         Self {
             replica: Uuid::new_v4(),
-            node: node_label(state),
+            node: node_label(),
             registered: false,
         }
     }
@@ -221,7 +217,7 @@ impl RequestedEndings {
 /// Start this replica's lease and its work on the requests. Called once,
 /// when the replica starts serving; both stop with the process.
 pub(crate) fn spawn_account_session_endings(websocket_state: &Arc<WebSocketState>) {
-    let mut lease = ReplicaLease::new(websocket_state);
+    let mut lease = ReplicaLease::new();
     let mut endings = RequestedEndings::new(lease.replica());
     let stop = websocket_state.deps.shutdown.stop_token();
 

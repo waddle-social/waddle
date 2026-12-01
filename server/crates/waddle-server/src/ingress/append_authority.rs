@@ -26,27 +26,6 @@ mod carbon_tests;
 #[path = "append_authority_room_tests.rs"]
 mod room_tests;
 
-#[cfg(all(test, feature = "clustering"))]
-#[path = "append_authority_deferred_tests.rs"]
-mod deferred_tests;
-
-/// Canonical-row authorization reads, counted per test process (nextest runs
-/// one test per process) so tests can assert where the read happens (#1790).
-#[cfg(all(test, feature = "clustering"))]
-pub(crate) mod canonical_reads {
-    use std::sync::atomic::{AtomicUsize, Ordering};
-
-    static READS: AtomicUsize = AtomicUsize::new(0);
-
-    pub(super) fn record() {
-        READS.fetch_add(1, Ordering::SeqCst);
-    }
-
-    pub(crate) fn count() -> usize {
-        READS.load(Ordering::SeqCst)
-    }
-}
-
 mod implementation;
 pub(crate) use implementation::check_canonical_obligation;
 pub(crate) use implementation::check_canonical_sender;
@@ -59,5 +38,3 @@ pub(super) use implementation::same_message_content;
 pub(crate) use implementation::stanza_sender;
 pub(crate) use implementation::AppendAuthority;
 pub(crate) use implementation::AppendAuthorityRejection;
-#[cfg(feature = "clustering")]
-pub(crate) use implementation::DeferredAppendAuthority;

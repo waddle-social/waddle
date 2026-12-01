@@ -9,7 +9,7 @@ use waddle_xmpp::stream_management::persistence::SmClaimFence;
 use super::error::DurableSmError;
 use super::record::{self, DurableSessionRecord};
 use super::schema::bootstrap_schema_owner;
-use crate::db::{Database, DatabaseDriver, Transaction};
+use crate::db::{Database, Transaction};
 use crate::ingress_substrate::EnteredTransaction;
 
 /// Longest a store transaction waits for a row or relation lock.
@@ -27,8 +27,6 @@ const STATEMENT_TIMEOUT: Duration = Duration::from_secs(5);
 pub struct DurableSmStore {
     pub(super) db: Database,
     pub(super) bounds: ExposureBounds,
-    /// Whether writes assert the session's `clustering_claims` row.
-    pub(super) clustered: bool,
 }
 
 impl DurableSmStore {
@@ -36,31 +34,16 @@ impl DurableSmStore {
     /// PostgreSQL without a restricted runtime role. The authority relations
     /// are created if absent.
     ///
-    /// A single-node store also creates the portable `sm_sessions` and
-    /// `sm_unacked` relations it writes, so it is usable on a database no
-    /// portable store has opened. A clustered store shares those relations
-    /// with the fenced store, whose own initializer creates them before
-    /// this store is opened.
-    pub async fn open(
-        db: Database,
-        bounds: ExposureBounds,
-        clustered: bool,
-    ) -> Result<Self, DurableSmError> {
+    /// The store also creates the portable `sm_sessions` and `sm_unacked`
+    /// relations it writes, so it is usable on a database no portable store
+    /// has opened.
+    pub async fn open(db: Database, bounds: ExposureBounds) -> Result<Self, DurableSmError> {
         if db.uses_attested_postgres_pool() {
             return Err(DurableSmError::AttestedPoolRequiresAttach);
         }
-        if clustered && db.driver() != DatabaseDriver::Postgres {
-            return Err(DurableSmError::ClusterRequiresPostgres);
-        }
-        if !clustered {
-            crate::sm_persistence::bootstrap_portable_sm_owner_schema(&db).await?;
-        }
+        crate::sm_persistence::bootstrap_portable_sm_owner_schema(&db).await?;
         bootstrap_schema_owner(&db).await?;
-        Ok(Self {
-            db,
-            bounds,
-            clustered,
-        })
+        Ok(Self { db, bounds })
     }
 
     /// Attach to the owner-prepared relations on the attested runtime pool.
@@ -69,23 +52,13 @@ impl DurableSmStore {
     pub(crate) async fn attach_runtime(
         db: Database,
         bounds: ExposureBounds,
-        clustered: bool,
     ) -> Result<Self, DurableSmError> {
         crate::sm_persistence::verify_durable_runtime_postgres_schema(&db).await?;
-        Ok(Self {
-            db,
-            bounds,
-            clustered,
-        })
+        Ok(Self { db, bounds })
     }
 
     pub fn bounds(&self) -> ExposureBounds {
         self.bounds
-    }
-
-    /// Whether every write asserts the session's claim row.
-    pub fn is_clustered(&self) -> bool {
-        self.clustered
     }
 
     /// Begin a write transaction. SQLite takes its write lock immediately,
@@ -107,17 +80,14 @@ impl DurableSmStore {
         .await?)
     }
 
-    /// The claim a write must assert: the one supplied on a clustered store,
-    /// none otherwise. A clustered write without a claim is refused.
+    /// The claim a write must assert: none, because a single node holds no
+    /// claim rows.
     pub(super) fn write_claim<'c>(
         &self,
         claim: Option<&'c SmClaimFence>,
     ) -> Result<Option<&'c SmClaimFence>, DurableSmError> {
-        match (self.clustered, claim) {
-            (false, _) => Ok(None),
-            (true, Some(claim)) => Ok(Some(claim)),
-            (true, None) => Err(DurableSmError::ClaimRequired),
-        }
+        let _ = claim;
+        Ok(None)
     }
 
     /// Whether the exact claim row `(sm_session:<session>, node, node epoch,

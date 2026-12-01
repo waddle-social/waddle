@@ -1,8 +1,8 @@
 use std::str::FromStr;
 
 use super::{
-    adopt_if_matched, enroll, ensure_table, verify, AdoptOutcome, DeploymentUuid, DurableStore,
-    LineageError, LineageRegistryBuilder, LineageStatus, LineageUuid, PgSystemIdentifier,
+    adopt_if_matched, enroll, ensure_table, verify, AdoptOutcome, DeploymentUuid, LineageError,
+    LineageUuid, PgSystemIdentifier,
 };
 use crate::config::LineageConfig;
 use crate::db::{Database, DatabaseConfig, DatabaseDriver, DatabaseError};
@@ -546,56 +546,6 @@ async fn postgres_search_path_boundaries_have_independent_lineages() {
 }
 
 #[tokio::test]
-async fn clustered_schema_boundaries_report_colocation_mismatch() {
-    let Some(fixture) = postgres_fixture("colocation_global").await else {
-        return;
-    };
-    let database_url = waddle_ws_test_support::require_test_postgres_url()
-        .expect("postgres URL remains available for gated test");
-    let mam_schema = format!(
-        "waddle_test_lineage_colocation_mam_{}",
-        uuid::Uuid::new_v4().simple()
-    );
-    sqlx::query(&format!("CREATE SCHEMA {mam_schema}"))
-        .execute(&fixture.admin)
-        .await
-        .expect("create MAM schema");
-    let mam = Database::from_config(
-        "lineage-postgres-colocation-mam",
-        &DatabaseConfig::new(
-            DatabaseDriver::Postgres,
-            postgres_url_with_search_path(&database_url, &mam_schema),
-        ),
-    )
-    .await
-    .expect("open MAM schema database");
-    enroll(&fixture.db, &configured())
-        .await
-        .expect("enroll global boundary");
-    enroll(&mam, &configured())
-        .await
-        .expect("enroll MAM boundary");
-
-    let mut builder = LineageRegistryBuilder::default();
-    builder.register_database(DurableStore::Global, fixture.db.clone());
-    builder.register_database(DurableStore::Mam, mam.clone());
-    let report = builder
-        .seal()
-        .attest(&configured(), true, std::time::Duration::from_secs(5))
-        .await;
-    assert!(report
-        .failures()
-        .contains(&(DurableStore::Mam, LineageStatus::ColocationMismatch)));
-
-    drop(mam);
-    sqlx::query(&format!("DROP SCHEMA IF EXISTS {mam_schema} CASCADE"))
-        .execute(&fixture.admin)
-        .await
-        .expect("drop MAM schema");
-    drop_postgres_fixture(fixture).await;
-}
-
-#[tokio::test]
 async fn sqlite_adopt_if_matched_rotates_only_the_named_boundary() {
     let db = Database::in_memory("lineage-adopt-if-matched")
         .await
@@ -756,11 +706,11 @@ mod sticky_success {
         let registry = registry_with(vec![Ok(attested()), Err(transport_error())]);
         let config = LineageConfig::default();
         assert!(registry
-            .attest(&config, false, std::time::Duration::from_secs(5))
+            .attest(&config, std::time::Duration::from_secs(5))
             .await
             .is_attested());
         assert!(registry
-            .attest(&config, false, std::time::Duration::from_secs(5))
+            .attest(&config, std::time::Duration::from_secs(5))
             .await
             .is_attested());
     }
@@ -773,11 +723,11 @@ mod sticky_success {
         ]);
         let config = LineageConfig::default();
         assert!(registry
-            .attest(&config, false, std::time::Duration::from_secs(5))
+            .attest(&config, std::time::Duration::from_secs(5))
             .await
             .is_attested());
         let report = registry
-            .attest(&config, false, std::time::Duration::from_secs(5))
+            .attest(&config, std::time::Duration::from_secs(5))
             .await;
         assert_eq!(
             report.failures(),
@@ -799,11 +749,11 @@ mod sticky_success {
         ]);
         let config = LineageConfig::default();
         assert!(registry
-            .attest(&config, false, std::time::Duration::from_secs(5))
+            .attest(&config, std::time::Duration::from_secs(5))
             .await
             .is_attested());
         let report = registry
-            .attest(&config, false, std::time::Duration::from_secs(5))
+            .attest(&config, std::time::Duration::from_secs(5))
             .await;
         assert_eq!(
             report.failures(),
@@ -817,7 +767,7 @@ mod sticky_success {
         let registry = registry_with(vec![Err(transport_error())]);
         let config = LineageConfig::default();
         let report = registry
-            .attest(&config, false, std::time::Duration::from_secs(5))
+            .attest(&config, std::time::Duration::from_secs(5))
             .await;
         assert_eq!(
             report.failures(),

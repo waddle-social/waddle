@@ -2,14 +2,6 @@ use super::subscription::{
     blocking_storage, record_stanza_for_detached_available_resources_excluding, roster_storage,
 };
 use super::{build_available_presence, debug, info, warn, BareJid, FullJid, Jid, WebSocketState};
-#[cfg(feature = "clustering")]
-use crate::clustering::codec::RemoteElement;
-#[cfg(feature = "clustering")]
-use crate::clustering::route_bridge::RemotePresenceShow;
-#[cfg(feature = "clustering")]
-use crate::clustering::route_bridge::RemotePresenceStateSnapshot;
-#[cfg(feature = "clustering")]
-use crate::clustering::route_bridge::RemoteResourceStateUpdate;
 use crate::pending_delivery::FlushContext;
 use crate::pending_delivery::MamArchiveResolver;
 use crate::server::caps_resolution::{build_caps_disco_info_query, extract_caps_payload};
@@ -246,37 +238,6 @@ pub(in crate::server::routes::websocket) async fn present_pending_subscriptions(
     super::remote::spawn_probe_remote_contacts(state, &account);
 }
 
-#[cfg(feature = "clustering")]
-async fn mirror_remote_presence_update(
-    state: &WebSocketState,
-    jid: &FullJid,
-    owner: &waddle_xmpp::registry::LocalConnectionBindingId,
-    available: bool,
-    priority: i8,
-    presence_state: Option<RemotePresenceStateSnapshot>,
-) {
-    if let Some(bridge) = state
-        .deps
-        .app_state
-        .clustering_claims
-        .ordered_relay_delivery_bridge
-        .as_ref()
-    {
-        bridge
-            .update_remote_user_resource_if_owner(
-                jid,
-                owner,
-                RemoteResourceStateUpdate::Presence {
-                    available,
-                    priority,
-                    state: presence_state,
-                },
-            )
-            .await;
-    }
-}
-
-#[cfg(not(feature = "clustering"))]
 async fn mirror_remote_presence_update(
     _state: &WebSocketState,
     _jid: &FullJid,
@@ -287,25 +248,6 @@ async fn mirror_remote_presence_update(
 ) {
 }
 
-#[cfg(feature = "clustering")]
-fn remote_presence_state_from_presence(
-    presence: &xmpp_parsers::presence::Presence,
-    priority: i8,
-) -> RemotePresenceStateSnapshot {
-    RemotePresenceStateSnapshot {
-        show: presence.show.clone().map(RemotePresenceShow::from),
-        status: presence.statuses.values().next().cloned(),
-        priority,
-        payloads: presence
-            .payloads
-            .iter()
-            .cloned()
-            .map(RemoteElement)
-            .collect(),
-    }
-}
-
-#[cfg(not(feature = "clustering"))]
 fn remote_presence_state_from_presence(
     _presence: &xmpp_parsers::presence::Presence,
     _priority: i8,

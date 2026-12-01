@@ -27,11 +27,9 @@ use crate::auth::redirect::TrustedWebOrigins;
 use crate::auth::Session;
 use crate::call_teardown_outbox::{CallTeardownOutboxStore, CallTeardownPersistenceSupervisor};
 use crate::channel_space_links::{ChannelSpaceLinkStore, DatabaseChannelSpaceLinkStore};
-use crate::clustering::{ClusteringHandles, NodeAdmissionPermit, NodeLifecycle};
 use crate::config::{
-    AuthConfig, AuthzBackendSelection, BrokerRuntimeConfig, ClusteringConfig, IngressConfig,
-    LineageConfig, LinkPreviewConfig, MaxWebSocketConnections, MultiTenantConfig, ServerConfig,
-    ServerMode,
+    AuthConfig, AuthzBackendSelection, BrokerRuntimeConfig, IngressConfig, LineageConfig,
+    LinkPreviewConfig, MaxWebSocketConnections, MultiTenantConfig, ServerConfig, ServerMode,
 };
 use crate::db::{DatabaseConfig, DatabasePool, MigrationRunner, PoolConfig};
 use crate::destination::FederationDisabled;
@@ -40,6 +38,7 @@ use crate::dnd_reader::PepDndReader;
 use crate::inbox::DatabaseInboxStorage;
 use crate::ingress::IngressAuthority;
 use crate::muc_destroy_completion_outbox::MucDestroyCompletionOutboxStore;
+use crate::node_lifecycle::{NodeAdmissionPermit, NodeLifecycle};
 use crate::notification_activity::NotificationActivityStore;
 use crate::notification_outbox::NotificationOutboxStore;
 use crate::notification_settings_projection::NotificationSettingsProjectionStore;
@@ -105,7 +104,6 @@ fn build_fixture_server_config() -> ServerConfig {
         tenancy: MultiTenantConfig::default(),
         occupant_id_secret,
         ingress: IngressConfig::default(),
-        clustering: ClusteringConfig::default(),
         apns: None,
         fcm: None,
         trusted_web_origins,
@@ -196,22 +194,15 @@ pub async fn build_websocket_state_for_test(
         server_owner_jids: Arc::from(Vec::<jid::BareJid>::new()),
         node_lifecycle: NodeLifecycle::new(),
         max_websocket_connections: MaxWebSocketConnections::default(),
-        clustering_claims: ClusteringHandles::default(),
         lineage_config: LineageConfig::default(),
-        clustering_enabled: false,
     }));
 
-    let account_authority = AccountAuthoritySelection::open(
-        app_state.db_pool.global(),
-        &ClusteringHandles::default(),
-        false,
-        true,
-    )
-    .await
-    .expect("open account coordinator");
+    let account_authority = AccountAuthoritySelection::open(app_state.db_pool.global(), true)
+        .await
+        .expect("open account coordinator");
     app_state.publish_account_authority(account_authority);
 
-    let sm_selection = DurableSmSelection::open(app_state.db_pool.global(), false)
+    let sm_selection = DurableSmSelection::open(app_state.db_pool.global())
         .await
         .expect("open durable SM");
     app_state.publish_durable_sm(sm_selection);
@@ -338,8 +329,6 @@ pub async fn build_websocket_state_for_test(
                 ),
                 action: None,
             },
-            #[cfg(feature = "clustering")]
-            None,
         )
         .await
         .expect("ingress authority"),

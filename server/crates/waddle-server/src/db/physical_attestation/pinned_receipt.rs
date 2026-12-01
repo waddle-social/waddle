@@ -21,11 +21,11 @@ use super::{
     PinnedCatalogError, PinnedRuntimeAuthority, ReceiptOperation, ReceiptReadback,
     RestrictedIngressProfileError, CATALOG_MUTATION_ADVISORY_LOCK_KEY,
 };
-use crate::clustering::singleton_lease::{GuardBackend, LeaseGrant};
 use crate::db::migrations::{
     verify_dark_shared_migration_ledger_v1030_write_sqlx, DarkLedgerPreflightError,
 };
 use crate::db::read_only_timeout::timeout_millis;
+use crate::singleton_lease::{GuardBackend, LeaseGrant};
 
 const DEADLINE: Duration = Duration::from_secs(20);
 const RETRY_INTERVAL: Duration = Duration::from_millis(20);

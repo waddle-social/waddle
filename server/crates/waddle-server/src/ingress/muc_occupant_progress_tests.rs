@@ -5,10 +5,6 @@ use super::effects::PlanSink;
 use super::execute::{execute_effects, terminalize_if_complete};
 use super::execute_uow::STALL_DELIVERY_RESOURCE;
 use super::test_support::IngressFixture;
-#[cfg(feature = "clustering")]
-use super::EffectReceiptKey;
-#[cfg(feature = "clustering")]
-use super::IngressPlan;
 use super::{effects, IngressCanonicalRef, IngressStreamIdentity};
 use super::{
     receipt_key, Duration, ExternalEffect, ExternalOutcome, ImmediateSink, IngressDecisionClass,
@@ -574,14 +570,6 @@ mod system;
 #[path = "muc_occupant_progress_tests/replay.rs"]
 mod replay;
 
-#[cfg(feature = "clustering")]
-#[path = "muc_occupant_progress_tests/relay.rs"]
-mod relay;
-
-#[cfg(feature = "clustering")]
-#[path = "muc_occupant_progress_tests/stalled_relay.rs"]
-mod stalled_relay;
-
 #[tokio::test]
 async fn sqlite_muc_occupant_progress_reconnected_sender() {
     partial_broadcast(
@@ -621,14 +609,6 @@ mod host_owned;
 
 #[path = "muc_occupant_progress_tests/delivery_retry.rs"]
 mod delivery_retry;
-
-#[cfg(feature = "clustering")]
-#[path = "muc_occupant_progress_tests/relayed_sibling.rs"]
-mod relayed_sibling;
-
-#[cfg(feature = "clustering")]
-#[path = "muc_occupant_progress_tests/ordered_reflection.rs"]
-mod ordered_reflection;
 
 #[tokio::test]
 async fn sqlite_muc_legacy_archive_context_rejoin_fails_closed() {

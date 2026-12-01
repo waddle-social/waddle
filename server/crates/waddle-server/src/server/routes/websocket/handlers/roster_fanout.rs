@@ -14,21 +14,11 @@ use waddle_xmpp::roster::{build_roster_push, RosterItem, RosterVersion};
 use waddle_xmpp::Stanza;
 use xmpp_parsers::iq::Iq;
 
-#[cfg(feature = "clustering")]
-use crate::server::routes::interpret::FullJidDeliveryOutcome;
 use crate::server::routes::websocket::WebSocketState;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Delivery {
     LocalQueueAccepted,
-    #[cfg(feature = "clustering")]
-    RemoteQueueAccepted,
-    #[cfg(feature = "clustering")]
-    RemoteBackpressure,
-    #[cfg(feature = "clustering")]
-    RemoteUnavailable,
-    #[cfg(feature = "clustering")]
-    RemoteAcceptanceUnknown,
     Unresolved,
 }
 
@@ -36,25 +26,12 @@ impl Delivery {
     fn as_str(self) -> &'static str {
         match self {
             Self::LocalQueueAccepted => "local_queue_accepted",
-            #[cfg(feature = "clustering")]
-            Self::RemoteQueueAccepted => "remote_queue_accepted",
-            #[cfg(feature = "clustering")]
-            Self::RemoteBackpressure => "remote_backpressure",
-            #[cfg(feature = "clustering")]
-            Self::RemoteUnavailable => "remote_unavailable",
-            #[cfg(feature = "clustering")]
-            Self::RemoteAcceptanceUnknown => "remote_acceptance_unknown",
             Self::Unresolved => "unresolved",
         }
     }
 
     fn accepted(self) -> bool {
-        match self {
-            Self::LocalQueueAccepted => true,
-            #[cfg(feature = "clustering")]
-            Self::RemoteQueueAccepted => true,
-            _ => false,
-        }
+        matches!(self, Self::LocalQueueAccepted)
     }
 }
 
@@ -130,30 +107,6 @@ async fn try_live_resource(
     // the current real socket, including when its queue reports backpressure.
     if entry.is_locally_hosted() {
         return try_queue_entry(state, resource, push, entry);
-    }
-    #[cfg(feature = "clustering")]
-    if let Some(addressing) = state.deps.app_state.clustering_claims.addressing() {
-        let stanza = Stanza::Iq(Box::new(push.clone()));
-        if let Some(outcome) = addressing
-            .connection(resource)
-            .deliver_to_registered_remote(
-                &stanza,
-                waddle_xmpp::registry::DeliveryKind::DirectFrame,
-                None,
-            )
-            .await
-        {
-            // Some concludes this attempt, not necessarily acceptance. Never
-            // allocate another SM copy after an uncertain remote commitment.
-            return Some(match outcome {
-                FullJidDeliveryOutcome::Delivered | FullJidDeliveryOutcome::QueuedDetached => {
-                    Delivery::RemoteQueueAccepted
-                }
-                FullJidDeliveryOutcome::Dropped => Delivery::RemoteBackpressure,
-                FullJidDeliveryOutcome::Unavailable => Delivery::RemoteUnavailable,
-                FullJidDeliveryOutcome::MaybeCommitted => Delivery::RemoteAcceptanceUnknown,
-            });
-        }
     }
     // Cleanup may have exposed a new, uninterested same-JID replacement. Read
     // that entry's own interest flag and enqueue only under its owner token.

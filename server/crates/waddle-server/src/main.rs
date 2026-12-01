@@ -126,16 +126,8 @@ async fn async_main(inherited: Option<InheritedListeners>) -> Result<()> {
                 // The runtime role holds no DDL privilege, so nothing is
                 // migrated or provisioned here: the owner phase prepared every
                 // schema, and each store attaches to it during startup.
-                // A clustered node also holds the control-plane pool that
-                // carries node and claim liveness, under the same login.
-                let control_plane = server_config.clustering.enabled.then_some(
-                    db::bootstrap::ControlPlanePoolLimits {
-                        connections: db_runtime.control_plane_pool_size,
-                        acquire_timeout: db_runtime.acquire_timeout,
-                    },
-                );
                 let pool = match identity
-                    .attach_serving(preparation, &db_runtime.database_url, limits, control_plane)
+                    .attach_serving(preparation, &db_runtime.database_url, limits, None)
                     .await
                 {
                     Ok(pool) => pool,
@@ -158,18 +150,11 @@ async fn async_main(inherited: Option<InheritedListeners>) -> Result<()> {
                     db::DatabaseConfig::new(db_runtime.driver, db_runtime.database_url);
                 db_config.pool_size = db_runtime.pool_size;
                 db_config.acquire_timeout = db_runtime.acquire_timeout;
-                if db_runtime.driver == db::DatabaseDriver::Postgres
-                    && server_config.clustering.enabled
-                {
-                    db_config =
-                        db_config.with_control_plane_pool(db_runtime.control_plane_pool_size);
-                }
                 let (pool, matched, outbox) = if db_runtime.driver == db::DatabaseDriver::Postgres {
                     xmpp_config.validate_shared_owner_locations()?;
                     db::bootstrap::bootstrap_shared_owner_postgres(
                         db_config,
                         &lineage_config,
-                        server_config.clustering.enabled,
                         server_config.session_key.as_bytes(),
                         db_runtime.pool_size,
                         server_config.ingress.pool_size,
@@ -188,12 +173,9 @@ async fn async_main(inherited: Option<InheritedListeners>) -> Result<()> {
                             })?;
                     }
                     let pool = db::DatabasePool::try_new(db_config, db::PoolConfig).await?;
-                    let matched = db::bootstrap::bootstrap_global_owner(
-                        pool.global(),
-                        &lineage_config,
-                        server_config.clustering.enabled,
-                    )
-                    .await?;
+                    let matched =
+                        db::bootstrap::bootstrap_global_owner(pool.global(), &lineage_config)
+                            .await?;
                     (pool, matched, None)
                 };
                 info!("Database initialized and migrations complete");

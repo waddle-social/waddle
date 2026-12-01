@@ -1,7 +1,5 @@
 //! Store a frozen system archive only after its authorizing room mutation.
 use crate::ingress::decision::IngressDecision;
-#[cfg(feature = "clustering")]
-use crate::ingress_uow::ClaimRepository;
 use crate::ingress_uow::{
     settle_recorded, CanonicalMessageRepository, EffectIntentRepository, IngressUnitOfWork,
     IngressUowError, IngressUowTransaction, MamArchiveRepository,
@@ -118,39 +116,6 @@ async fn store_in_transaction(
         None
     };
     let message = restored.as_ref().unwrap_or(message);
-    #[cfg(feature = "clustering")]
-    let outcome = match fence {
-        crate::server::routes::interpret::effects::room::RoomFenceRequirement::Guarded(context) => {
-            if context.entity
-                != waddle_xmpp::ownership::Entity::new(
-                    waddle_xmpp::ownership::EntityType::RoomActor,
-                    room.to_string(),
-                )
-            {
-                return Err(IngressUowError::RoomGenerationStale);
-            }
-            let proof =
-                ClaimRepository::assert_room_claim(tx, room, &context.owner, context.epoch).await?;
-            MamArchiveRepository::store_fenced(
-                tx,
-                &proof,
-                room,
-                message,
-                archive_expectation.clone(),
-            )
-            .await?
-        }
-        RoomFenceRequirement::Unfenced => {
-            if matches!(
-                tx.fencing(),
-                crate::ingress_uow::IngressFencing::Clustered(_)
-            ) {
-                return Err(IngressUowError::ClaimFenceMissing);
-            }
-            MamArchiveRepository::store(tx, room, message, archive_expectation.clone()).await?
-        }
-    };
-    #[cfg(not(feature = "clustering"))]
     let outcome = {
         let _ = fence;
         MamArchiveRepository::store(tx, room, message, archive_expectation.clone()).await?

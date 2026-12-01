@@ -5,17 +5,7 @@ use super::{
     LeaveByRealJid, Object, ObjectType, Permission, Role, RoomConfig, Session, Stanza, StanzaError,
     Subject, WebSocketState, XmppChannelRecord, DEPLOYMENT_SERVER_ID,
 };
-#[cfg(feature = "clustering")]
-use crate::clustering::ordered_relay::MucProxyOrigin;
-#[cfg(feature = "clustering")]
-use crate::clustering::ordered_relay::OrderedRelayMucProxyKind;
-#[cfg(feature = "clustering")]
-use crate::clustering::route_bridge::OrderedRelayMucProxyOutcome;
-#[cfg(feature = "clustering")]
-use crate::clustering::route_bridge::RegisteredRemoteWriteAcceptedDelivery;
 use crate::notification_activity::NotificationPresenceShow;
-#[cfg(feature = "clustering")]
-use crate::server::routes::interpret::FullJidDeliveryOutcome;
 use crate::server::routes::interpret::OrderedRelayRouteOrigin;
 use crate::server::routes::websocket::cleanup::get_room_actor_result;
 use crate::server::routes::websocket::state::ResolverAffiliationSyncTerminalDisposition;
@@ -66,106 +56,6 @@ fn sync_resolver_affiliation_on_rejection(
         affiliation,
         expected_admission_revision,
     );
-}
-
-#[cfg(all(test, feature = "clustering"))]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn remote_muc_join_decision_suppresses_errors_for_uncertain_commit() {
-        assert!(matches!(
-            remote_muc_join_decision(Some(
-                crate::clustering::route_bridge::OrderedRelayMucProxyOutcome::Delivered(vec![
-                    Stanza::Presence(xmpp_parsers::presence::Presence::new(
-                        xmpp_parsers::presence::Type::None,
-                    ))
-                    .into(),
-                ]),
-            )),
-            Some(RemoteMucJoinDecision::Delivered(_))
-        ));
-        assert!(matches!(
-            remote_muc_join_decision(Some(
-                crate::clustering::route_bridge::OrderedRelayMucProxyOutcome::MaybeCommitted,
-            )),
-            Some(RemoteMucJoinDecision::MaybeCommitted)
-        ));
-        assert!(matches!(
-            remote_muc_join_decision(Some(
-                crate::clustering::route_bridge::OrderedRelayMucProxyOutcome::JoinMaybeCommitted,
-            )),
-            Some(RemoteMucJoinDecision::MaybeCommitted)
-        ));
-        assert!(remote_muc_join_decision(Some(
-            crate::clustering::route_bridge::OrderedRelayMucProxyOutcome::Unavailable,
-        ))
-        .is_none());
-        assert!(remote_muc_join_decision(Some(
-            crate::clustering::route_bridge::OrderedRelayMucProxyOutcome::Dropped,
-        ))
-        .is_none());
-        assert!(remote_muc_join_decision(None).is_none());
-    }
-
-    #[test]
-    fn remote_muc_join_decision_keeps_delivered_replies() {
-        let decision = remote_muc_join_decision(Some(
-            crate::clustering::route_bridge::OrderedRelayMucProxyOutcome::Delivered(vec![
-                Stanza::Presence(xmpp_parsers::presence::Presence::new(
-                    xmpp_parsers::presence::Type::None,
-                ))
-                .into(),
-            ]),
-        ));
-        let Some(RemoteMucJoinDecision::Delivered(replies)) = decision else {
-            panic!("expected delivered replies");
-        };
-        assert_eq!(replies.len(), 1);
-    }
-
-    #[test]
-    fn remote_muc_leave_decision_preserves_membership_for_uncertain_commit() {
-        assert!(matches!(
-            remote_muc_leave_decision(Some(
-                crate::clustering::route_bridge::OrderedRelayMucProxyOutcome::MaybeCommitted,
-            )),
-            RemoteMucLeaveDecision::MaybeCommitted
-        ));
-        assert!(matches!(
-            remote_muc_leave_decision(Some(
-                crate::clustering::route_bridge::OrderedRelayMucProxyOutcome::JoinMaybeCommitted,
-            )),
-            RemoteMucLeaveDecision::MaybeCommitted
-        ));
-    }
-
-    #[test]
-    fn remote_muc_leave_decision_clears_only_on_delivered() {
-        let decision = remote_muc_leave_decision(Some(
-            crate::clustering::route_bridge::OrderedRelayMucProxyOutcome::Delivered(vec![
-                Stanza::Presence(xmpp_parsers::presence::Presence::new(
-                    xmpp_parsers::presence::Type::None,
-                ))
-                .into(),
-            ]),
-        ));
-        let RemoteMucLeaveDecision::Delivered(replies) = decision else {
-            panic!("expected delivered replies");
-        };
-        assert_eq!(replies.len(), 1);
-
-        assert!(matches!(
-            remote_muc_leave_decision(Some(
-                crate::clustering::route_bridge::OrderedRelayMucProxyOutcome::Unavailable,
-            )),
-            RemoteMucLeaveDecision::RetryableNoEffect
-        ));
-        assert!(matches!(
-            remote_muc_leave_decision(None),
-            RemoteMucLeaveDecision::LocalFallback
-        ));
-    }
 }
 
 #[cfg(test)]
@@ -2548,19 +2438,13 @@ pub(crate) use implementation::deliver_room_presence_locally;
 #[cfg(test)]
 use implementation::deny_join_admission;
 pub(crate) use implementation::fan_out_room_presences;
-#[cfg(any(test, feature = "clustering"))]
+#[cfg(test)]
 pub use implementation::handle_muc_join;
 pub use implementation::handle_muc_join_with_ordered_relay;
 pub use implementation::handle_muc_leave;
 #[cfg(test)]
 use implementation::internal_join_failure_description;
 pub(crate) use implementation::registered_remote_resource_write_accepted_delivery;
-#[cfg(feature = "clustering")]
-#[cfg(test)]
-use implementation::remote_muc_join_decision;
-#[cfg(feature = "clustering")]
-#[cfg(test)]
-use implementation::remote_muc_leave_decision;
 pub(crate) use implementation::route_room_presence_to_occupant;
 #[cfg(test)]
 use implementation::run_resolver_affiliation_sync_worker;
@@ -2572,16 +2456,10 @@ pub(crate) use implementation::undone_join_recipients;
 use implementation::JoinAdmissionDenial;
 #[cfg(test)]
 use implementation::ManagedAdmissionResolverOutcome;
-#[cfg(any(test, feature = "clustering"))]
+#[cfg(test)]
 pub use implementation::MucJoinConnectionContext;
 pub use implementation::MucJoinRequest;
 pub(crate) use implementation::RegisteredRemoteDelivery;
-#[cfg(feature = "clustering")]
-#[cfg(test)]
-use implementation::RemoteMucJoinDecision;
-#[cfg(feature = "clustering")]
-#[cfg(test)]
-use implementation::RemoteMucLeaveDecision;
 #[cfg(test)]
 use implementation::RESOLVER_SYNC_MAILBOX_TIMEOUT;
 #[cfg(test)]

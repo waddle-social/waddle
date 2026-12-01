@@ -71,9 +71,6 @@ async fn relayed_owner_acceptance(mut fixture: IngressFixture) {
     use waddle_server::ingress::effects::room::{DurableRoomEffect, RoomFenceRequirement};
     use waddle_server::ingress::{IngressCanonicalRef, IngressStreamIdentity};
     let room: jid::BareJid = "room@conference.example.com".parse().expect("room");
-    #[cfg(feature = "clustering")]
-    let room_fence = fixture.room_fence(&room).await;
-    #[cfg(not(feature = "clustering"))]
     let _ = &mut fixture;
     let mut proxy = archive_plan(
         &fixture,
@@ -132,9 +129,6 @@ async fn relayed_owner_acceptance(mut fixture: IngressFixture) {
             message.to = room.clone().into();
             message.message_type = xmpp_parsers::message::MessageType::Groupchat;
             message.stanza_id = Some(StanzaId::new("room-authority", room.clone().into()));
-            #[cfg(feature = "clustering")]
-            let fence = RoomFenceRequirement::Guarded(room_fence.clone());
-            #[cfg(not(feature = "clustering"))]
             let fence = RoomFenceRequirement::Unfenced;
             effect.effect =
                 Effect::Durable(DurableEffect::Room(DurableRoomEffect::ArchiveGroupchat {
@@ -153,8 +147,6 @@ async fn relayed_owner_acceptance(mut fixture: IngressFixture) {
             origin_id: proxy.digest_input.origin().cloned(),
         },
         room: room.clone(),
-        #[cfg(feature = "clustering")]
-        room_fence,
     };
     let mut wrong_content = owner.clone();
     wrong_content.plan.sanitized_message.bodies.insert(
@@ -209,24 +201,8 @@ async fn relayed_owner_acceptance(mut fixture: IngressFixture) {
     assert_eq!(fixture.count("ingress_effect_intents").await, 2);
     assert_eq!(fixture.count("ingress_effect_receipts").await, 2);
     assert_eq!(fixture.count("mam_messages").await, 2);
-    #[cfg(feature = "clustering")]
-    {
-        fixture
-            .execute(
-                "UPDATE clustering_claims SET claim_epoch = claim_epoch + 1",
-                (),
-            )
-            .await;
-        let failure = commit_submission(&fixture.uow, &owner, 5)
-            .await
-            .expect_err("deposed owner");
-        assert_eq!(failure.class(), IngressDecisionClass::ClaimFenceMissing);
-        assert_eq!(fixture.count("ingress_messages").await, 1);
-        assert_eq!(fixture.count("ingress_effect_intents").await, 2);
-    }
     fixture.close().await;
 }
-#[cfg(not(feature = "clustering"))]
 #[tokio::test]
 async fn ingress_owner_acceptance_sqlite() {
     relayed_owner_acceptance(IngressFixture::sqlite().await).await;
@@ -273,49 +249,6 @@ async fn ingress_epoch_unsupported_postgres() {
     if let Some(fixture) = IngressFixture::postgres("epoch_unsupported").await {
         unsupported_epoch(fixture).await;
     }
-}
-
-#[cfg(feature = "clustering")]
-#[tokio::test]
-async fn ingress_room_generation_stale_postgres() {
-    use waddle_server::ingress::effects::room::RoomFenceRequirement;
-    use waddle_server::ingress::RoomExecutionPath;
-    let Some(mut fixture) = IngressFixture::postgres("room_generation_stale").await else {
-        return;
-    };
-    let room: jid::BareJid = "room@conference.example.com".parse().expect("room");
-    let mut fence = fixture.room_fence(&room).await;
-    fence.entity = waddle_xmpp::ownership::Entity::new(
-        waddle_xmpp::ownership::EntityType::RoomActor,
-        "other@conference.example.com",
-    );
-    let mut submission = archive_plan(
-        &fixture,
-        Some("stale-room-origin"),
-        "not committed",
-        "stale-room-archive",
-    );
-    submission.plan.room_execution = RoomExecutionPath::Local {
-        room,
-        client_origin: None,
-        fence: RoomFenceRequirement::Guarded(fence),
-        snapshot_generation: 17,
-        manifest_snapshot: None,
-    };
-    let failure = commit_submission(&fixture.uow, &submission, 5)
-        .await
-        .expect_err("snapshot fence belongs to another room");
-    assert_eq!(failure.class(), IngressDecisionClass::RoomGenerationStale);
-    for table in [
-        "ingress_messages",
-        "ingress_origin_aliases",
-        "ingress_effect_intents",
-        "ingress_effect_receipts",
-        "mam_messages",
-    ] {
-        assert_eq!(fixture.count(table).await, 0, "stale room rollback {table}");
-    }
-    fixture.close().await;
 }
 
 async fn local_room_commit(
@@ -402,26 +335,6 @@ async fn local_room_commit(
     ] {
         assert_eq!(fixture.count(table).await, 1, "local room {table}");
     }
-    #[cfg(feature = "clustering")]
-    if matches!(
-        submission.plan.room_execution,
-        RoomExecutionPath::Local {
-            fence: waddle_server::ingress::effects::room::RoomFenceRequirement::Guarded(_),
-            ..
-        }
-    ) {
-        fixture
-            .execute(
-                "UPDATE clustering_claims SET claim_epoch = claim_epoch + 1",
-                (),
-            )
-            .await;
-        let failure = commit_submission(&fixture.uow, &submission, 5)
-            .await
-            .expect_err("deposed local owner fails");
-        assert_eq!(failure.class(), IngressDecisionClass::RoomGenerationStale);
-        assert_eq!(fixture.count("mam_messages").await, 1);
-    }
     fixture.close().await;
 }
 
@@ -439,13 +352,6 @@ async fn ingress_local_room_commit_postgres() {
     let Some(mut fixture) = IngressFixture::postgres("local_room_commit").await else {
         return;
     };
-    #[cfg(feature = "clustering")]
-    let fence = waddle_server::ingress::effects::room::RoomFenceRequirement::Guarded(
-        fixture
-            .room_fence(&"room@conference.example.com".parse().expect("room"))
-            .await,
-    );
-    #[cfg(not(feature = "clustering"))]
     let fence = {
         let _ = &mut fixture;
         waddle_server::ingress::effects::room::RoomFenceRequirement::Unfenced

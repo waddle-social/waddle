@@ -9,11 +9,6 @@ use super::{
     TestStateOverrides, WebSocketState,
 };
 use super::{get_or_create_room_actor, register_test_connection, seed_local_account, RoomConfig};
-// Its only use sits in a clustering-gated branch, so a default-feature build
-// sees it unused. Predates this work (#1786); invisible because every other
-// check runs with `--all-features`.
-#[cfg(feature = "clustering")]
-use crate::server::routes::interpret::DeliveryExecutionContext;
 use waddle_xmpp::pending_delivery::SmSessionId;
 
 async fn connection(state: &WebSocketState, resumable: bool) -> WsConnState {
@@ -523,7 +518,7 @@ async fn connection_reply_receipt_after_transport_write_with_remote(
     use axum::extract::ws::Message;
     let metrics = waddle_xmpp::telemetry::test_support::acquire().await;
     let mut conn = connection(&state, resumable).await;
-    let lifecycle = crate::clustering::NodeLifecycle::new();
+    let lifecycle = crate::node_lifecycle::NodeLifecycle::new();
     let permit = lifecycle.admit().expect("permit");
     let shutdown = tokio_util::sync::CancellationToken::new();
     let mut responses = super::super::frame::handle_xmpp_frame_with_admission(
@@ -537,83 +532,7 @@ async fn connection_reply_receipt_after_transport_write_with_remote(
     .await;
     assert_eq!(responses.frames.len(), 1);
     assert_eq!(responses.ingress_reports.len(), 1);
-    #[cfg(not(feature = "clustering"))]
     assert!(!nested_owner && !remote_owner);
-    #[cfg(feature = "clustering")]
-    let mut pending_remote_receipts =
-        crate::clustering::relay::frame_receipts::PendingReplyReceipts::default();
-    #[cfg(feature = "clustering")]
-    if nested_owner {
-        let report = responses.ingress_reports.pop().expect("owner report");
-        let completion = crate::ingress::execute::RelayFrameReceiptCompletion::new(
-            crate::clustering::route_bridge::RelayFrameCompletion {
-                authority: Arc::clone(&state.deps.protocol.ingress),
-                report,
-            },
-        );
-        let completion = if remote_owner {
-            use crate::clustering::ordered_relay::{
-                OrderedRelayAck, OrderedRelayChannel, OrderedRelayOrigin, OrderedRelayRecipient,
-                OrderedRelaySequence,
-            };
-            let owner_receipts = completion.frame_receipts();
-            let token = pending_remote_receipts
-                .register(completion)
-                .expect("owner token");
-            let ack = OrderedRelayAck {
-                reply_receipt: Some(token),
-                owner_receipts,
-                channel: OrderedRelayChannel {
-                    origin: OrderedRelayOrigin::SmSession(
-                        waddle_xmpp::pending_delivery::SmSessionId::new("remote-origin"),
-                    ),
-                    recipient: OrderedRelayRecipient::BareJid(
-                        "room@example.com".parse().expect("room"),
-                    ),
-                    origin_epoch: waddle_xmpp::ownership::ClaimEpoch(0),
-                    target_epoch: waddle_xmpp::ownership::ClaimEpoch(0),
-                },
-                sequence: OrderedRelaySequence::FIRST,
-                duplicate: false,
-                next_expected: OrderedRelaySequence::FIRST,
-                client_replies: responses
-                    .frames
-                    .iter()
-                    .map(|frame| {
-                        let stanza = frame.stanza().expect("owner reply must be a stanza");
-                        crate::clustering::codec::RemoteReplyFrame {
-                            stanza: crate::clustering::codec::RemoteStanza(stanza.clone()),
-                            provenance: Default::default(),
-                        }
-                    })
-                    .collect(),
-            };
-            let encoded = serde_json::to_vec(&ack).expect("encode owner ACK");
-            let decoded: OrderedRelayAck =
-                serde_json::from_slice(&encoded).expect("receive owner ACK");
-            let (frames, completion) = decoded.into_frame_delivery(
-                crate::clustering::NodeId::new("owner".to_owned()),
-                shutdown.clone(),
-            );
-            responses.frames = frames.into_iter().map(Into::into).collect();
-            completion.expect("remote receipt follows frames")
-        } else {
-            completion
-        };
-        let mut origin_report =
-            crate::ingress::ExecutionReport::new(DeliveryExecutionContext::Live.into());
-        origin_report.retain_relay_frame_completion(completion);
-        if remote_owner {
-            // This fixture replaced execute_committed_message's prepared frames
-            // with decoded relay stanzas. Restore the production last-frame
-            // carrier using the reconstructed origin report.
-            let last = responses.frames.pop().expect("relay reply frame");
-            responses
-                .frames
-                .push(last.with_ingress_receipts(origin_report.frame_receipts()));
-        }
-        responses.ingress_reports.push(origin_report);
-    }
     assert_eq!(frame_receipt_state(&state).await, (0, 0));
     let started = Arc::new(tokio::sync::Notify::new());
     let release = Arc::new(tokio::sync::Semaphore::new(0));
@@ -671,8 +590,6 @@ async fn connection_reply_receipt_after_transport_write_with_remote(
         assert_eq!(frame_receipt_state(&state).await, (1, 1));
     }
     drop(responses);
-    #[cfg(feature = "clustering")]
-    drop(pending_remote_receipts);
     assert_eq!(
         metrics
             .counter_sum("ingress.effects.unresolved", &[])
@@ -823,7 +740,7 @@ async fn ingress_reply_abandoned_before_write_meters_unresolved_once() {
     let metrics = waddle_xmpp::telemetry::test_support::acquire().await;
     let state = create_test_websocket_state().await;
     let mut conn = connection(&state, true).await;
-    let lifecycle = crate::clustering::NodeLifecycle::new();
+    let lifecycle = crate::node_lifecycle::NodeLifecycle::new();
     let permit = lifecycle.admit().expect("permit");
     let shutdown = tokio_util::sync::CancellationToken::new();
     let responses = super::super::frame::handle_xmpp_frame_with_admission(
@@ -860,7 +777,7 @@ async fn ingress_reply_authority_revocation_leaves_canonical_row_non_terminal() 
     use axum::extract::ws::Message;
     let state = create_test_websocket_state().await;
     let mut conn = connection(&state, true).await;
-    let lifecycle = crate::clustering::NodeLifecycle::new();
+    let lifecycle = crate::node_lifecycle::NodeLifecycle::new();
     let permit = lifecycle.admit().expect("permit");
     let shutdown = tokio_util::sync::CancellationToken::new();
     let mut responses = super::super::frame::handle_xmpp_frame_with_admission(
@@ -907,70 +824,11 @@ async fn ingress_reply_authority_revocation_leaves_canonical_row_non_terminal() 
     );
 }
 
-#[cfg(feature = "clustering")]
-#[tokio::test]
-async fn ingress_local_owner_reply_receipt_waits_for_origin_batch_write() {
-    connection_reply_receipt_after_transport_write(
-        create_test_websocket_state().await,
-        false,
-        true,
-        true,
-    )
-    .await;
-}
-
-#[cfg(feature = "clustering")]
-#[tokio::test]
-async fn ingress_local_owner_reply_transport_loss_preserves_pending_receipts() {
-    connection_reply_receipt_after_transport_write(
-        create_test_websocket_state().await,
-        true,
-        true,
-        true,
-    )
-    .await;
-}
-
-#[cfg(feature = "clustering")]
-#[tokio::test]
-async fn ingress_local_owner_reply_receipt_waits_for_origin_batch_write_postgres() {
-    postgres_connection_reply_receipt(false, true).await;
-}
-
-#[cfg(feature = "clustering")]
-#[tokio::test]
-async fn ingress_local_owner_reply_transport_loss_preserves_pending_receipts_postgres() {
-    postgres_connection_reply_receipt(true, true).await;
-}
-
 #[path = "ingress_authority_recovery.rs"]
 mod recovery;
 
 #[path = "ingress_authority_timeout.rs"]
 mod timeout;
-
-#[cfg(feature = "clustering")]
-#[path = "ingress_authority_relay.rs"]
-mod relay;
-
-#[cfg(feature = "clustering")]
-#[tokio::test]
-async fn ingress_remote_owner_ack_resume_settles_receipts_after_token_loss() {
-    connection_reply_receipt_after_transport_write_with_remote(
-        create_test_websocket_state().await,
-        true,
-        true,
-        true,
-        true,
-    )
-    .await;
-}
-
-#[cfg(feature = "clustering")]
-#[tokio::test]
-async fn ingress_remote_owner_ack_resume_settles_receipts_after_token_loss_postgres() {
-    postgres_connection_reply_receipt_with_remote(true, true, true).await;
-}
 
 #[path = "ingress_authority_recipient_drift.rs"]
 mod recipient_drift;

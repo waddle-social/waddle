@@ -6,15 +6,11 @@ use waddle_sfu::{
 };
 
 use super::{
-    create_test_websocket_state_with_clustering, drain_due, fixture_config, occupant_generation,
-    participant_intent, state_with_executor, store, CallTeardownIntent, CallTeardownStatus,
-    FullJid, RecordingAdmin, TeardownTarget,
+    drain_due, fixture_config, occupant_generation, participant_intent, state_with_executor, store,
+    CallTeardownIntent, CallTeardownStatus, FullJid, RecordingAdmin, TeardownTarget,
 };
 use crate::call_teardown_outbox::{CallTeardownIntentId, CallTeardownOutboxStore};
 use crate::db::{Database, DatabaseConfig, DatabaseDriver};
-use waddle_xmpp::ownership::{
-    ClaimStore, Entity, EntityType, InProcessClaimStore, NodeIdentity, SharedNodeIdentity,
-};
 
 fn retirement_intent() -> CallTeardownIntent {
     CallTeardownIntent {
@@ -357,7 +353,6 @@ async fn drain_ownerless_retirement(
     connected_successor: bool,
     fail_remove: bool,
     evidence: RetirementEvidence,
-    foreign_claim: bool,
 ) {
     let jid: FullJid = "alice@example.com/web".parse().expect("participant JID");
     let identity = Identity::from_jid(jid.clone());
@@ -390,41 +385,7 @@ async fn drain_ownerless_retirement(
         admin.clone() as Arc<_>,
     ));
     let call_id = CallId::try_new("ownerless-retirement@muc.example.com").expect("room call ID");
-    let state = if foreign_claim {
-        let claims = Arc::new(InProcessClaimStore::new());
-        claims
-            .acquire(
-                &Entity::new(EntityType::RoomActor, call_id.as_str().to_owned()),
-                &NodeIdentity::new("foreign-owner", "foreign-epoch"),
-            )
-            .await
-            .expect("fresh foreign room claim");
-        let mut state = create_test_websocket_state_with_clustering(
-            crate::clustering::ClusteringHandles {
-                claim_store: Some(claims as Arc<_>),
-                // Nested so neither update is empty: without `clustering`
-                // these two are the only fields, which trips needless_update.
-                ..crate::clustering::ClusteringHandles {
-                    node_identity: Some(SharedNodeIdentity::new(NodeIdentity::new(
-                        "drainer",
-                        "drainer-epoch",
-                    ))),
-                    ..crate::clustering::ClusteringHandles::default()
-                }
-            },
-            Arc::new(waddle_xmpp::stream_management::InMemorySmSessionRegistry::new()),
-        )
-        .await;
-        let protocol = &mut Arc::get_mut(&mut state)
-            .expect("unique state")
-            .deps
-            .protocol;
-        protocol.sfu = Some(sfu.clone() as Arc<dyn SfuService>);
-        protocol.call_teardown_executor = Some(sfu.teardown_executor());
-        state
-    } else {
-        state_with_executor(sfu.clone()).await
-    };
+    let state = state_with_executor(sfu.clone()).await;
     let intent = CallTeardownIntent {
         call_id,
         target: TeardownTarget::DisplacedParticipant {
@@ -492,40 +453,25 @@ async fn drain_ownerless_retirement(
 
 #[tokio::test]
 async fn authorized_retirement_executes_without_a_room_owner() {
-    drain_ownerless_retirement(false, false, RetirementEvidence::SidAndGeneration, false).await;
+    drain_ownerless_retirement(false, false, RetirementEvidence::SidAndGeneration).await;
 }
 
 #[tokio::test]
 async fn ownerless_retirement_preserves_the_connected_successor() {
-    drain_ownerless_retirement(true, false, RetirementEvidence::SidAndGeneration, false).await;
-}
-
-#[tokio::test]
-async fn retirement_executes_despite_a_fresh_foreign_room_claim() {
-    drain_ownerless_retirement(false, false, RetirementEvidence::SidAndGeneration, true).await;
-}
-
-#[tokio::test]
-async fn foreign_owner_retirement_preserves_the_connected_successor() {
-    drain_ownerless_retirement(true, false, RetirementEvidence::SidAndGeneration, true).await;
+    drain_ownerless_retirement(true, false, RetirementEvidence::SidAndGeneration).await;
 }
 
 #[tokio::test]
 async fn ownerless_retirement_requeues_failed_admin_removal_without_clearing_successor() {
-    drain_ownerless_retirement(false, true, RetirementEvidence::SidAndGeneration, false).await;
+    drain_ownerless_retirement(false, true, RetirementEvidence::SidAndGeneration).await;
 }
 
 #[tokio::test]
 async fn reopened_generation_only_retirement_resolves_provider_evidence_without_a_room_owner() {
-    drain_ownerless_retirement(false, false, RetirementEvidence::GenerationOnly, false).await;
-}
-
-#[tokio::test]
-async fn generation_only_retirement_with_foreign_room_owner_preserves_successor() {
-    drain_ownerless_retirement(true, false, RetirementEvidence::GenerationOnly, true).await;
+    drain_ownerless_retirement(false, false, RetirementEvidence::GenerationOnly).await;
 }
 
 #[tokio::test]
 async fn historical_sid_only_retirement_preserves_a_different_live_sid() {
-    drain_ownerless_retirement(true, false, RetirementEvidence::SidOnly, false).await;
+    drain_ownerless_retirement(true, false, RetirementEvidence::SidOnly).await;
 }

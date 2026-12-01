@@ -169,10 +169,6 @@ async fn account_bounce_replay(fixture: IngressFixture, lookup_failure: bool) {
     let wire_identity = |position: u32| IngressStreamIdentity::Resumable {
         stream_id: stream_id.clone(),
         sm_ingress_id,
-        #[cfg(feature = "clustering")]
-        owner: waddle_xmpp::ownership::NodeIdentity::new("unused", "single-node"),
-        #[cfg(feature = "clustering")]
-        claim_epoch: waddle_xmpp::ownership::ClaimEpoch(1),
         reserved_wire_position: WireHandledCount::new(position),
         checkpoint_h: WireHandledCount::new(position),
     };

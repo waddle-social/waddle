@@ -10,8 +10,6 @@ pub(crate) use super::test_state::{
 use super::transport_xml::{
     build_stream_features_xml, sasl_failure_xml, sasl_success_xml, websocket_stream_close_xml,
 };
-#[cfg(feature = "clustering")]
-use super::StreamManagementState;
 use super::{
     build_iq_error_xml_typed, cleanup, element_to_xml, get_or_create_room_actor, handlers,
     localpart_to_jid, not_authorized_iq_error, ConnectionRegistry, DeliveryKind, FromStr,
@@ -385,30 +383,6 @@ pub(crate) async fn create_test_websocket_state_with_sm_registry_pending_and_blo
     .await
 }
 
-/// Build a test [`WebSocketState`] with clustering-enabled
-/// [`crate::clustering::ClusteringHandles`] and a caller-supplied SM-session
-/// registry (e.g. one backed by [`crate::sm_persistence_fenced::PostgresFencedSmPersistence`]
-/// pointed at the same Postgres database as the clustering claims tables) —
-/// used by `session_janitors.rs`'s orphan-reaper Postgres-gated end-to-end
-/// test, the only fixture that needs `state.deps.app_state.clustering_claims`
-/// populated and `state.deps.protocol.sm_session_registry` backed by a real
-/// durable, claim-fenced store rather than every other fixture in this
-/// module's plain in-memory default.
-pub(crate) async fn create_test_websocket_state_with_clustering(
-    clustering: crate::clustering::ClusteringHandles,
-    sm_session_registry: Arc<InMemorySmSessionRegistry>,
-) -> Arc<WebSocketState> {
-    create_test_websocket_state_with_extension_manager(
-        empty_extension_manager().await,
-        TestStateOverrides {
-            clustering: Some(clustering),
-            sm_session_registry: Some(sm_session_registry),
-            ..TestStateOverrides::default()
-        },
-    )
-    .await
-}
-
 #[cfg(test)]
 pub(crate) async fn create_test_websocket_state_with_sm_registry_and_ingress(
     sm_session_registry: Arc<InMemorySmSessionRegistry>,
@@ -446,26 +420,6 @@ pub(crate) async fn create_test_websocket_state_with_sfu(
         empty_extension_manager().await,
         TestStateOverrides {
             call_sfu: Some(sfu),
-            ..TestStateOverrides::default()
-        },
-    )
-    .await
-}
-
-/// [`create_test_websocket_state_with_sfu`] plus caller-supplied
-/// clustering handles — used by the #1594 webhook tests, which need
-/// BOTH an observable SFU (the enforcement side effect) and a claim
-/// store (the cross-node routing decision).
-#[cfg(feature = "clustering")]
-pub(crate) async fn create_test_websocket_state_with_sfu_and_clustering(
-    sfu: Arc<dyn waddle_sfu::SfuService>,
-    clustering: crate::clustering::ClusteringHandles,
-) -> Arc<WebSocketState> {
-    create_test_websocket_state_with_extension_manager(
-        empty_extension_manager().await,
-        TestStateOverrides {
-            call_sfu: Some(sfu),
-            clustering: Some(clustering),
             ..TestStateOverrides::default()
         },
     )
@@ -1282,6 +1236,3 @@ fn authenticated_phase_for_session(session: &Session, domain: &str) -> Connectio
 // ---- C: MUC nick handling -----------------------------------------
 
 // ---- D: stream feature advertisement --------------------------------
-
-#[cfg(feature = "clustering")]
-pub(crate) mod relay_timestamp_drain;

@@ -679,13 +679,6 @@ impl PendingLocalMucDepartures {
         inventory.record_gauges();
     }
 
-    #[cfg(all(test, feature = "clustering"))]
-    pub(crate) fn record_pending_for_test(&self, entry: PendingLocalDeparture) {
-        let mut inventory = self.entries.lock().expect("local departure inventory lock");
-        inventory.insert(entry);
-        inventory.record_gauges();
-    }
-
     #[cfg(test)]
     pub(crate) fn record_pending_for_test_any(&self, entry: PendingLocalDeparture) {
         let mut inventory = self.entries.lock().expect("local departure inventory lock");

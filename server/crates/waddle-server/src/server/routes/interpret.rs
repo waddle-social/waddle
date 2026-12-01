@@ -103,8 +103,6 @@ use waddle_xmpp::muc::room_actor::{
     ApplyPin, GetAffiliation, GetNicknameGeneration, GetRoomSnapshot, JoinAffiliationGrant,
     JoinWithAffiliation, RoomActor, SetSubject,
 };
-#[cfg(feature = "clustering")]
-use waddle_xmpp::muc::room_registry_actor::DemoteRoomIfExactActor;
 use waddle_xmpp::muc::room_registry_actor::{GetRoom, RoomRegistryActor};
 use waddle_xmpp::muc::SubjectState;
 use waddle_xmpp::parse_managed_room_jid;
@@ -150,7 +148,7 @@ pub(crate) use bound_delivery::{deliver_to_bound_resource, BoundReach};
 // The cluster route bridge hands relayed stanzas to a local binding through
 // this entry point; single-node builds reach it only through
 // `deliver_to_bound_resource`.
-#[cfg(any(feature = "clustering", test))]
+#[cfg(test)]
 pub(crate) use bound_delivery::deliver_to_local_binding;
 pub(crate) mod carbons;
 mod deps;
@@ -183,14 +181,10 @@ pub(crate) mod offline_delivery;
 mod recipient_selection;
 mod room_dispatch;
 mod room_pin;
-#[cfg(feature = "clustering")]
-mod room_routing;
 mod room_subject;
 mod room_system_message;
 mod route_to_connection;
 mod routing;
-#[cfg(feature = "clustering")]
-pub(crate) use recipient_selection::{local_recipient_inventory, RecipientInventory};
 
 pub(crate) use deps::DeliveryExecutionContext;
 
@@ -198,8 +192,6 @@ use archive_groupchat_event::{archive_groupchat_event, ArchiveGroupchatEventOutc
 use archive_lookup::{
     build_carbon_envelope, lookup_archived_message, waddle_id_for_room_jid, ToElementString,
 };
-#[cfg(feature = "clustering")]
-pub(crate) use bot::extension_room_owner;
 pub(crate) use bot::{
     build_extension_message_markup, plan_extension_bot_groupchat, BotOccupancy,
     ExtensionBotDispatchError, ExtensionRoomMessage,
@@ -231,16 +223,10 @@ use groupchat_validation::{
     resource_constraint_error, validate_groupchat_rich_targets, validate_groupchat_rich_targets_of,
     RichTargetSender,
 };
-#[cfg(all(test, feature = "clustering"))]
-pub use handoff::ORDERED_RELAY_HANDOFF_CAPACITY;
 pub use handoff::{
     ordered_relay_handoff_channel, OrderedRelayHandoffCompletion, OrderedRelayHandoffReceiver,
     OrderedRelayHandoffSender, OrderedRelayInboundSequence, SmInboundCompletionTracker,
 };
-#[cfg(feature = "clustering")]
-pub use handoff::{OrderedRelayHandoffHandle, OrderedRelayHandoffRefusal, WithheldInbound};
-#[cfg(all(test, feature = "clustering"))]
-pub(crate) use message_plan::ownership_plan_tests::PlanningClaims;
 use offline_delivery::queue_offline_delivery;
 #[cfg(test)]
 pub(crate) use offline_delivery::reconcile_xep0357_notification_candidates;
@@ -252,10 +238,6 @@ use room_pin::apply_pin_change_event;
 use room_subject::{
     persist_room_subject_event, PersistRoomSubjectEventOutcome, PersistRoomSubjectRequest,
 };
-#[cfg(feature = "clustering")]
-pub(crate) use route_to_connection::deliver_ordered_local_copy;
-#[cfg(all(test, feature = "clustering"))]
-pub(crate) use route_to_connection::CONTROLLED_REGISTERED_REMOTE_DELIVERY;
 pub(crate) use route_to_connection::{
     bounce_undeliverable_iq, deliver_direct_to_full_locally,
     deliver_direct_to_full_with_registered_remote, deliver_frozen_invitation_resource,
@@ -263,23 +245,15 @@ pub(crate) use route_to_connection::{
     deliver_registered_remote_resource, queue_processed_for_detached, route_to_connection,
     undeliverable_iq_reply, DetachedQueueOutcome,
 };
-#[cfg(all(test, feature = "clustering"))]
-pub(crate) use route_to_connection::{
-    ControlledRemoteObligations, CONTROLLED_REGISTERED_REMOTE_OBLIGATIONS,
-};
 pub(crate) use routing::existing_ingress_delivery;
 pub(crate) use routing::{
     close_call_setup_from_outcome, deliver_direct_to_full, FullJidDeliveryOutcome,
 };
-#[cfg(feature = "clustering")]
-pub(crate) use routing::{deliver_peer_to_full_at, deliver_to_detached_at};
 use routing::{
     deliver_peer_to_live_only, run_fanout_recipient_pass, run_headless_recipient_pass,
     FanoutPassResult,
 };
 
-#[cfg(feature = "clustering")]
-pub use deps::OrderedRelayRouteOriginKind;
 pub use deps::{
     Deps, HostOwnedResources, InterpretOutcome, OrderedRelayRouteOrigin, SmIngressAppendContext,
     TimerCommand,
@@ -289,10 +263,6 @@ pub(crate) use notification_activity_ingest::{
     record_presence_available_activity_on_state, record_presence_unavailable_activity_on_state,
 };
 
-#[cfg(feature = "clustering")]
-mod relay_plan;
-#[cfg(feature = "clustering")]
-pub(crate) use relay_plan::plan_muc_for_relay;
 mod remote_direct_plan;
 pub(crate) use remote_direct_plan::{
     classify_remote_direct_plan, plan_remote_direct_message, RemoteDirectPlan,
@@ -305,9 +275,6 @@ pub(crate) mod tests;
 
 #[cfg(test)]
 mod retraction_ingress_tests;
-
-#[cfg(all(test, feature = "clustering"))]
-pub(crate) use route_to_connection::{ControlledMucRelay, CONTROLLED_MUC_RELAY};
 
 mod room_result;
 pub(crate) use room_result::plan_room_result;

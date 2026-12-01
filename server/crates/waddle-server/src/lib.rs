@@ -12,7 +12,6 @@ pub mod admin;
 pub mod auth;
 pub mod call_teardown_outbox;
 pub mod channel_space_links;
-pub mod clustering;
 pub mod config;
 pub mod credential_iq;
 pub mod db;
@@ -37,12 +36,7 @@ pub mod muc_destroy_completion_outbox;
 /// suite. Absent from every build without the `test-support` feature.
 #[cfg(feature = "test-support")]
 pub(crate) mod muc_destroy_completion_seam;
-/// Postgres-backed durable MUC room ownership state (ADR-0017 Phase 3
-/// Slice 7). Gated behind the `clustering` Cargo feature for the same
-/// reason as `sm_persistence_fenced`: it depends on `clustering::relay`/
-/// `clustering::NodeId`, which only exist there.
-#[cfg(feature = "clustering")]
-pub mod muc_durable;
+pub mod node_lifecycle;
 pub mod notification_activity;
 pub mod notification_outbox;
 pub mod notification_settings_projection;
@@ -70,18 +64,11 @@ pub mod s2s;
 pub mod server;
 /// The one enclosing graceful-shutdown deadline every stage derives from.
 pub mod shutdown_deadline;
+pub mod singleton_lease;
 /// Durable XEP-0198 session authority: lifecycle, owner fence, counters and
 /// retained frames. Serving paths reach it only through its typed selector.
 pub mod sm_authority;
 pub mod sm_persistence;
-/// Postgres-fenced `SmPersistenceStorage` (ADR-0017 Phase 3 Slice 4).
-/// Gated behind the `clustering` Cargo feature, matching every other
-/// Postgres-cluster-only module (`clustering::claims`, `clustering::lease`,
-/// …): a default build links none of this, and `sm_persistence::
-/// open_for_cluster_mode` — itself unconditionally compiled — is the only
-/// call site that ever names it.
-#[cfg(feature = "clustering")]
-pub mod sm_persistence_fenced;
 pub mod sm_promotion;
 pub mod space_identity;
 pub mod spaces_metadata;

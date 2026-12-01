@@ -23,7 +23,6 @@ for contract in \
   test_check_test_postgres_env \
   test_check_ingress_typed_entry \
   test_check_rust_structure \
-  test_check_libp2p_rollout \
   test_check_postgres_test_group \
   test_schema_catalog \
   test_schema_baseline; do

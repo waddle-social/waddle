@@ -2086,8 +2086,6 @@ pub(crate) enum PreparedIngressRelation {
     SendAttempts,
     SmAppends,
     PendingDelivery,
-    #[cfg(feature = "clustering")]
-    Claims,
     InboxEntries,
     ArchiveDispatch,
     MailboxLanes,
@@ -2095,8 +2093,6 @@ pub(crate) enum PreparedIngressRelation {
     RoomRequests,
     RoomResponses,
     RoomOccupants,
-    #[cfg(feature = "clustering")]
-    DirectRequests,
     HostGrantAuthority,
     HostGrantScopes,
     HostGrantRooms,
@@ -2126,8 +2122,6 @@ pub(crate) fn prepared_ingress_relation(
         PreparedIngressRelation::SendAttempts => "ingress_send_attempts",
         PreparedIngressRelation::SmAppends => "sm_ingress_appends",
         PreparedIngressRelation::PendingDelivery => "pending_delivery",
-        #[cfg(feature = "clustering")]
-        PreparedIngressRelation::Claims => "clustering_claims",
         PreparedIngressRelation::InboxEntries => "inbox_entries",
         PreparedIngressRelation::ArchiveDispatch => "ingress_archive_dispatch",
         PreparedIngressRelation::MailboxLanes => "ingress_mailbox_lanes",
@@ -2135,8 +2129,6 @@ pub(crate) fn prepared_ingress_relation(
         PreparedIngressRelation::RoomRequests => "ingress_room_requests",
         PreparedIngressRelation::RoomResponses => "ingress_room_responses",
         PreparedIngressRelation::RoomOccupants => "ingress_room_occupants",
-        #[cfg(feature = "clustering")]
-        PreparedIngressRelation::DirectRequests => "ingress_direct_requests",
         PreparedIngressRelation::HostGrantAuthority => "host_grant_authority",
         PreparedIngressRelation::HostGrantScopes => "host_grant_scopes",
         PreparedIngressRelation::HostGrantRooms => "host_grant_rooms",

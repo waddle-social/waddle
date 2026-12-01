@@ -3,10 +3,6 @@ use super::super::effects::direct::DurableDirectEffect;
 use super::super::effects::{
     DurableEffect, Effect, ExternalEffect, PlanEffectDependency, PlanSink, PlanSuppressionPolicy,
 };
-#[cfg(feature = "clustering")]
-use super::OrderedRelayRouteOrigin;
-#[cfg(feature = "clustering")]
-use super::OrderedRelayRouteOriginKind;
 use super::{
     chat_msg, detached_dm_session, interpret, jid, offline_pass_deps, pipelined_dispatcher,
     plan_message_dispatch, register_into_both_tiers, result_iq, test_registry, Arc,
@@ -381,8 +377,6 @@ async fn retraction_plans_tombstone_and_scrub_without_mutating_archive() {
 mod invariant;
 mod phase_ab;
 mod poison;
-#[cfg(feature = "clustering")]
-mod poison_muc;
 mod sqlite_writes;
 
 mod errors;

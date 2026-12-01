@@ -7325,7 +7325,6 @@ mod group_dm_durable_reconciliation_tests {
             })
             .await;
         state.room_registry = registry;
-        state.clustering_enabled = true;
         (state, store)
     }
 
@@ -7617,8 +7616,6 @@ mod group_dm_durable_reconciliation_tests {
         state.publish_account_authority(
             crate::account_coordinator::AccountAuthoritySelection::open(
                 state.db_pool.global(),
-                &crate::clustering::ClusteringHandles::default(),
-                false,
                 true,
             )
             .await

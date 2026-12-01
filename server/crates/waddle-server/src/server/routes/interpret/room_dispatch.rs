@@ -1,11 +1,5 @@
-#[cfg(feature = "clustering")]
-use super::resource_constraint_error;
-#[cfg(feature = "clustering")]
-use super::DemoteRoomIfExactActor;
-#[cfg(any(feature = "clustering", test))]
+#[cfg(test)]
 use super::FullJid;
-#[cfg(feature = "clustering")]
-use super::OrderedRelayRouteOrigin;
 use super::{
     bad_request_error, build_message_error_reply, debug, default_room_pipeline_dispatcher,
     extract_correction_from_message, extract_forum_action, extract_retraction_from_message,
@@ -18,18 +12,8 @@ use super::{
     UuidV4Generator, WebSocketState, Xep0359StanzaId, XmppMessageType, DEPLOYMENT_SERVER_ID,
 };
 
-#[cfg(feature = "clustering")]
-use super::room_routing::{ImmediateRoomRoute, PlannedRoomRoute, RoomMessageRoute};
-#[cfg(feature = "clustering")]
-use crate::clustering::ordered_relay::MucProxyOrigin;
-#[cfg(feature = "clustering")]
-use crate::clustering::ordered_relay::OrderedRelayMucProxyKind;
-#[cfg(feature = "clustering")]
-use crate::ingress::IngressEffectCapture;
 use crate::ingress::RoomManifestSnapshot;
 use crate::server::routes::websocket::ResolvedPrincipal;
-#[cfg(feature = "clustering")]
-use waddle_xmpp::ingress::RelayTargetIdentity;
 use waddle_xmpp::ingress::{EntityGeneration, IngressEffectIntent};
 
 /// Bind the subject mutation emitted from one frozen room snapshot to
@@ -88,86 +72,6 @@ pub(super) fn order_subject_persistence_after_archive(
     events
 }
 
-/// Maximum `check_fenced_fanout` calls per groupchat dispatch (#2046 W1.4):
-/// one attempt plus two retries.
-#[cfg(feature = "clustering")]
-pub(super) const FENCED_FANOUT_CHECK_ATTEMPTS: usize = 3;
-
-/// Pause before each retry of a failed fenced fan-out check, indexed by the
-/// attempt that just failed.
-#[cfg(feature = "clustering")]
-const FENCED_FANOUT_RETRY_BACKOFF: [std::time::Duration; FENCED_FANOUT_CHECK_ATTEMPTS - 1] = [
-    std::time::Duration::from_millis(50),
-    std::time::Duration::from_millis(100),
-];
-
-/// Wall-clock cap on every fenced fan-out attempt and pause together. The
-/// check runs inline in the sending connection's turn, so a database whose
-/// pool acquire hangs must not hold that turn for the pool's own timeout.
-#[cfg(feature = "clustering")]
-pub(super) const FENCED_FANOUT_CHECK_BUDGET: std::time::Duration =
-    std::time::Duration::from_secs(2);
-
-/// Result of the bounded fenced fan-out backstop.
-#[cfg(feature = "clustering")]
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum FencedFanoutVerdict {
-    /// The published claim fence is still held: fan out.
-    Serving,
-    /// Definitive non-serving result: demote the exact actor and bounce.
-    NotServing,
-    /// Every attempt failed or the budget elapsed: bounce, never demote.
-    Unavailable,
-}
-
-/// Run the legacy cache-backed fenced fan-out check with bounded retries.
-///
-/// At most [`FENCED_FANOUT_CHECK_ATTEMPTS`] calls, separated by
-/// [`FENCED_FANOUT_RETRY_BACKOFF`], all inside
-/// [`FENCED_FANOUT_CHECK_BUDGET`]. A definitive `Ok` answer returns at once
-/// and is never retried; only backend uncertainty (`Err`) or the budget
-/// elapsing yields [`FencedFanoutVerdict::Unavailable`]. An attempt cut off
-/// by the budget is a standalone fenced `SELECT ... FOR SHARE` with no
-/// side effect to undo.
-#[cfg(feature = "clustering")]
-async fn check_fenced_fanout_bounded(
-    store: &dyn waddle_xmpp::muc::MucDurableStore,
-    room_jid: &jid::BareJid,
-) -> FencedFanoutVerdict {
-    let deadline = tokio::time::Instant::now() + FENCED_FANOUT_CHECK_BUDGET;
-    for attempt in 1..=FENCED_FANOUT_CHECK_ATTEMPTS {
-        match tokio::time::timeout_at(deadline, store.check_fenced_fanout(room_jid)).await {
-            Ok(Ok(true)) => return FencedFanoutVerdict::Serving,
-            Ok(Ok(false)) => return FencedFanoutVerdict::NotServing,
-            Ok(Err(error)) => warn!(
-                room = %room_jid,
-                attempt,
-                max_attempts = FENCED_FANOUT_CHECK_ATTEMPTS,
-                %error,
-                "DispatchToRoom: fenced ownership check failed (backend unavailable)"
-            ),
-            Err(_elapsed) => {
-                warn!(
-                    room = %room_jid,
-                    attempt,
-                    budget_ms = FENCED_FANOUT_CHECK_BUDGET.as_millis(),
-                    "DispatchToRoom: fenced ownership check exceeded its retry budget"
-                );
-                return FencedFanoutVerdict::Unavailable;
-            }
-        }
-        // No pause follows the final attempt.
-        let Some(backoff) = FENCED_FANOUT_RETRY_BACKOFF.get(attempt - 1).copied() else {
-            break;
-        };
-        if tokio::time::Instant::now() + backoff >= deadline {
-            break;
-        }
-        tokio::time::sleep(backoff).await;
-    }
-    FencedFanoutVerdict::Unavailable
-}
-
 pub(super) async fn dispatch_to_room(
     deps: &Deps<'_>,
     room_jid: jid::BareJid,
@@ -205,111 +109,6 @@ pub(super) async fn dispatch_to_room(
     };
 
     deps.effects.observe_sender(&sender_full);
-
-    #[cfg(feature = "clustering")]
-    if deps.effects.is_planning()
-        && plan_remote_room(deps, &room_jid, &incoming, &sender_full, &mut outcome).await
-    {
-        return outcome;
-    }
-
-    #[cfg(feature = "clustering")]
-    if !deps.effects.is_planning() {
-        let route = RoomMessageRoute {
-            room: &room_jid,
-            message: &incoming,
-        };
-        if let ImmediateRoomRoute::Decision(decision) = route.execute(deps).await {
-            use crate::clustering::route_bridge::{
-                MucProxyRouteDecision, OrderedRelayMucProxyOutcome,
-            };
-            match decision {
-                MucProxyRouteDecision::Attempted(attempt) => match attempt.outcome {
-                    OrderedRelayMucProxyOutcome::Delivered(replies) => {
-                        debug!(room_claim_epoch = ?attempt.room_fence.as_ref().map(|fence| fence.epoch), "remote room delivery settled");
-                        if let (Some(capture), Some(relay_target)) =
-                            (deps.ingress_effect_capture.as_ref(), attempt.relay_target)
-                        {
-                            capture_delivered_remote_room_route(capture, &room_jid, relay_target);
-                        }
-                        // This legacy string-only output cannot carry a per-frame
-                        // association. Re-entry to the SM queue defaults to Unknown.
-                        for reply in replies {
-                            let reply = reply.stanza;
-                            match reply.to_element_string() {
-                                Ok(xml) => {
-                                    // A remote room's delivered response may be an
-                                    // authoritative typed message error.  Freeze it only
-                                    // after serialization succeeds, just like local
-                                    // `SendStanza` replies, so shadow reflects the reply the
-                                    // sender actually received.
-                                    super::capture_serialized_error_reply(deps, &reply);
-                                    outcome.frames.push(xml);
-                                }
-                                Err(error) => {
-                                    warn!(
-                                        room = %room_jid,
-                                        %error,
-                                        "DispatchToRoom: failed to serialize remote MUC reply"
-                                    );
-                                }
-                            }
-                        }
-                        return outcome;
-                    }
-                    // Attempted-but-failed AND retryable routing states
-                    // (claim lookup/lease trouble, origin claim held
-                    // elsewhere) bounce a wait-class retry error. Falling
-                    // through to the local registry here would misreport a
-                    // healthy REMOTE room as `<item-not-found/>` (review P2
-                    // on PR #1277).
-                    OrderedRelayMucProxyOutcome::Unavailable
-                    | OrderedRelayMucProxyOutcome::Dropped => {
-                        push_sender_error_reply(
-                            deps,
-                            &mut outcome,
-                            &incoming,
-                            &room_jid,
-                            &sender_full,
-                            resource_constraint_error(
-                                "This room is temporarily unreachable; please retry.",
-                            ),
-                        );
-                        return outcome;
-                    }
-                    OrderedRelayMucProxyOutcome::PendingFrames { .. }
-                    | OrderedRelayMucProxyOutcome::MaybeCommitted
-                    | OrderedRelayMucProxyOutcome::JoinMaybeCommitted => {
-                        if let (Some(capture), Some(relay_target)) =
-                            (deps.ingress_effect_capture.as_ref(), attempt.relay_target)
-                        {
-                            capture_delivered_remote_room_route(capture, &room_jid, relay_target);
-                        }
-                        return outcome;
-                    }
-                },
-                MucProxyRouteDecision::RoomClaimUnavailable
-                | MucProxyRouteDecision::OriginUnavailable => {
-                    push_sender_error_reply(
-                        deps,
-                        &mut outcome,
-                        &incoming,
-                        &room_jid,
-                        &sender_full,
-                        resource_constraint_error(
-                            "This room is temporarily unreachable; please retry.",
-                        ),
-                    );
-                    return outcome;
-                }
-                // The local registry is authoritative: the room claim is
-                // owned here, or no claim row exists anywhere (a truly
-                // nonexistent/dormant room — the local path bounces
-                // `<item-not-found/>` correctly).
-                MucProxyRouteDecision::LocalRoom | MucProxyRouteDecision::RoomUnclaimed => {}
-            }
-        }
-    }
 
     // 1. Prepare the prototype the room gate sees. Enrichment is delayed
     //    until after occupancy / managed-room validation so unauthorized
@@ -402,57 +201,6 @@ pub(super) async fn dispatch_to_room(
             return outcome;
         }
     };
-    // The roster below decides whether the sender occupies the room and who
-    // receives the message. An actor that took the room's claim without the
-    // mailbox poller holds no recorded occupant until the room's durable
-    // occupancy is seated, so that is done before the roster is trusted.
-    #[cfg(feature = "clustering")]
-    let snapshot = match (snapshot.claim_fence.as_ref(), deps.web_socket_state) {
-        (Some(fence), Some(state))
-            if !state
-                .deps
-                .protocol
-                .ingress
-                .room_occupancy_seated(&room_jid, fence.epoch) =>
-        {
-            let seated = crate::clustering::route_bridge::ensure_room_occupancy_seated(
-                state,
-                &room_jid,
-                fence.epoch,
-            )
-            .await;
-            let reread = room_actor
-                .ask(GetRoomSnapshot {
-                    sender_jid: sender_full.clone(),
-                })
-                .reply_timeout(std::time::Duration::from_secs(5))
-                .await;
-            match reread {
-                Ok(reread) if seated || reread.sender_nick.is_some() => reread,
-                // The occupancy could not be loaded and the sender is not
-                // in the actor's roster: whether it occupies the room is
-                // unknown, which is not a refusal.
-                _ => {
-                    warn!(
-                        room = %room_jid,
-                        "DispatchToRoom: durable occupancy not seated; bouncing internal-server-error"
-                    );
-                    deps.effects
-                        .fail_plan(super::effects::PlanFailure::RoomSnapshotUnavailable);
-                    push_sender_error_reply(
-                        deps,
-                        &mut outcome,
-                        &incoming,
-                        &room_jid,
-                        &sender_full,
-                        room_lookup_internal_error(),
-                    );
-                    return outcome;
-                }
-            }
-        }
-        _ => snapshot,
-    };
     if deps.effects.is_planning() {
         deps.effects
             .set_room_execution(super::effects::RoomExecutionPath::Local {
@@ -466,106 +214,6 @@ pub(super) async fn dispatch_to_room(
                 snapshot_generation: snapshot.admission_revision,
                 manifest_snapshot: Some(Box::new(RoomManifestSnapshot::from(&snapshot))),
             });
-    }
-
-    // ADR-0017 Phase 3 Slice 7: the cache-backed pre-fan-out backstop — a
-    // fenced `SELECT ... FOR SHARE` against this room's Postgres claim, run
-    // before any local fan-out on the IMMEDIATE interpreter path only.
-    //
-    // Where the room fence is enforced, per path:
-    // - Authenticated client groupchat (`dispatch_authoritative_message` ->
-    //   `plan_message_dispatch`) and owner-side relayed room submissions
-    //   (`plan_muc_for_relay`) are PLANNED (`PlanSink`,
-    //   `is_planning() == true`), so this check is skipped. (Extension-bot
-    //   groupchat is planned too and never calls `dispatch_to_room`.) The
-    //   plan records the snapshot's fence as
-    //   `RoomFenceRequirement::Guarded` above, and the ingress transaction
-    //   asserts it (`ingress/commit_room.rs`,
-    //   `ClaimRepository::assert_room_claim`). A database outage there fails
-    //   the commit; this code is not involved.
-    // - The only production caller that reaches this check is the
-    //   non-ingress `handlers::message::handle_message` fallback in
-    //   `frame.rs`, taken when a bound connection has no authenticated
-    //   session or its persisted principal JID does not parse. SASL and SM
-    //   resume always set the session, so client traffic does not normally
-    //   get here. Tests drive it directly.
-    //
-    // `None` (clustering disabled, non-Postgres, or a build without the
-    // `clustering` feature) skips this entirely. Only a definitive
-    // non-serving result demotes; that includes a missing exact row and
-    // local identity rotation. Backend uncertainty fails closed WITHOUT
-    // demotion (#2046 W1.4): after the bounded retry in
-    // `check_fenced_fanout_bounded` the sender gets a retryable bounce and
-    // nothing fans out, but the actor stays registered, because demoting on
-    // uncertainty would retire every room on a database switchover. #1283
-    // owns this boundary's replacement.
-    #[cfg(feature = "clustering")]
-    if let Some(store) = state
-        .deps
-        .app_state
-        .clustering_claims
-        .muc_durable_store
-        .as_ref()
-        .filter(|_| !deps.effects.is_planning())
-    {
-        match check_fenced_fanout_bounded(store.as_ref(), &room_jid).await {
-            FencedFanoutVerdict::Serving => {}
-            FencedFanoutVerdict::NotServing => {
-                warn!(
-                    room = %room_jid,
-                    "DispatchToRoom: retained room fence is non-serving; evicting the local \
-                     room actor and bouncing the sender"
-                );
-                match room_registry
-                    .ask(DemoteRoomIfExactActor {
-                        room_jid: room_jid.clone(),
-                        actor_ref: room_actor,
-                    })
-                    .await
-                {
-                    Ok(true) => {}
-                    Ok(false) => warn!(
-                        room = %room_jid,
-                        "DispatchToRoom: exact actor demotion found a different room incarnation"
-                    ),
-                    Err(error) => warn!(
-                        room = %room_jid,
-                        %error,
-                        "DispatchToRoom: failed to ask registry to evict non-serving local actor"
-                    ),
-                }
-                push_sender_error_reply(
-                    deps,
-                    &mut outcome,
-                    &incoming,
-                    &room_jid,
-                    &sender_full,
-                    resource_constraint_error(
-                        "This room is temporarily unavailable; please retry.",
-                    ),
-                );
-
-                return outcome;
-            }
-            FencedFanoutVerdict::Unavailable => {
-                warn!(
-                    room = %room_jid,
-                    "DispatchToRoom: fenced ownership check stayed unavailable after bounded \
-                     retries; bouncing the sender without demoting the room actor"
-                );
-                push_sender_error_reply(
-                    deps,
-                    &mut outcome,
-                    &incoming,
-                    &room_jid,
-                    &sender_full,
-                    resource_constraint_error(
-                        "Room ownership could not be verified; please retry.",
-                    ),
-                );
-                return outcome;
-            }
-        }
     }
 
     // 3. Managed-room owner override (a room its tenant declares for
@@ -887,26 +535,6 @@ pub(super) async fn dispatch_to_room(
         .filter(|event| matches!(event, OutboundEvent::RouteToConnection { .. }))
         .count();
     fanout_span.record("recipients", recipients);
-    // 6. Recursively interpret the chain's emitted events. Pass the
-    //    depth through unchanged: `recursion_depth` is the headless
-    //    offline-recipient pass guard, and the room handler chain
-    //    legitimately emits one `RouteToConnection` per occupant —
-    //    including offline ones, which the `RouteToConnection` arm
-    //    promotes to a headless recipient pass (depth bumped there).
-    //    Bumping here would break that path for every offline
-    //    occupant.
-    // Occupant copies originate from the room, so their ordered channel must
-    // carry the room claim rather than the sending user's stream claim.
-    #[cfg(feature = "clustering")]
-    let fanout_deps = if snapshot.claim_fence.is_some() {
-        deps.clone()
-            .with_ordered_relay_origin(Some(OrderedRelayRouteOrigin::room(&room_jid)))
-    } else {
-        deps.clone()
-    };
-    #[cfg(feature = "clustering")]
-    let fanout_deps = &fanout_deps;
-    #[cfg(not(feature = "clustering"))]
     let fanout_deps = deps;
     let nested = Box::pin(
         interpret_with_depth(dispatch_events, fanout_deps, recursion_depth).instrument(fanout_span),
@@ -1027,18 +655,6 @@ fn room_lookup_internal_error() -> xmpp_parsers::stanza_error::StanzaError {
         "en",
         "Room lookup failed; please retry.",
     )
-}
-
-#[cfg(feature = "clustering")]
-pub(super) fn capture_delivered_remote_room_route(
-    capture: &IngressEffectCapture,
-    room: &jid::BareJid,
-    relay_target: RelayTargetIdentity,
-) {
-    capture.record_intent(IngressEffectIntent::DispatchToRoomRemote {
-        room: room.clone(),
-        relay_target,
-    });
 }
 
 /// Serialize a XEP-0045 message error reply from the room to the sender
@@ -1239,60 +855,6 @@ mod room_claim_fence_tests {
             OutboundEvent::ArchiveGroupchat { .. }
         ));
     }
-}
-
-#[cfg(feature = "clustering")]
-async fn plan_remote_room(
-    deps: &Deps<'_>,
-    room: &BareJid,
-    message: &Message,
-    sender: &FullJid,
-    outcome: &mut InterpretOutcome,
-) -> bool {
-    let Some(origin) = deps.ordered_relay_origin.as_ref() else {
-        return false;
-    };
-    let route = RoomMessageRoute { room, message };
-    let relay_target = match route.plan(deps).await {
-        PlannedRoomRoute::Local => return false,
-        PlannedRoomRoute::Remote(relay_target) => relay_target,
-        PlannedRoomRoute::Unavailable(failure) => {
-            deps.effects.fail_plan(failure);
-            push_sender_error_reply(
-                deps,
-                outcome,
-                message,
-                room,
-                sender,
-                resource_constraint_error("This room is temporarily unreachable; please retry."),
-            );
-            return true;
-        }
-    };
-    deps.effects
-        .set_room_execution(super::effects::RoomExecutionPath::Remote {
-            room: room.clone(),
-            relay_target: relay_target.clone(),
-        });
-    deps.capture_intent(IngressEffectIntent::DispatchToRoomRemote {
-        room: room.clone(),
-        relay_target,
-    });
-    super::effects::room::external(
-        deps,
-        super::effects::room::ExternalRoomEffect::RelayMucProxy {
-            admission: None,
-            room: room.clone(),
-            stanza: Box::new(Stanza::Message(message.clone())),
-            kind: OrderedRelayMucProxyKind::GroupchatMessage,
-            muc_origin: MucProxyOrigin::Server,
-            origin: origin.clone(),
-            reflect_replies_to_sender: true,
-        },
-        // The owner reconciles duplicates and returns the recorded sender reflection.
-        super::effects::PlanSuppressionPolicy::Always,
-    );
-    true
 }
 
 #[cfg(test)]

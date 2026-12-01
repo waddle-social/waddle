@@ -111,14 +111,6 @@ fn exact_mutation(effect: &ExternalEffect, intent: &IngressEffectIntent) -> bool
                 && sender == recorded_sender
                 && plugin == recorded_plugin
         }
-        #[cfg(feature = "clustering")]
-        (
-            ExternalEffect::Room(ExternalRoomEffect::RelayMucProxy { room, .. }),
-            IngressEffectIntent::DispatchToRoomRemote {
-                room: recorded_room,
-                ..
-            },
-        ) => room == recorded_room,
         (
             ExternalEffect::Room(ExternalRoomEffect::ArchiveAfterPin { room, message, .. }),
             IngressEffectIntent::SystemMessageArchive {

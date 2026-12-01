@@ -260,8 +260,6 @@ async fn settle_proven_departures(
                 settlement.classification = AttemptClassification::Inconclusive;
                 continue;
             }
-            #[cfg(feature = "clustering")]
-            RoomAuthority::Unproven => continue,
         };
         // Bounded chunks, each SETTLED before the next is probed. The probes
         // may spend a whole fan-out budget, so a route with many owed
@@ -401,19 +399,6 @@ async fn departed_verdict(
     .await
     {
         recovery_reachability::ResourceReachability::AbsentEverywhere => OccupantVerdict::Departed,
-        // A peer is holding that socket. That is a STABLE fact, not a failed
-        // read: re-running this attempt answers the same until the socket goes
-        // away, and the peer delivers the copy in its own pass. Keeping the
-        // attempt Evaluable is deliberate — a row whose only obstacle is a
-        // stable fact must still be able to accumulate its stall streak and
-        // reach ghost repair, which is the path that resolves a resource
-        // nothing can actually deliver to.
-        #[cfg(feature = "clustering")]
-        recovery_reachability::ResourceReachability::Reachable => OccupantVerdict::Owed,
-        // A read failed or the budget elapsed. Transient, and the row must not
-        // be parked on evidence this attempt never gathered.
-        #[cfg(feature = "clustering")]
-        recovery_reachability::ResourceReachability::Unproven => OccupantVerdict::Inconclusive,
     }
 }
 
@@ -489,15 +474,6 @@ pub(super) enum RoomAuthority {
     /// occupants and owes no frozen copy. There is nothing to evict and no
     /// claim to assert.
     Unhosted,
-    /// Nothing here can decide the room's occupancy: some OTHER node may be
-    /// hosting the room, and it settles the row against its own roster.
-    ///
-    /// Only reachable with clustering, because only then is there another node
-    /// that could hold the room. Without it a room the local registry does not
-    /// know is hosted nowhere ([`RoomAuthority::Unhosted`]), and a local
-    /// incarnation is the only incarnation there can be.
-    #[cfg(feature = "clustering")]
-    Unproven,
     /// A probe that did not answer: unproven, and the attempt is inconclusive.
     Unreadable,
 }
@@ -533,80 +509,11 @@ pub(super) async fn resolve_authority(
 ///
 /// Without clustering there is no other node, so a room the local registry
 /// does not know is hosted nowhere.
-#[cfg(not(feature = "clustering"))]
 async fn hosted_elsewhere(_deps: &Deps<'_>, _room: &BareJid) -> RoomAuthority {
     RoomAuthority::Unhosted
 }
 
-/// Whether a room this node does not host is hosted by anybody else.
-///
-/// The durable room claim is the only cluster-wide record of who owns a room,
-/// and it is exactly what the empty-room destroy releases, so its absence is
-/// the proof this settlement needs. Every other answer leaves the copy owed:
-///
-/// - a claim owned by ANOTHER node — fresh or not — means a live incarnation
-///   may still be serving that room's roster, and that node's own maintenance
-///   pass settles the row against it. A lapsed node lease is deliberately NOT
-///   treated as proof of absence: a replica partitioned from Postgres keeps
-///   serving the sockets and rosters it already holds while its lease expires,
-///   and `clustering::self_fence`'s demotion is neither instant nor guaranteed
-///   to have run. The orphan reaper's `steal_stale`/`release_exact` is what
-///   turns a genuinely dead owner's claim into `Ok(None)` here.
-/// - a claim owned by THIS node with no local actor is a handoff or restart in
-///   progress: the actor is about to exist.
-/// - a read that errors or outruns its budget proves nothing.
-#[cfg(feature = "clustering")]
-async fn hosted_elsewhere(deps: &Deps<'_>, room: &BareJid) -> RoomAuthority {
-    use waddle_xmpp::ownership::{Entity, EntityType};
-
-    let Some(state) = deps.web_socket_state else {
-        return RoomAuthority::Unproven;
-    };
-    let handles = &state.deps.app_state.clustering_claims;
-    let Some(store) = handles.claim_store.as_ref() else {
-        // The same single-node carve-out `recovery_reachability` makes: no
-        // claim store AND no cluster membership is the unclustered
-        // configuration, where this node is the whole cluster. Exactly one of
-        // the two missing is a half-wired cluster, which proves nothing.
-        return if handles.cluster_membership.is_none() {
-            RoomAuthority::Unhosted
-        } else {
-            RoomAuthority::Unproven
-        };
-    };
-    let entity = Entity::new(EntityType::RoomActor, room.to_string());
-    match tokio::time::timeout(PROBE_TIMEOUT, store.current_claim(&entity)).await {
-        Ok(Ok(None)) => RoomAuthority::Unhosted,
-        Ok(Ok(Some(claim))) => {
-            tracing::debug!(
-                %room,
-                owner = %claim.owner.node_id,
-                fresh = claim.owner_lease_fresh,
-                "departed-occupant probe found a room claim without a local actor"
-            );
-            RoomAuthority::Unproven
-        }
-        Ok(Err(error)) => {
-            tracing::debug!(%room, %error, "departed-occupant probe could not read the room claim");
-            RoomAuthority::Unreadable
-        }
-        Err(_elapsed) => {
-            tracing::debug!(%room, "departed-occupant probe timed out reading the room claim");
-            RoomAuthority::Unreadable
-        }
-    }
-}
-
-/// Whether a settlement transaction failed because the room claim it was
-/// asserting is no longer on file — a steal that committed between the roster
-/// probe and the write.
-#[cfg(feature = "clustering")]
-pub(super) fn lost_room_claim(error: &IngressUowError) -> bool {
-    matches!(error, IngressUowError::ClaimFenceMissing)
-}
-
 /// Without clustering nothing asserts a room claim, so no error can mean this.
-#[cfg(not(feature = "clustering"))]
 pub(super) fn lost_room_claim(_error: &IngressUowError) -> bool {
     false
 }
@@ -614,81 +521,13 @@ pub(super) fn lost_room_claim(_error: &IngressUowError) -> bool {
 /// The durable MUC room-ownership store this node was built with.
 type DurableRoomStore = std::sync::Arc<dyn waddle_xmpp::muc::MucDurableStore>;
 
-/// The durable MUC store, when durable room ownership is in play: a local
-/// actor is then the authoritative incarnation only while the store still
-/// holds its exact claim fence.
-#[cfg(feature = "clustering")]
-fn durable_room_store(deps: &Deps<'_>) -> Option<DurableRoomStore> {
-    deps.web_socket_state.and_then(|state| {
-        state
-            .deps
-            .app_state
-            .clustering_claims
-            .muc_durable_store
-            .clone()
-    })
-}
-
 /// Room claim fences are minted only by the durable MUC store, which exists
 /// only behind the `clustering` feature; without it a local actor is the only
 /// incarnation there can be.
-#[cfg(not(feature = "clustering"))]
 fn durable_room_store(_deps: &Deps<'_>) -> Option<DurableRoomStore> {
     None
 }
 
-/// Prove the incarnation's retained fence against the store.
-///
-/// `RoomActor::durable_claim_fence` is assigned once and never cleared, so a
-/// snapshot carrying `Some(fence)` proves only that this actor was granted
-/// the room at some point — an incarnation sealed `OwnershipLost`, or one
-/// that has not yet processed its supersession, still reports one and still
-/// serves the roster it had. `check_exact_claim_fence` is the same mutation
-/// gate `RoomActor` itself runs before touching durable state: `Ok(true)`
-/// means the exact `(entity, epoch, node)` tuple is still on file.
-#[cfg(feature = "clustering")]
-async fn proven_fence(
-    actor: ActorRef<RoomActor>,
-    store: DurableRoomStore,
-    room: &BareJid,
-) -> RoomAuthority {
-    let fence = match actor
-        .ask(waddle_xmpp::muc::room_actor::GetSnapshot)
-        .reply_timeout(PROBE_TIMEOUT)
-        .await
-    {
-        Ok(snapshot) => match snapshot.claim_fence {
-            Some(fence) => fence,
-            None => {
-                tracing::debug!(%room, "departed-occupant probe found an unfenced room incarnation");
-                return RoomAuthority::Unproven;
-            }
-        },
-        Err(error) => {
-            tracing::debug!(%room, ?error, "departed-occupant probe could not read the room fence");
-            return RoomAuthority::Unreadable;
-        }
-    };
-    match store.check_exact_claim_fence(room, &fence).await {
-        Ok(true) => RoomAuthority::Local {
-            actor,
-            fence: Some(Box::new(fence)),
-        },
-        Ok(false) => {
-            tracing::debug!(
-                %room,
-                "departed-occupant probe found a superseded room incarnation serving a stale roster"
-            );
-            RoomAuthority::Unproven
-        }
-        Err(error) => {
-            tracing::debug!(%room, %error, "departed-occupant probe could not prove the room claim fence");
-            RoomAuthority::Unreadable
-        }
-    }
-}
-
-#[cfg(not(feature = "clustering"))]
 async fn proven_fence(
     actor: ActorRef<RoomActor>,
     _store: DurableRoomStore,

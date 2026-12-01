@@ -520,8 +520,6 @@ fn reduce_external(
             }
             ExternalRoomEffect::ArchiveAfterPin { .. }
             | ExternalRoomEffect::RoomActorMutation { .. } => Err(Unclassified),
-            #[cfg(feature = "clustering")]
-            ExternalRoomEffect::RelayMucProxy { .. } => Err(Unclassified),
         },
         ExternalEffect::Delivery(delivery) => {
             Ok(reduce_delivery(delivery, reduction)?.map(ExternalEffect::Delivery))

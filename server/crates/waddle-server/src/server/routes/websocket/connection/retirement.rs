@@ -14,7 +14,7 @@
 //! to another binding on this node, waits for the pumps to give up their
 //! halves before anything acknowledges the transfer.
 
-use crate::clustering::{CriticalNodeFailure, NodeLifecycle};
+use crate::node_lifecycle::{CriticalNodeFailure, NodeLifecycle};
 use crate::websocket_transport::StopReason;
 use std::sync::OnceLock;
 use std::time::Duration;

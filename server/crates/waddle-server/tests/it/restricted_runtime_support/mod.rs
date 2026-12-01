@@ -505,8 +505,6 @@ impl Provisioned {
             attestation_definer: role(&roles.definer),
             vapid_root_key: SESSION_KEY.as_bytes().to_vec(),
             host_grant_restore_epoch: waddle_server::permissions::host_grant::RestoreEpoch::INITIAL,
-            #[cfg(feature = "clustering")]
-            clustering: None,
         };
         Self {
             cluster,
@@ -1028,43 +1026,4 @@ pub async fn exercise_stream_management(enabled_on: &TestServer, resumed_on: &Te
         "the stream must resume: {response:?}"
     );
     resumed.close().await.expect("close resumed stream");
-}
-
-/// A configured keypair pool: the base64 seeds the server is started with
-/// and the PeerIds the owner enrolls, in the same order.
-#[cfg(feature = "clustering")]
-pub struct KeypairPool {
-    pub seeds: Vec<String>,
-    pub peer_ids: Vec<libp2p::PeerId>,
-}
-
-#[cfg(feature = "clustering")]
-pub fn keypair_pool(size: usize) -> KeypairPool {
-    use base64::Engine;
-    let mut seeds = Vec::new();
-    let mut peer_ids = Vec::new();
-    for _ in 0..size {
-        let keypair = libp2p::identity::ed25519::Keypair::generate();
-        seeds.push(base64::engine::general_purpose::STANDARD.encode(keypair.secret().as_ref()));
-        peer_ids.push(
-            libp2p::identity::Keypair::from(keypair)
-                .public()
-                .to_peer_id(),
-        );
-    }
-    KeypairPool { seeds, peer_ids }
-}
-
-/// Roles and a database whose owner plan enrolls `pool` for clustering. The
-/// fixture keeps its administrator session open, so the plan does not
-/// require an exclusive database.
-#[cfg(feature = "clustering")]
-pub async fn provision_clustered(url: &str, pool: &KeypairPool) -> Provisioned {
-    use waddle_server::server::runtime_owner::{ClusteringOwnerPlan, ExclusiveDatabase};
-    let mut provisioned = Provisioned::new(url).await;
-    provisioned.plan.clustering = Some(ClusteringOwnerPlan {
-        exclusive_database: ExclusiveDatabase::NotChecked,
-        ..ClusteringOwnerPlan::new(pool.peer_ids.clone(), Uuid::new_v4(), String::new())
-    });
-    provisioned
 }

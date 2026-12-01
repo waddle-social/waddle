@@ -13,7 +13,6 @@
 //! keeps the in-memory counters on either selector.
 
 mod claim;
-pub(in crate::server::routes::websocket) use claim::claim_for_replacement;
 
 use std::time::Duration;
 
@@ -1784,9 +1783,7 @@ pub(super) async fn resume(
     // session detaches so its resource snapshot is stored. Whatever it
     // answers, the commit below decides ownership.
     {
-        use crate::clustering::resume_bridge::{
-            request_validated_local_resume, LocalForcedDetachOutcome,
-        };
+        use super::local_resume::{request_validated_local_resume, LocalForcedDetachOutcome};
         let shutdown = state.deps.shutdown.stop_token();
         let outcome = tokio::select! {
             biased;
@@ -1808,30 +1805,12 @@ pub(super) async fn resume(
     // The session claim this node must hold for the commit. A claim another
     // node holds is moved here once that node has released the session;
     // otherwise the resume is refused and the client binds afresh.
-    let held_claim = match claim::claim_for_resume(
-        state,
-        claim::ResumeClaimRequest {
-            store,
-            session: candidate.session,
-            stream_id: &stream_id,
-            requester: &bare_jid,
-            session_account: &candidate.full_jid.to_bare(),
-            wait_budget: None,
-        },
-    )
-    .await
-    {
+    let held_claim = match claim::claim_for_resume(state, &stream_id).await {
         Ok(held_claim) => held_claim,
-        Err(refusal) => {
+        Err(claim::ClaimUnavailable) => {
             return DurableResumeStep::Failed(SmResumeTerminal::failed_cross_node(
                 stream_id,
-                match refusal {
-                    claim::ClaimRefusal::HeldElsewhere => SmResumeOutcome::OwnerUnreachable,
-                    claim::ClaimRefusal::NotAuthorized => SmResumeOutcome::IdentityMismatch,
-                    claim::ClaimRefusal::SessionGone => SmResumeOutcome::NotFound,
-                    claim::ClaimRefusal::Unavailable => SmResumeOutcome::Storage,
-                    claim::ClaimRefusal::ShutdownAbandoned => SmResumeOutcome::ShutdownAbandoned,
-                },
+                SmResumeOutcome::OwnerUnreachable,
             ));
         }
     };
@@ -2103,7 +2082,7 @@ pub(in crate::server::routes::websocket) async fn inline_resume(
     // snapshot is stored. The request checks the requester's account itself,
     // and the authority refuses a principal the session does not belong to.
     {
-        use crate::clustering::resume_bridge::request_validated_local_resume;
+        use super::local_resume::request_validated_local_resume;
         let shutdown = state.deps.shutdown.stop_token();
         tokio::select! {
             biased;
@@ -2117,29 +2096,10 @@ pub(in crate::server::routes::websocket) async fn inline_resume(
         }
     }
 
-    let held_claim = match claim::claim_for_resume(
-        state,
-        claim::ResumeClaimRequest {
-            store: &store,
-            session: attempt.session(),
-            stream_id: &stream_id,
-            requester: &bare_jid,
-            session_account: &attempt.full_jid().to_bare(),
-            wait_budget: None,
-        },
-    )
-    .await
-    {
+    let held_claim = match claim::claim_for_resume(state, &stream_id).await {
         Ok(held_claim) => held_claim,
-        Err(refusal) => {
-            return InlineResumeStep::Failed(match refusal {
-                claim::ClaimRefusal::HeldElsewhere => InlineResumeFailed::claim_unavailable(),
-                claim::ClaimRefusal::NotAuthorized => InlineResumeFailed::account_mismatch(),
-                claim::ClaimRefusal::SessionGone => InlineResumeFailed::session_gone(),
-                claim::ClaimRefusal::Unavailable | claim::ClaimRefusal::ShutdownAbandoned => {
-                    InlineResumeFailed::standing_unavailable()
-                }
-            });
+        Err(claim::ClaimUnavailable) => {
+            return InlineResumeStep::Failed(InlineResumeFailed::claim_unavailable());
         }
     };
     let claim = held_claim.fence.clone();

@@ -1,5 +1,3 @@
-#[cfg(feature = "clustering")]
-use crate::clustering::relay::RelayExtensionRoomSend;
 use async_trait::async_trait;
 use jid::{BareJid, DomainRef, Jid, NodeRef};
 use waddle_extensions::types::PubSubNode as ExtensionPubSubNode;
@@ -325,28 +323,6 @@ impl ExtensionHostAdapter {
     ) -> Result<waddle_extensions::StanzaId, ext_host::HostToolError> {
         let invocation = self.invocation_for_context(context).await?;
         let target = match request.target {
-            #[cfg(feature = "clustering")]
-            ext_host::MessageTarget::Muc(room) => {
-                return self
-                    .send_room_routed(
-                        &invocation,
-                        RelayExtensionRoomSend {
-                            context: context.clone(),
-                            room,
-                            offered_id,
-                            // Stamped per ask from the origin's remaining wait.
-                            origin_budget: std::time::Duration::ZERO,
-                            body: request.body,
-                            thread_id: request.thread_id,
-                            reply_to: request.reply_to,
-                            markup: request.markup,
-                            extensions: request.extensions,
-                            trace: Default::default(),
-                        },
-                    )
-                    .await;
-            }
-            #[cfg(not(feature = "clustering"))]
             ext_host::MessageTarget::Muc(room) => HostMessageTarget::Room(room),
             ext_host::MessageTarget::Direct(jid) => HostMessageTarget::Direct(Jid::from(jid)),
         };

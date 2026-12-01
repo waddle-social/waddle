@@ -42,7 +42,3 @@ pub(super) fn local_before_remote(
             .then_some(index)
     })
 }
-
-#[cfg(test)]
-#[path = "execute_muc_fanout_tests.rs"]
-mod tests;

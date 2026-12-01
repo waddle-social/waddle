@@ -5,18 +5,10 @@ use super::handle_regular_presence_update;
 use super::muc_update;
 use super::subscription;
 
-#[cfg(feature = "clustering")]
-use super::BareJid;
 use super::ConnectionPhase;
 use super::Element;
 use super::Jid;
-#[cfg(feature = "clustering")]
-use super::MucProxyOrigin;
 use super::NotificationPresenceShow;
-#[cfg(feature = "clustering")]
-use super::OrderedRelayMucProxyKind;
-#[cfg(feature = "clustering")]
-use super::OrderedRelayMucProxyOutcome;
 use super::OrderedRelayRouteOrigin;
 use super::Session;
 use super::Stanza;
@@ -50,90 +42,6 @@ pub struct PresenceHandlerContext<'a> {
     pub occupancy_session: &'a waddle_xmpp_core::OccupancySessionGeneration,
     pub registry_owner: Option<&'a waddle_xmpp::registry::LocalConnectionBindingId>,
     pub ordered_relay_origin: Option<OrderedRelayRouteOrigin>,
-}
-
-#[cfg(feature = "clustering")]
-pub(crate) async fn handle_ordered_relay_presence_request(
-    state: &WebSocketState,
-    target: &BareJid,
-    presence: xmpp_parsers::presence::Presence,
-    ordered_relay_origin: OrderedRelayRouteOrigin,
-) -> Result<(), ()> {
-    let Some(from) = presence.from.as_ref().map(|from| from.to_bare()) else {
-        warn!(
-            target = %target,
-            "ordered relay presence request missing authoritative from"
-        );
-        return Err(());
-    };
-    match parse_subscription_presence(&presence, &from) {
-        Ok(PresenceAction::Subscription(request)) => {
-            if &request.to != target {
-                warn!(
-                    target = %target,
-                    request_to = %request.to,
-                    "ordered relay subscription request target mismatch"
-                );
-                return Err(());
-            }
-            handle_subscription_presence(state, request, Some(&ordered_relay_origin)).await;
-            Ok(())
-        }
-        Ok(PresenceAction::Probe {
-            from,
-            to,
-            to_was_full,
-        }) => {
-            if &to != target {
-                warn!(
-                    target = %target,
-                    probe_to = %to,
-                    "ordered relay presence probe target mismatch"
-                );
-                return Err(());
-            }
-            let from_full = presence
-                .from
-                .as_ref()
-                .and_then(|jid| jid.clone().try_into_full().ok());
-            let suppress_unavailable = from_full.is_some();
-            let to_full = if to_was_full {
-                presence
-                    .to
-                    .as_ref()
-                    .and_then(|jid| jid.clone().try_into_full().ok())
-            } else {
-                None
-            };
-            handle_presence_probe(
-                state,
-                from,
-                from_full,
-                to,
-                to_full,
-                suppress_unavailable,
-                Some(&ordered_relay_origin),
-            )
-            .await;
-            Ok(())
-        }
-        Ok(PresenceAction::PresenceUpdate(_)) => {
-            warn!(
-                target = %target,
-                "ordered relay presence request carried a non-request presence update"
-            );
-            Err(())
-        }
-        Ok(_) => Err(()),
-        Err(error) => {
-            warn!(
-                target = %target,
-                error = %error,
-                "failed to parse ordered relay presence request"
-            );
-            Err(())
-        }
-    }
 }
 
 pub(in crate::server::routes::websocket::handlers::presence) async fn handle_presence_impl(
@@ -207,46 +115,6 @@ pub(in crate::server::routes::websocket::handlers::presence) async fn handle_pre
         };
 
         if is_unavailable {
-            // With the mailbox carrying room traffic, a leave from a room
-            // another node owns is a room request; the relay is not used.
-            #[cfg(feature = "clustering")]
-            {
-                let mut leave = presence.clone();
-                leave.from = Some(jid::Jid::from(sender_jid.clone()));
-                leave.to = Some(to_jid.clone());
-                if let super::room_request::RoomRequestRoute::Answered(replies) =
-                    super::room_request::route_presence_request(
-                        context.state,
-                        context.authenticated_session,
-                        waddle_xmpp::ingress::mailbox::RoomRequestKind::Leave,
-                        &room_jid,
-                        sender_jid,
-                        *context.occupancy_session,
-                        Stanza::Presence(leave),
-                    )
-                    .await
-                {
-                    crate::server::routes::interpret::record_presence_unavailable_activity_on_state(
-                        context.state,
-                        &sender_jid.to_bare(),
-                        &room_jid,
-                    )
-                    .await;
-                    if !super::room_request::presence_request_refused(&replies) {
-                        context
-                            .state
-                            .deps
-                            .protocol
-                            .remote_muc_memberships
-                            .record_leave_if_session(
-                                sender_jid,
-                                &room_jid,
-                                *context.occupancy_session,
-                            );
-                    }
-                    return replies.iter().map(stanza_to_xml).collect();
-                }
-            }
             return handle_muc_leave(
                 context.state,
                 &room_jid,
@@ -290,66 +158,6 @@ pub(in crate::server::routes::websocket::handlers::presence) async fn handle_pre
         .await
         {
             return replies;
-        }
-
-        #[cfg(feature = "clustering")]
-        if !muc_update::is_plain_muc_join_presence(&presence) {
-            if let Some(origin) = context.ordered_relay_origin.as_ref() {
-                if let Some(addressing) =
-                    context.state.deps.app_state.clustering_claims.addressing()
-                {
-                    let mut routed_presence = presence.clone();
-                    routed_presence.from = Some(jid::Jid::from(sender_jid.clone()));
-                    routed_presence.to = Some(to_jid.clone());
-                    let stanza = Stanza::Presence(routed_presence);
-                    // With the mailbox carrying room traffic, the update is
-                    // a room request; the relay is not used for it.
-                    if let super::room_request::RoomRequestRoute::Answered(replies) =
-                        super::room_request::route_presence_request(
-                            context.state,
-                            context.authenticated_session,
-                            waddle_xmpp::ingress::mailbox::RoomRequestKind::Presence,
-                            &room_jid,
-                            sender_jid,
-                            *context.occupancy_session,
-                            stanza.clone(),
-                        )
-                        .await
-                    {
-                        return replies.iter().map(stanza_to_xml).collect();
-                    }
-                    match addressing.room(&room_jid).command_if_remote(crate::clustering::addressing::RoomCommand { stanza: &stanza, kind: OrderedRelayMucProxyKind::OccupantPresence, sender: MucProxyOrigin::Connection(
-                                *context.occupancy_session,
-                            ), origin, admission: None })
-                        .await
-                    {
-                        Some(
-                            crate::clustering::route_bridge::OrderedRelayMucProxyOutcome::Delivered(
-                                replies,
-                            ),
-                        ) => {
-                            // This legacy XML return type loses the association;
-                            // the counted frame re-enters the SM queue as Unknown.
-                            return replies
-                                .into_iter()
-                                .map(|reply| stanza_to_xml(&reply.stanza))
-                                .collect();
-                        }
-                        Some(
-                            crate::clustering::route_bridge::OrderedRelayMucProxyOutcome::PendingFrames { .. },
-                        )
-                        | Some(
-                            OrderedRelayMucProxyOutcome::MaybeCommitted,
-                        )
-                        | Some(
-                            OrderedRelayMucProxyOutcome::JoinMaybeCommitted,
-                        ) => return Vec::new(),
-                        Some(OrderedRelayMucProxyOutcome::Unavailable)
-                        | Some(OrderedRelayMucProxyOutcome::Dropped)
-                        | None => {}
-                    }
-                }
-            }
         }
 
         // A connection that no longer owns its registry slot has been

@@ -1,6 +1,4 @@
 use std::collections::BTreeSet;
-#[cfg(feature = "clustering")]
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use tokio::sync::mpsc;
@@ -33,97 +31,6 @@ pub fn ordered_relay_handoff_channel() -> (OrderedRelayHandoffSender, OrderedRel
     mpsc::channel(ORDERED_RELAY_HANDOFF_CAPACITY)
 }
 
-/// Why a stanza was not given a deferred handoff. Nothing was routed yet: the
-/// caller routes the stanza without one and waits for the relay inside its
-/// own handler, which is the backpressure the connection already applies.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
-#[cfg(feature = "clustering")]
-pub enum OrderedRelayHandoffRefusal {
-    #[error("the connection has its full count of ordered-relay handoffs outstanding")]
-    Full,
-    #[error("the connection no longer receives ordered-relay handoff completions")]
-    Closed,
-}
-
-#[derive(Debug, Clone)]
-#[cfg(feature = "clustering")]
-pub struct OrderedRelayHandoffHandle {
-    inbound_sequence: OrderedRelayInboundSequence,
-    // The queue slot this handoff reserved. The first completion uses it.
-    slot: Arc<Mutex<Option<mpsc::OwnedPermit<OrderedRelayHandoffCompletion>>>>,
-    // The connection's queue, kept to observe that its receiver is gone.
-    queue: OrderedRelayHandoffSender,
-    deferred: Arc<AtomicBool>,
-}
-
-#[cfg(feature = "clustering")]
-impl OrderedRelayHandoffHandle {
-    /// Reserve a completion slot for one inbound stanza, or refuse without
-    /// waiting when the connection's bound is reached.
-    pub fn reserve(
-        inbound_sequence: OrderedRelayInboundSequence,
-        tx: &OrderedRelayHandoffSender,
-    ) -> Result<Self, OrderedRelayHandoffRefusal> {
-        let slot = tx
-            .clone()
-            .try_reserve_owned()
-            .map_err(|error| match error {
-                mpsc::error::TrySendError::Full(_) => OrderedRelayHandoffRefusal::Full,
-                mpsc::error::TrySendError::Closed(_) => OrderedRelayHandoffRefusal::Closed,
-            })?;
-        Ok(Self {
-            inbound_sequence,
-            slot: Arc::new(Mutex::new(Some(slot))),
-            queue: tx.clone(),
-            deferred: Arc::new(AtomicBool::new(false)),
-        })
-    }
-
-    pub fn mark_deferred(&self) -> bool {
-        self.deferred
-            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
-            .is_ok()
-    }
-
-    pub fn was_deferred(&self) -> bool {
-        self.deferred.load(Ordering::Acquire)
-    }
-
-    /// Deliver the completion through the reserved slot. A handoff completes
-    /// once; a later call finds the slot used and does nothing.
-    pub fn complete(&self, replies: Vec<Stanza>) {
-        let slot = self
-            .slot
-            .lock()
-            .unwrap_or_else(waddle_xmpp_core::sync::abort_on_poison)
-            .take();
-        if let Some(slot) = slot {
-            slot.send(OrderedRelayHandoffCompletion {
-                inbound_sequence: self.inbound_sequence,
-                replies,
-            });
-        }
-    }
-
-    /// Settle the reserved slot without counting its stanza as handled.
-    ///
-    /// The completion goes through the queue slot this handoff has held
-    /// since its stanza was routed, so it is delivered whatever else is
-    /// outstanding. The connection is woken through that channel, and
-    /// its tracker turns the completion of a withheld slot into a permanent
-    /// hole in the handled count: responsibility for the stanza stays with
-    /// the sender, and nothing later is acknowledged past it.
-    pub fn withhold(&self, withheld: &WithheldInbound) {
-        withheld.insert(self.inbound_sequence);
-        self.complete(Vec::new());
-    }
-
-    /// Whether the connection that reserved the slot is gone.
-    pub fn is_closed(&self) -> bool {
-        self.queue.is_closed()
-    }
-}
-
 /// Reserved inbound slots whose stanza must not be counted as handled when
 /// their completion arrives. Shared between a connection's tracker and the
 /// tasks that settle its deferred slots.
@@ -131,14 +38,6 @@ impl OrderedRelayHandoffHandle {
 pub struct WithheldInbound(Arc<Mutex<BTreeSet<u32>>>);
 
 impl WithheldInbound {
-    #[cfg(feature = "clustering")]
-    fn insert(&self, sequence: OrderedRelayInboundSequence) {
-        self.0
-            .lock()
-            .unwrap_or_else(waddle_xmpp_core::sync::abort_on_poison)
-            .insert(sequence.0);
-    }
-
     fn take(&self, sequence: OrderedRelayInboundSequence) -> bool {
         self.0
             .lock()
@@ -201,13 +100,6 @@ impl SmInboundCompletionTracker {
             self.last_flushed = Some(checkpoint_h);
             self.checkpoint_dirty = self.contiguous != checkpoint_h;
         }
-    }
-
-    /// The set a deferred slot's settling task marks to keep its stanza out
-    /// of the handled count.
-    #[cfg(feature = "clustering")]
-    pub fn withheld(&self) -> WithheldInbound {
-        self.withheld.clone()
     }
 
     pub fn complete(
@@ -297,35 +189,6 @@ mod tests {
         tracker.complete(awaiting_owner, &mut sm);
         assert_eq!(sm.inbound_count(), 2);
         assert!(tracker.checkpoint_dirty());
-    }
-
-    #[cfg(feature = "clustering")]
-    #[test]
-    fn withheld_slot_becomes_a_permanent_hole() {
-        let mut sm = state();
-        let mut tracker = SmInboundCompletionTracker::default();
-        let (tx, mut rx) = ordered_relay_handoff_channel();
-        let unresolved = tracker.reserve(&sm);
-        let later = tracker.reserve(&sm);
-        tracker.complete(later, &mut sm);
-        OrderedRelayHandoffHandle::reserve(unresolved, &tx)
-            .expect("a free completion slot")
-            .withhold(&tracker.withheld());
-        let completion = rx.try_recv().expect("the connection is woken");
-        assert!(completion.replies.is_empty());
-        tracker.complete(completion.inbound_sequence, &mut sm);
-        assert_eq!(
-            sm.inbound_count(),
-            0,
-            "a withheld stanza is never acknowledged"
-        );
-        assert!(tracker.has_unhandled_hole());
-        assert!(!tracker.has_pending());
-        // Reset keeps the shared set and empties it.
-        let shared = tracker.withheld();
-        tracker.reset();
-        assert!(!shared.take(unresolved));
-        assert!(!tracker.has_unhandled_hole());
     }
 
     #[test]

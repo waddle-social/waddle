@@ -1,7 +1,5 @@
 //! Saved extension output is admitted as a room-authored XMPP message.
 use super::effects::{EffectSink, PlanSink};
-#[cfg(feature = "clustering")]
-use super::OrderedRelayRouteOrigin;
 use super::{Deps, Element, HostOwnedResources, IngressEffectIntent, Message, XmppMessageType};
 use crate::ingress::IngressEffectCapture;
 use crate::ingress::{IngressPrincipal, IngressStreamIdentity, IngressSubmission};
@@ -78,10 +76,6 @@ pub(crate) async fn plan_room_result(
     let mut planned = super::message_plan::build_plan_deps(deps, &sink)
         .with_ingress_effect_capture(Some(capture.clone()));
     planned.host_sender = Some(HostOwnedResources::Sender(sender.clone()));
-    #[cfg(feature = "clustering")]
-    {
-        planned.ordered_relay_origin = Some(OrderedRelayRouteOrigin::room(&room));
-    }
     super::room_system_message::broadcast_room_system_message_with_identity(
         &planned,
         room.clone(),

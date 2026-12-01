@@ -1530,25 +1530,6 @@ pub(in crate::server::routes::websocket::handlers) async fn handle_muc_admin_iq(
     };
     let room_actor = match get_room_actor_result(state, &query.room_jid).await {
         Ok(Some(room_actor)) => room_actor,
-        // #1298: another node may own the room's actor. A list GET is
-        // answered by that owner; nothing else is forwarded. The forward
-        // names its requester without stream evidence, so only a session's
-        // request takes it: a remote principal's request is carried to the
-        // room's owner with its evidence before it reaches this handler.
-        #[cfg(feature = "clustering")]
-        Ok(None) if query.is_get && matches!(evidence, PrincipalEvidence::NoStream) => {
-            return vec![
-                super::muc_admin_relay::forward_admin_list_get(
-                    state,
-                    sender_jid,
-                    &query,
-                    response_from,
-                    response_to,
-                )
-                .await,
-            ]
-            .into();
-        }
         Ok(None) => {
             return vec![build_iq_error_xml_typed(
                 iq.id(),

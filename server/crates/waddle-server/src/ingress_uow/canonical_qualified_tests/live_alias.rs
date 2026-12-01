@@ -447,10 +447,6 @@ async fn prepared_existing_alias_holds_parent_until_sm_ref_is_committed() {
             resumed.identity = IngressStreamIdentity::Resumable {
                 stream_id: waddle_xmpp::pending_delivery::SmSessionId::new("live-sm-gc-stream"),
                 sm_ingress_id: waddle_xmpp::ingress::SmIngressId::new(),
-                #[cfg(feature = "clustering")]
-                owner: waddle_xmpp::ownership::NodeIdentity::new("single-node", "single-incarnation"),
-                #[cfg(feature = "clustering")]
-                claim_epoch: waddle_xmpp::ownership::ClaimEpoch(1),
                 reserved_wire_position: waddle_xmpp::ingress::WireHandledCount::from_storage(1),
                 checkpoint_h: waddle_xmpp::ingress::WireHandledCount::from_storage(1),
             };

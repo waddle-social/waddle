@@ -24,8 +24,6 @@ use waddle_xmpp::ingress::{
     IngressOrdinal, MessageKey, NormalizedTarget, ProtocolEpoch, SemanticDigest, WireHandledCount,
 };
 use waddle_xmpp::mam::ArchiveOrdinal;
-#[cfg(feature = "clustering")]
-use waddle_xmpp::ownership::ClaimStore;
 use waddle_xmpp::pending_delivery::SmSessionId;
 use waddle_xmpp_core::xep0359::OriginId;
 use waddle_xmpp_core::xep0359::{add_origin_id, add_stanza_id, StanzaId};
@@ -284,11 +282,6 @@ async fn role_has_marker(
         .bind(name).bind(marker).fetch_one(connection).await?)
 }
 
-#[cfg(feature = "clustering")]
-mod room_archive;
-#[cfg(feature = "clustering")]
-pub use room_archive::verify_recorded_room_archive;
-
 impl Lab {
     async fn create(admin_url: &str) -> anyhow::Result<Self> {
         Self::create_with_guard(admin_url, true).await
@@ -365,11 +358,6 @@ impl Lab {
         }).await?;
         MigrationRunner::single().run(&owner_db).await?;
         crate::ingress_uow::initialize_room_observations(&owner_db).await?;
-        #[cfg(feature = "clustering")]
-        if !candidate_guard {
-            crate::clustering::claims::PostgresClaimStore::new(owner_db.clone()).ensure_schema().await?;
-            waddle_xmpp::mam::SqlxMamStorage::open(&migration_url).await?;
-        }
         drop(owner_db);
 
         let mut owner_connection = PgConnection::connect_with(&owner_options).await?;
@@ -413,36 +401,6 @@ impl Lab {
             ))
             .execute(&mut owner_connection)
             .await?;
-        }
-        #[cfg(feature = "clustering")]
-        if !candidate_guard {
-            // The closed room-archive writer holds column-level UPDATE only,
-            // so its rollback stages can revoke exactly the privilege a
-            // statement needs. Narrow the table-level grants shared with the
-            // candidate lab before granting the columns.
-            for statement in [
-                format!("GRANT UPDATE (id) ON guarded.ingress_protocol_epoch TO {runtime}"),
-                format!("REVOKE UPDATE ON guarded.ingress_messages FROM {runtime}"),
-                format!("GRANT UPDATE (terminal_at, retention_eligible_at) ON guarded.ingress_messages TO {runtime}"),
-                format!("GRANT SELECT, UPDATE (entity_type) ON guarded.clustering_claims TO {runtime}"),
-                format!("REVOKE UPDATE ON guarded.ingress_effect_intents FROM {runtime}"),
-                format!("GRANT UPDATE (payload) ON guarded.ingress_effect_intents TO {runtime}"),
-                format!("GRANT SELECT, INSERT ON guarded.ingress_archive_dispatch TO {runtime}"),
-                format!("GRANT SELECT, INSERT ON guarded.mam_messages TO {runtime}"),
-                format!("GRANT SELECT, INSERT, UPDATE ON guarded.mam_archive_sequences TO {runtime}"),
-            ] {
-                sqlx::query(&statement).execute(&mut owner_connection).await?;
-            }
-            sqlx::query(&format!("CREATE SCHEMA shadow AUTHORIZATION {owner}"))
-                .execute(&mut owner_connection).await?;
-            sqlx::query(&format!("GRANT USAGE ON SCHEMA shadow TO {runtime}"))
-                .execute(&mut owner_connection).await?;
-            for table in ["clustering_claims", "ingress_messages", "ingress_effect_intents", "ingress_effect_receipts", "ingress_archive_dispatch", "mam_messages", "mam_archive_sequences"] {
-                sqlx::query(&format!("CREATE TABLE shadow.{table} (LIKE guarded.{table} INCLUDING ALL)"))
-                    .execute(&mut owner_connection).await?;
-                sqlx::query(&format!("GRANT SELECT, INSERT, UPDATE ON shadow.{table} TO {runtime}"))
-                    .execute(&mut owner_connection).await?;
-            }
         }
         drop(owner_connection);
 

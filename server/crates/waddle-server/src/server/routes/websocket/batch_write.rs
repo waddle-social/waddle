@@ -25,7 +25,7 @@ use super::stream_management::{
 use super::{
     debug, error, info, warn, Message, Sink, SmStanza, StreamExt, WebSocketState, MAX_FRAME_SIZE,
 };
-use crate::clustering::NodeAdmissionPermit;
+use crate::node_lifecycle::NodeAdmissionPermit;
 use futures::FutureExt as _;
 use waddle_xmpp::stream_management::{SmAck, SmRequest};
 use waddle_xmpp::telemetry::attributes::SmEvictionPath;

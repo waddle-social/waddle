@@ -1,7 +1,5 @@
 //! Implementation behind the parent module facade.
 
-#[cfg(feature = "clustering")]
-use super::RemoteResourceStateUpdate;
 use super::{
     build_roster_push, build_roster_result, build_roster_result_empty, build_xmpp_error_response,
     iq_to_xml, local_account_jid_exists, mark_span_error, parse_roster_get, parse_roster_set, warn,
@@ -123,30 +121,6 @@ pub(in crate::server::routes::websocket::handlers::iq::roster) async fn handle_r
     }
 }
 
-#[cfg(feature = "clustering")]
-pub(in crate::server::routes::websocket::handlers::iq::roster) async fn mirror_remote_roster_interest(
-    state: &WebSocketState,
-    jid: &FullJid,
-    owner: &waddle_xmpp::registry::LocalConnectionBindingId,
-) {
-    if let Some(bridge) = state
-        .deps
-        .app_state
-        .clustering_claims
-        .ordered_relay_delivery_bridge
-        .as_ref()
-    {
-        bridge
-            .update_remote_user_resource_if_owner(
-                jid,
-                owner,
-                RemoteResourceStateUpdate::RosterInterested,
-            )
-            .await;
-    }
-}
-
-#[cfg(not(feature = "clustering"))]
 pub(in crate::server::routes::websocket::handlers::iq::roster) async fn mirror_remote_roster_interest(
     _state: &WebSocketState,
     _jid: &FullJid,
@@ -384,24 +358,6 @@ pub(in crate::server::routes::websocket::handlers::iq::roster) async fn handle_r
     frames
 }
 
-#[cfg(feature = "clustering")]
-pub(in crate::server::routes::websocket::handlers::iq::roster) async fn try_remote_owner_roster_push(
-    state: &WebSocketState,
-    source_jid: &FullJid,
-    user_jid: &BareJid,
-    item: &RosterItem,
-    version: &RosterVersion,
-) -> bool {
-    let Some(addressing) = state.deps.app_state.clustering_claims.addressing() else {
-        return false;
-    };
-    addressing
-        .account(user_jid)
-        .push_roster(source_jid, item, version)
-        .await
-}
-
-#[cfg(not(feature = "clustering"))]
 pub(in crate::server::routes::websocket::handlers::iq::roster) async fn try_remote_owner_roster_push(
     _state: &WebSocketState,
     _source_jid: &FullJid,

@@ -80,16 +80,14 @@ Primary database wiring is DSN/driver based for sqlx:
 - `WADDLE_XMPP_MAM_DATABASE_URL` (optional SQLite MAM DSN override)
 - `WADDLE_XMPP_INBOX_DATABASE_URL` (optional SQLite inbox DSN override)
 - `WADDLE_DB_POOL_SIZE` (`database.poolSize`, default: `10`) — main/shared pool
-  connection cap (ADR-0017 element 12).
+  connection cap.
 - `WADDLE_DB_CONTROL_PLANE_POOL_SIZE` (`database.controlPlanePoolSize`, default: `4`)
-  — dedicated control-plane pool size for node/claim liveness statements
-  (ADR-0017 element 4/12); only opened when `clustering.enabled` is true on a
-  Postgres deployment.
+  — dedicated control-plane pool size.
 - `WADDLE_DB_ACQUIRE_TIMEOUT_SECS` (no chart value; set through
   `containerExtraEnv`, default: `30`, accepted `1`–`300`) — how long a
   caller of the global database's main pool waits for a connection before
   failing with a pool timeout. PostgreSQL owner stores share that pool;
-  the clustering control-plane pool keeps a fixed 30 s. Lowering it turns a
+  Lowering it turns a
   stalled acquisition into a client-visible timeout (a stream error for
   sessions without stream management); measure first.
 
@@ -108,7 +106,7 @@ URL. Leave `database.xmppMamUrl`, `database.xmppInboxUrl`,
 and omit per-store URL variables from `containerExtraEnv` and external Secrets.
 
 Scaling note:
-- The default `accessModes: [ReadWriteOnce]` is typically not compatible with `replicaCount > 1`.
+- `replicaCount` above 1 fails render: a deployment is one process.
 - The chart validates this combination and fails render by default.
 - To bypass this guard for storage backends that support your topology, set:
   - `persistence.allowUnsafeRwoScale=true`
@@ -345,18 +343,6 @@ they are not imported or replayed as extension work. New observations use the
 generic durable observer and publication records. Plan the rollout boundary
 accordingly if a deployment already has old pending rows.
 
-## Remote room acceptance
-
-On a clustered deployment, a groupchat message for a room owned by another
-node is acknowledged to its sender only after the room owner's decision is
-recorded in the durable mailbox. This takes effect once the ingress protocol
-epoch is 2, which the restricted-runtime owner phase activates during a
-stopped-pod cutover; below that epoch the origin hands the message to the
-owner through the ordered relay. There is no chart value for it:
-`WADDLE_INGRESS_REMOTE_ROOM_ACCEPTANCE` is ignored with a startup warning.
-See
-[`docs/operations/ingress-epoch-guards.md`](../../docs/operations/ingress-epoch-guards.md).
-
 ## Env overrides
 
 This chart supports two extra env mechanisms:
@@ -386,41 +372,25 @@ a ConfigMap. The full procedure is in
 
 - `config.drainTimeoutSeconds` sets `WADDLE_DRAIN_TIMEOUT_SECS`.
 - `terminationGracePeriodSeconds` controls Kubernetes pod termination grace period.
-- HTTP/Q6 shutdown and the lifecycle wait for clustering share a deadline
-  started at `SIGTERM`:
-  `config.drainTimeoutSeconds` (connection and SM drain) +
-  `clustering.claimReleaseBudgetSeconds` (room drain) + reserved tail time
+- HTTP/Q6 shutdown shares a deadline started at `SIGTERM`:
+  `config.drainTimeoutSeconds` (connection and SM drain) + reserved tail time
   (5 s for identity retirement + 2 s for the terminal sweep). The tail terms
   are reservations; early or parallel drains can leave those stages more time.
 - The chart validates that `terminationGracePeriodSeconds` is at least
-  `preStopSleepSeconds` plus that deadline plus a 5 s kill margin (52 s with
+  `preStopSleepSeconds` plus that deadline plus a 5 s kill margin (47 s with
   the defaults).
-- A clustering terminal wait begun before `SIGTERM` can continue after the
-  lifecycle stops awaiting it. Telemetry shutdown and runtime teardown follow
-  the bounded waits, so this deadline does not establish an exact process-exit
-  bound; unfinished ownership remains on lease expiry.
+- Telemetry shutdown and runtime teardown follow the bounded waits, so this
+  deadline does not establish an exact process-exit bound.
 
 ## Probes
 
 - Liveness probe: `GET /health` — fails only when a restart is the fix: a
-  stalled runtime heartbeat (`runtime_stalled`); a node that took a
-  clustering fatal fence and whose node-lease loop finished the terminal
-  demotion and exited (`terminally_fenced`), whether the fence hit while
-  serving or while re-registering; or a node whose clustering scope stopped
-  while the process keeps running and whose node-lease loop exited
-  (`clustering_stopped`, e.g. the swarm's keypair-slot lease self-fenced). It
-  never checks the database itself. The terminal demotion has no deadline of
-  its own, so a wedged publication guard or actor delays the restart.
+  stalled runtime heartbeat (`runtime_stalled`). It never checks the database
+  itself.
 - Readiness probe: `GET /ready` — database, lineage and node lifecycle
-  (claims/self-fence, drain), answered within 1.5 s. During a Postgres
-  outage every pod goes unready (no Service endpoints). A non-clustered pod
-  stays live and becomes ready again in place when Postgres returns, as does
-  a clustered pod whose outage was shorter than the 30 s keypair-slot and
-  node-lease TTLs (in practice about 20–30 s, depending on where in the 10 s
-  renewal cycle the outage starts). A clustered outage longer than that
-  stops clustering, and liveness restarts the pod (`clustering_stopped` or
-  `terminally_fenced`). So "no restart storm" holds for clustered pods only
-  for outages shorter than the lease TTL.
+  (drain), answered within 1.5 s. During a Postgres outage the pod goes
+  unready (no Service endpoints), stays live, and becomes ready again in
+  place when Postgres returns.
 
 Both are configurable via `probes.*`. Keep `probes.readiness.timeoutSeconds`
 at 2 or more: readiness bounds itself at 1.5 s.

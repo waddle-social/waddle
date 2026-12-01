@@ -275,8 +275,6 @@ where
 {
     check_admission()?;
     let owner = match uow.fencing() {
-        #[cfg(feature = "clustering")]
-        IngressFencing::Clustered(identity) => identity.current(),
         IngressFencing::SingleNode => NodeIdentity::local(),
     };
     // Carbon and room envelopes have dedicated full-payload validators.
@@ -337,23 +335,6 @@ where
     };
     #[cfg(test)]
     test_hooks::after_claim(context.message_key, target).await;
-    // Hold the real rotation gate across the start commit and synchronous
-    // sink call. A previously captured identity is not itself authority.
-    #[cfg(feature = "clustering")]
-    let _node_guard = match uow.fencing() {
-        IngressFencing::Clustered(_)
-            if sealed_sink_guarded && envelope.room_manifest().is_some() =>
-        {
-            None
-        }
-        IngressFencing::Clustered(identity) => Some(
-            identity
-                .guard_if_current(&owner)
-                .await
-                .ok_or(IngressUowError::AuthorityStopped)?,
-        ),
-        IngressFencing::SingleNode => None,
-    };
     check_admission()?;
     let mut tx = transaction(uow).await?;
     authorize_resource(&mut tx, context, target).await?;

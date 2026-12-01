@@ -32,14 +32,6 @@ pub use mailbox::{
     MailboxDeadLetterReason, MailboxError, MailboxLaneId, MailboxRepository, MailboxTargetFence,
     StoredMailboxEntry,
 };
-#[cfg(feature = "clustering")]
-mod direct_requests;
-#[cfg(feature = "clustering")]
-pub use direct_requests::{
-    DirectDecision, DirectRefusal, DirectRequestError, DirectRequestRepository, DirectTarget,
-    NewDirectRequest, StoredDirectRequest, DIRECT_REQUEST_PAYLOAD_MAX_BYTES,
-    DIRECT_REQUEST_SETTLED_RETENTION,
-};
 mod room_requests;
 pub use room_requests::{
     LatchedRoomDecision, NewRoomRequest, RoomDecisionLatch, RoomOccupancyLoad, RoomOccupantLookup,
@@ -99,9 +91,7 @@ pub use repositories::{
     MamArchiveRepository, PrincipalAssertion, PrincipalRepository, ReconcileVerdict,
     SmIngressRepository, SmIngressStreamRepository,
 };
-#[cfg(feature = "clustering")]
-pub use repositories::{ClaimRepository, RoomClaimFence, SmClaimFence};
-#[cfg(all(test, not(feature = "clustering")))]
+#[cfg(test)]
 pub(crate) use repositories::{
     ClosedRoomOwnerResultOutcome, ClosedRoomOwnerResultProposal, ClosedRoomOwnerResultSource,
 };
@@ -144,15 +134,11 @@ use crate::ingress_substrate::{
 use crate::notification_outbox::NotificationClass;
 use uuid::Uuid;
 use waddle_xmpp::ingress::ProtocolEpoch;
-#[cfg(feature = "clustering")]
-use waddle_xmpp::ownership::{CurrentNodeIdentityGuard, NodeIdentity, SharedNodeIdentity};
 use waddle_xmpp_core::xep0359::StanzaId;
 
 /// Ownership authority available to an ingress unit of work.
 #[derive(Clone)]
 pub enum IngressFencing {
-    #[cfg(feature = "clustering")]
-    Clustered(SharedNodeIdentity),
     SingleNode,
 }
 
@@ -392,23 +378,6 @@ impl IngressUnitOfWork {
         &self.fencing
     }
 
-    /// Open with the server's canonical [`SharedNodeIdentity`] bound, so
-    /// claim fences mint under — and transactions retain — the real
-    /// rotation gate.
-    #[cfg(feature = "clustering")]
-    pub fn open_with_node_identity(
-        db: Database,
-        lineage: LineageConfig,
-        node_identity: SharedNodeIdentity,
-    ) -> Result<Self, IngressUowError> {
-        let mut uow = Self::open(db, lineage)?;
-        if uow.db.driver() != DatabaseDriver::Postgres {
-            return Err(IngressUowError::ClusteredFencingRequiresPostgres);
-        }
-        uow.fencing = IngressFencing::Clustered(node_identity);
-        Ok(uow)
-    }
-
     /// Begin an attested, epoch-proven ingress transaction.
     ///
     /// The epoch lock is deliberately the first locking statement. It remains
@@ -599,8 +568,6 @@ impl IngressUnitOfWork {
             host_grant_relations: Arc::clone(&self.host_grant_relations),
             host_grant_gate: Arc::clone(&self.host_grant_gate),
             recorded_notification_candidates: Vec::new(),
-            #[cfg(feature = "clustering")]
-            authority_guards: Vec::new(),
         })
     }
 }
@@ -643,12 +610,6 @@ pub struct IngressUowTransaction<'a> {
     host_grant_relations: Arc<std::sync::atomic::AtomicBool>,
     /// Shared with the unit of work; see its field of the same name.
     host_grant_gate: Arc<crate::permissions::host_grant::HostGrantAttachmentGate>,
-    /// Node-authority guards minted for this transaction's claim fences.
-    /// Held here — not on the independently droppable fence — so identity
-    /// rotation or terminal disable cannot complete until this transaction
-    /// commits or rolls back, never between a fenced write and its commit.
-    #[cfg(feature = "clustering")]
-    authority_guards: Vec<CurrentNodeIdentityGuard>,
 }
 
 /// Test wrapper used to inject commit acknowledgement faults after the normal
@@ -861,57 +822,6 @@ impl<'a> IngressUowTransaction<'a> {
     fn identity(&self) -> Uuid {
         self.identity
     }
-
-    /// The canonical node-identity source this transaction may mint claim
-    /// fences against.
-    #[cfg(feature = "clustering")]
-    fn bound_node_identity(&self) -> Option<&SharedNodeIdentity> {
-        match &self.fencing {
-            IngressFencing::Clustered(identity) => Some(identity),
-            IngressFencing::SingleNode => None,
-        }
-    }
-
-    #[cfg(feature = "clustering")]
-    fn retained_authority(&self) -> Option<&CurrentNodeIdentityGuard> {
-        let identity = self.bound_node_identity()?;
-        self.authority_guards
-            .iter()
-            .find(|guard| identity.owns_guard(guard))
-    }
-
-    /// Reuse authority already retained by this transaction. Acquiring another
-    /// read guard behind a queued rotation would deadlock against that guard.
-    /// A newly acquired guard is returned to the caller so a failed claim
-    /// assertion does not retain it until the transaction ends.
-    #[cfg(feature = "clustering")]
-    async fn acquire_authority(
-        &mut self,
-        expected: &NodeIdentity,
-    ) -> Result<Option<CurrentNodeIdentityGuard>, IngressUowError> {
-        let identity = self
-            .bound_node_identity()
-            .cloned()
-            .ok_or(IngressUowError::NodeIdentityUnbound)?;
-        if let Some(authority) = self.retained_authority() {
-            return if authority.identity() == expected {
-                Ok(None)
-            } else {
-                Err(IngressUowError::ClaimFenceMissing)
-            };
-        }
-        identity
-            .guard_if_current(expected)
-            .await
-            .map(Some)
-            .ok_or(IngressUowError::ClaimFenceMissing)
-    }
-
-    /// Retain a minted node-authority guard until this transaction ends.
-    #[cfg(feature = "clustering")]
-    fn retain_authority(&mut self, guard: CurrentNodeIdentityGuard) {
-        self.authority_guards.push(guard);
-    }
 }
 
 #[cfg(test)]
@@ -919,9 +829,6 @@ mod tests;
 
 #[cfg(test)]
 mod lock_timeout_tests;
-
-#[cfg(all(test, feature = "clustering"))]
-mod archive_lock_order_tests;
 
 #[cfg(test)]
 mod canonical_qualified_tests;

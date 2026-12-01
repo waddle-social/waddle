@@ -256,26 +256,6 @@ async fn publish(
     record(app, binding, jid);
 }
 
-/// Bind `jid` at the account coordinator of `state` under `binding`, a
-/// binding whose connection another node hosts, with `snapshot` as the
-/// resource's state. Routing on this node then reaches the resource through
-/// a bound request addressed to that node, as it reaches a resource that a
-/// connection on another node bound. Registry syncs leave the binding
-/// alone: no local entry carries it. Only clustered routing reaches another
-/// node's binding, so only clustered tests use it.
-#[cfg(all(test, feature = "clustering"))]
-pub async fn bind_remote_test_resource(
-    state: &WebSocketState,
-    jid: &FullJid,
-    binding: &BindingRef,
-    snapshot: AccountResourceSnapshot,
-) {
-    let app = &state.deps.app_state;
-    let authority = authority(app).expect("the fixture selects an account coordinator");
-    publish_and_confirm(app, &authority, jid, binding).await;
-    update_snapshot(&authority, jid, binding.clone(), snapshot).await;
-}
-
 async fn publish_and_confirm(
     app: &AppState,
     authority: &Arc<RoutedAccountAuthority>,

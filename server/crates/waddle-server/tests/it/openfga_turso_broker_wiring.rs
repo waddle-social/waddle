@@ -43,7 +43,7 @@ use waddle_extensions::{PluginId, WaddleId};
 use waddle_server::auth::redirect::TrustedWebOrigins;
 use waddle_server::config::{
     AuthConfig, AuthzBackendKind, AuthzBackendSelection, BrokerKmsProviderConfig,
-    BrokerRuntimeConfig, ClusteringConfig, DatabaseRuntimeConfig, IngressConfig, LinkPreviewConfig,
+    BrokerRuntimeConfig, DatabaseRuntimeConfig, IngressConfig, LinkPreviewConfig,
     MaxWebSocketConnections, MultiTenantConfig, OpenFgaConfig, OpenFgaConsistencySetting,
     ServerConfig, ServerMode, TursoRuntimeConfig,
 };
@@ -519,7 +519,6 @@ async fn openfga_turso_scaleway_broker_boot_and_credential_resolution_e2e() {
         )
         .expect("occupant secret"),
         ingress: IngressConfig::default(),
-        clustering: ClusteringConfig::default(),
         apns: None,
         fcm: None,
         trusted_web_origins: TrustedWebOrigins::try_new("http://localhost:3000", None)
@@ -941,7 +940,6 @@ async fn bootstrap_turso_tenant_registry_is_idempotent_across_restarts_and_prese
         )
         .expect("occupant secret"),
         ingress: IngressConfig::default(),
-        clustering: ClusteringConfig::default(),
         apns: None,
         fcm: None,
         trusted_web_origins: TrustedWebOrigins::try_new("http://localhost:3000", None)

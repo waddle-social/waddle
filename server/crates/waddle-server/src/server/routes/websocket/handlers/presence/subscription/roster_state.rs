@@ -162,21 +162,6 @@ pub(super) struct SubscriptionRosterUpdate {
     pub(super) forward_subscription_stanza: bool,
 }
 
-#[cfg(feature = "clustering")]
-pub(super) async fn send_current_roster_push_to_resources(
-    state: &WebSocketState,
-    storage: &DatabaseRosterStorage,
-    user_jid: &BareJid,
-    contact_jid: &BareJid,
-) -> Result<(), RosterStorageError> {
-    let Some(item) = load_existing_roster_item(storage, user_jid, contact_jid).await? else {
-        return Ok(());
-    };
-    let version = storage.get_or_create_roster_version(user_jid).await?;
-    send_roster_push_to_resources(state, user_jid, &item, &version, None).await;
-    Ok(())
-}
-
 pub(in crate::server::routes::websocket::handlers::presence) async fn load_existing_roster_item(
     storage: &DatabaseRosterStorage,
     user: &BareJid,

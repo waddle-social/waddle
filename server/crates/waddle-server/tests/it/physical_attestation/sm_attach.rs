@@ -28,11 +28,10 @@ async fn sm_startup_uses_attested_shared_pool_and_refuses_unsupported_paths() {
     let runtime = pool.global();
     let inherited = ResolvedXmppDatabaseUrl::InheritedGlobal("not a reconnect URL".into());
 
-    let error =
-        match waddle_server::test_support::attach_sm_startup(&inherited, runtime, false).await {
-            Ok(_) => panic!("missing owner schema must fail"),
-            Err(error) => error,
-        };
+    let error = match waddle_server::test_support::attach_sm_startup(&inherited, runtime).await {
+        Ok(_) => panic!("missing owner schema must fail"),
+        Err(error) => error,
+    };
     assert!(matches!(
         error.downcast_ref::<SmRuntimeAttachError>(),
         Some(SmRuntimeAttachError::Relation {
@@ -44,8 +43,7 @@ async fn sm_startup_uses_attested_shared_pool_and_refuses_unsupported_paths() {
         ResolvedXmppDatabaseUrl::Explicit("not a reconnect URL".into()),
         ResolvedXmppDatabaseUrl::EphemeralFallback,
     ] {
-        let error = match waddle_server::test_support::attach_sm_startup(&selection, runtime, false)
-            .await
+        let error = match waddle_server::test_support::attach_sm_startup(&selection, runtime).await
         {
             Ok(_) => panic!("non-inherited SM store must fail"),
             Err(error) => error,
@@ -59,11 +57,10 @@ async fn sm_startup_uses_attested_shared_pool_and_refuses_unsupported_paths() {
         .await
         .expect("owner prepares SM schema");
     grant_reads(&fixture).await;
-    let error =
-        match waddle_server::test_support::attach_sm_startup(&inherited, runtime, false).await {
-            Ok(_) => panic!("a read-only role cannot run SM persistence"),
-            Err(error) => error,
-        };
+    let error = match waddle_server::test_support::attach_sm_startup(&inherited, runtime).await {
+        Ok(_) => panic!("a read-only role cannot run SM persistence"),
+        Err(error) => error,
+    };
     assert!(matches!(
         error.downcast_ref::<SmRuntimeAttachError>(),
         Some(SmRuntimeAttachError::UnsafeRuntimePrivileges {
@@ -87,7 +84,7 @@ async fn sm_startup_uses_attested_shared_pool_and_refuses_unsupported_paths() {
     }
     admin(&fixture, &format!("INSERT INTO {}.sm_sessions (stream_id, user_id, full_jid, inbound_count, outbound_count, last_acked, detached_at_ms, max_resume_duration_ms, carbons_enabled, roster_interested, presence_available, presence_priority) VALUES ('sentinel', 'alice', 'alice@example.test/phone', 3, 4, 2, 1000, 60000, 0, 1, 1, 0)", fixture.target)).await;
     let before = snapshot(&fixture).await;
-    let storage = waddle_server::test_support::attach_sm_startup(&inherited, runtime, false)
+    let storage = waddle_server::test_support::attach_sm_startup(&inherited, runtime)
         .await
         .expect("writer startup attachment accepts the exact relation grants");
     drop(storage);
@@ -103,7 +100,7 @@ async fn sm_startup_uses_attested_shared_pool_and_refuses_unsupported_paths() {
             ),
         )
         .await;
-        let error = waddle_server::test_support::attach_sm_startup(&inherited, runtime, false)
+        let error = waddle_server::test_support::attach_sm_startup(&inherited, runtime)
             .await
             .err()
             .expect("unexpected table UPDATE must fail writer startup");
@@ -127,7 +124,7 @@ async fn sm_startup_uses_attested_shared_pool_and_refuses_unsupported_paths() {
             ),
         )
         .await;
-        let error = waddle_server::test_support::attach_sm_startup(&inherited, runtime, false)
+        let error = waddle_server::test_support::attach_sm_startup(&inherited, runtime)
             .await
             .err()
             .expect("unexpected column UPDATE must fail writer startup");
@@ -149,7 +146,7 @@ async fn sm_startup_uses_attested_shared_pool_and_refuses_unsupported_paths() {
         &format!("GRANT SELECT ON {}.sm_unacked TO PUBLIC", fixture.target),
     )
     .await;
-    let error = waddle_server::test_support::attach_sm_startup(&inherited, runtime, false)
+    let error = waddle_server::test_support::attach_sm_startup(&inherited, runtime)
         .await
         .err()
         .expect("PUBLIC table access must fail writer startup");
@@ -172,7 +169,7 @@ async fn sm_startup_uses_attested_shared_pool_and_refuses_unsupported_paths() {
         ),
     )
     .await;
-    let error = waddle_server::test_support::attach_sm_startup(&inherited, runtime, false)
+    let error = waddle_server::test_support::attach_sm_startup(&inherited, runtime)
         .await
         .err()
         .expect("runtime UPDATE grant option must fail writer startup");
@@ -206,7 +203,7 @@ async fn sm_startup_uses_attested_shared_pool_and_refuses_unsupported_paths() {
         ),
     )
     .await;
-    let error = waddle_server::test_support::attach_sm_startup(&inherited, runtime, false)
+    let error = waddle_server::test_support::attach_sm_startup(&inherited, runtime)
         .await
         .err()
         .expect("missing required INSERT must fail writer startup");
@@ -224,7 +221,7 @@ async fn sm_startup_uses_attested_shared_pool_and_refuses_unsupported_paths() {
         ),
     )
     .await;
-    let storage = waddle_server::test_support::attach_sm_startup(&inherited, runtime, false)
+    let storage = waddle_server::test_support::attach_sm_startup(&inherited, runtime)
         .await
         .expect("writer startup succeeds after restoring exact grants");
     assert_eq!(storage.list_all_sessions().await.expect("SM read").len(), 1);
@@ -257,14 +254,6 @@ async fn sm_startup_uses_attested_shared_pool_and_refuses_unsupported_paths() {
             .expect("unacked delete"),
         1
     );
-    let error =
-        match waddle_server::test_support::attach_sm_startup(&inherited, runtime, true).await {
-            Ok(_) => panic!("clustered attachment must not fall back to portable SM"),
-            Err(error) => error,
-        };
-    assert!(error
-        .to_string()
-        .contains("clustered attested stream management requires live claim handles"));
     assert_eq!(
         snapshot(&fixture).await,
         before,
@@ -286,11 +275,10 @@ async fn sm_startup_uses_attested_shared_pool_and_refuses_unsupported_paths() {
         ),
     )
     .await;
-    let error =
-        match waddle_server::test_support::attach_sm_startup(&inherited, runtime, false).await {
-            Ok(_) => panic!("a trigger suppressing SM writes must be refused"),
-            Err(error) => error,
-        };
+    let error = match waddle_server::test_support::attach_sm_startup(&inherited, runtime).await {
+        Ok(_) => panic!("a trigger suppressing SM writes must be refused"),
+        Err(error) => error,
+    };
     assert!(matches!(
         error.downcast_ref::<SmRuntimeAttachError>(),
         Some(SmRuntimeAttachError::UnexpectedExecutableSchema {
@@ -318,11 +306,10 @@ async fn sm_startup_uses_attested_shared_pool_and_refuses_unsupported_paths() {
         ),
     )
     .await;
-    let error =
-        match waddle_server::test_support::attach_sm_startup(&inherited, runtime, false).await {
-            Ok(_) => panic!("runtime schema creation must be refused"),
-            Err(error) => error,
-        };
+    let error = match waddle_server::test_support::attach_sm_startup(&inherited, runtime).await {
+        Ok(_) => panic!("runtime schema creation must be refused"),
+        Err(error) => error,
+    };
     assert!(matches!(
         error.downcast_ref::<SmRuntimeAttachError>(),
         Some(SmRuntimeAttachError::UnsafeRuntimePrivileges {
@@ -342,11 +329,10 @@ async fn sm_startup_uses_attested_shared_pool_and_refuses_unsupported_paths() {
         &format!("GRANT {} TO {}", fixture.runtime, fixture.outsider),
     )
     .await;
-    let error =
-        match waddle_server::test_support::attach_sm_startup(&inherited, runtime, false).await {
-            Ok(_) => panic!("another role must not inherit runtime authority"),
-            Err(error) => error,
-        };
+    let error = match waddle_server::test_support::attach_sm_startup(&inherited, runtime).await {
+        Ok(_) => panic!("another role must not inherit runtime authority"),
+        Err(error) => error,
+    };
     assert!(matches!(
         error.downcast_ref::<SmRuntimeAttachError>(),
         Some(SmRuntimeAttachError::UnsafeRuntimePrivileges {
@@ -366,11 +352,10 @@ async fn sm_startup_uses_attested_shared_pool_and_refuses_unsupported_paths() {
         ),
     )
     .await;
-    let error =
-        match waddle_server::test_support::attach_sm_startup(&inherited, runtime, false).await {
-            Ok(_) => panic!("unsafe owner-like privilege must be refused"),
-            Err(error) => error,
-        };
+    let error = match waddle_server::test_support::attach_sm_startup(&inherited, runtime).await {
+        Ok(_) => panic!("unsafe owner-like privilege must be refused"),
+        Err(error) => error,
+    };
     assert!(matches!(
         error.downcast_ref::<SmRuntimeAttachError>(),
         Some(SmRuntimeAttachError::UnsafeRuntimePrivileges {

@@ -28,10 +28,7 @@ spec:
       targetPath: apnsSecretChecksum
       optional: false
   values:
-    replicaCount: 2
-    clustering:
-      enabled: true
-      enrolledKeyCount: 4
+    replicaCount: 1
     # Database lineage attestation (#1672, docs/operations/db-lineage.md).
     # The uuid is the stable deployment identity bound into `_lineage`;
     # it must never change across upgrades or rollbacks.
@@ -76,7 +73,6 @@ spec:
       insecure: true
     extraSecretRefs:
       - waddle-runtime-secrets
-      - waddle-clustering-keypool
       # LiveKit signing key + TURN shared secret + LiveKit/TURN URLs.
       # Mounted as env vars; consumed by `waddle-sfu::SfuConfig::from_env`
       # at server boot. If this Secret is absent or unpopulated the
