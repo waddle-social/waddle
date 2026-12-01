@@ -18,7 +18,7 @@ final class ConversationRoomSwitchTests: XCTestCase {
 
         var renderedSelection: ConversationID?
         let window = HostedSplitShell.makeWindow(for: sample) { renderedSelection = $0 }
-        defer { window.close() }
+        defer { HostedSplitShell.close(window) }
         let content = try XCTUnwrap(window.contentView)
 
         func settle(_ conversation: ConversationID, title: String, subtitle: String? = nil) {

@@ -33,12 +33,15 @@ private struct TimelineScroller: View {
     @Environment(SessionCoordinator.self) private var session
     @Environment(MessageActionModel.self) private var actions
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.calendar) private var calendar
+    @Environment(\.timeZone) private var timeZone
 
     let conversation: ConversationID
     let header: ConversationHeaderText
     let unreadAnchorID: String?
     let newestFirst: Bool
 
+    @State private var feedCache = TimelineFeedCache()
     @State private var isAtLiveEdge = true
     @State private var unseenCount = 0
     @State private var gallerySelection: MediaGallery.Image.ID?
@@ -49,27 +52,36 @@ private struct TimelineScroller: View {
 
     private static let liveEdgeID = "timeline-live-edge"
 
+    init(conversation: ConversationID, header: ConversationHeaderText, unreadAnchorID: String?, newestFirst: Bool) {
+        self.conversation = conversation
+        self.header = header
+        self.unreadAnchorID = unreadAnchorID
+        self.newestFirst = newestFirst
+    }
+
+    private var displayCalendar: Calendar {
+        var calendar = calendar
+        calendar.timeZone = timeZone
+        return calendar
+    }
+
     var body: some View {
         let timeline = session.timelines.timeline(for: conversation)
-        let items = timeline.feedItems
-        let entries = TimelineFeedLayout.entries(
-            for: items,
-            unreadAnchorID: unreadAnchorID,
-            groupingWindow: Theme.groupingWindow,
-            newestFirst: newestFirst,
-            thread: { timeline.threadSummary(for: $0) },
-            replyParent: { timeline.item(withID: $0) }
-        )
+        let feed = feedCache.feed(for: timeline, layout: TimelineFeed.Layout(
+            unreadAnchorID: unreadAnchorID, groupingWindow: Theme.groupingWindow,
+            newestFirst: newestFirst, calendar: displayCalendar
+        )) { timeline.feedItems }
+        let items = feed.items
         ScrollViewReader { proxy in
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 0) {
                     if newestFirst {
                         liveEdgeSentinel
-                        rows(entries)
+                        rows(feed)
                         historyHeader
                     } else {
                         historyHeader
-                        rows(entries)
+                        rows(feed)
                         liveEdgeSentinel
                     }
                 }
@@ -80,7 +92,7 @@ private struct TimelineScroller: View {
             }
             .defaultScrollAnchor(newestFirst ? UnitPoint.top : UnitPoint.bottom)
             .scrollDismissesKeyboard(.interactively)
-            .messageTimelineKeyboard(entries: entries, newestFirst: newestFirst) { proxy.scrollTo($0) }
+            .messageTimelineKeyboard(feed: feed) { proxy.scrollTo($0) }
             .modifier(TopRowTracking(isActive: newestFirst, topRowID: $topRowID))
             .overlay(alignment: newestFirst ? .top : .bottom) {
                 if !isAtLiveEdge {
@@ -115,11 +127,11 @@ private struct TimelineScroller: View {
                 actions.highlight(target)
             }
         }
-        .modifier(MediaGalleryPresentation(selection: $gallerySelection, entries: entries))
+        .modifier(MediaGalleryPresentation(selection: $gallerySelection, feed: feed))
     }
 
-    private func rows(_ entries: [TimelineFeedEntry]) -> some View {
-        ForEach(entries) { entry in
+    private func rows(_ feed: TimelineFeed) -> some View {
+        ForEach(feed.entries) { entry in
             MessageRow(entry: entry) { gallerySelection = $0 }
                 .id(entry.id)
         }

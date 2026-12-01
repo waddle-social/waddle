@@ -150,12 +150,15 @@ private struct HostedThreadContent: View {
 
     var body: some View {
         ThreadReplyTimeline(
-            entries: TimelineFeedLayout.entries(
-                for: [timeline.root] + timeline.replies, unreadAnchorID: nil, groupingWindow: Theme.groupingWindow,
-                newestFirst: timeline.newestFirst
+            feed: TimelineFeed(
+                items: [timeline.root] + timeline.replies,
+                layout: .init(
+                    unreadAnchorID: nil, groupingWindow: Theme.groupingWindow,
+                    newestFirst: timeline.newestFirst, calendar: .current
+                )
             ),
             replies: timeline.replies, root: .row(id: timeline.root.presentationID), replyCount: timeline.replies.count,
-            newestFirst: timeline.newestFirst, history: timeline.history, loadOlder: timeline.loadOlder,
+            history: timeline.history, loadOlder: timeline.loadOlder,
             openGallery: { _ in }, measurements: timeline.measurements
         )
     }

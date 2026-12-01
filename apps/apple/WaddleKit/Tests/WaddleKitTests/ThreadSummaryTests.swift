@@ -118,12 +118,33 @@ struct ThreadSummaryTests {
         #expect(summary.faces.map(\.name) == ["dave", "carol"])
     }
 
+    @Test func aDirectThreadCanUseASecondaryStanzaID() throws {
+        let store = TimelineStore()
+        store.account = me
+        let sender = jid("bob@waddle.test/phone")
+        let recipient = jid("alice@waddle.test/phone")
+        var root = directMessage("Root", from: sender, to: recipient, id: "authored", archiveID: "archive", at: date(0))
+        root.identity.stanzaIDs.append(StanzaID(id: "secondary", by: bob))
+        var reply = directMessage("Reply", from: sender, to: recipient, id: "reply", at: date(1))
+        reply.thread = "secondary"
+        store.ingest(contentsOf: [root, reply])
+
+        let timeline = store.timeline(for: bobConversation)
+        let rootRow = try #require(timeline.item(withID: "archive"))
+        #expect(timeline.threadDescendants(of: rootRow).map(\.body) == ["Reply"])
+        #expect(timeline.threadSummary(for: rootRow)?.latestReply?.snippet == .text("Reply"))
+    }
+
     @Test func aRowWithoutRepliesHasNoSummary() throws {
         let store = TimelineStore()
         store.account = me
         store.ingest(roomMessage("alone", from: "bob", stanzaID: "s1"))
         let timeline = store.timeline(for: roomConversation)
         let row = try #require(timeline.feedItems.first)
+        var unrelated = roomMessage("reply", from: "carol", stanzaID: "s2")
+        unrelated.thread = "other"
+        store.ingest(unrelated)
+        #expect(timeline.threadDescendants(of: row).isEmpty)
         #expect(timeline.threadSummary(for: row) == nil)
     }
 }

@@ -142,6 +142,34 @@ struct TimelineBatchIngestTests {
         #expect(batched.timeline(for: roomConversation).items.count == 50)
     }
 
+    @Test func theRevisionObservesPublishedChangesAndStaysStableForEqualRows() {
+        let store = store()
+        let timeline = store.timeline(for: roomConversation)
+        let revision = timeline.revision
+        let changes = ChangeCounter(timeline, read: { _ = $0.revision })
+        let message = roomMessage("Original", from: "bob", stanzaID: "original", originID: "edit-target", at: date(1))
+        store.ingest(message, receivedAt: receivedAt)
+        #expect(timeline.revision == revision + 1)
+        #expect(changes.count == 1)
+
+        store.ingest(message, receivedAt: receivedAt)
+        #expect(timeline.revision == revision + 1)
+        #expect(changes.count == 1)
+
+        var edit = roomMessage("Edited", from: "bob", stanzaID: "edit", at: date(2))
+        edit.replacesID = "edit-target"
+        store.ingest(edit, receivedAt: receivedAt)
+        #expect(timeline.items.map(\.body) == ["Edited"])
+        #expect(timeline.revision == revision + 2)
+        #expect(changes.count == 2)
+
+        store.clear()
+        store.clear()
+        #expect(timeline.items.isEmpty)
+        #expect(timeline.revision == revision + 3)
+        #expect(changes.count == 3)
+    }
+
     /// How many times `work` changes the timeline's rows, as a view
     /// observing them sees it: re-tracked after each change.
     private func changes(of timeline: ConversationTimeline, during work: () -> Void) -> Int {
@@ -153,15 +181,17 @@ struct TimelineBatchIngestTests {
     @MainActor
     private final class ChangeCounter {
         private let timeline: ConversationTimeline
+        private let read: (ConversationTimeline) -> Void
         private(set) var count = 0
 
-        init(_ timeline: ConversationTimeline) {
+        init(_ timeline: ConversationTimeline, read: @escaping (ConversationTimeline) -> Void = { _ = $0.items }) {
             self.timeline = timeline
+            self.read = read
             track()
         }
 
         private func track() {
-            withObservationTracking { _ = timeline.items } onChange: { [self] in
+            withObservationTracking { read(timeline) } onChange: { [self] in
                 MainActor.assumeIsolated {
                     count += 1
                     track()

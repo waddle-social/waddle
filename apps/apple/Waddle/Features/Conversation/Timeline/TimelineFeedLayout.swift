@@ -24,7 +24,7 @@ struct TimelineFeedEntry: Identifiable, Hashable {
 }
 
 /// Derives day separators, author grouping and the unread divider from the
-/// feed. Pure, so it runs once per timeline change.
+/// feed. The conversation caches this layout until a feed input changes.
 ///
 /// `items` are oldest first. With `newestFirst` the entries come out
 /// newest first, as the social timeline shows them: each day's separator
@@ -41,16 +41,37 @@ enum TimelineFeedLayout {
         thread: (TimelineItem) -> ThreadSummary? = { _ in nil },
         replyParent: (String) -> TimelineItem? = { _ in nil }
     ) -> [TimelineFeedEntry] {
-        let ordered: [TimelineItem] = newestFirst ? items.reversed() : items
+        let indices = newestFirst ? stride(from: items.count - 1, to: -1, by: -1) : stride(from: 0, to: items.count, by: 1)
         let dividerID = unreadAnchorID.flatMap { anchor in
-            newestFirst ? rowAfter(anchor, in: ordered) : anchor
+            newestFirst ? readRow(before: anchor, in: items) : anchor
         }
         let edge: TimelineUnreadDivider.Edge = newestFirst ? .unreadAbove : .unreadBelow
         var entries: [TimelineFeedEntry] = []
-        entries.reserveCapacity(ordered.count)
+        entries.reserveCapacity(items.count)
         var previous: TimelineItem?
-        for item in ordered {
-            let separator = daySeparator(before: item, previous: previous, calendar: calendar)
+        var day: DateInterval?
+        var dayHasTransition = false
+        for index in indices {
+            let item = items[index]
+            let date = item.sentAt
+            let sameInterval = day.map { $0.start <= date && date < $0.end } == true
+            if !sameInterval {
+                day = calendar.dateInterval(of: .day, for: date).flatMap {
+                    $0.start <= date && date < $0.end ? $0 : nil
+                }
+                // A clock change across midnight can make the same local day discontinuous.
+                dayHasTransition = day.map { day in
+                    calendar.timeZone.nextDaylightSavingTimeTransition(after: day.start).map { $0 < day.end } ?? false
+                } ?? false
+            }
+            let separator: Date?
+            if sameInterval && !dayHasTransition {
+                separator = nil
+            } else if let previous, calendar.isDate(previous.sentAt, inSameDayAs: date) {
+                separator = nil
+            } else {
+                separator = calendar.startOfDay(for: date)
+            }
             let unread = item.presentationID == dividerID
             let starts = separator != nil || unread
                 || !continuesGroup(item, after: previous, window: groupingWindow)
@@ -67,18 +88,10 @@ enum TimelineFeedLayout {
         return entries
     }
 
-    /// The row after `id`: in a newest-first feed, the newest row that was
-    /// already read. Nil when `id` is the last row loaded, so every loaded
-    /// row is unread and there is nothing to divide.
-    private static func rowAfter(_ id: String, in items: [TimelineItem]) -> String? {
-        guard let index = items.firstIndex(where: { $0.presentationID == id }), index + 1 < items.count else { return nil }
-        return items[index + 1].presentationID
-    }
-
-    static func daySeparator(before item: TimelineItem, previous: TimelineItem?, calendar: Calendar) -> Date? {
-        let day = calendar.startOfDay(for: item.sentAt)
-        guard let previous else { return day }
-        return calendar.isDate(previous.sentAt, inSameDayAs: item.sentAt) ? nil : day
+    /// The unread divider goes on the newest read row in the social order.
+    private static func readRow(before id: String, in items: [TimelineItem]) -> String? {
+        guard let index = items.lastIndex(where: { $0.presentationID == id }), index > 0 else { return nil }
+        return items[index - 1].presentationID
     }
 
     /// Same author, close in time, and neither row is a tombstone.
