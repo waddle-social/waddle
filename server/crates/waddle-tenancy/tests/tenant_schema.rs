@@ -1,0 +1,396 @@
+//! The consolidated tenant baseline schema applies on turso and behaves.
+
+use std::collections::BTreeSet;
+
+use tempfile::TempDir;
+use waddle_tenancy::tenant_db::{
+    build_template, provision_from_template, TenantDb, TenantDbError, TenantDbOptions,
+};
+use waddle_tenancy::tenant_params;
+use waddle_tenancy::tenant_schema::{TENANT_BASELINE_SQL, TENANT_SCHEMA_VERSION};
+
+/// Every table of the baseline plus `schema_version`. Update deliberately when
+/// the baseline changes (and bump `TENANT_SCHEMA_VERSION`).
+const EXPECTED_TABLES: &[&str] = &[
+    "account_last_activity",
+    "account_resource_bindings",
+    "account_resource_operations",
+    "account_session_ending_acks",
+    "account_session_ending_replicas",
+    "account_session_ending_requests",
+    "attachments",
+    "auth_identities",
+    "blocking_list",
+    "call_teardown_outbox",
+    "channel_space_links",
+    "channels",
+    "clustering_muc_admin_receipts",
+    "clustering_muc_destroy_outbox",
+    "clustering_muc_room_affiliations",
+    "clustering_muc_room_effects",
+    "clustering_muc_room_lifecycles",
+    "clustering_muc_rooms",
+    "device_auth",
+    "dnd_projection",
+    "dnd_projection_source_version",
+    "entity_caps",
+    "extension_bot_rooms",
+    "extension_grants",
+    "extension_room_observation_receipts",
+    "extension_room_observation_work",
+    "extension_room_observers",
+    "extension_room_publications",
+    "extension_room_source_revisions",
+    "extension_room_sources",
+    "group_dm_archive_boundaries",
+    "groupchat_notification_recovery",
+    "inbox_entries",
+    "ingress_archive_dispatch",
+    "ingress_carbon_receipts",
+    "ingress_deliveries",
+    "ingress_delivery_receipts",
+    "ingress_effect_descendants",
+    "ingress_effect_intents",
+    "ingress_effect_receipts",
+    "ingress_messages",
+    "ingress_origin_aliases",
+    "ingress_owner_rejections",
+    "ingress_protocol_epoch",
+    "ingress_send_attempts",
+    "ingress_sm_refs",
+    "ingress_sm_streams",
+    "link_preview_media_refs",
+    "mam_archive_sequences",
+    "mam_messages",
+    "messages",
+    "muc_invite_claims",
+    "muc_pending_invites",
+    "native_users",
+    "notification_activity",
+    "notification_candidates",
+    "notification_outbox",
+    "notification_outbox_lineage",
+    "notification_settings_projection",
+    "notification_settings_projection_source_version",
+    "p21_receipt_operation_results",
+    "pending_auth",
+    "pending_delivery",
+    "pending_delivery_sm_promotions",
+    "pending_notification_recovery_counter",
+    "permission_tuples",
+    "private_xml_storage",
+    "provider_webhook_deliveries",
+    "pubsub_affiliations",
+    "pubsub_items",
+    "pubsub_nodes",
+    "pubsub_owner_configured",
+    "pubsub_push_publications",
+    "pubsub_subscriptions",
+    "push_delivery_attempts",
+    "push_devices",
+    "push_node_locks",
+    "push_nodes",
+    "push_owner_locks",
+    "push_publication_orders",
+    "push_publish_jobs",
+    "push_registrations",
+    "push_service_vapid_keys",
+    "reactions",
+    "retired_account_jids",
+    "roster_items",
+    "roster_versions",
+    "s2s_federated_spaces",
+    "s2s_iq_correlation_owners",
+    "s2s_iq_correlations",
+    "s2s_local_room_seats",
+    "s2s_pending_subscriptions",
+    "s2s_remote_offline_admissions",
+    "s2s_remote_pubsub_subscriptions",
+    "s2s_remote_room_occupancies",
+    "s2s_remote_room_verdicts",
+    "s2s_space_subscriptions",
+    "schema_version",
+    "sessions",
+    "sm_acknowledged_windows",
+    "sm_durable_operations",
+    "sm_durable_sessions",
+    "sm_ingress_appends",
+    "sm_revision_authority",
+    "sm_revision_generations",
+    "sm_revision_operations",
+    "sm_sessions",
+    "sm_unacked",
+    "spaces_metadata",
+    "upload_slots",
+    "user_avatar_fetch_state",
+    "user_avatar_source",
+    "users",
+    "vcard_storage",
+    "webhook_deliveries",
+    "xmpp_auth_codes",
+    "xmpp_oauth_grants",
+    "xmpp_occupancy_authority",
+];
+
+/// Template plus two provisioned tenants, each opened with the version check.
+async fn two_tenants(dir: &TempDir) -> (TenantDb, TenantDb) {
+    let template = dir.path().join("template.db");
+    build_template(&template, TENANT_BASELINE_SQL, TENANT_SCHEMA_VERSION)
+        .await
+        .expect("build template");
+    let opts = TenantDbOptions::default().with_expected_schema_version(TENANT_SCHEMA_VERSION);
+    let mut dbs = Vec::new();
+    for name in ["a.db", "b.db"] {
+        let path = dir.path().join(name);
+        provision_from_template(&template, &path)
+            .await
+            .expect("provision");
+        dbs.push(TenantDb::open(&path, opts.clone()).await.expect("open"));
+    }
+    let b = dbs.pop().expect("b");
+    let a = dbs.pop().expect("a");
+    (a, b)
+}
+
+async fn count(db: &TenantDb, table: &str) -> i64 {
+    let rows = db
+        .query(format!("SELECT count(*) FROM {table}"), tenant_params![])
+        .await
+        .expect("count");
+    rows[0].i64(0).expect("int")
+}
+
+async fn table_names(db: &TenantDb) -> Vec<String> {
+    let rows = db
+        .query(
+            "SELECT name FROM sqlite_master WHERE type = 'table' \
+             AND name NOT LIKE 'sqlite_%' AND name NOT LIKE '__turso_internal_%' ORDER BY name",
+            tenant_params![],
+        )
+        .await
+        .expect("tables");
+    rows.iter()
+        .map(|r| r.text(0).expect("name").to_owned())
+        .collect()
+}
+
+#[tokio::test]
+async fn both_tenants_have_exactly_the_expected_tables() {
+    let dir = TempDir::new().expect("tmp");
+    let (a, b) = two_tenants(&dir).await;
+    let expected: Vec<String> = EXPECTED_TABLES.iter().map(|s| (*s).to_owned()).collect();
+    let mut sorted = expected.clone();
+    sorted.sort();
+    assert_eq!(expected, sorted, "EXPECTED_TABLES must be sorted");
+    assert_eq!(table_names(&a).await, expected);
+    assert_eq!(table_names(&b).await, expected);
+}
+
+#[tokio::test]
+async fn every_foreign_key_parent_exists() {
+    let dir = TempDir::new().expect("tmp");
+    let (a, _b) = two_tenants(&dir).await;
+    let tables: BTreeSet<String> = table_names(&a).await.into_iter().collect();
+    let mut checked = 0;
+    for table in &tables {
+        let rows = a
+            .query(
+                format!("PRAGMA foreign_key_list({table})"),
+                tenant_params![],
+            )
+            .await
+            .expect("foreign_key_list");
+        for row in rows {
+            let parent = row.text(2).expect("parent table");
+            assert!(
+                tables.contains(parent),
+                "{table} references missing {parent}"
+            );
+            checked += 1;
+        }
+    }
+    assert!(checked > 20, "expected many foreign keys, saw {checked}");
+}
+
+#[tokio::test]
+async fn open_rejects_a_different_schema_version() {
+    let dir = TempDir::new().expect("tmp");
+    let (a, _b) = two_tenants(&dir).await;
+    a.ensure_schema_version(TENANT_SCHEMA_VERSION)
+        .await
+        .expect("current version");
+    let wrong = a.ensure_schema_version(TENANT_SCHEMA_VERSION + 1).await;
+    assert!(wrong.is_err());
+}
+
+#[tokio::test]
+async fn singleton_seed_rows_are_present() {
+    let dir = TempDir::new().expect("tmp");
+    let (a, _b) = two_tenants(&dir).await;
+    assert_eq!(count(&a, "ingress_protocol_epoch").await, 1);
+    assert_eq!(count(&a, "pending_notification_recovery_counter").await, 1);
+}
+
+#[tokio::test]
+async fn representative_inserts_succeed_and_stay_per_tenant() {
+    let dir = TempDir::new().expect("tmp");
+    let (a, b) = two_tenants(&dir).await;
+
+    a.execute(
+        "INSERT INTO mam_messages (id, room_jid, timestamp, from_jid, to_jid, body, archive_seq) \
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+        tenant_params![
+            "m1",
+            "alice@a.example",
+            "2026-01-01T00:00:00Z",
+            "bob@a.example/r",
+            "alice@a.example",
+            "hi",
+            1_i64
+        ],
+    )
+    .await
+    .expect("mam_messages");
+    a.execute(
+        "INSERT INTO inbox_entries (user_jid, partner_jid, kind, last_stanza_id, last_updated) \
+         VALUES (?1, ?2, 'chat', 's1', 5)",
+        tenant_params!["alice@a.example", "bob@a.example"],
+    )
+    .await
+    .expect("inbox_entries");
+    a.execute(
+        "INSERT INTO sm_sessions (stream_id, user_id, full_jid, inbound_count, outbound_count, \
+         last_acked, detached_at_ms, max_resume_duration_ms, carbons_enabled, roster_interested, \
+         presence_available, presence_priority) \
+         VALUES ('st1', 'alice', 'alice@a.example/r', 0, 0, 0, 0, 1000, 0, 0, 1, 0)",
+        tenant_params![],
+    )
+    .await
+    .expect("sm_sessions");
+    a.execute(
+        "INSERT INTO roster_items (user_jid, contact_jid, name) VALUES (?1, ?2, 'Bob')",
+        tenant_params!["alice@a.example", "bob@a.example"],
+    )
+    .await
+    .expect("roster_items");
+    a.execute(
+        "INSERT INTO pubsub_nodes (owner_jid, node_name, access_model, publish_model, max_items, \
+         persist_items, deliver_payloads, notify_retract, notify_delete, send_last_published_item, \
+         created_at_ms) VALUES ('alice@a.example', 'n', 'open', 'publishers', 1, 1, 1, 1, 1, \
+         'never', 0)",
+        tenant_params![],
+    )
+    .await
+    .expect("pubsub_nodes");
+    a.execute(
+        "INSERT INTO pubsub_items (owner_jid, node_name, item_id, published_at_ms) \
+         VALUES ('alice@a.example', 'n', 'i1', 0)",
+        tenant_params![],
+    )
+    .await
+    .expect("pubsub_items child of node");
+    a.execute(
+        "INSERT INTO users (jid, username, xmpp_localpart, created_at, updated_at) \
+         VALUES ('alice@a.example', 'alice', 'alice', 'now', 'now')",
+        tenant_params![],
+    )
+    .await
+    .expect("users");
+
+    for table in [
+        "mam_messages",
+        "inbox_entries",
+        "sm_sessions",
+        "roster_items",
+        "pubsub_nodes",
+        "pubsub_items",
+        "users",
+    ] {
+        assert_eq!(count(&a, table).await, 1, "{table} in tenant a");
+        assert_eq!(count(&b, table).await, 0, "{table} leaked into tenant b");
+    }
+
+    // FK cascade: deleting the node removes its items.
+    a.execute("DELETE FROM pubsub_nodes", tenant_params![])
+        .await
+        .expect("delete node");
+    assert_eq!(count(&a, "pubsub_items").await, 0);
+    // FK violation is rejected.
+    let orphan = a
+        .execute(
+            "INSERT INTO pubsub_items (owner_jid, node_name, item_id, published_at_ms) \
+             VALUES ('x', 'y', 'z', 0)",
+            tenant_params![],
+        )
+        .await;
+    assert!(
+        matches!(orphan, Err(TenantDbError::Constraint(_))),
+        "{orphan:?}"
+    );
+}
+
+#[tokio::test]
+async fn raise_abort_triggers_reject_writes() {
+    let dir = TempDir::new().expect("tmp");
+    let (a, _b) = two_tenants(&dir).await;
+
+    // users.account_id is immutable once set.
+    a.execute(
+        "INSERT INTO users (jid, username, xmpp_localpart, created_at, updated_at, account_id) \
+         VALUES ('u@a.example', 'u', 'u', 'now', 'now', 'acct-1')",
+        tenant_params![],
+    )
+    .await
+    .expect("users");
+    let changed = a
+        .execute(
+            "UPDATE users SET account_id = 'acct-2' WHERE jid = 'u@a.example'",
+            tenant_params![],
+        )
+        .await;
+    assert!(changed.is_err(), "account_id change must abort");
+    let rows = a
+        .query("SELECT account_id FROM users", tenant_params![])
+        .await
+        .expect("read");
+    assert_eq!(rows[0].text(0).expect("account_id"), "acct-1");
+
+    // The recovery counter cannot rewind.
+    a.execute(
+        "UPDATE pending_notification_recovery_counter SET last_ordinal = 5",
+        tenant_params![],
+    )
+    .await
+    .expect("advance");
+    let rewind = a
+        .execute(
+            "UPDATE pending_notification_recovery_counter SET last_ordinal = 1",
+            tenant_params![],
+        )
+        .await;
+    assert!(rewind.is_err(), "counter rewind must abort");
+
+    // Inserting a pending row allocates the next ordinal, which is then immutable.
+    a.execute(
+        "INSERT INTO pending_delivery (row_id, recipient_jid, original_receipt_at, payload_kind) \
+         VALUES ('r1', 'u@a.example', 1, 'message')",
+        tenant_params![],
+    )
+    .await
+    .expect("pending_delivery");
+    let rows = a
+        .query(
+            "SELECT notification_recovery_ordinal FROM pending_delivery WHERE row_id = 'r1'",
+            tenant_params![],
+        )
+        .await
+        .expect("ordinal");
+    assert_eq!(rows[0].i64(0).expect("ordinal"), 6);
+    let mutate = a
+        .execute(
+            "UPDATE pending_delivery SET notification_recovery_ordinal = 99 WHERE row_id = 'r1'",
+            tenant_params![],
+        )
+        .await;
+    assert!(mutate.is_err(), "ordinal change must abort");
+}
