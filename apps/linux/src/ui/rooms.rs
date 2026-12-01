@@ -1166,14 +1166,27 @@ impl PeopleView {
         if let Some(reason) = person.reason.as_deref().filter(|reason| !reason.is_empty()) {
             parts.push(reason.to_string());
         }
+        // A remote member known only by address shows by the name looked
+        // up for them, with the remote marker.
+        let window = self.window.upgrade();
+        let jid = person.jid.as_deref();
+        let name = window.as_ref().map_or_else(
+            || person.name.clone(),
+            |window| window.author_label(jid, &person.name),
+        );
         let row = adw::ActionRow::builder()
-            .title(&person.name)
+            .title(&name)
             .subtitle(parts.join(" · "))
             .use_markup(false)
             .build();
         let face = avatar::avatar(32);
-        avatar::set_name(&face, &person.name);
+        avatar::set_name(&face, &name);
         row.add_prefix(&face);
+        if let Some(label) = window.as_ref().and_then(|window| window.remote_label(jid)) {
+            let marker = super::remote::marker();
+            super::remote::show_marker(&marker, Some(&label));
+            row.add_suffix(&marker);
+        }
         for hat in &person.hats {
             row.add_suffix(&badge(hat));
         }

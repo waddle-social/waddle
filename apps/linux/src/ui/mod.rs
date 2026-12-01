@@ -31,6 +31,7 @@ mod preferences;
 mod profile;
 mod read_markers;
 mod remote_servers;
+mod remote;
 mod rooms;
 mod shortcuts;
 mod status;

@@ -39,6 +39,12 @@ impl WaddleWindow {
             .spacing(6)
             .halign(gtk::Align::Center)
             .build();
+        let name = match jid.as_deref() {
+            Some(jid) if self.remote_label(Some(jid)).is_some() => {
+                self.remote_name(jid).unwrap_or(name)
+            }
+            _ => name,
+        };
         let picture = avatar::avatar(96);
         avatar::set_name(&picture, &name);
         let title = gtk::Label::builder()
@@ -54,8 +60,18 @@ impl WaddleWindow {
         address.add_css_class("dim-label");
         let presence_label = gtk::Label::new(None);
         presence_label.add_css_class("caption");
+        // A person on another server carries the remote marker after
+        // their name.
+        let title_row = gtk::Box::builder()
+            .spacing(6)
+            .halign(gtk::Align::Center)
+            .build();
+        title_row.append(&title);
+        let remote = super::remote::marker();
+        super::remote::show_marker(&remote, self.remote_label(jid.as_deref()).as_ref());
+        title_row.append(&remote);
         column.append(&picture);
-        column.append(&title);
+        column.append(&title_row);
         column.append(&address);
         column.append(&presence_label);
         head.add(&column);
@@ -131,7 +147,7 @@ impl WaddleWindow {
         let generation = imp.generation.get();
         let (window, lookup, peer) = (self.clone(), session.clone(), jid.clone());
         glib::spawn_future_local(async move {
-            let found = lookup.vcard(peer).await;
+            let found = lookup.vcard(peer.clone()).await;
             if window.imp().generation.get() != generation {
                 return;
             }
@@ -142,7 +158,12 @@ impl WaddleWindow {
             if details.is_empty() {
                 return;
             }
-            title.set_label(&details.display_name(&name));
+            let shown = details.display_name(&name);
+            title.set_label(&shown);
+            let own_name = details.display_name("");
+            if !own_name.is_empty() {
+                window.learn_remote_name(&peer, &own_name);
+            }
             if !details.pronouns.trim().is_empty() {
                 show(&pronouns, details.pronouns.trim());
             }
