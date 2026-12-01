@@ -311,7 +311,8 @@ struct TimelineBatchIngestTests {
                 differentAuthor.authorRealJID = isRoom ? me.jid : nil
                 differentAuthor.from = isRoom ? room.with(resource: "bob") : alice
                 if !isRoom { differentAuthor.to = bobPhone }
-                let kind: DuplicateKind = isRoom ? .roomAlias : scenario == 3 ? .directWire : .directRowID
+                let directKind: DuplicateKind = scenario == 3 ? .directWire : .directRowID
+                let kind: DuplicateKind = isRoom ? .roomAlias : directKind
                 stream += [Sample(archive), Sample(sameAuthor, duplicate: kind), Sample(differentAuthor)]
                 if isRoom {
                     var uidOnly = archive
