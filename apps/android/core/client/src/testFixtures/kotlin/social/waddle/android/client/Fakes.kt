@@ -943,6 +943,108 @@ class FakeWaddleClient : FakeRoomAndAdminClient() {
     override suspend fun reportCallLifecycle(report: WaddleCallLifecycleReport): WaddleCallLifecycleReportOutcome =
         WaddleCallLifecycleReportOutcome.UNSUPPORTED
 
+    /** What `browseServer` answers; `null` makes it throw [remoteSpaceFailure] (or `NotConnected`). */
+    @Volatile
+    var serverListing: social.waddle.client.ffi.WaddleServerListing? = null
+
+    /** Thrown by every remote-space verb when set. */
+    @Volatile
+    var remoteSpaceFailure: Throwable? = null
+
+    /** Recorded remote-space verbs, in order: `"browse:<domain>"`, `"add-channel:<room>"`, ... */
+    val remoteSpaceCalls = CopyOnWriteArrayList<String>()
+
+    /** What `addSpace`, `addEverything` and `followSpace` answer. */
+    @Volatile
+    var addOutcome = social.waddle.client.ffi.WaddleAddOutcome(
+        followed = emptyList(), joined = emptyList(), failed = emptyList(), otherServer = emptyList(),
+    )
+
+    /** What `removeSpace` and `removeServer` answer. */
+    @Volatile
+    var removalOutcome = social.waddle.client.ffi.WaddleRemovalOutcome(
+        unfollowed = emptyList(), unsubscribeFailed = emptyList(), removed = emptyList(), failed = emptyList(),
+    )
+
+    /** What `followedSpaces` answers. */
+    @Volatile
+    var followed: List<social.waddle.client.ffi.WaddleFollowedSpace> = emptyList()
+
+    /** The persistence and listener the session manager installed on this client. */
+    @Volatile
+    var installedFollowedSpaceStore: social.waddle.client.ffi.WaddleFollowedSpaceStore? = null
+
+    @Volatile
+    var installedRemoteSpaceListener: social.waddle.client.ffi.WaddleRemoteSpaceListener? = null
+
+    private fun remoteSpaceVerb(call: String) {
+        remoteSpaceCalls += call
+        remoteSpaceFailure?.let { throw it }
+    }
+
+    override suspend fun browseServer(domain: String): social.waddle.client.ffi.WaddleServerListing {
+        remoteSpaceVerb("browse:$domain")
+        return serverListing ?: throw social.waddle.client.ffi.WaddleException.NotConnected()
+    }
+
+    override suspend fun addChannel(roomJid: String, name: String?) = remoteSpaceVerb("add-channel:$roomJid")
+
+    override suspend fun addSpace(
+        space: social.waddle.client.ffi.WaddleSpaceAddress,
+        name: String?,
+    ): social.waddle.client.ffi.WaddleAddOutcome {
+        remoteSpaceVerb("add-space:${space.service}:${space.node}")
+        return addOutcome
+    }
+
+    override suspend fun followSpace(
+        space: social.waddle.client.ffi.WaddleSpaceAddress,
+        name: String?,
+        joinRooms: Boolean,
+    ): social.waddle.client.ffi.WaddleAddOutcome {
+        remoteSpaceVerb("follow-space:${space.service}:${space.node}:$joinRooms")
+        return addOutcome
+    }
+
+    override suspend fun addEverything(domain: String): social.waddle.client.ffi.WaddleAddOutcome {
+        remoteSpaceVerb("add-everything:$domain")
+        return addOutcome
+    }
+
+    override suspend fun followedSpaces(): List<social.waddle.client.ffi.WaddleFollowedSpace> = followed
+
+    override suspend fun removeChannel(roomJid: String) = remoteSpaceVerb("remove-channel:$roomJid")
+
+    override suspend fun removeSpace(
+        space: social.waddle.client.ffi.WaddleSpaceAddress,
+    ): social.waddle.client.ffi.WaddleRemovalOutcome {
+        remoteSpaceVerb("remove-space:${space.service}:${space.node}")
+        return removalOutcome
+    }
+
+    override suspend fun removeServer(domain: String): social.waddle.client.ffi.WaddleRemovalOutcome {
+        remoteSpaceVerb("remove-server:$domain")
+        return removalOutcome
+    }
+
+    override suspend fun unfollowSpace(space: social.waddle.client.ffi.WaddleSpaceAddress) =
+        remoteSpaceVerb("unfollow-space:${space.service}:${space.node}")
+
+    override suspend fun syncSpace(
+        space: social.waddle.client.ffi.WaddleSpaceAddress,
+    ): List<social.waddle.client.ffi.WaddleRemoteSpaceEvent> {
+        remoteSpaceVerb("sync-space:${space.service}:${space.node}")
+        return emptyList()
+    }
+
+    override suspend fun setFollowedSpaceStore(store: social.waddle.client.ffi.WaddleFollowedSpaceStore) {
+        installedFollowedSpaceStore = store
+    }
+
+    override fun setRemoteSpaceListener(listener: social.waddle.client.ffi.WaddleRemoteSpaceListener) {
+        installedRemoteSpaceListener = listener
+    }
+
     /** Android has no feed or stories screen; the verbs only exist in the shared bindings. */
     override suspend fun fetchFeed(communityJid: String, maxItems: UInt?): List<WaddleFeedEntry> = emptyList()
     override suspend fun publishFeedPost(communityJid: String, post: WaddleFeedPost): WaddleFeedEntry =

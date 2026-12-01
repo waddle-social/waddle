@@ -12,6 +12,7 @@ import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import social.waddle.android.AppGraph
 import social.waddle.android.DEFAULT_NICK
+import social.waddle.android.client.FollowedSpaceView
 import social.waddle.android.client.RemoteRoomFailure
 import social.waddle.android.client.RemoteRoomJoinResult
 import social.waddle.android.client.RoomAddress
@@ -27,6 +28,8 @@ data class RoomsUiState(
     val rooms: List<RoomActivity> = emptyList(),
     /** False until the topology had its chance to load. */
     val settled: Boolean = false,
+    /** The Spaces on other servers this account follows: remote rooms group under them. */
+    val followed: List<FollowedSpaceView> = emptyList(),
 )
 
 /** Where "Join a room on another server" stands. */
@@ -57,8 +60,9 @@ class RoomsViewModel(
     val uiState: StateFlow<RoomsUiState> = combine(
         roomActivityFlow(sessionManager, liveParticipants, accountDomain),
         topologySettledFlow(sessionManager),
-    ) { rooms, settled ->
-        RoomsUiState(rooms = rooms.sortedWith(RoomActivityOrder), settled = settled)
+        sessionManager.followedSpaces,
+    ) { rooms, settled, followed ->
+        RoomsUiState(rooms = rooms.sortedWith(RoomActivityOrder), settled = settled, followed = followed)
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), RoomsUiState())
 
     /**

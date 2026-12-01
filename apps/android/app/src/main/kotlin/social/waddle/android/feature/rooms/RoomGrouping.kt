@@ -1,0 +1,149 @@
+package social.waddle.android.feature.rooms
+
+import social.waddle.android.client.FollowedSpaceView
+import social.waddle.android.client.SpaceKey
+import social.waddle.android.client.normalizedBareJid
+import social.waddle.android.client.serverDomainForHost
+
+/**
+ * Rooms on one server, in one group: a Space this account follows there
+ * ([space] set, [name] its name), or the server's other rooms ([space] and
+ * [name] `null`).
+ */
+data class RoomGroup(
+    val id: String,
+    val space: SpaceKey?,
+    val name: String?,
+    val rooms: List<RoomActivity>,
+)
+
+/** One other server's rooms: a group per Space, then the rooms no Space lists. */
+data class ServerRoomGroups(val domain: String, val groups: List<RoomGroup>)
+
+/** The channel list: the account's own rooms, then each other server's. */
+data class GroupedRooms(val home: List<RoomActivity>, val servers: List<ServerRoomGroups>) {
+    val isGrouped: Boolean get() = servers.isNotEmpty()
+}
+
+/**
+ * Group [rooms] by server, then Space (web `channel-grouping.ts`). A room
+ * on another server sits in the first followed Space that lists it, else in
+ * its server's other rooms. The server is the one a room's service host
+ * belongs to (`muc.waddle.social` is `waddle.social`), so a Space's rooms
+ * and a loose channel on the same server share one heading. Servers sort by
+ * domain, Spaces by name with the server's other rooms last, rooms by name.
+ * The account's own rooms keep the order they came in.
+ */
+fun groupRooms(rooms: List<RoomActivity>, followed: List<FollowedSpaceView>): GroupedRooms {
+    val spaceOfRoom = HashMap<String, FollowedSpaceView>()
+    for (space in followed) {
+        for (room in space.rooms) spaceOfRoom.putIfAbsent(normalizedBareJid(room.jid), space)
+    }
+    val home = ArrayList<RoomActivity>()
+    val remote = LinkedHashMap<String, LinkedHashMap<String, MutableList<RoomActivity>>>()
+    val spaces = HashMap<String, FollowedSpaceView>()
+    for (room in rooms) {
+        val host = room.server
+        if (host == null) {
+            home += room
+            continue
+        }
+        val space = spaceOfRoom[normalizedBareJid(room.roomJid)]
+        val groupId = space?.let { "remote-space:${it.key.id}" } ?: OTHER_ROOMS_ID
+        space?.let { spaces[groupId] = it }
+        remote.getOrPut(serverDomainForHost(host)) { LinkedHashMap() }.getOrPut(groupId) { ArrayList() } += room
+    }
+    val servers = remote.entries
+        .sortedBy { it.key }
+        .map { (domain, groups) ->
+            ServerRoomGroups(
+                domain = domain,
+                groups = groups.entries
+                    .map { (id, members) ->
+                        val space = spaces[id]
+                        RoomGroup(
+                            id = "$domain:$id",
+                            space = space?.key,
+                            name = space?.title,
+                            rooms = members.sortedWith(ROOM_BY_NAME),
+                        )
+                    }
+                    .sortedWith(compareBy<RoomGroup> { it.space == null }.thenBy(String.CASE_INSENSITIVE_ORDER) { it.name.orEmpty() }),
+            )
+        }
+    return GroupedRooms(home = home, servers = servers)
+}
+
+private const val OTHER_ROOMS_ID = "channels"
+
+private val ROOM_BY_NAME: Comparator<RoomActivity> =
+    compareBy<RoomActivity, String>(String.CASE_INSENSITIVE_ORDER) { it.name }.thenBy { it.roomJid }
+
+/** One row of the grouped Rooms list. */
+sealed interface RoomListItem {
+    val key: String
+
+    /** The heading of a server's rooms. */
+    data class ServerHeading(val domain: String) : RoomListItem {
+        override val key: String get() = "server:$domain"
+    }
+
+    /** The heading of a Space's rooms, or of a server's other rooms ([name] `null`). */
+    data class GroupHeading(val groupId: String, val name: String?) : RoomListItem {
+        override val key: String get() = "group:$groupId"
+    }
+
+    /** A room; [first] and [last] say where it sits in its card. */
+    data class Row(val room: RoomActivity, val first: Boolean, val last: Boolean) : RoomListItem {
+        override val key: String get() = "room:${room.roomJid}"
+    }
+}
+
+/** [grouped] flattened for a lazy list: the account's rooms as one card, then each server and group. */
+fun roomListItemsOf(grouped: GroupedRooms): List<RoomListItem> = buildList {
+    addCard(grouped.home)
+    for (server in grouped.servers) {
+        add(RoomListItem.ServerHeading(server.domain))
+        for (group in server.groups) {
+            add(RoomListItem.GroupHeading(group.id, group.name))
+            addCard(group.rooms)
+        }
+    }
+}
+
+private fun MutableList<RoomListItem>.addCard(rooms: List<RoomActivity>) {
+    rooms.forEachIndexed { index, room ->
+        add(RoomListItem.Row(room, first = index == 0, last = index == rooms.lastIndex))
+    }
+}
+
+/** What the channel list shows for a server this account has added things from. */
+data class YourServer(
+    val domain: String,
+    /** The Spaces followed on this server. */
+    val spaces: List<FollowedSpaceView>,
+    /** Rooms added from this server that no followed Space lists. */
+    val looseRooms: List<RoomActivity>,
+) {
+    /** Rooms the followed Spaces list plus the loose ones. */
+    val roomCount: Int get() = spaces.sumOf { it.rooms.size } + looseRooms.size
+}
+
+/**
+ * The servers this account added things from (web "Your servers"): every
+ * server with a followed Space or a room on it, by domain.
+ */
+fun yourServersOf(rooms: List<RoomActivity>, followed: List<FollowedSpaceView>): List<YourServer> {
+    val listed = followed.flatMapTo(HashSet()) { space -> space.rooms.map { normalizedBareJid(it.jid) } }
+    val remote = rooms.filter { it.server != null }
+    val domains = (followed.map { it.server } + remote.map { serverDomainForHost(it.server.orEmpty()) }).toSortedSet()
+    return domains.map { domain ->
+        YourServer(
+            domain = domain,
+            spaces = followed.filter { it.server == domain }.sortedWith(compareBy(String.CASE_INSENSITIVE_ORDER) { it.title }),
+            looseRooms = remote
+                .filter { serverDomainForHost(it.server.orEmpty()) == domain && normalizedBareJid(it.roomJid) !in listed }
+                .sortedWith(ROOM_BY_NAME),
+        )
+    }
+}

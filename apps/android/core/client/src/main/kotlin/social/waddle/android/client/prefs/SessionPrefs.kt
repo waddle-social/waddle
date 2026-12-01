@@ -6,6 +6,7 @@ import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.core.stringSetPreferencesKey
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.serialization.json.Json
 import social.waddle.android.client.calls.MucCallSessionCache
@@ -133,6 +134,22 @@ class SessionPrefs(
         }
     }
 
+    /** The Spaces on other servers [account] follows, as the shared client last saved them. */
+    suspend fun followedSpaces(account: String): List<StoredFollowedSpace> =
+        decodeFollowedSpaces(dataStore.data.first()[KEY_FOLLOWED_SPACES])[account].orEmpty()
+
+    suspend fun setFollowedSpaces(account: String, spaces: List<StoredFollowedSpace>) {
+        dataStore.edit { prefs ->
+            val all = decodeFollowedSpaces(prefs[KEY_FOLLOWED_SPACES]).toMutableMap()
+            if (spaces.isEmpty()) all.remove(account) else all[account] = spaces
+            if (all.isEmpty()) prefs.remove(KEY_FOLLOWED_SPACES) else prefs[KEY_FOLLOWED_SPACES] = json.encodeToString(all)
+        }
+    }
+
+    private fun decodeFollowedSpaces(stored: String?): Map<String, List<StoredFollowedSpace>> =
+        stored?.let { runCatching { json.decodeFromString<Map<String, List<StoredFollowedSpace>>>(it) }.getOrNull() }
+            ?: emptyMap()
+
     suspend fun setResumeCursors(cursors: Map<String, ResumeCursor>) {
         dataStore.edit { prefs ->
             if (cursors.isEmpty()) {
@@ -193,6 +210,7 @@ class SessionPrefs(
         val KEY_RESUME_CURSORS = stringPreferencesKey("resume_cursors")
         val KEY_RESOURCE_SUFFIX = stringPreferencesKey("resource_suffix")
         val KEY_LAST_PUSH_INSTANCE = stringPreferencesKey("last_push_instance")
+        val KEY_FOLLOWED_SPACES = stringPreferencesKey("followed_spaces")
         val KEY_PUSH_ANNOUNCED_ITEMS = stringPreferencesKey("push_announced_items")
 
         const val RESOURCE_SUFFIX_LENGTH = 8

@@ -578,6 +578,83 @@
     <string name="rooms_join_remote_no_answer">The room\'s server didn\'t answer in time. Try again later.</string>
     <string name="rooms_join_remote_unavailable">The room can\'t take you right now. Try again later.</string>
     <string name="rooms_join_remote_failed">Couldn\'t join the room.</string>
+    <!-- Browse another server (#2993) -->
+    <string name="rooms_browse_server">Browse another server</string>
+    <string name="rooms_group_other">Channels</string>
+    <string name="browse_title">Browse a server</string>
+    <string name="browse_server_label">Server</string>
+    <string name="browse_server_hint">waddle.social</string>
+    <string name="browse_action">Browse</string>
+    <string name="browse_working">Asking %1$s…</string>
+    <string name="browse_invalid_empty">Enter the address of a server.</string>
+    <string name="browse_invalid_refused">Other servers are reached by their domain name. IP addresses and single-word names can\'t be used.</string>
+    <string name="browse_invalid_malformed">That doesn\'t look like a server address. Enter a domain such as waddle.social.</string>
+    <string name="browse_home">That is your own server. You\'ll find its rooms and Spaces with your own.</string>
+    <string name="browse_offline">You\'re offline. Try again once you\'re connected.</string>
+    <string name="browse_failed_unreachable_title">The server can\'t be reached</string>
+    <string name="browse_failed_unreachable_detail">Its server did not answer, or could not be found. Check the address, or try again later.</string>
+    <string name="browse_failed_denied_title">You don\'t have access to this server</string>
+    <string name="browse_failed_denied_detail">Its server refused the request. Retrying will not help until an admin there grants access.</string>
+    <string name="browse_failed_not_found_title">This server isn\'t available</string>
+    <string name="browse_failed_not_found_detail">It doesn\'t know this server, or it is not open to accounts on other servers.</string>
+    <string name="browse_failed_unavailable_title">This server can\'t take you right now</string>
+    <string name="browse_failed_unavailable_detail">Its server does not offer this to accounts on other servers.</string>
+    <string name="browse_failed_invalid_title">That request was not accepted</string>
+    <string name="browse_failed_invalid_detail">Its server could not use the address or request. Check the address and try again.</string>
+    <string name="browse_failed_other_title">The server could not be reached</string>
+    <string name="browse_failed_other_detail">Something went wrong. Try again.</string>
+    <plurals name="browse_spaces">
+        <item quantity="one">%1$d Space</item>
+        <item quantity="other">%1$d Spaces</item>
+    </plurals>
+    <plurals name="browse_other_rooms">
+        <item quantity="one">%1$d other room</item>
+        <item quantity="other">%1$d other rooms</item>
+    </plurals>
+    <plurals name="browse_rooms">
+        <item quantity="one">%1$d room</item>
+        <item quantity="other">%1$d rooms</item>
+    </plurals>
+    <string name="browse_server_meta">%1$s · %2$s</string>
+    <string name="browse_space_meta">Space · %1$s</string>
+    <string name="browse_space_meta_unknown">Space · rooms unknown</string>
+    <string name="browse_nothing_to_add">This server lists no Spaces or rooms you can add.</string>
+    <string name="browse_space_unreadable">The Space\'s rooms could not be read.</string>
+    <string name="browse_loose_title">Rooms in no Space</string>
+    <string name="browse_room_elsewhere">%1$s · on another server</string>
+    <string name="browse_add_everything">Add everything</string>
+    <string name="browse_add_space">Add space</string>
+    <string name="browse_add_channel">Add channel</string>
+    <string name="browse_added">Added</string>
+    <string name="browse_working_change">Working…</string>
+    <string name="browse_join_by_address">Join a room by its address</string>
+    <plurals name="browse_change_added">
+        <item quantity="one">Added. %1$d room joined. Each room\'s own server decides who may join.</item>
+        <item quantity="other">Added. %1$d rooms joined. Each room\'s own server decides who may join.</item>
+    </plurals>
+    <plurals name="browse_change_added_failed">
+        <item quantity="one">Added. %1$d room joined, %2$d could not be joined. Each room\'s own server decides who may join.</item>
+        <item quantity="other">Added. %1$d rooms joined, %2$d could not be joined. Each room\'s own server decides who may join.</item>
+    </plurals>
+    <plurals name="browse_change_removed">
+        <item quantity="one">Removed. %1$d room left.</item>
+        <item quantity="other">Removed. %1$d rooms left.</item>
+    </plurals>
+    <plurals name="browse_change_removed_failed">
+        <item quantity="one">Removed. %1$d room left, %2$d bookmark could not be deleted.</item>
+        <item quantity="other">Removed. %1$d rooms left, %2$d bookmarks could not be deleted.</item>
+    </plurals>
+    <string name="browse_servers_title">Your servers</string>
+    <string name="browse_remove_server">Remove server</string>
+    <string name="browse_remove_space">Remove space</string>
+    <string name="browse_remove_channel">Remove channel</string>
+    <string name="browse_remove_server_title">Remove %1$s?</string>
+    <string name="browse_remove_server_body">Unfollows its Spaces, leaves its rooms and deletes their bookmarks.</string>
+    <string name="browse_remove_space_title">Remove the Space %1$s?</string>
+    <string name="browse_remove_space_body">Unfollows the Space, leaves its rooms and deletes their bookmarks.</string>
+    <string name="browse_remove_channel_title">Remove %1$s?</string>
+    <string name="browse_remove_channel_body">Leaves the room and deletes its bookmark.</string>
+    <string name="browse_remove_confirm">Remove</string>
     <string name="rooms_search">Find a room</string>
     <string name="rooms_loading">Finding your rooms.</string>
     <string name="rooms_empty">No rooms yet. Create the first one and invite people in.</string>

@@ -1,7 +1,9 @@
 package social.waddle.android.feature.rooms
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
@@ -14,7 +16,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -34,10 +35,13 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
@@ -60,11 +64,13 @@ import java.time.Clock
  * The Rooms tab (web `RoomsPage`): every room as a tile, huddles first,
  * then mentions and unread, held still while you look. Search narrows
  * by name; owners get "New room"; when the account's server federates
- * (`urn:waddle:s2s:0`), "Join a room on another server".
+ * (`urn:waddle:s2s:0`), "Browse another server". Rooms on other
+ * servers sit under their server, then the Space that lists them.
  */
 @Composable
 fun RoomsScreen(
     onOpenChannel: (roomJid: String, name: String) -> Unit,
+    onBrowseServer: () -> Unit,
     contentWindowInsets: WindowInsets = ScaffoldDefaults.contentWindowInsets,
     speaking: Set<String> = emptySet(),
     clock: Clock = Clock.systemDefaultZone(),
@@ -77,7 +83,6 @@ fun RoomsScreen(
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val canCreate by homeViewModel.canCreateChannel.collectAsStateWithLifecycle()
     val canJoinRemote by viewModel.remoteRoomsSupported.collectAsStateWithLifecycle()
-    var joinRemoteOpen by rememberSaveable { mutableStateOf(false) }
     val now by rememberNow(clock)
     var query by rememberSaveable { mutableStateOf("") }
     val snackbar = remember { SnackbarHostState() }
@@ -100,12 +105,12 @@ fun RoomsScreen(
                 actions = {
                     if (canJoinRemote) {
                         IconButton(
-                            onClick = { joinRemoteOpen = true },
-                            modifier = Modifier.testTag(JoinRemoteRoomTestTags.ENTRY),
+                            onClick = onBrowseServer,
+                            modifier = Modifier.testTag(RoomsScreenTestTags.BROWSE_SERVER),
                         ) {
                             Icon(
                                 Icons.Outlined.Public,
-                                contentDescription = stringResource(R.string.rooms_join_remote),
+                                contentDescription = stringResource(R.string.rooms_browse_server),
                             )
                         }
                     }
@@ -133,19 +138,13 @@ fun RoomsScreen(
         )
     }
     CreateRoomHost(viewModel = homeViewModel, state = create, snackbar = snackbar, onOpenChannel = onOpenChannel)
-    JoinRemoteRoomHost(
-        viewModel = viewModel,
-        open = joinRemoteOpen,
-        onClose = { joinRemoteOpen = false },
-        snackbar = snackbar,
-        onOpenChannel = onOpenChannel,
-    )
 }
 
 /** Semantics tags shared with instrumented tests. */
 object RoomsScreenTestTags {
     const val SCREEN = "rooms-screen"
     const val NEW_ROOM = "rooms-new-room"
+    const val BROWSE_SERVER = "rooms-browse-server"
 }
 
 /** The Rooms tab body, stateless: every value it shows comes in. */
@@ -170,6 +169,7 @@ fun RoomsContent(
     )
     val needle = query.trim()
     val visible = if (needle.isEmpty()) ordered else ordered.filter { it.name.contains(needle, ignoreCase = true) }
+    val listItems = remember(visible, state.followed) { roomListItemsOf(groupRooms(visible, state.followed)) }
     LazyColumn(
         state = listState,
         contentPadding = PaddingValues(
@@ -201,31 +201,71 @@ fun RoomsContent(
             visible.isEmpty() -> item(key = "no-match") {
                 DashedNote(text = stringResource(R.string.rooms_no_match, needle))
             }
-            // One card of rows, as chat lists them: each row draws its
-            // slice of the card, so the list stays lazy.
-            else -> itemsIndexed(items = visible, key = { _, room -> room.roomJid }, contentType = { _, _ -> "room" }) {
-                    index,
-                    room,
-                ->
-                Column(
-                    Modifier
-                        .animateItem()
-                        .clip(cellShape(first = index == 0, last = index == visible.lastIndex))
-                        .background(Waddle.colors.surface),
-                ) {
-                    if (index > 0) HorizontalDivider(color = Waddle.colors.borderSoft)
-                    RoomListRow(
-                        room = room,
-                        nowMillis = nowMillis,
-                        onEnter = { onEnter(room) },
-                        onJoin = { onJoin(room) },
-                        speaking = speaking,
-                    )
+            // One card of rows per group, as chat lists them: each row draws
+            // its slice of the card, so the list stays lazy. The account's own
+            // rooms first, then each other server, then the Space that lists
+            // a room (or the server's other rooms).
+            else -> items(items = listItems, key = RoomListItem::key, contentType = { it::class }) { item ->
+                when (item) {
+                    is RoomListItem.ServerHeading -> ServerHeading(item.domain)
+                    is RoomListItem.GroupHeading -> GroupHeading(item.name ?: stringResource(R.string.rooms_group_other))
+                    is RoomListItem.Row -> Column(
+                        Modifier
+                            .animateItem()
+                            .clip(cellShape(first = item.first, last = item.last))
+                            .background(Waddle.colors.surface),
+                    ) {
+                        if (!item.first) HorizontalDivider(color = Waddle.colors.borderSoft)
+                        RoomListRow(
+                            // Under its server heading the room need not name its server again.
+                            room = if (item.room.server != null) item.room.copy(server = null) else item.room,
+                            nowMillis = nowMillis,
+                            onEnter = { onEnter(item.room) },
+                            onJoin = { onJoin(item.room) },
+                            speaking = speaking,
+                        )
+                    }
                 }
             }
         }
     }
 }
+
+/** A server's rooms start here: its domain, as a section heading. */
+@Composable
+private fun ServerHeading(domain: String) {
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(Waddle.space.xs),
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(top = Waddle.space.lg, bottom = Waddle.space.xxs)
+            .semantics(mergeDescendants = true) { heading() },
+    ) {
+        Icon(
+            Icons.Outlined.Public,
+            contentDescription = null,
+            tint = Waddle.colors.fgMuted,
+            modifier = Modifier.size(HEADING_GLYPH),
+        )
+        Text(text = domain, style = Waddle.type.eyebrow, color = Waddle.colors.fgMuted)
+    }
+}
+
+/** A Space's rooms (or the server's other rooms) start here. */
+@Composable
+private fun GroupHeading(name: String) {
+    Text(
+        text = name,
+        style = Waddle.type.control,
+        color = Waddle.colors.fgMuted,
+        modifier = Modifier
+            .padding(top = Waddle.space.sm, bottom = Waddle.space.xxs, start = Waddle.space.xs)
+            .semantics { heading() },
+    )
+}
+
+private val HEADING_GLYPH = 16.dp
 
 /** The slice of the list card one row draws: rounded at the ends only. */
 @Composable
