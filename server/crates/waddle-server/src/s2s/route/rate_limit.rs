@@ -14,7 +14,7 @@
 //! starts over with a full bucket when it asks again.
 
 use std::collections::HashMap;
-use std::sync::{Mutex, PoisonError};
+use std::sync::Mutex;
 use std::time::Instant;
 
 use waddle_xmpp::counter_add;
@@ -104,7 +104,7 @@ impl ProfileRateLimit {
         now: Instant,
     ) -> Result<(), RateScope> {
         let rates = self.limits.for_server(served);
-        let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut state = self.state.lock().expect("lock must not be poisoned");
         let key = (served.clone(), peer.clone());
         if !state.pairs.contains_key(&key) {
             make_room(&mut state.pairs, &self.limits, now);
@@ -144,7 +144,7 @@ impl ProfileRateLimit {
     pub fn tracked(&self) -> usize {
         self.state
             .lock()
-            .unwrap_or_else(PoisonError::into_inner)
+            .expect("lock must not be poisoned")
             .pairs
             .len()
     }
