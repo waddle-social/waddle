@@ -72,11 +72,21 @@ loaded tenant", driven by the manifest list.
 
 ## Design
 
-1. Plumbing first: a domain-to-tenant index (`tenant_for_jid` is a linear
-   scan today) and `Database::for_tenant`; the ~260 `global()`/`global_actor()`
-   call sites and `DbActor` messages carry a `TenantId`. Janitors and global
-   scans (`bootstrap_membership`, `auth/identity`, directory, backfill) become
-   bounded loops over tenants. Still backed by `control.db`.
+1. **`TenantRuntime`, injected at construction** (supersedes "thread a
+   tenant through `global()`"). Today `AppState` is one per deployment: one
+   `db_pool`/`DbActor`, one `room_registry` built with one `muc_domain`, one
+   `spaces_jid`, one pubsub/inbox/spaces store. A `TenantRuntime` owns the
+   tenant-scoped subset of that: its DB actor, stores built on it (roster,
+   blocking, MAM, inbox, SM, pubsub, push, entity caps), its user and room
+   registries, domains, permission actor and janitors. `AppState` keeps only
+   process-wide things and a `TenantRuntimes` map (same pattern as
+   `TenantExtensions` from #3051). The tenant is resolved once at the edge
+   (Host/session for C2S and HTTP, room JID for webhooks and S2S) and the
+   runtime is handed to session actors, handlers and janitors when they are
+   built. No tenant parameter in DB messages, no per-operation domain lookup;
+   cross-tenant operations take the other tenant's runtime explicitly. Stage 1
+   builds the default tenant's runtime from the existing objects (identical
+   behaviour), then areas convert one at a time.
 2. `TenantDb` (one owner thread per open tenant, see gate results) on `turso` behind the same `Database`/`Transaction` interface:
    cancellation-safe transactions (rollback on drop, or poison and roll back on
    next acquire; ingress cancels at 100/250 ms), busy/conflict retry with
@@ -129,7 +139,7 @@ loaded tenant", driven by the manifest list.
    cascade, `SAVEPOINT`, `AUTOINCREMENT`, `main.`-qualified names,
    `wal_checkpoint` modes, cancellation safety, blocking IO on a 1-CPU pod,
    memory with N open tenants, startup with N tenants, write benchmark.
-1. Tenant plumbing, no storage change (mergeable alone).
+1. `TenantRuntime` + `TenantRuntimes`, then convert areas (sessions/ingress, registries, HTTP routes, janitors, admin) one PR each; no storage change.
 2. `TenantDb` + consolidated baseline schema + CI matrix running the suite on both backends.
 3. Per-tenant lineage/readiness/protocol epoch; broker ledger fallback on turso.
 4. `migrate-control-db`.
