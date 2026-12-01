@@ -26,6 +26,14 @@ enum HostedSplitShell {
         return window
     }
 
+    /// Takes the shell out of its window before closing it. A closed window that still
+    /// holds a large mounted shell disturbs the layout of the next test's window.
+    static func close(_ window: NSWindow) {
+        window.contentViewController = nil
+        window.close()
+        _ = RunLoop.current.run(mode: .default, before: Date(timeIntervalSinceNow: 0.05))
+    }
+
     /// A second quiet pass catches layout invalidated by SwiftUI after the first pass.
     static func settleLayout(of view: NSView, until didRender: () -> Bool) -> Bool {
         let deadline = ContinuousClock.now + .seconds(30)
@@ -40,6 +48,14 @@ enum HostedSplitShell {
             wasSettled = isSettled
         } while ContinuousClock.now < deadline
         return false
+    }
+
+    /// A loaded timeline extends farther than the sidebar or composer.
+    static func timelineDocument(in view: NSView) -> NSView? {
+        if let document = (view as? NSScrollView)?.documentView {
+            return document
+        }
+        return view.subviews.compactMap { timelineDocument(in: $0) }.max { $0.bounds.height < $1.bounds.height }
     }
 
     static func hasPendingLayout(_ view: NSView) -> Bool {

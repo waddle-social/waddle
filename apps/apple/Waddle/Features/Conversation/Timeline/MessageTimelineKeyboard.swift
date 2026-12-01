@@ -4,10 +4,10 @@ import WaddleKit
 extension View {
     @ViewBuilder
     func messageTimelineKeyboard(
-        entries: [TimelineFeedEntry], newestFirst: Bool, reveal: @escaping (String) -> Void
+        feed: TimelineFeed, reveal: @escaping (String) -> Void
     ) -> some View {
         #if os(macOS)
-        modifier(MessageTimelineKeyboard(entries: entries, newestFirst: newestFirst, reveal: reveal))
+        modifier(MessageTimelineKeyboard(feed: feed, reveal: reveal))
         #else
         self
         #endif
@@ -23,25 +23,18 @@ struct MessageTimelineKeyboard: ViewModifier {
     @FocusState private var hasKeyboard: Bool
     private var placement = ConversationInspectorPlacement()
 
-    let entries: [TimelineFeedEntry]
+    let feed: TimelineFeed
     let reveal: (String) -> Void
-    private let rows: Rows
 
-    private struct Rows: Equatable {
-        let ids: [String]
-        let newestFirst: Bool
-    }
-
-    init(entries: [TimelineFeedEntry], newestFirst: Bool, reveal: @escaping (String) -> Void) {
-        self.entries = entries
+    init(feed: TimelineFeed, reveal: @escaping (String) -> Void) {
+        self.feed = feed
         self.reveal = reveal
-        rows = Rows(ids: entries.filter(\.acceptsKeyboardFocus).map(\.id), newestFirst: newestFirst)
     }
 
     func body(content: Content) -> some View {
         keyboardSurface(content)
-            .onChange(of: rows, initial: true) { _, rows in
-                actions.keyboard.update(rows: rows.ids, newestFirst: rows.newestFirst)
+            .onChange(of: feed, initial: true) { _, feed in
+                actions.keyboard.update(rows: feed.keyboardRowIDs, newestFirst: feed.newestFirst)
             }
             .onChange(of: actions.keyboard.id, initial: true) { _, id in
                 if let id {
@@ -96,7 +89,7 @@ struct MessageTimelineKeyboard: ViewModifier {
     }
 
     private var commands: FocusedMessageCommands? {
-        guard let id = actions.keyboard.id, let entry = entries.first(where: { $0.id == id }),
+        guard let id = actions.keyboard.id, let entry = feed.entries.first(where: { $0.id == id }),
               entry.item.tombstone == nil
         else { return nil }
         let item = entry.item
@@ -138,9 +131,5 @@ final class MessageKeyboardFocus {
     private func publish() {
         if cursor.id != id { id = cursor.id }
     }
-}
-
-private extension TimelineFeedEntry {
-    var acceptsKeyboardFocus: Bool { item.callAnchor == nil || item.tombstone != nil }
 }
 #endif

@@ -33,34 +33,35 @@ struct ThreadReplyTimeline: View {
         let rowID: String
     }
 
-    let entries: [TimelineFeedEntry]
+    let feed: TimelineFeed
     let replies: [TimelineItem]
     let root: Root
     let replyCount: Int
-    let newestFirst: Bool
     let history: ThreadHistoryStore.State
     let loadOlder: () -> Void
     let openGallery: (MediaGallery.Image.ID) -> Void
 
     init(
-        entries: [TimelineFeedEntry], replies: [TimelineItem], root: Root, replyCount: Int,
-        newestFirst: Bool, history: ThreadHistoryStore.State, loadOlder: @escaping () -> Void,
+        feed: TimelineFeed, replies: [TimelineItem], root: Root, replyCount: Int,
+        history: ThreadHistoryStore.State, loadOlder: @escaping () -> Void,
         openGallery: @escaping (MediaGallery.Image.ID) -> Void, measurements: ThreadViewportMeasurements? = nil
     ) {
-        self.entries = entries
+        self.feed = feed
         self.replies = replies
         self.root = root
         self.replyCount = replyCount
-        self.newestFirst = newestFirst
         self.history = history
         self.loadOlder = loadOlder
         self.openGallery = openGallery
         _measurements = State(initialValue: measurements ?? ThreadViewportMeasurements())
     }
 
+    private var newestFirst: Bool { feed.newestFirst }
+
     var body: some View {
         let visibleBeforeUpdate = measurements.rows
         let wasAtLatest = measurements.isAtLatest
+        let entries = feed.entries
         let rootEntry = (newestFirst ? entries.last : entries.first).flatMap { root == .row(id: $0.id) ? $0 : nil }
         let replyEntries = newestFirst ? entries.dropLast(rootEntry == nil ? 0 : 1) : entries.dropFirst(rootEntry == nil ? 0 : 1)
         let earlierPlacement = ThreadPaging.placement(newestFirst: newestFirst, hasRootRow: rootEntry != nil)
@@ -105,7 +106,7 @@ struct ThreadReplyTimeline: View {
                 newestFirst: newestFirst, request: viewportRequest
             ))
             .scrollDismissesKeyboard(.interactively)
-            .messageTimelineKeyboard(entries: entries, newestFirst: newestFirst) {
+            .messageTimelineKeyboard(feed: feed) {
                 restoration = nil
                 proxy.scrollTo($0)
             }

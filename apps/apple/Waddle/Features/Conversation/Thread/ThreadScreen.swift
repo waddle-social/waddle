@@ -70,6 +70,8 @@ private struct ThreadContent: View {
 
     var body: some View {
         let timeline = session.timelines.timeline(for: conversation)
+        // An archive replacement can reveal a reply while the room rows stay the same.
+        let _ = timeline.archivedRepliesRevision
         // A room thread also shows replies fetched with the MAM thread
         // filter, so a thread opened from Activity is complete even when
         // the room's loaded page does not reach back to it.
@@ -105,26 +107,23 @@ private struct ThreadContent: View {
         // The social order shows the newest reply first and the root,
         // the oldest message, last.
         let newestFirst = app.preferences.messageOrder.isNewestFirst
-        let entries = TimelineFeedLayout.entries(
-            for: (rowRoot.map { [$0] } ?? []) + replies,
-            unreadAnchorID: nil,
-            groupingWindow: Theme.groupingWindow,
-            newestFirst: newestFirst,
+        let feed = TimelineFeed(
+            items: (rowRoot.map { [$0] } ?? []) + replies,
+            layout: .init(unreadAnchorID: nil, groupingWindow: Theme.groupingWindow, newestFirst: newestFirst, calendar: .current),
             thread: { subThread(of: $0, in: timeline) },
             replyParent: { timeline.item(withID: $0) }
         )
         ThreadReplyTimeline(
-            entries: entries,
+            feed: feed,
             replies: replies,
             root: rowRoot.map { .row(id: $0.presentationID) } ?? (callAnchor == nil ? .missing : .header),
             replyCount: replyCount,
-            newestFirst: newestFirst,
             history: historyState,
             loadOlder: loadOlder,
             openGallery: { gallerySelection = $0 }
         )
         .id(newestFirst)
-        .modifier(MediaGalleryPresentation(selection: $gallerySelection, entries: entries))
+        .modifier(MediaGalleryPresentation(selection: $gallerySelection, feed: feed))
         .safeAreaInset(edge: .top, spacing: 0) {
             VStack(spacing: 0) {
                 ThreadHeaderView(

@@ -9,6 +9,82 @@ import XCTest
 @MainActor
 final class ConversationPerformanceTests: XCTestCase {
     func testSwitchingBetweenLoadedRooms() throws {
+        try withLoadedRooms { rooms in
+            let first = ConversationID.room(SampleSession.performanceRooms[0])
+            let second = ConversationID.room(SampleSession.performanceRooms[1])
+            measure(metrics: [XCTClockMetric()], options: Self.layoutOptions()) {
+                let selection = rooms.sample.navigation.selection == first ? second : first
+                XCTAssertTrue(rooms.selectAndSettle(selection))
+            }
+        }
+    }
+
+    func testAppendingAMessageInTheVisibleRoom() throws {
+        try measureRoomFeedChanges { iteration in
+            let index = 2_001 + iteration
+            return index..<(index + 1)
+        }
+    }
+
+    func testPrependingAnOlderPageInTheVisibleRoom() throws {
+        try measureRoomFeedChanges { iteration in
+            let end = -50 * iteration
+            return (end - 50)..<end
+        }
+    }
+
+    func testPresenceChangingInAnotherRoom() throws {
+        try withLoadedRooms { rooms in
+            let first = ConversationID.room(SampleSession.performanceRooms[0])
+            let other = SampleSession.performanceRooms[1]
+            var iteration = 0
+            measure(metrics: [XCTClockMetric()], options: Self.layoutOptions()) {
+                let nick = "mika-\(iteration)"
+                iteration += 1
+                rooms.sample.occupy(other, nick: nick, jid: SampleSession.mika, affiliation: .member)
+                XCTAssertTrue(HostedSplitShell.settleLayout(of: rooms.content) {
+                    rooms.renderedSelection() == first && rooms.sample.coordinator.presence.occupants[other]?[nick] != nil
+                })
+            }
+        }
+    }
+
+    private func measureRoomFeedChanges(indices: (Int) -> Range<Int>) throws {
+        try withLoadedRooms { rooms in
+            let room = SampleSession.performanceRooms[0]
+            let timelines = rooms.sample.coordinator.timelines
+            let timeline = timelines.timeline(for: .room(room))
+            XCTAssertEqual(timeline.feedItems.count, 2_000)
+            let document = try XCTUnwrap(HostedSplitShell.timelineDocument(in: rooms.content))
+            var iteration = 0
+            measure(metrics: [XCTClockMetric()], options: Self.layoutOptions(manual: true)) {
+                let range = indices(iteration)
+                iteration += 1
+                let messages = SampleSession.performanceMessages(in: room, indices: range, image: PerformanceImageProtocol.file)
+                let expectedCount = timeline.feedItems.count + range.count
+                let originalHeight = document.bounds.height
+
+                startMeasuring()
+                timelines.ingest(contentsOf: messages)
+                let settled = HostedSplitShell.settleLayout(of: rooms.content) {
+                    timeline.items.count == expectedCount && document.bounds.height != originalHeight
+                }
+                stopMeasuring()
+
+                XCTAssertTrue(settled, "The visible timeline did not settle at \(expectedCount) rows")
+                XCTAssertEqual(timeline.feedItems.count, expectedCount)
+            }
+        }
+    }
+
+    private static func layoutOptions(manual: Bool = false) -> XCTMeasureOptions {
+        let options = XCTMeasureOptions()
+        options.iterationCount = 3
+        if manual { options.invocationOptions = [.manuallyStart, .manuallyStop] }
+        return options
+    }
+
+    private func withLoadedRooms(_ body: (LoadedRooms) throws -> Void) throws {
         let opens = OpenCounter()
         let sample = SampleSession(performanceSignposts: PerformanceSignposts { event in
             if event == .end(.openConversation) { opens.count += 1 }
@@ -29,27 +105,35 @@ final class ConversationPerformanceTests: XCTestCase {
         let window = HostedSplitShell.makeWindow(for: sample, imageStore: RemoteImageStore(session: imageSession)) {
             renderedSelection = $0
         }
-        defer { window.close() }
+        defer { HostedSplitShell.close(window) }
         let content = try XCTUnwrap(window.contentView)
-        // A finished open says the switch reached the screen, beyond the shell seeing the selection.
-        guard HostedSplitShell.settleLayout(of: content, until: { renderedSelection == first && opens.count >= 1 }) else {
+        let rooms = LoadedRooms(sample: sample, content: content, opens: opens, renderedSelection: { renderedSelection })
+        // A finished open confirms the screen mounted beyond the shell seeing the selection.
+        guard HostedSplitShell.settleLayout(of: content, until: { renderedSelection == first && opens.count > 0 }) else {
             XCTFail("The initial conversation did not finish mounting: opens \(opens.count), rendered \(renderedSelection == first), pending layout \(HostedSplitShell.hasPendingLayout(content))")
             return
         }
-        // Each room's first visit also loads its history; the measured switches are all return visits.
+        // Each room's first visit also loads its history outside the measurements.
         for conversation in [second, first] {
+            guard rooms.selectAndSettle(conversation) else {
+                XCTFail("The conversation did not finish mounting")
+                return
+            }
+        }
+        try body(rooms)
+    }
+
+    @MainActor
+    private struct LoadedRooms {
+        let sample: SampleSession
+        let content: NSView
+        let opens: OpenCounter
+        let renderedSelection: () -> ConversationID?
+
+        func selectAndSettle(_ conversation: ConversationID) -> Bool {
             let opened = opens.count
             sample.navigation.selection = conversation
-            XCTAssertTrue(HostedSplitShell.settleLayout(of: content, until: { renderedSelection == conversation && opens.count > opened }))
-        }
-
-        let options = XCTMeasureOptions()
-        options.iterationCount = 3
-        measure(metrics: [XCTClockMetric()], options: options) {
-            let selection = sample.navigation.selection == first ? second : first
-            let opened = opens.count
-            sample.navigation.selection = selection
-            XCTAssertTrue(HostedSplitShell.settleLayout(of: content, until: { renderedSelection == selection && opens.count > opened }))
+            return HostedSplitShell.settleLayout(of: content) { renderedSelection() == conversation && opens.count > opened }
         }
     }
 
