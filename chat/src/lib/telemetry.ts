@@ -63,6 +63,7 @@ import type {
   CallLifecyclePayload,
 } from "./calls/call-lifecycle-telemetry";
 import { isSmFailureCondition, type SmFailureCondition } from "./xmpp/sm-failure-condition";
+import { splitAccountPath } from "@/accounts/account-route";
 import type { XmppStatusSnapshot } from "./xmpp/types";
 
 type MessageKind = "room" | "dm";
@@ -762,7 +763,8 @@ function sanitizePagePathForTelemetry(locationOverride?: Location): string {
 }
 
 function sanitizeRoutePath(path: string): string {
-  const segments = path.split("/").filter(Boolean);
+  // `/a/<accountKey>` names the account, not the page; the key stays out of telemetry.
+  const segments = splitAccountPath(path).path.split("/").filter(Boolean);
   if (segments.length === 0) return "/";
 
   switch (segments[0]) {

@@ -783,6 +783,13 @@ describe("telemetry module no-op behaviour", () => {
       url: "https://chat.example/r/:room/x/:plugin/:route",
       attributes: { page_origin: "https://chat.example" },
     });
+
+    currentUrl = new URL("https://chat.example/a/0123456789abcdef/dm/alice");
+    expect(__sanitizeFaroTransportItemForTesting({ payload: {}, meta: {} } as never).meta.page).toEqual({
+      id: "/dm/:user",
+      url: "https://chat.example/dm/:user",
+      attributes: { page_origin: "https://chat.example" },
+    });
   });
 
   test("span URL scrubber redacts untrusted XEP file-transfer URLs", () => {
@@ -810,6 +817,11 @@ describe("telemetry module no-op behaviour", () => {
       "https://chat.example/r/general/x/polls/results?pinned=1&thread=reply",
       ["https://chat.example"],
     )).toBe("https://chat.example/r/:room/x/:plugin/:route");
+
+    expect(__scrubSpanUrlForTesting(
+      "https://chat.example/a/0123456789abcdef/r/general",
+      ["https://chat.example"],
+    )).toBe("https://chat.example/r/:room");
 
     markSensitiveUrlForTelemetry("https://chat.example/signed-upload/slot-secret/file.png?token=secret");
     expect(__scrubSpanUrlForTesting(
