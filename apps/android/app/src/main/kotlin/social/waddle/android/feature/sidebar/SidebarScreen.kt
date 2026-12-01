@@ -33,6 +33,7 @@ import androidx.compose.material.icons.outlined.Event
 import androidx.compose.material.icons.outlined.Explore
 import androidx.compose.material.icons.outlined.Groups
 import androidx.compose.material.icons.outlined.People
+import androidx.compose.material.icons.outlined.Public
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.Tag
 import androidx.compose.material.icons.outlined.Tune
@@ -69,6 +70,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import social.waddle.android.LocalAppGraph
 import social.waddle.android.R
+import social.waddle.android.client.FollowedSpaceView
 import social.waddle.android.feature.account.AccountSheet
 import social.waddle.android.feature.dm.DmListItem
 import social.waddle.android.feature.dm.DmListRow
@@ -77,6 +79,7 @@ import social.waddle.android.feature.home.HomeViewModel
 import social.waddle.android.feature.home.LiveHuddleCard
 import social.waddle.android.feature.home.homeSectionsOf
 import social.waddle.android.feature.rooms.RoomActivity
+import social.waddle.android.feature.rooms.groupRooms
 import social.waddle.android.feature.rooms.rememberHuddleJoiner
 import social.waddle.android.feature.you.YouIdentity
 import social.waddle.android.feature.you.connectionLabelOf
@@ -102,6 +105,8 @@ internal data class SidebarState(
     val dms: List<DmListItem>,
     /** Live huddles, shown as cards on top of the phone's Home tab. */
     val live: List<RoomActivity> = emptyList(),
+    /** Spaces on other servers this account follows: their rooms group under them. */
+    val followed: List<FollowedSpaceView> = emptyList(),
 )
 
 /** Where the sidebar sends the user. */
@@ -136,6 +141,7 @@ fun SidebarScreen(actions: SidebarActions, current: SidebarPage? = null, tab: Bo
     val session by graph.currentSession.collectAsStateWithLifecycle()
     val vcard by graph.sessionManager.profileStore.selfVcard.collectAsStateWithLifecycle()
     val connection by graph.sessionManager.connectionState.collectAsStateWithLifecycle()
+    val followed by graph.sessionManager.followedSpaces.collectAsStateWithLifecycle()
     var showAccounts by rememberSaveable { mutableStateOf(false) }
     if (showAccounts) AccountSheet(onDismiss = { showAccounts = false })
     val jid = session?.jid?.let(::bareJidOf)
@@ -150,6 +156,7 @@ fun SidebarScreen(actions: SidebarActions, current: SidebarPage? = null, tab: Bo
             rooms = sidebarRoomsOf(homeState.rooms),
             dms = dms,
             live = if (tab) homeSectionsOf(homeState.rooms).live else emptyList(),
+            followed = followed,
         ),
         actions = SidebarActions(
             onOpenPage = actions.onOpenPage,
@@ -244,7 +251,7 @@ internal fun SidebarContent(
                     )
                 }
             }
-            roomSection(state.rooms.filter { match(it.name) }, open, actions)
+            roomSection(state.rooms.filter { match(it.name) }, state.followed, open, actions)
             dmSection(state.dms.filter { match(nameOf(it.row)) }, open, actions)
         }
         if (!tab) {
@@ -254,7 +261,12 @@ internal fun SidebarContent(
     }
 }
 
-private fun LazyListScope.roomSection(rooms: List<RoomActivity>, open: String?, actions: SidebarActions) {
+private fun LazyListScope.roomSection(
+    rooms: List<RoomActivity>,
+    followed: List<FollowedSpaceView>,
+    open: String?,
+    actions: SidebarActions,
+) {
     item {
         SectionHeader(text = stringResource(R.string.tab_rooms)) {
             IconButton(onClick = actions.onBrowseRooms, modifier = Modifier.testTag(SidebarTestTags.BROWSE_ROOMS)) {
@@ -266,6 +278,21 @@ private fun LazyListScope.roomSection(rooms: List<RoomActivity>, open: String?, 
             }
         }
     }
+    // The account's own rooms, then each other server and the Spaces that list its rooms.
+    val grouped = groupRooms(rooms, followed)
+    roomRows(grouped.home, open, actions)
+    for (server in grouped.servers) {
+        item(key = "server:" + server.domain) { SidebarGroupLabel(text = server.domain, server = true) }
+        for (group in server.groups) {
+            item(key = "group:" + group.id) {
+                SidebarGroupLabel(text = group.name ?: stringResource(R.string.rooms_group_other), server = false)
+            }
+            roomRows(group.rooms, open, actions)
+        }
+    }
+}
+
+private fun LazyListScope.roomRows(rooms: List<RoomActivity>, open: String?, actions: SidebarActions) {
     items(rooms, key = { "room:" + it.roomJid }) { room ->
         NavRow(
             icon = if (room.forum) Icons.AutoMirrored.Outlined.Chat else Icons.Outlined.Tag,
@@ -280,6 +307,37 @@ private fun LazyListScope.roomSection(rooms: List<RoomActivity>, open: String?, 
         }
     }
 }
+
+/** A server's heading (its domain) or a Space's (its name), over the rooms that follow. */
+@Composable
+private fun SidebarGroupLabel(text: String, server: Boolean) {
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(Waddle.space.xxs),
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(start = Waddle.space.sm, top = if (server) Waddle.space.sm else Waddle.space.xxs)
+            .semantics(mergeDescendants = true) { heading() },
+    ) {
+        if (server) {
+            Icon(
+                Icons.Outlined.Public,
+                contentDescription = null,
+                tint = Waddle.colors.fgMuted,
+                modifier = Modifier.size(GROUP_GLYPH),
+            )
+        }
+        Text(
+            text = text,
+            style = if (server) Waddle.type.eyebrow else Waddle.type.control,
+            color = Waddle.colors.fgMuted,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+    }
+}
+
+private val GROUP_GLYPH = 14.dp
 
 private fun LazyListScope.dmSection(dms: List<DmListItem>, open: String?, actions: SidebarActions) {
     item {

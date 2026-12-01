@@ -2,6 +2,7 @@ package social.waddle.android.client.store
 
 import kotlinx.coroutines.flow.first
 import social.waddle.android.client.prefs.SessionPrefs
+import social.waddle.android.client.prefs.toView
 import java.time.Instant
 import java.time.OffsetDateTime
 
@@ -28,6 +29,7 @@ internal class SessionStores {
     val extensionCommandStore = ExtensionCommandStore()
     val mentionDirectoryStore = MentionDirectoryStore()
     val displayNameStore = DisplayNameStore()
+    val remoteSpacesStore = RemoteSpacesStore()
 
     fun clear() {
         timelineStore.clear()
@@ -48,12 +50,16 @@ internal class SessionStores {
         extensionCommandStore.clear()
         mentionDirectoryStore.clear()
         displayNameStore.clear()
+        remoteSpacesStore.clear()
     }
 
     /** Restore joined rooms and the DM recency list from [sessionPrefs]. */
     suspend fun seedFromPrefs(sessionPrefs: SessionPrefs) {
         val joinedRooms = sessionPrefs.joinedRooms.first()
         roomStore.replaceJoinedRooms(joinedRooms)
+        sessionPrefs.ownerBareJid.first()?.let { owner ->
+            remoteSpacesStore.replace(sessionPrefs.followedSpaces(owner).map { it.toView() })
+        }
         dmStore.seed(
             sessionPrefs.lastSeen.first()
                 .filterKeys { it !in joinedRooms }

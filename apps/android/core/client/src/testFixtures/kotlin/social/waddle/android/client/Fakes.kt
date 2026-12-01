@@ -542,7 +542,7 @@ var FakeWaddleClient.sendMessageStall: CompletableDeferred<Unit>?
  * fake. Keeping these knobs separate keeps [FakeWaddleClient] small enough to
  * be a useful session-manager test double rather than a second client API.
  */
-abstract class FakeRoomAndAdminClient : WaddleClientInterface {
+abstract class FakeRoomAndAdminClient : FakeRemoteSpaceClient() {
     /** Recorded (roomJid, targetStanzaId, reason) XEP-0425 moderations. */
     val moderationCalls = CopyOnWriteArrayList<Triple<String, String, String?>>()
 

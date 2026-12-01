@@ -18,6 +18,10 @@ sealed interface WaddleNavKey : NavKey {
     @Serializable
     data object Rooms : WaddleNavKey
 
+    /** Browse another server: its Spaces and rooms, and what to add or remove (#2993). */
+    @Serializable
+    data object BrowseServer : WaddleNavKey
+
     @Serializable
     data object People : WaddleNavKey
 
