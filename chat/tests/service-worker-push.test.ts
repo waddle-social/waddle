@@ -417,6 +417,15 @@ describe("service worker push handling", () => {
     expect(focusedClient.navigate).toHaveBeenCalledWith("/a/aaaaaaaaaaaaaaaa/dm/carol%40waddle.social");
   });
 
+  test("two accounts in the same conversation keep separate banners", async () => {
+    const tags: Array<string | undefined> = [];
+    for (const to of ["alice@waddle.social", "bob@rawkode.chat"]) {
+      const { options } = await showPush({ v: 1, class: "channel_mention", conversation: "room@muc.waddle.social", item: `i-${to}`, to });
+      tags.push(options.tag);
+    }
+    expect(tags[0]).not.toBe(tags[1]);
+  });
+
   test("notification click leaves the path bare when the recipient names no single account", async () => {
     for (const accounts of [
       [],
