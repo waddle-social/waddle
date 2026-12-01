@@ -35,6 +35,7 @@ pub mod pin;
 pub mod pubsub;
 pub mod pubsub_event;
 pub mod push;
+pub mod remote_spaces;
 pub mod request;
 pub mod runtime;
 pub mod state;
