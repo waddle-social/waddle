@@ -942,16 +942,34 @@ impl DatabasePushServiceStore {
         use futures::stream::{self, StreamExt};
         const DISPATCH_FAN_OUT: usize = 64;
 
+        // RFC 8292 §2: one shared signing key, but the `sub` claim names
+        // the operator of the recipient's own tenant. A recipient whose
+        // tenant cannot be resolved gets no Web Push delivery.
+        let has_web_device = sealed_devices
+            .iter()
+            .any(|device| device.platform == PushDevicePlatform::Web);
+        let web_sub =
+            if has_web_device && self.vapid_signer.is_some() && self.web_push_sender.is_some() {
+                let sub = self.vapid_sub_for(recipient);
+                if sub.is_none() {
+                    waddle_xmpp::telemetry::reliability::increment_push_tenant_unresolved(
+                        waddle_xmpp::telemetry::attributes::PushTenantStage::ProviderDispatch,
+                    );
+                }
+                sub
+            } else {
+                None
+            };
         let web_provider = match (
             self.vapid_signer.as_ref(),
             self.web_push_sender.as_ref(),
-            self.vapid_sub.as_ref(),
+            web_sub,
             parsed,
         ) {
             (Some(signer), Some(sender), Some(sub), Some(parsed)) => Some((
                 Arc::clone(signer),
                 Arc::clone(sender),
-                sub.clone(),
+                sub,
                 parsed.clone(),
                 // Wrap the cipher in `Arc` so the per-device fan-out
                 // clones an `Arc` refcount instead of duplicating the

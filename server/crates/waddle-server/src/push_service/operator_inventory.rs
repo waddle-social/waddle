@@ -106,10 +106,14 @@ impl DatabasePushServiceStore {
         } else {
             "FALSE"
         };
-        let service = self
-            .pubsub_boundary
-            .as_ref()
-            .map(|boundary| boundary.service_jid.as_str());
+        // The owner's own tenant's Push Service; an owner no served tenant
+        // holds is scoped to no service, so the configured inventory counts
+        // none of its outbox rows.
+        let service = self.pubsub_boundary.as_ref().map(|boundary| {
+            boundary
+                .service_for_owner(owner)
+                .map_or_else(String::new, |service| service.to_string())
+        });
         // Configured operators inspect the same service boundary they can
         // retire. Standalone inventories remain broad read-only diagnostics.
         let outbox_service_scope =
@@ -139,7 +143,7 @@ impl DatabasePushServiceStore {
                     owner.to_string(),
                     node.as_str(),
                     PUBLISH_JOB_MAX_TRANSIENT_ATTEMPTS,
-                    service,
+                    service.clone(),
                     i64::from(service.is_some())
                 ],
             )
@@ -286,7 +290,7 @@ mod tests {
         let push = DatabasePushServiceStore::new_with_secret_key_and_pubsub(
             fixture.db.clone(),
             &rand::random::<[u8; 32]>(),
-            "push.example.com".parse().expect("push service"),
+            "push.example.com".parse::<BareJid>().expect("push service"),
             std::sync::Arc::new(waddle_xmpp::pubsub::InMemoryPubSubStorage::new()),
         )
         .await

@@ -10,6 +10,7 @@ use super::{
     T1PushDispatchOutcome,
 };
 use crate::notification_settings_projection::NotificationSettingsProjectionStore;
+use crate::push_service::FirstPartyPushServices;
 use std::collections::BTreeMap;
 
 /// Maximum T1 policy-deferral attempts before a candidate is
@@ -31,7 +32,7 @@ impl NotificationOutboxStore {
         blocking_storage: &dyn BlockingStorage,
         settings_projection: &NotificationSettingsProjectionStore,
         deps: NotificationDrainDeps<'_>,
-        first_party_service_jid: &BareJid,
+        first_party: &dyn FirstPartyPushServices,
         batch: DrainBatch,
         local_guard: Option<&waddle_tenancy::quiesce::LocalLeaseGuard>,
     ) -> Result<usize, NotificationOutboxError> {
@@ -45,7 +46,7 @@ impl NotificationOutboxStore {
             blocking_storage,
             settings_projection,
             deps,
-            first_party_service_jid,
+            first_party,
             batch,
         )
         .await
@@ -57,7 +58,7 @@ impl NotificationOutboxStore {
         blocking_storage: &dyn BlockingStorage,
         settings_projection: &NotificationSettingsProjectionStore,
         deps: NotificationDrainDeps<'_>,
-        first_party_service_jid: &BareJid,
+        first_party: &dyn FirstPartyPushServices,
         batch: DrainBatch,
     ) -> Result<usize, NotificationOutboxError> {
         let DrainBatch { scope, batch_size } = batch;
@@ -217,12 +218,35 @@ impl NotificationOutboxStore {
                 }
                 T1PushDispatchOutcome::Deliver { rich } => rich,
             };
+            // A recipient is notified through its own tenant's Push
+            // Service only. One whose tenant cannot be resolved (removed,
+            // or never served here) is notified through none: the
+            // candidate waits, bounded by the policy retry budget.
+            let Some(own_service) =
+                first_party.service_for_recipient(&candidate.recipient_bare_jid)
+            else {
+                tracing::warn!(
+                    stanza_id = candidate.archive_stanza_id.id.as_str(),
+                    notification_class = candidate.class().as_db_value(),
+                    "notification recipient's tenant is not served; deferring candidate fail-closed"
+                );
+                waddle_xmpp::telemetry::reliability::increment_push_tenant_unresolved(
+                    waddle_xmpp::telemetry::attributes::PushTenantStage::CandidateDrain,
+                );
+                if self.defer_candidate_policy_error(&candidate).await? {
+                    processed += 1;
+                }
+                continue;
+            };
             let recipient_key = candidate.recipient_bare_jid.clone();
             if !target_cache.contains_key(&recipient_key) {
                 let resolved = resolve_first_party_targets(
                     push_store,
                     &candidate.recipient_bare_jid,
-                    first_party_service_jid,
+                    TargetServices {
+                        own: own_service,
+                        first_party,
+                    },
                     self.remote_publisher.get().is_some(),
                 )
                 .await?;
@@ -305,47 +329,57 @@ impl NotificationOutboxStore {
     }
 }
 
+/// The Push Services a recipient's registrations are classified against:
+/// its own tenant's first-party service, and every tenant's.
+pub(super) struct TargetServices<'a> {
+    pub(super) own: &'a BareJid,
+    pub(super) first_party: &'a dyn FirstPartyPushServices,
+}
+
 pub(super) async fn resolve_first_party_targets(
     push_store: &dyn PushSubscriptionStore,
     recipient: &BareJid,
-    first_party_service_jid: &BareJid,
+    services: TargetServices<'_>,
     include_remote: bool,
 ) -> Result<Vec<NotificationOutboxTarget>, NotificationOutboxError> {
     let registrations = push_store
         .get_for_user(&recipient.to_string())
         .await
         .map_err(|error| NotificationOutboxError::Push(error.to_string()))?;
-    let first_party_service = first_party_service_jid.to_string();
     let mut targets = Vec::new();
     for registration in registrations {
-        let first_party = registration.service_jid == first_party_service;
+        let Ok(service) = registration.service_jid.parse::<BareJid>() else {
+            tracing::warn!("XEP-0357 registration names an invalid Push Service; skipping it");
+            continue;
+        };
+        let first_party = service == *services.own;
+        if !first_party && services.first_party.is_first_party_service(&service) {
+            // Another tenant's Push Service is neither this recipient's
+            // first-party service nor a remote one: never notified.
+            tracing::warn!(
+                "XEP-0357 registration names another tenant's Push Service; skipping it"
+            );
+            continue;
+        }
         if !first_party && !include_remote {
             continue;
         }
         match target_from_subscription(&registration) {
-            Ok(Some(target))
-                if !first_party || target.push_service_jid() == first_party_service_jid =>
-            {
+            Ok(Some(target)) if !first_party || target.push_service_jid() == services.own => {
                 targets.push(target);
             }
             Ok(Some(_)) => {
                 tracing::warn!(
-
-
-
                     "first-party XEP-0357 registration target did not parse back to the configured service"
                 );
             }
             Ok(None) => {
                 tracing::warn!(
-
-
                     "first-party XEP-0357 registration missing node; skipping notification outbox target"
                 );
             }
             Err(_) => {
                 tracing::warn!(
-
                     "first-party XEP-0357 registration could not be converted into a notification outbox target"
                 );
             }

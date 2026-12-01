@@ -968,6 +968,21 @@ async fn multi_tenant_websocket_state_with(
     state
 }
 
+/// Run one timed notification outbox janitor sweep over `state`, as the
+/// session janitor does: candidates expand into outbox jobs and due jobs
+/// publish through the Push Services they name.
+pub async fn run_notification_outbox_sweep(state: &WebSocketState) {
+    crate::server::session_janitors::run_notification_outbox_sweep(
+        state,
+        64,
+        30,
+        64,
+        &mut Default::default(),
+        &mut crate::notification_outbox::UnansweredCallScan::default(),
+    )
+    .await;
+}
+
 /// Reload the tenants `state` serves from `manifests`, as a change to the
 /// tenants directory does: the next stanza is handled against the new set,
 /// while connections already open keep the tenant they were upgraded for.

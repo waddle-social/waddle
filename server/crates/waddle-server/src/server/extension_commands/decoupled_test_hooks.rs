@@ -248,7 +248,9 @@ pub async fn build_websocket_state_for_test(
         DatabasePushServiceStore::new_with_secret_key_and_pubsub(
             app_state.db_pool.global().clone(),
             &push_secret,
-            format!("push.{domain}").parse().expect("push service jid"),
+            format!("push.{domain}")
+                .parse::<jid::BareJid>()
+                .expect("push service jid"),
             Arc::clone(&pubsub_dyn),
         )
         .await

@@ -2383,3 +2383,38 @@ impl MetricAttribute for TenantExtensionsFault {
         }
     }
 }
+
+/// `stage` — where a push notification's recipient could not be resolved to
+/// a tenant of this process, so it was delivered through no Push Service
+/// (ADR-0021 tenant isolation). Never carries the tenant or the account.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PushTenantStage {
+    /// The notification candidate drain, before any outbox job exists.
+    CandidateDrain,
+    /// The notification outbox publish of a claimed job.
+    OutboxPublish,
+    /// The Push Service's Web Push dispatch, choosing the VAPID `sub`.
+    ProviderDispatch,
+}
+
+impl PushTenantStage {
+    pub const ALL: [Self; 3] = [
+        Self::CandidateDrain,
+        Self::OutboxPublish,
+        Self::ProviderDispatch,
+    ];
+}
+
+impl sealed::Sealed for PushTenantStage {}
+impl MetricAttribute for PushTenantStage {
+    fn key(&self) -> &'static str {
+        "stage"
+    }
+    fn value(&self) -> &'static str {
+        match self {
+            Self::CandidateDrain => "candidate_drain",
+            Self::OutboxPublish => "outbox_publish",
+            Self::ProviderDispatch => "provider_dispatch",
+        }
+    }
+}

@@ -145,6 +145,7 @@ pub use implementation::PushQueue;
 pub use implementation::PushRetryReason;
 pub use implementation::PushStage;
 pub use implementation::PushSuppressReason;
+pub use implementation::PushTenantStage;
 pub use implementation::RemoteOwnerMirrorOutcome;
 pub use implementation::RemoteResourceUpdateOutcome;
 pub use implementation::RequestOutcome;

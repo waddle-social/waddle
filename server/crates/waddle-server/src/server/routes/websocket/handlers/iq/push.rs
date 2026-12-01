@@ -7,6 +7,7 @@ use super::{
 };
 use crate::destination::UnservedDestination;
 use crate::notification_outbox::PushServiceNodeName;
+use crate::server::routes::websocket::tenancy::TenantContext;
 use jid::Jid;
 use waddle_xmpp::push::PushSubscription;
 
@@ -18,10 +19,13 @@ pub(super) async fn handle_push_iq(
     iq: &xmpp_parsers::iq::Iq,
     state: &WebSocketState,
     sender_jid: Option<&FullJid>,
-    push_domain: &str,
+    tenant: &TenantContext,
     response_from: Option<&str>,
     response_to: Option<&str>,
 ) -> Vec<String> {
+    // The session's own tenant's Push Service is first-party; every other
+    // tenant's is neither first-party nor remote for this account.
+    let push_domain = tenant.services().push.as_str();
     let Some(sender_jid) = sender_jid else {
         return vec![build_iq_error_xml_typed(
             iq.id(),
@@ -83,8 +87,16 @@ pub(super) async fn handle_push_iq(
             }
             return vec![iq_to_xml(build_push_enable_result(iq))];
         }
-        return enable_remote_service(iq, state, &bare_jid_s, enable, response_from, response_to)
-            .await;
+        return enable_remote_service(
+            iq,
+            state,
+            tenant,
+            &bare_jid_s,
+            enable,
+            response_from,
+            response_to,
+        )
+        .await;
     }
 
     let Some(disable) = parse_push_disable(iq) else {
@@ -139,6 +151,7 @@ pub(super) async fn handle_push_iq(
 async fn enable_remote_service(
     iq: &xmpp_parsers::iq::Iq,
     state: &WebSocketState,
+    tenant: &TenantContext,
     user: &str,
     enable: waddle_xmpp::xep::xep0357::PushEnable,
     response_from: Option<&str>,
@@ -153,10 +166,10 @@ async fn enable_remote_service(
         )]
     };
     let service = Jid::from(enable.jid.clone());
-    // A Push Service of another tenant of this process is not a remote one.
-    let tenant = state.default_tenant();
+    // Classified for the requesting session's tenant: a Push Service of
+    // another tenant of this process is not a remote one.
     let remote = state
-        .classify_destination(&tenant, Some(&service))
+        .classify_destination(tenant, Some(&service))
         .and_then(|destination| destination.unserved());
     if !matches!(remote, Some(UnservedDestination::Remote(_)))
         || !state.deps.remote_route.supports_client_federation()

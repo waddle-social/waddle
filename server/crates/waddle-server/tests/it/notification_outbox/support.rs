@@ -9,6 +9,7 @@ use waddle_server::notification_outbox::{
     NotificationDrainDeps, NotificationOutboxError, NotificationOutboxStore,
     NotificationOutboxTarget, NotificationThreadId, PushServiceNodeName, RoomPolicyStore,
 };
+use waddle_server::push_service::{PushTenantIdentities, PushTenantIdentity};
 use waddle_xmpp::inbox::storage::InboxStorage;
 use waddle_xmpp::push::PushSubscriptionStore;
 use waddle_xmpp::xep::xep0191::{BlockingStorage, BlockingStorageError};
@@ -313,7 +314,17 @@ pub async fn enqueue_jobs_for_test(
             &blocking,
             &projection,
             deps,
-            service_jids[0],
+            // The target's service stands in as the recipient's own tenant's
+            // first-party Push Service, so the drain queues a job for it.
+            &PushTenantIdentities::new(vec![PushTenantIdentity::new(
+                candidate
+                    .recipient_bare_jid()
+                    .domain()
+                    .as_str()
+                    .parse()
+                    .expect("recipient domain"),
+                service_jids[0].clone(),
+            )]),
             DrainBatch {
                 scope: DrainScope::All,
                 batch_size: 16,

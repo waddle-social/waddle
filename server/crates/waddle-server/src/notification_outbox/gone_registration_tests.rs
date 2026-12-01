@@ -1,7 +1,7 @@
 //! XEP-0357 publish errors retire a gone target without consuming retry budget.
 
 use super::{
-    BareJid, NotificationOutboxJob, NotificationOutboxPublishOutcome, NotificationOutboxStore,
+    NotificationOutboxJob, NotificationOutboxPublishOutcome, NotificationOutboxStore,
     PushSubscriptionStore, STATUS_FAILED,
 };
 use crate::ingress::test_support::IngressFixture;
@@ -12,6 +12,7 @@ use crate::notification_outbox::{DrainBatch, DrainScope, NotificationCandidate};
 use crate::push_registrations::DatabasePushRegistrationStore;
 use crate::push_service::test_support::{fcm_registration, FCM_TEST_APP_ID};
 use crate::push_service::DatabasePushServiceStore;
+use jid::BareJid;
 
 async fn configured_push(fixture: &IngressFixture, service: &BareJid) -> DatabasePushServiceStore {
     DatabasePushServiceStore::new_with_secret_key_and_pubsub(

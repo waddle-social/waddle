@@ -82,8 +82,12 @@ impl RemotePushPublisher for S2sPushPublisher {
         let Some(state) = self.state.upgrade() else {
             return RemotePushPublishOutcome::Refused;
         };
-        // S2S is the default tenant's (`s2s.toml` `local_domains`).
-        let tenant = state.default_tenant();
+        // The recipient's own tenant publishes, from its domain, and
+        // classifies the service: another tenant's Push Service is never a
+        // remote one. A recipient no tenant serves publishes nowhere.
+        let Some(tenant) = state.tenant_for_address(&publication.recipient) else {
+            return RemotePushPublishOutcome::Refused;
+        };
         let home = tenant.domain();
         let service = Jid::from(publication.service.clone());
         let Some(UnservedDestination::Remote(destination)) = state

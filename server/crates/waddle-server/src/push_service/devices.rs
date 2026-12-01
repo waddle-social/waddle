@@ -568,22 +568,15 @@ impl DatabasePushServiceStore {
         app_id: &str,
         registration_for_node: impl FnOnce(&str) -> PushDeviceRegistration,
     ) -> Result<(super::types::PushServiceNode, PushServiceDevice), XmppError> {
+        let service = self.owner_service(owner_bare_jid)?;
         let now_ms = crate::time::now_ms();
         let mut tx = self
             .db
             .begin_immediate()
             .await
             .map_err(|error| XmppError::internal(error.to_string()))?;
-        let node = ensure_node_tx(
-            &mut tx,
-            owner_bare_jid,
-            app_id,
-            now_ms,
-            self.pubsub_boundary
-                .as_ref()
-                .map(|boundary| &boundary.service_jid),
-        )
-        .await?;
+        let node =
+            ensure_node_tx(&mut tx, owner_bare_jid, app_id, now_ms, service.as_ref()).await?;
         let registration = registration_for_node(node.node());
         let device = upsert_device_tx(
             &mut tx,
@@ -1272,7 +1265,9 @@ mod tests {
                 .await
                 .expect("push service db"),
             test_secret_key(),
-            "push.example.com".parse().expect("push service jid"),
+            "push.example.com"
+                .parse::<BareJid>()
+                .expect("push service jid"),
             Arc::new(FailingNodeConfigPubSubStorage::new()),
         )
         .await

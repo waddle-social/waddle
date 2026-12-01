@@ -183,6 +183,22 @@ pub fn add_tenant_extensions_disabled(reason: super::attributes::TenantExtension
     add_tenant_extensions_disabled_inner(1, reason);
 }
 
+fn add_push_tenant_unresolved(count: u64, stage: super::attributes::PushTenantStage) {
+    crate::counter_add!(
+        "xmpp.tenancy.push.unresolved",
+        "{notification}",
+        "Push notifications delivered through no Push Service because the recipient's tenant could not be resolved, by stage.",
+        count,
+        stage,
+    );
+}
+
+/// Count one push notification whose recipient's tenant could not be
+/// resolved, so no Push Service delivered it.
+pub fn increment_push_tenant_unresolved(stage: super::attributes::PushTenantStage) {
+    add_push_tenant_unresolved(1, stage);
+}
+
 fn add_sm_unacked_evicted(count: u64, path: SmEvictionPath) {
     crate::counter_add!(
         "xmpp.sm.unacked_evicted",
@@ -418,6 +434,9 @@ pub fn register_reliability_counters() {
     }
     for reason in super::attributes::TenantExtensionsFault::ALL {
         add_tenant_extensions_disabled_inner(0, reason);
+    }
+    for stage in super::attributes::PushTenantStage::ALL {
+        add_push_tenant_unresolved(0, stage);
     }
     for outcome in SmResumeOutcome::ALL {
         add_sm_resume_results(0, outcome);

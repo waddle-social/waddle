@@ -796,7 +796,9 @@ async fn explicit_revocation_retires_accepted_outbox_after_crash_gap(
                 &fixture.subscriptions,
                 &fixture.inbox,
                 &InMemoryBlockingStorage::new(),
-                &"new-push.example.com".parse().expect("renamed service"),
+                &"new-push.example.com"
+                    .parse::<BareJid>()
+                    .expect("renamed service"),
             )
             .await
             .expect("renamed completion")

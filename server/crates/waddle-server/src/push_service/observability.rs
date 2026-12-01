@@ -99,19 +99,29 @@ impl DatabasePushServiceStore {
         } else {
             false
         };
-        let local_service = self
-            .pubsub_boundary
-            .as_ref()
-            .filter(|_| registration_schema);
+        // Every served tenant's first-party Push Service is local.
+        let local_services = self
+            .first_party_services()
+            .filter(|_| registration_schema)
+            .map(|services| {
+                services
+                    .services()
+                    .map(ToString::to_string)
+                    .collect::<Vec<_>>()
+            });
         let mut params = crate::db_params![];
-        let registrations = if let Some(boundary) = local_service {
-            params.push(Value::from(boundary.service_jid.to_string()));
-            "SELECT CAST(COALESCE(SUM(CASE WHEN n.node IS NULL THEN 1 ELSE 0 END), 0) AS BIGINT) AS missing_nodes,
+        let registrations = match &local_services {
+            Some(services) if !services.is_empty() => {
+                let placeholders = vec!["?"; services.len()].join(", ");
+                params.extend(services.iter().cloned().map(Value::from));
+                format!(
+                    "SELECT CAST(COALESCE(SUM(CASE WHEN n.node IS NULL THEN 1 ELSE 0 END), 0) AS BIGINT) AS missing_nodes,
                 CAST(COALESCE(SUM(CASE WHEN n.node IS NOT NULL AND n.status <> 'active' THEN 1 ELSE 0 END), 0) AS BIGINT) AS inactive_nodes
              FROM push_registrations r LEFT JOIN push_nodes n ON n.node = r.node AND n.owner_bare_jid = r.owner_bare_jid
-             WHERE r.push_service_jid = ? AND r.status = 'enabled'"
-        } else {
-            "SELECT 0 AS missing_nodes, 0 AS inactive_nodes"
+             WHERE r.push_service_jid IN ({placeholders}) AND r.status = 'enabled'"
+                )
+            }
+            _ => "SELECT 0 AS missing_nodes, 0 AS inactive_nodes".to_owned(),
         };
         params.push(Value::from(MAX_PUBLISH_JOBS_PER_NODE * 9 / 10));
         let sql = format!(
@@ -141,7 +151,7 @@ impl DatabasePushServiceStore {
             unresolved_failed: count(1)?,
             retained_max_per_node: count(2)?,
             near_capacity_nodes: count(3)?,
-            local_registrations: if local_service.is_some() {
+            local_registrations: if local_services.is_some() {
                 Some(PushLocalRegistrationObservation {
                     missing_nodes: count(4)?,
                     inactive_nodes: count(5)?,

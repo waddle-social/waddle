@@ -1288,11 +1288,12 @@ impl DatabasePushServiceStore {
         node: &str,
     ) -> Result<(), XmppError> {
         if let Some(boundary) = &self.pubsub_boundary {
-            if service == Some(&boundary.service_jid) {
+            let own_service = boundary.service_for_owner(owner);
+            if let Some(own_service) = own_service.filter(|own| service == Some(own)) {
                 crate::push_registrations::disable_registration_tx(
                     tx,
                     owner,
-                    &boundary.service_jid,
+                    &own_service,
                     node,
                     "XEP-0357 §6: push node missing or inactive",
                 )
@@ -1312,6 +1313,17 @@ impl DatabasePushServiceStore {
         publish_options: Option<&Element>,
         canonical_delivery_id: Option<uuid::Uuid>,
     ) -> Result<PushPublishJobEnqueue, PushQueueAcceptanceError> {
+        // A tenant's Push Service accepts publications for its own
+        // accounts only; nothing is queued under another tenant's service.
+        if let (Some(boundary), Some(service)) = (&self.pubsub_boundary, push_service_jid) {
+            if boundary.service_for_owner(publisher).as_ref() != Some(service) {
+                return Err(PushQueueAcceptanceError::KnownNotAccepted(
+                    XmppError::forbidden(Some(
+                        "Push Service does not serve this account's tenant".to_string(),
+                    )),
+                ));
+            }
+        }
         let mut tx = self
             .db
             .begin_immediate()

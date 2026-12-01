@@ -321,22 +321,15 @@ impl DatabasePushServiceStore {
         owner_bare_jid: &BareJid,
         app_id: &str,
     ) -> Result<PushServiceNode, XmppError> {
+        let service = self.owner_service(owner_bare_jid)?;
         let now_ms = crate::time::now_ms();
         let mut tx = self
             .db
             .begin_immediate()
             .await
             .map_err(|error| XmppError::internal(error.to_string()))?;
-        let node = ensure_node_tx(
-            &mut tx,
-            owner_bare_jid,
-            app_id,
-            now_ms,
-            self.pubsub_boundary
-                .as_ref()
-                .map(|boundary| &boundary.service_jid),
-        )
-        .await?;
+        let node =
+            ensure_node_tx(&mut tx, owner_bare_jid, app_id, now_ms, service.as_ref()).await?;
         tx.commit()
             .await
             .map_err(|error| XmppError::internal(error.to_string()))?;
@@ -429,10 +422,10 @@ impl DatabasePushServiceStore {
             validate_len("Push Service node", node, MAX_NODE_ID_LEN)?;
         }
         let now_ms = crate::time::now_ms();
-        let service = self
-            .pubsub_boundary
-            .as_ref()
-            .map(|boundary| &boundary.service_jid);
+        // An account whose tenant cannot be resolved has no registration
+        // at any tenant's service to retire; its own nodes still disable.
+        let service = self.owner_service(owner_bare_jid).ok().flatten();
+        let service = service.as_ref();
         let mut tx = crate::ingress_uow::begin_raw_ingress_writer(&self.db)
             .await
             .map_err(|error| XmppError::internal(error.to_string()))?;

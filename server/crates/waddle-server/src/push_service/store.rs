@@ -26,6 +26,7 @@ use super::apns_dispatch::ApnsProvider;
 use super::fcm_dispatch::FcmProvider;
 use super::owner::PUSH_SCHEMA_ADVISORY_LOCK_KEY;
 use super::secrets::PushSecretCipher;
+use super::tenancy::{PushServices, PushTenantIdentities};
 
 #[derive(Clone)]
 pub struct DatabasePushServiceStore {
@@ -45,10 +46,6 @@ pub struct DatabasePushServiceStore {
     /// Transport-layer sender for outbound Web Push HTTPS posts. Paired
     /// with [`Self::vapid_signer`] — both Some or both None.
     pub(super) web_push_sender: Option<Arc<dyn WebPushSender>>,
-    /// VAPID `sub` claim (RFC 8292 §2) used when minting JWTs for outbound
-    /// Web Push delivery. Set together with [`Self::vapid_signer`] and
-    /// [`Self::web_push_sender`]; all three are Some or all three are None.
-    pub(super) vapid_sub: Option<VapidSub>,
     /// APNs provider (#529). `None` when `WADDLE_APNS_*` is unset:
     /// Apple devices then record `apns-not-configured`.
     pub(super) apns: Option<ApnsProvider>,
@@ -62,8 +59,22 @@ pub struct DatabasePushServiceStore {
 
 #[derive(Clone)]
 pub(super) struct PushServicePubSubBoundary {
-    pub(super) service_jid: BareJid,
+    /// The tenants whose first-party Push Services this store backs. Each
+    /// account's nodes, registrations and publications live at its own
+    /// tenant's service only.
+    pub(super) services: PushServices,
     pub(super) storage: Arc<dyn PubSubStorage>,
+}
+
+impl PushServicePubSubBoundary {
+    /// The first-party Push Service of `owner`'s tenant, or `None` when its
+    /// tenant cannot be resolved.
+    pub(super) fn service_for_owner(&self, owner: &BareJid) -> Option<BareJid> {
+        self.services
+            .identities()
+            .for_account(owner)
+            .map(|tenant| tenant.service().clone())
+    }
 }
 
 pub(super) async fn lock_owner_tx(
@@ -127,14 +138,14 @@ impl DatabasePushServiceStore {
     pub async fn new_with_secret_key_and_pubsub(
         db: Database,
         secret_key: &[u8],
-        service_jid: BareJid,
+        services: impl Into<PushServices>,
         pubsub_storage: Arc<dyn PubSubStorage>,
     ) -> Result<Self, XmppError> {
         let store = Self::uninitialized(
             db,
             secret_key,
             Some(PushServicePubSubBoundary {
-                service_jid,
+                services: services.into(),
                 storage: pubsub_storage,
             }),
         );
@@ -155,7 +166,6 @@ impl DatabasePushServiceStore {
             pubsub_boundary,
             vapid_signer: None,
             web_push_sender: None,
-            vapid_sub: None,
             apns: None,
             apns_voip_topic: None,
             fcm: None,
@@ -193,14 +203,14 @@ impl DatabasePushServiceStore {
     pub async fn attach_existing(
         db: Database,
         secret_key: &[u8],
-        service_jid: BareJid,
+        services: impl Into<PushServices>,
         pubsub_storage: Arc<dyn PubSubStorage>,
     ) -> Result<Self, super::PushServiceAttachError> {
         Self::attach_existing_inner(
             db,
             secret_key,
             Some(PushServicePubSubBoundary {
-                service_jid,
+                services: services.into(),
                 storage: pubsub_storage,
             }),
         )
@@ -235,21 +245,62 @@ impl DatabasePushServiceStore {
         self
     }
 
-    /// Install the VAPID signer + Web Push transport + VAPID `sub` claim
-    /// for outbound delivery. Called once at boot from `server::http`. All
-    /// three arguments are paired — Web Push cannot dispatch without any
-    /// of them, and the publish-job worker treats absence of any one as
-    /// [`waddle_xmpp::push::WebPushCapability::Degraded`].
+    /// Install the VAPID signer + Web Push transport for outbound delivery.
+    /// Called once at boot from `server::http`. Both are paired — Web Push
+    /// cannot dispatch without either, and the publish-job worker treats
+    /// absence of one as [`waddle_xmpp::push::WebPushCapability::Degraded`].
+    /// The signing key is shared; the RFC 8292 `sub` claim is chosen per
+    /// delivery from the recipient's tenant ([`Self::vapid_sub_for`]).
     pub fn with_web_push_provider(
         mut self,
         vapid_signer: Arc<dyn VapidSigner>,
         web_push_sender: Arc<dyn WebPushSender>,
-        vapid_sub: VapidSub,
     ) -> Self {
         self.vapid_signer = Some(vapid_signer);
         self.web_push_sender = Some(web_push_sender);
-        self.vapid_sub = Some(vapid_sub);
         self
+    }
+
+    /// The first-party Push Services of the tenants this store serves now,
+    /// or `None` for a store without the PubSub server boundary, which
+    /// serves no tenant's notifications.
+    pub fn first_party_services(&self) -> Option<PushTenantIdentities> {
+        self.pubsub_boundary
+            .as_ref()
+            .map(|boundary| boundary.services.identities())
+    }
+
+    /// The first-party Push Service of `owner`'s tenant, which its nodes
+    /// and registrations live at: `None` for a store without the PubSub
+    /// boundary, and an error when this store serves tenants and `owner`'s
+    /// cannot be resolved, so no tenant's service ever holds it.
+    pub(super) fn owner_service(&self, owner: &BareJid) -> Result<Option<BareJid>, XmppError> {
+        let Some(boundary) = &self.pubsub_boundary else {
+            return Ok(None);
+        };
+        boundary.service_for_owner(owner).map(Some).ok_or_else(|| {
+            XmppError::forbidden(Some(
+                "Account is not served by a tenant of this Push Service".to_string(),
+            ))
+        })
+    }
+
+    /// The RFC 8292 §2 VAPID `sub` claim of a Web Push delivery to
+    /// `owner`'s devices: `mailto:postmaster@<account domain>` of the
+    /// tenant `owner` is an account of. `None`, so no Web Push delivery,
+    /// when this store serves tenants and `owner`'s cannot be resolved. A
+    /// store without the PubSub boundary serves the account's own domain.
+    pub(super) fn vapid_sub_for(&self, owner: &BareJid) -> Option<VapidSub> {
+        let sub = match &self.pubsub_boundary {
+            Some(boundary) => boundary
+                .services
+                .identities()
+                .for_account(owner)?
+                .vapid_sub(),
+            None => VapidSub::default_for_domain(owner.domain().as_str()),
+        };
+        sub.inspect_err(|error| tracing::warn!(%error, "VAPID sub claim could not be derived"))
+            .ok()
     }
 
     /// Install the APNs provider token source, HTTP/2 transport and the
@@ -677,11 +728,11 @@ impl DatabasePushServiceStore {
         Ok(())
     }
 
-    /// `true` when all three Web Push provider slots are wired
-    /// (`vapid_signer`, `web_push_sender`, `vapid_sub`). Without them,
+    /// `true` when both Web Push provider slots are wired
+    /// (`vapid_signer`, `web_push_sender`). Without them,
     /// Web devices record the transient `web-not-configured` marker.
     pub(super) fn web_push_provider_ready(&self) -> bool {
-        self.vapid_signer.is_some() && self.web_push_sender.is_some() && self.vapid_sub.is_some()
+        self.vapid_signer.is_some() && self.web_push_sender.is_some()
     }
 
     /// `true` when any real provider (Web Push, APNs or FCM) is wired,
