@@ -72,6 +72,8 @@ public enum XmppEvent: Sendable {
     /// The room's configuration changed in a way that is not
     /// privacy-related (XEP-0045 §10.2.1, status 104).
     case roomConfigurationChanged(BareJID)
+    /// A Space on another server that the account follows changed its rooms.
+    case remoteSpace(RemoteSpaceEvent)
     /// SASL failure: the presented credential is dead.
     case authenticationFailed
 }
@@ -390,4 +392,4 @@ public protocol AdminPort: AnyObject, Sendable {
 }
 
 /// The full surface the session coordinator drives.
-public typealias XmppPort = ConnectionPort & MessagingPort & BlockingPort & ArchivePort & ReadStatePort & DirectoryPort & ProfilePort & UploadPort & PushPort & CommandPort & CallPort & CommunityPort & EventsPort & PlanningPort & StickerPort & AdminPort
+public typealias XmppPort = ConnectionPort & MessagingPort & BlockingPort & ArchivePort & ReadStatePort & DirectoryPort & ProfilePort & UploadPort & PushPort & CommandPort & CallPort & CommunityPort & EventsPort & PlanningPort & StickerPort & AdminPort & RemoteServerPort

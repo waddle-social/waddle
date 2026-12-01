@@ -94,8 +94,17 @@ struct BrowseRoomsView: View {
                     .foregroundStyle(Theme.Colors.fgMuted)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
-            if session.canCreateRooms && !page.rows.isEmpty {
-                newRoomButton
+            HStack(spacing: Theme.Spacing.s) {
+                Button {
+                    navigation.sheet = .browseServer
+                } label: {
+                    Label("Browse a server", systemImage: "globe")
+                }
+                .buttonStyle(.huddle())
+                .disabled(model.joining != nil)
+                if session.canCreateRooms && !page.rows.isEmpty {
+                    newRoomButton
+                }
             }
         }
     }
