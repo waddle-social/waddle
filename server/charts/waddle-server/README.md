@@ -75,19 +75,16 @@ By default this chart creates a PVC and stores:
 
 Primary database wiring is DSN/driver based for sqlx:
 
-- `WADDLE_DB_DRIVER` (default: `postgres`)
+- `WADDLE_DB_DRIVER` (default: `sqlite`)
 - `WADDLE_DATABASE_URL` (primary DB DSN)
 - `WADDLE_XMPP_MAM_DATABASE_URL` (optional SQLite MAM DSN override)
 - `WADDLE_XMPP_INBOX_DATABASE_URL` (optional SQLite inbox DSN override)
 - `WADDLE_DB_POOL_SIZE` (`database.poolSize`, default: `10`) — main/shared pool
   connection cap.
-- `WADDLE_DB_CONTROL_PLANE_POOL_SIZE` (`database.controlPlanePoolSize`, default: `4`)
-  — dedicated control-plane pool size.
 - `WADDLE_DB_ACQUIRE_TIMEOUT_SECS` (no chart value; set through
   `containerExtraEnv`, default: `30`, accepted `1`–`300`) — how long a
   caller of the global database's main pool waits for a connection before
-  failing with a pool timeout. PostgreSQL owner stores share that pool;
-  Lowering it turns a
+  failing with a pool timeout. Lowering it turns a
   stalled acquisition into a client-visible timeout (a stream error for
   sessions without stream management); measure first.
 
@@ -96,14 +93,6 @@ Set DSNs with either:
 - non-sensitive `database.*` values (ConfigMap), or
 - `secret.databaseUrl` (recommended for credentials); SQLite overrides may use
   `secret.xmppMamDatabaseUrl` / `secret.xmppInboxDatabaseUrl` / `secret.xmppPubsubDatabaseUrl`.
-
-For PostgreSQL owner startup, set only the global database URL. Leave all
-per-store URLs unset (MAM, inbox, PubSub, spaces metadata, channel-space links,
-SM, and pending delivery) so they inherit `WADDLE_DATABASE_URL` and share its
-main pool. Explicit overrides are rejected even when they equal the global
-URL. Leave `database.xmppMamUrl`, `database.xmppInboxUrl`,
-`database.xmppPubsubUrl` and their `secret.xmpp*DatabaseUrl` counterparts empty,
-and omit per-store URL variables from `containerExtraEnv` and external Secrets.
 
 Scaling note:
 - `replicaCount` above 1 fails render: a deployment is one process.
@@ -141,7 +130,7 @@ from explicit `secret.*` values:
 - `WADDLE_AUTH_PROVIDERS_JSON`
 - `WADDLE_DATABASE_URL`
 - `WADDLE_XMPP_MAM_DATABASE_URL`, `WADDLE_XMPP_INBOX_DATABASE_URL`,
-  `WADDLE_XMPP_PUBSUB_DATABASE_URL` (SQLite overrides only; leave unset for PostgreSQL)
+  `WADDLE_XMPP_PUBSUB_DATABASE_URL` (SQLite overrides only)
 - `WADDLE_SPICEDB_PRESHARED_KEY`
 
 Provider JSON may also be set in `config.authProvidersJson`, but
@@ -388,9 +377,9 @@ a ConfigMap. The full procedure is in
   stalled runtime heartbeat (`runtime_stalled`). It never checks the database
   itself.
 - Readiness probe: `GET /ready` — database, lineage and node lifecycle
-  (drain), answered within 1.5 s. During a Postgres outage the pod goes
+  (drain), answered within 1.5 s. While the database is unavailable the pod goes
   unready (no Service endpoints), stays live, and becomes ready again in
-  place when Postgres returns.
+  place when it returns.
 
 Both are configurable via `probes.*`. Keep `probes.readiness.timeoutSeconds`
 at 2 or more: readiness bounds itself at 1.5 s.
