@@ -11,7 +11,7 @@ use waddle_xmpp::ownership::account_resource_transition::{
     AccountResourceRevision, ACCOUNT_RESOURCE_OPERATION_CAPACITY,
 };
 use waddle_xmpp::ownership::joint_identity::SmBinding;
-use waddle_xmpp::ownership::{BindingRef, Entity, EntityType, SmSessionKey, UserClaimIdentity};
+use waddle_xmpp::ownership::{BindingRef, SmSessionKey, UserClaimIdentity};
 
 use super::decision::{
     check_account, decide, decide_presentation, operation_key, Decision, MutationKind,
@@ -34,14 +34,10 @@ const SESSION_STATE_TERMINAL: i64 = 4;
 
 /// Account resource rows in SQLite (single node) or PostgreSQL.
 ///
-/// The store holds no resource state in memory. On a clustered store every
-/// write also proves, in its own transaction, that its authority is the
-/// account's row in `clustering_claims`, so a node that lost the claim
-/// cannot write the account's rows.
+/// The store holds no resource state in memory.
 #[derive(Clone)]
 pub struct DatabaseAccountBindingStore {
     db: Database,
-    clustered: bool,
 }
 
 impl DatabaseAccountBindingStore {
@@ -50,21 +46,13 @@ impl DatabaseAccountBindingStore {
     /// read-only snapshot and nothing is created. On SQLite, or PostgreSQL
     /// without a restricted runtime role, the relations are created if
     /// absent.
-    pub async fn open(db: Database, clustered: bool) -> Result<Self, AccountBindingStoreError> {
-        if clustered && db.driver() != DatabaseDriver::Postgres {
-            return Err(AccountBindingStoreError::ClusterRequiresPostgres);
-        }
+    pub async fn open(db: Database) -> Result<Self, AccountBindingStoreError> {
         if db.uses_attested_postgres_pool() {
             super::runtime_attach::verify(&db).await?;
         } else {
             bootstrap_schema_owner(&db).await?;
         }
-        Ok(Self { db, clustered })
-    }
-
-    /// Whether every write asserts the account's claim row.
-    pub fn is_clustered(&self) -> bool {
-        self.clustered
+        Ok(Self { db })
     }
 
     /// Begin a write transaction. SQLite takes its write lock immediately,
@@ -85,49 +73,16 @@ impl DatabaseAccountBindingStore {
         .await?)
     }
 
-    /// Begin a write under `authority`. On a clustered store the exact
-    /// claim row `(user_actor:<bare JID>, node, node epoch, claim epoch)`
-    /// must exist. The row is share-locked for the rest of the transaction,
-    /// so the claim cannot be stolen or released before the write it
-    /// authorizes commits. It is taken before the resource row lock.
+    /// Begin a write under `authority`, which must name the account's own
+    /// resource.
     async fn begin_authorized(
         &self,
         authority: &UserClaimIdentity,
         full_jid: &FullJid,
     ) -> Result<EnteredTransaction<'_>, AccountBindingStoreError> {
         check_account(authority, full_jid)?;
-        let mut tx = self.begin_write().await?;
-        if self.clustered && !claim_is_held(&mut tx, authority).await? {
-            tx.rollback().await?;
-            return Err(AccountBindingStoreError::ClaimNotHeld);
-        }
-        Ok(tx)
+        self.begin_write().await
     }
-}
-
-/// Whether the claim row the identity names exists, share-locked for the
-/// rest of the transaction. A standalone process identity names no row.
-async fn claim_is_held(
-    tx: &mut Transaction<'_>,
-    claim: &UserClaimIdentity,
-) -> Result<bool, AccountBindingStoreError> {
-    let node = claim
-        .owner()
-        .clustered_node()
-        .ok_or(AccountBindingStoreError::ClaimRequired)?;
-    let mut rows = tx
-        .query(
-            "SELECT 1 FROM clustering_claims WHERE entity = ? AND node_id = ? \
-             AND node_epoch = ? AND claim_epoch = ? FOR SHARE",
-            crate::db_params![
-                Entity::new(EntityType::UserActor, claim.bare_jid().to_string()).to_string(),
-                node.node_id,
-                node.node_epoch,
-                claim.claim_epoch().0,
-            ],
-        )
-        .await?;
-    Ok(rows.next().await?.is_some())
 }
 
 /// Row lock suffix: PostgreSQL locks the selected row; SQLite's immediate

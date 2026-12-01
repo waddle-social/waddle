@@ -162,7 +162,7 @@ fn directory(
 async fn harness(name: &str) -> Harness {
     let db = Database::in_memory(name).await.expect("in-memory database");
     let store = Arc::new(
-        DatabaseAccountBindingStore::open(db, false)
+        DatabaseAccountBindingStore::open(db)
             .await
             .expect("open the store"),
     );

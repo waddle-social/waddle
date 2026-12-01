@@ -381,23 +381,6 @@ async fn destroyed_lifecycle_is_current(
     use crate::db::{row_value, Value};
 
     let Some(lifecycle) = lifecycle else {
-        // A clustered legacy row without a lifecycle cannot be safely replayed
-        // after a room-JID reuse. Return an error rather than a stale-result
-        // success, so the lease is released and the completion remains visible
-        // for explicit recovery instead of being acknowledged without cleanup.
-        #[cfg(feature = "clustering")]
-        if state
-            .deps
-            .app_state
-            .clustering_claims
-            .muc_durable_store
-            .is_some()
-        {
-            return Err(());
-        }
-        #[cfg(not(feature = "clustering"))]
-        return Ok(true);
-        #[cfg(feature = "clustering")]
         return Ok(true);
     };
     let rows = state
@@ -591,19 +574,6 @@ async fn complete_destroy_snapshot(
                 if outcome == waddle_xmpp::registry::BroadcastOutcome::Delivered {
                     // No-op: local delivery succeeded.
                 } else if delivery_outcome_warrants_retry(&outcome) {
-                    #[cfg(feature = "clustering")]
-                    {
-                        if !try_deliver_registered_remote_destroy_notification(
-                            state,
-                            &session_jid,
-                            &frame,
-                        )
-                        .await
-                        {
-                            return Err(());
-                        }
-                    }
-                    #[cfg(not(feature = "clustering"))]
                     {
                         // Non-delivered local delivery is best-effort on
                         // non-clustered nodes and must not block destroy
@@ -634,26 +604,6 @@ fn snapshot_recipients_include_session(
 
 fn delivery_outcome_warrants_retry(outcome: &waddle_xmpp::registry::BroadcastOutcome) -> bool {
     !matches!(outcome, waddle_xmpp::registry::BroadcastOutcome::Delivered,)
-}
-
-#[cfg(feature = "clustering")]
-async fn try_deliver_registered_remote_destroy_notification(
-    state: &WebSocketState,
-    target: &FullJid,
-    stanza: &Stanza,
-) -> bool {
-    let Some(addressing) = state.deps.app_state.clustering_claims.addressing() else {
-        return true;
-    };
-    addressing
-        .connection(target)
-        .deliver_to_registered_remote(
-            stanza,
-            waddle_xmpp::registry::DeliveryKind::DirectFrame,
-            None,
-        )
-        .await
-        .is_some()
 }
 
 const DESTROY_COMPLETION_LEASE_TIMEOUT_MS: i64 = 30_000;
@@ -1260,39 +1210,13 @@ async fn reconcile_foreign_inert_destroy_completions(state: &WebSocketState) {
             continue;
         };
         if lifecycle_id.is_none() {
-            #[cfg(feature = "clustering")]
-            if state
-                .deps
-                .app_state
-                .clustering_claims
-                .muc_durable_store
-                .is_some()
-            {
-                debug!(attempt = %attempt.as_uuid(), "Skipping foreign inert MUC destroy completion without terminal lifecycle proof");
-                continue;
-            }
             if reclaim_foreign_inert_destroy_completion(state, attempt).await {
                 debug!(attempt = %attempt.as_uuid(), "Reclaimed foreign inert MUC destroy completion without terminal lifecycle proof");
             }
             continue;
         }
-        #[cfg(feature = "clustering")]
-        let committed = match &state.deps.app_state.clustering_claims.muc_durable_store {
-            Some(store) => match store.recover_inert_destroy_completion(&attempt).await {
-                Ok(committed) => committed,
-                Err(error) => {
-                    warn!(attempt = %attempt.as_uuid(), %error, "Failed to prove inert MUC destroy completion's terminal lifecycle");
-                    continue;
-                }
-            },
-            // Lifecycle-less foreign rows were already reclaimed above; any
-            // remaining foreign inert row in single-node mode cannot be
-            // proven committed and must remain inert.
-            None => false,
-        };
         // Builds without the `clustering` feature reclaim lifecycle-less
         // foreign rows above and have no durable proof path for anything else.
-        #[cfg(not(feature = "clustering"))]
         let committed = false;
         if committed {
             let _ = arm_recovered_inert_destroy_completion(state, attempt).await;
@@ -1612,18 +1536,6 @@ pub(super) async fn handle_muc_owner_and_moderation_iq_as(
                 .await
             {
                 Ok(waddle_xmpp::muc::room_registry_actor::DestroyRoomOutcome::Destroyed) => {
-                    // In clustered mode the durable destroy transaction has
-                    // already armed this attempt's outbox row. Retain the
-                    // non-clustered fast path, whose registry has no durable
-                    // room-store transaction to extend.
-                    #[cfg(feature = "clustering")]
-                    let clustered = state
-                        .deps
-                        .app_state
-                        .clustering_claims
-                        .muc_durable_store
-                        .is_some();
-                    #[cfg(not(feature = "clustering"))]
                     let clustered = false;
                     if !clustered && !arm_destroy_completion_recovery(state, attempt).await {
                         return vec![build_iq_error_xml_typed(

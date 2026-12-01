@@ -1,13 +1,9 @@
-#[cfg(feature = "clustering")]
-use super::open_for_cluster_mode_with_lineage;
 use super::KeyedSnapshotOutcome;
 use super::{
     schema, Arc, DatabaseSmPersistence, DateTime, FullJid, IngressCustodyDisposition,
     PersistedIngressAppend, PersistedSession, PersistedUnackedStanza, PromotionAppendOutcome, Show,
     SmAckWindow, SmPersistenceError, SmPersistenceStorage, SmSessionId, Stanza, Utc,
 };
-#[cfg(feature = "clustering")]
-use super::{Database, DatabaseConfig, DatabaseDriver};
 
 use chrono::TimeZone;
 use std::time::Duration;
@@ -75,19 +71,6 @@ fn fixture_principal() -> AuthenticatedPrincipalRef {
         AuthContextVersion::INITIAL,
         PrincipalAuthEpoch::INITIAL,
     )
-}
-
-#[cfg(feature = "clustering")]
-#[tokio::test]
-async fn clustering_refuses_portable_sm_persistence() {
-    let global_db = crate::db::Database::in_memory("cluster-sm-portable-rejected")
-        .await
-        .expect("in-memory global database");
-    let error = match open_for_cluster_mode_with_lineage(true, None, &global_db).await {
-        Ok(_) => panic!("cluster mode must never fall back to unfenced portable persistence"),
-        Err(error) => error,
-    };
-    assert!(matches!(error, SmPersistenceError::ClusterRequiresPostgres));
 }
 
 #[tokio::test]
@@ -1991,10 +1974,6 @@ async fn postgres_claimed_ack_journal_preserves_custody_until_exact_confirmation
     let Some(url) = waddle_ws_test_support::require_test_postgres_url() else {
         return;
     };
-    #[cfg(feature = "clustering")]
-    let _lock = crate::clustering::claims::clustering_control_plane_table_lock()
-        .lock()
-        .await;
     let storage = DatabaseSmPersistence::open(Some(&url)).await.unwrap();
     assert_ack_journal_custody(
         &storage,

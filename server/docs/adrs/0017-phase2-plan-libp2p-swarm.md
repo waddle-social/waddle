@@ -1,5 +1,9 @@
 # ADR-0017 Phase 2 Plan — Owned libp2p Swarm (Discovery-Only, Flag-Gated)
 
+> **Superseded by [ADR-0022](./0022-per-tenant-turso-storage.md):** the clustering layer
+> was removed. Waddle runs one process per deployment. This document is retained as a
+> historical record.
+
 Companion execution note to [ADR-0017](./0017-horizontal-scaling-remote-actors.md)
 and the [Phase 1 completion note](./0017-phase1-completion-authoritative-registration.md).
 Status: **Phase 2 implemented — Slices 0–6 landed** (each council-reviewed;

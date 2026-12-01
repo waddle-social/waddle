@@ -5873,8 +5873,6 @@ async fn attested_shared_pool_keeps_main_and_ingress_admission_disjoint() {
         },
         database_pool.global().clone(),
         lineage.clone(),
-        #[cfg(feature = "clustering")]
-        None,
     )
     .await;
     assert!(matches!(
@@ -5904,8 +5902,6 @@ async fn attested_shared_pool_keeps_main_and_ingress_admission_disjoint() {
                 deployment_uuid: Some(fixture.lineage.deployment_uuid),
                 action: None,
             },
-            #[cfg(feature = "clustering")]
-            None,
         )
         .await;
     assert!(matches!(
@@ -5956,8 +5952,6 @@ async fn attested_shared_pool_keeps_main_and_ingress_admission_disjoint() {
             deployment_uuid: Some(fixture.lineage.deployment_uuid),
             action: None,
         },
-        #[cfg(feature = "clustering")]
-        None,
     )
     .await
     .expect("authority accepts only the attested ingress lane");
@@ -7047,7 +7041,7 @@ async fn attested_main_registry_case(fixture: &Fixture) {
         registry: &LineageRegistry,
         config: &LineageConfig,
     ) -> waddle_server::db::lineage::LineageReport {
-        registry.attest(config, true, Duration::from_secs(2)).await
+        registry.attest(config, Duration::from_secs(2)).await
     }
     async fn assert_ready(registry: &LineageRegistry, config: &LineageConfig) {
         let result = report(registry, config).await;
@@ -7286,9 +7280,7 @@ async fn attested_main_registry_case(fixture: &Fixture) {
     // Hold the only main-lane transaction beyond the readiness deadline. The
     // cancelled checkout must not reuse last_good or leak the admission permit.
     let held = database.begin().await.expect("hold main admission");
-    let saturated = registry
-        .attest(&config, true, Duration::from_millis(75))
-        .await;
+    let saturated = registry.attest(&config, Duration::from_millis(75)).await;
     assert_eq!(
         saturated.failures(),
         &[(DurableStore::Global, LineageStatus::ProbeTimeout)]
@@ -7317,7 +7309,7 @@ async fn attested_main_registry_case(fixture: &Fixture) {
     .await
     .expect("block physical attestation");
     let (blocked, observed) = tokio::join!(
-        registry.attest(&config, true, Duration::from_secs(2)),
+        registry.attest(&config, Duration::from_secs(2)),
         tokio::time::timeout(Duration::from_millis(1500), async {
             loop {
                 let waiting: Option<i32> = sqlx::query_scalar(
@@ -7454,7 +7446,7 @@ async fn attested_control_plane_registry_case(fixture: &Fixture) {
     builder.register_database(DurableStore::Global, database.clone());
     builder.register_control_plane(DurableStore::ControlPlane, database.clone());
     let registry = builder.seal();
-    let initial = registry.attest(&config, true, Duration::from_secs(3)).await;
+    let initial = registry.attest(&config, Duration::from_secs(3)).await;
     assert!(
         initial.is_attested(),
         "both restricted pools attest: {:?}",
@@ -7466,7 +7458,7 @@ async fn attested_control_plane_registry_case(fixture: &Fixture) {
         action: None,
     };
     let report = registry
-        .attest(&wrong_deployment, true, Duration::from_secs(3))
+        .attest(&wrong_deployment, Duration::from_secs(3))
         .await;
     for store in [DurableStore::Global, DurableStore::ControlPlane] {
         assert!(report
@@ -7479,7 +7471,7 @@ async fn attested_control_plane_registry_case(fixture: &Fixture) {
         action: Some(lineage::LineageAction::Enroll),
     };
     let report = registry
-        .attest(&operator_action, true, Duration::from_secs(3))
+        .attest(&operator_action, Duration::from_secs(3))
         .await;
     for store in [DurableStore::Global, DurableStore::ControlPlane] {
         assert!(report
@@ -7487,7 +7479,7 @@ async fn attested_control_plane_registry_case(fixture: &Fixture) {
             .contains(&(store, LineageStatus::VerificationFailed)));
     }
     assert!(registry
-        .attest(&config, true, Duration::from_secs(3))
+        .attest(&config, Duration::from_secs(3))
         .await
         .is_attested());
 
@@ -7546,9 +7538,7 @@ async fn attested_control_plane_registry_case(fixture: &Fixture) {
         Ok::<(), DatabaseError>(())
     });
     wait_for_active_query(&fixture.admin, &marker).await;
-    let saturated = registry
-        .attest(&config, true, Duration::from_millis(250))
-        .await;
+    let saturated = registry.attest(&config, Duration::from_millis(250)).await;
     assert_eq!(
         saturated.failures(),
         &[(DurableStore::ControlPlane, LineageStatus::ProbeTimeout)]
@@ -7564,7 +7554,7 @@ async fn attested_control_plane_registry_case(fixture: &Fixture) {
         .await
         .expect("join held control-plane query")
         .expect("held control-plane query completes");
-    let recovered = registry.attest(&config, true, Duration::from_secs(3)).await;
+    let recovered = registry.attest(&config, Duration::from_secs(3)).await;
     assert!(
         recovered.is_attested(),
         "control-plane readiness recovers: {:?}",

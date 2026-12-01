@@ -1,5 +1,9 @@
 # ADR-0017 Phase 3 Plan — Postgres-Authoritative Ownership Claims
 
+> **Superseded by [ADR-0022](./0022-per-tenant-turso-storage.md):** the clustering layer
+> was removed. Waddle runs one process per deployment. This document is retained as a
+> historical record.
+
 > **Superseded (2026-08-07):** The ISR (XEP-0397) design and
 > `clustering_isr_tokens` store described below have been removed outright — see
 > issue #1631 and

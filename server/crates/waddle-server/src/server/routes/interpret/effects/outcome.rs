@@ -1,6 +1,4 @@
 //! Typed results shared by assumed planning and immediate execution.
-#[cfg(feature = "clustering")]
-use crate::ingress::execute::RelayFrameReceiptCompletion;
 use crate::server::routes::websocket::handlers::message::muc_invite::InviteLedgerError;
 use crate::server::routes::websocket::handlers::message::muc_invite::InviteLedgerOutcome;
 use crate::server::routes::websocket::handlers::message::muc_invite::MucUserDeliveryError;
@@ -26,11 +24,6 @@ pub enum EffectOutcome {
     Frames(Vec<Stanza>),
     /// Frames whose origin association was captured by their producer.
     ProvenancedFrames(Vec<waddle_xmpp::stream_management::SmProvenancedStanza>),
-    #[cfg(feature = "clustering")]
-    RelayFrames {
-        frames: Vec<waddle_xmpp::stream_management::SmProvenancedStanza>,
-        completion: RelayFrameReceiptCompletion,
-    },
     Archive(Result<StoreOutcome, MamStorageError>),
     Inbox(Result<InboxEntry, InboxStorageError>),
     PlannedInbox(ProjectionRef),

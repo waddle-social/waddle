@@ -1,9 +1,3 @@
-#[cfg(feature = "clustering")]
-use crate::clustering::ordered_relay::MucProxyOrigin;
-#[cfg(feature = "clustering")]
-use crate::clustering::ordered_relay::OrderedRelayMucProxyKind;
-#[cfg(feature = "clustering")]
-use crate::clustering::route_bridge::OrderedRelayMucProxyOutcome;
 use crate::server::routes::interpret::OrderedRelayRouteOrigin;
 use jid::{BareJid, FullJid, Jid};
 use tracing::{debug, info, warn};
@@ -39,8 +33,6 @@ mod muc_update;
 mod probe;
 mod regular;
 mod remote;
-#[cfg(feature = "clustering")]
-pub(crate) mod room_request;
 mod subscription;
 
 pub use muc::parse_room_jid_context;
@@ -57,7 +49,7 @@ pub use muc::{
     resolve_managed_channel_entry_access, resolve_muc_room_archive_access,
     resolve_muc_room_archive_access_as, MucJoinRequest, RoomArchiveAccess,
 };
-#[cfg(any(test, feature = "clustering"))]
+#[cfg(test)]
 pub use muc::{handle_muc_join, MucJoinConnectionContext};
 pub(crate) use muc::{honoured_legacy_affiliation, principal_witness};
 pub(crate) use muc_update::{try_handle_muc_presence_update, PresenceNickAuthority};
@@ -178,8 +170,6 @@ mod delay_strip_tests {
 mod tests;
 
 mod implementation;
-#[cfg(feature = "clustering")]
-pub(crate) use implementation::handle_ordered_relay_presence_request;
 pub use implementation::handle_presence_with_ordered_relay;
 #[cfg(test)]
 use implementation::strip_client_authored_delay;

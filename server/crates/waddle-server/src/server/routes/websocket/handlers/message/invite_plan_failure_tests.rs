@@ -41,10 +41,6 @@ async fn submission(fixture: &IngressFixture, plan: IngressPlan) -> IngressSubmi
     submission.identity = IngressStreamIdentity::Resumable {
         stream_id,
         sm_ingress_id,
-        #[cfg(feature = "clustering")]
-        owner: waddle_xmpp::ownership::NodeIdentity::new("unused", "single-node"),
-        #[cfg(feature = "clustering")]
-        claim_epoch: waddle_xmpp::ownership::ClaimEpoch(1),
         reserved_wire_position: WireHandledCount::new(1),
         checkpoint_h: WireHandledCount::new(1),
     };

@@ -1,5 +1,9 @@
 # ADR-0017 Phase 4 Plan - Cross-Node Routing GA and Helm Unlock
 
+> **Superseded by [ADR-0022](./0022-per-tenant-turso-storage.md):** the clustering layer
+> was removed. Waddle runs one process per deployment. This document is retained as a
+> historical record.
+
 Companion execution note to [ADR-0017](./0017-horizontal-scaling-remote-actors.md),
 the [Phase 2 plan](./0017-phase2-plan-libp2p-swarm.md), and the
 [Phase 3 plan](./0017-phase3-plan-ownership-claims.md). Status: **implemented**

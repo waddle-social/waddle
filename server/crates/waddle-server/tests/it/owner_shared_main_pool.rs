@@ -55,19 +55,13 @@ async fn owner_mam_and_ingress_use_reserved_lanes_of_one_main_pool() {
         .append_pair("options", &format!("-c search_path={schema}"));
 
     let config = DatabaseConfig::new(DatabaseDriver::Postgres, url.to_string());
-    let (pool, _, outbox) = bootstrap_shared_owner_postgres(
-        config,
-        &LineageConfig::default(),
-        false,
-        b"test-key",
-        1,
-        1,
-    )
-    .await
-    .expect("owner bootstraps and seals one pool");
+    let (pool, _, outbox) =
+        bootstrap_shared_owner_postgres(config, &LineageConfig::default(), b"test-key", 1, 1)
+            .await
+            .expect("owner bootstraps and seals one pool");
     let main = pool.global().clone();
     let ingress = pool.ingress();
-    let mam = DatabaseMamStorage::attach_legacy_owner(&main, false, false)
+    let mam = DatabaseMamStorage::attach_legacy_owner(&main)
         .await
         .expect("owner MAM attaches to main lane");
 
@@ -151,7 +145,6 @@ async fn malformed_existing_outbox_blocks_owner_lane_seal() {
     let (pool, _, outbox) = bootstrap_shared_owner_postgres(
         DatabaseConfig::new(DatabaseDriver::Postgres, url.to_string()),
         &LineageConfig::default(),
-        false,
         b"test-key",
         1,
         1,
@@ -175,7 +168,6 @@ async fn malformed_existing_outbox_blocks_owner_lane_seal() {
     let result = bootstrap_shared_owner_postgres(
         DatabaseConfig::new(DatabaseDriver::Postgres, url.to_string()),
         &LineageConfig::default(),
-        false,
         b"test-key",
         1,
         1,

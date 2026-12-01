@@ -170,7 +170,7 @@ fn bind(claim: &UserClaimIdentity) -> AccountResourceOperation {
 }
 
 async fn open_durable_sm(main: &Database) -> Result<DurableSmSelection, DurableSmError> {
-    DurableSmSelection::open(main, false).await
+    DurableSmSelection::open(main).await
 }
 
 /// The owner phase leaves the four relations guarded and enrolled. Under
@@ -308,7 +308,7 @@ async fn authority_relations_accept_only_matrix_writes_that_prove_the_live_epoch
         .expect("read the session")
         .is_some());
 
-    let bindings = DatabaseAccountBindingStore::open(main.clone(), false)
+    let bindings = DatabaseAccountBindingStore::open(main.clone())
         .await
         .expect("the account binding store attaches under the runtime role");
     let claim = account_claim();
@@ -565,7 +565,7 @@ async fn store_attachment_refuses_a_drifted_authority_guard() {
             } else {
                 assert!(
                     matches!(
-                        DatabaseAccountBindingStore::open(main.clone(), false).await,
+                        DatabaseAccountBindingStore::open(main.clone()).await,
                         Err(AccountBindingStoreError::RuntimeAttach(
                             AccountBindingAttachError::UnexpectedExecutableSchema { component }
                         )) if component == table
@@ -583,7 +583,7 @@ async fn store_attachment_refuses_a_drifted_authority_guard() {
     open_durable_sm(main)
         .await
         .expect("the durable session store attaches to the restored guards");
-    DatabaseAccountBindingStore::open(main.clone(), false)
+    DatabaseAccountBindingStore::open(main.clone())
         .await
         .expect("the account binding store attaches to the restored guards");
 

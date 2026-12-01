@@ -314,8 +314,6 @@ fn initiate_iq(room: &BareJid, sender: &FullJid) -> Iq {
 #[derive(Clone, Copy)]
 enum Adapter {
     Local,
-    #[cfg(feature = "clustering")]
-    Relayed,
 }
 
 async fn execute_adapter(
@@ -326,10 +324,6 @@ async fn execute_adapter(
     generation: OccupancySessionGeneration,
 ) -> Option<Vec<String>> {
     match adapter {
-        #[cfg(feature = "clustering")]
-        Adapter::Relayed => {
-            super::jingle_muji_relay::handle_relayed_muji_initiate(&state, &iq, generation).await
-        }
         Adapter::Local => {
             let mut carbons = false;
             let mut roster = false;
@@ -569,24 +563,6 @@ async fn local_muji_nonmember_cannot_start_provider_preparation() {
 #[tokio::test]
 async fn local_muji_exhausted_read_budget_cannot_start_provider_preparation() {
     assert_admission_denies_before_preparation(Adapter::Local, true).await;
-}
-
-#[cfg(feature = "clustering")]
-#[tokio::test]
-async fn relayed_muji_nonmember_cannot_start_provider_preparation() {
-    assert_admission_denies_before_preparation(Adapter::Relayed, false).await;
-}
-
-#[cfg(feature = "clustering")]
-#[tokio::test]
-async fn relayed_muji_exhausted_read_budget_cannot_start_provider_preparation() {
-    assert_admission_denies_before_preparation(Adapter::Relayed, true).await;
-}
-
-#[cfg(feature = "clustering")]
-#[tokio::test]
-async fn relayed_muji_preparation_cannot_freeze_voice_grants_before_async_work() {
-    assert_voice_is_read_after_preparation(Adapter::Relayed).await;
 }
 
 struct PublicationFixture {
@@ -868,26 +844,6 @@ async fn local_muji_voice_revoked_during_retirement_sql_wait_invalidates_held_cr
         .await;
 }
 
-#[cfg(feature = "clustering")]
-#[tokio::test]
-async fn relayed_muji_reply_waits_for_retirement_sql_commit() {
-    assert_retirement_is_durable_before_reply(Adapter::Relayed, PublicationOutcome::Commit).await;
-}
-
-#[cfg(feature = "clustering")]
-#[tokio::test]
-async fn relayed_muji_retirement_sql_failure_rolls_back_and_suppresses_credentials() {
-    assert_retirement_is_durable_before_reply(Adapter::Relayed, PublicationOutcome::ClosedDatabase)
-        .await;
-}
-
-#[cfg(feature = "clustering")]
-#[tokio::test]
-async fn relayed_muji_voice_revoked_during_retirement_sql_wait_invalidates_held_credentials() {
-    assert_retirement_is_durable_before_reply(Adapter::Relayed, PublicationOutcome::VoiceRevoked)
-        .await;
-}
-
 async fn assert_preparation_failure_is_recorded_before_dispatch(adapter: Adapter) {
     let metrics = waddle_xmpp::telemetry::test_support::acquire().await;
     let fixture = PublicationFixture::new().await;
@@ -960,10 +916,4 @@ async fn assert_preparation_failure_is_recorded_before_dispatch(adapter: Adapter
 #[tokio::test]
 async fn local_muji_exhausted_preparation_records_one_dedicated_failure_before_dispatch() {
     assert_preparation_failure_is_recorded_before_dispatch(Adapter::Local).await;
-}
-
-#[cfg(feature = "clustering")]
-#[tokio::test]
-async fn relayed_muji_exhausted_preparation_records_one_dedicated_failure_before_dispatch() {
-    assert_preparation_failure_is_recorded_before_dispatch(Adapter::Relayed).await;
 }

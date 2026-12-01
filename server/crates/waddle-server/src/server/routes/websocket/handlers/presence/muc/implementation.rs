@@ -1,23 +1,13 @@
 //! Implementation behind the parent module facade.
 
 use super::get_room_actor_result;
-#[cfg(feature = "clustering")]
-use super::FullJidDeliveryOutcome;
 use super::GetSnapshot;
 use super::HashSet;
 use super::InFlightLease;
 use super::LeaveAskFailure;
 use super::LocalDepartureItem;
-#[cfg(feature = "clustering")]
-use super::MucProxyOrigin;
 use super::NotificationPresenceShow;
-#[cfg(feature = "clustering")]
-use super::OrderedRelayMucProxyKind;
-#[cfg(feature = "clustering")]
-use super::OrderedRelayMucProxyOutcome;
 use super::OrderedRelayRouteOrigin;
-#[cfg(feature = "clustering")]
-use super::RegisteredRemoteWriteAcceptedDelivery;
 use super::ResolvedPrincipal;
 use super::ResolverAffiliationSyncSchedule;
 use super::ResolverAffiliationSyncScheduler;
@@ -38,7 +28,7 @@ use super::{
 use super::{get_managed_channel_for_room, parse_room_jid_context};
 use super::{resolve_managed_channel_admission, server_permission_allowed};
 
-#[cfg(any(test, feature = "clustering"))]
+#[cfg(test)]
 pub async fn handle_muc_join(
     state: &WebSocketState,
     domain: &str,
@@ -84,7 +74,7 @@ pub(in crate::server::routes::websocket::handlers::presence::muc) fn join_connec
     })
 }
 
-#[cfg(any(test, feature = "clustering"))]
+#[cfg(test)]
 pub struct MucJoinConnectionContext<'a> {
     pub occupancy_session: waddle_xmpp_core::OccupancySessionGeneration,
     pub authenticated_session: Option<&'a Session>,
@@ -685,69 +675,8 @@ pub(crate) async fn route_room_presence_to_occupant(
         return;
     }
 
-    // 2. Remote bound delivery when clustering is enabled: distinguish a
-    //    confirmed remote `Unavailable` (target node expired or binding
-    //    refused) from `None` (no remote binding known). On definite remote
-    //    `Unavailable`, attempt detached XEP-0198 custody directly instead of
-    //    falling through to `route_to_connection`, which would double-call
-    //    `deliver_bound` or block on `deliver_seeded_direct`.
-    #[cfg(feature = "clustering")]
-    if let Some(addressing) = state.deps.app_state.clustering_claims.addressing() {
-        match addressing
-            .connection(recipient)
-            .deliver_to_registered_remote(
-                &stanza,
-                waddle_xmpp::registry::DeliveryKind::DirectFrame,
-                None,
-            )
-            .await
-        {
-            Some(
-                FullJidDeliveryOutcome::Delivered
-                | FullJidDeliveryOutcome::Dropped
-                | FullJidDeliveryOutcome::MaybeCommitted
-                | FullJidDeliveryOutcome::QueuedDetached,
-            ) => return,
-            Some(FullJidDeliveryOutcome::Unavailable) => {
-                let _ = crate::server::routes::interpret::deliver_to_detached_at(
-                    Some(&state.deps.protocol.sm_session_registry),
-                    recipient,
-                    &stanza,
-                    None,
-                    None,
-                )
-                .await;
-                return;
-            }
-            None => {}
-        }
-    }
-
     let delivered = deliver_room_presence_locally(state, room_jid, recipient, &stanza);
-    #[cfg(not(feature = "clustering"))]
     let _ = delivered;
-    #[cfg(feature = "clustering")]
-    if !delivered {
-        let deps =
-            crate::server::routes::websocket::interpret_loop::build_interpret_deps(state, None)
-                .with_ordered_relay_origin(Some(OrderedRelayRouteOrigin::room(room_jid)));
-        let replies = crate::server::routes::interpret::route_to_connection(
-            &deps,
-            jid::Jid::from(recipient.clone()),
-            Box::new(stanza),
-            0,
-            None,
-        )
-        .await;
-        if !replies.is_empty() {
-            warn!(
-                room = %room_jid,
-                recipient = %recipient,
-                reply_count = replies.len(),
-                "MUC presence fan-out produced unexpected route fallback replies"
-            );
-        }
-    }
 }
 
 /// Local socket delivery of a room presence; `false` when no local socket
@@ -805,11 +734,7 @@ pub(crate) fn deliver_room_presence_locally(
 /// frames. Durable room effects use the write-accepted sibling below.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum RegisteredRemoteDelivery {
-    #[cfg(feature = "clustering")]
-    Delivered,
     Absent,
-    #[cfg(feature = "clustering")]
-    Retryable,
 }
 
 pub(crate) async fn registered_remote_resource_write_accepted_delivery(
@@ -817,90 +742,9 @@ pub(crate) async fn registered_remote_resource_write_accepted_delivery(
     target: &FullJid,
     stanza: &Stanza,
 ) -> RegisteredRemoteDelivery {
-    #[cfg(feature = "clustering")]
-    {
-        let Some(addressing) = state.deps.app_state.clustering_claims.addressing() else {
-            return RegisteredRemoteDelivery::Absent;
-        };
-        match addressing
-            .connection(target)
-            .deliver_to_registered_remote_write_accepted(stanza)
-            .await
-        {
-            RegisteredRemoteWriteAcceptedDelivery::Delivered => RegisteredRemoteDelivery::Delivered,
-            RegisteredRemoteWriteAcceptedDelivery::Absent => RegisteredRemoteDelivery::Absent,
-            RegisteredRemoteWriteAcceptedDelivery::Retryable
-            | RegisteredRemoteWriteAcceptedDelivery::RefreshNeeded => {
-                RegisteredRemoteDelivery::Retryable
-            }
-        }
-    }
-    #[cfg(not(feature = "clustering"))]
     {
         let _ = (state, target, stanza);
         RegisteredRemoteDelivery::Absent
-    }
-}
-
-#[cfg(feature = "clustering")]
-pub(in crate::server::routes::websocket::handlers::presence::muc) enum RemoteMucJoinDecision {
-    Delivered(Vec<Stanza>),
-    MaybeCommitted,
-}
-
-#[cfg(feature = "clustering")]
-pub(in crate::server::routes::websocket::handlers::presence::muc) enum RemoteMucLeaveDecision {
-    Delivered(Vec<Stanza>),
-    MaybeCommitted,
-    RetryableNoEffect,
-    LocalFallback,
-}
-
-#[cfg(feature = "clustering")]
-pub(in crate::server::routes::websocket::handlers::presence::muc) fn remote_muc_join_decision(
-    outcome: Option<OrderedRelayMucProxyOutcome>,
-) -> Option<RemoteMucJoinDecision> {
-    match outcome {
-        Some(crate::clustering::route_bridge::OrderedRelayMucProxyOutcome::Delivered(replies)) => {
-            // The legacy Stanza return type cannot retain the per-frame metadata.
-            Some(RemoteMucJoinDecision::Delivered(
-                replies.into_iter().map(|reply| reply.stanza).collect(),
-            ))
-        }
-        Some(crate::clustering::route_bridge::OrderedRelayMucProxyOutcome::PendingFrames {
-            ..
-        })
-        | Some(OrderedRelayMucProxyOutcome::MaybeCommitted)
-        | Some(OrderedRelayMucProxyOutcome::JoinMaybeCommitted) => {
-            Some(RemoteMucJoinDecision::MaybeCommitted)
-        }
-        Some(OrderedRelayMucProxyOutcome::Unavailable)
-        | Some(OrderedRelayMucProxyOutcome::Dropped)
-        | None => None,
-    }
-}
-
-#[cfg(feature = "clustering")]
-pub(in crate::server::routes::websocket::handlers::presence::muc) fn remote_muc_leave_decision(
-    outcome: Option<OrderedRelayMucProxyOutcome>,
-) -> RemoteMucLeaveDecision {
-    match outcome {
-        Some(crate::clustering::route_bridge::OrderedRelayMucProxyOutcome::Delivered(replies)) => {
-            // As for join, these Stanzas re-enter the SM queue as Unknown.
-            RemoteMucLeaveDecision::Delivered(
-                replies.into_iter().map(|reply| reply.stanza).collect(),
-            )
-        }
-        Some(crate::clustering::route_bridge::OrderedRelayMucProxyOutcome::PendingFrames {
-            ..
-        })
-        | Some(OrderedRelayMucProxyOutcome::MaybeCommitted)
-        | Some(OrderedRelayMucProxyOutcome::JoinMaybeCommitted) => {
-            RemoteMucLeaveDecision::MaybeCommitted
-        }
-        Some(OrderedRelayMucProxyOutcome::Unavailable)
-        | Some(OrderedRelayMucProxyOutcome::Dropped) => RemoteMucLeaveDecision::RetryableNoEffect,
-        None => RemoteMucLeaveDecision::LocalFallback,
     }
 }
 
@@ -1117,95 +961,6 @@ pub(in crate::server::routes::websocket::handlers::presence::muc) fn record_join
     );
 }
 
-/// Seat `room_jid`'s durable occupancy in `room_actor` when this node has
-/// not done so under the actor's claim. A failure is logged by the seating
-/// and leaves the join to the roster the actor holds.
-#[cfg(feature = "clustering")]
-async fn seat_recorded_occupancy(
-    state: &WebSocketState,
-    room_jid: &BareJid,
-    room_actor: &kameo::actor::ActorRef<waddle_xmpp::muc::room_actor::RoomActor>,
-    sender_jid: &jid::FullJid,
-) {
-    if !state.deps.protocol.ingress.mailbox_acceptance_enabled() {
-        return;
-    }
-    let Ok(snapshot) = room_actor
-        .ask(waddle_xmpp::muc::room_actor::GetRoomSnapshot {
-            sender_jid: sender_jid.clone(),
-        })
-        .reply_timeout(std::time::Duration::from_secs(5))
-        .await
-    else {
-        return;
-    };
-    if let Some(fence) = snapshot.claim_fence {
-        crate::clustering::route_bridge::ensure_room_occupancy_seated(state, room_jid, fence.epoch)
-            .await;
-    }
-}
-
-#[cfg(feature = "clustering")]
-struct LocalJoinOccupancy<'a> {
-    room_jid: &'a BareJid,
-    sender_jid: &'a jid::FullJid,
-    nick: &'a str,
-    role: waddle_xmpp::Role,
-    affiliation: Affiliation,
-    occupancy_session: waddle_xmpp_core::OccupancySessionGeneration,
-    presence: &'a xmpp_parsers::presence::Presence,
-}
-
-/// Populate `presence` on the durable occupancy row written by
-/// `record_seat_before_join` once a direct local join completes, keeping
-/// completed local seats distinguishable from unconfirmed pre-join rows left
-/// behind by failed mailbox `RoomJoin` attempts.
-#[cfg(feature = "clustering")]
-async fn confirm_local_join_occupancy(
-    state: &WebSocketState,
-    room_actor: &kameo::actor::ActorRef<waddle_xmpp::muc::room_actor::RoomActor>,
-    join: LocalJoinOccupancy<'_>,
-) {
-    let Ok(snapshot) = room_actor
-        .ask(waddle_xmpp::muc::room_actor::GetRoomSnapshot {
-            sender_jid: join.sender_jid.clone(),
-        })
-        .reply_timeout(std::time::Duration::from_secs(5))
-        .await
-    else {
-        return;
-    };
-    let Some(fence) = snapshot.claim_fence else {
-        return;
-    };
-    if let Err(error) = state
-        .deps
-        .protocol
-        .ingress
-        .confirm_local_join_presence(
-            crate::ingress::room_request::LocalJoinPresenceConfirmation {
-                room: join.room_jid,
-                owner: &fence.owner,
-                epoch: fence.epoch,
-                occupant: join.sender_jid,
-                nick: join.nick,
-                role: join.role,
-                affiliation: join.affiliation,
-                generation: join.occupancy_session,
-                presence: join.presence,
-            },
-        )
-        .await
-    {
-        debug!(
-            room = %join.room_jid,
-            sender = %join.sender_jid,
-            %error,
-            "could not record local join presence on durable occupancy row"
-        );
-    }
-}
-
 pub(in crate::server::routes::websocket::handlers::presence::muc) async fn handle_muc_join_unlocked(
     state: &WebSocketState,
     request: MucJoinWork<'_>,
@@ -1223,7 +978,6 @@ pub(in crate::server::routes::websocket::handlers::presence::muc) async fn handl
         evidence,
         owned_state,
     } = request;
-    #[cfg(not(feature = "clustering"))]
     let _ = &ordered_relay_origin;
     // A remote principal's join (ADR-0020 D10) is decided on the evidence
     // of the stream that carried it. Whatever the room holds for it counts
@@ -1708,124 +1462,6 @@ pub(in crate::server::routes::websocket::handlers::presence::muc) async fn handl
                     // claim. Phase 4 first tries the ordered relay MUC proxy
                     // so the owning RoomActor remains the single writer.
                     Err(waddle_xmpp::muc::room_registry_actor::RoomRegistryError::ClaimHeldByAnotherNode(_)) => {
-                        #[cfg(feature = "clustering")]
-                        if let Some(origin) = ordered_relay_origin.as_ref() {
-                            if let Some(addressing) =
-                                state.deps.app_state.clustering_claims.addressing()
-                            {
-                                let mut presence = xmpp_parsers::presence::Presence::new(
-                                    xmpp_parsers::presence::Type::None,
-                                );
-                                presence.from = Some(jid::Jid::from(sender_jid.clone()));
-                                presence.to = room_jid
-                                    .clone()
-                                    .with_resource_str(&nick)
-                                    .ok()
-                                    .map(jid::Jid::from);
-                                if let Some(show) = presence_show {
-                                    presence.show = Some(show.to_xep0045());
-                                }
-                                let stanza = Stanza::Presence(presence);
-                                let _remote_muc_membership_guard = state
-                                    .deps
-                                    .protocol
-                                    .remote_muc_memberships
-                                    .lock_membership(sender_jid, room_jid)
-                                    .await;
-                                if !join_connection_still_owns_slot(state, sender_jid, registry_owner) {
-                                    debug!(room = %room_jid, sender = %sender_jid, "remote MUC join abandoned: connection superseded before relay");
-                                    return Vec::new();
-                                }
-                                // With the mailbox carrying room traffic,
-                                // the join is a room request and the relay
-                                // is not used for it.
-                                if let super::super::room_request::RoomRequestRoute::Answered(
-                                    replies,
-                                ) = super::super::room_request::route_presence_request(
-                                    state,
-                                    authenticated_session,
-                                    waddle_xmpp::ingress::mailbox::RoomRequestKind::Join,
-                                    room_jid,
-                                    sender_jid,
-                                    occupancy_session,
-                                    stanza.clone(),
-                                )
-                                .await
-                                {
-                                    // A refused join must not overwrite the
-                                    // membership of whoever still occupies
-                                    // the room under this full JID.
-                                    if !super::super::room_request::presence_request_refused(
-                                        &replies,
-                                    ) {
-                                        state
-                                            .deps
-                                            .protocol
-                                            .remote_muc_memberships
-                                            .record_join(
-                                                sender_jid,
-                                                room_jid,
-                                                &nick,
-                                                occupancy_session,
-                                            );
-                                    }
-                                    return replies.iter().map(stanza_to_xml).collect();
-                                }
-                                match remote_muc_join_decision(
-                                    addressing.room(room_jid).command_if_remote(crate::clustering::addressing::RoomCommand { stanza: &stanza, kind: OrderedRelayMucProxyKind::JoinPresence, sender: MucProxyOrigin::Connection(
-                                                occupancy_session,
-                                            ), origin, admission: None })
-                                        .await,
-                                ) {
-                                    Some(RemoteMucJoinDecision::Delivered(replies)) => {
-                                        // A delivered XEP-0045 presence error means the
-                                        // owner REFUSED the join: recording a membership
-                                        // would overwrite the snapshot of whoever still
-                                        // occupies the room under this full JID (#1703).
-                                        let refused = replies.iter().any(|reply| {
-                                            matches!(
-                                                reply,
-                                                Stanza::Presence(presence)
-                                                    if presence.type_ == xmpp_parsers::presence::Type::Error
-                                            )
-                                        });
-                                        if !refused {
-                                            state
-                                                .deps
-                                                .protocol
-                                                .remote_muc_memberships
-                                                .record_join(
-                                                    sender_jid,
-                                                    room_jid,
-                                                    &nick,
-                                                    occupancy_session,
-                                                );
-                                        }
-                                        return replies
-                                            .into_iter()
-                                            .map(|reply| stanza_to_xml(&reply))
-                                            .collect();
-                                    }
-                                    Some(RemoteMucJoinDecision::MaybeCommitted) => {
-                                        // The remote owner may already have mutated room state; a
-                                        // local presence error would lie. Keep cleanup state and let
-                                        // the client retry/resynchronize instead.
-                                        state
-                                            .deps
-                                            .protocol
-                                            .remote_muc_memberships
-                                            .record_join(
-                                                sender_jid,
-                                                room_jid,
-                                                &nick,
-                                                occupancy_session,
-                                            );
-                                        return Vec::new();
-                                    }
-                                    None => {}
-                                }
-                            }
-                        }
                         return deny_join_admission(
                             room_jid,
                             sender_jid,
@@ -1893,14 +1529,6 @@ pub(in crate::server::routes::websocket::handlers::presence::muc) async fn handl
         };
         let created_instant_room = created_instant_room || created_room_in_earlier_pass;
         created_room_in_earlier_pass = created_instant_room;
-        // A node that took this room's claim without the mailbox poller
-        // holds none of the recorded occupants. They are seated before the
-        // join reads the roster, so the joiner is told who occupies the
-        // room and a nick a recorded occupant holds stays taken.
-        #[cfg(feature = "clustering")]
-        if !created_instant_room {
-            seat_recorded_occupancy(state, room_jid, &room_actor, sender_jid).await;
-        }
 
         let affiliation_grant = if created_instant_room {
             // The registry committed the owner before publication whenever a
@@ -2516,25 +2144,6 @@ pub(in crate::server::routes::websocket::handlers::presence::muc) async fn handl
             in_call: self_in_call,
             display_name: joiner_display_name,
         });
-        #[cfg(feature = "clustering")]
-        if ordered_relay_origin.is_some()
-            && state.deps.protocol.ingress.mailbox_acceptance_enabled()
-        {
-            confirm_local_join_occupancy(
-                state,
-                &room_actor,
-                LocalJoinOccupancy {
-                    room_jid,
-                    sender_jid,
-                    nick: &nick,
-                    role: join_outcome.new_occupant_role,
-                    affiliation: join_outcome.new_occupant_affiliation,
-                    occupancy_session,
-                    presence: &self_presence,
-                },
-            )
-            .await;
-        }
         responses.push(stanza_to_xml(&Stanza::Presence(self_presence)));
 
         // Same-account sibling resources share one MUC nick. If a
@@ -2607,7 +2216,6 @@ pub async fn handle_muc_leave(
 ) -> Vec<String> {
     let _request_timer = waddle_xmpp::metrics::MucOccupancyHandlerTimer::start("leave_request");
     info!(room = %room_jid, nick = %nick, sender = %sender_jid, "MUC leave request");
-    #[cfg(not(feature = "clustering"))]
     let _ = ordered_relay_origin;
 
     // Notification activity ingest (slice 2b): a XEP-0045 leave
@@ -2630,61 +2238,6 @@ pub async fn handle_muc_leave(
             .protocol
             .remote_muc_memberships
             .contains(sender_jid, room_jid);
-        #[cfg(feature = "clustering")]
-        if let Some(origin) = ordered_relay_origin {
-            if let Some(addressing) = state.deps.app_state.clustering_claims.addressing() {
-                let mut presence = xmpp_parsers::presence::Presence::new(
-                    xmpp_parsers::presence::Type::Unavailable,
-                );
-                presence.from = Some(jid::Jid::from(sender_jid.clone()));
-                presence.to = room_jid
-                    .clone()
-                    .with_resource_str(nick)
-                    .ok()
-                    .map(jid::Jid::from);
-                let stanza = Stanza::Presence(presence);
-                let _remote_muc_membership_guard = state
-                    .deps
-                    .protocol
-                    .remote_muc_memberships
-                    .lock_membership(sender_jid, room_jid)
-                    .await;
-                match remote_muc_leave_decision(
-                    addressing
-                        .room(room_jid)
-                        .command_if_remote(crate::clustering::addressing::RoomCommand {
-                            stanza: &stanza,
-                            kind: OrderedRelayMucProxyKind::OccupantPresence,
-                            sender: MucProxyOrigin::Connection(occupancy_session),
-                            origin,
-                            admission: None,
-                        })
-                        .await,
-                ) {
-                    RemoteMucLeaveDecision::Delivered(replies) => {
-                        // Only this connection's membership is tombstoned: a
-                        // replacement that already recorded its join keeps
-                        // its snapshot (the owner answered it `Superseded`).
-                        state
-                            .deps
-                            .protocol
-                            .remote_muc_memberships
-                            .record_leave_if_session(sender_jid, room_jid, occupancy_session);
-                        return replies
-                            .into_iter()
-                            .map(|reply| stanza_to_xml(&reply))
-                            .collect();
-                    }
-                    RemoteMucLeaveDecision::MaybeCommitted => {
-                        return Vec::new();
-                    }
-                    RemoteMucLeaveDecision::RetryableNoEffect => {
-                        return bounce_muc_leave_ownership_unreachable(room_jid, sender_jid, nick);
-                    }
-                    RemoteMucLeaveDecision::LocalFallback => {}
-                }
-            }
-        }
         if known_remote_membership {
             return bounce_muc_leave_ownership_unreachable(room_jid, sender_jid, nick);
         }

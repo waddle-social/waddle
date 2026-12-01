@@ -3,8 +3,6 @@ use super::{
     InMemorySmSessionRegistry, InboundEvent, InboxStorage, MamStorage, RoomRegistryActor,
     StanzaDispatcher, WebSocketState,
 };
-#[cfg(feature = "clustering")]
-use crate::clustering::route_bridge::RemoteResourceOriginSnapshot;
 use crate::ingress::append_authority::AppendAuthority;
 use crate::ingress::append_authority::AppendAuthorityRejection;
 use crate::ingress::nested::HostFrameConsumer;
@@ -41,47 +39,8 @@ impl From<DeliveryExecutionContext>
     }
 }
 
-/// Per-stanza origin provenance needed to build an ordered-relay envelope.
-///
-/// Client-originated stanzas use their live SM stream when available so
-/// XEP-0198 handled-count completion can be deferred until relay handoff
-/// settles. Non-SM bound sessions and server-generated side routes use their
-/// locally owned entity claim as ordered-relay provenance.
-#[cfg(feature = "clustering")]
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum OrderedRelayRouteOriginKind {
-    SmSession(waddle_xmpp::pending_delivery::SmSessionId),
-    Entity(waddle_xmpp::ownership::Entity),
-    RemoteResource(RemoteResourceOriginSnapshot),
-}
-
 #[derive(Clone, Debug)]
-pub struct OrderedRelayRouteOrigin {
-    #[cfg(feature = "clustering")]
-    pub kind: OrderedRelayRouteOriginKind,
-    #[cfg(feature = "clustering")]
-    pub sender_entity: waddle_xmpp::ownership::Entity,
-    #[cfg(feature = "clustering")]
-    pub inbound_sequence: u32,
-    #[cfg(feature = "clustering")]
-    pub handoff: Option<super::handoff::OrderedRelayHandoffHandle>,
-}
-
-#[cfg(feature = "clustering")]
-impl OrderedRelayRouteOrigin {
-    pub(crate) fn room(room: &jid::BareJid) -> Self {
-        let entity = waddle_xmpp::ownership::Entity::new(
-            waddle_xmpp::ownership::EntityType::RoomActor,
-            room.to_string(),
-        );
-        Self {
-            kind: OrderedRelayRouteOriginKind::Entity(entity.clone()),
-            sender_entity: entity,
-            inbound_sequence: 0,
-            handoff: None,
-        }
-    }
-}
+pub struct OrderedRelayRouteOrigin {}
 
 /// Outcome of interpreting a batch of [`OutboundEvent`]s.
 ///

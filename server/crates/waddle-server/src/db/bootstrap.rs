@@ -32,11 +32,6 @@ pub enum OwnerBootstrapError {
     #[error("failed to apply global database lineage adoption")]
     Adoption(#[source] DatabaseError),
     #[error(
-        "refusing to start clustering against a database with no lineage row: \
-         enroll it first (WADDLE_DB_LINEAGE_ACTION=enroll on one rollout)"
-    )]
-    MissingClusteredLineage,
-    #[error(
         "refusing to run migrations: the global database's lineage does not \
          describe this deployment (mis-pointed DSN, unadopted restore, or \
          missing WADDLE_DEPLOYMENT_UUID)"
@@ -104,7 +99,6 @@ async fn prepare_legacy_outbox_within_startup_budget(
 pub async fn bootstrap_shared_owner_postgres(
     mut config: DatabaseConfig,
     lineage: &LineageConfig,
-    clustering_enabled: bool,
     push_secret_key: &[u8],
     main_budget: u32,
     ingress_budget: u32,
@@ -130,8 +124,7 @@ pub async fn bootstrap_shared_owner_postgres(
     }
     config.pool_size = physical;
     let database = Database::from_config("global", &config).await?;
-    let global_adopt_matched =
-        bootstrap_global_owner(&database, lineage, clustering_enabled).await?;
+    let global_adopt_matched = bootstrap_global_owner(&database, lineage).await?;
 
     let session = database.detached_postgres_startup_connection().await?;
     let session = SqlxMamStorage::bootstrap_legacy_postgres_schema_on_owned_connection(session)
@@ -395,7 +388,6 @@ async fn attach_verified_global_runtime_inner(
 pub async fn bootstrap_global_owner(
     db: &Database,
     config: &LineageConfig,
-    clustering_enabled: bool,
 ) -> Result<Option<LineageUuid>, OwnerBootstrapError> {
     lineage::ensure_table(db)
         .await
@@ -427,10 +419,6 @@ pub async fn bootstrap_global_owner(
     match lineage::verify(db, config).await {
         Ok(_) => {}
         Err(DatabaseError::Lineage(LineageError::MissingRow)) => {
-            if clustering_enabled && !matches!(config.action.as_ref(), Some(LineageAction::Enroll))
-            {
-                return Err(OwnerBootstrapError::MissingClusteredLineage);
-            }
             info!("global database has no lineage row yet; proceeding to migrations un-enrolled");
         }
         Err(error) => return Err(OwnerBootstrapError::PreMigrationLineage(error)),

@@ -33,17 +33,13 @@ use chrono::{DateTime, Utc};
 use jid::{BareJid, FullJid};
 use sha2::{Digest, Sha256};
 use tracing::warn;
-use waddle_xmpp::ownership::{CurrentNodeIdentityGuard, SmSessionKey};
-use waddle_xmpp::pending_delivery::SmSessionId;
+use waddle_xmpp::ownership::SmSessionKey;
 use waddle_xmpp::stream_management::durable::{DurableSmState, FenceError, SmOperationId};
-use waddle_xmpp::stream_management::persistence::{
-    PersistedSession, SmClaimFence, SmReplayPayload,
-};
+use waddle_xmpp::stream_management::persistence::{PersistedSession, SmReplayPayload};
 use waddle_xmpp::stream_management::{
     DetachedPresenceState, DurableDetachedAdmission, DurableDetachedFrame, DurableDetachedResource,
-    DurableDetachedSessions, InMemorySmSessionRegistry, ObservedSessionClaim, SessionClaimEvidence,
-    SessionClaimTakeover, SmFrameProvenance, SmIngressAppendKey, SmIngressFrameReceipt,
-    SmRegistryError, StorageOutageCause,
+    DurableDetachedSessions, InMemorySmSessionRegistry, SmFrameProvenance, SmIngressAppendKey,
+    SmIngressFrameReceipt, SmRegistryError, StorageOutageCause,
 };
 
 use super::custody::{
@@ -138,76 +134,6 @@ impl DurableDetachedRecipients {
     }
 }
 
-/// A session claim this node holds for one admission.
-struct AdmissionClaim {
-    /// Keeps this node's identity from rotating until the write is issued.
-    _publication: Option<CurrentNodeIdentityGuard>,
-    fence: SmClaimFence,
-}
-
-/// Hold the claim of the detached session `stored` on this node: the one it
-/// holds already, a free one, or one another node holds, moved by the swap
-/// a resume of a detached session uses. `None` when the claim could not be
-/// held; nothing was written to the session then.
-///
-/// A hydrating session's claim belongs to the resume that committed it, so
-/// it is used only where this node holds it already. Moving it would fence
-/// that resume's completion.
-async fn claim_for_admission(
-    registry: &InMemorySmSessionRegistry,
-    stream_id: &SmSessionId,
-    stored: &DurableSessionRecord,
-) -> Option<AdmissionClaim> {
-    let stream = stream_id.as_str();
-    if let Some(fence) = registry.current_sm_claim_fence(stream) {
-        return Some(AdmissionClaim {
-            _publication: None,
-            fence,
-        });
-    }
-    if stored.state != DurableSmState::Detached {
-        return None;
-    }
-    if let Some(publication) = registry.ensure_session_claim(stream).await {
-        let fence = registry.current_sm_claim_fence(stream)?;
-        return Some(AdmissionClaim {
-            _publication: Some(publication),
-            fence,
-        });
-    }
-    let foreign = match registry.observe_session_claim(stream).await {
-        Ok(ObservedSessionClaim::HeldElsewhere(foreign)) => foreign,
-        Ok(ObservedSessionClaim::Unclaimed | ObservedSessionClaim::HeldHere) => return None,
-        Err(error) => {
-            warn!(%stream_id, %error, "detached durable SM session claim could not be read");
-            return None;
-        }
-    };
-    // `stored` was read `Detached`: no connection of the holder owns the
-    // session. A resume that commits on the holder before the swap keeps
-    // the epoch observed here, so the swap supersedes that owner, whose next
-    // write fails its claim as any superseded owner's does.
-    let evidence = if foreign.owner_lease_fresh() {
-        SessionClaimEvidence::OwnerReleased
-    } else {
-        SessionClaimEvidence::OwnerLeaseExpired
-    };
-    let account = stored.full_jid.to_bare();
-    match registry
-        .take_session_claim(&foreign, &account, &account, evidence)
-        .await
-    {
-        SessionClaimTakeover::Taken { publication, fence } => Some(AdmissionClaim {
-            _publication: Some(publication),
-            fence,
-        }),
-        outcome => {
-            tracing::debug!(%stream_id, ?outcome, "detached durable SM session claim was not moved here");
-            None
-        }
-    }
-}
-
 fn storage_unavailable(error: DurableSmError) -> SmRegistryError {
     warn!(%error, "durable SM detached sessions could not be read");
     SmRegistryError::StorageUnavailable(StorageOutageCause::Backend)
@@ -254,46 +180,6 @@ fn obligation_operation(session: SmSessionKey, key: &SmIngressAppendKey) -> SmOp
 
 #[async_trait::async_trait]
 impl DurableDetachedSessions for DurableDetachedRecipients {
-    async fn record_owner_lost(
-        &self,
-        _registry: &InMemorySmSessionRegistry,
-        session: &SmSessionId,
-        claim: &SmClaimFence,
-    ) -> Result<(), SmRegistryError> {
-        use super::{LifecycleError, LifecycleRejection};
-        // Only a durable session's stream id is a session key.
-        let Ok(key) = uuid::Uuid::parse_str(session.as_str()) else {
-            return Ok(());
-        };
-        let session = SmSessionKey::from_uuid(key);
-        let Some(record) = self
-            .store
-            .session(session)
-            .await
-            .map_err(storage_unavailable)?
-        else {
-            return Ok(());
-        };
-        match self
-            .store
-            .record_owner_lost(session, record.generation, claim, Utc::now())
-            .await
-        {
-            // A session that is already detached or ended has no owner to
-            // lose.
-            Ok(())
-            | Err(LifecycleError::Rejected(
-                LifecycleRejection::Transition(_) | LifecycleRejection::UnknownSession,
-            )) => Ok(()),
-            Err(error) => {
-                warn!(stream_id = %record::stream_id(session), %error, "durable SM owner loss could not be recorded");
-                Err(SmRegistryError::StorageUnavailable(
-                    StorageOutageCause::Backend,
-                ))
-            }
-        }
-    }
-
     async fn detached_resources(
         &self,
         _registry: &InMemorySmSessionRegistry,
@@ -309,7 +195,7 @@ impl DurableDetachedSessions for DurableDetachedRecipients {
 
     async fn admit(
         &self,
-        registry: &InMemorySmSessionRegistry,
+        _registry: &InMemorySmSessionRegistry,
         frame: DurableDetachedFrame<'_>,
     ) -> Result<DurableDetachedAdmission, SmRegistryError> {
         let now = Utc::now();
@@ -334,15 +220,7 @@ impl DurableDetachedSessions for DurableDetachedRecipients {
                 return Ok(DurableDetachedAdmission::NoSession);
             };
             let stream_id = record::stream_id(stored.session);
-            let held = if self.store.is_clustered() {
-                match claim_for_admission(registry, &stream_id, &stored).await {
-                    Some(held) => Some(held),
-                    None => return Ok(DurableDetachedAdmission::NoSession),
-                }
-            } else {
-                None
-            };
-            let claim = held.as_ref().map(|held| held.fence.clone());
+            let claim = None;
             let admission = AdmissionFrame {
                 operation: frame.key.map_or_else(SmOperationId::mint, |key| {
                     obligation_operation(stored.session, key)

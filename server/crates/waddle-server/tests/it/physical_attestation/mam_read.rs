@@ -15,15 +15,6 @@ use waddle_xmpp::mam::{
 use waddle_xmpp_core::mam::ArchivedMessage;
 use waddle_xmpp_core::xep0359::StanzaId;
 
-#[cfg(feature = "clustering")]
-use waddle_server::clustering::allowlist::{prepare_peer_allowlist_owner, AllowlistRemoval};
-#[cfg(feature = "clustering")]
-use waddle_server::clustering::claims::{initialize_fresh_claims_owner, prepare_claims_owner};
-#[cfg(feature = "clustering")]
-use waddle_xmpp::muc::RoomClaimFenceContext;
-#[cfg(feature = "clustering")]
-use waddle_xmpp::ownership::{ClaimEpoch, Entity, EntityType, NodeIdentity};
-
 #[tokio::test]
 async fn mam_reader_uses_attested_main_database_and_rejects_drift() {
     let _serial = CATALOG_GRANT_LOCK.lock().await;
@@ -467,62 +458,6 @@ async fn database_mam_storage_uses_one_attested_main_slot_and_rejects_unsafe_gra
     .await
     .expect("owner prepares MAM schema");
 
-    #[cfg(feature = "clustering")]
-    {
-        sqlx::query(&format!(
-            "CREATE TABLE {}.xmpp_occupancy_authority (full_jid TEXT PRIMARY KEY, generation TEXT NOT NULL)",
-            fixture.target
-        ))
-        .execute(&mut owner_connection)
-        .await
-        .expect("prepare exact occupancy table");
-        let identity = fixture
-            .lineage
-            .postgres_identity
-            .as_ref()
-            .expect("PostgreSQL fixture identity")
-            .clone();
-        let mut owner_url = url::Url::parse(&fixture.base_url).expect("owner URL");
-        let retained: Vec<_> = owner_url
-            .query_pairs()
-            .filter(|(key, _)| key != "options")
-            .map(|(key, value)| (key.into_owned(), value.into_owned()))
-            .collect();
-        owner_url
-            .query_pairs_mut()
-            .clear()
-            .extend_pairs(retained.iter().map(|(key, value)| (key, value)))
-            .append_pair(
-                "options",
-                &format!(
-                    "-c role={} -c search_path={},public",
-                    mam_owner, fixture.target
-                ),
-            );
-        let mut owner_config = DatabaseConfig::new(DatabaseDriver::Postgres, owner_url.to_string());
-        owner_config.pool_size = 1;
-        let owner_database = Database::from_config("MAM claim owner", &owner_config)
-            .await
-            .expect("open non-login claim owner lane");
-        initialize_fresh_claims_owner(&owner_database, &identity)
-            .await
-            .expect("prepare exact claim schema");
-        // The claim capability the MAM selection attaches covers the node,
-        // steal-intent, reaper-cursor and allowlist relations as well.
-        prepare_claims_owner(&owner_database, &identity)
-            .await
-            .expect("complete the claim authority relations");
-        prepare_peer_allowlist_owner(
-            &owner_database,
-            &identity,
-            &[libp2p::PeerId::random()],
-            AllowlistRemoval::Refuse,
-        )
-        .await
-        .expect("prepare the peer allowlist");
-        drop(owner_database);
-    }
-
     for statement in [
         format!(
             "GRANT SELECT, INSERT ON {}.mam_messages TO {}",
@@ -545,42 +480,6 @@ async fn database_mam_storage_uses_one_attested_main_slot_and_rejects_unsafe_gra
             .execute(&mut owner_connection)
             .await
             .expect("grant exact MAM runtime columns");
-    }
-    #[cfg(feature = "clustering")]
-    for statement in [
-        format!(
-            "GRANT SELECT, INSERT, UPDATE, DELETE ON {}.clustering_claims TO {}",
-            fixture.target, fixture.runtime
-        ),
-        format!(
-            "GRANT SELECT, INSERT, UPDATE ON {}.xmpp_occupancy_authority TO {}",
-            fixture.target, fixture.runtime
-        ),
-        format!(
-            "GRANT SELECT, INSERT, UPDATE ON {}.clustering_nodes TO {}",
-            fixture.target, fixture.runtime
-        ),
-        format!(
-            "GRANT SELECT, INSERT, UPDATE, DELETE ON {}.clustering_steal_intents TO {}",
-            fixture.target, fixture.runtime
-        ),
-        format!(
-            "GRANT SELECT, INSERT, UPDATE ON {}.clustering_orphan_reaper_cursors TO {}",
-            fixture.target, fixture.runtime
-        ),
-        format!(
-            "GRANT SELECT ON {}.clustering_peer_allowlist TO {}",
-            fixture.target, fixture.runtime
-        ),
-        format!(
-            "GRANT SELECT, USAGE ON SEQUENCE {}.clustering_claim_epoch_seq TO {}",
-            fixture.target, fixture.runtime
-        ),
-    ] {
-        sqlx::query(&statement)
-            .execute(&mut owner_connection)
-            .await
-            .expect("grant exact main claim runtime profile");
     }
 
     let attestation = install(
@@ -611,13 +510,10 @@ async fn database_mam_storage_uses_one_attested_main_slot_and_rejects_unsafe_gra
             .expect("typed MAM owner handoff");
     let inherited =
         waddle_server::server::ResolvedXmppDatabaseUrl::InheritedGlobal(fixture.base_url.clone());
-    let clustering = cfg!(feature = "clustering");
     assert_eq!(
         waddle_server::test_support::select_mam_storage_for_test(
             &inherited,
             Some(&owner_handoff),
-            clustering,
-            clustering,
             &database,
         )
         .await
@@ -639,8 +535,6 @@ async fn database_mam_storage_uses_one_attested_main_slot_and_rejects_unsafe_gra
             waddle_server::test_support::select_mam_storage_for_test(
                 &selection,
                 Some(&owner_handoff),
-                clustering,
-                clustering,
                 &database,
             ),
         )
@@ -661,8 +555,6 @@ async fn database_mam_storage_uses_one_attested_main_slot_and_rejects_unsafe_gra
         waddle_server::test_support::select_mam_storage_for_test(
             &inherited,
             Some(&owner_handoff),
-            clustering,
-            clustering,
             &ingress_database,
         )
         .await
@@ -744,63 +636,6 @@ async fn database_mam_storage_uses_one_attested_main_slot_and_rejects_unsafe_gra
         .rollback()
         .await
         .expect("release reserved ingress slot");
-
-    #[cfg(feature = "clustering")]
-    {
-        let entity = Entity::new(EntityType::RoomActor, archive.to_string());
-        let owner = NodeIdentity::new("mam-test-node", "mam-test-epoch");
-        let encoded_entity = entity.to_string();
-        let claim_epoch: i64 = sqlx::query_scalar(&format!(
-            "INSERT INTO {}.clustering_claims (entity, entity_type, node_id, node_epoch) \
-             VALUES ($1, $2, $3, $4) RETURNING claim_epoch",
-            fixture.target
-        ))
-        .bind(encoded_entity)
-        .bind(EntityType::RoomActor.as_db_str())
-        .bind(&owner.node_id)
-        .bind(&owner.node_epoch)
-        .fetch_one(&mut owner_connection)
-        .await
-        .expect("seed exact room claim");
-        let fence =
-            RoomClaimFenceContext::new(entity.clone(), owner.clone(), ClaimEpoch(claim_epoch));
-        let fenced_message = ArchivedMessage {
-            id: "fenced-one-slot-message".to_owned(),
-            ..ArchivedMessage::for_test(
-                "alice@example.test/device".parse().expect("sender JID"),
-                archive.clone().into(),
-            )
-        };
-        assert!(matches!(
-            tokio::time::timeout(
-                Duration::from_secs(3),
-                storage.store_message_fenced(&archive, &fenced_message, &fence)
-            )
-            .await
-            .expect("one-slot fenced write stays on pinned transaction")
-            .expect("fenced MAM write"),
-            StoreOutcome::Stored { .. }
-        ));
-        let stale_fence = RoomClaimFenceContext::new(entity, owner, ClaimEpoch(claim_epoch + 1));
-        let rejected_message = ArchivedMessage {
-            id: "stale-one-slot-message".to_owned(),
-            ..ArchivedMessage::for_test(
-                "alice@example.test/device".parse().expect("sender JID"),
-                archive.clone().into(),
-            )
-        };
-        assert!(matches!(
-            storage
-                .store_message_fenced(&archive, &rejected_message, &stale_fence)
-                .await,
-            Err(MamStorageError::NotOwner { .. })
-        ));
-        assert!(storage
-            .get_message(&rejected_message.id)
-            .await
-            .expect("read after stale fence")
-            .is_none());
-    }
 
     owner_connection
         .close()

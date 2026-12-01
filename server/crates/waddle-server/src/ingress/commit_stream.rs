@@ -1,7 +1,5 @@
 use super::identity::IngressStreamIdentity;
 use crate::ingress_substrate::{FrontierOutcome, MessageWriteOutcome};
-#[cfg(feature = "clustering")]
-use crate::ingress_uow::ClaimRepository;
 use crate::ingress_uow::{
     IngressFencing, IngressUowError, IngressUowTransaction, SmIngressRepository,
     SmIngressStreamRepository,
@@ -38,30 +36,9 @@ pub(super) async fn lock_stream(
         | IngressStreamIdentity::RoomResult { .. }
         | IngressStreamIdentity::Remote { .. } => return Ok(None),
     };
-    #[cfg(feature = "clustering")]
-    let fence = if matches!(tx.fencing(), IngressFencing::Clustered(_)) {
-        let IngressStreamIdentity::Resumable {
-            owner, claim_epoch, ..
-        } = identity
-        else {
-            unreachable!()
-        };
-        Some(ClaimRepository::assert_sm_claim(tx, stream_id, owner, *claim_epoch).await?)
-    } else {
-        None
-    };
     let locked = match tx.fencing() {
         IngressFencing::SingleNode => {
             SmIngressStreamRepository::lock_single_node(tx, stream_id).await?
-        }
-        #[cfg(feature = "clustering")]
-        IngressFencing::Clustered(_) => {
-            SmIngressStreamRepository::lock(
-                tx,
-                fence.as_ref().ok_or(IngressUowError::ClaimFenceMissing)?,
-                stream_id,
-            )
-            .await?
         }
     };
     let (id, handled) = match locked {

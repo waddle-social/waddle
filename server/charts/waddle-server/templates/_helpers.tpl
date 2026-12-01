@@ -80,13 +80,6 @@ ConfigMap name.
 {{- end -}}
 
 {{/*
-Headless Service name for clustering swarm DNS bootstrap.
-*/}}
-{{- define "waddle-server.headlessServiceName" -}}
-{{- printf "%s-headless" (include "waddle-server.fullname" .) -}}
-{{- end -}}
-
-{{/*
 Secret name (operator-supplied values).
 */}}
 {{- define "waddle-server.secretName" -}}
@@ -249,7 +242,7 @@ server.
 
 {{/*
 The owner phase reads the server's own configuration (deployment identity,
-lineage action, clustering switch, keypair pool, lease lifetime), so it
+lineage action), so it
 takes the sources the server takes them from.
 */}}
 {{- define "waddle-server.ownerJobEnvFrom" -}}

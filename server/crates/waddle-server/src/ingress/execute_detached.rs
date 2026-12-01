@@ -1,7 +1,5 @@
 //! Append one resource before atomically committing its progress and receipt.
 use crate::ingress::FrozenRoomManifest;
-#[cfg(feature = "clustering")]
-use crate::ingress_uow::ClaimRepository;
 #[cfg(test)]
 use crate::ingress_uow::DbRetryClass;
 use crate::ingress_uow::DispatchReadiness;
@@ -560,19 +558,6 @@ async fn record_progress(
     if !CanonicalMessageRepository::lock(&mut tx, key).await? {
         return Err(IngressUowError::EffectIntentMessageMissing);
     }
-    #[cfg(feature = "clustering")]
-    if let Some((room, fence)) = room_fence {
-        // Only a clustered unit of work has a bound node identity to assert
-        // against; an unclustered one is not racing a cross-node steal, so
-        // the store-side proof the caller already took stands alone there.
-        if matches!(
-            tx.fencing(),
-            crate::ingress_uow::IngressFencing::Clustered(_)
-        ) {
-            ClaimRepository::assert_room_claim(&mut tx, room, &fence.owner, fence.epoch).await?;
-        }
-    }
-    #[cfg(not(feature = "clustering"))]
     let _ = room_fence;
     if let Some(reason) = policy {
         let envelope = CanonicalMessageRepository::load_envelope(&mut tx, key)

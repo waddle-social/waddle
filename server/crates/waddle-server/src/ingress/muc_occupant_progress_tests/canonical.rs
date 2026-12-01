@@ -13,8 +13,6 @@ use crate::server::routes::interpret::DeliveryExecutionContext;
 use crate::server::routes::websocket::tests as socket_tests;
 
 async fn canonical_owner(fixture: IngressFixture, relayed: bool, available: bool) {
-    #[cfg(feature = "clustering")]
-    let mut fixture = fixture;
     let state = socket_tests::create_test_websocket_state().await;
     let room: jid::BareJid = "canonical@muc.example.com".parse().expect("room");
     let mut submission = fixture.submission(Some("canonical-owner"), "frozen content");
@@ -121,29 +119,6 @@ async fn canonical_owner(fixture: IngressFixture, relayed: bool, available: bool
         .iter()
         .any(|i| matches!(i, IngressEffectIntent::RoomObserver { .. })));
     if let Some(origin) = origin {
-        #[cfg(feature = "clustering")]
-        let room_fence = fixture.room_fence(&room).await;
-        #[cfg(feature = "clustering")]
-        if let effects::RoomExecutionPath::Local {
-            fence,
-            manifest_snapshot,
-            ..
-        } = &mut submission.plan.room_execution
-        {
-            *fence = effects::room::RoomFenceRequirement::Guarded(room_fence.clone());
-            // Exercise the legacy owner fence with this ephemeral actor; a
-            // guarded sealed snapshot requires a persisted room lifecycle.
-            *manifest_snapshot = None;
-        }
-        #[cfg(feature = "clustering")]
-        for planned in &mut submission.plan.plan {
-            if let Effect::Durable(effects::DurableEffect::Room(
-                effects::room::DurableRoomEffect::ArchiveGroupchat { fence, .. },
-            )) = &mut planned.effect
-            {
-                *fence = effects::room::RoomFenceRequirement::Guarded(room_fence.clone());
-            }
-        }
         submission.identity = IngressStreamIdentity::Relayed {
             canonical: IngressCanonicalRef {
                 message_key: origin.message_key.expect("key"),
@@ -151,8 +126,6 @@ async fn canonical_owner(fixture: IngressFixture, relayed: bool, available: bool
                 origin_id: submission.digest_input.origin().cloned(),
             },
             room: room.clone(),
-            #[cfg(feature = "clustering")]
-            room_fence,
         };
     }
     let decision = commit_submission(&fixture.uow, &submission, 1)
@@ -284,7 +257,6 @@ async fn canonical_owner(fixture: IngressFixture, relayed: bool, available: bool
     fixture.close().await;
 }
 
-#[cfg(not(feature = "clustering"))]
 #[tokio::test]
 async fn sqlite_muc_canonical_owner_zero_plugins() {
     canonical_owner(IngressFixture::sqlite().await, true, true).await;

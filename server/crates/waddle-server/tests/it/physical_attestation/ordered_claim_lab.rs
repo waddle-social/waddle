@@ -857,8 +857,6 @@ async fn duplicate_stanza_id_after_claim_can_change_later_lookup() {
             retry_attempts: 1,
         },
         LineageConfig::default(),
-        #[cfg(feature = "clustering")]
-        None,
     )
     .expect("same-pool resolver");
     let stamp = StanzaId::new("shared-id", "alice@example.test".parse().expect("archive"));

@@ -9,14 +9,12 @@ use waddle_xmpp::telemetry::attributes::{Janitor, MetricAttribute, SweepOutcome}
 use waddle_xmpp::telemetry::reliability::record_janitor_sweep;
 
 use super::claims::{
-    AccountClaimSource, ClaimStoreClaimSource, ClusterLeaseLiveness, ConnectionLiveness,
-    LocalNodeLiveness, MirrorClaimHolds, NodeLeaseRead, ProcessClaimSource,
+    AccountClaimSource, ConnectionLiveness, LocalNodeLiveness, MirrorClaimHolds, ProcessClaimSource,
 };
 use super::config::AccountCoordinatorConfig;
 use super::directory::AccountCoordinators;
-use super::routed::{AccountAuthorityPeers, RoutedAccountAuthority};
+use super::routed::RoutedAccountAuthority;
 use crate::account_bindings::{AccountBindingStoreError, DatabaseAccountBindingStore};
-use crate::clustering::ClusteringHandles;
 use crate::db::Database;
 
 /// Environment variable that once chose between the connection registry and
@@ -49,10 +47,6 @@ pub enum AccountAuthoritySelectionError {
     /// not commit.
     #[error("the account coordinator requires the durable stream-management authority")]
     RequiresDurableStreamManagement,
-    #[error(
-        "a clustered account coordinator requires the claim store, the node identity, the node leases and the cluster relay"
-    )]
-    ClusterIdentityMissing,
 }
 
 /// The account-resource authority account reads consult.
@@ -81,50 +75,20 @@ pub enum AccountAuthoritySelection {
 
 impl AccountAuthoritySelection {
     /// Select the account coordinator over the ingress database: open the
-    /// binding store, take claims from the cluster claim store on a
-    /// clustered node and from the process otherwise, and start the task
-    /// that sweeps expired bindings and reclaims idle coordinators.
+    /// binding store, take claims from the process, and start the task that
+    /// sweeps expired bindings and reclaims idle coordinators.
     pub async fn open(
         db: &Database,
-        clustering: &ClusteringHandles,
-        clustered: bool,
         durable_stream_management: bool,
     ) -> Result<Self, AccountAuthoritySelectionError> {
         if !durable_stream_management {
             return Err(AccountAuthoritySelectionError::RequiresDurableStreamManagement);
         }
-        let store = DatabaseAccountBindingStore::open(db.clone(), clustered).await?;
+        let store = DatabaseAccountBindingStore::open(db.clone()).await?;
         let mirror_holds = Arc::new(MirrorClaimHolds::default());
-        let mut peers = None;
-        let (claims, liveness): (Arc<dyn AccountClaimSource>, Arc<dyn ConnectionLiveness>) =
-            if clustered {
-                let (Some(claim_store), Some(node_identity)) = (
-                    clustering.claim_store.clone(),
-                    clustering.node_identity.clone(),
-                ) else {
-                    return Err(AccountAuthoritySelectionError::ClusterIdentityMissing);
-                };
-                let Some(node_leases) = cluster_node_leases(clustering) else {
-                    return Err(AccountAuthoritySelectionError::ClusterIdentityMissing);
-                };
-                let Some(cluster_peers) = cluster_peers(clustering) else {
-                    return Err(AccountAuthoritySelectionError::ClusterIdentityMissing);
-                };
-                peers = Some(cluster_peers);
-                (
-                    Arc::new(ClaimStoreClaimSource::with_mirror(
-                        Arc::clone(&claim_store),
-                        node_identity,
-                        Arc::clone(&mirror_holds),
-                    )),
-                    Arc::new(ClusterLeaseLiveness::new(node_leases)),
-                )
-            } else {
-                (
-                    Arc::new(ProcessClaimSource),
-                    Arc::new(LocalNodeLiveness::new(NodeLeaseIdentity::local_process())),
-                )
-            };
+        let claims: Arc<dyn AccountClaimSource> = Arc::new(ProcessClaimSource);
+        let liveness: Arc<dyn ConnectionLiveness> =
+            Arc::new(LocalNodeLiveness::new(NodeLeaseIdentity::local_process()));
         let config = AccountCoordinatorConfig::default();
         let coordinators = Arc::new(
             AccountCoordinators::new(Arc::new(store), claims, liveness, config)
@@ -136,10 +100,7 @@ impl AccountAuthoritySelection {
             config,
             Arc::clone(&expired_binding_sweep_wake),
         ));
-        let authority = match peers {
-            Some(peers) => RoutedAccountAuthority::new(Arc::clone(&coordinators), peers),
-            None => RoutedAccountAuthority::local_only(Arc::clone(&coordinators)),
-        };
+        let authority = RoutedAccountAuthority::local_only(Arc::clone(&coordinators));
         Ok(Self::Coordinator {
             coordinators,
             authority: Arc::new(authority),
@@ -176,46 +137,6 @@ impl AccountAuthoritySelection {
             expired_binding_sweep_wake.notify_one();
         }
     }
-}
-
-/// The cluster as the routed account authority reaches it.
-#[cfg(feature = "clustering")]
-fn cluster_peers(clustering: &ClusteringHandles) -> Option<Arc<dyn AccountAuthorityPeers>> {
-    crate::clustering::route_bridge::ClusterAccountAuthorityPeers::new(clustering)
-        .map(|peers| Arc::new(peers) as Arc<dyn AccountAuthorityPeers>)
-}
-
-/// A build without clustering has no other node to reach.
-#[cfg(not(feature = "clustering"))]
-fn cluster_peers(_clustering: &ClusteringHandles) -> Option<Arc<dyn AccountAuthorityPeers>> {
-    None
-}
-
-/// The cluster's node leases as the coordinators read them.
-#[cfg(feature = "clustering")]
-struct ClusterNodeLeases(Arc<dyn crate::clustering::claims::NodeLeaseStore>);
-
-#[cfg(feature = "clustering")]
-#[async_trait::async_trait]
-impl NodeLeaseRead for ClusterNodeLeases {
-    async fn lease_state(
-        &self,
-        node: &waddle_xmpp::ownership::NodeIdentity,
-    ) -> Option<waddle_xmpp::ownership::NodeLeaseState> {
-        self.0.lease_state(node).await.ok()
-    }
-}
-
-#[cfg(feature = "clustering")]
-fn cluster_node_leases(clustering: &ClusteringHandles) -> Option<Arc<dyn NodeLeaseRead>> {
-    let store = clustering.node_lease.clone()?;
-    Some(Arc::new(ClusterNodeLeases(store)))
-}
-
-/// A build without clustering has no node leases to read.
-#[cfg(not(feature = "clustering"))]
-fn cluster_node_leases(_clustering: &ClusteringHandles) -> Option<Arc<dyn NodeLeaseRead>> {
-    None
 }
 
 /// How many accounts one sweep page examines for bindings without a connection.

@@ -14,7 +14,6 @@ use super::error::DurableSmError;
 use super::record::{self, DurableSessionRecord};
 use super::resume::ResumedCommit;
 use super::store::DurableSmStore;
-use crate::db::Transaction;
 use crate::ingress_substrate::EnteredTransaction;
 use crate::sm_persistence::durable_rows;
 
@@ -154,51 +153,13 @@ impl DurableSmStore {
             .map_err(|error| OwnerError::Indeterminate(error.into()))
     }
 
-    /// Record that the owner of `generation` is gone, moving the session to
-    /// `Detached`. On a clustered store the caller proves it by holding the
-    /// session claim itself: the previous owner's claim row no longer exists.
-    pub async fn record_owner_lost(
-        &self,
-        session: SmSessionKey,
-        generation: SessionGeneration,
-        successor: &SmClaimFence,
-        now: DateTime<Utc>,
-    ) -> Result<(), LifecycleError> {
-        if !self.clustered {
-            return Err(LifecycleRejection::Store(DurableSmError::Unsupported {
-                operation: "owner-loss by claim on a store without claims",
-            })
-            .into());
-        }
-        let mut tx = self.begin_write().await.map_err(LifecycleRejection::from)?;
-        if !self
-            .claim_is_held(&mut tx, session, successor)
-            .await
-            .map_err(LifecycleRejection::from)?
-        {
-            return Err(LifecycleRejection::ClaimFenceMissing.into());
-        }
-        let mut stored = lock_generation(&mut tx, session, generation).await?;
-        stored.state = transition(stored.state, DurableSmEvent::OwnerLost)
-            .map_err(LifecycleRejection::from)?;
-        stored.detached_at.get_or_insert(now);
-        finish(tx, &stored, now).await
-    }
-
     /// After a single-node process restart no binding of the previous
     /// process exists, so every owned session is detached. Returns how many
-    /// sessions moved. A clustered store refuses: other nodes' owners are
-    /// alive, and owner loss is proven per session by its claim.
+    /// sessions moved.
     pub async fn detach_owners_of_previous_process(
         &self,
         now: DateTime<Utc>,
     ) -> Result<u64, LifecycleError> {
-        if self.clustered {
-            return Err(LifecycleRejection::Store(DurableSmError::Unsupported {
-                operation: "process-wide owner loss on a clustered store",
-            })
-            .into());
-        }
         let mut tx = self.begin_write().await.map_err(LifecycleRejection::from)?;
         let moved = record::detach_all_owned(&mut tx, now)
             .await
@@ -247,21 +208,12 @@ impl DurableSmStore {
     }
 
     /// End every session of `resource` that is not already terminal, because
-    /// the resource was bound again. A clustered store refuses: every write
-    /// there asserts the session's own claim, which the binder does not hold.
-    /// On a clustered store the binder takes each session's claim and ends it
-    /// with [`Self::replace_session`].
+    /// the resource was bound again.
     pub async fn replace_resource_sessions(
         &self,
         resource: &FullJid,
         now: DateTime<Utc>,
     ) -> Result<Vec<TerminalSession>, LifecycleError> {
-        if self.clustered {
-            return Err(LifecycleRejection::Store(DurableSmError::Unsupported {
-                operation: "resource replacement on a clustered store",
-            })
-            .into());
-        }
         let mut tx = self.begin_write().await.map_err(LifecycleRejection::from)?;
         let sessions = record::load_resource_for_update(&mut tx, resource)
             .await
@@ -511,23 +463,6 @@ impl DurableSmStore {
             .ok_or(LifecycleRejection::UnknownSession)?;
         Ok((tx, stored))
     }
-}
-
-async fn lock_generation(
-    tx: &mut Transaction<'_>,
-    session: SmSessionKey,
-    generation: SessionGeneration,
-) -> Result<DurableSessionRecord, LifecycleRejection> {
-    let stored = record::load_for_update(tx, session)
-        .await?
-        .ok_or(LifecycleRejection::UnknownSession)?;
-    if stored.generation != generation {
-        return Err(LifecycleRejection::GenerationMismatch {
-            stored: stored.generation,
-            presented: generation,
-        });
-    }
-    Ok(stored)
 }
 
 async fn finish(

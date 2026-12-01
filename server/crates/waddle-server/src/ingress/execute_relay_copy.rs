@@ -73,10 +73,6 @@ pub(super) async fn append_sealed_remote(
         } => (origin.clone(), call_setup.clone()),
         _ => (None, None),
     };
-    #[cfg(feature = "clustering")]
-    let origin = origin
-        .or_else(|| Some(crate::server::routes::interpret::OrderedRelayRouteOrigin::room(room)));
-    #[cfg(not(feature = "clustering"))]
     let _ = room;
     let mut relay = deps.clone();
     relay.ordered_relay_origin = origin;

@@ -35,13 +35,6 @@ pub(crate) struct LocalSpaceDeletionTarget {
     token: Uuid,
 }
 
-#[cfg(feature = "clustering")]
-impl LocalSpaceDeletionTarget {
-    pub(crate) fn binding(&self) -> &BindingRef {
-        &self.binding
-    }
-}
-
 /// Process the frozen set of live bindings for an account's deletion notice.
 pub(crate) async fn deliver(
     state: &WebSocketState,
@@ -109,19 +102,6 @@ async fn offer_binding(
         binding: attempt.target.binding.clone(),
         token: attempt.token,
     };
-    #[cfg(feature = "clustering")]
-    let completion = if let Some(bridge) = state
-        .deps
-        .app_state
-        .clustering_claims
-        .ordered_relay_delivery_bridge
-        .as_ref()
-    {
-        bridge.offer_local_space_deletion(target).await
-    } else {
-        offer_on_socket(state, target, None).await
-    };
-    #[cfg(not(feature = "clustering"))]
     let completion = offer_on_socket(state, target, None).await;
 
     completion.map(|outcome| match outcome {

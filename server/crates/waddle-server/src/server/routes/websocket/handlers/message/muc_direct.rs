@@ -1094,17 +1094,6 @@ mod tests {
         );
     }
 
-    #[cfg(feature = "clustering")]
-    #[test]
-    fn maybe_committed_pm_delivery_is_not_a_definitive_route() {
-        let capture = pm_delivery_capture(
-            crate::server::routes::interpret::FullJidDeliveryOutcome::MaybeCommitted,
-        );
-
-        assert!(capture.any_session_handled);
-        assert!(!capture.record_definitive_route);
-    }
-
     #[tokio::test]
     async fn muc_private_rejection_records_error_reply_intent() {
         let state = create_test_websocket_state().await;

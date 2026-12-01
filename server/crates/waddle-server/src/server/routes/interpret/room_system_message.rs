@@ -174,14 +174,6 @@ pub(super) async fn broadcast_room_system_message_with_identity(
     // "not archived, not fanned out" contract.
     if let Some(mam_storage) = deps.mam_storage {
         let fence = resolve_room_claim_fence(deps, &room).await;
-        #[cfg(feature = "clustering")]
-        if deps.effects.is_planning() {
-            if let RoomArchiveFence::Guarded { context, .. } = &fence {
-                if snapshot.claim_fence.as_ref() != Some(context) {
-                    return None;
-                }
-            }
-        }
 
         if deps.effects.is_planning()
             && matches!(
@@ -191,12 +183,6 @@ pub(super) async fn broadcast_room_system_message_with_identity(
         {
             let requirement = match &fence {
                 RoomArchiveFence::Unfenced => super::effects::room::RoomFenceRequirement::Unfenced,
-                #[cfg(feature = "clustering")]
-                RoomArchiveFence::Guarded { context, .. } => {
-                    super::effects::room::RoomFenceRequirement::Guarded(context.clone())
-                }
-                #[cfg(feature = "clustering")]
-                RoomArchiveFence::OwnershipLost => return None,
             };
             deps.effects
                 .set_room_execution(super::effects::RoomExecutionPath::Local {

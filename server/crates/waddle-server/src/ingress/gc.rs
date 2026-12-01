@@ -444,8 +444,6 @@ mod tests {
             crate::ingress::IngressConfig::default(),
             database.clone(),
             wrong_lineage,
-            #[cfg(feature = "clustering")]
-            None,
         )
         .await
         .expect("unattested authority boots");

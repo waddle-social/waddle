@@ -1,8 +1,4 @@
 use super::contract::{test_lineage_config, RETIREMENT_BATCH_SIZE};
-#[cfg(feature = "clustering")]
-use super::DatabaseDriver;
-#[cfg(feature = "clustering")]
-use super::SharedNodeIdentity;
 use super::{
     Arc, Database, DatabaseConfig, Duration, IngressAuthority, IngressConfig,
     IngressRetirementOutcome, IngressUnitOfWork, IngressUowError, SmIngressId, SmIngressRepository,
@@ -158,29 +154,6 @@ async fn enrollment_checkpoint_and_retirement_round_trip(authority: &IngressAuth
             .expect("checkpoint"),
         Some(WireHandledCount::from_storage(3))
     );
-    #[cfg(feature = "clustering")]
-    if authority.database.driver() == DatabaseDriver::Postgres {
-        authority.database.execute("INSERT INTO clustering_claims (entity, entity_type, node_id, node_epoch) VALUES ('sm_session:enrolled-stream', 'sm_session', 'lifecycle', 'test')").await.expect("retain promotion claim");
-        assert_eq!(
-            authority
-                .forget_stream(&stream)
-                .await
-                .expect("retirement while claimed"),
-            IngressRetirementOutcome::DeferredClaim
-        );
-        assert_eq!(
-            authority
-                .lookup_stream(&stream)
-                .await
-                .expect("retained ingress stream"),
-            Some(id)
-        );
-        authority
-            .database
-            .execute("DELETE FROM clustering_claims WHERE entity = 'sm_session:enrolled-stream'")
-            .await
-            .expect("confirm promotion and release claim");
-    }
     let pending = seed_retirement_message(authority, id, 1, false).await;
     let complete = seed_retirement_message(authority, id, 2, true).await;
     assert_eq!(
@@ -430,19 +403,6 @@ async fn postgres_retirement_test(batches: bool) {
         .expect("migrate");
     let lineage = test_lineage_config();
     let mut authority = IngressAuthority::for_test(db.clone()).await;
-    #[cfg(feature = "clustering")]
-    {
-        authority.uow = IngressUnitOfWork::open_with_node_identity(
-            db,
-            lineage,
-            SharedNodeIdentity::new(waddle_xmpp::ownership::NodeIdentity::new(
-                "lifecycle",
-                "test",
-            )),
-        )
-        .expect("unit of work");
-    }
-    #[cfg(not(feature = "clustering"))]
     {
         authority.uow = IngressUnitOfWork::open(db, lineage).expect("unit of work");
     }
@@ -473,15 +433,9 @@ async fn boot_shares_the_global_sqlite_handle() {
     crate::db::lineage::enroll(&database, &lineage)
         .await
         .expect("enroll lineage");
-    let authority = IngressAuthority::try_new(
-        IngressConfig::default(),
-        database.clone(),
-        lineage,
-        #[cfg(feature = "clustering")]
-        None,
-    )
-    .await
-    .expect("boot on a shared in-memory database");
+    let authority = IngressAuthority::try_new(IngressConfig::default(), database.clone(), lineage)
+        .await
+        .expect("boot on a shared in-memory database");
     authority.drain_and_join(Duration::from_secs(1)).await;
 }
 

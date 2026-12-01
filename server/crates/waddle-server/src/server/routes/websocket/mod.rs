@@ -67,37 +67,24 @@ mod frame;
 pub(crate) use frame::handle_xmpp_frame_with_admission;
 pub(crate) mod frame_backstop;
 pub use frame_backstop::{spawn_decoupled_streaming_inference, StreamingInferenceSession};
+pub(crate) mod co_hosted_rooms;
 pub(crate) mod interpret_loop;
 pub(crate) mod link_preview_refs;
 pub(crate) mod link_preview_telemetry;
 mod local_departures;
+pub(crate) mod local_space_deletion;
+pub(crate) mod local_space_events;
 pub(crate) mod muc_call_sfu;
 pub(crate) mod muc_invites;
 mod outbound;
 mod parse_errors;
 mod registration;
-#[cfg(feature = "clustering")]
-pub(crate) use registration::complete_bind_retirements;
-#[cfg(feature = "clustering")]
-mod remote_muc_retry;
 pub(crate) mod replay;
 mod resource_binding;
 mod resume_replay;
 pub(crate) mod s2s_accounts;
 pub(crate) mod s2s_delivery;
 pub(crate) mod s2s_push;
-#[cfg(feature = "clustering")]
-mod s2s_room_relay;
-#[cfg(all(feature = "clustering", feature = "test-support"))]
-pub(crate) use s2s_room_relay::owner_silent;
-#[cfg(feature = "clustering")]
-pub(crate) use s2s_room_relay::{
-    relayed_remote_room_request, REMOTE_ROOM_REQUEST_MAILBOX_TIMEOUT,
-    REMOTE_ROOM_REQUEST_REPLY_TIMEOUT,
-};
-pub(crate) mod co_hosted_rooms;
-pub(crate) mod local_space_deletion;
-pub(crate) mod local_space_events;
 pub(crate) mod s2s_rooms;
 pub(crate) mod s2s_spaces;
 mod sasl;
@@ -117,17 +104,11 @@ mod transport_xml;
 pub mod handlers;
 
 pub(crate) use cleanup::redrive_local_muc_cleanup;
-#[cfg(feature = "clustering")]
-pub(crate) use cleanup::redrive_remote_muc_cleanup;
 pub(crate) use cleanup::redrive_terminal_pending_rows_to_live_resource;
 pub(crate) use cleanup::redrive_terminal_pending_rows_to_live_resource_with_cancel;
 pub(crate) use cleanup::retain_abandoned_muc_occupancy_sweep;
-#[cfg(feature = "clustering")]
-pub(crate) use cleanup::retire_occupancy_before_bind;
 pub(crate) use cleanup::run_durable_sm_sweep;
 pub(crate) use cleanup::sweep_abandoned_muc_occupancy;
-#[cfg(feature = "clustering")]
-pub(crate) use cleanup::sweep_abandoned_room_occupancy;
 pub use cleanup::MucCleanupOutcome;
 pub(crate) use cleanup::{
     ack_departure_receipt, acknowledge_in_flight, ask_leave_bounded, echo_muc_self_unavailable,
@@ -144,23 +125,10 @@ pub(crate) use cleanup::{
     maybe_evict_empty_room, LeaveFanOutProgress,
 };
 pub use connection::router;
-#[cfg(feature = "clustering")]
-pub(crate) use handlers::iq::muc_admin_relay::{
-    relayed_muc_admin_query, AdminListAnswer, MUC_ADMIN_QUERY_MAILBOX_TIMEOUT,
-    MUC_ADMIN_QUERY_REPLY_TIMEOUT,
-};
-#[cfg(all(test, feature = "clustering"))]
-pub(crate) use handlers::iq::muc_admin_relay::{AdminListDenial, AdminRoleEntry};
-#[cfg(feature = "clustering")]
-pub(crate) use handlers::muc_voice_relay::{
-    MUC_VOICE_FORM_MAILBOX_TIMEOUT, MUC_VOICE_FORM_REPLY_TIMEOUT,
-};
 pub(crate) use local_departures::{
     InFlightLease, LocalDepartureItem, PendingLocalDeparture, PendingLocalMucDepartures,
     ACK_ABSENT_ROOM_RETRIES,
 };
-#[cfg(feature = "clustering")]
-pub(crate) use state::MembershipGenerationFilter;
 pub use state::{
     default_link_preview_resolve_permits, ActiveCallThread, DmCallThreadKey, DmPairKey, DmPinStore,
     PendingDmCallOffer, ProtocolServices, RemoteMucMemberships, ResolverAffiliationSyncSchedule,

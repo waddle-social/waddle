@@ -22,23 +22,19 @@ use super::{
     debug, handlers, info, warn, ConnectionPhase, InboundFrame, ParseError, ResolvedPrincipal,
     SmStanza, Stanza, WebSocketState, MAX_FRAME_SIZE,
 };
-use crate::clustering::NodeAdmissionPermit;
 use crate::ingress::ExecutionReport;
 use crate::ingress::ImmediateSink;
 use crate::ingress::IngressDecisionClass;
 use crate::ingress::IngressPrincipal;
+use crate::node_lifecycle::NodeAdmissionPermit;
 use crate::permissions::host_grant::{
     LocalSpaceReplyGrant, SpaceReplyAuthority, UnmanagedSpaceReplyGuard,
 };
 use crate::room_effect_outbox::drain::RoomEffectCompletion;
 use crate::server::routes::auth_telemetry::AuthFailure;
 use crate::server::routes::interpret::effects::{ClientRoomOrigin, IngressPlan};
-#[cfg(feature = "clustering")]
-use crate::server::routes::interpret::OrderedRelayHandoffHandle;
 use crate::server::routes::interpret::OrderedRelayInboundSequence;
 use crate::server::routes::interpret::OrderedRelayRouteOrigin;
-#[cfg(feature = "clustering")]
-use crate::server::routes::interpret::OrderedRelayRouteOriginKind;
 use crate::server::routes::interpret::SmInboundCompletionTracker;
 use std::str::FromStr;
 use std::sync::Arc;
@@ -188,19 +184,6 @@ impl ResponseFrame {
                 frame: Box::new(self),
                 ingress_receipts,
             }
-        }
-    }
-
-    /// The stanza this frame carries, through any replay obligation wrapper.
-    #[cfg(all(test, feature = "clustering"))]
-    pub(crate) fn stanza(&self) -> Option<&Stanza> {
-        match self {
-            Self::Stanza(stanza) => Some(stanza),
-            Self::Replay { frame, .. } | Self::Provenanced { frame, .. } => frame.stanza(),
-            Self::Element(_)
-            | Self::SmEnabled(_)
-            | Self::StreamError(_)
-            | Self::ProtectedSpace(_) => None,
         }
     }
 
@@ -1621,96 +1604,6 @@ pub(super) fn settle_inbound_dispatch(
     }
 }
 
-#[cfg(feature = "clustering")]
-async fn ordered_relay_origin_for_inbound_stanza(
-    state: &WebSocketState,
-    sm_state: &waddle_xmpp::stream_management::StreamManagementState,
-    bound_jid: Option<&jid::FullJid>,
-    registry_owner: Option<&waddle_xmpp::registry::LocalConnectionBindingId>,
-    inbound_sequence: Option<OrderedRelayInboundSequence>,
-    handoff_tx: Option<&crate::server::routes::interpret::OrderedRelayHandoffSender>,
-) -> Option<OrderedRelayRouteOrigin> {
-    let sender_entity = bound_jid.map(|jid| {
-        waddle_xmpp::ownership::Entity::new(
-            waddle_xmpp::ownership::EntityType::UserActor,
-            jid.to_bare().to_string(),
-        )
-    })?;
-    if let (Some(jid), Some(owner), Some(bridge)) = (
-        bound_jid,
-        registry_owner,
-        state
-            .deps
-            .app_state
-            .clustering_claims
-            .ordered_relay_delivery_bridge
-            .as_ref(),
-    ) {
-        if let Some(remote) = bridge.remote_resource_origin_if_owner(jid, owner).await {
-            return Some(OrderedRelayRouteOrigin {
-                kind: OrderedRelayRouteOriginKind::RemoteResource(remote),
-                sender_entity,
-                inbound_sequence: inbound_sequence.map(|sequence| sequence.0).unwrap_or(0),
-                handoff: if sm_state.enabled {
-                    inbound_sequence
-                        .and_then(|sequence| reserve_ordered_relay_handoff(sequence, handoff_tx))
-                } else {
-                    None
-                },
-            });
-        }
-    }
-    if sm_state.enabled {
-        let stream_id = sm_state.stream_id.as_ref()?;
-        let inbound_sequence = inbound_sequence?;
-        return Some(OrderedRelayRouteOrigin {
-            kind: OrderedRelayRouteOriginKind::SmSession(
-                waddle_xmpp::pending_delivery::SmSessionId::new(stream_id.clone()),
-            ),
-            sender_entity,
-            inbound_sequence: inbound_sequence.0,
-            handoff: reserve_ordered_relay_handoff(inbound_sequence, handoff_tx),
-        });
-    }
-    Some(OrderedRelayRouteOrigin {
-        kind: OrderedRelayRouteOriginKind::Entity(sender_entity.clone()),
-        sender_entity,
-        inbound_sequence: 0,
-        handoff: None,
-    })
-}
-
-/// Reserve this stanza's deferred handoff. A refusal is not an error: the
-/// stanza is routed without a handoff, so its handler waits for the relay
-/// itself and the connection reads no further frame until it returns.
-#[cfg(feature = "clustering")]
-fn reserve_ordered_relay_handoff(
-    inbound_sequence: OrderedRelayInboundSequence,
-    handoff_tx: Option<&crate::server::routes::interpret::OrderedRelayHandoffSender>,
-) -> Option<OrderedRelayHandoffHandle> {
-    use crate::server::routes::interpret::OrderedRelayHandoffRefusal;
-    use waddle_xmpp::telemetry::attributes::{ActorLane, MailboxRejection};
-    match OrderedRelayHandoffHandle::reserve(inbound_sequence, handoff_tx?) {
-        Ok(handoff) => Some(handoff),
-        Err(refusal) => {
-            waddle_xmpp::telemetry::authority::record_actor_mailbox_rejected(
-                ActorLane::Data,
-                match refusal {
-                    OrderedRelayHandoffRefusal::Full => MailboxRejection::Full,
-                    OrderedRelayHandoffRefusal::Closed => MailboxRejection::Closed,
-                },
-            );
-            debug!(
-                inbound_sequence = inbound_sequence.0,
-                %refusal,
-                "Ordered-relay handoff refused; routing the stanza inline"
-            );
-            None
-        }
-    }
-}
-
-#[cfg(not(feature = "clustering"))]
 async fn ordered_relay_origin_for_inbound_stanza(
     state: &WebSocketState,
     sm_state: &waddle_xmpp::stream_management::StreamManagementState,
@@ -1730,81 +1623,17 @@ async fn ordered_relay_origin_for_inbound_stanza(
     None
 }
 
-#[cfg(feature = "clustering")]
-fn ordered_relay_origin_was_deferred(origin: Option<&OrderedRelayRouteOrigin>) -> bool {
-    origin
-        .and_then(|origin| origin.handoff.as_ref())
-        .is_some_and(|handoff| handoff.was_deferred())
-}
-
-#[cfg(not(feature = "clustering"))]
 fn ordered_relay_origin_was_deferred(origin: Option<&OrderedRelayRouteOrigin>) -> bool {
     let _ = origin;
     false
 }
 
-#[cfg(feature = "clustering")]
-pub(super) fn ordered_relay_origin_from_sm(
-    sm_state: &waddle_xmpp::stream_management::StreamManagementState,
-    bound_jid: Option<&jid::FullJid>,
-) -> Option<OrderedRelayRouteOrigin> {
-    let sender_entity = bound_jid.map(|jid| {
-        waddle_xmpp::ownership::Entity::new(
-            waddle_xmpp::ownership::EntityType::UserActor,
-            jid.to_bare().to_string(),
-        )
-    })?;
-    if sm_state.enabled {
-        let stream_id = sm_state.stream_id.as_ref()?;
-        return Some(OrderedRelayRouteOrigin {
-            kind: OrderedRelayRouteOriginKind::SmSession(
-                waddle_xmpp::pending_delivery::SmSessionId::new(stream_id.clone()),
-            ),
-            sender_entity,
-            inbound_sequence: sm_state.inbound_count(),
-            handoff: None,
-        });
-    }
-    Some(OrderedRelayRouteOrigin {
-        kind: OrderedRelayRouteOriginKind::Entity(sender_entity.clone()),
-        sender_entity,
-        inbound_sequence: 0,
-        handoff: None,
-    })
-}
-
-#[cfg(not(feature = "clustering"))]
 pub(super) fn ordered_relay_origin_from_sm(
     sm_state: &waddle_xmpp::stream_management::StreamManagementState,
     bound_jid: Option<&jid::FullJid>,
 ) -> Option<OrderedRelayRouteOrigin> {
     let _ = (sm_state, bound_jid);
     None
-}
-
-#[cfg(all(test, feature = "clustering"))]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn non_sm_peer_side_route_uses_user_actor_origin() {
-        let sm_state = waddle_xmpp::stream_management::StreamManagementState::new();
-        let bound: jid::FullJid = "romeo.test/phone".parse().expect("full jid");
-
-        let origin = ordered_relay_origin_from_sm(&sm_state, Some(&bound)).expect("non-SM origin");
-
-        assert_eq!(origin.inbound_sequence, 0);
-        assert!(origin.handoff.is_none());
-        assert_eq!(
-            origin.kind,
-            crate::server::routes::interpret::OrderedRelayRouteOriginKind::Entity(
-                waddle_xmpp::ownership::Entity::new(
-                    waddle_xmpp::ownership::EntityType::UserActor,
-                    "romeo.test"
-                )
-            )
-        );
-    }
 }
 
 enum DigestRejection {
@@ -1839,28 +1668,6 @@ async fn dispatch_authoritative_message(
         client_room_origin,
         backstop,
     } = request;
-    // A groupchat stanza is not committed while this connection's own join
-    // of the room awaits its remote owner: the join and the stanza travel on
-    // different mailbox lanes, and the owner refuses a sender it has not
-    // seated.
-    #[cfg(feature = "clustering")]
-    if message.type_ == xmpp_parsers::message::MessageType::Groupchat {
-        if let (Some(room_origin), Some(room)) = (
-            client_room_origin.as_ref(),
-            message.to.as_ref().map(jid::Jid::to_bare),
-        ) {
-            state
-                .deps
-                .protocol
-                .ingress
-                .hold_groupchat_for_undecided_join(
-                    &room,
-                    &room_origin.full_jid,
-                    room_origin.occupancy_session,
-                )
-                .await;
-        }
-    }
     let checkpoint = sequence.map(|seq| conn.sm_inbound_completion.checkpoint_for(seq));
     let stream_id = conn
         .sm_state
@@ -1869,10 +1676,6 @@ async fn dispatch_authoritative_message(
         .map(waddle_xmpp::pending_delivery::SmSessionId::new);
     let fence = conn.sm_ingress_fence.clone();
     let resumable = conn.sm_state.is_resumable();
-    // The handle that settles this stanza's reserved inbound slot if its
-    // remote room owner has not decided when the commit returns.
-    #[cfg(feature = "clustering")]
-    let acceptance_handoff = origin.as_ref().and_then(|origin| origin.handoff.clone());
     let deps = super::interpret_loop::build_interpret_deps(
         state,
         conn.authenticated_session
@@ -1885,7 +1688,6 @@ async fn dispatch_authoritative_message(
             let fence = fence
                 .as_ref()
                 .ok_or(IngressDecisionClass::ClaimFenceMissing)?;
-            #[cfg(not(feature = "clustering"))]
             let _ = fence;
             let sequence = sequence.ok_or(IngressDecisionClass::Storage)?;
             let stream_id = stream_id.as_ref().ok_or(IngressDecisionClass::Storage)?;
@@ -1900,10 +1702,6 @@ async fn dispatch_authoritative_message(
             IngressStreamIdentity::Resumable {
                 stream_id: stream_id.clone(),
                 sm_ingress_id,
-                #[cfg(feature = "clustering")]
-                owner: fence.owner().clone(),
-                #[cfg(feature = "clustering")]
-                claim_epoch: fence.epoch(),
                 reserved_wire_position: WireHandledCount::from_storage(sequence.0),
                 checkpoint_h: WireHandledCount::from_storage(
                     checkpoint.expect("reserved checkpoint"),
@@ -2066,53 +1864,7 @@ async fn dispatch_authoritative_message(
             ]);
         }
     };
-    // A stanza that awaits its remote room owner was committed without
-    // being counted as handled. Its reserved slot stays open until the
-    // ingress authority has read the owner's decision, so `h` and every
-    // `<a/>` report only the prefix before it.
-    #[cfg(feature = "clustering")]
-    let acceptance_slot = match (
-        decision.remote_acceptance.is_some(),
-        sequence.is_some(),
-        acceptance_handoff,
-    ) {
-        (true, true, Some(handoff)) => Some(crate::ingress::origin_gate::InboundAcceptanceSlot {
-            handoff,
-            withheld: conn.sm_inbound_completion.withheld(),
-        }),
-        _ => None,
-    };
-    #[cfg(not(feature = "clustering"))]
     let acceptance_slot: Option<()> = None;
-    // No deferred slot could be reserved for this stanza (the connection has
-    // its full count outstanding, or its completion queue is closed). The
-    // stanza is committed and its entry is durable, so it is neither refused
-    // nor counted early: this handler waits for the owner's decision itself,
-    // which also stops the connection from reading further frames. Without a
-    // proven decision the stanza stays an unhandled hole.
-    // The owner's refusal read by that wait is answered in this handler's
-    // own response, because no relay reply carries it.
-    #[cfg(feature = "clustering")]
-    let (disposition, inline_refusal) =
-        match (&decision.remote_acceptance, &acceptance_slot, sequence) {
-            (Some(pending), None, Some(_)) => {
-                use waddle_xmpp::ingress::mailbox::MailboxOwnerDecision;
-                let ingress = &state.deps.protocol.ingress;
-                match ingress.await_room_acceptance_inline(pending).await {
-                    Ok(MailboxOwnerDecision::Rejected) => (
-                        InboundDisposition::Handled,
-                        ingress
-                            .frozen_room_refusal(pending)
-                            .await
-                            .map(Stanza::Message),
-                    ),
-                    Ok(MailboxOwnerDecision::Accepted) => (InboundDisposition::Handled, None),
-                    Err(_) => (InboundDisposition::Unhandled, None),
-                }
-            }
-            _ => (InboundDisposition::Handled, None),
-        };
-    #[cfg(not(feature = "clustering"))]
     let (disposition, inline_refusal): (_, Option<Stanza>) = (InboundDisposition::Handled, None);
     if resumable {
         if let (Some(seq), Some(checkpoint)) = (sequence, checkpoint) {
@@ -2133,20 +1885,6 @@ async fn dispatch_authoritative_message(
         &mut conn.sm_inbound_completion,
         &mut conn.sm_state,
     );
-    // A stream with stream management that had no slot was settled by the
-    // inline wait above; every other pending acceptance gets a watcher.
-    #[cfg(feature = "clustering")]
-    if let Some(pending) = decision
-        .remote_acceptance
-        .clone()
-        .filter(|_| acceptance_slot.is_some() || sequence.is_none())
-    {
-        state
-            .deps
-            .protocol
-            .ingress
-            .watch_room_acceptance(pending, acceptance_slot);
-    }
     if revoked {
         return ResponseBatch::default();
     }

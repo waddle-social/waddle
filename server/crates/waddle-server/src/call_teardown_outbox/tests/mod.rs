@@ -22,12 +22,9 @@ use crate::db::Database;
 use crate::server::routes::websocket::get_room_actor;
 use crate::server::routes::websocket::handlers::presence::handle_muc_join as handle_muc_join_real;
 use crate::server::routes::websocket::tests::{
-    create_test_server_owner_session, create_test_websocket_state_with_clustering,
-    create_test_websocket_state_with_sfu, snapshot_room,
+    create_test_server_owner_session, create_test_websocket_state_with_sfu, snapshot_room,
 };
-use waddle_xmpp::ownership::{
-    ClaimStore, Entity, EntityType, InProcessClaimStore, NodeIdentity, SharedNodeIdentity,
-};
+use waddle_xmpp::ownership::{NodeIdentity, SharedNodeIdentity};
 
 async fn store(name: &str) -> CallTeardownOutboxStore {
     CallTeardownOutboxStore::try_new(Database::in_memory(name).await.unwrap())
@@ -64,25 +61,6 @@ async fn handle_muc_join_with_occupancy_session(
     )
     .await;
     responses
-}
-
-/// A raw 1:1 intent with NO sid fences: only its producing node's
-/// process-local registry can execute it safely, so it stays behind
-/// the producer gate (unlike fenced rows, which survive producer
-/// loss — #1612 review round 9).
-fn unfenced_participant_intent() -> CallTeardownIntent {
-    CallTeardownIntent {
-        call_id: CallId::try_new("alice@example.test:call-1").unwrap(),
-        target: TeardownTarget::Participant {
-            identity: FullJid::from_str("alice@example.test/device").unwrap(),
-            participant_sid: None,
-        },
-        generation: None,
-        occupant: None,
-        unbound_occupant: waddle_sfu::UnboundOccupantPolicy::Keep,
-        room_sid: None,
-        session: None,
-    }
 }
 
 fn participant_intent() -> CallTeardownIntent {

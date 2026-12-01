@@ -91,11 +91,6 @@ async fn non_advancing_matrix_case(state: Arc<WebSocketState>) {
             IngressUowError::PrincipalAssertionFailed,
             IngressDecisionClass::PrincipalMissing,
         ),
-        #[cfg(feature = "clustering")]
-        (
-            IngressUowError::ClaimFenceMissing,
-            IngressDecisionClass::ClaimFenceMissing,
-        ),
         (
             IngressUowError::RoomGenerationStale,
             IngressDecisionClass::RoomGenerationStale,

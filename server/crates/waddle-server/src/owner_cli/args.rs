@@ -6,11 +6,7 @@
 //! no flag.
 
 use std::path::PathBuf;
-#[cfg(feature = "clustering")]
-use std::time::Duration;
 
-#[cfg(feature = "clustering")]
-use clap::ValueEnum;
 use clap::{Args, Parser, Subcommand};
 use thiserror::Error;
 use uuid::Uuid;
@@ -301,78 +297,6 @@ pub(super) struct OwnerPhaseArgs {
     /// Also write the database identity JSON to this file
     #[arg(long, value_name = "FILE")]
     pub(super) identity_output: Option<PathBuf>,
-    #[cfg(feature = "clustering")]
-    #[command(flatten)]
-    pub(super) clustering: ClusteringArgs,
-}
-
-/// Clustering plan inputs. They apply when `WADDLE_CLUSTERING_ENABLED` is
-/// true.
-#[cfg(feature = "clustering")]
-#[derive(Debug, Args)]
-#[command(next_help_heading = "Clustering plan (applies when WADDLE_CLUSTERING_ENABLED is true)")]
-pub(super) struct ClusteringArgs {
-    /// Generation the keypair-pool enrollment is recorded under; required with
-    /// clustering, and the same value on every run for one keypair pool
-    #[arg(
-        long,
-        env = "WADDLE_CLUSTERING_KEYPOOL_GENERATION",
-        hide_env_values = true,
-        value_name = "UUID"
-    )]
-    pub(super) keypool_generation: Option<Uuid>,
-    /// How long a newly enrolled generation stays pending, e.g. 30s or 500ms
-    /// [default: the --legacy-ttl when retiring, otherwise 0s]
-    #[arg(long, value_name = "DURATION", value_parser = parse_duration)]
-    pub(super) keypool_activation_delay: Option<Duration>,
-    /// What to do with a keypair-slot table an unattested server created
-    #[arg(long, value_enum, default_value_t = LegacyKeypairSlotsArg::Refuse)]
-    pub(super) legacy_keypair_slots: LegacyKeypairSlotsArg,
-    /// Lease lifetime (WADDLE_CLUSTERING_LEASE_TTL_MS) the retired servers ran
-    /// with; required with --legacy-keypair-slots retire
-    #[arg(
-        long,
-        value_name = "DURATION",
-        value_parser = parse_duration,
-        required_if_eq("legacy_keypair_slots", "retire")
-    )]
-    pub(super) legacy_ttl: Option<Duration>,
-    /// What to do with enrolled PeerIds the keypair pool does not contain
-    #[arg(long, value_enum, default_value_t = AllowlistArg::Refuse)]
-    pub(super) allowlist: AllowlistArg,
-    /// Whether the phase requires that no other session is connected to the
-    /// database and no prepared transaction is pending in it. `not-checked`
-    /// disables the only check that no server or operator session is still
-    /// connected; never use it during a cutover
-    #[arg(long, value_enum, default_value_t = ExclusiveDatabaseArg::Required)]
-    pub(super) exclusive_database: ExclusiveDatabaseArg,
-}
-
-#[cfg(feature = "clustering")]
-#[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
-pub(super) enum LegacyKeypairSlotsArg {
-    /// Fail and leave the table untouched
-    Refuse,
-    /// Drop and recreate the table once no row in it is leased
-    Retire,
-}
-
-#[cfg(feature = "clustering")]
-#[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
-pub(super) enum AllowlistArg {
-    /// Fail and change nothing
-    Refuse,
-    /// Revoke them, making the allowlist exactly the keypair pool
-    Reconcile,
-}
-
-#[cfg(feature = "clustering")]
-#[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
-pub(super) enum ExclusiveDatabaseArg {
-    /// Fail while another session or a prepared transaction exists
-    Required,
-    /// Do not check; a connected server can then write while the phase runs
-    NotChecked,
 }
 
 #[derive(Debug, Args)]
@@ -717,9 +641,6 @@ pub(super) enum ArgumentError {
     Domain,
     #[error("expected a position witness: <epoch>_<system>_<timeline>_<lsn> in decimal")]
     PositionWitness,
-    #[cfg(feature = "clustering")]
-    #[error("expected a whole number followed by ms, s, m or h, such as 30s")]
-    Duration,
 }
 
 fn parse_grant_generation(value: &str) -> Result<GrantGeneration, &'static str> {
@@ -759,51 +680,16 @@ fn parse_git_sha(value: &str) -> Result<String, ArgumentError> {
     }
 }
 
-#[cfg(feature = "clustering")]
-fn parse_duration(value: &str) -> Result<Duration, ArgumentError> {
-    let digits = value
-        .find(|character: char| !character.is_ascii_digit())
-        .ok_or(ArgumentError::Duration)?;
-    let (amount, unit) = value.split_at(digits);
-    let amount: u64 = amount.parse().map_err(|_| ArgumentError::Duration)?;
-    let millis = match unit {
-        "ms" => Some(amount),
-        "s" => amount.checked_mul(1_000),
-        "m" => amount.checked_mul(60_000),
-        "h" => amount.checked_mul(3_600_000),
-        _ => None,
-    };
-    millis
-        .map(Duration::from_millis)
-        .ok_or(ArgumentError::Duration)
-}
-
 #[cfg(test)]
 mod tests {
-    #[cfg(feature = "clustering")]
-    use std::time::Duration;
 
     use clap::CommandFactory;
 
-    #[cfg(feature = "clustering")]
-    use super::parse_duration;
     use super::{parse_git_sha, ArgumentError, Cli};
 
     #[test]
     fn command_definition_is_consistent() {
         Cli::command().debug_assert();
-    }
-
-    #[cfg(feature = "clustering")]
-    #[test]
-    fn durations_take_a_unit() {
-        assert_eq!(parse_duration("500ms"), Ok(Duration::from_millis(500)));
-        assert_eq!(parse_duration("30s"), Ok(Duration::from_secs(30)));
-        assert_eq!(parse_duration("2m"), Ok(Duration::from_secs(120)));
-        assert_eq!(parse_duration("1h"), Ok(Duration::from_secs(3600)));
-        for invalid in ["", "30", "s", "1.5s", "-1s", "30 s", "30d"] {
-            assert_eq!(parse_duration(invalid), Err(ArgumentError::Duration));
-        }
     }
 
     #[test]

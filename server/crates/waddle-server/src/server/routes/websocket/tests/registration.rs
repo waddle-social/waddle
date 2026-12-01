@@ -11,7 +11,7 @@ use super::super::transport_xml::element_to_xml;
 #[tokio::test]
 async fn revoked_authority_cannot_publish_a_bound_connection() {
     let state = create_test_websocket_state().await;
-    let lifecycle = crate::clustering::NodeLifecycle::new();
+    let lifecycle = crate::node_lifecycle::NodeLifecycle::new();
     let permit = lifecycle.admit().expect("serving permit");
     lifecycle.begin_fenced_recovery();
     let shutdown = tokio_util::sync::CancellationToken::new();
@@ -61,106 +61,8 @@ use waddle_xmpp::Stanza;
 use xmpp_parsers::message::MessageType as XmppMessageType;
 use xmpp_parsers::minidom::Element;
 
-#[cfg(feature = "clustering")]
-#[path = "registration_owner_local.rs"]
-mod owner_local;
-
-#[cfg(feature = "clustering")]
-#[path = "registration_remote_retirement.rs"]
-mod remote_retirement;
-
 #[path = "connection_shutdown_order.rs"]
 mod connection_shutdown_order;
-
-#[cfg(feature = "clustering")]
-#[tokio::test]
-async fn registration_reacquires_locally_when_foreign_owner_disappears_before_relay() {
-    use super::super::registration::FOREIGN_OWNER_GATE;
-    use crate::clustering::route_bridge::{wire_for_test, OrderedRelayDeliveryBridge};
-    use crate::clustering::ClusteringHandles;
-    use waddle_xmpp::ownership::{
-        ClaimStore, Entity, EntityType, InProcessClaimStore, NodeIdentity, SharedNodeIdentity,
-    };
-    use waddle_xmpp::registry::{GetUser, WireUserClusteringClaims};
-
-    let jid: FullJid = "alice@example.com/reacquire".parse().expect("jid");
-    let entity = Entity::new(EntityType::UserActor, jid.to_bare().to_string());
-    let claims = Arc::new(InProcessClaimStore::new());
-    let foreign = NodeIdentity::new("departed-owner", "departed-epoch");
-    let foreign_epoch = claims
-        .acquire(&entity, &foreign)
-        .await
-        .expect("foreign claim");
-    let identity = SharedNodeIdentity::new(NodeIdentity::new("socket-node", "socket-epoch"));
-    let bridge = OrderedRelayDeliveryBridge::new(
-        tokio_util::sync::CancellationToken::new(),
-        &crate::config::ClusteringMessagingConfig::default(),
-    );
-    let state = super::create_test_websocket_state_with_clustering(
-        ClusteringHandles {
-            ordered_relay_delivery_bridge: Some(bridge.clone()),
-            ..Default::default()
-        },
-        Arc::new(waddle_xmpp::stream_management::InMemorySmSessionRegistry::new()),
-    )
-    .await;
-    state
-        .deps
-        .protocol
-        .user_registry
-        .ask(WireUserClusteringClaims {
-            claim_store: claims.clone(),
-            node_identity: identity.clone(),
-        })
-        .await
-        .expect("wire user ownership");
-    wire_for_test(&bridge, &state, claims.clone(), identity).await;
-    let entered = Arc::new(tokio::sync::Notify::new());
-    let release = Arc::new(tokio::sync::Notify::new());
-    let ((outcome, mut conn, mut rx, _), ()) = tokio::join!(
-        FOREIGN_OWNER_GATE.scope(
-            (entered.clone(), release.clone()),
-            bind_fresh_test_connection(state.clone(), jid.clone()),
-        ),
-        async {
-            entered.notified().await;
-            // Model the authoritative owner teardown after the initial
-            // ForeignOwner response and before the bridge reads the claim.
-            claims
-                .release(&entity, &foreign, foreign_epoch)
-                .await
-                .expect("owner release");
-            release.notify_one();
-        },
-    );
-    assert!(
-        matches!(outcome, RegistrationAfterFrame::Registered(_)),
-        "NotRemote must retry authoritative local registration"
-    );
-    let actor = state
-        .deps
-        .protocol
-        .user_registry
-        .ask(GetUser {
-            bare_jid: jid.to_bare(),
-        })
-        .await
-        .expect("lookup")
-        .expect("local actor");
-    assert_eq!(
-        actor
-            .ask(waddle_xmpp::registry::user_actor::GetResources)
-            .await
-            .expect("resources"),
-        vec![jid.clone()]
-    );
-    assert!(state
-        .deps
-        .protocol
-        .connection_registry
-        .is_owned_by(&jid, conn.registry_owner.as_ref().expect("socket owner")));
-    finish_test_socket_cleanup(&state, &mut conn, &mut rx).await;
-}
 
 #[tokio::test]
 async fn busy_registration_sends_resource_constraint_and_rolls_back() {
@@ -673,7 +575,7 @@ async fn cancelled_fresh_bind_publishes_no_replacement() {
         let jid = jid.clone();
         let shutdown = shutdown.clone();
         async move {
-            let lifecycle = crate::clustering::NodeLifecycle::new();
+            let lifecycle = crate::node_lifecycle::NodeLifecycle::new();
             let permit = lifecycle.admit().unwrap();
             let mut conn = WsConnState::new();
             conn.phase = ConnectionPhase::ready(jid, false);
@@ -1004,7 +906,7 @@ async fn early_resume_registration_exit_retires_pending_binding_identity() {
     let state = create_test_websocket_state().await;
     let jid: FullJid = "alice@example.com/web".parse().expect("jid");
     for reason in ["authority", "unbound", "no-sender"] {
-        let lifecycle = crate::clustering::NodeLifecycle::new();
+        let lifecycle = crate::node_lifecycle::NodeLifecycle::new();
         let permit = lifecycle.admit().expect("serving permit");
         if reason == "authority" {
             lifecycle.begin_fenced_recovery();
@@ -1136,7 +1038,7 @@ async fn assert_pre_authority_bind_cutover(resume_first: bool, revoke_at_publica
             handle_inbound_text, ConnectionIo, FrameAuthority, RegistrationChannels,
         };
         use axum::extract::ws::Message;
-        let lifecycle = crate::clustering::NodeLifecycle::new();
+        let lifecycle = crate::node_lifecycle::NodeLifecycle::new();
         let permit = lifecycle.admit().expect("permit");
         let shutdown = tokio_util::sync::CancellationToken::new();
         let captured = Arc::new(std::sync::Mutex::new(Vec::new()));

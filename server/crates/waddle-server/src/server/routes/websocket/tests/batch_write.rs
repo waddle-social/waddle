@@ -62,7 +62,7 @@ struct CollectSink {
 
 struct RevokeAfterFirstSink {
     sent: Vec<Message>,
-    lifecycle: crate::clustering::NodeLifecycle,
+    lifecycle: crate::node_lifecycle::NodeLifecycle,
 }
 
 /// Returns Ready only after it revokes the admitted generation. This models
@@ -71,7 +71,7 @@ struct RevokeAfterFirstSink {
 /// the same `SinkExt::send` poll before its caller observes cancellation.
 struct RevokeOnReadySink {
     sent: Vec<Message>,
-    lifecycle: crate::clustering::NodeLifecycle,
+    lifecycle: crate::node_lifecycle::NodeLifecycle,
     revoke_on_ready_call: usize,
     ready_calls: usize,
 }
@@ -164,7 +164,7 @@ impl Sink<Message> for RevokeOnReadySink {
 #[tokio::test]
 async fn authority_revocation_stops_batch_before_next_record_or_write() {
     let state = create_test_websocket_state().await;
-    let lifecycle = crate::clustering::NodeLifecycle::new();
+    let lifecycle = crate::node_lifecycle::NodeLifecycle::new();
     let permit = lifecycle.admit().expect("serving permit");
     let shutdown = tokio_util::sync::CancellationToken::new();
     let mut conn = WsConnState::new();
@@ -203,7 +203,7 @@ async fn authority_revocation_stops_batch_before_next_record_or_write() {
 #[tokio::test]
 async fn pre_current_revocation_records_the_entire_countable_batch_for_replay() {
     let state = create_test_websocket_state().await;
-    let lifecycle = crate::clustering::NodeLifecycle::new();
+    let lifecycle = crate::node_lifecycle::NodeLifecycle::new();
     let permit = lifecycle.admit().expect("serving permit");
     lifecycle.begin_fenced_recovery();
     let shutdown = tokio_util::sync::CancellationToken::new();
@@ -249,7 +249,7 @@ async fn pre_current_revocation_records_the_entire_countable_batch_for_replay() 
 #[tokio::test]
 async fn revoked_next_readiness_keeps_mam_result_tail_and_fin_for_resume() {
     let state = create_test_websocket_state().await;
-    let lifecycle = crate::clustering::NodeLifecycle::new();
+    let lifecycle = crate::node_lifecycle::NodeLifecycle::new();
     let permit = lifecycle.admit().expect("serving permit");
     let shutdown = tokio_util::sync::CancellationToken::new();
     let mut conn = WsConnState::new();
@@ -306,7 +306,7 @@ async fn revoked_next_readiness_keeps_mam_result_tail_and_fin_for_resume() {
 #[tokio::test]
 async fn ready_revocation_suppresses_the_normal_batch_frame_before_start_send() {
     let state = create_test_websocket_state().await;
-    let lifecycle = crate::clustering::NodeLifecycle::new();
+    let lifecycle = crate::node_lifecycle::NodeLifecycle::new();
     let permit = lifecycle.admit().expect("serving permit");
     let shutdown = tokio_util::sync::CancellationToken::new();
     let mut conn = WsConnState::new();
@@ -348,7 +348,7 @@ async fn ready_revocation_suppresses_the_normal_batch_frame_before_start_send() 
 #[tokio::test]
 async fn ready_revocation_suppresses_the_cadence_request_before_start_send() {
     let state = create_test_websocket_state().await;
-    let lifecycle = crate::clustering::NodeLifecycle::new();
+    let lifecycle = crate::node_lifecycle::NodeLifecycle::new();
     let permit = lifecycle.admit().expect("serving permit");
     let shutdown = tokio_util::sync::CancellationToken::new();
     let mut conn = WsConnState::new();
@@ -394,7 +394,7 @@ async fn ready_revocation_suppresses_the_cadence_request_before_start_send() {
 #[tokio::test]
 async fn ready_revocation_suppresses_the_mid_batch_drain_response_before_start_send() {
     let state = create_test_websocket_state().await;
-    let lifecycle = crate::clustering::NodeLifecycle::new();
+    let lifecycle = crate::node_lifecycle::NodeLifecycle::new();
     let permit = lifecycle.admit().expect("serving permit");
     let shutdown = tokio_util::sync::CancellationToken::new();
     let mut conn = WsConnState::new();
@@ -488,7 +488,7 @@ where
     R: Stream<Item = Result<Message, RE>> + Unpin + SettleInbound,
     RE: std::fmt::Display,
 {
-    let lifecycle = crate::clustering::NodeLifecycle::new();
+    let lifecycle = crate::node_lifecycle::NodeLifecycle::new();
     let permit = lifecycle.admit().expect("serving test permit");
     let shutdown = tokio_util::sync::CancellationToken::new();
     write_response_batch_with_admission(
@@ -807,7 +807,7 @@ async fn transport_close_mid_batch_still_records_unwritten_frames_for_replay() {
                 .with_provenance(provenance.clone())
         })
         .collect();
-    let lifecycle = crate::clustering::NodeLifecycle::new();
+    let lifecycle = crate::node_lifecycle::NodeLifecycle::new();
     let permit = lifecycle.admit().expect("serving permit");
     let shutdown = tokio_util::sync::CancellationToken::new();
     let outcome = write_response_batch_with_admission(
@@ -1180,7 +1180,7 @@ async fn send_window_pause_awaits_ack_so_a_burst_over_cap_never_evicts() {
 #[tokio::test]
 async fn backpressured_send_window_write_stops_promptly_on_authority_revocation() {
     let state = create_test_websocket_state().await;
-    let lifecycle = crate::clustering::NodeLifecycle::new();
+    let lifecycle = crate::node_lifecycle::NodeLifecycle::new();
     let permit = lifecycle.admit().expect("serving permit");
     let shutdown = tokio_util::sync::CancellationToken::new();
     let mut conn = WsConnState::new();
@@ -2079,7 +2079,7 @@ async fn live_peer_timestamp_reaches_actual_batch_sm_record_even_when_write_fail
                 }
             },
         ));
-        let lifecycle = crate::clustering::NodeLifecycle::new();
+        let lifecycle = crate::node_lifecycle::NodeLifecycle::new();
         let permit = lifecycle.admit().expect("live permit");
         let shutdown = tokio_util::sync::CancellationToken::new();
         let mut reader = reader_with(vec![]);

@@ -17,8 +17,6 @@ use super::IngressStreamIdentity;
 use super::IngressSubmission;
 use super::RecoveryBinding;
 use super::RecoveryEnvironment;
-#[cfg(feature = "clustering")]
-use super::SharedNodeIdentity;
 use super::SmSessionId;
 use super::{AliasOutcomeClass, IngressDecision, IngressDecisionClass};
 use super::{Arc, StdMutex, Weak};
@@ -82,13 +80,6 @@ pub struct IngressAuthority {
     /// Where origin commits send mailbox hints; unset without clustering.
     pub(in crate::ingress) mailbox_hints:
         std::sync::OnceLock<Arc<dyn super::origin_gate::MailboxHintSink>>,
-    /// Stanzas this node's streams have awaiting a remote room owner.
-    #[cfg(feature = "clustering")]
-    pub(in crate::ingress) pending_acceptances: super::origin_gate::PendingAcceptances,
-    /// Joins this node's connections await a remote room owner for, and the
-    /// rooms whose durable occupancy this node has seated.
-    #[cfg(feature = "clustering")]
-    pub(in crate::ingress) open_room_requests: super::room_request::OpenRoomRequests,
     /// Test-only: fires when a commit is about to wait for its stream lock.
     #[cfg(test)]
     pub(in crate::ingress) stream_wait_observer: StdMutex<Option<Arc<tokio::sync::Notify>>>,
@@ -157,7 +148,7 @@ impl IngressAuthority {
     pub(crate) async fn select_pinned_receipt_for_test(
         &self,
         authority: crate::db::physical_attestation::PinnedReceiptAuthority,
-        grant: crate::clustering::singleton_lease::LeaseGrant,
+        grant: crate::singleton_lease::LeaseGrant,
     ) -> bool {
         if self.clustered || self.database.driver() != DatabaseDriver::Postgres {
             return false;
@@ -282,7 +273,6 @@ impl IngressAuthority {
         config: IngressConfig,
         database: Database,
         lineage: LineageConfig,
-        #[cfg(feature = "clustering")] node_identity: Option<SharedNodeIdentity>,
     ) -> Result<Self, IngressStartupError> {
         config.validate()?;
         // This legacy constructor rebuilds PostgreSQL pools from the retained
@@ -310,14 +300,7 @@ impl IngressAuthority {
                     .map_err(IngressStartupError::Pool)?
             }
         };
-        Self::finish_startup(
-            config,
-            database,
-            lineage,
-            #[cfg(feature = "clustering")]
-            node_identity,
-        )
-        .await
+        Self::finish_startup(config, database, lineage).await
     }
 
     /// Construct ingress over the reserved lane of a hook-bearing PostgreSQL
@@ -328,7 +311,6 @@ impl IngressAuthority {
         config: IngressConfig,
         database: Database,
         lineage: LineageConfig,
-        #[cfg(feature = "clustering")] node_identity: Option<SharedNodeIdentity>,
     ) -> Result<Self, IngressStartupError> {
         config.validate()?;
         if database.driver() != DatabaseDriver::Postgres
@@ -338,14 +320,7 @@ impl IngressAuthority {
         {
             return Err(IngressStartupError::AttestedIngressPoolRequired);
         }
-        Self::finish_startup(
-            config,
-            database,
-            lineage,
-            #[cfg(feature = "clustering")]
-            node_identity,
-        )
-        .await
+        Self::finish_startup(config, database, lineage).await
     }
 
     /// Bind ordinary owner startup to the reserved ingress lane of its one
@@ -354,7 +329,6 @@ impl IngressAuthority {
         config: IngressConfig,
         database: Database,
         lineage: LineageConfig,
-        #[cfg(feature = "clustering")] node_identity: Option<SharedNodeIdentity>,
     ) -> Result<Self, IngressStartupError> {
         config.validate()?;
         if database.driver() != DatabaseDriver::Postgres
@@ -364,40 +338,15 @@ impl IngressAuthority {
         {
             return Err(IngressStartupError::OwnerSharedIngressPoolRequired);
         }
-        Self::finish_startup(
-            config,
-            database,
-            lineage,
-            #[cfg(feature = "clustering")]
-            node_identity,
-        )
-        .await
+        Self::finish_startup(config, database, lineage).await
     }
 
     async fn finish_startup(
         config: IngressConfig,
         database: Database,
         lineage: LineageConfig,
-        #[cfg(feature = "clustering")] node_identity: Option<SharedNodeIdentity>,
     ) -> Result<Self, IngressStartupError> {
-        #[cfg(feature = "clustering")]
-        let clustered = node_identity.is_some();
-        #[cfg(not(feature = "clustering"))]
         let clustered = false;
-        // A canonical node identity is present exactly when clustering is
-        // enabled: claim fences are then asserted inside every transaction.
-        // Single-node deployments (SQLite, or PostgreSQL without clustering)
-        // have no claims to assert and run with single-node fencing.
-        #[cfg(feature = "clustering")]
-        let uow = match node_identity {
-            Some(node_identity) => IngressUnitOfWork::open_with_node_identity(
-                database.clone(),
-                lineage,
-                node_identity,
-            )?,
-            None => IngressUnitOfWork::open(database.clone(), lineage)?,
-        };
-        #[cfg(not(feature = "clustering"))]
         let uow = IngressUnitOfWork::open(database.clone(), lineage)?;
         // Probe the epoch and lineage before publishing a usable authority. A
         // lineage attestation failure is not fatal at boot: the readiness gate
@@ -455,10 +404,6 @@ impl IngressAuthority {
             clustered,
             receipt_custody,
             mailbox_hints: std::sync::OnceLock::new(),
-            #[cfg(feature = "clustering")]
-            pending_acceptances: super::origin_gate::PendingAcceptances::default(),
-            #[cfg(feature = "clustering")]
-            open_room_requests: super::room_request::OpenRoomRequests::default(),
             streams: StdMutex::new(HashMap::new()),
             #[cfg(test)]
             stream_wait_observer: StdMutex::new(None),
@@ -516,10 +461,6 @@ impl IngressAuthority {
             clustered: false,
             receipt_custody,
             mailbox_hints: std::sync::OnceLock::new(),
-            #[cfg(feature = "clustering")]
-            pending_acceptances: super::origin_gate::PendingAcceptances::default(),
-            #[cfg(feature = "clustering")]
-            open_room_requests: super::room_request::OpenRoomRequests::default(),
             streams: StdMutex::new(HashMap::new()),
             #[cfg(test)]
             stream_wait_observer: StdMutex::new(None),
@@ -671,17 +612,6 @@ impl IngressAuthority {
                 .uow
                 .begin_with_timeouts(Duration::from_millis(100), Duration::from_millis(250))
                 .await?;
-            #[cfg(feature = "clustering")]
-            if self.database.driver() == DatabaseDriver::Postgres
-                && !SmIngressStreamRepository::fence_claim_absence_for_retirement(
-                    &mut transaction,
-                    stream_id,
-                )
-                .await?
-            {
-                transaction.commit().await?;
-                return Ok(IngressRetirementOutcome::DeferredClaim);
-            }
             let Some(id) = SmIngressStreamRepository::lookup_unclaimed_for_retirement(
                 &mut transaction,
                 stream_id,
@@ -838,11 +768,6 @@ impl IngressAuthority {
         report: &mut ExecutionReport,
     ) -> Result<bool, execute::ExecutionPersistenceFailure> {
         tokio::time::timeout(Duration::from_secs(5), async {
-            // Nested local-owner replies share this authority. Complete them before
-            // taking the admission read lock: a queued drain writer must never
-            // cause recursive read acquisition to deadlock.
-            #[cfg(feature = "clustering")]
-            report.complete_relay_frame_obligations().await?;
             let admission = self.admission.read().await;
             if self.cancellation.is_cancelled() || !*admission {
                 return Err(IngressUowError::AuthorityStopped.into());

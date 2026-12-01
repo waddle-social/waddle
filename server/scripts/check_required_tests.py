@@ -8,7 +8,7 @@ nextest JUnit reports of every shard and compares them with a committed list.
 
 The required list holds one `<binary-id> <test-name>` per line, exactly as
 nextest prints them (for example `waddle-server::it
-clustering_cluster_e2e::lone_survivor_and_isolation_fencing`, or `waddle-server
+db_lineage_multiprocess::two_replicas_same_database_both_ready`, or `waddle-server
 ingress::xep0045_room_manifest_tests::postgres_...` for the library's unit
 tests). `#` starts a comment; blank lines are ignored.
 """
@@ -42,14 +42,6 @@ PREREQUISITE_ANCHORS = {
     ),
     "multiprocess": (
         "waddle-server::it db_lineage_multiprocess::two_replicas_same_database_both_ready",
-    ),
-    "cross_node_resume_websocket": (
-        "waddle-server::it clustering_cluster_e2e::cross_node_resume_live_steal_handshake",
-    ),
-    "relay_websocket": (
-        "waddle-server::it clustering_cluster_e2e::muc_join_routes_to_foreign_room_owner",
-        "waddle-server::it clustering_cluster_e2e::"
-        "groupchat_fanout_reaches_foreign_node_occupant_and_terminalizes",
     ),
 }
 

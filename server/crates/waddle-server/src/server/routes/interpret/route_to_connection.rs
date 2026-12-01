@@ -15,47 +15,6 @@ use waddle_xmpp::ingress::IngressEffectIntent;
 use waddle_xmpp::telemetry::call::PendingCallSetupRoute;
 use xmpp_parsers::iq::Iq;
 
-#[cfg(all(test, feature = "clustering"))]
-#[derive(Clone)]
-pub(crate) enum ControlledMucRelay {
-    Outcome(Option<FullJidDeliveryOutcome>),
-    Pending,
-    OwnerRefresh(std::sync::Arc<crate::clustering::route_bridge::OrderedRelayDeliveryServices>),
-}
-
-#[cfg(all(test, feature = "clustering"))]
-tokio::task_local! {
-    pub(crate) static CONTROLLED_MUC_RELAY: (ControlledMucRelay, std::sync::Arc<std::sync::Mutex<Vec<jid::FullJid>>>);
-}
-
-#[cfg(all(test, feature = "clustering"))]
-tokio::task_local! {
-    pub(crate) static CONTROLLED_REGISTERED_REMOTE_DELIVERY: (
-        FullJidDeliveryOutcome,
-        std::sync::Arc<std::sync::Mutex<Vec<(jid::FullJid, Stanza)>>>,
-    );
-}
-
-/// The canonical obligation each controlled registered-remote delivery would
-/// export to the hosting node: the message and receipt of the copy, or `None`
-/// for a copy sent without one.
-#[cfg(all(test, feature = "clustering"))]
-pub(crate) type ControlledRemoteObligations = std::sync::Arc<
-    std::sync::Mutex<
-        Vec<
-            Option<(
-                waddle_xmpp::ingress::MessageKey,
-                crate::ingress::EffectReceiptKey,
-            )>,
-        >,
-    >,
->;
-
-#[cfg(all(test, feature = "clustering"))]
-tokio::task_local! {
-    pub(crate) static CONTROLLED_REGISTERED_REMOTE_OBLIGATIONS: ControlledRemoteObligations;
-}
-
 #[cfg(test)]
 #[path = "routing_plan_failure_tests.rs"]
 mod routing_plan_failure_tests;

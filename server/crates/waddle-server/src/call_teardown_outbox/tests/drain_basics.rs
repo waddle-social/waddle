@@ -1,10 +1,9 @@
 use super::{
-    create_test_server_owner_session, create_test_websocket_state_with_clustering, drain_due,
-    fixture_config, handle_muc_join_with_occupancy_session, occupant_generation,
-    participant_intent, state_with_executor, Arc, BareJid, CallGeneration, CallId,
-    CallTeardownIntent, CallTeardownStatus, FromStr, FullJid, Identity, LiveParticipant, Mutex,
-    NodeIdentity, ObservedCallSids, ParticipantSid, RecordingAdmin, RoomOccupancy, SfuService,
-    SharedNodeIdentity, TeardownTarget,
+    create_test_server_owner_session, drain_due, fixture_config,
+    handle_muc_join_with_occupancy_session, occupant_generation, participant_intent,
+    state_with_executor, Arc, BareJid, CallGeneration, CallId, CallTeardownIntent,
+    CallTeardownStatus, FromStr, FullJid, Identity, LiveParticipant, Mutex, ObservedCallSids,
+    RecordingAdmin, RoomOccupancy, SfuService, TeardownTarget,
 };
 
 #[tokio::test]
@@ -127,108 +126,6 @@ async fn drain_skips_participant_when_intent_occupant_generation_is_stale() {
             .expect("recording lock")
             .is_empty(),
         "a stale occupant-scoped intent must not fire RemoveParticipant"
-    );
-    assert_eq!(
-        state
-            .deps
-            .protocol
-            .call_teardown_outbox
-            .find(&intent_id)
-            .await
-            .expect("find")
-            .expect("stored intent")
-            .status,
-        CallTeardownStatus::Done
-    );
-}
-
-#[tokio::test]
-async fn one_to_one_drain_holds_the_producer_fence_through_execution_and_completion() {
-    let remove_gate = Arc::new(tokio::sync::Semaphore::new(0));
-    let admin = Arc::new(RecordingAdmin {
-        remove_gate: Mutex::new(Some(remove_gate.clone())),
-        ..RecordingAdmin::default()
-    });
-    let sfu = Arc::new(waddle_sfu::LiveKitSfu::with_admin(
-        fixture_config(),
-        Arc::clone(&admin) as Arc<_>,
-    ));
-    let node_identity = SharedNodeIdentity::new(NodeIdentity::new("node-a", "epoch-a"));
-    let mut state = create_test_websocket_state_with_clustering(
-        crate::clustering::ClusteringHandles {
-            node_identity: Some(node_identity.clone()),
-            ..crate::clustering::ClusteringHandles::default()
-        },
-        Arc::new(waddle_xmpp::stream_management::InMemorySmSessionRegistry::new()),
-    )
-    .await;
-    let protocol = &mut Arc::get_mut(&mut state)
-        .expect("test state has one strong reference")
-        .deps
-        .protocol;
-    let sfu_service: Arc<dyn SfuService> = sfu.clone();
-    protocol.sfu = Some(sfu_service);
-    protocol.call_teardown_executor = Some(sfu.teardown_executor());
-
-    let intent = participant_intent();
-    let identity = Identity::from_jid(
-        FullJid::from_str("alice@example.test/device").expect("participant JID"),
-    );
-    assert_eq!(
-        sfu.register_call_participant_observed(
-            &intent.call_id,
-            &identity,
-            &ObservedCallSids::new(
-                intent.room_sid.clone(),
-                Some(ParticipantSid::try_new("PA_test").expect("participant sid")),
-            ),
-        ),
-        waddle_sfu::SidObservationDisposition::Applied
-    );
-    let intent_id = state
-        .deps
-        .protocol
-        .call_teardown_outbox
-        .enqueue(intent)
-        .await
-        .expect("enqueue");
-    let drain = tokio::spawn({
-        let state = state.clone();
-        async move { drain_due(&state, 8).await }
-    });
-    tokio::time::timeout(std::time::Duration::from_secs(5), async {
-        loop {
-            if admin.remove_calls.lock().expect("recording lock").len() == 1 {
-                return;
-            }
-            tokio::task::yield_now().await;
-        }
-    })
-    .await
-    .expect("drain reaches blocked admin execution");
-
-    let mut rotate = tokio::spawn({
-        let node_identity = node_identity.clone();
-        async move {
-            node_identity
-                .rotate(NodeIdentity::new("node-b", "epoch-b"))
-                .await;
-        }
-    });
-    assert!(
-        tokio::time::timeout(std::time::Duration::from_millis(25), &mut rotate)
-            .await
-            .is_err(),
-        "producer identity must not rotate during an in-flight fenced effect"
-    );
-
-    remove_gate.add_permits(1);
-    let summary = drain.await.expect("drain task").expect("drain");
-    rotate.await.expect("rotation task");
-    assert_eq!(summary.drained, 1);
-    assert_eq!(
-        node_identity.current(),
-        NodeIdentity::new("node-b", "epoch-b")
     );
     assert_eq!(
         state

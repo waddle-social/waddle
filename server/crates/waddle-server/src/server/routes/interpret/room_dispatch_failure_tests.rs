@@ -1,22 +1,16 @@
 //! Phase-A room infrastructure failures must leave the origin-id retryable.
 use super::super::effects::{PlanFailure, PlanSink};
-#[cfg(feature = "clustering")]
-use super::OrderedRelayRouteOrigin;
 use super::{dispatch_to_room, BareJid, Deps, FullJid, IngressEffectIntent};
 use crate::ingress::commit::commit_submission;
 use crate::ingress::test_support::IngressFixture;
 use crate::ingress::{IngressDecisionClass, IngressStreamIdentity, IngressSubmission};
 use crate::ingress_uow::SmIngressStreamRepository;
-#[cfg(feature = "clustering")]
-use crate::server::routes::interpret::OrderedRelayRouteOriginKind;
 use crate::server::routes::websocket::tests::create_test_websocket_state;
 use kameo::actor::Spawn;
 use std::sync::Arc;
 use waddle_xmpp::ingress::{DigestContext, DigestInput, NormalizedTarget, WireHandledCount};
 use waddle_xmpp::muc::room_actor::{ChangeAffiliation, Join};
 use waddle_xmpp::muc::room_registry_actor::{CreateRoom, RoomRegistryActor};
-#[cfg(feature = "clustering")]
-use waddle_xmpp::stream_management::InMemorySmSessionRegistry;
 use xmpp_parsers::message::MessageType as XmppMessageType;
 
 async fn room_submission(fixture: &IngressFixture, room: &BareJid) -> IngressSubmission {
@@ -42,10 +36,6 @@ async fn room_submission(fixture: &IngressFixture, room: &BareJid) -> IngressSub
     submission.identity = IngressStreamIdentity::Resumable {
         stream_id,
         sm_ingress_id,
-        #[cfg(feature = "clustering")]
-        owner: waddle_xmpp::ownership::NodeIdentity::new("unused", "single-node"),
-        #[cfg(feature = "clustering")]
-        claim_epoch: waddle_xmpp::ownership::ClaimEpoch(1),
         reserved_wire_position: WireHandledCount::new(1),
         checkpoint_h: WireHandledCount::new(1),
     };
@@ -290,91 +280,5 @@ async fn ingress_room_dispatch_snapshot_failure_retry_sqlite() {
 async fn ingress_room_dispatch_snapshot_failure_retry_postgres() {
     if let Some(fixture) = IngressFixture::postgres("dispatch_snapshot").await {
         actor_failure(fixture, true).await;
-    }
-}
-
-#[cfg(feature = "clustering")]
-async fn claim_failure(fixture: IngressFixture, stale: bool) {
-    use super::super::message_plan::ownership_plan_tests::PlanningClaims;
-    use waddle_xmpp::ownership::{Entity, EntityType, NodeIdentity, SharedNodeIdentity};
-    let room: BareJid = "remote-dispatch@muc.example.com".parse().expect("room");
-    let mut submission = room_submission(&fixture, &room).await;
-    let claims = Arc::new(PlanningClaims::new(NodeIdentity::new("remote", "epoch")));
-    claims.fail_reads(!stale);
-    claims.set_stale(stale);
-    let state =
-        crate::server::routes::websocket::tests::create_test_websocket_state_with_clustering(
-            crate::clustering::ClusteringHandles {
-                claim_store: Some(claims.clone()),
-                node_identity: Some(SharedNodeIdentity::new(NodeIdentity::new("local", "epoch"))),
-                ..Default::default()
-            },
-            Arc::new(InMemorySmSessionRegistry::new()),
-        )
-        .await;
-    let mut deps = Deps::registry_only(&state.deps.protocol.connection_registry);
-    deps.web_socket_state = Some(state.as_ref());
-    deps.room_registry = Some(&state.deps.protocol.room_registry);
-    let sender_entity = Entity::new(
-        EntityType::UserActor,
-        submission.sender.to_bare().to_string(),
-    );
-    deps.ordered_relay_origin = Some(OrderedRelayRouteOrigin {
-        kind: OrderedRelayRouteOriginKind::Entity(sender_entity.clone()),
-        sender_entity,
-        inbound_sequence: 1,
-        handoff: None,
-    });
-    plan(&mut submission, &deps, &room).await;
-    let (expected_failure, expected_class) = if stale {
-        (
-            PlanFailure::RoomClaimStale,
-            IngressDecisionClass::RoomGenerationStale,
-        )
-    } else {
-        (PlanFailure::OwnershipLookup, IngressDecisionClass::Storage)
-    };
-    assert_refused(&fixture, &submission, expected_failure, expected_class).await;
-    assert!(!submission
-        .plan
-        .intents
-        .iter()
-        .any(|intent| matches!(intent, IngressEffectIntent::DispatchToRoomRemote { .. })));
-    claims.fail_reads(false);
-    claims.set_stale(false);
-    plan(&mut submission, &deps, &room).await;
-    assert_eq!(submission.plan.failure, None);
-    assert!(submission.plan.intents.iter().any(|intent| matches!(intent, IngressEffectIntent::DispatchToRoomRemote { room: target, .. } if target == &room)));
-    let decision = commit_submission(&fixture.uow, &submission, 3)
-        .await
-        .expect("healthy same-origin retry");
-    assert_eq!(decision.class, IngressDecisionClass::Accepted);
-    assert_eq!(fixture.count("ingress_origin_aliases").await, 1);
-    assert_checkpoint(&fixture, &submission, 1).await;
-    fixture.close().await;
-}
-
-#[cfg(feature = "clustering")]
-#[tokio::test]
-async fn ingress_room_dispatch_claim_failure_retry_sqlite() {
-    claim_failure(IngressFixture::sqlite().await, false).await;
-}
-#[cfg(feature = "clustering")]
-#[tokio::test]
-async fn ingress_room_dispatch_claim_failure_retry_postgres() {
-    if let Some(fixture) = IngressFixture::postgres("dispatch_claim").await {
-        claim_failure(fixture, false).await;
-    }
-}
-#[cfg(feature = "clustering")]
-#[tokio::test]
-async fn ingress_room_dispatch_stale_claim_retry_sqlite() {
-    claim_failure(IngressFixture::sqlite().await, true).await;
-}
-#[cfg(feature = "clustering")]
-#[tokio::test]
-async fn ingress_room_dispatch_stale_claim_retry_postgres() {
-    if let Some(fixture) = IngressFixture::postgres("dispatch_stale").await {
-        claim_failure(fixture, true).await;
     }
 }

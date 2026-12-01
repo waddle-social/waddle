@@ -14,7 +14,7 @@ use std::time::Duration;
 use tokio::sync::{mpsc, Notify};
 use tokio::time::timeout;
 use tokio_util::sync::CancellationToken;
-use waddle_server::clustering::NodeLifecycle;
+use waddle_server::node_lifecycle::NodeLifecycle;
 use waddle_server::websocket_transport::{
     start_websocket_transport, AdmissionError, CustodianState, InboundTerminal, InputError,
     IoCustodianHandle, IoCustodianInventory, Limits, OutputError, StopReason, TestSocketAdmission,

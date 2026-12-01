@@ -31,10 +31,6 @@ use waddle_server::ingress_uow::{
     verify_attested_room_observation_schema_v1, RoomObservationSchemaError,
 };
 use waddle_server::mam_runtime::DatabaseMamStorage;
-#[cfg(feature = "clustering")]
-use waddle_server::muc_destroy_completion_outbox::MucDestroyCompletionOutboxStore;
-#[cfg(feature = "clustering")]
-use waddle_server::muc_durable::PostgresMucRoomStore;
 use waddle_server::pending_delivery::{
     bootstrap_pending_delivery_owner_schema, DatabasePendingDeliveryStorage,
 };
@@ -820,27 +816,12 @@ async fn exercise(resources: &mut Resources, base_url: &str) -> anyhow::Result<(
     )
     .await?;
     mam_connection.close().await?;
-    #[cfg(feature = "clustering")]
-    {
-        // The baseline built the room tables; the owner phase's preparation
-        // adopts them, as `initialize_owner` (fresh schemas only) cannot.
-        PostgresMucRoomStore::prepare_owner(&owner_db, &identity).await?;
-        MucDestroyCompletionOutboxStore::try_new(owner_db.clone()).await?;
-    }
     RoomEffectOutboxStore::initialize_owner(&owner_db, &identity).await?;
     for statement in [
         format!("GRANT SELECT, INSERT ON guarded.mam_messages, guarded.mam_archive_sequences TO {runtime}"),
         format!("GRANT UPDATE (body, stanza_xml, thread_id, parent_thread_id, reply_to_id, reply_to_jid, rich_payload) ON guarded.mam_messages TO {runtime}"),
         format!("GRANT UPDATE (next_seq) ON guarded.mam_archive_sequences TO {runtime}"),
         format!("GRANT SELECT, INSERT, UPDATE, DELETE ON guarded.clustering_muc_room_effects TO {runtime}"),
-    ] {
-        owner_sql(&owner_db, &statement).await?;
-    }
-    #[cfg(feature = "clustering")]
-    for statement in [
-        format!("GRANT SELECT, INSERT, UPDATE, DELETE ON guarded.clustering_muc_rooms, guarded.clustering_muc_room_affiliations, guarded.clustering_muc_destroy_outbox TO {runtime}"),
-        format!("GRANT SELECT, INSERT, UPDATE ON guarded.clustering_muc_room_lifecycles TO {runtime}"),
-        format!("GRANT SELECT, INSERT, DELETE ON guarded.clustering_muc_admin_receipts TO {runtime}"),
     ] {
         owner_sql(&owner_db, &statement).await?;
     }
@@ -878,24 +859,13 @@ async fn exercise(resources: &mut Resources, base_url: &str) -> anyhow::Result<(
         (&runtime, &api, &helper, &migrator, &owner),
     )
     .await?;
-    #[cfg(feature = "clustering")]
-    super::coverage_gap_gate_tests::exercise_combined_fixture(
-        &admin,
-        &database_owner,
-        &owner,
-        main,
-    )
-    .await?;
     let owner_role = PgRoleName::new(&owner)?;
     DatabasePubSubStorage::verify_restricted_profile_v2(main, &v2).await?;
-    #[cfg(feature = "clustering")]
-    RoomEffectOutboxStore::verify_muc_room_runtime_v1(main.clone(), &serving_profile).await?;
     RoomEffectOutboxStore::verify_effect_outbox_v2(main.clone(), &v2).await?;
     DatabaseMamStorage::verify_restricted_profile_v2(main, &owner_role, &v2)
         .await
         .context("initial v2 MAM inspection")?;
 
-    #[cfg(not(feature = "clustering"))]
     {
         let schema = PgSchemaName("guarded".to_owned());
         ensure!(

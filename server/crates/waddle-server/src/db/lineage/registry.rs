@@ -11,7 +11,6 @@ use crate::db::{Database, DatabaseDriver, DatabaseError};
 
 use super::{
     verify, verify_via_control_plane, verify_via_pg_pool, verify_via_sqlite_pool, AttestedLineage,
-    PgIdentity,
 };
 
 /// A durable storage boundary whose readiness is attested by this process.
@@ -61,9 +60,6 @@ pub enum LineageStatus {
     /// probe from reaching the database at all. Transient by construction.
     ProbeError,
     ProbeTimeout,
-    ClusteredSqlite,
-    ClusteredEphemeral,
-    ColocationMismatch,
     VerificationFailed,
 }
 
@@ -78,9 +74,6 @@ impl LineageStatus {
             Self::MalformedLineage => "malformed_lineage",
             Self::ProbeError => "probe_error",
             Self::ProbeTimeout => "probe_timeout",
-            Self::ClusteredSqlite => "clustered_sqlite",
-            Self::ClusteredEphemeral => "clustered_ephemeral",
-            Self::ColocationMismatch => "colocation_mismatch",
             Self::VerificationFailed => "verification_failed",
         }
     }
@@ -315,7 +308,6 @@ impl LineageRegistry {
     pub async fn attest(
         &self,
         config: &LineageConfig,
-        clustering_enabled: bool,
         probe_timeout: std::time::Duration,
     ) -> LineageReport {
         let mut failures = Vec::new();
@@ -327,41 +319,26 @@ impl LineageRegistry {
                     attestor,
                     last_good,
                 } => Some((entry.store, Arc::clone(attestor), last_good)),
-                LineageTopology::Alias { .. } => None,
-                LineageTopology::Ephemeral => {
-                    if clustering_enabled {
-                        failures.push((entry.store, LineageStatus::ClusteredEphemeral));
-                    }
-                    None
-                }
+                LineageTopology::Alias { .. } | LineageTopology::Ephemeral => None,
             });
         let results = join_all(probes.map(|(store, attestor, last_good)| async move {
-            let driver = attestor.driver();
             let allow_sticky = attestor.allow_sticky_unavailable();
             let outcome = tokio::time::timeout(probe_timeout, attestor.attest(config)).await;
-            (store, driver, last_good, allow_sticky, outcome)
+            (store, last_good, allow_sticky, outcome)
         }))
         .await;
-        let mut postgres = Vec::new();
-        for (store, driver, last_good, allow_sticky, outcome) in results {
-            if clustering_enabled && driver == DatabaseDriver::Sqlite {
-                failures.push((store, LineageStatus::ClusteredSqlite));
-                continue;
-            }
+        for (store, last_good, allow_sticky, outcome) in results {
             let result = match outcome {
                 Ok(result) => result,
                 // A legacy probe may treat a stall as reachability. An
                 // attested pool must fail closed: its hook can conceal a
                 // definite identity refusal behind the same timeout.
                 Err(_) => match (allow_sticky, last_good.get()) {
-                    (true, Some(proven)) => {
+                    (true, Some(_)) => {
                         tracing::warn!(
                             store = %store,
                             "lineage probe timed out on a previously proven boundary; keeping the proven attestation"
                         );
-                        if let Some(identity) = proven.postgres_identity.clone() {
-                            postgres.push((store, proven.clone(), identity));
-                        }
                         continue;
                     }
                     _ => {
@@ -372,10 +349,7 @@ impl LineageRegistry {
             };
             match result {
                 Ok(attested) => {
-                    let _ = last_good.set(attested.clone());
-                    if let Some(identity) = attested.postgres_identity.clone() {
-                        postgres.push((store, attested, identity));
-                    }
+                    let _ = last_good.set(attested);
                 }
                 // Legacy sticky success applies only to a whitelisted
                 // transport-level error on an already proven boundary.
@@ -389,43 +363,17 @@ impl LineageRegistry {
                         );
                         failures.push((store, status_for_error(&error)));
                     }
-                    (true, Some(proven)) => {
+                    (true, Some(_)) => {
                         tracing::warn!(
                             store = %store,
                             error = %error,
                             "lineage probe hit a transport error on a previously proven boundary; keeping the proven attestation"
                         );
-                        if let Some(identity) = proven.postgres_identity.clone() {
-                            postgres.push((store, proven.clone(), identity));
-                        }
                     }
                 },
             }
         }
-        if clustering_enabled {
-            mark_colocation_mismatches(&postgres, &mut failures);
-        }
         LineageReport { failures }
-    }
-}
-
-fn mark_colocation_mismatches(
-    postgres: &[(DurableStore, AttestedLineage, PgIdentity)],
-    failures: &mut Vec<(DurableStore, LineageStatus)>,
-) {
-    let Some((_, expected, expected_identity)) = postgres
-        .iter()
-        .find(|(store, _, _)| *store == DurableStore::Global)
-    else {
-        return;
-    };
-    for (store, actual, identity) in postgres {
-        if *store == DurableStore::Global {
-            continue;
-        }
-        if actual.lineage_uuid != expected.lineage_uuid || identity != expected_identity {
-            failures.push((*store, LineageStatus::ColocationMismatch));
-        }
     }
 }
 

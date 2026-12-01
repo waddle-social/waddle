@@ -275,32 +275,6 @@ fn attestation_error_is_transient(error: &PhysicalAttestationError) -> bool {
     )
 }
 
-/// The clustering owner steps forward a database error transparently, so it
-/// does not appear as a separate cause, and report their own lock timeouts.
-#[cfg(feature = "clustering")]
-fn clustering_transient_failure(error: &(dyn Error + 'static)) -> bool {
-    use crate::clustering::allowlist::AllowlistOwnerPreparationError;
-    use crate::clustering::lease::KeypoolOwnerError;
-
-    error
-        .downcast_ref::<KeypoolOwnerError>()
-        .is_some_and(|error| match error {
-            KeypoolOwnerError::Database(error) => database_error_is_transient(error),
-            KeypoolOwnerError::LockTimeout => true,
-            _ => false,
-        })
-        || error
-            .downcast_ref::<AllowlistOwnerPreparationError>()
-            .is_some_and(|error| match error {
-                AllowlistOwnerPreparationError::Database(error) => {
-                    database_error_is_transient(error)
-                }
-                AllowlistOwnerPreparationError::LockTimeout => true,
-                _ => false,
-            })
-}
-
-#[cfg(not(feature = "clustering"))]
 fn clustering_transient_failure(_error: &(dyn Error + 'static)) -> bool {
     false
 }

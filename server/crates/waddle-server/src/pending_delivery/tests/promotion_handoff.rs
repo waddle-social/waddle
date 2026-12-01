@@ -240,36 +240,6 @@ async fn postgres_receipt_schema_migration_and_confirmation() {
     drop_postgres_test_schema(&database_url, &schema).await;
 }
 
-#[cfg(feature = "clustering")]
-#[tokio::test]
-async fn fenced_completion_does_not_query_portable_receipts() {
-    use waddle_xmpp::ownership::{InProcessClaimStore, NodeIdentity, SharedNodeIdentity};
-    let storage = DatabasePendingDeliveryStorage::open(None, QuotaPolicy::Unlimited)
-        .await
-        .expect("storage")
-        .with_cluster_fencing(
-            Arc::new(InProcessClaimStore::new()),
-            SharedNodeIdentity::new(NodeIdentity::new("node", "epoch")),
-        );
-    storage
-        .database()
-        .guard()
-        .await
-        .expect("guard")
-        .execute("DROP TABLE pending_delivery_sm_promotions", ())
-        .await
-        .expect("receipt table unused in fenced mode");
-    storage
-        .confirm_promotion(&SmSessionId::new("fenced-source"))
-        .await
-        .expect("fenced completion has no portable receipt work");
-    assert!(storage
-        .promotion_receipt_sources_before(i64::MAX, None, 8)
-        .await
-        .expect("fenced enumeration has no portable receipt work")
-        .is_empty());
-}
-
 #[tokio::test]
 async fn portable_orphan_receipt_gc_proves_separate_source_absent() {
     use waddle_xmpp::stream_management::persistence::{PersistedSession, SmPersistenceStorage};

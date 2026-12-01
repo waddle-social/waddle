@@ -1,5 +1,5 @@
 use super::{mirror_register, mirror_unregister, MirrorUnregisterOutcome};
-use crate::clustering::CriticalNodeFailure;
+use crate::node_lifecycle::CriticalNodeFailure;
 use crate::server::routes::websocket::WebSocketState;
 use crate::server::session_janitors::spawn_critical_registry_supervisor;
 use jid::FullJid;
@@ -32,18 +32,7 @@ struct Fixture {
 
 impl Fixture {
     async fn new() -> Self {
-        #[cfg(not(feature = "clustering"))]
         let state = crate::server::routes::websocket::tests::create_test_websocket_state().await;
-        #[cfg(feature = "clustering")]
-        let state =
-            crate::server::routes::websocket::tests::create_test_websocket_state_with_clustering(
-                crate::clustering::ClusteringHandles {
-                    stop_token: Some(tokio_util::sync::CancellationToken::new()),
-                    ..Default::default()
-                },
-                Arc::new(waddle_xmpp::stream_management::InMemorySmSessionRegistry::new()),
-            )
-            .await;
         spawn_critical_registry_supervisor(&state).await;
         let claims = Arc::new(InProcessClaimStore::new());
         let registry = &state.deps.protocol.user_registry;

@@ -17,14 +17,14 @@ use waddle_xmpp::ingress::MessageKey;
 
 use super::execute::ProvenReceiptBatch;
 use super::EffectReceiptKey;
-#[cfg(feature = "test-support")]
-use crate::clustering::singleton_lease::GuardBackend;
-use crate::clustering::singleton_lease::LeaseGrant;
 use crate::db::physical_attestation::{
     CustodiedReceiptAttempt, PinnedReceiptAuthority, PinnedReceiptCommit, ReceiptOperation,
     ReceiptReadback,
 };
 use crate::ingress_uow::StandaloneReceiptWriter;
+#[cfg(feature = "test-support")]
+use crate::singleton_lease::GuardBackend;
+use crate::singleton_lease::LeaseGrant;
 
 const MAX_BATCHES: usize = 256;
 const MAX_RECEIPTS: usize = 4096;

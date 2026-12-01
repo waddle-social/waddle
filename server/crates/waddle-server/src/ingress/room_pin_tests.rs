@@ -164,13 +164,6 @@ async fn room_pin_seam(mut fixture: IngressFixture, retract: bool, fail_pin: boo
                 waddle_xmpp::ownership::ClaimEpoch(1),
             )
         };
-        #[cfg(feature = "clustering")]
-        let fence = if fixture.db.driver() == crate::db::DatabaseDriver::Postgres {
-            fixture.room_fence(&room).await
-        } else {
-            synthetic_fence()
-        };
-        #[cfg(not(feature = "clustering"))]
         let fence = synthetic_fence();
         actor
             .ask(waddle_xmpp::muc::room_actor::RestoreDurableRoomState {
@@ -1038,10 +1031,6 @@ async fn secondary_room_snapshot_failure(fixture: IngressFixture, subject: bool,
     submission.identity = IngressStreamIdentity::Resumable {
         stream_id,
         sm_ingress_id,
-        #[cfg(feature = "clustering")]
-        owner: waddle_xmpp::ownership::NodeIdentity::new("unused", "single-node"),
-        #[cfg(feature = "clustering")]
-        claim_epoch: waddle_xmpp::ownership::ClaimEpoch(1),
         reserved_wire_position: WireHandledCount::new(1),
         checkpoint_h: WireHandledCount::new(1),
     };
@@ -1258,10 +1247,6 @@ async fn room_pin_preview_lookup_failure(fixture: IngressFixture) {
     submission.identity = IngressStreamIdentity::Resumable {
         stream_id,
         sm_ingress_id,
-        #[cfg(feature = "clustering")]
-        owner: waddle_xmpp::ownership::NodeIdentity::local(),
-        #[cfg(feature = "clustering")]
-        claim_epoch: waddle_xmpp::ownership::ClaimEpoch(1),
         reserved_wire_position: waddle_xmpp::ingress::WireHandledCount::new(1),
         checkpoint_h: waddle_xmpp::ingress::WireHandledCount::new(1),
     };

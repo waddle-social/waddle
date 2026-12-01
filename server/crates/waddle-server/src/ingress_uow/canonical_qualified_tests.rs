@@ -5,8 +5,6 @@ mod live_alias;
 mod no_store;
 mod post_commit_repositories;
 mod principal;
-#[cfg(feature = "clustering")]
-mod room_claim;
 mod sm;
 mod source_alias;
 

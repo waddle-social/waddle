@@ -1160,10 +1160,9 @@ async fn test_app() -> Router {
 
 async fn test_app_for_state(state: Arc<AppState>) -> Router {
     let server_config = ServerConfig::test_homeserver();
-    let mam_storage =
-        http::create_websocket_mam_storage(None, false, false, state.db_pool.global())
-            .await
-            .unwrap();
+    let mam_storage = http::create_websocket_mam_storage(None, state.db_pool.global())
+        .await
+        .unwrap();
     let pubsub_database_storage = Arc::new(
         crate::pubsub::DatabasePubSubStorage::open(Some("sqlite::memory:"))
             .await
@@ -1183,10 +1182,7 @@ async fn test_app_for_state(state: Arc<AppState>) -> Router {
         sm_drain_complete: tokio_util::sync::CancellationToken::new(),
         connections_drained: Arc::new(std::sync::atomic::AtomicBool::new(false)),
         shutdown_deadline: crate::shutdown_deadline::ShutdownDeadline::new(
-            crate::shutdown_deadline::ShutdownBudget::new(
-                std::time::Duration::from_secs(1),
-                std::time::Duration::ZERO,
-            ),
+            crate::shutdown_deadline::ShutdownBudget::new(std::time::Duration::from_secs(1)),
         ),
         s2s_router: None,
     })

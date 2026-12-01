@@ -68,7 +68,6 @@ class ChartShutdownBudgetTests(unittest.TestCase):
         return (
             int(values['preStopSleepSeconds'])
             + int(values['config']['drainTimeoutSeconds'])
-            + int(values['clustering']['claimReleaseBudgetSeconds'])
             + chart_constant('retireBudget')
             + chart_constant('terminalSweepBudget')
             + chart_constant('killMargin')
@@ -93,7 +92,6 @@ class ChartShutdownBudgetTests(unittest.TestCase):
         for term in (
             'preStopSleepSeconds',
             'config.drainTimeoutSeconds',
-            'clustering.claimReleaseBudgetSeconds',
             'identity retirement',
             'terminal sweep',
             'kill margin',
@@ -106,24 +104,11 @@ class ChartShutdownBudgetTests(unittest.TestCase):
         for override in (
             f'preStopSleepSeconds={values["preStopSleepSeconds"] + 1}',
             f'config.drainTimeoutSeconds={values["config"]["drainTimeoutSeconds"] + 1}',
-            f'clustering.claimReleaseBudgetSeconds={values["clustering"]["claimReleaseBudgetSeconds"] + 1}',
         ):
             with self.subTest(override=override):
                 self.assertNotEqual(render(override).returncode, 0)
                 result = render(override, f'terminationGracePeriodSeconds={grace + 1}')
                 self.assertEqual(result.returncode, 0, result.stderr)
-
-    def test_the_old_floor_no_longer_covers_retirement_and_sweep(self):
-        # The pre-W1.10 floor (preStop + drain + claimRelease + kill margin)
-        # omitted retirement and the terminal sweep.
-        values = defaults()
-        old_floor = (
-            int(values['preStopSleepSeconds'])
-            + int(values['config']['drainTimeoutSeconds'])
-            + int(values['clustering']['claimReleaseBudgetSeconds'])
-            + chart_constant('killMargin')
-        )
-        self.assertNotEqual(render(f'terminationGracePeriodSeconds={old_floor}').returncode, 0)
 
 
 if __name__ == '__main__':

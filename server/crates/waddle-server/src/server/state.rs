@@ -2,8 +2,6 @@ use crate::account_coordinator::AccountAuthoritySelection;
 use crate::channel_space_links::ChannelSpaceLinkStore;
 #[cfg(any(test, feature = "test-support"))]
 use crate::channel_space_links::InMemoryChannelSpaceLinkStore;
-use crate::clustering::ClusteringHandles;
-use crate::clustering::NodeLifecycle;
 use crate::config::{LineageConfig, MaxWebSocketConnections};
 use crate::db::lineage::DurableStore;
 use crate::db::lineage::LineageRegistry;
@@ -12,6 +10,7 @@ use crate::db::lineage::LineageReport;
 use crate::db::lineage::LineageUuid;
 use crate::db::Database;
 use crate::db::DatabasePool;
+use crate::node_lifecycle::NodeLifecycle;
 use crate::permissions::PermissionActor;
 use crate::server::bootstrap_membership;
 use crate::server::liveness::RuntimeProgress;
@@ -102,26 +101,18 @@ pub struct AppState {
     /// domain, through [`AppState::grant_principals`].
     pub s2s_federation: Option<crate::permissions::host_grant::FederationSnapshot>,
     /// Sole typed authority for HTTP readiness and WebSocket admission.
-    /// Cluster self-fencing moves it to `FencedRecovering`; an unexpected
-    /// critical registry death latches `Failed` until this process exits.
+    /// An unexpected critical registry death latches `Failed` until this
+    /// process exits.
     pub node_lifecycle: NodeLifecycle,
     /// Per-process capacity reserved for live and pending WebSocket connections.
     pub(crate) websocket_inventory: IoCustodianInventory,
     #[cfg(feature = "test-support")]
     pub websocket_admission_test_barriers: crate::websocket_transport::AdmissionTestBarriers,
-    /// Live `ClaimStore`/node-identity handles from the clustering
-    /// subsystem (ADR-0017 Phase 3 Slice 4 follow-up plumbing note), used
-    /// to select and construct the Postgres-fenced `SmPersistenceStorage`
-    /// at WebSocket-state build time. Both fields are `None` whenever
-    /// clustering is disabled or not compiled in — see
-    /// [`crate::clustering::ClusteringHandles`].
-    pub clustering_claims: ClusteringHandles,
     /// Immutable database-lineage topology, published exactly once after all
     /// independently opened storage pools are available.
     pub lineage_registry: OnceLock<LineageRegistry>,
     lineage_registry_builder: Mutex<Option<LineageRegistryBuilder>>,
     pub lineage_config: LineageConfig,
-    pub clustering_enabled: bool,
     /// Result of the one startup attestation pass, published exactly once by
     /// `create_websocket_state` after the registry seals. `create_router`
     /// consults it to gate Serving promotion and the janitor spawns.
@@ -256,9 +247,7 @@ impl AppState {
             server_owner_jids: Arc::from(Vec::<BareJid>::new()),
             node_lifecycle: NodeLifecycle::new(),
             max_websocket_connections: MaxWebSocketConnections::default(),
-            clustering_claims: ClusteringHandles::default(),
             lineage_config: LineageConfig::default(),
-            clustering_enabled: false,
         });
         let _ = state.lineage_registry.set(LineageRegistry::new(Vec::new()));
         state
@@ -284,9 +273,7 @@ impl AppState {
             server_owner_jids,
             node_lifecycle,
             max_websocket_connections,
-            clustering_claims,
             lineage_config,
-            clustering_enabled,
         } = deps;
         let host_grants =
             crate::permissions::host_grant::HostGrantGate::new(db_pool.global().clone());
@@ -372,11 +359,9 @@ impl AppState {
                 .expect("validated WebSocket capacity is positive"),
             #[cfg(feature = "test-support")]
             websocket_admission_test_barriers: Default::default(),
-            clustering_claims,
             lineage_registry: OnceLock::new(),
             lineage_registry_builder: Mutex::new(Some(LineageRegistryBuilder::default())),
             lineage_config,
-            clustering_enabled,
             lineage_startup: OnceLock::new(),
             lineage_latched: OnceLock::new(),
             host_grant_gate: OnceLock::new(),
@@ -489,16 +474,7 @@ impl AppState {
     pub(crate) fn websocket_admission_gate(
         &self,
     ) -> Result<WebSocketAdmissionGate<'_>, SocketAdmissionError> {
-        let prepared = if self.clustering_enabled {
-            let source = self
-                .clustering_claims
-                .node_identity
-                .as_ref()
-                .ok_or(SocketAdmissionError::MissingClusterIdentity)?;
-            PreparedSocketAdmission::clustered(&self.node_lifecycle, source)?
-        } else {
-            PreparedSocketAdmission::standalone(&self.node_lifecycle)?
-        };
+        let prepared = PreparedSocketAdmission::standalone(&self.node_lifecycle)?;
         Ok(WebSocketAdmissionGate {
             state: self,
             prepared,
@@ -636,9 +612,7 @@ pub struct AppStateDeps {
     pub server_owner_jids: Arc<[BareJid]>,
     pub node_lifecycle: NodeLifecycle,
     pub max_websocket_connections: MaxWebSocketConnections,
-    pub clustering_claims: ClusteringHandles,
     pub lineage_config: LineageConfig,
-    pub clustering_enabled: bool,
 }
 
 /// Resolve `WADDLE_SERVER_OWNER_LOCALPARTS` localparts into bare JIDs against

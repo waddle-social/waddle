@@ -133,7 +133,7 @@ fn responses_and_disposition(
 async fn already_revoked_admission_never_starts_dispatch_and_preserves_sm_hole() {
     let _metrics = waddle_xmpp::telemetry::test_support::acquire().await;
     let stanza = message_stanza();
-    let lifecycle = crate::clustering::NodeLifecycle::new();
+    let lifecycle = crate::node_lifecycle::NodeLifecycle::new();
     let permit = lifecycle.admit().expect("serving permit");
     let shutdown = tokio_util::sync::CancellationToken::new();
     let side_effect = Arc::new(std::sync::atomic::AtomicBool::new(false));
@@ -179,7 +179,7 @@ async fn already_revoked_admission_never_starts_dispatch_and_preserves_sm_hole()
 async fn revoked_after_committed_dispatch_suppresses_frames_but_settles_sm() {
     let _metrics = waddle_xmpp::telemetry::test_support::acquire().await;
     let stanza = message_stanza();
-    let lifecycle = crate::clustering::NodeLifecycle::new();
+    let lifecycle = crate::node_lifecycle::NodeLifecycle::new();
     let permit = lifecycle.admit().expect("serving permit");
     let shutdown = tokio_util::sync::CancellationToken::new();
     let commits = Arc::new(std::sync::atomic::AtomicUsize::new(0));
@@ -434,7 +434,7 @@ async fn fast_dispatch_passes_through_untouched() {
 #[tokio::test]
 async fn commit_backstop_preserves_decision_after_admission_revocation() {
     let stanza = message_stanza();
-    let lifecycle = crate::clustering::NodeLifecycle::new();
+    let lifecycle = crate::node_lifecycle::NodeLifecycle::new();
     let permit = lifecycle.admit().expect("serving permit");
     let shutdown = tokio_util::sync::CancellationToken::new();
     let result = run_commit_with_backstop_and_admission(

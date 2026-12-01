@@ -12,7 +12,7 @@ use waddle_xmpp::Stanza;
 use waddle_xmpp_core::pubsub::build_pubsub_delete_event;
 use xmpp_parsers::message::Id;
 
-use crate::clustering::NodeLifecycle;
+use crate::node_lifecycle::NodeLifecycle;
 use crate::permissions::host_grant::{
     HostGrantGate, HostGrantStore, SpaceDeletionAttempt, SpaceDeletionAttemptOutcome,
     SpaceDeletionDeliveryKind,

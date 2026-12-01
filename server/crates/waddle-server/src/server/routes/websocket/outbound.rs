@@ -13,7 +13,7 @@ use super::{
     debug, info, warn, Arc, DeliveryKind, InboundEvent, Message, OutboundStanza, Sink,
     WebSocketState,
 };
-use crate::clustering::NodeAdmissionPermit;
+use crate::node_lifecycle::NodeAdmissionPermit;
 use waddle_xmpp::stream_management::SmRequest;
 use waddle_xmpp::telemetry::attributes::SmEvictionPath;
 
@@ -483,7 +483,7 @@ mod tests {
     }
 
     struct RevokeDuringReadySink {
-        lifecycle: crate::clustering::NodeLifecycle,
+        lifecycle: crate::node_lifecycle::NodeLifecycle,
         ready_polls: usize,
     }
 
@@ -525,7 +525,7 @@ mod tests {
     #[tokio::test]
     async fn direct_frame_write_acceptance_follows_sm_backed_writer_handoff() {
         let state = crate::server::routes::websocket::tests::create_test_websocket_state().await;
-        let lifecycle = crate::clustering::NodeLifecycle::new();
+        let lifecycle = crate::node_lifecycle::NodeLifecycle::new();
         let permit = lifecycle.admit().expect("serving permit");
         let shutdown = tokio_util::sync::CancellationToken::new();
         let mut conn = WsConnState::new();
@@ -585,7 +585,7 @@ mod tests {
         };
 
         let state = crate::server::routes::websocket::tests::create_test_websocket_state().await;
-        let lifecycle = crate::clustering::NodeLifecycle::new();
+        let lifecycle = crate::node_lifecycle::NodeLifecycle::new();
         let permit = lifecycle.admit().expect("serving permit");
         let shutdown = tokio_util::sync::CancellationToken::new();
         let mut conn = WsConnState::new();
@@ -651,7 +651,7 @@ mod tests {
         };
 
         let state = crate::server::routes::websocket::tests::create_test_websocket_state().await;
-        let lifecycle = crate::clustering::NodeLifecycle::new();
+        let lifecycle = crate::node_lifecycle::NodeLifecycle::new();
         let permit = lifecycle.admit().expect("serving permit");
         let shutdown = tokio_util::sync::CancellationToken::new();
         let recipient: jid::FullJid = "bob@example.com/desk".parse().expect("recipient");
@@ -721,7 +721,7 @@ mod tests {
     #[tokio::test]
     async fn resumable_sm_direct_frame_keeps_write_acceptance_on_transport_close() {
         let state = crate::server::routes::websocket::tests::create_test_websocket_state().await;
-        let lifecycle = crate::clustering::NodeLifecycle::new();
+        let lifecycle = crate::node_lifecycle::NodeLifecycle::new();
         let permit = lifecycle.admit().expect("serving permit");
         let shutdown = tokio_util::sync::CancellationToken::new();
         let mut conn = WsConnState::new();
@@ -780,7 +780,7 @@ mod tests {
     #[tokio::test]
     async fn resumable_sm_direct_frame_keeps_write_acceptance_on_flush_failure() {
         let state = crate::server::routes::websocket::tests::create_test_websocket_state().await;
-        let lifecycle = crate::clustering::NodeLifecycle::new();
+        let lifecycle = crate::node_lifecycle::NodeLifecycle::new();
         let permit = lifecycle.admit().expect("serving permit");
         let shutdown = tokio_util::sync::CancellationToken::new();
         let mut conn = WsConnState::new();
@@ -826,7 +826,7 @@ mod tests {
     #[tokio::test]
     async fn replay_gapped_sm_direct_frame_keeps_write_acceptance_pending_on_transport_close() {
         let state = crate::server::routes::websocket::tests::create_test_websocket_state().await;
-        let lifecycle = crate::clustering::NodeLifecycle::new();
+        let lifecycle = crate::node_lifecycle::NodeLifecycle::new();
         let permit = lifecycle.admit().expect("serving permit");
         let shutdown = tokio_util::sync::CancellationToken::new();
         let mut conn = WsConnState::new();
@@ -887,7 +887,7 @@ mod tests {
     #[tokio::test]
     async fn authority_revoked_gap_free_resumable_direct_frame_keeps_write_acceptance_pending() {
         let state = crate::server::routes::websocket::tests::create_test_websocket_state().await;
-        let lifecycle = crate::clustering::NodeLifecycle::new();
+        let lifecycle = crate::node_lifecycle::NodeLifecycle::new();
         let permit = lifecycle.admit().expect("serving permit");
         let shutdown = tokio_util::sync::CancellationToken::new();
         let mut conn = WsConnState::new();

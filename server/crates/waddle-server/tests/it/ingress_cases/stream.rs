@@ -23,10 +23,6 @@ async fn resumable_wire_binding(fixture: IngressFixture) {
     submission.identity = IngressStreamIdentity::Resumable {
         stream_id,
         sm_ingress_id,
-        #[cfg(feature = "clustering")]
-        owner: waddle_xmpp::ownership::NodeIdentity::new("unused-single-node", "unused-epoch"),
-        #[cfg(feature = "clustering")]
-        claim_epoch: waddle_xmpp::ownership::ClaimEpoch(1),
         reserved_wire_position: WireHandledCount::from_storage(7),
         checkpoint_h: WireHandledCount::from_storage(3),
     };
@@ -165,10 +161,6 @@ async fn committed_rejection_wire_replay(fixture: IngressFixture) {
     rejected.identity = IngressStreamIdentity::Resumable {
         stream_id,
         sm_ingress_id,
-        #[cfg(feature = "clustering")]
-        owner: waddle_xmpp::ownership::NodeIdentity::new("unused", "unused"),
-        #[cfg(feature = "clustering")]
-        claim_epoch: waddle_xmpp::ownership::ClaimEpoch(1),
         reserved_wire_position: WireHandledCount::from_storage(4),
         checkpoint_h: WireHandledCount::from_storage(4),
     };
@@ -306,10 +298,6 @@ async fn ordinal_collision_rolls_back(fixture: IngressFixture) {
     submission.identity = IngressStreamIdentity::Resumable {
         stream_id,
         sm_ingress_id,
-        #[cfg(feature = "clustering")]
-        owner: waddle_xmpp::ownership::NodeIdentity::new("unused", "unused"),
-        #[cfg(feature = "clustering")]
-        claim_epoch: waddle_xmpp::ownership::ClaimEpoch(1),
         reserved_wire_position: WireHandledCount::from_storage(1),
         checkpoint_h: WireHandledCount::from_storage(1),
     };

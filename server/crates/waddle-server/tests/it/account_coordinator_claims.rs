@@ -65,7 +65,7 @@ struct Harness {
 impl Harness {
     async fn new(name: &str) -> Self {
         let db = Database::in_memory(name).await.expect("in-memory database");
-        let store = DatabaseAccountBindingStore::open(db, false)
+        let store = DatabaseAccountBindingStore::open(db)
             .await
             .expect("open the binding store");
         let claim_store: Arc<dyn ClaimStore> = Arc::new(InProcessClaimStore::new());

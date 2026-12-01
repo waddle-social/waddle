@@ -1,5 +1,9 @@
 # ADR-0017: Horizontal Scaling via Remote Actors with Postgres-Authoritative Ownership
 
+> **Superseded by [ADR-0022](./0022-per-tenant-turso-storage.md):** the clustering layer
+> was removed. Waddle runs one process per deployment. This document is retained as a
+> historical record.
+
 > **Superseded in part (2026-08-07):** the XEP-0397 ISR requirements in this
 > ADR (element 10 and related roadmap items) have been removed outright — see
 > issue #1631 and

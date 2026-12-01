@@ -8,19 +8,15 @@
 //!   coordinator's. An entry that carries any other binding of the same
 //!   full JID is refused, so a stanza selected for one binding can never
 //!   reach its replacement.
-//! - **Another node hosts it.** The stanza travels as a bound direct
-//!   request addressed to that node (`IngressAuthority::commit_bound_request`),
-//!   which hands it to the same exact binding.
 //! - **No active binding.** The resource may be detached: the stanza takes
 //!   the detached stream-management path, as it does when a registry entry
 //!   is missing.
 //!
-//! Nothing here reads the `UserActor` resource map or the remote channel
-//! mirrors. Interpreter dependencies without the WebSocket route state
+//! Nothing here reads the `UserActor` resource map. Interpreter dependencies without the WebSocket route state
 //! reach no coordinator: every function then returns `None` and the caller
 //! keeps its transport path.
 
-use waddle_xmpp::ownership::{BindingRef, NodeIdentity};
+use waddle_xmpp::ownership::BindingRef;
 use waddle_xmpp::registry::{BroadcastOutcome, DeliveryKind, OutboundStanza};
 
 use super::routing::{
@@ -28,43 +24,9 @@ use super::routing::{
 };
 use super::{debug, warn, Deps, FullJidDeliveryOutcome, Stanza};
 
-/// Where the coordinator's binding of a resource is hosted.
-enum BindingHost {
-    /// This node, or a process without a cluster identity.
-    Local,
-    /// Another node incarnation.
-    Remote(NodeIdentity),
-}
-
-fn binding_host(deps: &Deps<'_>, target: &jid::FullJid, binding: &BindingRef) -> BindingHost {
-    if deps.connection_registry.hosts_binding(target, binding) {
-        return BindingHost::Local;
-    }
-    let Some(node) = binding.connection_ref().node_lease().clustered_node() else {
-        return BindingHost::Local;
-    };
-    let me = deps.web_socket_state.and_then(|state| {
-        state
-            .deps
-            .app_state
-            .clustering_claims
-            .node_identity
-            .as_ref()
-            .map(|identity| identity.current())
-    });
-    match me {
-        Some(me) if me != node => BindingHost::Remote(node),
-        _ => BindingHost::Local,
-    }
-}
-
 /// How far one bound delivery may reach.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct BoundReach {
-    /// A binding another node hosts is reached by a bound request. Without
-    /// it such a binding is `Unavailable` here: the caller has already
-    /// offered the stanza to the remote path.
-    pub(crate) remote: bool,
     /// A stanza no live endpoint took goes to the resource's detached
     /// session. Without it the caller handles a missing or detached
     /// resource itself and sees `Unavailable`.
@@ -73,26 +35,11 @@ pub(crate) struct BoundReach {
 
 impl BoundReach {
     /// Any binding, then the detached session.
-    pub(crate) const ANY: Self = Self {
-        remote: true,
-        detached: true,
-    };
+    pub(crate) const ANY: Self = Self { detached: true };
     /// Any live binding.
-    pub(crate) const LIVE: Self = Self {
-        remote: true,
-        detached: false,
-    };
-    /// A binding this node hosts, then the detached session.
-    #[cfg(feature = "clustering")]
-    pub(crate) const LOCAL: Self = Self {
-        remote: false,
-        detached: true,
-    };
+    pub(crate) const LIVE: Self = Self { detached: false };
     /// A live binding this node hosts.
-    pub(crate) const LOCAL_LIVE: Self = Self {
-        remote: false,
-        detached: false,
-    };
+    pub(crate) const LOCAL_LIVE: Self = Self { detached: false };
 }
 
 /// Deliver one stanza to one resource through the coordinator's binding.
@@ -150,38 +97,18 @@ pub(crate) async fn deliver_to_bound_resource(
             }
         }
         Ok(None) => detached().await,
-        Ok(Some(binding)) => match binding_host(deps, target, &binding) {
-            BindingHost::Local => {
-                deliver_to_local_binding(
-                    deps,
-                    target,
-                    &binding,
-                    stanza,
-                    kind,
-                    received_at,
-                    !reach.detached,
-                )
-                .await
-            }
-            BindingHost::Remote(node) if reach.remote => {
-                let outcome = deliver_to_remote_binding(
-                    deps,
-                    target,
-                    binding,
-                    node,
-                    stanza,
-                    kind,
-                    received_at,
-                )
-                .await;
-                if outcome == FullJidDeliveryOutcome::Unavailable && reach.detached {
-                    detached().await
-                } else {
-                    outcome
-                }
-            }
-            BindingHost::Remote(_) => detached().await,
-        },
+        Ok(Some(binding)) => {
+            deliver_to_local_binding(
+                deps,
+                target,
+                &binding,
+                stanza,
+                kind,
+                received_at,
+                !reach.detached,
+            )
+            .await
+        }
     })
 }
 
@@ -276,64 +203,4 @@ pub(crate) async fn deliver_to_local_binding(
     deliver_to_detached_at(deps.sm_session_registry, target, stanza, None, received_at)
         .await
         .into()
-}
-
-#[cfg(feature = "clustering")]
-async fn deliver_to_remote_binding(
-    deps: &Deps<'_>,
-    target: &jid::FullJid,
-    binding: BindingRef,
-    node: NodeIdentity,
-    stanza: &Stanza,
-    kind: DeliveryKind,
-    received_at: Option<chrono::DateTime<chrono::Utc>>,
-) -> FullJidDeliveryOutcome {
-    // A test observing cross-node delivery replaces the bound request with
-    // a controlled outcome and records what would have been carried.
-    #[cfg(test)]
-    if let Ok(outcome) =
-        super::CONTROLLED_REGISTERED_REMOTE_DELIVERY.try_with(|(outcome, targets)| {
-            targets
-                .lock()
-                .expect("controlled registered-remote targets")
-                .push((target.clone(), stanza.clone()));
-            *outcome
-        })
-    {
-        return outcome;
-    }
-    let Some(bridge) = deps.web_socket_state.and_then(|state| {
-        state
-            .deps
-            .app_state
-            .clustering_claims
-            .ordered_relay_delivery_bridge
-            .clone()
-    }) else {
-        return FullJidDeliveryOutcome::Unavailable;
-    };
-    bridge
-        .deliver_bound(crate::clustering::route_bridge::BoundDelivery {
-            target,
-            binding,
-            node,
-            stanza,
-            kind,
-            ingress_append_context: deps.ingress_append_context.as_ref(),
-            received_at,
-        })
-        .await
-}
-
-#[cfg(not(feature = "clustering"))]
-async fn deliver_to_remote_binding(
-    _deps: &Deps<'_>,
-    _target: &jid::FullJid,
-    _binding: BindingRef,
-    _node: NodeIdentity,
-    _stanza: &Stanza,
-    _kind: DeliveryKind,
-    _received_at: Option<chrono::DateTime<chrono::Utc>>,
-) -> FullJidDeliveryOutcome {
-    FullJidDeliveryOutcome::Unavailable
 }

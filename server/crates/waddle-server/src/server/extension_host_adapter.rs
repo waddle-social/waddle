@@ -31,18 +31,11 @@ mod direct;
 mod groupchat;
 mod host_tools;
 mod queries;
-#[cfg(feature = "clustering")]
-mod remote_room;
 mod settlement;
 mod types;
 
 use conversions::{envelope_has_cross_room_launch, envelope_has_roomless_launch};
 pub use groupchat::BotRoomLocks;
-#[cfg(feature = "clustering")]
-pub(crate) use remote_room::{
-    relayed_room_send, temporary_failure, EXTENSION_ROOM_MAILBOX_TIMEOUT,
-    EXTENSION_ROOM_REPLY_TIMEOUT,
-};
 pub use types::*;
 
 use direct::DirectDispatchMessage;

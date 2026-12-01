@@ -246,11 +246,6 @@ fn production_actors_map_to_their_own_kind() {
             name_of::<waddle_server::db::actor::DbActor>(),
             ActorKind::Db,
         ),
-        #[cfg(feature = "clustering")]
-        (
-            name_of::<waddle_server::clustering::relay::RelayActor>(),
-            ActorKind::Relay,
-        ),
         // The two private actors assert their own mapping beside their types.
     ];
     for (name, kind) in mapped {
