@@ -58,4 +58,5 @@ crates/waddle-xmpp/tests/it/p3_joint_identity_pg.rs  # unique UUID schema per fi
 crates/waddle-server/tests/it/host_grant_authority.rs  # unique per-test database; one case creates and drops a UUID-named role
 crates/waddle-server/tests/it/notification_call_migration.rs  # unique notification_call_<uuid> schema; no shared lock assertions
 crates/waddle-server/tests/it/tenant_scoped_channels_migration.rs  # unique tenant_channels_<uuid> schema; no shared lock assertions
+crates/waddle-server/tests/it/tenant_scoped_extensions_migration.rs  # unique tenant_extensions_<uuid> schema; no shared lock assertions
 crates/waddle-server/tests/it/notification_missed_call_migration.rs  # unique notification_missed_call_<uuid> schema
