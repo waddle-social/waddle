@@ -111,9 +111,9 @@ internal fun canonicalDomain(raw: String): String? {
     return domain.takeIf { valid }
 }
 
-private enum class DomainKind { IPV4, NUMERIC, SINGLE_LABEL, DNS }
+internal enum class DomainKind { IPV4, NUMERIC, SINGLE_LABEL, DNS }
 
-private fun domainKindOf(domain: String): DomainKind {
+internal fun domainKindOf(domain: String): DomainKind {
     val labels = domain.split('.')
     return when {
         IPV4.matches(domain) -> DomainKind.IPV4

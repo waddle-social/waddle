@@ -46,13 +46,18 @@ fn error_text(action: &str, error: &RoomError) -> String {
 }
 
 /// A dialog whose content can show toasts.
-struct Shell {
-    dialog: adw::Dialog,
+pub(super) struct Shell {
+    pub(super) dialog: adw::Dialog,
     toasts: adw::ToastOverlay,
 }
 
 impl Shell {
-    fn new(title: &str, width: i32, content: &impl IsA<gtk::Widget>, end: &[&gtk::Button]) -> Self {
+    pub(super) fn new(
+        title: &str,
+        width: i32,
+        content: &impl IsA<gtk::Widget>,
+        end: &[&gtk::Button],
+    ) -> Self {
         let header = adw::HeaderBar::new();
         for button in end {
             header.pack_end(*button);
@@ -71,13 +76,13 @@ impl Shell {
         Self { dialog, toasts }
     }
 
-    fn toast(&self, message: &str) {
+    pub(super) fn toast(&self, message: &str) {
         self.toasts.add_toast(adw::Toast::new(message));
     }
 
     /// Show the dialog. The handlers hold the shell weakly, so it is kept
     /// alive until the dialog closes.
-    fn present(shell: &Rc<Self>, parent: &impl IsA<gtk::Widget>) {
+    pub(super) fn present(shell: &Rc<Self>, parent: &impl IsA<gtk::Widget>) {
         let keep = Rc::new(RefCell::new(Some(Rc::clone(shell))));
         shell.dialog.connect_closed(move |_| {
             keep.borrow_mut().take();
@@ -86,7 +91,7 @@ impl Shell {
     }
 }
 
-fn form_box() -> gtk::Box {
+pub(super) fn form_box() -> gtk::Box {
     gtk::Box::builder()
         .orientation(gtk::Orientation::Vertical)
         .spacing(18)
@@ -97,7 +102,7 @@ fn form_box() -> gtk::Box {
         .build()
 }
 
-fn boxed_list() -> gtk::ListBox {
+pub(super) fn boxed_list() -> gtk::ListBox {
     let list = gtk::ListBox::builder()
         .selection_mode(gtk::SelectionMode::None)
         .build();
@@ -105,7 +110,7 @@ fn boxed_list() -> gtk::ListBox {
     list
 }
 
-fn scrolled(child: &impl IsA<gtk::Widget>) -> gtk::ScrolledWindow {
+pub(super) fn scrolled(child: &impl IsA<gtk::Widget>) -> gtk::ScrolledWindow {
     gtk::ScrolledWindow::builder()
         .hscrollbar_policy(gtk::PolicyType::Never)
         .vexpand(true)
@@ -119,7 +124,7 @@ fn heading(text: &str) -> gtk::Label {
     label
 }
 
-fn note(text: &str) -> gtk::Label {
+pub(super) fn note(text: &str) -> gtk::Label {
     let label = gtk::Label::builder()
         .label(text)
         .wrap(true)
@@ -138,7 +143,7 @@ fn badge(text: &str) -> gtk::Label {
     label
 }
 
-fn confirm(
+pub(super) fn confirm(
     parent: &impl IsA<gtk::Widget>,
     title: &str,
     body: &str,
@@ -247,7 +252,7 @@ impl WaddleWindow {
             })
     }
 
-    fn ready_session(&self) -> Option<Session> {
+    pub(super) fn ready_session(&self) -> Option<Session> {
         let imp = self.imp();
         let session = imp.session.borrow().clone();
         match session {
@@ -306,7 +311,7 @@ impl WaddleWindow {
         self.render_conversations();
     }
 
-    fn rename_conversation(&self, jid: &str, name: &str, flavor: Option<Flavor>) {
+    pub(super) fn rename_conversation(&self, jid: &str, name: &str, flavor: Option<Flavor>) {
         let imp = self.imp();
         for conversation in imp
             .conversations

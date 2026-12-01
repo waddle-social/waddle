@@ -1043,7 +1043,10 @@ final class ActiveSession {
         self.gifProxyOrigin = GifSearchRequest.proxyOrigin(advertised: auth.gifProxyOrigin, server: account.origin)
         self.callMedia = callMedia
         self.coordinator = SessionCoordinator(
-            account: identity, port: FFIXmppPort(config: config, linkPreviewMediaOrigin: auth.linkPreviewMediaOrigin),
+            account: identity,
+            port: FFIXmppPort(
+                config: config, linkPreviewMediaOrigin: auth.linkPreviewMediaOrigin,
+                followedSpaces: FileFollowedSpaceStorage.applicationSupport(for: account.key)),
             outboxStore: outbox,
             handlesCalls: true, callMedia: callMedia
         )

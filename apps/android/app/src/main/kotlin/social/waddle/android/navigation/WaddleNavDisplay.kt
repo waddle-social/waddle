@@ -44,6 +44,7 @@ import social.waddle.android.feature.home.HomeViewModel
 import social.waddle.android.feature.members.MembersScreen
 import social.waddle.android.feature.people.PeopleScreen
 import social.waddle.android.feature.profile.ProfileScreen
+import social.waddle.android.feature.rooms.BrowseServerScreen
 import social.waddle.android.feature.rooms.RoomsScreen
 import social.waddle.android.feature.settings.SettingsScreen
 import social.waddle.android.feature.sidebar.SidebarActions
@@ -173,7 +174,14 @@ fun WaddleNavDisplay(sideEffects: @Composable (NavBackStack<NavKey>) -> Unit) {
                         .collectAsStateWithLifecycle()
                     RoomsScreen(
                         onOpenChannel = { roomJid, name -> backStack.add(WaddleNavKey.Channel(roomJid, name)) },
+                        onBrowseServer = { backStack.add(WaddleNavKey.BrowseServer) },
                         speaking = speaking,
+                        onBack = { backStack.popSafely() },
+                    )
+                }
+                entry<WaddleNavKey.BrowseServer>(metadata = ListDetailSceneStrategy.detailPane()) {
+                    BrowseServerScreen(
+                        onOpenChannel = { roomJid, name -> backStack.add(WaddleNavKey.Channel(roomJid, name)) },
                         onBack = { backStack.popSafely() },
                     )
                 }

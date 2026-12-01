@@ -3,6 +3,7 @@ import type { TimelineMessage } from "@/lib/chat-ui";
 import { formatTimelineStamp } from "@/channels/timeline";
 import UserAvatar from "@/components/ui/UserAvatar.vue";
 import { authorAvatarJid } from "@/lib/avatars/author-jid";
+import RemoteMark from "@/components/ui/RemoteMark.vue";
 import { timelineAuthorLabel } from "@/lib/display-names";
 import MessageBody from "@/components/chat/MessageBody.vue";
 import { css, cx } from "styled-system/css";
@@ -31,6 +32,7 @@ const bodyClass = css({ gridColumn: 2, minWidth: 0 });
     </span>
     <div class="wd-msg__meta">
       <span class="wd-msg__author">{{ timelineAuthorLabel(message) }}</span>
+      <RemoteMark :jid="authorAvatarJid(message)" />
       <span class="wd-msg__time">{{ formatTimelineStamp(message.createdAt) }}</span>
     </div>
     <p v-if="message.isRetracted" :class="retractedClass">Message retracted</p>

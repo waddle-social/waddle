@@ -130,6 +130,7 @@ private struct SignedInRoot: View {
 
 /// Content of every sheet route.
 private struct SheetHost: View {
+    @Environment(SessionCoordinator.self) private var session
     let route: SheetRoute
 
     var body: some View {
@@ -147,6 +148,8 @@ private struct SheetHost: View {
             NewChannelSheet(space: space)
         case .leftRooms:
             LeftRoomsSheet()
+        case .browseServer:
+            RemoteServerSheet(session: session)
         case .profile:
             NavigationStack { ProfileView() }
         case .settings:

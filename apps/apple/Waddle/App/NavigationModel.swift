@@ -45,6 +45,7 @@ enum SheetRoute: Identifiable, Hashable {
     case newChannel
     case newChannelInSpace(Space)
     case leftRooms
+    case browseServer
     case profile
     case settings
     case search(ConversationID)

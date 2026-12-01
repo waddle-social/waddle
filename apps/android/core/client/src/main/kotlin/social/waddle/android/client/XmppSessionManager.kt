@@ -225,6 +225,17 @@ class XmppSessionManager(
         refreshTopology = { lease -> roomAdmin.refreshTopology(lease) },
     )
 
+    /** Manager-lifetime: room changes of followed Spaces land here between sessions. */
+    private val remoteSpaceScope = CoroutineScope(SupervisorJob() + dispatcher)
+
+    private val remoteSpaces = RemoteSpaceVerbs(
+        activeSession,
+        stores,
+        sessionPrefs,
+        refreshTopology = { lease -> roomAdmin.refreshTopology(lease) },
+        scope = remoteSpaceScope,
+    )
+
     private val stickers = StickerVerbs(activeSession, stores)
     private val profile = ProfileVerbs(activeSession, stores)
 
@@ -244,6 +255,24 @@ class XmppSessionManager(
      * [PeerAvatarRepository]).
      */
     val peerAvatars: PeerAvatarSource = avatarRepository
+
+    private val remoteNameResolver = RemoteNameResolver(
+        names = stores.displayNameStore,
+        fetcher = RemoteNameFetcher(profile::resolveRemoteName),
+        scope = avatarScope,
+        ownJid = { activeSession.ownBareJid },
+        isRoom = { jid ->
+            jid in stores.roomStore.joinedRooms.value ||
+                stores.roomStore.channels.value.any { it.roomJid.equals(jid, ignoreCase = true) }
+        },
+        clock = clock,
+    )
+
+    /**
+     * Remote people's names for the UI: read from their vCard4 on first
+     * sight (policy in [RemoteNameResolver]).
+     */
+    val remoteNames: RemoteNameSource = remoteNameResolver
     private val extensions = ExtensionCommandVerbs(activeSession, stores)
 
     private val catchup =
@@ -262,6 +291,7 @@ class XmppSessionManager(
             onDeliveryAcked = messenger::acknowledgeDelivery,
             onMessageRejected = messenger::rejectDelivery,
             onTerminalAuthFailure = ::onTerminalAuthFailure,
+            onClientCreated = remoteSpaces::install,
         ),
         reconnectPolicy = reconnectPolicy,
         connectTimeoutMillis = connectTimeoutMillis,
@@ -496,6 +526,35 @@ class XmppSessionManager(
      * rejoined on reconnect and listed with the account's rooms.
      */
     suspend fun joinRemoteRoom(roomJid: String, nick: String): RemoteRoomJoinResult = remoteRooms.join(roomJid, nick)
+
+    /** The Spaces on other servers this account follows, with the rooms each lists. */
+    val followedSpaces: StateFlow<List<FollowedSpaceView>> = stores.remoteSpacesStore.spaces
+
+    /** Browse another server: its Spaces with their rooms, and its rooms in no Space. */
+    suspend fun browseServer(domain: String): RemoteSpaceResult<ServerListing> = remoteSpaces.browse(domain)
+
+    /** Add one room on another server: join it and keep it as an autojoin bookmark. */
+    suspend fun addRemoteChannel(roomJid: String, name: String?): RemoteSpaceResult<AddSummary> =
+        remoteSpaces.addChannel(roomJid, name)
+
+    /** Follow a Space on another server and join its rooms. */
+    suspend fun addRemoteSpace(space: SpaceKey, name: String?): RemoteSpaceResult<AddSummary> =
+        remoteSpaces.addSpace(space, name)
+
+    /** Follow every public Space of a server and join its rooms and its rooms in no Space. */
+    suspend fun addRemoteServer(domain: String): RemoteSpaceResult<AddSummary> = remoteSpaces.addEverything(domain)
+
+    /** Leave a room on another server and delete its bookmark. */
+    suspend fun removeRemoteChannel(roomJid: String): RemoteSpaceResult<RemoveSummary> =
+        remoteSpaces.removeChannel(roomJid)
+
+    /** Unfollow a Space on another server, leave its rooms and delete their bookmarks. */
+    suspend fun removeRemoteSpace(space: SpaceKey): RemoteSpaceResult<RemoveSummary> =
+        remoteSpaces.removeSpace(space)
+
+    /** Remove a whole server: its followed Spaces and every room bookmarked on it. */
+    suspend fun removeRemoteServer(domain: String): RemoteSpaceResult<RemoveSummary> =
+        remoteSpaces.removeServer(domain)
 
     /** Fetch a MAM page for a room and fan it into [timelineStore]. */
     suspend fun fetchRoomHistory(roomJid: String, maxMessages: UInt, beforeId: String?): WaddleMamPage? =
@@ -860,6 +919,11 @@ class XmppSessionManager(
             selfPresence.start(attemptScope, lease)
             if (activeSession.isCurrent(lease)) catchup.onSessionReady(session, freshStream)
         }
+        // Followed Spaces on other servers: the record the shared client
+        // loaded for this stream (it re-reads each Space on ready).
+        attemptScope.launch {
+            if (activeSession.isCurrent(lease)) remoteSpaces.refreshFollowed(lease)
+        }
         // Push registration runs beside the ready pipeline, never in it:
         // a slow Push Service must not hold up queued sends or catch-up.
         if (activeSession.isCurrent(lease)) pushRegistrar.onReady(attemptScope, lease)
@@ -932,6 +996,7 @@ class XmppSessionManager(
         messenger.clearAcknowledged()
         stores.clear()
         avatarRepository.clear()
+        remoteNameResolver.clear()
         readState.clearPending()
         resume.clear()
         callStore.clear()

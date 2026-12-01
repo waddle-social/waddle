@@ -1,9 +1,9 @@
 name: waddle-apple-developerid
 
 # Builds the Mac app signed for Developer ID distribution and notarized, and
-# keeps it as a workflow artifact. It holds an account-wide App Store Connect
-# key, so it runs only on main: never add a pull_request or merge_group
-# trigger, and keep it out of scripts/integration-ci.ts.
+# keeps it as a workflow artifact. It holds the Developer ID signing key and
+# an App Store Connect key, so it runs only on main: never add a pull_request
+# or merge_group trigger, and keep it out of scripts/integration-ci.ts.
 on:
   push:
     branches:
@@ -37,7 +37,7 @@ jobs:
     name: mac-developer-id
     if: github.ref == 'refs/heads/main'
     runs-on: namespace-profile-darwin-arm64
-    # Holds the App Store Connect key; the environment admits main only.
+    # Holds the signing secrets; the environment admits main only.
     environment: apple-signing
     steps:
       - name: Checkout
@@ -53,12 +53,32 @@ jobs:
           ASC_KEY_ID: ${{ secrets.APP_STORE_CONNECT_KEY_ID }}
           ASC_ISSUER_ID: ${{ secrets.APP_STORE_CONNECT_ISSUER_ID }}
           ASC_KEY_P8: ${{ secrets.APP_STORE_CONNECT_KEY_P8 }}
+          DEVELOPER_ID_P12_BASE64: ${{ secrets.DEVELOPER_ID_P12_BASE64 }}
+          DEVELOPER_ID_P12_PASSWORD: ${{ secrets.DEVELOPER_ID_P12_PASSWORD }}
+          DEVELOPER_ID_PROFILE_BASE64: ${{ secrets.DEVELOPER_ID_PROFILE_BASE64 }}
           BUILD_NUMBER: ${{ github.run_number }}
           COMMIT: ${{ github.sha }}
         run: |
-          export ASC_KEY_PATH="$RUNNER_TEMP/AuthKey_${ASC_KEY_ID}.p8"
-          trap 'rm -f "$ASC_KEY_PATH"' EXIT
-          (umask 077 && printf '%s\n' "$ASC_KEY_P8" > "$ASC_KEY_PATH")
+          secrets="$(mktemp -d)"
+          keychain="$secrets/signing.keychain-db"
+          trap 'security delete-keychain "$keychain" 2>/dev/null; rm -rf "$secrets"' EXIT
+
+          # The certificate lives in a keychain of its own that codesign can
+          # use without a prompt, ahead of the runner's own on the search list.
+          password="$(uuidgen)"
+          security create-keychain -p "$password" "$keychain"
+          security set-keychain-settings -lut 21600 "$keychain"
+          security unlock-keychain -p "$password" "$keychain"
+          base64 --decode <<<"$DEVELOPER_ID_P12_BASE64" > "$secrets/developer-id.p12"
+          security import "$secrets/developer-id.p12" -k "$keychain" -P "$DEVELOPER_ID_P12_PASSWORD" -T /usr/bin/codesign
+          security set-key-partition-list -S apple-tool:,apple: -s -k "$password" "$keychain" >/dev/null
+          security list-keychains -d user | xargs security list-keychains -d user -s "$keychain"
+
+          export DEVELOPER_ID_PROFILE="$secrets/developer-id.provisionprofile"
+          base64 --decode <<<"$DEVELOPER_ID_PROFILE_BASE64" > "$DEVELOPER_ID_PROFILE"
+          export ASC_KEY_PATH="$secrets/AuthKey_${ASC_KEY_ID}.p8"
+          printf '%s\n' "$ASC_KEY_P8" > "$ASC_KEY_PATH"
+
           dmg="$(bash apps/apple/scripts/developer-id-dmg.sh "$RUNNER_TEMP/dmg")"
           echo "path=$dmg" >> "$GITHUB_OUTPUT"
           echo "name=$(basename "$dmg" .dmg)" >> "$GITHUB_OUTPUT"

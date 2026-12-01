@@ -33,6 +33,8 @@ mod notify_settings;
 mod ping;
 mod profile_verbs;
 mod push;
+mod remote_spaces;
+mod remote_spaces_types;
 mod room_admin;
 mod roster;
 mod safety_scores;
@@ -81,6 +83,8 @@ mod ping_tests;
 mod profile_verbs_tests;
 #[cfg(test)]
 mod push_tests;
+#[cfg(test)]
+mod remote_spaces_tests;
 #[cfg(test)]
 mod room_admin_tests;
 #[cfg(test)]
@@ -142,6 +146,11 @@ pub use notify_settings::{
     WaddleSetRoomNotificationModeOutcome,
 };
 pub use profile_verbs::{WaddleActivity, WaddleMood, WaddlePepProfile, WaddleTune, WaddleVCard4};
+pub use remote_spaces_types::{
+    WaddleAddOutcome, WaddleFollowedRoom, WaddleFollowedSpace, WaddleFollowedSpaceStore,
+    WaddleRemoteRoom, WaddleRemoteSpace, WaddleRemoteSpaceEvent, WaddleRemoteSpaceListener,
+    WaddleRemovalOutcome, WaddleServerListing, WaddleSpaceAddress,
+};
 pub use room_admin::{
     WaddlePinPermission, WaddleRoomConfig, WaddleRoomConfigPatch, WaddleRoomMemberEntry,
     WaddleUserSearchEntry,
@@ -184,6 +193,8 @@ pub struct WaddleClient {
     display_names: DisplayNameDirectory,
     /// This session's discovered services ([`services`]).
     services: Mutex<services::ServiceCache>,
+    /// The Spaces this account follows on other servers ([`remote_spaces`]).
+    remote_spaces: Arc<remote_spaces::RemoteSpaceState>,
 }
 
 #[uniffi::export(async_runtime = "tokio")]
@@ -197,6 +208,7 @@ impl WaddleClient {
             inbox_query_gate: Mutex::new(()),
             display_names: DisplayNameDirectory::new(),
             services: Mutex::default(),
+            remote_spaces: Arc::default(),
         })
     }
 
@@ -298,6 +310,8 @@ impl WaddleClient {
         let mut events = client_handle.events();
         let account_bare_jid = self.config.jid.split('/').next().unwrap_or("").to_string();
         let listener = Arc::clone(&self.listener);
+        let remote_spaces = Arc::clone(&self.remote_spaces);
+        let session_handle = client_handle.clone();
         tokio::spawn(async move {
             loop {
                 match events.recv().await {
@@ -305,6 +319,12 @@ impl WaddleClient {
                         // Stop at the session's end so `Disconnected` is
                         // reported once, whichever side closed.
                         let ended = ends_session(&event);
+                        remote_spaces::observe_event(
+                            &remote_spaces,
+                            &session_handle,
+                            &account_bare_jid,
+                            &event,
+                        );
                         dispatch_event(event, &account_bare_jid, &**listener);
                         if ended {
                             break;

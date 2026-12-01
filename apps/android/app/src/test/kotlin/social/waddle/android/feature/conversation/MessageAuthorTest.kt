@@ -5,6 +5,8 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import social.waddle.android.client.RemoteUser
+import social.waddle.android.client.remoteUserOf
 import social.waddle.android.client.store.ContactPresence
 import social.waddle.android.client.store.DirectoryPerson
 import social.waddle.android.client.store.PresenceShow
@@ -84,6 +86,20 @@ class MessageAuthorTest {
         assertEquals(PresenceShow.DND, profile.presence)
         assertEquals("Heads down", profile.statusText)
         assertNull(profile.affiliation)
+    }
+
+    @Test
+    fun `an author on another server is marked remote, a local or anonymous one is not`() {
+        val self = "me@waddle.test"
+        val remote = MessageAuthor(name = "David", jid = "Rawkode@rawkode.chat", nick = "rawkode")
+        val anonymous = MessageAuthor(name = "guest", jid = null, nick = "guest")
+
+        assertEquals(
+            RemoteUser(bareJid = "rawkode@rawkode.chat", homeServer = "rawkode.chat"),
+            remoteUserOf(remote.jid, self),
+        )
+        assertNull(remoteUserOf(alice.jid, self))
+        assertNull(remoteUserOf(anonymous.jid, self))
     }
 
     @Test

@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import RemoteMark from "@/components/ui/RemoteMark.vue";
 import { personLabel } from "@/lib/display-names";
 import { nextTick, ref, watch } from "vue";
 import { Search, SearchX, X } from "lucide-vue-next";
@@ -139,6 +140,7 @@ const cls = {
         <div :class="cls.stack">
           <div :class="cls.meta">
             <span :class="cls.nick">{{ personLabel(avatarJidFor(result), result.nick) }}</span>
+            <RemoteMark :jid="avatarJidFor(result)" />
             <span :class="cls.time">{{ formatTimelineStamp(result.createdAt) }}</span>
           </div>
           <p :class="cls.body">{{ result.body }}</p>

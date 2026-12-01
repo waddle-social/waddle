@@ -38,6 +38,8 @@ public final class SidebarSpaceExpansion {
         switch group {
         case let .space(id): "space:\(id)"
         case .standalone: "standalone"
+        case let .remoteSpace(server, key): "remote-space:\(server):\(key)"
+        case let .remoteRooms(server): "remote-rooms:\(server)"
         }
     }
 }
