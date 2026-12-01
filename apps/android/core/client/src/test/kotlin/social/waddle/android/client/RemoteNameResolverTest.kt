@@ -3,6 +3,7 @@ package social.waddle.android.client
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.TestScope
+import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
@@ -38,7 +39,12 @@ class RemoteNameResolverTest {
         }
     }
 
-    private class Harness(scope: TestScope, maxPerMinute: Int = 30, rooms: Set<String> = emptySet()) {
+    private class Harness(
+        scope: TestScope,
+        maxPerMinute: Int = 30,
+        rooms: Set<String> = emptySet(),
+        maxConcurrent: Int = RemoteNameResolver.MAX_CONCURRENT,
+    ) {
         var now = 0L
         val names = DisplayNameStore()
         val fetcher = ScriptedFetcher()
@@ -49,6 +55,7 @@ class RemoteNameResolverTest {
             ownJid = { "me@home.test" },
             isRoom = { it in rooms },
             clock = { now },
+            maxConcurrent = maxConcurrent,
             maxPerMinute = maxPerMinute,
         )
     }
@@ -143,6 +150,88 @@ class RemoteNameResolverTest {
         h.resolver.ensure("c@other.test")
         runCurrent()
         assertEquals(3, h.fetcher.calls.size)
+    }
+
+    @Test
+    fun `the per-minute budget is charged when the lookup starts, not when it is requested`() = runTest {
+        val h = Harness(this, maxPerMinute = 2, maxConcurrent = 1)
+        h.fetcher.gated = true
+        // One lookup holds the only permit while requests trickle in over
+        // several minutes; each batch alone is within budget at request time.
+        h.resolver.ensure("z@other.test")
+        h.resolver.ensure("a@other.test")
+        runCurrent()
+        h.now = 61_000
+        h.resolver.ensure("b@other.test")
+        h.resolver.ensure("c@other.test")
+        h.now = 122_000
+        h.resolver.ensure("d@other.test")
+        h.resolver.ensure("e@other.test")
+        runCurrent()
+        assertEquals(listOf("z@other.test"), h.fetcher.calls)
+
+        // The permit frees up and the backlog starts at once: only the
+        // budget's worth (z already counted at 0 s is outside the window).
+        h.now = 125_000
+        repeat(6) {
+            h.fetcher.releaseAll()
+            runCurrent()
+        }
+
+        assertEquals(3, h.fetcher.calls.size)
+    }
+
+    @Test
+    fun `a watched name is retried after a dropped lookup once the budget reopens`() = runTest {
+        val h = Harness(this, maxPerMinute = 1)
+        h.resolver.ensure("a@other.test")
+        val release = h.resolver.watch("b@other.test")
+        runCurrent()
+        assertEquals(listOf("a@other.test"), h.fetcher.calls)
+
+        // Budget still closed at the next tick: no storm, no extra call.
+        h.now = 30_000
+        advanceTimeBy(RemoteNameResolver.REVALIDATE_TICK_MILLIS)
+        runCurrent()
+        assertEquals(1, h.fetcher.calls.size)
+
+        h.now = 60_000
+        advanceTimeBy(RemoteNameResolver.REVALIDATE_TICK_MILLIS)
+        runCurrent()
+        assertEquals(listOf("a@other.test", "b@other.test"), h.fetcher.calls)
+
+        release()
+    }
+
+    @Test
+    fun `a lookup with no live session is retried within seconds, not minutes`() = runTest {
+        val h = Harness(this)
+        h.fetcher.outcomes[carol] = RemoteNameLookup.NotReady
+        h.resolver.ensure(carol)
+        runCurrent()
+        h.now = RemoteNameResolver.NOT_READY_TTL_MILLIS - 1
+        h.resolver.ensure(carol)
+        runCurrent()
+        assertEquals(1, h.fetcher.calls.size)
+
+        h.now = RemoteNameResolver.NOT_READY_TTL_MILLIS
+        h.resolver.ensure(carol)
+        runCurrent()
+        assertEquals(2, h.fetcher.calls.size)
+    }
+
+    @Test
+    fun `a released watch stops the retries`() = runTest {
+        val h = Harness(this, maxPerMinute = 1)
+        h.resolver.ensure("a@other.test")
+        h.resolver.watch("b@other.test")()
+        runCurrent()
+
+        h.now = 60_000
+        advanceTimeBy(RemoteNameResolver.REVALIDATE_TICK_MILLIS * 2)
+        runCurrent()
+
+        assertEquals(listOf("a@other.test"), h.fetcher.calls)
     }
 
     @Test

@@ -1371,6 +1371,12 @@ class FakeWaddleClient : FakeRoomAndAdminClient() {
 
     val fetchVcard4Calls = CopyOnWriteArrayList<String>()
 
+    /** [fetchRemoteVcard4]: jids asked, and a scripted failure (e.g. a stanza error). */
+    val fetchRemoteVcard4Calls = CopyOnWriteArrayList<String>()
+
+    @Volatile
+    var fetchRemoteVcard4Failure: Throwable? = null
+
     /** Canned PEP status snapshot served by [fetchUserPepProfile]. */
     @Volatile
     var pepProfile: WaddlePepProfile = WaddlePepProfile(mood = null, activity = null, tune = null)
@@ -1432,6 +1438,12 @@ class FakeWaddleClient : FakeRoomAndAdminClient() {
     var rosterContacts: List<WaddleRosterContact> = emptyList()
 
     override suspend fun fetchRosterContacts(): List<WaddleRosterContact> = rosterContacts
+
+    override suspend fun fetchRemoteVcard4(jid: String): WaddleVCard4? {
+        fetchRemoteVcard4Calls += jid
+        fetchRemoteVcard4Failure?.let { throw it }
+        return vcard4
+    }
 
     override suspend fun fetchOwnVcard4(): WaddleVCard4? {
         fetchVcard4Failure?.let { throw it }

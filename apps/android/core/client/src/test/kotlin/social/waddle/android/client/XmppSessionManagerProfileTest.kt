@@ -16,6 +16,7 @@ import social.waddle.android.client.prefs.UserPrefs
 import social.waddle.android.client.session.ActiveSession
 import social.waddle.android.client.store.SessionStores
 import social.waddle.client.ffi.WaddleClientEvent
+import social.waddle.client.ffi.WaddleException
 import social.waddle.client.ffi.WaddleMood
 import social.waddle.client.ffi.WaddlePepProfile
 
@@ -23,6 +24,7 @@ import social.waddle.client.ffi.WaddlePepProfile
 @OptIn(ExperimentalCoroutinesApi::class)
 class XmppSessionManagerProfileTest {
     private class Harness(testScope: TestScope) {
+        var now = 0L
         val factory = FakeClientFactory()
         val manager = XmppSessionManager(
             sessionPrefs = SessionPrefs(InMemoryPreferencesDataStore()),
@@ -31,6 +33,7 @@ class XmppSessionManagerProfileTest {
             userPrefs = UserPrefs(InMemoryPreferencesDataStore()),
             reconnectPolicy = ReconnectPolicy(PinnedRandom(0.5)),
             dispatcher = StandardTestDispatcher(testScope.testScheduler),
+            clock = { now },
         )
 
         suspend fun loginReady(scope: TestScope) {
@@ -77,6 +80,52 @@ class XmppSessionManagerProfileTest {
 
         assertEquals(VerbResult.Rejected, harness.manager.loadSelfProfile())
         assertTrue(harness.client.fetchPepProfileCalls.isEmpty())
+        harness.manager.logout()
+    }
+
+    @Test
+    fun `a remote vcard lookup refused by a stanza error backs off for an hour`() = runTest {
+        val harness = Harness(this)
+        harness.loginReady(this)
+        val remote = "rawkode@other.test"
+        harness.client.fetchRemoteVcard4Failure = WaddleException.Stanza("forbidden", null)
+
+        harness.manager.remoteNames.ensure(remote)
+        runCurrent()
+        assertEquals(listOf(remote), harness.client.fetchRemoteVcard4Calls)
+        assertTrue(harness.client.fetchVcard4Calls.isEmpty())
+
+        // Past the 10-minute miss window but inside the 1-hour error window.
+        harness.now = RemoteNameResolver.RETRY_TTL_MILLIS
+        harness.manager.remoteNames.ensure(remote)
+        runCurrent()
+        assertEquals(1, harness.client.fetchRemoteVcard4Calls.size)
+
+        harness.now = RemoteNameResolver.ERROR_TTL_MILLIS
+        harness.manager.remoteNames.ensure(remote)
+        runCurrent()
+        assertEquals(2, harness.client.fetchRemoteVcard4Calls.size)
+        harness.manager.logout()
+    }
+
+    @Test
+    fun `a remote vcard that is absent is retried after ten minutes and names a found one`() = runTest {
+        val harness = Harness(this)
+        harness.loginReady(this)
+        val remote = "rawkode@other.test"
+
+        harness.manager.remoteNames.ensure(remote)
+        runCurrent()
+        harness.now = RemoteNameResolver.RETRY_TTL_MILLIS
+        harness.manager.remoteNames.ensure(remote)
+        runCurrent()
+        assertEquals(2, harness.client.fetchRemoteVcard4Calls.size)
+
+        harness.client.vcard4 = testVcard4(fullName = "David Flanagan", nickname = null)
+        harness.now += RemoteNameResolver.RETRY_TTL_MILLIS
+        harness.manager.remoteNames.ensure(remote)
+        runCurrent()
+        assertEquals("David Flanagan", harness.manager.displayNames.value.nameOf(remote))
         harness.manager.logout()
     }
 
