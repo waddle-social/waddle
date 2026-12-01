@@ -3,25 +3,24 @@ import ImageIO
 import WaddleKit
 #if os(iOS)
 import UIKit
-#elseif os(macOS)
-import AppKit
 #endif
 
-/// Image bytes decoded for display. On iOS an animated GIF becomes a UIKit
-/// animated image; on macOS `NSImageView` plays the GIF itself.
+/// Images prepared for playback without decoding on the main actor.
 struct DecodedAnimatedImage: @unchecked Sendable {
     #if os(iOS)
     let image: UIImage
     #elseif os(macOS)
-    let image: NSImage
+    let frames: [CGImage]
+    let delays: [Double]
+
+    var duration: Double { delays.reduce(0, +) }
     #endif
-    /// Aspect ratio source for layout; the natural size when unconstrained.
+    /// The aspect ratio and unconstrained size used for layout.
     let size: CGSize
 }
 
-/// Decodes GIF (and still image) bytes. iOS frames are downsampled and
-/// capped by a memory budget, dropping evenly spaced frames when a GIF has
-/// more than the budget holds, so a long GIF keeps its loop length.
+/// Downsamples image frames and drops them evenly to fit the playback budget
+/// while preserving the loop length.
 enum AnimatedImageDecoder {
     /// Twice the timeline's media width, in pixels.
     static let defaultMaxPixelSize: CGFloat = 720
@@ -35,53 +34,119 @@ enum AnimatedImageDecoder {
         }.value
     }
 
+    /// An infinite pixel limit requests source resolution within the playback budget.
     static func decode(_ data: Data, animated: Bool, maxPixelSize: CGFloat) -> DecodedAnimatedImage? {
-        #if os(iOS)
         guard let source = CGImageSourceCreateWithData(data as CFData, nil) else { return nil }
         let count = CGImageSourceGetCount(source)
-        guard count > 0, let first = frame(source, at: 0, maxPixelSize: maxPixelSize) else { return nil }
-        let still = UIImage(cgImage: first)
-        guard animated, count > 1 else {
-            return DecodedAnimatedImage(image: still, size: still.size)
-        }
-        let frameBytes = max(first.bytesPerRow * first.height, 1)
-        let maxFrames = min(frameLimit, max(byteBudget / frameBytes, 1))
-        let step = AnimationFrameTiming.step(frameCount: count, maxFrames: maxFrames)
-        let delays = (0..<count).map { AnimationFrameTiming.normalized(delay(source, at: $0)) }
-        var frames: [UIImage] = [still]
-        for index in stride(from: step, to: count, by: step) {
-            // A frame that fails to decode repeats the previous one so the
-            // timing stays aligned.
-            if let image = frame(source, at: index, maxPixelSize: maxPixelSize) {
-                frames.append(UIImage(cgImage: image))
-            } else {
-                frames.append(frames[frames.count - 1])
+        guard count > 0 else { return nil }
+        let size = naturalSize(source)
+        let plays = animated && count > 1
+        var limit = maxPixelSize
+        let frameByteLimit = byteBudget / 2
+        if plays, let size {
+            // Reserve space for two frames before decoding a full-resolution source.
+            let estimatedBytes = size.width * size.height * 4
+            if estimatedBytes > CGFloat(frameByteLimit) {
+                let scale = sqrt(CGFloat(frameByteLimit) / estimatedBytes)
+                limit = min(limit, max(1, floor(max(size.width, size.height) * scale)))
             }
         }
-        let playback = AnimationFrameTiming.playback(AnimationFrameTiming.mergedDelays(delays, step: step))
+
+        guard var first = frame(source, at: 0, maxPixelSize: limit) else { return nil }
+        guard plays else { return decoded([first], delays: [], naturalSize: size) }
+
+        // Row padding and higher bit depths can exceed the size estimate.
+        while pixelBytes(first) > frameByteLimit {
+            let longest = max(first.width, first.height)
+            guard longest > 1 else { return nil }
+            let scale = sqrt(CGFloat(frameByteLimit) / CGFloat(pixelBytes(first)))
+            limit = max(1, min(CGFloat(longest - 1), floor(CGFloat(longest) * scale)))
+            guard let smaller = frame(source, at: 0, maxPixelSize: limit),
+                  max(smaller.width, smaller.height) < longest else { return nil }
+            first = smaller
+        }
+
+        let maxFrames = min(frameLimit, byteBudget / max(pixelBytes(first), 1))
+        var step = AnimationFrameTiming.step(frameCount: count, maxFrames: maxFrames)
+        while true {
+            if let frames = sampledFrames(source, first: first, count: count, step: step, maxPixelSize: limit) {
+                let delays = (0..<count).map { AnimationFrameTiming.normalized(delay(source, at: $0)) }
+                let merged = AnimationFrameTiming.mergedDelays(delays, step: step)
+                return decoded(frames, delays: merged, naturalSize: size)
+            }
+            // Frames can have different row strides. Keep them evenly spaced on retry.
+            step = min(count, step * 2)
+        }
+    }
+
+    private static func sampledFrames(
+        _ source: CGImageSource, first: CGImage, count: Int, step: Int, maxPixelSize: CGFloat
+    ) -> [CGImage]? {
+        var frames = [first]
+        var remaining = byteBudget - pixelBytes(first)
+        for index in stride(from: step, to: count, by: step) {
+            // Repeat the previous image when a damaged frame cannot be decoded.
+            let next = frame(source, at: index, maxPixelSize: maxPixelSize) ?? frames[frames.count - 1]
+            let bytes = pixelBytes(next)
+            guard bytes <= remaining else { return nil }
+            frames.append(next)
+            remaining -= bytes
+        }
+        return frames
+    }
+
+    private static func pixelBytes(_ image: CGImage) -> Int {
+        image.bytesPerRow * image.height
+    }
+
+    private static func decoded(_ frames: [CGImage], delays: [Double], naturalSize: CGSize?) -> DecodedAnimatedImage {
+        let first = frames[0]
+        #if os(iOS)
+        let still = UIImage(cgImage: first)
+        let playback = AnimationFrameTiming.playback(delays)
         var slots: [UIImage] = []
-        for (image, repeats) in zip(frames, playback.repeats) {
-            slots.append(contentsOf: repeatElement(image, count: repeats))
+        var previousFrame = first
+        var previousImage = still
+        for (frame, repeats) in zip(frames, playback.repeats) {
+            if frame !== previousFrame {
+                previousFrame = frame
+                previousImage = UIImage(cgImage: frame)
+            }
+            slots.append(contentsOf: repeatElement(previousImage, count: repeats))
         }
         guard slots.count > 1, let animation = UIImage.animatedImage(with: slots, duration: playback.duration) else {
             return DecodedAnimatedImage(image: still, size: still.size)
         }
         return DecodedAnimatedImage(image: animation, size: still.size)
         #elseif os(macOS)
-        guard let image = NSImage(data: data) else { return nil }
-        return DecodedAnimatedImage(image: image, size: image.size)
+        return DecodedAnimatedImage(
+            frames: frames,
+            delays: frames.count > 1 ? delays : [],
+            size: naturalSize ?? CGSize(width: first.width, height: first.height)
+        )
         #endif
     }
 
-    #if os(iOS)
+    private static func naturalSize(_ source: CGImageSource) -> CGSize? {
+        guard let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
+              let width = (properties[kCGImagePropertyPixelWidth] as? NSNumber)?.doubleValue, width > 0,
+              let height = (properties[kCGImagePropertyPixelHeight] as? NSNumber)?.doubleValue, height > 0
+        else { return nil }
+        let orientation = (properties[kCGImagePropertyOrientation] as? NSNumber)?.intValue ?? 1
+        // Match the orientation applied by the thumbnail transform.
+        return (5...8).contains(orientation) ? CGSize(width: height, height: width) : CGSize(width: width, height: height)
+    }
+
     /// One composited frame, downsampled to `maxPixelSize`.
     private static func frame(_ source: CGImageSource, at index: Int, maxPixelSize: CGFloat) -> CGImage? {
-        let options: [CFString: Any] = [
+        var options: [CFString: Any] = [
             kCGImageSourceCreateThumbnailFromImageAlways: true,
             kCGImageSourceCreateThumbnailWithTransform: true,
             kCGImageSourceShouldCacheImmediately: true,
-            kCGImageSourceThumbnailMaxPixelSize: maxPixelSize,
         ]
+        if maxPixelSize.isFinite {
+            options[kCGImageSourceThumbnailMaxPixelSize] = maxPixelSize
+        }
         return CGImageSourceCreateThumbnailAtIndex(source, index, options as CFDictionary)
     }
 
@@ -104,5 +169,4 @@ enum AnimatedImageDecoder {
         }
         return nil
     }
-    #endif
 }

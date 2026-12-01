@@ -37,8 +37,18 @@ struct GalleryPicture<Content: View>: View {
     @State private var animationData: Data?
 
     var body: some View {
-        content(phase)
+        content(displayedPhase)
             .task(id: reduceMotion) { await load(animates: !reduceMotion) }
+    }
+
+    private var displayedPhase: GalleryPicturePhase {
+        #if os(macOS)
+        // Stop an already displayed animation while its still replacement decodes.
+        if case let .animated(image, _) = phase {
+            return .animated(image, animates: !reduceMotion)
+        }
+        #endif
+        return phase
     }
 
     private func load(animates: Bool) async {

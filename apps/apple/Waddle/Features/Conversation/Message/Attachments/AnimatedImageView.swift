@@ -1,8 +1,7 @@
 import SwiftUI
 
-/// Plays GIF bytes (any other image shows still). Decodes off the main
-/// actor; with Reduce Motion on it shows the first frame only. Sizes
-/// itself by aspect fit inside the frame its parent gives it.
+/// Displays image bytes aspect-fit. Decoding runs off the main actor, and
+/// Reduce Motion shows the first frame.
 struct AnimatedImageView: View {
     let data: Data
     let maxPixelSize: CGFloat
