@@ -59,9 +59,13 @@ jobs:
           DEVELOPER_ID_P12_BASE64: ${{ secrets.DEVELOPER_ID_P12_BASE64 }}
           DEVELOPER_ID_P12_PASSWORD: ${{ secrets.DEVELOPER_ID_P12_PASSWORD }}
           DEVELOPER_ID_PROFILE_BASE64: ${{ secrets.DEVELOPER_ID_PROFILE_BASE64 }}
-          BUILD_NUMBER: ${{ github.run_number }}
           COMMIT: ${{ github.sha }}
         run: |
+          # Commit-timestamp minutes, as the Android build numbers its builds:
+          # monotonic across builds and the same on a re-run.
+          BUILD_NUMBER="$(( $(git show -s --format=%ct HEAD) / 60 ))"
+          export BUILD_NUMBER
+          echo "build=$BUILD_NUMBER" >> "$GITHUB_OUTPUT"
           secrets="$(mktemp -d)"
           keychain="$secrets/signing.keychain-db"
           trap 'security delete-keychain "$keychain" 2>/dev/null; rm -rf "$secrets"' EXIT
@@ -93,20 +97,24 @@ jobs:
           if-no-files-found: error
           # A disk image is already compressed.
           compression-level: 0
-      # One release per build, like the Android app's. A tag is never reused:
-      # the repository's releases are immutable, so a rolling tag cannot be
-      # replaced. The Android release owns "latest" and the stable download
-      # URL that goes with it, so this one is never marked latest.
+      # The Android app's convention: one release per build, tagged
+      # <platform>-b<build>-<commit>, with a fixed asset name and the newest 10
+      # kept. A tag is never reused, because the repository's releases are
+      # immutable. The one difference is "latest": only one release can hold
+      # it, and Android's stable download URL depends on it.
       - name: Publish release
         env:
           GH_TOKEN: ${{ github.token }}
           DMG: ${{ steps.package.outputs.path }}
+          BUILD: ${{ steps.package.outputs.build }}
         run: |
-          sha="${GITHUB_SHA:0:7}"
-          gh release create "macos-b${GITHUB_RUN_NUMBER}-${sha}" --target "$GITHUB_SHA" --latest=false \
+          sha="$(git rev-parse --short HEAD)"
+          asset="$RUNNER_TEMP/waddle-macos.dmg"
+          cp "$DMG" "$asset"
+          gh release create "macos-b${BUILD}-${sha}" --target "$GITHUB_SHA" --latest=false \
             --title "macOS ${sha}" \
-            --notes "commit ${sha} — Waddle for Mac (macOS 14 or later, Apple silicon and Intel), signed with Developer ID and notarized. Open the disk image and drag Waddle to Applications." \
-            "$DMG"
+            --notes "commit ${sha} — Waddle for Mac (macOS 14 or later, Apple silicon and Intel), signed with Developer ID and notarized. Install: open waddle-macos.dmg and drag Waddle to Applications." \
+            "$asset"
           # Keep the newest 10. A failure here must not fail a published build.
           {
             gh release list --limit 100 --json tagName,createdAt \
