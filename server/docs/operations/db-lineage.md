@@ -135,4 +135,3 @@ A database that is simply UNREACHABLE during startup attestation also fails
 startup (after a short bounded retry): the restart backoff is the retry
 loop, and the next boot runs a full bootstrap. Only definitive lineage
 refusals keep the pod alive-but-unready.
-
