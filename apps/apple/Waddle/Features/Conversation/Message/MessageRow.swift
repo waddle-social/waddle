@@ -83,7 +83,8 @@ private struct MessageRowContent: View {
             occupant: occupant,
             authorJID: authorJID,
             isBot: authorJID.map { session.roomBots.isDeclared($0, in: item.conversation.jid) } ?? false,
-            name: session.names.authorName(of: item)
+            name: session.names.authorName(of: item),
+            remote: session.names.remoteMarker(of: authorJID)
         )
         let available = MessageActions.available(for: item, in: actionContext)
         let menu = MessageContextMenu(

@@ -129,6 +129,7 @@ private struct PeopleSection: View {
 /// name, and the status message or, without one, the availability in words.
 struct PersonRow: View {
     @Environment(NavigationModel.self) private var navigation
+    @Environment(SessionCoordinator.self) private var session
     let person: Person
 
     var body: some View {
@@ -142,7 +143,12 @@ struct PersonRow: View {
                         isInCall: person.isInCall
                     )
                     VStack(alignment: .leading, spacing: Theme.Spacing.xxs) {
-                        NavigationRowTitle(title: person.name, isEmphasised: person.availability.isOnline)
+                        HStack(spacing: Theme.Spacing.xs) {
+                            NavigationRowTitle(title: person.name, isEmphasised: person.availability.isOnline)
+                            if let remote = session.names.remoteMarker(of: person.jid) {
+                                RemoteMarkerView(marker: remote, isInteractive: false)
+                            }
+                        }
                         Text(statusLine)
                             .huddleText(Theme.Typography.caption)
                             .foregroundStyle(Theme.Colors.fgMuted)
@@ -159,7 +165,13 @@ struct PersonRow: View {
     }
 
     private var accessibilityText: String {
-        ([person.name, statusLine] + (person.isInCall ? [PeerStatusText.inACall] : [])).joined(separator: ", ")
+        var parts = [person.name]
+        if let remote = session.names.remoteMarker(of: person.jid) {
+            parts.append("\(RemoteMarker.accessibilityLabel), \(remote.accessibilityValue)")
+        }
+        parts.append(statusLine)
+        if person.isInCall { parts.append(PeerStatusText.inACall) }
+        return parts.joined(separator: ", ")
     }
 
     private var statusLine: String {

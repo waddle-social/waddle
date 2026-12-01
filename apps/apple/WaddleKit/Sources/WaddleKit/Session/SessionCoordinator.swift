@@ -38,6 +38,8 @@ public final class SessionCoordinator {
     public let avatars: AvatarStore
     /// Who people are shown as: display names by bare JID.
     public let names: DisplayNameStore
+    /// Looks up the names of people on other servers.
+    let remoteNames: RemoteNameResolver
     var mediaAccess: SessionMediaAccess
     /// The account's contact list; nil until it has been loaded once, so
     /// "not known yet" is never shown as "no contacts".
@@ -252,6 +254,17 @@ public final class SessionCoordinator {
         self.names = names
         let directory = DirectoryStore(names: names)
         self.directory = directory
+        // A person on another server has no name here until their
+        // profile is read: look it up once, as the policy allows.
+        names.accountDomain = account.jid.domain
+        names.isRoom = { [weak directory] in directory?.isRoom($0) ?? false }
+        let remoteNames = RemoteNameResolver(
+            policy: RemoteNamePolicy(accountDomain: account.jid.domain, isRoom: { [weak directory] in directory?.isRoom($0) ?? false }),
+            names: names,
+            fetch: { [port] in try await port.fetchProfileDetails(of: $0) }
+        )
+        self.remoteNames = remoteNames
+        names.onUnknown = { [weak remoteNames] in remoteNames?.resolve($0) }
         let timelines = TimelineStore(maxItemsPerConversation: timelineCapacity)
         self.timelines = timelines
         self.presence = PresenceStore(isRoom: { directory.isRoom($0) })

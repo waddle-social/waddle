@@ -306,3 +306,47 @@ struct WaddleBrandMark: View {
             .accessibilityHidden(true)
     }
 }
+
+/// A small globe after the name of a person on another server. Hovering
+/// shows, and a click, tap or keyboard activation opens, their full
+/// address and home server; VoiceOver reads "Remote user" and the same.
+/// Inside a row that is itself a button, `isInteractive` is false: the
+/// pointer help and VoiceOver value remain, and the profile the row opens
+/// shows the interactive marker.
+struct RemoteMarkerView: View {
+    let marker: RemoteMarker
+    var isInteractive = true
+    @State private var showsDetail = false
+
+    @ViewBuilder
+    var body: some View {
+        if isInteractive {
+            Button {
+                showsDetail.toggle()
+            } label: {
+                glyph
+                    .padding(Theme.Spacing.xxs)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .popover(isPresented: $showsDetail) {
+                Text(marker.detail)
+                    .huddleText(Theme.Typography.caption)
+                    .textSelection(.enabled)
+                    .padding(Theme.Spacing.m)
+                    .presentationCompactAdaptation(.popover)
+            }
+        } else {
+            glyph
+        }
+    }
+
+    private var glyph: some View {
+        Image(systemName: "globe")
+            .font(.system(size: 11, weight: .semibold))
+            .foregroundStyle(Theme.Colors.fgMuted)
+            .help(Text(marker.detail))
+            .accessibilityLabel(Text(RemoteMarker.accessibilityLabel))
+            .accessibilityValue(Text(marker.accessibilityValue))
+    }
+}

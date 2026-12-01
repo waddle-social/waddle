@@ -1,4 +1,5 @@
 import SwiftUI
+import WaddleKit
 
 /// The shape every navigation row shares: one line, a rounded hit area,
 /// a soft tint on hover, and a tint plus the keel when selected.
@@ -50,6 +51,8 @@ struct NavigationRowLabel<Icon: View, Trailing: View>: View {
     let title: String
     var isEmphasised = false
     var isDimmed = false
+    /// Set for a person on another server.
+    var remote: RemoteMarker?
     @ViewBuilder let icon: Icon
     @ViewBuilder let trailing: Trailing
 
@@ -58,6 +61,9 @@ struct NavigationRowLabel<Icon: View, Trailing: View>: View {
             icon
                 .frame(width: Self.iconWidth, height: Self.iconWidth)
             NavigationRowTitle(title: title, isEmphasised: isEmphasised, isDimmed: isDimmed)
+            if let remote {
+                RemoteMarkerView(marker: remote, isInteractive: false)
+            }
             Spacer(minLength: Theme.Spacing.xs)
             trailing
         }

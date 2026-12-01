@@ -6,6 +6,7 @@ import WaddleKit
 /// moderation actions.
 struct MemberCardRow: View {
     @Environment(NavigationModel.self) private var navigation
+    @Environment(SessionCoordinator.self) private var session
     let room: BareJID
     let card: MemberCard
     let model: RoomMembersModel
@@ -20,7 +21,10 @@ struct MemberCardRow: View {
                 affiliation: card.isHere ? nil : card.affiliation
             ))
         } label: {
-            MemberCardLabel(name: card.name, avatarJID: card.jid, availability: card.shownAvailability) {
+            MemberCardLabel(
+                name: card.name, avatarJID: card.jid, availability: card.shownAvailability,
+                remote: session.names.remoteMarker(of: card.jid)
+            ) {
                 MemberRoleLine(affiliation: card.affiliation, hats: card.hats)
                 Text(MemberLabels.place(card.place))
                     .huddleText(Theme.Typography.caption)
@@ -59,16 +63,25 @@ private struct MemberCardLabel<Lines: View>: View {
     let avatarJID: BareJID?
     /// Nil hides the presence dot: a bot, or someone who is not around.
     let availability: Availability?
+    /// Set for a person on another server.
+    var remote: RemoteMarker?
     @ViewBuilder let lines: Lines
 
     var body: some View {
         HStack(spacing: Theme.Spacing.m) {
             PeerPresenceAvatar(jid: avatarJID, name: name, availability: availability, size: Theme.Size.memberAvatar)
             VStack(alignment: .leading, spacing: Theme.Spacing.xxs) {
-                Text(name)
-                    .huddleText(Theme.Typography.author)
-                    .foregroundStyle(Theme.Colors.fg)
-                    .lineLimit(1)
+                HStack(spacing: Theme.Spacing.xs) {
+                    Text(name)
+                        .huddleText(Theme.Typography.author)
+                        .foregroundStyle(Theme.Colors.fg)
+                        .lineLimit(1)
+                    // The card is one button: the profile it opens has the
+                    // marker that can be opened.
+                    if let remote {
+                        RemoteMarkerView(marker: remote, isInteractive: false)
+                    }
+                }
                 lines
             }
             Spacer(minLength: 0)

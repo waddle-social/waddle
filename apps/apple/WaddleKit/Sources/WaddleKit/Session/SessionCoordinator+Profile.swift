@@ -153,6 +153,11 @@ extension SessionCoordinator {
     /// Someone's details, or nil when they have published none we can read.
     public func details(of jid: BareJID) async -> ProfileDetails? {
         guard let details = try? await port.fetchProfileDetails(of: jid), !details.hasNoText else { return nil }
+        // A remote person's profile that is opened teaches every label
+        // their name, so none keeps showing the bare address.
+        if names.remoteMarker(of: jid) != nil {
+            names.record(RemoteNameResolver.name(in: details), for: jid)
+        }
         return details
     }
 

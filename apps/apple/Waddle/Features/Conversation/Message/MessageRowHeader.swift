@@ -25,6 +25,9 @@ struct MessageRowHeader: View {
                     bottomSlop: bottomSlop,
                     action: openProfile
                 )
+            if let remote = author.remote {
+                RemoteMarkerView(marker: remote)
+            }
             if let badge = author.badge {
                 MessageRoleBadgeView(badge: badge)
             }
