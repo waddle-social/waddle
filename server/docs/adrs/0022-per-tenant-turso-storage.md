@@ -77,7 +77,7 @@ loaded tenant", driven by the manifest list.
    call sites and `DbActor` messages carry a `TenantId`. Janitors and global
    scans (`bootstrap_membership`, `auth/identity`, directory, backfill) become
    bounded loops over tenants. Still backed by `control.db`.
-2. `TenantDb` on `turso` behind the same `Database`/`Transaction` interface:
+2. `TenantDb` (one owner thread per open tenant, see gate results) on `turso` behind the same `Database`/`Transaction` interface:
    cancellation-safe transactions (rollback on drop, or poison and roll back on
    next acquire; ingress cancels at 100/250 ms), busy/conflict retry with
    jitter, a dedicated IO thread if the gate shows blocking IO, a read
@@ -96,6 +96,32 @@ loaded tenant", driven by the manifest list.
    through their owners. Transient auth tables are dropped. Needs volume
    headroom for a full copy. Once a tenant file takes writes, `control.db` is
    stale (no rollback). Never open a live tenant file with `sqlite3`.
+
+## Gate results (turso 0.8.4, `waddle-tenancy/tests/turso_gate.rs`)
+
+- Schema: v1-v3 plus migrations apply (118 tables, 274 indexes, 10 triggers);
+  triggers with `RAISE(ABORT)`, partial indexes, FK cascade, `SAVEPOINT`,
+  `AUTOINCREMENT`, `main.` names, ALTER, UPSERT, RETURNING and every
+  `wal_checkpoint` mode work. `Connection::execute` errors on row-returning
+  statements; use `query`. Migrations 2026/2029 duplicate v1 and are folded into the baseline.
+- **Cancellation is unsafe**: a dropped future leaves the transaction open on
+  the shared connection, and the next user sees or commits its writes.
+  Requirement: each tenant's connection is owned by one dedicated thread
+  (below); a request is a message and a transaction is one closure, so
+  cancellation cannot interleave statements, and the thread rolls back on any
+  abandoned transaction.
+- **turso blocks the calling thread**: a large commit stalled a current-thread
+  runtime for 1.19 s and small fsync commits for up to 190 ms. Requirement:
+  all turso calls run on dedicated per-tenant (or small shared pool of) OS
+  threads, never on tokio workers.
+- Write speed: ~285 commits/s of a 20-statement transaction per tenant file at
+  default sync, p99 8 ms. That is per tenant, so the aggregate scales with
+  active tenants and is no worse than the ~500-2,000 global estimate for a
+  single tenant. `synchronous` pragmas had no reliable effect; do not depend on them.
+- Cost per tenant: ~0.7 s to create a file with the full schema (so
+  provision from a prebuilt template file and version-check on open), 2 fds per
+  open file, ~3.6 MB RSS empty and ~5.7 MB after writes. The pool is bounded by
+  memory (`cache_size` and a max open count), not fds.
 
 ## PR sequence
 
