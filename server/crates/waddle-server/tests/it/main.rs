@@ -150,6 +150,7 @@ pub mod room_observation_quarantine;
 pub mod room_observation_quarantine_attempt_one;
 pub mod room_requests_postgres;
 pub mod s2s_account_inbox_ws;
+pub mod s2s_account_profile_rate_limit_ws;
 pub mod s2s_account_router;
 pub mod s2s_account_traffic_ws;
 pub mod s2s_connection_manager;

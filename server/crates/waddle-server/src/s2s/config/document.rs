@@ -40,6 +40,48 @@ pub(super) struct Document {
     pub(super) dialback: DialbackDocument,
     #[serde(default)]
     pub(super) host_policy: HostPolicyDocument,
+    /// The allowance of remote profile reads, per remote domain and per
+    /// served domain.
+    #[serde(default)]
+    pub(super) profile_requests: ProfileRequestsDocument,
+}
+
+/// The values of one profile-read allowance. Every one is optional: the
+/// table's values override the defaults, and a server's entry overrides the
+/// table's.
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct ProfileRequestRatesDocument {
+    /// Profile reads a minute from one remote domain.
+    pub(super) per_domain_per_minute: Option<u32>,
+    /// Reads one remote domain may make at once.
+    pub(super) per_domain_burst: Option<u32>,
+    /// Reads a minute from every remote domain together.
+    pub(super) global_per_minute: Option<u32>,
+    /// Reads every remote domain together may make at once.
+    pub(super) global_burst: Option<u32>,
+}
+
+/// The `[profile_requests]` table.
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct ProfileRequestsDocument {
+    #[serde(flatten)]
+    pub(super) rates: ProfileRequestRatesDocument,
+    /// Most remote domains whose buckets are tracked at once.
+    pub(super) max_tracked_domains: Option<usize>,
+    /// Overrides for one served domain each.
+    #[serde(default)]
+    pub(super) servers: Vec<ProfileRequestServerDocument>,
+}
+
+/// `[[profile_requests.servers]]`: the allowance of one served domain.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct ProfileRequestServerDocument {
+    pub(super) domain: String,
+    #[serde(flatten)]
+    pub(super) rates: ProfileRequestRatesDocument,
 }
 
 /// Host policy for the grants of remote principals (ADR-0020 D2 and D5).

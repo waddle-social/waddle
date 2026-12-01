@@ -25,6 +25,7 @@ pub enum ConfigSection {
     Limits,
     Dialback,
     BlockedPrefixes,
+    ProfileRequests,
 }
 
 impl ConfigSection {
@@ -44,6 +45,7 @@ impl ConfigSection {
             Self::Limits => "limits",
             Self::Dialback => "dialback",
             Self::BlockedPrefixes => "discovery.blocked_prefixes",
+            Self::ProfileRequests => "profile_requests.servers",
         }
     }
 }
@@ -151,6 +153,14 @@ pub enum ConfigError {
     /// burst below the per-socket one.
     #[error("`limits.{0}` does not fit the other limits")]
     InconsistentLimit(&'static str),
+    #[error("`profile_requests.{0}` must be greater than zero and at most the largest rate")]
+    ProfileRequestOutOfRange(&'static str),
+    /// A global profile-read rate or burst below the per-domain one: the
+    /// per-domain bucket could never be spent.
+    #[error("`profile_requests.{0}` is below the per-domain value")]
+    InconsistentProfileRequests(&'static str),
+    #[error("entry {index} of `profile_requests.servers` is for a domain that is not local")]
+    UnservedProfileRequests { index: usize },
     #[error("the clock cannot tell the current time")]
     ClockUnavailable,
     #[error("`discovery.enabled` requires `peer_scope = \"public\"`")]

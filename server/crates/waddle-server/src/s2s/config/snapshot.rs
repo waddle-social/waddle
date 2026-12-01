@@ -34,6 +34,7 @@ use super::limits::{
     MAX_PROFILE_FILES, MIN_INPUT_BYTES_PER_SECOND,
 };
 use super::load::MaterialReader;
+use super::profile_requests::{profile_requests, ProfileRequestLimits};
 use crate::s2s::dialback::DialbackSecret;
 use crate::s2s::discovery::address::{AddressBlock, BlockedAddresses};
 use crate::s2s::verify::{
@@ -102,6 +103,7 @@ pub struct S2sConfig {
     trust: Arc<TrustInventory>,
     endpoints: BTreeMap<CanonicalDomain, Vec<ConfiguredEndpoint>>,
     limits: ResourceLimits,
+    profile_requests: ProfileRequestLimits,
     deadlines: Deadlines,
     settings: TlsSettings,
     discovery: bool,
@@ -178,6 +180,7 @@ impl S2sConfig {
         let admission = require_private_ca(admission, &document.admission, &trust, scope)?;
         let endpoints = endpoints(&document.endpoints, &local, scope)?;
         let (limits, deadlines) = limits(&document.limits)?;
+        let profile_requests = profile_requests(&document.profile_requests, &local, scope)?;
         let blocked = discovery(&document.discovery, scope)?;
         let dialback = dialback(&document.dialback, &admission, reader).await?;
 
@@ -198,6 +201,7 @@ impl S2sConfig {
             trust: Arc::new(trust),
             endpoints,
             limits,
+            profile_requests,
             deadlines,
             settings,
             discovery: document.discovery.enabled,
@@ -266,6 +270,11 @@ impl S2sConfig {
     }
 
     /// The deadlines.
+    /// The allowance of remote profile reads, per served domain.
+    pub fn profile_requests(&self) -> &ProfileRequestLimits {
+        &self.profile_requests
+    }
+
     pub fn deadlines(&self) -> &Deadlines {
         &self.deadlines
     }
@@ -337,7 +346,7 @@ fn peer_domains(
     Ok(domains)
 }
 
-fn peer_domain(
+pub(super) fn peer_domain(
     section: ConfigSection,
     index: usize,
     entry: &str,
