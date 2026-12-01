@@ -554,6 +554,7 @@ async fn notification_names_do_not_change_delivered_web_push_envelope() {
                 "class": "dm",
                 "conversation": "alice@example.com",
                 "item": "same-stanza",
+                "to": "alice@example.com",
                 "unread": 1,
             }),
         );

@@ -573,6 +573,7 @@ async fn xep0357_node_fans_out_to_every_android_device_as_ciphertext_only() {
                 "class": "dm",
                 "conversation": "bob@example.com",
                 "item": "stanza-42",
+                "to": "alice@example.com",
                 "unread": 4,
             })
         );
