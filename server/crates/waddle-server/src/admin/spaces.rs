@@ -671,7 +671,12 @@ async fn run_list(
     scope: &TenantScope,
     args: &SpacesListArgs,
 ) -> Result<SpacesListResult, AdminErr> {
-    let metadata_by_node: HashMap<SpaceNode, SpaceMetadata> = state
+    // The worked example of reading tenant-scoped storage through the
+    // tenant's runtime (ADR-0022) rather than the deployment's `AppState`.
+    let runtime = state
+        .tenant_runtime_for_scope(scope)
+        .ok_or_else(|| internal_err("no runtime for the administered tenant"))?;
+    let metadata_by_node: HashMap<SpaceNode, SpaceMetadata> = runtime
         .spaces_metadata_store
         .list(&scope.spaces_jid)
         .await
@@ -680,7 +685,7 @@ async fn run_list(
         .map(|row| (row.space_node.clone(), row))
         .collect();
 
-    let nodes = state
+    let nodes = runtime
         .pubsub_storage
         .list_nodes(&scope.spaces_jid)
         .await
