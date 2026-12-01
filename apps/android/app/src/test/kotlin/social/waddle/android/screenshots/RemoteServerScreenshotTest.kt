@@ -69,7 +69,9 @@ class RemoteServerScreenshotTest {
     fun browseServerFailed() = captureThemed("browse_server_failed") {
         Page {
             BrowseServerContent(
-                state = BrowseServerUiState(browse = BrowseStatus.Failed("waddle.social", RemoteServerFailure.UNREACHABLE)),
+                state = BrowseServerUiState(
+                    browse = BrowseStatus.Failed("waddle.social", RemoteServerFailure.UNREACHABLE),
+                ),
                 actions = BrowseServerActions(),
                 initialDomain = "waddle.social",
             )
@@ -81,7 +83,9 @@ class RemoteServerScreenshotTest {
         Page {
             BrowseServerContent(
                 state = BrowseServerUiState(
-                    browse = BrowseStatus.Ready(ServerListing("waddle.social", spaces = emptyList(), looseRooms = emptyList())),
+                    browse = BrowseStatus.Ready(
+                        ServerListing("waddle.social", spaces = emptyList(), looseRooms = emptyList()),
+                    ),
                 ),
                 actions = BrowseServerActions(),
                 initialDomain = "waddle.social",
@@ -111,7 +115,11 @@ class RemoteServerScreenshotTest {
             SidebarContent(
                 state = SidebarState(
                     community = "rawkode.chat",
-                    identity = YouIdentity(name = "David", jid = "david@rawkode.chat", connection = ConnectionState.Ready),
+                    identity = YouIdentity(
+                        name = "David",
+                        jid = "david@rawkode.chat",
+                        connection = ConnectionState.Ready,
+                    ),
                     rooms = sidebarRoomsOf(RemoteFixtures.rooms),
                     dms = emptyList(),
                     followed = RemoteFixtures.followed,

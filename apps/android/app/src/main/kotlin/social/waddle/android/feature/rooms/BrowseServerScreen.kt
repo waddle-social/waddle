@@ -493,7 +493,11 @@ private fun ServerCard(server: YourServer, busy: Boolean, actions: BrowseServerA
     GroupedSection(title = null) {
         GroupedRow(
             title = server.domain,
-            supporting = serverMeta(server.spaces.size, server.roomCount),
+            supporting = stringResource(
+                R.string.browse_server_meta,
+                pluralStringResource(R.plurals.browse_spaces, server.spaces.size, server.spaces.size),
+                pluralStringResource(R.plurals.browse_rooms, server.roomCount, server.roomCount),
+            ),
             trailing = {
                 RemoveButton(
                     text = stringResource(R.string.browse_remove_server),
