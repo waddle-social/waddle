@@ -80,8 +80,8 @@ func TestWaddleApnsSecretIsMountedAndWatchedForRotations(t *testing.T) {
 		t.Fatalf("APNs ExternalSecret mapping count = %d, want %d", got, want)
 	}
 	if entry := apnsSecret.Spec.Data[0]; entry.SecretKey != "WADDLE_APNS_KEY_PEM" ||
-		entry.RemoteRef.Key != "app-apple" || entry.RemoteRef.Property != "file/notifications.p8" {
-		t.Fatalf("APNs private key remote ref = %#v, want app-apple/file/notifications.p8", entry)
+		entry.RemoteRef.Key != "app-apple" || entry.RemoteRef.Property != "file/notifications-F469T889XJ.p8" {
+		t.Fatalf("APNs private key remote ref = %#v, want app-apple/file/notifications-F469T889XJ.p8", entry)
 	}
 
 	helmRelease := readYAML[helmReleaseManifest](t, gitOpsPath("waddle-server", "helmrelease.yaml"))
@@ -127,9 +127,9 @@ func TestWaddleApnsSecretIsMountedAndWatchedForRotations(t *testing.T) {
 	}
 	for name, want := range map[string]string{
 		"WADDLE_APNS_KEY_PATH":  "/var/run/secrets/waddle-apns/AuthKey.p8",
-		"WADDLE_APNS_TEAM_ID":   "6KXCJGJ45W",
-		"WADDLE_APNS_KEY_ID":    "CJR7U5CXHP",
-		"WADDLE_APNS_BUNDLE_ID": "p4x.waddle.social",
+		"WADDLE_APNS_TEAM_ID":   "F469T889XJ",
+		"WADDLE_APNS_KEY_ID":    "URPG5K3MR4",
+		"WADDLE_APNS_BUNDLE_ID": "social.waddle.app",
 	} {
 		if got := env[name]; got != want {
 			t.Errorf("%s = %q, want %q", name, got, want)

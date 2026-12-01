@@ -62,9 +62,9 @@ spec:
         - waddle-livekit-config
       apnsSecretRef:
         secretName: waddle-apns-production
-        teamId: 6KXCJGJ45W
-        keyId: CJR7U5CXHP
-        bundleId: p4x.waddle.social
+        teamId: F469T889XJ
+        keyId: URPG5K3MR4
+        bundleId: social.waddle.app
   deployment:
     uuid: 7f97572b-8de7-4e74-bf28-20b3d77e17bf
     lineageAction: enroll

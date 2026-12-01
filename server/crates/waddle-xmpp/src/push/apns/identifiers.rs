@@ -174,7 +174,7 @@ mod tests {
     #[test]
     fn topic_accepts_bundle_ids_and_rejects_header_breaking_values() {
         assert!(ApnsTopic::parse("social.waddle.app").is_ok());
-        assert!(ApnsTopic::parse("p4x.waddle.social").is_ok());
+        assert!(ApnsTopic::parse("social.waddle.app").is_ok());
         for bad in ["", "bad topic", "evil\r\nx: y", &"a".repeat(256)] {
             assert_eq!(ApnsTopic::parse(bad), Err(ApnsIdentifierError::Topic));
         }

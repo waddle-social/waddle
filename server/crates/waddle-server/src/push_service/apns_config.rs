@@ -209,7 +209,7 @@ mod tests {
         ("WADDLE_APNS_KEY_PATH", "/run/secrets/apns.p8"),
         ("WADDLE_APNS_TEAM_ID", "TEAM123456"),
         ("WADDLE_APNS_KEY_ID", "KEY1234567"),
-        ("WADDLE_APNS_BUNDLE_ID", "p4x.waddle.social"),
+        ("WADDLE_APNS_BUNDLE_ID", "social.waddle.app"),
     ];
 
     #[test]
@@ -234,7 +234,7 @@ mod tests {
         assert_eq!(config.key_path, PathBuf::from("/run/secrets/apns.p8"));
         assert_eq!(config.team_id.as_str(), "TEAM123456");
         assert_eq!(config.key_id.as_str(), "KEY1234567");
-        assert_eq!(config.topic.as_str(), "p4x.waddle.social");
+        assert_eq!(config.topic.as_str(), "social.waddle.app");
     }
 
     #[test]
@@ -252,7 +252,7 @@ mod tests {
 
     #[test]
     fn a_single_apns_var_is_still_partial() {
-        let err = ApnsConfig::from_vars([("WADDLE_APNS_BUNDLE_ID", "p4x.waddle.social")])
+        let err = ApnsConfig::from_vars([("WADDLE_APNS_BUNDLE_ID", "social.waddle.app")])
             .expect_err("partial config");
         assert!(matches!(err, ApnsConfigError::Incomplete { missing } if missing.len() == 3));
     }

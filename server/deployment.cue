@@ -184,7 +184,7 @@ package cuenv
 			...
 		}
 		data: [
-			{secretKey: "WADDLE_APNS_KEY_PEM", remoteRef: {key: "app-apple", property: "file/notifications.p8"}},
+			{secretKey: "WADDLE_APNS_KEY_PEM", remoteRef: {key: "app-apple", property: "file/notifications-F469T889XJ.p8"}},
 		]
 		...
 	}
