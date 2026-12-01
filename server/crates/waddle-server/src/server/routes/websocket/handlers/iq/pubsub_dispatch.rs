@@ -465,7 +465,7 @@ pub(super) async fn handle_pubsub_iq(
                 // XEP-0163: the server answers an extension bot's PEP reads
                 // from its manifest profile. Any other node does not exist.
                 if let Some(item) =
-                    extension_bot_pep_item(state, &Jid::from(target_jid.clone()), &node)
+                    extension_bot_pep_item(state, &user_jid, &Jid::from(target_jid.clone()), &node)
                 {
                     // XEP-0060 §6.5.8: a request for particular items gets
                     // only those.
@@ -844,6 +844,7 @@ const EXTENSION_BOT_PEP_ITEM_ID: &str = "current";
 /// has no item. `None` for anything else.
 fn extension_bot_pep_item(
     state: &WebSocketState,
+    requester: &jid::BareJid,
     target: &Jid,
     node: &str,
 ) -> Option<waddle_xmpp::pubsub::PubSubItem> {
@@ -855,11 +856,7 @@ fn extension_bot_pep_item(
     {
         return None;
     }
-    let bot = crate::server::extension_bot::installed_bot(
-        &state.deps.default_services,
-        &state.deps.protocol.extension_manager,
-        target,
-    )?;
+    let bot = state.installed_extension_bot(requester, target)?;
     let avatar = bot
         .avatar
         .as_ref()

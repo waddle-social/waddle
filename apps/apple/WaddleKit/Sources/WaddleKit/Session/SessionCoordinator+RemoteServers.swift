@@ -1,0 +1,77 @@
+import Foundation
+
+extension SessionCoordinator {
+    /// Reads the Spaces the account follows. A failure keeps what is held.
+    func refreshFollowedSpaces() async {
+        guard let spaces = try? await port.followedSpaces(), !isStopped, !Task.isCancelled else { return }
+        remoteServers.replace(with: spaces)
+    }
+
+    /// Looks another server up by its domain.
+    public func browseRemoteServer(domain: String) async throws -> RemoteServerListing {
+        try await port.browseServer(domain: domain)
+    }
+
+    /// Joins one room on another server and bookmarks it.
+    public func addRemoteChannel(_ room: BareJID, name: String?) async throws {
+        try await changingRemoteServers { try await port.addChannel(room, name: name) }
+    }
+
+    /// Follows a Space on another server and joins the rooms its server hosts.
+    public func addRemoteSpace(_ space: RemoteSpaceAddress, name: String?) async throws -> RemoteAddOutcome {
+        try await changingRemoteServers { try await port.addSpace(space, name: name) }
+    }
+
+    /// Follows every public Space of a server and joins its rooms.
+    public func addEverythingOnRemoteServer(_ domain: String) async throws -> RemoteAddOutcome {
+        try await changingRemoteServers { try await port.addEverything(domain: domain) }
+    }
+
+    public func removeRemoteChannel(_ room: BareJID) async throws {
+        try await changingRemoteServers { try await port.removeChannel(room) }
+    }
+
+    public func removeRemoteSpace(_ space: RemoteSpaceAddress) async throws -> RemoteRemovalOutcome {
+        try await changingRemoteServers { try await port.removeSpace(space) }
+    }
+
+    public func removeRemoteServer(_ domain: String) async throws -> RemoteRemovalOutcome {
+        try await changingRemoteServers { try await port.removeServer(domain: domain) }
+    }
+
+    /// Runs a change, then reads the followed Spaces and the directory again,
+    /// so rooms appear and disappear in the sidebar at once. A change that
+    /// failed may still have done part of its work.
+    private func changingRemoteServers<Value>(_ change: () async throws -> Value) async throws -> Value {
+        do {
+            let value = try await change()
+            await remoteServersChanged()
+            return value
+        } catch {
+            await remoteServersChanged()
+            throw error
+        }
+    }
+
+    func remoteServersChanged() async {
+        await refreshFollowedSpaces()
+        await refreshDirectory(joiningOnlyNewRooms: true)
+    }
+
+    /// A followed Space changed its rooms: read the directory again. Changes
+    /// that arrive while it runs share one more look.
+    func refreshDirectoryAfterRemoteChange() {
+        guard remoteRefreshTask == nil else {
+            remoteRefreshAgain = true
+            return
+        }
+        remoteRefreshTask = Task { [weak self] in
+            repeat {
+                guard let self else { return }
+                self.remoteRefreshAgain = false
+                await self.refreshDirectory(joiningOnlyNewRooms: true)
+            } while self?.remoteRefreshAgain == true && !Task.isCancelled
+            self?.remoteRefreshTask = nil
+        }
+    }
+}

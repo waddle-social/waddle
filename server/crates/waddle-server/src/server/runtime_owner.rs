@@ -442,7 +442,7 @@ const TABLE_GRANTS: &[(&str, &str)] = &[
     ("group_dm_archive_boundaries", READ_WRITE),
     ("xmpp_occupancy_authority", READ_INSERT_UPDATE),
     ("extension_grants", READ_INSERT_UPDATE),
-    ("extension_bot_rooms", READ_INSERT_DELETE),
+    ("extension_bot_rooms", READ_WRITE),
     ("provider_webhook_deliveries", READ_INSERT_UPDATE),
     ("webhook_deliveries", READ_WRITE),
     // Ingress substrate. The owner-rejection ledger is append-only for the

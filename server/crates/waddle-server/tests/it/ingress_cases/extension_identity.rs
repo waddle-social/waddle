@@ -12,6 +12,7 @@ async fn grant(f: &IngressFixture, plugin: &PluginId, room: Option<&BareJid>) ->
     let mut tx = f.uow.begin().await.expect("transaction");
     ExtensionGrantRepository::sync_configured(
         &mut tx,
+        &"example.com".parse::<jid::DomainPart>().expect("tenant"),
         &[ConfiguredPluginGrants {
             plugin: plugin.clone(),
             can_send: true,
@@ -21,8 +22,23 @@ async fn grant(f: &IngressFixture, plugin: &PluginId, room: Option<&BareJid>) ->
     .await
     .expect("sync");
     let grant = match room {
-        Some(room) => ExtensionGrantRepository::active_room_grant(&mut tx, plugin, room).await,
-        None => ExtensionGrantRepository::active_send_grant(&mut tx, plugin).await,
+        Some(room) => {
+            ExtensionGrantRepository::active_room_grant(
+                &mut tx,
+                &"example.com".parse::<jid::DomainPart>().expect("tenant"),
+                plugin,
+                room,
+            )
+            .await
+        }
+        None => {
+            ExtensionGrantRepository::active_send_grant(
+                &mut tx,
+                &"example.com".parse::<jid::DomainPart>().expect("tenant"),
+                plugin,
+            )
+            .await
+        }
     }
     .expect("lookup")
     .expect("active grant");
@@ -84,9 +100,13 @@ async fn admission(f: IngressFixture) {
         Some(sender.to_string())
     );
     let mut tx = f.uow.begin().await.expect("transaction");
-    ExtensionGrantRepository::sync_configured(&mut tx, &[])
-        .await
-        .expect("revoke");
+    ExtensionGrantRepository::sync_configured(
+        &mut tx,
+        &"example.com".parse::<jid::DomainPart>().expect("tenant"),
+        &[],
+    )
+    .await
+    .expect("revoke");
     tx.commit().await.expect("commit");
     assert_eq!(
         commit_submission(&f.uow, &s, 1)

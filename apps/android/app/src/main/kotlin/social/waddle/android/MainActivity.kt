@@ -36,7 +36,10 @@ import kotlinx.coroutines.withTimeoutOrNull
 import social.waddle.android.avatar.LocalPeerAvatars
 import social.waddle.android.client.prefs.ThemeMode
 import social.waddle.android.jid.LocalDisplayNames
+import social.waddle.android.jid.bareJidOf
 import social.waddle.android.theme.WaddleTheme
+import social.waddle.android.ui.LocalRemoteNames
+import social.waddle.android.ui.LocalSelfJid
 import social.waddle.android.ui.huddle.LocalReducedMotion
 import social.waddle.android.ui.huddle.reducedMotionOf
 
@@ -108,11 +111,14 @@ class MainActivity : ComponentActivity() {
                 // scroll position carries across accounts.
                 key(runtime.key) {
                     val displayNames by runtime.sessionManager.displayNames.collectAsStateWithLifecycle()
+                    val selfJid = graph.currentSession.collectAsStateWithLifecycle().value?.jid?.let(::bareJidOf)
                     CompositionLocalProvider(
                         LocalAppGraph provides graph,
                         LocalViewModelStoreOwner provides runtime.viewModelStoreOwner,
                         LocalPeerAvatars provides runtime.sessionManager.peerAvatars,
                         LocalDisplayNames provides displayNames,
+                        LocalSelfJid provides selfJid,
+                        LocalRemoteNames provides runtime.sessionManager.remoteNames,
                         LocalReducedMotion provides rememberSystemReducedMotion(),
                     ) {
                         AppShell(

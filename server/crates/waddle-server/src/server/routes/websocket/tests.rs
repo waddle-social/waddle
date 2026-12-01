@@ -981,7 +981,7 @@ pub(crate) async fn create_test_websocket_state_with_fixture_bot_avatar(
     .await
 }
 
-async fn fixture_bot_extension_manager() -> ExtensionManager {
+pub(crate) async fn fixture_bot_extension_manager() -> ExtensionManager {
     ExtensionManager::from_config(ExtensionConfig {
         enabled: true,
         modules: vec![waddle_extensions::ExtensionModuleConfig {

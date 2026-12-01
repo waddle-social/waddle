@@ -238,6 +238,7 @@ fun ConversationListRow(
     conversationJid: String? = null,
     trailingExtra: @Composable () -> Unit = {},
     mentionCount: Int = 0,
+    titleSuffix: @Composable () -> Unit = {},
 ) {
     val colors = Waddle.colors
     val unread = (unreadCount > 0 || mentionCount > 0) && !isMuted
@@ -255,14 +256,18 @@ fun ConversationListRow(
     ) {
         leading()
         Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(Waddle.space.xxs)) {
-            Text(
-                text = title,
-                style = Waddle.type.body,
-                fontWeight = if (unread) FontWeight.SemiBold else FontWeight.Medium,
-                color = if (unread || twoLine) colors.fg else colors.fgMuted,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    text = title,
+                    style = Waddle.type.body,
+                    fontWeight = if (unread) FontWeight.SemiBold else FontWeight.Medium,
+                    color = if (unread || twoLine) colors.fg else colors.fgMuted,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f, fill = false),
+                )
+                titleSuffix()
+            }
             if (preview != null) {
                 Text(
                     text = preview,

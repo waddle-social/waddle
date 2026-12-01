@@ -342,7 +342,21 @@ pub(crate) async fn adopt_unassigned_channels(
         })
         .await
         .map_err(|e| format!("Failed to assign permission tuples to the default tenant: {e}"))?;
-    Ok(assigned + tuples)
+    let mut extension_rows = 0;
+    for table in [
+        "extension_grants",
+        "extension_bot_rooms",
+        "provider_webhook_deliveries",
+    ] {
+        extension_rows += actor
+            .ask(DbExecute {
+                sql: format!("UPDATE {table} SET tenant_id = ? WHERE tenant_id = ?"),
+                params: vec![default_tenant.as_str().into(), UNASSIGNED_TENANT_ID.into()],
+            })
+            .await
+            .map_err(|e| format!("Failed to assign {table} to the default tenant: {e}"))?;
+    }
+    Ok(assigned + tuples + extension_rows)
 }
 
 pub(crate) async fn delete_xmpp_channel(

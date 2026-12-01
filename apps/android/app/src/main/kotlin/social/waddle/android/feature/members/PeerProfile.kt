@@ -32,6 +32,7 @@ import social.waddle.android.R
 import social.waddle.android.client.store.PresenceShow
 import social.waddle.android.theme.Waddle
 import social.waddle.android.ui.KickerText
+import social.waddle.android.ui.RemoteMarker
 import social.waddle.android.ui.huddle.AvatarSize
 import social.waddle.android.ui.huddle.HuddleAvatar
 import social.waddle.android.ui.huddle.LiveDot
@@ -105,15 +106,21 @@ fun PeerProfileContent(profile: PeerProfile, presenceLine: String?, onMessage: (
             ground = colors.surface,
             modifier = Modifier.padding(vertical = Waddle.space.sm),
         )
-        Text(
-            text = profile.displayName,
-            style = MaterialTheme.typography.headlineSmall,
-            color = colors.fg,
-            textAlign = TextAlign.Center,
-            modifier = Modifier
-                .padding(horizontal = Waddle.space.md)
-                .semantics { heading() },
-        )
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier.padding(horizontal = Waddle.space.md),
+        ) {
+            Text(
+                text = profile.displayName,
+                style = MaterialTheme.typography.headlineSmall,
+                color = colors.fg,
+                textAlign = TextAlign.Center,
+                modifier = Modifier
+                    .weight(1f, fill = false)
+                    .semantics { heading() },
+            )
+            RemoteMarker(profile.jid)
+        }
         profile.jid?.let {
             Text(text = it, style = Waddle.type.time, color = colors.fgMuted, maxLines = 1)
         }

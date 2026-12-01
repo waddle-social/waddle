@@ -36,6 +36,7 @@ impl WaddleClient {
                 on_stream_management: None,
                 resume_state: None,
                 display_names: waddle_xmpp_client::DisplayNameDirectory::new(),
+                remote_names: Default::default(),
                 services: Default::default(),
             })),
         }

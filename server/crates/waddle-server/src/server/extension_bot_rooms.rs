@@ -4,7 +4,8 @@
 //! cannot say which bots speak there. One row per (room, plugin) records it
 //! for the room's XEP-0030 bot listing, written when the bot joins and
 //! before anyone sees that join. Uninstall and room destruction delete the
-//! rows; a ban filters them on read.
+//! rows; a ban filters them on read. Rows are keyed by the tenant of the
+//! room (its XMPP account domain, the `tenant_id` of its rows).
 
 use jid::BareJid;
 use waddle_extensions::PluginId;
@@ -13,26 +14,31 @@ use crate::db::{Database, DatabaseError};
 
 pub(crate) async fn record(
     db: &Database,
+    tenant: &str,
     room: &BareJid,
     plugin: &PluginId,
 ) -> Result<(), DatabaseError> {
     db.guard()
         .await?
         .execute(
-            "INSERT INTO extension_bot_rooms (room_jid, plugin_id) VALUES (?, ?) \
-             ON CONFLICT (room_jid, plugin_id) DO NOTHING",
-            crate::db_params![room.to_string(), plugin.as_str()],
+            "INSERT INTO extension_bot_rooms (tenant_id, room_jid, plugin_id) VALUES (?, ?, ?) \
+             ON CONFLICT (tenant_id, room_jid, plugin_id) DO NOTHING",
+            crate::db_params![tenant, room.to_string(), plugin.as_str()],
         )
         .await?;
     Ok(())
 }
 
-pub(crate) async fn list(db: &Database, room: &BareJid) -> Result<Vec<PluginId>, DatabaseError> {
+pub(crate) async fn list(
+    db: &Database,
+    tenant: &str,
+    room: &BareJid,
+) -> Result<Vec<PluginId>, DatabaseError> {
     let conn = db.guard().await?;
     let mut rows = conn
         .query(
-            "SELECT plugin_id FROM extension_bot_rooms WHERE room_jid = ? ORDER BY plugin_id",
-            crate::db_params![room.to_string()],
+            "SELECT plugin_id FROM extension_bot_rooms WHERE tenant_id = ? AND room_jid = ? ORDER BY plugin_id",
+            crate::db_params![tenant, room.to_string()],
         )
         .await?;
     let mut plugins = Vec::new();
@@ -45,12 +51,16 @@ pub(crate) async fn list(db: &Database, room: &BareJid) -> Result<Vec<PluginId>,
     Ok(plugins)
 }
 
-pub(crate) async fn delete_room(db: &Database, room: &BareJid) -> Result<(), DatabaseError> {
+pub(crate) async fn delete_room(
+    db: &Database,
+    tenant: &str,
+    room: &BareJid,
+) -> Result<(), DatabaseError> {
     db.guard()
         .await?
         .execute(
-            "DELETE FROM extension_bot_rooms WHERE room_jid = ?",
-            crate::db_params![room.to_string()],
+            "DELETE FROM extension_bot_rooms WHERE tenant_id = ? AND room_jid = ?",
+            crate::db_params![tenant, room.to_string()],
         )
         .await?;
     Ok(())
@@ -79,14 +89,28 @@ mod tests {
             (&room, &echo),
             (&other, &polls),
         ] {
-            record(&db, room, plugin).await.expect("record");
+            record(&db, "example.com", room, plugin)
+                .await
+                .expect("record");
         }
         assert_eq!(
-            list(&db, &room).await.expect("list"),
+            list(&db, "example.com", &room).await.expect("list"),
             vec![echo, polls.clone()]
         );
-        delete_room(&db, &room).await.expect("delete");
-        assert!(list(&db, &room).await.expect("list").is_empty());
-        assert_eq!(list(&db, &other).await.expect("list"), vec![polls]);
+        assert!(list(&db, "other.example", &other)
+            .await
+            .expect("list")
+            .is_empty());
+        delete_room(&db, "example.com", &room)
+            .await
+            .expect("delete");
+        assert!(list(&db, "example.com", &room)
+            .await
+            .expect("list")
+            .is_empty());
+        assert_eq!(
+            list(&db, "example.com", &other).await.expect("list"),
+            vec![polls]
+        );
     }
 }

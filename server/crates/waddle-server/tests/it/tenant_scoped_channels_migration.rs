@@ -5,7 +5,8 @@
 use sqlx::PgPool;
 use waddle_server::db::{
     migration_checksum, Database, DatabaseConfig, DatabaseDriver, Migration, MigrationRunner,
-    INITIAL_SCHEMA_VERSION, TENANT_SCOPED_CHANNELS_VERSION, TENANT_SCOPED_TUPLES_VERSION,
+    INITIAL_SCHEMA_VERSION, TENANT_SCOPED_CHANNELS_VERSION, TENANT_SCOPED_EXTENSIONS_VERSION,
+    TENANT_SCOPED_TUPLES_VERSION,
 };
 
 const V1_DESCRIPTION: &str = "initial schema v1";
@@ -192,7 +193,11 @@ async fn sqlite_v1_rows_become_the_default_tenants_and_ids_are_unique_per_tenant
 
     assert_eq!(
         MigrationRunner::single().run(&db).await.expect("v2"),
-        vec![TENANT_SCOPED_CHANNELS_VERSION, TENANT_SCOPED_TUPLES_VERSION]
+        vec![
+            TENANT_SCOPED_CHANNELS_VERSION,
+            TENANT_SCOPED_TUPLES_VERSION,
+            TENANT_SCOPED_EXTENSIONS_VERSION
+        ]
     );
     assert_v2_catalog(&db).await;
     assert_eq!(
@@ -268,7 +273,11 @@ async fn postgres_v1_rows_become_the_default_tenants_and_ids_are_unique_per_tena
 
     assert_eq!(
         MigrationRunner::single().run(&db).await.expect("v2"),
-        vec![TENANT_SCOPED_CHANNELS_VERSION, TENANT_SCOPED_TUPLES_VERSION]
+        vec![
+            TENANT_SCOPED_CHANNELS_VERSION,
+            TENANT_SCOPED_TUPLES_VERSION,
+            TENANT_SCOPED_EXTENSIONS_VERSION
+        ]
     );
     assert_v2_catalog(&db).await;
 

@@ -5285,8 +5285,15 @@ async fn run_delete(
 /// A destroyed room lists no bots. A leftover row is harmless: the room's
 /// listing is gated on entering a room that no longer exists.
 pub(crate) async fn forget_extension_bot_room(state: &AppState, room: &BareJid) {
-    if let Err(error) =
-        crate::server::extension_bot_rooms::delete_room(state.db_pool.global(), room).await
+    let Some(tenant) = state.tenant_key_for_room(room) else {
+        return;
+    };
+    if let Err(error) = crate::server::extension_bot_rooms::delete_room(
+        state.db_pool.global(),
+        tenant.as_str(),
+        room,
+    )
+    .await
     {
         tracing::warn!(%error, %room, "Failed to delete extension bot rows of a destroyed room");
     }

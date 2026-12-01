@@ -1,6 +1,6 @@
 use super::super::extension_forms::extension_namespace_feature;
 use super::{
-    build_disco_info_response, build_disco_info_response_with_extensions, command_name_by_boundary,
+    build_disco_info_response, build_disco_info_response_with_extensions,
     extension_command_metadata_form, extension_features_for_disco, extension_route_disco_node,
     extension_route_metadata_form, item_not_found_iq_error, CommandBoundary, DiscoInfoRequest,
     DiscoInfoResponse, Feature, Identity, WebSocketState, DATA_FORMS_NS,
@@ -27,58 +27,50 @@ pub(super) async fn handle_extensions_disco_info<'a>(
         return Some(DiscoInfoResponse::iq(response));
     }
 
+    // The connection's tenant answers from its own extension runtime.
+    let runtime = state
+        .extension_runtime_for_account_domain(req.domain)
+        .map(|(_, runtime)| runtime);
+    let manager = runtime.as_ref().map(|runtime| runtime.manager());
+
     if let Some(node) = req.node {
-        let commands = state.deps.protocol.command_registry.list_commands().await;
-        if command_name_by_boundary(&commands, node, CommandBoundary::Extensions).is_some() {
-            let Some((plugin, descriptor)) = state
-                .deps
-                .protocol
-                .extension_manager
-                .command_descriptors()
-                .into_iter()
-                .find(|(_, descriptor)| descriptor.node.as_str() == node)
-            else {
-                return Some(DiscoInfoResponse::error(
-                    req.id,
-                    req.response_from,
-                    req.response_to,
-                    item_not_found_iq_error("Requested item not found."),
-                ));
-            };
-            let identities = vec![Identity::automation(Some(descriptor.name.as_str()))];
-            let features = vec![
-                Feature::disco_info(),
-                Feature::commands(),
-                Feature::new(DATA_FORMS_NS),
-                Feature::new(EXTENSION_COMMAND_FORM_TYPE),
-            ];
-            let manifest = state
-                .deps
-                .protocol
-                .extension_manager
-                .manifest_for_plugin(plugin.as_str());
-            let profile = manifest
-                .as_ref()
-                .and_then(|manifest| manifest.profile.as_ref());
-            let form = extension_command_metadata_form(&plugin, &descriptor, profile);
-            let response = build_disco_info_response_with_extensions(
-                req.request_iq,
-                &identities,
-                &features,
-                Some(node),
-                &[form],
-            );
-            return Some(DiscoInfoResponse::iq(response));
+        if CommandBoundary::classify(node) == CommandBoundary::Extensions {
+            if let Some((plugin, descriptor)) = manager.and_then(|manager| {
+                manager
+                    .command_descriptors()
+                    .into_iter()
+                    .find(|(_, descriptor)| descriptor.node.as_str() == node)
+            }) {
+                let identities = vec![Identity::automation(Some(descriptor.name.as_str()))];
+                let features = vec![
+                    Feature::disco_info(),
+                    Feature::commands(),
+                    Feature::new(DATA_FORMS_NS),
+                    Feature::new(EXTENSION_COMMAND_FORM_TYPE),
+                ];
+                let manifest =
+                    manager.and_then(|manager| manager.manifest_for_plugin(plugin.as_str()));
+                let profile = manifest
+                    .as_ref()
+                    .and_then(|manifest| manifest.profile.as_ref());
+                let form = extension_command_metadata_form(&plugin, &descriptor, profile);
+                let response = build_disco_info_response_with_extensions(
+                    req.request_iq,
+                    &identities,
+                    &features,
+                    Some(node),
+                    &[form],
+                );
+                return Some(DiscoInfoResponse::iq(response));
+            }
         }
 
-        let Some(route) = state
-            .deps
-            .protocol
-            .extension_manager
-            .route_descriptors()
-            .iter()
-            .find(|route| extension_route_disco_node(route) == node)
-        else {
+        let Some(route) = manager.and_then(|manager| {
+            manager
+                .route_descriptors()
+                .iter()
+                .find(|route| extension_route_disco_node(route) == node)
+        }) else {
             return Some(DiscoInfoResponse::error(
                 req.id,
                 req.response_from,
@@ -100,11 +92,8 @@ pub(super) async fn handle_extensions_disco_info<'a>(
         features.extend(extension_namespace_feature(
             route.payload_namespace.as_str(),
         ));
-        let manifest = state
-            .deps
-            .protocol
-            .extension_manager
-            .manifest_for_plugin(route.plugin.as_str());
+        let manifest =
+            manager.and_then(|manager| manager.manifest_for_plugin(route.plugin.as_str()));
         let profile = manifest
             .as_ref()
             .and_then(|manifest| manifest.profile.as_ref());
@@ -128,7 +117,7 @@ pub(super) async fn handle_extensions_disco_info<'a>(
         Feature::pubsub_retrieve_items(),
         Feature::new("urn:waddle:extension:1"),
     ];
-    features.extend(extension_features_for_disco(state));
+    features.extend(extension_features_for_disco(state, req.domain));
     let response = build_disco_info_response(req.request_iq, &identities, &features, None);
     Some(DiscoInfoResponse::iq(response))
 }
@@ -141,15 +130,15 @@ fn handle_extension_bot_disco_info<'a>(
     state: &WebSocketState,
 ) -> Option<DiscoInfoResponse<'a>> {
     let target: jid::Jid = req.target_to?.parse().ok()?;
-    let domains = &state.deps.default_services;
-    if !domains.is_extensions_address(&target) {
+    let tenant = state
+        .tenant_for_domain(req.domain)
+        .filter(|tenant| tenant.domain() == req.domain)?;
+    if !tenant.services().is_extensions_address(&target) {
         return None;
     }
-    let bot = crate::server::extension_bot::installed_bot(
-        domains,
-        &state.deps.protocol.extension_manager,
-        &target,
-    );
+    let bot = state.extension_runtime(&tenant).and_then(|runtime| {
+        crate::server::extension_bot::installed_bot(tenant.services(), runtime.manager(), &target)
+    });
     let Some(bot) = bot.filter(|_| req.node.is_none()) else {
         return Some(DiscoInfoResponse::error(
             req.id,

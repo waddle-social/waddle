@@ -111,7 +111,7 @@ async fn fanout_pass_blocklist_failure_falls_back_to_legacy_per_resource_deliver
         sm_session_registry: None,
         mam_storage: None,
         inbox_storage: None,
-        extension_manager: None,
+        extensions: None,
         room_registry: None,
         web_socket_state: Some(&coordinator),
         authenticated_principal: None,

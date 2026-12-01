@@ -65,10 +65,14 @@ async fn revoked_after_bot_planning(f: IngressFixture, leftover: bool) {
     );
     let mut tx = f.uow.begin().await.expect("revocation transaction");
     assert_eq!(
-        ExtensionGrantRepository::sync_configured(&mut tx, &[])
-            .await
-            .expect("revoke plugin grants")
-            .revoked,
+        ExtensionGrantRepository::sync_configured(
+            &mut tx,
+            &"example.com".parse::<jid::DomainPart>().expect("tenant"),
+            &[]
+        )
+        .await
+        .expect("revoke plugin grants")
+        .revoked,
         2
     );
     tx.commit().await.expect("durable revocation");
@@ -117,6 +121,7 @@ async fn revoked_after_bot_planning(f: IngressFixture, leftover: bool) {
     let mut tx = f.uow.begin().await.expect("regrant transaction");
     ExtensionGrantRepository::sync_configured(
         &mut tx,
+        &"example.com".parse::<jid::DomainPart>().expect("tenant"),
         &[ConfiguredPluginGrants {
             plugin: direct_ingress::plugin(),
             can_send: true,

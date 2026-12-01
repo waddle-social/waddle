@@ -25,7 +25,6 @@ use crate::inbox::DatabaseInboxStorage;
 use crate::ingress::IngressAuthority;
 #[cfg(feature = "clustering")]
 use crate::ingress::IngressStartupError;
-use crate::ingress_uow::IngressUnitOfWork;
 use crate::mam_runtime::DatabaseMamStorage;
 use crate::notification_activity::NotificationActivityStore;
 use crate::notification_outbox::NotificationOutboxStore;
@@ -45,7 +44,7 @@ use crate::room_observation::RoomObservationActors;
 use crate::server::bootstrap_membership::BootstrapMembershipConfig;
 use crate::server::caps_resolution::CapsResolver;
 use crate::server::extension_bot_avatar::BotAvatars;
-use crate::server::extension_commands::{build_extension_manager, register_extension_commands};
+use crate::server::extension_commands::{tenant_extensions, ServerExtensionCommands};
 use crate::server::extension_host_adapter;
 use crate::server::extension_host_tools::DeferredExtensionHostTools;
 use crate::server::extension_inference_host::DeferredExtensionInferenceHost;
@@ -74,6 +73,7 @@ use crate::server::session_janitors::{
     spawn_room_dormancy_janitor, spawn_room_effect_outbox_janitor, spawn_sm_expiry_janitor,
     spawn_user_actor_reaper,
 };
+use crate::server::tenant_extensions::TenantExtensionsInput;
 use crate::server::topology::bootstrap_fresh_xmpp_topology;
 use crate::server::trace::{attach_http_route_template, make_request_span, observe_http_response};
 use crate::server::{AppState, MamOwnerClaimHandoff, ResolvedXmppDatabaseUrl, XmppConfig};
@@ -1288,20 +1288,46 @@ async fn create_websocket_state(
 
     let deferred_extension_host_tools = Arc::new(DeferredExtensionHostTools::default());
     let deferred_extension_inference_host = Arc::new(DeferredExtensionInferenceHost::default());
-    let extension_manager = build_extension_manager(
+    // Each tenant runs its own extension runtime, built from the catalog
+    // with one shared loader; its commands live in its own registry.
+    let extensions = Arc::new(tenant_extensions(
         server_config,
-        &xmpp_domain,
         Arc::clone(&deferred_extension_host_tools),
         Arc::clone(&deferred_extension_inference_host),
-    )
-    .await?;
+        Arc::new(ServerExtensionCommands {
+            pubsub_storage: Arc::clone(&pubsub_storage),
+            app_state: Arc::clone(&state),
+        }),
+    )?);
+    let default_extensions_service: jid::BareJid = service_domains.extensions.parse()?;
+    let (_, extension_errors) = extensions
+        .reconcile(&TenantExtensionsInput::all_from_resolver(
+            &state.tenant_resolver,
+            &default_extensions_service,
+        ))
+        .await;
+    // The default tenant's configured extensions fail fast, as they did
+    // before tenants had runtimes of their own; another tenant's failure
+    // disables only its extensions.
+    let default_tenant_id = state.tenant_resolver.fallback_tenant().tenant_id;
+    if let Some(error) = extension_errors
+        .into_iter()
+        .find(|error| error.tenant_id == default_tenant_id)
+    {
+        return Err(anyhow::anyhow!(
+            "failed to initialize configured extensions: {error}"
+        ));
+    }
     crate::server::extension_bot::install_bot_hats(
         &state.server_hats,
         service_domains.clone(),
-        Arc::clone(&extension_manager),
+        Arc::clone(&extensions),
+        Arc::clone(&state.tenant_resolver),
     );
     let bot_avatars = Arc::new(BotAvatars::default());
-    bot_avatars.prefetch(&extension_manager);
+    for runtime in extensions.runtimes() {
+        bot_avatars.prefetch(runtime.manager());
+    }
 
     let websocket_command_registry = Arc::new(waddle_xmpp::commands::CommandRegistry::new());
 
@@ -1521,29 +1547,6 @@ async fn create_websocket_state(
         state.node_lifecycle.latch_startup_block();
     }
     let _ = state.lineage_startup.set(lineage_report);
-    if lineage_attested {
-        // Grant reconciliation mutates application data and opens a lineage-
-        // guarded transaction. Run it only after the readiness attestation;
-        // an unenrolled node must remain alive to expose its diagnostics.
-        let extension_grant_uow =
-            IngressUnitOfWork::open(state.db_pool.global().clone(), state.lineage_config.clone())?;
-        crate::server::extension_commands::startup::sync_extension_grants(
-            &extension_manager,
-            &extension_grant_uow,
-        )
-        .await?;
-    } else {
-        warn!("skipping extension grant reconciliation: lineage attestation failed");
-    }
-    let extension_pubsub_owner: jid::BareJid = service_domains.extensions.parse()?;
-    register_extension_commands(
-        Arc::clone(&extension_manager),
-        Arc::clone(&websocket_command_registry),
-        Arc::clone(&pubsub_storage),
-        extension_pubsub_owner,
-        Arc::clone(&state),
-    )
-    .await;
     // Admin V1 ad-hoc commands (`urn:waddle:admin:*`). Registered
     // alongside the extension commands so all `<command>` IQs route
     // through the same `CommandRegistry`. The admin commands rely on
@@ -1658,6 +1661,18 @@ async fn create_websocket_state(
         {
             warn!(error = %error, "Failed to bootstrap fresh XMPP topology");
         }
+        // Grant reconciliation mutates application data and opens a lineage-
+        // guarded transaction, after the rows that name no tenant were
+        // assigned to the default tenant. Each tenant's grants follow its
+        // runtime, now and whenever a tenants-directory reload changes it.
+        crate::server::extension_commands::startup::start_tenant_extension_reconciliation(
+            Arc::clone(&extensions),
+            Arc::clone(&state),
+            default_extensions_service.clone(),
+            Arc::clone(&bot_avatars),
+            shutdown_handle.stop_token(),
+        )
+        .await?;
         // Every other tenant gets its own topology and owners, now and
         // whenever a tenants-directory reload activates one.
         crate::server::topology::start_tenant_provisioning(
@@ -1933,7 +1948,7 @@ async fn create_websocket_state(
                 blocking_storage,
                 pending_delivery_storage,
                 command_registry: websocket_command_registry,
-                extension_manager,
+                extensions,
                 bot_avatars,
                 dispatcher: stanza_dispatcher,
                 muji_pre_dispatch_terminate_rate_limit: Arc::new(

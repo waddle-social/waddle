@@ -14,6 +14,7 @@ async fn submission(f: &IngressFixture, origin: &str) -> IngressSubmission {
     let mut tx = f.uow.begin().await.expect("grant transaction");
     ExtensionGrantRepository::sync_configured(
         &mut tx,
+        &"example.com".parse::<jid::DomainPart>().expect("tenant"),
         &[ConfiguredPluginGrants {
             plugin: plugin.clone(),
             can_send: true,
@@ -22,10 +23,14 @@ async fn submission(f: &IngressFixture, origin: &str) -> IngressSubmission {
     )
     .await
     .expect("sync grants");
-    let grant = ExtensionGrantRepository::active_send_grant(&mut tx, &plugin)
-        .await
-        .expect("lookup grant")
-        .expect("active grant");
+    let grant = ExtensionGrantRepository::active_send_grant(
+        &mut tx,
+        &"example.com".parse::<jid::DomainPart>().expect("tenant"),
+        &plugin,
+    )
+    .await
+    .expect("lookup grant")
+    .expect("active grant");
     tx.commit().await.expect("commit grant");
     let mut submission = f.submission(Some(origin), "nested body");
     let sender = f.principal.bare_jid().clone();

@@ -111,13 +111,17 @@ impl ExtensionHostAdapter {
         })?;
         let authority = &self.state.deps.protocol.ingress;
         let provider = invocation.kind == InvocationKind::ProviderWebhook;
+        let tenant = self.invocation_tenant(invocation)?;
+        if !tenant.is_muc(room.domain()) {
+            return Err(ExtensionHostAdapterError::NotAuthorized);
+        }
         let grant = if provider {
             authority
-                .active_extension_room_grant(&invocation.plugin_id, &room)
+                .active_extension_room_grant(tenant.account_domain(), &invocation.plugin_id, &room)
                 .await
         } else {
             authority
-                .active_extension_send_grant(&invocation.plugin_id)
+                .active_extension_send_grant(tenant.account_domain(), &invocation.plugin_id)
                 .await
         }
         .map_err(|error| ExtensionHostAdapterError::Storage(error.to_string()))?
@@ -125,7 +129,7 @@ impl ExtensionHostAdapter {
         let operation = authority
             .try_begin_nested()
             .map_err(|error| ExtensionHostAdapterError::Storage(error.to_string()))?;
-        let sender = self.plugin_actor_jid(&invocation.plugin_id)?;
+        let sender = self.plugin_actor_jid(&invocation.tenant_id, &invocation.plugin_id)?;
         let requester = (!provider).then(|| invocation.actor_jid.to_bare());
         // Keep the bot's join, sends and leave ordered for this bot/room: the
         // actor's admission generation must not change under a second join.
@@ -157,7 +161,7 @@ impl ExtensionHostAdapter {
             if expired() {
                 return Err(ExtensionHostAdapterError::DeadlineExceeded);
             }
-            let deps = self.interpret_deps(invocation.session.as_ref());
+            let deps = self.interpret_deps(invocation.session.as_ref(), tenant.domain());
             let planned = interpret::plan_extension_bot_groupchat(
                 &deps,
                 room.clone(),

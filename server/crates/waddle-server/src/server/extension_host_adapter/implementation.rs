@@ -14,6 +14,7 @@ use super::WebSocketState;
 use super::DEPLOYMENT_SERVER_ID;
 use super::{envelope_has_cross_room_launch, envelope_has_roomless_launch};
 use super::{interpret, Deps};
+use crate::server::routes::websocket::tenancy::TenantContext;
 
 use super::{BareJid, FullJid, Jid};
 use super::{CheckPermission, Object, ObjectType, Permission, Subject};
@@ -61,7 +62,7 @@ impl ExtensionHostAdapter {
                         .map_err(|error| ExtensionHostAdapterError::Protocol(error.to_string()))?,
                     body: DisplayText::try_new(request.body)
                         .map_err(|error| ExtensionHostAdapterError::Protocol(error.to_string()))?,
-                    preferred_nick: Some(self.extension_bot_nick(&invocation.plugin_id)),
+                    preferred_nick: Some(self.extension_bot_nick(invocation)),
                     stanza_id: Some(request.stanza_id),
                     thread_id: request.thread_id,
                     reply_to: request.reply_to,
@@ -167,19 +168,41 @@ impl ExtensionHostAdapter {
         Ok(false)
     }
 
-    pub(in crate::server::extension_host_adapter) fn extension_bot_nick(
+    /// The tenant the invocation acts for, while this process still serves
+    /// it.
+    pub(in crate::server) fn invocation_tenant(
         &self,
-        plugin_id: &PluginId,
-    ) -> String {
-        crate::server::extension_bot::bot_name(
-            &self.state.deps.protocol.extension_manager,
-            plugin_id,
-        )
+        invocation: &ExtensionInvocation,
+    ) -> Result<TenantContext, ExtensionHostAdapterError> {
+        self.state
+            .tenant_by_id(&invocation.tenant_id)
+            .ok_or(ExtensionHostAdapterError::NotAuthorized)
     }
 
+    pub(in crate::server::extension_host_adapter) fn extension_bot_nick(
+        &self,
+        invocation: &ExtensionInvocation,
+    ) -> String {
+        match self
+            .state
+            .deps
+            .protocol
+            .extensions
+            .manager(&invocation.tenant_id)
+        {
+            Some(manager) => {
+                crate::server::extension_bot::bot_name(&manager, &invocation.plugin_id)
+            }
+            None => invocation.plugin_id.as_str().to_owned(),
+        }
+    }
+
+    /// Interpret dependencies acting for the tenant whose account domain is
+    /// `local_domain`.
     pub(in crate::server::extension_host_adapter) fn interpret_deps<'a>(
         &'a self,
         session: Option<&'a Session>,
+        local_domain: &'a str,
     ) -> Deps<'a> {
         Deps {
             dispatch_probe_budget: None,
@@ -192,11 +215,11 @@ impl ExtensionHostAdapter {
             sm_session_registry: Some(&self.state.deps.protocol.sm_session_registry),
             mam_storage: Some(&self.state.deps.protocol.mam_storage),
             inbox_storage: Some(&self.state.deps.protocol.inbox_storage),
-            extension_manager: Some(&self.state.deps.protocol.extension_manager),
+            extensions: Some(&self.state.deps.protocol.extensions),
             room_registry: Some(&self.state.deps.protocol.room_registry),
             web_socket_state: Some(&self.state),
             authenticated_principal: session.map(ResolvedPrincipal::from_authenticated_session),
-            local_domain: self.state.deps.auth_state.xmpp_domain.as_str(),
+            local_domain,
             blocking_storage: Some(&self.state.deps.protocol.blocking_storage),
             message_dispatcher: Some(&self.state.deps.protocol.dispatcher),
             pending_delivery_storage: Some(&self.state.deps.protocol.pending_delivery_storage),
@@ -349,7 +372,7 @@ impl ExtensionHostAdapter {
     }
 
     /// Whether the invoking account holds `permission` on the channel of the
-    /// managed room `room`.
+    /// managed room `room`, a room of the invoking tenant's MUC service.
     ///
     /// A room an enrolled host-grant scope manages is decided from its
     /// canonical grants alone (`host_grant_channel_permission`): a ban there
@@ -363,6 +386,11 @@ impl ExtensionHostAdapter {
         room: &BareJid,
         permission: Permission,
     ) -> Result<bool, ExtensionHostAdapterError> {
+        // Only a room of the invoking tenant's MUC service: no standing,
+        // deployment ownership included, reaches another tenant's room.
+        if !self.invocation_tenant(invocation)?.is_muc(room.domain()) {
+            return Ok(false);
+        }
         let Some(session) = invocation.session.as_ref() else {
             return Err(ExtensionHostAdapterError::NotAuthorized);
         };
@@ -458,7 +486,8 @@ impl ExtensionHostAdapter {
         target: &Jid,
     ) -> Result<(), ExtensionHostAdapterError> {
         let target_bare = target.to_bare();
-        if target_bare.domain().as_str() != self.state.deps.auth_state.xmpp_domain {
+        let tenant = self.invocation_tenant(invocation)?;
+        if target_bare.domain().as_str() != tenant.domain() {
             return Err(ExtensionHostAdapterError::NotAuthorized);
         }
         let roster = self
@@ -489,18 +518,26 @@ impl ExtensionHostAdapter {
         let Some(_channel_id) = waddle_xmpp::parse_managed_room_jid(room) else {
             return Err(ExtensionHostAdapterError::NotAuthorized);
         };
+        // A grant names a room of the invoking tenant's MUC service only.
+        if !self.invocation_tenant(invocation)?.is_muc(room.domain()) {
+            return Err(ExtensionHostAdapterError::NotAuthorized);
+        }
         // The planner resolves room ownership and local existence before joining.
         // A provider room owned remotely must reach its typed Phase-A refusal.
         Ok(())
     }
 
+    /// The bot JID of `plugin_id` at the extensions service of the tenant
+    /// `tenant_id`.
     pub(in crate::server) fn plugin_actor_jid(
         &self,
+        tenant_id: &waddle_broker_core::identity::TenantId,
         plugin_id: &PluginId,
     ) -> Result<FullJid, ExtensionHostAdapterError> {
         self.state
-            .deps
-            .default_services
+            .tenant_by_id(tenant_id)
+            .ok_or(ExtensionHostAdapterError::NotAuthorized)?
+            .services()
             .extension_bot_jid(plugin_id)
             .map_err(|error| ExtensionHostAdapterError::Protocol(error.to_string()))
     }

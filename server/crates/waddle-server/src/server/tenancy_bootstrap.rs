@@ -73,9 +73,11 @@ pub struct TenantManifestSpec {
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TenantExtensionsPolicySpec {
-    /// Extensions enabled for this tenant.
+    /// Extensions enabled for this tenant, as the manifest spells them. An
+    /// entry that is not a valid plugin id disables this tenant's extensions
+    /// ([`Self::enabled_plugin_ids`]) and never rejects the manifest.
     #[serde(default)]
-    pub enabled_plugins: Vec<PluginId>,
+    pub enabled_plugins: Vec<String>,
     /// Inference providers this tenant approves (`openrouter`).
     #[serde(default)]
     pub approved_providers: Vec<String>,
@@ -85,6 +87,30 @@ pub struct TenantExtensionsPolicySpec {
     /// Whether inference for this tenant must use a Zero Data Retention route.
     #[serde(default)]
     pub zdr_required: bool,
+}
+
+/// An `extensions.enabledPlugins` entry that is not a valid plugin id.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[error("extensions.enabledPlugins entry {entry:?} is not a valid plugin id")]
+pub struct InvalidEnabledPlugin {
+    pub entry: String,
+}
+
+impl TenantExtensionsPolicySpec {
+    /// The plugin ids `enabledPlugins` names, or the first entry that is not
+    /// a valid plugin id.
+    pub fn enabled_plugin_ids(
+        &self,
+    ) -> Result<std::collections::BTreeSet<PluginId>, InvalidEnabledPlugin> {
+        self.enabled_plugins
+            .iter()
+            .map(|entry| {
+                PluginId::try_new(entry.clone()).map_err(|_| InvalidEnabledPlugin {
+                    entry: entry.clone(),
+                })
+            })
+            .collect()
+    }
 }
 
 /// The `quotas` block of a tenant manifest (`WaddleTenant.spec.quotas`),

@@ -4,6 +4,7 @@ import { MessageCircle } from "lucide-vue-next";
 import { css, cx } from "styled-system/css";
 import { btn, kicker, tag } from "styled-system/recipes";
 import AppDrawer from "@/components/ui/AppDrawer.vue";
+import RemoteMark from "@/components/ui/RemoteMark.vue";
 import UserAvatar from "@/components/ui/UserAvatar.vue";
 import Skeleton from "@/components/ui/Skeleton.vue";
 import { formatPepKeyword } from "@/lib/status-publication-ui";
@@ -137,7 +138,7 @@ const loadingClass = css({ display: "flex", flexDirection: "column", gap: "2.5" 
     <div :class="bodyClass">
       <div :class="headClass">
         <UserAvatar :name="username" :jid="avatarJid ?? null" size="xl" :presence="presence" />
-        <span :class="nameClass">{{ username }}</span>
+        <span :class="nameClass">{{ username }}<RemoteMark :jid="jid" /></span>
         <span v-if="jid && jid !== username" :class="jidClass">{{ jid }}</span>
         <span v-if="!isBotJid(jid)" :class="captionClass">{{ presenceText ?? "offline" }}</span>
         <span v-if="shownHats.length" :class="hatsClass">

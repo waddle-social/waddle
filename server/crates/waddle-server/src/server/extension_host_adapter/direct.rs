@@ -31,8 +31,9 @@ impl ExtensionHostAdapter {
         request: DirectDispatchMessage,
     ) -> Result<(), ExtensionHostAdapterError> {
         let authority = &self.state.deps.protocol.ingress;
+        let invoking_tenant = self.invocation_tenant(invocation)?;
         let grant = authority
-            .active_extension_send_grant(&invocation.plugin_id)
+            .active_extension_send_grant(invoking_tenant.account_domain(), &invocation.plugin_id)
             .await
             .map_err(|error| ExtensionHostAdapterError::Storage(error.to_string()))?
             .ok_or(ExtensionHostAdapterError::NotAuthorized)?;
@@ -77,7 +78,7 @@ impl ExtensionHostAdapter {
             .await
             .map_err(|error| ExtensionHostAdapterError::Storage(error.to_string()))?;
         machine.set_blocklist(Blocklist::new(blocklist));
-        let mut deps = self.interpret_deps(invocation.session.as_ref());
+        let mut deps = self.interpret_deps(invocation.session.as_ref(), invoking_tenant.domain());
         deps.host_sender = Some(interpret::HostOwnedResources::Sender(sender.clone()));
         let plan = interpret::plan_message_dispatch(&mut machine, message, &deps).await;
         if let Some(failure) = plan.failure {

@@ -140,7 +140,7 @@ async fn dispatch_to_room_fanout_span_and_latency_cover_recipient_enqueues() {
         sm_session_registry: Some(&state.deps.protocol.sm_session_registry),
         mam_storage: Some(&state.deps.protocol.mam_storage),
         inbox_storage: Some(&state.deps.protocol.inbox_storage),
-        extension_manager: Some(&state.deps.protocol.extension_manager),
+        extensions: Some(&state.deps.protocol.extensions),
         room_registry: Some(&state.deps.protocol.room_registry),
         web_socket_state: Some(state.as_ref()),
         authenticated_principal: None,
@@ -275,7 +275,7 @@ fn successful_room_error_reply_records_error_intent() {
         sm_session_registry: None,
         mam_storage: None,
         inbox_storage: None,
-        extension_manager: None,
+        extensions: None,
         room_registry: None,
         web_socket_state: None,
         authenticated_principal: None,
@@ -756,11 +756,16 @@ async fn assert_room_observer_message_planning(
     use waddle_xmpp::{Affiliation, Role};
 
     let mut state = crate::server::routes::websocket::tests::create_test_websocket_state().await;
+    let extensions = crate::server::routes::websocket::test_state::default_extensions_for(
+        &state,
+        room_observer_test_manager(configuration).await,
+    )
+    .await;
     Arc::get_mut(&mut state)
         .expect("unique test state")
         .deps
         .protocol
-        .extension_manager = room_observer_test_manager(configuration).await;
+        .extensions = extensions;
     let room_jid: jid::BareJid = "observer@muc.example.com".parse().expect("room");
     let sender: jid::FullJid = "alice@example.com/web".parse().expect("sender");
     let room = state
@@ -791,7 +796,7 @@ async fn assert_room_observer_message_planning(
     deps.ingress_effect_capture = Some(capture.clone());
     deps.web_socket_state = Some(state.as_ref());
     deps.room_registry = Some(&state.deps.protocol.room_registry);
-    deps.extension_manager = Some(&state.deps.protocol.extension_manager);
+    deps.extensions = Some(&state.deps.protocol.extensions);
     deps.mam_storage = archive_available.then_some(&state.deps.protocol.mam_storage);
     deps.inbox_storage = Some(&state.deps.protocol.inbox_storage);
     message.to = Some(room_jid.clone().into());
@@ -855,9 +860,7 @@ async fn assert_room_observer_message_planning(
             correction_target: None,
             generation: waddle_extensions::ObservationGeneration::try_new(1).expect("generation"),
             identity: state
-                .deps
-                .protocol
-                .extension_manager
+                .default_extension_manager()
                 .configured_room_observers()[0]
                 .identity
                 .clone(),

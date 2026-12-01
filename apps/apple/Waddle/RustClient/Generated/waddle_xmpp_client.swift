@@ -1427,6 +1427,85 @@ public protocol WaddleClientProtocol: AnyObject, Sendable {
     func registerPushDevice(pushServiceJid: String, appId: String, environment: WaddlePushEnvironment, credentials: WaddlePushDeviceCredentials) async  -> WaddleRegisterDeviceResult?
 
     /**
+     * Add one channel: join it and bookmark it with autojoin.
+     */
+    func addChannel(roomJid: String, name: String?) async throws
+
+    /**
+     * Add everything a server lists: follow every public Space, join the
+     * rooms the server hosts, and join its public rooms that are in no
+     * Space.
+     */
+    func addEverything(domain: String) async throws  -> WaddleAddOutcome
+
+    /**
+     * Add a Space and its rooms: follow it and join every room its server
+     * hosts.
+     */
+    func addSpace(space: WaddleSpaceAddress, name: String?) async throws  -> WaddleAddOutcome
+
+    /**
+     * Browse another server by its domain: its Spaces with their rooms, and
+     * its public rooms that are in no Space. Each room says whether the
+     * server hosts it (`joinable`).
+     */
+    func browseServer(domain: String) async throws  -> WaddleServerListing
+
+    /**
+     * Follow a Space. With `join_rooms` its rooms the server hosts are
+     * joined too, and rooms it adds later; without, rooms are only
+     * recorded. A subscription is not a room grant, so each room is its own
+     * join, decided by its host.
+     */
+    func followSpace(space: WaddleSpaceAddress, name: String?, joinRooms: Bool) async throws  -> WaddleAddOutcome
+
+    /**
+     * The Spaces the account follows, as persisted.
+     */
+    func followedSpaces() async throws  -> [WaddleFollowedSpace]
+
+    /**
+     * Remove one channel: leave it and delete its bookmark.
+     */
+    func removeChannel(roomJid: String) async throws
+
+    /**
+     * Remove a whole server: every Space followed from it and every room
+     * bookmarked on it.
+     */
+    func removeServer(domain: String) async throws  -> WaddleRemovalOutcome
+
+    /**
+     * Remove a Space: unsubscribe, leave its rooms and delete their
+     * bookmarks.
+     */
+    func removeSpace(space: WaddleSpaceAddress) async throws  -> WaddleRemovalOutcome
+
+    /**
+     * Use `store` to persist the Spaces this account follows. Call it
+     * before the first remote-space verb; the record it holds is loaded
+     * then. Without a store the record lasts as long as the process.
+     */
+    func setFollowedSpaceStore(store: WaddleFollowedSpaceStore) async
+
+    /**
+     * Receive room changes of followed Spaces as they arrive.
+     */
+    func setRemoteSpaceListener(listener: WaddleRemoteSpaceListener)
+
+    /**
+     * Read a followed Space again and apply what changed since it was last
+     * applied. A reading that lists no rooms removes none. The changes are
+     * returned, not sent to the listener.
+     */
+    func syncSpace(space: WaddleSpaceAddress) async throws  -> [WaddleRemoteSpaceEvent]
+
+    /**
+     * Stop following a Space. Its rooms stay joined and bookmarked.
+     */
+    func unfollowSpace(space: WaddleSpaceAddress) async throws
+
+    /**
      * XEP-0045 §10.1 room creation: join `localpart@<muc service>`
      * with `nick` (creating the room), then run the §10.1.3/§10.2
      * reserved-room sequence — fetch the config form, merge the
@@ -4333,6 +4412,272 @@ open func registerPushDevice(pushServiceJid: String, appId: String, environment:
 }
 
     /**
+     * Add one channel: join it and bookmark it with autojoin.
+     */
+open func addChannel(roomJid: String, name: String?)async throws   {
+    return
+        try  await uniffiRustCallAsync(
+            rustFutureFunc: {
+                uniffi_waddle_xmpp_client_ffi_fn_method_waddleclient_add_channel(
+                    self.uniffiCloneHandle(),
+                    FfiConverterString.lower(roomJid),FfiConverterOptionString.lower(name)
+                )
+            },
+            pollFunc: ffi_waddle_xmpp_client_ffi_rust_future_poll_void,
+            completeFunc: ffi_waddle_xmpp_client_ffi_rust_future_complete_void,
+            freeFunc: ffi_waddle_xmpp_client_ffi_rust_future_free_void,
+            liftFunc: { $0 },
+            errorHandler: FfiConverterTypeWaddleError_lift
+        )
+}
+
+    /**
+     * Add everything a server lists: follow every public Space, join the
+     * rooms the server hosts, and join its public rooms that are in no
+     * Space.
+     */
+open func addEverything(domain: String)async throws  -> WaddleAddOutcome  {
+    return
+        try  await uniffiRustCallAsync(
+            rustFutureFunc: {
+                uniffi_waddle_xmpp_client_ffi_fn_method_waddleclient_add_everything(
+                    self.uniffiCloneHandle(),
+                    FfiConverterString.lower(domain)
+                )
+            },
+            pollFunc: ffi_waddle_xmpp_client_ffi_rust_future_poll_rust_buffer,
+            completeFunc: ffi_waddle_xmpp_client_ffi_rust_future_complete_rust_buffer,
+            freeFunc: ffi_waddle_xmpp_client_ffi_rust_future_free_rust_buffer,
+            liftFunc: FfiConverterTypeWaddleAddOutcome_lift,
+            errorHandler: FfiConverterTypeWaddleError_lift
+        )
+}
+
+    /**
+     * Add a Space and its rooms: follow it and join every room its server
+     * hosts.
+     */
+open func addSpace(space: WaddleSpaceAddress, name: String?)async throws  -> WaddleAddOutcome  {
+    return
+        try  await uniffiRustCallAsync(
+            rustFutureFunc: {
+                uniffi_waddle_xmpp_client_ffi_fn_method_waddleclient_add_space(
+                    self.uniffiCloneHandle(),
+                    FfiConverterTypeWaddleSpaceAddress_lower(space),FfiConverterOptionString.lower(name)
+                )
+            },
+            pollFunc: ffi_waddle_xmpp_client_ffi_rust_future_poll_rust_buffer,
+            completeFunc: ffi_waddle_xmpp_client_ffi_rust_future_complete_rust_buffer,
+            freeFunc: ffi_waddle_xmpp_client_ffi_rust_future_free_rust_buffer,
+            liftFunc: FfiConverterTypeWaddleAddOutcome_lift,
+            errorHandler: FfiConverterTypeWaddleError_lift
+        )
+}
+
+    /**
+     * Browse another server by its domain: its Spaces with their rooms, and
+     * its public rooms that are in no Space. Each room says whether the
+     * server hosts it (`joinable`).
+     */
+open func browseServer(domain: String)async throws  -> WaddleServerListing  {
+    return
+        try  await uniffiRustCallAsync(
+            rustFutureFunc: {
+                uniffi_waddle_xmpp_client_ffi_fn_method_waddleclient_browse_server(
+                    self.uniffiCloneHandle(),
+                    FfiConverterString.lower(domain)
+                )
+            },
+            pollFunc: ffi_waddle_xmpp_client_ffi_rust_future_poll_rust_buffer,
+            completeFunc: ffi_waddle_xmpp_client_ffi_rust_future_complete_rust_buffer,
+            freeFunc: ffi_waddle_xmpp_client_ffi_rust_future_free_rust_buffer,
+            liftFunc: FfiConverterTypeWaddleServerListing_lift,
+            errorHandler: FfiConverterTypeWaddleError_lift
+        )
+}
+
+    /**
+     * Follow a Space. With `join_rooms` its rooms the server hosts are
+     * joined too, and rooms it adds later; without, rooms are only
+     * recorded. A subscription is not a room grant, so each room is its own
+     * join, decided by its host.
+     */
+open func followSpace(space: WaddleSpaceAddress, name: String?, joinRooms: Bool)async throws  -> WaddleAddOutcome  {
+    return
+        try  await uniffiRustCallAsync(
+            rustFutureFunc: {
+                uniffi_waddle_xmpp_client_ffi_fn_method_waddleclient_follow_space(
+                    self.uniffiCloneHandle(),
+                    FfiConverterTypeWaddleSpaceAddress_lower(space),FfiConverterOptionString.lower(name),FfiConverterBool.lower(joinRooms)
+                )
+            },
+            pollFunc: ffi_waddle_xmpp_client_ffi_rust_future_poll_rust_buffer,
+            completeFunc: ffi_waddle_xmpp_client_ffi_rust_future_complete_rust_buffer,
+            freeFunc: ffi_waddle_xmpp_client_ffi_rust_future_free_rust_buffer,
+            liftFunc: FfiConverterTypeWaddleAddOutcome_lift,
+            errorHandler: FfiConverterTypeWaddleError_lift
+        )
+}
+
+    /**
+     * The Spaces the account follows, as persisted.
+     */
+open func followedSpaces()async throws  -> [WaddleFollowedSpace]  {
+    return
+        try  await uniffiRustCallAsync(
+            rustFutureFunc: {
+                uniffi_waddle_xmpp_client_ffi_fn_method_waddleclient_followed_spaces(
+                    self.uniffiCloneHandle()
+
+                )
+            },
+            pollFunc: ffi_waddle_xmpp_client_ffi_rust_future_poll_rust_buffer,
+            completeFunc: ffi_waddle_xmpp_client_ffi_rust_future_complete_rust_buffer,
+            freeFunc: ffi_waddle_xmpp_client_ffi_rust_future_free_rust_buffer,
+            liftFunc: FfiConverterSequenceTypeWaddleFollowedSpace.lift,
+            errorHandler: FfiConverterTypeWaddleError_lift
+        )
+}
+
+    /**
+     * Remove one channel: leave it and delete its bookmark.
+     */
+open func removeChannel(roomJid: String)async throws   {
+    return
+        try  await uniffiRustCallAsync(
+            rustFutureFunc: {
+                uniffi_waddle_xmpp_client_ffi_fn_method_waddleclient_remove_channel(
+                    self.uniffiCloneHandle(),
+                    FfiConverterString.lower(roomJid)
+                )
+            },
+            pollFunc: ffi_waddle_xmpp_client_ffi_rust_future_poll_void,
+            completeFunc: ffi_waddle_xmpp_client_ffi_rust_future_complete_void,
+            freeFunc: ffi_waddle_xmpp_client_ffi_rust_future_free_void,
+            liftFunc: { $0 },
+            errorHandler: FfiConverterTypeWaddleError_lift
+        )
+}
+
+    /**
+     * Remove a whole server: every Space followed from it and every room
+     * bookmarked on it.
+     */
+open func removeServer(domain: String)async throws  -> WaddleRemovalOutcome  {
+    return
+        try  await uniffiRustCallAsync(
+            rustFutureFunc: {
+                uniffi_waddle_xmpp_client_ffi_fn_method_waddleclient_remove_server(
+                    self.uniffiCloneHandle(),
+                    FfiConverterString.lower(domain)
+                )
+            },
+            pollFunc: ffi_waddle_xmpp_client_ffi_rust_future_poll_rust_buffer,
+            completeFunc: ffi_waddle_xmpp_client_ffi_rust_future_complete_rust_buffer,
+            freeFunc: ffi_waddle_xmpp_client_ffi_rust_future_free_rust_buffer,
+            liftFunc: FfiConverterTypeWaddleRemovalOutcome_lift,
+            errorHandler: FfiConverterTypeWaddleError_lift
+        )
+}
+
+    /**
+     * Remove a Space: unsubscribe, leave its rooms and delete their
+     * bookmarks.
+     */
+open func removeSpace(space: WaddleSpaceAddress)async throws  -> WaddleRemovalOutcome  {
+    return
+        try  await uniffiRustCallAsync(
+            rustFutureFunc: {
+                uniffi_waddle_xmpp_client_ffi_fn_method_waddleclient_remove_space(
+                    self.uniffiCloneHandle(),
+                    FfiConverterTypeWaddleSpaceAddress_lower(space)
+                )
+            },
+            pollFunc: ffi_waddle_xmpp_client_ffi_rust_future_poll_rust_buffer,
+            completeFunc: ffi_waddle_xmpp_client_ffi_rust_future_complete_rust_buffer,
+            freeFunc: ffi_waddle_xmpp_client_ffi_rust_future_free_rust_buffer,
+            liftFunc: FfiConverterTypeWaddleRemovalOutcome_lift,
+            errorHandler: FfiConverterTypeWaddleError_lift
+        )
+}
+
+    /**
+     * Use `store` to persist the Spaces this account follows. Call it
+     * before the first remote-space verb; the record it holds is loaded
+     * then. Without a store the record lasts as long as the process.
+     */
+open func setFollowedSpaceStore(store: WaddleFollowedSpaceStore)async   {
+    return
+        try!  await uniffiRustCallAsync(
+            rustFutureFunc: {
+                uniffi_waddle_xmpp_client_ffi_fn_method_waddleclient_set_followed_space_store(
+                    self.uniffiCloneHandle(),
+                    FfiConverterCallbackInterfaceWaddleFollowedSpaceStore_lower(store)
+                )
+            },
+            pollFunc: ffi_waddle_xmpp_client_ffi_rust_future_poll_void,
+            completeFunc: ffi_waddle_xmpp_client_ffi_rust_future_complete_void,
+            freeFunc: ffi_waddle_xmpp_client_ffi_rust_future_free_void,
+            liftFunc: { $0 },
+            errorHandler: nil
+
+        )
+}
+
+    /**
+     * Receive room changes of followed Spaces as they arrive.
+     */
+open func setRemoteSpaceListener(listener: WaddleRemoteSpaceListener)  {try! rustCall() {
+    uniffi_waddle_xmpp_client_ffi_fn_method_waddleclient_set_remote_space_listener(
+            self.uniffiCloneHandle(),
+        FfiConverterCallbackInterfaceWaddleRemoteSpaceListener_lower(listener),$0
+    )
+}
+}
+
+    /**
+     * Read a followed Space again and apply what changed since it was last
+     * applied. A reading that lists no rooms removes none. The changes are
+     * returned, not sent to the listener.
+     */
+open func syncSpace(space: WaddleSpaceAddress)async throws  -> [WaddleRemoteSpaceEvent]  {
+    return
+        try  await uniffiRustCallAsync(
+            rustFutureFunc: {
+                uniffi_waddle_xmpp_client_ffi_fn_method_waddleclient_sync_space(
+                    self.uniffiCloneHandle(),
+                    FfiConverterTypeWaddleSpaceAddress_lower(space)
+                )
+            },
+            pollFunc: ffi_waddle_xmpp_client_ffi_rust_future_poll_rust_buffer,
+            completeFunc: ffi_waddle_xmpp_client_ffi_rust_future_complete_rust_buffer,
+            freeFunc: ffi_waddle_xmpp_client_ffi_rust_future_free_rust_buffer,
+            liftFunc: FfiConverterSequenceTypeWaddleRemoteSpaceEvent.lift,
+            errorHandler: FfiConverterTypeWaddleError_lift
+        )
+}
+
+    /**
+     * Stop following a Space. Its rooms stay joined and bookmarked.
+     */
+open func unfollowSpace(space: WaddleSpaceAddress)async throws   {
+    return
+        try  await uniffiRustCallAsync(
+            rustFutureFunc: {
+                uniffi_waddle_xmpp_client_ffi_fn_method_waddleclient_unfollow_space(
+                    self.uniffiCloneHandle(),
+                    FfiConverterTypeWaddleSpaceAddress_lower(space)
+                )
+            },
+            pollFunc: ffi_waddle_xmpp_client_ffi_rust_future_poll_void,
+            completeFunc: ffi_waddle_xmpp_client_ffi_rust_future_complete_void,
+            freeFunc: ffi_waddle_xmpp_client_ffi_rust_future_free_void,
+            liftFunc: { $0 },
+            errorHandler: FfiConverterTypeWaddleError_lift
+        )
+}
+
+    /**
      * XEP-0045 §10.1 room creation: join `localpart@<muc service>`
      * with `nick` (creating the room), then run the §10.1.3/§10.2
      * reserved-room sequence — fetch the config form, merge the
@@ -5388,6 +5733,95 @@ public func FfiConverterTypeWaddleActivity_lift(_ buf: RustBuffer) throws -> Wad
 #endif
 public func FfiConverterTypeWaddleActivity_lower(_ value: WaddleActivity) -> RustBuffer {
     return FfiConverterTypeWaddleActivity.lower(value)
+}
+
+
+/**
+ * What adding a channel, Space or whole server did.
+ */
+public struct WaddleAddOutcome: Equatable, Hashable {
+    /**
+     * Spaces now followed.
+     */
+    public var followed: [WaddleSpaceAddress]
+    /**
+     * Rooms joined and bookmarked with autojoin.
+     */
+    public var joined: [BareJid]
+    /**
+     * Rooms whose join or bookmark failed.
+     */
+    public var failed: [BareJid]
+    /**
+     * Rooms listed on another server, left alone.
+     */
+    public var otherServer: [BareJid]
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(
+        /**
+         * Spaces now followed.
+         */followed: [WaddleSpaceAddress],
+        /**
+         * Rooms joined and bookmarked with autojoin.
+         */joined: [BareJid],
+        /**
+         * Rooms whose join or bookmark failed.
+         */failed: [BareJid],
+        /**
+         * Rooms listed on another server, left alone.
+         */otherServer: [BareJid]) {
+        self.followed = followed
+        self.joined = joined
+        self.failed = failed
+        self.otherServer = otherServer
+    }
+
+
+
+
+}
+
+#if compiler(>=6)
+extension WaddleAddOutcome: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeWaddleAddOutcome: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> WaddleAddOutcome {
+        return
+            try WaddleAddOutcome(
+                followed: FfiConverterSequenceTypeWaddleSpaceAddress.read(from: &buf),
+                joined: FfiConverterSequenceTypeBareJid.read(from: &buf),
+                failed: FfiConverterSequenceTypeBareJid.read(from: &buf),
+                otherServer: FfiConverterSequenceTypeBareJid.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: WaddleAddOutcome, into buf: inout [UInt8]) {
+        FfiConverterSequenceTypeWaddleSpaceAddress.write(value.followed, into: &buf)
+        FfiConverterSequenceTypeBareJid.write(value.joined, into: &buf)
+        FfiConverterSequenceTypeBareJid.write(value.failed, into: &buf)
+        FfiConverterSequenceTypeBareJid.write(value.otherServer, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeWaddleAddOutcome_lift(_ buf: RustBuffer) throws -> WaddleAddOutcome {
+    return try FfiConverterTypeWaddleAddOutcome.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeWaddleAddOutcome_lower(_ value: WaddleAddOutcome) -> RustBuffer {
+    return FfiConverterTypeWaddleAddOutcome.lower(value)
 }
 
 
@@ -9767,6 +10201,151 @@ public func FfiConverterTypeWaddleFeedPost_lower(_ value: WaddleFeedPost) -> Rus
 
 
 /**
+ * A room as the last-applied listing of a followed Space had it.
+ */
+public struct WaddleFollowedRoom: Equatable, Hashable {
+    public var jid: BareJid
+    public var name: String?
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(jid: BareJid, name: String?) {
+        self.jid = jid
+        self.name = name
+    }
+
+
+
+
+}
+
+#if compiler(>=6)
+extension WaddleFollowedRoom: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeWaddleFollowedRoom: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> WaddleFollowedRoom {
+        return
+            try WaddleFollowedRoom(
+                jid: FfiConverterTypeBareJid.read(from: &buf),
+                name: FfiConverterOptionString.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: WaddleFollowedRoom, into buf: inout [UInt8]) {
+        FfiConverterTypeBareJid.write(value.jid, into: &buf)
+        FfiConverterOptionString.write(value.name, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeWaddleFollowedRoom_lift(_ buf: RustBuffer) throws -> WaddleFollowedRoom {
+    return try FfiConverterTypeWaddleFollowedRoom.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeWaddleFollowedRoom_lower(_ value: WaddleFollowedRoom) -> RustBuffer {
+    return FfiConverterTypeWaddleFollowedRoom.lower(value)
+}
+
+
+/**
+ * A Space the account follows. This is what a [`WaddleFollowedSpaceStore`]
+ * persists, and what a sidebar groups rooms under.
+ */
+public struct WaddleFollowedSpace: Equatable, Hashable {
+    public var address: WaddleSpaceAddress
+    public var name: String?
+    /**
+     * The host's id of the subscription.
+     */
+    public var subscriptionId: String?
+    /**
+     * The rooms the Space listed when last applied.
+     */
+    public var rooms: [WaddleFollowedRoom]
+    /**
+     * Rooms the Space adds later are joined too.
+     */
+    public var joinNew: Bool
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(address: WaddleSpaceAddress, name: String?,
+        /**
+         * The host's id of the subscription.
+         */subscriptionId: String?,
+        /**
+         * The rooms the Space listed when last applied.
+         */rooms: [WaddleFollowedRoom],
+        /**
+         * Rooms the Space adds later are joined too.
+         */joinNew: Bool) {
+        self.address = address
+        self.name = name
+        self.subscriptionId = subscriptionId
+        self.rooms = rooms
+        self.joinNew = joinNew
+    }
+
+
+
+
+}
+
+#if compiler(>=6)
+extension WaddleFollowedSpace: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeWaddleFollowedSpace: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> WaddleFollowedSpace {
+        return
+            try WaddleFollowedSpace(
+                address: FfiConverterTypeWaddleSpaceAddress.read(from: &buf),
+                name: FfiConverterOptionString.read(from: &buf),
+                subscriptionId: FfiConverterOptionString.read(from: &buf),
+                rooms: FfiConverterSequenceTypeWaddleFollowedRoom.read(from: &buf),
+                joinNew: FfiConverterBool.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: WaddleFollowedSpace, into buf: inout [UInt8]) {
+        FfiConverterTypeWaddleSpaceAddress.write(value.address, into: &buf)
+        FfiConverterOptionString.write(value.name, into: &buf)
+        FfiConverterOptionString.write(value.subscriptionId, into: &buf)
+        FfiConverterSequenceTypeWaddleFollowedRoom.write(value.rooms, into: &buf)
+        FfiConverterBool.write(value.joinNew, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeWaddleFollowedSpace_lift(_ buf: RustBuffer) throws -> WaddleFollowedSpace {
+    return try FfiConverterTypeWaddleFollowedSpace.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeWaddleFollowedSpace_lower(_ value: WaddleFollowedSpace) -> RustBuffer {
+    return FfiConverterTypeWaddleFollowedSpace.lower(value)
+}
+
+
+/**
  * `urn:waddle:in-call:0` presence flags carried ALONGSIDE `<muji/>`
  * (never inside it): raised hand and self-reported mute. Presence is
  * last-writer-wins, so every update re-stamps BOTH flags.
@@ -13036,6 +13615,240 @@ public func FfiConverterTypeWaddleRegisterDeviceResult_lower(_ value: WaddleRegi
 
 
 /**
+ * A room a server or Space lists. Listing a room admits nobody: the room's
+ * host decides each join.
+ */
+public struct WaddleRemoteRoom: Equatable, Hashable {
+    public var jid: BareJid
+    public var name: String?
+    /**
+     * `true` when the browsed server itself hosts the room, so adding the
+     * Space or server joins it. `false` for a room a Space lists on
+     * another server: show it, never join it in bulk.
+     */
+    public var joinable: Bool
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(jid: BareJid, name: String?,
+        /**
+         * `true` when the browsed server itself hosts the room, so adding the
+         * Space or server joins it. `false` for a room a Space lists on
+         * another server: show it, never join it in bulk.
+         */joinable: Bool) {
+        self.jid = jid
+        self.name = name
+        self.joinable = joinable
+    }
+
+
+
+
+}
+
+#if compiler(>=6)
+extension WaddleRemoteRoom: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeWaddleRemoteRoom: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> WaddleRemoteRoom {
+        return
+            try WaddleRemoteRoom(
+                jid: FfiConverterTypeBareJid.read(from: &buf),
+                name: FfiConverterOptionString.read(from: &buf),
+                joinable: FfiConverterBool.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: WaddleRemoteRoom, into buf: inout [UInt8]) {
+        FfiConverterTypeBareJid.write(value.jid, into: &buf)
+        FfiConverterOptionString.write(value.name, into: &buf)
+        FfiConverterBool.write(value.joinable, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeWaddleRemoteRoom_lift(_ buf: RustBuffer) throws -> WaddleRemoteRoom {
+    return try FfiConverterTypeWaddleRemoteRoom.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeWaddleRemoteRoom_lower(_ value: WaddleRemoteRoom) -> RustBuffer {
+    return FfiConverterTypeWaddleRemoteRoom.lower(value)
+}
+
+
+/**
+ * A public Space of a server with the rooms it lists.
+ */
+public struct WaddleRemoteSpace: Equatable, Hashable {
+    public var address: WaddleSpaceAddress
+    public var title: String?
+    public var description: String?
+    /**
+     * The Space's rooms; `None` when they could not be read.
+     */
+    public var rooms: [WaddleRemoteRoom]?
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(address: WaddleSpaceAddress, title: String?, description: String?,
+        /**
+         * The Space's rooms; `None` when they could not be read.
+         */rooms: [WaddleRemoteRoom]?) {
+        self.address = address
+        self.title = title
+        self.description = description
+        self.rooms = rooms
+    }
+
+
+
+
+}
+
+#if compiler(>=6)
+extension WaddleRemoteSpace: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeWaddleRemoteSpace: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> WaddleRemoteSpace {
+        return
+            try WaddleRemoteSpace(
+                address: FfiConverterTypeWaddleSpaceAddress.read(from: &buf),
+                title: FfiConverterOptionString.read(from: &buf),
+                description: FfiConverterOptionString.read(from: &buf),
+                rooms: FfiConverterOptionSequenceTypeWaddleRemoteRoom.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: WaddleRemoteSpace, into buf: inout [UInt8]) {
+        FfiConverterTypeWaddleSpaceAddress.write(value.address, into: &buf)
+        FfiConverterOptionString.write(value.title, into: &buf)
+        FfiConverterOptionString.write(value.description, into: &buf)
+        FfiConverterOptionSequenceTypeWaddleRemoteRoom.write(value.rooms, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeWaddleRemoteSpace_lift(_ buf: RustBuffer) throws -> WaddleRemoteSpace {
+    return try FfiConverterTypeWaddleRemoteSpace.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeWaddleRemoteSpace_lower(_ value: WaddleRemoteSpace) -> RustBuffer {
+    return FfiConverterTypeWaddleRemoteSpace.lower(value)
+}
+
+
+/**
+ * What removing a Space or whole server did.
+ */
+public struct WaddleRemovalOutcome: Equatable, Hashable {
+    /**
+     * Spaces no longer followed.
+     */
+    public var unfollowed: [WaddleSpaceAddress]
+    /**
+     * Spaces whose host could not be told to end the subscription; they
+     * are no longer followed here regardless.
+     */
+    public var unsubscribeFailed: [WaddleSpaceAddress]
+    /**
+     * Rooms left, with their bookmarks deleted.
+     */
+    public var removed: [BareJid]
+    /**
+     * Rooms whose bookmark could not be deleted.
+     */
+    public var failed: [BareJid]
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(
+        /**
+         * Spaces no longer followed.
+         */unfollowed: [WaddleSpaceAddress],
+        /**
+         * Spaces whose host could not be told to end the subscription; they
+         * are no longer followed here regardless.
+         */unsubscribeFailed: [WaddleSpaceAddress],
+        /**
+         * Rooms left, with their bookmarks deleted.
+         */removed: [BareJid],
+        /**
+         * Rooms whose bookmark could not be deleted.
+         */failed: [BareJid]) {
+        self.unfollowed = unfollowed
+        self.unsubscribeFailed = unsubscribeFailed
+        self.removed = removed
+        self.failed = failed
+    }
+
+
+
+
+}
+
+#if compiler(>=6)
+extension WaddleRemovalOutcome: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeWaddleRemovalOutcome: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> WaddleRemovalOutcome {
+        return
+            try WaddleRemovalOutcome(
+                unfollowed: FfiConverterSequenceTypeWaddleSpaceAddress.read(from: &buf),
+                unsubscribeFailed: FfiConverterSequenceTypeWaddleSpaceAddress.read(from: &buf),
+                removed: FfiConverterSequenceTypeBareJid.read(from: &buf),
+                failed: FfiConverterSequenceTypeBareJid.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: WaddleRemovalOutcome, into buf: inout [UInt8]) {
+        FfiConverterSequenceTypeWaddleSpaceAddress.write(value.unfollowed, into: &buf)
+        FfiConverterSequenceTypeWaddleSpaceAddress.write(value.unsubscribeFailed, into: &buf)
+        FfiConverterSequenceTypeBareJid.write(value.removed, into: &buf)
+        FfiConverterSequenceTypeBareJid.write(value.failed, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeWaddleRemovalOutcome_lift(_ buf: RustBuffer) throws -> WaddleRemovalOutcome {
+    return try FfiConverterTypeWaddleRemovalOutcome.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeWaddleRemovalOutcome_lower(_ value: WaddleRemovalOutcome) -> RustBuffer {
+    return FfiConverterTypeWaddleRemovalOutcome.lower(value)
+}
+
+
+/**
  * XEP-0461 reply target attached to an outbound message.
  */
 public struct WaddleReplyTarget: Equatable, Hashable {
@@ -13882,6 +14695,99 @@ public func FfiConverterTypeWaddleSendOptions_lower(_ value: WaddleSendOptions) 
 
 
 /**
+ * Everything a user can add from a server.
+ */
+public struct WaddleServerListing: Equatable, Hashable {
+    /**
+     * The browsed server's canonical domain.
+     */
+    public var domain: String
+    /**
+     * Its XEP-0045 MUC service, when it lists one.
+     */
+    public var mucService: BareJid?
+    /**
+     * Its XEP-0503 Spaces service, when it lists one.
+     */
+    public var spacesService: BareJid?
+    public var spaces: [WaddleRemoteSpace]
+    /**
+     * Public rooms of its MUC service that no listed Space holds.
+     */
+    public var looseRooms: [WaddleRemoteRoom]
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(
+        /**
+         * The browsed server's canonical domain.
+         */domain: String,
+        /**
+         * Its XEP-0045 MUC service, when it lists one.
+         */mucService: BareJid?,
+        /**
+         * Its XEP-0503 Spaces service, when it lists one.
+         */spacesService: BareJid?, spaces: [WaddleRemoteSpace],
+        /**
+         * Public rooms of its MUC service that no listed Space holds.
+         */looseRooms: [WaddleRemoteRoom]) {
+        self.domain = domain
+        self.mucService = mucService
+        self.spacesService = spacesService
+        self.spaces = spaces
+        self.looseRooms = looseRooms
+    }
+
+
+
+
+}
+
+#if compiler(>=6)
+extension WaddleServerListing: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeWaddleServerListing: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> WaddleServerListing {
+        return
+            try WaddleServerListing(
+                domain: FfiConverterString.read(from: &buf),
+                mucService: FfiConverterOptionTypeBareJid.read(from: &buf),
+                spacesService: FfiConverterOptionTypeBareJid.read(from: &buf),
+                spaces: FfiConverterSequenceTypeWaddleRemoteSpace.read(from: &buf),
+                looseRooms: FfiConverterSequenceTypeWaddleRemoteRoom.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: WaddleServerListing, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.domain, into: &buf)
+        FfiConverterOptionTypeBareJid.write(value.mucService, into: &buf)
+        FfiConverterOptionTypeBareJid.write(value.spacesService, into: &buf)
+        FfiConverterSequenceTypeWaddleRemoteSpace.write(value.spaces, into: &buf)
+        FfiConverterSequenceTypeWaddleRemoteRoom.write(value.looseRooms, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeWaddleServerListing_lift(_ buf: RustBuffer) throws -> WaddleServerListing {
+    return try FfiConverterTypeWaddleServerListing.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeWaddleServerListing_lower(_ value: WaddleServerListing) -> RustBuffer {
+    return FfiConverterTypeWaddleServerListing.lower(value)
+}
+
+
+/**
  * XEP-0446 / XEP-0447 shared-file metadata exposed to Swift.
  */
 public struct WaddleSharedFile: Equatable, Hashable {
@@ -14055,6 +14961,75 @@ public func FfiConverterTypeWaddleSpace_lift(_ buf: RustBuffer) throws -> Waddle
 #endif
 public func FfiConverterTypeWaddleSpace_lower(_ value: WaddleSpace) -> RustBuffer {
     return FfiConverterTypeWaddleSpace.lower(value)
+}
+
+
+/**
+ * A Space on a Spaces service (XEP-0503): the PubSub node holding its rooms.
+ */
+public struct WaddleSpaceAddress: Equatable, Hashable {
+    /**
+     * The Spaces service, a domain-only bare JID such as `spaces.example.org`.
+     */
+    public var service: BareJid
+    /**
+     * The Space's PubSub node.
+     */
+    public var node: String
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(
+        /**
+         * The Spaces service, a domain-only bare JID such as `spaces.example.org`.
+         */service: BareJid,
+        /**
+         * The Space's PubSub node.
+         */node: String) {
+        self.service = service
+        self.node = node
+    }
+
+
+
+
+}
+
+#if compiler(>=6)
+extension WaddleSpaceAddress: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeWaddleSpaceAddress: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> WaddleSpaceAddress {
+        return
+            try WaddleSpaceAddress(
+                service: FfiConverterTypeBareJid.read(from: &buf),
+                node: FfiConverterString.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: WaddleSpaceAddress, into buf: inout [UInt8]) {
+        FfiConverterTypeBareJid.write(value.service, into: &buf)
+        FfiConverterString.write(value.node, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeWaddleSpaceAddress_lift(_ buf: RustBuffer) throws -> WaddleSpaceAddress {
+    return try FfiConverterTypeWaddleSpaceAddress.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeWaddleSpaceAddress_lower(_ value: WaddleSpaceAddress) -> RustBuffer {
+    return FfiConverterTypeWaddleSpaceAddress.lower(value)
 }
 
 
@@ -19860,6 +20835,109 @@ public func FfiConverterTypeWaddleReferenceType_lower(_ value: WaddleReferenceTy
 // Note that we don't yet support `indirect` for enums.
 // See https://github.com/mozilla/uniffi-rs/issues/396 for further discussion.
 /**
+ * A change to the rooms of a followed Space.
+ */
+
+public enum WaddleRemoteSpaceEvent: Equatable, Hashable {
+
+    /**
+     * The Space lists a room it did not. `joined` is `true` when this
+     * client joined it (hosted by the Space's server, and the user chose
+     * to join new rooms).
+     */
+    case roomAdded(space: WaddleSpaceAddress, room: BareJid, name: String?, joined: Bool
+    )
+    /**
+     * The Space no longer lists a room; it was left and its bookmark deleted.
+     */
+    case roomRemoved(space: WaddleSpaceAddress, room: BareJid
+    )
+    /**
+     * The Space gave a room another name.
+     */
+    case roomRenamed(space: WaddleSpaceAddress, room: BareJid, name: String?
+    )
+
+
+
+
+
+}
+
+#if compiler(>=6)
+extension WaddleRemoteSpaceEvent: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeWaddleRemoteSpaceEvent: FfiConverterRustBuffer {
+    typealias SwiftType = WaddleRemoteSpaceEvent
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> WaddleRemoteSpaceEvent {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+
+        case 1: return .roomAdded(space: try FfiConverterTypeWaddleSpaceAddress.read(from: &buf), room: try FfiConverterTypeBareJid.read(from: &buf), name: try FfiConverterOptionString.read(from: &buf), joined: try FfiConverterBool.read(from: &buf)
+        )
+
+        case 2: return .roomRemoved(space: try FfiConverterTypeWaddleSpaceAddress.read(from: &buf), room: try FfiConverterTypeBareJid.read(from: &buf)
+        )
+
+        case 3: return .roomRenamed(space: try FfiConverterTypeWaddleSpaceAddress.read(from: &buf), room: try FfiConverterTypeBareJid.read(from: &buf), name: try FfiConverterOptionString.read(from: &buf)
+        )
+
+        default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: WaddleRemoteSpaceEvent, into buf: inout [UInt8]) {
+        switch value {
+
+
+        case let .roomAdded(space,room,name,joined):
+            writeInt(&buf, Int32(1))
+            FfiConverterTypeWaddleSpaceAddress.write(space, into: &buf)
+            FfiConverterTypeBareJid.write(room, into: &buf)
+            FfiConverterOptionString.write(name, into: &buf)
+            FfiConverterBool.write(joined, into: &buf)
+
+
+        case let .roomRemoved(space,room):
+            writeInt(&buf, Int32(2))
+            FfiConverterTypeWaddleSpaceAddress.write(space, into: &buf)
+            FfiConverterTypeBareJid.write(room, into: &buf)
+
+
+        case let .roomRenamed(space,room,name):
+            writeInt(&buf, Int32(3))
+            FfiConverterTypeWaddleSpaceAddress.write(space, into: &buf)
+            FfiConverterTypeBareJid.write(room, into: &buf)
+            FfiConverterOptionString.write(name, into: &buf)
+
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeWaddleRemoteSpaceEvent_lift(_ buf: RustBuffer) throws -> WaddleRemoteSpaceEvent {
+    return try FfiConverterTypeWaddleRemoteSpaceEvent.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeWaddleRemoteSpaceEvent_lower(_ value: WaddleRemoteSpaceEvent) -> RustBuffer {
+    return FfiConverterTypeWaddleRemoteSpaceEvent.lower(value)
+}
+
+
+// Note that we don't yet support `indirect` for enums.
+// See https://github.com/mozilla/uniffi-rs/issues/396 for further discussion.
+/**
  * Whether the user is in a room, as their own XEP-0402 bookmark
  * records it for every client of the account.
  */
@@ -21090,6 +22168,316 @@ public func FfiConverterCallbackInterfaceWaddleEventListener_lift(_ handle: UInt
 #endif
 public func FfiConverterCallbackInterfaceWaddleEventListener_lower(_ v: WaddleEventListener) -> UInt64 {
     return FfiConverterCallbackInterfaceWaddleEventListener.lower(v)
+}
+
+
+
+
+/**
+ * Durable storage of the Spaces an account follows, implemented by the
+ * platform (a file, a database). The core calls `load` once when the
+ * account first uses remote Spaces and `save` after every change. Losing
+ * the record only stops automatic changes: joins and bookmarks are the
+ * user's own and live on the server.
+ */
+public protocol WaddleFollowedSpaceStore: AnyObject, Sendable {
+
+    func load(account: BareJid)  -> [WaddleFollowedSpace]
+
+    func save(account: BareJid, spaces: [WaddleFollowedSpace])
+
+}
+
+
+// Put the implementation in a struct so we don't pollute the top-level namespace
+fileprivate struct UniffiCallbackInterfaceWaddleFollowedSpaceStore {
+
+    // Create the VTable using a series of closures.
+    // Swift automatically converts these into C callback functions.
+    //
+    // Store the vtable directly.
+    static let vtable: UniffiVTableCallbackInterfaceWaddleFollowedSpaceStore = UniffiVTableCallbackInterfaceWaddleFollowedSpaceStore(
+        uniffiFree: { (uniffiHandle: UInt64) -> () in
+            do {
+                try FfiConverterCallbackInterfaceWaddleFollowedSpaceStore.handleMap.remove(handle: uniffiHandle)
+            } catch {
+                print("Uniffi callback interface WaddleFollowedSpaceStore: handle missing in uniffiFree")
+            }
+        },
+        uniffiClone: { (uniffiHandle: UInt64) -> UInt64 in
+            do {
+                return try FfiConverterCallbackInterfaceWaddleFollowedSpaceStore.handleMap.clone(handle: uniffiHandle)
+            } catch {
+                fatalError("Uniffi callback interface WaddleFollowedSpaceStore: handle missing in uniffiClone")
+            }
+        },
+        load: { (
+            uniffiHandle: UInt64,
+            account: RustBuffer,
+            uniffiOutReturn: UnsafeMutablePointer<RustBuffer>,
+            uniffiCallStatus: UnsafeMutablePointer<RustCallStatus>
+        ) in
+            let makeCall = {
+                () throws -> [WaddleFollowedSpace] in
+                guard let uniffiObj = try? FfiConverterCallbackInterfaceWaddleFollowedSpaceStore.handleMap.get(handle: uniffiHandle) else {
+                    throw UniffiInternalError.unexpectedStaleHandle
+                }
+                return uniffiObj.load(
+                     account: try FfiConverterTypeBareJid_lift(account)
+                )
+            }
+
+
+            let writeReturn = { uniffiOutReturn.pointee = FfiConverterSequenceTypeWaddleFollowedSpace.lower($0) }
+            uniffiTraitInterfaceCall(
+                callStatus: uniffiCallStatus,
+                makeCall: makeCall,
+                writeReturn: writeReturn
+            )
+        },
+        save: { (
+            uniffiHandle: UInt64,
+            account: RustBuffer,
+            spaces: RustBuffer,
+            uniffiOutReturn: UnsafeMutableRawPointer,
+            uniffiCallStatus: UnsafeMutablePointer<RustCallStatus>
+        ) in
+            let makeCall = {
+                () throws -> () in
+                guard let uniffiObj = try? FfiConverterCallbackInterfaceWaddleFollowedSpaceStore.handleMap.get(handle: uniffiHandle) else {
+                    throw UniffiInternalError.unexpectedStaleHandle
+                }
+                return uniffiObj.save(
+                     account: try FfiConverterTypeBareJid_lift(account),
+                     spaces: try FfiConverterSequenceTypeWaddleFollowedSpace.lift(spaces)
+                )
+            }
+
+
+            let writeReturn = { () }
+            uniffiTraitInterfaceCall(
+                callStatus: uniffiCallStatus,
+                makeCall: makeCall,
+                writeReturn: writeReturn
+            )
+        }
+    )
+
+    // Rust stores this pointer for future callback invocations, so it must live
+    // for the process lifetime (not just for the init function call).
+    //
+    // `nonisolated(unsafe)` is needed under Swift 6 strict concurrency.
+    // This is safe because the pointee is initialized once during static init
+    // and never mutated by either side of the FFI.  Its fields are C function pointers.
+    nonisolated(unsafe) static let vtablePtr: UnsafePointer<UniffiVTableCallbackInterfaceWaddleFollowedSpaceStore> = {
+        let ptr = UnsafeMutablePointer<UniffiVTableCallbackInterfaceWaddleFollowedSpaceStore>.allocate(capacity: 1)
+        ptr.initialize(to: vtable)
+        return UnsafePointer(ptr)
+    }()
+}
+
+private func uniffiCallbackInitWaddleFollowedSpaceStore() {
+    uniffi_waddle_xmpp_client_ffi_fn_init_callback_vtable_waddlefollowedspacestore(UniffiCallbackInterfaceWaddleFollowedSpaceStore.vtablePtr)
+}
+
+// FfiConverter protocol for callback interfaces
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterCallbackInterfaceWaddleFollowedSpaceStore {
+    fileprivate static let handleMap = UniffiHandleMap<WaddleFollowedSpaceStore>()
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+extension FfiConverterCallbackInterfaceWaddleFollowedSpaceStore : FfiConverter {
+    typealias SwiftType = WaddleFollowedSpaceStore
+    typealias FfiType = UInt64
+
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    public static func lift(_ handle: UInt64) throws -> SwiftType {
+        try handleMap.get(handle: handle)
+    }
+
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SwiftType {
+        let handle: UInt64 = try readInt(&buf)
+        return try lift(handle)
+    }
+
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    public static func lower(_ v: SwiftType) -> UInt64 {
+        return handleMap.insert(obj: v)
+    }
+
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    public static func write(_ v: SwiftType, into buf: inout [UInt8]) {
+        writeInt(&buf, lower(v))
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterCallbackInterfaceWaddleFollowedSpaceStore_lift(_ handle: UInt64) throws -> WaddleFollowedSpaceStore {
+    return try FfiConverterCallbackInterfaceWaddleFollowedSpaceStore.lift(handle)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterCallbackInterfaceWaddleFollowedSpaceStore_lower(_ v: WaddleFollowedSpaceStore) -> UInt64 {
+    return FfiConverterCallbackInterfaceWaddleFollowedSpaceStore.lower(v)
+}
+
+
+
+
+/**
+ * Receives room changes of followed Spaces that arrive while connected
+ * (PubSub notifications, and the re-read of every followed Space when a
+ * session becomes ready).
+ */
+public protocol WaddleRemoteSpaceListener: AnyObject, Sendable {
+
+    func onRemoteSpaceEvent(event: WaddleRemoteSpaceEvent)
+
+}
+
+
+// Put the implementation in a struct so we don't pollute the top-level namespace
+fileprivate struct UniffiCallbackInterfaceWaddleRemoteSpaceListener {
+
+    // Create the VTable using a series of closures.
+    // Swift automatically converts these into C callback functions.
+    //
+    // Store the vtable directly.
+    static let vtable: UniffiVTableCallbackInterfaceWaddleRemoteSpaceListener = UniffiVTableCallbackInterfaceWaddleRemoteSpaceListener(
+        uniffiFree: { (uniffiHandle: UInt64) -> () in
+            do {
+                try FfiConverterCallbackInterfaceWaddleRemoteSpaceListener.handleMap.remove(handle: uniffiHandle)
+            } catch {
+                print("Uniffi callback interface WaddleRemoteSpaceListener: handle missing in uniffiFree")
+            }
+        },
+        uniffiClone: { (uniffiHandle: UInt64) -> UInt64 in
+            do {
+                return try FfiConverterCallbackInterfaceWaddleRemoteSpaceListener.handleMap.clone(handle: uniffiHandle)
+            } catch {
+                fatalError("Uniffi callback interface WaddleRemoteSpaceListener: handle missing in uniffiClone")
+            }
+        },
+        onRemoteSpaceEvent: { (
+            uniffiHandle: UInt64,
+            event: RustBuffer,
+            uniffiOutReturn: UnsafeMutableRawPointer,
+            uniffiCallStatus: UnsafeMutablePointer<RustCallStatus>
+        ) in
+            let makeCall = {
+                () throws -> () in
+                guard let uniffiObj = try? FfiConverterCallbackInterfaceWaddleRemoteSpaceListener.handleMap.get(handle: uniffiHandle) else {
+                    throw UniffiInternalError.unexpectedStaleHandle
+                }
+                return uniffiObj.onRemoteSpaceEvent(
+                     event: try FfiConverterTypeWaddleRemoteSpaceEvent_lift(event)
+                )
+            }
+
+
+            let writeReturn = { () }
+            uniffiTraitInterfaceCall(
+                callStatus: uniffiCallStatus,
+                makeCall: makeCall,
+                writeReturn: writeReturn
+            )
+        }
+    )
+
+    // Rust stores this pointer for future callback invocations, so it must live
+    // for the process lifetime (not just for the init function call).
+    //
+    // `nonisolated(unsafe)` is needed under Swift 6 strict concurrency.
+    // This is safe because the pointee is initialized once during static init
+    // and never mutated by either side of the FFI.  Its fields are C function pointers.
+    nonisolated(unsafe) static let vtablePtr: UnsafePointer<UniffiVTableCallbackInterfaceWaddleRemoteSpaceListener> = {
+        let ptr = UnsafeMutablePointer<UniffiVTableCallbackInterfaceWaddleRemoteSpaceListener>.allocate(capacity: 1)
+        ptr.initialize(to: vtable)
+        return UnsafePointer(ptr)
+    }()
+}
+
+private func uniffiCallbackInitWaddleRemoteSpaceListener() {
+    uniffi_waddle_xmpp_client_ffi_fn_init_callback_vtable_waddleremotespacelistener(UniffiCallbackInterfaceWaddleRemoteSpaceListener.vtablePtr)
+}
+
+// FfiConverter protocol for callback interfaces
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterCallbackInterfaceWaddleRemoteSpaceListener {
+    fileprivate static let handleMap = UniffiHandleMap<WaddleRemoteSpaceListener>()
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+extension FfiConverterCallbackInterfaceWaddleRemoteSpaceListener : FfiConverter {
+    typealias SwiftType = WaddleRemoteSpaceListener
+    typealias FfiType = UInt64
+
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    public static func lift(_ handle: UInt64) throws -> SwiftType {
+        try handleMap.get(handle: handle)
+    }
+
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SwiftType {
+        let handle: UInt64 = try readInt(&buf)
+        return try lift(handle)
+    }
+
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    public static func lower(_ v: SwiftType) -> UInt64 {
+        return handleMap.insert(obj: v)
+    }
+
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    public static func write(_ v: SwiftType, into buf: inout [UInt8]) {
+        writeInt(&buf, lower(v))
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterCallbackInterfaceWaddleRemoteSpaceListener_lift(_ handle: UInt64) throws -> WaddleRemoteSpaceListener {
+    return try FfiConverterCallbackInterfaceWaddleRemoteSpaceListener.lift(handle)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterCallbackInterfaceWaddleRemoteSpaceListener_lower(_ v: WaddleRemoteSpaceListener) -> UInt64 {
+    return FfiConverterCallbackInterfaceWaddleRemoteSpaceListener.lower(v)
 }
 
 #if swift(>=5.8)
@@ -22391,6 +23779,54 @@ fileprivate struct FfiConverterOptionSequenceTypeWaddleMdsDisplayedEntry: FfiCon
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
+fileprivate struct FfiConverterOptionSequenceTypeWaddleRemoteRoom: FfiConverterRustBuffer {
+    typealias SwiftType = [WaddleRemoteRoom]?
+
+    public static func write(_ value: SwiftType, into buf: inout [UInt8]) {
+        guard let value = value else {
+            writeInt(&buf, Int8(0))
+            return
+        }
+        writeInt(&buf, Int8(1))
+        FfiConverterSequenceTypeWaddleRemoteRoom.write(value, into: &buf)
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SwiftType {
+        switch try readInt(&buf) as Int8 {
+        case 0: return nil
+        case 1: return try FfiConverterSequenceTypeWaddleRemoteRoom.read(from: &buf)
+        default: throw UniffiInternalError.unexpectedOptionalTag
+        }
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterOptionTypeBareJid: FfiConverterRustBuffer {
+    typealias SwiftType = BareJid?
+
+    public static func write(_ value: SwiftType, into buf: inout [UInt8]) {
+        guard let value = value else {
+            writeInt(&buf, Int8(0))
+            return
+        }
+        writeInt(&buf, Int8(1))
+        FfiConverterTypeBareJid.write(value, into: &buf)
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SwiftType {
+        switch try readInt(&buf) as Int8 {
+        case 0: return nil
+        case 1: return try FfiConverterTypeBareJid.read(from: &buf)
+        default: throw UniffiInternalError.unexpectedOptionalTag
+        }
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
 fileprivate struct FfiConverterOptionTypeJid: FfiConverterRustBuffer {
     typealias SwiftType = Jid?
 
@@ -23065,6 +24501,56 @@ fileprivate struct FfiConverterSequenceTypeWaddleFeedEntry: FfiConverterRustBuff
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
+fileprivate struct FfiConverterSequenceTypeWaddleFollowedRoom: FfiConverterRustBuffer {
+    typealias SwiftType = [WaddleFollowedRoom]
+
+    public static func write(_ value: [WaddleFollowedRoom], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypeWaddleFollowedRoom.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [WaddleFollowedRoom] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [WaddleFollowedRoom]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypeWaddleFollowedRoom.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterSequenceTypeWaddleFollowedSpace: FfiConverterRustBuffer {
+    typealias SwiftType = [WaddleFollowedSpace]
+
+    public static func write(_ value: [WaddleFollowedSpace], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypeWaddleFollowedSpace.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [WaddleFollowedSpace] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [WaddleFollowedSpace]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypeWaddleFollowedSpace.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
 fileprivate struct FfiConverterSequenceTypeWaddleInboxEntry: FfiConverterRustBuffer {
     typealias SwiftType = [WaddleInboxEntry]
 
@@ -23340,6 +24826,56 @@ fileprivate struct FfiConverterSequenceTypeWaddleReference: FfiConverterRustBuff
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
+fileprivate struct FfiConverterSequenceTypeWaddleRemoteRoom: FfiConverterRustBuffer {
+    typealias SwiftType = [WaddleRemoteRoom]
+
+    public static func write(_ value: [WaddleRemoteRoom], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypeWaddleRemoteRoom.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [WaddleRemoteRoom] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [WaddleRemoteRoom]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypeWaddleRemoteRoom.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterSequenceTypeWaddleRemoteSpace: FfiConverterRustBuffer {
+    typealias SwiftType = [WaddleRemoteSpace]
+
+    public static func write(_ value: [WaddleRemoteSpace], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypeWaddleRemoteSpace.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [WaddleRemoteSpace] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [WaddleRemoteSpace]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypeWaddleRemoteSpace.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
 fileprivate struct FfiConverterSequenceTypeWaddleRoomBot: FfiConverterRustBuffer {
     typealias SwiftType = [WaddleRoomBot]
 
@@ -23482,6 +25018,31 @@ fileprivate struct FfiConverterSequenceTypeWaddleSpace: FfiConverterRustBuffer {
         seq.reserveCapacity(Int(len))
         for _ in 0 ..< len {
             seq.append(try FfiConverterTypeWaddleSpace.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterSequenceTypeWaddleSpaceAddress: FfiConverterRustBuffer {
+    typealias SwiftType = [WaddleSpaceAddress]
+
+    public static func write(_ value: [WaddleSpaceAddress], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypeWaddleSpaceAddress.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [WaddleSpaceAddress] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [WaddleSpaceAddress]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypeWaddleSpaceAddress.read(from: &buf))
         }
         return seq
     }
@@ -23740,6 +25301,31 @@ fileprivate struct FfiConverterSequenceTypeWaddleCalendarDate: FfiConverterRustB
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
+fileprivate struct FfiConverterSequenceTypeWaddleRemoteSpaceEvent: FfiConverterRustBuffer {
+    typealias SwiftType = [WaddleRemoteSpaceEvent]
+
+    public static func write(_ value: [WaddleRemoteSpaceEvent], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypeWaddleRemoteSpaceEvent.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [WaddleRemoteSpaceEvent] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [WaddleRemoteSpaceEvent]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypeWaddleRemoteSpaceEvent.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
 fileprivate struct FfiConverterSequenceTypeWaddleWeekday: FfiConverterRustBuffer {
     typealias SwiftType = [WaddleWeekday]
 
@@ -23757,6 +25343,31 @@ fileprivate struct FfiConverterSequenceTypeWaddleWeekday: FfiConverterRustBuffer
         seq.reserveCapacity(Int(len))
         for _ in 0 ..< len {
             seq.append(try FfiConverterTypeWaddleWeekday.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterSequenceTypeBareJid: FfiConverterRustBuffer {
+    typealias SwiftType = [BareJid]
+
+    public static func write(_ value: [BareJid], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypeBareJid.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [BareJid] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [BareJid]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypeBareJid.read(from: &buf))
         }
         return seq
     }
@@ -24388,6 +25999,45 @@ private let initializationResult: InitializationResult = {
     if (uniffi_waddle_xmpp_client_ffi_checksum_method_waddleclient_register_push_device() != 54628) {
         return InitializationResult.apiChecksumMismatch
     }
+    if (uniffi_waddle_xmpp_client_ffi_checksum_method_waddleclient_add_channel() != 3688) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_waddle_xmpp_client_ffi_checksum_method_waddleclient_add_everything() != 64759) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_waddle_xmpp_client_ffi_checksum_method_waddleclient_add_space() != 63548) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_waddle_xmpp_client_ffi_checksum_method_waddleclient_browse_server() != 43920) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_waddle_xmpp_client_ffi_checksum_method_waddleclient_follow_space() != 36641) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_waddle_xmpp_client_ffi_checksum_method_waddleclient_followed_spaces() != 7797) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_waddle_xmpp_client_ffi_checksum_method_waddleclient_remove_channel() != 4479) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_waddle_xmpp_client_ffi_checksum_method_waddleclient_remove_server() != 22659) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_waddle_xmpp_client_ffi_checksum_method_waddleclient_remove_space() != 52208) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_waddle_xmpp_client_ffi_checksum_method_waddleclient_set_followed_space_store() != 3073) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_waddle_xmpp_client_ffi_checksum_method_waddleclient_set_remote_space_listener() != 49186) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_waddle_xmpp_client_ffi_checksum_method_waddleclient_sync_space() != 35032) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_waddle_xmpp_client_ffi_checksum_method_waddleclient_unfollow_space() != 62862) {
+        return InitializationResult.apiChecksumMismatch
+    }
     if (uniffi_waddle_xmpp_client_ffi_checksum_method_waddleclient_create_room() != 54669) {
         return InitializationResult.apiChecksumMismatch
     }
@@ -24487,11 +26137,22 @@ private let initializationResult: InitializationResult = {
     if (uniffi_waddle_xmpp_client_ffi_checksum_constructor_waddlehomeserverlookup_new() != 35339) {
         return InitializationResult.apiChecksumMismatch
     }
+    if (uniffi_waddle_xmpp_client_ffi_checksum_method_waddlefollowedspacestore_load() != 63999) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_waddle_xmpp_client_ffi_checksum_method_waddlefollowedspacestore_save() != 53774) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_waddle_xmpp_client_ffi_checksum_method_waddleremotespacelistener_on_remote_space_event() != 63579) {
+        return InitializationResult.apiChecksumMismatch
+    }
     if (uniffi_waddle_xmpp_client_ffi_checksum_method_waddleeventlistener_on_event() != 13709) {
         return InitializationResult.apiChecksumMismatch
     }
 
     uniffiCallbackInitWaddleEventListener()
+    uniffiCallbackInitWaddleFollowedSpaceStore()
+    uniffiCallbackInitWaddleRemoteSpaceListener()
     return InitializationResult.ok
 }()
 

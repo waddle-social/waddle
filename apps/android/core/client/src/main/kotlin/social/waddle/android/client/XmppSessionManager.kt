@@ -244,6 +244,24 @@ class XmppSessionManager(
      * [PeerAvatarRepository]).
      */
     val peerAvatars: PeerAvatarSource = avatarRepository
+
+    private val remoteNameResolver = RemoteNameResolver(
+        names = stores.displayNameStore,
+        fetcher = RemoteNameFetcher(profile::resolveRemoteName),
+        scope = avatarScope,
+        ownJid = { activeSession.ownBareJid },
+        isRoom = { jid ->
+            jid in stores.roomStore.joinedRooms.value ||
+                stores.roomStore.channels.value.any { it.roomJid.equals(jid, ignoreCase = true) }
+        },
+        clock = clock,
+    )
+
+    /**
+     * Remote people's names for the UI: read from their vCard4 on first
+     * sight (policy in [RemoteNameResolver]).
+     */
+    val remoteNames: RemoteNameSource = remoteNameResolver
     private val extensions = ExtensionCommandVerbs(activeSession, stores)
 
     private val catchup =
@@ -932,6 +950,7 @@ class XmppSessionManager(
         messenger.clearAcknowledged()
         stores.clear()
         avatarRepository.clear()
+        remoteNameResolver.clear()
         readState.clearPending()
         resume.clear()
         callStore.clear()

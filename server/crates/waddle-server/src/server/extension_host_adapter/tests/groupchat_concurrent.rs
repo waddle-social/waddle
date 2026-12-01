@@ -17,6 +17,7 @@ async fn two_bots(f: IngressFixture) {
     let mut tx = f.uow.begin().await.expect("transaction");
     ExtensionGrantRepository::sync_configured(
         &mut tx,
+        &"example.com".parse::<jid::DomainPart>().expect("tenant"),
         &[direct_ingress::plugin(), other.clone()]
             .into_iter()
             .map(|plugin| ConfiguredPluginGrants {
@@ -34,7 +35,7 @@ async fn two_bots(f: IngressFixture) {
     invocation.plugin_id = other;
     invocation.actor_jid = fixture
         .adapter
-        .plugin_actor_jid(&invocation.plugin_id)
+        .plugin_actor_jid(&super::direct_ingress::tenant(), &invocation.plugin_id)
         .expect("bot actor");
     fixture
         .adapter

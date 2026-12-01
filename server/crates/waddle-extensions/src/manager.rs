@@ -27,9 +27,7 @@ use crate::actor::WasmExtensionActor;
 use crate::config::{ExtensionConfig, ExtensionModuleConfig};
 use crate::host_tools::{DenyingExtensionHostTools, ExtensionHostTools};
 use crate::oci::OciExtensionPuller;
-use crate::runtime::{
-    DenyingExtensionInferenceHost, ExtensionInferenceHost, LoadedExtension, WasmRuntime,
-};
+use crate::runtime::{DenyingExtensionInferenceHost, ExtensionInferenceHost};
 use crate::types::{
     is_official_namespace, message_has_framework_envelope, CommandAction, CommandInvocation,
     CommandNode, CommandSessionId, DetectedLink, DisplayText, ExtensionCapability, ExtensionEffect,
@@ -181,6 +179,7 @@ impl std::fmt::Debug for ExtensionManager {
 mod construction;
 mod invocation;
 mod launch_signing;
+mod loader;
 mod manifest;
 mod message_context;
 mod message_helpers;
@@ -194,6 +193,7 @@ use launch_signing::{
     constant_time_eq, launch_expiry_at, launch_payload_digest, pubsub_node_placeholder_value,
     sign_launch_token, submitted_launch_payload_digest,
 };
+pub use loader::{ArtifactDigest, ExtensionLoader};
 use manifest::{runtime_grants_for_module, validate_manifest_against_module};
 use message_context::{
     detect_links, effective_module_config_json, push_feature_namespace,

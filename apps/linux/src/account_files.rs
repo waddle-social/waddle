@@ -10,6 +10,8 @@
 //! * `$XDG_CONFIG_HOME/waddle/accounts/<key>.json`: that account's settings.
 //! * `$XDG_STATE_HOME/waddle/outbox-<key>.json`: its unsent messages
 //!   (`delivery.rs` reads and writes the contents).
+//! * `$XDG_STATE_HOME/waddle/followed-spaces-<key>.json`: the Spaces it
+//!   follows on other servers (`session_remote.rs`).
 //!
 //! A missing or damaged file means the defaults, and is replaced by the next
 //! save. Writes go through a temporary file and a rename.
@@ -59,6 +61,14 @@ impl Paths {
             .map(|dir| dir.join(format!("outbox-{key}.json")))
     }
 
+    /// The Spaces an account follows on other servers (see
+    /// `session_remote.rs`); `None` when there is no state directory.
+    pub fn followed_spaces(&self, key: &AccountKey) -> Option<PathBuf> {
+        self.state
+            .as_ref()
+            .map(|dir| dir.join(format!("followed-spaces-{key}.json")))
+    }
+
     pub fn load_registry(&self) -> Registry {
         read_json(&self.registry())
     }
@@ -84,6 +94,7 @@ impl Paths {
         let files = [self.settings(key)]
             .into_iter()
             .chain(self.outbox(key))
+            .chain(self.followed_spaces(key))
             .collect::<Vec<_>>();
         for file in files {
             match fs::remove_file(&file) {
@@ -168,7 +179,7 @@ impl AccountSettings {
     }
 }
 
-fn read_json<T: Default + for<'de> Deserialize<'de>>(path: &Path) -> T {
+pub(crate) fn read_json<T: Default + for<'de> Deserialize<'de>>(path: &Path) -> T {
     match fs::read(path) {
         Ok(bytes) => serde_json::from_slice(&bytes).unwrap_or_else(|error| {
             tracing::warn!(%error, path = %path.display(), "account file is unreadable; using defaults");
@@ -183,7 +194,7 @@ fn read_json<T: Default + for<'de> Deserialize<'de>>(path: &Path) -> T {
     }
 }
 
-fn write_json<T: Serialize>(path: &Path, value: &T) -> std::io::Result<()> {
+pub(crate) fn write_json<T: Serialize>(path: &Path, value: &T) -> std::io::Result<()> {
     let dir = path
         .parent()
         .ok_or_else(|| std::io::Error::other("account file has no directory"))?;
@@ -315,9 +326,13 @@ mod tests {
             let outbox = paths.outbox(account).expect("state directory");
             fs::create_dir_all(outbox.parent().expect("directory")).expect("directory");
             fs::write(&outbox, "{}").expect("write");
+            let followed = paths.followed_spaces(account).expect("state directory");
+            fs::write(&followed, "{}").expect("write");
         }
         paths.wipe(&a);
         assert!(!paths.outbox(&a).expect("dir").exists());
+        assert!(!paths.followed_spaces(&a).expect("dir").exists());
+        assert!(paths.followed_spaces(&b).expect("dir").exists());
         assert!(!paths.settings(&a).exists());
         assert!(paths.outbox(&b).expect("dir").exists());
         assert!(paths.settings(&b).exists());
