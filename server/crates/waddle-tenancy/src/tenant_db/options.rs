@@ -87,6 +87,16 @@ pub struct TenantDbOptions {
     pub expected_schema_version: Option<i64>,
     /// Enforce foreign keys on the connection.
     pub foreign_keys: bool,
+    /// An interactive transaction with no command for this long is rolled back
+    /// and later use returns `TransactionTimedOut`.
+    pub tx_idle_timeout: Duration,
+    /// A gap between statements of one interactive transaction longer than
+    /// this is logged at warn level and counted.
+    pub tx_gap_warn: Duration,
+    /// Read-only owner threads (each with its own connection) serving
+    /// autocommit `query` and `TxMode::Read` transactions. 0 sends all reads
+    /// through the writer thread.
+    pub read_connections: usize,
     pub(crate) limit: OpenLimit,
 }
 
@@ -100,6 +110,9 @@ impl Default for TenantDbOptions {
             retry_max_delay: Duration::from_millis(100),
             expected_schema_version: None,
             foreign_keys: true,
+            tx_idle_timeout: Duration::from_secs(5),
+            tx_gap_warn: Duration::from_millis(250),
+            read_connections: 2,
             limit: OpenLimit::new(DEFAULT_MAX_OPEN),
         }
     }
@@ -130,6 +143,24 @@ impl TenantDbOptions {
     #[must_use]
     pub fn with_expected_schema_version(mut self, version: i64) -> Self {
         self.expected_schema_version = Some(version);
+        self
+    }
+
+    #[must_use]
+    pub fn with_tx_idle_timeout(mut self, timeout: Duration) -> Self {
+        self.tx_idle_timeout = timeout;
+        self
+    }
+
+    #[must_use]
+    pub fn with_tx_gap_warn(mut self, threshold: Duration) -> Self {
+        self.tx_gap_warn = threshold;
+        self
+    }
+
+    #[must_use]
+    pub fn with_read_connections(mut self, n: usize) -> Self {
+        self.read_connections = n;
         self
     }
 
