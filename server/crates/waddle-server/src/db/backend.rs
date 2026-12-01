@@ -177,6 +177,9 @@ pub(super) async fn connect_backend(
 #[derive(Clone)]
 pub(super) enum DatabaseBackend {
     Sqlite(SqlitePool),
+    /// A per-tenant Turso database served by its owner thread (ADR-0022).
+    /// SQLite dialect; admission is the owner thread's own serialization.
+    Tenant(waddle_tenancy::TenantDb),
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -206,6 +209,14 @@ impl DatabaseBackend {
                     last_insert_rowid: Some(result.last_insert_rowid()),
                 })
             }
+            DatabaseBackend::Tenant(db) => {
+                let _permit = permit;
+                let rows_affected = db.execute(sql, tenant_params(params)).await?;
+                Ok(ExecutionResult {
+                    rows_affected,
+                    last_insert_rowid: None,
+                })
+            }
         }
     }
 
@@ -222,6 +233,12 @@ impl DatabaseBackend {
                 for statement in sql.split(';').map(str::trim).filter(|s| !s.is_empty()) {
                     sqlx::query(statement).execute(&mut *tx).await?;
                 }
+                tx.commit().await?;
+            }
+            DatabaseBackend::Tenant(db) => {
+                let _permit = permit;
+                let mut tx = db.begin(waddle_tenancy::tenant_db::TxMode::Write).await?;
+                tx.execute_batch(sql).await?;
                 tx.commit().await?;
             }
         }
@@ -245,7 +262,55 @@ impl DatabaseBackend {
                 let fetched: Vec<SqliteRow> = query.fetch_all(pool).await?;
                 sqlite_rows_to_rows(fetched)
             }
+            DatabaseBackend::Tenant(db) => {
+                let _permit = permit;
+                Ok(tenant_rows_to_rows(
+                    db.query(sql, tenant_params(params)).await?,
+                ))
+            }
         }
+    }
+}
+
+fn tenant_params(params: Vec<Value>) -> Vec<waddle_tenancy::tenant_db::Value> {
+    use waddle_tenancy::tenant_db::Value as T;
+    params
+        .into_iter()
+        .map(|value| match value {
+            Value::NullInteger | Value::NullReal | Value::NullText | Value::NullBlob => T::Null,
+            Value::Integer(v) => T::Integer(v),
+            Value::Real(v) => T::Real(v),
+            Value::Text(v) => T::Text(v),
+            Value::Blob(v) => T::Blob(v),
+        })
+        .collect()
+}
+
+fn tenant_rows_to_rows(rows: Vec<waddle_tenancy::tenant_db::Row>) -> Rows {
+    use waddle_tenancy::tenant_db::Value as T;
+    let column_count = rows.first().map(|row| row.len()).unwrap_or(0);
+    let converted = rows
+        .into_iter()
+        .map(|row| Row {
+            values: row
+                .into_values()
+                .into_iter()
+                .map(|value| match value {
+                    // Matches the SQLite arm: an untyped NULL decodes as the
+                    // first nullable type it is probed with (integer).
+                    T::Null => Value::NullInteger,
+                    T::Integer(v) => Value::Integer(v),
+                    T::Real(v) => Value::Real(v),
+                    T::Text(v) => Value::Text(v),
+                    T::Blob(v) => Value::Blob(v),
+                })
+                .collect(),
+        })
+        .collect();
+    Rows {
+        rows: converted,
+        cursor: 0,
+        column_count,
     }
 }
 
@@ -374,6 +439,12 @@ pub struct Transaction<'a> {
 
 enum TransactionInner<'a> {
     Sqlite(sqlx::Transaction<'a, sqlx::Sqlite>),
+    /// Interactive tenant transaction; dropping the handle rolls it back.
+    /// The lifetime parameter is only used by the SQLite arm.
+    Tenant(
+        waddle_tenancy::tenant_db::TenantTxHandle,
+        std::marker::PhantomData<&'a ()>,
+    ),
 }
 
 /// Take SQLite's write lock on a task of its own, so the caller's timeout
@@ -403,7 +474,7 @@ impl<'a> Transaction<'a> {
     /// SQL dialect of the connection held by this transaction.
     pub fn driver(&self) -> DatabaseDriver {
         match &self.inner {
-            TransactionInner::Sqlite(_) => DatabaseDriver::Sqlite,
+            TransactionInner::Sqlite(_) | TransactionInner::Tenant(..) => DatabaseDriver::Sqlite,
         }
     }
 
@@ -412,10 +483,28 @@ impl<'a> Transaction<'a> {
         admission_permit: tokio::sync::OwnedSemaphorePermit,
         _acquisition_deadline: tokio::time::Instant,
     ) -> Result<Self, DatabaseError> {
-        let DatabaseBackend::Sqlite(pool) = backend;
+        match backend {
+            DatabaseBackend::Sqlite(pool) => Ok(Self {
+                inner: TransactionInner::Sqlite(pool.begin().await?),
+                _sqlite_admission_permit: Some(admission_permit),
+            }),
+            // A tenant has a single writer, and a deferred transaction cannot
+            // upgrade on a read connection, so a general-purpose `begin` takes
+            // the write transaction (same as `begin_immediate`).
+            DatabaseBackend::Tenant(db) => {
+                Self::begin_tenant(db, waddle_tenancy::tenant_db::TxMode::Write).await
+            }
+        }
+    }
+
+    /// Begin a tenant transaction in `mode`.
+    pub(super) async fn begin_tenant(
+        db: &waddle_tenancy::TenantDb,
+        mode: waddle_tenancy::tenant_db::TxMode,
+    ) -> Result<Self, DatabaseError> {
         Ok(Self {
-            inner: TransactionInner::Sqlite(pool.begin().await?),
-            _sqlite_admission_permit: Some(admission_permit),
+            inner: TransactionInner::Tenant(db.begin(mode).await?, std::marker::PhantomData),
+            _sqlite_admission_permit: None,
         })
     }
 
@@ -435,6 +524,9 @@ impl<'a> Transaction<'a> {
                 TransactionInner::Sqlite(begin_sqlite_immediate(pool.clone()).await?),
                 Some(admission_permit),
             ),
+            DatabaseBackend::Tenant(db) => {
+                return Self::begin_tenant(db, waddle_tenancy::tenant_db::TxMode::Write).await;
+            }
         };
         Ok(Self {
             inner,
@@ -446,6 +538,7 @@ impl<'a> Transaction<'a> {
     pub(crate) fn sqlite_connection(&mut self) -> Option<&mut sqlx::SqliteConnection> {
         match &mut self.inner {
             TransactionInner::Sqlite(tx) => Some(&mut **tx),
+            TransactionInner::Tenant(..) => None,
         }
     }
 
@@ -465,6 +558,7 @@ impl<'a> Transaction<'a> {
                 let result = q.execute(&mut **tx).await?;
                 Ok(result.rows_affected())
             }
+            TransactionInner::Tenant(tx, _) => Ok(tx.execute(sql, tenant_params(params)).await?),
         }
     }
 
@@ -484,6 +578,9 @@ impl<'a> Transaction<'a> {
                 let fetched: Vec<SqliteRow> = q.fetch_all(&mut **tx).await?;
                 sqlite_rows_to_rows(fetched)
             }
+            TransactionInner::Tenant(tx, _) => Ok(tenant_rows_to_rows(
+                tx.query(sql, tenant_params(params)).await?,
+            )),
         }
     }
 
@@ -495,6 +592,7 @@ impl<'a> Transaction<'a> {
             TransactionInner::Sqlite(tx) => {
                 sqlx::raw_sql(sql).execute(&mut **tx).await?;
             }
+            TransactionInner::Tenant(tx, _) => tx.execute_batch(sql).await?,
         }
         Ok(())
     }
@@ -503,6 +601,7 @@ impl<'a> Transaction<'a> {
     pub async fn rollback(self) -> Result<(), DatabaseError> {
         match self.inner {
             TransactionInner::Sqlite(tx) => tx.rollback().await?,
+            TransactionInner::Tenant(tx, _) => tx.rollback().await?,
         }
         Ok(())
     }
@@ -511,6 +610,7 @@ impl<'a> Transaction<'a> {
     pub async fn commit(self) -> Result<(), DatabaseError> {
         match self.inner {
             TransactionInner::Sqlite(tx) => tx.commit().await?,
+            TransactionInner::Tenant(tx, _) => tx.commit().await?,
         }
         Ok(())
     }

@@ -46,6 +46,10 @@ pub enum DatabaseError {
     #[error("Internal database error: {0}")]
     Internal(#[from] sqlx::Error),
 
+    /// A per-tenant Turso database failed (ADR-0022).
+    #[error("Tenant database error: {0}")]
+    Tenant(#[from] waddle_tenancy::TenantDbError),
+
     /// `DatabaseConfig::pool_size` was 0.
     /// A zero-sized pool can never serve a connection: left unchecked, the
     /// first query against it would instead hang for the pool's acquire
@@ -53,6 +57,45 @@ pub enum DatabaseError {
     /// time instead.
     #[error("{which} pool size must be at least 1 (got 0)")]
     PoolSizeZero { which: &'static str },
+}
+
+/// Driver-independent classification of a [`DatabaseError`], so callers need
+/// not match on sqlx or tenant-database error types.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DatabaseErrorKind {
+    /// A unique, foreign-key, check or trigger constraint rejected the write.
+    Constraint,
+    /// Lock contention or a write conflict; re-running the unit of work may
+    /// succeed.
+    Busy,
+    /// Any other SQL or engine error.
+    Sql,
+    /// Not a statement failure (connection, pool, ledger, lineage, ...).
+    Other,
+}
+
+impl DatabaseError {
+    pub fn kind(&self) -> DatabaseErrorKind {
+        use waddle_tenancy::TenantDbError as T;
+        match self {
+            Self::Internal(sqlx::Error::Database(error)) => {
+                if !matches!(error.kind(), sqlx::error::ErrorKind::Other) {
+                    return DatabaseErrorKind::Constraint;
+                }
+                // SQLite extended result codes keep the primary code in the
+                // low byte: 5 = BUSY, 6 = LOCKED.
+                match error.code().and_then(|code| code.parse::<u32>().ok()) {
+                    Some(code) if matches!(code & 0xff, 5 | 6) => DatabaseErrorKind::Busy,
+                    _ => DatabaseErrorKind::Sql,
+                }
+            }
+            Self::Tenant(T::Constraint(_)) => DatabaseErrorKind::Constraint,
+            Self::Tenant(T::Busy(_) | T::Conflict(_)) => DatabaseErrorKind::Busy,
+            Self::Tenant(T::Sql(_)) => DatabaseErrorKind::Sql,
+            Self::MigrationApply { source, .. } => source.kind(),
+            _ => DatabaseErrorKind::Other,
+        }
+    }
 }
 
 /// Default main-pool connection cap, preserving the behavior that was
@@ -124,7 +167,28 @@ impl Database {
     pub(crate) fn sqlite_pool(&self) -> Option<&SqlitePool> {
         match &self.backend {
             DatabaseBackend::Sqlite(pool) => Some(pool),
+            DatabaseBackend::Tenant(_) => None,
         }
+    }
+
+    /// Wrap a per-tenant Turso database. The schema is the consolidated
+    /// tenant baseline, provisioned from a template, so migration runners
+    /// must be bypassed (see [`Database::schema_is_baseline`]).
+    pub fn from_tenant_db(name: &str, db: waddle_tenancy::TenantDb) -> Self {
+        Self {
+            admission: PoolAdmission::unbounded(MAIN_POOL_ACQUIRE_TIMEOUT),
+            database_url: format!("tenant:{}", db.path().display()),
+            backend: DatabaseBackend::Tenant(db),
+            name: name.to_string(),
+            driver: DatabaseDriver::Sqlite,
+        }
+    }
+
+    /// True when the schema is already the consolidated baseline (a tenant
+    /// database provisioned from the template), so callers must skip
+    /// `CREATE TABLE`/migration-ledger work instead of running it.
+    pub fn schema_is_baseline(&self) -> bool {
+        matches!(self.backend, DatabaseBackend::Tenant(_))
     }
 
     /// Wrap a physical external SQLx pool so shared database helpers can run
@@ -220,6 +284,17 @@ impl Database {
         let acquisition_deadline = self.admission.acquisition_deadline();
         let permit = self.admission.acquire_until(acquisition_deadline).await?;
         Transaction::begin(&self.backend, permit, acquisition_deadline).await
+    }
+
+    /// Begin a read-only transaction. On a tenant database this is a snapshot
+    /// on a read connection and writes fail; on SQLite it is a plain `begin`.
+    pub async fn begin_read(&self) -> Result<Transaction<'_>, DatabaseError> {
+        match &self.backend {
+            DatabaseBackend::Tenant(db) => {
+                Transaction::begin_tenant(db, waddle_tenancy::tenant_db::TxMode::Read).await
+            }
+            DatabaseBackend::Sqlite(_) => self.begin().await,
+        }
     }
 
     /// Begin a transaction that acquires the database write lock

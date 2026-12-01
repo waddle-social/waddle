@@ -57,6 +57,9 @@ macro_rules! db_params {
 mod cancelled_begin_tests;
 
 #[cfg(test)]
+mod tenant_backend_tests;
+
+#[cfg(test)]
 mod tests;
 
 mod database;
@@ -65,5 +68,6 @@ use database::sqlite_url_query_requests_memory;
 pub use database::Database;
 pub use database::DatabaseConfig;
 pub use database::DatabaseError;
+pub use database::DatabaseErrorKind;
 pub(crate) use database::SqlitePoolStorage;
 pub use database::DEFAULT_POOL_SIZE;
