@@ -125,6 +125,14 @@ impl DatabasePushServiceStore {
         publish_options: Option<&Element>,
     ) -> Result<(), XmppError> {
         validate_len("Push Service node", node, MAX_NODE_ID_LEN)?;
+        // An account enables only its own tenant's Push Service.
+        if let Some(own_service) = self.owner_service(owner_bare_jid)? {
+            if own_service.as_str() != service_jid {
+                return Err(XmppError::forbidden(Some(
+                    "Push Service belongs to another tenant".to_string(),
+                )));
+            }
+        }
         self.ensure_xep0060_push_node_for_owner(owner_bare_jid, node)
             .await?;
         let now_ms = crate::time::now_ms();

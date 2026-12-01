@@ -29,6 +29,7 @@ mod runtime_attach_tests;
 mod secrets;
 mod settlement;
 mod store;
+mod tenancy;
 #[cfg(test)]
 pub(crate) mod test_support;
 mod types;
@@ -45,6 +46,10 @@ pub use pubsub_backing::ensure_xep0060_push_node;
 pub use runtime_attach::PushServiceAttachError;
 pub(crate) use secrets::PushSecretCipher;
 pub use store::DatabasePushServiceStore;
+pub use tenancy::{
+    FirstPartyPushServices, PushServiceDirectory, PushServices, PushTenantIdentities,
+    PushTenantIdentity,
+};
 pub(crate) use types::{CanonicalNotificationTerminalProof, PushQueueAcceptanceError};
 pub use types::{
     PushDeliveryAttempt, PushDevicePlatform, PushDeviceRegistration, PushFanoutResult,

@@ -1740,17 +1740,23 @@ async fn create_websocket_state(
     let web_push_sender: Arc<dyn waddle_xmpp::push::WebPushSender> = Arc::new(
         waddle_xmpp::push::limiter::RateLimitedWebPushSender::new(raw_sender, limiter),
     );
-    // RFC 8292 §2 — the VAPID `sub` claim identifies this push service
-    // operator. We use `mailto:postmaster@<xmpp_domain>` per RFC 2142 so
-    // relays (FCM, Mozilla autopush, Apple Web Push) have a reachable
-    // contact when our deliveries misbehave.
-    let vapid_sub = waddle_xmpp::push::types::VapidSub::default_for_domain(&xmpp_domain)
-        .map_err(|error| anyhow::anyhow!("failed to derive VAPID sub claim: {error}"))?;
+    // One Push Service store serves every active tenant's `push.<domain>`;
+    // each account's nodes, registrations and notifications stay at its own
+    // tenant's service. RFC 8292 §2: the VAPID key is shared, while each
+    // delivery's `sub` claim is `mailto:postmaster@<recipient's tenant
+    // domain>` (RFC 2142), so a relay reaches that tenant's operator.
+    let push_services = crate::push_service::PushServices::of_tenants(
+        Arc::clone(&state.tenant_resolver),
+        crate::push_service::PushTenantIdentity::new(
+            xmpp_domain.parse()?,
+            service_domains.push.parse()?,
+        ),
+    );
     let push_service = if runtime_role {
         DatabasePushServiceStore::attach_existing(
             state.db_pool.global().clone(),
             server_config.session_key.as_bytes(),
-            service_domains.push.parse()?,
+            push_services.clone(),
             Arc::clone(&pubsub_storage),
         )
         .await
@@ -1764,13 +1770,13 @@ async fn create_websocket_state(
         DatabasePushServiceStore::new_with_secret_key_and_pubsub(
             state.db_pool.global().clone(),
             server_config.session_key.as_bytes(),
-            service_domains.push.parse()?,
+            push_services.clone(),
             Arc::clone(&pubsub_storage),
         )
         .await
         .map_err(|error| anyhow::anyhow!("failed to initialize XMPP Push Service: {error}"))?
     }
-    .with_web_push_provider(vapid_signer, web_push_sender, vapid_sub)
+    .with_web_push_provider(vapid_signer, web_push_sender)
     .with_inbox_storage(Arc::clone(&state.inbox_storage));
     // APNs (#529): the `.p8` provider key is read once here. A
     // configured-but-unusable key fails boot rather than leaving Apple

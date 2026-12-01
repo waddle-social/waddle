@@ -83,13 +83,10 @@ impl DatabasePushServiceStore {
                 "Push node not active".to_string(),
             )));
         }
-        ensure_xep0060_push_node(
-            &boundary.storage,
-            &boundary.service_jid,
-            owner_bare_jid,
-            node,
-        )
-        .await
+        let Some(service) = self.owner_service(owner_bare_jid)? else {
+            return Ok(());
+        };
+        ensure_xep0060_push_node(&boundary.storage, &service, owner_bare_jid, node).await
     }
 
     /// Complete the independent PubSub projection outside provider/queue
@@ -110,14 +107,15 @@ impl DatabasePushServiceStore {
         let state = if let (Some(boundary), Some(service)) =
             (&self.pubsub_boundary, job.push_service_jid())
         {
-            if service != &boundary.service_jid {
+            // A publication backs only the owner's own tenant's service.
+            if boundary.service_for_owner(job.owner_bare_jid()).as_ref() != Some(service) {
                 return Err(XmppError::bad_request(Some(
                     "push service backing target mismatch".to_string(),
                 )));
             }
             if !crate::pubsub_authz::can_publish(
                 &boundary.storage,
-                &boundary.service_jid,
+                service,
                 job.node(),
                 job.owner_bare_jid(),
                 false,
@@ -162,13 +160,7 @@ impl DatabasePushServiceStore {
             let item = PubSubItem::new(Some(job.item_id().to_string()), Some(payload));
             match boundary
                 .storage
-                .publish_push_item_versioned(
-                    &boundary.service_jid,
-                    job.owner_bare_jid(),
-                    &node,
-                    &item,
-                    version,
-                )
+                .publish_push_item_versioned(service, job.owner_bare_jid(), &node, &item, version)
                 .await
                 .map_err(|error| error.into_xmpp_error())?
             {

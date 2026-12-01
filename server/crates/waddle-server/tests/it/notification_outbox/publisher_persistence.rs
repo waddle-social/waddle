@@ -14,7 +14,8 @@ use waddle_server::notification_outbox::{
 };
 use waddle_server::push_registrations::DatabasePushRegistrationStore;
 use waddle_server::push_service::{
-    DatabasePushServiceStore, PushDevicePlatform, PushDeviceRegistration,
+    DatabasePushServiceStore, PushDevicePlatform, PushDeviceRegistration, PushTenantIdentities,
+    PushTenantIdentity,
 };
 use waddle_server::test_support::attach_notification_candidate_lineage_for_test;
 use waddle_xmpp::ingress::{
@@ -265,7 +266,7 @@ async fn terminal_transaction_rolls_back(fixture: IngressFixture) {
             &registrations,
             &inbox,
             &blocking,
-            &bare("other-push.example.com"),
+            &renamed_first_party(),
         )
         .await
         .expect_err("settlement trigger must abort terminal transaction");
@@ -303,7 +304,7 @@ async fn terminal_transaction_rolls_back(fixture: IngressFixture) {
             &registrations,
             &inbox,
             &blocking,
-            &bare("other-push.example.com"),
+            &renamed_first_party(),
         )
         .await
         .expect("retry terminal transaction");
@@ -839,4 +840,13 @@ async fn postgres_terminal_proof_rolls_back_all_statements() {
     if let Some(fixture) = IngressFixture::postgres("publisher_proof_rollback").await {
         publisher_transaction_rolls_back(fixture, RollbackOperation::TerminalProof).await;
     }
+}
+
+/// The recipients' tenant with a first-party Push Service other than the
+/// queued job's, so the job's target is not first-party for them.
+fn renamed_first_party() -> PushTenantIdentities {
+    PushTenantIdentities::new(vec![PushTenantIdentity::new(
+        "example.com".parse().expect("domain"),
+        bare("other-push.example.com"),
+    )])
 }

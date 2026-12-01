@@ -419,7 +419,14 @@ where
         DatabasePushServiceStore::new_with_secret_key_and_pubsub(
             app_state.db_pool.global().clone(),
             test_push_service_secret(),
-            "push.example.com".parse().expect("push service jid"),
+            // Mirror `http.rs`: every active tenant's `push.<domain>`.
+            crate::push_service::PushServices::of_tenants(
+                Arc::clone(&app_state.tenant_resolver),
+                crate::push_service::PushTenantIdentity::new(
+                    "example.com".parse().expect("fixture domain"),
+                    "push.example.com".parse().expect("push service jid"),
+                ),
+            ),
             pubsub_storage.clone(),
         )
         .await

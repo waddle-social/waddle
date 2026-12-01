@@ -13,6 +13,8 @@ use super::{NotificationOutboxError, NotificationOutboxStore, PushServiceNodeNam
 /// One notification for a remote Push Service.
 #[derive(Debug, Clone)]
 pub struct RemotePushPublication {
+    /// The account notified, whose tenant's domain publishes.
+    pub recipient: BareJid,
     pub service: BareJid,
     pub node: PushServiceNodeName,
     /// The outbox job this publishes, and the attempt, which name the IQ.

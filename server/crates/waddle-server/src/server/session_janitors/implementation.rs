@@ -4299,21 +4299,16 @@ async fn run_notification_outbox_sweep_inner(
                 }
             }
         }
-        // The first-party Push Service is the default tenant's.
-        let first_party_service_jid = match state.deps.default_services.push.parse() {
-            Ok(jid) => jid,
-            Err(error) => {
-                warn!(
-                    error = %error,
-                    push_service = %state.deps.default_services.push,
-                    "Notification outbox janitor cannot parse first-party Push Service JID"
-                );
-                waddle_xmpp::telemetry::reliability::record_janitor_sweep(
-                    Janitor::NotificationOutbox,
-                    SweepOutcome::Failed,
-                );
-                return;
-            }
+        // Each recipient is notified through its own tenant's first-party
+        // Push Service, as the tenants served now describe them.
+        let Some(first_party_services) = state.deps.protocol.push_service.first_party_services()
+        else {
+            warn!("Notification outbox janitor has no Push Service boundary to deliver through");
+            waddle_xmpp::telemetry::reliability::record_janitor_sweep(
+                Janitor::NotificationOutbox,
+                SweepOutcome::Failed,
+            );
+            return;
         };
         if timed {
             let recovered =
@@ -4378,7 +4373,7 @@ async fn run_notification_outbox_sweep_inner(
                     .notification_settings_projection
                     .as_ref(),
                 deps,
-                &first_party_service_jid,
+                &first_party_services,
                 DrainBatch { scope, batch_size },
             )
             .await
@@ -4407,7 +4402,7 @@ async fn run_notification_outbox_sweep_inner(
                 state.deps.protocol.push_store.as_ref(),
                 state.deps.protocol.inbox_storage.as_ref(),
                 state.deps.protocol.blocking_storage.as_ref(),
-                &first_party_service_jid,
+                &first_party_services,
                 DrainBatch { scope, batch_size },
             )
             .await

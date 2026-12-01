@@ -32,7 +32,7 @@ use waddle_server::push_service::{
 };
 use waddle_xmpp::pubsub::PubSubItem;
 use waddle_xmpp::push::names::NS_PUSH_NAMES;
-use waddle_xmpp::push::types::{VapidSub, WebPushOutcome};
+use waddle_xmpp::push::types::WebPushOutcome;
 use waddle_xmpp::push::{WebPushRequest, WebPushSender};
 use waddle_xmpp::xep::xep0357::NS_PUSH;
 
@@ -272,8 +272,7 @@ async fn store_with_web_push_sender(sender: Arc<dyn WebPushSender>) -> DatabaseP
     let signer = VapidStorage::load_or_provision(db, &rand::random::<[u8; 32]>())
         .await
         .expect("VAPID signer");
-    let sub = VapidSub::default_for_domain("example.com").expect("vapid sub");
-    store.with_web_push_provider(signer, sender, sub)
+    store.with_web_push_provider(signer, sender)
 }
 
 async fn device_status(store: &DatabasePushServiceStore, node: &str, device_id: &str) -> String {
@@ -319,11 +318,7 @@ async fn missing_backing_retries_are_bounded_without_provider_sends() {
     )
     .await
     .expect("store")
-    .with_web_push_provider(
-        signer,
-        Arc::new(sender.clone()),
-        VapidSub::default_for_domain("example.com").expect("sub"),
-    );
+    .with_web_push_provider(signer, Arc::new(sender.clone()));
     let owner = owner();
     let node = store.ensure_node(&owner, "web").await.expect("node");
     let (p256dh, auth) = fresh_subscription_material();

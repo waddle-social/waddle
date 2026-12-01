@@ -6,15 +6,16 @@ use super::display_names::PushDisplayNameLookupBudget;
 use super::publisher_persistence::retire_registration_outbox_tx;
 use super::publisher_persistence::{current_unread_count_for_job, PublisherTransition};
 use super::{
-    xep0191_blocks_notification_job, BareJid, BlockingStorage, DrainBatch, DrainScope, Element,
-    Error, InboxStorage, NotificationOutboxError, NotificationOutboxJob,
-    NotificationOutboxPublishOutcome, NotificationOutboxStatus, NotificationOutboxStore,
-    PubSubItem, PushSubscriptionStore, SuppressedReason,
+    xep0191_blocks_notification_job, BlockingStorage, DrainBatch, DrainScope, Element, Error,
+    InboxStorage, NotificationOutboxError, NotificationOutboxJob, NotificationOutboxPublishOutcome,
+    NotificationOutboxStatus, NotificationOutboxStore, PubSubItem, PushSubscriptionStore,
+    SuppressedReason,
 };
 #[cfg(test)]
 use super::{STATUS_FAILED, STATUS_IN_PROGRESS, STATUS_PUBLISHED, STATUS_QUEUED};
 use crate::push_service::CanonicalNotificationTerminalProof;
 use crate::push_service::DatabasePushServiceStore;
+use crate::push_service::FirstPartyPushServices;
 use tracing::Instrument;
 
 struct PublishDependencies<'a> {
@@ -22,7 +23,7 @@ struct PublishDependencies<'a> {
     push_store: &'a dyn PushSubscriptionStore,
     inbox_storage: &'a dyn InboxStorage,
     blocking_storage: &'a dyn BlockingStorage,
-    first_party_service_jid: &'a BareJid,
+    first_party: &'a dyn FirstPartyPushServices,
     name_lookup_budget: PushDisplayNameLookupBudget,
 }
 
@@ -208,7 +209,7 @@ impl NotificationOutboxStore {
         push_store: &dyn PushSubscriptionStore,
         inbox_storage: &dyn InboxStorage,
         blocking_storage: &dyn BlockingStorage,
-        first_party_service_jid: &BareJid,
+        first_party: &dyn FirstPartyPushServices,
         batch: DrainBatch,
     ) -> Result<Vec<NotificationOutboxPublishOutcome>, NotificationOutboxError> {
         let DrainBatch { scope, batch_size } = batch;
@@ -219,7 +220,7 @@ impl NotificationOutboxStore {
             push_store,
             inbox_storage,
             blocking_storage,
-            first_party_service_jid,
+            first_party,
             name_lookup_budget: PushDisplayNameLookupBudget::default(),
         };
         for job in jobs {
@@ -312,7 +313,7 @@ impl NotificationOutboxStore {
         push_store: &dyn PushSubscriptionStore,
         inbox_storage: &dyn InboxStorage,
         blocking_storage: &dyn BlockingStorage,
-        first_party_service_jid: &BareJid,
+        first_party: &dyn FirstPartyPushServices,
     ) -> Result<NotificationOutboxPublishOutcome, NotificationOutboxError> {
         self.publish_claimed_job_with_deps(
             job,
@@ -321,7 +322,7 @@ impl NotificationOutboxStore {
                 push_store,
                 inbox_storage,
                 blocking_storage,
-                first_party_service_jid,
+                first_party,
                 name_lookup_budget: PushDisplayNameLookupBudget::default(),
             },
         )
@@ -338,7 +339,7 @@ impl NotificationOutboxStore {
             push_store,
             inbox_storage,
             blocking_storage,
-            first_party_service_jid,
+            first_party,
             ref mut name_lookup_budget,
         } = *deps;
         if job.approved_payload.is_some() && self.claimed_job_is_current(job).await? {
@@ -401,7 +402,40 @@ impl NotificationOutboxStore {
             }
         }
 
-        let remote_target = job.push_service_jid() != first_party_service_jid;
+        // The job is published through the recipient's own tenant's Push
+        // Service or to a remote one, never through another tenant's.
+        let Some(own_service) = first_party.service_for_recipient(&job.recipient_bare_jid) else {
+            tracing::warn!(
+                job_id = job.job_id.as_str(),
+                failure = "tenant_unresolved",
+                "notification recipient's tenant is not served; not publishing"
+            );
+            waddle_xmpp::telemetry::reliability::increment_push_tenant_unresolved(
+                waddle_xmpp::telemetry::attributes::PushTenantStage::OutboxPublish,
+            );
+            return self
+                .retry_or_fail_outcome_for_claimed_job(job, PublishFailureClass::InvalidTarget)
+                .await;
+        };
+        let remote_target = job.push_service_jid() != own_service;
+        if remote_target && first_party.is_first_party_service(job.push_service_jid()) {
+            tracing::warn!(
+                job_id = job.job_id.as_str(),
+                failure = "other_tenant_service",
+                "notification job names another tenant's Push Service; not publishing"
+            );
+            if self
+                .mark_job_failed_with_failure(job, PublishFailureClass::InvalidTarget)
+                .await?
+            {
+                return Ok(NotificationOutboxPublishOutcome::Failed {
+                    job_id: job.job_id.clone(),
+                });
+            }
+            return self
+                .retry_or_fail_outcome_for_claimed_job(job, PublishFailureClass::InvalidTarget)
+                .await;
+        }
         let remote_publisher = self.remote_publisher.get().cloned();
         if remote_target && remote_publisher.is_none() {
             if self
@@ -625,6 +659,7 @@ impl NotificationOutboxStore {
             .map_err(|_| NotificationOutboxError::InvalidDeliveryIdentity)?;
         let outcome = publisher
             .publish(super::RemotePushPublication {
+                recipient: job.recipient_bare_jid.clone(),
                 service: job.push_service_jid.clone(),
                 node: job.node.clone(),
                 job: delivery,

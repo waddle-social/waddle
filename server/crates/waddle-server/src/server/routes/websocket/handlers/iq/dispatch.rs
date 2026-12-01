@@ -401,7 +401,7 @@ pub async fn handle_iq_with_conn_state(
             &iq,
             state,
             phase.bound_jid(),
-            push_domain.as_str(),
+            conn_state.tenant,
             response_from,
             response_to,
         )
