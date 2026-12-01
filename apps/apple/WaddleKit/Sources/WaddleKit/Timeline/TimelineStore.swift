@@ -59,6 +59,10 @@ public final class TimelineStore {
     /// Conversations a batch changed, published when it ends; nil outside
     /// a batch.
     private var conversationsChangedInBatch: Set<ConversationID>?
+    private var batchDuplicateKeys: [ConversationID: Set<DuplicateKey>] = [:]
+    /// New rows can share one merge until a reader needs the resident entries.
+    private var pendingBatchEntries: [ConversationID: [Entry]] = [:]
+    private var conversationsWithUnorderedDates: Set<ConversationID> = []
 
     /// Rows a conversation keeps once live inserts start trimming.
     public var capacity: Int { maxItemsPerConversation }
@@ -102,8 +106,8 @@ public final class TimelineStore {
 
     /// Ingests a batch of messages, such as an archive page, as one change:
     /// each conversation it touches publishes once, not once per message.
-    /// Rows stay sorted throughout, so the timeline and the results are the
-    /// same as ingesting the messages one by one.
+    /// The timeline and the results are the same as ingesting the messages
+    /// one by one.
     @discardableResult
     public func ingest(contentsOf messages: [WireMessage], receivedAt: Date = Date()) -> [TimelineIngestResult] {
         ingest(contentsOf: messages, receivedAt: receivedAt, onMutation: { _, _ in })
@@ -119,8 +123,14 @@ public final class TimelineStore {
             guard let route = account?.route(message) else { return .ignored }
             return ingest(message, route: route, receivedAt: receivedAt) { onMutation(route.conversation, $0) }
         }
-        let changed = conversationsChangedInBatch ?? []
+        // Deferred rows are flushed by their own key, so none is stranded
+        // if the set of changed conversations was reset meanwhile.
+        let changed = (conversationsChangedInBatch ?? []).union(pendingBatchEntries.keys)
+        for conversation in changed {
+            flushPendingBatchEntries(in: conversation)
+        }
         conversationsChangedInBatch = nil
+        batchDuplicateKeys.removeAll()
         for conversation in changed {
             publish(conversation)
         }
@@ -225,24 +235,22 @@ public final class TimelineStore {
     /// Once a server copy arrives its stamped metadata takes precedence.
     func setLinkPreviewOnLocalEcho(of message: OutboundMessage, preview: LinkPreview?) {
         let conversation = message.conversation
-        guard var list = entries[conversation],
-              let index = list.firstIndex(where: { $0.isLocalEcho && $0.item.id == message.clientID })
+        flushPendingBatchEntries(in: conversation)
+        guard let index = entries[conversation]?.firstIndex(where: { $0.isLocalEcho && $0.item.id == message.clientID })
         else { return }
         let previews = preview.map { [$0] } ?? []
-        guard list[index].item.message.linkPreviews != previews else { return }
-        list[index].item.message.linkPreviews = previews
-        entries[conversation] = list
+        guard entries[conversation]?[index].item.message.linkPreviews != previews else { return }
+        entries[conversation]?[index].item.message.linkPreviews = previews
         publish(conversation)
     }
 
     /// Removes a local echo that never went out (a failed send the user
     /// discards or retries under a new id).
     public func removeLocalEcho(id: String, in conversation: ConversationID) {
-        guard var list = entries[conversation],
-              let index = list.firstIndex(where: { $0.isLocalEcho && $0.item.id == id })
+        flushPendingBatchEntries(in: conversation)
+        guard let index = entries[conversation]?.firstIndex(where: { $0.isLocalEcho && $0.item.id == id })
         else { return }
-        list.remove(at: index)
-        entries[conversation] = list
+        entries[conversation]?.remove(at: index)
         publish(conversation)
     }
 
@@ -255,6 +263,8 @@ public final class TimelineStore {
 
     public func clear() {
         entries.removeAll()
+        pendingBatchEntries.removeAll()
+        conversationsWithUnorderedDates.removeAll()
         parked.removeAll()
         newestWireDate.removeAll()
         unverifiedThreadReplies.removeAll()
@@ -301,6 +311,7 @@ public final class TimelineStore {
         let room = timeline(for: conversation)
         let matches = room.archiveMatches(for: thread.threadID, replies: replies)
         guard !matches.isEmpty else { return }
+        archive.flushPendingBatchEntries(in: conversation)
         let archiveEntries = Dictionary(uniqueKeysWithValues: (archive.entries[conversation] ?? []).map {
             ($0.item.presentationID, $0)
         })
@@ -382,31 +393,15 @@ public final class TimelineStore {
 
     private func insert(_ item: TimelineItem, tombstone: Tombstone?, isLocalEcho: Bool) -> TimelineIngestResult {
         let conversation = item.conversation
-        var list = entries[conversation] ?? []
+        let inBatch = conversationsChangedInBatch != nil
+        let keys = inBatch ? duplicateKeys(of: item, archiveUID: item.roomArchiveUID) : []
         recordWireDate(item.timestamp, in: conversation)
-        if let index = duplicateIndex(of: item, in: list) {
-            let existing = list[index]
-            var updated = superseding(existing, with: item, isLocalEcho: isLocalEcho)
-            if existing.roomArchiveUID == nil, let uid = item.roomArchiveUID {
-                // Keep the first UID even when this copy changes no rendered
-                // fields, or a later live payload replaces its archive source.
-                var learned = updated ?? existing
-                learned.roomArchiveUID = uid
-                updated = learned
+        if !inBatch || mightMatchDuplicate(keys, in: conversation) {
+            flushPendingBatchEntries(in: conversation)
+            if let index = duplicateIndex(of: item, in: entries[conversation] ?? []) {
+                updateDuplicate(at: index, with: item, tombstone: tombstone, isLocalEcho: isLocalEcho)
+                return .duplicate
             }
-            if let tombstone, (updated ?? existing).mutations.tombstone == nil {
-                // An archive tombstone for a row loaded before it was retracted.
-                var marked = updated ?? existing
-                marked.mutations.tombstone = tombstone
-                updated = marked
-            }
-            if let replaced = updated {
-                list[index] = drainParked(into: replaced, conversation: conversation)
-                list.sort(by: Entry.precedes)
-                entries[conversation] = list
-                publish(conversation)
-            }
-            return .duplicate
         }
 
         var entry = Entry(
@@ -419,8 +414,19 @@ public final class TimelineStore {
             roomArchiveUID: item.roomArchiveUID
         )
         entry = drainParked(into: entry, conversation: conversation)
-        // Into place rather than append-and-sort: the list is already sorted.
-        let position = list.lastIndex { !Entry.precedes(entry, $0) }.map { $0 + 1 } ?? list.startIndex
+        recordUnorderedDate(of: entry)
+        if inBatch {
+            batchDuplicateKeys[conversation, default: []].formUnion(keys)
+            if canDeferInsert(of: entry) {
+                pendingBatchEntries[conversation, default: []].append(entry)
+                publish(conversation)
+                return .inserted(enriched(entry, among: []))
+            }
+        }
+
+        flushPendingBatchEntries(in: conversation)
+        var list = entries.removeValue(forKey: conversation) ?? []
+        let position = insertionPosition(of: entry, in: list)
         list.insert(entry, at: position)
         var trimmedArchive = false
         if !entry.isArchived {
@@ -436,6 +442,100 @@ public final class TimelineStore {
             onArchiveTrimmed?(conversation, list.lazy.compactMap(\.archiveID).first)
         }
         return .inserted(enriched(entry, among: list))
+    }
+
+    private func updateDuplicate(at index: Int, with item: TimelineItem, tombstone: Tombstone?, isLocalEcho: Bool) {
+        let conversation = item.conversation
+        guard let existing = entries[conversation]?[index] else { return }
+        var updated = superseding(existing, with: item, isLocalEcho: isLocalEcho)
+        if existing.roomArchiveUID == nil, let uid = item.roomArchiveUID {
+            // Keep the first UID even if this copy changes no rendered fields.
+            var learned = updated ?? existing
+            learned.roomArchiveUID = uid
+            updated = learned
+        }
+        if let tombstone, (updated ?? existing).mutations.tombstone == nil {
+            // An archive tombstone for a row loaded before it was retracted.
+            var marked = updated ?? existing
+            marked.mutations.tombstone = tombstone
+            updated = marked
+        }
+        guard let updated else { return }
+        let replaced = drainParked(into: updated, conversation: conversation)
+        recordUnorderedDate(of: replaced)
+        entries[conversation]?[index] = replaced
+        entries[conversation]?.sort(by: Entry.precedes)
+        if conversationsChangedInBatch != nil {
+            batchDuplicateKeys[conversation, default: []].formUnion(
+                duplicateKeys(of: replaced.item, archiveUID: replaced.roomArchiveUID)
+            )
+        }
+        publish(conversation)
+    }
+
+    private func recordUnorderedDate(of entry: Entry) {
+        if entry.sortDate?.timeIntervalSinceReferenceDate.isNaN == true {
+            conversationsWithUnorderedDates.insert(entry.item.conversation)
+        }
+    }
+
+    private func insertionPosition(of entry: Entry, in list: [Entry]) -> Int {
+        if let last = list.last, !Entry.precedes(entry, last) { return list.endIndex }
+        // A NaN date makes the ordering predicate nonmonotone.
+        if conversationsWithUnorderedDates.contains(entry.item.conversation) {
+            return list.lastIndex { !Entry.precedes(entry, $0) }.map { $0 + 1 } ?? list.startIndex
+        }
+        var lower = list.startIndex
+        var upper = list.endIndex
+        while lower < upper {
+            let middle = lower + (upper - lower) / 2
+            if Entry.precedes(entry, list[middle]) {
+                upper = middle
+            } else {
+                lower = middle + 1
+            }
+        }
+        return lower
+    }
+
+    private func canDeferInsert(of entry: Entry) -> Bool {
+        let conversation = entry.item.conversation
+        guard !conversationsWithUnorderedDates.contains(conversation) else { return false }
+        // An unverified thread reply's insert result can depend on its neighbors.
+        if conversation.isRoom, let threadID = entry.item.wireContainingThreadID,
+           unverifiedThreadReplies[ThreadKey(room: conversation.jid, threadID: threadID)] != nil {
+            return false
+        }
+        let pending = pendingBatchEntries[conversation]?.count ?? 0
+        return entry.isArchived || (entries[conversation]?.count ?? 0) + pending < maxItemsPerConversation
+    }
+
+    private func flushPendingBatchEntries(in conversation: ConversationID) {
+        guard var pending = pendingBatchEntries.removeValue(forKey: conversation) else { return }
+        pending.sort(by: Entry.precedes)
+        guard var list = entries.removeValue(forKey: conversation), !list.isEmpty else {
+            entries[conversation] = pending
+            return
+        }
+        if !Entry.precedes(pending[0], list[list.count - 1]) {
+            list.append(contentsOf: pending)
+        } else if Entry.precedes(pending[pending.count - 1], list[0]) {
+            list.insert(contentsOf: pending, at: 0)
+        } else {
+            var merged: [Entry] = []
+            merged.reserveCapacity(list.count + pending.count)
+            var index = list.startIndex
+            for row in pending {
+                while index < list.endIndex, !Entry.precedes(row, list[index]) {
+                    merged.append(list[index])
+                    index += 1
+                }
+                merged.append(row)
+            }
+            merged.append(contentsOf: list[index...])
+            list = merged
+        }
+        entries[conversation] = list
     }
 
     /// Decides whether a duplicate replaces the stored row. Returns nil to
@@ -537,7 +637,9 @@ public final class TimelineStore {
     }
 
     func recordResidentThreadMutation(_ ranked: RankedMutation, in conversation: ConversationID) {
-        guard !unverifiedThreadReplies.isEmpty, let list = entries[conversation],
+        guard !unverifiedThreadReplies.isEmpty else { return }
+        flushPendingBatchEntries(in: conversation)
+        guard let list = entries[conversation],
               let index = resolveTarget(in: list, mutation: ranked.mutation, isGroupchat: true),
               let threadID = list[index].item.wireContainingThreadID else { return }
         let thread = ThreadKey(room: conversation.jid, threadID: threadID)
@@ -555,11 +657,11 @@ public final class TimelineStore {
 
     @discardableResult
     func apply(_ ranked: RankedMutation, in conversation: ConversationID, parkIfUnloaded: Bool = true) -> Bool {
+        flushPendingBatchEntries(in: conversation)
         let mutation = ranked.mutation
-        var list = entries[conversation] ?? []
-        let target = resolveTarget(in: list, mutation: mutation, isGroupchat: conversation.isRoom)
+        let target = resolveTarget(in: entries[conversation] ?? [], mutation: mutation, isGroupchat: conversation.isRoom)
         if !parkIfUnloaded, target == nil { return false }
-        guard let index = target, mutationReady(list[index], mutation) else {
+        guard let index = target, let existing = entries[conversation]?[index], mutationReady(existing, mutation) else {
             var queue = parked[conversation] ?? []
             queue.append(ranked)
             if let maxPendingMutations, queue.count > maxPendingMutations {
@@ -568,13 +670,12 @@ public final class TimelineStore {
             parked[conversation] = queue
             return true
         }
-        var updated = list[index].applying(ranked, conversation: conversation)
-        guard updated != list[index] else { return false }
+        var updated = existing.applying(ranked, conversation: conversation)
+        guard updated != existing else { return false }
         if case .correction = mutation {
             updated = drainParked(into: updated, conversation: conversation)
         }
-        list[index] = updated
-        entries[conversation] = list
+        entries[conversation]?[index] = updated
         publish(conversation)
         return true
     }
@@ -630,6 +731,34 @@ public final class TimelineStore {
             return revision == fastening.sourceRevisionID
         }
         return true
+    }
+
+    /// A collision still needs the exact matcher to resolve priority and ambiguity.
+    private func mightMatchDuplicate(_ keys: [DuplicateKey], in conversation: ConversationID) -> Bool {
+        if batchDuplicateKeys[conversation] == nil {
+            var resident: Set<DuplicateKey> = []
+            for entry in entries[conversation] ?? [] {
+                resident.formUnion(duplicateKeys(of: entry.item, archiveUID: entry.roomArchiveUID))
+            }
+            batchDuplicateKeys[conversation] = resident
+        }
+        return batchDuplicateKeys[conversation]?.isDisjoint(with: keys) == false
+    }
+
+    private func duplicateKeys(of item: TimelineItem, archiveUID: String?) -> [DuplicateKey] {
+        if item.conversation.isRoom {
+            var keys: [DuplicateKey] = []
+            if let id = item.roomStanzaID { keys.append(.roomStanza(id)) }
+            if let archiveUID { keys.append(.roomArchive(archiveUID)) }
+            if let alias = item.roomAuthorAliases {
+                keys.append(contentsOf: alias.ids.lazy.map { DuplicateKey.roomAlias(alias.author, $0) })
+            }
+            return keys
+        }
+        guard let sender = senderKey(item.from, isGroupchat: false) else { return [] }
+        var keys: [DuplicateKey] = [.directRow(sender, item.id)]
+        keys.append(contentsOf: item.identity.uniqueWireIDs.lazy.map { DuplicateKey.directWire(sender, $0) })
+        return keys
     }
 
     private func duplicateIndex(of incoming: TimelineItem, in list: [Entry]) -> Int? {
@@ -785,6 +914,14 @@ public final class TimelineStore {
 }
 
 // MARK: - Entry state
+
+private enum DuplicateKey: Hashable {
+    case roomStanza(String)
+    case roomArchive(String)
+    case roomAlias(BareJID, String)
+    case directRow(String, String)
+    case directWire(String, String)
+}
 
 private struct Rank: Comparable, Hashable {
     let date: Date?
