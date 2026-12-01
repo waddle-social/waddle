@@ -1,0 +1,28 @@
+//! Per-tenant database actor.
+//!
+//! Each open tenant database file is owned by exactly one dedicated OS thread
+//! that holds the only `turso::Connection`. turso calls block the calling
+//! thread and are not cancellation safe, so no tokio worker ever touches a
+//! connection: every request is a message, and a transaction is one
+//! synchronous closure that runs to completion on the owner thread. Dropping a
+//! caller's future can therefore never interleave statements or leave a
+//! transaction open (see ADR-0022 and the PR 0 gate results).
+//!
+//! No turso types appear in this API. Provisioning goes through a prebuilt
+//! template file ([`build_template`], [`provision_from_template`]) and opening
+//! a tenant only version-checks the schema, never re-runs DDL.
+
+mod blocking;
+mod error;
+mod handle;
+mod options;
+mod template;
+mod value;
+mod worker;
+
+pub use error::TenantDbError;
+pub use handle::TenantDb;
+pub use options::{OpenLimit, TenantDbOptions, DEFAULT_MAX_OPEN};
+pub use template::{build_template, provision_from_template};
+pub use value::{Row, Value};
+pub use worker::Tx;
