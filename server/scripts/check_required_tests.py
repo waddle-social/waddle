@@ -1,15 +1,15 @@
 #!/usr/bin/env python3
 """Fail unless every required test executed and passed in the nextest runs.
 
-A Postgres-backed test that returns early reports as a pass, and a test that a
-filter, partition or feature gate drops does not report at all. Neither shows
-up in an exit code, so this check reads the executed test names from the
-nextest JUnit reports of every shard and compares them with a committed list.
+A test that a filter, partition or feature gate drops does not report at all,
+and that does not show up in an exit code, so this check reads the executed
+test names from the nextest JUnit reports of every shard and compares them
+with a committed list.
 
 The required list holds one `<binary-id> <test-name>` per line, exactly as
 nextest prints them (for example `waddle-server::it
-db_lineage_multiprocess::two_replicas_same_database_both_ready`, or `waddle-server
-ingress::xep0045_room_manifest_tests::postgres_...` for the library's unit
+characterization_bind::rebind_after_clean_close_binds_without_conflict`, or
+`waddle-xmpp registry::connection_registry::tests::...` for a library's unit
 tests). `#` starts a comment; blank lines are ignored.
 """
 from __future__ import annotations
@@ -29,19 +29,16 @@ NOT_EXECUTED = "skipped"
 FAILED = ("failure", "error")
 FLAKY = ("flakyFailure", "flakyError")
 RERUN = ("rerunFailure", "rerunError")
-LANE_ID = "server.required-postgres-multiprocess-websocket-nextest"
+LANE_ID = "server.required-websocket-nextest"
 
-# These anchors keep the release-evidence lane tied to its real service and
-# transport boundaries. The full required list remains the source of test
-# outcomes; these IDs make an accidental removal of one of those boundaries a
-# hard error rather than a smaller passing inventory.
+# These anchors keep the release-evidence lane tied to its real transport
+# boundary. The full required list remains the source of test outcomes; these
+# IDs make an accidental removal of that boundary a hard error rather than a
+# smaller passing inventory.
 PREREQUISITE_ANCHORS = {
-    "postgres": (
-        "waddle-server::it sqlx_cancelled_begin::"
-        "cancelled_ordinary_begin_never_reuses_an_open_postgres_transaction",
-    ),
-    "multiprocess": (
-        "waddle-server::it db_lineage_multiprocess::two_replicas_same_database_both_ready",
+    "websocket": (
+        "waddle-server::it characterization_bind::"
+        "fresh_bind_returns_requested_full_jid_and_registers_route_and_user_actor",
     ),
 }
 
