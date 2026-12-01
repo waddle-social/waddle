@@ -4,8 +4,12 @@
 //! removed with the PostgreSQL backend, so no attachment can be verified and
 //! every managed-room decision refuses. The types stay so the gate, fence and
 //! acceptance surfaces keep their shape for a future store.
+//!
+//! The gate still holds the stream evidence of the remote occupants the
+//! replica seats: a decision that names a seated remote occupant reads it
+//! whether or not a store is attached (ADR-0020 D8).
 
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use jid::BareJid;
 
@@ -33,9 +37,23 @@ impl HostGrantAttachment {
     }
 }
 
-/// Holds the replica's attachment; it never holds one.
-#[derive(Debug, Default)]
-pub struct HostGrantAttachmentGate;
+/// Holds the replica's attachment, which it never holds, and the stream
+/// evidence of the remote occupants it seats.
+#[derive(Default)]
+pub struct HostGrantAttachmentGate {
+    /// The stream evidence of the remote occupants this replica seats, once
+    /// its S2S router is attached.
+    seats: OnceLock<Arc<dyn SeatEvidence>>,
+}
+
+impl std::fmt::Debug for HostGrantAttachmentGate {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("HostGrantAttachmentGate")
+            .field("seats", &self.seats.get().is_some())
+            .finish()
+    }
+}
 
 impl HostGrantAttachmentGate {
     /// Offer an attachment. None can exist, so this is never reached.
@@ -62,14 +80,18 @@ impl HostGrantAttachmentGate {
         false
     }
 
-    /// The seats the replica holds; it holds none.
+    /// The stream evidence of the remote occupants this replica seats.
     pub fn seat_evidence(&self) -> &dyn SeatEvidence {
-        &NoSeats
+        match self.seats.get() {
+            Some(seats) => seats.as_ref(),
+            None => &NoSeats,
+        }
     }
 
-    /// Offer the seats of the replica. They are never consulted, so the
-    /// offer is not kept.
-    pub fn attach_seat_evidence(&self, _seats: Arc<dyn SeatEvidence>) -> bool {
-        false
+    /// Hold the stream evidence of the remote occupants this replica seats.
+    /// The first source stays; the answer is whether this call attached it.
+    /// A replica without one seats no remote occupant.
+    pub fn attach_seat_evidence(&self, seats: Arc<dyn SeatEvidence>) -> bool {
+        self.seats.set(seats).is_ok()
     }
 }
