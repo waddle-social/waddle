@@ -38,7 +38,13 @@ struct ConversationToolbarHost: ViewModifier {
     private var placement = ConversationInspectorPlacement()
 
     let conversation: ConversationID?
-    var isCovered = false
+    let isCovered: Bool
+
+    /// Written out: a private stored property makes the synthesised initializer private.
+    init(conversation: ConversationID?, isCovered: Bool = false) {
+        self.conversation = conversation
+        self.isCovered = isCovered
+    }
 
     func body(content: Content) -> some View {
         content
