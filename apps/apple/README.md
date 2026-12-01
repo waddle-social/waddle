@@ -343,8 +343,9 @@ API on Apple's required-reason list.
 
 `.github/workflows/waddle-apple-developerid.yml` builds the Mac app for
 download outside the App Store on pushes to `main`: signed with the team's
-Developer ID certificate, notarized, and packed into a signed disk image that
-the run keeps as an artifact. `scripts/developer-id-dmg.sh` does the work and
+Developer ID certificate, notarized, and packed into a signed disk image. Each
+build is published as a release titled "macOS <commit>" (tag
+`macos-b<run>-<commit>`, the newest 10 kept) and kept as an artifact of the run. `scripts/developer-id-dmg.sh` does the work and
 also runs locally; `NOTARIZE=0` skips notarization to try the signing alone.
 
 This build signs manually, with the "Waddle Developer ID" provisioning

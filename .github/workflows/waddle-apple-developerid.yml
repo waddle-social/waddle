@@ -1,7 +1,7 @@
 name: waddle-apple-developerid
 
 # Builds the Mac app signed for Developer ID distribution and notarized, and
-# keeps it as a workflow artifact. It holds the Developer ID signing key and
+# publishes it as a release and a workflow artifact. It holds the Developer ID signing key and
 # an App Store Connect key, so it runs only on main: never add a pull_request
 # or merge_group trigger, and keep it out of scripts/integration-ci.ts.
 on:
@@ -39,6 +39,9 @@ jobs:
     runs-on: namespace-profile-darwin-arm64
     # Holds the signing secrets; the environment admits main only.
     environment: apple-signing
+    permissions:
+      # Publishes the disk image as a release.
+      contents: write
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -90,3 +93,26 @@ jobs:
           if-no-files-found: error
           # A disk image is already compressed.
           compression-level: 0
+      # One release per build, like the Android app's. A tag is never reused:
+      # the repository's releases are immutable, so a rolling tag cannot be
+      # replaced. The Android release owns "latest" and the stable download
+      # URL that goes with it, so this one is never marked latest.
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DMG: ${{ steps.package.outputs.path }}
+        run: |
+          sha="${GITHUB_SHA:0:7}"
+          gh release create "macos-b${GITHUB_RUN_NUMBER}-${sha}" --target "$GITHUB_SHA" --latest=false \
+            --title "macOS ${sha}" \
+            --notes "commit ${sha} — Waddle for Mac (macOS 14 or later, Apple silicon and Intel), signed with Developer ID and notarized. Open the disk image and drag Waddle to Applications." \
+            "$DMG"
+          # Keep the newest 10. A failure here must not fail a published build.
+          {
+            gh release list --limit 100 --json tagName,createdAt \
+              --jq '[.[] | select(.tagName | startswith("macos-b"))]
+                    | sort_by(.createdAt) | reverse | .[10:] | .[].tagName' \
+            | while read -r old; do
+                [ -n "$old" ] && gh release delete "$old" --yes --cleanup-tag || true
+              done
+          } || true
