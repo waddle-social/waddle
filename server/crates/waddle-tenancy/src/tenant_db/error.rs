@@ -1,0 +1,93 @@
+//! Typed errors for the tenant database actor. No turso types leak.
+
+use std::path::PathBuf;
+
+use thiserror::Error;
+
+/// Failure of a tenant database operation.
+#[derive(Debug, Error)]
+pub enum TenantDbError {
+    /// The database stayed locked by another connection or process after the
+    /// bounded retry.
+    #[error("tenant database busy: {0}")]
+    Busy(String),
+    /// A snapshot or write-write conflict; the caller may re-run the work.
+    #[error("tenant database conflict: {0}")]
+    Conflict(String),
+    /// A constraint (unique, foreign key, check, trigger abort) rejected the write.
+    #[error("constraint violation: {0}")]
+    Constraint(String),
+    /// Any other SQL or engine error.
+    #[error("sql error: {0}")]
+    Sql(String),
+    /// A filesystem error (open, template copy).
+    #[error("{context}: {source}")]
+    Io {
+        context: String,
+        #[source]
+        source: std::io::Error,
+    },
+    /// The owner thread has stopped (closed or crashed).
+    #[error("tenant database actor is closed")]
+    Closed,
+    /// The open-database limit was reached.
+    #[error("too many open tenant databases (max {max})")]
+    TooManyOpen { max: usize },
+    /// The transaction closure panicked; the transaction was rolled back.
+    #[error("transaction closure panicked: {0}")]
+    Panicked(String),
+    /// The connection could not be returned to autocommit; the actor refuses
+    /// further work until reopened.
+    #[error("tenant database connection is poisoned: {0}")]
+    Poisoned(String),
+    /// `schema_version` is missing or differs from the expected version.
+    #[error("schema version mismatch for {path}: expected {expected}, found {found:?}")]
+    SchemaVersion {
+        path: PathBuf,
+        expected: i64,
+        found: Option<i64>,
+    },
+    /// The closure committed or rolled back the transaction itself.
+    #[error("transaction ended inside the closure")]
+    TransactionEnded,
+    /// A column read as the wrong type or out of range.
+    #[error("row access: {0}")]
+    RowAccess(String),
+}
+
+impl TenantDbError {
+    /// True for errors where re-running the whole unit of work may succeed.
+    #[must_use]
+    pub fn is_retryable(&self) -> bool {
+        matches!(self, Self::Busy(_) | Self::Conflict(_))
+    }
+
+    pub(crate) fn io(context: impl Into<String>, source: std::io::Error) -> Self {
+        Self::Io {
+            context: context.into(),
+            source,
+        }
+    }
+
+    pub(crate) fn from_turso(err: &turso::Error) -> Self {
+        let msg = err.to_string();
+        match err {
+            turso::Error::Busy(_) => Self::Busy(msg),
+            turso::Error::BusySnapshot(_) => Self::Conflict(msg),
+            turso::Error::Constraint(_) => Self::Constraint(msg),
+            turso::Error::BatchStatementFailed { error, .. } => Self::from_turso(error),
+            _ => {
+                let lower = msg.to_ascii_lowercase();
+                if lower.contains("snapshot") || lower.contains("conflict") {
+                    Self::Conflict(msg)
+                } else if lower.contains("database is locked") || lower.contains("busy") {
+                    Self::Busy(msg)
+                } else if lower.contains("constraint") || lower.contains("raise(abort") {
+                    Self::Constraint(msg)
+                } else {
+                    Self::Sql(msg)
+                }
+            }
+        }
+    }
+}

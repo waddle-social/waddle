@@ -1,0 +1,140 @@
+//! Options and the open-database limiter.
+
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::Arc;
+use std::time::Duration;
+
+use crate::tenant_db::error::TenantDbError;
+
+/// Default cap on simultaneously open tenant databases.
+pub const DEFAULT_MAX_OPEN: usize = 1024;
+
+/// A shared counter bounding how many tenant databases may be open at once.
+/// Clones share the same budget, so one `OpenLimit` cloned into many
+/// [`TenantDbOptions`] bounds a whole process (or pool).
+#[derive(Debug, Clone)]
+pub struct OpenLimit {
+    inner: Arc<LimitInner>,
+}
+
+#[derive(Debug)]
+struct LimitInner {
+    max: usize,
+    open: AtomicUsize,
+}
+
+impl OpenLimit {
+    #[must_use]
+    pub fn new(max: usize) -> Self {
+        Self {
+            inner: Arc::new(LimitInner {
+                max,
+                open: AtomicUsize::new(0),
+            }),
+        }
+    }
+
+    #[must_use]
+    pub fn max(&self) -> usize {
+        self.inner.max
+    }
+
+    /// Number of databases currently holding a slot.
+    #[must_use]
+    pub fn open(&self) -> usize {
+        self.inner.open.load(Ordering::Acquire)
+    }
+
+    pub(crate) fn acquire(&self) -> Result<LimitSlot, TenantDbError> {
+        let max = self.inner.max;
+        self.inner
+            .open
+            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |n| {
+                (n < max).then_some(n + 1)
+            })
+            .map_err(|_| TenantDbError::TooManyOpen { max })?;
+        Ok(LimitSlot {
+            inner: Arc::clone(&self.inner),
+        })
+    }
+}
+
+/// Releases its slot when the owner thread exits.
+#[derive(Debug)]
+pub(crate) struct LimitSlot {
+    inner: Arc<LimitInner>,
+}
+
+impl Drop for LimitSlot {
+    fn drop(&mut self) {
+        self.inner.open.fetch_sub(1, Ordering::AcqRel);
+    }
+}
+
+/// Tuning for one tenant database.
+#[derive(Debug, Clone)]
+pub struct TenantDbOptions {
+    /// Page cache size in KiB (`PRAGMA cache_size = -N`); memory per open tenant.
+    pub cache_size_kib: u32,
+    /// Engine-level busy wait per statement.
+    pub busy_timeout: Duration,
+    /// Retries of BEGIN/COMMIT after a busy or conflict result.
+    pub busy_retries: u32,
+    /// First retry delay; doubles per attempt up to `retry_max_delay`, plus jitter.
+    pub retry_base_delay: Duration,
+    pub retry_max_delay: Duration,
+    /// When set, opening fails unless `schema_version` holds exactly this version.
+    pub expected_schema_version: Option<i64>,
+    /// Enforce foreign keys on the connection.
+    pub foreign_keys: bool,
+    pub(crate) limit: OpenLimit,
+}
+
+impl Default for TenantDbOptions {
+    fn default() -> Self {
+        Self {
+            cache_size_kib: 2048,
+            busy_timeout: Duration::from_millis(500),
+            busy_retries: 6,
+            retry_base_delay: Duration::from_millis(2),
+            retry_max_delay: Duration::from_millis(100),
+            expected_schema_version: None,
+            foreign_keys: true,
+            limit: OpenLimit::new(DEFAULT_MAX_OPEN),
+        }
+    }
+}
+
+impl TenantDbOptions {
+    /// Bound simultaneously open databases for these options and every clone
+    /// of them (a fresh budget of `max`).
+    #[must_use]
+    pub fn with_max_open(mut self, max: usize) -> Self {
+        self.limit = OpenLimit::new(max);
+        self
+    }
+
+    /// Share an existing limiter with other options.
+    #[must_use]
+    pub fn with_open_limit(mut self, limit: OpenLimit) -> Self {
+        self.limit = limit;
+        self
+    }
+
+    #[must_use]
+    pub fn with_cache_size_kib(mut self, kib: u32) -> Self {
+        self.cache_size_kib = kib;
+        self
+    }
+
+    #[must_use]
+    pub fn with_expected_schema_version(mut self, version: i64) -> Self {
+        self.expected_schema_version = Some(version);
+        self
+    }
+
+    #[must_use]
+    pub fn open_limit(&self) -> &OpenLimit {
+        &self.limit
+    }
+}
