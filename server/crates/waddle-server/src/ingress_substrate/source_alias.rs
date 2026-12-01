@@ -18,9 +18,9 @@ use waddle_xmpp::ingress::{
 use waddle_xmpp_core::xep0359::OriginId;
 
 use super::substrate::{
-    decode_stored_alias, discard_database_error, insert_message, prepared_ingress_relation,
-    validate_stored_alias_identity, validate_stored_alias_identity_at, AliasStorageKey,
-    IngressSubstrateError, PreparedAttestedReceiptWriter, PreparedIngressRelation,
+    decode_stored_alias, discard_database_error, validate_stored_alias_identity,
+    validate_stored_alias_identity_at, AliasStorageKey, IngressSubstrateError,
+    PreparedAttestedReceiptWriter,
 };
 use super::{authority, CanonicalSourceBinding, MessageEnvelope};
 use crate::db::{DatabaseDriver, Row};
@@ -115,12 +115,12 @@ const INSERT_ALIAS_MAIN_SQLITE: &str = "INSERT INTO main.ingress_origin_aliases 
 
 async fn probe_alias(
     tx: &mut EnteredTransaction<'_>,
-    prepared: Option<&PreparedAttestedReceiptWriter>,
+    _prepared: Option<&PreparedAttestedReceiptWriter>,
     alias: &AliasStorageKey<'_>,
 ) -> Result<Option<MessageKey>, IngressSubstrateError> {
     const SQLITE: &str = "SELECT message_key, sender_bare_jid, target_kind, target_jid, origin_id FROM main.ingress_origin_aliases WHERE alias_key_hash = ?";
     let mut rows = tx
-        .query({ SQLITE }, crate::db_params![alias.hash.to_vec()])
+        .query(SQLITE, crate::db_params![alias.hash.to_vec()])
         .await
         .map_err(discard_database_error)?;
     let Some(row) = rows.next().await.map_err(discard_database_error)? else {
@@ -136,12 +136,12 @@ async fn probe_alias(
 
 async fn lock_probed_message(
     tx: &mut EnteredTransaction<'_>,
-    prepared: Option<&PreparedAttestedReceiptWriter>,
+    _prepared: Option<&PreparedAttestedReceiptWriter>,
     key: MessageKey,
 ) -> Result<bool, IngressSubstrateError> {
     let mut rows = tx
         .query(
-            { "SELECT 1 FROM main.ingress_messages WHERE message_key = ?" },
+            "SELECT 1 FROM main.ingress_messages WHERE message_key = ?",
             crate::db_params![key.to_storage().to_string()],
         )
         .await
@@ -151,7 +151,7 @@ async fn lock_probed_message(
 
 async fn insert_source_candidate(
     tx: &mut EnteredTransaction<'_>,
-    prepared: Option<&PreparedAttestedReceiptWriter>,
+    _prepared: Option<&PreparedAttestedReceiptWriter>,
     message_key: MessageKey,
     digest: &SemanticDigest,
     envelope: Option<&MessageEnvelope>,
@@ -215,7 +215,7 @@ async fn classify_after_assertion(
             }
             let inserted = tx
                 .execute(
-                    { INSERT_ALIAS_MAIN_SQLITE },
+                    INSERT_ALIAS_MAIN_SQLITE,
                     crate::db_params![
                         alias.hash.to_vec(),
                         alias.sender.to_string(),
@@ -247,7 +247,7 @@ async fn classify_after_assertion(
 
 async fn classify_locked(
     tx: &mut EnteredTransaction<'_>,
-    prepared: Option<&PreparedAttestedReceiptWriter>,
+    _prepared: Option<&PreparedAttestedReceiptWriter>,
     alias: &AliasStorageKey<'_>,
     locked_key: MessageKey,
     offered_digest: &SemanticDigest,
@@ -258,7 +258,7 @@ async fn classify_locked(
     const SQLITE: &str = "SELECT m.message_key, m.digest_version, m.digest, a.sender_bare_jid, a.target_kind, a.target_jid, a.origin_id, m.source_binding_version, m.source_bare_jid, m.source_auth_context_id, m.source_auth_context_version, m.source_auth_epoch, m.source_sm_ingress_id, m.source_ingress_ordinal, m.owner_decision FROM main.ingress_origin_aliases a JOIN main.ingress_messages m USING (message_key) WHERE a.alias_key_hash = ? AND m.message_key = ?";
     let mut rows = tx
         .query(
-            { SQLITE },
+            SQLITE,
             crate::db_params![alias.hash.to_vec(), locked_key.to_storage().to_string()],
         )
         .await

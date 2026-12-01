@@ -1,7 +1,4 @@
-use super::{
-    migrate_coalescing_index_tx, notification_outbox_table_sql, NotificationOutboxStore,
-    NOTIFICATION_OUTBOX_CLASS_CHECK_SQL,
-};
+use super::NotificationOutboxStore;
 use crate::db::Database;
 use crate::db::{DatabaseConfig, DatabaseDriver};
 use crate::ingress::test_support::IngressFixture;
@@ -11,7 +8,6 @@ use crate::ingress_uow::{
 use crate::notification_outbox::WADDLE_PUSH_CONTEXT_NS;
 use jid::BareJid;
 use minidom::Element;
-use std::sync::Arc;
 use waddle_xmpp::ingress::{
     EffectMessageIdentity, IngressEffectIntent, MessageKey, SemanticDigest,
 };
@@ -168,95 +164,6 @@ async fn stable_current_boot(fixture: IngressFixture) {
     fixture.close().await;
 }
 
-#[derive(Clone, Copy)]
-enum SchemaState {
-    Fresh,
-    Current,
-    Stale,
-}
-
-async fn stale_schema(fixture: &IngressFixture) {
-    let conn = fixture.db.guard().await.expect("old schema");
-    {
-        conn.execute(
-            "ALTER TABLE notification_outbox RENAME TO notification_outbox_pre_upgrade",
-            (),
-        )
-        .await
-        .expect("old table");
-        conn.execute(
-            &notification_outbox_table_sql("INTEGER", false).replace(
-                NOTIFICATION_OUTBOX_CLASS_CHECK_SQL,
-                "class IN ('dm','personal_mention')",
-            ),
-            (),
-        )
-        .await
-        .expect("legacy class schema");
-        conn.execute(
-            "INSERT INTO notification_outbox SELECT * FROM notification_outbox_pre_upgrade",
-            (),
-        )
-        .await
-        .expect("retained work copied");
-        conn.execute("DROP TABLE notification_outbox_pre_upgrade", ())
-            .await
-            .expect("remove setup copy");
-    }
-    conn.execute(
-        "DROP INDEX IF EXISTS idx_notification_outbox_queued_coalesce",
-        (),
-    )
-    .await
-    .expect("old coalescing definition");
-    conn.execute("CREATE UNIQUE INDEX idx_notification_outbox_queued_coalesce ON notification_outbox(recipient_bare_jid,push_service_jid,node,conversation_jid,thread_id,class) WHERE status='queued' AND approved_payload_xml IS NULL",()).await.expect("legacy index predicate");
-}
-
-async fn concurrent_boot(fixture: IngressFixture, state: SchemaState) {
-    let retained = if matches!(state, SchemaState::Fresh) {
-        None
-    } else {
-        NotificationOutboxStore::try_new(fixture.db.clone())
-            .await
-            .expect("existing schema");
-        retain_unknown_work(&fixture).await;
-        if matches!(state, SchemaState::Stale) {
-            stale_schema(&fixture).await;
-        }
-        Some(snapshot(&fixture.db).await)
-    };
-    let workers = 8;
-    let barrier = Arc::new(tokio::sync::Barrier::new(workers));
-    let mut tasks = Vec::new();
-    for _ in 0..workers {
-        let database = independent_database(&fixture).await;
-        let start = Arc::clone(&barrier);
-        tasks.push(tokio::spawn(async move {
-            start.wait().await;
-            NotificationOutboxStore::try_new(database).await
-        }));
-    }
-    let results = tokio::time::timeout(std::time::Duration::from_secs(30), async {
-        let mut failures = Vec::new();
-        for task in tasks {
-            if let Err(error) = task.await.expect("initializer task") {
-                failures.push(error.to_string());
-            }
-        }
-        failures
-    })
-    .await
-    .expect("concurrent initialization finishes within startup budget");
-    if let Some(before) = retained {
-        assert_custody(&fixture, &before).await;
-    }
-    assert!(
-        results.is_empty(),
-        "independent initializers must all succeed: {results:#?}"
-    );
-    fixture.close().await;
-}
-
 #[tokio::test]
 async fn sqlite_current_boot_preserves_coalescing_index_catalog_identity() {
     stable_current_boot(IngressFixture::sqlite().await).await;
@@ -385,17 +292,4 @@ async fn sqlite_index_missing_stale_case_and_failure_rollback_preserve_custody()
     ] {
         index_upgrade_controls(IngressFixture::sqlite().await, scenario).await;
     }
-}
-
-async fn wait_scalar(db: &Database, sql: &str, expected: i64) {
-    tokio::time::timeout(std::time::Duration::from_secs(10), async {
-        loop {
-            if scalar(db, sql).await == expected {
-                return;
-            }
-            tokio::task::yield_now().await;
-        }
-    })
-    .await
-    .expect("observable database barrier reached");
 }

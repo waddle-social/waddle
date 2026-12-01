@@ -1,6 +1,6 @@
 use super::{
-    transfer, CustodyInsertOutcome, DatabasePendingDeliveryStorage, PendingRow,
-    PersistedIngressAppend, QuotaPolicy,
+    CustodyInsertOutcome, DatabasePendingDeliveryStorage, PendingRow, PersistedIngressAppend,
+    QuotaPolicy,
 };
 use jid::FullJid;
 use waddle_xmpp::ingress::MessageKey;

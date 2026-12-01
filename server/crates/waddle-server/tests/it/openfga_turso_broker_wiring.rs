@@ -42,13 +42,12 @@ use waddle_extensions::host_tools::{InvocationContext, InvocationKind};
 use waddle_extensions::{PluginId, WaddleId};
 use waddle_server::auth::redirect::TrustedWebOrigins;
 use waddle_server::config::{
-    AuthConfig, AuthzBackendKind, AuthzBackendSelection, BrokerKmsProviderConfig,
-    BrokerRuntimeConfig, DatabaseRuntimeConfig, IngressConfig, LinkPreviewConfig,
-    MaxWebSocketConnections, MultiTenantConfig, OpenFgaConfig, OpenFgaConsistencySetting,
-    ServerConfig, ServerMode, TursoRuntimeConfig,
+    AuthConfig, AuthzBackendKind, AuthzBackendSelection, BrokerRuntimeConfig, IngressConfig,
+    LinkPreviewConfig, MaxWebSocketConnections, MultiTenantConfig, OpenFgaConfig,
+    OpenFgaConsistencySetting, ServerConfig, ServerMode, TursoRuntimeConfig,
 };
 use waddle_server::db::actor::{DbActor, DbExecute};
-use waddle_server::db::{Database, DatabaseDriver, MigrationRunner};
+use waddle_server::db::{Database, MigrationRunner};
 use waddle_server::permissions::host_grant::RestoreEpoch;
 use waddle_server::permissions::{
     CheckPermission, LookupResources, LookupSubjects, Object, ObjectType, Permission,

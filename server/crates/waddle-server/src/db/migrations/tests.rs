@@ -2,16 +2,10 @@
 //! (version 1) and the versions after it.
 
 use super::{
-    sql, Migration, MigrationRunner, INITIAL_SCHEMA_VERSION, TENANT_SCOPED_CHANNELS_VERSION,
+    MigrationRunner, INITIAL_SCHEMA_VERSION, TENANT_SCOPED_CHANNELS_VERSION,
     TENANT_SCOPED_EXTENSIONS_VERSION, TENANT_SCOPED_TUPLES_VERSION,
 };
-use crate::db::{
-    migration_checksum, Database, DatabaseConfig, DatabaseDriver, DatabaseError,
-    MigrationLedgerError,
-};
-use crate::ingress::test_support::{runbook_sql_block, runbook_statements};
-use sqlx::{Column, Row};
-use std::collections::HashSet;
+use crate::db::{migration_checksum, Database, DatabaseError, MigrationLedgerError};
 use std::fs;
 use std::path::PathBuf;
 
@@ -71,21 +65,6 @@ async fn ledger(db: &Database) -> Vec<LedgerRow> {
     ledger
 }
 
-async fn replace_ledger(db: &Database, rows: &[(i64, String, String)]) {
-    let conn = db.guard().await.expect("database guard");
-    conn.execute("DELETE FROM _migrations", ())
-        .await
-        .expect("clear the ledger");
-    for (version, description, checksum) in rows {
-        conn.execute(
-            "INSERT INTO _migrations (version, description, checksum) VALUES (?, ?, ?)",
-            crate::db_params![*version, description.as_str(), checksum.as_str()],
-        )
-        .await
-        .expect("seed a ledger row");
-    }
-}
-
 #[tokio::test]
 async fn a_fresh_sqlite_database_is_built_from_v1() {
     let db = Database::in_memory("v1-fresh").await.expect("sqlite");
@@ -101,10 +80,7 @@ async fn a_fresh_sqlite_database_is_built_from_v1() {
     );
     assert_eq!(applied, catalog_versions());
     assert_eq!(ledger(&db).await, catalog_rows());
-    assert_eq!(
-        ledger(&db).await.first(),
-        Some(&initial_row())
-    );
+    assert_eq!(ledger(&db).await.first(), Some(&initial_row()));
     let conn = db.guard().await.expect("guard");
     for table in [
         "users",
@@ -491,54 +467,3 @@ async fn migration_ledger_row_count(db: &Database) -> i64 {
         .expect("migration ledger count row");
     row.get(0).expect("decode migration ledger count")
 }
-
-async fn migration_ledger_checksum(db: &Database, version: i64) -> Option<String> {
-    let conn = db.guard().await.expect("database guard");
-    let mut rows = conn
-        .query(
-            "SELECT checksum FROM _migrations WHERE version = ?",
-            crate::db_params![version],
-        )
-        .await
-        .expect("query migration ledger checksum");
-    let row = rows
-        .next()
-        .await
-        .expect("read migration ledger checksum")
-        .expect("migration ledger checksum row");
-    row.get(0).expect("decode migration ledger checksum")
-}
-
-async fn assert_nonterminal_monitoring_index(db: &Database) {
-    let (query, expected_suffix) = match db.driver() {
-        DatabaseDriver::Sqlite => (
-            "SELECT sql FROM sqlite_master WHERE type = 'index' AND name = 'ingress_messages_nonterminal_created_at_idx'",
-            "(created_at) WHERE terminal_at IS NULL",
-        ),
-    };
-    let conn = db.guard().await.expect("index catalog connection");
-    let mut rows = conn
-        .query(query, ())
-        .await
-        .expect("query non-terminal index");
-    let definition: String = rows
-        .next()
-        .await
-        .expect("index catalog result")
-        .expect("non-terminal index exists")
-        .get(0)
-        .expect("index definition");
-    assert!(
-        definition.ends_with(expected_suffix),
-        "index definition: {definition}"
-    );
-}
-
-const OBSERVER_TABLES: [&str; 6] = [
-    "extension_room_observers",
-    "extension_room_sources",
-    "extension_room_source_revisions",
-    "extension_room_observation_work",
-    "extension_room_observation_receipts",
-    "extension_room_publications",
-];

@@ -53,8 +53,6 @@ pub(crate) use recovery_receipts::{
     RecoveryReceiptRepository,
 };
 mod send_attempts;
-#[cfg(feature = "test-support")]
-pub(crate) use send_attempts::start_fresh_sqlite;
 pub(crate) use send_attempts::{send_attempt_blocks_delivery, SendAttemptStatus};
 pub use send_attempts::{SendAttemptRepository, SendClaim, SendLease, SendObligation};
 mod projections;
@@ -426,82 +424,6 @@ pub struct IngressUowTransaction<'a> {
     /// Shared with the unit of work; see its field of the same name.
     /// Shared with the unit of work; see its field of the same name.
     host_grant_gate: Arc<crate::permissions::host_grant::HostGrantAttachmentGate>,
-}
-
-/// Test wrapper used to inject commit acknowledgement faults after the normal
-/// UOW/repository chain has completed.
-#[cfg(feature = "test-support")]
-pub(crate) struct CandidateTransaction<'a> {
-    transaction: IngressUowTransaction<'a>,
-}
-
-#[cfg(feature = "test-support")]
-impl CandidateTransaction<'_> {
-    pub(crate) async fn has_fixture_bounds_and_isolation(
-        &mut self,
-    ) -> Result<bool, IngressUowError> {
-        let mut rows = self
-            .transaction
-            .transaction_mut()
-            .query(
-                "SELECT pg_catalog.current_setting('lock_timeout')::interval = interval '2500 ms' \
-             AND pg_catalog.current_setting('statement_timeout')::interval = interval '4500 ms' \
-             AND pg_catalog.current_setting('transaction_isolation') = 'read committed' \
-             AND coalesce(pg_catalog.current_setting('waddle.protocol_epoch', true) = \
-                 (SELECT epoch::text FROM guarded.ingress_protocol_epoch WHERE id = 1), false) \
-             AND coalesce(pg_catalog.current_setting('waddle.protocol_epoch_xid', true) = \
-                 pg_catalog.pg_current_xact_id()::text, false) \
-             AND EXISTS (SELECT 1 FROM pg_catalog.pg_locks WHERE locktype = 'relation' \
-                 AND relation = 'guarded.ingress_protocol_epoch'::regclass \
-                 AND pid = pg_catalog.pg_backend_pid() AND mode = 'AccessShareLock' AND granted) \
-             AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_locks WHERE locktype = 'relation' \
-                 AND relation = 'guarded.ingress_protocol_epoch'::regclass \
-                 AND pid = pg_catalog.pg_backend_pid() AND mode = 'RowShareLock' AND granted)",
-                (),
-            )
-            .await?;
-        let row = rows
-            .next()
-            .await?
-            .ok_or(IngressUowError::TransactionBoundsUnproven)?;
-        Ok(row.get(0)?)
-    }
-
-    pub(crate) async fn use_fixture_shadow_path(&mut self) -> Result<(), IngressUowError> {
-        self.transaction
-            .transaction_mut()
-            .execute("SET LOCAL search_path = shadow, guarded", ())
-            .await?;
-        Ok(())
-    }
-
-    pub(crate) async fn arm_fixture_commit_fault(&mut self) -> Result<(), IngressUowError> {
-        self.transaction
-            .transaction_mut()
-            .execute("SELECT 1 /* waddle_relation_lab_business_commit */", ())
-            .await?;
-        Ok(())
-    }
-
-    pub(crate) async fn commit(self) -> Result<(), IngressUowError> {
-        self.transaction.commit().await
-    }
-}
-
-#[cfg(feature = "test-support")]
-impl<'a> std::ops::Deref for CandidateTransaction<'a> {
-    type Target = IngressUowTransaction<'a>;
-
-    fn deref(&self) -> &Self::Target {
-        &self.transaction
-    }
-}
-
-#[cfg(feature = "test-support")]
-impl std::ops::DerefMut for CandidateTransaction<'_> {
-    fn deref_mut(&mut self) -> &mut Self::Target {
-        &mut self.transaction
-    }
 }
 
 impl<'a> IngressUowTransaction<'a> {

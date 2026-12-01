@@ -1,6 +1,6 @@
 use super::{
     DrainScope, Element, NotificationOutboxJob, NotificationOutboxStore, STATUS_FAILED,
-    STATUS_IN_PROGRESS, STATUS_PUBLISHED,
+    STATUS_PUBLISHED,
 };
 use crate::ingress::test_support::IngressFixture;
 use crate::ingress_substrate::{AliasGcBudget, AliasGcProgress, MessageEnvelope};
@@ -8,7 +8,6 @@ use crate::ingress_uow::{
     CanonicalMessageRepository, EffectDescendantRepository, EffectIntentRepository,
     EffectReceiptRepository,
 };
-use crate::notification_outbox::codec::encode_sender_jids;
 use crate::notification_outbox::test_support::{candidate, enqueue_jobs_for_test, target_named};
 use sha2::{Digest, Sha256};
 use waddle_xmpp::ingress::{
@@ -308,113 +307,4 @@ async fn sqlite_malformed_unknown_prefix_does_not_starve_valid_jobs() {
 #[tokio::test]
 async fn sqlite_failed_unknown_legacy_row_is_not_pruned() {
     orphaned_failed_unknown_row_keeps_its_evidence(IngressFixture::sqlite().await).await;
-}
-
-async fn malformed_snapshot_cannot_overwrite_concurrent_repair_or_claim(
-    fixture: IngressFixture,
-    repair: bool,
-) {
-    let store = NotificationOutboxStore::try_new(fixture.db.clone())
-        .await
-        .expect("outbox");
-    enqueue_jobs_for_test(
-        &store,
-        &candidate("malformed-snapshot"),
-        &[target_named("snapshot-node")],
-    )
-    .await;
-    let job = store.pending_outbox_jobs().await.expect("job").remove(0);
-    let valid_senders = encode_sender_jids(&job.sender_jids).expect("senders");
-    store
-        .execute(
-            "UPDATE notification_outbox SET sender_jids = ? WHERE job_id = ?",
-            crate::db_params!["not-json", job.job_id.as_str()],
-        )
-        .await
-        .expect("malformed initial snapshot");
-    let mut change = fixture.db.begin().await.expect("concurrent current owner");
-    let successor_token = uuid::Uuid::new_v4().to_string();
-    if repair {
-        change
-            .execute(
-                "UPDATE notification_outbox SET sender_jids = ? WHERE job_id = ?",
-                crate::db_params![valid_senders, job.job_id.as_str()],
-            )
-            .await
-            .expect("repair before quarantine lock");
-    } else {
-        change.execute("UPDATE notification_outbox SET status = ?, claim_token = ?, claimed_at_ms = ?, updated_at_ms = ? WHERE job_id = ?", crate::db_params![STATUS_IN_PROGRESS, successor_token.as_str(), crate::time::now_ms(), crate::time::now_ms(), job.job_id.as_str()]).await.expect("successor owns row");
-    }
-    let mut rows = change
-        .query("SELECT txid_current()::text", ())
-        .await
-        .expect("transaction id");
-    let xid: String = rows
-        .next()
-        .await
-        .expect("row")
-        .expect("xid")
-        .get(0)
-        .expect("value");
-    drop(rows);
-    let claim_store = store.clone();
-    let claims =
-        tokio::spawn(async move { claim_store.claim_due_outbox_jobs(DrainScope::All, 1).await });
-    tokio::time::timeout(std::time::Duration::from_secs(10), async {
-        loop {
-            let conn = fixture.db.guard().await.expect("lock observer");
-            let mut rows = conn.query("SELECT COUNT(*) FROM pg_locks WHERE locktype = 'transactionid' AND transactionid::text = ? AND NOT granted", crate::db_params![xid.as_str()]).await.expect("snapshot wait");
-            let waiting: i64 = rows.next().await.expect("row").expect("count").get(0).expect("value");
-            if waiting > 0 { break; }
-            drop(rows);
-            drop(conn);
-            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
-        }
-    }).await.expect("malformed handler waited on exact current-row transaction");
-    change
-        .commit()
-        .await
-        .expect("concurrent change becomes visible");
-    assert!(claims
-        .await
-        .expect("claim task")
-        .expect("fenced quarantine")
-        .is_empty());
-    if repair {
-        assert_eq!(
-            fixture
-                .count("notification_outbox WHERE status = 'queued' AND last_error IS NULL")
-                .await,
-            1,
-            "a repaired job must not be failed from an old malformed snapshot"
-        );
-        assert_eq!(
-            store
-                .claim_due_outbox_jobs(DrainScope::All, 1)
-                .await
-                .expect("repaired job progresses")
-                .len(),
-            1
-        );
-    } else {
-        let mut rows = store.query("SELECT status, claim_token, claimed_at_ms FROM notification_outbox WHERE job_id = ?", crate::db_params![job.job_id.as_str()]).await.expect("successor claim");
-        let row = rows.next().await.expect("row").expect("job");
-        assert_eq!(row.get::<String>(0).expect("status"), STATUS_IN_PROGRESS);
-        assert_eq!(row.get::<String>(1).expect("token"), successor_token);
-        assert!(row.get::<Option<i64>>(2).expect("lease").is_some());
-        drop(rows);
-        assert!(store
-            .claim_due_outbox_jobs(DrainScope::All, 1)
-            .await
-            .expect("fresh malformed lease is not due")
-            .is_empty());
-    }
-    assert_eq!(
-        fixture
-            .count("notification_outbox_lineage WHERE settled_at_ms IS NULL")
-            .await,
-        1
-    );
-    drop(store);
-    fixture.close().await;
 }

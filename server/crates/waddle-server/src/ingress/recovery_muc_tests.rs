@@ -531,38 +531,14 @@ macro_rules! paired {
         }
     };
 }
-paired!(
-    sqlite_muc_recovery_kind2_only,
-    Case::Lost
-);
-paired!(
-    sqlite_muc_recovery_timeout_frozen_audience,
-    Case::Partial
-);
-paired!(
-    sqlite_muc_recovery_supported_inbox_sibling,
-    Case::Inbox
-);
-paired!(
-    sqlite_muc_recovery_sender_only_old_row,
-    Case::SenderOnly
-);
-paired!(
-    sqlite_muc_recovery_old_provenance,
-    Case::OldEnvelope
-);
-paired!(
-    sqlite_muc_recovery_subject_pending,
-    Case::SubjectPending
-);
-paired!(
-    sqlite_muc_recovery_unavailable,
-    Case::Unavailable
-);
-paired!(
-    sqlite_muc_recovery_occupant_pm_untouched,
-    Case::OccupantPm
-);
+paired!(sqlite_muc_recovery_kind2_only, Case::Lost);
+paired!(sqlite_muc_recovery_timeout_frozen_audience, Case::Partial);
+paired!(sqlite_muc_recovery_supported_inbox_sibling, Case::Inbox);
+paired!(sqlite_muc_recovery_sender_only_old_row, Case::SenderOnly);
+paired!(sqlite_muc_recovery_old_provenance, Case::OldEnvelope);
+paired!(sqlite_muc_recovery_subject_pending, Case::SubjectPending);
+paired!(sqlite_muc_recovery_unavailable, Case::Unavailable);
+paired!(sqlite_muc_recovery_occupant_pm_untouched, Case::OccupantPm);
 
 /// A rebuilt groupchat copy can settle while room observation remains pending.
 ///
@@ -739,16 +715,11 @@ mod pin;
 
 #[path = "recovery_departed_tests.rs"]
 mod departed;
-#[path = "recovery_room_child_contract_tests.rs"]
-mod room_child_contract;
 
 #[path = "recovery_ghosts_tests.rs"]
 mod ghosts;
 
-paired!(
-    sqlite_muc_recovery_subject_receipted,
-    Case::SubjectReady
-);
+paired!(sqlite_muc_recovery_subject_receipted, Case::SubjectReady);
 
 #[tokio::test]
 async fn sqlite_muc_occupant_progress_resets_streak_and_parked_copy_recovers_after_cooldown() {

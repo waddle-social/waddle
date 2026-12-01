@@ -195,26 +195,13 @@ async fn delete_legacy_mam_query_frame_rows(
 }
 
 #[cfg(test)]
-mod slice5_dedup_index_tests {
-    use crate::pending_delivery::database::{DatabasePendingDeliveryStorage, QuotaPolicy};
-}
+mod slice5_dedup_index_tests {}
 
 #[cfg(test)]
-mod ingress_v1014_claim_reset_tests {
-    use crate::pending_delivery::DatabasePendingDeliveryStorage;
-    use waddle_xmpp::pending_delivery::QuotaPolicy;
-
-    use super::*;
-}
+mod ingress_v1014_claim_reset_tests {}
 
 #[cfg(test)]
-mod tests {
-    use crate::db::{Database, DatabaseConfig};
-    use crate::pending_delivery::DatabasePendingDeliveryStorage;
-    use waddle_xmpp::pending_delivery::QuotaPolicy;
-
-    use super::*;
-}
+mod tests {}
 
 async fn initialize(storage: &OwnerSchemaDb<'_>) -> Result<(), PendingStorageError> {
     // `original_receipt_at` stores `timestamp_millis()` (i64 ms since

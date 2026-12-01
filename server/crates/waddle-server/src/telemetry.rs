@@ -291,12 +291,6 @@ mod tests {
         }
     }
 
-    #[derive(Debug, PartialEq)]
-    struct NoticesPassed {
-        warn: usize,
-        error: usize,
-    }
-
     #[test]
     fn test_log_bridge_filter_directives_parse() {
         // Constructing the filter parses every `<target>=off` directive
@@ -459,8 +453,6 @@ pub use implementation::init_local;
 use implementation::is_known_sampler;
 #[cfg(test)]
 use implementation::log_bridge_filter;
-#[cfg(test)]
-use implementation::log_filter_from;
 pub(crate) use implementation::mark_span_error;
 #[cfg(test)]
 use implementation::resolve_service_instance_id;

@@ -11,7 +11,6 @@ pub fn migration_checksum(migration: &Migration) -> String {
 mod tests {
     use super::migration_checksum;
     use crate::db::migrations::Migration;
-    use crate::db::DatabaseDriver;
 
     #[test]
     fn checksum_matches_golden_sha256() {

@@ -6,15 +6,10 @@
 //! Suites that include this module also declare `host_grant_support`,
 //! `host_grant_revocation_support` and `ingress_support`.
 
-use std::sync::Arc;
-
 use jid::BareJid;
-use waddle_server::permissions::host_grant::RoomAffiliation;
-use waddle_server::s2s::route::RouterLimits;
 
 use super::host_grant_revocation_support::Deployment;
-use super::host_grant_support::OWNER;
-use super::s2s_inbound_muc_support::{Hosted, Spec, Wiring};
+use super::s2s_inbound_muc_support::Hosted;
 
 /// The account at `home-b.test` the cases give a membership.
 pub const GUEST: &str = "guest@home-b.test";

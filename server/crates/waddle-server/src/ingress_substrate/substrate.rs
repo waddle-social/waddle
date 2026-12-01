@@ -459,7 +459,7 @@ async fn read_live_epoch_for_share_in_prepared_transaction(
     _prepared: Option<&PreparedAttestedReceiptWriter>,
 ) -> Result<ProtocolEpoch, EpochLockError> {
     let mut rows = tx
-        .query({ READ_EPOCH_SQLITE }, ())
+        .query(READ_EPOCH_SQLITE, ())
         .await
         .map_err(EpochLockError::Database)?;
     let live_epoch: i64 = rows
@@ -542,7 +542,7 @@ pub(in crate::ingress_substrate) async fn insert_message(
 
     let inserted = tx
         .execute(
-            { INSERT_MESSAGE_SQLITE },
+            INSERT_MESSAGE_SQLITE,
             crate::db_params![
                 message_key.to_storage().to_string(),
                 i32::from(digest_version),
@@ -677,7 +677,7 @@ pub(crate) async fn resolve_alias_in_prepared_transaction(
     }
     let inserted = tx
         .execute(
-            { INSERT_ALIAS_SQLITE },
+            INSERT_ALIAS_SQLITE,
             crate::db_params![
                 alias_key.hash.to_vec(),
                 alias_key.sender.to_string(),
@@ -694,7 +694,7 @@ pub(crate) async fn resolve_alias_in_prepared_transaction(
     }
 
     tx.execute(
-        { DELETE_CANDIDATE_SQLITE },
+        DELETE_CANDIDATE_SQLITE,
         crate::db_params![candidate_key.to_storage().to_string()],
     )
     .await
@@ -733,7 +733,7 @@ pub(crate) async fn assert_relayed_alias_in_prepared_transaction(
     const SQLITE: &str = "SELECT m.message_key, m.digest_version, m.digest, a.sender_bare_jid, a.target_kind, a.target_jid, a.origin_id FROM ingress_origin_aliases a JOIN ingress_messages m USING (message_key) WHERE a.alias_key_hash = ? AND a.message_key = ?";
     let mut rows = tx
         .query(
-            { SQLITE },
+            SQLITE,
             crate::db_params![
                 alias_key.hash.to_vec(),
                 message_key.to_storage().to_string()
@@ -1398,7 +1398,7 @@ pub(in crate::ingress_substrate) async fn locked_alias(
     key: &AliasStorageKey<'_>,
 ) -> Result<Option<StoredAlias>, IngressSubstrateError> {
     let mut rows = tx
-        .query({ LOCK_ALIAS_SQLITE }, crate::db_params![key.hash.to_vec()])
+        .query(LOCK_ALIAS_SQLITE, crate::db_params![key.hash.to_vec()])
         .await
         .map_err(discard_database_error)?;
     match rows.next().await.map_err(discard_database_error)? {
@@ -1497,7 +1497,7 @@ pub(crate) async fn lock_message_for_child_in_prepared_transaction(
 ) -> Result<bool, IngressSubstrateError> {
     let mut rows = tx
         .query(
-            { LOCK_MESSAGE_SQLITE },
+            LOCK_MESSAGE_SQLITE,
             crate::db_params![message_key.to_storage().to_string()],
         )
         .await

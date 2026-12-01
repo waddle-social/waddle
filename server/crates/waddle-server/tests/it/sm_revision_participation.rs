@@ -519,7 +519,7 @@ async fn exercise(db: Database, second_db: Database) {
             drained: &[],
         },
     };
-    let mut blocker = blocker_db
+    let blocker = blocker_db
         .begin_immediate()
         .await
         .expect("blocking transaction");

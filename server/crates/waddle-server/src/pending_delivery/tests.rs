@@ -5,10 +5,10 @@ mod recovery_storage;
 use super::{
     async_trait, flush_for_resource, flush_for_resource_with_retry,
     resume_flush_for_resource_with_retry, Arc, ArchiveResolveError, ArchiveResolver, BareJid,
-    ConnectionRegistry, Database, DatabaseDriver, DatabasePendingDeliveryStorage,
-    FlushContext, FlushOutcome, FullJid, InsertOutcome, MamArchiveResolver, NullArchiveResolver,
-    PendingDeliveryStorage, PendingDispatchGate, PendingDispatchReadiness, PendingRowId,
-    PendingStorageError, QuotaPolicy, SmSessionId, Stanza, StanzaId, FLUSH_BATCH_SIZE,
+    ConnectionRegistry, Database, DatabasePendingDeliveryStorage, FlushContext, FlushOutcome,
+    FullJid, InsertOutcome, MamArchiveResolver, NullArchiveResolver, PendingDeliveryStorage,
+    PendingDispatchGate, PendingDispatchReadiness, PendingRowId, PendingStorageError, QuotaPolicy,
+    SmSessionId, Stanza, StanzaId, FLUSH_BATCH_SIZE,
 };
 use chrono::Utc;
 use kameo::actor::{ActorRef, Spawn};

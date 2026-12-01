@@ -35,11 +35,6 @@ impl PoolAdmission {
         }
     }
 
-    #[cfg(feature = "test-support")]
-    pub(super) fn same_admission(&self, other: &Self) -> bool {
-        Arc::ptr_eq(&self.permits, &other.permits)
-    }
-
     pub(super) fn acquisition_deadline(&self) -> tokio::time::Instant {
         tokio::time::Instant::now() + self.acquire_timeout
     }

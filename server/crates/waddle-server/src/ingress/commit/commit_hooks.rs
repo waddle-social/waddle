@@ -43,18 +43,6 @@ pub(super) fn ambiguous_commit() -> bool {
         .unwrap_or(false)
 }
 
-/// Simulate losing only an acknowledged commit reply for an isolated test.
-#[cfg(feature = "test-support")]
-pub(crate) async fn with_simulated_lost_commit_ack<F: std::future::Future>(future: F) -> F::Output {
-    #[cfg(test)]
-    {
-        AMBIGUOUS_COMMIT.scope(true, future).await
-    }
-    #[cfg(not(test))]
-    {
-        TEST_SUPPORT_AMBIGUOUS_COMMIT.scope(true, future).await
-    }
-}
 #[cfg(test)]
 pub(crate) use injected::*;
 #[cfg(test)]

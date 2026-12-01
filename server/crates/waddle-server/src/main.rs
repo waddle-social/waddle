@@ -4,8 +4,6 @@ use waddle_ecdysis::InheritedListeners;
 use waddle_server::config;
 use waddle_server::config::ServerConfig;
 use waddle_server::{db, server, telemetry};
-use waddle_xmpp::telemetry::attributes::RestrictedStartupStage;
-use waddle_xmpp::telemetry::authority::record_restricted_startup_refusal;
 
 /// Tokio's default 2 MiB worker stack is no longer enough for the deepest
 /// protocol futures (a debug/ci-test-profile session-initiate rewrite

@@ -43,16 +43,9 @@ mod incremental;
 pub(crate) mod ingress_append;
 mod joined_sessions;
 pub(crate) mod promotion_inventory;
-/// Unregistered #2244 recipient/source interlock exercise. No production
-/// writer or startup path selects this candidate.
-#[cfg(feature = "test-support")]
-pub mod recipient_route_interlock_candidate;
 /// Transactional revision participation, not selected by any serving path.
 pub mod revisioned;
 mod schema;
-/// Unselected revision authority for the recipient-route snapshot laboratory.
-#[cfg(feature = "test-support")]
-pub mod snapshot_revision_candidate;
 
 pub use schema::bootstrap_schema_owner as bootstrap_portable_sm_owner_schema;
 

@@ -59,25 +59,6 @@ pub(crate) enum SendAttemptStatus {
 /// Bound uncertainty independently of the short pre-invocation reservation.
 const STARTED_GRACE_MS: i64 = 60_000;
 
-#[cfg(feature = "test-support")]
-impl SendLease {
-    pub(crate) fn obligation(&self) -> &SendObligation {
-        &self.obligation
-    }
-
-    pub(crate) fn owner(&self) -> &NodeIdentity {
-        &self.owner
-    }
-
-    pub(crate) fn token(&self) -> Uuid {
-        self.token
-    }
-
-    pub(crate) fn never_started(&self) -> bool {
-        !self.previously_started
-    }
-}
-
 /// SQL shared by custody and fanout boundaries. Completion never expires;
 /// either in-flight phase excludes competing sinks only until its deadline.
 pub(crate) fn send_attempt_blocks_delivery(driver: DatabaseDriver) -> String {
@@ -445,18 +426,6 @@ fn lease_params(lease: &SendLease) -> Vec<crate::db::Value> {
         lease.owner.node_epoch.clone(),
         lease.token.to_string()
     ]
-}
-
-#[cfg(feature = "test-support")]
-pub(crate) async fn start_fresh_sqlite(
-    tx: &mut crate::db::Transaction<'_>,
-    lease: &SendLease,
-) -> Result<bool, crate::db::DatabaseError> {
-    if !lease.never_started() {
-        return Ok(false);
-    }
-    let sql = start_sql(DatabaseDriver::Sqlite, "main.ingress_send_attempts", true);
-    Ok(tx.execute(&sql, lease_params(lease)).await? == 1)
 }
 
 #[cfg(test)]

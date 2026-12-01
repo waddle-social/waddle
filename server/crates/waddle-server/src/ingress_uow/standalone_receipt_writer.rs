@@ -39,9 +39,4 @@ impl StandaloneReceiptWriter {
         )
         .await
     }
-
-    #[cfg(feature = "test-support")]
-    pub(crate) fn same_writer(&self, other: &Self) -> bool {
-        Arc::ptr_eq(&self.database, &other.database)
-    }
 }

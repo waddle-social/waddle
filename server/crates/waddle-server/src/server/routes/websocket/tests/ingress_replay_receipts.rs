@@ -7,9 +7,7 @@ use super::{
     BatchAuthority, BatchSmPolicy, BatchWriteOutcome, Message, ResponseFrame, WebSocketState,
     WsConnState,
 };
-use crate::server::routes::websocket::tests::{
-    create_test_session, create_test_websocket_state, create_test_websocket_state_with_db_pool,
-};
+use crate::server::routes::websocket::tests::{create_test_session, create_test_websocket_state};
 use std::sync::Arc;
 use waddle_xmpp::pending_delivery::SmSessionId;
 use waddle_xmpp::protocol::ConnectionPhase;

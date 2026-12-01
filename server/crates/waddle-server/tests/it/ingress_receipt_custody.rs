@@ -15,8 +15,8 @@ use waddle_server::ingress::{
 };
 use waddle_server::ingress_uow::EffectReceiptRepository;
 use waddle_server::test_support::{
-    bind_receipt_custody_fatal_fence, create_ingress_authority_at_startup,
-    receipt_custody_capacity, receipt_custody_probe, websocket_state,
+    bind_receipt_custody_fatal_fence, receipt_custody_capacity, receipt_custody_probe,
+    websocket_state,
 };
 use waddle_xmpp::ingress::{
     DmCallThreadKey, IngressEffectIntent, PendingDmCallOffer, PlannedDmCallState,

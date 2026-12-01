@@ -20,11 +20,6 @@ pub(crate) use retention::{
     refresh_retention_in_prepared_transaction_with_db_clock, refresh_retention_with_db_clock,
 };
 #[cfg(test)]
-pub(crate) use source_alias::{
-    classify_source_alias, SavepointPhase, SourceAliasClassification, SourceAliasError,
-    SourceAliasOffer, STALL_AFTER_PROBE, STALL_SAVEPOINT_PHASE,
-};
-#[cfg(test)]
 mod authority_tests;
 #[cfg(feature = "test-support")]
 pub(crate) use authority::with_pooled_receipt_commit_ack_lost;

@@ -6,12 +6,8 @@ use waddle_ws_test_support as ws_common;
 
 use jid::Jid;
 use tokio::sync::Mutex;
-use waddle_server::config::LineageConfig;
-use waddle_server::db::{lineage, Database, DatabaseConfig, DatabaseDriver, MigrationRunner};
-use waddle_server::ingress_uow::{IngressUnitOfWork, MamArchiveRepository};
 use waddle_xmpp::mam::{
-    ArchivedMessage, MamArchiveKind, MamQuery, MamStorage, MamStorageError, MamTxStoreOutcome,
-    SqlxMamStorage,
+    ArchivedMessage, MamArchiveKind, MamQuery, MamStorage, MamStorageError, SqlxMamStorage,
 };
 use ws_common::{disco_info_query, TestServer, WsXmppClient};
 use xmpp_parsers::message::MessageType;

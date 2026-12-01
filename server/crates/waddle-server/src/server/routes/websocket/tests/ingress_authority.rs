@@ -5,8 +5,7 @@ use super::{
     create_test_session, create_test_websocket_state,
     create_test_websocket_state_with_extension_manager,
     create_test_websocket_state_with_sm_registry_and_ingress, empty_extension_manager, Arc,
-    ConnectionPhase, DatabaseConfig, DatabasePool, InMemorySmSessionRegistry, PoolConfig, Stanza,
-    TestStateOverrides, WebSocketState,
+    ConnectionPhase, InMemorySmSessionRegistry, Stanza, TestStateOverrides, WebSocketState,
 };
 use super::{get_or_create_room_actor, register_test_connection, seed_local_account, RoomConfig};
 use waddle_xmpp::pending_delivery::SmSessionId;

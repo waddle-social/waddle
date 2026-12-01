@@ -10,7 +10,7 @@ use super::{
     CallTeardownIntent, CallTeardownStatus, FullJid, RecordingAdmin, TeardownTarget,
 };
 use crate::call_teardown_outbox::{CallTeardownIntentId, CallTeardownOutboxStore};
-use crate::db::{Database, DatabaseConfig, DatabaseDriver};
+use crate::db::Database;
 
 fn retirement_intent() -> CallTeardownIntent {
     CallTeardownIntent {

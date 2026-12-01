@@ -2,7 +2,7 @@ use super::Repo;
 use super::{
     capture, configured_observer, initialize_room_observations, intent, message, payload,
     record_message, room, sender, subscription, ConfiguredRoomObserver, IngressFixture, MessageKey,
-    ObservationError, RoomObservationOutcome, RoomObservationResult, RoomObservationScope, Utc,
+    RoomObservationOutcome, RoomObservationResult, RoomObservationScope, Utc,
 };
 use waddle_extensions::{ObservationFailure, ObservationSkip};
 

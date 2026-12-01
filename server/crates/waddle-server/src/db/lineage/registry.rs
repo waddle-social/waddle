@@ -365,8 +365,7 @@ impl LineageReport {
 #[cfg(test)]
 mod transport_classification_tests {
     use super::is_transport_error;
-    use super::status_for_error;
-    use super::LineageStatus;
+
     use crate::db::DatabaseError;
 
     #[test]

@@ -25,13 +25,6 @@ pub(crate) async fn with_pooled_receipt_commit_ack_lost<T>(
         .await
 }
 
-#[cfg(feature = "test-support")]
-fn take_pooled_receipt_commit_ack_loss() -> bool {
-    LOSE_POOLED_RECEIPT_COMMIT_ACK
-        .try_with(|lost| lost.replace(false))
-        .unwrap_or(false)
-}
-
 /// Archive-only room metadata, never exposed through the live message accessor.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub(crate) struct MucArchiveContext {
@@ -70,14 +63,6 @@ pub struct MessageEnvelope {
 }
 
 impl MessageEnvelope {
-    #[cfg(feature = "test-support")]
-    pub(crate) fn from_pin_lab_storage(
-        version: i64,
-        bytes: Vec<u8>,
-    ) -> Result<Self, IngressSubstrateError> {
-        Self::from_storage(version, bytes)
-    }
-
     pub fn new(message: Message) -> Self {
         Self {
             version: EnvelopeVersion::V1,
@@ -342,7 +327,7 @@ pub(crate) async fn record_room_envelope_in_prepared_transaction(
     const SQLITE: &str =
         "UPDATE ingress_messages SET envelope_version = ?, envelope = ? WHERE message_key = ?";
     tx.execute(
-        { SQLITE },
+        SQLITE,
         crate::db_params![
             updated.version().to_storage(),
             serialize_envelope(&updated)?,
@@ -542,7 +527,7 @@ pub(crate) async fn load_envelope_in_prepared_transaction(
     const SQLITE: &str =
         "SELECT envelope_version, envelope FROM ingress_messages WHERE message_key = ?";
     let mut rows = tx
-        .query({ SQLITE }, crate::db_params![key.to_storage().to_string()])
+        .query(SQLITE, crate::db_params![key.to_storage().to_string()])
         .await
         .map_err(discard_database_error)?;
     let Some(row) = rows.next().await.map_err(discard_database_error)? else {
@@ -901,7 +886,7 @@ pub(super) async fn complete_message_envelope(
     const SQLITE: &str =
         "SELECT message_key, digest_version, digest FROM ingress_messages WHERE message_key = ?";
     let mut rows = tx
-        .query({ SQLITE }, crate::db_params![key.to_storage().to_string()])
+        .query(SQLITE, crate::db_params![key.to_storage().to_string()])
         .await
         .map_err(discard_database_error)?;
     let row = rows
@@ -927,7 +912,7 @@ pub(super) async fn complete_message_envelope(
     }
     const WRITE_SQLITE: &str = "UPDATE ingress_messages SET envelope_version = ?, envelope = ? WHERE message_key = ? AND envelope IS NULL";
     tx.execute(
-        { WRITE_SQLITE },
+        WRITE_SQLITE,
         crate::db_params![
             envelope.version().to_storage(),
             serialize_envelope(envelope)?,

@@ -6,10 +6,10 @@ use super::{
     terminalize_message, AliasGcBudget, AliasGcProgress, AliasResolution, CanonicalSourceBinding,
     Database, DatabaseDriver, Duration, EffectReceiptKind, FrontierOutcome, IngressOrdinal,
     IngressSubstrateError, Instant, MessageEnvelope, MessageKey, MessageWriteOutcome,
-    MucArchiveContext, NormalizedTarget, OriginId, SemanticDigest, SmIngressId, TerminalizeOutcome,
-    Transaction, Utc, Uuid, WireHandledCount, ALIAS_RETENTION,
+    MucArchiveContext, NormalizedTarget, OriginId, SemanticDigest, SmIngressId, Transaction, Utc,
+    Uuid, WireHandledCount, ALIAS_RETENTION,
 };
-use crate::db::{DatabaseConfig, MigrationRunner};
+use crate::db::MigrationRunner;
 use crate::ingress_substrate::EnteredTransaction;
 use std::time::Duration as StdDuration;
 

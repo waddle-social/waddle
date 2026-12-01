@@ -1,24 +1,16 @@
 use super::substrate::{
-    database_timeout_kind, gc_orphan_proof_batch, should_sweep_orphans, OrphanSweepStep,
-    GC_BATCH_LIMIT, GC_CANDIDATES_POSTGRES, GC_CANDIDATES_SQLITE,
+    gc_orphan_proof_batch, should_sweep_orphans, OrphanSweepStep, GC_BATCH_LIMIT,
 };
 use super::{
-    authority_tests, dialect_sql, discard_database_error, gc_expired_aliases, record_message,
-    AliasGcBudget, AliasGcError, AliasGcFailure, AliasGcOutcome, AliasGcProgress, BareJid,
-    Database, DatabaseDriver, DatabaseError, DatabaseTimeoutKind, DateTime, DbRetryClass,
-    DeliveryKey, Digest, Duration, EffectReceiptKind, IngressOrdinal, IngressSubstrateError,
-    Instant, MessageKey, MessageWriteOutcome, NormalizedTarget, Ordering, OriginId,
+    authority_tests, dialect_sql, gc_expired_aliases, record_message, AliasGcBudget,
+    AliasGcOutcome, AliasGcProgress, BareJid, Database, DateTime, DeliveryKey, Digest, Duration,
+    EffectReceiptKind, IngressOrdinal, Instant, MessageKey, NormalizedTarget, Ordering, OriginId,
     PostgresIngressSubstrate, SemanticDigest, Sha256, SmIngressAppendKey, SmIngressId,
-    SmIngressReceiptKind, StdDuration, TerminalizeOutcome, Uuid, WireHandledCount, ALIAS_RETENTION,
-    EPOCH_GUARDED_TABLES, FAIL_ORPHAN_SWEEP, INGRESS_GUARDED_TABLES,
+    SmIngressReceiptKind, StdDuration, Uuid, WireHandledCount, ALIAS_RETENTION, FAIL_ORPHAN_SWEEP,
 };
-use crate::db::{DatabaseConfig, MigrationRunner};
+use crate::db::MigrationRunner;
 use crate::ingress_substrate::EnteredTransaction;
 use chrono::{TimeZone, Utc};
-use sqlx::Connection;
-use std::borrow::Cow;
-use std::sync::Arc;
-use tokio::sync::Barrier;
 use waddle_xmpp::ingress::{AliasOutcome, AliasResolution};
 
 fn gc_budget() -> AliasGcBudget {
@@ -820,64 +812,6 @@ fn storage_codecs_round_trip_full_range_values_and_uuid_keys() {
             "target codec must round trip every variant"
         );
     }
-}
-
-#[derive(Debug)]
-struct FakePgError(&'static str);
-
-impl std::fmt::Display for FakePgError {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(formatter, "fake pg error {}", self.0)
-    }
-}
-
-impl std::error::Error for FakePgError {}
-
-impl sqlx::error::DatabaseError for FakePgError {
-    fn message(&self) -> &str {
-        "fake pg error"
-    }
-
-    fn code(&self) -> Option<Cow<'_, str>> {
-        Some(Cow::Borrowed(self.0))
-    }
-
-    fn kind(&self) -> sqlx::error::ErrorKind {
-        sqlx::error::ErrorKind::Other
-    }
-
-    fn as_error(&self) -> &(dyn std::error::Error + Send + Sync + 'static) {
-        self
-    }
-
-    fn as_error_mut(&mut self) -> &mut (dyn std::error::Error + Send + Sync + 'static) {
-        self
-    }
-
-    fn into_error(self: Box<Self>) -> Box<dyn std::error::Error + Send + Sync + 'static> {
-        self
-    }
-}
-
-fn fake_database_error(code: &'static str) -> DatabaseError {
-    DatabaseError::Internal(sqlx::Error::Database(Box::new(FakePgError(code))))
-}
-
-async fn race_alias(
-    store: PostgresIngressSubstrate,
-    sender: BareJid,
-    target: NormalizedTarget,
-    origin: OriginId,
-    digest: SemanticDigest,
-    start: Arc<Barrier>,
-) -> Result<AliasResolution, IngressSubstrateError> {
-    let mut tx = store.begin().await?;
-    start.wait().await;
-    let result = store
-        .resolve_and_record_alias(&mut tx, &sender, &target, &origin, &digest, MessageKey::new)
-        .await?;
-    tx.commit().await.map_err(discard_database_error)?;
-    Ok(result)
 }
 
 fn inserted(key: MessageKey) -> AliasResolution {

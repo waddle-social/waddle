@@ -19,7 +19,6 @@ use waddle_xmpp_core::xep0359::OriginId;
 
 use super::groupchat;
 use super::IngressFixture;
-use crate::db::DatabaseDriver;
 use crate::ingress_substrate::{CanonicalSourceBinding, IngressSubstrateError, MessageEnvelope};
 use crate::ingress_uow::{
     CanonicalMessageRepository, EffectIntentRepository, IngressUowError, IngressUowTransaction,

@@ -1,8 +1,6 @@
 use crate::ingress_substrate::EnteredTransaction;
-use uuid::Uuid;
 use waddle_xmpp::ingress::{
-    DeliveryKey, IngressOrdinal, MessageKey, ProtocolEpoch, SemanticDigest, SmIngressId,
-    WireHandledCount,
+    DeliveryKey, IngressOrdinal, MessageKey, ProtocolEpoch, SemanticDigest, WireHandledCount,
 };
 use waddle_xmpp::pending_delivery::SmSessionId;
 
@@ -11,7 +9,7 @@ use super::{
     IngressUnitOfWork, IngressUowError, SmIngressRepository, SmIngressStreamRepository,
 };
 use crate::config::LineageConfig;
-use crate::db::{lineage, Database, DatabaseConfig, DatabaseDriver, IntoParams, MigrationRunner};
+use crate::db::{lineage, Database, MigrationRunner};
 use crate::ingress_substrate::MessageEnvelope;
 
 #[tokio::test]
@@ -243,19 +241,6 @@ async fn effect_intents_reconcile_authorities_and_repair_omissions_sqlite() {
         .expect("parent");
     assert_intent_reconciliation(&mut transaction, key).await;
     transaction.commit().await.expect("commit repaired effects");
-}
-
-async fn initialize_existing_store_schemas(db: &Database, schema_url: &str) {
-    let _ = db;
-    crate::sm_persistence::DatabaseSmPersistence::open(Some(schema_url))
-        .await
-        .expect("initialize SM persistence schema");
-    crate::inbox::DatabaseInboxStorage::open(Some(schema_url))
-        .await
-        .expect("initialize inbox schema");
-    waddle_xmpp::mam::SqlxMamStorage::open(schema_url)
-        .await
-        .expect("initialize MAM schema");
 }
 
 fn fixture_lineage_config() -> LineageConfig {

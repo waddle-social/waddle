@@ -1,8 +1,7 @@
 use super::contract::{test_lineage_config, RETIREMENT_BATCH_SIZE};
 use super::{
     Arc, Database, Duration, IngressAuthority, IngressConfig, IngressRetirementOutcome,
-    IngressUnitOfWork, IngressUowError, SmIngressId, SmIngressRepository, SmSessionId,
-    WireHandledCount,
+    IngressUowError, SmIngressId, SmIngressRepository, SmSessionId, WireHandledCount,
 };
 
 async fn authority() -> IngressAuthority {

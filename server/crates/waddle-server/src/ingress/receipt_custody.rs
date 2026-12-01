@@ -91,11 +91,6 @@ impl ReceiptCustody {
         self.shared.fatal_fence.get().is_some()
     }
 
-    #[cfg(feature = "test-support")]
-    pub(super) fn shares_writer(&self, writer: &StandaloneReceiptWriter) -> bool {
-        self.shared.writer.same_writer(writer)
-    }
-
     /// Retain the complete eligible set synchronously, or reject it in full.
     /// Only the admitted live executor calls this after calculating proof for
     /// all siblings and excluding transaction-arm-owned receipts.

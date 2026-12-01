@@ -2,17 +2,12 @@ use super::Repo;
 use super::{
     capture, configured_observer, correction_intent, initialize_room_observations, intent, message,
     payload, record_message, room, sender, subscription, ConfiguredRoomObserver, Id,
-    IngressFixture, MessageKey, ObservationError, RoomObservationOutcome, RoomObservationResult,
-    Utc,
+    IngressFixture, MessageKey, RoomObservationOutcome, RoomObservationResult, Utc,
 };
-use crate::db::DatabaseDriver;
 use crate::ingress_uow::room_observation::ObservationWork;
 
 struct GenerationFixture {
     observer: ConfiguredRoomObserver,
-    history: MessageKey,
-    publication_root: MessageKey,
-    publication_work: ObservationWork,
     active: ObservationWork,
     now: i64,
 }
@@ -93,7 +88,7 @@ async fn seed(fixture: &IngressFixture) -> GenerationFixture {
 
     let history = capture_started(fixture, &observer, "history", None, now).await;
     finish_completed(fixture, &history, false, now.timestamp_millis()).await;
-    let root = capture_started(fixture, &observer, "publication-root", None, now).await;
+    let _root = capture_started(fixture, &observer, "publication-root", None, now).await;
     let publication_work = capture_started(
         fixture,
         &observer,
@@ -106,9 +101,6 @@ async fn seed(fixture: &IngressFixture) -> GenerationFixture {
     let active = capture_started(fixture, &observer, "active", None, now).await;
     GenerationFixture {
         observer,
-        history: history.message_key,
-        publication_root: root.message_key,
-        publication_work,
         active,
         now: now.timestamp_millis(),
     }

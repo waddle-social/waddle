@@ -5,7 +5,7 @@ use super::{
     LineageUuid,
 };
 use crate::config::LineageConfig;
-use crate::db::{Database, DatabaseConfig, DatabaseDriver, DatabaseError};
+use crate::db::{Database, DatabaseError};
 
 fn configured() -> LineageConfig {
     LineageConfig {
@@ -281,13 +281,11 @@ mod sticky_success {
     use std::sync::{Arc, Mutex};
 
     use super::super::{
-        AttestedLineage, DurableStore, LineageAttestor, LineageError, LineageRegistryBuilder,
-        LineageStatus,
+        AttestedLineage, DurableStore, LineageAttestor, LineageRegistryBuilder, LineageStatus,
     };
     use crate::config::LineageConfig;
     use crate::db::{DatabaseDriver, DatabaseError};
     use std::collections::VecDeque;
-    use std::str::FromStr;
 
     struct ScriptedAttestor {
         script: Mutex<VecDeque<Result<AttestedLineage, DatabaseError>>>,

@@ -54,8 +54,6 @@ mod s2s_inbound_muc_support;
 use std::sync::Arc;
 use std::time::Duration;
 
-use host_grant_support::OWNER;
-use managed::{Managed, GUEST, GUEST_PHONE, STRANGER_PHONE};
 use minidom::Element;
 use s2s_inbound_muc_support::{
     body, error_condition, error_of, federated_form, full, item, jid, local_groupchat, local_join,
@@ -65,13 +63,13 @@ use s2s_inbound_muc_support::{
     ARRIVES, BOB, HOME_B, MUC, QUIET, ROOM,
 };
 use waddle_server::db::{Database, MigrationRunner};
-use waddle_server::permissions::host_grant::{RoomAffiliation, SeatEvidence, StreamEvidence};
+use waddle_server::permissions::host_grant::{SeatEvidence, StreamEvidence};
 use waddle_server::s2s::conn::{AuthenticationStrength, StreamDirection};
 use waddle_server::s2s::route::{
     RouterLimits, Seat, SeatInsert, SeatLimits, SeatStore, SqlSeatStore,
 };
 use waddle_server::s2s::verify::TrustProfileKind;
-use waddle_server::test_support::{sweep_host_grant_room, websocket_state_running_s2s};
+use waddle_server::test_support::websocket_state_running_s2s;
 use waddle_xmpp::Stanza;
 use waddle_xmpp_core::OccupancySessionGeneration;
 use xmpp_parsers::message::{Message, MessageType};
@@ -86,7 +84,6 @@ const NS_SID: &str = "urn:xmpp:sid:0";
 const NS_REPLY: &str = "urn:xmpp:reply:0";
 const NS_MARKERS: &str = "urn:xmpp:chat-markers:0";
 const NS_CHATSTATES: &str = "http://jabber.org/protocol/chatstates";
-const NS_DISCO_ITEMS: &str = "http://jabber.org/protocol/disco#items";
 
 fn no_change(_: &mut s2s_inbound_muc_support::Spec) {}
 
@@ -1756,42 +1753,6 @@ async fn a_trusted_homes_account_made_admin_enters_with_that_standing_over_pkix(
         Some(("moderator".to_owned(), "admin".to_owned()))
     );
     assert!(hosted.seat(ROOM, BOB).is_some());
-}
-
-/// The owner joined to the managed room, and the remote member's own
-/// presence after its join.
-async fn managed_room_with_remote_member(
-    managed: &Managed,
-) -> (waddle_ws_test_support::WsXmppClient, Element) {
-    let room = managed.room();
-    let mut owner = managed.deployment.replicas[0].client("owner", "desk").await;
-    let joined = local_join(&mut owner, room.as_str(), "owner").await;
-    assert_eq!(error_condition(&joined), None, "{joined:?}");
-    managed
-        .hosted
-        .peer_sends(remote_join(GUEST_PHONE, room.as_str(), GUEST, "join-1"))
-        .await;
-    let occupant = managed.occupant(GUEST);
-    let own = managed
-        .hosted
-        .at_peer(|stanza| {
-            presence_between(stanza, &occupant, GUEST_PHONE)
-                && statuses(stanza).contains(&"110".to_owned())
-        })
-        .await
-        .expect("the room's own presence for the remote member");
-    (owner, own)
-}
-
-/// The rooms a `disco#items` answer lists, by their addresses.
-fn listed_rooms(answer: &Element) -> Vec<String> {
-    answer
-        .children()
-        .filter(|child| child.is("query", NS_DISCO_ITEMS))
-        .flat_map(Element::children)
-        .filter(|child| child.name() == "item")
-        .filter_map(|item| item.attr("jid").map(str::to_owned))
-        .collect()
 }
 
 async fn seat_database(name: &str) -> Database {

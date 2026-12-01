@@ -1,8 +1,7 @@
 use super::{
     build_waddle_context, BareJid, NotificationCandidate, NotificationOutboxError,
-    NotificationOutboxStore, NotificationOutboxTarget, PushSubscriptionStore,
+    NotificationOutboxStore, NotificationOutboxTarget,
 };
-use crate::db::Database;
 use crate::ingress::test_support::IngressFixture;
 use crate::ingress_substrate::EnteredTransaction;
 use crate::ingress_uow::{CanonicalMessageRepository, EffectIntentRepository};
@@ -12,10 +11,9 @@ use crate::notification_outbox::candidate_persistence::{
 };
 use crate::notification_outbox::publisher_persistence::settle_outbox_ancestry_tx;
 use crate::notification_outbox::test_support::{candidate, target_named};
-use crate::notification_outbox::{lock_outbox_ancestry_tx, DrainBatch, DrainScope, RichSummary};
+use crate::notification_outbox::{lock_outbox_ancestry_tx, DrainScope, RichSummary};
 use crate::notification_outbox::{
-    retire_registration_outbox_tx, NotificationOutboxPruneOutcome,
-    NotificationOutboxPublishOutcome, PushServiceNodeName,
+    retire_registration_outbox_tx, NotificationOutboxPruneOutcome, PushServiceNodeName,
 };
 use minidom::Element;
 use waddle_xmpp::ingress::{

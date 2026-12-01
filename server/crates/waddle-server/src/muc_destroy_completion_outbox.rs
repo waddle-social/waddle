@@ -139,25 +139,4 @@ pub(crate) fn inline_destroy_lease_token(attempt: &waddle_xmpp::muc::DestroyAtte
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::db::DatabaseConfig;
-
-    async fn column_nullability(db: &Database, column: &str) -> Option<String> {
-        let conn = db.guard().await.expect("guard");
-        let mut rows = conn
-            .query(
-                "SELECT is_nullable FROM information_schema.columns \
-                 WHERE table_schema = current_schema() \
-                   AND table_name = 'clustering_muc_destroy_outbox' \
-                   AND column_name = ?",
-                crate::db_params![column],
-            )
-            .await
-            .expect("query outbox column nullability");
-        rows.next()
-            .await
-            .expect("read outbox column nullability")
-            .map(|row| row.get(0).expect("decode outbox column nullability"))
-    }
-}
+mod tests {}

@@ -70,7 +70,7 @@ async fn sqlite_ingress_frame_receipts_survive_sm_storage() {
 async fn separate_store_upgrade(fixture: IngressFixture) {
     // Unlike the global store, this configured store never runs V1012.
     let directory = tempfile::tempdir().expect("separate SM directory");
-    let schema = format!("separate_sm_{}", uuid::Uuid::new_v4().simple());
+    let _schema = format!("separate_sm_{}", uuid::Uuid::new_v4().simple());
     let database_url = match fixture.db.driver() {
         crate::db::DatabaseDriver::Sqlite => {
             format!("sqlite://{}", directory.path().join("sm.db").display())

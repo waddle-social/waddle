@@ -739,24 +739,3 @@ pub async fn register_test_connection(
     super::test_bindings::sync_test_binding(state, jid).await;
     owner
 }
-
-/// Drive the active frame entry with an explicitly authenticated and bound test
-/// session. This is dispatch evidence, not a SASL exchange or socket test.
-#[cfg(all(test, target_os = "linux"))]
-pub(crate) async fn dispatch_native_bound_iq(
-    state: &WebSocketState,
-    session: &Session,
-    bound: &jid::FullJid,
-    iq: xmpp_parsers::iq::Iq,
-) -> Vec<String> {
-    let (sender, _receiver) = mpsc::channel(8);
-    let mut conn = super::state::WsConnState::new();
-    conn.phase = waddle_xmpp::protocol::ConnectionPhase::ready(bound.clone(), false);
-    conn.authenticated_session = Some(session.clone());
-    conn.registry_owner = Some(register_test_connection(state, bound, sender).await);
-    let frame = super::element_to_xml(minidom::Element::from(iq));
-    let result = super::frame::handle_xmpp_frame(&frame, "example.com", state, &mut conn).await;
-    assert!(!conn.phase.is_closing(), "bound frame must remain open");
-    assert!(!conn.sm_inbound_completion.has_unhandled_hole());
-    result
-}

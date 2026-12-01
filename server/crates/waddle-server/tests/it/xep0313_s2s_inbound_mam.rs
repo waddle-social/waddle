@@ -35,7 +35,6 @@ mod managed;
 #[path = "s2s_inbound_muc_support/mod.rs"]
 mod s2s_inbound_muc_support;
 
-use managed::{Managed, GUEST_PHONE, STRANGER_PHONE};
 use minidom::Element;
 use s2s_inbound_muc_support::{
     error_condition, error_of, jid, local_groupchat, local_receives, not_federating,

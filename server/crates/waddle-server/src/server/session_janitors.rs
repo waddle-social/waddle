@@ -523,63 +523,7 @@ async fn already_dead_user_registry_blocks_startup_promotion() {
 }
 
 #[cfg(test)]
-mod pending_delivery_retention_tests {
-    use super::{run_pending_delivery_claim_sweep, run_pending_promotion_receipt_sweep};
-    use crate::pending_delivery::DatabasePendingDeliveryStorage;
-    use crate::server::routes::websocket::tests::create_test_websocket_state_with_sm_registry_and_pending_storage;
-    use std::sync::Arc;
-    use waddle_xmpp::pending_delivery::{
-        InsertOutcome, PendingPayload, PendingRow, PendingRowId, QuotaPolicy, SmSessionId,
-    };
-    use waddle_xmpp::stream_management::persistence::{
-        InMemorySmPersistence, PersistedSession, SmPersistenceStorage,
-    };
-    use waddle_xmpp::stream_management::InMemorySmSessionRegistry;
-
-    use waddle_xmpp::pending_delivery::storage::PendingDeliveryStorage;
-
-    fn pending_row() -> PendingRow {
-        let recipient: jid::BareJid = "offline@example.com".parse().expect("recipient");
-        let mut message = xmpp_parsers::message::Message::new(Some(recipient.clone().into()));
-        message.from = Some("sender@example.com/web".parse().expect("sender"));
-        message.bodies.insert(
-            xmpp_parsers::message::Lang::new(),
-            "pending message".to_owned(),
-        );
-        PendingRow {
-            id: PendingRowId::fresh(),
-            recipient,
-            original_receipt_at: chrono::Utc::now(),
-            payload: PendingPayload::Transient(Box::new(message)),
-            flushed_in_session: None,
-            outbound_sequence: None,
-        }
-    }
-
-    fn live_source(stream_id: &str) -> PersistedSession {
-        PersistedSession {
-            stream_id: SmSessionId::new(stream_id),
-            user_id: "offline@example.com".to_owned(),
-            jid: "offline@example.com/web".parse().expect("source JID"),
-            occupancy_session: waddle_xmpp_core::OccupancySessionGeneration::mint(),
-            inbound_count: 0,
-            outbound_count: 1,
-            last_acked: 0,
-            replay_gap_through: None,
-            max_resume_time: Some(0),
-            detached_at: chrono::Utc::now(),
-            max_resume_duration: std::time::Duration::ZERO,
-            carbons_enabled: false,
-            roster_interested: false,
-            blocklist_interested: false,
-            presence_available: false,
-            presence_show: None,
-            presence_status: None,
-            presence_priority: 0,
-            presence_payloads: Vec::new(),
-        }
-    }
-}
+mod pending_delivery_retention_tests {}
 
 #[cfg(test)]
 mod room_dormancy_tests {
@@ -1415,8 +1359,6 @@ pub(crate) use implementation::run_ingress_retirement_sweep;
 pub(crate) use implementation::run_local_muc_departure_sweep;
 pub(crate) use implementation::run_notification_outbox_sweep;
 pub(crate) use implementation::run_pending_delivery_claim_sweep;
-#[cfg(test)]
-use implementation::run_pending_promotion_receipt_sweep;
 
 #[cfg(test)]
 use implementation::run_room_dormancy_sweep;

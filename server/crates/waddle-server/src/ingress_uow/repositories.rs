@@ -519,7 +519,7 @@ impl CanonicalMessageRepository {
         binding: &ingress_substrate::CanonicalSourceBinding,
         stanza_lang: Option<&xmpp_parsers::message::Lang>,
     ) -> Result<RelayedSourceAuthority, IngressUowError> {
-        let (tx, prepared) = transaction.prepared_parts();
+        let (tx, _prepared) = transaction.prepared_parts();
         let sql = {
             "SELECT digest_version, digest, source_binding_version, source_bare_jid, source_auth_context_id, source_auth_context_version, source_auth_epoch, owner_decision, source_sm_ingress_id, source_ingress_ordinal FROM ingress_messages WHERE message_key = ?".to_owned()
         };

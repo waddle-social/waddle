@@ -48,8 +48,6 @@ use support::{
     wait_for, wait_for_rooms, ALICE_LAPTOP, ALICE_PHONE, ARRIVES, BOB, BOB_PHONE, BUSY, CHALLENGE,
     HOME_A, HOME_B, MUC_B, QUIET, ROOM, STREAM_LOSS,
 };
-use uuid::Uuid;
-use waddle_server::db::{Database, DatabaseConfig, DatabaseDriver, MigrationRunner};
 use waddle_server::destination::{IqOffer, RemoteRoute, StanzaOffer, UnroutableReason};
 use waddle_server::s2s::route::RouterLimits;
 use waddle_xmpp::disco::DISCO_INFO_NS;

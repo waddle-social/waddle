@@ -1,5 +1,5 @@
 use super::{
-    connection, create_test_websocket_state, frame_receipt_state, handle_xmpp_frame, recovery,
+    connection, create_test_websocket_state, frame_receipt_state, handle_xmpp_frame,
     register_test_connection, seed_local_account, Arc, Stanza, WebSocketState,
 };
 use waddle_xmpp::ingress::{IngressEffectIntent, MessageKey};

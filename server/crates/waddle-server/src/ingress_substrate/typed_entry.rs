@@ -139,11 +139,6 @@ impl<'a> IngressEntryTransaction<'a> {
         self.prepared.as_ref()
     }
 
-    #[cfg(feature = "test-support")]
-    pub(crate) fn prepared_mut(&mut self) -> Option<&mut PreparedAttestedReceiptWriter> {
-        self.prepared.as_mut()
-    }
-
     pub(crate) fn transaction_mut(&mut self) -> &mut EnteredTransaction<'a> {
         &mut self.transaction
     }

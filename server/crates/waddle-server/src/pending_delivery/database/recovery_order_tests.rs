@@ -1,4 +1,4 @@
-use super::{begin, PendingRowId};
+use super::PendingRowId;
 use crate::db::Database;
 use crate::ingress::test_support::IngressFixture;
 use crate::ingress_uow::PendingReceiptRepository;
@@ -97,7 +97,7 @@ async fn legacy_schema(fixture: &IngressFixture) -> [PendingRow; 2] {
 
 async fn durable_insertion_order_contract(fixture: IngressFixture) {
     let old = legacy_schema(&fixture).await;
-    let store =
+    let _store =
         DatabasePendingDeliveryStorage::from_database(fixture.db.clone(), QuotaPolicy::Unlimited)
             .await
             .expect("initialize legacy schema");
@@ -157,7 +157,7 @@ async fn durable_insertion_order_contract(fixture: IngressFixture) {
         "physical ordinals cannot be rewritten"
     );
     assert_eq!(ordinal(&fixture.db, &uow.id).await, uow_order);
-    let mut allocated = uow_order;
+    let allocated = uow_order;
     fixture.execute("DELETE FROM pending_delivery", ()).await;
     let empty =
         DatabasePendingDeliveryStorage::from_database(fixture.db.clone(), QuotaPolicy::Unlimited)

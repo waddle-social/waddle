@@ -507,7 +507,6 @@ macro_rules! paired {
         async fn $sqlite() {
             $case(IngressFixture::sqlite().await).await;
         }
-
     };
 }
 

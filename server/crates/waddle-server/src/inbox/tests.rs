@@ -22,25 +22,6 @@ async fn groupchat_notification_recovery_row_count(storage: &DatabaseInboxStorag
     row.get(0).expect("decode recovery row count")
 }
 
-async fn groupchat_notification_recovery_row_count_for_user(
-    storage: &DatabaseInboxStorage,
-    user: &BareJid,
-) -> i64 {
-    let mut rows = storage
-        .query(
-            "SELECT COUNT(*) FROM groupchat_notification_recovery WHERE recipient_bare_jid = ?",
-            crate::db_params![user.to_string()],
-        )
-        .await
-        .expect("count recovery rows for user");
-    let row = rows
-        .next()
-        .await
-        .expect("advance user recovery count row")
-        .expect("user recovery count row");
-    row.get(0).expect("decode user recovery row count")
-}
-
 fn groupchat_notification_recovery(
     recipient: BareJid,
     room: BareJid,

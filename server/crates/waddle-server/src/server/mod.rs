@@ -96,8 +96,6 @@ pub use config::XmppConfig;
 #[cfg(feature = "test-support")]
 pub use fixed_account::{seed_fixed_test_account, FixedTestAccountConfig};
 #[cfg(feature = "test-support")]
-pub(crate) use health::attested_readiness_response;
-#[cfg(feature = "test-support")]
 pub(crate) use http::{
     attach_pending_startup_for_test, attach_sm_startup_for_test, create_ingress_authority_for_test,
 };
@@ -107,8 +105,6 @@ use lifecycle::bootstrap_and_register_store_lineage;
 pub(crate) use lifecycle::bootstrap_store_lineage;
 #[cfg(feature = "test-support")]
 pub use lifecycle::create_pubsub_storage;
-#[cfg(all(test, feature = "test-support"))]
-pub(crate) use lifecycle::create_space_stores;
 #[cfg(feature = "test-support")]
 pub(crate) use lifecycle::register_inbox_lineage;
 pub use lifecycle::start;

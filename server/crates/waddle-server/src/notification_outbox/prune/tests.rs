@@ -1,5 +1,4 @@
-use super::{NotificationOutboxError, NotificationOutboxPruneOutcome, NotificationOutboxStore};
-use crate::db::Database;
+use super::NotificationOutboxStore;
 use crate::ingress::test_support::IngressFixture;
 use crate::ingress_substrate::EnteredTransaction;
 use crate::ingress_substrate::{
@@ -9,7 +8,7 @@ use crate::ingress_uow::{
     CanonicalMessageRepository, EffectDescendantRepository, EffectIntentRepository,
     EffectReceiptRepository, SmIngressRepository, SmIngressStreamRepository,
 };
-use crate::notification_outbox::test_support::{candidate, enqueue_jobs_for_test, target};
+use crate::notification_outbox::test_support::candidate;
 use crate::notification_outbox::NotificationCandidate;
 use waddle_xmpp::ingress::{
     IngressEffectIntent, IngressOrdinal, MessageKey, NotificationActivityMutation,
@@ -67,47 +66,6 @@ async fn parent(
     .expect("old terminal proof");
     tx.commit().await.expect("parent commit");
     (key, intent)
-}
-
-async fn backend_pid(tx: &mut crate::db::Transaction<'_>) -> i32 {
-    let mut rows = tx
-        .query("SELECT pg_backend_pid()", ())
-        .await
-        .expect("backend PID");
-    rows.next()
-        .await
-        .expect("PID row")
-        .expect("PID")
-        .get(0)
-        .expect("decode PID")
-}
-
-async fn blocked_pid(fixture: &IngressFixture, blocker: i32) -> Option<i32> {
-    let conn = fixture.db.guard().await.expect("observe locks");
-    let mut rows = conn.query("SELECT pid FROM pg_stat_activity WHERE ? = ANY(pg_blocking_pids(pid)) AND wait_event_type = 'Lock'", crate::db_params![blocker]).await.expect("blocked backend");
-    rows.next()
-        .await
-        .expect("blocked row")
-        .map(|row| row.get(0).expect("blocked PID"))
-}
-
-async fn await_prune_skip_or_lock(
-    fixture: &IngressFixture,
-    pruning: &tokio::task::JoinHandle<
-        Result<NotificationOutboxPruneOutcome, NotificationOutboxError>,
-    >,
-    blocker: i32,
-) {
-    tokio::time::timeout(std::time::Duration::from_secs(2), async {
-        loop {
-            if pruning.is_finished() || blocked_pid(fixture, blocker).await.is_some() {
-                break;
-            }
-            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
-        }
-    })
-    .await
-    .expect("prune must promptly skip or reach the held row");
 }
 
 async fn collect_at(fixture: &IngressFixture, now: chrono::DateTime<chrono::Utc>) -> usize {

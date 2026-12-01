@@ -168,7 +168,6 @@ async fn retained_byte_limit_rejects_a_partial_inventory() {
     ));
 }
 
-
 #[tokio::test]
 async fn sqlite_uri_options_cannot_bypass_snapshot_locking() {
     let (_directory, url) = fixture().await;

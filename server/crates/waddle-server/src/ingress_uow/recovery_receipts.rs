@@ -557,20 +557,4 @@ impl RecoveryReceiptRepository {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    async fn isolation(tx: &mut IngressUowTransaction<'_>) -> String {
-        let mut rows = tx
-            .transaction_mut()
-            .query("SHOW transaction_isolation", ())
-            .await
-            .expect("transaction isolation");
-        rows.next()
-            .await
-            .expect("isolation row")
-            .expect("isolation exists")
-            .get(0)
-            .expect("isolation text")
-    }
-}
+mod tests {}

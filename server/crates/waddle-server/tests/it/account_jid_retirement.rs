@@ -21,9 +21,8 @@
 #[path = "ingress_support.rs"]
 mod ingress_support;
 
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
-use ingress_support::IngressFixture;
 use jid::BareJid;
 use kameo::actor::{ActorRef, Spawn};
 use serde_json::json;
@@ -586,13 +585,11 @@ async fn retirement_removes_what_remote_senders_left_for_the_account() {
 #[tokio::test]
 async fn retirement_empties_the_offline_store_under_every_spelling_of_the_account() {
     use waddle_server::db::actor::DbExecute;
-    use waddle_server::pending_delivery::DatabasePendingDeliveryStorage;
+
     use waddle_server::server::ResolvedXmppDatabaseUrl;
     use waddle_server::test_support::attach_pending_startup;
     use waddle_xmpp::pending_delivery::storage::PendingDeliveryStorage;
-    use waddle_xmpp::pending_delivery::{
-        InsertOutcome, PendingPayload, PendingRow, PendingRowId, QuotaPolicy,
-    };
+    use waddle_xmpp::pending_delivery::{InsertOutcome, PendingPayload, PendingRow, PendingRowId};
     use xmpp_parsers::message::{Lang, Message};
 
     /// A message from Bob that the offline store keeps whole for `to`.

@@ -1,10 +1,7 @@
 //! Portable promotion keeps its transfer receipt independently of pending delivery.
 
-use crate::db::DatabaseConfig;
-
 use super::{
-    bare, full, transient_row, Arc,
-    Database, DatabaseDriver, DatabasePendingDeliveryStorage, InsertOutcome,
+    bare, full, transient_row, Arc, Database, DatabasePendingDeliveryStorage, InsertOutcome,
     PendingDeliveryStorage, QuotaPolicy, SmSessionId, Utc,
 };
 

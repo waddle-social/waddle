@@ -22,9 +22,8 @@ use waddle_server::ingress::{
 use waddle_server::ingress_uow::CanonicalMessageRepository;
 use waddle_server::permissions::host_grant::{
     Activation, BootstrapGrant, EnrollScope, GrantGeneration, GrantOperationId, GrantSubject,
-    HostGrantAttachment, HostGrantError, HostGrantStore, IssuancePolicy, ManagedRoom,
-    MutationReceipt, PrincipalPolicy, RoomAffiliation, ScopeKey, ScopeLifecycleId, ScopeState,
-    ServedAccountDomains, SetAffiliation,
+    HostGrantError, HostGrantStore, IssuancePolicy, ManagedRoom, MutationReceipt, RoomAffiliation,
+    ScopeKey, ScopeLifecycleId, ScopeState, ServedAccountDomains, SetAffiliation,
 };
 use waddle_server::test_support::activate_host_grant_marker;
 use waddle_xmpp::identity::CanonicalDomain;

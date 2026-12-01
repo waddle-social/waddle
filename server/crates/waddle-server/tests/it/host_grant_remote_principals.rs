@@ -18,11 +18,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
-use host_grant_support::{
-    bare, issuance_policy, room_submission, sealed_manifest, served, subject, GrantFixture, OWNER,
-    PEER, PEER_RESOURCE, SENDER,
-};
-use kameo::actor::Spawn;
+use host_grant_support::{bare, served, subject, OWNER};
 use rcgen::{
     date_time_ymd, BasicConstraints, CertificateParams, CertificateRevocationListParams,
     DistinguishedName, DnType, ExtendedKeyUsagePurpose, IsCa, KeyIdMethod, KeyPair,
@@ -33,23 +29,13 @@ use rustls::pki_types::UnixTime;
 use rustls::time_provider::TimeProvider;
 use tempfile::TempDir;
 use uuid::Uuid;
-use waddle_server::config::SpiceDbConfig;
-use waddle_server::ingress::commit::commit_submission;
-use waddle_server::ingress::IngressDecisionClass;
 use waddle_server::permissions::host_grant::{
-    affiliation_allows, Activation, AdmissionDenial, EnrolledScopes, FederationSnapshot,
-    HostGrantAction, HostGrantAttachment, HostGrantAuthority, HostGrantError, HostGrantGate,
-    HostGrantStore, IssuanceBasis, IssuancePolicy, IssuanceRefusal, MutationReceipt, NoSeats,
-    PrincipalEvidence, PrincipalPolicy, PrincipalWitness, Reconciliation, RemoteRefusal,
-    RoomAcceptance, RoomAdmission, RoomAffiliation, RoomGate, StreamEvidence,
+    FederationSnapshot, IssuanceBasis, IssuancePolicy, IssuanceRefusal, PrincipalEvidence,
+    PrincipalPolicy, PrincipalWitness, RemoteRefusal, RoomAffiliation, StreamEvidence,
 };
-use waddle_server::permissions::{
-    EnsureAuthzCodecIncarnation, EnsureSchema, PermissionActor, RecordAuthzSchemaVersion,
-};
-use waddle_server::s2s::config::{AdmissionRefusal, S2sConfig};
+use waddle_server::s2s::config::S2sConfig;
 use waddle_server::s2s::conn::AuthenticationStrength;
 use waddle_server::s2s::verify::{TlsSettings, TrustProfileKind};
-use waddle_server::ServerConfig;
 use waddle_xmpp::identity::CanonicalDomain;
 
 /// A trusted home in every snapshot that lists one.
@@ -59,14 +45,8 @@ const TRUSTED_ADMIN: &str = "admin@trusted.example";
 /// An account of an admitted home that is not a trusted home, holding a
 /// member grant.
 const REMOTE_MEMBER: &str = "guest@remote.example";
-/// An account of an admitted home that is not a trusted home, whose admin
-/// grant was written outside the canonical path.
-const UNLISTED_ADMIN: &str = "admin@unlisted.example";
 /// An account of a subdomain of the trusted home.
 const SUBDOMAIN_ADMIN: &str = "admin@sub.trusted.example";
-/// An account of a subdomain of a domain some snapshots denylist.
-const DENIED_CHILD_MEMBER: &str = "guest@chat.parent.example";
-const SERVED_CAROL: &str = "carol@example.com";
 
 /// The fixed time the local domain's credentials and the private-CA
 /// profile's certificate and CRL are checked against: 2030-06-15T00:00:00Z.
@@ -116,25 +96,6 @@ impl Snapshot {
             private_ca: Vec::new(),
             require_private_ca: Vec::new(),
             require_pkix: false,
-        }
-    }
-
-    /// The same snapshot after the operator removed the trusted home from
-    /// the trusted-home list; it stays admitted.
-    fn without_trusted_home() -> Self {
-        Self {
-            trusted_homes: Vec::new(),
-            ..Self::trusting()
-        }
-    }
-
-    /// The same snapshot after the operator removed the trusted home from
-    /// the allowlist: it is still listed as a trusted home, and peer
-    /// admission no longer admits it (ADR-0020 D1).
-    fn without_admitted_home() -> Self {
-        Self {
-            allow: vec!["remote.example", "unlisted.example", "sub.trusted.example"],
-            ..Self::trusting()
         }
     }
 
@@ -294,105 +255,6 @@ fn weaker_evidence() -> [PrincipalEvidence; 5] {
     ]
 }
 
-/// Whether `account`, reaching the decision with `evidence`, may perform
-/// `action` in the fixture's room under `principals`.
-async fn admitted(
-    fixture: &GrantFixture,
-    principals: &PrincipalPolicy,
-    account: &str,
-    evidence: PrincipalEvidence,
-    action: HostGrantAction,
-) -> bool {
-    fixture
-        .store
-        .candidate_admission_as(
-            &fixture.scope.room,
-            &subject(account),
-            &evidence,
-            action,
-            principals,
-        )
-        .await
-        .expect("candidate admission")
-        .admitted
-}
-
-/// Assert that `account` is admitted to exactly what `honoured` allows.
-async fn assert_honoured_as(
-    fixture: &GrantFixture,
-    principals: &PrincipalPolicy,
-    account: &str,
-    evidence: PrincipalEvidence,
-    honoured: RoomAffiliation,
-) {
-    for action in HostGrantAction::ALL {
-        assert_eq!(
-            admitted(fixture, principals, account, evidence, action).await,
-            affiliation_allows(honoured, action),
-            "{account} {evidence:?} {action:?}"
-        );
-    }
-}
-
-/// Record `affiliation` for `account` through the canonical path under
-/// `policy` and activate it.
-async fn grant(
-    fixture: &GrantFixture,
-    account: &str,
-    affiliation: RoomAffiliation,
-    policy: &IssuancePolicy,
-) {
-    let command = fixture.command(OWNER, account, affiliation).await;
-    fixture
-        .store
-        .set_affiliation(&command, policy)
-        .await
-        .expect("grant recorded");
-    assert_eq!(
-        fixture.activate_current(&fixture.scope).await,
-        Activation::Activated
-    );
-    assert_eq!(
-        fixture.affiliations(account).await,
-        Some((affiliation, affiliation))
-    );
-}
-
-/// Record a member grant for `account` and then raise it to `affiliation`
-/// in the store directly, as an older binary or an operator tool could,
-/// bypassing issuance.
-async fn store_outside_the_canonical_path(
-    fixture: &GrantFixture,
-    account: &str,
-    affiliation: RoomAffiliation,
-) {
-    grant(
-        fixture,
-        account,
-        RoomAffiliation::Member,
-        &issuance_policy(&[]),
-    )
-    .await;
-    fixture
-        .ingress
-        .execute(
-            "UPDATE host_grants SET affiliation = ?, effective_affiliation = ? \
-             WHERE lifecycle_id = ? AND room_jid = ? AND subject_jid = ?",
-            waddle_server::db_params![
-                affiliation.as_storage(),
-                affiliation.as_storage(),
-                fixture.scope.lifecycle.to_storage(),
-                fixture.scope.room.as_str(),
-                account
-            ],
-        )
-        .await;
-    assert_eq!(
-        fixture.affiliations(account).await,
-        Some((affiliation, affiliation))
-    );
-}
-
 #[tokio::test]
 async fn issuance_takes_its_trusted_homes_from_the_snapshot() {
     let services = [domain("muc.example.com"), domain("spaces.example.com")];
@@ -505,75 +367,4 @@ async fn subdomains_and_served_accounts_on_streams_are_not_trusted_homes() {
             RoomAffiliation::Outcast
         );
     }
-}
-
-/// A permission actor on the disposable SpiceDB, emptied and started as a
-/// server starts it, guarding `store`'s scopes.
-async fn live_permission_actor(store: &HostGrantStore) -> kameo::actor::ActorRef<PermissionActor> {
-    let (endpoint, preshared_key) = live_spicedb::disposable_spicedb_env();
-    let raw = prescience::Client::builder(&endpoint, &preshared_key)
-        .insecure(true)
-        .build()
-        .await
-        .expect("raw SpiceDB client");
-    live_spicedb::empty_disposable_store(&raw).await;
-    let mut config = ServerConfig::test_homeserver();
-    config.spicedb = Some(SpiceDbConfig {
-        endpoint,
-        preshared_key,
-        insecure: true,
-    });
-    let backend = PermissionActor::from_server_config(&config)
-        .await
-        .expect("production SpiceDB backend");
-    assert_eq!(backend.backend_name(), "spicedb");
-    let actor = PermissionActor::spawn(
-        backend
-            .with_tenant_resolver(waddle_server::test_support::host_grant_tenant_resolver(&[]))
-            .with_host_grant_store(store.clone()),
-    );
-    actor.ask(EnsureSchema).await.expect("built-in schema");
-    actor
-        .ask(EnsureAuthzCodecIncarnation)
-        .await
-        .expect("codec incarnation");
-    actor
-        .ask(RecordAuthzSchemaVersion)
-        .await
-        .expect("schema version");
-    live_spicedb::mark_test_store(&raw).await;
-    actor
-}
-
-/// The journal's record of `account`'s change in the fixture's room from
-/// `previous` to `affiliation` by an operation without an initiator, if it
-/// holds one.
-async fn change_without_initiator(
-    fixture: &GrantFixture,
-    account: &str,
-    previous: RoomAffiliation,
-    affiliation: RoomAffiliation,
-) -> i64 {
-    let conn = fixture.ingress.db.guard().await.expect("database guard");
-    let mut rows = conn
-        .query(
-            "SELECT COUNT(*) FROM host_grant_operation_changes c \
-             JOIN host_grant_operations o ON o.operation_id = c.operation_id \
-             WHERE c.room_jid = ? AND c.subject_jid = ? AND c.previous_affiliation = ? \
-             AND c.affiliation = ? AND o.kind = 'set_affiliation' AND o.initiator_jid IS NULL",
-            waddle_server::db_params![
-                fixture.scope.room.as_str(),
-                account,
-                previous.as_storage(),
-                affiliation.as_storage()
-            ],
-        )
-        .await
-        .expect("journal query");
-    rows.next()
-        .await
-        .expect("journal row")
-        .expect("count row")
-        .get(0)
-        .expect("count")
 }

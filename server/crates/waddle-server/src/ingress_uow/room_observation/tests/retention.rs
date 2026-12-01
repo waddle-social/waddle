@@ -2,19 +2,15 @@
 
 use super::Repo;
 use super::{
-    add_origin_id, add_stanza_id, capture, configured_observer, correction_intent,
-    initialize_room_observations, intent, message, payload, record_message, room, sender,
-    subscription, BareJid, CanonicalMessageRepository, ConfiguredRoomObserver,
-    EffectReceiptRepository, ExtensionPayload, Id, IngressEffectIntent, IngressFixture, Lang,
-    Message, MessageKey, MessageType, RoomObservationOutcome, RoomObservationResult,
-    RoomObservationScope, RoomObservationSubscription, StanzaId, Utc,
+    capture, configured_observer, correction_intent, initialize_room_observations, intent, message,
+    payload, record_message, room, sender, subscription, CanonicalMessageRepository,
+    ConfiguredRoomObserver, EffectReceiptRepository, ExtensionPayload, IngressFixture, MessageKey,
+    RoomObservationOutcome, RoomObservationResult, RoomObservationSubscription, StanzaId, Utc,
 };
-use crate::db::DatabaseDriver;
 use crate::ingress::gc::RetentionGcBudget;
 use crate::ingress::maintenance::{
     collect_observer_history, run_maintenance_pass, MaintenanceBudget, MaintenanceOutcome,
 };
-use crate::ingress::test_support::{runbook_sql_block, runbook_statements};
 use chrono::{DateTime, Duration};
 use uuid::Uuid;
 use waddle_extensions::ObservationFailure;
@@ -763,8 +759,7 @@ async fn apply_disposition(
     unsupported: MessageKey,
     at_ms: i64,
 ) {
-    let postgres = false;
-    let key_param = if postgres { "CAST(? AS UUID)" } else { "?" };
+    let key_param = "?";
     let mut tx = fixture.uow.begin().await.expect("disposition");
     let raw = tx.transaction_mut();
     for id in work_ids {
@@ -814,61 +809,6 @@ async fn apply_disposition(
         1
     );
     tx.commit().await.expect("disposition commit");
-}
-
-/// One Class A row of a reviewed disposition manifest.
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct ReviewedWork {
-    id: String,
-    status: String,
-    attempt: i64,
-    reason: String,
-}
-
-/// The reviewed output of the runbook's dry run.
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct DispositionManifest {
-    work: Vec<ReviewedWork>,
-    publications: Vec<String>,
-    /// `(work_id, message_key, hex semantic_identity_hash)`, kind 28.
-    pairs: Vec<(String, String, String)>,
-}
-
-fn sql_room_list(rooms: &[BareJid]) -> String {
-    if rooms.is_empty() {
-        // A list that matches nothing selects only retired generations.
-        return "''".to_string();
-    }
-    rooms
-        .iter()
-        .map(|room| format!("'{room}'"))
-        .collect::<Vec<_>>()
-        .join(", ")
-}
-
-/// Expand one single-row `VALUES` template into the reviewed rows, or drop
-/// the whole `INSERT` when the reviewed list is empty, as the runbook says.
-fn expand_values(sql: &str, header: &str, template: &str, rows: &[String]) -> String {
-    let block = format!("{header}\n{template}\n");
-    assert!(
-        sql.contains(&block),
-        "runbook keeps the template {template}"
-    );
-    if rows.is_empty() {
-        return sql.replace(&block, "");
-    }
-    let rows: Vec<String> = rows.iter().map(|row| format!("  {row}")).collect();
-    sql.replace(&block, &format!("{header}\n{};\n", rows.join(",\n")))
-}
-
-async fn work_id_for(fixture: &IngressFixture, key: MessageKey) -> String {
-    fixture
-        .optional_text(&format!(
-            "SELECT id FROM extension_room_observation_work WHERE message_key = '{}'",
-            key.to_storage()
-        ))
-        .await
-        .expect("work id")
 }
 
 async fn operator_disposition_terminalizes_and_then_ages_out(fixture: IngressFixture) {
@@ -970,165 +910,6 @@ async fn operator_disposition_terminalizes_and_then_ages_out(fixture: IngressFix
 #[tokio::test]
 async fn operator_disposition_terminalizes_and_then_ages_out_sqlite() {
     operator_disposition_terminalizes_and_then_ages_out(IngressFixture::sqlite().await).await;
-}
-
-fn healthy_room() -> BareJid {
-    "healthy@conference.example.org"
-        .parse()
-        .expect("healthy room")
-}
-
-/// The fixture observer, scoped to the lost fixture room and a healthy room.
-fn two_room_observer() -> ConfiguredRoomObserver {
-    let mut observer = configured_observer(1, 'a');
-    observer.scope = RoomObservationScope::Rooms(vec![room(), healthy_room()]);
-    observer
-}
-
-/// Capture one new message in `target`, with its canonical row and intent.
-async fn seed_in(
-    fixture: &IngressFixture,
-    observer: &ConfiguredRoomObserver,
-    target: &BareJid,
-    stanza: &str,
-    at: DateTime<Utc>,
-) -> MessageKey {
-    let mut frozen = intent(observer);
-    let IngressEffectIntent::RoomObserver {
-        room: intent_room,
-        sender: occupant,
-        ..
-    } = &mut frozen
-    else {
-        unreachable!("fixture intent is a room observer")
-    };
-    *intent_room = target.clone();
-    *occupant = format!("{target}/author").parse().expect("occupant");
-    let mut stanza_message = Message::new(Some(target.clone().into()));
-    stanza_message.from = Some(format!("{target}/author").parse().expect("occupant"));
-    stanza_message.type_ = MessageType::Groupchat;
-    stanza_message.id = Some(Id(format!("wire-{stanza}")));
-    stanza_message
-        .bodies
-        .insert(Lang::new(), "body".to_string());
-    add_stanza_id(
-        &mut stanza_message,
-        &StanzaId::new(stanza, target.clone().into()),
-    );
-    add_origin_id(&mut stanza_message, &format!("origin-{stanza}"));
-    let key = MessageKey::new();
-    let mut tx = fixture.uow.begin().await.expect("seed");
-    record_message(&mut tx, key).await;
-    Repo::sync_configured(&mut tx, std::slice::from_ref(observer), ms(at))
-        .await
-        .expect("sync");
-    capture(
-        &mut tx,
-        key,
-        target,
-        &stanza_message,
-        &sender(),
-        &[frozen],
-        at,
-    )
-    .await
-    .expect("capture");
-    tx.commit().await.expect("seed commit");
-    key
-}
-
-const PLANNER_CHAIN_SOURCE: &str = "00000000-0000-0000-0000-00000000c4a1";
-
-/// Enough recent history, plus a little expired history, that a planner
-/// with statistics prefers indexes for the protective guards.
-async fn seed_planner_history(fixture: &IngressFixture) {
-    let mut tx = fixture.db.begin_immediate().await.expect("planner seed");
-    for index in 0..3_000_i64 {
-        // Settled history is one expired cohort stamped at a single instant,
-        // as V1023's backfill leaves it, across every final status, plus a
-        // little active work. 1% of sources are retracted.
-        let expired = index % 100 == 0;
-        let settled_at = 0_i64;
-        let status = if index % 100 == 1 {
-            "pending"
-        } else {
-            ["completed", "terminal", "stale"][usize::try_from(index % 3).expect("index")]
-        };
-        let publication_status = if index % 2 == 0 { "published" } else { "stale" };
-        let work_id = Uuid::now_v7().to_string();
-        let source_key = Uuid::now_v7().to_string();
-        let message_key = Uuid::now_v7().to_string();
-        tx.execute(
-            "INSERT INTO extension_room_observation_work (id, source_key, message_key, plugin_id, generation, identity, room_jid, revision, source_json, body, status, attempt, due_at_ms, terminal_category, settled_at_ms) VALUES (?, ?, ?, 'observer', 1, 'identity', 'room@conference.example.org', 0, '{}', '', ?, 1, 0, NULL, ?)",
-            crate::db_params![&work_id, &source_key, &message_key, status, (status != "pending").then_some(settled_at)],
-        )
-        .await
-        .expect("work");
-        tx.execute(
-            "INSERT INTO extension_room_publications (id, work_id, output_index, source_key, plugin_id, generation, identity, room_jid, revision, source_json, payload_json, status, settled_at_ms) VALUES (?, ?, 0, ?, 'observer', 1, 'identity', 'room@conference.example.org', 0, '{}', '{}', ?, ?)",
-            crate::db_params![Uuid::now_v7().to_string(), &work_id, &source_key, publication_status, settled_at],
-        )
-        .await
-        .expect("publication");
-        tx.execute(
-            "INSERT INTO extension_room_observation_receipts (plugin_id, generation, room_jid, message_key, category, recorded_at_ms) VALUES ('observer', 1, 'room@conference.example.org', ?, 'completed', ?)",
-            crate::db_params![&message_key, settled_at],
-        )
-        .await
-        .expect("receipt");
-        tx.execute(
-            "INSERT INTO extension_room_sources (source_key, room_jid, sender_jid, root_stanza_id, revision_stanza_id, root_origin_id, revision, source_json, retracted, captured_at_ms) VALUES (?, 'room@conference.example.org', 'author@example.org', ?, ?, NULL, 0, '{}', ?, ?)",
-            // Every source is aged: live identity outlives the horizon by
-            // design, so only the 1% retracted ones may be GC candidates.
-            crate::db_params![&source_key, format!("stanza-{index}"), format!("stanza-{index}"), i64::from(expired), 0_i64],
-        )
-        .await
-        .expect("source");
-        tx.execute(
-            "INSERT INTO extension_room_source_revisions (room_jid, room_stanza_id, source_key) VALUES ('room@conference.example.org', ?, ?)",
-            crate::db_params![format!("stanza-{index}"), &source_key],
-        )
-        .await
-        .expect("revision");
-    }
-    // One retracted, unreferenced source with an oversized revision chain.
-    tx.execute(
-        "INSERT INTO extension_room_sources (source_key, room_jid, sender_jid, root_stanza_id, revision_stanza_id, root_origin_id, revision, source_json, retracted, captured_at_ms) VALUES (?, 'room@conference.example.org', 'author@example.org', 'chain-root', 'chain-root', NULL, 0, '{}', 1, 0)",
-        crate::db_params![PLANNER_CHAIN_SOURCE],
-    )
-    .await
-    .expect("chain source");
-    for index in 0..5_000 {
-        tx.execute(
-            "INSERT INTO extension_room_source_revisions (room_jid, room_stanza_id, source_key) VALUES ('room@conference.example.org', ?, ?)",
-            crate::db_params![format!("chain-{index}"), PLANNER_CHAIN_SOURCE],
-        )
-        .await
-        .expect("chain revision");
-    }
-    tx.execute("ANALYZE", ()).await.expect("analyze");
-    tx.commit().await.expect("planner seed commit");
-}
-
-async fn plan_lines(
-    fixture: &IngressFixture,
-    explain: &str,
-    sql: &str,
-    params: Vec<crate::db::Value>,
-) -> Vec<String> {
-    let column = { 3 };
-    let mut tx = fixture.db.begin().await.expect("plan transaction");
-    let mut rows = tx
-        .query(&format!("{explain} {sql}"), params)
-        .await
-        .unwrap_or_else(|error| panic!("{explain} {sql}: {error}"));
-    let mut lines = Vec::new();
-    while let Some(row) = rows.next().await.expect("plan row") {
-        lines.push(row.get::<String>(column).expect("plan text"));
-    }
-    drop(rows);
-    tx.rollback().await.expect("discard plan transaction");
-    lines
 }
 
 async fn pending_publication_holds_canonical_gc_until_its_own_tail(fixture: IngressFixture) {

@@ -335,7 +335,7 @@ impl MigrationRunner {
     async fn current_version_with_connection(
         &self,
         conn: &ConnectionGuard,
-        driver: DatabaseDriver,
+        _driver: DatabaseDriver,
     ) -> Result<Option<i64>, DatabaseError> {
         conn.execute(migrations_table_sql(), ()).await?;
         let mut rows = conn

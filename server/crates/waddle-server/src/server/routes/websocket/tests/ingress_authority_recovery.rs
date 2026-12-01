@@ -1,9 +1,7 @@
 use super::{
-    connection, create_test_session, create_test_websocket_state,
-    create_test_websocket_state_with_extension_manager, empty_extension_manager,
-    get_or_create_room_actor, handle_xmpp_frame, offered_message, register_test_connection, Arc,
-    DatabaseConfig, DatabasePool, PoolConfig, RoomConfig, SmSessionId, Stanza, TestStateOverrides,
-    WebSocketState, WsConnState,
+    connection, create_test_session, create_test_websocket_state, get_or_create_room_actor,
+    handle_xmpp_frame, offered_message, register_test_connection, Arc, RoomConfig, SmSessionId,
+    Stanza, WebSocketState, WsConnState,
 };
 use crate::ingress::commit::commit_hooks;
 use crate::ingress_uow::IngressUowError;

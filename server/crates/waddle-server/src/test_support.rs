@@ -8,12 +8,6 @@ pub(crate) mod call_candidate_effects;
 #[cfg(feature = "test-support")]
 pub mod iq_forward;
 #[cfg(feature = "test-support")]
-mod ordered_claim;
-#[cfg(feature = "test-support")]
-pub use crate::pending_delivery::database::ordered_claim::{OrderedClaimError, OrderedClaimPhase};
-#[cfg(feature = "test-support")]
-pub use ordered_claim::{OrderedClaimAttemptLab, OrderedClaimLab, OrderedClaimObservationLab};
-#[cfg(feature = "test-support")]
 pub mod spicedb_wire;
 #[cfg(feature = "test-support")]
 pub mod supervised_io;
@@ -30,11 +24,7 @@ use crate::config::LineageConfig;
 #[cfg(feature = "test-support")]
 use crate::db::Database;
 #[cfg(feature = "test-support")]
-use crate::db::DatabaseError;
-#[cfg(feature = "test-support")]
 use crate::ingress_substrate::with_pooled_receipt_commit_ack_lost;
-#[cfg(feature = "test-support")]
-use crate::ingress_substrate::PostgresIngressSubstrate;
 #[cfg(feature = "test-support")]
 use crate::ingress_uow::{EffectReceiptRepository, IngressUnitOfWork, IngressUowError};
 

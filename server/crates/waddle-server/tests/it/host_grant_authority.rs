@@ -12,45 +12,20 @@ mod host_grant_support;
 #[path = "ingress_support.rs"]
 mod ingress_support;
 
-use std::sync::Arc;
-use std::time::Duration;
-
-use host_grant_support::{
-    bare, issuance_policy, served, subject, GrantFixture, OWNER, PEER, SENDER,
-};
+use host_grant_support::{bare, issuance_policy, served, subject, OWNER, PEER};
 use jid::{BareJid, Jid};
-use kameo::actor::Spawn;
 use uuid::Uuid;
-use waddle_server::db::{Database, DatabaseConfig, DatabaseDriver};
 use waddle_server::permissions::host_grant::{
-    affiliation_allows, grant_allows, honoured_affiliation, with_host_grant_commit_fault,
-    Activation, AdmissionState, BootstrapGrant, ClosedReason, EnrollScope, EnrolledObject,
-    GrantGeneration, GrantOperationId, GrantSubject, GrantSubjectError, HostGrantAction,
-    HostGrantAttachment, HostGrantCommitFault, HostGrantError, HostGrantStore, IssuanceBasis,
-    IssuancePolicy, IssuanceRefusal, ManagedRoom, MutationReceipt, OperationKind, OperationOutcome,
+    affiliation_allows, grant_allows, honoured_affiliation, GrantSubject, GrantSubjectError,
+    HostGrantAction, HostGrantError, IssuanceBasis, IssuancePolicy, IssuanceRefusal, ManagedRoom,
     PrincipalEvidence, PrincipalPolicy, PrincipalWitness, ProjectedGrant, ProjectionIntent,
-    ProjectionMarker, ProjectionRefusal, RemoteRefusal, RestoreEpoch, RetireScope, RoomAffiliation,
-    ScopeKey, ScopeLifecycleId, ServedAccountDomains, SubjectHome, HOST_GRANT_POLICY_VERSION,
-    HOST_GRANT_SCOPE_MAX_GRANT_ROWS,
+    ProjectionMarker, ProjectionRefusal, RemoteRefusal, RoomAffiliation, ScopeLifecycleId,
+    ServedAccountDomains, SubjectHome,
 };
-use waddle_server::permissions::{PermissionActor, PermissionError, MAX_AUTHZ_ID_BYTES};
-use waddle_server::test_support::activate_host_grant_marker;
-use waddle_xmpp::identity::{CanonicalBareJid, CanonicalDomain};
+use waddle_server::permissions::{PermissionError, MAX_AUTHZ_ID_BYTES};
+use waddle_xmpp::identity::CanonicalDomain;
 
 const CAROL: &str = "carol@example.com";
-
-fn canonical_room(room: &BareJid) -> CanonicalBareJid {
-    CanonicalBareJid::new(room.clone()).expect("canonical room address")
-}
-
-async fn admitted(fixture: &GrantFixture, account: &str, action: HostGrantAction) -> bool {
-    fixture
-        .store
-        .candidate_admission(&fixture.scope.room, &subject(account), action, &served())
-        .await
-        .expect("candidate admission")
-        .admitted
-}
 
 #[test]
 fn a_grant_subject_is_a_canonical_bare_account_jid() {

@@ -1,16 +1,12 @@
 //! Exercise T1 persistence through the production candidate-drain entry point.
 
-use std::time::Duration;
-
 use crate::notification_outbox::ingress_support::IngressFixture;
 use crate::notification_outbox::support::{
     bare, candidate, drain_deps_with_noop_activity, noop_activity_reader, register_push_target,
     settings_projection, target_named, StubRoomPolicy,
 };
 use waddle_server::db::DatabaseDriver;
-use waddle_server::ingress_uow::{
-    CanonicalMessageRepository, DbRetryClass, EffectIntentRepository, IngressUowError,
-};
+use waddle_server::ingress_uow::{CanonicalMessageRepository, EffectIntentRepository};
 use waddle_server::notification_outbox::{
     DrainBatch, DrainScope, NoopDndReader, NotificationCandidate, NotificationOutboxError,
     NotificationOutboxStore,

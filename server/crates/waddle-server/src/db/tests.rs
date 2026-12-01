@@ -1,6 +1,4 @@
-use super::{
-    Database, DatabaseBackend, DatabaseConfig, DatabaseDriver, DatabaseError, DEFAULT_POOL_SIZE,
-};
+use super::{Database, DatabaseConfig, DatabaseDriver, DatabaseError};
 
 #[tokio::test]
 async fn test_in_memory_database() {

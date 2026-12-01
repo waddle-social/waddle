@@ -1,6 +1,6 @@
 use super::{
     admin_effects, config_effects, full_jid, initial_revision, lifecycle, nick, origin,
-    producing_node, room_jid, store_with_db, Database, MucConfigStatusCode, OccupantVoiceChange,
+    producing_node, room_jid, store_with_db, MucConfigStatusCode, OccupantVoiceChange,
     RoomEffectEnqueue, RoomEffectKey, RoomEffectLastError, RoomEffectLeaseToken,
     RoomEffectOutboxStore, RoomEffectProducingNode, RoomEffectReleaseOutcome, RoomLifecycleId,
     RoomMutationEffects, RoomRevision, CLAIM_TIMEOUT_MS,

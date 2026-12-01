@@ -744,6 +744,257 @@ async fn migrate_coalescing_index_tx(
 #[path = "schema/startup_tests.rs"]
 mod startup_tests;
 
+fn copy_notification_candidates_sql(old_table: &str) -> String {
+    let columns = "recipient_bare_jid, conversation_jid, sender_jid, thread_id, \
+        stanza_id_by, stanza_id, class, reason, created_at_ms, policy_error_count, \
+        next_attempt_at_ms, outboxed_at_ms, suppressed_reason, noping, no_store, \
+        no_permanent_store, last_message_body, reaction, delivery_id, \
+        quarantined_at_ms, quarantined_suppressed_reason, call_sid, call_video";
+    format!("INSERT INTO notification_candidates ({columns}) SELECT {columns} FROM {old_table}")
+}
+
+fn notification_candidates_class_constraint_matches_expected(definition: &str) -> bool {
+    let normalized = definition.to_ascii_lowercase();
+    normalized.contains("class")
+        && NOTIFICATION_CANDIDATES_CLASS_VALUES
+            .iter()
+            .all(|class| constraint_definition_quotes_value(&normalized, class))
+}
+
+fn notification_candidates_reason_constraint_matches_expected(definition: &str) -> bool {
+    let normalized = definition.to_ascii_lowercase();
+    normalized.contains("reason")
+        && NOTIFICATION_CANDIDATES_REASON_VALUES
+            .iter()
+            .all(|reason| constraint_definition_quotes_value(&normalized, reason))
+}
+
+fn notification_candidates_suppressed_reason_constraint_matches_expected(definition: &str) -> bool {
+    let normalized = definition.to_ascii_lowercase();
+    if !normalized.contains("suppressed_reason") {
+        return false;
+    }
+    let all_present = NOTIFICATION_CANDIDATES_SUPPRESSED_REASON_VALUES
+        .iter()
+        .all(|reason| constraint_definition_quotes_value(&normalized, reason));
+    // Reject a stale *superset* constraint. The audit set can SHRINK
+    // (e.g. the removed `xep0334_no_store`/`xep0334_no_permanent_store`
+    // variants), and a subset-only check would treat an old definition
+    // that still lists a dropped label as up-to-date — leaving the DB
+    // willing to store `suppressed_reason` values the Rust enum no
+    // longer understands. The only single-quoted tokens in the CHECK
+    // are the reason values (SQLite `'v'` and Postgres `'v'::...`), so
+    // an exact token count pins the constraint to exactly the current
+    // set and forces a rebuild when it diverges in either direction.
+    let quoted_value_count = normalized.matches('\'').count() / 2;
+
+    all_present && quoted_value_count == NOTIFICATION_CANDIDATES_SUPPRESSED_REASON_VALUES.len()
+}
+
+fn notification_candidates_table_sql(i64_type: &str, if_not_exists: bool) -> String {
+    let if_not_exists = if if_not_exists { "IF NOT EXISTS " } else { "" };
+    format!(
+        r#"
+        CREATE TABLE {if_not_exists}notification_candidates (
+            recipient_bare_jid TEXT NOT NULL,
+            conversation_jid TEXT NOT NULL,
+            sender_jid TEXT NOT NULL,
+            thread_id TEXT NOT NULL DEFAULT '',
+            stanza_id_by TEXT NOT NULL,
+            stanza_id TEXT NOT NULL,
+            class TEXT NOT NULL CONSTRAINT {NOTIFICATION_CANDIDATES_CLASS_CHECK_NAME} CHECK ({NOTIFICATION_CANDIDATES_CLASS_CHECK_SQL}),
+            reason TEXT NOT NULL CONSTRAINT {NOTIFICATION_CANDIDATES_REASON_CHECK_NAME} CHECK ({NOTIFICATION_CANDIDATES_REASON_CHECK_SQL}),
+            created_at_ms {i64_type} NOT NULL,
+            policy_error_count INTEGER NOT NULL DEFAULT 0,
+            next_attempt_at_ms {i64_type},
+            outboxed_at_ms {i64_type},
+            suppressed_reason TEXT CONSTRAINT {NOTIFICATION_CANDIDATES_SUPPRESSED_REASON_CHECK_NAME} CHECK ({NOTIFICATION_CANDIDATES_SUPPRESSED_REASON_CHECK_SQL}),
+            noping INTEGER NOT NULL DEFAULT 0,
+            no_store INTEGER NOT NULL DEFAULT 0,
+            no_permanent_store INTEGER NOT NULL DEFAULT 0,
+            last_message_body TEXT,
+            reaction INTEGER NOT NULL DEFAULT 0,
+            delivery_id TEXT,
+            quarantined_at_ms {i64_type},
+            quarantined_suppressed_reason TEXT,
+            call_sid TEXT,
+            call_video INTEGER,
+            PRIMARY KEY (recipient_bare_jid, conversation_jid, thread_id, stanza_id_by, stanza_id, class)
+        )
+        "#
+    )
+}
+
+fn notification_outbox_class_constraint_matches_expected(definition: &str) -> bool {
+    let normalized = definition.to_ascii_lowercase();
+    normalized.contains("class")
+        && NOTIFICATION_OUTBOX_CLASS_VALUES
+            .iter()
+            .all(|class| constraint_definition_quotes_value(&normalized, class))
+}
+
+fn notification_outbox_table_sql(i64_type: &str, if_not_exists: bool) -> String {
+    let if_not_exists = if if_not_exists { "IF NOT EXISTS " } else { "" };
+    format!(
+        r#"
+        CREATE TABLE {if_not_exists}notification_outbox (
+            job_id TEXT PRIMARY KEY,
+            recipient_bare_jid TEXT NOT NULL,
+            push_service_jid TEXT NOT NULL,
+            node TEXT NOT NULL,
+            conversation_jid TEXT NOT NULL,
+            sender_jid TEXT NOT NULL,
+            sender_jids TEXT NOT NULL,
+            thread_id TEXT NOT NULL DEFAULT '',
+            class TEXT NOT NULL CONSTRAINT {NOTIFICATION_OUTBOX_CLASS_CHECK_NAME} CHECK ({NOTIFICATION_OUTBOX_CLASS_CHECK_SQL}),
+            message_count INTEGER NOT NULL,
+            context_xml TEXT NOT NULL,
+            -- #719 rich XEP-0357 §5.4 summary fields. Both nullable and
+            -- written together: `summary_sender_jid` is the
+            -- `last-message-sender` (present iff the recipient opted in),
+            -- `summary_body` the (hint-stripped) `last-message-body`.
+            -- Stored explicitly rather than inferred from the routing
+            -- `sender_jid`, so `RichSummary` round-trips 1:1.
+            summary_sender_jid TEXT,
+            summary_body TEXT,
+            approved_payload_xml TEXT,
+            approved_publish_options_xml TEXT,
+            queue_acceptance_may_exist INTEGER NOT NULL DEFAULT 1 CHECK (queue_acceptance_may_exist IN (0, 1)),
+            status TEXT NOT NULL CHECK (status IN ('queued', 'in-progress', 'published', 'failed')),
+            attempt_count INTEGER NOT NULL DEFAULT 0,
+            policy_error_count INTEGER NOT NULL DEFAULT 0,
+            last_error TEXT,
+            next_attempt_at_ms {i64_type},
+            claimed_at_ms {i64_type},
+            claim_token TEXT,
+            created_at_ms {i64_type} NOT NULL,
+            updated_at_ms {i64_type} NOT NULL,
+            published_at_ms {i64_type}
+        )
+        "#
+    )
+}
+
+pub(super) const COALESCE_COLUMNS: [&str; 6] = [
+    "recipient_bare_jid",
+    "push_service_jid",
+    "node",
+    "conversation_jid",
+    "thread_id",
+    "class",
+];
+
+pub(super) const COALESCE_INDEX_NAME: &str = "idx_notification_outbox_queued_coalesce";
+
+pub(super) const COALESCE_PREDICATE: &str =
+    "status = 'queued' AND approved_payload_xml IS NULL AND queue_acceptance_may_exist = 0";
+
+const LEGACY_COALESCE_INDEX_NAME: &str = "idx_notification_outbox_active_coalesce";
+
+pub(super) const NOTIFICATION_CANDIDATES_INDEXES: [&str; 5] = [
+    "idx_notification_candidates_recipient_created",
+    "idx_notification_candidates_identity",
+    "idx_notification_candidates_missed_call",
+    "idx_notification_candidates_pending_worker",
+    "idx_notification_candidates_outboxed_prune",
+];
+
+pub(super) const NOTIFICATION_OUTBOX_INDEXES: [&str; 4] = [
+    "idx_notification_outbox_queued_coalesce",
+    "idx_notification_outbox_conversation_status",
+    "idx_notification_outbox_status_next_attempt",
+    "idx_notification_outbox_retention_prune",
+];
+
+pub(super) const NOTIFICATION_CANDIDATES_CLASS_CHECK_NAME: &str =
+    "notification_candidates_class_check";
+
+pub(super) const NOTIFICATION_CANDIDATES_CLASS_CHECK_SQL: &str = "class IN ('dm', 'dm_mention', 'personal_mention', 'channel_mention', 'active_channel_mention', 'notify_all', 'call', 'missed_call')";
+
+pub(super) const NOTIFICATION_CANDIDATES_CLASS_VALUES: [&str; 8] = [
+    "dm",
+    "dm_mention",
+    "personal_mention",
+    "channel_mention",
+    "active_channel_mention",
+    "notify_all",
+    "call",
+    "missed_call",
+];
+
+pub(super) const NOTIFICATION_CANDIDATES_REASON_CHECK_NAME: &str =
+    "notification_candidates_reason_check";
+
+pub(super) const NOTIFICATION_CANDIDATES_REASON_CHECK_SQL: &str = "reason IN ('offline_dm', 'offline_dm_mention', 'groupchat_personal_mention', 'groupchat_channel_mention', 'groupchat_active_channel_mention', 'groupchat_notify_all', 'offline_call', 'call_retracted', 'call_unanswered')";
+
+pub(super) const NOTIFICATION_CANDIDATES_REASON_VALUES: [&str; 9] = [
+    "offline_dm",
+    "offline_dm_mention",
+    "groupchat_personal_mention",
+    "groupchat_channel_mention",
+    "groupchat_active_channel_mention",
+    "groupchat_notify_all",
+    "offline_call",
+    "call_retracted",
+    "call_unanswered",
+];
+
+pub(super) const NOTIFICATION_CANDIDATES_SUPPRESSED_REASON_CHECK_NAME: &str =
+    "notification_candidates_suppressed_reason_check";
+
+const NOTIFICATION_CANDIDATES_SUPPRESSED_REASON_CHECK_SQL: &str = "suppressed_reason IS NULL OR suppressed_reason IN ('xep0357_self', 'xep0357_no_registration', 'xep0357_registration_disabled', 'xep0492_never', 'xep0492_on_mention_miss', 'xep0191_blocked', 'xep0513_noping', 'xep0513_active_miss', 'waddle_dnd', 'provider_rejected', 'provider_token_expired', 'xep0357_push_service_degraded', 'unread_zero_at_publish', 'policy_retries_exhausted', 'xep0444_reaction')";
+
+pub(super) const NOTIFICATION_CANDIDATES_SUPPRESSED_REASON_VALUES: [&str; 15] = [
+    "xep0357_self",
+    "xep0357_no_registration",
+    "xep0357_registration_disabled",
+    "xep0492_never",
+    "xep0492_on_mention_miss",
+    "xep0191_blocked",
+    "xep0513_noping",
+    "xep0513_active_miss",
+    "waddle_dnd",
+    "provider_rejected",
+    "provider_token_expired",
+    "xep0357_push_service_degraded",
+    "unread_zero_at_publish",
+    "policy_retries_exhausted",
+    "xep0444_reaction",
+];
+
+pub(super) const NOTIFICATION_OUTBOX_CLASS_CHECK_NAME: &str = "notification_outbox_class_check";
+
+const NOTIFICATION_OUTBOX_CLASS_CHECK_SQL: &str = "class IN ('dm', 'dm_mention', 'personal_mention', 'channel_mention', 'active_channel_mention', 'notify_all', 'call', 'missed_call')";
+
+const NOTIFICATION_OUTBOX_CLASS_VALUES: [&str; 8] = [
+    "dm",
+    "dm_mention",
+    "personal_mention",
+    "channel_mention",
+    "active_channel_mention",
+    "notify_all",
+    "call",
+    "missed_call",
+];
+
+/// Returns `true` iff `definition` quotes `value` as a SQL string literal,
+/// e.g. `'value'`.
+///
+/// Postgres' `pg_get_constraintdef` and SQLite's `sqlite_master.sql` both
+/// render IN-list literals with single quotes around each enum value
+/// (Postgres adds a `::character varying` cast but the leading `'value'`
+/// token is the same). Matching against the quoted form prevents false
+/// positives where one enum value is a substring of another — e.g.
+/// `'dm_mention'` contains the substring `dm`, but the bare token `'dm'`
+/// is absent from a CHECK list that only allows `dm_mention`.
+fn constraint_definition_quotes_value(definition: &str, value: &str) -> bool {
+    let mut needle = String::with_capacity(value.len() + 2);
+    needle.push('\'');
+    needle.push_str(value);
+    needle.push('\'');
+    definition.contains(&needle)
+}
+
 #[cfg(test)]
 mod tests {
     use crate::db::Database;
@@ -1076,255 +1327,4 @@ mod tests {
             store.pending_outbox_jobs().await.expect("legacy jobs")[0].queue_acceptance_may_exist
         );
     }
-}
-
-fn copy_notification_candidates_sql(old_table: &str) -> String {
-    let columns = "recipient_bare_jid, conversation_jid, sender_jid, thread_id, \
-        stanza_id_by, stanza_id, class, reason, created_at_ms, policy_error_count, \
-        next_attempt_at_ms, outboxed_at_ms, suppressed_reason, noping, no_store, \
-        no_permanent_store, last_message_body, reaction, delivery_id, \
-        quarantined_at_ms, quarantined_suppressed_reason, call_sid, call_video";
-    format!("INSERT INTO notification_candidates ({columns}) SELECT {columns} FROM {old_table}")
-}
-
-fn notification_candidates_class_constraint_matches_expected(definition: &str) -> bool {
-    let normalized = definition.to_ascii_lowercase();
-    normalized.contains("class")
-        && NOTIFICATION_CANDIDATES_CLASS_VALUES
-            .iter()
-            .all(|class| constraint_definition_quotes_value(&normalized, class))
-}
-
-fn notification_candidates_reason_constraint_matches_expected(definition: &str) -> bool {
-    let normalized = definition.to_ascii_lowercase();
-    normalized.contains("reason")
-        && NOTIFICATION_CANDIDATES_REASON_VALUES
-            .iter()
-            .all(|reason| constraint_definition_quotes_value(&normalized, reason))
-}
-
-fn notification_candidates_suppressed_reason_constraint_matches_expected(definition: &str) -> bool {
-    let normalized = definition.to_ascii_lowercase();
-    if !normalized.contains("suppressed_reason") {
-        return false;
-    }
-    let all_present = NOTIFICATION_CANDIDATES_SUPPRESSED_REASON_VALUES
-        .iter()
-        .all(|reason| constraint_definition_quotes_value(&normalized, reason));
-    // Reject a stale *superset* constraint. The audit set can SHRINK
-    // (e.g. the removed `xep0334_no_store`/`xep0334_no_permanent_store`
-    // variants), and a subset-only check would treat an old definition
-    // that still lists a dropped label as up-to-date — leaving the DB
-    // willing to store `suppressed_reason` values the Rust enum no
-    // longer understands. The only single-quoted tokens in the CHECK
-    // are the reason values (SQLite `'v'` and Postgres `'v'::...`), so
-    // an exact token count pins the constraint to exactly the current
-    // set and forces a rebuild when it diverges in either direction.
-    let quoted_value_count = normalized.matches('\'').count() / 2;
-
-    all_present && quoted_value_count == NOTIFICATION_CANDIDATES_SUPPRESSED_REASON_VALUES.len()
-}
-
-fn notification_candidates_table_sql(i64_type: &str, if_not_exists: bool) -> String {
-    let if_not_exists = if if_not_exists { "IF NOT EXISTS " } else { "" };
-    format!(
-        r#"
-        CREATE TABLE {if_not_exists}notification_candidates (
-            recipient_bare_jid TEXT NOT NULL,
-            conversation_jid TEXT NOT NULL,
-            sender_jid TEXT NOT NULL,
-            thread_id TEXT NOT NULL DEFAULT '',
-            stanza_id_by TEXT NOT NULL,
-            stanza_id TEXT NOT NULL,
-            class TEXT NOT NULL CONSTRAINT {NOTIFICATION_CANDIDATES_CLASS_CHECK_NAME} CHECK ({NOTIFICATION_CANDIDATES_CLASS_CHECK_SQL}),
-            reason TEXT NOT NULL CONSTRAINT {NOTIFICATION_CANDIDATES_REASON_CHECK_NAME} CHECK ({NOTIFICATION_CANDIDATES_REASON_CHECK_SQL}),
-            created_at_ms {i64_type} NOT NULL,
-            policy_error_count INTEGER NOT NULL DEFAULT 0,
-            next_attempt_at_ms {i64_type},
-            outboxed_at_ms {i64_type},
-            suppressed_reason TEXT CONSTRAINT {NOTIFICATION_CANDIDATES_SUPPRESSED_REASON_CHECK_NAME} CHECK ({NOTIFICATION_CANDIDATES_SUPPRESSED_REASON_CHECK_SQL}),
-            noping INTEGER NOT NULL DEFAULT 0,
-            no_store INTEGER NOT NULL DEFAULT 0,
-            no_permanent_store INTEGER NOT NULL DEFAULT 0,
-            last_message_body TEXT,
-            reaction INTEGER NOT NULL DEFAULT 0,
-            delivery_id TEXT,
-            quarantined_at_ms {i64_type},
-            quarantined_suppressed_reason TEXT,
-            call_sid TEXT,
-            call_video INTEGER,
-            PRIMARY KEY (recipient_bare_jid, conversation_jid, thread_id, stanza_id_by, stanza_id, class)
-        )
-        "#
-    )
-}
-
-fn notification_outbox_class_constraint_matches_expected(definition: &str) -> bool {
-    let normalized = definition.to_ascii_lowercase();
-    normalized.contains("class")
-        && NOTIFICATION_OUTBOX_CLASS_VALUES
-            .iter()
-            .all(|class| constraint_definition_quotes_value(&normalized, class))
-}
-
-fn notification_outbox_table_sql(i64_type: &str, if_not_exists: bool) -> String {
-    let if_not_exists = if if_not_exists { "IF NOT EXISTS " } else { "" };
-    format!(
-        r#"
-        CREATE TABLE {if_not_exists}notification_outbox (
-            job_id TEXT PRIMARY KEY,
-            recipient_bare_jid TEXT NOT NULL,
-            push_service_jid TEXT NOT NULL,
-            node TEXT NOT NULL,
-            conversation_jid TEXT NOT NULL,
-            sender_jid TEXT NOT NULL,
-            sender_jids TEXT NOT NULL,
-            thread_id TEXT NOT NULL DEFAULT '',
-            class TEXT NOT NULL CONSTRAINT {NOTIFICATION_OUTBOX_CLASS_CHECK_NAME} CHECK ({NOTIFICATION_OUTBOX_CLASS_CHECK_SQL}),
-            message_count INTEGER NOT NULL,
-            context_xml TEXT NOT NULL,
-            -- #719 rich XEP-0357 §5.4 summary fields. Both nullable and
-            -- written together: `summary_sender_jid` is the
-            -- `last-message-sender` (present iff the recipient opted in),
-            -- `summary_body` the (hint-stripped) `last-message-body`.
-            -- Stored explicitly rather than inferred from the routing
-            -- `sender_jid`, so `RichSummary` round-trips 1:1.
-            summary_sender_jid TEXT,
-            summary_body TEXT,
-            approved_payload_xml TEXT,
-            approved_publish_options_xml TEXT,
-            queue_acceptance_may_exist INTEGER NOT NULL DEFAULT 1 CHECK (queue_acceptance_may_exist IN (0, 1)),
-            status TEXT NOT NULL CHECK (status IN ('queued', 'in-progress', 'published', 'failed')),
-            attempt_count INTEGER NOT NULL DEFAULT 0,
-            policy_error_count INTEGER NOT NULL DEFAULT 0,
-            last_error TEXT,
-            next_attempt_at_ms {i64_type},
-            claimed_at_ms {i64_type},
-            claim_token TEXT,
-            created_at_ms {i64_type} NOT NULL,
-            updated_at_ms {i64_type} NOT NULL,
-            published_at_ms {i64_type}
-        )
-        "#
-    )
-}
-
-pub(super) const COALESCE_COLUMNS: [&str; 6] = [
-    "recipient_bare_jid",
-    "push_service_jid",
-    "node",
-    "conversation_jid",
-    "thread_id",
-    "class",
-];
-
-pub(super) const COALESCE_INDEX_NAME: &str = "idx_notification_outbox_queued_coalesce";
-
-pub(super) const COALESCE_PREDICATE: &str =
-    "status = 'queued' AND approved_payload_xml IS NULL AND queue_acceptance_may_exist = 0";
-
-const LEGACY_COALESCE_INDEX_NAME: &str = "idx_notification_outbox_active_coalesce";
-
-pub(super) const NOTIFICATION_CANDIDATES_INDEXES: [&str; 5] = [
-    "idx_notification_candidates_recipient_created",
-    "idx_notification_candidates_identity",
-    "idx_notification_candidates_missed_call",
-    "idx_notification_candidates_pending_worker",
-    "idx_notification_candidates_outboxed_prune",
-];
-
-pub(super) const NOTIFICATION_OUTBOX_INDEXES: [&str; 4] = [
-    "idx_notification_outbox_queued_coalesce",
-    "idx_notification_outbox_conversation_status",
-    "idx_notification_outbox_status_next_attempt",
-    "idx_notification_outbox_retention_prune",
-];
-
-pub(super) const NOTIFICATION_CANDIDATES_CLASS_CHECK_NAME: &str =
-    "notification_candidates_class_check";
-
-pub(super) const NOTIFICATION_CANDIDATES_CLASS_CHECK_SQL: &str = "class IN ('dm', 'dm_mention', 'personal_mention', 'channel_mention', 'active_channel_mention', 'notify_all', 'call', 'missed_call')";
-
-pub(super) const NOTIFICATION_CANDIDATES_CLASS_VALUES: [&str; 8] = [
-    "dm",
-    "dm_mention",
-    "personal_mention",
-    "channel_mention",
-    "active_channel_mention",
-    "notify_all",
-    "call",
-    "missed_call",
-];
-
-pub(super) const NOTIFICATION_CANDIDATES_REASON_CHECK_NAME: &str =
-    "notification_candidates_reason_check";
-
-pub(super) const NOTIFICATION_CANDIDATES_REASON_CHECK_SQL: &str = "reason IN ('offline_dm', 'offline_dm_mention', 'groupchat_personal_mention', 'groupchat_channel_mention', 'groupchat_active_channel_mention', 'groupchat_notify_all', 'offline_call', 'call_retracted', 'call_unanswered')";
-
-pub(super) const NOTIFICATION_CANDIDATES_REASON_VALUES: [&str; 9] = [
-    "offline_dm",
-    "offline_dm_mention",
-    "groupchat_personal_mention",
-    "groupchat_channel_mention",
-    "groupchat_active_channel_mention",
-    "groupchat_notify_all",
-    "offline_call",
-    "call_retracted",
-    "call_unanswered",
-];
-
-pub(super) const NOTIFICATION_CANDIDATES_SUPPRESSED_REASON_CHECK_NAME: &str =
-    "notification_candidates_suppressed_reason_check";
-
-const NOTIFICATION_CANDIDATES_SUPPRESSED_REASON_CHECK_SQL: &str = "suppressed_reason IS NULL OR suppressed_reason IN ('xep0357_self', 'xep0357_no_registration', 'xep0357_registration_disabled', 'xep0492_never', 'xep0492_on_mention_miss', 'xep0191_blocked', 'xep0513_noping', 'xep0513_active_miss', 'waddle_dnd', 'provider_rejected', 'provider_token_expired', 'xep0357_push_service_degraded', 'unread_zero_at_publish', 'policy_retries_exhausted', 'xep0444_reaction')";
-
-pub(super) const NOTIFICATION_CANDIDATES_SUPPRESSED_REASON_VALUES: [&str; 15] = [
-    "xep0357_self",
-    "xep0357_no_registration",
-    "xep0357_registration_disabled",
-    "xep0492_never",
-    "xep0492_on_mention_miss",
-    "xep0191_blocked",
-    "xep0513_noping",
-    "xep0513_active_miss",
-    "waddle_dnd",
-    "provider_rejected",
-    "provider_token_expired",
-    "xep0357_push_service_degraded",
-    "unread_zero_at_publish",
-    "policy_retries_exhausted",
-    "xep0444_reaction",
-];
-
-pub(super) const NOTIFICATION_OUTBOX_CLASS_CHECK_NAME: &str = "notification_outbox_class_check";
-
-const NOTIFICATION_OUTBOX_CLASS_CHECK_SQL: &str = "class IN ('dm', 'dm_mention', 'personal_mention', 'channel_mention', 'active_channel_mention', 'notify_all', 'call', 'missed_call')";
-
-const NOTIFICATION_OUTBOX_CLASS_VALUES: [&str; 8] = [
-    "dm",
-    "dm_mention",
-    "personal_mention",
-    "channel_mention",
-    "active_channel_mention",
-    "notify_all",
-    "call",
-    "missed_call",
-];
-
-/// Returns `true` iff `definition` quotes `value` as a SQL string literal,
-/// e.g. `'value'`.
-///
-/// Postgres' `pg_get_constraintdef` and SQLite's `sqlite_master.sql` both
-/// render IN-list literals with single quotes around each enum value
-/// (Postgres adds a `::character varying` cast but the leading `'value'`
-/// token is the same). Matching against the quoted form prevents false
-/// positives where one enum value is a substring of another — e.g.
-/// `'dm_mention'` contains the substring `dm`, but the bare token `'dm'`
-/// is absent from a CHECK list that only allows `dm_mention`.
-fn constraint_definition_quotes_value(definition: &str, value: &str) -> bool {
-    let mut needle = String::with_capacity(value.len() + 2);
-    needle.push('\'');
-    needle.push_str(value);
-    needle.push('\'');
-    definition.contains(&needle)
 }
