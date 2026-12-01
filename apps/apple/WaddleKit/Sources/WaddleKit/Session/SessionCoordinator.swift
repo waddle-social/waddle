@@ -63,6 +63,8 @@ public final class SessionCoordinator {
     /// The community calendar.
     public let events: EventsStore
     public let planning = PlanningStore()
+    /// The Spaces on other servers that the account follows.
+    public let remoteServers = RemoteServersStore()
     /// XEP-0050 extension commands, discovered once the session is ready.
     public internal(set) var extensionCommands: [ExtensionCommand] = []
 
@@ -116,6 +118,10 @@ public final class SessionCoordinator {
     /// Server inbox reads made offline, replayed after the next hydrate.
     @ObservationIgnored var pendingInboxReads: [InboxReadKey: PendingInboxRead] = [:]
     @ObservationIgnored var inboxHydrateTask: Task<Void, Never>?
+    /// The directory look that follows a followed Space's room changes, and
+    /// whether another change arrived while it ran.
+    @ObservationIgnored var remoteRefreshTask: Task<Void, Never>?
+    @ObservationIgnored var remoteRefreshAgain = false
     @ObservationIgnored var inboxHydrateRetryDelays: [TimeInterval] = [2, 8]
     /// A directory lookup that could not read the account's bookmarks is
     /// tried again after these delays, then after the last one until it
@@ -511,6 +517,10 @@ public final class SessionCoordinator {
         stickers.reset()
         events.reset()
         planning.reset()
+        remoteServers.clear()
+        remoteRefreshTask?.cancel()
+        remoteRefreshTask = nil
+        remoteRefreshAgain = false
         onDemandRooms.removeAll()
         destroyedRooms.removeAll()
         lookupsBeforeDestruction.removeAll()
@@ -649,6 +659,10 @@ public final class SessionCoordinator {
             if !isStopped { blockList.apply(change) }
         case let .roomConfigurationChanged(room):
             readPinPermissionAgain(of: room)
+        case let .remoteSpace(change):
+            guard !isStopped else { return }
+            remoteServers.apply(change)
+            refreshDirectoryAfterRemoteChange()
         case .authenticationFailed:
             guard !isTerminating else { return }
             planning.reset()
@@ -681,6 +695,7 @@ public final class SessionCoordinator {
         // Start loading the roster in parallel with topology discovery, room
         // joins, and inbox hydration so the People list is ready immediately.
         async let contactsBootstrap: Void = refreshContacts()
+        async let followedBootstrap: Void = refreshFollowedSpaces()
         await syncPresenceModeOnConnect()
         guard !Task.isCancelled else {
             _ = await contactsBootstrap
@@ -715,6 +730,7 @@ public final class SessionCoordinator {
         await drainPendingDisplayed()
         await reloadActiveConversation()
         await contactsBootstrap
+        await followedBootstrap
         await blockListBootstrap
         guard !Task.isCancelled else { return }
         // Only a session that got all the way through resets the backoff,

@@ -1,0 +1,53 @@
+import Foundation
+import Observation
+
+/// The Spaces on other servers that the account follows, kept current as
+/// they add, rename and remove rooms.
+@MainActor
+@Observable
+public final class RemoteServersStore {
+    public private(set) var followed: [FollowedRemoteSpace] = []
+
+    public init() {}
+
+    func replace(with spaces: [FollowedRemoteSpace]) {
+        followed = spaces
+    }
+
+    func clear() {
+        followed = []
+    }
+
+    /// The followed Space that lists `room`, the first when several do.
+    public func space(listing room: BareJID) -> FollowedRemoteSpace? {
+        followed.first { space in space.rooms.contains { $0.jid == room } }
+    }
+
+    public func isFollowing(_ address: RemoteSpaceAddress) -> Bool {
+        followed.contains { $0.address == address }
+    }
+
+    func apply(_ event: RemoteSpaceEvent) {
+        switch event {
+        case let .roomAdded(space, room, name, _):
+            update(space) { followedSpace in
+                guard !followedSpace.rooms.contains(where: { $0.jid == room }) else { return }
+                followedSpace.rooms.append(FollowedRemoteRoom(jid: room, name: name))
+            }
+        case let .roomRemoved(space, room):
+            update(space) { followedSpace in
+                followedSpace.rooms.removeAll { $0.jid == room }
+            }
+        case let .roomRenamed(space, room, name):
+            update(space) { followedSpace in
+                guard let index = followedSpace.rooms.firstIndex(where: { $0.jid == room }) else { return }
+                followedSpace.rooms[index] = FollowedRemoteRoom(jid: room, name: name)
+            }
+        }
+    }
+
+    private func update(_ address: RemoteSpaceAddress, _ change: (inout FollowedRemoteSpace) -> Void) {
+        guard let index = followed.firstIndex(where: { $0.address == address }) else { return }
+        change(&followed[index])
+    }
+}

@@ -16,9 +16,10 @@ final class FFIXmppPort: XmppPort {
     /// Story id to the author whose PEP service hosts the story and its
     /// reactions, filled by each stories fetch and post.
     let storyHosts = FFILocked<[String: BareJID]>([:])
+    let remoteSpaceSetup: RemoteSpaceSetup
     private let continuation: AsyncStream<XmppEvent>.Continuation
 
-    init(config: WaddleConfig, linkPreviewMediaOrigin: String? = nil) {
+    init(config: WaddleConfig, linkPreviewMediaOrigin: String? = nil, followedSpaces: (any FollowedSpaceStorage)? = nil) {
         let (events, continuation) = AsyncStream<XmppEvent>.makeStream()
         let signals = FFISessionSignals()
         let mediaOrigin = LinkPreviewMedia.origin(explicit: linkPreviewMediaOrigin, webSocket: config.serverUrl)
@@ -31,6 +32,8 @@ final class FFIXmppPort: XmppPort {
             config: config,
             listener: FFIEventListener(continuation: continuation, signals: signals, linkPreviewMediaOrigin: mediaOrigin)
         )
+        self.remoteSpaceSetup = RemoteSpaceSetup(client: client, store: followedSpaces.map(FFIFollowedSpaceStore.init))
+        client.setRemoteSpaceListener(listener: FFIRemoteSpaceListener(continuation: continuation))
     }
 
     // The stream outlives `disconnect()` so a reconnect reuses it.
@@ -39,6 +42,8 @@ final class FFIXmppPort: XmppPort {
     }
 
     func connect() async {
+        // The core re-reads the followed Spaces once connected: it must have its store by then.
+        await remoteSpaceSetup.ensure()
         await client.connect()
     }
 

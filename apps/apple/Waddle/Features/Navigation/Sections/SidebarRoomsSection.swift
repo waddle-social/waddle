@@ -26,35 +26,42 @@ struct SidebarRoomsSection: View {
 
     @ViewBuilder
     private var groupedRooms: some View {
-        let groups = SidebarRoomGroups(session: session).groups
+        let grouped = SidebarRoomGroups(session: session)
+        let groups = grouped.groups
         NavigationSectionHeader(
             title: "Rooms",
             addLabel: "Create standalone room",
             action: standaloneCreation(in: groups),
             accessory: { BrowseRoomsSidebarLink() }
         )
-        if !session.directory.hasLoadedTopology && groups.isEmpty {
+        if !session.directory.hasLoadedTopology && groups.isEmpty && grouped.servers.isEmpty {
             NavigationLoadingRow(title: "Loading rooms…")
-        } else if groups.isEmpty {
+        } else if groups.isEmpty && grouped.servers.isEmpty {
             SidebarEmptyRoomsRow(leadingIndent: Theme.Spacing.m)
         }
         ForEach(groups) { group in
-            SidebarSpaceSection(
-                group: group,
-                isExpanded: Binding(
-                    get: { accountKey.map { expansion.isExpanded(group.id, for: $0) } ?? true },
-                    set: { expanded in
-                        if let accountKey { expansion.setExpanded(expanded, group: group.id, for: accountKey) }
-                    }
-                ),
-                createRoom: creation(in: group)
-            )
+            SidebarSpaceSection(group: group, isExpanded: expandedBinding(group), createRoom: creation(in: group))
+        }
+        ForEach(grouped.servers) { server in
+            SidebarServerHeading(domain: server.domain)
+            ForEach(server.groups) { group in
+                SidebarSpaceSection(group: group, isExpanded: expandedBinding(group), createRoom: nil)
+            }
         }
         if !session.directory.leftRooms.isEmpty {
             NavigationEmptyAction(title: "Rooms you left", symbol: "arrow.uturn.backward") {
                 navigation.sheet = .leftRooms
             }
         }
+    }
+
+    private func expandedBinding(_ group: SidebarRoomGroups.Group) -> Binding<Bool> {
+        Binding(
+            get: { accountKey.map { expansion.isExpanded(group.id, for: $0) } ?? true },
+            set: { expanded in
+                if let accountKey { expansion.setExpanded(expanded, group: group.id, for: accountKey) }
+            }
+        )
     }
 
     private func standaloneCreation(in groups: [SidebarRoomGroups.Group]) -> (() -> Void)? {
@@ -69,6 +76,29 @@ struct SidebarRoomsSection: View {
             return { navigation.sheet = .newChannelInSpace(space) }
         }
         return { navigation.sheet = .newChannel }
+    }
+}
+
+/// The heading over the Spaces and rooms of another server.
+struct SidebarServerHeading: View {
+    let domain: String
+
+    var body: some View {
+        HStack(spacing: Theme.Spacing.s) {
+            Image(systemName: "globe")
+                .font(.caption.weight(.semibold))
+                .accessibilityHidden(true)
+            Text(domain)
+                .huddleText(Theme.Typography.sidebarSection)
+                .lineLimit(1)
+            Spacer(minLength: 0)
+        }
+        .foregroundStyle(Theme.Colors.fgSoft)
+        .padding(.leading, Theme.Spacing.m)
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel(Text("Server \(domain)"))
+        .accessibilityAddTraits(.isHeader)
+        .navigationListRow(top: Theme.Spacing.m)
     }
 }
 
@@ -87,7 +117,9 @@ struct RevealSidebarRoom: ViewModifier {
 
     private var selection: Selection? {
         guard let conversation = navigation.selection,
-            let group = SidebarRoomGroups.groupID(for: conversation, in: session.directory)
+            let group = SidebarRoomGroups.groupID(
+                for: conversation, in: session.directory, home: session.account.jid,
+                followed: session.remoteServers.followed)
         else { return nil }
         return Selection(conversation: conversation, group: group)
     }
