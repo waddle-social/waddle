@@ -80,6 +80,23 @@ impl DatabaseSmPersistence {
         self.db.clone()
     }
 
+    /// Open a backing SQLite database (or in-memory fallback when no URL is
+    /// supplied).
+    pub async fn open(database_url: Option<&str>) -> Result<Self, SmPersistenceError> {
+        let db = match database_url {
+            Some(url) => Database::from_config(
+                "sm_persistence",
+                &crate::db::DatabaseConfig::new(crate::db::DatabaseDriver::Sqlite, url.to_string()),
+            )
+            .await
+            .map_err(|e| SmPersistenceError::Other(e.to_string()))?,
+            None => Database::in_memory("sm_persistence")
+                .await
+                .map_err(|e| SmPersistenceError::Other(e.to_string()))?,
+        };
+        Self::from_database(db).await
+    }
+
     pub(crate) async fn from_database(db: Database) -> Result<Self, SmPersistenceError> {
         let storage = Self {
             db,

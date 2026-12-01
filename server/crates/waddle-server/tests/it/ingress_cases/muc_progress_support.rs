@@ -275,6 +275,193 @@ fn assert_same_occupant(original: &Message, rebuilt: &Message) {
     );
 }
 
+pub async fn occupant_replay(fixture: IngressFixture, system: bool) {
+    replay_case(fixture, system, false, false, OccupantCase::Present).await;
+}
+
+pub async fn missing_occupant_replay(fixture: IngressFixture) {
+    replay_case(fixture, false, false, false, OccupantCase::Missing).await;
+}
+
+pub async fn replay(fixture: IngressFixture, system: bool, reconnect: bool, old_row: bool) {
+    replay_case(fixture, system, reconnect, old_row, OccupantCase::Existing).await;
+}
+
+async fn replay_case(
+    fixture: IngressFixture,
+    system: bool,
+    reconnect: bool,
+    old_row: bool,
+    occupant_case: OccupantCase,
+) {
+    let sm = detached::registry(&fixture).await;
+    let connections = ConnectionRegistry::new();
+    let [a, b, _] = detached::resources();
+    let mut submission = make_submission(&fixture, system);
+    if occupant_case != OccupantCase::Existing {
+        let mut source = *submission
+            .plan
+            .room_canonical_message
+            .clone()
+            .expect("source");
+        if occupant_case == OccupantCase::Missing {
+            xep0421::strip_occupant_id_from_message(&mut source);
+        } else {
+            xep0421::set_occupant_id_on_message(&mut source, &occupant_id());
+        }
+        set_source(&mut submission, source);
+        if occupant_case == OccupantCase::Missing {
+            submission.plan.plan.clear();
+        }
+    }
+    detached::attach(&sm, &a).await;
+    detached::attach(&sm, &submission.sender).await;
+    if old_row {
+        submission.plan.sanitized_message.from = Some(submission.sender.clone().into());
+        submission.plan.room_canonical_message = None;
+        submission.plan.plan.clear();
+    }
+    let first = commit_submission(&fixture.uow, &submission, 5)
+        .await
+        .expect("accept");
+    if occupant_case == OccupantCase::Missing {
+        let mut tx = fixture.uow.begin().await.expect("inspect frozen source");
+        let envelope = waddle_server::ingress_uow::CanonicalMessageRepository::load_envelope(
+            &mut tx,
+            first.message_key.expect("accepted message key"),
+        )
+        .await
+        .expect("stored envelope")
+        .expect("frozen source");
+        assert_eq!(envelope.message().type_, MessageType::Groupchat);
+        assert_eq!(
+            envelope.message().from,
+            Some(
+                room()
+                    .with_resource_str("original-nick")
+                    .expect("nick")
+                    .into()
+            )
+        );
+        assert_eq!(extract_stanza_ids(envelope.message()), vec![stamp()]);
+        assert_eq!(
+            xep0421::extract_occupant_id_from_message(envelope.message()),
+            None,
+            "occupant-id is the only missing provenance component"
+        );
+        tx.commit().await.expect("finish source inspection");
+    }
+    detached::execute(&fixture, &first, &connections, &sm).await;
+    assert_eq!(
+        fixture
+            .count("ingress_messages WHERE terminal_at IS NULL")
+            .await,
+        1
+    );
+    let original = if !old_row && occupant_case != OccupantCase::Missing {
+        let message = wire(&sm, &a).await;
+        assert_wire(&message, &a, system);
+        if occupant_case == OccupantCase::Present {
+            assert_eq!(
+                xep0421::extract_occupant_id_from_message(&message),
+                Some(occupant_id())
+            );
+        }
+        Some(message)
+    } else {
+        None
+    };
+    if reconnect {
+        submission.sender = "romeo@example.com/new".parse().expect("rejoined sender");
+        refresh_digest(&mut submission);
+        detached::attach(&sm, &submission.sender).await;
+    }
+    detached::attach(&sm, &b).await;
+    let mut source = make_submission(&fixture, system)
+        .plan
+        .room_canonical_message
+        .expect("canonical source");
+    source
+        .bodies
+        .insert(Default::default(), "provisional retry content".into());
+    if !system {
+        source.from = Some(
+            room()
+                .with_resource_str("rejoined-nick")
+                .expect("fresh nick")
+                .into(),
+        );
+    }
+    submission.plan.sanitized_message.from = source.from.clone();
+    if occupant_case != OccupantCase::Existing {
+        let provisional = OccupantId("provisional-retry-occupant".into());
+        assert_ne!(provisional, occupant_id());
+        xep0421::set_occupant_id_on_message(&mut source, &provisional);
+        set_source(&mut submission, *source.clone());
+    } else {
+        copies(&mut submission, &source);
+    }
+    let retry = commit_submission(&fixture.uow, &submission, 5)
+        .await
+        .expect("retry");
+    assert_eq!(retry.message_key, first.message_key);
+    detached::execute(&fixture, &retry, &connections, &sm).await;
+    if old_row || occupant_case == OccupantCase::Missing {
+        if occupant_case == OccupantCase::Missing {
+            assert!(
+                detached::queued(&sm, &a).await.unacked_stanzas.is_empty(),
+                "no first non-sender copy reconstructed without occupant-id"
+            );
+        }
+        assert!(
+            detached::queued(&sm, &b).await.unacked_stanzas.is_empty(),
+            "no non-sender reconstruction without provenance"
+        );
+        assert_eq!(
+            fixture
+                .count("ingress_messages WHERE terminal_at IS NULL")
+                .await,
+            1
+        );
+    } else {
+        let rebuilt = wire(&sm, &b).await;
+        assert_wire(&rebuilt, &b, system);
+        if occupant_case == OccupantCase::Present {
+            assert_same_occupant(original.as_ref().expect("original copy"), &rebuilt);
+        }
+        assert_eq!(detached::queued(&sm, &a).await.unacked_stanzas.len(), 1);
+        if system {
+            assert_eq!(
+                detached::queued(&sm, &submission.sender)
+                    .await
+                    .unacked_stanzas
+                    .len(),
+                1,
+                "system initiator is a completed occupant, not a retry reflection"
+            );
+        }
+        assert_eq!(
+            fixture
+                .count("ingress_messages WHERE terminal_at IS NOT NULL")
+                .await,
+            1
+        );
+    }
+    if reconnect || old_row {
+        let reflection = wire(&sm, &submission.sender).await;
+        assert_eq!(reflection.to, Some(submission.sender.clone().into()));
+        assert_eq!(
+            reflection.from.as_ref().map(jid::Jid::to_bare),
+            Some(room())
+        );
+        if old_row {
+            assert_eq!(reflection.from, source.from);
+        }
+    }
+    drop(sm);
+    fixture.close().await;
+}
+
 struct Environment {
     connections: ConnectionRegistry,
     sm: Arc<InMemorySmSessionRegistry>,
@@ -301,4 +488,364 @@ impl RecoveryEnvironment for RoomEnvironment {
         deps.room_registry = Some(&self.rooms);
         deps
     }
+}
+
+/// XEP-0045 "Ghost Users" / §7.14: an entity that is no longer an occupant is
+/// owed no groupchat copy, so its frozen obligation must terminalize rather
+/// than hold the canonical message non-terminal forever.
+///
+/// #1803 H1 bounds that: rosters are memory-only, so "absent from the roster"
+/// is never on its own a reason to PERMANENTLY DROP a copy for somebody this
+/// node can still hand it to — after a room-host restart every frozen
+/// pre-restart occupant reads absent. `b` keeps a resumable session here, so
+/// its copy is delivered by the ordinary rebuild instead of being settled;
+/// the row terminalizes either way.
+pub async fn departed_occupant_maintenance(fixture: IngressFixture) {
+    let sm = detached::registry(&fixture).await;
+    let [a, b, _] = detached::resources();
+    let submission = make_submission(&fixture, false);
+    detached::attach(&sm, &a).await;
+    detached::attach(&sm, &submission.sender).await;
+    let first = commit_submission(&fixture.uow, &submission, 5)
+        .await
+        .expect("accept");
+    detached::execute(&fixture, &first, &ConnectionRegistry::new(), &sm).await;
+    let occupant_receipt = room_receipt(&first, &a);
+    let sender_receipt = room_receipt(&first, &submission.sender);
+    assert_ne!(
+        occupant_receipt, sender_receipt,
+        "sender reflection cannot prove aggregate occupant delivery"
+    );
+    assert_delivery_receipts(
+        &fixture,
+        &[
+            (a.clone(), occupant_receipt.clone()),
+            (submission.sender.clone(), sender_receipt.clone()),
+        ],
+    )
+    .await;
+    // `b` keeps a resumable session: this node can still deliver its copy, so
+    // the roster's "absent" must not settle (drop) it (#1803 H1).
+    detached::attach(&sm, &b).await;
+    let rooms = RoomRegistryActor::spawn(RoomRegistryActor::new(
+        "muc.example.com".into(),
+        OccupantIdSecret::try_new(vec![b'g'; 32]).expect("occupant-id secret"),
+    ));
+    let actor = rooms
+        .ask(CreateRoom {
+            room_jid: room(),
+            waddle_id: "ghost".into(),
+            channel_id: "ghost".into(),
+            config: Default::default(),
+        })
+        .await
+        .expect("room actor");
+    for (jid, nick) in [(&a, "alice"), (&submission.sender, "romeo")] {
+        actor
+            .ask(Join {
+                session: waddle_xmpp_core::OccupancySessionGeneration::mint(),
+                nick: nick.into(),
+                real_jid: jid.clone(),
+                role: Role::Participant,
+                affiliation: Affiliation::Member,
+            })
+            .await
+            .expect("join");
+    }
+    let authority = fixture.authority().await;
+    let environment: Arc<dyn RecoveryEnvironment> = Arc::new(RoomEnvironment {
+        connections: ConnectionRegistry::new(),
+        sm: sm.clone(),
+        rooms,
+    });
+    authority.bind_recovery_environment(Arc::downgrade(&environment));
+    age_pending_rows(&fixture).await;
+    authority.trigger_maintenance();
+    tokio::time::timeout(Duration::from_secs(15), async {
+        while fixture
+            .count("ingress_messages WHERE terminal_at IS NOT NULL")
+            .await
+            != 1
+        {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("maintenance settled the departed occupant");
+    assert_eq!(
+        detached::queued(&sm, &b).await.unacked_stanzas.len(),
+        1,
+        "#1803 H1: a copy this node can still deliver is delivered, not \
+         dropped on the strength of a memory-only roster"
+    );
+    assert_eq!(detached::queued(&sm, &a).await.unacked_stanzas.len(), 1);
+    assert_delivery_receipts(
+        &fixture,
+        &[
+            (a.clone(), occupant_receipt.clone()),
+            (b.clone(), occupant_receipt),
+            (submission.sender.clone(), sender_receipt),
+        ],
+    )
+    .await;
+    assert!(authority.drain_and_join(Duration::from_secs(15)).await);
+    drop(environment);
+    drop(authority);
+    drop(sm);
+    fixture.close().await;
+}
+
+/// XEP-0045 "Ghost Users": removing an occupant on a delivery-related error is
+/// the ROOM's act, so only the node that can run the room's leave sweep may do
+/// it. A recovery environment without that sweep leaves a seated occupant
+/// seated and its frozen copy owed, however long the obligation stalls —
+/// settling it here would drop a groupchat message the room still owes a live
+/// occupant, and evicting without the sweep would skip the §7.14 broadcast.
+pub async fn seated_ghost_occupant_is_never_evicted(fixture: IngressFixture) {
+    let metrics = waddle_xmpp::telemetry::test_support::acquire().await;
+    let before = metrics
+        .counter_sum("muc.ghost_occupants.evicted", &[])
+        .unwrap_or(0);
+    let sm = detached::registry(&fixture).await;
+    let [a, b, _] = detached::resources();
+    let submission = make_submission(&fixture, false);
+    detached::attach(&sm, &submission.sender).await;
+    let first = commit_submission(&fixture.uow, &submission, 5)
+        .await
+        .expect("accept");
+    detached::execute(&fixture, &first, &ConnectionRegistry::new(), &sm).await;
+    // `a` becomes reachable only now, so its copy proves maintenance ran;
+    // `b` is seated with no session anywhere, which is the ghost shape.
+    detached::attach(&sm, &a).await;
+    let rooms = RoomRegistryActor::spawn(RoomRegistryActor::new(
+        "muc.example.com".into(),
+        OccupantIdSecret::try_new(vec![b'h'; 32]).expect("occupant-id secret"),
+    ));
+    let actor = rooms
+        .ask(CreateRoom {
+            room_jid: room(),
+            waddle_id: "seated-ghost".into(),
+            channel_id: "seated-ghost".into(),
+            config: Default::default(),
+        })
+        .await
+        .expect("room actor");
+    for (jid, nick) in [(&a, "alice"), (&b, "ben"), (&submission.sender, "romeo")] {
+        actor
+            .ask(Join {
+                session: waddle_xmpp_core::OccupancySessionGeneration::mint(),
+                nick: nick.into(),
+                real_jid: jid.clone(),
+                role: Role::Participant,
+                affiliation: Affiliation::Member,
+            })
+            .await
+            .expect("join");
+    }
+    let authority = fixture.authority().await;
+    let environment: Arc<dyn RecoveryEnvironment> = Arc::new(RoomEnvironment {
+        connections: ConnectionRegistry::new(),
+        sm: sm.clone(),
+        rooms,
+    });
+    authority.bind_recovery_environment(Arc::downgrade(&environment));
+    age_pending_rows(&fixture).await;
+    authority.trigger_maintenance();
+    tokio::time::timeout(Duration::from_secs(15), async {
+        while detached::queued(&sm, &a).await.unacked_stanzas.is_empty() {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+            authority.trigger_maintenance();
+        }
+    })
+    .await
+    .expect("maintenance recovered the reachable occupant's copy");
+    for _ in 0..3 {
+        authority.trigger_maintenance();
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert!(
+        actor
+            .ask(waddle_xmpp::muc::room_actor::GetOccupantByJid { jid: b.clone() })
+            .await
+            .expect("occupancy probe")
+            .is_some(),
+        "XEP-0045: only the room's own node may remove a ghost occupant"
+    );
+    assert_eq!(
+        fixture
+            .count("ingress_messages WHERE terminal_at IS NOT NULL")
+            .await,
+        0,
+        "the copy an occupant is still owed keeps the row non-terminal"
+    );
+    assert_eq!(
+        metrics
+            .counter_sum("muc.ghost_occupants.evicted", &[])
+            .unwrap_or(0),
+        before
+    );
+    assert!(authority.drain_and_join(Duration::from_secs(15)).await);
+    drop(environment);
+    drop(authority);
+    drop(sm);
+    fixture.close().await;
+}
+
+async fn age_pending_rows(fixture: &IngressFixture) {
+    let sql = match fixture.db.driver() {
+        waddle_server::db::DatabaseDriver::Sqlite => "UPDATE ingress_messages SET created_at = strftime('%Y-%m-%dT%H:%M:%fZ', ?) WHERE terminal_at IS NULL",
+    };
+    fixture
+        .execute(
+            sql,
+            waddle_server::db_params![
+                (chrono::Utc::now() - chrono::Duration::seconds(120)).to_rfc3339()
+            ],
+        )
+        .await;
+}
+
+pub async fn maintenance(fixture: IngressFixture) {
+    maintenance_case(fixture, false).await;
+}
+
+pub async fn occupant_maintenance(fixture: IngressFixture) {
+    maintenance_case(fixture, true).await;
+}
+
+async fn maintenance_case(fixture: IngressFixture, compare_occupant: bool) {
+    let sm = detached::registry(&fixture).await;
+    let [a, b, _] = detached::resources();
+    let submission = make_submission(&fixture, false);
+    detached::attach(&sm, &a).await;
+    detached::attach(&sm, &submission.sender).await;
+    let first = commit_submission(&fixture.uow, &submission, 5)
+        .await
+        .expect("accept");
+    detached::execute(&fixture, &first, &ConnectionRegistry::new(), &sm).await;
+    let occupant_receipt = room_receipt(&first, &a);
+    let sender_receipt = room_receipt(&first, &submission.sender);
+    assert_ne!(
+        occupant_receipt, sender_receipt,
+        "sender reflection cannot prove aggregate occupant delivery"
+    );
+    assert_delivery_receipts(
+        &fixture,
+        &[
+            (a.clone(), occupant_receipt.clone()),
+            (submission.sender.clone(), sender_receipt.clone()),
+        ],
+    )
+    .await;
+    let original = wire(&sm, &a).await;
+    detached::attach(&sm, &b).await;
+    let authority = fixture.authority().await;
+    let environment: Arc<dyn RecoveryEnvironment> = Arc::new(Environment {
+        connections: ConnectionRegistry::new(),
+        sm: sm.clone(),
+    });
+    authority.bind_recovery_environment(Arc::downgrade(&environment));
+    age_pending_rows(&fixture).await;
+    authority.trigger_maintenance();
+    tokio::time::timeout(Duration::from_secs(15), async {
+        while fixture
+            .count("ingress_messages WHERE terminal_at IS NOT NULL")
+            .await
+            != 1
+        {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("maintenance settled pending occupant");
+    let rebuilt = wire(&sm, &b).await;
+    assert_wire(&rebuilt, &b, false);
+    if compare_occupant {
+        assert_same_occupant(&original, &rebuilt);
+    }
+    assert_eq!(detached::queued(&sm, &a).await.unacked_stanzas.len(), 1);
+    assert_eq!(
+        detached::queued(&sm, &submission.sender)
+            .await
+            .unacked_stanzas
+            .len(),
+        1,
+        "maintenance never repeats the completed original sender reflection"
+    );
+    assert_delivery_receipts(
+        &fixture,
+        &[
+            (a.clone(), occupant_receipt.clone()),
+            (b.clone(), occupant_receipt),
+            (submission.sender.clone(), sender_receipt),
+        ],
+    )
+    .await;
+    assert!(authority.drain_and_join(Duration::from_secs(15)).await);
+    drop(environment);
+    drop(authority);
+    drop(sm);
+    fixture.close().await;
+}
+
+/// XEP-0045 §7.4 and XEP-0313: a confirmed archived reflection must not be
+/// appended again behind newer room traffic when the sender retransmits.
+pub async fn archived_reflection_replay(fixture: IngressFixture) {
+    use waddle_server::ingress::effects::direct::DurableDirectEffect;
+    use waddle_server::ingress::effects::DurableEffect;
+    use waddle_xmpp::mam::{ArchiveExpectation, ArchivedMessage};
+    let mut submission = make_submission(&fixture, false);
+    let source = submission
+        .plan
+        .room_canonical_message
+        .as_ref()
+        .expect("source");
+    let accepted_at = chrono::Utc::now();
+    let mut archived =
+        ArchivedMessage::for_test(source.from.clone().expect("room sender"), room().into());
+    archived.id = stamp().id.clone();
+    archived.timestamp = accepted_at;
+    archived.message_type = MessageType::Groupchat;
+    archived.body = source.bodies.values().next().cloned();
+    archived.stanza_id = Some(stamp());
+    submission
+        .plan
+        .intents
+        .push(IngressEffectIntent::ArchiveAuthoritative {
+            archive: room(),
+            stanza_id: stamp(),
+            by: room(),
+            archived_at: accepted_at,
+            ordinal: None,
+        });
+    submission
+        .plan
+        .plan
+        .push(PlannedEffect::new(Effect::Durable(DurableEffect::Direct(
+            DurableDirectEffect::ArchiveDirect {
+                archive: room(),
+                message: Box::new(archived),
+                archive_expectation: ArchiveExpectation::Fresh,
+            },
+        ))));
+    let connections = ConnectionRegistry::new();
+    let sm = detached::registry(&fixture).await;
+    let [a, b, _] = detached::resources();
+    for resource in [&a, &b, &submission.sender] {
+        detached::attach(&sm, resource).await;
+    }
+    let first = commit_submission(&fixture.uow, &submission, 1)
+        .await
+        .expect("commit");
+    detached::execute(&fixture, &first, &connections, &sm).await;
+    let reflection = wire(&sm, &submission.sender).await;
+    assert_eq!(reflection.from, source.from);
+    assert_eq!(reflection.to, Some(submission.sender.clone().into()));
+    let retry = detached::retry_decision(&fixture, &submission).await;
+    detached::execute(&fixture, &retry, &connections, &sm).await;
+    // Also execute the stale pre-completion decision, as a delayed concurrent attempt.
+    detached::execute(&fixture, &first, &connections, &sm).await;
+    assert_eq!(wire(&sm, &submission.sender).await, reflection);
+    assert_eq!(fixture.count("mam_messages").await, 1);
+    fixture.close().await;
 }

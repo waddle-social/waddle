@@ -187,6 +187,26 @@ impl DatabasePendingDeliveryStorage {
         self.db.clone()
     }
 
+    /// Open a backing SQLite database (or in-memory fallback when no URL is
+    /// supplied). Mirrors [`crate::inbox::DatabaseInboxStorage::open`].
+    pub async fn open(
+        database_url: Option<&str>,
+        quota: QuotaPolicy,
+    ) -> Result<Self, PendingStorageError> {
+        let db = match database_url {
+            Some(url) => Database::from_config(
+                "pending_delivery",
+                &crate::db::DatabaseConfig::new(crate::db::DatabaseDriver::Sqlite, url.to_string()),
+            )
+            .await
+            .map_err(|e| PendingStorageError::Other(e.to_string()))?,
+            None => Database::in_memory("pending_delivery")
+                .await
+                .map_err(|e| PendingStorageError::Other(e.to_string()))?,
+        };
+        Self::from_database(db, quota).await
+    }
+
     pub(crate) async fn from_database(
         db: Database,
         quota: QuotaPolicy,

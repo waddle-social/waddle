@@ -49,7 +49,6 @@ use crate::db::{Database, DatabaseDriver, IntoParams};
 mod codec;
 pub(crate) mod database;
 mod flush;
-#[cfg(feature = "test-support")]
 mod recovery;
 
 pub use database::bootstrap_pending_delivery_owner_schema;
