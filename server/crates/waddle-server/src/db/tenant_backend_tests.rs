@@ -4,7 +4,6 @@ use waddle_tenancy::tenant_schema::{TENANT_BASELINE_SQL, TENANT_SCHEMA_VERSION};
 use waddle_tenancy::{build_template, provision_from_template, TenantDb, TenantDbOptions};
 
 use super::{Database, DatabaseErrorKind};
-use crate::db_params;
 
 async fn tenant_database(dir: &std::path::Path) -> Database {
     let template = dir.join("template.db");
