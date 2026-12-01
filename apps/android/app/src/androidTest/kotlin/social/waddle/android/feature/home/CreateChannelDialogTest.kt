@@ -50,6 +50,7 @@ class CreateChannelDialogTest {
             CompositionLocalProvider(LocalAppGraph provides harness.graph) {
                 RoomsScreen(
                     onOpenChannel = { roomJid, name -> openedChannels += roomJid to name },
+                    onBrowseServer = {},
                 )
             }
         }
