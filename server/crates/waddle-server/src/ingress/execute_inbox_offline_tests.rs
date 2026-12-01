@@ -213,9 +213,153 @@ async fn inbox_push_receipt(fixture: IngressFixture, disconnect: bool) {
     fixture.close().await;
 }
 
+async fn offline_receipts(
+    fixture: IngressFixture,
+    detach_post_commit_state: bool,
+    quota_exceeded: bool,
+) {
+    use waddle_xmpp::pending_delivery::storage::PendingDeliveryStorage;
+    use waddle_xmpp::pending_delivery::{PendingPayload, QuotaPolicy};
+    let state = socket_state(&fixture).await;
+    socket_tests::create_test_session(&state, "juliet").await;
+    let sender: jid::FullJid = "romeo@example.com/phone".parse().expect("sender");
+    let (sender_tx, mut sender_rx) = tokio::sync::mpsc::channel(8);
+    socket_tests::register_test_connection(&state, &sender, sender_tx).await;
+    let pending: Arc<dyn PendingDeliveryStorage> = Arc::new(
+        crate::pending_delivery::DatabasePendingDeliveryStorage::open(
+            Some(fixture.db.database_url()),
+            if quota_exceeded {
+                QuotaPolicy::CountCap { max_rows: 0 }
+            } else {
+                QuotaPolicy::Unlimited
+            },
+        )
+        .await
+        .expect("pending store"),
+    );
+    let sink = PlanSink::new();
+    let capture = crate::ingress::IngressEffectCapture::new();
+    let mut deps =
+        build_interpret_deps(&state, None).with_ingress_effect_capture(Some(capture.clone()));
+    deps.pending_delivery_storage = Some(&pending);
+    deps.effects = &sink;
+    let mut submission = fixture.submission(None, "offline receipt");
+    let recipient: jid::BareJid = "juliet@example.com".parse().expect("recipient");
+    let stamp =
+        waddle_xmpp_core::xep0359::StanzaId::new("offline-archive", recipient.clone().into());
+    use waddle_xmpp::mam::storage::MamStorage;
+    let mam = waddle_xmpp::mam::SqlxMamStorage::open(fixture.db.database_url())
+        .await
+        .expect("archive store");
+    let mut archived = waddle_xmpp::mam::ArchivedMessage::for_test(
+        submission.sender.clone().into(),
+        recipient.clone().into(),
+    );
+    archived.id = stamp.id.clone();
+    archived.stanza_id = Some(stamp.clone());
+    archived.body = Some("offline receipt".to_owned());
+    mam.store_message(&recipient, &archived)
+        .await
+        .expect("committed recipient archive");
+    interpret(
+        vec![OutboundEvent::QueueOfflineDelivery {
+            recipient: recipient.clone(),
+            payload: PendingPayload::Archived(stamp),
+            original_receipt_at: chrono::Utc::now(),
+            original_message: Box::new(submission.plan.sanitized_message.clone()),
+        }],
+        &deps,
+    )
+    .await;
+    submission.plan.plan = sink.take().0;
+    submission.plan.intents = capture.snapshot().intents;
+    assert_eq!(
+        submission.plan.intents.len(),
+        3,
+        "pending, offline marker, notification candidate"
+    );
+    let decision = commit_submission(&fixture.uow, &submission, 1)
+        .await
+        .expect("commit offline intents");
+    assert_eq!(decision.external_receipts[0].len(), 3);
+    let ExternalEffect::Delivery(ExternalDeliveryEffect::QueueOfflineDelivery { row, .. }) =
+        &decision.external[0]
+    else {
+        panic!("planned offline row");
+    };
+    let planned_row_id = row.id.clone();
+    deps.effects = &ImmediateSink;
+    if detach_post_commit_state {
+        deps.web_socket_state = None;
+    }
+    let report = execute_effects(
+        &fixture.uow,
+        &fixture.db,
+        &decision,
+        &ImmediateSink,
+        &deps,
+        Duration::from_secs(5),
+    )
+    .await;
+    assert!(report.receipt_failures.is_empty());
+    let queued = pending.list(&recipient).await.expect("queued rows");
+    if quota_exceeded {
+        assert!(queued.is_empty());
+        let envelope = sender_rx.try_recv().expect("quota bounce");
+        let Stanza::Message(bounce) = envelope.stanza else {
+            panic!("message bounce");
+        };
+        assert_eq!(bounce.to, Some(sender.into()));
+        let error = bounce
+            .payloads
+            .iter()
+            .find_map(|payload| {
+                xmpp_parsers::stanza_error::StanzaError::try_from(payload.clone()).ok()
+            })
+            .expect("typed quota error");
+        assert_eq!(error.type_, xmpp_parsers::stanza_error::ErrorType::Cancel);
+        assert_eq!(
+            error.defined_condition,
+            xmpp_parsers::stanza_error::DefinedCondition::ServiceUnavailable
+        );
+        assert!(sender_rx.try_recv().is_err());
+    } else {
+        assert_eq!(queued.len(), 1);
+        assert_eq!(queued[0].id, planned_row_id);
+    }
+    assert_eq!(fixture.count("ingress_effect_receipts").await, 3);
+    assert_eq!(
+        fixture
+            .count("ingress_messages WHERE terminal_at IS NOT NULL")
+            .await,
+        1
+    );
+    assert_eq!(
+        fixture.count("notification_candidates").await,
+        i64::from(!quota_exceeded)
+    );
+    assert_eq!(
+        pending
+            .list_unoutboxed_archived(10)
+            .await
+            .expect("outbox marker")
+            .len(),
+        0
+    );
+    fixture.close().await;
+}
+
 #[tokio::test]
 async fn sqlite_groupchat_inbox_push_receipts_and_terminalizes() {
     inbox_push_receipt(IngressFixture::sqlite().await, false).await;
+}
+#[tokio::test]
+async fn sqlite_offline_delivery_receipts_each_written_step() {
+    offline_receipts(IngressFixture::sqlite().await, false, false).await;
+}
+#[tokio::test]
+async fn sqlite_offline_delivery_frozen_candidate_survives_missing_post_commit_state() {
+    offline_receipts(IngressFixture::sqlite().await, true, false).await;
 }
 
 #[test]
@@ -248,6 +392,11 @@ fn inbox_push_receipt_requires_every_frozen_resource() {
         ),
         vec![key]
     );
+}
+
+#[tokio::test]
+async fn sqlite_offline_delivery_quota_settles_without_pending_row_or_candidate() {
+    offline_receipts(IngressFixture::sqlite().await, false, true).await;
 }
 
 #[tokio::test]

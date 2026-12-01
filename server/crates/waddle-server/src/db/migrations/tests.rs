@@ -17,6 +17,31 @@ use std::path::PathBuf;
 
 type LedgerRow = (i64, String, Option<String>);
 
+fn initial_row() -> LedgerRow {
+    let initial = MigrationRunner::single()
+        .migrations
+        .into_iter()
+        .find(|migration| migration.version == INITIAL_SCHEMA_VERSION)
+        .expect("the catalog starts with v1");
+    let checksum = migration_checksum(&initial);
+    (INITIAL_SCHEMA_VERSION, initial.description, Some(checksum))
+}
+
+/// Every catalog entry as a run that applies it records it.
+fn catalog_rows() -> Vec<LedgerRow> {
+    MigrationRunner::single()
+        .migrations
+        .iter()
+        .map(|migration| {
+            (
+                migration.version,
+                migration.description.clone(),
+                Some(migration_checksum(migration)),
+            )
+        })
+        .collect()
+}
+
 /// The catalog's versions, in order.
 fn catalog_versions() -> Vec<i64> {
     MigrationRunner::single()
@@ -59,6 +84,66 @@ async fn replace_ledger(db: &Database, rows: &[(i64, String, String)]) {
         .await
         .expect("seed a ledger row");
     }
+}
+
+#[tokio::test]
+async fn a_fresh_sqlite_database_is_built_from_v1() {
+    let db = Database::in_memory("v1-fresh").await.expect("sqlite");
+    let applied = MigrationRunner::single().run(&db).await.expect("migrate");
+    assert_eq!(
+        applied,
+        vec![
+            INITIAL_SCHEMA_VERSION,
+            TENANT_SCOPED_CHANNELS_VERSION,
+            TENANT_SCOPED_TUPLES_VERSION,
+            TENANT_SCOPED_EXTENSIONS_VERSION
+        ]
+    );
+    assert_eq!(applied, catalog_versions());
+    assert_eq!(ledger(&db).await, catalog_rows());
+    assert_eq!(
+        ledger(&db).await.first(),
+        Some(&initial_row())
+    );
+    let conn = db.guard().await.expect("guard");
+    for table in [
+        "users",
+        "channels",
+        "ingress_protocol_epoch",
+        "sm_durable_sessions",
+        "tenant_placement_leases",
+        "xmpp_oauth_grants",
+        "entity_caps",
+    ] {
+        let mut rows = conn
+            .query(
+                "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = ?",
+                crate::db_params![table],
+            )
+            .await
+            .expect("look the table up");
+        let found: i64 = rows
+            .next()
+            .await
+            .expect("row")
+            .expect("row")
+            .get(0)
+            .expect("count");
+        assert_eq!(found, 1, "v1 creates {table}");
+    }
+    let mut rows = conn
+        .query("SELECT id, epoch FROM ingress_protocol_epoch", ())
+        .await
+        .expect("read the epoch");
+    let row = rows
+        .next()
+        .await
+        .expect("row")
+        .expect("the static epoch row");
+    assert_eq!(
+        (row.get::<i64>(0).unwrap(), row.get::<i64>(1).unwrap()),
+        (1, 0)
+    );
 }
 
 #[tokio::test]

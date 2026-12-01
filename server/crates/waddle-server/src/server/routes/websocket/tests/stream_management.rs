@@ -6244,6 +6244,148 @@ mod terminal_ordering_release_tests {
     }
 }
 
+async fn assert_terminal_inventory_refresh_preserves_accepted_suffix(fail_first_append: bool) {
+    use waddle_xmpp::pending_delivery::storage::PendingDeliveryStorage;
+    use waddle_xmpp::stream_management::persistence::SmPersistenceStorage;
+    let persistence = Arc::new(FailDeleteSmPersistence::new());
+    persistence
+        .fail_delete
+        .store(false, std::sync::atomic::Ordering::SeqCst);
+    persistence
+        .reject_next_promotion_append
+        .store(fail_first_append, std::sync::atomic::Ordering::SeqCst);
+    let registry = Arc::new(InMemorySmSessionRegistry::new().with_persistence(persistence.clone()));
+    let directory = tempfile::tempdir().expect("pending custody database directory");
+    let database_url = format!(
+        "sqlite://{}?mode=rwc",
+        directory.path().join("terminal-pending.db").display()
+    );
+    let pending = Arc::new(
+        crate::pending_delivery::DatabasePendingDeliveryStorage::open(
+            Some(&database_url),
+            waddle_xmpp::pending_delivery::QuotaPolicy::Unlimited,
+        )
+        .await
+        .expect("durable pending custody"),
+    );
+    let state =
+        create_test_websocket_state_with_sm_registry_and_pending_storage(registry.clone(), pending)
+            .await;
+    let jid: FullJid = "alice@example.com/one-terminal-registration"
+        .parse()
+        .expect("jid");
+    let (tx, mut rx) = mpsc::channel(1);
+    let mut conn = WsConnState::new();
+    conn.phase = ConnectionPhase::ready(jid.clone(), false);
+    conn.registry_owner = Some(
+        state
+            .deps
+            .protocol
+            .connection_registry
+            .register(jid.clone(), tx.clone()),
+    );
+    conn.sm_state
+        .enable("one-terminal-registration".to_owned(), true, Some(300));
+    claim_enabled_cleanup_fixture(&state, &mut conn).await;
+    let stanza = |id: &str| {
+        let mut message = xmpp_parsers::message::Message::new(Some(jid.to_bare().into()));
+        message.from = Some("bob@example.com/phone".parse().expect("sender"));
+        message.type_ = xmpp_parsers::message::MessageType::Chat;
+        message.id = Some(xmpp_parsers::message::Id(id.to_owned()));
+        message
+            .bodies
+            .insert(xmpp_parsers::message::Lang::new(), id.to_owned());
+        message
+    };
+    let _ = conn.sm_state.record_outbound(
+        waddle_xmpp::parser::stanza_to_string(stanza("recorded-prefix")).expect("prefix XML"),
+        SmEvictionPath::DirectOutbound,
+    );
+    conn.begin_terminal_sm_recovery();
+    tx.send(OutboundStanza::new(Stanza::Message(stanza(
+        "accepted-suffix",
+    ))))
+    .await
+    .expect("accepted suffix");
+    let _ = cleanup_connection_shutdown(state.as_ref(), &mut rx, &mut conn, false).await;
+    assert!(
+        !persistence
+            .reject_next_promotion_append
+            .load(std::sync::atomic::Ordering::SeqCst),
+        "the accepted suffix reached the one-shot append fault"
+    );
+    assert_eq!(
+        persistence
+            .inventory_store_calls
+            .load(std::sync::atomic::Ordering::SeqCst),
+        1
+    );
+    // Initial admission reads its source and reconciles once; final preparation
+    // refreshes the appended watermark, and confirmation verifies that snapshot.
+    // Re-registering at every terminal phase exceeds this metadata-read budget.
+    assert!(
+        persistence
+            .get_session_calls
+            .load(std::sync::atomic::Ordering::SeqCst)
+            <= 5
+    );
+    let rows = state
+        .deps
+        .protocol
+        .pending_delivery_storage
+        .list(&jid.to_bare())
+        .await
+        .expect("durable terminal rows");
+    assert_eq!(
+        rows.len(),
+        2,
+        "prefix and accepted suffix both transfer custody"
+    );
+    assert!(
+        persistence
+            .inner
+            .get_session(&waddle_xmpp::pending_delivery::SmSessionId::new(
+                "one-terminal-registration"
+            ))
+            .await
+            .expect("confirmed source read")
+            .is_none(),
+        "confirmation accepts the refreshed appended watermark and retires the source"
+    );
+
+    let reopened = crate::pending_delivery::DatabasePendingDeliveryStorage::open(
+        Some(&database_url),
+        waddle_xmpp::pending_delivery::QuotaPolicy::Unlimited,
+    )
+    .await
+    .expect("reopen durable pending custody");
+    let durable_rows = reopened
+        .list(&jid.to_bare())
+        .await
+        .expect("restart pending rows");
+    let ids: std::collections::BTreeSet<_> = durable_rows
+        .iter()
+        .filter_map(|row| match &row.payload {
+            waddle_xmpp::pending_delivery::PendingPayload::Transient(message) => {
+                message.id.as_ref().map(|id| id.0.as_str())
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(ids, std::collections::BTreeSet::from(["recorded-prefix", "accepted-suffix"]),
+        "confirmed source deletion must leave every accepted frame in durable pending custody across restart");
+}
+
+#[tokio::test]
+async fn terminal_inventory_registers_once_and_refreshes_after_accepted_suffix() {
+    assert_terminal_inventory_refresh_preserves_accepted_suffix(false).await;
+}
+
+#[tokio::test]
+async fn terminal_inventory_refresh_recovers_a_transient_accepted_suffix_append_failure() {
+    assert_terminal_inventory_refresh_preserves_accepted_suffix(true).await;
+}
+
 #[tokio::test]
 async fn terminal_drain_discards_retired_append_without_redelivery_or_retry() {
     use super::super::replay::{

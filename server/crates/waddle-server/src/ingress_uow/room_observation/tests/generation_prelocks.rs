@@ -152,3 +152,75 @@ async fn assert_unsettled(fixture: &IngressFixture) {
         0
     );
 }
+
+async fn generation_bump_skips_completed_history_and_settles_live_custody(fixture: IngressFixture) {
+    let seeded = seed(&fixture).await;
+    let newer = configured_observer(2, 'b');
+    let mut tx = fixture.uow.begin().await.expect("rollback bump");
+    Repo::sync_configured(&mut tx, std::slice::from_ref(&newer), seeded.now + 1)
+        .await
+        .expect("completed history must not block generation change");
+    drop(tx);
+    assert_unsettled(&fixture).await;
+
+    let mut tx = fixture.uow.begin().await.expect("committed bump");
+    Repo::sync_configured(&mut tx, &[newer], seeded.now + 1)
+        .await
+        .expect("advance");
+    tx.commit().await.expect("bump commit");
+    assert_eq!(
+        fixture
+            .count("extension_room_observers WHERE generation = 2")
+            .await,
+        1
+    );
+    assert_eq!(
+        fixture
+            .count("extension_room_observation_work WHERE status = 'completed'")
+            .await,
+        2
+    );
+    assert_eq!(fixture.count("extension_room_observation_work WHERE terminal_category = 'generation_changed' AND status = 'stale' AND lease_id IS NULL AND body = ''").await, 1);
+    assert_eq!(
+        fixture
+            .count(
+                "extension_room_publications WHERE status = 'stale' AND settled_at_ms IS NOT NULL"
+            )
+            .await,
+        1
+    );
+    assert_eq!(
+        fixture
+            .count("ingress_effect_descendants WHERE settled_at IS NOT NULL")
+            .await,
+        1
+    );
+    assert_eq!(
+        fixture
+            .count("extension_room_observation_receipts WHERE category = 'generation_changed'")
+            .await,
+        1
+    );
+    let mut tx = fixture.uow.begin().await.expect("old result fence");
+    assert!(
+        !Repo::validate_started(&mut tx, &seeded.active, seeded.now + 2)
+            .await
+            .expect("active fence")
+    );
+    assert!(
+        Repo::publication(&mut tx, &subscription(&seeded.observer), seeded.now + 2)
+            .await
+            .expect("publication fence")
+            .is_none()
+    );
+    tx.commit().await.expect("fence commit");
+    fixture.close().await;
+}
+
+#[tokio::test]
+async fn generation_bump_skips_completed_history_and_settles_live_custody_sqlite() {
+    generation_bump_skips_completed_history_and_settles_live_custody(
+        IngressFixture::sqlite().await,
+    )
+    .await;
+}

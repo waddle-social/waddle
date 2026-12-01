@@ -323,6 +323,15 @@ impl PostgresIngressSubstrate {
         Ok(Self { db })
     }
 
+    /// Begin a substrate writer; SQLite takes its write reservation. The
+    /// result is the handle the write methods require, so they cannot run on
+    /// a transaction opened any other way.
+    pub async fn begin(&self) -> Result<EnteredTransaction<'_>, IngressSubstrateError> {
+        super::typed_entry::begin_unattested_raw_writer(&self.db)
+            .await
+            .map_err(super::IngressEntryError::into_substrate_error)
+    }
+
     pub async fn record_message(
         &self,
         tx: &mut EnteredTransaction<'_>,

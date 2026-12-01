@@ -1,10 +1,11 @@
 //! A delayed archive lookup must not mutate a later claim of the same row.
 
 use super::{
-    archived_row, async_trait, bare, flush_for_resource, full, Arc, ArchiveResolveError,
-    ArchiveResolver, ConnectionRegistry, DatabasePendingDeliveryStorage, FixedPendingDispatch,
-    FlushContext, MamStorageError, Message, PendingClaimToken, PendingDeliveryStorage,
-    PendingDispatchReadiness, QuotaPolicy, SmSessionId, StanzaId,
+    archived_row, async_trait, bare, 
+    flush_for_resource, full, ordered_pending_fixture, Arc, ArchiveResolveError, ArchiveResolver,
+    ConnectionRegistry, DatabasePendingDeliveryStorage, FixedPendingDispatch, FlushContext,
+    MamStorageError, Message, PendingClaimToken, PendingDeliveryStorage, PendingDispatchReadiness,
+    QuotaPolicy, SmSessionId, StanzaId,
 };
 use waddle_xmpp::pending_delivery::storage::PendingClaim;
 
@@ -189,4 +190,46 @@ async fn stale_lookup_cannot_mutate_replacement(
         .delete_row(&row_id)
         .await
         .expect("clean isolated scenario");
+}
+
+async fn check_stale_archive_cleanup(database_url: &str) {
+    let storage = Arc::new(ordered_pending_fixture(Some(database_url)).await);
+    // Reuse the fixture's real archive-order schema, retaining only the one
+    // scenario row at a time so each old resolver pauses on that exact row.
+    for row in storage
+        .list(&bare("alice@example.com"))
+        .await
+        .expect("fixture rows")
+    {
+        storage
+            .delete_row(&row.id)
+            .await
+            .expect("clear fixture backlog");
+    }
+    let replacement =
+        DatabasePendingDeliveryStorage::open(Some(database_url), QuotaPolicy::Unlimited)
+            .await
+            .expect("independent replacement storage handle");
+    for completion in [
+        LookupCompletion::TransientFailure,
+        LookupCompletion::MissingArchive,
+    ] {
+        for state in [
+            ReplacementState::Unoffered,
+            ReplacementState::Offered,
+            ReplacementState::Sequenced,
+        ] {
+            stale_lookup_cannot_mutate_replacement(&storage, &replacement, completion, state).await;
+        }
+    }
+}
+
+#[tokio::test]
+async fn sqlite_stale_archive_completion_preserves_same_stream_replacement_claims() {
+    let directory = tempfile::tempdir().expect("stale cleanup database directory");
+    let database_url = format!(
+        "sqlite://{}?mode=rwc",
+        directory.path().join("cleanup.db").display()
+    );
+    check_stale_archive_cleanup(&database_url).await;
 }

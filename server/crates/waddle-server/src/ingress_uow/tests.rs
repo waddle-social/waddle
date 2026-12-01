@@ -212,6 +212,52 @@ async fn sqlite_fixture(name: &str) -> (Database, IngressUnitOfWork) {
     (db, uow)
 }
 
+#[tokio::test]
+async fn effect_intents_reconcile_authorities_and_repair_omissions_sqlite() {
+    let db = Database::in_memory("effect_reconciliation")
+        .await
+        .expect("SQLite");
+    let mut transaction = EnteredTransaction::from_fixture_transaction(
+        db.begin_immediate().await.expect("write transaction"),
+    );
+    transaction
+        .execute_batch(
+            "CREATE TABLE ingress_messages (message_key TEXT PRIMARY KEY, retention_eligible_at TEXT NULL,
+                 envelope_version INTEGER NULL, envelope BLOB NULL);
+         CREATE TABLE ingress_effect_intents (
+             message_key TEXT NOT NULL REFERENCES ingress_messages(message_key),
+             effect_ordinal INTEGER NOT NULL, kind INTEGER NOT NULL,
+             semantic_identity_hash BLOB NOT NULL, payload_version INTEGER NOT NULL,
+             payload BLOB NOT NULL, PRIMARY KEY(message_key, kind, semantic_identity_hash),
+             UNIQUE(message_key, effect_ordinal));",
+        )
+        .await
+        .expect("effect tables");
+    let key = MessageKey::new();
+    transaction
+        .execute(
+            "INSERT INTO ingress_messages(message_key) VALUES (?)",
+            crate::db_params![key.to_storage().to_string()],
+        )
+        .await
+        .expect("parent");
+    assert_intent_reconciliation(&mut transaction, key).await;
+    transaction.commit().await.expect("commit repaired effects");
+}
+
+async fn initialize_existing_store_schemas(db: &Database, schema_url: &str) {
+    let _ = db;
+    crate::sm_persistence::DatabaseSmPersistence::open(Some(schema_url))
+        .await
+        .expect("initialize SM persistence schema");
+    crate::inbox::DatabaseInboxStorage::open(Some(schema_url))
+        .await
+        .expect("initialize inbox schema");
+    waddle_xmpp::mam::SqlxMamStorage::open(schema_url)
+        .await
+        .expect("initialize MAM schema");
+}
+
 fn fixture_lineage_config() -> LineageConfig {
     LineageConfig {
         deployment_uuid: Some(
@@ -462,4 +508,176 @@ async fn assert_recorded_archive_ordinal_conflict(tx: &mut super::IngressUowTran
             .expect("unchanged contradiction"),
         persisted
     );
+}
+
+async fn assert_intent_reconciliation(transaction: &mut EnteredTransaction<'_>, key: MessageKey) {
+    use super::repositories::{EffectIntentRepository, ReconcileVerdict};
+    use waddle_xmpp::ingress::{EffectMessageIdentity, IngressEffectIntent, IngressEffectKind};
+    use waddle_xmpp_core::xep0359::StanzaId;
+    let archive: jid::BareJid = "romeo@example.com".parse().expect("archive");
+    let archived_at = chrono::DateTime::from_timestamp(1_753_617_600, 0).expect("timestamp");
+    let original = IngressEffectIntent::ArchiveAuthoritative {
+        archive: archive.clone(),
+        by: archive.clone(),
+        stanza_id: StanzaId::new("original", archive.clone().into()),
+        archived_at,
+        ordinal: None,
+    };
+    let route = IngressEffectIntent::RouteDirect {
+        prepared: None,
+        recipient: "juliet@example.com".parse().expect("recipient"),
+        fanout: vec![
+            "juliet@example.com/phone".parse().expect("fanout"),
+            "juliet@example.com/laptop".parse().expect("fanout"),
+        ],
+        route_identity: EffectMessageIdentity::capture_ordinal(0),
+    };
+    assert_eq!(
+        EffectIntentRepository::reconcile_on_transaction(
+            transaction,
+            key,
+            &[original.clone(), original.clone()],
+            false
+        )
+        .await
+        .expect("first"),
+        ReconcileVerdict::FirstCommit
+    );
+    assert_eq!(
+        EffectIntentRepository::reconcile_on_transaction(
+            transaction,
+            key,
+            std::slice::from_ref(&original),
+            true
+        )
+        .await
+        .expect("consistent"),
+        ReconcileVerdict::Consistent
+    );
+    assert_eq!(
+        EffectIntentRepository::reconcile_on_transaction(
+            transaction,
+            key,
+            &[route.clone(), original.clone()],
+            true
+        )
+        .await
+        .expect("repair"),
+        ReconcileVerdict::Repaired {
+            inserted: vec![route.semantic_key()]
+        }
+    );
+    let mut reverse = route.clone();
+    if let IngressEffectIntent::RouteDirect { fanout, .. } = &mut reverse {
+        fanout.reverse();
+    }
+    assert_eq!(
+        EffectIntentRepository::reconcile_on_transaction(
+            transaction,
+            key,
+            &[reverse, original.clone()],
+            true
+        )
+        .await
+        .expect("canonical recipient order"),
+        ReconcileVerdict::Consistent
+    );
+    let changed = IngressEffectIntent::ArchiveAuthoritative {
+        archive: archive.clone(),
+        by: archive.clone(),
+        stanza_id: StanzaId::new("changed", archive.into()),
+        archived_at,
+        ordinal: None,
+    };
+    let new_route = IngressEffectIntent::RouteDirect {
+        prepared: None,
+        recipient: "benvolio@example.com".parse().expect("recipient"),
+        fanout: vec![],
+        route_identity: EffectMessageIdentity::capture_ordinal(1),
+    };
+    assert_eq!(
+        EffectIntentRepository::reconcile_on_transaction(
+            transaction,
+            key,
+            &[new_route.clone(), changed.clone(), route.clone()],
+            true
+        )
+        .await
+        .expect("contradiction"),
+        ReconcileVerdict::Contradiction {
+            kind: IngressEffectKind::ArchiveAuthoritative,
+            recorded: original.semantic_key(),
+            planned: changed.semantic_key()
+        }
+    );
+    let mut count = transaction
+        .query(
+            "SELECT COUNT(*) FROM ingress_effect_intents WHERE message_key = ?",
+            crate::db_params![key.to_storage().to_string()],
+        )
+        .await
+        .expect("count after contradiction");
+    assert_eq!(
+        count
+            .next()
+            .await
+            .expect("count row")
+            .expect("row")
+            .get::<i64>(0)
+            .expect("count"),
+        2
+    );
+    drop(count);
+    let mut drift = route.clone();
+    if let IngressEffectIntent::RouteDirect { fanout, .. } = &mut drift {
+        fanout.clear();
+    }
+    assert_eq!(
+        EffectIntentRepository::reconcile_on_transaction(
+            transaction,
+            key,
+            &[original.clone(), drift, new_route.clone()],
+            true
+        )
+        .await
+        .expect("recorded audience wins while omissions repair"),
+        ReconcileVerdict::Divergent {
+            kinds: vec![IngressEffectKind::RouteDirect]
+        }
+    );
+    assert_eq!(
+        EffectIntentRepository::reconcile_on_transaction(
+            transaction,
+            key,
+            &[original.clone(), route.clone(), new_route],
+            true
+        )
+        .await
+        .expect("omission was repaired"),
+        ReconcileVerdict::Consistent
+    );
+    assert_eq!(
+        EffectIntentRepository::reconcile_on_transaction(
+            transaction,
+            key,
+            &[original, route],
+            true
+        )
+        .await
+        .expect("recorded-only audience"),
+        ReconcileVerdict::Divergent {
+            kinds: vec![IngressEffectKind::RouteDirect]
+        }
+    );
+    let mut rows = transaction.query("SELECT CAST(effect_ordinal AS TEXT) FROM ingress_effect_intents WHERE message_key = ? ORDER BY effect_ordinal", crate::db_params![key.to_storage().to_string()]).await.expect("ordinals");
+    let mut ordinals = Vec::new();
+    while let Some(row) = rows.next().await.expect("row") {
+        ordinals.push(row.get::<String>(0).expect("ordinal"));
+    }
+    assert_eq!(ordinals, ["0", "1", "2"]);
+    assert!(matches!(
+        EffectIntentRepository::reconcile_on_transaction(transaction, MessageKey::new(), &[], true)
+            .await,
+        Err(IngressUowError::EffectIntentMessageMissing)
+    ));
 }

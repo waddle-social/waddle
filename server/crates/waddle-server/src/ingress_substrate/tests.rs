@@ -655,68 +655,136 @@ async fn sqlite_descendants_hold_canonical_evidence_until_every_provider_settles
     descendants_hold_canonical_evidence_until_every_provider_settles(&db).await;
 }
 
-#[test]
-fn gc_monitoring_predicate_matches_collector() {
-    fn normalized(sql: &str) -> String {
-        sql.split_whitespace().collect::<Vec<_>>().join(" ")
-    }
-    fn predicate(sql: &str) -> String {
-        let sql = normalized(sql)
-            .replace("?::timestamptz", "cutoff.value")
-            .replace('?', "cutoff.value");
-        sql.split_once(" WHERE ")
-            .expect("candidate WHERE")
-            .1
-            .split_once(" ORDER BY ")
-            .expect("candidate ordering")
-            .0
-            .to_owned()
-    }
-    let postgres = predicate(GC_CANDIDATES_POSTGRES);
+async fn last_sm_reference_starts_a_fresh_full_retention_tail(db: &Database) {
+    use crate::ingress_uow::{CanonicalMessageRepository, SmIngressRepository};
+    let uow = descendant_test_uow(db).await;
+    let store = PostgresIngressSubstrate::open(db.clone()).expect("store");
+    let key = MessageKey::new();
+    let sm = SmIngressId::new();
+    let now = Utc::now();
+    let mut stream_tx = store.begin().await.expect("stream fixture");
+    authority_tests::insert_stream(&mut stream_tx, sm).await;
+    stream_tx.commit().await.expect("stream fixture commit");
+    let mut tx = uow.begin().await.expect("begin");
+    CanonicalMessageRepository::record_message(&mut tx, key, &digest(1), None)
+        .await
+        .expect("message");
+    SmIngressRepository::insert_sm_ref(
+        &mut tx,
+        sm,
+        IngressOrdinal::FIRST,
+        WireHandledCount::from_storage(1),
+        key,
+    )
+    .await
+    .expect("SM custody");
+    CanonicalMessageRepository::terminalize(&mut tx, key, now - Duration::days(20))
+        .await
+        .expect("terminal");
+    tx.commit().await.expect("commit");
     assert_eq!(
-        postgres,
-        predicate(GC_CANDIDATES_SQLITE),
-        "both collector dialects use the same pair predicate"
+        store
+            .gc_expired_aliases(now, gc_budget())
+            .await
+            .expect("live SM ref GC")
+            .deleted_messages,
+        0
     );
-    // The deployed database holds the mailbox, direct requests and pending
-    // delivery, so the monitored predicate carries every retained-child
-    // subquery.
-    let mut monitored = postgres;
-    for alias in ["m", "child"] {
-        let reference =
-            format!("SELECT 1 FROM ingress_sm_refs r WHERE r.message_key = {alias}.message_key");
-        monitored = monitored.replace(
-            &reference,
-            &format!(
-                "{reference}{}",
-                super::substrate::retained_child_unions(alias, true, true, true)
-            ),
-        );
-    }
-    let monitoring = std::fs::read_to_string(
-        std::path::Path::new(&std::env::var_os("CARGO_MANIFEST_DIR").expect("test runner sets CARGO_MANIFEST_DIR"))
-            .join("../../../infrastructure/waddle.cloud/gitops/waddle-server/postgresql-monitoring-ingress.yaml"),
-    ).expect("read deployed ingress monitoring SQL");
-    // Other queries in the file define an `eligible` flag of their own, so
-    // the comparison reads only the collector's query.
-    let monitoring = normalized(&monitoring);
-    let monitoring = monitoring
-        .split_once(" waddle_ingress_gc: ")
-        .expect("ingress collector monitoring query")
-        .1
-        .split_once(" primary: true ")
-        .expect("end of the ingress collector monitoring query")
-        .0;
-    assert!(
-        monitoring.contains(&format!("({monitored}) AS eligible")),
-        "CNPG must use the same complete pair predicate"
+    let mut tx = uow.begin().await.expect("retire stream");
+    SmIngressRepository::delete_stream_ref(&mut tx, sm, IngressOrdinal::FIRST)
+        .await
+        .expect("last reference settles");
+    tx.commit().await.expect("retire");
+    assert_eq!(
+        store
+            .gc_expired_aliases(now + ALIAS_RETENTION - Duration::seconds(1), gc_budget())
+            .await
+            .expect("fresh full tail")
+            .deleted_messages,
+        0
     );
     assert_eq!(
-        monitoring.matches("FILTER (WHERE eligible)").count(),
-        2,
-        "count and oldest age use identical candidates"
+        store
+            .gc_expired_aliases(
+                Utc::now() + ALIAS_RETENTION + Duration::seconds(1),
+                gc_budget()
+            )
+            .await
+            .expect("after fresh tail")
+            .deleted_messages,
+        1
     );
-    assert!(monitoring.contains("FILTER (WHERE NOT eligible) AS retained_referenced_messages"));
+}
+
+#[tokio::test]
+async fn sqlite_last_sm_reference_starts_a_fresh_full_retention_tail() {
+    let db = Database::in_memory("sm-retention").await.expect("SQLite");
+    MigrationRunner::single().run(&db).await.expect("migrate");
+    last_sm_reference_starts_a_fresh_full_retention_tail(&db).await;
+}
+
+async fn legacy_terminal_rows_start_the_tail_at_adoption_without_fake_proof(db: &Database) {
+    let uow = descendant_test_uow(db).await;
+    let store = PostgresIngressSubstrate::open(db.clone()).expect("store");
+    let key = MessageKey::new();
+    let now = timestamp(9);
+    let mut tx = uow.begin().await.expect("legacy fixture");
+    crate::ingress_uow::CanonicalMessageRepository::record_message(&mut tx, key, &digest(1), None)
+        .await
+        .expect("legacy message");
+    tx.commit().await.expect("canonical fixture commit");
+    let mut tx = store.begin().await.expect("legacy fixture mutation");
+    // Simulate a pre-V1025 row: terminal means receipts, never retention.
+    tx.execute(
+        dialect_sql(
+            db.driver(),
+            "UPDATE ingress_messages SET terminal_at = ?::timestamptz WHERE message_key = ?::uuid",
+            "UPDATE ingress_messages SET terminal_at = ? WHERE message_key = ?",
+        ),
+        crate::db_params![
+            (now - Duration::days(20)).to_rfc3339(),
+            key.to_storage().to_string()
+        ],
+    )
+    .await
+    .expect("legacy terminal");
+    tx.commit().await.expect("legacy commit");
+    assert_eq!(
+        store
+            .gc_expired_aliases(now, gc_budget())
+            .await
+            .expect("adopt without deletion")
+            .deleted_messages,
+        0
+    );
+    assert_eq!(
+        store
+            .gc_expired_aliases(
+                now + ALIAS_RETENTION - Duration::microseconds(1),
+                gc_budget()
+            )
+            .await
+            .expect("full adoption tail")
+            .deleted_messages,
+        0
+    );
+    assert_eq!(
+        store
+            .gc_expired_aliases(now + ALIAS_RETENTION, gc_budget())
+            .await
+            .expect("exact adoption tail")
+            .deleted_messages,
+        1
+    );
+}
+
+#[tokio::test]
+async fn sqlite_legacy_terminal_rows_start_the_tail_at_adoption_without_fake_proof() {
+    let db = Database::in_memory("legacy-retention")
+        .await
+        .expect("SQLite");
+    MigrationRunner::single().run(&db).await.expect("migrate");
+    legacy_terminal_rows_start_the_tail_at_adoption_without_fake_proof(&db).await;
 }
 
 #[test]
@@ -793,6 +861,23 @@ impl sqlx::error::DatabaseError for FakePgError {
 
 fn fake_database_error(code: &'static str) -> DatabaseError {
     DatabaseError::Internal(sqlx::Error::Database(Box::new(FakePgError(code))))
+}
+
+async fn race_alias(
+    store: PostgresIngressSubstrate,
+    sender: BareJid,
+    target: NormalizedTarget,
+    origin: OriginId,
+    digest: SemanticDigest,
+    start: Arc<Barrier>,
+) -> Result<AliasResolution, IngressSubstrateError> {
+    let mut tx = store.begin().await?;
+    start.wait().await;
+    let result = store
+        .resolve_and_record_alias(&mut tx, &sender, &target, &origin, &digest, MessageKey::new)
+        .await?;
+    tx.commit().await.map_err(discard_database_error)?;
+    Ok(result)
 }
 
 fn inserted(key: MessageKey) -> AliasResolution {

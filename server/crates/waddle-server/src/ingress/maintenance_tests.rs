@@ -508,6 +508,105 @@ impl super::RecoveryEnvironment for StateEnvironment {
     }
 }
 
+async fn recovery_phase_completes_a_lost_detached_route(fixture: IngressFixture) {
+    let persistence = Arc::new(
+        crate::sm_persistence::DatabaseSmPersistence::open(Some(fixture.db.database_url()))
+            .await
+            .expect("SM persistence"),
+    );
+    let sm = Arc::new(InMemorySmSessionRegistry::new().with_persistence(persistence));
+    let resource: jid::FullJid = "juliet@example.com/phone".parse().expect("resource");
+    let pool = crate::db::DatabasePool::try_new(
+        crate::db::DatabaseConfig::new(fixture.db.driver(), fixture.db.database_url()),
+        crate::db::PoolConfig,
+    )
+    .await
+    .expect("shared pool");
+    let state = crate::server::routes::websocket::tests::create_test_websocket_state_with_db_pool_and_ingress(
+        Arc::new(pool), Arc::new(fixture.authority().await),
+    ).await;
+    let mut state = Arc::try_unwrap(state).unwrap_or_else(|_| panic!("fresh state"));
+    state.deps.protocol.sm_session_registry = sm.clone();
+    // Selecting the durable stream-management store while building the state
+    // moves `sm_sessions` rows without a durable record to offline storage,
+    // so the detached session is stored after it.
+    store_detached(&sm, &resource).await;
+    let environment: Arc<dyn super::RecoveryEnvironment> =
+        Arc::new(StateEnvironment(Arc::new(state)));
+    let mut submission =
+        fixture.submission(Some("maintenance-lost-route"), "lost detached delivery");
+    let identity = EffectMessageIdentity::capture_ordinal(0);
+    submission.plan.intents = vec![IngressEffectIntent::RouteDirect {
+        prepared: None,
+        recipient: resource.to_bare(),
+        fanout: vec![resource.clone()],
+        route_identity: identity.clone(),
+    }];
+    submission.plan.plan = vec![PlannedEffect::new(Effect::External(
+        ExternalEffect::Delivery(ExternalDeliveryEffect::QueueDetached {
+            route_identity: Some(identity),
+            call_setup: None,
+            bare: resource.to_bare(),
+            resources: vec![resource.clone()],
+            stanza: Box::new(Stanza::Message(submission.plan.sanitized_message.clone())),
+        }),
+    ))];
+    let decision = commit_submission(&fixture.uow, &submission, 5)
+        .await
+        .expect("phase B");
+    let key = decision.message_key.expect("key");
+    backdate_created(&fixture, key, 120).await;
+    assert_eq!(
+        run_maintenance_pass(&fixture.db, &fixture.uow, MaintenanceBudget::DEFAULT, None).await,
+        MaintenanceOutcome::Complete
+    );
+    assert_eq!(append_count(&sm, &resource).await, 0);
+    assert_eq!(terminal_count(&fixture).await, 0);
+    assert_eq!(super::super::recovery_executor::attempt_count(key), 0);
+    let gate = test_hooks::pause_after_recovery_freeze(key);
+    let pass = run_maintenance_pass(
+        &fixture.db,
+        &fixture.uow,
+        MaintenanceBudget::DEFAULT,
+        Some(environment.clone()),
+    );
+    let release = async {
+        tokio::time::timeout(Duration::from_secs(5), gate.wait_until_reached())
+            .await
+            .expect("recovery freeze barrier");
+        // A new canonical lock is available while recovery is paused: freeze committed.
+        let mut tx = fixture.uow.begin().await.expect("post-freeze transaction");
+        assert!(CanonicalMessageRepository::lock(&mut tx, key)
+            .await
+            .expect("post-freeze lock"));
+        tx.commit().await.expect("post-freeze commit");
+        gate.release();
+    };
+    let (outcome, ()) = tokio::join!(pass, release);
+    assert_eq!(outcome, MaintenanceOutcome::Complete);
+    assert_eq!(append_count(&sm, &resource).await, 1);
+    assert_eq!(fixture.count("ingress_effect_receipts").await, 1);
+    assert_eq!(terminal_count(&fixture).await, 1);
+    assert_eq!(super::super::recovery_executor::attempt_count(key), 1);
+    assert_eq!(
+        run_maintenance_pass(
+            &fixture.db,
+            &fixture.uow,
+            MaintenanceBudget::DEFAULT,
+            Some(environment)
+        )
+        .await,
+        MaintenanceOutcome::Complete
+    );
+    assert_eq!(append_count(&sm, &resource).await, 1);
+    fixture.close().await;
+}
+
+#[tokio::test]
+async fn sqlite_recovery_phase_completes_a_lost_detached_route() {
+    recovery_phase_completes_a_lost_detached_route(IngressFixture::sqlite().await).await;
+}
+
 /// A failed or timed-out accounting read must not lose the row's credit: the
 /// item returns to the queue ahead of newer rows, and the queue stays bounded.
 #[test]
