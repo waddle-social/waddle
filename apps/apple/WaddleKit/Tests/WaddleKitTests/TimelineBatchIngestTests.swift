@@ -143,7 +143,7 @@ struct TimelineBatchIngestTests {
     }
 
     @Test(arguments: [UInt64(7), 29, 101], [roomConversation, bobConversation])
-    func generatedPagesMatchSingleIngest(seed: UInt64, conversation: ConversationID) {
+    func generatedPagesMatchSingleIngest(seed: UInt64, conversation: ConversationID) async {
         var random = PageRandom(seed: seed)
         let stream = generatedStream(for: conversation, random: &random)
         let batched = store()
@@ -171,6 +171,9 @@ struct TimelineBatchIngestTests {
             let singleRows = single.timeline(for: conversation).items.map { $0.presented(as: $0.id) }
             #expect(batchRows == singleRows, "Page starting at \(offset)")
             offset = end
+            // Tests that wait on real timers share this actor; a long
+            // uninterrupted run here makes them miss their deadlines.
+            await Task.yield()
         }
         if conversation.isRoom {
             for kind in [DuplicateKind.roomStanza, .roomArchive, .roomAlias] {
