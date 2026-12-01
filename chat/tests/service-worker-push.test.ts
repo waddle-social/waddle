@@ -417,6 +417,32 @@ describe("service worker push handling", () => {
     expect(focusedClient.navigate).toHaveBeenCalledWith("/a/aaaaaaaaaaaaaaaa/dm/carol%40waddle.social");
   });
 
+  test("notification click prefers the tab already showing the push's account", async () => {
+    const otherAccountTab = {
+      url: "https://chat.example.test/a/bbbbbbbbbbbbbbbb/r/general",
+      focus: mock(async () => {}),
+      navigate: mock(async (_url: string) => null),
+    };
+    const sameAccountTab = {
+      url: "https://chat.example.test/a/aaaaaaaaaaaaaaaa/feed",
+      focus: mock(async () => {}),
+      navigate: mock(async (_url: string) => null),
+    };
+    const worker = loadServiceWorker([otherAccountTab, sameAccountTab], fakeRegistry([
+      { key: "aaaaaaaaaaaaaaaa", bareJid: "alice@waddle.social" },
+      { key: "bbbbbbbbbbbbbbbb", bareJid: "bob@rawkode.chat" },
+    ]));
+    const clickEvent = makeNotificationClickEvent({
+      url: "/dm/carol%40waddle.social",
+      context: { conversation: "carol@waddle.social", class: "dm", to: "alice@waddle.social" },
+    });
+    worker.dispatch("notificationclick", clickEvent);
+    await clickEvent.done();
+
+    expect(otherAccountTab.navigate).not.toHaveBeenCalled();
+    expect(sameAccountTab.navigate).toHaveBeenCalledWith("/a/aaaaaaaaaaaaaaaa/dm/carol%40waddle.social");
+  });
+
   test("two accounts in the same conversation keep separate banners", async () => {
     const tags: Array<string | undefined> = [];
     for (const to of ["alice@waddle.social", "bob@rawkode.chat"]) {

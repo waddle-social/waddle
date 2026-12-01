@@ -239,12 +239,8 @@ self.addEventListener("notificationclick", (event) => {
   event.waitUntil(
     withAccountPrefix(event.notification.data?.context?.to, safeUrl).then((url) =>
       clients.matchAll({ type: "window", includeUncontrolled: true }).then((windowClients) => {
-        for (const client of windowClients) {
-          if (client.url.includes(self.location.origin) && "focus" in client) {
-            return client.focus().then(() => client.navigate(url));
-          }
-        }
-        return clients.openWindow(url);
+        const client = chooseWindowClient(windowClients, url);
+        return client ? client.focus().then(() => client.navigate(url)) : clients.openWindow(url);
       })),
   );
 });
@@ -302,6 +298,26 @@ function readRegisteredAccounts() {
       }
     };
   });
+}
+
+/// A tab already showing the target's account, else any chat tab. Taking
+/// over a tab that shows another account would switch that tab's account.
+function chooseWindowClient(windowClients, url) {
+  const chat = windowClients.filter((client) => {
+    try {
+      return new URL(client.url).origin === self.location.origin && "focus" in client;
+    } catch {
+      return false;
+    }
+  });
+  const account = /^\/a\/[0-9a-f]{16}(?=\/|$)/.exec(url)?.[0];
+  const sameAccount = account
+    ? chat.find((client) => {
+      const path = new URL(client.url).pathname;
+      return path === account || path.startsWith(`${account}/`);
+    })
+    : undefined;
+  return sameAccount ?? chat[0] ?? null;
 }
 
 function sameOriginUrl(candidate) {
