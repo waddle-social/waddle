@@ -108,10 +108,3 @@ async fn foreign_error_survives_exact_replay(fixture: IngressFixture) {
 async fn rejected_foreign_error_extension_exact_replay_sqlite() {
     foreign_error_survives_exact_replay(IngressFixture::sqlite().await).await;
 }
-
-#[tokio::test]
-async fn rejected_foreign_error_extension_exact_replay_postgres() {
-    if let Some(fixture) = IngressFixture::postgres("foreign_error_replay").await {
-        foreign_error_survives_exact_replay(fixture).await;
-    }
-}

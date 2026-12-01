@@ -27,7 +27,6 @@ use tracing::{info, instrument};
 use crate::db::{Database, DatabaseConfig, DatabaseDriver, IntoParams};
 use crate::space_identity::SpaceNode;
 
-pub(crate) mod runtime_attach;
 mod schema;
 pub mod storage;
 #[cfg(test)]
@@ -48,9 +47,3 @@ pub use metadata::SpaceMetadata;
 pub use metadata::SpacesMetadataError;
 pub use metadata::SpacesMetadataStore;
 use metadata::SELECT_COLS;
-pub(crate) use metadata::SPACES_METADATA_CONTRACT;
-/// Prepare both PostgreSQL space tables as one owner-controlled boundary.
-/// The supplied identity is checked in the same transaction that runs the
-/// DDL/backfills and writes the completion marker.
-pub(crate) use runtime_attach::prepare_space_stores_owner;
-pub use runtime_attach::SpaceStoreAttachError;

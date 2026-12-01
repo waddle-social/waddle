@@ -10,11 +10,7 @@ use waddle_broker_core::placement::{
 };
 use waddle_broker_core::store::{TenantQueryScope, TenantStore, TenantStoreError};
 use waddle_broker_core::trace_verifier::{assert_secret_free, verify_jsonl_trace};
-use waddle_tenancy::placement_postgres::{
-    PostgresPlacementLeaseStore, SqliteCompatPlacementLeaseStore,
-};
 use waddle_tenancy::placement_turso::TursoPlacementLeaseStore;
-use waddle_tenancy::postgres_store::SqliteCompatPostgresStore;
 use waddle_tenancy::quiesce::{
     LocalLeaseGuard, PlacementTraceEmitter, QuiesceController, QuiesceError,
 };
@@ -557,39 +553,5 @@ async fn turso_placement_lease_store_passes_all_seven_scenarios() {
     )
     .expect("turso tenant store");
 
-    run_all_seven_placement_scenarios(lease_store, &tenant_store).await;
-}
-
-#[tokio::test]
-async fn postgres_compat_placement_lease_store_passes_all_seven_scenarios() {
-    let lease_store = Arc::new(
-        SqliteCompatPlacementLeaseStore::new_in_memory()
-            .await
-            .expect("compat placement store"),
-    );
-    let tenant_store = SqliteCompatPostgresStore::new_in_memory(Some(
-        Arc::clone(&lease_store) as Arc<dyn PlacementLeaseStore>
-    ))
-    .await
-    .expect("compat tenant store");
-
-    run_all_seven_placement_scenarios(lease_store, &tenant_store).await;
-}
-
-#[tokio::test]
-async fn live_postgres_placement_lease_store_when_env_configured() {
-    let Some(url) = waddle_ws_test_support::require_test_postgres_url() else {
-        return;
-    };
-    let pool = sqlx::PgPool::connect(&url)
-        .await
-        .expect("connect WADDLE_TEST_POSTGRES_URL");
-    let lease_store = Arc::new(PostgresPlacementLeaseStore::new(pool.clone()));
-    lease_store.ensure_schema().await.expect("ensure schema");
-    let tenant_store = waddle_tenancy::postgres_store::PostgresTenantStore::new(
-        pool,
-        Some(Arc::clone(&lease_store) as Arc<dyn PlacementLeaseStore>),
-    );
-    tenant_store.ensure_schema().await.expect("ensure schema");
     run_all_seven_placement_scenarios(lease_store, &tenant_store).await;
 }

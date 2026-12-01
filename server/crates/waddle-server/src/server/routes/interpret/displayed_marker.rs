@@ -828,18 +828,6 @@ mod tests {
         )
         .await;
     }
-
-    #[tokio::test]
-    async fn postgres_displayed_marker_snapshot_failure_is_nonadvancing_storage() {
-        let Some(fixture) = crate::ingress::test_support::IngressFixture::postgres(
-            "displayed_marker_snapshot_failure",
-        )
-        .await
-        else {
-            return;
-        };
-        snapshot_read_failure_prevents_ingress_commit(fixture).await;
-    }
 }
 
 #[cfg(test)]

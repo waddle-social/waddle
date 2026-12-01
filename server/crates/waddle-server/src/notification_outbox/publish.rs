@@ -12,7 +12,7 @@ use super::{
     SuppressedReason,
 };
 #[cfg(test)]
-use super::{STATUS_FAILED, STATUS_IN_PROGRESS, STATUS_PUBLISHED, STATUS_QUEUED};
+use super::{STATUS_FAILED, STATUS_PUBLISHED, STATUS_QUEUED};
 use crate::push_service::CanonicalNotificationTerminalProof;
 use crate::push_service::DatabasePushServiceStore;
 use crate::push_service::FirstPartyPushServices;

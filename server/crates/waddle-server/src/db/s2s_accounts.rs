@@ -24,7 +24,7 @@ use jid::BareJid;
 use minidom::Element;
 use thiserror::Error;
 
-use super::{Database, DatabaseDriver, Transaction};
+use super::{Database, Transaction};
 
 /// The most subscription requests from remote senders one account holds.
 pub const MAX_PENDING_PER_ACCOUNT: usize = 256;
@@ -137,18 +137,9 @@ async fn count_in(
 /// transaction-scoped advisory lock keyed by the account.
 async fn begin_for_account<'a>(
     db: &'a Database,
-    account: &BareJid,
+    _account: &BareJid,
 ) -> Result<Transaction<'a>, S2sAccountStoreError> {
-    let mut tx = db.begin_immediate().await.map_err(storage)?;
-    if db.driver() == DatabaseDriver::Postgres {
-        let key = ["waddle.s2s.account_traffic:", account.as_str()].concat();
-        tx.query(
-            "SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended(?, 0))",
-            crate::db_params![key],
-        )
-        .await
-        .map_err(storage)?;
-    }
+    let tx = db.begin_immediate().await.map_err(storage)?;
     Ok(tx)
 }
 

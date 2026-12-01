@@ -1,11 +1,10 @@
 //! A delayed archive lookup must not mutate a later claim of the same row.
 
 use super::{
-    archived_row, async_trait, bare, create_postgres_test_schema, drop_postgres_test_schema,
-    flush_for_resource, full, ordered_pending_fixture, Arc, ArchiveResolveError, ArchiveResolver,
-    ConnectionRegistry, DatabasePendingDeliveryStorage, FixedPendingDispatch, FlushContext,
-    MamStorageError, Message, PendingClaimToken, PendingDeliveryStorage, PendingDispatchReadiness,
-    QuotaPolicy, SmSessionId, StanzaId,
+    archived_row, async_trait, bare, flush_for_resource, full, ordered_pending_fixture, Arc,
+    ArchiveResolveError, ArchiveResolver, ConnectionRegistry, DatabasePendingDeliveryStorage,
+    FixedPendingDispatch, FlushContext, MamStorageError, Message, PendingClaimToken,
+    PendingDeliveryStorage, PendingDispatchReadiness, QuotaPolicy, SmSessionId, StanzaId,
 };
 use waddle_xmpp::pending_delivery::storage::PendingClaim;
 
@@ -232,16 +231,4 @@ async fn sqlite_stale_archive_completion_preserves_same_stream_replacement_claim
         directory.path().join("cleanup.db").display()
     );
     check_stale_archive_cleanup(&database_url).await;
-}
-
-#[tokio::test]
-async fn postgres_stale_archive_completion_preserves_same_stream_replacement_claims() {
-    let Some(database_url) = waddle_ws_test_support::require_test_postgres_url() else {
-        eprintln!("skipping: WADDLE_TEST_POSTGRES_URL not set (stale pending cleanup)");
-        return;
-    };
-    let (schema, scoped_url) =
-        create_postgres_test_schema(&database_url, "pending_stale_cleanup").await;
-    check_stale_archive_cleanup(&scoped_url).await;
-    drop_postgres_test_schema(&database_url, &schema).await;
 }

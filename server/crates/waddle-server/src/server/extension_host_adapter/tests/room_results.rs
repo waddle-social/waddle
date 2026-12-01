@@ -453,20 +453,6 @@ async fn real_client_room_archive_captures_observer_source_sqlite() {
 }
 
 #[tokio::test]
-async fn real_client_room_archive_captures_observer_source_postgres() {
-    if let Some(fixture) = IngressFixture::postgres("client_observer_source").await {
-        real_client_room_archive_captures_observer_source(fixture).await;
-    }
-}
-
-#[tokio::test]
 async fn saved_room_result_archive_and_stale_gate_sqlite() {
     result_archive_and_stale_gate(IngressFixture::sqlite().await).await;
-}
-
-#[tokio::test]
-async fn saved_room_result_archive_and_stale_gate_postgres() {
-    if let Some(fixture) = IngressFixture::postgres("room_result_archive").await {
-        result_archive_and_stale_gate(fixture).await;
-    }
 }

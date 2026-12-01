@@ -326,7 +326,6 @@ async fn recovery_order(fixture: IngressFixture) {
         .await
         .expect("commit B without execution");
     let sql = match fixture.db.driver() {
-        waddle_server::db::DatabaseDriver::Postgres => "UPDATE ingress_messages SET created_at = ?::timestamptz WHERE message_key = ?::uuid",
         waddle_server::db::DatabaseDriver::Sqlite => "UPDATE ingress_messages SET created_at = strftime('%Y-%m-%dT%H:%M:%fZ', ?) WHERE message_key = ?",
     };
     // Scan B first: recovery scheduling timestamps cannot override archive order.
@@ -379,52 +378,21 @@ async fn reversed_dispatch_sqlite() {
     reversed_execution(IngressFixture::sqlite().await, false, false).await;
 }
 #[tokio::test]
-async fn reversed_dispatch_postgres() {
-    if let Some(fixture) = IngressFixture::postgres("ord_rev").await {
-        reversed_execution(fixture, false, false).await;
-    }
-}
-#[tokio::test]
 async fn mixed_bare_full_dispatch_sqlite() {
     reversed_execution(IngressFixture::sqlite().await, true, false).await;
-}
-#[tokio::test]
-async fn mixed_bare_full_dispatch_postgres() {
-    if let Some(fixture) = IngressFixture::postgres("ord_mixed").await {
-        reversed_execution(fixture, true, false).await;
-    }
 }
 #[tokio::test]
 async fn partial_fanout_restart_sqlite() {
     partial_fanout_restart(IngressFixture::sqlite().await).await;
 }
 #[tokio::test]
-async fn partial_fanout_restart_postgres() {
-    if let Some(fixture) = IngressFixture::postgres("ord_part").await {
-        partial_fanout_restart(fixture).await;
-    }
-}
-#[tokio::test]
 async fn recovered_dispatch_sqlite() {
     recovery_order(IngressFixture::sqlite().await).await;
-}
-#[tokio::test]
-async fn recovered_dispatch_postgres() {
-    if let Some(fixture) = IngressFixture::postgres("ord_rec").await {
-        recovery_order(fixture).await;
-    }
 }
 
 #[tokio::test]
 async fn reversed_live_dispatch_sqlite() {
     reversed_live_execution(IngressFixture::sqlite().await).await;
-}
-
-#[tokio::test]
-async fn reversed_live_dispatch_postgres() {
-    if let Some(fixture) = IngressFixture::postgres("ord_live").await {
-        reversed_live_execution(fixture).await;
-    }
 }
 
 /// A quiet SM client need not acknowledge one pending copy before the next
@@ -653,12 +621,6 @@ async fn pending_stream_progress(fixture: IngressFixture) {
 async fn pending_dispatch_without_ack_sqlite() {
     pending_stream_progress(IngressFixture::sqlite().await).await;
 }
-#[tokio::test]
-async fn pending_dispatch_without_ack_postgres() {
-    if let Some(fixture) = IngressFixture::postgres("ord_ack").await {
-        pending_stream_progress(fixture).await;
-    }
-}
 
 fn make_stored_headline(submission: &mut IngressSubmission) {
     use waddle_server::ingress::effects::delivery::ExternalDeliveryEffect;
@@ -701,10 +663,4 @@ fn make_stored_headline(submission: &mut IngressSubmission) {
 #[tokio::test]
 async fn archived_headline_dispatch_sqlite() {
     reversed_execution(IngressFixture::sqlite().await, true, true).await;
-}
-#[tokio::test]
-async fn archived_headline_dispatch_postgres() {
-    if let Some(fixture) = IngressFixture::postgres("ord_head").await {
-        reversed_execution(fixture, true, true).await;
-    }
 }

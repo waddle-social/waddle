@@ -2,7 +2,7 @@ use super::Repo;
 use super::{
     capture, configured_observer, initialize_room_observations, intent, message, payload,
     record_message, room, sender, subscription, ConfiguredRoomObserver, IngressFixture, MessageKey,
-    ObservationError, RoomObservationOutcome, RoomObservationResult, RoomObservationScope, Utc,
+    RoomObservationOutcome, RoomObservationResult, RoomObservationScope, Utc,
 };
 use waddle_extensions::{ObservationFailure, ObservationSkip};
 
@@ -104,18 +104,6 @@ async fn sqlite_permanent_observer_failure_preserves_prior_unknown_invocation() 
 }
 
 #[tokio::test]
-async fn postgres_permanent_observer_failure_preserves_prior_unknown_invocation() {
-    if let Some(fixture) = IngressFixture::postgres("observer_sticky_permanent").await {
-        terminal_outcome_cannot_erase_prior_uncertainty(
-            fixture,
-            RoomObservationOutcome::PermanentFailure(ObservationFailure::Denied),
-            false,
-        )
-        .await;
-    }
-}
-
-#[tokio::test]
 async fn sqlite_observer_not_applicable_preserves_prior_unknown_invocation() {
     terminal_outcome_cannot_erase_prior_uncertainty(
         IngressFixture::sqlite().await,
@@ -123,18 +111,6 @@ async fn sqlite_observer_not_applicable_preserves_prior_unknown_invocation() {
         true,
     )
     .await;
-}
-
-#[tokio::test]
-async fn postgres_observer_not_applicable_preserves_prior_unknown_invocation() {
-    if let Some(fixture) = IngressFixture::postgres("observer_sticky_skip").await {
-        terminal_outcome_cannot_erase_prior_uncertainty(
-            fixture,
-            RoomObservationOutcome::NotApplicable(ObservationSkip::SubscriptionUnavailable),
-            true,
-        )
-        .await;
-    }
 }
 
 async fn known_terminal_observer_outcomes_still_settle(fixture: IngressFixture) {
@@ -194,13 +170,6 @@ async fn known_terminal_observer_outcomes_still_settle(fixture: IngressFixture) 
 #[tokio::test]
 async fn sqlite_known_terminal_observer_outcomes_still_settle() {
     known_terminal_observer_outcomes_still_settle(IngressFixture::sqlite().await).await;
-}
-
-#[tokio::test]
-async fn postgres_known_terminal_observer_outcomes_still_settle() {
-    if let Some(fixture) = IngressFixture::postgres("observer_known_terminal").await {
-        known_terminal_observer_outcomes_still_settle(fixture).await;
-    }
 }
 
 async fn expired_started_work_retries_with_fenced_results(fixture: IngressFixture) {
@@ -401,20 +370,8 @@ async fn expired_started_work_retries_with_fenced_results_sqlite() {
     expired_started_work_retries_with_fenced_results(IngressFixture::sqlite().await).await;
 }
 #[tokio::test]
-async fn expired_started_work_retries_with_fenced_results_postgres() {
-    if let Some(fixture) = IngressFixture::postgres("observation_start").await {
-        expired_started_work_retries_with_fenced_results(fixture).await;
-    }
-}
-#[tokio::test]
 async fn not_invoked_retries_before_ambiguous_lease_expiry_sqlite() {
     not_invoked_retries_before_ambiguous_lease_expiry(IngressFixture::sqlite().await).await;
-}
-#[tokio::test]
-async fn not_invoked_retries_before_ambiguous_lease_expiry_postgres() {
-    if let Some(fixture) = IngressFixture::postgres("observation_not_invoked").await {
-        not_invoked_retries_before_ambiguous_lease_expiry(fixture).await;
-    }
 }
 
 async fn unknown_started_outcome_remains_retryable_after_twenty_attempts(fixture: IngressFixture) {
@@ -477,12 +434,6 @@ async fn unknown_started_outcome_remains_retryable_after_twenty_attempts_sqlite(
     unknown_started_outcome_remains_retryable_after_twenty_attempts(IngressFixture::sqlite().await)
         .await;
 }
-#[tokio::test]
-async fn unknown_started_outcome_remains_retryable_after_twenty_attempts_postgres() {
-    if let Some(fixture) = IngressFixture::postgres("observation_exhausted").await {
-        unknown_started_outcome_remains_retryable_after_twenty_attempts(fixture).await;
-    }
-}
 
 async fn started_delivery_authority_expires_before_reclaim(fixture: IngressFixture) {
     let (observer, now) = seed(&fixture).await;
@@ -516,62 +467,4 @@ async fn started_delivery_authority_expires_before_reclaim(fixture: IngressFixtu
 #[tokio::test]
 async fn started_delivery_authority_expires_before_reclaim_sqlite() {
     started_delivery_authority_expires_before_reclaim(IngressFixture::sqlite().await).await;
-}
-#[tokio::test]
-async fn started_delivery_authority_expires_before_reclaim_postgres() {
-    if let Some(fixture) = IngressFixture::postgres("observation_capability_expiry").await {
-        started_delivery_authority_expires_before_reclaim(fixture).await;
-    }
-}
-
-#[tokio::test]
-async fn postgres_observer_parent_contention_is_prompt_and_retryable() {
-    let Some(fixture) = IngressFixture::postgres("observation_parent_nowait").await else {
-        return;
-    };
-    let (observer, now) = seed(&fixture).await;
-    let mut tx = fixture.uow.begin().await.expect("start");
-    let work = Repo::claim(&mut tx, &subscription(&observer), now)
-        .await
-        .expect("claim")
-        .expect("work");
-    assert!(Repo::start(&mut tx, &work, now).await.expect("start"));
-    tx.commit().await.expect("start commit");
-    let mut blocker = fixture.db.begin().await.expect("parent holder");
-    let mut rows = blocker
-        .query(
-            "SELECT message_key FROM ingress_messages WHERE message_key = ?::uuid FOR UPDATE",
-            crate::db_params![work.message_key.to_storage().to_string()],
-        )
-        .await
-        .expect("hold parent");
-    assert!(rows.next().await.expect("row").is_some());
-    drop(rows);
-    let mut tx = fixture.uow.begin().await.expect("contender");
-    let error = tokio::time::timeout(
-        std::time::Duration::from_millis(250),
-        Repo::validate_started(&mut tx, &work, now),
-    )
-    .await
-    .expect("canonical NOWAIT must not wait for inherited observer locks")
-    .expect_err("parent held");
-    assert_eq!(
-        error,
-        ObservationError::RetryableDatabase(
-            crate::ingress_uow::DbRetryClass::CanonicalLockContention
-        )
-    );
-    assert_eq!(
-        crate::ingress_uow::IngressUowError::from(error).retry_class(),
-        crate::ingress_uow::DbRetryClass::CanonicalLockContention
-    );
-    drop(tx);
-    blocker.commit().await.expect("release parent");
-    let mut tx = fixture.uow.begin().await.expect("fresh retry");
-    assert!(Repo::validate_started(&mut tx, &work, now)
-        .await
-        .expect("current after contention"));
-    tx.commit().await.expect("retry commit");
-    assert_eq!(fixture.count("ingress_effect_receipts").await, 0);
-    fixture.close().await;
 }

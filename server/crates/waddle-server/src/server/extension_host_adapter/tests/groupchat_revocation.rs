@@ -165,22 +165,8 @@ async fn extension_groupchat_revocation_leaves_join_sqlite() {
 }
 
 #[tokio::test]
-async fn extension_groupchat_revocation_leaves_join_postgres() {
-    if let Some(f) = IngressFixture::postgres("bot_join_revoke").await {
-        revoked_after_bot_planning(f, false).await;
-    }
-}
-
-#[tokio::test]
 async fn extension_groupchat_revocation_leaves_leftover_occupancy_sqlite() {
     revoked_after_bot_planning(IngressFixture::sqlite().await, true).await;
-}
-
-#[tokio::test]
-async fn extension_groupchat_revocation_leaves_leftover_occupancy_postgres() {
-    if let Some(f) = IngressFixture::postgres("bot_reuse_revoke").await {
-        revoked_after_bot_planning(f, true).await;
-    }
 }
 
 /// A send dropped after its bot joined (the frame backstop cancels a slow
@@ -227,11 +213,4 @@ async fn cancelled_send_leaves(f: IngressFixture) {
 #[tokio::test]
 async fn extension_groupchat_cancelled_send_leaves_sqlite() {
     cancelled_send_leaves(IngressFixture::sqlite().await).await;
-}
-
-#[tokio::test]
-async fn extension_groupchat_cancelled_send_leaves_postgres() {
-    if let Some(f) = IngressFixture::postgres("bot_cancelled_send").await {
-        cancelled_send_leaves(f).await;
-    }
 }

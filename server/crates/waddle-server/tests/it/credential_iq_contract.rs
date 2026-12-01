@@ -19,7 +19,7 @@ use waddle_broker::{
     AuthProvenance, BrokerCustodyService, BrokerSubkeyRing, CellAssertedAdminFlags,
     ClientSealContext, ColonyBrokerClaims, ColonyJwtVerifier, ConfirmationClaim, DeviceKeyRegistry,
     Key256, KeyHierarchyService, LocalKmsProvider, RootBkskPinSet, RootBkskSigner, SecretBytes,
-    SignedDeviceCommand, SignedSubkeyBundle, SqliteCompatLedgerStore,
+    SignedDeviceCommand, SignedSubkeyBundle, TursoLedgerStore,
 };
 use waddle_broker_core::identity::{AccountId, TenantId};
 use waddle_server::credential_iq::{
@@ -112,7 +112,7 @@ async fn credential_iq_full_contract_subkey_device_enroll_status_rotate_revoke_p
     let kms = Arc::new(LocalKmsProvider::new());
     let hierarchy = Arc::new(KeyHierarchyService::new("example.com", kms));
     let ledger = Arc::new(
-        SqliteCompatLedgerStore::connect_in_memory()
+        TursoLedgerStore::open_in_dir(&tempfile::tempdir().expect("ledger directory").keep())
             .await
             .expect("ledger"),
     );
@@ -521,7 +521,7 @@ impl RegressionFixture {
         let kms = Arc::new(LocalKmsProvider::new());
         let hierarchy = Arc::new(KeyHierarchyService::new("example.com", kms));
         let ledger = Arc::new(
-            SqliteCompatLedgerStore::connect_in_memory()
+            TursoLedgerStore::open_in_dir(&tempfile::tempdir().expect("ledger directory").keep())
                 .await
                 .expect("ledger"),
         );

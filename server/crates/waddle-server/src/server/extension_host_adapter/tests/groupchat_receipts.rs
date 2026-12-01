@@ -229,18 +229,6 @@ async fn extension_groupchat_wire_receipts_sqlite() {
     wire_and_receipts(IngressFixture::sqlite().await).await;
 }
 #[tokio::test]
-async fn extension_groupchat_wire_receipts_postgres() {
-    if let Some(f) = IngressFixture::postgres("groupchat_wire").await {
-        wire_and_receipts(f).await;
-    }
-}
-#[tokio::test]
 async fn extension_groupchat_archive_replay_sqlite() {
     replay_preserves_archive(IngressFixture::sqlite().await).await;
-}
-#[tokio::test]
-async fn extension_groupchat_archive_replay_postgres() {
-    if let Some(f) = IngressFixture::postgres("groupchat_replay").await {
-        replay_preserves_archive(f).await;
-    }
 }

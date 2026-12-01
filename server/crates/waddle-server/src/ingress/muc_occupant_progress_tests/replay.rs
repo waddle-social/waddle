@@ -398,30 +398,12 @@ async fn sqlite_muc_replay_live_subject() {
     partial_replay(IngressFixture::sqlite().await, ReplayCase::LiveSubject).await;
 }
 #[tokio::test]
-async fn postgres_muc_replay_live_subject() {
-    if let Some(fixture) = IngressFixture::postgres("muc_replay_live_subject").await {
-        partial_replay(fixture, ReplayCase::LiveSubject).await;
-    }
-}
-#[tokio::test]
 async fn sqlite_muc_replay_detached_subject() {
     partial_replay(IngressFixture::sqlite().await, ReplayCase::DetachedSubject).await;
 }
 #[tokio::test]
-async fn postgres_muc_replay_detached_subject() {
-    if let Some(fixture) = IngressFixture::postgres("muc_replay_detached_subject").await {
-        partial_replay(fixture, ReplayCase::DetachedSubject).await;
-    }
-}
-#[tokio::test]
 async fn sqlite_muc_replay_relay_filter() {
     partial_replay(IngressFixture::sqlite().await, ReplayCase::RelayBody).await;
-}
-#[tokio::test]
-async fn postgres_muc_replay_relay_filter() {
-    if let Some(fixture) = IngressFixture::postgres("muc_replay_relay_filter").await {
-        partial_replay(fixture, ReplayCase::RelayBody).await;
-    }
 }
 
 #[tokio::test]
@@ -431,10 +413,4 @@ async fn sqlite_muc_occupant_progress_old_subject_fails_closed() {
         ReplayCase::MissingProvenanceSubject,
     )
     .await;
-}
-#[tokio::test]
-async fn postgres_muc_occupant_progress_old_subject_fails_closed() {
-    if let Some(fixture) = IngressFixture::postgres("muc_old_subject").await {
-        partial_replay(fixture, ReplayCase::MissingProvenanceSubject).await;
-    }
 }

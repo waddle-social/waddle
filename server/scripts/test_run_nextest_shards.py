@@ -15,8 +15,7 @@ REPORTS = ('whole-inventory.json', 'shared-inventory.json', 'whole-coverage.json
 JUNIT = ('junit-whole.xml', 'junit-shared.xml')
 BINARY = 'waddle-server::it'
 ANCHORS = (
-    'waddle-server::it sqlx_cancelled_begin::cancelled_ordinary_begin_never_reuses_an_open_postgres_transaction',
-    'waddle-server::it db_lineage_multiprocess::two_replicas_same_database_both_ready',
+    'waddle-server::it characterization_bind::fresh_bind_returns_requested_full_jid_and_registers_route_and_user_actor',
 )
 
 
@@ -756,7 +755,7 @@ raise SystemExit(r.main())
         self.assertFalse(self.sidecar().exists())
 
     def test_anchor_inventory_is_required(self):
-        self.required.write_text('\n'.join(ANCHORS[1:]) + '\n')
+        self.required.write_text('\n'.join([*ANCHORS[1:], f'{BINARY} whole_1']) + '\n')
         self.commit('server/.config/required-cluster-tests.txt')
         self.assertIn('prerequisite anchor', self.run_shards().stderr)
         self.assertFalse(self.sidecar().exists())

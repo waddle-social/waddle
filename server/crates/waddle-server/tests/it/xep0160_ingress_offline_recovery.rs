@@ -84,7 +84,6 @@ fn offline_submission(mut submission: IngressSubmission) -> (IngressSubmission, 
 }
 async fn recover(f: &IngressFixture, authority: &IngressAuthority, terminal_count: i64) {
     let sql = match f.db.driver() {
-        waddle_server::db::DatabaseDriver::Postgres => "UPDATE ingress_messages SET created_at = ?::timestamptz WHERE terminal_at IS NULL",
         waddle_server::db::DatabaseDriver::Sqlite => "UPDATE ingress_messages SET created_at = strftime('%Y-%m-%dT%H:%M:%fZ', ?) WHERE terminal_at IS NULL",
     };
     f.execute(
@@ -185,12 +184,6 @@ async fn lost_offline_row_is_materialized_once(f: IngressFixture, extension: boo
 async fn sqlite_lost_offline_row_is_materialized_once() {
     lost_offline_row_is_materialized_once(IngressFixture::sqlite().await, false).await;
 }
-#[tokio::test]
-async fn postgres_lost_offline_row_is_materialized_once() {
-    if let Some(f) = IngressFixture::postgres("xep0160_lost_offline").await {
-        lost_offline_row_is_materialized_once(f, false).await;
-    }
-}
 
 async fn quota_refusal_bounces_once_and_is_not_requeued(f: IngressFixture) {
     let connections = Arc::new(ConnectionRegistry::new());
@@ -279,23 +272,10 @@ async fn quota_refusal_bounces_once_and_is_not_requeued(f: IngressFixture) {
 async fn sqlite_quota_refusal_bounces_once_and_is_not_requeued() {
     quota_refusal_bounces_once_and_is_not_requeued(IngressFixture::sqlite().await).await;
 }
-#[tokio::test]
-async fn postgres_quota_refusal_bounces_once_and_is_not_requeued() {
-    if let Some(f) = IngressFixture::postgres("xep0160_quota_refusal").await {
-        quota_refusal_bounces_once_and_is_not_requeued(f).await;
-    }
-}
 
 #[tokio::test]
 async fn sqlite_extension_offline_recovers_after_revocation() {
     lost_offline_row_is_materialized_once(IngressFixture::sqlite().await, true).await;
-}
-
-#[tokio::test]
-async fn postgres_extension_offline_recovers_after_revocation() {
-    if let Some(f) = IngressFixture::postgres("extension_offline_recovery").await {
-        lost_offline_row_is_materialized_once(f, true).await;
-    }
 }
 
 async fn extension_frozen_offline_notification_recovers(f: IngressFixture) {
@@ -362,13 +342,6 @@ async fn extension_frozen_offline_notification_recovers(f: IngressFixture) {
 #[tokio::test]
 async fn sqlite_extension_frozen_offline_notification_recovers() {
     extension_frozen_offline_notification_recovers(IngressFixture::sqlite().await).await;
-}
-
-#[tokio::test]
-async fn postgres_extension_frozen_offline_notification_recovers() {
-    if let Some(f) = IngressFixture::postgres("extension_frozen_offline").await {
-        extension_frozen_offline_notification_recovers(f).await;
-    }
 }
 
 /// XEP-0160 §3: a full recipient queue becomes available after retention,
@@ -448,11 +421,4 @@ async fn offline_quota_recovers_after_retention(f: IngressFixture) {
 #[tokio::test]
 async fn sqlite_offline_quota_recovers_after_retention() {
     offline_quota_recovers_after_retention(IngressFixture::sqlite().await).await;
-}
-
-#[tokio::test]
-async fn postgres_offline_quota_recovers_after_retention() {
-    if let Some(f) = IngressFixture::postgres("q6age").await {
-        offline_quota_recovers_after_retention(f).await;
-    }
 }

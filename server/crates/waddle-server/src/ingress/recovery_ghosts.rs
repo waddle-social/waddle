@@ -114,7 +114,7 @@ use waddle_xmpp_core::OccupancySessionGeneration;
 
 use crate::ingress_uow::{
     CanonicalMessageRepository, DeliveryProgressRepository, EffectIntentRepository,
-    EffectReceiptRepository, IngressUnitOfWork, IngressUowError,
+    EffectReceiptRepository, IngressUowError,
 };
 use crate::server::routes::interpret::{DeliveryExecutionContext, Deps};
 use crate::server::routes::websocket::{
@@ -124,6 +124,7 @@ use crate::server::routes::websocket::{
 
 use super::recovery_departed::{self, RoomAuthority};
 use super::{recovery_reachability, RouteProgress};
+use crate::ingress_uow::IngressUnitOfWork;
 
 /// Test seam for the window the generation pin exists to close: everything
 /// between pinning the seated generation and the reachability probes, which a

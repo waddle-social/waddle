@@ -7,10 +7,11 @@ use waddle_xmpp::ingress::{
 use waddle_xmpp::pending_delivery::{InsertOutcome, PendingPayload, PendingRow, QuotaPolicy};
 
 use crate::ingress::decision::{EffectReceiptKey, IngressDecision};
+use crate::ingress_uow::IngressUnitOfWork;
 use crate::ingress_uow::{
     run_with_retry, settle_recorded, CanonicalMessageRepository, EffectIntentRepository,
-    EffectReceiptRepository, IngressUnitOfWork, IngressUowError, IngressUowTransaction,
-    PendingReceiptRepository, RecoveryReceiptRepository,
+    EffectReceiptRepository, IngressUowError, IngressUowTransaction, PendingReceiptRepository,
+    RecoveryReceiptRepository,
 };
 use crate::notification_outbox::NotificationCandidateInsertOutcome;
 use crate::server::routes::interpret::effects::delivery::{

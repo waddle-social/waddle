@@ -55,6 +55,7 @@ use waddle_xmpp::stream_management::{
 };
 use xmpp_parsers::iq::Iq;
 
+use super::attachment::{HostGrantAttachment, HostGrantAttachmentGate};
 use super::enrolled::{EnrolledScopes, Enrollment};
 use super::fence::{FenceTicket, ReplicaFence};
 use super::issuance::IssuanceBasis;
@@ -68,7 +69,6 @@ use super::principal::{
     StreamEvidence,
 };
 use super::rate_limited::RateLimitedWarning;
-use super::runtime_attach::{HostGrantAttachment, HostGrantAttachmentGate};
 use super::standing::{RoomGrants, RoomLookup};
 use super::store::HostGrantStore;
 use crate::db::local_space_subscriptions::{LocalSpaceSubscription, LocalSpaceSubscriptions};
@@ -557,23 +557,17 @@ impl ManagedSpaceGrant {
         else {
             return self.admit(|_| effect());
         };
-        let hold = tokio::time::timeout(
-            ROOM_READ_DEADLINE,
-            subscriptions.hold_protected_delivery(
-                key.service(),
-                key.node(),
-                recipient,
-                self.subscription_grant,
-                bookmark_version.as_ref()?,
-                has_bookmark_payload,
-            ),
-        )
-        .await
-        .ok()?
-        .ok()??;
-        let staged = self.admit(|_| effect());
-        let _ = hold.rollback().await;
-        staged
+        // The delivery hold only exists on PostgreSQL, which was removed with
+        // that backend: no protected delivery can be held, so it is refused.
+        let _ = (
+            key,
+            recipient,
+            subscriptions,
+            bookmark_version,
+            has_bookmark_payload,
+            effect,
+        );
+        None
     }
 
     /// The reply includes data from a managed room as well as the Space.

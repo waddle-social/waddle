@@ -22,20 +22,6 @@ pub(super) async fn open_database(database_url: &str) -> Result<Database, InboxS
     .map_err(|error| InboxStorageError::Other(error.to_string()))
 }
 
-fn infer_database_driver(database_url: &str) -> Result<DatabaseDriver, InboxStorageError> {
-    let lower = database_url.to_ascii_lowercase();
-    if lower.starts_with("postgres://") || lower.starts_with("postgresql://") {
-        return Ok(DatabaseDriver::Postgres);
-    }
-    if lower.starts_with("sqlite:") {
-        return Ok(DatabaseDriver::Sqlite);
-    }
-
-    Err(InboxStorageError::Other(format!(
-        "unsupported inbox database URL '{database_url}': expected sqlite: or postgres://"
-    )))
-}
-
 fn ensure_sqlite_parent_dir(database_url: &str) -> Result<(), InboxStorageError> {
     let Some(path) = sqlite_database_path(database_url) else {
         return Ok(());
@@ -60,4 +46,15 @@ fn sqlite_database_path(database_url: &str) -> Option<&Path> {
         return None;
     }
     Some(Path::new(path))
+}
+
+fn infer_database_driver(database_url: &str) -> Result<DatabaseDriver, InboxStorageError> {
+    let lower = database_url.to_ascii_lowercase();
+    if lower.starts_with("sqlite:") {
+        return Ok(DatabaseDriver::Sqlite);
+    }
+
+    Err(InboxStorageError::Other(format!(
+        "unsupported inbox database URL '{database_url}': expected sqlite:"
+    )))
 }

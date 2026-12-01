@@ -1,7 +1,6 @@
 use chrono::{DateTime, Utc};
 use jid::BareJid;
-use sqlx::postgres::PgPoolOptions;
-use sqlx::{Connection, PgConnection, SqliteConnection};
+use sqlx::{Connection as _, SqliteConnection};
 use waddle_xmpp_core::mam::{ArchivedMessage, ArchivedRichMessage, ArchivedTombstone, MamQuery};
 use waddle_xmpp_core::xep0359::StanzaId;
 
@@ -44,69 +43,33 @@ impl<'a> Fixture<'a> {
     }
 }
 
-enum Harness<'a> {
-    Sqlite(&'a mut SqliteConnection),
-    Postgres {
-        conn: &'a mut PgConnection,
-        schema: &'a str,
-    },
-}
+struct Harness<'a>(&'a mut SqliteConnection);
 
 impl Harness<'_> {
     async fn insert(&mut self, row: Fixture<'_>) {
-        let (table, timestamp) = match self {
-            Self::Sqlite(_) => ("mam_messages".to_owned(), "$3"),
-            Self::Postgres { schema, .. } => (
-                super::postgres_relation(Some(schema), "mam_messages"),
-                "$3::text::timestamptz",
-            ),
-        };
-        let sql = format!(
-            "INSERT INTO {table} (id, room_jid, timestamp, from_jid, to_jid, body, stanza_id, origin_id, message_type, rich_payload, thread_id, parent_thread_id, reply_to_id, reply_to_jid, nickname_generation, archive_seq) VALUES ($1, $2, {timestamp}, 'alice@example.com/device', $2, $4, $5, $6, 'chat', $7, $8, $9, $10, $11, $12, $13)"
-        );
-        macro_rules! insert {
-            ($conn:expr) => {
-                sqlx::query(&sql)
-                    .bind(row.id)
-                    .bind(row.archive.as_str())
-                    .bind(row.timestamp)
-                    .bind(row.body)
-                    .bind(row.stanza_id)
-                    .bind(row.origin_id)
-                    .bind(row.rich)
-                    .bind(row.thread)
-                    .bind(row.parent)
-                    .bind(row.reply_id)
-                    .bind(row.reply_jid)
-                    .bind(row.nickname_generation)
-                    .bind(row.ordinal)
-                    .execute($conn)
-                    .await
-                    .expect("insert fixture")
-            };
-        }
-        match self {
-            Self::Sqlite(conn) => {
-                insert!(&mut **conn);
-            }
-            Self::Postgres { conn, .. } => {
-                insert!(&mut **conn);
-            }
-        }
+        sqlx::query(
+            "INSERT INTO mam_messages (id, room_jid, timestamp, from_jid, to_jid, body, stanza_id, origin_id, message_type, rich_payload, thread_id, parent_thread_id, reply_to_id, reply_to_jid, nickname_generation, archive_seq) VALUES ($1, $2, $3, 'alice@example.com/device', $2, $4, $5, $6, 'chat', $7, $8, $9, $10, $11, $12, $13)",
+        )
+        .bind(row.id)
+        .bind(row.archive.as_str())
+        .bind(row.timestamp)
+        .bind(row.body)
+        .bind(row.stanza_id)
+        .bind(row.origin_id)
+        .bind(row.rich)
+        .bind(row.thread)
+        .bind(row.parent)
+        .bind(row.reply_id)
+        .bind(row.reply_jid)
+        .bind(row.nickname_generation)
+        .bind(row.ordinal)
+        .execute(&mut *self.0)
+        .await
+        .expect("insert fixture");
     }
 
     async fn lookup(&mut self, id: &StanzaId) -> Result<Option<ArchivedMessage>, MamStorageError> {
-        match self {
-            Self::Sqlite(conn) => {
-                SqlxMamStorage::lookup_archive_or_stanza_id_on_sqlite_connection(conn, id).await
-            }
-            Self::Postgres { conn, schema } => {
-                SqlxMamStorage::lookup_archive_or_stanza_id_on_postgres_connection_in_schema(
-                    conn, schema, id,
-                )
-                .await
-            }
-        }
+        SqlxMamStorage::lookup_archive_or_stanza_id_on_sqlite_connection(self.0, id).await
     }
 }
 
@@ -234,7 +197,7 @@ async fn sqlite_lookup_uses_pinned_connection_and_preserves_decode_contract() {
     let storage = SqlxMamStorage::open_in_memory().await.expect("schema");
     let pool = storage.sqlite_pool().expect("SQLite pool");
     let mut tx = pool.begin().await.expect("transaction");
-    lookup_contract(&mut Harness::Sqlite(&mut tx)).await;
+    lookup_contract(&mut Harness(&mut tx)).await;
     // A stale connection-local temp table must not shadow the main database.
     sqlx::query("CREATE TEMP TABLE mam_messages AS SELECT * FROM main.mam_messages WHERE 0")
         .execute(&mut *tx)
@@ -243,7 +206,7 @@ async fn sqlite_lookup_uses_pinned_connection_and_preserves_decode_contract() {
     let archive: BareJid = "lookup@rooms.example".parse().expect("archive");
     let mut shadow = Fixture::new("shadow", &archive, 100);
     shadow.stanza_id = Some("shared");
-    Harness::Sqlite(&mut tx).insert(shadow).await;
+    Harness(&mut tx).insert(shadow).await;
     let id = StanzaId::new("shared", archive.clone().into());
     assert_eq!(
         SqlxMamStorage::lookup_archive_or_stanza_id_on_sqlite_connection(&mut tx, &id)
@@ -396,62 +359,4 @@ async fn sqlite_lookup_does_not_initialize_schema() {
         SqlxMamStorage::lookup_archive_or_stanza_id_on_sqlite_connection(&mut conn, &id).await,
         Err(MamStorageError::Database(_))
     ));
-}
-
-#[tokio::test]
-async fn postgres_lookup_uses_attested_schema_and_pinned_connection() {
-    let Some(url) = waddle_ws_test_support::require_test_postgres_url() else {
-        eprintln!("skipping Postgres MAM lookup test: WADDLE_TEST_POSTGRES_URL is unset");
-        return;
-    };
-    let pool = PgPoolOptions::new()
-        .max_connections(1)
-        .connect(&url)
-        .await
-        .expect("pool");
-    let mut tx = pool.begin().await.expect("transaction");
-    // The quote exercises identifier escaping as well as schema qualification.
-    let schema = format!("mam_lookup_\"{}", uuid::Uuid::now_v7().simple());
-    let quoted = format!("\"{}\"", schema.replace('"', "\"\""));
-    sqlx::query(&format!("CREATE SCHEMA {quoted}"))
-        .execute(&mut *tx)
-        .await
-        .expect("schema");
-    let relation = super::postgres_relation(Some(&schema), "mam_messages");
-    sqlx::query(&format!(
-        "CREATE TABLE {relation} (id TEXT PRIMARY KEY, room_jid TEXT NOT NULL, timestamp TIMESTAMPTZ NOT NULL, from_jid TEXT NOT NULL, to_jid TEXT NOT NULL, body TEXT, stanza_id TEXT, thread_id TEXT, reply_to_id TEXT, reply_to_jid TEXT, origin_id TEXT, message_type TEXT NOT NULL, stanza_xml TEXT, rich_payload TEXT, nickname_generation BIGINT, parent_thread_id TEXT, archive_seq BIGINT NOT NULL)"
-    ))
-    .execute(&mut *tx)
-    .await
-    .expect("schema table");
-    // An unqualified lookup would see this shadow table instead.
-    sqlx::query(&format!("CREATE TEMP TABLE mam_messages (LIKE {relation})"))
-        .execute(&mut *tx)
-        .await
-        .expect("shadow table");
-    let archive: BareJid = "lookup@rooms.example".parse().expect("archive");
-    let mut shadow = Fixture::new("shadow", &archive, 100);
-    shadow.stanza_id = Some("shared");
-    Harness::Postgres {
-        conn: &mut tx,
-        schema: "pg_temp",
-    }
-    .insert(shadow)
-    .await;
-    lookup_contract(&mut Harness::Postgres {
-        conn: &mut tx,
-        schema: &schema,
-    })
-    .await;
-    let id = StanzaId::new("missing", archive.into());
-    assert!(matches!(
-        SqlxMamStorage::lookup_archive_or_stanza_id_on_postgres_connection_in_schema(
-            &mut tx,
-            "missing_mam_lookup_schema",
-            &id,
-        )
-        .await,
-        Err(MamStorageError::Database(_))
-    ));
-    tx.rollback().await.expect("rollback schema and fixtures");
 }

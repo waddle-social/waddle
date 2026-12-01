@@ -166,13 +166,6 @@ async fn sqlite_outstanding_invite_discharges_ledger_live_and_fallback_receipts(
     outstanding_invite_discharges_delivery(IngressFixture::sqlite().await).await;
 }
 
-#[tokio::test]
-async fn postgres_outstanding_invite_discharges_ledger_live_and_fallback_receipts() {
-    if let Some(fixture) = IngressFixture::postgres("invite_noop_receipts").await {
-        outstanding_invite_discharges_delivery(fixture).await;
-    }
-}
-
 #[test]
 fn invite_noop_discharge_excludes_non_delivery_effects() {
     let invite = OutstandingInvite {

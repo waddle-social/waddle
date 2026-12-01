@@ -18,9 +18,9 @@ use waddle_xmpp::ingress::{
 use waddle_xmpp_core::xep0359::OriginId;
 
 use super::substrate::{
-    decode_stored_alias, discard_database_error, insert_message, prepared_ingress_relation,
-    validate_stored_alias_identity, validate_stored_alias_identity_at, AliasStorageKey,
-    IngressSubstrateError, PreparedAttestedReceiptWriter, PreparedIngressRelation,
+    decode_stored_alias, discard_database_error, validate_stored_alias_identity,
+    validate_stored_alias_identity_at, AliasStorageKey, IngressSubstrateError,
+    PreparedAttestedReceiptWriter,
 };
 use super::{authority, CanonicalSourceBinding, MessageEnvelope};
 use crate::db::{DatabaseDriver, Row};
@@ -95,7 +95,7 @@ async fn savepoint_command(
     let stalled = STALL_SAVEPOINT_PHASE
         .try_with(|selected| *selected == phase)
         .unwrap_or(false);
-    if stalled && tx.driver() == DatabaseDriver::Postgres {
+    if stalled && false {
         // raw_sql sends the fixed pair as one protocol operation. The test
         // cancels while the second command is sleeping, after the savepoint
         // command has executed but before the client has its completion.
@@ -115,23 +115,12 @@ const INSERT_ALIAS_MAIN_SQLITE: &str = "INSERT INTO main.ingress_origin_aliases 
 
 async fn probe_alias(
     tx: &mut EnteredTransaction<'_>,
-    prepared: Option<&PreparedAttestedReceiptWriter>,
+    _prepared: Option<&PreparedAttestedReceiptWriter>,
     alias: &AliasStorageKey<'_>,
 ) -> Result<Option<MessageKey>, IngressSubstrateError> {
-    let pg = format!(
-        "SELECT message_key::text, sender_bare_jid, target_kind, target_jid, origin_id FROM {} WHERE alias_key_hash = ?",
-        prepared_ingress_relation(prepared, PreparedIngressRelation::Aliases),
-    );
     const SQLITE: &str = "SELECT message_key, sender_bare_jid, target_kind, target_jid, origin_id FROM main.ingress_origin_aliases WHERE alias_key_hash = ?";
     let mut rows = tx
-        .query(
-            if tx.driver() == DatabaseDriver::Postgres {
-                &pg
-            } else {
-                SQLITE
-            },
-            crate::db_params![alias.hash.to_vec()],
-        )
+        .query(SQLITE, crate::db_params![alias.hash.to_vec()])
         .await
         .map_err(discard_database_error)?;
     let Some(row) = rows.next().await.map_err(discard_database_error)? else {
@@ -147,20 +136,12 @@ async fn probe_alias(
 
 async fn lock_probed_message(
     tx: &mut EnteredTransaction<'_>,
-    prepared: Option<&PreparedAttestedReceiptWriter>,
+    _prepared: Option<&PreparedAttestedReceiptWriter>,
     key: MessageKey,
 ) -> Result<bool, IngressSubstrateError> {
-    let pg = format!(
-        "SELECT 1 FROM {} WHERE message_key = ?::uuid FOR UPDATE",
-        prepared_ingress_relation(prepared, PreparedIngressRelation::Messages),
-    );
     let mut rows = tx
         .query(
-            if tx.driver() == DatabaseDriver::Postgres {
-                &pg
-            } else {
-                "SELECT 1 FROM main.ingress_messages WHERE message_key = ?"
-            },
+            "SELECT 1 FROM main.ingress_messages WHERE message_key = ?",
             crate::db_params![key.to_storage().to_string()],
         )
         .await
@@ -170,15 +151,12 @@ async fn lock_probed_message(
 
 async fn insert_source_candidate(
     tx: &mut EnteredTransaction<'_>,
-    prepared: Option<&PreparedAttestedReceiptWriter>,
+    _prepared: Option<&PreparedAttestedReceiptWriter>,
     message_key: MessageKey,
     digest: &SemanticDigest,
     envelope: Option<&MessageEnvelope>,
     source: Option<&CanonicalSourceBinding>,
 ) -> Result<bool, IngressSubstrateError> {
-    if tx.driver() == DatabaseDriver::Postgres {
-        return insert_message(tx, prepared, message_key, digest, envelope, source).await;
-    }
     let (version, bytes) = digest.to_storage();
     let inserted = tx.execute(
         "INSERT INTO main.ingress_messages (message_key, digest_version, digest, envelope_version, envelope, source_binding_version, source_bare_jid, source_auth_context_id, source_auth_context_version, source_auth_epoch, source_sm_ingress_id, source_ingress_ordinal) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (message_key) DO NOTHING",
@@ -210,8 +188,7 @@ async fn classify_after_assertion(
     let alias = AliasStorageKey::new(sender, offer.target, offer.origin);
     Ok(match probe_alias(tx, prepared, &alias).await? {
         Some(key) => {
-            if STALL_AFTER_PROBE.try_with(|_| ()).is_ok() && tx.driver() == DatabaseDriver::Postgres
-            {
+            if STALL_AFTER_PROBE.try_with(|_| ()).is_ok() && false {
                 tx.execute("SELECT pg_catalog.pg_sleep(3)", ())
                     .await
                     .map_err(discard_database_error)?;
@@ -236,17 +213,9 @@ async fn classify_after_assertion(
             {
                 return Err(IngressSubstrateError::MessageContentConflict.into());
             }
-            let postgres = format!(
-                    "INSERT INTO {} (alias_key_hash, sender_bare_jid, target_kind, target_jid, origin_id, message_key) VALUES (?, ?, ?, ?, ?, ?::uuid) ON CONFLICT (alias_key_hash) DO NOTHING",
-                    prepared_ingress_relation(prepared, PreparedIngressRelation::Aliases)
-                );
             let inserted = tx
                 .execute(
-                    if tx.driver() == DatabaseDriver::Postgres {
-                        &postgres
-                    } else {
-                        INSERT_ALIAS_MAIN_SQLITE
-                    },
+                    INSERT_ALIAS_MAIN_SQLITE,
                     crate::db_params![
                         alias.hash.to_vec(),
                         alias.sender.to_string(),
@@ -278,7 +247,7 @@ async fn classify_after_assertion(
 
 async fn classify_locked(
     tx: &mut EnteredTransaction<'_>,
-    prepared: Option<&PreparedAttestedReceiptWriter>,
+    _prepared: Option<&PreparedAttestedReceiptWriter>,
     alias: &AliasStorageKey<'_>,
     locked_key: MessageKey,
     offered_digest: &SemanticDigest,
@@ -286,19 +255,10 @@ async fn classify_locked(
     // The initial lookup locked only the canonical row, in the established GC
     // order. Freshly re-read the exact hash and key under READ COMMITTED; do not
     // lock or chase another canonical key if a non-cooperating writer rebounded it.
-    let pg = format!(
-        "SELECT m.message_key::text, m.digest_version, m.digest, a.sender_bare_jid, a.target_kind, a.target_jid, a.origin_id, m.source_binding_version::int, m.source_bare_jid, m.source_auth_context_id::text, m.source_auth_context_version::text, m.source_auth_epoch::text, m.source_sm_ingress_id::text, m.source_ingress_ordinal::text, m.owner_decision::int FROM {} a JOIN {} m USING (message_key) WHERE a.alias_key_hash = ? AND m.message_key = ?::uuid",
-        prepared_ingress_relation(prepared, PreparedIngressRelation::Aliases),
-        prepared_ingress_relation(prepared, PreparedIngressRelation::Messages),
-    );
     const SQLITE: &str = "SELECT m.message_key, m.digest_version, m.digest, a.sender_bare_jid, a.target_kind, a.target_jid, a.origin_id, m.source_binding_version, m.source_bare_jid, m.source_auth_context_id, m.source_auth_context_version, m.source_auth_epoch, m.source_sm_ingress_id, m.source_ingress_ordinal, m.owner_decision FROM main.ingress_origin_aliases a JOIN main.ingress_messages m USING (message_key) WHERE a.alias_key_hash = ? AND m.message_key = ?";
     let mut rows = tx
         .query(
-            if tx.driver() == DatabaseDriver::Postgres {
-                &pg
-            } else {
-                SQLITE
-            },
+            SQLITE,
             crate::db_params![alias.hash.to_vec(), locked_key.to_storage().to_string()],
         )
         .await
@@ -413,7 +373,7 @@ pub(crate) async fn classify_source_alias<'a>(
     mint: impl FnOnce() -> MessageKey,
 ) -> Result<(IngressUowTransaction<'a>, SourceAliasClassification), SourceAliasError> {
     let driver = transaction.transaction_mut().driver();
-    if driver == DatabaseDriver::Postgres && transaction.receipt_schema().is_none() {
+    if false && transaction.receipt_schema().is_none() {
         return Err(SourceAliasError::Unprepared);
     }
     if driver == DatabaseDriver::Sqlite {

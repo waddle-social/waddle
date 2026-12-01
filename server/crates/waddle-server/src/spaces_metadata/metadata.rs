@@ -1,7 +1,6 @@
 //! Implementation behind the parent module facade.
 
 use super::async_trait;
-use super::runtime_attach::{ColumnContract, ColumnKind, IndexContract, TableContract};
 use super::schema;
 use super::Arc;
 use super::BareJid;
@@ -104,37 +103,6 @@ pub struct DatabaseSpacesMetadataStore {
     pub(in crate::spaces_metadata) db: Database,
 }
 
-const SPACES_METADATA_COLUMNS: &[ColumnContract] = &[
-    ColumnContract::plain("service_jid", ColumnKind::Text, true),
-    ColumnContract::plain("space_node", ColumnKind::Text, true),
-    ColumnContract::plain("space_jid", ColumnKind::Text, true),
-    ColumnContract::plain("name", ColumnKind::Text, true),
-    ColumnContract::plain("description", ColumnKind::Text, false),
-    ColumnContract::plain("icon_url", ColumnKind::Text, false),
-    ColumnContract::plain("created_at", ColumnKind::Bigint, true),
-    ColumnContract::plain("updated_at", ColumnKind::Bigint, true),
-];
-
-const SPACES_METADATA_INDEXES: &[IndexContract] = &[
-    IndexContract {
-        name: "idx_spaces_metadata_created_at",
-        unique: false,
-        columns: &["service_jid", "created_at", "space_node"],
-    },
-    IndexContract {
-        name: "idx_spaces_metadata_space_jid",
-        unique: false,
-        columns: &["space_jid"],
-    },
-];
-
-pub(crate) const SPACES_METADATA_CONTRACT: TableContract = TableContract {
-    name: "spaces_metadata",
-    columns: SPACES_METADATA_COLUMNS,
-    primary_key: &["service_jid", "space_node"],
-    indexes: SPACES_METADATA_INDEXES,
-};
-
 impl DatabaseSpacesMetadataStore {
     pub fn database(&self) -> Database {
         self.db.clone()
@@ -163,14 +131,6 @@ impl DatabaseSpacesMetadataStore {
         schema::initialize(&store).await?;
         info!(driver = ?store.db.driver(), "Spaces metadata storage initialized");
         Ok(store)
-    }
-
-    /// Attach to an owner-prepared store through the exact physically
-    /// attested PostgreSQL main-pool handle. This path is read-only and never
-    /// opens a URL or applies schema DDL.
-    pub async fn attach_existing(db: Database) -> Result<Self, super::SpaceStoreAttachError> {
-        super::runtime_attach::verify_attested_store(&db, &SPACES_METADATA_CONTRACT).await?;
-        Ok(Self { db })
     }
 
     pub(crate) async fn execute(
@@ -225,21 +185,6 @@ pub(in crate::spaces_metadata) async fn open_database(
     )
     .await
     .map_err(|error| SpacesMetadataError::Storage(error.to_string()))
-}
-
-pub(in crate::spaces_metadata) fn infer_database_driver(
-    database_url: &str,
-) -> Result<DatabaseDriver, SpacesMetadataError> {
-    let lower = database_url.to_ascii_lowercase();
-    if lower.starts_with("postgres://") || lower.starts_with("postgresql://") {
-        return Ok(DatabaseDriver::Postgres);
-    }
-    if lower.starts_with("sqlite:") {
-        return Ok(DatabaseDriver::Sqlite);
-    }
-    Err(SpacesMetadataError::Storage(format!(
-        "unsupported spaces metadata database URL '{database_url}': expected sqlite: or postgres://"
-    )))
 }
 
 pub(in crate::spaces_metadata) fn ensure_sqlite_parent_dir(
@@ -436,4 +381,16 @@ impl SpacesMetadataStore for DatabaseSpacesMetadataStore {
         }
         Ok(out)
     }
+}
+
+pub(in crate::spaces_metadata) fn infer_database_driver(
+    database_url: &str,
+) -> Result<DatabaseDriver, SpacesMetadataError> {
+    let lower = database_url.to_ascii_lowercase();
+    if lower.starts_with("sqlite:") {
+        return Ok(DatabaseDriver::Sqlite);
+    }
+    Err(SpacesMetadataError::Storage(format!(
+        "unsupported spaces metadata database URL '{database_url}': expected sqlite:"
+    )))
 }

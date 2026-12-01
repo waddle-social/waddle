@@ -20,8 +20,7 @@ use crate::ingress_substrate::{
     RecoveryCandidate, RecoveryEvidence,
 };
 use crate::ingress_uow::{
-    IngressUnitOfWork, IngressUowError, ObservationError, ObserverRetentionBatch,
-    RoomObservationRepository,
+    IngressUowError, ObservationError, ObserverRetentionBatch, RoomObservationRepository,
 };
 
 use super::gc::{run_retention_gc_with_budget, RetentionGcBudget};
@@ -60,6 +59,7 @@ pub(crate) async fn run_maintenance_pass(
 mod tests;
 
 mod implementation;
+use crate::ingress_uow::IngressUnitOfWork;
 pub(crate) use implementation::collect_observer_history;
 #[cfg(test)]
 use implementation::evidence_now;

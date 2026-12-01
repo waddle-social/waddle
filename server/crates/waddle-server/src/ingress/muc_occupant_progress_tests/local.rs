@@ -292,42 +292,18 @@ async fn local_progress(fixture: IngressFixture, case: Case) {
 async fn sqlite_muc_append_progress_rollback() {
     local_progress(IngressFixture::sqlite().await, Case::Rollback).await;
 }
-#[tokio::test]
-async fn postgres_muc_append_progress_rollback() {
-    if let Some(fixture) = IngressFixture::postgres("muc_append_progress_rollback").await {
-        local_progress(fixture, Case::Rollback).await;
-    }
-}
 
 #[tokio::test]
 async fn sqlite_muc_concurrent_append() {
     local_progress(IngressFixture::sqlite().await, Case::Concurrent).await;
-}
-#[tokio::test]
-async fn postgres_muc_concurrent_append() {
-    if let Some(fixture) = IngressFixture::postgres("muc_concurrent_append").await {
-        local_progress(fixture, Case::Concurrent).await;
-    }
 }
 
 #[tokio::test]
 async fn sqlite_muc_sender_only_commit() {
     local_progress(IngressFixture::sqlite().await, Case::SenderOnly).await;
 }
-#[tokio::test]
-async fn postgres_muc_sender_only_commit() {
-    if let Some(fixture) = IngressFixture::postgres("muc_sender_only_commit").await {
-        local_progress(fixture, Case::SenderOnly).await;
-    }
-}
 
 #[tokio::test]
 async fn sqlite_muc_inbox_stays_pending() {
     local_progress(IngressFixture::sqlite().await, Case::Inbox).await;
-}
-#[tokio::test]
-async fn postgres_muc_inbox_stays_pending() {
-    if let Some(fixture) = IngressFixture::postgres("muc_inbox_stays_pending").await {
-        local_progress(fixture, Case::Inbox).await;
-    }
 }

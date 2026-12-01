@@ -8,7 +8,6 @@ use crate::placement::FenceGeneration;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum StorageBackendKind {
     TursoWal,
-    Postgres,
 }
 
 /// Fenced execution context required for every tenant-scoped storage operation.
@@ -53,8 +52,7 @@ pub enum TenantStoreError {
 pub trait TenantStore: Send + Sync {
     fn backend_kind(&self) -> StorageBackendKind;
 
-    /// Provision isolated storage for `tenant_id` (e.g., initialize `<tenant>.db` in WAL mode
-    /// or register Postgres tenant scope).
+    /// Provision isolated storage for `tenant_id` (e.g., initialize `<tenant>.db` in WAL mode).
     async fn provision_tenant(&self, tenant_id: &TenantId) -> Result<(), TenantStoreError>;
 
     /// Idempotently ensure isolated storage exists and is initialized for `tenant_id`.
@@ -77,7 +75,7 @@ pub trait TenantStore: Send + Sync {
     /// Verify that `scope` still holds the authoritative write fence on the backing store.
     async fn verify_write_fence(&self, scope: &TenantQueryScope) -> Result<(), TenantStoreError>;
 
-    /// Checkpoint/flush and evict an idle tenant handle (no-op on Postgres, WAL checkpoint + close on Turso).
+    /// Checkpoint/flush and evict an idle tenant handle (WAL checkpoint + close on Turso).
     async fn checkpoint_and_release(&self, tenant_id: &TenantId) -> Result<(), TenantStoreError>;
 
     /// Permanently purge a tenant's storage (including Turso `.db`/`-wal`/`-shm` and archived WAL segments).

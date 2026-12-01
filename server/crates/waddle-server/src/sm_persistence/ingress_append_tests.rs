@@ -495,30 +495,6 @@ async fn sqlite_corrupt_ledger_is_error() {
 }
 
 #[tokio::test]
-async fn postgres_keyed_append_storage_contract() {
-    let Some(url) = waddle_ws_test_support::require_test_postgres_url() else {
-        eprintln!("skipping: WADDLE_TEST_POSTGRES_URL not set (portable keyed SM append contract)");
-        return;
-    };
-    let storage = DatabaseSmPersistence::open(Some(&url))
-        .await
-        .expect("storage open");
-    custody_survives_gap_and_completion_is_exact(&storage).await;
-    custody_acknowledgement_wraps_without_session(&storage).await;
-    custody_scrub_cutoff_and_exact_promotion(&storage).await;
-    custody_pagination_advances_after_completed_cursor(&storage).await;
-    tombstone_deletion_catches_allocation_after_initial_scrub(&storage).await;
-    sequence_lookup_retains_terminal_and_distinct_allocations(&storage).await;
-    allocation_and_duplicate(&storage).await;
-    concurrent_allocation(&url).await;
-    distinct_obligations(&storage).await;
-    unrelated_constraint(&storage).await;
-    old_stream_and_deletion(&storage).await;
-    corrupt_ledger(&storage).await;
-    drained_batch_withholds_only_conflicting_proofs(&storage).await;
-}
-
-#[tokio::test]
 async fn sqlite_other_ledger_unique_constraint_is_error_and_rolls_back() {
     let storage = DatabaseSmPersistence::open(None)
         .await
@@ -1204,18 +1180,6 @@ async fn sqlite_live_attempt_blocks_new_detached_delivery() {
     live_attempt_interlock(fixture, Box::new(storage)).await;
 }
 
-#[tokio::test]
-async fn postgres_live_attempt_blocks_new_detached_delivery() {
-    if let Some(fixture) =
-        crate::ingress::test_support::IngressFixture::postgres("sm_live_interlock").await
-    {
-        let storage = DatabaseSmPersistence::from_database(fixture.db.clone())
-            .await
-            .expect("SM storage");
-        live_attempt_interlock(fixture, Box::new(storage)).await;
-    }
-}
-
 /// A stale executor has passed its status read before another transaction hands
 /// the obligation to offline custody and retires its expired send attempt.
 async fn completed_handoff_blocks_stale_detached_append(
@@ -1449,16 +1413,4 @@ async fn sqlite_completed_handoff_blocks_stale_detached_append() {
         .await
         .expect("storage");
     completed_handoff_blocks_stale_detached_append(fixture, Box::new(storage)).await;
-}
-
-#[tokio::test]
-async fn postgres_completed_handoff_blocks_stale_detached_append() {
-    if let Some(fixture) =
-        crate::ingress::test_support::IngressFixture::postgres("sm_completed_handoff").await
-    {
-        let storage = DatabaseSmPersistence::from_database(fixture.db.clone())
-            .await
-            .expect("storage");
-        completed_handoff_blocks_stale_detached_append(fixture, Box::new(storage)).await;
-    }
 }

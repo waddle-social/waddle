@@ -254,45 +254,16 @@ async fn concurrent_replay(fixture: IngressFixture) {
 }
 
 macro_rules! dialect_tests {
-    ($sqlite:ident, $postgres:ident, $test:ident $(, $argument:expr)?) => {
+    ($sqlite:ident, $test:ident $(, $argument:expr)?) => {
         #[tokio::test] async fn $sqlite() { $test(IngressFixture::sqlite().await $(, $argument)?).await; }
-        #[tokio::test] async fn $postgres() { if let Some(fixture) = IngressFixture::postgres(stringify!($test)).await { $test(fixture $(, $argument)?).await; } }
     };
 }
-dialect_tests!(
-    pending_lost_transient_sqlite,
-    pending_lost_transient_postgres,
-    lost_execute,
-    false
-);
-dialect_tests!(
-    pending_lost_archived_sqlite,
-    pending_lost_archived_postgres,
-    lost_execute,
-    true
-);
-dialect_tests!(
-    pending_existing_row_sqlite,
-    pending_existing_row_postgres,
-    existing_row
-);
-dialect_tests!(
-    pending_policy_drift_sqlite,
-    pending_policy_drift_postgres,
-    policy_drift,
-    false
-);
-dialect_tests!(
-    pending_duplicate_candidate_sqlite,
-    pending_duplicate_candidate_postgres,
-    policy_drift,
-    true
-);
-dialect_tests!(
-    pending_concurrent_sqlite,
-    pending_concurrent_postgres,
-    concurrent_replay
-);
+dialect_tests!(pending_lost_transient_sqlite, lost_execute, false);
+dialect_tests!(pending_lost_archived_sqlite, lost_execute, true);
+dialect_tests!(pending_existing_row_sqlite, existing_row);
+dialect_tests!(pending_policy_drift_sqlite, policy_drift, false);
+dialect_tests!(pending_duplicate_candidate_sqlite, policy_drift, true);
+dialect_tests!(pending_concurrent_sqlite, concurrent_replay);
 
 async fn notification_only(fixture: IngressFixture) {
     use waddle_server::ingress_uow::EffectReceiptRepository;
@@ -476,16 +447,8 @@ async fn quota_bounce(fixture: IngressFixture) {
     fixture.close().await;
 }
 
-dialect_tests!(
-    pending_notification_only_sqlite,
-    pending_notification_only_postgres,
-    notification_only
-);
-dialect_tests!(
-    pending_quota_bounce_sqlite,
-    pending_quota_bounce_postgres,
-    quota_bounce
-);
+dialect_tests!(pending_notification_only_sqlite, notification_only);
+dialect_tests!(pending_quota_bounce_sqlite, quota_bounce);
 
 async fn live_recipient(fixture: IngressFixture) {
     use waddle_server::ingress::effects::delivery::PeerDeliveryKind;
@@ -591,16 +554,8 @@ async fn final_quota_race(fixture: IngressFixture) {
     fixture.close().await;
 }
 
-dialect_tests!(
-    pending_live_recipient_sqlite,
-    pending_live_recipient_postgres,
-    live_recipient
-);
-dialect_tests!(
-    pending_final_quota_race_sqlite,
-    pending_final_quota_race_postgres,
-    final_quota_race
-);
+dialect_tests!(pending_live_recipient_sqlite, live_recipient);
+dialect_tests!(pending_final_quota_race_sqlite, final_quota_race);
 
 async fn payload_kind_drift(fixture: IngressFixture, archived: bool) {
     let storage = storage(&fixture, QuotaPolicy::Unlimited).await;
@@ -630,15 +585,9 @@ async fn payload_kind_drift(fixture: IngressFixture, archived: bool) {
     fixture.close().await;
 }
 
-dialect_tests!(
-    pending_archived_kind_drift_sqlite,
-    pending_archived_kind_drift_postgres,
-    payload_kind_drift,
-    true
-);
+dialect_tests!(pending_archived_kind_drift_sqlite, payload_kind_drift, true);
 dialect_tests!(
     pending_transient_kind_drift_sqlite,
-    pending_transient_kind_drift_postgres,
     payload_kind_drift,
     false
 );

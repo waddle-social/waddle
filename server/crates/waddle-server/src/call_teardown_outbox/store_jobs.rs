@@ -3,10 +3,10 @@ use super::store::{
     STATUS_QUEUED,
 };
 use super::store_rows::decode_job;
+use super::CallTeardownOutboxError;
 use super::{
-    CallTeardownJob, CallTeardownLastError, CallTeardownOutboxError, CallTeardownOutboxStore,
-    CallTeardownRetryOutcome, CallTeardownRetryReason, CallTeardownStatus, ClaimToken,
-    CLAIM_TIMEOUT_MS, MAX_ATTEMPTS,
+    CallTeardownJob, CallTeardownLastError, CallTeardownOutboxStore, CallTeardownRetryOutcome,
+    CallTeardownRetryReason, CallTeardownStatus, ClaimToken, CLAIM_TIMEOUT_MS, MAX_ATTEMPTS,
 };
 
 impl CallTeardownOutboxStore {

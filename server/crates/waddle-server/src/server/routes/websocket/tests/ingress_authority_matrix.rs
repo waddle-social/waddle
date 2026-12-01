@@ -1,7 +1,6 @@
 use super::{
     assert_ack, commit_hooks, connection, create_test_websocket_state, handle_xmpp_frame,
-    observed_dispatch, offered_message, postgres_case, row_count, Arc, IngressUowError, Stanza,
-    WebSocketState,
+    observed_dispatch, offered_message, row_count, Arc, IngressUowError, Stanza, WebSocketState,
 };
 use crate::ingress::IngressDecisionClass;
 use waddle_xmpp::ingress::ProtocolEpoch;
@@ -9,11 +8,6 @@ use waddle_xmpp::ingress::ProtocolEpoch;
 #[tokio::test]
 async fn room_dispatch_plan_failures_emit_ephemeral_stream_errors_sqlite() {
     room_dispatch_plan_failures_case(create_test_websocket_state().await).await;
-}
-
-#[tokio::test]
-async fn room_dispatch_plan_failures_emit_ephemeral_stream_errors_postgres() {
-    postgres_case(room_dispatch_plan_failures_case).await;
 }
 
 async fn room_dispatch_plan_failures_case(state: Arc<WebSocketState>) {
@@ -77,12 +71,6 @@ async fn room_dispatch_plan_failures_case(state: Arc<WebSocketState>) {
 #[tokio::test]
 async fn non_advancing_failure_matrix_keeps_wire_ack_and_rows_unchanged() {
     non_advancing_matrix_case(create_test_websocket_state().await).await;
-}
-
-/// XEP-0198 §4–§6: PostgreSQL failures retain sender responsibility and unchanged rows.
-#[tokio::test]
-async fn non_advancing_failure_matrix_keeps_wire_ack_and_rows_unchanged_postgres() {
-    postgres_case(non_advancing_matrix_case).await;
 }
 
 async fn non_advancing_matrix_case(state: Arc<WebSocketState>) {
@@ -161,11 +149,6 @@ async fn non_advancing_matrix_case(state: Arc<WebSocketState>) {
 #[tokio::test]
 async fn semantic_malformed_replies_commit_on_ephemeral_and_resumable_connections() {
     malformed_reply_case(create_test_websocket_state().await).await;
-}
-
-#[tokio::test]
-async fn semantic_malformed_replies_commit_on_ephemeral_and_resumable_connections_postgres() {
-    postgres_case(malformed_reply_case).await;
 }
 
 async fn malformed_reply_case(state: Arc<WebSocketState>) {

@@ -484,41 +484,6 @@ fn test_xmpp_config_rejects_invalid_muc_domain() {
     reset_xmpp_config_env();
 }
 
-#[test]
-fn push_service_durability_guard_rejects_sqlite_memory_urls() {
-    let runtime = |database_url: &str| crate::config::DatabaseRuntimeConfig {
-        driver: crate::db::DatabaseDriver::Sqlite,
-        database_url: database_url.to_string(),
-        ..Default::default()
-    };
-
-    for database_url in [
-        "sqlite::memory:",
-        "sqlite::memory:?cache=shared",
-        "sqlite://{memory}:",
-        "sqlite:///{memory}:",
-        "sqlite://file::memory:?cache=shared",
-        "sqlite://?mode=memory",
-        "sqlite://?mode=memory&cache=private",
-        ":memory:",
-    ] {
-        assert!(
-            !http::push_service_database_is_restart_durable(&runtime(database_url)),
-            "expected {database_url} to be rejected for durable push publish jobs"
-        );
-    }
-    assert!(http::push_service_database_is_restart_durable(&runtime(
-        "sqlite:///tmp/waddle-push.sqlite3?mode=rwc"
-    )));
-    assert!(http::push_service_database_is_restart_durable(
-        &crate::config::DatabaseRuntimeConfig {
-            driver: crate::db::DatabaseDriver::Postgres,
-            database_url: "postgres://postgres:postgres@localhost/waddle".to_string(),
-            ..Default::default()
-        }
-    ));
-}
-
 #[tokio::test]
 async fn test_health_endpoint() {
     let app = test_app().await;
@@ -1174,7 +1139,6 @@ async fn test_app_for_state(state: Arc<AppState>) -> Router {
         xmpp_config: test_xmpp_config(),
         mam_storage,
         pubsub_database_storage,
-        owner_outbox: None,
         acme_http01_challenge_service: None,
         shutdown_handle: waddle_ecdysis::GracefulShutdown::new(std::time::Duration::from_secs(1))
             .handle(),

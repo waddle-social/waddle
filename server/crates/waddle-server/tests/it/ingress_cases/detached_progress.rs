@@ -17,13 +17,6 @@ async fn detached_progress_restart_retry_sqlite() {
     restart_and_retry(IngressFixture::sqlite().await).await;
 }
 
-#[tokio::test]
-async fn detached_progress_restart_retry_postgres() {
-    if let Some(fixture) = IngressFixture::postgres("dp_restart").await {
-        restart_and_retry(fixture).await;
-    }
-}
-
 async fn live_retry(fixture: IngressFixture) {
     use kameo::actor::Spawn;
     use waddle_server::ingress::execute::execute_effects;
@@ -112,12 +105,6 @@ async fn live_retry(fixture: IngressFixture) {
 async fn detached_progress_live_subset_retry_sqlite() {
     live_retry(IngressFixture::sqlite().await).await;
 }
-#[tokio::test]
-async fn detached_progress_live_subset_retry_postgres() {
-    if let Some(fixture) = IngressFixture::postgres("dp_live").await {
-        live_retry(fixture).await;
-    }
-}
 
 async fn missing_recorded_resource(fixture: IngressFixture) {
     let [a, b, c] = resources();
@@ -155,12 +142,6 @@ async fn missing_recorded_resource(fixture: IngressFixture) {
 #[tokio::test]
 async fn detached_progress_recorded_c_unresolved_sqlite() {
     missing_recorded_resource(IngressFixture::sqlite().await).await;
-}
-#[tokio::test]
-async fn detached_progress_recorded_c_unresolved_postgres() {
-    if let Some(fixture) = IngressFixture::postgres("dp_missing_c").await {
-        missing_recorded_resource(fixture).await;
-    }
 }
 
 async fn audience_drift(fixture: IngressFixture) {
@@ -204,12 +185,6 @@ async fn audience_drift(fixture: IngressFixture) {
 #[tokio::test]
 async fn detached_progress_audience_drift_sqlite() {
     audience_drift(IngressFixture::sqlite().await).await;
-}
-#[tokio::test]
-async fn detached_progress_audience_drift_postgres() {
-    if let Some(fixture) = IngressFixture::postgres("dp_drift").await {
-        audience_drift(fixture).await;
-    }
 }
 
 async fn independent_captures(fixture: IngressFixture) {
@@ -255,12 +230,6 @@ async fn independent_captures(fixture: IngressFixture) {
 #[tokio::test]
 async fn detached_progress_independent_captures_sqlite() {
     independent_captures(IngressFixture::sqlite().await).await;
-}
-#[tokio::test]
-async fn detached_progress_independent_captures_postgres() {
-    if let Some(fixture) = IngressFixture::postgres("dp_captures").await {
-        independent_captures(fixture).await;
-    }
 }
 
 async fn concurrent_snapshots(fixture: IngressFixture) {
@@ -311,22 +280,10 @@ async fn concurrent_snapshots(fixture: IngressFixture) {
 async fn detached_progress_concurrent_decisions_sqlite() {
     concurrent_snapshots(IngressFixture::sqlite().await).await;
 }
-#[tokio::test]
-async fn detached_progress_concurrent_decisions_postgres() {
-    if let Some(fixture) = IngressFixture::postgres("dp_concurrent").await {
-        concurrent_snapshots(fixture).await;
-    }
-}
 
 #[tokio::test]
 async fn detached_progress_cross_archive_retry_sqlite() {
     cross_archive_retry(IngressFixture::sqlite().await).await;
-}
-#[tokio::test]
-async fn detached_progress_cross_archive_retry_postgres() {
-    if let Some(fixture) = IngressFixture::postgres("dp_cross_archive").await {
-        cross_archive_retry(fixture).await;
-    }
 }
 
 async fn live_effects_complete_independently(fixture: IngressFixture) {
@@ -431,11 +388,4 @@ async fn live_effects_complete_independently(fixture: IngressFixture) {
 #[tokio::test]
 async fn detached_progress_live_effects_complete_independently_sqlite() {
     live_effects_complete_independently(IngressFixture::sqlite().await).await;
-}
-
-#[tokio::test]
-async fn detached_progress_live_effects_complete_independently_postgres() {
-    if let Some(fixture) = IngressFixture::postgres("dp_live_effects").await {
-        live_effects_complete_independently(fixture).await;
-    }
 }

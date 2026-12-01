@@ -447,22 +447,8 @@ async fn sqlite_xep0198_xep0334_prepared_full_no_store_replays_only_native_sm_cu
 }
 
 #[tokio::test]
-async fn postgres_xep0198_xep0334_prepared_full_no_store_replays_only_native_sm_custody() {
-    if let Some(fixture) = IngressFixture::postgres("prp_nostore").await {
-        prepared_no_store_recovery(fixture, RecipientState::Resumable).await;
-    }
-}
-
-#[tokio::test]
 async fn sqlite_xep0334_prepared_full_no_store_gone_target_is_terminal_before_recovery() {
     prepared_no_store_recovery(IngressFixture::sqlite().await, RecipientState::Gone).await;
-}
-
-#[tokio::test]
-async fn postgres_xep0334_prepared_full_no_store_gone_target_is_terminal_before_recovery() {
-    if let Some(fixture) = IngressFixture::postgres("prp_gone").await {
-        prepared_no_store_recovery(fixture, RecipientState::Gone).await;
-    }
 }
 
 #[tokio::test]
@@ -471,22 +457,8 @@ async fn sqlite_prepared_full_no_store_never_delivers_after_later_live_rebind() 
 }
 
 #[tokio::test]
-async fn postgres_prepared_full_no_store_never_delivers_after_later_live_rebind() {
-    if let Some(fixture) = IngressFixture::postgres("prp_rebind").await {
-        prepared_no_store_recovery(fixture, RecipientState::GoneThenLive).await;
-    }
-}
-
-#[tokio::test]
 async fn sqlite_xep0191_prepared_full_temporary_storage_blocked_target_discards() {
     prepared_no_store_recovery(IngressFixture::sqlite().await, RecipientState::Blocked).await;
-}
-
-#[tokio::test]
-async fn postgres_xep0191_prepared_full_temporary_storage_blocked_target_discards() {
-    if let Some(fixture) = IngressFixture::postgres("prp_block").await {
-        prepared_no_store_recovery(fixture, RecipientState::Blocked).await;
-    }
 }
 
 async fn oversized_prepared_copy(fixture: IngressFixture) {
@@ -558,13 +530,6 @@ async fn sqlite_prepared_full_no_store_oversized_payload_never_advances_h() {
 }
 
 #[tokio::test]
-async fn postgres_prepared_full_no_store_oversized_payload_never_advances_h() {
-    if let Some(fixture) = IngressFixture::postgres("prp_big").await {
-        oversized_prepared_copy(fixture).await;
-    }
-}
-
-#[tokio::test]
 async fn sqlite_prepared_full_temporary_storage_existing_resource_proof_repairs_aggregate() {
     prepared_no_store_recovery(
         IngressFixture::sqlite().await,
@@ -574,22 +539,8 @@ async fn sqlite_prepared_full_temporary_storage_existing_resource_proof_repairs_
 }
 
 #[tokio::test]
-async fn postgres_prepared_full_temporary_storage_existing_resource_proof_repairs_aggregate() {
-    if let Some(fixture) = IngressFixture::postgres("prp_proof").await {
-        prepared_no_store_recovery(fixture, RecipientState::AlreadyDelivered).await;
-    }
-}
-
-#[tokio::test]
 async fn sqlite_prepared_bare_no_store_preserves_expired_attempt_policy() {
     prepared_no_store_recovery(IngressFixture::sqlite().await, RecipientState::BareGone).await;
-}
-
-#[tokio::test]
-async fn postgres_prepared_bare_no_store_preserves_expired_attempt_policy() {
-    if let Some(fixture) = IngressFixture::postgres("prp_bare").await {
-        prepared_no_store_recovery(fixture, RecipientState::BareGone).await;
-    }
 }
 
 #[derive(Clone, Copy)]
@@ -896,22 +847,8 @@ async fn sqlite_prepared_full_no_store_original_live_and_carbons_are_one_shot() 
 }
 
 #[tokio::test]
-async fn postgres_prepared_full_no_store_original_live_and_carbons_are_one_shot() {
-    if let Some(fixture) = IngressFixture::postgres("transient_carbons").await {
-        transient_live_carbons_or_offline(fixture, InitialTarget::Exact).await;
-    }
-}
-
-#[tokio::test]
 async fn sqlite_prepared_full_no_store_originally_offline_has_no_recovery_backlog() {
     transient_live_carbons_or_offline(IngressFixture::sqlite().await, InitialTarget::Offline).await;
-}
-
-#[tokio::test]
-async fn postgres_prepared_full_no_store_originally_offline_has_no_recovery_backlog() {
-    if let Some(fixture) = IngressFixture::postgres("transient_offline").await {
-        transient_live_carbons_or_offline(fixture, InitialTarget::Offline).await;
-    }
 }
 
 #[tokio::test]
@@ -920,22 +857,8 @@ async fn sqlite_prepared_full_no_store_original_sibling_fallback_is_one_shot() {
 }
 
 #[tokio::test]
-async fn postgres_prepared_full_no_store_original_sibling_fallback_is_one_shot() {
-    if let Some(fixture) = IngressFixture::postgres("transient_fallback").await {
-        transient_live_carbons_or_offline(fixture, InitialTarget::Sibling).await;
-    }
-}
-
-#[tokio::test]
 async fn sqlite_prepared_full_no_store_blocked_before_planning_never_delivers() {
     transient_live_carbons_or_offline(IngressFixture::sqlite().await, InitialTarget::Blocked).await;
-}
-
-#[tokio::test]
-async fn postgres_prepared_full_no_store_blocked_before_planning_never_delivers() {
-    if let Some(fixture) = IngressFixture::postgres("transient_blocked").await {
-        transient_live_carbons_or_offline(fixture, InitialTarget::Blocked).await;
-    }
 }
 
 #[tokio::test]
@@ -945,11 +868,4 @@ async fn sqlite_prepared_full_no_store_live_detach_preserves_original_receipt_ti
         InitialTarget::LiveThenDetached,
     )
     .await;
-}
-
-#[tokio::test]
-async fn postgres_prepared_full_no_store_live_detach_preserves_original_receipt_time() {
-    if let Some(fixture) = IngressFixture::postgres("transient_live_detach").await {
-        transient_live_carbons_or_offline(fixture, InitialTarget::LiveThenDetached).await;
-    }
 }

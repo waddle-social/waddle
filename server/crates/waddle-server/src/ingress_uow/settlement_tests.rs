@@ -165,13 +165,6 @@ async fn sqlite_settlement_contract() {
     settlement_contract(IngressFixture::sqlite().await).await;
 }
 
-#[tokio::test]
-async fn postgres_settlement_contract() {
-    if let Some(fixture) = IngressFixture::postgres("settlement_contract").await {
-        settlement_contract(fixture).await;
-    }
-}
-
 async fn settled_archive_avoids_pooled_receipt_transactions(fixture: IngressFixture) {
     let room: jid::BareJid = "room@muc.example.com".parse().expect("room");
     let mut archive = ArchivedMessage::for_test(
@@ -255,13 +248,6 @@ async fn settled_archive_avoids_pooled_receipt_transactions(fixture: IngressFixt
 #[tokio::test]
 async fn sqlite_settled_archive_avoids_pooled_receipt_transactions() {
     settled_archive_avoids_pooled_receipt_transactions(IngressFixture::sqlite().await).await;
-}
-
-#[tokio::test]
-async fn postgres_settled_archive_avoids_pooled_receipt_transactions() {
-    if let Some(fixture) = IngressFixture::postgres("settled_archive").await {
-        settled_archive_avoids_pooled_receipt_transactions(fixture).await;
-    }
 }
 
 #[test]

@@ -28,7 +28,6 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::future::Future;
-use std::str::FromStr;
 use std::time::Duration;
 
 use chrono::Utc;
@@ -54,9 +53,7 @@ use super::restore::{
     RestoreEpoch, RestoreFenceRefusal,
 };
 use super::witness::{PositionAcknowledgement, PositionWitness, PostgresPosition};
-use crate::db::lineage::PgSystemIdentifier;
-use crate::db::read_only_timeout::{bound_postgres_waits, ReadOnlyTimeoutError};
-use crate::db::{Database, DatabaseDriver, DatabaseError, Row, Transaction};
+use crate::db::{Database, DatabaseError, Row, Transaction};
 use crate::ingress_substrate::{
     begin_guarded_store_writer, set_local_transaction_timeouts, EnteredTransaction,
 };
@@ -200,19 +197,8 @@ impl HostGrantStore {
     /// Attach to the host-grant relations of a PostgreSQL database. Nothing
     /// is created: the relations come from the migration catalog, and the
     /// runtime role's privileges on them from the owner phase.
-    pub fn open(db: Database) -> Result<Self, HostGrantError> {
-        if db.driver() != DatabaseDriver::Postgres {
-            return Err(HostGrantError::PostgresRequired);
-        }
-        Ok(Self { db })
-    }
-
-    /// Verify that this handle's role is a restricted runtime role holding
-    /// exactly the store's privileges: it reads every host-grant relation,
-    /// updates scope state, inserts and updates grant rows, appends to the
-    /// operation journal, and can delete or truncate nothing.
-    pub async fn verify_runtime_privileges(&self) -> Result<(), HostGrantError> {
-        super::runtime_attach::verify_current_role(&self.db).await
+    pub fn open(_db: Database) -> Result<Self, HostGrantError> {
+        Err(HostGrantError::PostgresRequired)
     }
 
     /// Whether any scope is enrolled and not retired, read in a bounded
@@ -258,6 +244,12 @@ impl HostGrantStore {
         &self.db
     }
 
+    /// The host-grant store only has a PostgreSQL implementation, which was
+    /// removed with the PostgreSQL backend, so no position can be read.
+    pub async fn postgres_position(&self) -> Result<PostgresPosition, HostGrantError> {
+        Err(HostGrantError::PostgresRequired)
+    }
+
     async fn begin_write(&self) -> Result<EnteredTransaction<'_>, HostGrantError> {
         Ok(begin_guarded_store_writer(&self.db, LOCK_TIMEOUT, STATEMENT_TIMEOUT).await?)
     }
@@ -293,14 +285,6 @@ impl HostGrantStore {
             (),
         )
         .await?;
-        bound_postgres_waits(&mut tx)
-            .await
-            .map_err(|error| match error {
-                ReadOnlyTimeoutError::InvalidSetting { setting } => {
-                    HostGrantError::InvalidTimeoutSetting { setting }
-                }
-                ReadOnlyTimeoutError::Database(error) => HostGrantError::Database(error),
-            })?;
         Ok(tx)
     }
 
@@ -450,78 +434,6 @@ impl HostGrantStore {
         drop(rows);
         tx.rollback().await?;
         Ok(Some((authority_id, projected)))
-    }
-
-    /// Where the PostgreSQL server stands: its system identifier, the
-    /// timeline it writes on and its flushed WAL position.
-    ///
-    /// On the physically attested pool the restricted runtime role serves
-    /// from, the role may not call `pg_control_system()` (the attestor's
-    /// precondition): the transaction is attested first, and the system
-    /// identifier is the one the attested physical identity names, which
-    /// the attestor has just compared with the live one. On any other
-    /// handle (the owner phase, an unattested deployment) it is read from
-    /// `pg_control_system()`. The timeline and the position come from
-    /// `pg_current_wal_flush_lsn()` and `pg_walfile_name()`, which PostgreSQL
-    /// grants to every role and the provisioning leaves in place. A role
-    /// that may not run what it needs is refused with
-    /// [`RestoreFenceRefusal::PositionUnreadable`].
-    pub async fn postgres_position(&self) -> Result<PostgresPosition, HostGrantError> {
-        let capability = self.db.attested_pg_writer_capability();
-        let mut tx = self.begin_read().await?;
-        let unreadable = |error: DatabaseError| match HostGrantError::from_database(error) {
-            HostGrantError::OwnerPhaseRequired => RestoreFenceRefusal::PositionUnreadable.into(),
-            other => other,
-        };
-        let system_identifier = match &capability {
-            Some(capability) => {
-                self.db
-                    .verify_attested_pg_writer_capability(capability)
-                    .map_err(DatabaseError::from)?;
-                capability.attest_transaction(&mut tx).await?;
-                capability.identity().system_identifier.0
-            }
-            None => {
-                let mut rows = tx
-                    .query(
-                        "SELECT system_identifier::text FROM pg_catalog.pg_control_system()",
-                        (),
-                    )
-                    .await
-                    .map_err(unreadable)?;
-                let row = rows.next().await?.ok_or(corrupt("postgres position"))?;
-                let text = row.get::<String>(0)?;
-                drop(rows);
-                PgSystemIdentifier::from_str(&text)
-                    .map_err(|_| corrupt("postgres system identifier"))?
-                    .0
-            }
-        };
-        let mut rows = tx
-            .query(
-                "SELECT pg_catalog.pg_walfile_name(pg_catalog.pg_current_wal_flush_lsn()), \
-                 (pg_catalog.pg_current_wal_flush_lsn() - '0/0'::pg_lsn)::text",
-                (),
-            )
-            .await
-            .map_err(unreadable)?;
-        let row = rows.next().await?.ok_or(corrupt("postgres position"))?;
-        let walfile = row.get::<String>(0)?;
-        let lsn = row.get::<String>(1)?;
-        drop(rows);
-        tx.rollback().await?;
-        let timeline = walfile
-            .get(..8)
-            .and_then(|timeline| u32::from_str_radix(timeline, 16).ok())
-            .ok_or(corrupt("postgres timeline"))?;
-        let lsn = lsn
-            .parse::<u64>()
-            .map_err(|_| corrupt("postgres position"))?;
-        Ok(PostgresPosition {
-            system_identifier,
-            timeline,
-            lsn,
-        })
     }
 
     /// The authority identity, its restore epoch and the acknowledged
@@ -2314,36 +2226,6 @@ impl HostGrantStore {
             lifecycle: Some(lifecycle),
             generation: Some(scope.generation),
         })
-    }
-
-    /// Decide `acceptance` as a fresh room-manifest acceptance does, under
-    /// the scope's guard, in a transaction of its own that records nothing
-    /// and is rolled back. `None` when no scope manages the room or its
-    /// address is not canonical. For suites that decide for a sender no
-    /// ingress producer submits.
-    #[cfg(feature = "test-support")]
-    pub async fn decide_room_acceptance_for_test(
-        &self,
-        acceptance: &super::admission::RoomAcceptance<'_>,
-    ) -> Result<Option<super::admission::RoomAdmission>, HostGrantError> {
-        use super::admission::{
-            admit_room_acceptance, managing_scope, AdmissionRelations, RoomManagement,
-        };
-        let relations = AdmissionRelations {
-            rooms: "host_grant_rooms".to_owned(),
-            scopes: "host_grant_scopes".to_owned(),
-            grants: "host_grants".to_owned(),
-            authority: "host_grant_authority".to_owned(),
-        };
-        let mut tx = self.begin_write().await?;
-        let decision = match managing_scope(&mut tx, &relations, acceptance.room).await? {
-            RoomManagement::Managed(scope) => {
-                Some(admit_room_acceptance(&mut tx, &relations, &scope, acceptance).await?)
-            }
-            RoomManagement::Unmanaged | RoomManagement::NotCanonical => None,
-        };
-        tx.rollback().await?;
-        Ok(decision)
     }
 
     /// Whether `object` is an enrolled scope's: the room it binds or the

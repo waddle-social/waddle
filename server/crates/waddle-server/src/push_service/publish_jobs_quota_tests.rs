@@ -159,12 +159,6 @@ async fn quota_headroom_skips_protected_oldest_rows(fixture: IngressFixture) {
 async fn sqlite_quota_headroom_skips_protected_oldest_rows() {
     quota_headroom_skips_protected_oldest_rows(IngressFixture::sqlite().await).await;
 }
-#[tokio::test]
-async fn postgres_quota_headroom_skips_protected_oldest_rows() {
-    if let Some(fixture) = IngressFixture::postgres("publish_quota_headroom").await {
-        quota_headroom_skips_protected_oldest_rows(fixture).await;
-    }
-}
 
 async fn parked_uncertainty_backpressures_only_the_saturated_node(fixture: IngressFixture) {
     use crate::push_service::test_support::{
@@ -338,11 +332,4 @@ async fn parked_uncertainty_backpressures_only_the_saturated_node(fixture: Ingre
 #[tokio::test]
 async fn sqlite_parked_uncertainty_backpressures_only_the_saturated_node() {
     parked_uncertainty_backpressures_only_the_saturated_node(IngressFixture::sqlite().await).await;
-}
-
-#[tokio::test]
-async fn postgres_parked_uncertainty_backpressures_only_the_saturated_node() {
-    if let Some(fixture) = IngressFixture::postgres("parked_push_capacity").await {
-        parked_uncertainty_backpressures_only_the_saturated_node(fixture).await;
-    }
 }

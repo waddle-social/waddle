@@ -648,15 +648,6 @@ async fn queue_offline_delivery_publishes_first_party_xep0357_notification_witho
     queue_offline_delivery_publishes_first_party_xep0357_notification_without_touching_external_registrations_scenario(messages_offline::sqlite_state().await).await;
 }
 
-#[tokio::test]
-async fn queue_offline_delivery_publishes_first_party_xep0357_notification_without_touching_external_registrations_postgres(
-) {
-    if let Some((fixture, state)) = messages_offline::postgres_state("offline_notification").await {
-        queue_offline_delivery_publishes_first_party_xep0357_notification_without_touching_external_registrations_scenario(state).await;
-        fixture.close().await;
-    }
-}
-
 async fn queue_offline_delivery_publishes_first_party_xep0357_notification_without_touching_external_registrations_scenario(
     state: Arc<WebSocketState>,
 ) {
@@ -921,17 +912,6 @@ async fn queue_offline_delivery_persists_candidate_before_xep0357_registration_e
     .await;
 }
 
-#[tokio::test]
-async fn queue_offline_delivery_persists_candidate_before_xep0357_registration_exists_postgres() {
-    if let Some((fixture, state)) = messages_offline::postgres_state("offline_notification").await {
-        queue_offline_delivery_persists_candidate_before_xep0357_registration_exists_scenario(
-            state,
-        )
-        .await;
-        fixture.close().await;
-    }
-}
-
 async fn queue_offline_delivery_persists_candidate_before_xep0357_registration_exists_scenario(
     state: Arc<WebSocketState>,
 ) {
@@ -1025,15 +1005,6 @@ async fn queue_offline_delivery_preserves_frozen_candidate_when_mam_row_is_missi
         messages_offline::sqlite_state().await,
     )
     .await;
-}
-
-#[tokio::test]
-async fn queue_offline_delivery_preserves_frozen_candidate_when_mam_row_is_missing_postgres() {
-    if let Some((fixture, state)) = messages_offline::postgres_state("offline_notification").await {
-        queue_offline_delivery_preserves_frozen_candidate_when_mam_row_is_missing_scenario(state)
-            .await;
-        fixture.close().await;
-    }
 }
 
 async fn queue_offline_delivery_preserves_frozen_candidate_when_mam_row_is_missing_scenario(
@@ -2516,15 +2487,6 @@ async fn queue_offline_delivery_suppresses_xep0357_when_xep0492_direct_chat_is_n
     .await;
 }
 
-#[tokio::test]
-async fn queue_offline_delivery_suppresses_xep0357_when_xep0492_direct_chat_is_never_postgres() {
-    if let Some((fixture, state)) = messages_offline::postgres_state("offline_notification").await {
-        queue_offline_delivery_suppresses_xep0357_when_xep0492_direct_chat_is_never_scenario(state)
-            .await;
-        fixture.close().await;
-    }
-}
-
 async fn queue_offline_delivery_suppresses_xep0357_when_xep0492_direct_chat_is_never_scenario(
     state: Arc<WebSocketState>,
 ) {
@@ -2657,14 +2619,6 @@ async fn xep0357_suppression_preserves_mam_inbox_pending_delivery_and_audit() {
         messages_offline::sqlite_state().await,
     )
     .await;
-}
-
-#[tokio::test]
-async fn xep0357_suppression_preserves_mam_inbox_pending_delivery_and_audit_postgres() {
-    if let Some((fixture, state)) = messages_offline::postgres_state("offline_notification").await {
-        xep0357_suppression_preserves_mam_inbox_pending_delivery_and_audit_scenario(state).await;
-        fixture.close().await;
-    }
 }
 
 async fn xep0357_suppression_preserves_mam_inbox_pending_delivery_and_audit_scenario(
@@ -2881,15 +2835,6 @@ async fn queue_offline_delivery_suppresses_xep0357_for_transient_no_permanent_st
         messages_offline::sqlite_state().await,
     )
     .await;
-}
-
-#[tokio::test]
-async fn queue_offline_delivery_suppresses_xep0357_for_transient_no_permanent_store_payloads_postgres(
-) {
-    if let Some((fixture, state)) = messages_offline::postgres_state("offline_notification").await {
-        queue_offline_delivery_suppresses_xep0357_for_transient_no_permanent_store_payloads_scenario(state).await;
-        fixture.close().await;
-    }
 }
 
 async fn queue_offline_delivery_suppresses_xep0357_for_transient_no_permanent_store_payloads_scenario(
@@ -6368,41 +6313,4 @@ async fn handle_decline_through_ingress(
         .enable(stream.as_str().to_owned(), true, Some(300));
     let frame = stanza_to_xml(&Stanza::Message(message));
     super::super::frame::handle_xmpp_frame(&frame, "example.com", state, &mut conn).await
-}
-
-#[tokio::test]
-async fn queue_offline_delivery_xep0492_matrix_postgres() {
-    use waddle_xmpp::xep::NotificationLevel::{Always, Never, OnMention};
-    for (level, mention, expected) in [
-        (Always, false, 1),
-        (Always, true, 1),
-        (OnMention, false, 0),
-        (OnMention, true, 1),
-        (Never, false, 0),
-        (Never, true, 0),
-    ] {
-        let Some((fixture, state)) = messages_offline::postgres_state("offline_gate").await else {
-            return;
-        };
-        assert_eq!(
-            drive_xep0492_direct_chat_push_gate_with_state(state, level, mention, "postgres-gate")
-                .await,
-            expected
-        );
-        fixture.close().await;
-        let Some((fixture, state)) = messages_offline::postgres_state("offline_emission").await
-        else {
-            return;
-        };
-        let (candidates, jobs) = drive_xep0492_direct_chat_emission_shape_with_state(
-            state,
-            level,
-            mention,
-            "postgres-emission",
-        )
-        .await;
-        assert_eq!(candidates, expected as i64);
-        assert_eq!(jobs, expected);
-        fixture.close().await;
-    }
 }

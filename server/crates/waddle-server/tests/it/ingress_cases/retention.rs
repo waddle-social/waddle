@@ -149,22 +149,8 @@ async fn ingress_terminal_replay_reopens_sqlite() {
 }
 
 #[tokio::test]
-async fn ingress_terminal_replay_reopens_postgres() {
-    if let Some(fixture) = IngressFixture::postgres("terminal_replay").await {
-        terminal_replay_reopens(fixture).await;
-    }
-}
-
-#[tokio::test]
 async fn ingress_gc_stale_terminal_pending_intent_sqlite() {
     stale_terminal_pending_intent(IngressFixture::sqlite().await).await;
-}
-
-#[tokio::test]
-async fn ingress_gc_stale_terminal_pending_intent_postgres() {
-    if let Some(fixture) = IngressFixture::postgres("stale_terminal").await {
-        stale_terminal_pending_intent(fixture).await;
-    }
 }
 
 /// Completed custody follows canonical retention; pending payloads remain
@@ -229,11 +215,4 @@ async fn append_proofs_retire_with_their_message(fixture: IngressFixture) {
 #[tokio::test]
 async fn ingress_append_proofs_retire_with_their_message_sqlite() {
     append_proofs_retire_with_their_message(IngressFixture::sqlite().await).await;
-}
-
-#[tokio::test]
-async fn ingress_append_proofs_retire_with_their_message_postgres() {
-    if let Some(fixture) = IngressFixture::postgres("append_proof_gc").await {
-        append_proofs_retire_with_their_message(fixture).await;
-    }
 }

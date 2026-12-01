@@ -2,17 +2,14 @@
 pub mod drain;
 pub use drain::check_room_effect_lease_fence;
 pub mod render;
-mod runtime_attach;
 mod schema;
 mod store;
 mod store_jobs;
 mod supervisor;
 mod types;
-pub use runtime_attach::RoomEffectRuntimeAttachError;
 pub use store::{
-    retry_delay_ms, RoomEffectEnqueue, RoomEffectOutboxStore, VerifiedMucRoomRuntime,
-    VerifiedRoomEffectOutbox, BASE_RETRY_DELAY_MS, CLAIM_TIMEOUT_MS, MAX_ATTEMPTS,
-    MAX_RETRY_DELAY_MS,
+    retry_delay_ms, RoomEffectEnqueue, RoomEffectOutboxStore, BASE_RETRY_DELAY_MS,
+    CLAIM_TIMEOUT_MS, MAX_ATTEMPTS, MAX_RETRY_DELAY_MS,
 };
 pub use supervisor::RoomEffectArmSupervisor;
 pub use types::{

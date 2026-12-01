@@ -62,9 +62,6 @@ async fn wait_for_pass(
 
 async fn age_nonterminal_rows(fixture: &IngressFixture) {
     let sql = match fixture.db.driver() {
-        waddle_server::db::DatabaseDriver::Postgres => {
-            "UPDATE ingress_messages SET created_at = ?::timestamptz WHERE terminal_at IS NULL"
-        }
         waddle_server::db::DatabaseDriver::Sqlite => {
             "UPDATE ingress_messages SET created_at = strftime('%Y-%m-%dT%H:%M:%fZ', ?) WHERE terminal_at IS NULL"
         }
@@ -393,12 +390,6 @@ async fn sqlite_muc_decline_recovers_claim_and_inviter_route() {
     muc_decline_recovery(IngressFixture::sqlite().await, None, false).await;
 }
 #[tokio::test]
-async fn postgres_muc_decline_recovers_claim_and_inviter_route() {
-    if let Some(fixture) = IngressFixture::postgres("recovery_muc_decline").await {
-        muc_decline_recovery(fixture, None, false).await;
-    }
-}
-#[tokio::test]
 async fn sqlite_muc_decline_route_receipt_alone_settles_without_resend() {
     muc_decline_recovery(
         IngressFixture::sqlite().await,
@@ -406,12 +397,6 @@ async fn sqlite_muc_decline_route_receipt_alone_settles_without_resend() {
         false,
     )
     .await;
-}
-#[tokio::test]
-async fn postgres_muc_decline_route_receipt_alone_settles_without_resend() {
-    if let Some(fixture) = IngressFixture::postgres("recovery_muc_decline_route").await {
-        muc_decline_recovery(fixture, Some(PartialDeclineReceipt::Route), false).await;
-    }
 }
 #[tokio::test]
 async fn sqlite_muc_decline_fallback_receipt_alone_settles_without_resend() {
@@ -423,18 +408,6 @@ async fn sqlite_muc_decline_fallback_receipt_alone_settles_without_resend() {
     .await;
 }
 #[tokio::test]
-async fn postgres_muc_decline_fallback_receipt_alone_settles_without_resend() {
-    if let Some(fixture) = IngressFixture::postgres("recovery_muc_decline_fallback").await {
-        muc_decline_recovery(fixture, Some(PartialDeclineReceipt::Fallback), false).await;
-    }
-}
-#[tokio::test]
 async fn sqlite_muc_decline_recovery_preserves_newer_invitation() {
     muc_decline_recovery(IngressFixture::sqlite().await, None, true).await;
-}
-#[tokio::test]
-async fn postgres_muc_decline_recovery_preserves_newer_invitation() {
-    if let Some(fixture) = IngressFixture::postgres("recovery_muc_decline_newer").await {
-        muc_decline_recovery(fixture, None, true).await;
-    }
 }

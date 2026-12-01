@@ -338,38 +338,28 @@ async fn ghost_recovery(fixture: IngressFixture, case: GhostCase) {
 }
 
 macro_rules! paired_ghost {
-    ($sqlite:ident, $postgres:ident, $case:expr) => {
+    ($sqlite:ident, $case:expr) => {
         #[tokio::test]
         async fn $sqlite() {
             ghost_recovery(IngressFixture::sqlite().await, $case).await;
-        }
-        #[tokio::test]
-        async fn $postgres() {
-            if let Some(f) = IngressFixture::postgres(stringify!($postgres)).await {
-                ghost_recovery(f, $case).await;
-            }
         }
     };
 }
 
 paired_ghost!(
     sqlite_stalled_ghost_occupant_is_evicted_and_settled,
-    postgres_ghost_evicted,
     GhostCase::Evictable
 );
 paired_ghost!(
     sqlite_stalled_ghost_with_durable_resumable_session_stays,
-    postgres_ghost_resumable,
     GhostCase::Resumable
 );
 paired_ghost!(
     sqlite_stalled_ghost_with_live_registry_entry_stays,
-    postgres_ghost_connected,
     GhostCase::Connected
 );
 paired_ghost!(
     sqlite_stalled_ghost_with_failed_resumable_probe_stays,
-    postgres_ghost_probe_failed,
     GhostCase::ProbeFailed
 );
 

@@ -32,10 +32,10 @@ use waddle_xmpp::ownership::{ClaimEpoch, NodeIdentity};
 use super::repositories::CanonicalMessageRepository;
 use super::room_requests::RoomRequestRepository;
 use super::{IngressUowError, IngressUowTransaction};
-use crate::db::{DatabaseDriver, Transaction};
+use crate::db::Transaction;
+use crate::ingress_substrate::prepared_ingress_relation;
 use crate::ingress_substrate::{
-    prepared_ingress_relation, EnteredTransaction, PreparedAttestedReceiptWriter,
-    PreparedIngressRelation,
+    EnteredTransaction, PreparedAttestedReceiptWriter, PreparedIngressRelation,
 };
 
 /// Typed refusals of the mailbox repository.
@@ -324,19 +324,10 @@ struct Relations {
 }
 
 fn relations(
-    tx: &Transaction<'_>,
-    prepared: Option<&PreparedAttestedReceiptWriter>,
+    _tx: &Transaction<'_>,
+    _prepared: Option<&PreparedAttestedReceiptWriter>,
 ) -> Result<Relations, MailboxError> {
-    if tx.driver() != DatabaseDriver::Postgres {
-        return Err(MailboxError::PostgresRequired);
-    }
-    if prepared.is_some_and(PreparedAttestedReceiptWriter::uses_definer_api_candidate) {
-        return Err(MailboxError::DefinerApiUnsupported);
-    }
-    Ok(Relations {
-        lanes: prepared_ingress_relation(prepared, PreparedIngressRelation::MailboxLanes),
-        entries: prepared_ingress_relation(prepared, PreparedIngressRelation::MailboxEntries),
-    })
+    Err(MailboxError::PostgresRequired)
 }
 
 fn decode_entry(row: &crate::db::Row) -> Result<StoredMailboxEntry, IngressUowError> {

@@ -159,13 +159,6 @@ async fn sqlite_excluded_effects_never_gain_durable_owner_from_operational_recei
     .await;
 }
 
-#[tokio::test]
-async fn postgres_excluded_effects_never_gain_durable_owner_from_operational_receipts() {
-    if let Some(fixture) = IngressFixture::postgres("excluded_owner_boundary").await {
-        excluded_effects_never_gain_durable_owner_from_operational_receipts(fixture).await;
-    }
-}
-
 async fn empty_accepted_authority(fixture: IngressFixture) {
     // A suppressed invitation commits successfully without any obligations.
     let mut submission = fixture.submission(Some("empty-invite-authority"), "invitation");
@@ -303,20 +296,8 @@ async fn sqlite_empty_accepted_authority_rejects_new_invite_obligations() {
     empty_accepted_authority(IngressFixture::sqlite().await).await;
 }
 #[tokio::test]
-async fn postgres_empty_accepted_authority_rejects_new_invite_obligations() {
-    if let Some(fixture) = IngressFixture::postgres("empty_authority").await {
-        empty_accepted_authority(fixture).await;
-    }
-}
-#[tokio::test]
 async fn sqlite_replay_rejects_newly_enabled_room_observer() {
     newly_enabled_observer(IngressFixture::sqlite().await).await;
-}
-#[tokio::test]
-async fn postgres_replay_rejects_newly_enabled_room_observer() {
-    if let Some(fixture) = IngressFixture::postgres("observer_policy").await {
-        newly_enabled_observer(fixture).await;
-    }
 }
 
 #[test]

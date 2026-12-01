@@ -6,74 +6,33 @@ use super::{
     terminalize_message, AliasGcBudget, AliasGcProgress, AliasResolution, CanonicalSourceBinding,
     Database, DatabaseDriver, Duration, EffectReceiptKind, FrontierOutcome, IngressOrdinal,
     IngressSubstrateError, Instant, MessageEnvelope, MessageKey, MessageWriteOutcome,
-    MucArchiveContext, NormalizedTarget, OriginId, SemanticDigest, SmIngressId, TerminalizeOutcome,
-    Transaction, Utc, Uuid, WireHandledCount, ALIAS_RETENTION,
+    MucArchiveContext, NormalizedTarget, OriginId, SemanticDigest, SmIngressId, Transaction, Utc,
+    Uuid, WireHandledCount, ALIAS_RETENTION,
 };
-use crate::db::{DatabaseConfig, MigrationRunner};
+use crate::db::MigrationRunner;
 use crate::ingress_substrate::EnteredTransaction;
 use std::time::Duration as StdDuration;
 
 struct Fixture {
     db: Database,
-    postgres: Option<(sqlx::PgPool, String)>,
 }
 
 impl Fixture {
     async fn open(driver: DatabaseDriver) -> Option<Self> {
-        let (db, postgres) = match driver {
-            DatabaseDriver::Sqlite => (
-                Database::in_memory("ingress-authority")
-                    .await
-                    .expect("open SQLite"),
-                None,
-            ),
-            DatabaseDriver::Postgres => {
-                let Some(database_url) = waddle_ws_test_support::require_test_postgres_url() else {
-                    eprintln!(
-                        "skipping PostgreSQL authority test: WADDLE_TEST_POSTGRES_URL not set"
-                    );
-                    return None;
-                };
-                let admin = sqlx::PgPool::connect(&database_url)
-                    .await
-                    .expect("connect admin");
-                let schema = format!("authority_{}", Uuid::new_v4().simple());
-                sqlx::query(&format!("CREATE SCHEMA {schema}"))
-                    .execute(&admin)
-                    .await
-                    .expect("create schema");
-                let mut url = url::Url::parse(&database_url).expect("database URL");
-                let retained: Vec<_> = url
-                    .query_pairs()
-                    .filter(|(key, _)| key != "options")
-                    .map(|(key, value)| (key.into_owned(), value.into_owned()))
-                    .collect();
-                url.query_pairs_mut()
-                    .clear()
-                    .extend_pairs(retained)
-                    .append_pair("options", &format!("-c search_path={schema}"));
-                let config = DatabaseConfig::new(driver, url.to_string());
-                let db = Database::from_config("ingress-authority", &config)
-                    .await
-                    .expect("open PostgreSQL");
-                (db, Some((admin, schema)))
-            }
+        let db = match driver {
+            DatabaseDriver::Sqlite => Database::in_memory("ingress-authority")
+                .await
+                .expect("open SQLite"),
         };
         MigrationRunner::single()
             .run(&db)
             .await
             .expect("migrate authority fixture");
-        Some(Self { db, postgres })
+        Some(Self { db })
     }
 
     async fn close(self) {
         drop(self.db);
-        if let Some((admin, schema)) = self.postgres {
-            sqlx::query(&format!("DROP SCHEMA {schema} CASCADE"))
-                .execute(&admin)
-                .await
-                .expect("drop schema");
-        }
     }
 }
 
@@ -173,11 +132,6 @@ async fn malformed_stored_envelope_fails_typed(driver: DatabaseDriver) {
 #[tokio::test]
 async fn sqlite_malformed_stored_envelope_fails_typed() {
     malformed_stored_envelope_fails_typed(DatabaseDriver::Sqlite).await;
-}
-
-#[tokio::test]
-async fn postgres_malformed_stored_envelope_fails_typed() {
-    malformed_stored_envelope_fails_typed(DatabaseDriver::Postgres).await;
 }
 
 async fn envelope_roundtrip(driver: DatabaseDriver) {
@@ -483,120 +437,9 @@ macro_rules! backend_test {
     };
 }
 backend_test!(sqlite_envelope_roundtrip, envelope_roundtrip, Sqlite);
-backend_test!(postgres_envelope_roundtrip, envelope_roundtrip, Postgres);
 backend_test!(sqlite_wire_binding_unique, wire_binding_unique, Sqlite);
-backend_test!(postgres_wire_binding_unique, wire_binding_unique, Postgres);
 backend_test!(sqlite_checkpoint_frontier, checkpoint_frontier, Sqlite);
-backend_test!(postgres_checkpoint_frontier, checkpoint_frontier, Postgres);
 backend_test!(sqlite_receipts_and_gc_cascade, receipts_and_gc, Sqlite);
-backend_test!(postgres_receipts_and_gc_cascade, receipts_and_gc, Postgres);
-
-#[tokio::test]
-async fn postgres_pooled_receipt_uses_fresh_epoch_after_waiting_on_activation() {
-    let Some(fixture) = Fixture::open(DatabaseDriver::Postgres).await else {
-        return;
-    };
-    let key = MessageKey::new();
-    let mut setup = EnteredTransaction::from_fixture_transaction(
-        fixture.db.begin_immediate().await.expect("begin setup"),
-    );
-    record_message(&mut setup, key, &digest(), None)
-        .await
-        .expect("record parent");
-    insert_intent(&mut setup, key, [1; 32]).await;
-    setup.commit().await.expect("commit setup");
-
-    let application_name = format!("waddle-receipt-rc-{}", Uuid::new_v4().simple());
-    let writer_application_name = application_name.clone();
-    let pool = sqlx::postgres::PgPoolOptions::new()
-        .max_connections(1)
-        .after_connect(move |connection, _| {
-            let application_name = writer_application_name.clone();
-            Box::pin(async move {
-                sqlx::query(
-                    "SET SESSION CHARACTERISTICS AS TRANSACTION ISOLATION LEVEL REPEATABLE READ",
-                )
-                .execute(&mut *connection)
-                .await?;
-                sqlx::query("SELECT pg_catalog.set_config('application_name', $1, false)")
-                    .bind(application_name)
-                    .execute(&mut *connection)
-                    .await?;
-                Ok(())
-            })
-        })
-        .connect(fixture.db.database_url())
-        .await
-        .expect("open repeatable-read pool");
-    let receipt_db = Database::from_postgres_pool("pooled-receipt-isolation", pool.clone());
-
-    let mut activation = fixture
-        .db
-        .begin_immediate()
-        .await
-        .expect("begin activation");
-    activation
-        .execute(
-            "UPDATE ingress_protocol_epoch SET epoch = 1, activated_at = now(), lineage_uuid = '8a1d35a6-5e5a-41f1-8e2e-b864e60a4a92' WHERE id = 1",
-            (),
-        )
-        .await
-        .expect("hold epoch transition");
-    let writer = tokio::spawn(async move {
-        record_receipt_pooled(
-            &receipt_db,
-            key,
-            EffectReceiptKind::from_storage(1),
-            &[1; 32],
-        )
-        .await
-    });
-
-    let admin = &fixture.postgres.as_ref().expect("Postgres fixture").0;
-    let mut blocked = false;
-    for _ in 0..400 {
-        let waiting: i64 = sqlx::query_scalar(
-            "SELECT COUNT(*) FROM pg_stat_activity WHERE wait_event_type = 'Lock' AND query = $1 AND application_name = $2",
-        )
-        .bind(super::substrate::READ_EPOCH_POSTGRES)
-        .bind(&application_name)
-        .fetch_one(admin)
-        .await
-        .expect("inspect epoch waiter");
-        if waiting > 0 {
-            blocked = true;
-            break;
-        }
-        tokio::time::sleep(StdDuration::from_millis(25)).await;
-    }
-    assert!(blocked, "receipt must wait on the held epoch transition");
-    activation.commit().await.expect("commit epoch transition");
-    writer
-        .await
-        .expect("join receipt writer")
-        .expect("receipt observes committed epoch and installs proof");
-
-    let guard = fixture.db.guard().await.expect("verify receipt");
-    let mut rows = guard
-        .query(
-            "SELECT COUNT(*) FROM ingress_effect_receipts WHERE message_key = ?::uuid AND kind = 1 AND semantic_identity_hash = ?",
-            crate::db_params![key.to_storage().to_string(), vec![1u8; 32]],
-        )
-        .await
-        .expect("count receipt");
-    let count: i64 = rows
-        .next()
-        .await
-        .expect("receipt count row")
-        .expect("receipt count exists")
-        .get(0)
-        .expect("decode receipt count");
-    assert_eq!(count, 1);
-    drop(rows);
-    drop(guard);
-    pool.close().await;
-    fixture.close().await;
-}
 
 async fn alias_envelope_completion(driver: DatabaseDriver) {
     let Some(fixture) = Fixture::open(driver).await else {
@@ -798,162 +641,10 @@ backend_test!(
     Sqlite
 );
 backend_test!(
-    postgres_alias_envelope_completion,
-    alias_envelope_completion,
-    Postgres
-);
-backend_test!(
     sqlite_alias_identity_mismatch_fails_closed,
     alias_identity_mismatch_fails_closed,
     Sqlite
 );
-backend_test!(
-    postgres_alias_identity_mismatch_fails_closed,
-    alias_identity_mismatch_fails_closed,
-    Postgres
-);
-
-#[tokio::test]
-async fn postgres_alias_lock_serializes_before_terminalization_without_upgrade_deadlock() {
-    let Some(fixture) = Fixture::open(DatabaseDriver::Postgres).await else {
-        return;
-    };
-    let sender = "sender@example.com".parse().expect("sender");
-    let target = NormalizedTarget::Full("recipient@example.com/device".parse().expect("target"));
-    let origin = OriginId::new("locked-origin");
-    let key = MessageKey::new();
-    let digest = digest();
-    let mut seed = EnteredTransaction::from_fixture_transaction(
-        fixture
-            .db
-            .begin_immediate()
-            .await
-            .expect("seed transaction"),
-    );
-    resolve_and_record_alias(&mut seed, &sender, &target, &origin, &digest, || key)
-        .await
-        .expect("seed alias");
-    seed.commit().await.expect("commit alias");
-    let mut first = EnteredTransaction::from_fixture_transaction(
-        fixture.db.begin_immediate().await.expect("first writer"),
-    );
-    resolve_and_record_alias(
-        &mut first,
-        &sender,
-        &target,
-        &origin,
-        &digest,
-        MessageKey::new,
-    )
-    .await
-    .expect("lock alias canonical row");
-    let mut second = EnteredTransaction::from_fixture_transaction(
-        fixture.db.begin_immediate().await.expect("second writer"),
-    );
-    {
-        let resolution = resolve_and_record_alias(
-            &mut second,
-            &sender,
-            &target,
-            &origin,
-            &digest,
-            MessageKey::new,
-        );
-        tokio::pin!(resolution);
-        assert!(
-            tokio::time::timeout(StdDuration::from_millis(100), &mut resolution)
-                .await
-                .is_err(),
-            "second alias writer must block before acquiring a canonical share lock"
-        );
-        tokio::time::timeout(
-            StdDuration::from_secs(2),
-            terminalize_message(&mut first, key, Utc::now()),
-        )
-        .await
-        .expect("first writer terminalizes without lock upgrade deadlock")
-        .expect("terminalize first");
-        first.commit().await.expect("release canonical lock");
-        let result = tokio::time::timeout(StdDuration::from_secs(2), &mut resolution)
-            .await
-            .expect("second writer resumes")
-            .expect("resolve second alias");
-        assert_eq!(
-            result,
-            AliasResolution::Aliased(waddle_xmpp::ingress::AliasOutcome::Existing(key))
-        );
-    }
-    second
-        .commit()
-        .await
-        .expect("commit second alias transaction");
-    fixture.close().await;
-}
-
-#[tokio::test]
-async fn postgres_already_terminal_row_is_unconditionally_locked() {
-    let Some(fixture) = Fixture::open(DatabaseDriver::Postgres).await else {
-        return;
-    };
-    let key = MessageKey::new();
-    let mut seed = EnteredTransaction::from_fixture_transaction(
-        fixture
-            .db
-            .begin_immediate()
-            .await
-            .expect("seed transaction"),
-    );
-    record_message(&mut seed, key, &digest(), None)
-        .await
-        .expect("seed message");
-    terminalize_message(&mut seed, key, Utc::now())
-        .await
-        .expect("seed terminal state");
-    seed.commit().await.expect("commit terminal state");
-    let mut first = EnteredTransaction::from_fixture_transaction(
-        fixture
-            .db
-            .begin_immediate()
-            .await
-            .expect("first transaction"),
-    );
-    assert_eq!(
-        terminalize_message(&mut first, key, Utc::now())
-            .await
-            .expect("lock already terminal row"),
-        TerminalizeOutcome::AlreadyTerminal
-    );
-    let mut second = EnteredTransaction::from_fixture_transaction(
-        fixture
-            .db
-            .begin_immediate()
-            .await
-            .expect("second transaction"),
-    );
-    {
-        let terminalize = terminalize_message(&mut second, key, Utc::now());
-        tokio::pin!(terminalize);
-        assert!(
-            tokio::time::timeout(StdDuration::from_millis(100), &mut terminalize)
-                .await
-                .is_err(),
-            "already-terminal path must retain its unconditional canonical lock"
-        );
-        first.commit().await.expect("release lock");
-        assert_eq!(
-            tokio::time::timeout(StdDuration::from_secs(2), &mut terminalize)
-                .await
-                .expect("second resumes")
-                .expect("terminalize second"),
-            TerminalizeOutcome::AlreadyTerminal
-        );
-    }
-    second
-        .commit()
-        .await
-        .expect("commit second terminal transaction");
-    fixture.close().await;
-}
 
 async fn checkpoint_flush_never_regresses(driver: DatabaseDriver) {
     let Some(fixture) = Fixture::open(driver).await else {
@@ -1021,21 +712,11 @@ backend_test!(
     checkpoint_flush_never_regresses,
     Sqlite
 );
-backend_test!(
-    postgres_checkpoint_flush_never_regresses,
-    checkpoint_flush_never_regresses,
-    Postgres
-);
 
 backend_test!(
     sqlite_typed_envelope_retry_after_storage_roundtrip,
     typed_envelope_retry_after_storage_roundtrip,
     Sqlite
-);
-backend_test!(
-    postgres_typed_envelope_retry_after_storage_roundtrip,
-    typed_envelope_retry_after_storage_roundtrip,
-    Postgres
 );
 
 async fn room_observer_owner_envelope_attachment(driver: DatabaseDriver) {
@@ -1110,11 +791,6 @@ async fn room_observer_owner_envelope_attachment(driver: DatabaseDriver) {
 #[tokio::test]
 async fn sqlite_room_observer_owner_attaches_envelope_once() {
     room_observer_owner_envelope_attachment(DatabaseDriver::Sqlite).await;
-}
-
-#[tokio::test]
-async fn postgres_room_observer_owner_attaches_envelope_once() {
-    room_observer_owner_envelope_attachment(DatabaseDriver::Postgres).await;
 }
 
 #[test]
@@ -1195,11 +871,6 @@ async fn gc_rechecks_pending_intents_under_canonical_lock(driver: DatabaseDriver
 #[tokio::test]
 async fn sqlite_gc_rechecks_pending_intents_under_canonical_lock() {
     gc_rechecks_pending_intents_under_canonical_lock(DatabaseDriver::Sqlite).await;
-}
-
-#[tokio::test]
-async fn postgres_gc_rechecks_pending_intents_under_canonical_lock() {
-    gc_rechecks_pending_intents_under_canonical_lock(DatabaseDriver::Postgres).await;
 }
 
 fn pair_gc_budget() -> AliasGcBudget {
@@ -1343,10 +1014,6 @@ async fn pair_waits_for_both_tails(driver: DatabaseDriver) {
 #[tokio::test]
 async fn sqlite_rejection_pair_waits_for_both_tails() {
     pair_waits_for_both_tails(DatabaseDriver::Sqlite).await;
-}
-#[tokio::test]
-async fn postgres_rejection_pair_waits_for_both_tails() {
-    pair_waits_for_both_tails(DatabaseDriver::Postgres).await;
 }
 
 #[tokio::test]
@@ -1611,47 +1278,6 @@ async fn sqlite_pair_delete_rolls_back_after_child_and_readback_handles_lost_ack
     fixture.close().await;
 }
 
-#[tokio::test]
-async fn postgres_pair_gc_skips_locked_child_and_retries() {
-    let Some(fixture) = Fixture::open(DatabaseDriver::Postgres).await else {
-        return;
-    };
-    let now = Utc::now();
-    let expired = now - ALIAS_RETENTION - Duration::days(1);
-    let mut tx = EnteredTransaction::from_fixture_transaction(
-        fixture.db.begin_immediate().await.expect("seed"),
-    );
-    let (source, child) = seed_rejection_pair(&mut tx, expired).await;
-    tx.commit().await.expect("commit");
-    let mut blocker = fixture.db.begin().await.expect("independent connection");
-    let mut rows = blocker
-        .query(
-            "SELECT 1 FROM ingress_messages WHERE message_key = ?::uuid FOR UPDATE",
-            crate::db_params![child.to_storage().to_string()],
-        )
-        .await
-        .expect("lock child");
-    assert!(rows.next().await.expect("locked").is_some());
-    drop(rows);
-    let budget = pair_gc_budget();
-    let cutoff = (now - ALIAS_RETENTION).to_rfc3339();
-    let blocked = gc_candidate_batch(&fixture.db, now, &cutoff, vec![source], &budget)
-        .await
-        .expect("skip child lock");
-    assert_eq!(blocked.deleted_messages, 0);
-    assert_eq!(blocked.skipped_locked, 1);
-    blocker.rollback().await.expect("release");
-    assert_pair_present(&fixture.db, source, child).await;
-    assert_eq!(
-        gc_candidate_batch(&fixture.db, now, &cutoff, vec![source], &budget)
-            .await
-            .expect("collect")
-            .deleted_messages,
-        2
-    );
-    fixture.close().await;
-}
-
 async fn gc_retains_bound_undecided_remote_source(driver: DatabaseDriver) {
     let Some(fixture) = Fixture::open(driver).await else {
         return;
@@ -1764,11 +1390,6 @@ async fn gc_retains_bound_undecided_remote_source(driver: DatabaseDriver) {
 #[tokio::test]
 async fn sqlite_gc_retains_bound_undecided_remote_source() {
     gc_retains_bound_undecided_remote_source(DatabaseDriver::Sqlite).await;
-}
-
-#[tokio::test]
-async fn postgres_gc_retains_bound_undecided_remote_source() {
-    gc_retains_bound_undecided_remote_source(DatabaseDriver::Postgres).await;
 }
 
 #[tokio::test]

@@ -5,10 +5,10 @@ mod recovery_storage;
 use super::{
     async_trait, flush_for_resource, flush_for_resource_with_retry,
     resume_flush_for_resource_with_retry, Arc, ArchiveResolveError, ArchiveResolver, BareJid,
-    ConnectionRegistry, Database, DatabaseConfig, DatabaseDriver, DatabasePendingDeliveryStorage,
-    FlushContext, FlushOutcome, FullJid, InsertOutcome, MamArchiveResolver, NullArchiveResolver,
-    PendingDeliveryStorage, PendingDispatchGate, PendingDispatchReadiness, PendingRowId,
-    PendingStorageError, QuotaPolicy, SmSessionId, Stanza, StanzaId, FLUSH_BATCH_SIZE,
+    ConnectionRegistry, Database, DatabasePendingDeliveryStorage, FlushContext, FlushOutcome,
+    FullJid, InsertOutcome, MamArchiveResolver, NullArchiveResolver, PendingDeliveryStorage,
+    PendingDispatchGate, PendingDispatchReadiness, PendingRowId, PendingStorageError, QuotaPolicy,
+    SmSessionId, Stanza, StanzaId, FLUSH_BATCH_SIZE,
 };
 use chrono::Utc;
 use kameo::actor::{ActorRef, Spawn};
@@ -20,52 +20,6 @@ use xmpp_parsers::message::{Message, MessageType};
 
 fn bare(s: &str) -> BareJid {
     s.parse().expect("bare jid")
-}
-
-fn postgres_url_with_search_path(database_url: &str, schema: &str) -> String {
-    let mut url = url::Url::parse(database_url).expect("parse postgres URL");
-    url.query_pairs_mut()
-        .append_pair("options", &format!("-csearch_path={schema}"));
-    url.to_string()
-}
-
-async fn create_postgres_test_schema(database_url: &str, prefix: &str) -> (String, String) {
-    let schema = format!("{prefix}_{}", uuid::Uuid::new_v4().simple());
-    let db = crate::db::Database::from_config(
-        "pending_delivery_test_schema",
-        &crate::db::DatabaseConfig::new(
-            crate::db::DatabaseDriver::Postgres,
-            database_url.to_string(),
-        ),
-    )
-    .await
-    .expect("open postgres for test schema");
-    db.guard()
-        .await
-        .expect("postgres schema guard")
-        .execute(&format!("CREATE SCHEMA {schema}"), ())
-        .await
-        .expect("create postgres test schema");
-    let scoped_url = postgres_url_with_search_path(database_url, &schema);
-    (schema, scoped_url)
-}
-
-async fn drop_postgres_test_schema(database_url: &str, schema: &str) {
-    let db = crate::db::Database::from_config(
-        "pending_delivery_test_schema_cleanup",
-        &crate::db::DatabaseConfig::new(
-            crate::db::DatabaseDriver::Postgres,
-            database_url.to_string(),
-        ),
-    )
-    .await
-    .expect("open postgres for test schema cleanup");
-    db.guard()
-        .await
-        .expect("postgres cleanup guard")
-        .execute(&format!("DROP SCHEMA {schema} CASCADE"), ())
-        .await
-        .expect("drop postgres test schema");
 }
 
 /// A fresh, empty actor-authoritative registry for
@@ -501,18 +455,6 @@ async fn sqlite_v1014_claim_reset_is_one_time_and_rows_flush_on_first_reconnect(
     let path = dir.path().join("pending-delivery-v1014.sqlite");
     let database_url = format!("sqlite://{}", path.to_str().expect("UTF-8 sqlite path"));
     assert_v1014_claim_reset_once(&database_url).await;
-}
-
-#[tokio::test]
-async fn postgres_v1014_claim_reset_is_one_time_and_rows_flush_on_first_reconnect() {
-    let Some(base_url) = waddle_ws_test_support::require_test_postgres_url() else {
-        eprintln!("skipping: WADDLE_TEST_POSTGRES_URL not set (V1014 pending claim reset)");
-        return;
-    };
-    let (schema, scoped_url) =
-        create_postgres_test_schema(&base_url, "pending_v1014_claim_reset").await;
-    assert_v1014_claim_reset_once(&scoped_url).await;
-    drop_postgres_test_schema(&base_url, &schema).await;
 }
 
 #[tokio::test]
@@ -1058,19 +1000,6 @@ async fn archive_ordered_pending_batches_follow_mam_positions_without_row_id_cur
     assert_archive_ordered_pending_batches(&storage).await;
 }
 
-#[tokio::test]
-async fn postgres_archive_ordered_pending_batches_follow_mam_positions_without_row_id_cursor() {
-    let Some(database_url) = waddle_ws_test_support::require_test_postgres_url() else {
-        eprintln!("skipping: WADDLE_TEST_POSTGRES_URL not set (archive ordered pending)");
-        return;
-    };
-    let (schema, scoped_url) = create_postgres_test_schema(&database_url, "pending_order").await;
-    let storage = ordered_pending_fixture(Some(&scoped_url)).await;
-    assert_archive_ordered_pending_batches(&storage).await;
-    drop(storage);
-    drop_postgres_test_schema(&database_url, &schema).await;
-}
-
 async fn assert_mixed_pending_order(storage: &DatabasePendingDeliveryStorage) {
     let recipient = bare("alice@example.com");
     let session = SmSessionId::new("mixed-pending");
@@ -1180,19 +1109,6 @@ async fn assert_mixed_claim_batches(
 async fn archive_ordered_pending_batches_preserve_mixed_fifo() {
     let storage = ordered_pending_fixture(None).await;
     assert_mixed_pending_order(&storage).await;
-}
-
-#[tokio::test]
-async fn postgres_archive_ordered_pending_batches_preserve_mixed_fifo() {
-    let Some(database_url) = waddle_ws_test_support::require_test_postgres_url() else {
-        eprintln!("skipping: WADDLE_TEST_POSTGRES_URL not set (mixed pending order)");
-        return;
-    };
-    let (schema, scoped_url) = create_postgres_test_schema(&database_url, "pending_mixed").await;
-    let storage = ordered_pending_fixture(Some(&scoped_url)).await;
-    assert_mixed_pending_order(&storage).await;
-    drop(storage);
-    drop_postgres_test_schema(&database_url, &schema).await;
 }
 
 struct FixedPendingDispatch(PendingDispatchReadiness);
@@ -2260,196 +2176,6 @@ async fn db_storage_quota_returns_quota_exceeded_outcome() {
         InsertOutcome::QuotaExceeded
     );
     assert_eq!(storage.count(&recipient).await.unwrap(), 2);
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn postgres_two_connections_serialize_the_final_quota_slot() {
-    let Some(database_url) = waddle_ws_test_support::require_test_postgres_url() else {
-        eprintln!(
-            "skipping: WADDLE_TEST_POSTGRES_URL not set \
-             (pending_delivery final-quota race)"
-        );
-        return;
-    };
-    let recipient_text = format!("quota-race-{}@example.com", uuid::Uuid::new_v4());
-    let recipient = bare(&recipient_text);
-    let storage_a = DatabasePendingDeliveryStorage::open(
-        Some(&database_url),
-        QuotaPolicy::CountCap { max_rows: 1 },
-    )
-    .await
-    .expect("open first postgres storage");
-    let storage_b = DatabasePendingDeliveryStorage::open(
-        Some(&database_url),
-        QuotaPolicy::CountCap { max_rows: 1 },
-    )
-    .await
-    .expect("open second postgres storage");
-
-    let barrier = std::sync::Arc::new(tokio::sync::Barrier::new(3));
-    let task_a = {
-        let barrier = barrier.clone();
-        let recipient_text = recipient_text.clone();
-        tokio::spawn(async move {
-            barrier.wait().await;
-            storage_a
-                .insert(transient_row(&recipient_text, "first contender"))
-                .await
-        })
-    };
-    let task_b = {
-        let barrier = barrier.clone();
-        let recipient_text = recipient_text.clone();
-        tokio::spawn(async move {
-            barrier.wait().await;
-            storage_b
-                .insert(transient_row(&recipient_text, "second contender"))
-                .await
-        })
-    };
-    barrier.wait().await;
-    let mut outcomes = vec![
-        task_a
-            .await
-            .expect("first task joins")
-            .expect("first insert"),
-        task_b
-            .await
-            .expect("second task joins")
-            .expect("second insert"),
-    ];
-    outcomes.sort_by_key(|outcome| match outcome {
-        InsertOutcome::Inserted => 0,
-        InsertOutcome::QuotaExceeded => 1,
-        InsertOutcome::RecipientRetired => 2,
-    });
-    assert_eq!(
-        outcomes,
-        vec![InsertOutcome::Inserted, InsertOutcome::QuotaExceeded]
-    );
-
-    let cleanup = DatabasePendingDeliveryStorage::open(Some(&database_url), QuotaPolicy::Unlimited)
-        .await
-        .expect("open cleanup storage");
-    let rows = cleanup.list(&recipient).await.expect("list race rows");
-    assert_eq!(rows.len(), 1);
-    assert_eq!(
-        cleanup
-            .delete_row(&rows[0].id)
-            .await
-            .expect("delete race winner"),
-        1
-    );
-}
-
-#[tokio::test]
-async fn postgres_v1014_startup_reset_preserves_and_releases_claimed_rows() {
-    use crate::db::{Database, DatabaseConfig, DatabaseDriver};
-
-    let Some(database_url) = waddle_ws_test_support::require_test_postgres_url() else {
-        eprintln!(
-            "skipping: WADDLE_TEST_POSTGRES_URL not set \
-             (pending_delivery V1014 claim reset)"
-        );
-        return;
-    };
-    let schema = format!(
-        "waddle_test_pending_v1014_{}",
-        uuid::Uuid::new_v4().simple()
-    );
-    let admin = sqlx::PgPool::connect(&database_url)
-        .await
-        .expect("connect postgres admin");
-    sqlx::query(&format!("CREATE SCHEMA {schema}"))
-        .execute(&admin)
-        .await
-        .expect("create isolated schema");
-    let mut url = url::Url::parse(&database_url).expect("parse postgres url");
-    let retained: Vec<(String, String)> = url
-        .query_pairs()
-        .filter(|(key, _)| key != "options")
-        .map(|(key, value)| (key.into_owned(), value.into_owned()))
-        .collect();
-    url.query_pairs_mut()
-        .clear()
-        .extend_pairs(retained.iter().map(|(key, value)| (key, value)))
-        .append_pair("options", &format!("-c search_path={schema}"));
-    let db = Database::from_config(
-        "pending-v1014-reset",
-        &DatabaseConfig::new(DatabaseDriver::Postgres, url.to_string()),
-    )
-    .await
-    .expect("open isolated database");
-    db.execute(
-        "CREATE TABLE pending_delivery (\
-            row_id TEXT PRIMARY KEY, recipient_jid TEXT NOT NULL, \
-            original_receipt_at BIGINT NOT NULL, payload_kind TEXT NOT NULL, \
-            archive_stanza_by TEXT, archive_stanza_id TEXT, transient_xml TEXT, \
-            flushed_in_session TEXT, outbound_sequence INTEGER, \
-            notification_outboxed_at_ms BIGINT, claimed_at_ms BIGINT\
-         )",
-    )
-    .await
-    .expect("create pre-startup pending table");
-    for (row_id, session) in [
-        ("claimed-sm", "sm-session"),
-        ("claimed-transient", "transient:flush"),
-    ] {
-        db.guard()
-            .await
-            .expect("seed connection")
-            .execute(
-                "INSERT INTO pending_delivery (\
-                    row_id, recipient_jid, original_receipt_at, payload_kind, transient_xml, \
-                    flushed_in_session, outbound_sequence, claimed_at_ms\
-                 ) VALUES (?, 'pending-v1014@example.com', 1, 'transient', \
-                    '<message xmlns=\"jabber:client\"/>', ?, 7, 9)",
-                crate::db_params![row_id, session],
-            )
-            .await
-            .expect("seed claimed row");
-    }
-
-    let storage = DatabasePendingDeliveryStorage::from_database(db.clone(), QuotaPolicy::Unlimited)
-        .await
-        .expect("startup initializes and resets claims");
-    let recipient = bare("pending-v1014@example.com");
-    let rows = storage.list(&recipient).await.expect("list preserved rows");
-    assert_eq!(rows.len(), 2);
-    assert!(rows
-        .iter()
-        .all(|row| row.flushed_in_session.is_none() && row.outbound_sequence.is_none()));
-    let claim_conn = db.guard().await.expect("claim reset connection");
-    let mut claim_rows = claim_conn
-        .query(
-            "SELECT COUNT(*) FROM pending_delivery \
-             WHERE recipient_jid = 'pending-v1014@example.com' AND claimed_at_ms IS NULL",
-            (),
-        )
-        .await
-        .expect("query cleared claim timestamps");
-    let cleared_claims: i64 = claim_rows
-        .next()
-        .await
-        .expect("advance claim count")
-        .expect("claim count row")
-        .get(0)
-        .expect("decode claim count");
-    assert_eq!(cleared_claims, 2);
-    drop(claim_rows);
-    drop(claim_conn);
-    let claimed = storage
-        .claim_for_session(&recipient, &SmSessionId::new("first-reconnect"))
-        .await
-        .expect("first reconnect claims reset rows");
-    assert_eq!(claimed.len(), 2);
-
-    drop(storage);
-    drop(db);
-    sqlx::query(&format!("DROP SCHEMA {schema} CASCADE"))
-        .execute(&admin)
-        .await
-        .expect("drop isolated schema");
 }
 
 #[tokio::test]
@@ -3855,144 +3581,6 @@ async fn xep0160_pending_delivery_survives_server_restart() {
     assert_eq!(body, Some("across-restart"));
 }
 
-/// Regression: `original_receipt_at` stores `timestamp_millis()` (i64
-/// ms-since-epoch). On Postgres, the column MUST be `BIGINT` — using
-/// `INTEGER` (i32, max ~2.1B) overflowed on every write past
-/// 2001-09-09, breaking XEP-0160 offline DM delivery on SM session
-/// resume / detach promotion (production logs spammed
-/// `numeric_value_out_of_range`).
-///
-/// CI runs only against SQLite (where `INTEGER` is dynamic-width), so
-/// the bug slipped past the existing SQLite-backed coverage. This test
-/// opts in to a real Postgres via `WADDLE_TEST_POSTGRES_URL` and proves
-/// the round-trip with a 2026-era millisecond value that does not fit
-/// in i32.
-#[tokio::test]
-async fn db_storage_postgres_handles_i32_overflow_receipt_ms() {
-    let Some(database_url) = waddle_ws_test_support::require_test_postgres_url() else {
-        eprintln!(
-            "skipping: WADDLE_TEST_POSTGRES_URL not set \
-             (postgres-backed regression for pending_delivery BIGINT)"
-        );
-        return;
-    };
-
-    let storage = DatabasePendingDeliveryStorage::open(Some(&database_url), QuotaPolicy::Unlimited)
-        .await
-        .expect("open postgres storage");
-
-    // 2026-era ms timestamp — comfortably past i32::MAX (~2.147B). A
-    // pre-fix `INTEGER` column would reject this with
-    // `22003 numeric_value_out_of_range`.
-    let receipt_ms: i64 = 1_778_000_000_000;
-    assert!(
-        receipt_ms > i64::from(i32::MAX),
-        "test value must exceed i32::MAX to exercise the regression"
-    );
-    let receipt = chrono::DateTime::<chrono::Utc>::from_timestamp_millis(receipt_ms)
-        .expect("valid timestamp");
-
-    // Unique recipient per run so concurrent test runs against the
-    // same Postgres do not collide on the archived-id unique index.
-    let recipient_local = format!("alice-{}", uuid::Uuid::new_v4());
-    let recipient = bare(&format!("{recipient_local}@example.com"));
-
-    let row_id = PendingRowId::fresh();
-    let row = PendingRow {
-        id: row_id.clone(),
-        recipient: recipient.clone(),
-        original_receipt_at: receipt,
-        payload: PendingPayload::Archived(StanzaId::new(
-            uuid::Uuid::new_v4().to_string(),
-            jid::Jid::from(recipient.clone()),
-        )),
-        flushed_in_session: None,
-        outbound_sequence: None,
-    };
-    assert_eq!(
-        storage.insert(row).await.expect("insert"),
-        InsertOutcome::Inserted,
-        "BIGINT column must accept i64 ms past i32::MAX"
-    );
-
-    let rows = storage.list(&recipient).await.expect("list");
-    assert_eq!(rows.len(), 1);
-    assert_eq!(rows[0].original_receipt_at, receipt);
-
-    // Clean up by the exact row id we just inserted so repeated runs
-    // are idempotent without touching unrelated rows. `delete_older_than`
-    // is a global cutoff across all recipients — using it for test
-    // cleanup against a `WADDLE_TEST_POSTGRES_URL` pointed at a shared
-    // dev/CI database could wipe production-shaped test fixtures from
-    // other suites.
-    let deleted = storage.delete_row(&row_id).await.expect("cleanup");
-    assert_eq!(deleted, 1, "test row must be deleted by id");
-}
-
-/// Two independently-opened storage nodes must serialize the final quota slot
-/// in Postgres. The first transaction deliberately holds the recipient lock so
-/// the second node is proven to wait on the same database-owned lock rather
-/// than an in-process mutex.
-#[tokio::test]
-async fn postgres_two_connection_cap_one_race_accepts_exactly_one_insert() {
-    let Some(base_url) = waddle_ws_test_support::require_test_postgres_url() else {
-        eprintln!("skipping: WADDLE_TEST_POSTGRES_URL not set (pending quota race)");
-        return;
-    };
-    let (schema, scoped_url) = create_postgres_test_schema(&base_url, "pending_cap_one_race").await;
-    let quota = QuotaPolicy::CountCap { max_rows: 1 };
-    let storage_a = DatabasePendingDeliveryStorage::open(Some(&scoped_url), quota)
-        .await
-        .expect("open first pending node");
-    let storage_b = DatabasePendingDeliveryStorage::open(Some(&scoped_url), quota)
-        .await
-        .expect("open second pending node");
-    let recipient_text = format!("quota-race-{}@example.com", uuid::Uuid::new_v4());
-    let recipient = bare(&recipient_text);
-    let row_a = transient_row(&recipient_text, "node A");
-    let row_b = transient_row(&recipient_text, "node B");
-
-    let db_a = storage_a.database();
-    let mut tx_a = db_a.begin().await.expect("begin first insert transaction");
-    tx_a.execute(
-        "SELECT pg_advisory_xact_lock(hashtext(?))",
-        crate::db_params![recipient.to_string()],
-    )
-    .await
-    .expect("hold recipient advisory lock on first connection");
-
-    let mut node_b = tokio::spawn(async move { storage_b.insert(row_b).await });
-    assert!(
-        tokio::time::timeout(std::time::Duration::from_millis(150), &mut node_b)
-            .await
-            .is_err(),
-        "the second node must block on the database-owned recipient lock"
-    );
-
-    let outcome_a =
-        crate::pending_delivery::database::insert_in_transaction(&mut tx_a, &row_a, quota, None)
-            .await
-            .expect("first node inserts final quota slot");
-    assert_eq!(outcome_a, InsertOutcome::Inserted);
-    tx_a.commit().await.expect("commit first insert");
-
-    let outcome_b = node_b
-        .await
-        .expect("second insert task")
-        .expect("second insert outcome");
-    assert_eq!(outcome_b, InsertOutcome::QuotaExceeded);
-    assert_eq!(storage_a.count(&recipient).await.expect("count rows"), 1);
-    let rows = storage_a.list(&recipient).await.expect("list accepted row");
-    assert_eq!(rows.len(), 1);
-    storage_a
-        .delete_row(&rows[0].id)
-        .await
-        .expect("cleanup accepted row");
-    drop(storage_a);
-    drop(db_a);
-    drop_postgres_test_schema(&base_url, &schema).await;
-}
-
 // ── ADR-0017 Phase 3 Slice 5 FIX 3 (council-adjudicated): fenced Q6
 // promotion insert — duplicate-promotion (double-janitor) prevention ──
 
@@ -5362,19 +4950,6 @@ async fn sqlite_ambiguous_release_preserves_same_stream_claim_across_storage_han
 }
 
 #[tokio::test]
-async fn postgres_ambiguous_release_preserves_same_stream_claim_across_storage_handles() {
-    let Some(database_url) = waddle_ws_test_support::require_test_postgres_url() else {
-        return;
-    };
-    let (schema, scoped_url) = create_postgres_test_schema(&database_url, "pending_token").await;
-    assert_ambiguous_release_across_storage_handles(
-        ordered_pending_fixture(Some(&scoped_url)).await,
-    )
-    .await;
-    drop_postgres_test_schema(&database_url, &schema).await;
-}
-
-#[tokio::test]
 async fn seal_wakes_claimed_flush_releases_head_and_suffix_and_retries_failed_releases() {
     let fault = Arc::new(OrderingReleaseFails {
         inner: ordered_pending_fixture(None).await,
@@ -5875,21 +5450,6 @@ async fn sqlite_pending_admission_fences_independent_producers() {
         .await
         .expect("second SQLite handle");
     assert_atomic_pending_admission(storage, other).await;
-}
-
-#[tokio::test]
-async fn postgres_pending_admission_fences_independent_producers() {
-    let Some(database_url) = waddle_ws_test_support::require_test_postgres_url() else {
-        return;
-    };
-    let (schema, scoped_url) =
-        create_postgres_test_schema(&database_url, "pending_admission").await;
-    let storage = ordered_pending_fixture(Some(&scoped_url)).await;
-    let other = DatabasePendingDeliveryStorage::open(Some(&scoped_url), QuotaPolicy::Unlimited)
-        .await
-        .expect("independent PostgreSQL pool");
-    assert_atomic_pending_admission(storage, other).await;
-    drop_postgres_test_schema(&database_url, &schema).await;
 }
 
 struct CountTransientArchiveFailure(Arc<std::sync::atomic::AtomicUsize>);

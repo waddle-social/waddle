@@ -79,12 +79,6 @@ async fn retraction_tombstone(fixture: IngressFixture) {
 async fn ingress_retraction_tombstone_sqlite() {
     retraction_tombstone(IngressFixture::sqlite().await).await;
 }
-#[tokio::test]
-async fn ingress_retraction_tombstone_postgres() {
-    if let Some(fixture) = IngressFixture::postgres("retraction_tombstone").await {
-        retraction_tombstone(fixture).await;
-    }
-}
 
 async fn tombstoned_retry_does_not_recreate_inbox(fixture: IngressFixture) {
     use waddle_server::ingress::effects::PlanEffectDependency;
@@ -184,11 +178,4 @@ async fn tombstoned_retry_does_not_recreate_inbox(fixture: IngressFixture) {
 #[tokio::test]
 async fn ingress_tombstoned_retry_keeps_inbox_missing_sqlite() {
     tombstoned_retry_does_not_recreate_inbox(IngressFixture::sqlite().await).await;
-}
-
-#[tokio::test]
-async fn ingress_tombstoned_retry_keeps_inbox_missing_postgres() {
-    if let Some(fixture) = IngressFixture::postgres("tombstone_inbox_missing").await {
-        tombstoned_retry_does_not_recreate_inbox(fixture).await;
-    }
 }

@@ -188,13 +188,5 @@ path = "src/main.rs"
 name = "waddle-identity-audit"
 path = "src/bin/identity_audit/main.rs"
 
-[[bin]]
-name = "waddle-attestation-observe"
-path = "src/bin/attestation_observe/main.rs"
-
 [lints]
 workspace = true
-
-# Disposable Linux native service fixture; never linked into release targets.
-[target.'cfg(target_os = "linux")'.dev-dependencies]
-waddle-native-fixture = { path = "../../experiments/native-fixture" }

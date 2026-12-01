@@ -19,7 +19,7 @@ use uuid::Uuid;
 use waddle_broker::{
     BrokerCustodyService, BrokerError, EnrollCredentialInput, Key256, KeyHierarchyService,
     KmsError, KmsKeyRef, KmsProvider, ScalewayKmsConfig, ScalewayKmsProvider, SecretBytes,
-    SqliteCompatLedgerStore,
+    TursoLedgerStore,
 };
 use waddle_broker_core::identity::{AccountId, TenantId};
 use zeroize::Zeroizing;
@@ -473,8 +473,9 @@ async fn scaleway_kms_create_lookup_encrypt_decrypt_and_destroy_wire_contract() 
         "waddle.social",
         Arc::clone(&kms_arc),
     ));
+    let ledger_dir = tempfile::TempDir::new().expect("tempdir");
     let ledger = Arc::new(
-        SqliteCompatLedgerStore::connect_in_memory()
+        TursoLedgerStore::open_in_dir(ledger_dir.path())
             .await
             .expect("ledger"),
     );

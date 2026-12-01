@@ -174,24 +174,10 @@ async fn replay_pending_position(fixture: IngressFixture) {
 async fn crash_before_commit_sqlite() {
     crash_before_commit(IngressFixture::sqlite().await).await;
 }
-/// XEP-0198 §4–§5: PostgreSQL counterpart of the dropped-transaction crash.
-#[tokio::test]
-async fn crash_before_commit_postgres() {
-    if let Some(fixture) = IngressFixture::postgres("sm_crash_before").await {
-        crash_before_commit(fixture).await;
-    }
-}
 /// XEP-0198 §4–§5: retransmitting a committed position behind an IQ hole preserves identity.
 #[tokio::test]
 async fn ambiguous_pending_wire_position_sqlite() {
     replay_pending_position(IngressFixture::sqlite().await).await;
-}
-/// XEP-0198 §4–§5: PostgreSQL counterpart of a committed retransmission behind a hole.
-#[tokio::test]
-async fn ambiguous_pending_wire_position_postgres() {
-    if let Some(fixture) = IngressFixture::postgres("sm_pending_replay").await {
-        replay_pending_position(fixture).await;
-    }
 }
 
 async fn wrapped_wire_position_is_fresh(fixture: IngressFixture) {
@@ -291,13 +277,6 @@ async fn xep0198_wrapped_wire_position_is_fresh_sqlite() {
     wrapped_wire_position_is_fresh(IngressFixture::sqlite().await).await;
 }
 
-#[tokio::test]
-async fn xep0198_wrapped_wire_position_is_fresh_postgres() {
-    if let Some(fixture) = IngressFixture::postgres("wrapped_wire_position").await {
-        wrapped_wire_position_is_fresh(fixture).await;
-    }
-}
-
 #[path = "ingress_cases/detached_progress_support.rs"]
 pub mod detached_progress_support;
 
@@ -306,13 +285,6 @@ pub mod detached_progress_support;
 #[tokio::test]
 async fn xep0198_detached_progress_restart_sqlite() {
     detached_progress_support::restart_and_retry(IngressFixture::sqlite().await).await;
-}
-
-#[tokio::test]
-async fn xep0198_detached_progress_restart_postgres() {
-    if let Some(fixture) = IngressFixture::postgres("xep0198_dp_restart").await {
-        detached_progress_support::restart_and_retry(fixture).await;
-    }
 }
 
 struct DetachedRecoveryEnvironment {
@@ -375,9 +347,6 @@ async fn maintenance_recovery_appends_lost_detached_delivery_once(fixture: Ingre
         0
     );
     let backdate_pending = match fixture.db.driver() {
-        waddle_server::db::DatabaseDriver::Postgres => {
-            "UPDATE ingress_messages SET created_at = ?::timestamptz WHERE terminal_at IS NULL"
-        }
         waddle_server::db::DatabaseDriver::Sqlite => {
             "UPDATE ingress_messages SET created_at = strftime('%Y-%m-%dT%H:%M:%fZ', ?) WHERE terminal_at IS NULL"
         }
@@ -463,13 +432,6 @@ async fn sqlite_maintenance_recovery_appends_lost_detached_delivery_once() {
     maintenance_recovery_appends_lost_detached_delivery_once(IngressFixture::sqlite().await).await;
 }
 
-#[tokio::test]
-async fn postgres_maintenance_recovery_appends_lost_detached_delivery_once() {
-    if let Some(fixture) = IngressFixture::postgres("sm_maintenance_lost_append").await {
-        maintenance_recovery_appends_lost_detached_delivery_once(fixture).await;
-    }
-}
-
 #[path = "ingress_cases/user_actor_keyed_append.rs"]
 mod user_actor_keyed_append;
 
@@ -482,30 +444,10 @@ async fn sqlite_xep0198_user_actor_direct_keyed_append() {
     .await;
 }
 #[tokio::test]
-async fn postgres_xep0198_user_actor_direct_keyed_append() {
-    if let Some(fixture) = IngressFixture::postgres("ua_direct").await {
-        user_actor_keyed_append::local_queue_retains_append_identity(
-            fixture,
-            waddle_server::ingress::effects::delivery::PeerDeliveryKind::DirectFrame,
-        )
-        .await;
-    }
-}
-#[tokio::test]
 async fn sqlite_xep0198_user_actor_peer_keyed_append() {
     user_actor_keyed_append::local_queue_retains_append_identity(
         IngressFixture::sqlite().await,
         waddle_server::ingress::effects::delivery::PeerDeliveryKind::PeerStanza,
     )
     .await;
-}
-#[tokio::test]
-async fn postgres_xep0198_user_actor_peer_keyed_append() {
-    if let Some(fixture) = IngressFixture::postgres("ua_peer").await {
-        user_actor_keyed_append::local_queue_retains_append_identity(
-            fixture,
-            waddle_server::ingress::effects::delivery::PeerDeliveryKind::PeerStanza,
-        )
-        .await;
-    }
 }

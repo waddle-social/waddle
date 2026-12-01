@@ -7,7 +7,7 @@ use crate::ingress_uow::DeliveryProgressRepository;
 use crate::ingress_uow::EffectReceiptRepository;
 use crate::ingress_uow::{
     run_with_retry, CanonicalMessageRepository, DbRetryClass, EffectIntentRepository,
-    IngressUnitOfWork, IngressUowError, IngressUowTransaction, ReconcileVerdict,
+    IngressUowError, IngressUowTransaction, ReconcileVerdict,
 };
 use crate::server::routes::interpret::effects::PlanFailure;
 use crate::server::routes::interpret::effects::PlanSuppressionPolicy;
@@ -27,6 +27,7 @@ mod tests;
 mod alias_denial_replay_tests;
 
 mod implementation;
+use crate::ingress_uow::IngressUnitOfWork;
 pub use implementation::classify_failure;
 pub use implementation::commit_submission;
 pub(crate) use implementation::commit_transaction;

@@ -25,7 +25,6 @@ mod error;
 #[cfg(any(test, feature = "test-support"))]
 mod memory;
 mod row;
-mod runtime_attach;
 mod schema;
 mod store;
 
@@ -34,6 +33,5 @@ pub use error::AccountBindingStoreError;
 #[cfg(any(test, feature = "test-support"))]
 pub use memory::InMemoryAccountBindingStore;
 pub use row::StoredResource;
-pub use runtime_attach::AccountBindingAttachError;
 pub use schema::bootstrap_schema_owner as bootstrap_account_binding_owner_schema;
 pub use store::{AccountBindingStore, PresentationMark, StoredExecution};

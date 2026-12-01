@@ -17,7 +17,7 @@ use waddle_broker::{
     seal_credential_for_broker, AuthProvenance, BrokerCustodyService, BrokerSubkeyRing,
     CellAssertedAdminFlags, ClientSealContext, ColonyBrokerClaims, ColonyJwtVerifier,
     DestructionLedgerStore, DeviceKeyRegistry, Key256, KeyHierarchyService, LocalKmsProvider,
-    RootBkskPinSet, RootBkskSigner, SecretBytes, SqliteCompatLedgerStore,
+    RootBkskPinSet, RootBkskSigner, SecretBytes, TursoLedgerStore,
 };
 use waddle_broker_core::identity::{AccountId, TenantId};
 use waddle_server::credential_iq::{CredentialIqContext, CredentialIqHandler};
@@ -75,7 +75,7 @@ pub struct CredIqTestHarness {
 }
 
 impl CredIqTestHarness {
-    pub async fn new(kid: &str) -> (Self, Arc<SqliteCompatLedgerStore>) {
+    pub async fn new(kid: &str) -> (Self, Arc<TursoLedgerStore>) {
         let now_s = 1_760_000_000u64;
         let now_ms = (now_s * 1000) as i64;
         let (jwk, enc) = make_jwk(kid);
@@ -85,7 +85,7 @@ impl CredIqTestHarness {
         let kms = Arc::new(LocalKmsProvider::new());
         let hierarchy = Arc::new(KeyHierarchyService::new("example.com", kms));
         let ledger = Arc::new(
-            SqliteCompatLedgerStore::connect_in_memory()
+            TursoLedgerStore::open_in_dir(&tempfile::tempdir().expect("ledger directory").keep())
                 .await
                 .expect("ledger"),
         );

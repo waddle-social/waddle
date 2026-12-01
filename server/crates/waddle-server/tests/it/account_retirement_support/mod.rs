@@ -165,7 +165,7 @@ impl Server {
 
     /// A replica of this server with its lease registered.
     pub async fn replica(&self) -> (ReplicaLease, RequestedEndings) {
-        let mut lease = ReplicaLease::new(&self.state);
+        let mut lease = ReplicaLease::new();
         lease.keep(self.db()).await.expect("the lease registers");
         let endings = RequestedEndings::new(lease.replica());
         (lease, endings)

@@ -3,7 +3,7 @@ use jid::BareJid;
 
 use crate::mam::storage::MamStorageError;
 
-use super::{MamDatabaseBackend, SqlxMamStorage};
+use super::SqlxMamStorage;
 
 impl SqlxMamStorage {
     /// Test-only escape hatch that inserts a row directly via raw SQL,
@@ -12,7 +12,6 @@ impl SqlxMamStorage {
     /// `thread_id`) so the decode-side hard-error contract can be
     /// tested. Gated behind `cfg(test)` for in-crate tests and the
     /// `test-utils` Cargo feature for cross-crate integration tests;
-    /// sqlite-only.
     #[cfg(any(test, feature = "test-utils"))]
     #[doc(hidden)]
     pub async fn insert_raw_thread_columns_for_test(
@@ -22,11 +21,7 @@ impl SqlxMamStorage {
         thread_id: Option<&str>,
         parent_thread_id: Option<&str>,
     ) -> Result<(), MamStorageError> {
-        let MamDatabaseBackend::Sqlite(pool) = &self.backend else {
-            return Err(MamStorageError::Database(
-                "insert_raw_thread_columns_for_test is sqlite-only".to_string(),
-            ));
-        };
+        let pool = &self.pool;
         let archive_jid_str = archive_jid.to_string();
         let mut tx = pool.begin().await?;
         let ordinal = super::allocation::allocate_sqlite(&mut tx, archive_jid).await?;
@@ -65,11 +60,7 @@ impl SqlxMamStorage {
         archive_id: &str,
         raw_from: &str,
     ) -> Result<(), MamStorageError> {
-        let MamDatabaseBackend::Sqlite(pool) = &self.backend else {
-            return Err(MamStorageError::Database(
-                "insert_raw_from_jid_for_test is sqlite-only".to_string(),
-            ));
-        };
+        let pool = &self.pool;
         let archive_jid_str = archive_jid.to_string();
         let mut tx = pool.begin().await?;
         let ordinal = super::allocation::allocate_sqlite(&mut tx, archive_jid).await?;
@@ -106,11 +97,7 @@ impl SqlxMamStorage {
         reply_to_id: Option<&str>,
         reply_to_jid: Option<&str>,
     ) -> Result<(), MamStorageError> {
-        let MamDatabaseBackend::Sqlite(pool) = &self.backend else {
-            return Err(MamStorageError::Database(
-                "insert_raw_reply_columns_for_test is sqlite-only".to_string(),
-            ));
-        };
+        let pool = &self.pool;
         let archive_jid_str = archive_jid.to_string();
         let mut tx = pool.begin().await?;
         let ordinal = super::allocation::allocate_sqlite(&mut tx, archive_jid).await?;
@@ -141,7 +128,6 @@ impl SqlxMamStorage {
     /// typed [`xmpp_parsers::message::MessageType`] field can be
     /// tested. Gated behind `cfg(test)` for in-crate tests and the
     /// `test-utils` Cargo feature for cross-crate integration tests;
-    /// sqlite-only.
     #[cfg(any(test, feature = "test-utils"))]
     #[doc(hidden)]
     pub async fn insert_raw_message_type_for_test(
@@ -150,11 +136,7 @@ impl SqlxMamStorage {
         archive_id: &str,
         raw_message_type: &str,
     ) -> Result<(), MamStorageError> {
-        let MamDatabaseBackend::Sqlite(pool) = &self.backend else {
-            return Err(MamStorageError::Database(
-                "insert_raw_message_type_for_test is sqlite-only".to_string(),
-            ));
-        };
+        let pool = &self.pool;
         let archive_jid_str = archive_jid.to_string();
         let mut tx = pool.begin().await?;
         let ordinal = super::allocation::allocate_sqlite(&mut tx, archive_jid).await?;

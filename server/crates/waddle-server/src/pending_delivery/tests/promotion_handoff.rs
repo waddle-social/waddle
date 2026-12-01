@@ -1,8 +1,7 @@
 //! Portable promotion keeps its transfer receipt independently of pending delivery.
 
 use super::{
-    bare, create_postgres_test_schema, drop_postgres_test_schema, full, transient_row, Arc,
-    Database, DatabaseConfig, DatabaseDriver, DatabasePendingDeliveryStorage, InsertOutcome,
+    bare, full, transient_row, Arc, Database, DatabasePendingDeliveryStorage, InsertOutcome,
     PendingDeliveryStorage, QuotaPolicy, SmSessionId, Utc,
 };
 
@@ -101,18 +100,6 @@ async fn sqlite_portable_promotion_retry_survives_restart_and_delivery() {
         directory.path().join("handoff.db").display()
     );
     portable_promotion_retry_survives_restart_and_delivery(&database_url).await;
-}
-
-#[tokio::test]
-async fn postgres_portable_promotion_retry_survives_restart_and_delivery() {
-    let Some(database_url) = waddle_ws_test_support::require_test_postgres_url() else {
-        eprintln!("skipping: WADDLE_TEST_POSTGRES_URL not set (portable promotion)");
-        return;
-    };
-    let (schema, scoped_url) =
-        create_postgres_test_schema(&database_url, "promotion_handoff").await;
-    portable_promotion_retry_survives_restart_and_delivery(&scoped_url).await;
-    drop_postgres_test_schema(&database_url, &schema).await;
 }
 
 async fn receipt_schema_migration_and_confirmation(database: Database) {
@@ -222,22 +209,6 @@ async fn sqlite_receipt_schema_migration_and_confirmation() {
             .expect("database"),
     )
     .await;
-}
-
-#[tokio::test]
-async fn postgres_receipt_schema_migration_and_confirmation() {
-    let Some(database_url) = waddle_ws_test_support::require_test_postgres_url() else {
-        return;
-    };
-    let (schema, scoped_url) = create_postgres_test_schema(&database_url, "receipt_schema").await;
-    let database = Database::from_config(
-        "legacy_receipts",
-        &DatabaseConfig::new(DatabaseDriver::Postgres, scoped_url),
-    )
-    .await
-    .expect("postgres database");
-    receipt_schema_migration_and_confirmation(database).await;
-    drop_postgres_test_schema(&database_url, &schema).await;
 }
 
 #[tokio::test]

@@ -13,9 +13,10 @@ use waddle_sfu::{
 use waddle_xmpp::muc::room_actor::GetActiveMujiSessions;
 use waddle_xmpp::muc::room_registry_actor::{LocalRoomJids, RoomRegistryActor};
 
+use super::CallTeardownOutboxError;
 use super::{
-    CallTeardownIntent, CallTeardownLastError, CallTeardownOutboxError, CallTeardownRetryOutcome,
-    CallTeardownRetryReason, TeardownTarget,
+    CallTeardownIntent, CallTeardownLastError, CallTeardownRetryOutcome, CallTeardownRetryReason,
+    TeardownTarget,
 };
 use crate::server::routes::muc_muji_clear::WebhookEffectOutcome;
 use crate::server::routes::websocket::{get_room_actor_result, WebSocketState};

@@ -1,4 +1,4 @@
-use crate::db::{Database, DatabaseDriver};
+use crate::db::Database;
 
 use super::types::{storage, RevisionError};
 
@@ -9,15 +9,8 @@ use super::types::{storage, RevisionError};
 /// Selecting this schema also requires a catalog/owner/privilege qualification
 /// on the serving pool, which is not supplied by this unselected module.
 pub async fn bootstrap_revisioned_sm_owner_schema(db: &Database) -> Result<(), RevisionError> {
-    if db.driver() == DatabaseDriver::Postgres && db.uses_attested_postgres_pool() {
-        return Err(RevisionError::Unsupported);
-    }
-    let binary = match db.driver() {
-        DatabaseDriver::Postgres => "BYTEA",
-        DatabaseDriver::Sqlite => "BLOB",
-    };
     let mut tx = db.begin_immediate().await.map_err(storage)?;
-    tx.execute_batch(&format!(
+    tx.execute_batch(
         "CREATE TABLE sm_revision_generations (
             generation TEXT PRIMARY KEY,
             stream_id TEXT NOT NULL,
@@ -43,12 +36,12 @@ pub async fn bootstrap_revisioned_sm_owner_schema(db: &Database) -> Result<(), R
             operation_id TEXT PRIMARY KEY,
             stream_id TEXT NOT NULL,
             generation TEXT NOT NULL,
-            input_digest {binary} NOT NULL,
+            input_digest BLOB NOT NULL,
             result TEXT NOT NULL,
             FOREIGN KEY (stream_id, generation)
                 REFERENCES sm_revision_generations (stream_id, generation)
-        );"
-    ))
+        );",
+    )
     .await
     .map_err(storage)?;
     tx.commit().await.map_err(storage)

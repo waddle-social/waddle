@@ -19,7 +19,6 @@ use waddle_xmpp_core::xep0359::OriginId;
 
 use super::groupchat;
 use super::IngressFixture;
-use crate::db::DatabaseDriver;
 use crate::ingress_substrate::{CanonicalSourceBinding, IngressSubstrateError, MessageEnvelope};
 use crate::ingress_uow::{
     CanonicalMessageRepository, EffectIntentRepository, IngressUowError, IngressUowTransaction,
@@ -155,9 +154,7 @@ async fn load_first_source(
     key: MessageKey,
 ) -> Result<Option<FirstSourceAuthority>, IngressUowError> {
     let tx = tx.transaction_mut();
-    let sql = if tx.driver() == DatabaseDriver::Postgres {
-        "SELECT source_binding_version::int, source_bare_jid, source_auth_context_id::text, source_auth_context_version::text, source_auth_epoch::text, source_sm_ingress_id::text, source_ingress_ordinal::text FROM ingress_messages WHERE message_key = ?::uuid FOR UPDATE"
-    } else {
+    let sql = {
         "SELECT source_binding_version, source_bare_jid, source_auth_context_id, source_auth_context_version, source_auth_epoch, source_sm_ingress_id, source_ingress_ordinal FROM ingress_messages WHERE message_key = ?"
     };
     let mut rows = tx
@@ -643,18 +640,4 @@ async fn sqlite_synthetic_sibling_alias_replay() {
 #[tokio::test]
 async fn sqlite_synthetic_legacy_alias_replay() {
     legacy_replay_model(IngressFixture::sqlite().await).await;
-}
-
-#[tokio::test]
-async fn postgres_synthetic_sibling_alias_replay() {
-    if let Some(fixture) = IngressFixture::postgres("synthetic_sibling_alias").await {
-        sibling_replay_model(fixture).await;
-    }
-}
-
-#[tokio::test]
-async fn postgres_synthetic_legacy_alias_replay() {
-    if let Some(fixture) = IngressFixture::postgres("synthetic_legacy_alias").await {
-        legacy_replay_model(fixture).await;
-    }
 }

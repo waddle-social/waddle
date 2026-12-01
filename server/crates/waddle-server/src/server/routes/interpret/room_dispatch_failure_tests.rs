@@ -267,18 +267,6 @@ async fn ingress_room_dispatch_registry_failure_retry_sqlite() {
     actor_failure(IngressFixture::sqlite().await, false).await;
 }
 #[tokio::test]
-async fn ingress_room_dispatch_registry_failure_retry_postgres() {
-    if let Some(fixture) = IngressFixture::postgres("dispatch_registry").await {
-        actor_failure(fixture, false).await;
-    }
-}
-#[tokio::test]
 async fn ingress_room_dispatch_snapshot_failure_retry_sqlite() {
     actor_failure(IngressFixture::sqlite().await, true).await;
-}
-#[tokio::test]
-async fn ingress_room_dispatch_snapshot_failure_retry_postgres() {
-    if let Some(fixture) = IngressFixture::postgres("dispatch_snapshot").await {
-        actor_failure(fixture, true).await;
-    }
 }

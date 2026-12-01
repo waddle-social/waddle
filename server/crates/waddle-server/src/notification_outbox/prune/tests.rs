@@ -1,5 +1,4 @@
-use super::{NotificationOutboxError, NotificationOutboxPruneOutcome, NotificationOutboxStore};
-use crate::db::Database;
+use super::NotificationOutboxStore;
 use crate::ingress::test_support::IngressFixture;
 use crate::ingress_substrate::EnteredTransaction;
 use crate::ingress_substrate::{
@@ -9,7 +8,7 @@ use crate::ingress_uow::{
     CanonicalMessageRepository, EffectDescendantRepository, EffectIntentRepository,
     EffectReceiptRepository, SmIngressRepository, SmIngressStreamRepository,
 };
-use crate::notification_outbox::test_support::{candidate, enqueue_jobs_for_test, target};
+use crate::notification_outbox::test_support::candidate;
 use crate::notification_outbox::NotificationCandidate;
 use waddle_xmpp::ingress::{
     IngressEffectIntent, IngressOrdinal, MessageKey, NotificationActivityMutation,
@@ -69,262 +68,6 @@ async fn parent(
     (key, intent)
 }
 
-async fn backend_pid(tx: &mut crate::db::Transaction<'_>) -> i32 {
-    let mut rows = tx
-        .query("SELECT pg_backend_pid()", ())
-        .await
-        .expect("backend PID");
-    rows.next()
-        .await
-        .expect("PID row")
-        .expect("PID")
-        .get(0)
-        .expect("decode PID")
-}
-
-async fn blocked_pid(fixture: &IngressFixture, blocker: i32) -> Option<i32> {
-    let conn = fixture.db.guard().await.expect("observe locks");
-    let mut rows = conn.query("SELECT pid FROM pg_stat_activity WHERE ? = ANY(pg_blocking_pids(pid)) AND wait_event_type = 'Lock'", crate::db_params![blocker]).await.expect("blocked backend");
-    rows.next()
-        .await
-        .expect("blocked row")
-        .map(|row| row.get(0).expect("blocked PID"))
-}
-
-async fn await_prune_skip_or_lock(
-    fixture: &IngressFixture,
-    pruning: &tokio::task::JoinHandle<
-        Result<NotificationOutboxPruneOutcome, NotificationOutboxError>,
-    >,
-    blocker: i32,
-) {
-    tokio::time::timeout(std::time::Duration::from_secs(2), async {
-        loop {
-            if pruning.is_finished() || blocked_pid(fixture, blocker).await.is_some() {
-                break;
-            }
-            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
-        }
-    })
-    .await
-    .expect("prune must promptly skip or reach the held row");
-}
-
-async fn candidate_prune_preserves_late_attachment_after_snapshot(
-    fixture: IngressFixture,
-    repeatable_read: bool,
-) {
-    let db = if repeatable_read {
-        let mut url = url::Url::parse(fixture.db.database_url()).expect("fixture URL");
-        let options = url
-            .query_pairs()
-            .find(|(key, _)| key == "options")
-            .map(|(_, value)| value.into_owned())
-            .unwrap_or_default();
-        let retained: Vec<(String, String)> = url
-            .query_pairs()
-            .filter(|(key, _)| key != "options")
-            .map(|(key, value)| (key.into_owned(), value.into_owned()))
-            .collect();
-        url.query_pairs_mut()
-            .clear()
-            .extend_pairs(retained)
-            .append_pair(
-                "options",
-                &format!("{options} -c default_transaction_isolation=repeatable\\ read"),
-            );
-        let config =
-            crate::db::DatabaseConfig::new(crate::db::DatabaseDriver::Postgres, url.to_string());
-        Database::from_config("prune-repeatable-read", &config)
-            .await
-            .expect("fixture-local isolation pool")
-    } else {
-        fixture.db.clone()
-    };
-    if repeatable_read {
-        let conn = db.guard().await.expect("session default");
-        let mut rows = conn
-            .query("SHOW default_transaction_isolation", ())
-            .await
-            .expect("configured isolation");
-        let configured: String = rows
-            .next()
-            .await
-            .expect("isolation row")
-            .expect("row")
-            .get(0)
-            .expect("isolation value");
-        assert_eq!(configured, "repeatable read");
-    }
-    let store = NotificationOutboxStore::try_new(db.clone())
-        .await
-        .expect("outbox");
-    if repeatable_read {
-        let (mut tx, _prepared) = store
-            .begin_prune_transaction(super::PruneMode::ordinary())
-            .await
-            .expect("bounded prune transaction");
-        let mut rows = tx
-            .query("SHOW transaction_isolation", ())
-            .await
-            .expect("prune isolation");
-        let isolation: String = rows
-            .next()
-            .await
-            .expect("isolation row")
-            .expect("row")
-            .get(0)
-            .expect("isolation value");
-        assert_eq!(
-            isolation, "read committed",
-            "pruning must pin fresh guard snapshots before its first probe"
-        );
-        drop(rows);
-        tx.commit().await.expect("isolation proof commit");
-    }
-    let candidate = candidate("late-prune-parent");
-    store.insert_candidate(&candidate).await.expect("candidate");
-    store
-        .execute("UPDATE notification_candidates SET outboxed_at_ms = 1", ())
-        .await
-        .expect("old outboxed candidate");
-    let (key, intent) = parent(&fixture, &candidate).await;
-    let mut attachment = EnteredTransaction::from_fixture_transaction(
-        fixture.db.begin().await.expect("late attachment"),
-    );
-    let pid = backend_pid(&mut attachment).await;
-    // The actual attachment path holds the candidate but does not rewrite its
-    // dedup tuple. Its new settled reference is invisible to an older DELETE.
-    NotificationOutboxStore::attach_candidate_lineage_in_transaction(
-        &mut attachment,
-        key,
-        &intent.semantic_key(),
-        &candidate,
-    )
-    .await
-    .expect("attach late canonical parent");
-    let pruning = tokio::spawn({
-        let store = store.clone();
-        async move {
-            store
-                .prune_completed_before(crate::time::now_ms(), 16)
-                .await
-        }
-    });
-    await_prune_skip_or_lock(&fixture, &pruning, pid).await;
-    attachment.commit().await.expect("late attachment commit");
-    let outcome = pruning.await.expect("pruner").expect("prune result");
-    assert_eq!(
-        outcome.candidates_deleted, 0,
-        "a stale DELETE snapshot must not erase newly attached dedup custody"
-    );
-    assert_eq!(
-        store.count_all_candidates().await.expect("candidate count"),
-        1
-    );
-    assert_eq!(fixture.count("ingress_effect_descendants").await, 1);
-    drop(store);
-    drop(db);
-    fixture.close().await;
-}
-
-#[tokio::test]
-async fn postgres_candidate_prune_preserves_late_attachment_after_snapshot() {
-    if let Some(fixture) = IngressFixture::postgres("candidate_prune_snapshot").await {
-        candidate_prune_preserves_late_attachment_after_snapshot(fixture, false).await;
-    }
-}
-
-#[tokio::test]
-async fn postgres_candidate_prune_pins_read_committed_over_repeatable_read_default() {
-    if let Some(fixture) = IngressFixture::postgres("candidate_prune_repeatable_read").await {
-        candidate_prune_preserves_late_attachment_after_snapshot(fixture, true).await;
-    }
-}
-
-#[tokio::test]
-async fn postgres_job_prune_preserves_late_legacy_attachment_after_snapshot() {
-    let Some(fixture) = IngressFixture::postgres("job_prune_snapshot").await else {
-        return;
-    };
-    let store = NotificationOutboxStore::try_new(fixture.db.clone())
-        .await
-        .expect("outbox");
-    let candidate = candidate("late-prune-job-parent");
-    enqueue_jobs_for_test(&store, &candidate, &[target()]).await;
-    let job = store.pending_outbox_jobs().await.expect("job").remove(0);
-    store
-        .execute(
-            "UPDATE notification_outbox SET status = 'published', updated_at_ms = 1",
-            (),
-        )
-        .await
-        .expect("old terminal job");
-    store
-        .execute("UPDATE notification_candidates SET outboxed_at_ms = 1", ())
-        .await
-        .expect("old candidate");
-    store
-        .execute("DELETE FROM notification_outbox_lineage", ())
-        .await
-        .expect("model legacy scheduling gap");
-    parent(&fixture, &candidate).await;
-    // Pause the actual legacy adopter after its job lock, before the first
-    // descendant INSERT. The fixture-only trigger leaves production untouched.
-    store.execute("CREATE FUNCTION prune_attachment_gate() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN PERFORM pg_advisory_xact_lock(7193931); RETURN NEW; END $$", ()).await.expect("gate function");
-    store.execute(&format!("CREATE TRIGGER prune_attachment_gate BEFORE INSERT ON ingress_effect_descendants FOR EACH ROW WHEN (NEW.descendant_key = '{}') EXECUTE FUNCTION prune_attachment_gate()", job.job_id().as_str()), ()).await.expect("job attachment gate");
-    let mut gate = fixture.db.begin().await.expect("hold gate");
-    let gate_pid = backend_pid(&mut gate).await;
-    let mut rows = gate
-        .query("SELECT pg_advisory_xact_lock(7193931)", ())
-        .await
-        .expect("hold advisory gate");
-    rows.next().await.expect("advisory row");
-    drop(rows);
-    let adoption = tokio::spawn({
-        let store = store.clone();
-        async move { store.adopt_legacy_ancestry().await }
-    });
-    let adopter_pid = tokio::time::timeout(std::time::Duration::from_secs(2), async {
-        loop {
-            if let Some(pid) = blocked_pid(&fixture, gate_pid).await {
-                break pid;
-            }
-            assert!(
-                !adoption.is_finished(),
-                "adopter must reach the gated job attachment"
-            );
-            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
-        }
-    })
-    .await
-    .expect("job attachment gate reached");
-    let pruning = tokio::spawn({
-        let store = store.clone();
-        async move {
-            store
-                .prune_completed_before(crate::time::now_ms(), 16)
-                .await
-        }
-    });
-    await_prune_skip_or_lock(&fixture, &pruning, adopter_pid).await;
-    gate.commit().await.expect("release attachment gate");
-    adoption.await.expect("adopter").expect("legacy adoption");
-    let outcome = pruning.await.expect("pruner").expect("prune result");
-    assert_eq!(
-        outcome.jobs_deleted, 0,
-        "a stale DELETE snapshot must not erase newly attached job custody"
-    );
-    assert_eq!(fixture.count("notification_outbox").await, 1);
-    assert_eq!(
-        fixture
-            .count("notification_outbox_lineage WHERE settled_at_ms IS NULL")
-            .await,
-        1
-    );
-    fixture.close().await;
-}
-
 async fn collect_at(fixture: &IngressFixture, now: chrono::DateTime<chrono::Utc>) -> usize {
     gc_expired_aliases(
         &fixture.db,
@@ -343,11 +86,7 @@ async fn collect_at(fixture: &IngressFixture, now: chrono::DateTime<chrono::Utc>
 }
 
 async fn eligibility(fixture: &IngressFixture, key: MessageKey) -> chrono::DateTime<chrono::Utc> {
-    let sql = if fixture.db.driver() == crate::db::DatabaseDriver::Postgres {
-        "SELECT to_char(retention_eligible_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"') FROM ingress_messages WHERE message_key = ?::uuid"
-    } else {
-        "SELECT retention_eligible_at FROM ingress_messages WHERE message_key = ?"
-    };
+    let sql = { "SELECT retention_eligible_at FROM ingress_messages WHERE message_key = ?" };
     let conn = fixture.db.guard().await.expect("eligibility read");
     let mut rows = conn
         .query(sql, crate::db_params![key.to_storage().to_string()])
@@ -463,13 +202,6 @@ async fn candidate_prune_waits_for_frontier_and_full_settlement_tail(fixture: In
 async fn sqlite_candidate_prune_waits_for_frontier_and_full_settlement_tail() {
     candidate_prune_waits_for_frontier_and_full_settlement_tail(IngressFixture::sqlite().await)
         .await;
-}
-
-#[tokio::test]
-async fn postgres_candidate_prune_waits_for_frontier_and_full_settlement_tail() {
-    if let Some(fixture) = IngressFixture::postgres("candidate_prune_frontier_tail").await {
-        candidate_prune_waits_for_frontier_and_full_settlement_tail(fixture).await;
-    }
 }
 
 #[tokio::test]

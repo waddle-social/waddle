@@ -86,15 +86,6 @@ pub async fn bootstrap_schema_owner(db: &Database) -> Result<(), DatabaseError> 
     // column here. SQLite has no conditional column addition, so its
     // column list is read first.
     match db.driver() {
-        DatabaseDriver::Postgres => {
-            connection
-                .execute(
-                    "ALTER TABLE account_resource_bindings \
-                     ADD COLUMN IF NOT EXISTS presence_payloads TEXT",
-                    (),
-                )
-                .await?;
-        }
         DatabaseDriver::Sqlite => {
             let present = {
                 let mut rows = connection

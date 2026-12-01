@@ -42,7 +42,6 @@ queueTasks: {
 				"experiments/grant-fence/Cargo.toml",
 				"scripts/check-poison-recovery.py",
 				"scripts/check-rust-structure.py",
-				"scripts/check-test-postgres-env.py",
 				"scripts/check-ingress-typed-entry.py",
 				"scripts/ingress-typed-entry-allowlist.txt",
 			]

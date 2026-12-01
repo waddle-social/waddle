@@ -49,17 +49,12 @@ async fn blocked_adapter(f: &IngressFixture) -> ExtensionHostAdapter {
 pub(super) async fn fail_receipts(f: &IngressFixture) {
     match f.db.driver() {
         DatabaseDriver::Sqlite => f.execute("CREATE TRIGGER fail_host_receipt BEFORE INSERT ON ingress_effect_receipts WHEN NEW.kind = 11 BEGIN SELECT RAISE(FAIL, 'injected host receipt failure'); END", ()).await,
-        DatabaseDriver::Postgres => {
-            f.execute("CREATE FUNCTION fail_host_receipt() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'injected host receipt failure'; END $$", ()).await;
-            f.execute("CREATE TRIGGER fail_host_receipt BEFORE INSERT ON ingress_effect_receipts FOR EACH ROW WHEN (NEW.kind = 11) EXECUTE FUNCTION fail_host_receipt()", ()).await;
-        }
     }
 }
 
 pub(super) async fn restore_receipts(f: &IngressFixture) {
     let sql = match f.db.driver() {
         DatabaseDriver::Sqlite => "DROP TRIGGER fail_host_receipt",
-        DatabaseDriver::Postgres => "DROP TRIGGER fail_host_receipt ON ingress_effect_receipts",
     };
     f.execute(sql, ()).await;
 }
@@ -178,20 +173,8 @@ async fn extension_host_boundary_internal_deadline_sqlite() {
     internal_deadline_accepts_committed_send(IngressFixture::sqlite().await).await;
 }
 #[tokio::test]
-async fn extension_host_boundary_internal_deadline_postgres() {
-    if let Some(f) = IngressFixture::postgres("host_response_deadline").await {
-        internal_deadline_accepts_committed_send(f).await;
-    }
-}
-#[tokio::test]
 async fn extension_host_boundary_observer_timeout_sqlite() {
     observer_timeout_preserves_committed_settlement(IngressFixture::sqlite().await).await;
-}
-#[tokio::test]
-async fn extension_host_boundary_observer_timeout_postgres() {
-    if let Some(f) = IngressFixture::postgres("host_observer_timeout").await {
-        observer_timeout_preserves_committed_settlement(f).await;
-    }
 }
 
 async fn cancel_rejection_is_denied(f: IngressFixture) {
@@ -221,12 +204,6 @@ async fn cancel_rejection_is_denied(f: IngressFixture) {
 #[tokio::test]
 async fn extension_host_boundary_cancel_is_denied_sqlite() {
     cancel_rejection_is_denied(IngressFixture::sqlite().await).await;
-}
-#[tokio::test]
-async fn extension_host_boundary_cancel_is_denied_postgres() {
-    if let Some(f) = IngressFixture::postgres("host_cancel_denied").await {
-        cancel_rejection_is_denied(f).await;
-    }
 }
 
 #[tokio::test]
@@ -319,12 +296,6 @@ async fn direct_plan_failure_stays_typed(f: IngressFixture) {
 #[tokio::test]
 async fn extension_host_boundary_direct_plan_failure_sqlite() {
     direct_plan_failure_stays_typed(IngressFixture::sqlite().await).await;
-}
-#[tokio::test]
-async fn extension_host_boundary_direct_plan_failure_postgres() {
-    if let Some(f) = IngressFixture::postgres("host_direct_plan_failure").await {
-        direct_plan_failure_stays_typed(f).await;
-    }
 }
 
 #[tokio::test]

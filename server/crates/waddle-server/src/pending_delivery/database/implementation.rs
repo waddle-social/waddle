@@ -10,9 +10,9 @@ use super::SmClaimFence;
 use super::Transaction;
 use super::Value;
 use super::{
-    async_trait, info, instrument, BareJid, Database, DatabaseConfig, DatabaseDriver,
-    InsertOutcome, IntoParams, PendingDeliveryStorage, PendingPayload, PendingRow, PendingRowId,
-    PendingStorageError, QuotaPolicy, SmSessionId,
+    async_trait, info, instrument, BareJid, Database, InsertOutcome, IntoParams,
+    PendingDeliveryStorage, PendingPayload, PendingRow, PendingRowId, PendingStorageError,
+    QuotaPolicy, SmSessionId,
 };
 use super::{decode_row, serialize_message, PAYLOAD_KIND_ARCHIVED, PAYLOAD_KIND_TRANSIENT};
 use super::{
@@ -170,91 +170,23 @@ pub(in crate::pending_delivery::database) fn claim_error_to_pending_storage_erro
 }
 
 impl DatabasePendingDeliveryStorage {
-    /// Attach the supplied owner-prepared database without initializing or repairing it.
-    ///
-    /// PostgreSQL requires the main lane of a physically attested pool; SQLite
-    /// keeps using the supplied database, including a one-connection private
-    /// in-memory database. PostgreSQL checks run on one READ COMMITTED backend
-    /// under the shared cooperative catalog fence. The checkout hook precedes
-    /// that fence. The checks do not establish future schema state, writer
-    /// readiness, deleted-row allocator high-water marks, or quiescence of
-    /// uncooperative privileged DDL. SQLite temporary objects are inspected
-    /// only on the connection used for verification; its lock wait is capped
-    /// at five seconds without relaxing tighter settings. PostgreSQL inspection
-    /// and server waits are bounded; checkout and network completion are not a
-    /// single end-to-end deadline. This API is not wired into normal startup.
-    pub async fn attach_existing(
-        db: Database,
-        quota: QuotaPolicy,
-    ) -> Result<Self, super::PendingRuntimeAttachError> {
-        super::runtime_attach::verify(&db, false).await?;
-        Ok(Self {
-            db,
-            quota,
-            fencing: None,
-            ack_windows: Default::default(),
-            retired_ledger: Default::default(),
-        })
-    }
-
-    /// Attach the production PostgreSQL writer after checking its schema and
-    /// effective privileges in the same read-only transaction.
-    pub(crate) async fn attach_runtime_postgres(
-        db: Database,
-        quota: QuotaPolicy,
-    ) -> Result<Self, super::PendingRuntimeAttachError> {
-        if db.driver() != DatabaseDriver::Postgres {
-            return Err(super::PendingRuntimeAttachError::AttestedPostgresPoolRequired);
-        }
-        super::runtime_attach::verify(&db, true).await?;
-        Ok(Self {
-            db,
-            quota,
-            fencing: None,
-            ack_windows: Default::default(),
-            retired_ledger: Default::default(),
-        })
-    }
-
-    /// Assemble a disposable fixture after owner initialization. This is not a
-    /// production schema or privilege attachment proof.
-    #[cfg(feature = "test-support")]
-    pub(crate) fn from_initialized_database_for_test(db: Database, quota: QuotaPolicy) -> Self {
-        Self {
-            db,
-            quota,
-            fencing: None,
-            ack_windows: Default::default(),
-            retired_ledger: Default::default(),
-        }
-    }
-
     pub fn database(&self) -> Database {
         self.db.clone()
     }
 
-    /// Open a backing database (or in-memory fallback when no URL is
+    /// Open a backing SQLite database (or in-memory fallback when no URL is
     /// supplied). Mirrors [`crate::inbox::DatabaseInboxStorage::open`].
-    /// Never fenced — see [`open_for_cluster_mode`] for the entry point
-    /// that attaches clustering fencing.
     pub async fn open(
         database_url: Option<&str>,
         quota: QuotaPolicy,
     ) -> Result<Self, PendingStorageError> {
         let db = match database_url {
-            Some(url) => {
-                let driver = if url.starts_with("postgres://") || url.starts_with("postgresql://") {
-                    DatabaseDriver::Postgres
-                } else {
-                    DatabaseDriver::Sqlite
-                };
-                Database::from_config(
-                    "pending_delivery",
-                    &DatabaseConfig::new(driver, url.to_string()),
-                )
-                .await
-                .map_err(|e| PendingStorageError::Other(e.to_string()))?
-            }
+            Some(url) => Database::from_config(
+                "pending_delivery",
+                &crate::db::DatabaseConfig::new(crate::db::DatabaseDriver::Sqlite, url.to_string()),
+            )
+            .await
+            .map_err(|e| PendingStorageError::Other(e.to_string()))?,
             None => Database::in_memory("pending_delivery")
                 .await
                 .map_err(|e| PendingStorageError::Other(e.to_string()))?,
@@ -573,89 +505,6 @@ pub(crate) async fn insert_in_transaction(
         &super::retired::RetiredLedger::default(),
     )
     .await
-}
-
-/// [`insert_in_transaction`], told through `ledger` whether the database
-/// holds the ledger of retired account JIDs once that has been seen.
-pub(in crate::pending_delivery::database) async fn insert_with_ledger(
-    tx: &mut Transaction<'_>,
-    row: &PendingRow,
-    quota: QuotaPolicy,
-    fence: Option<PendingInsertFence<'_>>,
-    ledger: &super::retired::RetiredLedger,
-) -> Result<InsertOutcome, PendingStorageError> {
-    if let Some(fence) = fence {
-        assert_insert_fence(tx, fence).await?;
-    }
-
-    let recipient = row.recipient.to_string();
-    if matches!(tx.driver(), DatabaseDriver::Postgres) {
-        let keys = std::iter::once(recipient.clone())
-            .chain(super::retired::retirement_lock_key(&row.recipient));
-        for key in keys {
-            tx.execute(
-                "SELECT pg_advisory_xact_lock(hashtext(?))",
-                crate::db_params![key],
-            )
-            .await
-            .map_err(|error| PendingStorageError::Other(error.to_string()))?;
-        }
-    }
-    if super::retired::recipient_retired_in(tx, ledger, &row.recipient).await? {
-        return Ok(InsertOutcome::RecipientRetired);
-    }
-
-    let PreparedInsertRow {
-        row_id,
-        receipt_ms,
-        kind,
-        by,
-        sid,
-        xml,
-    } = DatabasePendingDeliveryStorage::prepare_insert_row(row)?;
-    let affected = match quota {
-        QuotaPolicy::Unlimited => {
-            tx.execute(
-                "INSERT INTO pending_delivery (\
-                    row_id, recipient_jid, original_receipt_at, payload_kind, \
-                    archive_stanza_by, archive_stanza_id, transient_xml, \
-                    flushed_in_session, outbound_sequence \
-                 ) VALUES (?, ?, ?, ?, ?, ?, ?, NULL, NULL)",
-                crate::db_params![row_id, recipient, receipt_ms, kind, by, sid, xml],
-            )
-            .await
-        }
-        QuotaPolicy::CountCap { max_rows } => {
-            tx.execute(
-                "INSERT INTO pending_delivery (\
-                    row_id, recipient_jid, original_receipt_at, payload_kind, \
-                    archive_stanza_by, archive_stanza_id, transient_xml, \
-                    flushed_in_session, outbound_sequence \
-                 ) \
-                 SELECT ?, ?, ?, ?, ?, ?, ?, NULL, NULL \
-                 WHERE (SELECT COUNT(*) FROM pending_delivery WHERE recipient_jid = ?) < ?",
-                crate::db_params![
-                    row_id,
-                    recipient.clone(),
-                    receipt_ms,
-                    kind,
-                    by,
-                    sid,
-                    xml,
-                    recipient,
-                    i64::from(max_rows),
-                ],
-            )
-            .await
-        }
-    }
-    .map_err(|error| PendingStorageError::Other(error.to_string()))?;
-
-    Ok(if affected == 0 {
-        InsertOutcome::QuotaExceeded
-    } else {
-        InsertOutcome::Inserted
-    })
 }
 
 pub(in crate::pending_delivery::database) async fn assert_insert_fence(
@@ -1193,31 +1042,13 @@ impl PendingDeliveryStorage for DatabasePendingDeliveryStorage {
         if limit == 0 {
             return Ok(Vec::new());
         }
-        // Serialize admission across independent nodes, using the same
-        // recipient advisory lock as pending inserts. A snapshot-only NOT
-        // EXISTS check would race another claimant on PostgreSQL.
+        // SQLite's immediate transaction serializes admission across
+        // claimants of the same database.
         let mut tx = self
             .db
             .begin_immediate()
             .await
             .map_err(|error| PendingStorageError::Other(error.to_string()))?;
-        if matches!(tx.driver(), DatabaseDriver::Postgres) {
-            let mut admission = tx
-                .query(
-                    "SELECT pg_try_advisory_xact_lock(hashtext(?))",
-                    crate::db_params![recipient.to_string()],
-                )
-                .await
-                .map_err(|error| PendingStorageError::Other(error.to_string()))?;
-            let acquired = admission
-                .next()
-                .await
-                .map_err(|error| PendingStorageError::Other(error.to_string()))?
-                .is_some_and(|row| row.get::<bool>(0).is_ok_and(|held| held));
-            if !acquired {
-                return Err(PendingStorageError::ClaimContended);
-            }
-        }
         let mut prefix = tx.query(
             "SELECT row_id FROM pending_delivery WHERE recipient_jid = ? AND flushed_in_session IS NOT NULL AND outbound_sequence IS NULL LIMIT 1",
             crate::db_params![recipient.to_string()],
@@ -2179,4 +2010,75 @@ pub(crate) async fn mark_notification_outboxed_in_transaction(
     id: &PendingRowId,
 ) -> Result<u64, PendingStorageError> {
     tx.execute("UPDATE pending_delivery SET notification_outboxed_at_ms = ? WHERE row_id = ? AND notification_outboxed_at_ms IS NULL", crate::db_params![crate::time::now_ms(), id.as_str().to_string()]).await.map_err(|error| PendingStorageError::Other(error.to_string()))
+}
+
+/// [`insert_in_transaction`], told through `ledger` whether the database
+/// holds the ledger of retired account JIDs once that has been seen.
+pub(in crate::pending_delivery::database) async fn insert_with_ledger(
+    tx: &mut Transaction<'_>,
+    row: &PendingRow,
+    quota: QuotaPolicy,
+    fence: Option<PendingInsertFence<'_>>,
+    ledger: &super::retired::RetiredLedger,
+) -> Result<InsertOutcome, PendingStorageError> {
+    if let Some(fence) = fence {
+        assert_insert_fence(tx, fence).await?;
+    }
+
+    let recipient = row.recipient.to_string();
+    if super::retired::recipient_retired_in(tx, ledger, &row.recipient).await? {
+        return Ok(InsertOutcome::RecipientRetired);
+    }
+
+    let PreparedInsertRow {
+        row_id,
+        receipt_ms,
+        kind,
+        by,
+        sid,
+        xml,
+    } = DatabasePendingDeliveryStorage::prepare_insert_row(row)?;
+    let affected = match quota {
+        QuotaPolicy::Unlimited => {
+            tx.execute(
+                "INSERT INTO pending_delivery (\
+                    row_id, recipient_jid, original_receipt_at, payload_kind, \
+                    archive_stanza_by, archive_stanza_id, transient_xml, \
+                    flushed_in_session, outbound_sequence \
+                 ) VALUES (?, ?, ?, ?, ?, ?, ?, NULL, NULL)",
+                crate::db_params![row_id, recipient, receipt_ms, kind, by, sid, xml],
+            )
+            .await
+        }
+        QuotaPolicy::CountCap { max_rows } => {
+            tx.execute(
+                "INSERT INTO pending_delivery (\
+                    row_id, recipient_jid, original_receipt_at, payload_kind, \
+                    archive_stanza_by, archive_stanza_id, transient_xml, \
+                    flushed_in_session, outbound_sequence \
+                 ) \
+                 SELECT ?, ?, ?, ?, ?, ?, ?, NULL, NULL \
+                 WHERE (SELECT COUNT(*) FROM pending_delivery WHERE recipient_jid = ?) < ?",
+                crate::db_params![
+                    row_id,
+                    recipient.clone(),
+                    receipt_ms,
+                    kind,
+                    by,
+                    sid,
+                    xml,
+                    recipient,
+                    i64::from(max_rows),
+                ],
+            )
+            .await
+        }
+    }
+    .map_err(|error| PendingStorageError::Other(error.to_string()))?;
+
+    Ok(if affected == 0 {
+        InsertOutcome::QuotaExceeded
+    } else {
+        InsertOutcome::Inserted
+    })
 }

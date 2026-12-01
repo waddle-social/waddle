@@ -103,22 +103,8 @@ async fn ingress_group_dm_invite_blocked_policy_replay_sqlite() {
 }
 
 #[tokio::test]
-async fn ingress_group_dm_invite_blocked_policy_replay_postgres() {
-    if let Some(fixture) = IngressFixture::postgres("invite_blocked_replay").await {
-        policy_replay(fixture, true).await;
-    }
-}
-
-#[tokio::test]
 async fn ingress_group_dm_invite_audience_policy_replay_sqlite() {
     policy_replay(IngressFixture::sqlite().await, false).await;
-}
-
-#[tokio::test]
-async fn ingress_group_dm_invite_audience_policy_replay_postgres() {
-    if let Some(fixture) = IngressFixture::postgres("invite_audience_replay").await {
-        policy_replay(fixture, false).await;
-    }
 }
 
 async fn empty_blocked_authority(fixture: IngressFixture) {
@@ -165,11 +151,4 @@ async fn empty_blocked_authority(fixture: IngressFixture) {
 #[tokio::test]
 async fn ingress_group_dm_invite_empty_blocked_authority_sqlite() {
     empty_blocked_authority(IngressFixture::sqlite().await).await;
-}
-
-#[tokio::test]
-async fn ingress_group_dm_invite_empty_blocked_authority_postgres() {
-    if let Some(fixture) = IngressFixture::postgres("invite_empty_authority").await {
-        empty_blocked_authority(fixture).await;
-    }
 }

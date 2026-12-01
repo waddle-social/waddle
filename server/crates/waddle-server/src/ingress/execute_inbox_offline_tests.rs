@@ -354,30 +354,12 @@ async fn sqlite_groupchat_inbox_push_receipts_and_terminalizes() {
     inbox_push_receipt(IngressFixture::sqlite().await, false).await;
 }
 #[tokio::test]
-async fn postgres_groupchat_inbox_push_receipts_and_terminalizes() {
-    if let Some(fixture) = IngressFixture::postgres("inbox_push_receipt").await {
-        inbox_push_receipt(fixture, false).await;
-    }
-}
-#[tokio::test]
 async fn sqlite_offline_delivery_receipts_each_written_step() {
     offline_receipts(IngressFixture::sqlite().await, false, false).await;
 }
 #[tokio::test]
-async fn postgres_offline_delivery_receipts_each_written_step() {
-    if let Some(fixture) = IngressFixture::postgres("offline_receipts").await {
-        offline_receipts(fixture, false, false).await;
-    }
-}
-#[tokio::test]
 async fn sqlite_offline_delivery_frozen_candidate_survives_missing_post_commit_state() {
     offline_receipts(IngressFixture::sqlite().await, true, false).await;
-}
-#[tokio::test]
-async fn postgres_offline_delivery_frozen_candidate_survives_missing_post_commit_state() {
-    if let Some(fixture) = IngressFixture::postgres("offline_partial_receipts").await {
-        offline_receipts(fixture, true, false).await;
-    }
 }
 
 #[test]
@@ -418,21 +400,8 @@ async fn sqlite_offline_delivery_quota_settles_without_pending_row_or_candidate(
 }
 
 #[tokio::test]
-async fn postgres_offline_delivery_quota_settles_without_pending_row_or_candidate() {
-    if let Some(fixture) = IngressFixture::postgres("offline_quota_receipts").await {
-        offline_receipts(fixture, false, true).await;
-    }
-}
-
-#[tokio::test]
 async fn sqlite_groupchat_inbox_push_disconnected_recipient_terminalizes() {
     inbox_push_receipt(IngressFixture::sqlite().await, true).await;
-}
-#[tokio::test]
-async fn postgres_groupchat_inbox_push_disconnected_recipient_terminalizes() {
-    if let Some(fixture) = IngressFixture::postgres("inbox_push_disconnect").await {
-        inbox_push_receipt(fixture, true).await;
-    }
 }
 
 #[test]

@@ -1,6 +1,6 @@
 //! Transactional placement-lease fencing helper composing with `waddle-server`'s
-//! `EnteredTransaction` / `IngressUowTransaction` (`FOR SHARE` on PostgreSQL,
-//! active lease row verification on SQLite).
+//! `EnteredTransaction` / `IngressUowTransaction` (active lease row
+//! verification).
 
 use waddle_broker_core::placement::FenceGeneration;
 use waddle_broker_core::store::{TenantQueryScope, TenantStoreError};
@@ -11,10 +11,6 @@ use crate::db::{DatabaseDriver, Transaction};
 /// `EnteredTransaction` or `IngressUowTransaction`) that `scope` still holds
 /// the active placement lease at `scope.placement_generation`.
 ///
-/// On PostgreSQL this acquires a `FOR SHARE` row lock on `tenant_placement_leases`
-/// so concurrent `transfer` / `release` statements block until this transaction
-/// commits or rolls back, and any write after a committed transfer/release sees
-/// 0 rows and fails closed.
 pub async fn assert_transaction_placement_lease(
     tx: &mut Transaction<'_>,
     scope: &TenantQueryScope,
@@ -23,16 +19,6 @@ pub async fn assert_transaction_placement_lease(
         .map_err(|_| TenantStoreError::Backend("placement generation overflow".to_owned()))?;
 
     let sql = match tx.driver() {
-        DatabaseDriver::Postgres => {
-            "SELECT 1 FROM tenant_placement_leases
-             WHERE tenant_id = ?
-               AND holder_spiffe_id = ?
-               AND holder_incarnation_pubkey = ?
-               AND generation = ?
-               AND transfer_state IN ('active', 'draining')
-               AND expires_at > now()
-             FOR SHARE"
-        }
         DatabaseDriver::Sqlite => {
             "SELECT 1 FROM tenant_placement_leases
              WHERE tenant_id = ?

@@ -167,10 +167,3 @@ async fn mam_failure_is_nonadvancing_with_healthy_retry(fixture: IngressFixture)
 async fn displayed_marker_mam_failure_nonadvancing_retry_sqlite() {
     mam_failure_is_nonadvancing_with_healthy_retry(IngressFixture::sqlite().await).await;
 }
-
-#[tokio::test]
-async fn displayed_marker_mam_failure_nonadvancing_retry_postgres() {
-    if let Some(fixture) = IngressFixture::postgres("displayed_marker_mam_failure").await {
-        mam_failure_is_nonadvancing_with_healthy_retry(fixture).await;
-    }
-}

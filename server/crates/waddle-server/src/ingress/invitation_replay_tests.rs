@@ -277,12 +277,6 @@ async fn invitation_plan_commit_execute(fixture: IngressFixture) {
 async fn ingress_actual_invitation_plan_replay_sqlite() {
     invitation_plan_commit_execute(IngressFixture::sqlite().await).await;
 }
-#[tokio::test]
-async fn ingress_actual_invitation_plan_replay_postgres() {
-    if let Some(fixture) = IngressFixture::postgres("actual_invitation_replay").await {
-        invitation_plan_commit_execute(fixture).await;
-    }
-}
 
 /// XEP-0359 §3: a client cannot assign the room's stable stanza identity.
 async fn forged_room_stamp(
@@ -626,13 +620,6 @@ async fn forged_room_stamp(
 async fn ingress_forged_room_stamp_sqlite() {
     forged_room_stamp(IngressFixture::sqlite().await, true, false).await;
 }
-/// XEP-0359 §3: PostgreSQL preserves the same trusted room stamp on wire and rows.
-#[tokio::test]
-async fn ingress_forged_room_stamp_postgres() {
-    if let Some(fixture) = IngressFixture::postgres("forged_room_stamp").await {
-        forged_room_stamp(fixture, true, false).await;
-    }
-}
 
 /// XEP-0045 open-room delivery: every live occupant confirms the recorded route.
 #[tokio::test]
@@ -640,24 +627,10 @@ async fn ingress_local_groupchat_delivery_terminalizes_sqlite() {
     forged_room_stamp(IngressFixture::sqlite().await, false, false).await;
 }
 
-#[tokio::test]
-async fn ingress_local_groupchat_delivery_terminalizes_postgres() {
-    if let Some(fixture) = IngressFixture::postgres("local_groupchat_terminalizes").await {
-        forged_room_stamp(fixture, false, false).await;
-    }
-}
-
 /// XEP-0045: a retry preserves the audience at original room acceptance.
 #[tokio::test]
 async fn ingress_groupchat_retry_preserves_recorded_audience_sqlite() {
     forged_room_stamp(IngressFixture::sqlite().await, true, true).await;
-}
-
-#[tokio::test]
-async fn ingress_groupchat_retry_preserves_recorded_audience_postgres() {
-    if let Some(fixture) = IngressFixture::postgres("retry_recorded_audience").await {
-        forged_room_stamp(fixture, true, true).await;
-    }
 }
 
 /// Consume one completed execution's output without assuming inbox and groupchat

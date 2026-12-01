@@ -18,15 +18,7 @@ async fn receipt_fault(fixture: &IngressFixture, enabled: bool) {
         (crate::db::DatabaseDriver::Sqlite, true) => fixture.execute(
             "CREATE TRIGGER actor_receipt_fault BEFORE INSERT ON ingress_effect_receipts BEGIN SELECT RAISE(FAIL, 'injected actor receipt failure'); END", (),
         ).await,
-        (crate::db::DatabaseDriver::Postgres, true) => {
-            fixture.execute("CREATE FUNCTION actor_receipt_fault() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'injected actor receipt failure'; END $$", ()).await;
-            fixture.execute("CREATE TRIGGER actor_receipt_fault BEFORE INSERT ON ingress_effect_receipts FOR EACH ROW EXECUTE FUNCTION actor_receipt_fault()", ()).await;
-        }
         (crate::db::DatabaseDriver::Sqlite, false) => fixture.execute("DROP TRIGGER actor_receipt_fault", ()).await,
-        (crate::db::DatabaseDriver::Postgres, false) => {
-            fixture.execute("DROP TRIGGER actor_receipt_fault ON ingress_effect_receipts", ()).await;
-            fixture.execute("DROP FUNCTION actor_receipt_fault()", ()).await;
-        }
     }
 }
 
@@ -232,12 +224,6 @@ async fn sqlite_user_actor_direct_detach_recovery() {
     .await;
 }
 #[tokio::test]
-async fn postgres_user_actor_direct_detach_recovery() {
-    if let Some(fixture) = IngressFixture::postgres("actor_dir").await {
-        local_actor_detach_recovery(fixture, PeerDeliveryKind::DirectFrame, false).await;
-    }
-}
-#[tokio::test]
 async fn sqlite_user_actor_peer_detach_recovery() {
     local_actor_detach_recovery(
         IngressFixture::sqlite().await,
@@ -245,12 +231,6 @@ async fn sqlite_user_actor_peer_detach_recovery() {
         false,
     )
     .await;
-}
-#[tokio::test]
-async fn postgres_user_actor_peer_detach_recovery() {
-    if let Some(fixture) = IngressFixture::postgres("actor_peer").await {
-        local_actor_detach_recovery(fixture, PeerDeliveryKind::PeerStanza, false).await;
-    }
 }
 
 #[tokio::test]
@@ -263,12 +243,6 @@ async fn sqlite_user_actor_direct_failed_write_recovery() {
     .await;
 }
 #[tokio::test]
-async fn postgres_user_actor_direct_failed_write_recovery() {
-    if let Some(fixture) = IngressFixture::postgres("ua_wr_dir").await {
-        local_actor_detach_recovery(fixture, PeerDeliveryKind::DirectFrame, true).await;
-    }
-}
-#[tokio::test]
 async fn sqlite_user_actor_peer_failed_write_recovery() {
     local_actor_detach_recovery(
         IngressFixture::sqlite().await,
@@ -276,10 +250,4 @@ async fn sqlite_user_actor_peer_failed_write_recovery() {
         true,
     )
     .await;
-}
-#[tokio::test]
-async fn postgres_user_actor_peer_failed_write_recovery() {
-    if let Some(fixture) = IngressFixture::postgres("ua_wr_peer").await {
-        local_actor_detach_recovery(fixture, PeerDeliveryKind::PeerStanza, true).await;
-    }
 }

@@ -9,7 +9,6 @@ use super::{
     NotificationCandidateInsertOutcome, NotificationClass, NotificationOutboxError,
     NotificationOutboxStore, StanzaId, SuppressedReason, MISSED_CALL_WINDOW_SECONDS,
 };
-use crate::db::DatabaseDriver;
 use crate::db::Transaction;
 use crate::ingress_substrate::DefinerApiCandidateContext;
 use crate::ingress_substrate::EnteredTransaction;
@@ -198,9 +197,7 @@ impl NotificationOutboxStore {
         let session_id = candidate
             .call_session_id()
             .ok_or(IngressUowError::EffectIntentConflict)?;
-        let query = if tx.driver() == DatabaseDriver::Postgres {
-            "SELECT recipient_bare_jid,conversation_jid,sender_jid,thread_id,stanza_id_by,stanza_id,class,reason,policy_error_count,noping,no_store,no_permanent_store,last_message_body,reaction,delivery_id,call_sid,call_video,quarantined_at_ms FROM notification_candidates WHERE recipient_bare_jid = ? AND conversation_jid = ? AND class = ? AND call_sid = ? FOR UPDATE NOWAIT"
-        } else {
+        let query = {
             "SELECT recipient_bare_jid,conversation_jid,sender_jid,thread_id,stanza_id_by,stanza_id,class,reason,policy_error_count,noping,no_store,no_permanent_store,last_message_body,reaction,delivery_id,call_sid,call_video,quarantined_at_ms FROM notification_candidates WHERE recipient_bare_jid = ? AND conversation_jid = ? AND class = ? AND call_sid = ?"
         };
         let mut rows = tx
@@ -265,9 +262,7 @@ impl NotificationOutboxStore {
         expected: &NotificationCandidate,
         legacy_body: Option<&str>,
     ) -> Result<bool, IngressUowError> {
-        let query = if tx.driver() == DatabaseDriver::Postgres {
-            "SELECT recipient_bare_jid,conversation_jid,sender_jid,thread_id,stanza_id_by,stanza_id,class,reason,policy_error_count,noping,no_store,no_permanent_store,last_message_body,reaction,delivery_id,call_sid,call_video,suppressed_reason,outboxed_at_ms FROM notification_candidates WHERE recipient_bare_jid = ? AND conversation_jid = ? AND thread_id = ? AND stanza_id = ? AND class = ? AND quarantined_at_ms IS NULL FOR UPDATE NOWAIT"
-        } else {
+        let query = {
             "SELECT recipient_bare_jid,conversation_jid,sender_jid,thread_id,stanza_id_by,stanza_id,class,reason,policy_error_count,noping,no_store,no_permanent_store,last_message_body,reaction,delivery_id,call_sid,call_video,suppressed_reason,outboxed_at_ms FROM notification_candidates WHERE recipient_bare_jid = ? AND conversation_jid = ? AND thread_id = ? AND stanza_id = ? AND class = ? AND quarantined_at_ms IS NULL"
         };
         let mut rows = tx
@@ -402,9 +397,7 @@ impl NotificationOutboxStore {
         if !outboxed {
             return Ok(());
         }
-        let lineage_sql = if tx.driver() == DatabaseDriver::Postgres {
-            "SELECT job_id FROM notification_outbox_lineage WHERE candidate_delivery_id = ? AND settled_at_ms IS NULL ORDER BY job_id FOR UPDATE"
-        } else {
+        let lineage_sql = {
             "SELECT job_id FROM notification_outbox_lineage WHERE candidate_delivery_id = ? AND settled_at_ms IS NULL ORDER BY job_id"
         };
         let mut rows = tx
@@ -448,9 +441,7 @@ impl NotificationOutboxStore {
         tx: &mut Transaction<'_>,
         candidate: &NotificationCandidate,
     ) -> Result<bool, IngressUowError> {
-        let query = if tx.driver() == DatabaseDriver::Postgres {
-            "SELECT quarantined_at_ms FROM notification_candidates WHERE recipient_bare_jid = ? AND conversation_jid = ? AND thread_id = ? AND stanza_id = ? AND class = ? FOR UPDATE NOWAIT"
-        } else {
+        let query = {
             "SELECT quarantined_at_ms FROM notification_candidates WHERE recipient_bare_jid = ? AND conversation_jid = ? AND thread_id = ? AND stanza_id = ? AND class = ?"
         };
         let mut rows = tx
@@ -814,53 +805,5 @@ mod tests {
             Err(IngressUowError::EffectIntentConflict)
         ));
         tx.commit().await.expect("commit");
-    }
-
-    /// The limit's query is otherwise only exercised on SQLite.
-    #[tokio::test]
-    async fn postgres_call_push_rate_limit_counts_the_pair() {
-        let Some(fixture) =
-            crate::ingress::test_support::IngressFixture::postgres("call_push_rate_limit").await
-        else {
-            return;
-        };
-        let store = NotificationOutboxStore::try_new(fixture.db.clone())
-            .await
-            .expect("outbox");
-        let recipient = bare("alice@example.com");
-        let caller = bare("bob@example.com");
-        for stanza in ["first", "second", "third"] {
-            let candidate = NotificationCandidate::call_with_hints(
-                recipient.clone(),
-                "bob@example.com/phone".parse().expect("sender"),
-                StanzaId::new(stanza, recipient.clone().into()),
-                NotificationCall {
-                    session_id: SessionId(stanza.into()),
-                    video: false,
-                },
-                NotificationMessageHints::none(),
-            )
-            .expect("candidate");
-            store.insert_candidate(&candidate).await.expect("insert");
-        }
-        let now = Utc::now();
-        let limited = |own: &'static str, caller: BareJid| {
-            let store = &store;
-            let recipient = recipient.clone();
-            async move {
-                store
-                    .call_push_rate_limited(
-                        &recipient,
-                        &caller,
-                        &StanzaId::new(own, recipient.clone().into()),
-                        now,
-                    )
-                    .await
-                    .expect("lookup")
-            }
-        };
-        assert!(limited("fourth", caller.clone()).await);
-        assert!(!limited("third", caller).await, "own row is not counted");
-        assert!(!limited("fourth", bare("carol@example.com")).await);
     }
 }

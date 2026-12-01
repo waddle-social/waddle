@@ -507,13 +507,6 @@ macro_rules! paired {
         async fn $sqlite() {
             $case(IngressFixture::sqlite().await).await;
         }
-
-        #[tokio::test]
-        async fn $postgres() {
-            if let Some(fixture) = IngressFixture::postgres($schema).await {
-                $case(fixture).await;
-            }
-        }
     };
 }
 

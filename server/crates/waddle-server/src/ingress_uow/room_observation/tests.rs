@@ -271,13 +271,6 @@ async fn capture_rollback_duplicate_and_monotonic_generation_sqlite() {
     capture_rollback_duplicate_and_monotonic_generation(IngressFixture::sqlite().await).await;
 }
 
-#[tokio::test]
-async fn capture_rollback_duplicate_and_monotonic_generation_postgres() {
-    if let Some(fixture) = IngressFixture::postgres("observation_capture").await {
-        capture_rollback_duplicate_and_monotonic_generation(fixture).await;
-    }
-}
-
 async fn lease_fence_and_publication_share_receipt_commit(fixture: IngressFixture) {
     initialize_room_observations(&fixture.db)
         .await
@@ -407,13 +400,6 @@ async fn lease_fence_and_publication_share_receipt_commit_sqlite() {
     lease_fence_and_publication_share_receipt_commit(IngressFixture::sqlite().await).await;
 }
 
-#[tokio::test]
-async fn lease_fence_and_publication_share_receipt_commit_postgres() {
-    if let Some(fixture) = IngressFixture::postgres("observation_result").await {
-        lease_fence_and_publication_share_receipt_commit(fixture).await;
-    }
-}
-
 async fn empty_correction_and_retraction_cancel_prior_work(fixture: IngressFixture) {
     initialize_room_observations(&fixture.db)
         .await
@@ -518,13 +504,6 @@ async fn empty_correction_and_retraction_cancel_prior_work(fixture: IngressFixtu
 #[tokio::test]
 async fn empty_correction_and_retraction_cancel_prior_work_sqlite() {
     empty_correction_and_retraction_cancel_prior_work(IngressFixture::sqlite().await).await;
-}
-
-#[tokio::test]
-async fn empty_correction_and_retraction_cancel_prior_work_postgres() {
-    if let Some(fixture) = IngressFixture::postgres("observation_empty_edit").await {
-        empty_correction_and_retraction_cancel_prior_work(fixture).await;
-    }
 }
 
 async fn f_count_scrubbed_work(fixture: &IngressFixture) -> i64 {
@@ -819,13 +798,6 @@ async fn correction_of_earlier_revision_keeps_the_canonical_source_sqlite() {
     correction_of_earlier_revision_keeps_the_canonical_source(IngressFixture::sqlite().await).await;
 }
 
-#[tokio::test]
-async fn correction_of_earlier_revision_keeps_the_canonical_source_postgres() {
-    if let Some(fixture) = IngressFixture::postgres("observation_edit_chain").await {
-        correction_of_earlier_revision_keeps_the_canonical_source(fixture).await;
-    }
-}
-
 async fn stale_replica_correction_invalidates_new_generation_result(fixture: IngressFixture) {
     initialize_room_observations(&fixture.db)
         .await
@@ -974,11 +946,4 @@ async fn stale_replica_correction_invalidates_new_generation_result(fixture: Ing
 async fn stale_replica_correction_invalidates_new_generation_result_sqlite() {
     stale_replica_correction_invalidates_new_generation_result(IngressFixture::sqlite().await)
         .await;
-}
-
-#[tokio::test]
-async fn stale_replica_correction_invalidates_new_generation_result_postgres() {
-    if let Some(fixture) = IngressFixture::postgres("observation_stale_replica").await {
-        stale_replica_correction_invalidates_new_generation_result(fixture).await;
-    }
 }

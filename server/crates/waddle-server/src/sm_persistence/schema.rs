@@ -36,9 +36,6 @@ async fn add_column_if_missing(
     column_def: &str,
 ) -> Result<(), SmPersistenceError> {
     let alter_sql = match storage.db.driver() {
-        DatabaseDriver::Postgres => {
-            format!("ALTER TABLE {table} ADD COLUMN IF NOT EXISTS {column_def}")
-        }
         DatabaseDriver::Sqlite => format!("ALTER TABLE {table} ADD COLUMN {column_def}"),
     };
     if let Err(error) = storage.execute(&alter_sql, ()).await {
@@ -59,7 +56,6 @@ pub async fn bootstrap_schema_owner(db: &Database) -> Result<(), SmPersistenceEr
     // SQLite INTEGER is dynamically sized so the same DDL works.
     let bigint = crate::db::i64_sql_type(storage.db.driver());
     let receipts_type = match storage.db.driver() {
-        DatabaseDriver::Postgres => "BYTEA",
         DatabaseDriver::Sqlite => "BLOB",
     };
     storage
@@ -182,7 +178,6 @@ pub async fn bootstrap_schema_owner(db: &Database) -> Result<(), SmPersistenceEr
         "blocklist_interested INTEGER NOT NULL DEFAULT 0",
     )
     .await?;
-    widen_existing_postgres_i64_columns(&storage).await?;
     // Index on detached_at_ms + max_resume_duration_ms for the
     // janitor's expired-session sweep. We can't compute the
     // expiry timestamp directly in SQL portably, so the janitor
@@ -241,39 +236,8 @@ pub async fn bootstrap_schema_owner(db: &Database) -> Result<(), SmPersistenceEr
     Ok(())
 }
 
-async fn widen_existing_postgres_i64_columns(
-    storage: &OwnerSchemaDb<'_>,
-) -> Result<(), SmPersistenceError> {
-    for (table, column) in [
-        ("sm_sessions", "inbound_count"),
-        ("sm_sessions", "outbound_count"),
-        ("sm_sessions", "last_acked"),
-        ("sm_sessions", "replay_gap_through"),
-        ("sm_sessions", "max_resume_secs"),
-        ("sm_sessions", "detached_at_ms"),
-        ("sm_sessions", "max_resume_duration_ms"),
-        ("sm_sessions", "auth_context_version"),
-        ("sm_sessions", "principal_auth_epoch"),
-        ("sm_unacked", "sequence"),
-        ("sm_unacked", "original_receipt_at_ms"),
-    ] {
-        crate::db::widen_postgres_i64_column_to_bigint(storage.db, table, column)
-            .await
-            .map_err(|error| SmPersistenceError::Other(error.to_string()))?;
-    }
-
-    Ok(())
-}
-
 async fn drop_shadow_ordinal(storage: &OwnerSchemaDb<'_>) -> Result<(), SmPersistenceError> {
-    if storage.db.driver() == DatabaseDriver::Postgres {
-        storage
-            .execute(
-                "ALTER TABLE sm_sessions DROP COLUMN IF EXISTS shadow_ordinal",
-                (),
-            )
-            .await?;
-    } else {
+    {
         // SQLite has no DROP COLUMN IF EXISTS syntax.
         let mut rows = storage.query("PRAGMA table_info(sm_sessions)", ()).await?;
         let mut exists = false;

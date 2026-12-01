@@ -2,7 +2,6 @@
 //! recovery, retry bookkeeping, retention pruning, and row decoding for
 //! jobs and delivery attempts.
 
-use crate::db::CatalogFenceLock;
 use crate::db::DatabaseDriver;
 use crate::db::DatabaseError;
 use crate::db::Row;
@@ -275,11 +274,7 @@ pub(super) async fn read_publish_job_claim_token_tx(
 ) -> Result<Option<String>, XmppError> {
     // The finalizer already holds canonical/owner/node locks. Retain this
     // row lock so by-ID repair cannot raise uncertainty after its reread.
-    let sql = if tx.driver() == DatabaseDriver::Postgres {
-        "SELECT claim_token FROM push_publish_jobs WHERE job_id = ? FOR UPDATE NOWAIT"
-    } else {
-        "SELECT claim_token FROM push_publish_jobs WHERE job_id = ?"
-    };
+    let sql = { "SELECT claim_token FROM push_publish_jobs WHERE job_id = ?" };
     let mut rows = tx
         .query(sql, crate::db_params![job_id])
         .await
@@ -405,26 +400,7 @@ pub(super) async fn record_known_publish_job_failure_tx(
 pub(super) async fn has_notification_lineage_tx(
     tx: &mut Transaction<'_>,
 ) -> Result<bool, XmppError> {
-    Ok(if tx.driver() == DatabaseDriver::Postgres {
-        let mut rows = tx
-            .query(
-                "SELECT to_regclass('notification_outbox_lineage')::text",
-                (),
-            )
-            .await
-            .map_err(|error| XmppError::internal(error.to_string()))?;
-        match rows
-            .next()
-            .await
-            .map_err(|error| XmppError::internal(error.to_string()))?
-        {
-            Some(row) => row
-                .get::<Option<String>>(0)
-                .map_err(|error| XmppError::internal(error.to_string()))?
-                .is_some(),
-            None => false,
-        }
-    } else {
+    Ok({
         let mut rows = tx.query("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'notification_outbox_lineage'", ()).await
                 .map_err(|error| XmppError::internal(error.to_string()))?;
         rows.next()
@@ -440,9 +416,6 @@ pub(super) async fn has_notification_outbox_frozen_schema_tx(
     tx: &mut Transaction<'_>,
 ) -> Result<bool, XmppError> {
     let sql = match tx.driver() {
-        DatabaseDriver::Postgres => {
-            "SELECT COUNT(*) FROM pg_attribute WHERE attrelid = to_regclass('notification_outbox') AND NOT attisdropped AND attname IN ('approved_payload_xml', 'approved_publish_options_xml')"
-        }
         DatabaseDriver::Sqlite => {
             "SELECT COUNT(*) FROM pragma_table_info('notification_outbox') WHERE name IN ('approved_payload_xml', 'approved_publish_options_xml')"
         }
@@ -514,9 +487,7 @@ pub(super) async fn lock_notification_ancestry_typed_tx(
             .await
             .map_err(NotificationAncestryLockError::Failed)?
         {
-            let sql = if tx.driver() == DatabaseDriver::Postgres {
-                "SELECT candidate_delivery_id FROM notification_outbox_lineage WHERE job_id = ? AND settled_at_ms IS NULL ORDER BY candidate_delivery_id FOR UPDATE"
-            } else {
+            let sql = {
                 "SELECT candidate_delivery_id FROM notification_outbox_lineage WHERE job_id = ? AND settled_at_ms IS NULL ORDER BY candidate_delivery_id"
             };
             let mut rows = tx.query(sql, crate::db_params![id.to_string()]).await?;
@@ -666,23 +637,7 @@ pub(super) async fn prune_publish_jobs_with_api(
     if excess == 0 {
         return Ok(());
     }
-    let has_foundation = if tx.driver() == DatabaseDriver::Postgres {
-        let mut rows = tx
-            .query("SELECT to_regclass('ingress_effect_descendants')::text", ())
-            .await
-            .map_err(|error| XmppError::internal(error.to_string()))?;
-        match rows
-            .next()
-            .await
-            .map_err(|error| XmppError::internal(error.to_string()))?
-        {
-            Some(row) => row
-                .get::<Option<String>>(0)
-                .map_err(|error| XmppError::internal(error.to_string()))?
-                .is_some(),
-            None => false,
-        }
-    } else {
+    let has_foundation = {
         let mut rows = tx.query("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'ingress_effect_descendants'", ()).await.map_err(|error| XmppError::internal(error.to_string()))?;
         rows.next()
             .await
@@ -750,15 +705,7 @@ pub(crate) async fn acknowledge_completed_outbox_tx(
     tx: &mut Transaction<'_>,
     job_id: &str,
 ) -> Result<(), IngressUowError> {
-    let has_provider = if tx.driver() == DatabaseDriver::Postgres {
-        let mut rows = tx
-            .query("SELECT to_regclass('push_publish_jobs')::text", ())
-            .await?;
-        match rows.next().await? {
-            Some(row) => row.get::<Option<String>>(0)?.is_some(),
-            None => false,
-        }
-    } else {
+    let has_provider = {
         let mut rows = tx
             .query(
                 "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'push_publish_jobs'",
@@ -770,11 +717,7 @@ pub(crate) async fn acknowledge_completed_outbox_tx(
     if !has_provider {
         return Ok(());
     }
-    let lock = if tx.driver() == DatabaseDriver::Postgres {
-        " FOR UPDATE NOWAIT"
-    } else {
-        ""
-    };
+    let lock = { "" };
     let mut rows = tx.query(&format!("SELECT job_id FROM push_publish_jobs WHERE ancestry_job_id = ? AND acceptance_scope = 'canonical' AND EXISTS (SELECT 1 FROM notification_outbox AS owner WHERE owner.job_id = push_publish_jobs.ancestry_job_id AND owner.recipient_bare_jid = push_publish_jobs.owner_bare_jid AND owner.push_service_jid = push_publish_jobs.push_service_jid AND owner.node = push_publish_jobs.node AND owner.job_id = push_publish_jobs.item_id AND owner.approved_payload_xml = push_publish_jobs.payload_xml AND (owner.approved_publish_options_xml = push_publish_jobs.publish_options_xml OR (owner.approved_publish_options_xml IS NULL AND push_publish_jobs.publish_options_xml IS NULL)) AND (owner.status = 'published' OR (owner.status = 'failed' AND owner.queue_acceptance_may_exist = 0))){lock}"), crate::db_params![job_id]).await.map_err(crate::ingress_uow::canonical_nowait_error)?;
     let mut accepted = Vec::new();
     while let Some(row) = rows.next().await? {
@@ -804,9 +747,7 @@ pub(super) async fn pending_notification_custody_sql_with_api(
     tx: &mut Transaction<'_>,
     api: Option<&DefinerApiCandidateContext<'_>>,
 ) -> Result<String, XmppError> {
-    let sql = if tx.driver() == DatabaseDriver::Postgres {
-        "SELECT to_regclass('notification_outbox_lineage') IS NOT NULL, to_regclass('ingress_effect_descendants') IS NOT NULL"
-    } else {
+    let sql = {
         "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'notification_outbox_lineage'), EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'ingress_effect_descendants')"
     };
     let mut rows = tx
@@ -1094,58 +1035,11 @@ impl DatabasePushServiceStore {
         Ok(job)
     }
     pub(crate) async fn adopt_notification_ancestry(&self) -> Result<(), XmppError> {
-        if self.db.uses_attested_postgres_pool() {
-            return Err(XmppError::internal(
-                "attested Push Service databases cannot adopt notification ancestry",
-            ));
-        }
-        let driver = self.db.driver();
-        let outbox_gate = crate::notification_outbox::outbox_schema_gate();
-        let mut tx = match driver {
-            DatabaseDriver::Sqlite => self.db.begin_immediate().await,
-            DatabaseDriver::Postgres => {
-                self.db
-                    .begin_catalog_fenced(&[
-                        CatalogFenceLock::SharedPair(outbox_gate.0, outbox_gate.1),
-                        CatalogFenceLock::Exclusive(super::owner::PUSH_SCHEMA_ADVISORY_LOCK_KEY),
-                    ])
-                    .await
-            }
-        }
-        .map_err(|error| XmppError::internal(error.to_string()))?;
-        if driver == DatabaseDriver::Postgres {
-            tx.execute("SET LOCAL lock_timeout = '3s'", ())
-                .await
-                .map_err(|error| XmppError::internal(error.to_string()))?;
-            tx.execute("SET LOCAL statement_timeout = '30000ms'", ())
-                .await
-                .map_err(|error| XmppError::internal(error.to_string()))?;
-            let mut rows = tx
-                .query("SELECT pg_catalog.current_schema()::text", ())
-                .await
-                .map_err(|error| XmppError::internal(error.to_string()))?;
-            let schema = rows
-                .next()
-                .await
-                .map_err(|error| XmppError::internal(error.to_string()))?
-                .and_then(|row| row.get::<Option<String>>(0).ok().flatten())
-                .ok_or_else(|| {
-                    XmppError::internal("PostgreSQL Push Service schema is unavailable")
-                })?;
-            drop(rows);
-            super::owner::verify_no_temp_push_relations_tx(&mut tx)
-                .await
-                .map_err(|error| XmppError::internal(error.to_string()))?;
-            super::owner::lock_existing_push_relations_tx(&mut tx, &schema)
-                .await
-                .map_err(|error| XmppError::internal(error.to_string()))?;
-            // This legacy cross-store writer never certifies owner readiness.
-            // Re-invalidate in its own gate-held transaction so a previous
-            // owner completion cannot race this adoption update.
-            super::owner::invalidate_completion_marker_tx(&mut tx, &schema)
-                .await
-                .map_err(|error| XmppError::internal(error.to_string()))?;
-        }
+        let mut tx = self
+            .db
+            .begin_immediate()
+            .await
+            .map_err(|error| XmppError::internal(error.to_string()))?;
         adopt_notification_ancestry_tx(&mut tx).await?;
         tx.commit()
             .await
@@ -1903,19 +1797,6 @@ mod tests {
     #[tokio::test]
     async fn atomic_repair_backoff_uses_each_durable_attempt_count() {
         verify_atomic_repair_backoff(store().await).await;
-    }
-
-    #[tokio::test]
-    async fn postgres_atomic_repair_backoff_uses_each_durable_attempt_count() {
-        if let Some(fixture) =
-            crate::ingress::test_support::IngressFixture::postgres("push_repair_backoff").await
-        {
-            let store = DatabasePushServiceStore::try_new(fixture.db.clone())
-                .await
-                .expect("store");
-            verify_atomic_repair_backoff(store).await;
-            fixture.close().await;
-        }
     }
 
     async fn verify_atomic_repair_backoff(store: DatabasePushServiceStore) {

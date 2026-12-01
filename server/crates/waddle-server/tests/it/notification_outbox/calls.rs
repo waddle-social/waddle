@@ -644,29 +644,6 @@ async fn unanswered_scan_covers_both_branches_bounds_quarantine_and_duplicates()
     unanswered_scan_bounds_and_insert(&store().await).await;
 }
 
-#[cfg(feature = "test-support")]
-#[tokio::test]
-async fn postgres_unanswered_scan_covers_both_branches_bounds_and_duplicates() {
-    use waddle_server::notification_outbox::NotificationOutboxStore;
-
-    let Some(fixture) =
-        crate::notification_outbox::ingress_support::IngressFixture::postgres("unanswered_scan")
-            .await
-    else {
-        return;
-    };
-    let store = crate::notification_outbox::support::TestStore {
-        db: fixture.db.clone(),
-        store: NotificationOutboxStore::try_new(fixture.db.clone())
-            .await
-            .expect("outbox"),
-    };
-    unanswered_scan_bounds_and_insert(&store).await;
-    assert_eq!(fixture.count("ingress_effect_descendants").await, 0);
-    drop(store);
-    fixture.close().await;
-}
-
 #[tokio::test]
 async fn prune_completed_removes_published_lineage_free_unanswered_call() {
     let store = store().await;

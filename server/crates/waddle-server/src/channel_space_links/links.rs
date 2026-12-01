@@ -9,9 +9,6 @@ use super::Path;
 use super::SpaceNode;
 use super::{info, instrument};
 use super::{Database, DatabaseConfig, DatabaseDriver, IntoParams};
-use crate::spaces_metadata::runtime_attach::{
-    ColumnContract, ColumnKind, IndexContract, TableContract,
-};
 
 /// Typed payload for a row in `channel_space_links`.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -84,38 +81,6 @@ pub struct DatabaseChannelSpaceLinkStore {
     pub(in crate::channel_space_links) db: Database,
 }
 
-const CHANNEL_SPACE_LINK_COLUMNS: &[ColumnContract] = &[
-    ColumnContract::plain("channel_jid", ColumnKind::Text, true),
-    ColumnContract::plain("space_jid", ColumnKind::Text, true),
-    ColumnContract::optional_empty_text_default("space_node", ColumnKind::Text, true),
-    ColumnContract::plain("created_at", ColumnKind::Bigint, true),
-];
-
-const CHANNEL_SPACE_LINK_INDEXES: &[IndexContract] = &[
-    IndexContract {
-        name: "idx_channel_space_links_space",
-        unique: false,
-        columns: &["space_jid", "created_at", "channel_jid"],
-    },
-    IndexContract {
-        name: "idx_channel_space_links_space_node",
-        unique: false,
-        columns: &["space_node", "created_at", "channel_jid"],
-    },
-    IndexContract {
-        name: "idx_channel_space_links_created_at",
-        unique: false,
-        columns: &["created_at", "channel_jid"],
-    },
-];
-
-pub(crate) const CHANNEL_SPACE_LINK_CONTRACT: TableContract = TableContract {
-    name: "channel_space_links",
-    columns: CHANNEL_SPACE_LINK_COLUMNS,
-    primary_key: &["channel_jid"],
-    indexes: CHANNEL_SPACE_LINK_INDEXES,
-};
-
 impl DatabaseChannelSpaceLinkStore {
     pub fn database(&self) -> Database {
         self.db.clone()
@@ -144,18 +109,6 @@ impl DatabaseChannelSpaceLinkStore {
         schema::initialize(&store).await?;
         info!(driver = ?store.db.driver(), "Channel-space link storage initialized");
         Ok(store)
-    }
-
-    /// Attach to an owner-prepared store through the exact physically
-    /// attested PostgreSQL main-pool handle. This path is read-only and never
-    /// opens a URL or applies schema DDL.
-    pub async fn attach_existing(db: Database) -> Result<Self, super::ChannelSpaceLinkAttachError> {
-        crate::spaces_metadata::runtime_attach::verify_attested_store(
-            &db,
-            &CHANNEL_SPACE_LINK_CONTRACT,
-        )
-        .await?;
-        Ok(Self { db })
     }
 
     pub(crate) async fn execute(
@@ -210,21 +163,6 @@ pub(in crate::channel_space_links) async fn open_database(
     )
     .await
     .map_err(|error| ChannelSpaceLinkError::Storage(error.to_string()))
-}
-
-pub(in crate::channel_space_links) fn infer_database_driver(
-    database_url: &str,
-) -> Result<DatabaseDriver, ChannelSpaceLinkError> {
-    let lower = database_url.to_ascii_lowercase();
-    if lower.starts_with("postgres://") || lower.starts_with("postgresql://") {
-        return Ok(DatabaseDriver::Postgres);
-    }
-    if lower.starts_with("sqlite:") {
-        return Ok(DatabaseDriver::Sqlite);
-    }
-    Err(ChannelSpaceLinkError::Storage(format!(
-        "unsupported channel_space_links database URL '{database_url}': expected sqlite: or postgres://"
-    )))
 }
 
 pub(in crate::channel_space_links) fn ensure_sqlite_parent_dir(
@@ -419,4 +357,16 @@ impl ChannelSpaceLinkStore for DatabaseChannelSpaceLinkStore {
         }
         Ok(out)
     }
+}
+
+pub(in crate::channel_space_links) fn infer_database_driver(
+    database_url: &str,
+) -> Result<DatabaseDriver, ChannelSpaceLinkError> {
+    let lower = database_url.to_ascii_lowercase();
+    if lower.starts_with("sqlite:") {
+        return Ok(DatabaseDriver::Sqlite);
+    }
+    Err(ChannelSpaceLinkError::Storage(format!(
+        "unsupported channel_space_links database URL '{database_url}': expected sqlite:"
+    )))
 }

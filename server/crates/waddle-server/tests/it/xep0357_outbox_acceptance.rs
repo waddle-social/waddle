@@ -438,36 +438,6 @@ async fn sqlite_frozen_unaccepted_preview_is_suppressed_when_read() {
     )
     .await;
 }
-#[tokio::test]
-async fn postgres_queue_full_refusals_reach_attempt_limit() {
-    let Some(outbox) = IngressFixture::postgres("queue_refusal_outbox").await else {
-        return;
-    };
-    let Some(push) = IngressFixture::postgres("queue_refusal_push").await else {
-        return;
-    };
-    queue_full_refusal_reaches_attempt_limit(Fixture::new(outbox, push).await).await;
-}
-#[tokio::test]
-async fn postgres_inactive_node_fails_once_and_disables_registration() {
-    let Some(outbox) = IngressFixture::postgres("inactive_refusal_outbox").await else {
-        return;
-    };
-    let Some(push) = IngressFixture::postgres("inactive_refusal_push").await else {
-        return;
-    };
-    inactive_node_fails_once_and_disables_registration(Fixture::new(outbox, push).await).await;
-}
-#[tokio::test]
-async fn postgres_frozen_unaccepted_preview_is_suppressed_when_read() {
-    let Some(outbox) = IngressFixture::postgres("read_refusal_outbox").await else {
-        return;
-    };
-    let Some(push) = IngressFixture::postgres("read_refusal_push").await else {
-        return;
-    };
-    known_refusal_can_still_suppress_unread_zero(Fixture::new(outbox, push).await).await;
-}
 
 async fn queue_commit_followed_by_backing_failure_keeps_uncertainty(fixture: Fixture) {
     fixture.attach_upstream_custody().await;
@@ -664,17 +634,6 @@ async fn sqlite_queue_commit_survives_backing_failure_and_later_refusal() {
     )
     .await;
 }
-#[tokio::test]
-async fn postgres_queue_commit_survives_backing_failure_and_later_refusal() {
-    let Some(outbox) = IngressFixture::postgres("uncertain_outbox").await else {
-        return;
-    };
-    let Some(push) = IngressFixture::postgres("uncertain_push").await else {
-        return;
-    };
-    queue_commit_followed_by_backing_failure_keeps_uncertainty(Fixture::new(outbox, push).await)
-        .await;
-}
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum RevocationControl {
@@ -764,10 +723,6 @@ async fn explicit_revocation_retires_accepted_outbox_after_crash_gap(
     if control == RevocationControl::AckFailure {
         match fixture.push_db.db.driver() {
             waddle_server::db::DatabaseDriver::Sqlite => fixture.push_db.execute("CREATE TRIGGER reject_ack BEFORE UPDATE OF upstream_completed ON push_publish_jobs BEGIN SELECT RAISE(ABORT, 'ACK failure'); END", ()).await,
-            waddle_server::db::DatabaseDriver::Postgres => {
-                fixture.push_db.execute("CREATE FUNCTION reject_ack() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'ACK failure'; END $$", ()).await;
-                fixture.push_db.execute("CREATE TRIGGER reject_ack BEFORE UPDATE OF upstream_completed ON push_publish_jobs FOR EACH ROW EXECUTE FUNCTION reject_ack()", ()).await;
-            }
         }
     }
     let mut held = if control == RevocationControl::AckTimeout {
@@ -891,20 +846,6 @@ async fn sqlite_explicit_revocation_retires_crash_gap_outbox() {
             IngressFixture::sqlite().await,
         )
         .await,
-        RevocationControl::Normal,
-    )
-    .await;
-}
-#[tokio::test]
-async fn postgres_explicit_revocation_retires_crash_gap_outbox() {
-    let Some(outbox) = IngressFixture::postgres("revoked_owner").await else {
-        return;
-    };
-    let Some(push) = IngressFixture::postgres("revoked_provider").await else {
-        return;
-    };
-    explicit_revocation_retires_accepted_outbox_after_crash_gap(
-        Fixture::new(outbox, push).await,
         RevocationControl::Normal,
     )
     .await;
@@ -1034,60 +975,24 @@ async fn sqlite_generic_failure_text_does_not_retire_uncertain_outbox() {
     )
     .await;
 }
-#[tokio::test]
-async fn postgres_generic_failure_text_does_not_retire_uncertain_outbox() {
-    let Some(outbox) = IngressFixture::postgres("generic_failed_owner").await else {
-        return;
-    };
-    let Some(push) = IngressFixture::postgres("generic_failed_provider").await else {
-        return;
-    };
-    generic_failed_acceptance_is_not_revocation_proof(Fixture::new(outbox, push).await).await;
-}
 
-async fn controlled_revocation(control: RevocationControl, postgres: bool) {
-    let fixture = if postgres {
-        let Some(outbox) = IngressFixture::postgres("controlled_revocation_owner").await else {
-            return;
-        };
-        let Some(push) = IngressFixture::postgres("controlled_revocation_provider").await else {
-            return;
-        };
-        Fixture::new(outbox, push).await
-    } else {
-        Fixture::new(
-            IngressFixture::sqlite().await,
-            IngressFixture::sqlite().await,
-        )
-        .await
-    };
+async fn controlled_revocation(control: RevocationControl) {
+    let fixture = Fixture::new(
+        IngressFixture::sqlite().await,
+        IngressFixture::sqlite().await,
+    )
+    .await;
     explicit_revocation_retires_accepted_outbox_after_crash_gap(fixture, control).await;
 }
 #[tokio::test]
 async fn sqlite_stale_revocation_proof_cannot_clear_successor_uncertainty() {
-    controlled_revocation(RevocationControl::Stale, false).await;
-}
-#[tokio::test]
-async fn postgres_stale_revocation_proof_cannot_clear_successor_uncertainty() {
-    controlled_revocation(RevocationControl::Stale, true).await;
+    controlled_revocation(RevocationControl::Stale).await;
 }
 #[tokio::test]
 async fn sqlite_revocation_proof_survives_configured_service_rename() {
-    controlled_revocation(RevocationControl::Renamed, false).await;
-}
-#[tokio::test]
-async fn postgres_revocation_proof_survives_configured_service_rename() {
-    controlled_revocation(RevocationControl::Renamed, true).await;
+    controlled_revocation(RevocationControl::Renamed).await;
 }
 #[tokio::test]
 async fn sqlite_remote_ack_failure_does_not_reopen_completed_outbox() {
-    controlled_revocation(RevocationControl::AckFailure, false).await;
-}
-#[tokio::test]
-async fn postgres_remote_ack_failure_does_not_reopen_completed_outbox() {
-    controlled_revocation(RevocationControl::AckFailure, true).await;
-}
-#[tokio::test]
-async fn postgres_held_provider_row_cannot_stall_postcommit_ack() {
-    controlled_revocation(RevocationControl::AckTimeout, true).await;
+    controlled_revocation(RevocationControl::AckFailure).await;
 }

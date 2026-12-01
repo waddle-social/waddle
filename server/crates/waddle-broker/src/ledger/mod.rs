@@ -3,7 +3,6 @@
 //!
 //! Mirrors `server/specs/quint/credential_lifecycle_restore.qnt` 1-to-1.
 
-pub mod postgres;
 pub mod turso;
 
 use async_trait::async_trait;

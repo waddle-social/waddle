@@ -351,12 +351,6 @@ async fn depart(state: &Arc<WebSocketState>, occupant: &jid::FullJid) {
 async fn sqlite_departed_occupant_copy_settles() {
     departed_recovery(IngressFixture::sqlite().await, DepartedCase::Departed).await;
 }
-#[tokio::test]
-async fn postgres_departed_occupant_copy_settles() {
-    if let Some(f) = IngressFixture::postgres("departed_settle").await {
-        departed_recovery(f, DepartedCase::Departed).await;
-    }
-}
 
 /// #1803 review: the reachability probes can spend the whole 500 ms fan-out
 /// budget, and the web client reuses its `web-<uuid>` resource across
@@ -606,12 +600,6 @@ async fn sqlite_a_settled_chunk_survives_a_deadline_that_cuts_the_next_one() {
 async fn sqlite_departed_joined_occupant_stays_pending() {
     departed_recovery(IngressFixture::sqlite().await, DepartedCase::StillJoined).await;
 }
-#[tokio::test]
-async fn postgres_departed_joined_occupant_stays_pending() {
-    if let Some(f) = IngressFixture::postgres("departed_joined").await {
-        departed_recovery(f, DepartedCase::StillJoined).await;
-    }
-}
 
 /// #1803 sibling-row repair: a room NO node hosts has no roster anywhere, so
 /// every frozen occupant of it is absent by definition and its copy settles.
@@ -623,12 +611,6 @@ async fn postgres_departed_joined_occupant_stays_pending() {
 #[tokio::test]
 async fn sqlite_departed_without_any_room_host_settles() {
     departed_recovery(IngressFixture::sqlite().await, DepartedCase::UnhostedRoom).await;
-}
-#[tokio::test]
-async fn postgres_departed_without_any_room_host_settles() {
-    if let Some(f) = IngressFixture::postgres("departed_no_room").await {
-        departed_recovery(f, DepartedCase::UnhostedRoom).await;
-    }
 }
 
 /// An eviction writes a delivery-progress row, which is durable progress: it
@@ -687,12 +669,6 @@ async fn sqlite_departed_copy_resets_the_maintenance_stall_streak() {
 async fn sqlite_departed_mixed_fanout_completes() {
     departed_recovery(IngressFixture::sqlite().await, DepartedCase::Mixed).await;
 }
-#[tokio::test]
-async fn postgres_departed_mixed_fanout_completes() {
-    if let Some(f) = IngressFixture::postgres("departed_mixed").await {
-        departed_recovery(f, DepartedCase::Mixed).await;
-    }
-}
 
 /// #1803 H1: a memory-only roster must not permanently drop a copy for an
 /// occupant this node can still hand it to. The copy is delivered by the
@@ -705,12 +681,6 @@ async fn sqlite_departed_but_reachable_occupant_is_delivered_not_settled() {
         DepartedCase::ReachableDeparted,
     )
     .await;
-}
-#[tokio::test]
-async fn postgres_departed_but_reachable_occupant_is_delivered_not_settled() {
-    if let Some(f) = IngressFixture::postgres("departed_reachable").await {
-        departed_recovery(f, DepartedCase::ReachableDeparted).await;
-    }
 }
 
 /// Single-node retirement resolves the original children, including reflection,

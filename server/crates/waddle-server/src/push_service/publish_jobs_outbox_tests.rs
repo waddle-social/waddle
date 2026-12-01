@@ -125,7 +125,7 @@ async fn live_outbox_keeps_collected_parent_acceptance(
     .expect("provider completion");
     tx.commit().await.expect("settled custody");
     let old = chrono::Utc::now() - chrono::Duration::days(20);
-    let sql = match fixture.db.driver() { crate::db::DatabaseDriver::Postgres => "UPDATE ingress_messages SET retention_eligible_at = ?::timestamptz WHERE message_key = ?::uuid", crate::db::DatabaseDriver::Sqlite => "UPDATE ingress_messages SET retention_eligible_at = strftime('%Y-%m-%dT%H:%M:%fZ', ?) WHERE message_key = ?" };
+    let sql = match fixture.db.driver() {  crate::db::DatabaseDriver::Sqlite => "UPDATE ingress_messages SET retention_eligible_at = strftime('%Y-%m-%dT%H:%M:%fZ', ?) WHERE message_key = ?" };
     fixture
         .execute(
             sql,
@@ -221,10 +221,6 @@ async fn live_outbox_keeps_collected_parent_acceptance(
                 crate::db::DatabaseDriver::Sqlite => {
                     push.execute("CREATE TRIGGER reject_owner_delete BEFORE DELETE ON notification_outbox BEGIN SELECT RAISE(ABORT, 'owner delete fault'); END", ()).await.expect("delete fault");
                 }
-                crate::db::DatabaseDriver::Postgres => {
-                    push.execute("CREATE FUNCTION reject_owner_delete() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'owner delete fault'; END $$", ()).await.expect("fault function");
-                    push.execute("CREATE TRIGGER reject_owner_delete BEFORE DELETE ON notification_outbox FOR EACH ROW EXECUTE FUNCTION reject_owner_delete()", ()).await.expect("delete fault");
-                }
             }
             assert!(outbox
                 .prune_completed_before(crate::time::now_ms(), 16)
@@ -243,9 +239,6 @@ async fn live_outbox_keeps_collected_parent_acceptance(
             assert_eq!(fixture.count("notification_outbox").await, 1);
             let drop_trigger = match fixture.db.driver() {
                 crate::db::DatabaseDriver::Sqlite => "DROP TRIGGER reject_owner_delete",
-                crate::db::DatabaseDriver::Postgres => {
-                    "DROP TRIGGER reject_owner_delete ON notification_outbox"
-                }
             };
             push.execute(drop_trigger, ())
                 .await
@@ -315,24 +308,12 @@ async fn sqlite_live_outbox_protects_provider_proof_after_foundation_gc() {
     .await;
 }
 #[tokio::test]
-async fn postgres_live_outbox_protects_provider_proof_after_foundation_gc() {
-    if let Some(f) = IngressFixture::postgres("live_outbox_proof").await {
-        live_outbox_keeps_collected_parent_acceptance(f, ProofScenario::Live).await;
-    }
-}
-#[tokio::test]
 async fn sqlite_parked_outbox_protects_provider_proof_after_foundation_gc() {
     live_outbox_keeps_collected_parent_acceptance(
         IngressFixture::sqlite().await,
         ProofScenario::Parked,
     )
     .await;
-}
-#[tokio::test]
-async fn postgres_parked_outbox_protects_provider_proof_after_foundation_gc() {
-    if let Some(f) = IngressFixture::postgres("parked_outbox_proof").await {
-        live_outbox_keeps_collected_parent_acceptance(f, ProofScenario::Parked).await;
-    }
 }
 
 #[tokio::test]
@@ -344,12 +325,6 @@ async fn sqlite_completed_owner_before_provider_prune_transfers_exact_ack() {
     .await;
 }
 #[tokio::test]
-async fn postgres_completed_owner_before_provider_prune_transfers_exact_ack() {
-    if let Some(f) = IngressFixture::postgres("owner_first_ack").await {
-        live_outbox_keeps_collected_parent_acceptance(f, ProofScenario::OwnerFirst).await;
-    }
-}
-#[tokio::test]
 async fn sqlite_provider_prune_before_completed_owner_keeps_then_reclaims_proof() {
     live_outbox_keeps_collected_parent_acceptance(
         IngressFixture::sqlite().await,
@@ -358,30 +333,12 @@ async fn sqlite_provider_prune_before_completed_owner_keeps_then_reclaims_proof(
     .await;
 }
 #[tokio::test]
-async fn postgres_provider_prune_before_completed_owner_keeps_then_reclaims_proof() {
-    if let Some(f) = IngressFixture::postgres("provider_first_ack").await {
-        live_outbox_keeps_collected_parent_acceptance(f, ProofScenario::ProviderFirst).await;
-    }
-}
-#[tokio::test]
 async fn sqlite_failed_owner_delete_rolls_back_provider_ack() {
     live_outbox_keeps_collected_parent_acceptance(
         IngressFixture::sqlite().await,
         ProofScenario::Rollback,
     )
     .await;
-}
-#[tokio::test]
-async fn postgres_failed_owner_delete_rolls_back_provider_ack() {
-    if let Some(f) = IngressFixture::postgres("owner_ack_rollback").await {
-        live_outbox_keeps_collected_parent_acceptance(f, ProofScenario::Rollback).await;
-    }
-}
-#[tokio::test]
-async fn postgres_owner_ack_defers_contended_provider_row_without_reverse_wait() {
-    if let Some(f) = IngressFixture::postgres("owner_ack_nowait").await {
-        live_outbox_keeps_collected_parent_acceptance(f, ProofScenario::Contended).await;
-    }
 }
 
 async fn exact_canonical_terminal_proof(fixture: IngressFixture) {
@@ -551,12 +508,6 @@ async fn exact_canonical_terminal_proof(fixture: IngressFixture) {
 async fn sqlite_canonical_proof_and_ack_require_exact_frozen_acceptance() {
     exact_canonical_terminal_proof(IngressFixture::sqlite().await).await;
 }
-#[tokio::test]
-async fn postgres_canonical_proof_and_ack_require_exact_frozen_acceptance() {
-    if let Some(f) = IngressFixture::postgres("exact_terminal_proof").await {
-        exact_canonical_terminal_proof(f).await;
-    }
-}
 
 #[tokio::test]
 async fn sqlite_claim_fenced_owner_completion_atomically_acks_local_provider() {
@@ -565,12 +516,6 @@ async fn sqlite_claim_fenced_owner_completion_atomically_acks_local_provider() {
         ProofScenario::AtomicOwner,
     )
     .await;
-}
-#[tokio::test]
-async fn postgres_claim_fenced_owner_completion_atomically_acks_local_provider() {
-    if let Some(f) = IngressFixture::postgres("atomic_owner_ack").await {
-        live_outbox_keeps_collected_parent_acceptance(f, ProofScenario::AtomicOwner).await;
-    }
 }
 
 async fn push_boot_before_outbox_freeze_upgrade(fixture: IngressFixture, missing: &[&str]) {
@@ -717,82 +662,4 @@ async fn sqlite_push_boot_defers_until_outbox_frozen_schema_upgrade() {
     ] {
         push_boot_before_outbox_freeze_upgrade(IngressFixture::sqlite().await, missing).await;
     }
-}
-#[tokio::test]
-async fn postgres_push_boot_defers_until_outbox_frozen_schema_upgrade() {
-    for missing in [
-        &["approved_payload_xml"][..],
-        &["approved_publish_options_xml"][..],
-        &["approved_payload_xml", "approved_publish_options_xml"][..],
-    ] {
-        let Some(fixture) = IngressFixture::postgres("push_boot_schema_order").await else {
-            return;
-        };
-        push_boot_before_outbox_freeze_upgrade(fixture, missing).await;
-    }
-}
-
-#[tokio::test]
-async fn postgres_outbox_readiness_uses_resolved_table_not_decoy_schema() {
-    let Some(fixture) = IngressFixture::postgres("outbox_schema_decoy").await else {
-        return;
-    };
-    let outbox = NotificationOutboxStore::try_new(fixture.db.clone())
-        .await
-        .expect("actual outbox");
-    let mut tx = fixture
-        .db
-        .begin_immediate()
-        .await
-        .expect("schema probe transaction");
-    let mut rows = tx
-        .query("SELECT current_schema()", ())
-        .await
-        .expect("actual schema");
-    let actual: String = rows
-        .next()
-        .await
-        .expect("schema query")
-        .expect("schema row")
-        .get(0)
-        .expect("schema name");
-    drop(rows);
-    let empty = format!("empty_{}", uuid::Uuid::new_v4().simple());
-    let decoy = format!("decoy_{}", uuid::Uuid::new_v4().simple());
-    tx.execute(&format!("CREATE SCHEMA {empty}"), ())
-        .await
-        .expect("empty first schema");
-    tx.execute(&format!("CREATE SCHEMA {decoy}"), ())
-        .await
-        .expect("ready decoy schema");
-    tx.execute(&format!("CREATE TABLE {decoy}.notification_outbox (approved_payload_xml TEXT, approved_publish_options_xml TEXT)"), ()).await.expect("same-name ready decoy");
-    tx.execute(
-        &format!("SET LOCAL search_path = {empty}, {actual}, {decoy}"),
-        (),
-    )
-    .await
-    .expect("actual table is in second schema");
-    assert!(has_notification_outbox_frozen_schema_tx(&mut tx)
-        .await
-        .expect("resolved actual table is ready"));
-    tx.execute(
-        &format!("DROP INDEX IF EXISTS {actual}.idx_notification_outbox_queued_coalesce"),
-        (),
-    )
-    .await
-    .expect("old actual index");
-    tx.execute(
-        &format!("ALTER TABLE {actual}.notification_outbox DROP COLUMN approved_payload_xml"),
-        (),
-    )
-    .await
-    .expect("actual table misses payload column");
-    assert!(!has_notification_outbox_frozen_schema_tx(&mut tx)
-        .await
-        .expect("ready decoy cannot bless missing actual column"));
-    tx.rollback()
-        .await
-        .expect("remove decoy schemas and restore actual field");
-    drop(outbox);
-    fixture.close().await;
 }

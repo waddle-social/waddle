@@ -320,9 +320,6 @@ pub(crate) fn mutation_write(
         DatabaseDriver::Sqlite => {
             query.sql = query.sql.replace("link_preview_media_refs.updated_at <= excluded.updated_at", "julianday(link_preview_media_refs.updated_at) <= julianday(excluded.updated_at)").replace("link_preview_media_refs.updated_at < excluded.updated_at", "julianday(link_preview_media_refs.updated_at) < julianday(excluded.updated_at)").replace("updated_at <= ?", "julianday(updated_at) <= julianday(?)");
         }
-        DatabaseDriver::Postgres => {
-            query.sql = query.sql.replace("link_preview_media_refs.updated_at <= excluded.updated_at", "link_preview_media_refs.updated_at::timestamptz <= excluded.updated_at::timestamptz").replace("link_preview_media_refs.updated_at < excluded.updated_at", "link_preview_media_refs.updated_at::timestamptz < excluded.updated_at::timestamptz").replace("updated_at <= ?", "updated_at::timestamptz <= ?::timestamptz");
-        }
     }
     query
 }
@@ -471,24 +468,6 @@ mod tests {
             false,
         )
         .await;
-    }
-
-    #[tokio::test]
-    async fn postgres_preview_correction_read_failure_is_nonadvancing_storage() {
-        if let Some(fixture) =
-            crate::ingress::test_support::IngressFixture::postgres("preview_correction").await
-        {
-            preview_read_failure(fixture, true).await;
-        }
-    }
-
-    #[tokio::test]
-    async fn postgres_preview_retraction_read_failure_is_nonadvancing_storage() {
-        if let Some(fixture) =
-            crate::ingress::test_support::IngressFixture::postgres("preview_retraction").await
-        {
-            preview_read_failure(fixture, false).await;
-        }
     }
 
     #[tokio::test]

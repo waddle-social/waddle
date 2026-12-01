@@ -1,9 +1,8 @@
-//! 3-fence `AdmissionLedgerStore` (Turso WAL & PostgreSQL / SqliteCompat),
+//! 3-fence `AdmissionLedgerStore` (Turso WAL),
 //! device-signed inference invocation validation, short-tick `BrokerReplicaFence`,
 //! and `BrokerAdmissionService`.
 
 pub mod invocation;
-pub mod postgres;
 pub mod replica_fence;
 pub mod rollback;
 pub mod service;

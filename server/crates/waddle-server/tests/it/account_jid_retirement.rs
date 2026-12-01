@@ -5,18 +5,14 @@
 //! it, provisioning at an identity-provider login refuses it and creates no
 //! account under any other name (also when the same provider subject returns),
 //! session creation creates neither an account row nor a session for it, and
-//! the fixed-account bootstrap does not seed it. Retirement and provisioning
-//! exclude each other, in both orders; a retirement that cannot lock the
-//! account tables in time fails and changes nothing. Retirement also
+//! the fixed-account bootstrap does not seed it. Retirement also
 //! removes what remote senders left for the account: recorded
 //! subscription requests, remote PubSub subscription records and offline
 //! admissions (gate G18), and the account's offline store under every
 //! spelling of its JID.
 //!
-//! Every case runs on SQLite; the cases that take a store run on PostgreSQL
-//! as well, on a database of their own, and the exclusion cases need
-//! PostgreSQL. A lane that sets `WADDLE_TEST_REQUIRE_POSTGRES=1` fails them
-//! without it. The operator subcommand runs as the server binary.
+//! Every case runs on SQLite. The operator subcommand runs as the server
+//! binary.
 #![cfg(feature = "test-support")]
 
 // The shared ingress fixture serves several suites; this one uses its
@@ -25,9 +21,8 @@
 #[path = "ingress_support.rs"]
 mod ingress_support;
 
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
-use ingress_support::IngressFixture;
 use jid::BareJid;
 use kameo::actor::{ActorRef, Spawn};
 use serde_json::json;
@@ -50,7 +45,6 @@ struct Store {
     engine: &'static str,
     db: Database,
     actor: ActorRef<DbActor>,
-    postgres: Option<IngressFixture>,
 }
 
 impl Store {
@@ -64,28 +58,12 @@ impl Store {
             engine: "sqlite",
             actor: DbActor::spawn(DbActor::new(db.clone())),
             db,
-            postgres: None,
         }
     }
 
-    /// `None` when the lane provides no PostgreSQL and does not require it.
-    async fn postgres(label: &str) -> Option<Self> {
-        let fixture = IngressFixture::postgres(label).await?;
-        let db = fixture.db.clone();
-        Some(Self {
-            engine: "postgres",
-            actor: DbActor::spawn(DbActor::new(db.clone())),
-            db,
-            postgres: Some(fixture),
-        })
-    }
-
-    /// The stores a case runs on: SQLite, and PostgreSQL when the lane has
-    /// it.
+    /// The stores a case runs on.
     async fn each(label: &str) -> Vec<Self> {
-        let mut stores = vec![Self::sqlite(label).await];
-        stores.extend(Self::postgres(label).await);
-        stores
+        vec![Self::sqlite(label).await]
     }
 
     fn native(&self) -> NativeUserStore {
@@ -111,9 +89,6 @@ impl Store {
     async fn close(self) {
         drop(self.actor);
         drop(self.db);
-        if let Some(fixture) = self.postgres {
-            fixture.close().await;
-        }
     }
 }
 
@@ -402,169 +377,6 @@ async fn the_fixed_account_bootstrap_does_not_seed_a_retired_jid() {
     }
 }
 
-/// Wait until a backend of the store's database waits for a lock.
-async fn wait_for_blocked_backend(observer: &sqlx::PgPool) {
-    let deadline = Instant::now() + Duration::from_secs(5);
-    loop {
-        let blocked: i64 = sqlx::query_scalar(
-            "SELECT count(*) FROM pg_catalog.pg_stat_activity \
-             WHERE datname = current_database() AND wait_event_type = 'Lock' \
-               AND cardinality(pg_catalog.pg_blocking_pids(pid)) > 0",
-        )
-        .fetch_one(observer)
-        .await
-        .expect("lock observation");
-        if blocked > 0 {
-            return;
-        }
-        assert!(Instant::now() < deadline, "no backend waited for a lock");
-        tokio::time::sleep(Duration::from_millis(5)).await;
-    }
-}
-
-#[tokio::test]
-async fn a_registration_that_waits_for_a_retirement_is_refused() {
-    let Some(store) = Store::postgres("retire_then_register").await else {
-        return;
-    };
-    let observer = sqlx::PgPool::connect(store.db.database_url())
-        .await
-        .expect("observer connection");
-    // A retirement that has locked the account tables and recorded the JID,
-    // and has not committed.
-    let mut retiring = observer.begin().await.expect("retiring transaction");
-    sqlx::query("LOCK TABLE users, native_users IN SHARE ROW EXCLUSIVE MODE")
-        .execute(&mut *retiring)
-        .await
-        .expect("lock");
-    sqlx::query(
-        "INSERT INTO retired_account_jids (jid_key, localpart_key, retired_at_ms) \
-         VALUES ('frank@example.com', 'frank', 0)",
-    )
-    .execute(&mut *retiring)
-    .await
-    .expect("ledger row");
-
-    // A registration of that JID arrives. It cannot insert beside the
-    // retirement, and once the retirement commits it runs against the
-    // ledger that holds the JID.
-    let native = store.native();
-    let registration = tokio::spawn(async move { native.register(register("frank")).await });
-    wait_for_blocked_backend(&observer).await;
-    assert!(!registration.is_finished());
-    retiring.commit().await.expect("retirement commits");
-    assert!(matches!(
-        registration.await.expect("registration task"),
-        Err(AuthError::JidRetired)
-    ));
-    assert!(!store
-        .native()
-        .user_exists("frank", DOMAIN)
-        .await
-        .expect("lookup"));
-    observer.close().await;
-    store.close().await;
-}
-
-#[tokio::test]
-async fn a_retirement_waits_for_a_registration_and_removes_its_account() {
-    let Some(store) = Store::postgres("register_then_retire").await else {
-        return;
-    };
-    let observer = sqlx::PgPool::connect(store.db.database_url())
-        .await
-        .expect("observer connection");
-    // A registration that has inserted its account and has not committed.
-    let mut registering = observer.begin().await.expect("registering transaction");
-    sqlx::query(
-        "INSERT INTO native_users (username, domain, jid_key, password_hash, salt, stored_key, \
-         server_key) VALUES ('grace', 'example.com', 'grace@example.com', 'hash', 'c2FsdA==', \
-         '\\x00', '\\x00')",
-    )
-    .execute(&mut *registering)
-    .await
-    .expect("uncommitted account");
-
-    // The retirement waits for it instead of recording the JID beside an
-    // account it cannot see, and then removes the account with the JID.
-    let db = store.db.clone();
-    let retirement = tokio::spawn(async move { retire_account(&db, &account("grace")).await });
-    wait_for_blocked_backend(&observer).await;
-    assert!(!retirement.is_finished());
-    registering.commit().await.expect("registration commits");
-    let retirement = retirement
-        .await
-        .expect("retirement task")
-        .expect("retirement");
-    assert!(retirement.newly_retired);
-    assert_eq!(retirement.native_accounts, 1);
-    assert!(!store
-        .native()
-        .user_exists("grace", DOMAIN)
-        .await
-        .expect("lookup"));
-    observer.close().await;
-    store.close().await;
-}
-
-#[tokio::test]
-async fn a_retirement_that_cannot_lock_the_account_tables_in_time_changes_nothing() {
-    let Some(store) = Store::postgres("retire_lock_bound").await else {
-        return;
-    };
-    let observer = sqlx::PgPool::connect(store.db.database_url())
-        .await
-        .expect("observer connection");
-    // A registration that has inserted its account and stays uncommitted
-    // for longer than a retirement waits for the account tables.
-    let mut registering = observer.begin().await.expect("registering transaction");
-    sqlx::query(
-        "INSERT INTO native_users (username, domain, jid_key, password_hash, salt, stored_key, \
-         server_key) VALUES ('heidi', 'example.com', 'heidi@example.com', 'hash', 'c2FsdA==', \
-         '\\x00', '\\x00')",
-    )
-    .execute(&mut *registering)
-    .await
-    .expect("uncommitted account");
-
-    // The retirement gives up instead of holding up every later writer of
-    // the account tables behind its lock request.
-    let started = Instant::now();
-    let refused = retire_account(&store.db, &account("heidi")).await;
-    let waited = started.elapsed();
-    assert!(
-        matches!(refused, Err(RetireAccountError::Database(_))),
-        "{refused:?}"
-    );
-    assert!(
-        waited >= Duration::from_millis(1900),
-        "the retirement gave up after {waited:?}"
-    );
-
-    // It recorded nothing, and the registration it waited for completes.
-    assert!(!jid_is_retired(&store.db, &account("heidi"))
-        .await
-        .expect("ledger read"));
-    registering.commit().await.expect("registration commits");
-    assert!(store
-        .native()
-        .user_exists("heidi", DOMAIN)
-        .await
-        .expect("lookup"));
-
-    // Run again, it retires the account.
-    let retirement = retire_account(&store.db, &account("heidi"))
-        .await
-        .expect("retirement");
-    assert!(retirement.newly_retired);
-    assert_eq!(retirement.native_accounts, 1);
-    assert!(jid_is_retired(&store.db, &account("heidi"))
-        .await
-        .expect("ledger read"));
-    observer.close().await;
-    store.close().await;
-}
-
 /// Run `waddle-server account retire` with `args` and `env`, and answer its
 /// exit code and what it printed.
 async fn account_retire(args: &[&str], env: &[(&str, &str)]) -> (i32, serde_json::Value, String) {
@@ -659,51 +471,6 @@ async fn the_operator_subcommand_retires_an_account_on_sqlite() {
     assert_eq!(code, 2);
     assert!(!missing.exists());
     drop((native, actor, db));
-}
-
-#[tokio::test]
-async fn the_operator_subcommand_retires_an_account_on_postgres() {
-    let Some(store) = Store::postgres("retire_cli").await else {
-        return;
-    };
-    let native = store.native();
-    native.register(register("judy")).await.expect("register");
-    // The fixture's login owns the schema, so it is both the login the act
-    // runs as and the role it acts as.
-    let url = store.db.database_url().to_owned();
-    let login = <sqlx::postgres::PgConnectOptions as std::str::FromStr>::from_str(&url)
-        .expect("database URL")
-        .get_username()
-        .to_owned();
-    let (code, printed, stderr) = account_retire(
-        &[
-            "--jid",
-            "judy@example.com",
-            "--schema",
-            "public",
-            "--migrator-login",
-            &login,
-            "--schema-owner",
-            &login,
-        ],
-        &[("WADDLE_DATABASE_URL", &url)],
-    )
-    .await;
-    assert_eq!(code, 0, "{stderr}");
-    assert_eq!(printed["jid"], "judy@example.com");
-    assert_eq!(printed["newly_retired"], true);
-    assert_eq!(printed["native_accounts_removed"], 1);
-    assert_eq!(printed["offline_spellings_removed"], 0);
-    assert!(matches!(
-        native.register(register("judy")).await,
-        Err(AuthError::JidRetired)
-    ));
-    // Without a database the subcommand names what it needs and exits as a
-    // usage error.
-    let (code, _, _) = account_retire(&["--jid", "judy@example.com"], &[]).await;
-    assert_eq!(code, 2);
-    drop(native);
-    store.close().await;
 }
 
 /// Every provisioning path refuses a retired JID and leaves its one ledger
@@ -818,13 +585,11 @@ async fn retirement_removes_what_remote_senders_left_for_the_account() {
 #[tokio::test]
 async fn retirement_empties_the_offline_store_under_every_spelling_of_the_account() {
     use waddle_server::db::actor::DbExecute;
-    use waddle_server::pending_delivery::DatabasePendingDeliveryStorage;
+
     use waddle_server::server::ResolvedXmppDatabaseUrl;
     use waddle_server::test_support::attach_pending_startup;
     use waddle_xmpp::pending_delivery::storage::PendingDeliveryStorage;
-    use waddle_xmpp::pending_delivery::{
-        InsertOutcome, PendingPayload, PendingRow, PendingRowId, QuotaPolicy,
-    };
+    use waddle_xmpp::pending_delivery::{InsertOutcome, PendingPayload, PendingRow, PendingRowId};
     use xmpp_parsers::message::{Lang, Message};
 
     /// A message from Bob that the offline store keeps whole for `to`.
@@ -847,20 +612,12 @@ async fn retirement_empties_the_offline_store_under_every_spelling_of_the_accoun
         let engine = store.engine;
         // An offline store on the deployment's database: on SQLite the one
         // startup attaches, which shares the in-memory database's pool.
-        let offline = match &store.postgres {
-            Some(fixture) => DatabasePendingDeliveryStorage::open(
-                Some(fixture.db.database_url()),
-                QuotaPolicy::Unlimited,
-            )
-            .await
-            .expect("the offline store"),
-            None => attach_pending_startup(
-                &ResolvedXmppDatabaseUrl::InheritedGlobal(store.db.database_url().to_owned()),
-                &store.db,
-            )
-            .await
-            .expect("the offline store"),
-        };
+        let offline = attach_pending_startup(
+            &ResolvedXmppDatabaseUrl::InheritedGlobal(store.db.database_url().to_owned()),
+            &store.db,
+        )
+        .await
+        .expect("the offline store");
         // The account, at a domain with a U-label, and its localpart holding
         // a character a `LIKE` pattern reads as a wildcard.
         let canonical: BareJid = "al_ce@xn--bcher-kva.example".parse().expect("a JID");

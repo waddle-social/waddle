@@ -612,39 +612,17 @@ async fn collect(fixture: &IngressFixture, now: DateTime<Utc>) -> usize {
 }
 
 macro_rules! backend_tests {
-    ($sqlite:ident, $postgres:ident, $case:ident) => {
+    ($sqlite:ident, $case:ident) => {
         #[tokio::test]
         async fn $sqlite() {
             $case(IngressFixture::sqlite().await).await;
         }
-        #[tokio::test]
-        async fn $postgres() {
-            if let Some(fixture) = IngressFixture::postgres(stringify!($case)).await {
-                $case(fixture).await;
-            }
-        }
     };
 }
-backend_tests!(
-    identity_repair_tombstone_sqlite,
-    identity_repair_tombstone_postgres,
-    identity_repair_tombstone
-);
-backend_tests!(
-    distinct_archives_sqlite,
-    distinct_archives_postgres,
-    distinct_archives
-);
-backend_tests!(
-    reconciliation_sqlite,
-    reconciliation_postgres,
-    reconciliation
-);
-backend_tests!(
-    receipts_retention_sqlite,
-    receipts_retention_postgres,
-    receipts_retention
-);
+backend_tests!(identity_repair_tombstone_sqlite, identity_repair_tombstone);
+backend_tests!(distinct_archives_sqlite, distinct_archives);
+backend_tests!(reconciliation_sqlite, reconciliation);
+backend_tests!(receipts_retention_sqlite, receipts_retention);
 
 /// XEP-0313 §3.2 archive order: replaying A after B cannot rewind the inbox's archive reference.
 #[cfg(feature = "test-support")]
@@ -807,21 +785,12 @@ async fn assert_inbox_wire(
 }
 // The inbox wire check binds through the public in-process fixture.
 #[cfg(feature = "test-support")]
-backend_tests!(
-    monotonic_inbox_sqlite,
-    monotonic_inbox_postgres,
-    monotonic_inbox
-);
+backend_tests!(monotonic_inbox_sqlite, monotonic_inbox);
 
-backend_tests!(
-    ordinal_mismatch_sqlite,
-    ordinal_mismatch_postgres,
-    ordinal_mismatch
-);
+backend_tests!(ordinal_mismatch_sqlite, ordinal_mismatch);
 
 backend_tests!(
     counter_lock_order_and_contention_sqlite,
-    counter_lock_order_and_contention_postgres,
     counter_lock_order_and_contention
 );
 
@@ -928,7 +897,6 @@ async fn projection_conflict_receipts(fixture: IngressFixture) {
 }
 backend_tests!(
     projection_conflict_receipts_sqlite,
-    projection_conflict_receipts_postgres,
     projection_conflict_receipts
 );
 
@@ -1014,13 +982,5 @@ async fn direct_restore(fixture: IngressFixture) {
 async fn direct_retract_restore(fixture: IngressFixture) {
     direct_retry_projection(fixture, true).await;
 }
-backend_tests!(
-    direct_retraction_retry_sqlite,
-    direct_retraction_retry_postgres,
-    direct_retract_restore
-);
-backend_tests!(
-    direct_retry_preserves_wire_identity_sqlite,
-    direct_retry_preserves_wire_identity_postgres,
-    direct_restore
-);
+backend_tests!(direct_retraction_retry_sqlite, direct_retract_restore);
+backend_tests!(direct_retry_preserves_wire_identity_sqlite, direct_restore);

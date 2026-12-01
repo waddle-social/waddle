@@ -12,7 +12,6 @@ data:
   WADDLE_DEPLOYMENT_UUID: {{ .Values.deployment.uuid | quote }}
   {{- end }}
   WADDLE_DB_POOL_SIZE: {{ .Values.database.poolSize | toString | quote }}
-  WADDLE_DB_CONTROL_PLANE_POOL_SIZE: {{ .Values.database.controlPlanePoolSize | toString | quote }}
   WADDLE_XMPP_ENABLED: {{ .Values.xmpp.enabled | toString | quote }}
   WADDLE_XMPP_DOMAIN: {{ .Values.xmpp.domain | quote }}
   {{- if .Values.xmpp.publicWebsocketUrl }}

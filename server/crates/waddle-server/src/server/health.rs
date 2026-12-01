@@ -240,7 +240,7 @@ pub(crate) async fn readiness_handler(State(state): State<Arc<AppState>>) -> imp
             )
         }
         Ok(Ok((Ok(health), Ok(report)))) if health.is_healthy() && report.is_attested() => {
-            attested_readiness_response(state.host_grant_gate.get().map(Arc::as_ref))
+            attested_readiness_response()
         }
         Ok(Ok((Ok(health), Ok(report)))) if health.is_healthy() => {
             lineage_not_ready_response(report)
@@ -304,29 +304,15 @@ pub(crate) async fn readiness_handler(State(state): State<Arc<AppState>>) -> imp
 /// keeps it ready as well, with the `waddle.host_grant.authority.unverified`
 /// gauge as the signal. A deployment with no unretired scope reports
 /// `unmanaged`.
-pub(crate) fn attested_readiness_response(
-    gate: Option<&crate::permissions::host_grant::HostGrantAttachmentGate>,
-) -> (StatusCode, Json<serde_json::Value>) {
-    use crate::permissions::host_grant::GateReadiness;
-    let readiness = gate.map(|gate| gate.readiness());
-    let ready = !matches!(readiness, Some(GateReadiness::NotReady(_)));
-    let mut body = json!({
-        "status": if ready { "ready" } else { "not_ready" },
+pub(crate) fn attested_readiness_response() -> (StatusCode, Json<serde_json::Value>) {
+    let body = json!({
+        "status": "ready",
         "service": "waddle-server",
         "version": env!("CARGO_PKG_VERSION"),
         "database": "ready",
         "lineage": "attested"
     });
-    match readiness {
-        None | Some(GateReadiness::Verified) => {}
-        Some(readiness) => body["host_grants"] = json!(readiness.as_str()),
-    }
-    let status = if ready {
-        StatusCode::OK
-    } else {
-        StatusCode::SERVICE_UNAVAILABLE
-    };
-    (status, Json(body))
+    (StatusCode::OK, Json(body))
 }
 
 async fn lineage_readiness(state: &AppState) -> Result<LineageReport, LineageStatus> {
@@ -619,7 +605,6 @@ mod readiness_generation_tests {
                     deployment_uuid: configured_lineage()
                         .deployment_uuid
                         .expect("configured deployment UUID"),
-                    postgres_identity: None,
                 },
             }
         }
@@ -851,58 +836,6 @@ mod readiness_generation_tests {
         assert_eq!(json["lineage"]["global"], "deployment_uuid_mismatch");
     }
 
-    #[tokio::test]
-    async fn readiness_returns_probe_timeout_when_attestor_is_slow() {
-        let pool = sqlite_pool("readiness-probe-timeout").await;
-        let state = test_state(pool);
-        let (started_tx, started_rx) = tokio::sync::oneshot::channel();
-        let (_release_tx, release_rx) = tokio::sync::oneshot::channel();
-        let mut registry = LineageRegistryBuilder::default();
-        registry.register_probe(
-            DurableStore::Global,
-            Arc::new(GateAttestor::success(started_tx, release_rx)),
-        );
-        let _ = state.lineage_registry.set(registry.seal());
-
-        let response = readiness_handler(State(Arc::new(state)))
-            .await
-            .into_response();
-        let _ = started_rx.await;
-        let json = response_json(response).await;
-
-        assert_eq!(json["status"], "not_ready");
-        assert_eq!(json["lineage"]["global"], "probe_timeout");
-    }
-
-    #[tokio::test]
-    async fn readiness_revokes_probe_when_lifecycle_changes_during_lineage_attestation() {
-        let pool = sqlite_pool("readiness-lifecycle-revoked").await;
-        let state = Arc::new(test_state(pool));
-        let (started_tx, started_rx) = tokio::sync::oneshot::channel();
-        let (release_tx, release_rx) = tokio::sync::oneshot::channel();
-        let mut registry = LineageRegistryBuilder::default();
-        registry.register_probe(
-            DurableStore::Global,
-            Arc::new(GateAttestor::success(started_tx, release_rx)),
-        );
-        let _ = state.lineage_registry.set(registry.seal());
-
-        let worker_state = Arc::clone(&state);
-        let readiness =
-            tokio::spawn(
-                async move { readiness_handler(State(worker_state)).await.into_response() },
-            );
-
-        started_rx.await.expect("lineage probe started");
-        state.node_lifecycle.begin_fenced_recovery();
-        let _ = release_tx.send(());
-        let response = readiness.await.expect("readiness task");
-        let json = response_json(response).await;
-
-        assert_eq!(json["status"], "not_ready");
-        assert_eq!(json["admission"], "FencedRecovering");
-    }
-
     /// Global pool plus an attested lineage store on a separate database, so
     /// readiness reaches its database arm and only the global pool's health
     /// decides the outcome.
@@ -1018,5 +951,57 @@ mod readiness_generation_tests {
         assert_eq!(live.status(), StatusCode::OK);
 
         held.rollback().await.expect("release the held connection");
+    }
+
+    #[tokio::test]
+    async fn readiness_returns_probe_timeout_when_attestor_is_slow() {
+        let pool = sqlite_pool("readiness-probe-timeout").await;
+        let state = test_state(pool);
+        let (started_tx, started_rx) = tokio::sync::oneshot::channel();
+        let (_release_tx, release_rx) = tokio::sync::oneshot::channel();
+        let mut registry = LineageRegistryBuilder::default();
+        registry.register_probe(
+            DurableStore::Global,
+            Arc::new(GateAttestor::success(started_tx, release_rx)),
+        );
+        let _ = state.lineage_registry.set(registry.seal());
+
+        let response = readiness_handler(State(Arc::new(state)))
+            .await
+            .into_response();
+        let _ = started_rx.await;
+        let json = response_json(response).await;
+
+        assert_eq!(json["status"], "not_ready");
+        assert_eq!(json["lineage"]["global"], "probe_timeout");
+    }
+
+    #[tokio::test]
+    async fn readiness_revokes_probe_when_lifecycle_changes_during_lineage_attestation() {
+        let pool = sqlite_pool("readiness-lifecycle-revoked").await;
+        let state = Arc::new(test_state(pool));
+        let (started_tx, started_rx) = tokio::sync::oneshot::channel();
+        let (release_tx, release_rx) = tokio::sync::oneshot::channel();
+        let mut registry = LineageRegistryBuilder::default();
+        registry.register_probe(
+            DurableStore::Global,
+            Arc::new(GateAttestor::success(started_tx, release_rx)),
+        );
+        let _ = state.lineage_registry.set(registry.seal());
+
+        let worker_state = Arc::clone(&state);
+        let readiness =
+            tokio::spawn(
+                async move { readiness_handler(State(worker_state)).await.into_response() },
+            );
+
+        started_rx.await.expect("lineage probe started");
+        state.node_lifecycle.begin_fenced_recovery();
+        let _ = release_tx.send(());
+        let response = readiness.await.expect("readiness task");
+        let json = response_json(response).await;
+
+        assert_eq!(json["status"], "not_ready");
+        assert_eq!(json["admission"], "FencedRecovering");
     }
 }

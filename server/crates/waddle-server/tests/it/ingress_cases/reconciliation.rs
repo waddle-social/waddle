@@ -57,12 +57,6 @@ async fn intent_repair_and_divergence(fixture: IngressFixture) {
 async fn ingress_intent_repair_divergence_sqlite() {
     intent_repair_and_divergence(IngressFixture::sqlite().await).await;
 }
-#[tokio::test]
-async fn ingress_intent_repair_divergence_postgres() {
-    if let Some(fixture) = IngressFixture::postgres("intent_repair_divergence").await {
-        intent_repair_and_divergence(fixture).await;
-    }
-}
 
 async fn contradictory_intents(fixture: IngressFixture) {
     let mut submission = archive_plan(
@@ -98,12 +92,6 @@ async fn contradictory_intents(fixture: IngressFixture) {
 #[tokio::test]
 async fn ingress_intent_contradiction_sqlite() {
     contradictory_intents(IngressFixture::sqlite().await).await;
-}
-#[tokio::test]
-async fn ingress_intent_contradiction_postgres() {
-    if let Some(fixture) = IngressFixture::postgres("intent_contradiction").await {
-        contradictory_intents(fixture).await;
-    }
 }
 
 async fn fresh_archive_conflict_is_storage(fixture: IngressFixture) {
@@ -147,10 +135,4 @@ async fn fresh_archive_conflict_is_storage(fixture: IngressFixture) {
 #[tokio::test]
 async fn ingress_fresh_archive_conflict_sqlite() {
     fresh_archive_conflict_is_storage(IngressFixture::sqlite().await).await;
-}
-#[tokio::test]
-async fn ingress_fresh_archive_conflict_postgres() {
-    if let Some(fixture) = IngressFixture::postgres("fresh_archive_conflict").await {
-        fresh_archive_conflict_is_storage(fixture).await;
-    }
 }

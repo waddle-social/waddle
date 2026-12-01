@@ -458,12 +458,3 @@ async fn large_room_plan_commits(fixture: crate::ingress::test_support::IngressF
 async fn ingress_large_room_plan_commits_sqlite() {
     large_room_plan_commits(crate::ingress::test_support::IngressFixture::sqlite().await).await;
 }
-
-#[tokio::test]
-async fn ingress_large_room_plan_commits_postgres() {
-    if let Some(fixture) =
-        crate::ingress::test_support::IngressFixture::postgres("large_room").await
-    {
-        large_room_plan_commits(fixture).await;
-    }
-}

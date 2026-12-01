@@ -90,37 +90,6 @@ impl DatabaseInboxStorage {
         Ok(storage)
     }
 
-    /// Attach to an already owner-prepared inbox without running schema DDL.
-    /// PostgreSQL requires the main lane of a physically attested pool; SQLite
-    /// accepts the caller's existing trusted database. The snapshot checks
-    /// required columns, primary keys and named indexes, but not index
-    /// definitions or completion of the owner job. It does not establish
-    /// identity provenance, all grants, or future schema state. PostgreSQL
-    /// caps each later lock wait at 5 seconds and statement at 10 seconds,
-    /// preserving tighter session limits. The fenced PostgreSQL inspection
-    /// has a 60-second client deadline after catalog acquisition and ends
-    /// with bounded acknowledged rollback. Pool checkout and fence acquisition
-    /// have separate bounds. SQLite checks temporary shadows of inbox and
-    /// recovery ledger relations only on the connection used for this check.
-    /// Attested PostgreSQL inbox startup uses this verifier after the owner
-    /// has prepared the shared global schema.
-    pub async fn attach_existing(db: Database) -> Result<Self, super::InboxRuntimeAttachError> {
-        super::runtime_attach::verify(&db, false).await?;
-        Ok(Self { db })
-    }
-
-    /// Attach the production PostgreSQL writer after checking its schema and
-    /// effective privileges in the same read-only transaction.
-    pub(crate) async fn attach_runtime_postgres(
-        db: Database,
-    ) -> Result<Self, super::InboxRuntimeAttachError> {
-        if db.driver() != DatabaseDriver::Postgres {
-            return Err(super::InboxRuntimeAttachError::AttestedPostgresPoolRequired);
-        }
-        super::runtime_attach::verify(&db, true).await?;
-        Ok(Self { db })
-    }
-
     pub fn database(&self) -> Database {
         self.db.clone()
     }
@@ -679,19 +648,12 @@ impl InboxStorage for DatabaseInboxStorage {
         // Match the version-one typed recovery payload before limiting the page.
         // Codec tag 21 is GroupchatNotificationRecovery (effect_intent.rs).
         let mutation = match self.db.driver() {
-            DatabaseDriver::Postgres => {
-                "convert_from(i.payload, 'UTF8')::jsonb -> 'intent' -> 'mutation'"
-            }
             DatabaseDriver::Sqlite => "json_extract(CAST(i.payload AS TEXT), '$.intent.mutation')",
         };
         let field = |name: &str| match self.db.driver() {
-            DatabaseDriver::Postgres => format!("({mutation}) ->> '{name}'"),
             DatabaseDriver::Sqlite => format!("json_extract({mutation}, '$.{name}')"),
         };
         let archive = |name: &str| match self.db.driver() {
-            DatabaseDriver::Postgres => {
-                format!("({mutation}) -> 'archive_stanza_id' ->> '{name}'")
-            }
             DatabaseDriver::Sqlite => {
                 format!("json_extract({mutation}, '$.archive_stanza_id.{name}')")
             }

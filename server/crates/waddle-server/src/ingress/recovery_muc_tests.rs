@@ -524,59 +524,21 @@ async fn muc_recovery(f: IngressFixture, case: Case) {
 }
 
 macro_rules! paired {
-    ($sqlite:ident, $postgres:ident, $case:expr) => {
+    ($sqlite:ident, $case:expr) => {
         #[tokio::test]
         async fn $sqlite() {
             muc_recovery(IngressFixture::sqlite().await, $case).await;
         }
-        #[tokio::test]
-        async fn $postgres() {
-            if let Some(f) = IngressFixture::postgres(stringify!($postgres)).await {
-                muc_recovery(f, $case).await;
-            }
-        }
     };
 }
-paired!(
-    sqlite_muc_recovery_kind2_only,
-    postgres_muc_recovery_kind2_only,
-    Case::Lost
-);
-paired!(
-    sqlite_muc_recovery_timeout_frozen_audience,
-    postgres_muc_recovery_timeout_frozen_audience,
-    Case::Partial
-);
-paired!(
-    sqlite_muc_recovery_supported_inbox_sibling,
-    postgres_muc_recovery_supported_inbox_sibling,
-    Case::Inbox
-);
-paired!(
-    sqlite_muc_recovery_sender_only_old_row,
-    postgres_muc_recovery_sender_only_old_row,
-    Case::SenderOnly
-);
-paired!(
-    sqlite_muc_recovery_old_provenance,
-    postgres_muc_recovery_old_provenance,
-    Case::OldEnvelope
-);
-paired!(
-    sqlite_muc_recovery_subject_pending,
-    postgres_muc_recovery_subject_pending,
-    Case::SubjectPending
-);
-paired!(
-    sqlite_muc_recovery_unavailable,
-    postgres_muc_recovery_unavailable,
-    Case::Unavailable
-);
-paired!(
-    sqlite_muc_recovery_occupant_pm_untouched,
-    postgres_muc_recovery_occupant_pm_untouched,
-    Case::OccupantPm
-);
+paired!(sqlite_muc_recovery_kind2_only, Case::Lost);
+paired!(sqlite_muc_recovery_timeout_frozen_audience, Case::Partial);
+paired!(sqlite_muc_recovery_supported_inbox_sibling, Case::Inbox);
+paired!(sqlite_muc_recovery_sender_only_old_row, Case::SenderOnly);
+paired!(sqlite_muc_recovery_old_provenance, Case::OldEnvelope);
+paired!(sqlite_muc_recovery_subject_pending, Case::SubjectPending);
+paired!(sqlite_muc_recovery_unavailable, Case::Unavailable);
+paired!(sqlite_muc_recovery_occupant_pm_untouched, Case::OccupantPm);
 
 /// A rebuilt groupchat copy can settle while room observation remains pending.
 ///
@@ -725,13 +687,6 @@ async fn sqlite_delivered_copy_remains_once_with_deferred_observer() {
     delivered_copy_remains_once_with_deferred_observer(IngressFixture::sqlite().await).await;
 }
 
-#[tokio::test]
-async fn postgres_delivered_copy_remains_once_with_deferred_observer() {
-    if let Some(f) = IngressFixture::postgres("muc_recovery_delivered_copy_observer").await {
-        delivered_copy_remains_once_with_deferred_observer(f).await;
-    }
-}
-
 /// A maintenance pass whose per-row deadline is `recovery_row` rather than the
 /// generous one the rest of these tests run under: the #1803 probe loops are
 /// bounded by exactly that deadline, so a test that measures them has to use
@@ -760,17 +715,11 @@ mod pin;
 
 #[path = "recovery_departed_tests.rs"]
 mod departed;
-#[path = "recovery_room_child_contract_tests.rs"]
-mod room_child_contract;
 
 #[path = "recovery_ghosts_tests.rs"]
 mod ghosts;
 
-paired!(
-    sqlite_muc_recovery_subject_receipted,
-    postgres_muc_recovery_subject_receipted,
-    Case::SubjectReady
-);
+paired!(sqlite_muc_recovery_subject_receipted, Case::SubjectReady);
 
 #[tokio::test]
 async fn sqlite_muc_occupant_progress_resets_streak_and_parked_copy_recovers_after_cooldown() {

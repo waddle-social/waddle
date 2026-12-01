@@ -306,38 +306,14 @@ async fn sqlite_muc_occupant_progress_sibling_retry_canonical() {
     sibling_retry(IngressFixture::sqlite().await, false, true).await;
 }
 #[tokio::test]
-async fn postgres_muc_occupant_progress_sibling_retry_canonical() {
-    if let Some(fixture) = IngressFixture::postgres("sibling_retry_canonical").await {
-        sibling_retry(fixture, false, true).await;
-    }
-}
-#[tokio::test]
 async fn sqlite_muc_occupant_progress_sibling_retry_old_source_fails_closed() {
     sibling_retry(IngressFixture::sqlite().await, false, false).await;
-}
-#[tokio::test]
-async fn postgres_muc_occupant_progress_sibling_retry_old_source_fails_closed() {
-    if let Some(fixture) = IngressFixture::postgres("sibling_retry_old_source").await {
-        sibling_retry(fixture, false, false).await;
-    }
 }
 #[tokio::test]
 async fn sqlite_muc_occupant_progress_sibling_retry_subject_canonical() {
     sibling_retry(IngressFixture::sqlite().await, true, true).await;
 }
 #[tokio::test]
-async fn postgres_muc_occupant_progress_sibling_retry_subject_canonical() {
-    if let Some(fixture) = IngressFixture::postgres("sibling_retry_subject_canonical").await {
-        sibling_retry(fixture, true, true).await;
-    }
-}
-#[tokio::test]
 async fn sqlite_muc_occupant_progress_sibling_retry_subject_old_source_fails_closed() {
     sibling_retry(IngressFixture::sqlite().await, true, false).await;
-}
-#[tokio::test]
-async fn postgres_muc_occupant_progress_sibling_retry_subject_old_source_fails_closed() {
-    if let Some(fixture) = IngressFixture::postgres("sibling_retry_subject_old_source").await {
-        sibling_retry(fixture, true, false).await;
-    }
 }

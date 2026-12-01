@@ -11,7 +11,7 @@ use waddle_xmpp::ingress::{IngressEffectIntent, MessageKey};
 
 use crate::ingress_uow::{
     run_with_retry, settle_recorded, CanonicalMessageRepository, DeliveryPolicyDiscardReason,
-    DeliveryProgressRepository, IngressUnitOfWork, IngressUowError,
+    DeliveryProgressRepository, IngressUowError,
 };
 use crate::server::routes::interpret::effects::delivery::{
     ExternalDeliveryEffect, PeerDeliveryKind,
@@ -29,6 +29,7 @@ use crate::server::routes::interpret::{
 use super::super::decision::IngressDecision;
 use super::super::recorded::RouteProgress;
 use crate::ingress::append_authority::AppendAuthority;
+use crate::ingress_uow::IngressUnitOfWork;
 
 #[cfg(test)]
 tokio::task_local! {

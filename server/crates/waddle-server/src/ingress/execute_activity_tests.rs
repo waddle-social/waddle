@@ -180,20 +180,6 @@ async fn sqlite_gone_preserves_newer_activity() {
 }
 
 #[tokio::test]
-async fn postgres_gone_preserves_newer_activity() {
-    if let Some(fixture) = IngressFixture::postgres("gone_monotonic").await {
-        gone_preserves_newer_activity(fixture).await;
-    }
-}
-
-#[tokio::test]
 async fn sqlite_receipted_activity_is_not_replayed() {
     receipted_activity_is_not_replayed(IngressFixture::sqlite().await).await;
-}
-
-#[tokio::test]
-async fn postgres_receipted_activity_is_not_replayed() {
-    if let Some(fixture) = IngressFixture::postgres("activity_receipt").await {
-        receipted_activity_is_not_replayed(fixture).await;
-    }
 }

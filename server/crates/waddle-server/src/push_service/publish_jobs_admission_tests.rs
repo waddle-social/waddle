@@ -125,20 +125,6 @@ async fn sqlite_missing_node_refuses_publication() {
 }
 
 #[tokio::test]
-async fn postgres_missing_node_refuses_publication() {
-    if let Some(fixture) = IngressFixture::postgres("push_missing_node").await {
-        missing_node_refuses_publication(fixture).await;
-    }
-}
-
-#[tokio::test]
 async fn sqlite_existing_node_enforces_admission() {
     existing_node_enforces_admission(IngressFixture::sqlite().await).await;
-}
-
-#[tokio::test]
-async fn postgres_existing_node_enforces_admission() {
-    if let Some(fixture) = IngressFixture::postgres("push_node_admission").await {
-        existing_node_enforces_admission(fixture).await;
-    }
 }

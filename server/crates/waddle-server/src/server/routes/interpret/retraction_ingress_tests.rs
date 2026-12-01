@@ -293,34 +293,10 @@ async fn sqlite_direct_retraction_target_read_failure_is_nonadvancing_storage() 
     read_failure(IngressFixture::sqlite().await, true).await;
 }
 #[tokio::test]
-async fn postgres_groupchat_retraction_target_read_failure_is_nonadvancing_storage() {
-    if let Some(f) = IngressFixture::postgres("retract_read").await {
-        read_failure(f, false).await;
-    }
-}
-#[tokio::test]
-async fn postgres_direct_retraction_target_read_failure_is_nonadvancing_storage() {
-    if let Some(f) = IngressFixture::postgres("direct_retract_read").await {
-        read_failure(f, true).await;
-    }
-}
-#[tokio::test]
 async fn sqlite_tombstone_replay_scrub_failure_keeps_intent_unreceipted() {
     replay_scrub(IngressFixture::sqlite().await, true).await;
 }
 #[tokio::test]
 async fn sqlite_tombstone_replay_scrub_success_receipts_intent() {
     replay_scrub(IngressFixture::sqlite().await, false).await;
-}
-#[tokio::test]
-async fn postgres_tombstone_replay_scrub_failure_keeps_intent_unreceipted() {
-    if let Some(f) = IngressFixture::postgres("scrub_failure").await {
-        replay_scrub(f, true).await;
-    }
-}
-#[tokio::test]
-async fn postgres_tombstone_replay_scrub_success_receipts_intent() {
-    if let Some(f) = IngressFixture::postgres("scrub_success").await {
-        replay_scrub(f, false).await;
-    }
 }

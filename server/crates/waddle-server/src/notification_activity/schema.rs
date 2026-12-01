@@ -5,20 +5,11 @@ use super::{
     NotificationActivityError, NotificationActivityStore, NotificationChatState,
     NotificationPresenceShow,
 };
-use crate::db::DatabaseError;
-use sqlx::{PgConnection, Row};
 use std::collections::BTreeSet;
 
 // This database-local gate serializes owner preparation with runtime attach.
 // It is intentionally separate from the notification outbox and Push Service
 // gates so their lock order remains independent.
-pub(crate) const ACTIVITY_SCHEMA_GATE: (i32, i32) = (0x5744444c, 0x4e414354);
-pub(crate) const ACTIVITY_OWNER_STATE_TABLE: &str = "notification_activity_owner_state";
-pub(crate) const ACTIVITY_OWNER_STATE_REVISION: &str = "1";
-pub(crate) const ACTIVITY_OWNER_STATE_SINGLETON_CHECK: &str =
-    "notification_activity_owner_state_singleton_check";
-pub(crate) const ACTIVITY_OWNER_STATE_REVISION_CHECK: &str =
-    "notification_activity_owner_state_revision_check";
 
 /// CHECK constraint name on `notification_activity.last_chat_state`.
 pub(crate) const NOTIFICATION_ACTIVITY_LAST_CHAT_STATE_CHECK_NAME: &str =
@@ -203,93 +194,6 @@ fn validate_codecs() -> Result<(), NotificationActivityError> {
                 "round-trip mismatch for {db}: decoded {decoded:?}",
             )));
         }
-    }
-    Ok(())
-}
-
-/// Probe and repair the PostgreSQL schema on the fenced, mutating backend.
-pub(super) async fn initialize_postgres(
-    connection: &mut PgConnection,
-    schema: &str,
-) -> Result<(), NotificationActivityError> {
-    validate_codecs()?;
-    let table = format!(
-        "{}.\"notification_activity\"",
-        crate::db::physical_attestation::quote_identifier(schema)
-    );
-    sqlx::query(&notification_activity_table_sql("BIGINT", true, &table))
-        .execute(&mut *connection)
-        .await
-        .map_err(DatabaseError::from)?;
-    for (column, name, check, matches) in [
-        (
-            "last_chat_state",
-            NOTIFICATION_ACTIVITY_LAST_CHAT_STATE_CHECK_NAME,
-            NOTIFICATION_ACTIVITY_LAST_CHAT_STATE_CHECK_SQL,
-            notification_activity_last_chat_state_constraint_matches_expected as fn(&str) -> bool,
-        ),
-        (
-            "presence_show",
-            NOTIFICATION_ACTIVITY_PRESENCE_SHOW_CHECK_NAME,
-            NOTIFICATION_ACTIVITY_PRESENCE_SHOW_CHECK_SQL,
-            notification_activity_presence_show_constraint_matches_expected as fn(&str) -> bool,
-        ),
-    ] {
-        migrate_postgres_constraint(connection, &table, column, name, check, matches).await?;
-    }
-    sqlx::query(&format!(
-        "CREATE INDEX IF NOT EXISTS idx_notification_activity_conversation_active \
-         ON {table} (conversation_jid, last_active_at_ms)"
-    ))
-    .execute(&mut *connection)
-    .await
-    .map_err(DatabaseError::from)?;
-    Ok(())
-}
-
-async fn migrate_postgres_constraint(
-    connection: &mut PgConnection,
-    table: &str,
-    column: &str,
-    expected_name: &str,
-    check: &str,
-    matches_expected: fn(&str) -> bool,
-) -> Result<(), NotificationActivityError> {
-    let rows = sqlx::query(
-        "SELECT c.conname::text, pg_catalog.pg_get_constraintdef(c.oid) \
-         FROM pg_catalog.pg_constraint c \
-         JOIN pg_catalog.pg_attribute a ON a.attrelid = c.conrelid AND a.attname = $2 \
-         WHERE c.conrelid = ($1::text)::pg_catalog.regclass \
-           AND c.contype = 'c' AND c.conkey = ARRAY[a.attnum]::int2[]",
-    )
-    .bind(table)
-    .bind(column)
-    .fetch_all(&mut *connection)
-    .await
-    .map_err(DatabaseError::from)?;
-    let mut current_named_present = false;
-    for row in rows {
-        let name: String = row.try_get(0).map_err(DatabaseError::from)?;
-        let definition: String = row.try_get(1).map_err(DatabaseError::from)?;
-        if name == expected_name && matches_expected(&definition) {
-            current_named_present = true;
-            continue;
-        }
-        let quoted_name = crate::db::physical_attestation::quote_identifier(&name);
-        sqlx::query(&format!(
-            "ALTER TABLE {table} DROP CONSTRAINT {quoted_name}"
-        ))
-        .execute(&mut *connection)
-        .await
-        .map_err(DatabaseError::from)?;
-    }
-    if !current_named_present {
-        sqlx::query(&format!(
-            "ALTER TABLE {table} ADD CONSTRAINT {expected_name} CHECK ({check})"
-        ))
-        .execute(&mut *connection)
-        .await
-        .map_err(DatabaseError::from)?;
     }
     Ok(())
 }

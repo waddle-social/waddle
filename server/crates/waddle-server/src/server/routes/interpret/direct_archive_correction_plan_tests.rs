@@ -186,10 +186,3 @@ async fn correction_second_read_failure(fixture: IngressFixture) {
 async fn correction_second_mam_read_failure_is_nonadvancing_sqlite() {
     correction_second_read_failure(IngressFixture::sqlite().await).await;
 }
-
-#[tokio::test]
-async fn correction_second_mam_read_failure_is_nonadvancing_postgres() {
-    if let Some(fixture) = IngressFixture::postgres("correction_second_read").await {
-        correction_second_read_failure(fixture).await;
-    }
-}

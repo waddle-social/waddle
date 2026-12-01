@@ -77,9 +77,6 @@ async fn commit_route(
 
 async fn backdate_pending(fixture: &IngressFixture) {
     let sql = match fixture.db.driver() {
-        waddle_server::db::DatabaseDriver::Postgres => {
-            "UPDATE ingress_messages SET created_at = ?::timestamptz WHERE terminal_at IS NULL"
-        }
         waddle_server::db::DatabaseDriver::Sqlite => {
             "UPDATE ingress_messages SET created_at = strftime('%Y-%m-%dT%H:%M:%fZ', ?) WHERE terminal_at IS NULL"
         }
@@ -237,8 +234,6 @@ async fn blocklist_storage_failure_defers_recovery_fail_closed(fixture: IngressF
     // Recovery orders canonical rows by receipt time. Keep the failed route
     // ahead of the witness, even when both commits share a SQLite millisecond.
     let sql = match fixture.db.driver() {
-        waddle_server::db::DatabaseDriver::Postgres =>
-            "UPDATE ingress_messages SET created_at = ?::timestamptz WHERE message_key = ?::uuid",
         waddle_server::db::DatabaseDriver::Sqlite =>
             "UPDATE ingress_messages SET created_at = strftime('%Y-%m-%dT%H:%M:%fZ', ?) WHERE message_key = ?",
     };
@@ -312,22 +307,8 @@ async fn sqlite_lost_direct_route_to_now_blocking_recipient_is_discarded() {
 }
 
 #[tokio::test]
-async fn postgres_lost_direct_route_to_now_blocking_recipient_is_discarded() {
-    if let Some(fixture) = IngressFixture::postgres("xep0191_blocked_recovery").await {
-        lost_direct_route_to_now_blocking_recipient_is_discarded(fixture).await;
-    }
-}
-
-#[tokio::test]
 async fn sqlite_blocklist_storage_failure_defers_recovery_fail_closed() {
     blocklist_storage_failure_defers_recovery_fail_closed(IngressFixture::sqlite().await).await;
-}
-
-#[tokio::test]
-async fn postgres_blocklist_storage_failure_defers_recovery_fail_closed() {
-    if let Some(fixture) = IngressFixture::postgres("xep0191_blocklist_unavailable").await {
-        blocklist_storage_failure_defers_recovery_fail_closed(fixture).await;
-    }
 }
 
 #[path = "ingress_support/extension_recovery.rs"]
@@ -436,10 +417,4 @@ async fn extension_sender_receives_terminal_cancel_bounce(fixture: IngressFixtur
 #[tokio::test]
 async fn sqlite_extension_sender_receives_terminal_cancel_bounce() {
     extension_sender_receives_terminal_cancel_bounce(IngressFixture::sqlite().await).await;
-}
-#[tokio::test]
-async fn postgres_extension_sender_receives_terminal_cancel_bounce() {
-    if let Some(f) = IngressFixture::postgres("xep0191_extension_bounce").await {
-        extension_sender_receives_terminal_cancel_bounce(f).await;
-    }
 }

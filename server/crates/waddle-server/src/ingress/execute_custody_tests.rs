@@ -384,24 +384,12 @@ async fn sqlite_custody_survives_live_resume_retry() {
     .await;
 }
 #[tokio::test]
-async fn postgres_custody_survives_live_resume_retry() {
-    if let Some(fixture) = IngressFixture::postgres("custody_live").await {
-        custody_survives_transition(fixture, CustodyTransition::LiveResume).await;
-    }
-}
-#[tokio::test]
 async fn sqlite_custody_survives_resume_publication_crash() {
     custody_survives_transition(
         IngressFixture::sqlite().await,
         CustodyTransition::ResumePublicationCrash,
     )
     .await;
-}
-#[tokio::test]
-async fn postgres_custody_survives_resume_publication_crash() {
-    if let Some(fixture) = IngressFixture::postgres("custody_crash").await {
-        custody_survives_transition(fixture, CustodyTransition::ResumePublicationCrash).await;
-    }
 }
 #[tokio::test]
 async fn sqlite_custody_survives_concurrent_retirement_quarantine() {
@@ -412,23 +400,10 @@ async fn sqlite_custody_survives_concurrent_retirement_quarantine() {
     .await;
 }
 #[tokio::test]
-async fn postgres_custody_survives_concurrent_retirement_quarantine() {
-    if let Some(fixture) = IngressFixture::postgres("custody_retire").await {
-        custody_survives_transition(fixture, CustodyTransition::ConcurrentRetirementQuarantine)
-            .await;
-    }
-}
-#[tokio::test]
 async fn sqlite_custody_survives_settlement_then_replay_eviction() {
     custody_survives_transition(
         IngressFixture::sqlite().await,
         CustodyTransition::SettledReplayEviction,
     )
     .await;
-}
-#[tokio::test]
-async fn postgres_custody_survives_settlement_then_replay_eviction() {
-    if let Some(fixture) = IngressFixture::postgres("custody_evict").await {
-        custody_survives_transition(fixture, CustodyTransition::SettledReplayEviction).await;
-    }
 }

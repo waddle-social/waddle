@@ -17,13 +17,13 @@ use crate::ingress_substrate::{
     gc_expired_aliases, AliasGcBudget, AliasGcError, AliasGcFailure, AliasGcOutcome,
     AliasGcProgress,
 };
-use crate::ingress_uow::IngressUnitOfWork;
 
 use super::maintenance::{
     run_maintenance_pass_with_cursor, MaintenanceBudget, MaintenanceCursor, MaintenanceOutcome,
 };
 
 use super::recovery_environment::RecoveryBinding;
+use crate::ingress_uow::IngressUnitOfWork;
 
 #[cfg(test)]
 #[path = "gc_send_attempt_tests.rs"]
@@ -507,39 +507,6 @@ mod tests {
             .await
             .expect("migrate");
         unattested_boot_preserves_retention_rows(database).await;
-    }
-
-    #[tokio::test]
-    async fn postgres_ingress_unattested_boot_gc_reclaims_nothing() {
-        let Some(database_url) = waddle_ws_test_support::require_test_postgres_url() else {
-            eprintln!("skipping postgres_ingress_unattested_boot_gc_reclaims_nothing: WADDLE_TEST_POSTGRES_URL not set");
-            return;
-        };
-        let admin = sqlx::PgPool::connect(&database_url)
-            .await
-            .expect("postgres admin");
-        let schema = format!("ingress_gc_{}", uuid::Uuid::new_v4().simple());
-        sqlx::query(&format!("CREATE SCHEMA {schema}"))
-            .execute(&admin)
-            .await
-            .expect("schema");
-        let mut url = url::Url::parse(&database_url).expect("URL");
-        url.query_pairs_mut()
-            .append_pair("options", &format!("-c search_path={schema}"));
-        let config =
-            crate::db::DatabaseConfig::new(crate::db::DatabaseDriver::Postgres, url.to_string());
-        let database = Database::from_config("unattested-gc", &config)
-            .await
-            .expect("database");
-        MigrationRunner::single()
-            .run(&database)
-            .await
-            .expect("migrate");
-        unattested_boot_preserves_retention_rows(database).await;
-        sqlx::query(&format!("DROP SCHEMA {schema} CASCADE"))
-            .execute(&admin)
-            .await
-            .expect("drop schema");
     }
 
     #[tokio::test]

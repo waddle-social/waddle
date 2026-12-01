@@ -161,13 +161,6 @@ async fn sqlite_preview_reference_policy_drift_preserves_current_and_terminalize
     preview_reference_policy_drift(IngressFixture::sqlite().await).await;
 }
 
-#[tokio::test]
-async fn postgres_preview_reference_policy_drift_preserves_current_and_terminalizes() {
-    if let Some(fixture) = IngressFixture::postgres("preview_drift").await {
-        preview_reference_policy_drift(fixture).await;
-    }
-}
-
 #[test]
 fn preview_reference_batch_filters_divergence_without_dropping_recorded_sibling() {
     let saved = IngressEffectIntent::storage_round_trip_samples()
@@ -367,10 +360,4 @@ async fn changed_enrichment_reuses_original_preview_key(fixture: IngressFixture)
 #[tokio::test]
 async fn sqlite_changed_enrichment_reuses_original_preview_key_and_payload() {
     changed_enrichment_reuses_original_preview_key(IngressFixture::sqlite().await).await;
-}
-#[tokio::test]
-async fn postgres_changed_enrichment_reuses_original_preview_key_and_payload() {
-    if let Some(fixture) = IngressFixture::postgres("preview_new_enrichment").await {
-        changed_enrichment_reuses_original_preview_key(fixture).await;
-    }
 }

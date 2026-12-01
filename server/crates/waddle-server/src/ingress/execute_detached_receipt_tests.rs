@@ -247,30 +247,12 @@ async fn sqlite_detached_multi_resource_complete_receipts_and_terminalizes() {
     detached_receipts(IngressFixture::sqlite().await, false, false).await;
 }
 #[tokio::test]
-async fn postgres_detached_multi_resource_complete_receipts_and_terminalizes() {
-    if let Some(fixture) = IngressFixture::postgres("detached_complete").await {
-        detached_receipts(fixture, false, false).await;
-    }
-}
-#[tokio::test]
 async fn sqlite_detached_partial_delivery_keeps_receipt_pending() {
     detached_receipts(IngressFixture::sqlite().await, true, false).await;
 }
 #[tokio::test]
-async fn postgres_detached_partial_delivery_keeps_receipt_pending() {
-    if let Some(fixture) = IngressFixture::postgres("detached_partial").await {
-        detached_receipts(fixture, true, false).await;
-    }
-}
-#[tokio::test]
 async fn sqlite_detached_resumed_resource_live_retry_completes_receipt() {
     detached_receipts(IngressFixture::sqlite().await, false, true).await;
-}
-#[tokio::test]
-async fn postgres_detached_resumed_resource_live_retry_completes_receipt() {
-    if let Some(fixture) = IngressFixture::postgres("detached_live_retry").await {
-        detached_receipts(fixture, false, true).await;
-    }
 }
 
 #[path = "execute_detached_rounds_tests.rs"]

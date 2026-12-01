@@ -71,15 +71,6 @@ pub async fn bootstrap_schema_owner(db: &Database) -> Result<(), DatabaseError> 
     // A table created before the column existed gains it here. Its rows
     // keep NULL: sessions whose occupancy generation was never recorded.
     match db.driver() {
-        DatabaseDriver::Postgres => {
-            connection
-                .execute(
-                    "ALTER TABLE sm_durable_sessions \
-                     ADD COLUMN IF NOT EXISTS occupancy_session TEXT",
-                    (),
-                )
-                .await?;
-        }
         DatabaseDriver::Sqlite => {
             let mut rows = connection
                 .query(

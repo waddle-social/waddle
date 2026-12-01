@@ -8,8 +8,9 @@ use tokio_util::sync::CancellationToken;
 use tracing::warn;
 use waddle_extensions::{ExtensionCapability, ExtensionManager};
 
+use crate::ingress_uow::IngressUnitOfWork;
 use crate::ingress_uow::{
-    ConfiguredPluginGrants, ExtensionGrantRepository, GrantSync, IngressUnitOfWork, IngressUowError,
+    ConfiguredPluginGrants, ExtensionGrantRepository, GrantSync, IngressUowError,
 };
 use crate::server::extension_bot_avatar::BotAvatars;
 use crate::server::tenant_extensions::{TenantExtensions, TenantExtensionsInput};

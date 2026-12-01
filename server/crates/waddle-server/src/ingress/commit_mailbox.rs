@@ -30,9 +30,10 @@ use super::principal::IngressPrincipal;
 use super::submission::IngressSubmission;
 use super::RoomExecutionPath;
 use crate::ingress_substrate::{CanonicalSourceBinding, MessageEnvelope};
+use crate::ingress_uow::IngressUnitOfWork;
 use crate::ingress_uow::{
-    CanonicalMessageRepository, IngressUnitOfWork, IngressUowError, IngressUowTransaction,
-    LockedMailboxLane, MailboxError, MailboxRepository, RoomOwnerDecision, StoredMailboxEntry,
+    CanonicalMessageRepository, IngressUowError, IngressUowTransaction, LockedMailboxLane,
+    MailboxError, MailboxRepository, RoomOwnerDecision, StoredMailboxEntry,
 };
 
 /// Pending-entry caps for remote room acceptance. A lane is one sender

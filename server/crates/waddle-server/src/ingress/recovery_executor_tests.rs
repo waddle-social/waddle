@@ -351,20 +351,8 @@ async fn sqlite_recovered_direct_discards_now_blocked_sender() {
     blocked_direct_recovery(IngressFixture::sqlite().await, false).await;
 }
 #[tokio::test]
-async fn postgres_recovered_direct_discards_now_blocked_sender() {
-    if let Some(f) = IngressFixture::postgres("blocked_recovery").await {
-        blocked_direct_recovery(f, false).await;
-    }
-}
-#[tokio::test]
 async fn sqlite_recovered_direct_defers_on_blocklist_failure() {
     blocked_direct_recovery(IngressFixture::sqlite().await, true).await;
-}
-#[tokio::test]
-async fn postgres_recovered_direct_defers_on_blocklist_failure() {
-    if let Some(f) = IngressFixture::postgres("blocking_failure_recovery").await {
-        blocked_direct_recovery(f, true).await;
-    }
 }
 
 async fn live_route(f: IngressFixture, full: bool, detached_no_store: bool, headline: bool) {
@@ -439,9 +427,6 @@ async fn live_route(f: IngressFixture, full: bool, detached_no_store: bool, head
             .expect("historical pending route");
         tx.commit().await.expect("historical fixture commit");
         let sql = match f.db.driver() {
-            crate::db::DatabaseDriver::Postgres => {
-                "DELETE FROM ingress_effect_receipts WHERE message_key = ?::uuid"
-            }
             crate::db::DatabaseDriver::Sqlite => {
                 "DELETE FROM ingress_effect_receipts WHERE message_key = ?"
             }
@@ -1036,7 +1021,6 @@ mod family_tests {
         .expect("commit delegate");
         let key = first.message_key.expect("delegate key");
         let backdate = match fixture.db.driver() {
-            crate::db::DatabaseDriver::Postgres => "UPDATE ingress_messages SET created_at = ?::timestamptz WHERE message_key = ?::uuid",
             crate::db::DatabaseDriver::Sqlite => "UPDATE ingress_messages SET created_at = strftime('%Y-%m-%dT%H:%M:%fZ', ?) WHERE message_key = ?",
         };
         fixture
@@ -1133,20 +1117,8 @@ mod family_tests {
         offline_pending_row_and_candidate_recover_once(IngressFixture::sqlite().await).await;
     }
     #[tokio::test]
-    async fn postgres_offline_pending_row_and_candidate_recover_once() {
-        if let Some(fixture) = IngressFixture::postgres("family_0").await {
-            offline_pending_row_and_candidate_recover_once(fixture).await;
-        }
-    }
-    #[tokio::test]
     async fn sqlite_two_observers_remain_pending_after_muc_recovery() {
         observer_recovery(IngressFixture::sqlite().await, true).await;
-    }
-    #[tokio::test]
-    async fn postgres_two_observers_remain_pending_after_muc_recovery() {
-        if let Some(fixture) = IngressFixture::postgres("recovery_observer_warning").await {
-            observer_recovery(fixture, true).await;
-        }
     }
     #[tokio::test]
     async fn sqlite_observer_recovery_remains_pending_for_durable_scheduler() {
@@ -1154,34 +1126,14 @@ mod family_tests {
             .await;
     }
     #[tokio::test]
-    async fn postgres_observer_recovery_remains_pending_for_durable_scheduler() {
-        if let Some(fixture) = IngressFixture::postgres("family_1").await {
-            observer_recovery_remains_pending_for_durable_scheduler(fixture).await;
-        }
-    }
-    #[tokio::test]
     async fn sqlite_deferred_observer_with_delegated_recovery_remains_pending() {
         deferred_observer_with_delegated_recovery_remains_pending(IngressFixture::sqlite().await)
             .await;
     }
     #[tokio::test]
-    async fn postgres_deferred_observer_with_delegated_recovery_remains_pending() {
-        if let Some(fixture) =
-            IngressFixture::postgres("recovery_warning_observer_delegation").await
-        {
-            deferred_observer_with_delegated_recovery_remains_pending(fixture).await;
-        }
-    }
-    #[tokio::test]
     async fn sqlite_groupchat_notification_recovery_completes_via_maintenance() {
         groupchat_notification_recovery_completes_via_maintenance(IngressFixture::sqlite().await)
             .await;
-    }
-    #[tokio::test]
-    async fn postgres_groupchat_notification_recovery_completes_via_maintenance() {
-        if let Some(fixture) = IngressFixture::postgres("family_2").await {
-            groupchat_notification_recovery_completes_via_maintenance(fixture).await;
-        }
     }
     #[tokio::test]
     async fn sqlite_live_duplicate_and_recovery_serialize_offline_on_the_canonical_lock() {
@@ -1191,24 +1143,11 @@ mod family_tests {
         .await;
     }
     #[tokio::test]
-    async fn postgres_live_duplicate_and_recovery_serialize_offline_on_the_canonical_lock() {
-        if let Some(fixture) = IngressFixture::postgres("family_4").await {
-            live_duplicate_and_recovery_serialize_offline_on_the_canonical_lock(fixture).await;
-        }
-    }
-    #[tokio::test]
     async fn sqlite_row_deadline_bounds_a_stalled_groupchat_delegate_and_later_rows_still_run() {
         row_deadline_bounds_a_stalled_groupchat_delegate_and_later_rows_still_run(
             IngressFixture::sqlite().await,
         )
         .await;
-    }
-    #[tokio::test]
-    async fn postgres_row_deadline_bounds_a_stalled_groupchat_delegate_and_later_rows_still_run() {
-        if let Some(fixture) = IngressFixture::postgres("family_5").await {
-            row_deadline_bounds_a_stalled_groupchat_delegate_and_later_rows_still_run(fixture)
-                .await;
-        }
     }
 }
 mod pin_tests {
@@ -1603,40 +1542,16 @@ mod pin_tests {
         pin_recovery(IngressFixture::sqlite().await, Scenario::LostRoutes).await;
     }
     #[tokio::test]
-    async fn postgres_receipted_pin_with_lost_routes_recovers_each_route_once() {
-        if let Some(f) = IngressFixture::postgres("pin_lostroutes").await {
-            pin_recovery(f, Scenario::LostRoutes).await;
-        }
-    }
-    #[tokio::test]
     async fn sqlite_completed_pin_with_lost_route_is_not_re_pinned_after_unpin() {
         pin_recovery(IngressFixture::sqlite().await, Scenario::LaterUnpin).await;
-    }
-    #[tokio::test]
-    async fn postgres_completed_pin_with_lost_route_is_not_re_pinned_after_unpin() {
-        if let Some(f) = IngressFixture::postgres("pin_laterunpin").await {
-            pin_recovery(f, Scenario::LaterUnpin).await;
-        }
     }
     #[tokio::test]
     async fn sqlite_unreceipted_pin_mutation_is_deferred_after_a_later_unpin() {
         pin_recovery(IngressFixture::sqlite().await, Scenario::FailedReceipt).await;
     }
     #[tokio::test]
-    async fn postgres_unreceipted_pin_mutation_is_deferred_after_a_later_unpin() {
-        if let Some(f) = IngressFixture::postgres("pin_failedreceipt").await {
-            pin_recovery(f, Scenario::FailedReceipt).await;
-        }
-    }
-    #[tokio::test]
     async fn sqlite_changed_evidence_re_evaluates_a_cached_unsupported_row() {
         pin_recovery(IngressFixture::sqlite().await, Scenario::ChangedEvidence).await;
-    }
-    #[tokio::test]
-    async fn postgres_changed_evidence_re_evaluates_a_cached_unsupported_row() {
-        if let Some(f) = IngressFixture::postgres("pin_changedevidence").await {
-            pin_recovery(f, Scenario::ChangedEvidence).await;
-        }
     }
 }
 
@@ -1645,23 +1560,11 @@ async fn sqlite_detached_route_recovers_each_resource_once() {
     let fixture = IngressFixture::sqlite().await;
     detached_recovery(fixture, false).await;
 }
-#[tokio::test]
-async fn postgres_detached_route_recovers_each_resource_once() {
-    if let Some(fixture) = IngressFixture::postgres("detached_route_recovers_each_resour").await {
-        detached_recovery(fixture, false).await;
-    }
-}
 
 #[tokio::test]
 async fn sqlite_stalled_execution_is_recovered_without_double_append() {
     let fixture = IngressFixture::sqlite().await;
     detached_recovery(fixture, true).await;
-}
-#[tokio::test]
-async fn postgres_stalled_execution_is_recovered_without_double_append() {
-    if let Some(fixture) = IngressFixture::postgres("stalled_execution_is_recovered_with").await {
-        detached_recovery(fixture, true).await;
-    }
 }
 
 #[tokio::test]
@@ -1669,23 +1572,11 @@ async fn sqlite_delegated_live_full_target_route_is_left_pending() {
     let fixture = IngressFixture::sqlite().await;
     live_route(fixture, true, false, false).await;
 }
-#[tokio::test]
-async fn postgres_delegated_live_full_target_route_is_left_pending() {
-    if let Some(fixture) = IngressFixture::postgres("delegated_live_full_target_route_is").await {
-        live_route(fixture, true, false, false).await;
-    }
-}
 
 #[tokio::test]
 async fn sqlite_bare_target_live_route_recovers_once() {
     let fixture = IngressFixture::sqlite().await;
     live_route(fixture, false, false, false).await;
-}
-#[tokio::test]
-async fn postgres_bare_target_live_route_recovers_once() {
-    if let Some(fixture) = IngressFixture::postgres("bare_target_live_route_recovers_onc").await {
-        live_route(fixture, false, false, false).await;
-    }
 }
 
 #[tokio::test]
@@ -1693,23 +1584,11 @@ async fn sqlite_legacy_detached_no_store_full_target_route_is_deferred() {
     let fixture = IngressFixture::sqlite().await;
     live_route(fixture, true, true, false).await;
 }
-#[tokio::test]
-async fn postgres_legacy_detached_no_store_full_target_route_is_deferred() {
-    if let Some(fixture) = IngressFixture::postgres("detached_no_store_full_target_route").await {
-        live_route(fixture, true, true, false).await;
-    }
-}
 
 #[tokio::test]
 async fn sqlite_headline_route_is_left_pending() {
     let fixture = IngressFixture::sqlite().await;
     live_route(fixture, false, false, true).await;
-}
-#[tokio::test]
-async fn postgres_headline_route_is_left_pending() {
-    if let Some(fixture) = IngressFixture::postgres("headline_route_is_left_pending").await {
-        live_route(fixture, false, false, true).await;
-    }
 }
 
 async fn unrecoverable_only_rows_do_not_enter_the_recovery_scan(f: IngressFixture) {
@@ -1740,7 +1619,6 @@ async fn unrecoverable_only_rows_do_not_enter_the_recovery_scan(f: IngressFixtur
 }
 async fn backdate_created(f: &IngressFixture, key: MessageKey, seconds: i64) {
     let sql = match f.db.driver() {
-        crate::db::DatabaseDriver::Postgres => "UPDATE ingress_messages SET created_at = ?::timestamptz WHERE message_key = ?::uuid",
         crate::db::DatabaseDriver::Sqlite => "UPDATE ingress_messages SET created_at = strftime('%Y-%m-%dT%H:%M:%fZ', ?) WHERE message_key = ?",
     };
     f.execute(
@@ -2328,32 +2206,14 @@ async fn groupchat_inbox_push_expires_without_replaying_stale_projection(fixture
 async fn sqlite_unrecoverable_only_rows_do_not_enter_the_recovery_scan() {
     unrecoverable_only_rows_do_not_enter_the_recovery_scan(IngressFixture::sqlite().await).await;
 }
-#[tokio::test]
-async fn postgres_unrecoverable_only_rows_do_not_enter_the_recovery_scan() {
-    if let Some(fixture) = IngressFixture::postgres("unrecoverable_only_rows_do_not_ente").await {
-        unrecoverable_only_rows_do_not_enter_the_recovery_scan(fixture).await;
-    }
-}
 
 #[tokio::test]
 async fn sqlite_unsupported_kind_backlog_does_not_starve_recoverable_rows() {
     unsupported_kind_backlog_does_not_starve_recoverable_rows(IngressFixture::sqlite().await).await;
 }
 #[tokio::test]
-async fn postgres_unsupported_kind_backlog_does_not_starve_recoverable_rows() {
-    if let Some(f) = IngressFixture::postgres("recovery_kind_backlog").await {
-        unsupported_kind_backlog_does_not_starve_recoverable_rows(f).await;
-    }
-}
-#[tokio::test]
 async fn sqlite_unsupported_backlog_is_evaluated_once_then_skipped() {
     unsupported_backlog_is_evaluated_once_then_skipped(IngressFixture::sqlite().await).await;
-}
-#[tokio::test]
-async fn postgres_unsupported_backlog_is_evaluated_once_then_skipped() {
-    if let Some(fixture) = IngressFixture::postgres("unsupported_backlog_is_evaluated_on").await {
-        unsupported_backlog_is_evaluated_once_then_skipped(fixture).await;
-    }
 }
 
 #[tokio::test]
@@ -2361,45 +2221,21 @@ async fn sqlite_row_deadline_bounds_a_stalled_route_and_later_rows_still_run() {
     row_deadline_bounds_a_stalled_route_and_later_rows_still_run(IngressFixture::sqlite().await)
         .await;
 }
-#[tokio::test]
-async fn postgres_row_deadline_bounds_a_stalled_route_and_later_rows_still_run() {
-    if let Some(fixture) = IngressFixture::postgres("row_deadline_bounds_a_stalled_route").await {
-        row_deadline_bounds_a_stalled_route_and_later_rows_still_run(fixture).await;
-    }
-}
 
 #[tokio::test]
 async fn sqlite_forced_stop_during_bound_recovery_is_prompt() {
     forced_stop_during_bound_recovery_is_prompt(IngressFixture::sqlite().await).await;
-}
-#[tokio::test]
-async fn postgres_forced_stop_during_bound_recovery_is_prompt() {
-    if let Some(fixture) = IngressFixture::postgres("forced_stop_during_bound_recovery_i").await {
-        forced_stop_during_bound_recovery_is_prompt(fixture).await;
-    }
 }
 
 #[tokio::test]
 async fn sqlite_live_duplicate_and_recovery_serialize_detached_appends() {
     live_duplicate_and_recovery_serialize_detached_appends(IngressFixture::sqlite().await).await;
 }
-#[tokio::test]
-async fn postgres_live_duplicate_and_recovery_serialize_detached_appends() {
-    if let Some(fixture) = IngressFixture::postgres("live_duplicate_and_recovery_seriali").await {
-        live_duplicate_and_recovery_serialize_detached_appends(fixture).await;
-    }
-}
 
 #[tokio::test]
 async fn sqlite_groupchat_inbox_push_expires_without_replaying_stale_projection() {
     groupchat_inbox_push_expires_without_replaying_stale_projection(IngressFixture::sqlite().await)
         .await;
-}
-#[tokio::test]
-async fn postgres_groupchat_inbox_push_expires_without_replaying_stale_projection() {
-    if let Some(fixture) = IngressFixture::postgres("groupchat_inbox_push_expires").await {
-        groupchat_inbox_push_expires_without_replaying_stale_projection(fixture).await;
-    }
 }
 
 /// Freeze reads delivery progress for the whole row at once; the grouped
@@ -2468,12 +2304,6 @@ async fn bulk_delivery_progress_matches_per_receipt_reads(f: IngressFixture) {
 #[tokio::test]
 async fn sqlite_bulk_delivery_progress_matches_per_receipt_reads() {
     bulk_delivery_progress_matches_per_receipt_reads(IngressFixture::sqlite().await).await;
-}
-#[tokio::test]
-async fn postgres_bulk_delivery_progress_matches_per_receipt_reads() {
-    if let Some(fixture) = IngressFixture::postgres("bulk_delivery_progress_").await {
-        bulk_delivery_progress_matches_per_receipt_reads(fixture).await;
-    }
 }
 
 #[path = "recovery_muc_tests.rs"]

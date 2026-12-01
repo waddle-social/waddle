@@ -1,6 +1,6 @@
 use super::{
     admin_effects, config_effects, full_jid, initial_revision, lifecycle, nick, origin,
-    producing_node, room_jid, store_with_db, Database, MucConfigStatusCode, OccupantVoiceChange,
+    producing_node, room_jid, store_with_db, MucConfigStatusCode, OccupantVoiceChange,
     RoomEffectEnqueue, RoomEffectKey, RoomEffectLastError, RoomEffectLeaseToken,
     RoomEffectOutboxStore, RoomEffectProducingNode, RoomEffectReleaseOutcome, RoomLifecycleId,
     RoomMutationEffects, RoomRevision, CLAIM_TIMEOUT_MS,
@@ -865,59 +865,6 @@ async fn pure_104_successor_coalesces_empty_104_but_preserves_voice_changes() {
             .expect("lookup voiced successor"),
         Some(voiced_successor)
     );
-}
-
-#[tokio::test]
-async fn postgres_schema_has_required_room_effect_columns() {
-    let Some(url) = waddle_ws_test_support::require_test_postgres_url() else {
-        return;
-    };
-    let db = Database::from_config(
-        "room-effect-outbox-schema-test",
-        &crate::db::DatabaseConfig::new(crate::db::DatabaseDriver::Postgres, url),
-    )
-    .await
-    .expect("postgres database");
-    RoomEffectOutboxStore::try_new(db.clone())
-        .await
-        .expect("schema");
-    RoomEffectOutboxStore::try_new(db.clone())
-        .await
-        .expect("restart schema");
-    let connection = db.guard().await.expect("connection");
-    for (column, nullable) in [
-        ("lifecycle_id", "NO"),
-        ("revision", "NO"),
-        ("ordinal", "NO"),
-        ("room_jid", "NO"),
-        ("kind", "NO"),
-        ("terminal", "NO"),
-        ("payload_json", "NO"),
-        ("available_at_ms", "NO"),
-        ("superseded", "NO"),
-        ("origin_instance_id", "NO"),
-        ("producing_node", "NO"),
-        ("lease_token", "YES"),
-        ("leased_at_ms", "YES"),
-        ("attempt_count", "NO"),
-        ("last_error", "YES"),
-        ("created_at_ms", "NO"),
-        ("unowned_since_ms", "YES"),
-    ] {
-        let mut rows = connection.query(
-            "SELECT is_nullable FROM information_schema.columns WHERE table_schema = current_schema() AND table_name = 'clustering_muc_room_effects' AND column_name = ?",
-            crate::db_params![column],
-        ).await.expect("column catalog");
-        assert_eq!(
-            rows.next()
-                .await
-                .expect("column row")
-                .expect("column")
-                .get::<String>(0)
-                .expect("nullable"),
-            nullable
-        );
-    }
 }
 
 #[tokio::test]

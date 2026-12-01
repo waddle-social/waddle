@@ -132,63 +132,12 @@ async fn immediate_offline_quota(database_url: Option<&str>) {
     assert!(rx.try_recv().is_err(), "uncommitted work cannot bounce");
 }
 
-async fn postgres_fixture() -> Option<(crate::db::Database, String, String)> {
-    let Some(database_url) = waddle_ws_test_support::require_test_postgres_url() else {
-        eprintln!("WADDLE_TEST_POSTGRES_URL unset: skipping Postgres immediate offline test");
-        return None;
-    };
-    let db = crate::db::Database::from_config(
-        "immediate_offline_test_schema",
-        &crate::db::DatabaseConfig::new(crate::db::DatabaseDriver::Postgres, &database_url),
-    )
-    .await
-    .expect("Postgres schema connection");
-    let schema = format!("immediate_offline_{}", uuid::Uuid::new_v4().simple());
-    db.guard()
-        .await
-        .expect("schema connection")
-        .execute(&format!("CREATE SCHEMA {schema}"), ())
-        .await
-        .expect("create isolated schema");
-    let mut url = url::Url::parse(&database_url).expect("Postgres URL");
-    url.query_pairs_mut()
-        .append_pair("options", &format!("-csearch_path={schema}"));
-    Some((db, schema, url.to_string()))
-}
-
-async fn drop_postgres_fixture(db: crate::db::Database, schema: String) {
-    db.guard()
-        .await
-        .expect("schema cleanup connection")
-        .execute(&format!("DROP SCHEMA {schema} CASCADE"), ())
-        .await
-        .expect("drop isolated schema");
-}
-
 #[tokio::test]
 async fn sqlite_immediate_offline_delivery_requires_ingress() {
     immediate_offline_delivery(None).await;
 }
 
 #[tokio::test]
-async fn postgres_immediate_offline_delivery_requires_ingress() {
-    let Some((db, schema, url)) = postgres_fixture().await else {
-        return;
-    };
-    immediate_offline_delivery(Some(&url)).await;
-    drop_postgres_fixture(db, schema).await;
-}
-
-#[tokio::test]
 async fn sqlite_immediate_offline_quota_requires_ingress() {
     immediate_offline_quota(None).await;
-}
-
-#[tokio::test]
-async fn postgres_immediate_offline_quota_requires_ingress() {
-    let Some((db, schema, url)) = postgres_fixture().await else {
-        return;
-    };
-    immediate_offline_quota(Some(&url)).await;
-    drop_postgres_fixture(db, schema).await;
 }

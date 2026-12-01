@@ -190,13 +190,6 @@ async fn sqlite_pruning_preserves_legacy_enabled_local_registration() {
     pruning_preserves_legacy_enabled_local_registration(IngressFixture::sqlite().await).await;
 }
 
-#[tokio::test]
-async fn postgres_pruning_preserves_legacy_enabled_local_registration() {
-    if let Some(fixture) = IngressFixture::postgres("push_prune_enabled_legacy").await {
-        pruning_preserves_legacy_enabled_local_registration(fixture).await;
-    }
-}
-
 async fn pruning_preserves_provider_and_foreign_custody(fixture: IngressFixture) {
     crate::notification_outbox::NotificationOutboxStore::try_new(fixture.db.clone())
         .await
@@ -275,13 +268,6 @@ async fn sqlite_pruning_preserves_provider_and_foreign_custody() {
     pruning_preserves_provider_and_foreign_custody(IngressFixture::sqlite().await).await;
 }
 
-#[tokio::test]
-async fn postgres_pruning_preserves_provider_and_foreign_custody() {
-    if let Some(fixture) = IngressFixture::postgres("push_prune_custody").await {
-        pruning_preserves_provider_and_foreign_custody(fixture).await;
-    }
-}
-
 async fn configured_enable_retire_then_prune(fixture: IngressFixture) {
     crate::notification_outbox::NotificationOutboxStore::try_new(fixture.db.clone())
         .await
@@ -347,13 +333,6 @@ async fn configured_enable_retire_then_prune(fixture: IngressFixture) {
 #[tokio::test]
 async fn sqlite_configured_enable_retire_then_prune() {
     configured_enable_retire_then_prune(IngressFixture::sqlite().await).await;
-}
-
-#[tokio::test]
-async fn postgres_configured_enable_retire_then_prune() {
-    if let Some(fixture) = IngressFixture::postgres("push_normal_lifecycle_prune").await {
-        configured_enable_retire_then_prune(fixture).await;
-    }
 }
 
 async fn configured_local_registration_diagnostics(fixture: IngressFixture) {
@@ -495,13 +474,6 @@ async fn sqlite_configured_local_registration_diagnostics() {
     configured_local_registration_diagnostics(IngressFixture::sqlite().await).await;
 }
 
-#[tokio::test]
-async fn postgres_configured_local_registration_diagnostics() {
-    if let Some(fixture) = IngressFixture::postgres("push_local_registration_inventory").await {
-        configured_local_registration_diagnostics(fixture).await;
-    }
-}
-
 async fn explicit_disable_recovers_missing_or_unowned_legacy_target(fixture: IngressFixture) {
     crate::notification_outbox::NotificationOutboxStore::try_new(fixture.db.clone())
         .await
@@ -579,13 +551,6 @@ async fn explicit_disable_recovers_missing_or_unowned_legacy_target(fixture: Ing
 async fn sqlite_explicit_disable_recovers_missing_or_unowned_legacy_target() {
     explicit_disable_recovers_missing_or_unowned_legacy_target(IngressFixture::sqlite().await)
         .await;
-}
-
-#[tokio::test]
-async fn postgres_explicit_disable_recovers_missing_or_unowned_legacy_target() {
-    if let Some(fixture) = IngressFixture::postgres("push_legacy_disable").await {
-        explicit_disable_recovers_missing_or_unowned_legacy_target(fixture).await;
-    }
 }
 
 async fn retirement_preserves_other_service_custody(fixture: IngressFixture) {
@@ -753,13 +718,6 @@ async fn sqlite_retirement_preserves_other_service_custody() {
     retirement_preserves_other_service_custody(IngressFixture::sqlite().await).await;
 }
 
-#[tokio::test]
-async fn postgres_retirement_preserves_other_service_custody() {
-    if let Some(fixture) = IngressFixture::postgres("retirement_service_scope").await {
-        retirement_preserves_other_service_custody(fixture).await;
-    }
-}
-
 async fn seed_provider_custody(fixture: &IngressFixture, host: &HostState) -> String {
     let id = uuid::Uuid::new_v4().to_string();
     fixture.execute("INSERT INTO push_publish_jobs (job_id, owner_bare_jid, push_service_jid, node, item_id, payload_xml, ancestry_job_id, acceptance_scope, backing_state, status, uncertain_send, attempt_count, last_error, created_at_ms, updated_at_ms) SELECT ?, recipient_bare_jid, push_service_jid, node, job_id, context_xml, job_id, 'canonical', 'published', 'failed', 1, 24, 'original provider marker', 1, 13 FROM notification_outbox WHERE job_id = ?",
@@ -824,24 +782,7 @@ async fn registration_disable_discovers_orphaned_provider_custody(fixture: Ingre
 
     // A failure after provider retirement must roll it back together with the
     // outbox and custody. PostgreSQL exercises real lineage-row contention.
-    if fixture.db.driver() == crate::db::DatabaseDriver::Postgres {
-        let mut held = fixture.db.begin().await.expect("hold lineage");
-        let mut rows = held.query("SELECT candidate_delivery_id FROM notification_outbox_lineage WHERE job_id = ? FOR UPDATE", crate::db_params![first.pending.to_string()]).await.expect("lock lineage");
-        assert!(rows.next().await.expect("locked row").is_some());
-        drop(rows);
-        tokio::time::timeout(
-            std::time::Duration::from_secs(2),
-            push.remove_registered_nodes_for_owner(
-                &owner(),
-                service.as_str(),
-                Some(first_node.node()),
-            ),
-        )
-        .await
-        .expect("bounded retirement contention")
-        .expect_err("contention aborts retirement");
-        held.rollback().await.expect("release lineage");
-    } else {
+    {
         fixture.execute("CREATE TRIGGER fail_orphan_outbox_retirement BEFORE UPDATE ON notification_outbox BEGIN SELECT RAISE(ABORT, 'forced orphan retirement failure'); END", ()).await;
         push.remove_registered_nodes_for_owner(&owner(), service.as_str(), Some(first_node.node()))
             .await
@@ -936,11 +877,4 @@ async fn registration_disable_discovers_orphaned_provider_custody(fixture: Ingre
 #[tokio::test]
 async fn sqlite_registration_disable_discovers_orphaned_provider_custody() {
     registration_disable_discovers_orphaned_provider_custody(IngressFixture::sqlite().await).await;
-}
-
-#[tokio::test]
-async fn postgres_registration_disable_discovers_orphaned_provider_custody() {
-    if let Some(fixture) = IngressFixture::postgres("registration_provider_orphans").await {
-        registration_disable_discovers_orphaned_provider_custody(fixture).await;
-    }
 }

@@ -49,9 +49,6 @@ pub async fn publish(
     )
     .await?;
     let sql = match tx.driver() {
-        DatabaseDriver::Postgres => {
-            "SELECT generation FROM xmpp_occupancy_authority WHERE full_jid = ? FOR UPDATE"
-        }
         DatabaseDriver::Sqlite => {
             "SELECT generation FROM xmpp_occupancy_authority WHERE full_jid = ?"
         }
@@ -132,9 +129,6 @@ pub(crate) async fn lock_current(
     generation: OccupancySessionGeneration,
 ) -> Result<bool, DatabaseError> {
     let sql = match tx.driver() {
-        DatabaseDriver::Postgres => {
-            "SELECT 1 FROM xmpp_occupancy_authority WHERE full_jid = ? AND generation = ? FOR SHARE"
-        }
         DatabaseDriver::Sqlite => {
             "SELECT 1 FROM xmpp_occupancy_authority WHERE full_jid = ? AND generation = ?"
         }

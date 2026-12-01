@@ -1,8 +1,9 @@
 //! Commit a frozen live-recipient call candidate and its receipt atomically.
 use crate::ingress::decision::IngressDecision;
+use crate::ingress_uow::IngressUnitOfWork;
 use crate::ingress_uow::{
     run_with_retry, settle_recorded, CanonicalMessageRepository, EffectReceiptRepository,
-    IngressUnitOfWork, IngressUowError, RecoveryReceiptRepository,
+    IngressUowError, RecoveryReceiptRepository,
 };
 use crate::notification_outbox::NotificationCandidateInsertOutcome;
 use crate::server::routes::interpret::effects::delivery::ExternalDeliveryEffect;

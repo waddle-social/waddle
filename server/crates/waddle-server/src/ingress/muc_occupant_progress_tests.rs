@@ -537,22 +537,10 @@ async fn partial_broadcast(fixture: IngressFixture, bodyless: bool, retry_case: 
 async fn sqlite_muc_occupant_progress_partial_broadcast() {
     partial_broadcast(IngressFixture::sqlite().await, false, RetryCase::Ordinary).await;
 }
-#[tokio::test]
-async fn postgres_muc_occupant_progress_partial_broadcast() {
-    if let Some(fixture) = IngressFixture::postgres("muc_occupant_progress").await {
-        partial_broadcast(fixture, false, RetryCase::Ordinary).await;
-    }
-}
 
 #[tokio::test]
 async fn sqlite_muc_occupant_progress_archive_free_replan() {
     partial_broadcast(IngressFixture::sqlite().await, true, RetryCase::Ordinary).await;
-}
-#[tokio::test]
-async fn postgres_muc_occupant_progress_archive_free_replan() {
-    if let Some(fixture) = IngressFixture::postgres("muc_archive_free_replan").await {
-        partial_broadcast(fixture, true, RetryCase::Ordinary).await;
-    }
 }
 
 #[path = "muc_occupant_progress_tests/canonical.rs"]
@@ -580,12 +568,6 @@ async fn sqlite_muc_occupant_progress_reconnected_sender() {
     .await;
 }
 #[tokio::test]
-async fn postgres_muc_occupant_progress_reconnected_sender() {
-    if let Some(fixture) = IngressFixture::postgres("muc_reconnected_sender").await {
-        partial_broadcast(fixture, false, RetryCase::ReconnectedSender).await;
-    }
-}
-#[tokio::test]
 async fn sqlite_muc_occupant_progress_old_provenance_fails_closed() {
     partial_broadcast(
         IngressFixture::sqlite().await,
@@ -593,12 +575,6 @@ async fn sqlite_muc_occupant_progress_old_provenance_fails_closed() {
         RetryCase::MissingProvenance,
     )
     .await;
-}
-#[tokio::test]
-async fn postgres_muc_occupant_progress_old_provenance_fails_closed() {
-    if let Some(fixture) = IngressFixture::postgres("muc_old_provenance_reflection").await {
-        partial_broadcast(fixture, false, RetryCase::MissingProvenance).await;
-    }
 }
 
 #[path = "muc_occupant_progress_tests/sibling_retry.rs"]
@@ -618,12 +594,6 @@ async fn sqlite_muc_legacy_archive_context_rejoin_fails_closed() {
         RetryCase::LegacyArchiveContext,
     )
     .await;
-}
-#[tokio::test]
-async fn postgres_muc_legacy_archive_context_rejoin_fails_closed() {
-    if let Some(fixture) = IngressFixture::postgres("muc_legacy_context").await {
-        partial_broadcast(fixture, false, RetryCase::LegacyArchiveContext).await;
-    }
 }
 
 /// Old accepted rows without the room-authored source cannot validate a newly
@@ -681,10 +651,4 @@ async fn sqlite_muc_legacy_matching_archive_still_reconciles() {
         RetryCase::LegacyMatching,
     )
     .await;
-}
-#[tokio::test]
-async fn postgres_muc_legacy_matching_archive_still_reconciles() {
-    if let Some(fixture) = IngressFixture::postgres("muc_legacy_matching").await {
-        partial_broadcast(fixture, false, RetryCase::LegacyMatching).await;
-    }
 }

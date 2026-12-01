@@ -38,8 +38,6 @@ async fn backdate_pending(fixture: &IngressFixture) -> chrono::DateTime<chrono::
     let received_at = chrono::DateTime::from_timestamp_millis(1_700_000_000_123)
         .expect("canonical receipt timestamp");
     let sql = match fixture.db.driver() {
-        waddle_server::db::DatabaseDriver::Postgres =>
-            "UPDATE ingress_messages SET created_at = ?::timestamptz WHERE terminal_at IS NULL",
         waddle_server::db::DatabaseDriver::Sqlite =>
             "UPDATE ingress_messages SET created_at = strftime('%Y-%m-%dT%H:%M:%fZ', ?) WHERE terminal_at IS NULL",
     };
@@ -182,22 +180,8 @@ async fn sqlite_lost_offline_notification_candidate_recovers_once() {
 }
 
 #[tokio::test]
-async fn postgres_lost_offline_notification_candidate_recovers_once() {
-    if let Some(fixture) = IngressFixture::postgres("push_recovery").await {
-        lost_offline_notification_candidate_recovers_once(fixture, false).await;
-    }
-}
-
-#[tokio::test]
 async fn sqlite_extension_frozen_notification_recovers_after_revocation() {
     lost_offline_notification_candidate_recovers_once(IngressFixture::sqlite().await, true).await;
-}
-
-#[tokio::test]
-async fn postgres_extension_frozen_notification_recovers_after_revocation() {
-    if let Some(fixture) = IngressFixture::postgres("extension_push_recovery").await {
-        lost_offline_notification_candidate_recovers_once(fixture, true).await;
-    }
 }
 
 #[tokio::test]
@@ -405,13 +389,6 @@ mod retraction_recovery {
     async fn sqlite_retraction_receipt_recovery_completes_without_candidate() {
         settle_retraction_without_candidate(IngressFixture::sqlite().await).await;
     }
-
-    #[tokio::test]
-    async fn postgres_retraction_receipt_recovery_completes_without_candidate() {
-        if let Some(fixture) = IngressFixture::postgres("retraction_recovery").await {
-            settle_retraction_without_candidate(fixture).await;
-        }
-    }
 }
 
 #[cfg(feature = "test-support")]
@@ -577,21 +554,7 @@ mod late_pending_parent {
     }
 
     #[tokio::test]
-    async fn postgres_late_pending_reply_retains_legacy_preview_lineage() {
-        if let Some(fixture) = IngressFixture::postgres("late_pending_reply").await {
-            legacy_reply_retains_lineage(fixture).await;
-        }
-    }
-
-    #[tokio::test]
     async fn sqlite_late_pending_retraction_needs_no_candidate_lineage() {
         retraction_requires_no_lineage(IngressFixture::sqlite().await).await;
-    }
-
-    #[tokio::test]
-    async fn postgres_late_pending_retraction_needs_no_candidate_lineage() {
-        if let Some(fixture) = IngressFixture::postgres("late_pending_retraction").await {
-            retraction_requires_no_lineage(fixture).await;
-        }
     }
 }

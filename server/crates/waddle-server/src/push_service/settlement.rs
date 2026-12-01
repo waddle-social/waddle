@@ -9,7 +9,6 @@ use super::publish_jobs::{
 };
 use super::store::{lock_node_tx, lock_owner_tx};
 use super::DatabasePushServiceStore;
-use crate::db::DatabaseDriver;
 use waddle_xmpp::XmppError;
 
 impl DatabasePushServiceStore {
@@ -23,11 +22,7 @@ impl DatabasePushServiceStore {
         let now_ms = crate::time::now_ms();
         let mut tx = self.db.begin_immediate().await.map_err(internal)?;
         let pending = pending_notification_custody_sql(&mut tx).await?;
-        let lock = if tx.driver() == DatabaseDriver::Postgres {
-            " FOR UPDATE SKIP LOCKED"
-        } else {
-            ""
-        };
+        let lock = { "" };
         let mut rows = tx.query(
             &format!("SELECT job_id FROM push_publish_jobs WHERE status = 'failed' AND uncertain_send = 0 AND terminal_disposition IS NULL AND ancestry_job_id IS NOT NULL AND ({pending}) ORDER BY COALESCE(next_retry_at_ms, 0), job_id LIMIT ?{lock}"),
             crate::db_params![limit.clamp(1, 1_000)],

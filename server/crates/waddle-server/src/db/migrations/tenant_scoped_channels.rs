@@ -12,7 +12,6 @@ pub const TENANT_SCOPED_CHANNELS_VERSION: i64 = 2;
 
 const DESCRIPTION: &str = "tenant-scoped channel catalog";
 
-const POSTGRES_SQL: &str = include_str!("../../../sql/v2/postgres.sql");
 const SQLITE_SQL: &str = include_str!("../../../sql/v2/sqlite.sql");
 
 pub(super) fn migration() -> Migration {
@@ -20,6 +19,5 @@ pub(super) fn migration() -> Migration {
         version: TENANT_SCOPED_CHANNELS_VERSION,
         description: DESCRIPTION.to_string(),
         sql_sqlite: SQLITE_SQL,
-        sql_postgres: POSTGRES_SQL,
     }
 }

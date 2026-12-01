@@ -13,7 +13,6 @@ use uuid::Uuid;
 use waddle_broker::admission::invocation::{
     InvocationPrincipal, PayerSelection, SignedInferenceInvocation,
 };
-use waddle_broker::admission::postgres::SqliteCompatAdmissionLedgerStore;
 use waddle_broker::admission::replica_fence::{BrokerReplicaFence, BROKER_FENCE_TICK};
 use waddle_broker::admission::service::{
     AdmitInvocationInput, BrokerAdmissionService, TraceRecorder,
@@ -34,7 +33,6 @@ use waddle_broker::kms::local::LocalKmsProvider;
 use waddle_broker::kms::scaleway::ScalewayKmsProvider;
 use waddle_broker::kms::vault::VaultTransitKmsProvider;
 use waddle_broker::kms::KmsProvider;
-use waddle_broker::ledger::postgres::SqliteCompatLedgerStore;
 use waddle_broker::ledger::turso::TursoLedgerStore;
 use waddle_broker::ledger::{DestructionLedgerStore, DestructionTargetKind, StoredEnvelopeRecord};
 use waddle_broker_core::admission::{
@@ -1148,7 +1146,19 @@ pub async fn build_broker_runtime_from_config(
             );
             Arc::new(TursoLedgerStore::open_split(&custody_path, &destruction_path).await?)
         } else {
-            Arc::new(SqliteCompatLedgerStore::connect_in_memory().await?)
+            // No persistent path is configured: keep the ledgers in a
+            // process-lifetime scratch directory of the system temp dir.
+            let scratch = tempfile::Builder::new()
+                .prefix("waddle-broker-ledger-")
+                .tempdir()?
+                .keep();
+            Arc::new(
+                TursoLedgerStore::open_split(
+                    &scratch.join("custody.db"),
+                    &scratch.join("destruction.db"),
+                )
+                .await?,
+            )
         };
 
     let kms = build_kms_provider(&broker_config.kms)?;
@@ -1200,7 +1210,11 @@ pub async fn build_broker_runtime_from_config(
         let ledger = Arc::new(TursoAdmissionLedgerStore::open(admission_path).await?);
         build_host_with_ledger(config, ledger, wiring, shutdown).await?
     } else {
-        let ledger = Arc::new(SqliteCompatAdmissionLedgerStore::in_memory().await?);
+        let scratch = tempfile::Builder::new()
+            .prefix("waddle-broker-admission-")
+            .tempdir()?
+            .keep();
+        let ledger = Arc::new(TursoAdmissionLedgerStore::open(scratch.join("admission.db")).await?);
         build_host_with_ledger(config, ledger, wiring, shutdown).await?
     };
 

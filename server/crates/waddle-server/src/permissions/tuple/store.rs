@@ -299,25 +299,12 @@ impl TupleStore {
 
     async fn begin_exclusive_relation<'a>(
         db: &'a Database,
-        tenant_id: &str,
-        object: &Object,
-        subject: &Subject,
+        _tenant_id: &str,
+        _object: &Object,
+        _subject: &Subject,
     ) -> Result<Transaction<'a>, PermissionError> {
         let tx = match db.driver() {
             DatabaseDriver::Sqlite => db.begin_immediate().await?,
-            DatabaseDriver::Postgres => {
-                let mut tx = db.begin().await?;
-                let scope_key = format!(
-                    "permission_tuples|{}|{}|{}|{}|{}",
-                    tenant_id, object.object_type, object.id, subject.subject_type, subject.id
-                );
-                tx.query(
-                    "SELECT pg_advisory_xact_lock(hashtext(?))",
-                    crate::db_params![scope_key],
-                )
-                .await?;
-                tx
-            }
         };
         Ok(tx)
     }

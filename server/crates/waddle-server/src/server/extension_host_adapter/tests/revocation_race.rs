@@ -123,13 +123,6 @@ async fn extension_direct_revoked_during_planning_sqlite() {
     revoked_during_planning(IngressFixture::sqlite().await).await;
 }
 
-#[tokio::test]
-async fn extension_direct_revoked_during_planning_postgres() {
-    if let Some(f) = IngressFixture::postgres("extension_revoke_race").await {
-        revoked_during_planning(f).await;
-    }
-}
-
 async fn committed_before_concurrent_revocation(f: IngressFixture) {
     use crate::ingress::commit::commit_race_gate::Registration;
     use waddle_xmpp_core::xep0359::OriginId;
@@ -216,13 +209,6 @@ async fn committed_before_concurrent_revocation(f: IngressFixture) {
 #[tokio::test]
 async fn extension_direct_commit_overlaps_revocation_sqlite() {
     committed_before_concurrent_revocation(IngressFixture::sqlite().await).await;
-}
-
-#[tokio::test]
-async fn extension_direct_commit_overlaps_revocation_postgres() {
-    if let Some(f) = IngressFixture::postgres("extension_commit_revoke").await {
-        committed_before_concurrent_revocation(f).await;
-    }
 }
 
 async fn assert_complete_offline_obligations(f: &IngressFixture) {

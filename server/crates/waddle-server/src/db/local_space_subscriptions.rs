@@ -1,21 +1,15 @@
 //! Local account preferences for enrolled Spaces. They carry no peer evidence.
 
-use std::time::Duration;
-
 use thiserror::Error;
 use waddle_xmpp::pubsub::SubId;
 
 use super::s2s_spaces::SpaceSubscriptionGrant;
-use super::{Database, DatabaseDriver, DatabaseError, Transaction};
-use crate::ingress_substrate::set_local_transaction_timeouts;
+use super::{Database, DatabaseError, Transaction};
 use crate::permissions::host_grant::{
     guard_queue_key, AuthorityIncarnation, GrantGeneration, GrantSubject, ScopeKey,
     ScopeLifecycleId, ServedAccountDomains, SpaceBookmarkVersion, SubjectHome,
-    HOST_GRANT_POLICY_VERSION, HOST_GRANT_SCOPE_MAX_GRANT_ROWS, SPACE_BOOKMARK_RESTORE_LOCK,
+    HOST_GRANT_POLICY_VERSION, HOST_GRANT_SCOPE_MAX_GRANT_ROWS,
 };
-
-const LOCK_TIMEOUT: Duration = Duration::from_millis(500);
-const STATEMENT_TIMEOUT: Duration = Duration::from_secs(1);
 
 #[derive(Debug, Error)]
 pub enum LocalSpaceSubscriptionError {
@@ -39,9 +33,7 @@ pub enum LocalSpaceUnsubscribe {
 }
 
 #[derive(Clone)]
-pub struct LocalSpaceSubscriptions {
-    db: Database,
-}
+pub struct LocalSpaceSubscriptions;
 
 impl std::fmt::Debug for LocalSpaceSubscriptions {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -75,8 +67,8 @@ const LIVE_PREFERENCE: &str =
     AND sub.grant_generation = g.changed_generation";
 
 impl LocalSpaceSubscriptions {
-    pub fn new(db: Database) -> Self {
-        Self { db }
+    pub fn new(_db: Database) -> Self {
+        Self
     }
 
     /// Record the authenticated local account's preference for this exact era.
@@ -313,19 +305,7 @@ impl LocalSpaceSubscriptions {
     }
 
     async fn begin(&self) -> Result<Option<Transaction<'_>>, LocalSpaceSubscriptionError> {
-        if self.db.driver() != DatabaseDriver::Postgres {
-            return Ok(None);
-        }
-        let mut tx = self.db.begin().await?;
-        if !set_local_transaction_timeouts(&mut tx, LOCK_TIMEOUT, STATEMENT_TIMEOUT).await? {
-            return Err(LocalSpaceSubscriptionError::BoundsUnproven);
-        }
-        tx.execute(
-            "SELECT pg_catalog.pg_advisory_xact_lock_shared(?)",
-            crate::db_params![SPACE_BOOKMARK_RESTORE_LOCK],
-        )
-        .await?;
-        Ok(Some(tx))
+        Ok(None)
     }
 }
 

@@ -33,12 +33,6 @@ async fn principal_missing_rolls_back(fixture: IngressFixture) {
 async fn ingress_principal_missing_sqlite() {
     principal_missing_rolls_back(IngressFixture::sqlite().await).await;
 }
-#[tokio::test]
-async fn ingress_principal_missing_postgres() {
-    if let Some(fixture) = IngressFixture::postgres("principal_missing").await {
-        principal_missing_rolls_back(fixture).await;
-    }
-}
 
 async fn lineage_loss(fixture: IngressFixture) {
     let submission = archive_plan(
@@ -59,12 +53,6 @@ async fn lineage_loss(fixture: IngressFixture) {
 #[tokio::test]
 async fn ingress_lineage_loss_sqlite() {
     lineage_loss(IngressFixture::sqlite().await).await;
-}
-#[tokio::test]
-async fn ingress_lineage_loss_postgres() {
-    if let Some(fixture) = IngressFixture::postgres("lineage_loss").await {
-        lineage_loss(fixture).await;
-    }
 }
 
 async fn relayed_owner_acceptance(mut fixture: IngressFixture) {
@@ -207,19 +195,12 @@ async fn relayed_owner_acceptance(mut fixture: IngressFixture) {
 async fn ingress_owner_acceptance_sqlite() {
     relayed_owner_acceptance(IngressFixture::sqlite().await).await;
 }
-#[tokio::test]
-async fn ingress_owner_acceptance_postgres() {
-    if let Some(fixture) = IngressFixture::postgres("owner_acceptance").await {
-        relayed_owner_acceptance(fixture).await;
-    }
-}
 
 async fn unsupported_epoch(fixture: IngressFixture) {
     // The Postgres activation guard admits exactly one +1 step per
     // transaction, so walk 0 -> 1 -> 2 -> 3 instead of jumping straight past
     // the supported epoch.
     let sql = match fixture.db.driver() {
-        waddle_server::db::DatabaseDriver::Postgres => "UPDATE ingress_protocol_epoch SET epoch = epoch + 1, activated_at = ?::timestamptz, lineage_uuid = ?::uuid WHERE id = 1",
         waddle_server::db::DatabaseDriver::Sqlite => "UPDATE ingress_protocol_epoch SET epoch = epoch + 1, activated_at = ?, lineage_uuid = ? WHERE id = 1",
     };
     for _ in 0..3 {
@@ -243,12 +224,6 @@ async fn unsupported_epoch(fixture: IngressFixture) {
 #[tokio::test]
 async fn ingress_epoch_unsupported_sqlite() {
     unsupported_epoch(IngressFixture::sqlite().await).await;
-}
-#[tokio::test]
-async fn ingress_epoch_unsupported_postgres() {
-    if let Some(fixture) = IngressFixture::postgres("epoch_unsupported").await {
-        unsupported_epoch(fixture).await;
-    }
 }
 
 async fn local_room_commit(
@@ -345,16 +320,4 @@ async fn ingress_local_room_commit_sqlite() {
         waddle_server::ingress::effects::room::RoomFenceRequirement::Unfenced,
     )
     .await;
-}
-
-#[tokio::test]
-async fn ingress_local_room_commit_postgres() {
-    let Some(mut fixture) = IngressFixture::postgres("local_room_commit").await else {
-        return;
-    };
-    let fence = {
-        let _ = &mut fixture;
-        waddle_server::ingress::effects::room::RoomFenceRequirement::Unfenced
-    };
-    local_room_commit(fixture, fence).await;
 }

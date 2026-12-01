@@ -67,36 +67,13 @@ async fn sqlite_ingress_frame_receipts_survive_sm_storage() {
     ingress_receipts_survive_sm_storage(IngressFixture::sqlite().await).await;
 }
 
-#[tokio::test]
-async fn postgres_ingress_frame_receipts_survive_sm_storage() {
-    if let Some(fixture) = IngressFixture::postgres("sm_frame_receipts").await {
-        ingress_receipts_survive_sm_storage(fixture).await;
-    }
-}
-
 async fn separate_store_upgrade(fixture: IngressFixture) {
     // Unlike the global store, this configured store never runs V1012.
     let directory = tempfile::tempdir().expect("separate SM directory");
-    let schema = format!("separate_sm_{}", uuid::Uuid::new_v4().simple());
+    let _schema = format!("separate_sm_{}", uuid::Uuid::new_v4().simple());
     let database_url = match fixture.db.driver() {
         crate::db::DatabaseDriver::Sqlite => {
             format!("sqlite://{}", directory.path().join("sm.db").display())
-        }
-        crate::db::DatabaseDriver::Postgres => {
-            fixture
-                .execute(&format!("CREATE SCHEMA {schema}"), ())
-                .await;
-            let mut url = url::Url::parse(fixture.db.database_url()).expect("Postgres URL");
-            let retained: Vec<(String, String)> = url
-                .query_pairs()
-                .filter(|(key, _)| key != "options")
-                .map(|(key, value)| (key.into_owned(), value.into_owned()))
-                .collect();
-            url.query_pairs_mut()
-                .clear()
-                .extend_pairs(retained)
-                .append_pair("options", &format!("-c search_path={schema}"));
-            url.to_string()
         }
     };
     let storage = DatabaseSmPersistence::open(Some(&database_url))
@@ -146,20 +123,9 @@ async fn separate_store_upgrade(fixture: IngressFixture) {
         frame.ingress_receipts
     );
     drop(storage);
-    if fixture.db.driver() == crate::db::DatabaseDriver::Postgres {
-        fixture
-            .execute(&format!("DROP SCHEMA {schema} CASCADE"), ())
-            .await;
-    }
     fixture.close().await;
 }
 #[tokio::test]
 async fn sqlite_sm_persistence_separate_store_receipt_upgrade() {
     separate_store_upgrade(IngressFixture::sqlite().await).await;
-}
-#[tokio::test]
-async fn postgres_sm_persistence_separate_store_receipt_upgrade() {
-    if let Some(fixture) = IngressFixture::postgres("separate_sm_upgrade").await {
-        separate_store_upgrade(fixture).await;
-    }
 }

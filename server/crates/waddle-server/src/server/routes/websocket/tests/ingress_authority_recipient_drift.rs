@@ -1,5 +1,5 @@
 use super::{
-    connection, create_test_websocket_state, frame_receipt_state, handle_xmpp_frame, recovery,
+    connection, create_test_websocket_state, frame_receipt_state, handle_xmpp_frame,
     register_test_connection, seed_local_account, Arc, Stanza, WebSocketState,
 };
 use waddle_xmpp::ingress::{IngressEffectIntent, MessageKey};
@@ -285,19 +285,10 @@ async fn live_recipient_disconnect_retry(state: Arc<WebSocketState>, bare: bool)
 async fn ingress_live_full_jid_disconnect_retry_advances_h_sqlite() {
     live_recipient_disconnect_retry(create_test_websocket_state().await, false).await;
 }
-#[tokio::test]
-async fn ingress_live_full_jid_disconnect_retry_advances_h_postgres() {
-    recovery::postgres_case(|state| live_recipient_disconnect_retry(state, false)).await;
-}
 
 #[tokio::test]
 async fn ingress_live_bare_jid_disconnect_retry_keeps_frozen_audience_sqlite() {
     live_recipient_disconnect_retry(create_test_websocket_state().await, true).await;
-}
-
-#[tokio::test]
-async fn ingress_live_bare_jid_disconnect_retry_keeps_frozen_audience_postgres() {
-    recovery::postgres_case(|state| live_recipient_disconnect_retry(state, true)).await;
 }
 
 async fn live_full_jid_recipient_stamp_sender_repair(state: Arc<WebSocketState>) {
@@ -430,9 +421,4 @@ async fn live_full_jid_recipient_stamp_sender_repair(state: Arc<WebSocketState>)
 #[tokio::test]
 async fn ingress_live_full_jid_recipient_stamp_sender_repair_sqlite() {
     live_full_jid_recipient_stamp_sender_repair(create_test_websocket_state().await).await;
-}
-
-#[tokio::test]
-async fn ingress_live_full_jid_recipient_stamp_sender_repair_postgres() {
-    recovery::postgres_case(live_full_jid_recipient_stamp_sender_repair).await;
 }

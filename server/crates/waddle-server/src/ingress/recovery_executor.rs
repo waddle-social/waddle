@@ -16,10 +16,11 @@ use crate::db::Database;
 use crate::ingress_substrate::MessageEnvelope;
 use crate::ingress_uow::{
     CanonicalMessageRepository, DeliveryProgressRepository, EffectIntentRepository,
-    EffectReceiptRepository, IngressUnitOfWork, IngressUowError, IngressUowTransaction,
+    EffectReceiptRepository, IngressUowError, IngressUowTransaction,
 };
 
 use super::{recovery_rebuild, Deps, EffectReceiptKey, ImmediateSink, RouteProgress};
+use crate::ingress_uow::IngressUnitOfWork;
 use crate::server::routes::interpret::DeliveryExecutionContext;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

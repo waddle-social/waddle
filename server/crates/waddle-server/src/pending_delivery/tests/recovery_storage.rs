@@ -1,9 +1,8 @@
 //! Durable rediscovery distinguishes an interrupted claim from offered custody.
 
 use super::{
-    bare, create_postgres_test_schema, drop_postgres_test_schema, transient_row,
-    DatabasePendingDeliveryStorage, PendingClaimToken, PendingDeliveryStorage, QuotaPolicy,
-    SmSessionId,
+    bare, transient_row, DatabasePendingDeliveryStorage, PendingClaimToken, PendingDeliveryStorage,
+    QuotaPolicy, SmSessionId,
 };
 use waddle_xmpp::pending_delivery::storage::PendingClaim;
 
@@ -207,15 +206,4 @@ async fn sqlite_unoffered_recovery_survives_restart_and_fences_offered_claims() 
         directory.path().join("recovery.db").display()
     );
     restart_preserves_recovery_and_offer_fences(&database_url).await;
-}
-
-#[tokio::test]
-async fn postgres_unoffered_recovery_survives_restart_and_fences_offered_claims() {
-    let Some(database_url) = waddle_ws_test_support::require_test_postgres_url() else {
-        eprintln!("skipping: WADDLE_TEST_POSTGRES_URL not set (pending recovery restart)");
-        return;
-    };
-    let (schema, scoped_url) = create_postgres_test_schema(&database_url, "pending_recovery").await;
-    restart_preserves_recovery_and_offer_fences(&scoped_url).await;
-    drop_postgres_test_schema(&database_url, &schema).await;
 }

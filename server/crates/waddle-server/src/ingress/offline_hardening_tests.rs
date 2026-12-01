@@ -413,28 +413,10 @@ async fn offline_deferred_policy_sqlite() {
     deferred_policy(IngressFixture::sqlite().await).await;
 }
 #[tokio::test]
-async fn offline_deferred_policy_postgres() {
-    if let Some(f) = IngressFixture::postgres("offline_deferred").await {
-        deferred_policy(f).await;
-    }
-}
-#[tokio::test]
 async fn offline_missing_pending_obligation_sqlite() {
     missing_pending_obligation(IngressFixture::sqlite().await).await;
 }
 #[tokio::test]
-async fn offline_missing_pending_obligation_postgres() {
-    if let Some(f) = IngressFixture::postgres("offline_missing_pending").await {
-        missing_pending_obligation(f).await;
-    }
-}
-#[tokio::test]
 async fn offline_invalid_candidate_restores_pending_sqlite() {
     invalid_candidate_restores_pending(IngressFixture::sqlite().await).await;
-}
-#[tokio::test]
-async fn offline_invalid_candidate_restores_pending_postgres() {
-    if let Some(f) = IngressFixture::postgres("offline_invalid_candidate").await {
-        invalid_candidate_restores_pending(f).await;
-    }
 }

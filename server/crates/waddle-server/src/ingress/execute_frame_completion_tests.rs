@@ -69,11 +69,3 @@ async fn terminalization_failure_after_receipts_is_not_unresolved(fixture: Ingre
 async fn sqlite_terminalization_failure_after_receipts_is_not_unresolved() {
     terminalization_failure_after_receipts_is_not_unresolved(IngressFixture::sqlite().await).await;
 }
-
-#[tokio::test]
-async fn postgres_terminalization_failure_after_receipts_is_not_unresolved() {
-    let Some(fixture) = IngressFixture::postgres("frame_completion_terminalization").await else {
-        return;
-    };
-    terminalization_failure_after_receipts_is_not_unresolved(fixture).await;
-}

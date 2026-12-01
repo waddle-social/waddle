@@ -1,8 +1,6 @@
 //! Exact routing for effects that commit their work and receipts together.
 use crate::db::Database;
 use crate::ingress_uow::CarbonReceiptRepository;
-use crate::ingress_uow::IngressUnitOfWork;
-use crate::server::routes::interpret::effects::delivery::ExternalDeliveryEffect;
 use crate::server::routes::interpret::effects::direct::ExternalDirectEffect;
 use crate::server::routes::interpret::effects::room::ExternalRoomEffect;
 use crate::server::routes::interpret::effects::{EffectOutcome, ExternalEffect};
@@ -43,6 +41,8 @@ pub(crate) use ambiguous_offline::pending_id as ambiguous_offline_pending_id;
 
 #[path = "execute_detached.rs"]
 mod detached;
+use crate::ingress_uow::IngressUnitOfWork;
+use crate::server::routes::interpret::effects::delivery::ExternalDeliveryEffect;
 pub(in crate::ingress) use detached::record_delivery_progress;
 pub(in crate::ingress) use detached::record_policy_progress;
 #[cfg(test)]

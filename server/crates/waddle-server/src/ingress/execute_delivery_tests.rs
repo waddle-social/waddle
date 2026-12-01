@@ -133,23 +133,10 @@ async fn invite_delivered(fixture: IngressFixture, live: bool) {
 async fn sqlite_online_invite_receipts_live_route_and_fallback() {
     invite_delivered(IngressFixture::sqlite().await, true).await;
 }
-#[tokio::test]
-async fn postgres_online_invite_receipts_live_route_and_fallback() {
-    if let Some(fixture) = IngressFixture::postgres("online_invite_receipts").await {
-        invite_delivered(fixture, true).await;
-    }
-}
 
 #[tokio::test]
 async fn sqlite_invite_offline_fallback_terminalizes_generically() {
     invite_delivered(IngressFixture::sqlite().await, false).await;
-}
-
-#[tokio::test]
-async fn postgres_invite_offline_fallback_terminalizes_generically() {
-    if let Some(fixture) = IngressFixture::postgres("offline_invite_receipts").await {
-        invite_delivered(fixture, false).await;
-    }
 }
 
 #[tokio::test]
@@ -449,7 +436,7 @@ async fn invite_quota_preserves_authorization_until_delivery(fixture: IngressFix
     // must preserve both the authorization and the original retry obligation.
     let unlimited = invite_pending_storage(&fixture, QuotaPolicy::Unlimited).await;
     deps.pending_delivery_storage = Some(&unlimited);
-    let postgres = fixture.db.driver() == crate::db::DatabaseDriver::Postgres;
+    let postgres = false;
     if postgres {
         fixture.execute("CREATE FUNCTION fail_invite_receipt() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'lost receipt'; END $$", ()).await;
         fixture.execute("CREATE TRIGGER fail_invite_receipt BEFORE INSERT ON ingress_effect_receipts FOR EACH ROW EXECUTE FUNCTION fail_invite_receipt()", ()).await;
@@ -541,13 +528,6 @@ async fn sqlite_invite_quota_preserves_authorization_until_delivery() {
     invite_quota_preserves_authorization_until_delivery(IngressFixture::sqlite().await).await;
 }
 
-#[tokio::test]
-async fn postgres_invite_quota_preserves_authorization_until_delivery() {
-    if let Some(fixture) = IngressFixture::postgres("invite_quota_compensation").await {
-        invite_quota_preserves_authorization_until_delivery(fixture).await;
-    }
-}
-
 async fn invite_live_acceptance_after_offline_probe_prevents_pending_fallback(
     fixture: IngressFixture,
 ) {
@@ -622,13 +602,6 @@ async fn sqlite_invite_live_acceptance_after_offline_probe_prevents_pending_fall
         IngressFixture::sqlite().await,
     )
     .await;
-}
-
-#[tokio::test]
-async fn postgres_invite_live_acceptance_after_offline_probe_prevents_pending_fallback() {
-    if let Some(fixture) = IngressFixture::postgres("invite_live_pending_race").await {
-        invite_live_acceptance_after_offline_probe_prevents_pending_fallback(fixture).await;
-    }
 }
 
 async fn invite_quota_recovers_generated_notification(
@@ -923,13 +896,6 @@ async fn sqlite_invite_quota_recovers_generated_notification_after_restart() {
     }
 }
 
-#[tokio::test]
-async fn postgres_invite_quota_recovers_generated_notification_after_restart() {
-    if let Some(fixture) = IngressFixture::postgres("invite_quota_restart").await {
-        invite_quota_recovers_generated_notification(fixture, waddle_xmpp::Affiliation::None).await;
-    }
-}
-
 async fn remote_carbons_failure(fixture: IngressFixture) {
     let registry = ConnectionRegistry::new();
     let deps = Deps::new(&registry, "example.com");
@@ -1031,12 +997,6 @@ async fn remote_carbons_failure(fixture: IngressFixture) {
 #[tokio::test]
 async fn sqlite_remote_carbons_failure_retains_intent_and_retry_success_receipts() {
     remote_carbons_failure(IngressFixture::sqlite().await).await;
-}
-#[tokio::test]
-async fn postgres_remote_carbons_failure_retains_intent_and_retry_success_receipts() {
-    if let Some(fixture) = IngressFixture::postgres("remote_carbon_receipts").await {
-        remote_carbons_failure(fixture).await;
-    }
 }
 
 #[path = "pending_exclusion_tests.rs"]

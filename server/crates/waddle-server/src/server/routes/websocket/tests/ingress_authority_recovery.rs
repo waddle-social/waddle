@@ -1,9 +1,7 @@
 use super::{
-    connection, create_test_session, create_test_websocket_state,
-    create_test_websocket_state_with_extension_manager, empty_extension_manager,
-    get_or_create_room_actor, handle_xmpp_frame, offered_message, register_test_connection, Arc,
-    DatabaseConfig, DatabasePool, PoolConfig, RoomConfig, SmSessionId, Stanza, TestStateOverrides,
-    WebSocketState, WsConnState,
+    connection, create_test_session, create_test_websocket_state, get_or_create_room_actor,
+    handle_xmpp_frame, offered_message, register_test_connection, Arc, RoomConfig, SmSessionId,
+    Stanza, WebSocketState, WsConnState,
 };
 use crate::ingress::commit::commit_hooks;
 use crate::ingress_uow::IngressUowError;
@@ -312,94 +310,10 @@ async fn accepted_consistent_repaired_and_divergent_aliases_advance_the_wire_che
     assert_eq!(row_count(&state, "mam_messages").await, archives);
 }
 
-/// XEP-0198 §4–§6: PostgreSQL counterpart of the connection scenario.
-#[tokio::test]
-async fn serialization_exhaustion_is_a_resumable_wire_hole_postgres() {
-    postgres_case(serialization_exhaustion_is_a_resumable_wire_hole_case).await;
-}
-
-/// XEP-0198 §4–§6: PostgreSQL counterpart of the connection scenario.
-#[tokio::test]
-async fn wire_checkpoint_wraps_after_max_unsigned_int_postgres() {
-    postgres_case(wire_checkpoint_wraps_after_max_unsigned_int_case).await;
-}
-
-/// XEP-0198 §4–§6: PostgreSQL counterpart of the connection scenario.
-#[tokio::test]
-async fn ephemeral_principal_loss_is_not_authorized_and_writes_no_rows_postgres() {
-    postgres_case(ephemeral_principal_loss_is_not_authorized_and_writes_no_rows_case).await;
-}
-
-/// XEP-0198 §4–§6: PostgreSQL counterpart of the connection scenario.
-#[tokio::test]
-async fn accepted_consistent_repaired_and_divergent_aliases_advance_the_wire_checkpoint_postgres() {
-    postgres_case(
-        accepted_consistent_repaired_and_divergent_aliases_advance_the_wire_checkpoint_case,
-    )
-    .await;
-}
-
-pub(super) async fn postgres_case<F, Fut>(run: F)
-where
-    F: FnOnce(Arc<WebSocketState>) -> Fut,
-    Fut: std::future::Future<Output = ()>,
-{
-    let Some(database_url) = waddle_ws_test_support::require_test_postgres_url() else {
-        eprintln!("skipping PostgreSQL authority recovery: WADDLE_TEST_POSTGRES_URL not set");
-        return;
-    };
-    let admin = sqlx::PgPool::connect(&database_url)
-        .await
-        .expect("postgres admin");
-    let schema = format!("ingress_recovery_{}", uuid::Uuid::new_v4().simple());
-    sqlx::query(&format!("CREATE SCHEMA {schema}"))
-        .execute(&admin)
-        .await
-        .expect("schema");
-    let mut url = url::Url::parse(&database_url).expect("URL");
-    let retained: Vec<(String, String)> = url
-        .query_pairs()
-        .filter(|(key, _)| key != "options")
-        .map(|(key, value)| (key.into_owned(), value.into_owned()))
-        .collect();
-    url.query_pairs_mut()
-        .clear()
-        .extend_pairs(retained)
-        .append_pair("options", &format!("-c search_path={schema}"));
-    let pool = Arc::new(
-        DatabasePool::try_new(
-            DatabaseConfig::new(crate::db::DatabaseDriver::Postgres, url.to_string()),
-            PoolConfig,
-        )
-        .await
-        .expect("postgres pool"),
-    );
-    let state = create_test_websocket_state_with_extension_manager(
-        empty_extension_manager().await,
-        TestStateOverrides {
-            db_pool: Some(pool),
-            ..Default::default()
-        },
-    )
-    .await;
-    run(state).await;
-    sqlx::query(&format!("DROP SCHEMA {schema} CASCADE"))
-        .execute(&admin)
-        .await
-        .expect("drop schema");
-    admin.close().await;
-}
-
 /// XEP-0198 §4: IQ and presence positions remain contiguous with authority messages.
 #[tokio::test]
 async fn mixed_iq_presence_and_messages_have_one_contiguous_checkpoint() {
     mixed_stanza_case(create_test_websocket_state().await).await;
-}
-
-/// XEP-0198 §4: PostgreSQL counterpart of mixed stanza counting.
-#[tokio::test]
-async fn mixed_iq_presence_and_messages_have_one_contiguous_checkpoint_postgres() {
-    postgres_case(mixed_stanza_case).await;
 }
 
 async fn mixed_stanza_case(state: Arc<WebSocketState>) {
@@ -443,12 +357,6 @@ async fn mixed_stanza_case(state: Arc<WebSocketState>) {
 #[tokio::test]
 async fn capture_overflow_is_an_advancing_committed_rejection() {
     capture_overflow_case(create_test_websocket_state().await).await;
-}
-
-/// XEP-0198 §4 and §6: PostgreSQL counterpart of bounded capture exhaustion.
-#[tokio::test]
-async fn capture_overflow_is_an_advancing_committed_rejection_postgres() {
-    postgres_case(capture_overflow_case).await;
 }
 
 async fn capture_overflow_case(state: Arc<WebSocketState>) {
@@ -497,12 +405,6 @@ async fn capture_overflow_case(state: Arc<WebSocketState>) {
 #[tokio::test]
 async fn authorization_and_policy_room_denials_advance_h() {
     room_denials_case(create_test_websocket_state().await).await;
-}
-
-/// XEP-0198 §4 and §6: PostgreSQL counterpart of committed room denials.
-#[tokio::test]
-async fn authorization_and_policy_room_denials_advance_h_postgres() {
-    postgres_case(room_denials_case).await;
 }
 
 async fn room_denials_case(state: Arc<WebSocketState>) {

@@ -32,9 +32,6 @@
       # Registry crates need the patched dependencies' real APIs even
       # when Crane replaces application sources with dependency stubs.
       patchedDependenciesDummyScript = ''
-        rm -rf "$out/vendor/sqlx-postgres"
-        cp -R ${./server/vendor/sqlx-postgres} "$out/vendor/sqlx-postgres"
-        chmod -R u+w "$out/vendor/sqlx-postgres"
         rm -rf "$out/vendor/minidom"
         cp -R ${./server/vendor/minidom} "$out/vendor/minidom"
         chmod -R u+w "$out/vendor/minidom"
@@ -472,7 +469,6 @@
             NIX_NO_SELF_RPATH = "1";
             # Compilation and test listing do not require a live database.
             preCheck = "";
-            nativeBuildInputs = lib.filter (input: input != pkgs.postgresql_17) old.nativeBuildInputs;
             checkPhase = ''
               ${mkTestBuilderMemoryGuard lane.minMemoryGiB}
               runHook preCheck
@@ -632,7 +628,6 @@
                 NEXTEST_SHOW_PROGRESS
                 ;
               pname = "waddle-server-test-shard-${toString partition}";
-              nativeBuildInputs = [ pkgs.postgresql_17.out ];
               dontConfigure = true;
               doCheck = true;
               buildPhase = ''
@@ -970,7 +965,6 @@
             ./server/capabilities.toml
             ./server/scripts/check-poison-recovery.py
             ./server/scripts/check-rust-structure.py
-            ./server/scripts/check-test-postgres-env.py
             ./server/scripts/check-ingress-typed-entry.py
             ./server/scripts/ingress-typed-entry-allowlist.txt
             ./server/crates
@@ -1044,8 +1038,8 @@
                 mkdir -p "$sourceRoot/../infrastructure/waddle.cloud/rules/mimir"
                 cp ${./infrastructure/waddle.cloud/rules/mimir}/*.yaml \
                   "$sourceRoot/../infrastructure/waddle.cloud/rules/mimir/"
-                # The CNPG monitoring-query drift test (waddle-server, Postgres
-                # lane) reads the ConfigMap the same way (#1695).
+                # The CNPG monitoring-query drift test (waddle-server)
+                # reads the ConfigMap the same way (#1695).
                 mkdir -p "$sourceRoot/../infrastructure/waddle.cloud/gitops/waddle-server"
                 cp ${./infrastructure/waddle.cloud/gitops/waddle-server/postgresql-monitoring-ingress.yaml} \
                   "$sourceRoot/../infrastructure/waddle.cloud/gitops/waddle-server/postgresql-monitoring-ingress.yaml"
@@ -1059,45 +1053,6 @@
               mkdir -p "$sourceRoot/docs/operations"
               cp ${./server/docs/operations/ingress-authority.md} \
                 "$sourceRoot/docs/operations/ingress-authority.md"
-            '';
-          };
-          serverPostgresTestArgs = serverTestArgs // {
-            nativeBuildInputs = serverTestArgs.nativeBuildInputs ++ [
-              # Pin the major explicitly rather than tracking the nixpkgs
-              # default (which moved 17 -> 18 in the 2026-09 snapshot), so a
-              # nixpkgs bump cannot silently change the database the tests
-              # run against. Prod runs the CloudNativePG operator default.
-              pkgs.postgresql_17
-            ];
-            preCheck = ''
-              export PGDATA="$TMPDIR/postgres-data"
-              export PGHOST="$TMPDIR/postgres-socket"
-              export PGPORT=55432
-              mkdir -p "$PGHOST"
-
-              cleanup_waddle_test_postgres() {
-                if [ -n "''${PGDATA:-}" ] && [ -d "$PGDATA" ]; then
-                  pg_ctl -D "$PGDATA" -m fast -w stop || true
-                fi
-              }
-              trap cleanup_waddle_test_postgres EXIT
-
-              initdb -D "$PGDATA" -U waddle_test -A trust --no-locale --encoding=UTF8
-              # The 200-round steal/veto stress test deliberately exercises
-              # deadlocks. Detect cycles promptly without changing lock or
-              # statement timeouts, transaction semantics, or test rounds.
-              # This cluster lives in the build's temporary directory and is
-              # discarded with it, so nothing reads its files after a crash.
-              # Durability is off because isolated fixtures create and drop a
-              # database per test: each drop forces a checkpoint, and with
-              # durable flushes those checkpoints stall every other session.
-              pg_ctl -D "$PGDATA" -o "-k $PGHOST -p $PGPORT -c listen_addresses= -c deadlock_timeout=50ms -c fsync=off -c synchronous_commit=off -c full_page_writes=off" -w start
-              createdb -h "$PGHOST" -p "$PGPORT" -U waddle_test waddle_test
-              export WADDLE_TEST_POSTGRES_URL="postgresql:///waddle_test?user=waddle_test&host=$PGHOST&port=$PGPORT"
-              # Postgres is provisioned here, so a Postgres-backed test that
-              # finds no URL is a lane defect: require_test_postgres_url()
-              # panics instead of letting the test return early as a pass.
-              export WADDLE_TEST_REQUIRE_POSTGRES=1
             '';
           };
           # Lint/test derivations build with the `ci-test` cargo profile
@@ -1195,7 +1150,6 @@
               xmppServerMemberArtifacts = mkMemberLayers {
                 inherit craneLib lib pname;
                 cargoArtifacts = serverTestArtifacts;
-                # PostgreSQL, when present, starts only in the final check.
                 args = builtins.removeAttrs args [ "preCheck" ] // {
                   CARGO_PROFILE = "ci-test";
                   CARGO_BUILD_JOBS = "1";
@@ -1272,7 +1226,7 @@
             '';
           };
           # The production test archive's environment (packages
-          # mkServerTestArchive): no PostgreSQL, no self RPATH, mold.
+          # mkServerTestArchive): no self RPATH, mold.
           archiveMemberArtifacts = mkMemberLayers {
             inherit craneLib lib;
             pname = "waddle-server-test-archive";
@@ -1315,18 +1269,17 @@
               preBuild = baseArgs.preBuild + ''
                 ${pkgs.python3}/bin/python3 scripts/check-poison-recovery.py
                 ${pkgs.python3}/bin/python3 scripts/check-rust-structure.py --server-only
-                ${pkgs.python3}/bin/python3 scripts/check-test-postgres-env.py
                 ${pkgs.python3}/bin/python3 scripts/check-ingress-typed-entry.py
               '';
             }
           );
           # Local entry point (`nix build .#checks.<system>.waddle-server-test`):
-          # the whole all-features Postgres suite in one derivation. No CI
+          # the whole all-features suite in one derivation. No CI
           # workflow builds it; CI runs the same suite as four sandboxed
           # shards (mkServerTestShard), which inherit this derivation's
           # preCheck, fixtures and environment, so keep it.
           waddle-server-test = craneLib.cargoNextest (
-            serverPostgresTestArgs
+            serverTestArgs
             // {
               doInstallCargoArtifacts = false;
               CARGO_PROFILE = "ci-test";
@@ -1337,8 +1290,7 @@
               # rustc RSS (measured 2026-09-13 in the ci-test profile;
               # codegen-units = 4 changes nothing, the peak is the frontend
               # and MIR of one very large test crate). Unbounded `-j nproc`
-              # alongside the rest of the workspace (plus the derivation's
-              # PostgreSQL instance) exceeds the 8x16 CI runner's memory on
+              # alongside the rest of the workspace exceeds the 8x16 CI runner's memory on
               # cache-miss builds and gets rustc OOM-killed (SIGKILL, no
               # diagnostics). Four jobs was at the edge (#1774); two jobs
               # still let a second multi-GB test binary compile beside the
@@ -1349,8 +1301,7 @@
               CARGO_BUILD_JOBS = "1";
             }
           );
-          # Default features, all targets, no PostgreSQL: Postgres-backed
-          # tests return early. About
+          # Default features, all targets. About
           # 180 `not(feature = ...)` sites compile only here; the all-features
           # shards cover the rest. Replaces an uncached Cargo build that
           # compiled all 675 packages for every source change.
@@ -1452,7 +1403,7 @@
           );
           waddle-server-xmpp-server-tests = mkXmppServerTests {
             pname = "waddle-server-xmpp-server-tests";
-            args = serverPostgresTestArgs;
+            args = serverTestArgs;
           };
           waddle-server-xmpp-server-sqlite-tests = mkXmppServerTests {
             pname = "waddle-server-xmpp-server-sqlite-tests";

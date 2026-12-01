@@ -4,10 +4,7 @@ use jid::BareJid;
 
 use crate::space_identity::SpaceNode;
 
-use super::{
-    ChannelSpaceLink, ChannelSpaceLinkAttachError, ChannelSpaceLinkStore,
-    DatabaseChannelSpaceLinkStore,
-};
+use super::{ChannelSpaceLink, ChannelSpaceLinkStore, DatabaseChannelSpaceLinkStore};
 
 fn channel_jid(local: &str) -> BareJid {
     format!("{local}@muc.localhost")
@@ -198,28 +195,4 @@ async fn initialize_owner_uses_the_supplied_database() {
         store.get(&row.channel_jid).await.expect("read row"),
         Some(row)
     );
-}
-
-#[tokio::test]
-async fn attach_existing_rejects_sqlite_without_creating_schema() {
-    let database = crate::db::Database::in_memory("channel-space-links-attach-test")
-        .await
-        .expect("create database");
-
-    assert!(matches!(
-        DatabaseChannelSpaceLinkStore::attach_existing(database.clone()).await,
-        Err(ChannelSpaceLinkAttachError::PostgresRequired)
-    ));
-
-    let mut rows = database
-        .guard()
-        .await
-        .expect("acquire database")
-        .query(
-            "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'channel_space_links'",
-            (),
-        )
-        .await
-        .expect("inspect schema");
-    assert!(rows.next().await.expect("read schema").is_none());
 }

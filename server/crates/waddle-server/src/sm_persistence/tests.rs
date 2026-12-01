@@ -1120,142 +1120,6 @@ async fn poison_session_rows_do_not_leak_into_preceding_sessions_queue() {
     assert_eq!(unacked[0].stream_id.as_str(), "alpha");
 }
 
-/// Regression for #456: existing Postgres SM tables created before
-/// the driver-aware BIGINT selector must be widened online. The test
-/// exercises both session timestamp fields and unacked receipt
-/// timestamps with values that do not fit in Postgres int4.
-#[tokio::test]
-async fn postgres_handles_i32_overflow_session_and_unacked_timestamps_ms() {
-    let Some(database_url) = waddle_ws_test_support::require_test_postgres_url() else {
-        eprintln!(
-            "skipping: WADDLE_TEST_POSTGRES_URL not set \
-             (postgres-backed regression for sm persistence BIGINT)"
-        );
-        return;
-    };
-
-    let storage = DatabaseSmPersistence::open(Some(&database_url))
-        .await
-        .expect("open postgres sm persistence");
-    let stream_id = format!("postgres-bigint-{}", uuid::Uuid::new_v4());
-    let receipt_ms: i64 = 1_778_000_000_000;
-    assert!(
-        receipt_ms > i64::from(i32::MAX),
-        "test value must exceed Postgres int4 range"
-    );
-    let receipt_at =
-        DateTime::<Utc>::from_timestamp_millis(receipt_ms).expect("valid receipt timestamp");
-
-    let mut session = fixture_session(&stream_id);
-    session.detached_at = receipt_at;
-    storage
-        .upsert_session(session.clone())
-        .await
-        .expect("BIGINT sm_sessions timestamps accept values past i32::MAX");
-    let loaded = storage
-        .get_session(&session.stream_id)
-        .await
-        .expect("load postgres sm session")
-        .expect("postgres sm session row");
-    assert_eq!(loaded.detached_at, receipt_at);
-
-    let mut unacked = fixture_unacked(&stream_id, 1);
-    unacked.original_receipt_at = receipt_at;
-    storage
-        .append_unacked(unacked)
-        .await
-        .expect("BIGINT sm_unacked original_receipt_at_ms accepts values past i32::MAX");
-
-    let listed = storage
-        .list_unacked(&SmSessionId::new(&stream_id))
-        .await
-        .expect("list postgres unacked stanzas");
-    assert_eq!(listed.len(), 1);
-    assert_eq!(listed[0].original_receipt_at, receipt_at);
-
-    storage
-        .delete_session(&SmSessionId::new(&stream_id))
-        .await
-        .expect("cleanup postgres sm rows");
-}
-
-#[tokio::test]
-async fn postgres_store_session_atomic_with_principal_round_trips() {
-    let Some(database_url) = waddle_ws_test_support::require_test_postgres_url() else {
-        eprintln!(
-            "skipping: WADDLE_TEST_POSTGRES_URL not set \
-             (postgres-backed SM principal persistence)"
-        );
-        return;
-    };
-
-    let storage = DatabaseSmPersistence::open(Some(&database_url))
-        .await
-        .expect("open postgres sm persistence");
-    let stream_id = SmSessionId::new(format!("postgres-principal-{}", uuid::Uuid::new_v4()));
-    let principal = fixture_principal();
-    storage
-        .store_session_atomic_with_principal(
-            &principal,
-            fixture_session(stream_id.as_str()),
-            Vec::new(),
-        )
-        .await
-        .expect("persist postgres principal snapshot");
-
-    let loaded = storage
-        .get_session(&stream_id)
-        .await
-        .expect("load postgres session")
-        .expect("postgres session row");
-    assert_eq!(loaded.occupancy_session, fixed_occupancy_session());
-    assert_eq!(
-        storage
-            .get_session_principal(&stream_id)
-            .await
-            .expect("load postgres principal"),
-        Some(principal)
-    );
-    storage
-        .delete_session(&stream_id)
-        .await
-        .expect("clean up postgres principal snapshot");
-}
-
-#[tokio::test]
-async fn postgres_round_trip_session_preserves_occupancy_generation() {
-    let Some(database_url) = waddle_ws_test_support::require_test_postgres_url() else {
-        eprintln!(
-            "skipping: WADDLE_TEST_POSTGRES_URL not set \
-             (postgres-backed occupancy_session persistence)"
-        );
-        return;
-    };
-
-    let storage = DatabaseSmPersistence::open(Some(&database_url))
-        .await
-        .expect("open postgres sm persistence");
-    let stream_id = format!("postgres-occupancy-{}", uuid::Uuid::new_v4());
-    let session = fixture_session(&stream_id);
-    let expected_occupancy_session = session.occupancy_session;
-    storage
-        .upsert_session(session)
-        .await
-        .expect("persist session");
-
-    let loaded = storage
-        .get_session(&SmSessionId::new(&stream_id))
-        .await
-        .expect("load postgres session")
-        .expect("postgres session row");
-    assert_eq!(loaded.occupancy_session, expected_occupancy_session);
-
-    storage
-        .delete_session(&SmSessionId::new(&stream_id))
-        .await
-        .expect("cleanup postgres occupancy session row");
-}
-
 #[tokio::test]
 async fn delete_unacked_removes_only_named_sequences_for_stream() {
     // Issue #1145: the tombstone scrub needs a targeted durable
@@ -1403,29 +1267,6 @@ async fn file_sqlite_sm_owner_schema_bootstraps_before_live_storage() {
         .expect("live storage attaches with current owner path");
 }
 
-#[tokio::test]
-async fn postgres_schema_has_no_shadow_ordinal() {
-    let Some(database_url) = waddle_ws_test_support::require_test_postgres_url() else {
-        eprintln!("skipping: WADDLE_TEST_POSTGRES_URL not set (Postgres shadow column removal)");
-        return;
-    };
-    let storage = DatabaseSmPersistence::open(Some(&database_url))
-        .await
-        .expect("open Postgres SM store");
-    schema::bootstrap_schema_owner(&storage.db)
-        .await
-        .expect("repeat schema initialization");
-    let mut rows = storage.query("SELECT COUNT(*) FROM information_schema.columns WHERE table_schema = current_schema() AND table_name = 'sm_sessions' AND column_name = 'shadow_ordinal'", ()).await.expect("inspect schema");
-    let count: i64 = rows
-        .next()
-        .await
-        .expect("schema query")
-        .expect("count row")
-        .get(0)
-        .expect("column count");
-    assert_eq!(count, 0);
-}
-
 /// #1803: the resource-presence probe asks about ONE full JID, per
 /// roster-absent occupant and on every cluster peer, inside a bounded fan-out
 /// budget. The backend must answer with an exact predicate — a same-bare-JID
@@ -1502,21 +1343,6 @@ async fn sqlite_lists_sessions_for_one_full_jid() {
         .await
         .expect("open in-memory sm persistence");
     full_jid_scoped_listing(storage, "sqlite").await;
-}
-
-#[tokio::test]
-async fn postgres_lists_sessions_for_one_full_jid() {
-    let Some(database_url) = waddle_ws_test_support::require_test_postgres_url() else {
-        eprintln!(
-            "skipping: WADDLE_TEST_POSTGRES_URL not set \
-             (postgres-backed full-JID scoped session listing)"
-        );
-        return;
-    };
-    let storage = DatabaseSmPersistence::open(Some(&database_url))
-        .await
-        .expect("open postgres sm persistence");
-    full_jid_scoped_listing(storage, &format!("pg{}", uuid::Uuid::new_v4().simple())).await;
 }
 
 /// The scoped read backs an eviction guard, so an undecodable row that MATCHES
@@ -1639,22 +1465,6 @@ async fn sqlite_promotion_append_distinguishes_retries_retirement_and_conflicts(
 async fn memory_promotion_append_distinguishes_retries_retirement_and_conflicts() {
     let storage = waddle_xmpp::stream_management::persistence::InMemorySmPersistence::new();
     promotion_append_outcomes(&storage, "memory-promotion-outcomes").await;
-}
-
-#[tokio::test]
-async fn postgres_promotion_append_distinguishes_retries_retirement_and_conflicts() {
-    let Some(url) = waddle_ws_test_support::require_test_postgres_url() else {
-        eprintln!("skipping: WADDLE_TEST_POSTGRES_URL not set (promotion append outcomes)");
-        return;
-    };
-    let storage = DatabaseSmPersistence::open(Some(&url))
-        .await
-        .expect("postgres");
-    promotion_append_outcomes(
-        &storage,
-        &format!("pg-promotion-outcomes-{}", uuid::Uuid::new_v4()),
-    )
-    .await;
 }
 
 fn expiry_ingress_append(entry: &PersistedUnackedStanza) -> PersistedIngressAppend {
@@ -1967,19 +1777,6 @@ async fn assert_ack_journal_custody(storage: &dyn SmPersistenceStorage, name: &s
 async fn sqlite_claimed_ack_journal_preserves_custody_until_exact_confirmation() {
     let storage = DatabaseSmPersistence::open(None).await.unwrap();
     assert_ack_journal_custody(&storage, "sqlite-ack-journal").await;
-}
-
-#[tokio::test]
-async fn postgres_claimed_ack_journal_preserves_custody_until_exact_confirmation() {
-    let Some(url) = waddle_ws_test_support::require_test_postgres_url() else {
-        return;
-    };
-    let storage = DatabaseSmPersistence::open(Some(&url)).await.unwrap();
-    assert_ack_journal_custody(
-        &storage,
-        &format!("postgres-ack-journal-{}", uuid::Uuid::new_v4()),
-    )
-    .await;
 }
 
 #[tokio::test]

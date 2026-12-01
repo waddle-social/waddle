@@ -2,17 +2,12 @@ use super::Repo;
 use super::{
     capture, configured_observer, correction_intent, initialize_room_observations, intent, message,
     payload, record_message, room, sender, subscription, ConfiguredRoomObserver, Id,
-    IngressFixture, MessageKey, ObservationError, RoomObservationOutcome, RoomObservationResult,
-    Utc,
+    IngressFixture, MessageKey, RoomObservationOutcome, RoomObservationResult, Utc,
 };
-use crate::db::DatabaseDriver;
 use crate::ingress_uow::room_observation::ObservationWork;
 
 struct GenerationFixture {
     observer: ConfiguredRoomObserver,
-    history: MessageKey,
-    publication_root: MessageKey,
-    publication_work: ObservationWork,
     active: ObservationWork,
     now: i64,
 }
@@ -93,7 +88,7 @@ async fn seed(fixture: &IngressFixture) -> GenerationFixture {
 
     let history = capture_started(fixture, &observer, "history", None, now).await;
     finish_completed(fixture, &history, false, now.timestamp_millis()).await;
-    let root = capture_started(fixture, &observer, "publication-root", None, now).await;
+    let _root = capture_started(fixture, &observer, "publication-root", None, now).await;
     let publication_work = capture_started(
         fixture,
         &observer,
@@ -106,9 +101,6 @@ async fn seed(fixture: &IngressFixture) -> GenerationFixture {
     let active = capture_started(fixture, &observer, "active", None, now).await;
     GenerationFixture {
         observer,
-        history: history.message_key,
-        publication_root: root.message_key,
-        publication_work,
         active,
         now: now.timestamp_millis(),
     }
@@ -156,28 +148,6 @@ async fn assert_unsettled(fixture: &IngressFixture) {
 async fn generation_bump_skips_completed_history_and_settles_live_custody(fixture: IngressFixture) {
     let seeded = seed(&fixture).await;
     let newer = configured_observer(2, 'b');
-    // Holding every historical row proves the bump neither locks nor writes it.
-    let mut blocker = if fixture.db.driver() == DatabaseDriver::Postgres {
-        let mut tx = fixture.db.begin().await.expect("history holder");
-        for sql in [
-            "SELECT message_key FROM ingress_messages WHERE message_key = ?::uuid FOR UPDATE",
-            "SELECT source_key FROM extension_room_sources WHERE source_key = ? FOR UPDATE",
-            "SELECT id FROM extension_room_observation_work WHERE source_key = ? FOR UPDATE",
-        ] {
-            let mut rows = tx
-                .query(
-                    sql,
-                    crate::db_params![seeded.history.to_storage().to_string()],
-                )
-                .await
-                .expect("hold history");
-            assert!(rows.next().await.expect("history row").is_some());
-        }
-        Some(tx)
-    } else {
-        None
-    };
-
     let mut tx = fixture.uow.begin().await.expect("rollback bump");
     Repo::sync_configured(&mut tx, std::slice::from_ref(&newer), seeded.now + 1)
         .await
@@ -236,10 +206,6 @@ async fn generation_bump_skips_completed_history_and_settles_live_custody(fixtur
             .is_none()
     );
     tx.commit().await.expect("fence commit");
-    if let Some(tx) = blocker.take() {
-        tx.commit().await.expect("release history");
-    }
-    drop(blocker);
     fixture.close().await;
 }
 
@@ -249,53 +215,4 @@ async fn generation_bump_skips_completed_history_and_settles_live_custody_sqlite
         IngressFixture::sqlite().await,
     )
     .await;
-}
-
-#[tokio::test]
-async fn generation_bump_skips_completed_history_and_settles_live_custody_postgres() {
-    if let Some(fixture) = IngressFixture::postgres("observer_generation_history").await {
-        generation_bump_skips_completed_history_and_settles_live_custody(fixture).await;
-    }
-}
-
-#[tokio::test]
-async fn postgres_generation_bump_fences_live_work_and_completed_publication_parents() {
-    let Some(fixture) = IngressFixture::postgres("observer_generation_custody").await else {
-        return;
-    };
-    let seeded = seed(&fixture).await;
-    for key in [
-        seeded.active.message_key,
-        seeded.publication_root,
-        seeded.publication_work.message_key,
-    ] {
-        let mut blocker = fixture.db.begin().await.expect("live parent holder");
-        let mut rows = blocker
-            .query(
-                "SELECT message_key FROM ingress_messages WHERE message_key = ?::uuid FOR UPDATE",
-                crate::db_params![key.to_storage().to_string()],
-            )
-            .await
-            .expect("hold live parent");
-        assert!(rows.next().await.expect("live parent").is_some());
-        drop(rows);
-        let mut tx = fixture.uow.begin().await.expect("contender");
-        let error = tokio::time::timeout(
-            std::time::Duration::from_millis(250),
-            Repo::sync_configured(&mut tx, &[configured_observer(2, 'b')], seeded.now + 1),
-        )
-        .await
-        .expect("canonical prelocks must be prompt")
-        .expect_err("live parent is held");
-        assert_eq!(
-            error,
-            ObservationError::RetryableDatabase(
-                crate::ingress_uow::DbRetryClass::CanonicalLockContention
-            )
-        );
-        drop(tx);
-        blocker.commit().await.expect("release live parent");
-        assert_unsettled(&fixture).await;
-    }
-    fixture.close().await;
 }

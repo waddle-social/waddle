@@ -252,53 +252,22 @@ async fn sqlite_single_resource_dm_skips_empty_carbons_and_terminalizes() {
     local_carbons_receipts(IngressFixture::sqlite().await, 0, false, false, false).await;
 }
 #[tokio::test]
-async fn postgres_single_resource_dm_skips_empty_carbons_and_terminalizes() {
-    if let Some(fixture) = IngressFixture::postgres("empty_carbons").await {
-        local_carbons_receipts(fixture, 0, false, false, false).await;
-    }
-}
-#[tokio::test]
 async fn sqlite_multi_resource_dm_receipts_carbons_and_terminalizes() {
     local_carbons_receipts(IngressFixture::sqlite().await, 3, false, false, false).await;
 }
 #[tokio::test]
-async fn postgres_multi_resource_dm_receipts_carbons_and_terminalizes() {
-    if let Some(fixture) = IngressFixture::postgres("complete_carbons").await {
-        local_carbons_receipts(fixture, 3, false, false, false).await;
-    }
-}
-#[tokio::test]
 async fn sqlite_partial_carbons_retry_delivers_only_missing_resource() {
     local_carbons_receipts(IngressFixture::sqlite().await, 3, true, false, false).await;
-}
-#[tokio::test]
-async fn postgres_partial_carbons_retry_delivers_only_missing_resource() {
-    if let Some(fixture) = IngressFixture::postgres("partial_carbons").await {
-        local_carbons_receipts(fixture, 3, true, false, false).await;
-    }
 }
 
 #[tokio::test]
 async fn sqlite_carbons_foreign_first_exclusion_preserves_sender_receipts() {
     local_carbons_receipts(IngressFixture::sqlite().await, 3, false, true, false).await;
 }
-#[tokio::test]
-async fn postgres_carbons_foreign_first_exclusion_preserves_sender_receipts() {
-    if let Some(fixture) = IngressFixture::postgres("foreign_carbon_exclusion").await {
-        local_carbons_receipts(fixture, 3, false, true, false).await;
-    }
-}
 
 #[tokio::test]
 async fn sqlite_partial_carbons_recovery_delivers_only_missing_frozen_resource() {
     local_carbons_receipts(IngressFixture::sqlite().await, 3, true, true, true).await;
-}
-
-#[tokio::test]
-async fn postgres_partial_carbons_recovery_delivers_only_missing_frozen_resource() {
-    if let Some(fixture) = IngressFixture::postgres("recover_carbons").await {
-        local_carbons_receipts(fixture, 3, true, true, true).await;
-    }
 }
 
 async fn opted_out_carbon_receipt(fixture: IngressFixture, rebind: bool) {
@@ -390,18 +359,4 @@ async fn sqlite_frozen_carbon_honors_disable_before_execution() {
 #[tokio::test]
 async fn sqlite_frozen_carbon_honors_rebound_session_default_opt_out() {
     opted_out_carbon_receipt(IngressFixture::sqlite().await, true).await;
-}
-
-#[tokio::test]
-async fn postgres_frozen_carbon_honors_disable_before_execution() {
-    if let Some(fixture) = IngressFixture::postgres("carbon_disabled").await {
-        opted_out_carbon_receipt(fixture, false).await;
-    }
-}
-
-#[tokio::test]
-async fn postgres_frozen_carbon_honors_rebound_session_default_opt_out() {
-    if let Some(fixture) = IngressFixture::postgres("carbon_rebound").await {
-        opted_out_carbon_receipt(fixture, true).await;
-    }
 }

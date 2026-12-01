@@ -16,11 +16,11 @@ use waddle_xmpp::Stanza;
 
 use super::identity::IngressAppendObligationRef;
 use super::IngressAuthority;
+use crate::ingress_uow::IngressUnitOfWork;
 use crate::ingress_uow::{
     ArchiveDispatchRepository, CanonicalMessageRepository, DeliveryProgressRepository,
-    EffectIntentRepository, EffectReceiptRepository, IngressFencing, IngressUnitOfWork,
-    IngressUowError, IngressUowTransaction, SendAttemptRepository, SendAttemptStatus, SendClaim,
-    SendObligation,
+    EffectIntentRepository, EffectReceiptRepository, IngressFencing, IngressUowError,
+    IngressUowTransaction, SendAttemptRepository, SendAttemptStatus, SendClaim, SendObligation,
 };
 use crate::server::routes::interpret::{FullJidDeliveryOutcome, SmIngressAppendContext};
 

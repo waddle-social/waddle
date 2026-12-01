@@ -63,7 +63,6 @@ impl NotificationOutboxStore {
         phase: AdoptionPhase,
     ) -> Result<(), NotificationOutboxError> {
         let mut tx = begin_bounded(&self.db).await?;
-        self.verify_owner_transaction(&mut tx).await?;
         if !has_table(&mut tx, "ingress_effect_descendants").await? {
             tx.commit().await?;
             return Ok(());
@@ -71,7 +70,7 @@ impl NotificationOutboxStore {
         tx.commit().await?;
         let mut cursor: Option<(MessageKey, i32, Vec<u8>)> = None;
         loop {
-            let recorded = load_page(&self.db, cursor.as_ref(), Some(self)).await?;
+            let recorded = load_page(&self.db, cursor.as_ref()).await?;
             if recorded.is_empty() {
                 return Ok(());
             }
@@ -159,7 +158,6 @@ impl NotificationOutboxStore {
             return Ok(Vec::new());
         };
         let mut tx = begin_bounded(&self.db).await?;
-        self.verify_owner_transaction(&mut tx).await?;
         if !quarantine::lock_scanned_parent(&mut tx, recorded).await? {
             tx.commit().await?;
             return Ok(Vec::new());
@@ -209,7 +207,6 @@ impl NotificationOutboxStore {
             .delivery_id
             .ok_or(IngressUowError::EffectIntentConflict)?;
         let mut tx = begin_bounded(&self.db).await?;
-        self.verify_owner_transaction(&mut tx).await?;
         if !quarantine::lock_scanned_parent(&mut tx, recorded).await? {
             tx.commit().await?;
             return Ok(CandidateBridge::Unmatched);
@@ -222,9 +219,7 @@ impl NotificationOutboxStore {
             tx.commit().await?;
             return Ok(CandidateBridge::Unmatched);
         }
-        let query = if tx.driver() == DatabaseDriver::Postgres {
-            "SELECT settled_at IS NOT NULL FROM ingress_effect_descendants WHERE message_key = ?::uuid AND kind = ? AND semantic_identity_hash = ? AND descendant_key = ?"
-        } else {
+        let query = {
             "SELECT settled_at IS NOT NULL FROM ingress_effect_descendants WHERE message_key = ? AND kind = ? AND semantic_identity_hash = ? AND descendant_key = ?"
         };
         let mut rows = tx
@@ -277,7 +272,6 @@ impl NotificationOutboxStore {
         let mut cursor = String::new();
         loop {
             let mut tx = begin_bounded(&self.db).await?;
-            self.verify_owner_transaction(&mut tx).await?;
             let mut rows = tx.query("SELECT job_id FROM notification_outbox_lineage WHERE candidate_delivery_id = ? AND settled_at_ms IS NULL AND job_id > ? ORDER BY job_id LIMIT ?", crate::db_params![id.to_string(), &cursor, PAGE]).await?;
             let mut jobs = Vec::new();
             while let Some(row) = rows.next().await? {
@@ -319,7 +313,6 @@ impl NotificationOutboxStore {
         let mut ambiguous = false;
         loop {
             let mut tx = begin_bounded(&self.db).await?;
-            self.verify_owner_transaction(&mut tx).await?;
             if !quarantine::lock_scanned_parent(&mut tx, recorded).await?
                 || !Self::lock_unquarantined_candidate(&mut tx, candidate).await?
             {
@@ -384,7 +377,6 @@ impl NotificationOutboxStore {
                 .ok_or(IngressUowError::EffectIntentConflict)?;
             run_with_retry(5, || async {
                 let mut tx = begin_bounded(&self.db).await?;
-                self.verify_owner_transaction(&mut tx).await?;
                 if !quarantine::lock_scanned_parent(&mut tx, recorded).await?
                     || !Self::lock_unquarantined_candidate(&mut tx, candidate).await?
                 {
@@ -399,9 +391,7 @@ impl NotificationOutboxStore {
                         &mut tx, recorded.message, &recorded.intent.semantic_key(), gap,
                     ).await?;
                 }
-                let query = if tx.driver() == DatabaseDriver::Postgres {
-                    "SELECT 1 FROM ingress_effect_descendants WHERE message_key = ?::uuid AND descendant_key = ? AND settled_at IS NULL"
-                } else {
+                let query = {
                     "SELECT 1 FROM ingress_effect_descendants WHERE message_key = ? AND descendant_key = ? AND settled_at IS NULL"
                 };
                 let mut rows = tx.query(query, crate::db_params![recorded.message.to_storage().to_string(), gap.to_string()]).await?;
@@ -428,7 +418,6 @@ impl NotificationOutboxStore {
         require_context_match: bool,
     ) -> Result<bool, IngressUowError> {
         let mut tx = begin_bounded(&self.db).await?;
-        self.verify_owner_transaction(&mut tx).await?;
         if !quarantine::lock_scanned_parent(&mut tx, recorded).await? {
             tx.commit().await?;
             return Ok(false);
@@ -437,9 +426,7 @@ impl NotificationOutboxStore {
             tx.commit().await?;
             return Ok(false);
         }
-        let query = if tx.driver() == DatabaseDriver::Postgres {
-            "SELECT status,push_service_jid,node,context_xml,sender_jid FROM notification_outbox WHERE job_id = ? FOR UPDATE NOWAIT"
-        } else {
+        let query = {
             "SELECT status,push_service_jid,node,context_xml,sender_jid FROM notification_outbox WHERE job_id = ?"
         };
         let mut rows = tx.query(query, crate::db_params![job.to_string()]).await?;
@@ -620,19 +607,33 @@ pub(in crate::notification_outbox::legacy_ancestry) async fn source_matches(
     Ok(true)
 }
 
+pub(in crate::notification_outbox::legacy_ancestry) async fn begin_bounded(
+    db: &Database,
+) -> Result<EnteredTransaction<'_>, IngressUowError> {
+    let timeout = std::time::Duration::from_millis(100);
+    let mut tx = tokio::time::timeout(timeout, crate::ingress_uow::begin_raw_ingress_writer(db))
+        .await
+        .map_err(|_| IngressUowError::Timeout)??;
+    crate::ingress_uow::bound_raw_transaction(&mut tx).await?;
+    Ok(tx)
+}
+
+pub(in crate::notification_outbox::legacy_ancestry) async fn has_table(
+    tx: &mut Transaction<'_>,
+    name: &str,
+) -> Result<bool, IngressUowError> {
+    let query = { "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?" };
+    let mut rows = tx.query(query, crate::db_params![name]).await?;
+    Ok(rows.next().await?.is_some())
+}
+
 pub(in crate::notification_outbox::legacy_ancestry) async fn load_page(
     db: &Database,
     cursor: Option<&(MessageKey, i32, Vec<u8>)>,
-    owner_store: Option<&NotificationOutboxStore>,
 ) -> Result<Vec<Recorded>, IngressUowError> {
     let mut tx = begin_bounded(db).await?;
-    if let Some(store) = owner_store {
-        store.verify_owner_transaction(&mut tx).await?;
-    }
     let mut rows = match (tx.driver(),cursor) {
-        (DatabaseDriver::Postgres,Some((key,kind,hash))) => tx.query("SELECT message_key::text,kind::int,semantic_identity_hash,payload_version::int,payload FROM ingress_effect_intents WHERE kind IN (7,21) AND (message_key,kind,semantic_identity_hash) > (?::uuid,?,?) ORDER BY message_key,kind,semantic_identity_hash LIMIT ?",crate::db_params![key.to_storage().to_string(),*kind,hash.clone(),PAGE]).await?,
         (DatabaseDriver::Sqlite,Some((key,kind,hash))) => tx.query("SELECT message_key,kind,semantic_identity_hash,payload_version,payload FROM ingress_effect_intents WHERE kind IN (7,21) AND (message_key,kind,semantic_identity_hash) > (?,?,?) ORDER BY message_key,kind,semantic_identity_hash LIMIT ?",crate::db_params![key.to_storage().to_string(),*kind,hash.clone(),PAGE]).await?,
-        (DatabaseDriver::Postgres,None) => tx.query("SELECT message_key::text,kind::int,semantic_identity_hash,payload_version::int,payload FROM ingress_effect_intents WHERE kind IN (7,21) ORDER BY message_key,kind,semantic_identity_hash LIMIT ?",crate::db_params![PAGE]).await?,
         (DatabaseDriver::Sqlite,None) => tx.query("SELECT message_key,kind,semantic_identity_hash,payload_version,payload FROM ingress_effect_intents WHERE kind IN (7,21) ORDER BY message_key,kind,semantic_identity_hash LIMIT ?",crate::db_params![PAGE]).await?,
     };
     let mut recorded = Vec::new();
@@ -662,28 +663,4 @@ pub(in crate::notification_outbox::legacy_ancestry) async fn load_page(
     drop(rows);
     tx.commit().await?;
     Ok(recorded)
-}
-
-pub(in crate::notification_outbox::legacy_ancestry) async fn begin_bounded(
-    db: &Database,
-) -> Result<EnteredTransaction<'_>, IngressUowError> {
-    let timeout = std::time::Duration::from_millis(100);
-    let mut tx = tokio::time::timeout(timeout, crate::ingress_uow::begin_raw_ingress_writer(db))
-        .await
-        .map_err(|_| IngressUowError::Timeout)??;
-    crate::ingress_uow::bound_raw_transaction(&mut tx).await?;
-    Ok(tx)
-}
-
-pub(in crate::notification_outbox::legacy_ancestry) async fn has_table(
-    tx: &mut Transaction<'_>,
-    name: &str,
-) -> Result<bool, IngressUowError> {
-    let query = if tx.driver() == DatabaseDriver::Postgres {
-        "SELECT 1 WHERE to_regclass(?) IS NOT NULL"
-    } else {
-        "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?"
-    };
-    let mut rows = tx.query(query, crate::db_params![name]).await?;
-    Ok(rows.next().await?.is_some())
 }

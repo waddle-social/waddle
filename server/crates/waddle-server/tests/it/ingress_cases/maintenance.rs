@@ -29,9 +29,6 @@ async fn receipt_complete_message(fixture: &IngressFixture, origin: &str) -> Mes
 
 async fn set_created_at(fixture: &IngressFixture, key: MessageKey, at: DateTime<Utc>) {
     let sql = match fixture.db.driver() {
-        DatabaseDriver::Postgres => {
-            "UPDATE ingress_messages SET created_at = ?::timestamptz WHERE message_key = ?::uuid"
-        }
         DatabaseDriver::Sqlite => {
             "UPDATE ingress_messages SET created_at = strftime('%Y-%m-%dT%H:%M:%fZ', ?) WHERE message_key = ?"
         }
@@ -86,7 +83,6 @@ async fn bounded_keyset_scan(fixture: IngressFixture) {
 
     // Epoch-one readers use the same query and retain the keyset semantics.
     let activation = match fixture.db.driver() {
-        DatabaseDriver::Postgres => "UPDATE ingress_protocol_epoch SET epoch = epoch + 1, activated_at = ?::timestamptz, lineage_uuid = ?::uuid WHERE id = 1",
         DatabaseDriver::Sqlite => "UPDATE ingress_protocol_epoch SET epoch = epoch + 1, activated_at = ?, lineage_uuid = ? WHERE id = 1",
     };
     fixture
@@ -132,11 +128,4 @@ async fn bounded_keyset_scan(fixture: IngressFixture) {
 #[tokio::test]
 async fn ingress_maintenance_bounded_keyset_scan_sqlite() {
     bounded_keyset_scan(IngressFixture::sqlite().await).await;
-}
-
-#[tokio::test]
-async fn ingress_maintenance_bounded_keyset_scan_postgres() {
-    if let Some(fixture) = IngressFixture::postgres("maintenance_keyset").await {
-        bounded_keyset_scan(fixture).await;
-    }
 }

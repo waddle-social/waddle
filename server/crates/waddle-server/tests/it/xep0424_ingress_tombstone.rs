@@ -163,10 +163,3 @@ async fn tombstone_survives_expired_origin_alias(fixture: IngressFixture) {
 async fn ingress_tombstone_expired_origin_alias_suppresses_dependents_sqlite() {
     tombstone_survives_expired_origin_alias(IngressFixture::sqlite().await).await;
 }
-
-#[tokio::test]
-async fn ingress_tombstone_expired_origin_alias_suppresses_dependents_postgres() {
-    if let Some(fixture) = IngressFixture::postgres("tombstone_expired_alias").await {
-        tombstone_survives_expired_origin_alias(fixture).await;
-    }
-}

@@ -184,14 +184,6 @@ async fn ingress_committed_inbox_projection_sqlite() {
     committed_inbox_projection(IngressFixture::sqlite().await).await;
 }
 
-#[cfg(feature = "test-support")]
-#[tokio::test]
-async fn ingress_committed_inbox_projection_postgres() {
-    if let Some(fixture) = IngressFixture::postgres("committed_inbox_projection").await {
-        committed_inbox_projection(fixture).await;
-    }
-}
-
 /// Delivery reads the resource's binding from the account coordinator, so
 /// the registry is published to a test-support coordinator.
 #[cfg(feature = "test-support")]
@@ -306,9 +298,6 @@ async fn ingress_gc_reclaims_expired_inbox_delivery(fixture: IngressFixture) {
     fixture
         .execute(
             match fixture.db.driver() {
-                DatabaseDriver::Postgres => {
-                    "DELETE FROM ingress_origin_aliases WHERE message_key = ?::uuid"
-                }
                 DatabaseDriver::Sqlite => {
                     "DELETE FROM ingress_origin_aliases WHERE message_key = ?"
                 }
@@ -360,11 +349,4 @@ async fn ingress_gc_reclaims_expired_inbox_delivery(fixture: IngressFixture) {
 #[tokio::test]
 async fn ingress_gc_reclaims_expired_inbox_delivery_sqlite() {
     ingress_gc_reclaims_expired_inbox_delivery(IngressFixture::sqlite().await).await;
-}
-
-#[tokio::test]
-async fn ingress_gc_reclaims_expired_inbox_delivery_postgres() {
-    if let Some(fixture) = IngressFixture::postgres("gc_inbox_delivery").await {
-        ingress_gc_reclaims_expired_inbox_delivery(fixture).await;
-    }
 }

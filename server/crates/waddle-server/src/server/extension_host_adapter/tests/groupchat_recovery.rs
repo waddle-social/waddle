@@ -178,10 +178,6 @@ async fn frozen_candidate_recovers(f: IngressFixture) {
     policy(&fixture, NotificationLevel::Always).await;
     match f.db.driver() {
         DatabaseDriver::Sqlite => f.execute("CREATE TRIGGER fail_groupchat_candidate BEFORE INSERT ON notification_candidates BEGIN SELECT RAISE(FAIL, 'injected groupchat candidate failure'); END", ()).await,
-        DatabaseDriver::Postgres => {
-            f.execute("CREATE OR REPLACE FUNCTION fail_groupchat_candidate() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'injected groupchat candidate failure'; END $$", ()).await;
-            f.execute("CREATE TRIGGER fail_groupchat_candidate BEFORE INSERT ON notification_candidates FOR EACH ROW EXECUTE FUNCTION fail_groupchat_candidate()", ()).await;
-        }
     }
     fixture
         .send("extension-groupchat-frozen-candidate")
@@ -201,9 +197,6 @@ async fn frozen_candidate_recovers(f: IngressFixture) {
     f.execute(
         match f.db.driver() {
             DatabaseDriver::Sqlite => "DROP TRIGGER fail_groupchat_candidate",
-            DatabaseDriver::Postgres => {
-                "DROP TRIGGER fail_groupchat_candidate ON notification_candidates"
-            }
         },
         (),
     )
@@ -217,18 +210,6 @@ async fn extension_groupchat_deferred_policy_recovery_sqlite() {
     deferred_policy_recovers(IngressFixture::sqlite().await).await;
 }
 #[tokio::test]
-async fn extension_groupchat_deferred_policy_recovery_postgres() {
-    if let Some(f) = IngressFixture::postgres("groupchat_deferred_policy").await {
-        deferred_policy_recovers(f).await;
-    }
-}
-#[tokio::test]
 async fn extension_groupchat_frozen_candidate_recovery_sqlite() {
     frozen_candidate_recovers(IngressFixture::sqlite().await).await;
-}
-#[tokio::test]
-async fn extension_groupchat_frozen_candidate_recovery_postgres() {
-    if let Some(f) = IngressFixture::postgres("groupchat_frozen_candidate").await {
-        frozen_candidate_recovers(f).await;
-    }
 }

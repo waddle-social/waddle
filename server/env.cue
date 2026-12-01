@@ -254,20 +254,6 @@ schema.#Project & {
 				_t.nixBuildExtensionModules, _t.nixBuildCi, _t.nixBuildImageStream,
 			]
 		}
-		// Dispatch the native PostgreSQL characterization when qualifying a release.
-		roomChildContract: {
-			mode: "expanded"
-			when: manual: true
-			provider: github: runner: "ubuntu-24.04"
-			provider: github: permissions: {
-				"id-token":      "write"
-				contents:        "read"
-				checks:          "write"
-				packages:        "read"
-				"pull-requests": "none"
-			}
-			tasks: [_t.roomChildContractPostgres]
-		}
 		// Test-only native experiment: do not add these inputs to the image
 		// publishing pipeline or its deployment-revision authority.
 		federationGrantFence: {
@@ -297,18 +283,6 @@ schema.#Project & {
 			}
 			tasks: [_t.parentMoveNativeProof, _t.parentMoveNativeBuildClosure]
 		}
-		// Native SQL subscriber-capture characterization; no publishing task.
-		// Scheduled like roomChildContract, for the same reason.
-		spaceFanoutContract: {
-			mode: "expanded"
-			when: manual: true
-			provider: github: runner: "ubuntu-24.04"
-			provider: github: permissions: {
-				"id-token": "write"
-				contents:   "read"
-			}
-			tasks: [_t.spaceFanoutContractPostgres]
-		}
 		namespaceRustChecks: {
 			mode:        "expanded"
 			derivePaths: true
@@ -320,7 +294,7 @@ schema.#Project & {
 				packages:        "read"
 				"pull-requests": "none"
 			}
-			// The queue runs the default-feature, no-Postgres suite; mainTest
+			// The queue runs the default-feature suite; mainTest
 			// repeats that configuration on the revision eligible to publish.
 			// Privileged so the Nix sandbox works and member layers are reused.
 			provider: github: runner: "namespace-profile-linux-x86;container.privileged=true"
@@ -367,7 +341,6 @@ schema.#Project & {
 		}
 		xmppServerCompliance: {
 			// Keep default-feature server XMPP coverage with SQLite after merge.
-			// The PostgreSQL release shards exercise the all-features variant.
 			mode: "expanded"
 			when: {
 				branch: ["main"]
@@ -387,14 +360,6 @@ schema.#Project & {
 	}
 
 	tasks: {
-		roomChildContractPostgres: schema.#Task & {
-			// Provision an isolated native database and require the dedicated
-			// tests; an absent prerequisite must fail this lane.
-			hermetic: false
-			command:  "bash"
-			args: ["experiments/room-child/run-native.sh"]
-			inputs: list.Concat([_nixInputs, ["experiments/room-child/**"]])
-		}
 		federationGrantFenceProof: schema.#Task & {
 			// This native experiment needs a live checkout, Nix, /proc and
 			// isolated local PostgreSQL and SpiceDB processes; it cannot run
@@ -463,13 +428,6 @@ schema.#Project & {
 					"ci/contributors/nix.cue",
 				]},
 			]
-		}
-
-		spaceFanoutContractPostgres: schema.#Task & {
-			hermetic: false
-			command:  "bash"
-			args: ["experiments/space-fanout/run-native.sh"]
-			inputs: list.Concat([_nixInputs, [".cargo/**", "experiments/space-fanout/**"]])
 		}
 
 		checkCiDrift: schema.#Task & {
@@ -562,10 +520,8 @@ schema.#Project & {
 					".github/workflows/waddle-server-namespacerustchecks.yml",
 					".github/workflows/waddle-server-parentmovenative.yml",
 					".github/workflows/waddle-server-pullrequest.yml",
-					".github/workflows/waddle-server-roomchildcontract.yml",
 					".github/workflows/waddle-server-rootsync.yml",
 					".github/workflows/waddle-server-rusttests.yml",
-					".github/workflows/waddle-server-spacefanoutcontract.yml",
 					".github/workflows/waddle-server-xmppcompliance.yml",
 					".github/workflows/waddle-server-xmppservercompliance.yml",
 					"cue.mod/module.cue",
@@ -795,7 +751,6 @@ schema.#Project & {
 					"scripts/nextest-archive-transfer.sh", "scripts/check_nextest_shards.py",
 					"scripts/test_nextest_archive_transfer.py", "scripts/test_check_nextest_shards.py",
 					"scripts/check_required_tests.py", "scripts/test_check_required_tests.py",
-					"scripts/check-test-postgres-env.py", "scripts/test_check_test_postgres_env.py",
 					"scripts/check-ingress-typed-entry.py", "scripts/test_check_ingress_typed_entry.py",
 					"scripts/ingress-typed-entry-allowlist.txt",
 					"scripts/check-ci-helper-contracts.sh",
@@ -811,9 +766,9 @@ schema.#Project & {
 		}
 
 		// Contract tests for the shard lane's helpers (required-test check,
-		// shard planning, archive transfer) and the Postgres test-environment
-		// structure check. The release workflow runs the same script before
-		// compiling, and mainChecks runs it as a database-free contract check.
+		// shard planning, archive transfer) and the source structure checks.
+		// The release workflow runs the same script before compiling, and
+		// mainChecks runs it as a database-free contract check.
 		ciHelperContracts: schema.#Task & {
 			// Reads ../tests and ../scripts from the live checkout.
 			hermetic: false
@@ -838,7 +793,7 @@ schema.#Project & {
 			hermetic: false
 		}
 
-		// Local PostgreSQL qualification runs the helper contracts, then the
+		// Local qualification runs the helper contracts, then the
 		// same bounded shard command as the release workflow.
 		nixTestLocal: schema.#Task & {
 			command: "bash"
@@ -913,7 +868,7 @@ schema.#Project & {
 			inputs: _namespaceRustTaskInputs
 		}
 
-		// The default-feature, no-Postgres suite of `test` as an x86_64-linux
+		// The default-feature suite of `test` as an x86_64-linux
 		// Nix check, for CI. Third-party dependencies and unchanged workspace
 		// member layers come from cached artifacts, so a server-only change
 		// compiles one crate instead of all 675 packages, and main reuses
@@ -1159,7 +1114,6 @@ schema.#Project & {
 					if helm template waddle-server charts/waddle-server \
 					  --namespace waddle \
 					  --set spicedb.enabled=false \
-					  --set database.driver=postgres \
 					  --set deployment.uuid="${lineage_uuid}" \
 					  --set deployment.lineageAction=enroll \
 					  "${chart_secret_args[@]}" \

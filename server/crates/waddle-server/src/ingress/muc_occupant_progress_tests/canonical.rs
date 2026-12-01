@@ -262,20 +262,8 @@ async fn sqlite_muc_canonical_owner_zero_plugins() {
     canonical_owner(IngressFixture::sqlite().await, true, true).await;
 }
 #[tokio::test]
-async fn postgres_muc_canonical_owner_zero_plugins() {
-    if let Some(fixture) = IngressFixture::postgres("muc_canonical_owner").await {
-        canonical_owner(fixture, true, true).await;
-    }
-}
-#[tokio::test]
 async fn sqlite_muc_canonical_local_zero_plugins() {
     canonical_owner(IngressFixture::sqlite().await, false, true).await;
-}
-#[tokio::test]
-async fn postgres_muc_canonical_local_zero_plugins() {
-    if let Some(fixture) = IngressFixture::postgres("muc_canonical_local").await {
-        canonical_owner(fixture, false, true).await;
-    }
 }
 
 async fn old_sender_envelope_stays_pending(fixture: IngressFixture) {
@@ -373,12 +361,6 @@ async fn old_sender_envelope_stays_pending(fixture: IngressFixture) {
 #[tokio::test]
 async fn sqlite_muc_canonical_old_sender_envelope_never_rebuilds() {
     old_sender_envelope_stays_pending(IngressFixture::sqlite().await).await;
-}
-#[tokio::test]
-async fn postgres_muc_canonical_old_sender_envelope_never_rebuilds() {
-    if let Some(fixture) = IngressFixture::postgres("muc_old_provenance").await {
-        old_sender_envelope_stays_pending(fixture).await;
-    }
 }
 
 async fn system_sources_keep_separate_payloads(fixture: IngressFixture) {
@@ -480,12 +462,6 @@ async fn system_sources_keep_separate_payloads(fixture: IngressFixture) {
 #[tokio::test]
 async fn sqlite_muc_canonical_system_sources_are_frozen_and_distinct() {
     system_sources_keep_separate_payloads(IngressFixture::sqlite().await).await;
-}
-#[tokio::test]
-async fn postgres_muc_canonical_system_sources_are_frozen_and_distinct() {
-    if let Some(fixture) = IngressFixture::postgres("muc_system_sources").await {
-        system_sources_keep_separate_payloads(fixture).await;
-    }
 }
 
 async fn observer_source_without_deliverable_copy(fixture: IngressFixture, late_observer: bool) {
@@ -629,31 +605,13 @@ async fn observer_source_without_deliverable_copy(fixture: IngressFixture, late_
 async fn sqlite_muc_canonical_observer_without_deliverable_copy() {
     observer_source_without_deliverable_copy(IngressFixture::sqlite().await, false).await;
 }
-#[tokio::test]
-async fn postgres_muc_canonical_observer_without_deliverable_copy() {
-    if let Some(fixture) = IngressFixture::postgres("muc_observer_no_delivery").await {
-        observer_source_without_deliverable_copy(fixture, false).await;
-    }
-}
 
 #[tokio::test]
 async fn sqlite_muc_canonical_zero_plugins_all_unavailable() {
     canonical_owner(IngressFixture::sqlite().await, false, false).await;
 }
-#[tokio::test]
-async fn postgres_muc_canonical_zero_plugins_all_unavailable() {
-    if let Some(fixture) = IngressFixture::postgres("muc_canonical_unavailable").await {
-        canonical_owner(fixture, false, false).await;
-    }
-}
 
 #[tokio::test]
 async fn sqlite_muc_occupant_progress_late_observer_request_survives_replay_recovery() {
     observer_source_without_deliverable_copy(IngressFixture::sqlite().await, true).await;
-}
-#[tokio::test]
-async fn postgres_muc_occupant_progress_late_observer_request_survives_replay_recovery() {
-    if let Some(fixture) = IngressFixture::postgres("muc_late_observer").await {
-        observer_source_without_deliverable_copy(fixture, true).await;
-    }
 }

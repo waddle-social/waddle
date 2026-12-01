@@ -200,24 +200,11 @@ async fn nested_drain_and_caller_cancellation_sqlite() {
     .expect("nested lifecycle must not deadlock");
 }
 
-#[tokio::test]
-async fn nested_drain_and_caller_cancellation_postgres() {
-    if let Some(f) = IngressFixture::postgres("nested_lifecycle").await {
-        tokio::time::timeout(Duration::from_secs(20), exercise(f))
-            .await
-            .expect("nested lifecycle must not deadlock");
-    }
-}
-
 async fn persistence_failure(f: IngressFixture) {
     let authority = Arc::new(f.authority().await);
     let offered = submission(&f, "failed-frame").await;
     match f.db.driver() {
         crate::db::DatabaseDriver::Sqlite => f.execute("CREATE TRIGGER fail_nested_receipt BEFORE INSERT ON ingress_effect_receipts BEGIN SELECT RAISE(FAIL, 'injected frame receipt failure'); END", ()).await,
-        crate::db::DatabaseDriver::Postgres => {
-            f.execute("CREATE FUNCTION fail_nested_receipt() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'injected frame receipt failure'; END $$", ()).await;
-            f.execute("CREATE TRIGGER fail_nested_receipt BEFORE INSERT ON ingress_effect_receipts FOR EACH ROW EXECUTE FUNCTION fail_nested_receipt()", ()).await;
-        }
     }
     let context = state(&f, Arc::clone(&authority)).await;
     let operation = authority.try_begin_nested().expect("admit failure case");
@@ -243,9 +230,6 @@ async fn persistence_failure(f: IngressFixture) {
     assert_eq!(f.count("ingress_effect_receipts").await, 0);
     let drop_trigger = match f.db.driver() {
         crate::db::DatabaseDriver::Sqlite => "DROP TRIGGER fail_nested_receipt",
-        crate::db::DatabaseDriver::Postgres => {
-            "DROP TRIGGER fail_nested_receipt ON ingress_effect_receipts"
-        }
     };
     f.execute(drop_trigger, ()).await;
     let continuation = NestedContinuation::new(Arc::clone(&context), None, offered.sender.clone());
@@ -284,11 +268,4 @@ async fn persistence_failure(f: IngressFixture) {
 #[tokio::test]
 async fn nested_receipt_failure_and_replay_sqlite() {
     persistence_failure(IngressFixture::sqlite().await).await;
-}
-
-#[tokio::test]
-async fn nested_receipt_failure_and_replay_postgres() {
-    if let Some(f) = IngressFixture::postgres("nested_receipts").await {
-        persistence_failure(f).await;
-    }
 }

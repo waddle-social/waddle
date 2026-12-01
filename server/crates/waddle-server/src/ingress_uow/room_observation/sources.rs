@@ -30,10 +30,8 @@ pub(super) struct StoredSource {
     pub retracted: bool,
 }
 
-pub(super) fn locked(sql: &'static str, driver: DatabaseDriver) -> String {
-    if driver == DatabaseDriver::Postgres {
-        format!("{sql} FOR UPDATE")
-    } else {
+pub(super) fn locked(sql: &'static str, _driver: DatabaseDriver) -> String {
+    {
         sql.to_string()
     }
 }
@@ -237,9 +235,7 @@ pub(super) async fn active_subscription(
     tx: &mut IngressUowTransaction<'_>,
     subscription: &RoomObservationSubscription,
 ) -> Result<bool, ObservationError> {
-    let sql = if tx.transaction_mut().driver() == DatabaseDriver::Postgres {
-        "SELECT generation, identity, scope_json FROM extension_room_observers WHERE plugin_id = ? FOR SHARE"
-    } else {
+    let sql = {
         "SELECT generation, identity, scope_json FROM extension_room_observers WHERE plugin_id = ?"
     };
     let mut rows = tx

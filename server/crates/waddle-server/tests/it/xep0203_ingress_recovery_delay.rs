@@ -68,7 +68,6 @@ fn offline_submission(fixture: &IngressFixture, origin: &str) -> IngressSubmissi
 }
 async fn backdate_pending(fixture: &IngressFixture) {
     let sql = match fixture.db.driver() {
-        waddle_server::db::DatabaseDriver::Postgres => "UPDATE ingress_messages SET created_at = ?::timestamptz WHERE terminal_at IS NULL",
         waddle_server::db::DatabaseDriver::Sqlite => "UPDATE ingress_messages SET created_at = strftime('%Y-%m-%dT%H:%M:%fZ', ?) WHERE terminal_at IS NULL",
     };
     // The existing XEP-0203 serializer emits whole-second UTC stamps.
@@ -202,10 +201,4 @@ async fn recovered_offline_flush_preserves_original_delay(fixture: IngressFixtur
 #[tokio::test]
 async fn sqlite_recovered_offline_flush_preserves_original_delay() {
     recovered_offline_flush_preserves_original_delay(IngressFixture::sqlite().await).await;
-}
-#[tokio::test]
-async fn postgres_recovered_offline_flush_preserves_original_delay() {
-    if let Some(fixture) = IngressFixture::postgres("delay_recovery").await {
-        recovered_offline_flush_preserves_original_delay(fixture).await;
-    }
 }

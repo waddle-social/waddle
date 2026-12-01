@@ -13,7 +13,6 @@ pub const TENANT_SCOPED_TUPLES_VERSION: i64 = 3;
 
 const DESCRIPTION: &str = "tenant-scoped permission tuples, space metadata and avatar state";
 
-const POSTGRES_SQL: &str = include_str!("../../../sql/v3/postgres.sql");
 const SQLITE_SQL: &str = include_str!("../../../sql/v3/sqlite.sql");
 
 pub(super) fn migration() -> Migration {
@@ -21,6 +20,5 @@ pub(super) fn migration() -> Migration {
         version: TENANT_SCOPED_TUPLES_VERSION,
         description: DESCRIPTION.to_string(),
         sql_sqlite: SQLITE_SQL,
-        sql_postgres: POSTGRES_SQL,
     }
 }

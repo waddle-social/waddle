@@ -19,23 +19,11 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use jid::BareJid;
-use uuid::Uuid;
 use waddle_server::auth::{NativeUserStore, RegisterRequest};
-use waddle_server::config::LineageConfig;
 use waddle_server::db::actor::DbExecute;
-use waddle_server::db::lineage::DeploymentUuid;
-use waddle_server::db::{Database, DatabaseConfig, DatabaseDriver, DatabasePool, PoolConfig};
-use waddle_server::ingress::IngressAuthority;
-use waddle_server::permissions::host_grant::{
-    FederationSnapshot, HostGrantAttachment, HostGrantStore, PrincipalPolicy, ReplicaFence,
-};
-use waddle_server::permissions::PermissionActor;
+use waddle_server::permissions::host_grant::{FederationSnapshot, PrincipalPolicy, ReplicaFence};
 use waddle_server::s2s::config::S2sConfig;
-use waddle_server::test_support::{
-    router, seed_local_account, websocket_state_with_host_grant_fence,
-    websocket_state_with_host_grant_fence_and_backend,
-    websocket_state_with_host_grant_fence_running_s2s, WebSocketState,
-};
+use waddle_server::test_support::{seed_local_account, WebSocketState};
 use waddle_ws_test_support::WsXmppClient;
 use xmpp_parsers::minidom::Element;
 
@@ -77,100 +65,6 @@ impl Drop for Replica {
 }
 
 impl Replica {
-    /// Start a replica on the migrated database at `database_url`, whose
-    /// lineage is `deployment`'s. Room-manifest acceptance and every other
-    /// surface decide with one attachment, as on a server.
-    pub async fn start(database_url: &str, deployment: Uuid) -> Self {
-        Self::build(database_url, deployment, None, None).await
-    }
-
-    /// [`Self::start`] for a replica that runs the S2S snapshot `s2s`: its
-    /// attachment and its state decide remote principals under that
-    /// snapshot, as startup arranges when S2S is enabled.
-    pub async fn start_running(database_url: &str, deployment: Uuid, s2s: &S2sConfig) -> Self {
-        Self::build(database_url, deployment, Some(s2s), None).await
-    }
-
-    pub async fn start_running_with_backend(
-        database_url: &str,
-        deployment: Uuid,
-        s2s: &S2sConfig,
-        backend: PermissionActor,
-    ) -> Self {
-        Self::build(database_url, deployment, Some(s2s), Some(backend)).await
-    }
-
-    async fn build(
-        database_url: &str,
-        deployment: Uuid,
-        s2s: Option<&S2sConfig>,
-        backend: Option<PermissionActor>,
-    ) -> Self {
-        let principals = principals(s2s);
-        let config = DatabaseConfig::new(DatabaseDriver::Postgres, database_url);
-        let database = Database::from_config("revocation-replica", &config)
-            .await
-            .expect("replica database");
-        let store = HostGrantStore::open(database.clone()).expect("replica store");
-        let authority = Arc::new(
-            IngressAuthority::try_new(
-                Default::default(),
-                database,
-                LineageConfig {
-                    deployment_uuid: Some(DeploymentUuid(deployment)),
-                    action: None,
-                },
-            )
-            .await
-            .expect("replica ingress authority"),
-        );
-        assert!(authority.attach_host_grants(
-            HostGrantAttachment::unfenced_for_test(&store, principals)
-                .await
-                .expect("attachment")
-        ));
-        let pool = Arc::new(
-            DatabasePool::try_new(config, PoolConfig)
-                .await
-                .expect("replica database pool"),
-        );
-        // The fenced state binds its host-grant gate to the authority's
-        // attachment gate: offering that gate again binds nothing, and the
-        // surfaces decide with the attachment acceptance holds.
-        let state = match (s2s, backend) {
-            (Some(s2s), Some(backend)) => {
-                websocket_state_with_host_grant_fence_and_backend(
-                    pool,
-                    Arc::clone(&authority),
-                    s2s,
-                    backend,
-                )
-                .await
-            }
-            (Some(s2s), None) => {
-                websocket_state_with_host_grant_fence_running_s2s(pool, Arc::clone(&authority), s2s)
-                    .await
-            }
-            (None, _) => websocket_state_with_host_grant_fence(pool, Arc::clone(&authority)).await,
-        };
-        let host_grants = &state.deps.app_state.host_grants;
-        assert!(!host_grants.bind_attachment(authority.host_grant_gate()));
-        assert!(host_grants.attachment().is_some());
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
-            .await
-            .expect("bind loopback listener");
-        let address = listener.local_addr().expect("listener address");
-        let app = router(Arc::clone(&state));
-        let server = tokio::spawn(async move {
-            let _ = axum::serve(listener, app).await;
-        });
-        Self {
-            state,
-            url: format!("ws://{address}/ws"),
-            server,
-        }
-    }
-
     /// Create the native account `localpart@example.com`. Accounts live in
     /// the database, so every replica of the deployment serves them.
     pub async fn account(&self, localpart: &str) {
@@ -277,41 +171,6 @@ pub struct Deployment {
 }
 
 impl Deployment {
-    /// The fixture's active scope served by `count` replicas, with the
-    /// accounts `owner`, `romeo`, `alice` and `carol`.
-    pub async fn start(label: &str, count: usize) -> Option<Self> {
-        Self::build(label, count, None).await
-    }
-
-    /// [`Self::start`] for replicas that run the S2S snapshot `s2s`.
-    pub async fn start_running(label: &str, count: usize, s2s: &S2sConfig) -> Option<Self> {
-        Self::build(label, count, Some(s2s)).await
-    }
-
-    async fn build(label: &str, count: usize, s2s: Option<&S2sConfig>) -> Option<Self> {
-        let grants = GrantFixture::active_under(label, principals(s2s)).await?;
-        let mut replicas = Vec::new();
-        for index in 0..count {
-            let replica = Replica::build(
-                grants.ingress.db.database_url(),
-                grants.ingress.deployment_uuid(),
-                s2s,
-                None,
-            )
-            .await;
-            if index == 0 {
-                for account in ["owner", "romeo", "alice", "carol"] {
-                    replica.account(account).await;
-                }
-                // The catalog row says the room is open; the room's binding
-                // makes it members-only whatever the row says.
-                replica.channel(&grants.scope.channel_id).await;
-            }
-            replicas.push(replica);
-        }
-        Some(Self { grants, replicas })
-    }
-
     pub fn room(&self) -> &BareJid {
         &self.grants.scope.room
     }

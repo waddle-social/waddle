@@ -16,15 +16,10 @@ mod traits;
 #[cfg(test)]
 mod tests;
 
-pub use error::{BoundedMamLookupError, MamStorageError};
+pub use error::MamStorageError;
 pub use in_memory::InMemoryMamStorage;
 pub use sqlx_store::{
-    lock_archive_sequence_on_connection, lock_archive_sequence_on_connection_in_schema,
-    lock_archive_sequence_on_sqlite_connection, store_archived_message_on_connection,
-    store_archived_message_on_connection_in_schema, store_archived_message_on_sqlite_connection,
-    ArchiveExpectation, MamSchemaBootstrapError, MamSchemaVerificationError, MamTxStoreError,
-    MamTxStoreOutcome, SqlxMamStorage,
+    lock_archive_sequence_on_sqlite_connection, store_archived_message_on_sqlite_connection,
+    ArchiveExpectation, MamTxStoreError, MamTxStoreOutcome, SqlxMamStorage,
 };
-#[cfg(feature = "test-utils")]
-pub use sqlx_store::{BoundedMamOriginError, BoundedMamOriginProbe};
 pub use traits::{MamArchiveKind, MamStorage, StoreOutcome, TerminalTombstoneOutcome};

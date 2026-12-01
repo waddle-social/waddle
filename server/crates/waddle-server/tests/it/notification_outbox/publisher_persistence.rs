@@ -201,16 +201,6 @@ async fn install_settlement_failure(fixture: &IngressFixture) {
             "CREATE TRIGGER fail_publisher_settlement BEFORE UPDATE OF settled_at_ms ON notification_outbox_lineage BEGIN SELECT RAISE(FAIL, 'publisher settlement failed'); END",
             (),
         ).await,
-        DatabaseDriver::Postgres => {
-            fixture.execute(
-                "CREATE FUNCTION fail_publisher_settlement() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'publisher settlement failed'; END $$",
-                (),
-            ).await;
-            fixture.execute(
-                "CREATE TRIGGER fail_publisher_settlement BEFORE UPDATE OF settled_at_ms ON notification_outbox_lineage FOR EACH ROW EXECUTE FUNCTION fail_publisher_settlement()",
-                (),
-            ).await;
-        }
     }
 }
 
@@ -220,17 +210,6 @@ async fn remove_settlement_failure(fixture: &IngressFixture) {
             fixture
                 .execute("DROP TRIGGER fail_publisher_settlement", ())
                 .await
-        }
-        DatabaseDriver::Postgres => {
-            fixture
-                .execute(
-                    "DROP TRIGGER fail_publisher_settlement ON notification_outbox_lineage",
-                    (),
-                )
-                .await;
-            fixture
-                .execute("DROP FUNCTION fail_publisher_settlement()", ())
-                .await;
         }
     }
 }
@@ -439,34 +418,13 @@ async fn sqlite_stale_claim_cannot_publish_reclaimed_job() {
 }
 
 #[tokio::test]
-async fn postgres_stale_claim_cannot_publish_reclaimed_job() {
-    if let Some(fixture) = IngressFixture::postgres("publisher_stale").await {
-        stale_claim_cannot_publish(fixture).await;
-    }
-}
-
-#[tokio::test]
 async fn sqlite_terminal_transaction_rolls_back_all_statements() {
     terminal_transaction_rolls_back(IngressFixture::sqlite().await).await;
 }
 
 #[tokio::test]
-async fn postgres_terminal_transaction_rolls_back_all_statements() {
-    if let Some(fixture) = IngressFixture::postgres("publisher_rollback").await {
-        terminal_transaction_rolls_back(fixture).await;
-    }
-}
-
-#[tokio::test]
 async fn sqlite_retry_and_terminal_outcomes_have_exact_durable_state() {
     retry_and_terminal_durable_state(IngressFixture::sqlite().await).await;
-}
-
-#[tokio::test]
-async fn postgres_retry_and_terminal_outcomes_have_exact_durable_state() {
-    if let Some(fixture) = IngressFixture::postgres("publisher_retry").await {
-        retry_and_terminal_durable_state(fixture).await;
-    }
 }
 
 #[derive(Clone, Copy)]
@@ -518,30 +476,12 @@ async fn install_ack_failure(fixture: &IngressFixture) {
             "CREATE TRIGGER fail_publisher_ack BEFORE UPDATE OF upstream_completed ON push_publish_jobs BEGIN SELECT RAISE(FAIL, 'publisher acknowledgement failed'); END",
             (),
         ).await,
-        DatabaseDriver::Postgres => {
-            fixture.execute(
-                "CREATE FUNCTION fail_publisher_ack() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'publisher acknowledgement failed'; END $$",
-                (),
-            ).await;
-            fixture.execute(
-                "CREATE TRIGGER fail_publisher_ack BEFORE UPDATE OF upstream_completed ON push_publish_jobs FOR EACH ROW EXECUTE FUNCTION fail_publisher_ack()",
-                (),
-            ).await;
-        }
     }
 }
 
 async fn remove_ack_failure(fixture: &IngressFixture) {
     match fixture.db.driver() {
         DatabaseDriver::Sqlite => fixture.execute("DROP TRIGGER fail_publisher_ack", ()).await,
-        DatabaseDriver::Postgres => {
-            fixture
-                .execute("DROP TRIGGER fail_publisher_ack ON push_publish_jobs", ())
-                .await;
-            fixture
-                .execute("DROP FUNCTION fail_publisher_ack()", ())
-                .await;
-        }
     }
 }
 
@@ -758,14 +698,6 @@ async fn sqlite_mark_job_published_rolls_back_all_statements() {
         .await;
 }
 
-// Same statement order and acknowledgement failure as the SQLite guard.
-#[tokio::test]
-async fn postgres_mark_job_published_rolls_back_all_statements() {
-    if let Some(fixture) = IngressFixture::postgres("publisher_published_rollback").await {
-        publisher_transaction_rolls_back(fixture, RollbackOperation::Published).await;
-    }
-}
-
 // persist_claimed_job_suppression: ancestry locks, job DELETE, unowned-provider
 // check, canonical descendant UPDATE, lineage UPDATE (failed).
 #[tokio::test]
@@ -775,14 +707,6 @@ async fn sqlite_suppression_rolls_back_all_statements() {
         RollbackOperation::Suppression,
     )
     .await;
-}
-
-// Same DELETE, descendant UPDATE, then failed lineage UPDATE as SQLite.
-#[tokio::test]
-async fn postgres_suppression_rolls_back_all_statements() {
-    if let Some(fixture) = IngressFixture::postgres("publisher_suppression_rollback").await {
-        publisher_transaction_rolls_back(fixture, RollbackOperation::Suppression).await;
-    }
 }
 
 // persist_claimed_job_retry (terminal): ancestry locks, acceptance SELECT, job
@@ -796,14 +720,6 @@ async fn sqlite_terminal_retry_rolls_back_all_statements() {
     .await;
 }
 
-// Same acceptance SELECT, job/descendant UPDATEs, failed lineage UPDATE as SQLite.
-#[tokio::test]
-async fn postgres_terminal_retry_rolls_back_all_statements() {
-    if let Some(fixture) = IngressFixture::postgres("publisher_terminal_retry_rollback").await {
-        publisher_transaction_rolls_back(fixture, RollbackOperation::TerminalRetry).await;
-    }
-}
-
 // persist_gone_registration_failure: ancestry locks, acceptance SELECT, job
 // UPDATE, unowned-provider check, descendant UPDATE, lineage UPDATE (failed).
 #[tokio::test]
@@ -815,14 +731,6 @@ async fn sqlite_gone_registration_rolls_back_all_statements() {
     .await;
 }
 
-// Same acceptance SELECT, job/descendant UPDATEs, failed lineage UPDATE as SQLite.
-#[tokio::test]
-async fn postgres_gone_registration_rolls_back_all_statements() {
-    if let Some(fixture) = IngressFixture::postgres("publisher_gone_rollback").await {
-        publisher_transaction_rolls_back(fixture, RollbackOperation::GoneRegistration).await;
-    }
-}
-
 // persist_terminal_notification_proof: ancestry locks, job UPDATE, descendant
 // UPDATE, lineage UPDATE, provider SELECT, acknowledgement UPDATE (failed).
 #[tokio::test]
@@ -832,14 +740,6 @@ async fn sqlite_terminal_proof_rolls_back_all_statements() {
         RollbackOperation::TerminalProof,
     )
     .await;
-}
-
-// Same job/descendant/lineage UPDATEs, then failed acknowledgement as SQLite.
-#[tokio::test]
-async fn postgres_terminal_proof_rolls_back_all_statements() {
-    if let Some(fixture) = IngressFixture::postgres("publisher_proof_rollback").await {
-        publisher_transaction_rolls_back(fixture, RollbackOperation::TerminalProof).await;
-    }
 }
 
 /// The recipients' tenant with a first-party Push Service other than the

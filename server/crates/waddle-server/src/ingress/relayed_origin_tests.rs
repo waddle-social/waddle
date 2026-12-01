@@ -408,22 +408,8 @@ async fn sqlite_origin_dispatch_replan_retains_alias_and_recorded_owner() {
 }
 
 #[tokio::test]
-async fn postgres_origin_dispatch_replan_retains_alias_and_recorded_owner() {
-    if let Some(fixture) = IngressFixture::postgres("origin_dispatch_replan").await {
-        origin_dispatch_replan(fixture).await;
-    }
-}
-
-#[tokio::test]
 async fn sqlite_sm_dispatch_replan_without_origin_id() {
     sm_dispatch_replan_without_origin(IngressFixture::sqlite().await).await;
-}
-
-#[tokio::test]
-async fn postgres_sm_dispatch_replan_without_origin_id() {
-    if let Some(fixture) = IngressFixture::postgres("sm_dispatch_replan").await {
-        sm_dispatch_replan_without_origin(fixture).await;
-    }
 }
 
 async fn counts(fixture: &IngressFixture) -> Vec<i64> {
@@ -535,7 +521,6 @@ async fn relayed_alias_guard(fixture: IngressFixture) {
     ] {
         let mut tx = fixture.uow.begin().await.expect("poison transaction");
         let predicate = match fixture.db.driver() {
-            crate::db::DatabaseDriver::Postgres => "message_key = ?::uuid",
             crate::db::DatabaseDriver::Sqlite => "message_key = ?",
         };
         tx.transaction_mut()
@@ -584,102 +569,6 @@ async fn relayed_alias_guard(fixture: IngressFixture) {
 #[tokio::test]
 async fn sqlite_relayed_origin_requires_exact_persisted_alias() {
     relayed_alias_guard(IngressFixture::sqlite().await).await;
-}
-
-#[tokio::test]
-async fn postgres_relayed_origin_requires_exact_persisted_alias() {
-    if let Some(fixture) = IngressFixture::postgres("relay_alias_guard").await {
-        relayed_alias_guard(fixture).await;
-    }
-}
-
-#[tokio::test]
-async fn postgres_relayed_alias_lock_orders_parent_before_alias() {
-    use crate::ingress_uow::{CanonicalMessageRepository, DbRetryClass};
-
-    let Some(fixture) = IngressFixture::postgres("relay_alias_lock").await else {
-        return;
-    };
-    let room: jid::BareJid = "room@muc.example.com".parse().expect("room");
-    let submission = groupchat(fixture.submission(Some("locked"), "body"), &room);
-    let key = commit_submission(&fixture.uow, &submission, 1)
-        .await
-        .expect("origin acceptance")
-        .message_key
-        .expect("key");
-    let digest = waddle_xmpp::ingress::digest::v1::digest(&submission.digest_input);
-    let origin = submission.digest_input.origin().expect("origin");
-
-    let mut first = fixture.uow.begin().await.expect("first transaction");
-    CanonicalMessageRepository::assert_relayed_alias(
-        &mut first,
-        key,
-        &submission.sender.to_bare(),
-        &submission.target,
-        origin,
-        &digest,
-    )
-    .await
-    .expect("lock exact alias");
-    let mut contender = fixture.db.begin().await.expect("contender transaction");
-    contender
-        .execute("SET LOCAL lock_timeout = '100ms'", ())
-        .await
-        .expect("bounded lock wait");
-    let blocked = contender
-        .execute(
-            "UPDATE ingress_origin_aliases SET origin_id = origin_id WHERE message_key = ?::uuid",
-            crate::db_params![key.to_storage().to_string()],
-        )
-        .await
-        .expect_err("an alias update must wait for the proof transaction");
-    assert!(crate::ingress_uow::is_database_timeout(&blocked));
-    drop(contender);
-    first.commit().await.expect("release proof locks");
-
-    let mut blocker = fixture.db.begin().await.expect("opposite lock order");
-    let mut rows = blocker
-        .query(
-            "SELECT 1 FROM ingress_origin_aliases WHERE message_key = ?::uuid FOR UPDATE",
-            crate::db_params![key.to_storage().to_string()],
-        )
-        .await
-        .expect("lock alias first");
-    assert!(rows.next().await.expect("alias row").is_some());
-    drop(rows);
-    let mut attempt = fixture.uow.begin().await.expect("proof attempt");
-    let error = CanonicalMessageRepository::assert_relayed_alias(
-        &mut attempt,
-        key,
-        &submission.sender.to_bare(),
-        &submission.target,
-        origin,
-        &digest,
-    )
-    .await
-    .expect_err("alias lock must not wait while parent is held");
-    assert!(matches!(
-        error,
-        IngressUowError::Substrate(IngressSubstrateError::Database {
-            retry_class: DbRetryClass::CanonicalLockContention,
-        })
-    ));
-    drop(attempt);
-    blocker.commit().await.expect("release inverse lock");
-
-    let mut retry = fixture.uow.begin().await.expect("fresh retry");
-    CanonicalMessageRepository::assert_relayed_alias(
-        &mut retry,
-        key,
-        &submission.sender.to_bare(),
-        &submission.target,
-        origin,
-        &digest,
-    )
-    .await
-    .expect("retry succeeds after contention");
-    retry.commit().await.expect("retry commit");
-    fixture.close().await;
 }
 
 #[tokio::test]
@@ -1513,99 +1402,6 @@ async fn sqlite_closed_owner_rejection_binds_child_and_receipt_identity_atomical
         Some(source_key)
     );
     tx.commit().await.expect("finish occurrence checks");
-    fixture.close().await;
-}
-
-#[tokio::test]
-async fn postgres_closed_owner_result_serializes_acceptance_and_rejection() {
-    let Some(fixture) = IngressFixture::postgres("closed_owner_result_serializes").await else {
-        return;
-    };
-    let room: jid::BareJid = "room@muc.example.com".parse().expect("room");
-    let source = groupchat(
-        fixture.submission(Some("closed-owner-pg-race"), "race once"),
-        &room,
-    );
-    let source_key = seed_dark_source(&fixture, &source, true).await;
-    let digest = waddle_xmpp::ingress::digest::v1::digest(&source.digest_input);
-    let super::IngressPrincipal::Authenticated(principal) = &source.principal else {
-        panic!("authenticated source");
-    };
-    let binding = CanonicalSourceBinding::new(principal.clone(), None);
-    let barrier = std::sync::Arc::new(tokio::sync::Barrier::new(2));
-    let accept_uow = fixture.uow.clone();
-    let reject_uow = fixture.uow.clone();
-    let accept_barrier = barrier.clone();
-    let reject_barrier = barrier;
-    let accept_source = source.clone();
-    let reject_source = source.clone();
-    let accept_binding = binding.clone();
-    let reject_binding = binding;
-    let accept_effect = closed_owner_route(&room);
-    let accept = async {
-        let mut tx = accept_uow
-            .begin()
-            .await
-            .expect("begin accepted owner result");
-        accept_barrier.wait().await;
-        let outcome = CanonicalMessageRepository::apply_closed_room_owner_result(
-            &mut tx,
-            ClosedRoomOwnerResultSource::new(
-                source_key,
-                &accept_source.sender,
-                &room,
-                &digest,
-                &accept_binding,
-                None,
-            ),
-            ClosedRoomOwnerResultProposal::Accepted {
-                owner_effects: vec![accept_effect],
-            },
-        )
-        .await
-        .expect("serialize accepted owner result");
-        tx.commit().await.expect("commit accepted owner result");
-        outcome
-    };
-    let reject = async {
-        let mut tx = reject_uow
-            .begin()
-            .await
-            .expect("begin rejected owner result");
-        reject_barrier.wait().await;
-        let outcome = CanonicalMessageRepository::apply_closed_room_owner_result(
-            &mut tx,
-            ClosedRoomOwnerResultSource::new(
-                source_key,
-                &reject_source.sender,
-                &room,
-                &digest,
-                &reject_binding,
-                None,
-            ),
-            ClosedRoomOwnerResultProposal::Rejected {
-                error: forbidden_owner_error(),
-            },
-        )
-        .await
-        .expect("serialize rejected owner result");
-        tx.commit().await.expect("commit rejected owner result");
-        outcome
-    };
-    let (accepted, rejected) = tokio::join!(accept, reject);
-    assert_eq!(accepted, rejected, "one immutable result wins the row lock");
-    assert!(matches!(
-        accepted.decision,
-        RoomOwnerDecision::Accepted | RoomOwnerDecision::Rejected
-    ));
-    assert_eq!(
-        fixture.count("ingress_owner_rejections").await,
-        if accepted.decision == RoomOwnerDecision::Rejected {
-            1
-        } else {
-            0
-        }
-    );
     fixture.close().await;
 }
 

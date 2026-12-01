@@ -89,24 +89,6 @@ pub(super) async fn commit_offline_events(state: &WebSocketState, events: Vec<Ou
     );
 }
 
-pub(super) async fn postgres_state(
-    label: &str,
-) -> Option<(
-    crate::ingress::test_support::IngressFixture,
-    Arc<WebSocketState>,
-)> {
-    let fixture = crate::ingress::test_support::IngressFixture::postgres(label).await?;
-    let ingress = Arc::new(fixture.authority().await);
-    let pool = crate::db::DatabasePool::try_new(
-        crate::db::DatabaseConfig::new(fixture.db.driver(), fixture.db.database_url()),
-        crate::db::PoolConfig,
-    )
-    .await
-    .expect("shared Postgres pool");
-    let state = database_state(Arc::new(pool), Some(ingress)).await;
-    Some((fixture, state))
-}
-
 pub(super) async fn sqlite_state() -> Arc<WebSocketState> {
     let pool = crate::db::DatabasePool::try_new(
         crate::db::DatabaseConfig::default(),

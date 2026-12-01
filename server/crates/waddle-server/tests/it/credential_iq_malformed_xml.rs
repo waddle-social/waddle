@@ -3,8 +3,7 @@ use std::sync::Arc;
 use jsonwebtoken::jwk::JwkSet;
 use waddle_broker::{
     AuthProvenance, BrokerCustodyService, BrokerSubkeyRing, CellAssertedAdminFlags,
-    ColonyJwtVerifier, DeviceKeyRegistry, KeyHierarchyService, LocalKmsProvider,
-    SqliteCompatLedgerStore,
+    ColonyJwtVerifier, DeviceKeyRegistry, KeyHierarchyService, LocalKmsProvider, TursoLedgerStore,
 };
 use waddle_broker_core::identity::{AccountId, TenantId};
 use waddle_server::credential_iq::{CredentialIqContext, CredentialIqHandler};
@@ -16,7 +15,7 @@ async fn build_handler() -> CredentialIqHandler {
     let kms = Arc::new(LocalKmsProvider::new());
     let hierarchy = Arc::new(KeyHierarchyService::new("example.com", kms));
     let ledger = Arc::new(
-        SqliteCompatLedgerStore::connect_in_memory()
+        TursoLedgerStore::open_in_dir(&tempfile::tempdir().expect("ledger directory").keep())
             .await
             .expect("ledger"),
     );

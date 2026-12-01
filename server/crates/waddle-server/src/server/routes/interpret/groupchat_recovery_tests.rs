@@ -168,18 +168,6 @@ async fn recovery_t0_error_restart_deliver_sqlite() {
 async fn recovery_t0_error_restart_suppressed_sqlite() {
     deferred_policy_restart(IngressFixture::sqlite().await, false).await;
 }
-#[tokio::test]
-async fn recovery_t0_error_restart_deliver_postgres() {
-    if let Some(fixture) = IngressFixture::postgres("t0_deliver").await {
-        deferred_policy_restart(fixture, true).await;
-    }
-}
-#[tokio::test]
-async fn recovery_t0_error_restart_suppressed_postgres() {
-    if let Some(fixture) = IngressFixture::postgres("t0_suppressed").await {
-        deferred_policy_restart(fixture, false).await;
-    }
-}
 
 async fn recorded_candidate_sweep(fixture: IngressFixture) {
     crate::pubsub::DatabasePubSubStorage::open(Some(fixture.db.database_url()))
@@ -243,10 +231,4 @@ async fn recorded_candidate_sweep(fixture: IngressFixture) {
 #[tokio::test]
 async fn recovery_recorded_candidate_actual_sweep_sqlite() {
     recorded_candidate_sweep(IngressFixture::sqlite().await).await;
-}
-#[tokio::test]
-async fn recovery_recorded_candidate_actual_sweep_postgres() {
-    if let Some(fixture) = IngressFixture::postgres("recorded_actual_sweep").await {
-        recorded_candidate_sweep(fixture).await;
-    }
 }

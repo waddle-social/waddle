@@ -18,10 +18,3 @@ async fn xep0045_seated_ghost_occupant_is_never_evicted_sqlite() {
     muc_progress_support::seated_ghost_occupant_is_never_evicted(IngressFixture::sqlite().await)
         .await;
 }
-
-#[tokio::test]
-async fn xep0045_seated_ghost_occupant_is_never_evicted_postgres() {
-    if let Some(fixture) = IngressFixture::postgres("xep0045_ghost_seated").await {
-        muc_progress_support::seated_ghost_occupant_is_never_evicted(fixture).await;
-    }
-}

@@ -264,13 +264,6 @@ async fn sqlite_periodic_pending_recovery_retains_candidate_after_consumption() 
     recovered_pending_candidate_survives_consumption_and_gc(IngressFixture::sqlite().await).await;
 }
 
-#[tokio::test]
-async fn postgres_periodic_pending_recovery_retains_candidate_after_consumption() {
-    if let Some(fixture) = IngressFixture::postgres("periodic_notification_custody").await {
-        recovered_pending_candidate_survives_consumption_and_gc(fixture).await;
-    }
-}
-
 async fn add_coalesced_parent(
     fixture: &IngressFixture,
     recovery: &PendingRecoveryFixture,
@@ -505,7 +498,7 @@ async fn pending_recovery_live_parents_and_ambiguity(fixture: IngressFixture, co
 
 async fn pending_recovery_marker_fault_rolls_back(fixture: IngressFixture) {
     let recovery = pending_recovery_fixture(&fixture).await;
-    let postgres = fixture.db.driver() == crate::db::DatabaseDriver::Postgres;
+    let postgres = false;
     if postgres {
         fixture.execute("CREATE FUNCTION fail_pending_notification_marker() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'forced marker failure'; END $$", ()).await;
         fixture.execute("CREATE TRIGGER fail_pending_notification_marker BEFORE UPDATE OF notification_outboxed_at_ms ON pending_delivery FOR EACH ROW EXECUTE FUNCTION fail_pending_notification_marker()", ()).await;
@@ -609,27 +602,6 @@ async fn sqlite_pending_notification_recovery_contracts() {
     pending_recovery_mixed_parents_and_stale_source(IngressFixture::sqlite().await).await;
     pending_recovery_marker_fault_rolls_back(IngressFixture::sqlite().await).await;
     pending_recovery_collected_preparation_is_not_recreated(IngressFixture::sqlite().await).await;
-}
-
-#[tokio::test]
-async fn postgres_pending_notification_recovery_contracts() {
-    for (name, case) in [
-        ("pending_live_parents", 0),
-        ("pending_conflicting_parents", 1),
-        ("pending_collected_parent", 2),
-        ("pending_marker_fault", 3),
-        ("pending_stale_preparation", 4),
-    ] {
-        if let Some(fixture) = IngressFixture::postgres(name).await {
-            match case {
-                0 => pending_recovery_live_parents_and_ambiguity(fixture, false).await,
-                1 => pending_recovery_live_parents_and_ambiguity(fixture, true).await,
-                2 => pending_recovery_mixed_parents_and_stale_source(fixture).await,
-                3 => pending_recovery_marker_fault_rolls_back(fixture).await,
-                _ => pending_recovery_collected_preparation_is_not_recreated(fixture).await,
-            }
-        }
-    }
 }
 
 async fn notification_marker(fixture: &IngressFixture, id: &PendingRowId) -> bool {
@@ -879,13 +851,6 @@ async fn pending_notification_janitor_pages_past_contradictions(fixture: Ingress
 #[tokio::test]
 async fn sqlite_pending_notification_janitor_fair_finite_laps() {
     pending_notification_janitor_pages_past_contradictions(IngressFixture::sqlite().await).await;
-}
-
-#[tokio::test]
-async fn postgres_pending_notification_janitor_fair_finite_laps() {
-    if let Some(fixture) = IngressFixture::postgres("pendingfair").await {
-        pending_notification_janitor_pages_past_contradictions(fixture).await;
-    }
 }
 
 #[tokio::test]

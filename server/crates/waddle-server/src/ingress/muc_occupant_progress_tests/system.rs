@@ -204,10 +204,3 @@ async fn partial_pin_broadcast(fixture: IngressFixture) {
 async fn sqlite_muc_occupant_progress_partial_pin_frozen_payload() {
     partial_pin_broadcast(IngressFixture::sqlite().await).await;
 }
-
-#[tokio::test]
-async fn postgres_muc_occupant_progress_partial_pin_frozen_payload() {
-    if let Some(fixture) = IngressFixture::postgres("muc_pin_progress").await {
-        partial_pin_broadcast(fixture).await;
-    }
-}

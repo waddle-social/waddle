@@ -118,9 +118,6 @@ async fn terminal_count(fixture: &IngressFixture) -> i64 {
 
 async fn backdate_created(fixture: &IngressFixture, key: MessageKey, seconds: i64) {
     let sql = match fixture.db.driver() {
-        DatabaseDriver::Postgres => {
-            "UPDATE ingress_messages SET created_at = ?::timestamptz WHERE message_key = ?::uuid"
-        }
         DatabaseDriver::Sqlite => {
             "UPDATE ingress_messages SET created_at = strftime('%Y-%m-%dT%H:%M:%fZ', ?) WHERE message_key = ?"
         }
@@ -305,9 +302,6 @@ async fn backlog_and_retention(fixture: IngressFixture) {
         "missing receipts remain unresolved"
     );
     let sql = match fixture.db.driver() {
-        DatabaseDriver::Postgres => {
-            "UPDATE ingress_messages SET terminal_at = ?::timestamptz, retention_eligible_at = ?::timestamptz WHERE terminal_at IS NOT NULL AND retention_eligible_at IS NOT NULL"
-        }
         DatabaseDriver::Sqlite => {
             "UPDATE ingress_messages SET terminal_at = ?, retention_eligible_at = ? WHERE terminal_at IS NOT NULL AND retention_eligible_at IS NOT NULL"
         }
@@ -333,9 +327,6 @@ async fn backlog_and_retention(fixture: IngressFixture) {
 
 async fn epoch_one_repair(fixture: IngressFixture) {
     let sql = match fixture.db.driver() {
-        DatabaseDriver::Postgres => {
-            "UPDATE ingress_protocol_epoch SET epoch = epoch + 1, activated_at = ?::timestamptz, lineage_uuid = ?::uuid WHERE id = 1"
-        }
         DatabaseDriver::Sqlite => {
             "UPDATE ingress_protocol_epoch SET epoch = epoch + 1, activated_at = ?, lineage_uuid = ? WHERE id = 1"
         }
@@ -386,30 +377,12 @@ async fn sqlite_maintenance_periodic_grace_repair() {
     periodic_grace_repair(IngressFixture::sqlite().await).await;
 }
 #[tokio::test]
-async fn postgres_maintenance_periodic_grace_repair() {
-    if let Some(fixture) = IngressFixture::postgres("maintenance_grace").await {
-        periodic_grace_repair(fixture).await;
-    }
-}
-#[tokio::test]
 async fn sqlite_maintenance_backlog_missing_receipt_and_retention() {
     backlog_and_retention(IngressFixture::sqlite().await).await;
 }
 #[tokio::test]
-async fn postgres_maintenance_backlog_missing_receipt_and_retention() {
-    if let Some(fixture) = IngressFixture::postgres("maintenance_backlog").await {
-        backlog_and_retention(fixture).await;
-    }
-}
-#[tokio::test]
 async fn sqlite_maintenance_epoch_one_execution() {
     epoch_one_repair(IngressFixture::sqlite().await).await;
-}
-#[tokio::test]
-async fn postgres_maintenance_epoch_one_execution() {
-    if let Some(fixture) = IngressFixture::postgres("maintenance_epoch_one").await {
-        epoch_one_repair(fixture).await;
-    }
 }
 
 #[tokio::test]
@@ -418,138 +391,8 @@ async fn sqlite_maintenance_failed_head_does_not_starve_next_row() {
 }
 
 #[tokio::test]
-async fn postgres_maintenance_failed_head_does_not_starve_next_row() {
-    if let Some(fixture) = IngressFixture::postgres("maintenance_failed_head").await {
-        failed_head_does_not_starve_next_row(fixture).await;
-    }
-}
-
-#[tokio::test]
-async fn postgres_maintenance_contended_head_does_not_starve_next_row() {
-    let Some(fixture) = IngressFixture::postgres("maintenance_contention").await else {
-        return;
-    };
-    let head = interrupted_delivery(&fixture, "maintenance-contended").await;
-    let next = interrupted_delivery(&fixture, "maintenance-uncontended").await;
-    backdate_created(&fixture, head, 120).await;
-    backdate_created(&fixture, next, 90).await;
-    let mut blocker = fixture.uow.begin().await.expect("contending transaction");
-    assert!(CanonicalMessageRepository::lock(&mut blocker, head)
-        .await
-        .expect("head lock"));
-    let (cancellation, task, mut outcomes) =
-        spawn_coordinator(&fixture, MaintenanceBudget::DEFAULT);
-    assert_eq!(next_pass(&mut outcomes).await, MaintenanceOutcome::Partial);
-    assert_eq!(
-        terminal_count(&fixture).await,
-        1,
-        "uncontended row terminalizes in the same pass"
-    );
-    blocker.commit().await.expect("release contended head");
-    assert_eq!(next_pass(&mut outcomes).await, MaintenanceOutcome::Complete);
-    stop_coordinator(cancellation, task).await;
-    assert_eq!(terminal_count(&fixture).await, 2);
-    fixture.close().await;
-}
-
-#[tokio::test]
-async fn postgres_maintenance_contended_prefix_preserves_continuation_cursor() {
-    let Some(fixture) = IngressFixture::postgres("maintenance_contended_prefix").await else {
-        return;
-    };
-    let first = interrupted_delivery(&fixture, "maintenance-contended-first").await;
-    let second = interrupted_delivery(&fixture, "maintenance-contended-second").await;
-    let later = interrupted_delivery(&fixture, "maintenance-later-free").await;
-    backdate_created(&fixture, first, 180).await;
-    backdate_created(&fixture, second, 150).await;
-    backdate_created(&fixture, later, 120).await;
-
-    let mut blocker = fixture.uow.begin().await.expect("contending transaction");
-    for key in [first, second] {
-        assert!(CanonicalMessageRepository::lock(&mut blocker, key)
-            .await
-            .expect("locked prefix"));
-    }
-    let budget = MaintenanceBudget {
-        terminalization: Duration::from_millis(50),
-        ..MaintenanceBudget::DEFAULT
-    };
-    let cursor = MaintenanceCursor::default();
-    assert_eq!(
-        run_maintenance_pass_with_cursor(&fixture.db, &fixture.uow, budget, &cursor, None).await,
-        MaintenanceOutcome::TimedOut
-    );
-    assert_eq!(terminal_count(&fixture).await, 0);
-    assert_eq!(
-        run_maintenance_pass_with_cursor(&fixture.db, &fixture.uow, budget, &cursor, None).await,
-        MaintenanceOutcome::TimedOut
-    );
-    assert_eq!(terminal_count(&fixture).await, 0);
-    assert_eq!(
-        run_maintenance_pass_with_cursor(&fixture.db, &fixture.uow, budget, &cursor, None).await,
-        MaintenanceOutcome::Partial
-    );
-    assert_eq!(
-        terminal_count(&fixture).await,
-        1,
-        "a continuation resumes beyond the contended prefix"
-    );
-
-    blocker.commit().await.expect("release contended prefix");
-    assert_eq!(
-        run_maintenance_pass_with_cursor(&fixture.db, &fixture.uow, budget, &cursor, None).await,
-        MaintenanceOutcome::Complete
-    );
-    assert_eq!(terminal_count(&fixture).await, 3);
-    fixture.close().await;
-}
-
-#[tokio::test]
 async fn sqlite_maintenance_cancellation_during_real_pass_is_prompt() {
     cancellation_during_real_pass(IngressFixture::sqlite().await).await;
-}
-
-#[tokio::test]
-async fn postgres_maintenance_cancellation_during_real_pass_is_prompt() {
-    let Some(fixture) = IngressFixture::postgres_with_pool("maintenance_cancel", 1).await else {
-        return;
-    };
-    cancellation_during_real_pass(fixture).await;
-}
-
-#[tokio::test]
-async fn postgres_pool_one_remains_admissible_during_maintenance() {
-    let Some(fixture) = IngressFixture::postgres_with_pool("maintenance_pool_one", 1).await else {
-        return;
-    };
-    for origin in ["maintenance-pool-a", "maintenance-pool-b"] {
-        let key = interrupted_delivery(&fixture, origin).await;
-        backdate_created(&fixture, key, 120).await;
-    }
-    let pending = stalled_route(&fixture).await;
-    let cursor = MaintenanceCursor::default();
-    let environment: Arc<dyn super::RecoveryEnvironment> =
-        Arc::new(EmptyRecoveryEnvironment(ConnectionRegistry::new()));
-    let maintenance = run_maintenance_pass_with_cursor(
-        &fixture.db,
-        &fixture.uow,
-        immediate_budget(),
-        &cursor,
-        Some(environment),
-    );
-    let foreground = async {
-        let transaction = tokio::time::timeout(Duration::from_secs(2), fixture.uow.begin())
-            .await
-            .expect("foreground admission waits only for one bounded operation")
-            .expect("foreground transaction");
-        transaction.commit().await.expect("foreground commit");
-    };
-    let (outcome, ()) = tokio::join!(maintenance, foreground);
-    assert_eq!(outcome, MaintenanceOutcome::Complete);
-    assert_eq!(terminal_count(&fixture).await, 2);
-    cursor.wait_for_recovery_accounting().await;
-    assert_eq!(super::super::recovery_executor::attempt_count(pending), 1);
-    fixture.close().await;
 }
 
 async fn unreceipted_page_selects_only_recoverable_pending_rows(fixture: IngressFixture) {
@@ -615,12 +458,6 @@ async fn unreceipted_page_selects_only_recoverable_pending_rows(fixture: Ingress
 #[tokio::test]
 async fn sqlite_unreceipted_page() {
     unreceipted_page_selects_only_recoverable_pending_rows(IngressFixture::sqlite().await).await;
-}
-#[tokio::test]
-async fn postgres_unreceipted_page() {
-    if let Some(fixture) = IngressFixture::postgres("recovery_page").await {
-        unreceipted_page_selects_only_recoverable_pending_rows(fixture).await;
-    }
 }
 
 use waddle_xmpp::stream_management::{
@@ -768,13 +605,6 @@ async fn recovery_phase_completes_a_lost_detached_route(fixture: IngressFixture)
 #[tokio::test]
 async fn sqlite_recovery_phase_completes_a_lost_detached_route() {
     recovery_phase_completes_a_lost_detached_route(IngressFixture::sqlite().await).await;
-}
-
-#[tokio::test]
-async fn postgres_recovery_phase_completes_a_lost_detached_route() {
-    if let Some(fixture) = IngressFixture::postgres("maintenance_lost_route").await {
-        recovery_phase_completes_a_lost_detached_route(fixture).await;
-    }
 }
 
 /// A failed or timed-out accounting read must not lose the row's credit: the

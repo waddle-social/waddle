@@ -216,9 +216,3 @@ async fn rollback(fixture: IngressFixture) {
 async fn recovery_atomic_rollback_sqlite() {
     rollback(IngressFixture::sqlite().await).await;
 }
-#[tokio::test]
-async fn recovery_atomic_rollback_postgres() {
-    if let Some(fixture) = IngressFixture::postgres("recovery_rollback").await {
-        rollback(fixture).await;
-    }
-}

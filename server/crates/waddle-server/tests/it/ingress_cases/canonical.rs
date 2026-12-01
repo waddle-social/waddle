@@ -70,12 +70,6 @@ async fn accepted_duplicate_rows(fixture: IngressFixture) {
 async fn ingress_accepted_duplicate_rows_sqlite() {
     accepted_duplicate_rows(IngressFixture::sqlite().await).await;
 }
-#[tokio::test]
-async fn ingress_accepted_duplicate_rows_postgres() {
-    if let Some(fixture) = IngressFixture::postgres("accepted_duplicate").await {
-        accepted_duplicate_rows(fixture).await;
-    }
-}
 
 async fn alias_conflict_rejection(fixture: IngressFixture) {
     let first = commit_submission(
@@ -120,12 +114,6 @@ async fn alias_conflict_rejection(fixture: IngressFixture) {
 async fn ingress_alias_conflict_sqlite() {
     alias_conflict_rejection(IngressFixture::sqlite().await).await;
 }
-#[tokio::test]
-async fn ingress_alias_conflict_postgres() {
-    if let Some(fixture) = IngressFixture::postgres("alias_conflict").await {
-        alias_conflict_rejection(fixture).await;
-    }
-}
 
 async fn no_origin_distinct_rows(fixture: IngressFixture) {
     let first = commit_submission(
@@ -159,12 +147,6 @@ async fn no_origin_distinct_rows(fixture: IngressFixture) {
 #[tokio::test]
 async fn ingress_no_origin_sqlite() {
     no_origin_distinct_rows(IngressFixture::sqlite().await).await;
-}
-#[tokio::test]
-async fn ingress_no_origin_postgres() {
-    if let Some(fixture) = IngressFixture::postgres("no_origin").await {
-        no_origin_distinct_rows(fixture).await;
-    }
 }
 
 async fn missing_archive_repaired(fixture: IngressFixture) {
@@ -210,12 +192,6 @@ async fn missing_archive_repaired(fixture: IngressFixture) {
 #[tokio::test]
 async fn ingress_missing_archive_repair_sqlite() {
     missing_archive_repaired(IngressFixture::sqlite().await).await;
-}
-#[tokio::test]
-async fn ingress_missing_archive_repair_postgres() {
-    if let Some(fixture) = IngressFixture::postgres("missing_archive_repair").await {
-        missing_archive_repaired(fixture).await;
-    }
 }
 
 async fn groupchat_alias_conflict_replies_to_authenticated_sender(fixture: IngressFixture) {
@@ -289,11 +265,4 @@ async fn groupchat_alias_conflict_replies_to_authenticated_sender(fixture: Ingre
 #[tokio::test]
 async fn ingress_groupchat_alias_conflict_sender_sqlite() {
     groupchat_alias_conflict_replies_to_authenticated_sender(IngressFixture::sqlite().await).await;
-}
-
-#[tokio::test]
-async fn ingress_groupchat_alias_conflict_sender_postgres() {
-    if let Some(fixture) = IngressFixture::postgres("groupchat_conflict_sender").await {
-        groupchat_alias_conflict_replies_to_authenticated_sender(fixture).await;
-    }
 }

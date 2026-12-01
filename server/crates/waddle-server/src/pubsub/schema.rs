@@ -1,12 +1,10 @@
-use crate::db::lineage::{PgIdentity, PgSystemIdentifier};
-use crate::db::{CatalogFenceLock, DatabaseDriver, IntoParams, Rows, Transaction};
+use crate::db::{DatabaseDriver, IntoParams, Rows, Transaction};
 use tracing::{error, info, warn};
 use waddle_xmpp::XmppError;
 
 use waddle_xmpp::pubsub::AccessModel;
 use waddle_xmpp_core::pubsub::{PEP_NODE_AVATAR_DATA, PEP_NODE_AVATAR_METADATA};
 
-use super::owner::{self, PUBSUB_SCHEMA_ADVISORY_LOCK_KEY};
 use super::DatabasePubSubStorage;
 
 /// Schema version for the pubsub + projection tables managed in this
@@ -33,168 +31,24 @@ use super::DatabasePubSubStorage;
 //   `pubsub#item_expire`.
 pub(super) const PUBSUB_SCHEMA_VERSION: i64 = 10;
 
-const DATA_TABLES: &[&str] = &[
-    "pubsub_nodes",
-    "pubsub_items",
-    "pubsub_subscriptions",
-    "pubsub_affiliations",
-    "pubsub_owner_configured",
-    "dnd_projection",
-    "dnd_projection_source_version",
-    "notification_settings_projection",
-    "notification_settings_projection_source_version",
-    "pubsub_push_publications",
-];
-
-#[derive(Clone, Copy)]
-enum BootstrapPolicy<'a> {
-    Legacy,
-    GuardedOwner(&'a PgIdentity),
-}
-
 impl DatabasePubSubStorage {
     pub(super) async fn initialize(&self) -> Result<(), XmppError> {
-        self.initialize_with_policy(BootstrapPolicy::Legacy).await
-    }
-
-    pub(super) async fn initialize_guarded_owner(
-        &self,
-        identity: &PgIdentity,
-    ) -> Result<(), XmppError> {
-        self.initialize_with_policy(BootstrapPolicy::GuardedOwner(identity))
-            .await
-    }
-
-    async fn initialize_with_policy(&self, policy: BootstrapPolicy<'_>) -> Result<(), XmppError> {
-        if self.db.uses_attested_postgres_pool() {
-            return Err(XmppError::internal(
-                "PubSub owner initialization requires an owner database handle".to_string(),
-            ));
-        }
         let driver = self.db.driver();
-        let mut tx = match driver {
-            DatabaseDriver::Postgres => {
-                self.db
-                    .begin_catalog_fenced(&[CatalogFenceLock::Exclusive(
-                        PUBSUB_SCHEMA_ADVISORY_LOCK_KEY,
-                    )])
-                    .await
-            }
-            DatabaseDriver::Sqlite => self.db.begin_immediate().await,
-        }
-        .map_err(|error| XmppError::internal(error.to_string()))?;
-        if driver == DatabaseDriver::Postgres {
-            // The catalog fence and PubSub gate are held by this same
-            // READ COMMITTED transaction before any catalog or relation read.
-            tx.execute("SET LOCAL lock_timeout = '30s'", ())
-                .await
-                .map_err(|error| XmppError::internal(error.to_string()))?;
-            tx.execute("SET LOCAL statement_timeout = '300000ms'", ())
-                .await
-                .map_err(|error| XmppError::internal(error.to_string()))?;
-            if let BootstrapPolicy::GuardedOwner(identity) = policy {
-                pin_owner_schema(&mut tx, identity).await?;
-                owner::lock_existing_relations_tx(&mut tx, &identity.schema.name.0).await?;
-                owner::begin_owner_phase_tx(&mut tx, identity).await?;
-                super::runtime_attach::verify_owner_preflight(&mut tx, &identity.schema.name.0)
-                    .await
-                    .map_err(|error| XmppError::internal(error.to_string()))?;
-            } else {
-                let schema = owner::pin_legacy_schema_path_tx(&mut tx).await?;
-                owner::lock_existing_relations_tx(&mut tx, &schema).await?;
-                owner::invalidate_completion_marker_tx(&mut tx, &schema).await?;
-            }
-        }
+        let mut tx = self
+            .db
+            .begin_immediate()
+            .await
+            .map_err(|error| XmppError::internal(error.to_string()))?;
         SchemaTransaction {
             tx: &mut tx,
             driver,
         }
-        .initialize(policy)
+        .initialize()
         .await?;
-        if let BootstrapPolicy::GuardedOwner(identity) = policy {
-            owner::complete_owner_phase_tx(&mut tx, identity).await?;
-        }
         tx.commit()
             .await
             .map_err(|error| XmppError::internal(error.to_string()))
     }
-}
-
-async fn pin_owner_schema(
-    tx: &mut Transaction<'_>,
-    identity: &PgIdentity,
-) -> Result<(), XmppError> {
-    let schema = &identity.schema.name.0;
-    crate::db::physical_attestation::validate_identifier(schema, "PubSub owner schema")
-        .map_err(|error| XmppError::internal(error.to_string()))?;
-    let mut rows = tx
-        .query(
-            "SELECT (SELECT system_identifier::text FROM pg_catalog.pg_control_system()), \
-         db.oid::bigint, db.datname::text, n.oid::bigint, n.nspname::text, \
-         n.nspname = pg_catalog.current_schema() AND owner.rolname = current_user \
-         AND NOT owner.rolcanlogin AND NOT owner.rolsuper AND NOT owner.rolcreatedb \
-         AND NOT owner.rolcreaterole AND NOT owner.rolreplication AND NOT owner.rolbypassrls \
-         AND owner.oid <> db.datdba AND NOT pg_catalog.pg_is_in_recovery() \
-         AND NOT pg_catalog.has_database_privilege(owner.oid, db.oid, 'TEMP') \
-         AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_auth_members m WHERE m.member = owner.oid) \
-         AND NOT EXISTS (SELECT 1 FROM pg_catalog.aclexplode(\
-           COALESCE(n.nspacl, pg_catalog.acldefault('n', n.nspowner))) a \
-           WHERE a.grantee = 0 OR (a.grantee <> n.nspowner \
-             AND (a.privilege_type <> 'USAGE' OR a.is_grantable))) \
-         AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_class c \
-           WHERE c.relnamespace = pg_catalog.pg_my_temp_schema()) \
-         FROM pg_catalog.pg_namespace n JOIN pg_catalog.pg_roles owner ON owner.oid = n.nspowner \
-         JOIN pg_catalog.pg_database db ON db.datname = pg_catalog.current_database() \
-         WHERE n.nspname = ?",
-            crate::db_params![schema],
-        )
-        .await
-        .map_err(|error| XmppError::internal(error.to_string()))?;
-    let valid = match rows
-        .next()
-        .await
-        .map_err(|error| XmppError::internal(error.to_string()))?
-    {
-        Some(row) => {
-            let system: String = row
-                .get(0)
-                .map_err(|error| XmppError::internal(error.to_string()))?;
-            system.parse::<PgSystemIdentifier>().ok() == Some(identity.system_identifier)
-                && row
-                    .get::<i64>(1)
-                    .map_err(|error| XmppError::internal(error.to_string()))?
-                    == i64::from(identity.database.oid)
-                && row
-                    .get::<String>(2)
-                    .map_err(|error| XmppError::internal(error.to_string()))?
-                    == identity.database.name.0
-                && row
-                    .get::<i64>(3)
-                    .map_err(|error| XmppError::internal(error.to_string()))?
-                    == i64::from(identity.schema.oid)
-                && row
-                    .get::<String>(4)
-                    .map_err(|error| XmppError::internal(error.to_string()))?
-                    == *schema
-                && row
-                    .get::<bool>(5)
-                    .map_err(|error| XmppError::internal(error.to_string()))?
-        }
-        None => false,
-    };
-    if !valid {
-        return Err(XmppError::internal(
-            "PubSub owner physical identity, role, or temporary schema mismatch".to_string(),
-        ));
-    }
-    let quoted = crate::db::physical_attestation::quote_identifier(schema);
-    tx.query(
-        "SELECT pg_catalog.set_config('search_path', ?, true)",
-        crate::db_params![format!("{quoted}, pg_temp")],
-    )
-    .await
-    .map_err(|error| XmppError::internal(error.to_string()))?;
-    Ok(())
 }
 
 struct SchemaTransaction<'tx, 'db> {
@@ -219,7 +73,6 @@ impl SchemaTransaction<'_, '_> {
 
     async fn relation_exists(&mut self, table: &'static str) -> Result<bool, XmppError> {
         let exists_sql = match self.driver {
-            DatabaseDriver::Postgres => "SELECT pg_catalog.to_regclass(?) IS NOT NULL",
             DatabaseDriver::Sqlite => {
                 "SELECT EXISTS (SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?)"
             }
@@ -250,7 +103,7 @@ impl SchemaTransaction<'_, '_> {
             .map_err(|error| XmppError::internal(error.to_string()))
     }
 
-    async fn initialize(&mut self, policy: BootstrapPolicy<'_>) -> Result<(), XmppError> {
+    async fn initialize(&mut self) -> Result<(), XmppError> {
         self.execute(
             r#"
             CREATE TABLE IF NOT EXISTS pubsub_schema_version (
@@ -276,49 +129,6 @@ impl SchemaTransaction<'_, '_> {
             );
         }
         let current = versions.first().copied();
-        if matches!(policy, BootstrapPolicy::GuardedOwner(_)) {
-            if versions.len() > 1
-                || current.is_some_and(|version| !(1..=PUBSUB_SCHEMA_VERSION).contains(&version))
-            {
-                return Err(XmppError::internal(
-                    "PubSub owner preparation refused ambiguous or unknown schema version"
-                        .to_string(),
-                ));
-            }
-            if current != Some(PUBSUB_SCHEMA_VERSION) {
-                for &table in DATA_TABLES {
-                    if self.existing_row_count(table).await? != 0 {
-                        return Err(XmppError::internal(format!(
-                            "PubSub owner preparation refused schema reset with data in {table}"
-                        )));
-                    }
-                }
-            } else {
-                // A current marker alone does not prove all tables survived.
-                // Recreating a missing item table while preserving a push
-                // watermark could make a lost publication look applied.
-                let mut complete = true;
-                let mut populated = false;
-                for &table in DATA_TABLES {
-                    if self.relation_exists(table).await? {
-                        populated |= self.existing_row_count(table).await? != 0;
-                    } else {
-                        complete = false;
-                    }
-                }
-                if populated {
-                    if !complete {
-                        return Err(XmppError::internal(
-                            "PubSub owner preparation refused incomplete populated schema"
-                                .to_string(),
-                        ));
-                    }
-                    // Do not repair or rewrite a populated current store.
-                    // Restricted attachment independently verifies its shape.
-                    return Ok(());
-                }
-            }
-        }
 
         if current != Some(PUBSUB_SCHEMA_VERSION) {
             // Drop-and-recreate: CLAUDE.md greenlights breaking changes.
@@ -439,27 +249,6 @@ impl SchemaTransaction<'_, '_> {
                 )
                 "#
             }
-            DatabaseDriver::Postgres => {
-                r#"
-                CREATE TABLE IF NOT EXISTS pubsub_nodes (
-                    owner_jid TEXT NOT NULL,
-                    node_name TEXT NOT NULL,
-                    access_model TEXT NOT NULL,
-                    publish_model TEXT NOT NULL,
-                    node_type TEXT,
-                    max_items BIGINT NOT NULL,
-                    persist_items INTEGER NOT NULL,
-                    deliver_payloads INTEGER NOT NULL,
-                    notify_retract INTEGER NOT NULL,
-                    notify_delete INTEGER NOT NULL,
-                    send_last_published_item TEXT NOT NULL,
-                    created_at_ms BIGINT NOT NULL,
-                    roster_groups_allowed TEXT,
-                    item_expire BIGINT,
-                    PRIMARY KEY (owner_jid, node_name)
-                )
-                "#
-            }
         };
         self.execute(nodes_ddl, ()).await?;
         let notification_settings_projection_ddl = match self.driver {
@@ -479,22 +268,6 @@ impl SchemaTransaction<'_, '_> {
                 )
                 "#
             }
-            DatabaseDriver::Postgres => {
-                r#"
-                CREATE TABLE IF NOT EXISTS notification_settings_projection (
-                    owner_bare_jid TEXT NOT NULL,
-                    conversation_jid TEXT NOT NULL,
-                    conversation_kind TEXT NOT NULL CHECK (conversation_kind IN ('direct', 'private_group', 'public_group')),
-                    mode TEXT NOT NULL CHECK (mode IN ('always', 'on-mention', 'never')),
-                    rich_payload_opt_in INTEGER NOT NULL DEFAULT 0 CHECK (rich_payload_opt_in IN (0, 1)),
-                    source_version BIGINT NOT NULL,
-                    updated_at_ms BIGINT NOT NULL,
-                    source_node TEXT NOT NULL,
-                    source_item_id TEXT NOT NULL,
-                    PRIMARY KEY (owner_bare_jid, conversation_jid)
-                )
-                "#
-            }
         };
         self.execute(notification_settings_projection_ddl, ())
             .await?;
@@ -504,14 +277,6 @@ impl SchemaTransaction<'_, '_> {
                 CREATE TABLE IF NOT EXISTS notification_settings_projection_source_version (
                     id INTEGER NOT NULL PRIMARY KEY CHECK (id = 1),
                     current_version INTEGER NOT NULL
-                )
-                "#
-            }
-            DatabaseDriver::Postgres => {
-                r#"
-                CREATE TABLE IF NOT EXISTS notification_settings_projection_source_version (
-                    id BIGINT NOT NULL PRIMARY KEY CHECK (id = 1),
-                    current_version BIGINT NOT NULL
                 )
                 "#
             }
@@ -552,16 +317,6 @@ impl SchemaTransaction<'_, '_> {
                 )
                 "#
             }
-            DatabaseDriver::Postgres => {
-                r#"
-                CREATE TABLE IF NOT EXISTS dnd_projection (
-                    owner_bare_jid TEXT NOT NULL PRIMARY KEY,
-                    payload_xml TEXT NOT NULL,
-                    source_version BIGINT NOT NULL,
-                    updated_at_ms BIGINT NOT NULL
-                )
-                "#
-            }
         };
         self.execute(dnd_projection_ddl, ()).await?;
 
@@ -585,14 +340,6 @@ impl SchemaTransaction<'_, '_> {
                 )
                 "#
             }
-            DatabaseDriver::Postgres => {
-                r#"
-                CREATE TABLE IF NOT EXISTS dnd_projection_source_version (
-                    id BIGINT NOT NULL PRIMARY KEY CHECK (id = 1),
-                    current_version BIGINT NOT NULL
-                )
-                "#
-            }
         };
         self.execute(dnd_projection_source_version_ddl, ()).await?;
 
@@ -607,23 +354,6 @@ impl SchemaTransaction<'_, '_> {
                     payload_xml TEXT,
                     publisher_jid TEXT,
                     published_at_ms INTEGER NOT NULL,
-                    UNIQUE (owner_jid, node_name, item_id),
-                    FOREIGN KEY (owner_jid, node_name)
-                        REFERENCES pubsub_nodes(owner_jid, node_name)
-                        ON DELETE CASCADE
-                )
-                "#
-            }
-            DatabaseDriver::Postgres => {
-                r#"
-                CREATE TABLE IF NOT EXISTS pubsub_items (
-                    seq BIGINT GENERATED BY DEFAULT AS IDENTITY PRIMARY KEY,
-                    owner_jid TEXT NOT NULL,
-                    node_name TEXT NOT NULL,
-                    item_id TEXT NOT NULL,
-                    payload_xml TEXT,
-                    publisher_jid TEXT,
-                    published_at_ms BIGINT NOT NULL,
                     UNIQUE (owner_jid, node_name, item_id),
                     FOREIGN KEY (owner_jid, node_name)
                         REFERENCES pubsub_nodes(owner_jid, node_name)
@@ -662,22 +392,6 @@ impl SchemaTransaction<'_, '_> {
                 )
                 "#
             }
-            DatabaseDriver::Postgres => {
-                r#"
-                CREATE TABLE IF NOT EXISTS pubsub_subscriptions (
-                    owner_jid TEXT NOT NULL,
-                    node_name TEXT NOT NULL,
-                    subid TEXT NOT NULL,
-                    subscriber_jid TEXT NOT NULL,
-                    state TEXT NOT NULL,
-                    created_at_ms BIGINT NOT NULL,
-                    PRIMARY KEY (owner_jid, node_name, subid),
-                    FOREIGN KEY (owner_jid, node_name)
-                        REFERENCES pubsub_nodes(owner_jid, node_name)
-                        ON DELETE CASCADE
-                )
-                "#
-            }
         };
         self.execute(subs_ddl, ()).await?;
         self.execute(
@@ -695,21 +409,6 @@ impl SchemaTransaction<'_, '_> {
                     entity_jid TEXT NOT NULL,
                     affiliation TEXT NOT NULL,
                     updated_at_ms INTEGER NOT NULL,
-                    PRIMARY KEY (owner_jid, node_name, entity_jid),
-                    FOREIGN KEY (owner_jid, node_name)
-                        REFERENCES pubsub_nodes(owner_jid, node_name)
-                        ON DELETE CASCADE
-                )
-                "#
-            }
-            DatabaseDriver::Postgres => {
-                r#"
-                CREATE TABLE IF NOT EXISTS pubsub_affiliations (
-                    owner_jid TEXT NOT NULL,
-                    node_name TEXT NOT NULL,
-                    entity_jid TEXT NOT NULL,
-                    affiliation TEXT NOT NULL,
-                    updated_at_ms BIGINT NOT NULL,
                     PRIMARY KEY (owner_jid, node_name, entity_jid),
                     FOREIGN KEY (owner_jid, node_name)
                         REFERENCES pubsub_nodes(owner_jid, node_name)

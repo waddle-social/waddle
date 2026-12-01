@@ -18,10 +18,6 @@ use waddle_xmpp::xep::NotificationLevel;
 async fn candidate_failure(f: &IngressFixture) {
     match f.db.driver() {
         DatabaseDriver::Sqlite => f.execute("CREATE TRIGGER fail_extension_candidate BEFORE INSERT ON notification_candidates BEGIN SELECT RAISE(FAIL, 'injected candidate failure'); END", ()).await,
-        DatabaseDriver::Postgres => {
-            f.execute("CREATE OR REPLACE FUNCTION fail_extension_candidate() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'injected candidate failure'; END $$", ()).await;
-            f.execute("CREATE TRIGGER fail_extension_candidate BEFORE INSERT ON notification_candidates FOR EACH ROW EXECUTE FUNCTION fail_extension_candidate()", ()).await;
-        }
     }
 }
 
@@ -29,9 +25,6 @@ async fn restore_candidates(f: &IngressFixture) {
     f.execute(
         match f.db.driver() {
             DatabaseDriver::Sqlite => "DROP TRIGGER fail_extension_candidate",
-            DatabaseDriver::Postgres => {
-                "DROP TRIGGER fail_extension_candidate ON notification_candidates"
-            }
         },
         (),
     )
@@ -100,7 +93,6 @@ async fn assert_frozen_inserted(f: &IngressFixture) {
 async fn recover(f: &IngressFixture, adapter: &ExtensionHostAdapter, expected: i64) {
     let sql = match f.db.driver() {
         DatabaseDriver::Sqlite => "UPDATE ingress_messages SET created_at = strftime('%Y-%m-%dT%H:%M:%fZ', ?) WHERE terminal_at IS NULL",
-        DatabaseDriver::Postgres => "UPDATE ingress_messages SET created_at = ?::timestamptz WHERE terminal_at IS NULL",
     };
     f.execute(
         sql,
@@ -196,10 +188,4 @@ async fn frozen_candidate_recovers(f: IngressFixture) {
 #[tokio::test]
 async fn extension_direct_frozen_candidate_recovery_sqlite() {
     frozen_candidate_recovers(IngressFixture::sqlite().await).await;
-}
-#[tokio::test]
-async fn extension_direct_frozen_candidate_recovery_postgres() {
-    if let Some(f) = IngressFixture::postgres("extension_direct_recovery").await {
-        frozen_candidate_recovers(f).await;
-    }
 }

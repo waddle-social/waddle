@@ -279,18 +279,6 @@ async fn ingress_live_full_jid_recipient_drift_sqlite() {
     recipient_plan_drift(IngressFixture::sqlite().await, false).await;
 }
 #[tokio::test]
-async fn ingress_live_full_jid_recipient_drift_postgres() {
-    if let Some(fixture) = IngressFixture::postgres("live_recipient_drift").await {
-        recipient_plan_drift(fixture, false).await;
-    }
-}
-#[tokio::test]
 async fn ingress_live_full_jid_missing_sender_authority_sqlite() {
     recipient_plan_drift(IngressFixture::sqlite().await, true).await;
-}
-#[tokio::test]
-async fn ingress_live_full_jid_missing_sender_authority_postgres() {
-    if let Some(fixture) = IngressFixture::postgres("live_missing_sender").await {
-        recipient_plan_drift(fixture, true).await;
-    }
 }

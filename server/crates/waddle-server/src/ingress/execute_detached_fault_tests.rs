@@ -273,20 +273,8 @@ async fn sqlite_detached_progress_rollback_retries_only_unrecorded_appends() {
     detached_progress_fault(IngressFixture::sqlite().await, true).await;
 }
 #[tokio::test]
-async fn postgres_detached_progress_rollback_retries_only_unrecorded_appends() {
-    if let Some(fixture) = IngressFixture::postgres("detached_progress_rollback").await {
-        detached_progress_fault(fixture, true).await;
-    }
-}
-#[tokio::test]
 async fn sqlite_detached_progress_timeout_preserves_completed_resource() {
     detached_progress_fault(IngressFixture::sqlite().await, false).await;
-}
-#[tokio::test]
-async fn postgres_detached_progress_timeout_preserves_completed_resource() {
-    if let Some(fixture) = IngressFixture::postgres("detached_progress_timeout").await {
-        detached_progress_fault(fixture, false).await;
-    }
 }
 
 async fn detached_muc_records_occupant_progress(fixture: IngressFixture) {
@@ -397,12 +385,6 @@ async fn detached_muc_records_occupant_progress(fixture: IngressFixture) {
 async fn sqlite_detached_muc_records_occupant_progress() {
     detached_muc_records_occupant_progress(IngressFixture::sqlite().await).await;
 }
-#[tokio::test]
-async fn postgres_detached_muc_records_occupant_progress() {
-    if let Some(fixture) = IngressFixture::postgres("detached_muc_generic").await {
-        detached_muc_records_occupant_progress(fixture).await;
-    }
-}
 
 #[tokio::test]
 async fn sqlite_planned_live_detached_progress_rollback() {
@@ -410,19 +392,6 @@ async fn sqlite_planned_live_detached_progress_rollback() {
     for kind in [PeerDeliveryKind::PeerStanza, PeerDeliveryKind::DirectFrame] {
         for single in [true, false] {
             detached_delivery_fault(IngressFixture::sqlite().await, true, Some(kind), single).await;
-        }
-    }
-}
-
-#[tokio::test]
-async fn postgres_planned_live_detached_progress_rollback() {
-    use crate::server::routes::interpret::effects::delivery::PeerDeliveryKind;
-    for kind in [PeerDeliveryKind::PeerStanza, PeerDeliveryKind::DirectFrame] {
-        for single in [true, false] {
-            if let Some(fixture) = IngressFixture::postgres("planned_live_detached_rollback").await
-            {
-                detached_delivery_fault(fixture, true, Some(kind), single).await;
-            }
         }
     }
 }
@@ -570,13 +539,6 @@ async fn mixed_direct_muc_context_isolation(fixture: IngressFixture) {
 #[tokio::test]
 async fn sqlite_mixed_direct_muc_detached_context_isolation() {
     mixed_direct_muc_context_isolation(IngressFixture::sqlite().await).await;
-}
-
-#[tokio::test]
-async fn postgres_mixed_direct_muc_detached_context_isolation() {
-    if let Some(fixture) = IngressFixture::postgres("mixed_direct_muc_context").await {
-        mixed_direct_muc_context_isolation(fixture).await;
-    }
 }
 
 #[tokio::test]

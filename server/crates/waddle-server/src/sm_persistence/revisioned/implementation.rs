@@ -10,7 +10,7 @@ use waddle_xmpp::stream_management::persistence::{
 };
 use waddle_xmpp::stream_management::SmIngressAppendKey;
 
-use crate::db::{Database, DatabaseDriver, Transaction};
+use crate::db::{Database, Transaction};
 
 use super::super::atomic_store::{
     apply_snapshot_in_transaction, Ledger, PreparedSnapshot, SnapshotApplyError, StoreOutcome,
@@ -229,11 +229,7 @@ async fn reserve_acknowledgement_window(
     current: &Capture,
     h: u32,
 ) -> Result<(), RevisionError> {
-    let sql = if tx.driver() == DatabaseDriver::Postgres {
-        "SELECT outbound_count, last_acked FROM sm_sessions WHERE stream_id = ? FOR UPDATE"
-    } else {
-        "SELECT outbound_count, last_acked FROM sm_sessions WHERE stream_id = ?"
-    };
+    let sql = "SELECT outbound_count, last_acked FROM sm_sessions WHERE stream_id = ?";
     let mut rows = tx
         .query(sql, crate::db_params![current.revision.stream.as_str()])
         .await
@@ -264,31 +260,10 @@ async fn reserve_acknowledgement_window(
     Ok(())
 }
 
-async fn lock_stream(tx: &mut Transaction<'_>, stream: &SmSessionId) -> Result<(), RevisionError> {
-    if tx.driver() == DatabaseDriver::Postgres {
-        let mut rows = tx
-            .query(
-                "SELECT pg_catalog.current_setting('transaction_isolation')",
-                (),
-            )
-            .await
-            .map_err(storage)?;
-        let row = rows
-            .next()
-            .await
-            .map_err(storage)?
-            .ok_or(RevisionError::Unsupported)?;
-        let isolation: String = row.get(0).map_err(storage)?;
-        if isolation != "read committed" {
-            return Err(RevisionError::Unsupported);
-        }
-        tx.execute(
-            "SELECT pg_catalog.pg_advisory_xact_lock(1463895108, pg_catalog.hashtext(?))",
-            crate::db_params![stream.as_str()],
-        )
-        .await
-        .map_err(storage)?;
-    }
+async fn lock_stream(
+    _tx: &mut Transaction<'_>,
+    _stream: &SmSessionId,
+) -> Result<(), RevisionError> {
     Ok(())
 }
 

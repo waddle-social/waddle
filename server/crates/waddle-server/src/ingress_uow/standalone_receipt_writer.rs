@@ -39,18 +39,4 @@ impl StandaloneReceiptWriter {
         )
         .await
     }
-
-    pub(crate) fn has_attested_writer(&self) -> bool {
-        self.database.attested_pg_writer_capability().is_some()
-    }
-
-    #[cfg(feature = "test-support")]
-    pub(crate) fn shares_ingress_lane(&self, database: &Database) -> bool {
-        self.database.shares_ingress_lane(database)
-    }
-
-    #[cfg(feature = "test-support")]
-    pub(crate) fn same_writer(&self, other: &Self) -> bool {
-        Arc::ptr_eq(&self.database, &other.database)
-    }
 }

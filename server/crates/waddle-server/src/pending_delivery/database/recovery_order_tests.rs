@@ -1,4 +1,4 @@
-use super::{begin, DatabaseDriver, PendingRowId};
+use super::PendingRowId;
 use crate::db::Database;
 use crate::ingress::test_support::IngressFixture;
 use crate::ingress_uow::PendingReceiptRepository;
@@ -97,7 +97,7 @@ async fn legacy_schema(fixture: &IngressFixture) -> [PendingRow; 2] {
 
 async fn durable_insertion_order_contract(fixture: IngressFixture) {
     let old = legacy_schema(&fixture).await;
-    let store =
+    let _store =
         DatabasePendingDeliveryStorage::from_database(fixture.db.clone(), QuotaPolicy::Unlimited)
             .await
             .expect("initialize legacy schema");
@@ -157,37 +157,7 @@ async fn durable_insertion_order_contract(fixture: IngressFixture) {
         "physical ordinals cannot be rewritten"
     );
     assert_eq!(ordinal(&fixture.db, &uow.id).await, uow_order);
-    let mut allocated = uow_order;
-    if fixture.db.driver() == DatabaseDriver::Postgres {
-        let gap = archived(PendingRowId::fresh(), "rollback gap");
-        let mut tx = fixture.db.begin().await.expect("rollback transaction");
-        raw_insert(&mut tx, &gap, false).await;
-        let mut rows = tx
-            .query(
-                "SELECT notification_recovery_ordinal FROM pending_delivery WHERE row_id = ?",
-                crate::db_params![gap.id.as_str()],
-            )
-            .await
-            .expect("allocated position");
-        allocated = PendingNotificationRecoveryOrdinal::from_storage(
-            rows.next()
-                .await
-                .expect("row")
-                .expect("gap row")
-                .get::<i64>(0)
-                .expect("position"),
-        )
-        .expect("valid gap");
-        drop(rows);
-        tx.rollback().await.expect("rollback");
-        assert_eq!(
-            store
-                .notification_recovery_high_water()
-                .await
-                .expect("committed horizon"),
-            Some(uow_order)
-        );
-    }
+    let allocated = uow_order;
     fixture.execute("DELETE FROM pending_delivery", ()).await;
     let empty =
         DatabasePendingDeliveryStorage::from_database(fixture.db.clone(), QuotaPolicy::Unlimited)
@@ -214,13 +184,6 @@ async fn durable_insertion_order_contract(fixture: IngressFixture) {
 #[tokio::test]
 async fn sqlite_pending_recovery_ordinal_schema_contracts() {
     durable_insertion_order_contract(IngressFixture::sqlite().await).await;
-}
-
-#[tokio::test]
-async fn postgres_pending_recovery_ordinal_schema_contracts() {
-    if let Some(fixture) = IngressFixture::postgres("pendingord").await {
-        durable_insertion_order_contract(fixture).await;
-    }
 }
 
 #[tokio::test]
@@ -254,82 +217,5 @@ async fn sqlite_pending_recovery_ordinal_overflow_rolls_back_insert() {
             .await,
         1
     );
-    fixture.close().await;
-}
-
-#[tokio::test]
-async fn postgres_pending_recovery_initializer_pins_read_committed() {
-    let Some(fixture) = IngressFixture::postgres("pendingordrr").await else {
-        return;
-    };
-    legacy_schema(&fixture).await;
-    let mut url = url::Url::parse(fixture.db.database_url()).expect("fixture URL");
-    let options = url
-        .query_pairs()
-        .find(|(key, _)| key == "options")
-        .map(|(_, value)| value.into_owned())
-        .unwrap_or_default();
-    let retained = url
-        .query_pairs()
-        .filter(|(key, _)| key != "options")
-        .map(|(key, value)| (key.into_owned(), value.into_owned()))
-        .collect::<Vec<_>>();
-    url.query_pairs_mut()
-        .clear()
-        .extend_pairs(retained)
-        .append_pair(
-            "options",
-            &format!("{options} -c default_transaction_isolation=repeatable\\ read"),
-        );
-    let db = Database::from_config(
-        "pending-ordinal-repeatable-read",
-        &crate::db::DatabaseConfig::new(DatabaseDriver::Postgres, url.to_string()),
-    )
-    .await
-    .expect("fixture-local pool");
-    {
-        let conn = db.guard().await.expect("guard");
-        let mut rows = conn
-            .query("SHOW default_transaction_isolation", ())
-            .await
-            .expect("default isolation");
-        assert_eq!(
-            rows.next()
-                .await
-                .expect("row")
-                .expect("setting")
-                .get::<String>(0)
-                .expect("value"),
-            "repeatable read"
-        );
-    }
-    let store = DatabasePendingDeliveryStorage::from_database(db.clone(), QuotaPolicy::Unlimited)
-        .await
-        .expect("RR initialization");
-    let store_db = store.database();
-    let mut tx = begin(&store_db).await.expect("metadata transaction");
-    let mut rows = tx
-        .query("SHOW transaction_isolation", ())
-        .await
-        .expect("isolation");
-    assert_eq!(
-        rows.next()
-            .await
-            .expect("row")
-            .expect("setting")
-            .get::<String>(0)
-            .expect("value"),
-        "read committed"
-    );
-    drop(rows);
-    tx.commit().await.expect("transaction commit");
-    assert_eq!(
-        fixture
-            .count("pending_delivery WHERE notification_recovery_ordinal > 0")
-            .await,
-        2
-    );
-    drop(store);
-    drop(db);
     fixture.close().await;
 }

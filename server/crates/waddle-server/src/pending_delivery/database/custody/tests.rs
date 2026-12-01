@@ -1,6 +1,6 @@
 use super::{
-    transfer, CustodyInsertOutcome, DatabasePendingDeliveryStorage, PendingRow,
-    PersistedIngressAppend, QuotaPolicy,
+    CustodyInsertOutcome, DatabasePendingDeliveryStorage, PendingRow, PersistedIngressAppend,
+    QuotaPolicy,
 };
 use jid::FullJid;
 use waddle_xmpp::ingress::MessageKey;
@@ -199,108 +199,4 @@ async fn custody_transfer_rolls_back_pending_insert_if_completion_fails() {
             .disposition,
         IngressCustodyDisposition::Pending
     );
-}
-
-#[tokio::test]
-async fn postgres_custody_transfer_serializes_both_tombstone_orders() {
-    use std::time::Duration;
-    let Some(fixture) =
-        crate::ingress::test_support::IngressFixture::postgres("custody_transfer").await
-    else {
-        return;
-    };
-    let (pending, sm, row, append) =
-        fixture_at(QuotaPolicy::Unlimited, Some(fixture.db.database_url())).await;
-    let database = sm.database();
-    let mut tombstone = database
-        .begin()
-        .await
-        .expect("foreign tombstone transaction");
-    tombstone.execute("UPDATE sm_ingress_appends SET disposition = 3 WHERE message_key = ? AND disposition = 0", crate::db_params![append.key.message_key.to_storage().to_string()]).await.expect("hold custody tombstone lock");
-    let mut handoff = tokio::spawn({
-        let pending = pending.clone();
-        let row = row.clone();
-        let append = append.clone();
-        async move { pending.insert_ingress_custody(row, &append).await }
-    });
-    assert!(
-        tokio::time::timeout(Duration::from_millis(100), &mut handoff)
-            .await
-            .is_err(),
-        "handoff waits for foreign custody row lock"
-    );
-    tombstone.commit().await.expect("foreign tombstone commit");
-    assert_eq!(
-        tokio::time::timeout(Duration::from_secs(5), handoff)
-            .await
-            .expect("handoff completes")
-            .expect("handoff task")
-            .expect("handoff outcome"),
-        CustodyInsertOutcome::AlreadyCompleted
-    );
-    assert!(pending
-        .list(&row.recipient)
-        .await
-        .expect("pending rows")
-        .is_empty());
-    drop(sm);
-    drop(pending);
-    drop(database);
-
-    // Reverse the row-lock order. The foreign scrub sees the old Pending
-    // snapshot, then waits for transfer; its pending scrub must see the
-    // inserted row after the atomic transfer commits.
-    let (pending, sm, row, append) =
-        fixture_at(QuotaPolicy::Unlimited, Some(fixture.db.database_url())).await;
-    let database = pending.database();
-    let mut handoff = database.begin().await.expect("handoff transaction");
-    assert_eq!(
-        transfer(
-            &mut handoff,
-            &row,
-            &append,
-            QuotaPolicy::Unlimited,
-            &pending.retired_ledger,
-        )
-        .await
-        .expect("atomic transfer"),
-        CustodyInsertOutcome::Inserted
-    );
-    let recipient = row.recipient.clone();
-    let mut scrub = tokio::spawn({
-        let pending = pending.clone();
-        async move {
-            let target = waddle_xmpp::tombstone::TombstoneTarget::Direct {
-                wire_id: "custody-atomic".to_owned(),
-                author: "bob@example.com".parse().expect("author"),
-                archive: recipient,
-            };
-            sm.scrub_ingress_custody(&target, chrono::Utc::now())
-                .await
-                .expect("custody scrub");
-            pending
-                .scrub_for_tombstone(&target)
-                .await
-                .expect("pending scrub");
-        }
-    });
-    assert!(
-        tokio::time::timeout(Duration::from_millis(100), &mut scrub)
-            .await
-            .is_err(),
-        "foreign scrub waits for custody transfer lock"
-    );
-    handoff.commit().await.expect("handoff commit");
-    tokio::time::timeout(Duration::from_secs(5), scrub)
-        .await
-        .expect("scrub completes")
-        .expect("scrub task");
-    assert!(pending
-        .list(&row.recipient)
-        .await
-        .expect("pending rows")
-        .is_empty());
-    drop(database);
-    drop(pending);
-    fixture.close().await;
 }

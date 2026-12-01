@@ -25,7 +25,7 @@ use waddle_xmpp::stream_management::persistence::{
 use waddle_xmpp::Stanza;
 use xmpp_parsers::presence::Show;
 
-use crate::db::{Database, DatabaseConfig, DatabaseDriver, IntoParams};
+use crate::db::{Database, DatabaseDriver, IntoParams};
 
 mod atomic_store;
 /// `pub(crate)` (rather than private, the norm for this module's
@@ -43,26 +43,10 @@ mod incremental;
 pub(crate) mod ingress_append;
 mod joined_sessions;
 pub(crate) mod promotion_inventory;
-/// Unregistered #2244 recipient/source interlock exercise. No production
-/// writer or startup path selects this candidate.
-#[cfg(feature = "test-support")]
-pub mod recipient_route_interlock_candidate;
 /// Transactional revision participation, not selected by any serving path.
 pub mod revisioned;
-mod runtime_attach;
 mod schema;
-/// Unselected revision authority for the recipient-route snapshot laboratory.
-#[cfg(feature = "test-support")]
-pub mod snapshot_revision_candidate;
-pub use runtime_attach::SmRuntimeAttachError;
 
-/// Verify the durable session authority's owner-prepared relations, the
-/// portable relations it also writes, and the runtime's privileges on both.
-pub(crate) async fn verify_durable_runtime_postgres_schema(
-    db: &crate::db::Database,
-) -> Result<(), SmRuntimeAttachError> {
-    runtime_attach::verify_durable(db).await
-}
 pub use schema::bootstrap_schema_owner as bootstrap_portable_sm_owner_schema;
 
 use codec::{

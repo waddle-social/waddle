@@ -34,7 +34,7 @@ waddle/
   `rustup toolchain install` from this directory; rustup reads the pin
   automatically for every `cargo` call here. See
   `../docs/rust-toolchain-bump.md` for how the pin reaches each build.
-- SQLite for local development or a PostgreSQL instance for remote testing
+- SQLite for local development
 - WebSocket-capable clients for XMPP real-time messaging
 
 ### Development
@@ -49,8 +49,7 @@ cargo run --bin waddle-server
 # Run the CLI client
 cargo run --bin waddle
 
-# Run tests (default features; Postgres-backed tests skip without
-# WADDLE_TEST_POSTGRES_URL)
+# Run tests
 cargo nextest run
 
 # Run doctests (nextest cannot run them)
@@ -59,21 +58,15 @@ cargo test --doc
 
 Routine server CI and automatic rollouts from `main` use the **default-feature
 Turso/SQLite suite**. The namespace `test` task runs `cargo nextest run
---workspace --all-targets --profile ci`. PostgreSQL-backed tests skip when
-no database is available.
+--workspace --all-targets --profile ci`.
 Manual runs of the main workflow on other refs perform verification only.
 
 The `waddle-server-rustTests` workflow runs on published GitHub releases
 tagged `waddle-server-v*` and by manual dispatch. Its `--all-features` shards
-use real PostgreSQL with `WADDLE_TEST_REQUIRE_POSTGRES=1` and require every
-test in `.config/required-cluster-tests.txt`.
+require every test in `.config/required-cluster-tests.txt`.
 
 The standalone server XMPP checks use the SQLite test backend and enable
-`test-support`. The release workflow also checks this feature set against
-PostgreSQL. The native
-PostgreSQL proofs for room children, space fanout,
-parent moves, and federation grant fencing are available by manual dispatch
-when qualifying a release candidate.
+`test-support`.
 
 ### Local Development
 
@@ -162,7 +155,7 @@ helm upgrade --install waddle ./charts/waddle-server --namespace waddle --create
 Waddle uses a unique architecture combining:
 
 - **Backend**: Rust + Axum for HTTP API
-- **Database**: SQLx-backed adapters for SQLite and PostgreSQL with a single logical Waddle database
+- **Database**: SQLx-backed SQLite adapters (per-tenant Turso is planned, ADR-0022)
 - **Real-time**: Embedded WebSocket XMPP C2S server for messaging
 - **Auth**: ATProto OAuth with DID-based identity
 - **Permissions**: Zanzibar-inspired authorization model

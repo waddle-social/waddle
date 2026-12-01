@@ -183,13 +183,6 @@ async fn sqlite_carbon_append_requires_exact_frozen_authority() {
     carbon_append_authority(IngressFixture::sqlite().await).await;
 }
 
-#[tokio::test]
-async fn postgres_carbon_append_requires_exact_frozen_authority() {
-    if let Some(fixture) = IngressFixture::postgres("carbon_append_authority").await {
-        carbon_append_authority(fixture).await;
-    }
-}
-
 async fn archive_free_carbon_stamps(fixture: IngressFixture) {
     use crate::server::routes::interpret::FullJidDeliveryOutcome;
     use waddle_xmpp::registry::BroadcastOutcome;
@@ -325,11 +318,4 @@ async fn archive_free_carbon_stamps(fixture: IngressFixture) {
 #[tokio::test]
 async fn sqlite_archive_free_carbon_stamp_is_limited_to_received_owner() {
     archive_free_carbon_stamps(IngressFixture::sqlite().await).await;
-}
-
-#[tokio::test]
-async fn postgres_archive_free_carbon_stamp_is_limited_to_received_owner() {
-    if let Some(fixture) = IngressFixture::postgres("archive_free_carbon").await {
-        archive_free_carbon_stamps(fixture).await;
-    }
 }

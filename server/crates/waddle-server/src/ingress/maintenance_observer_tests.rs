@@ -92,13 +92,6 @@ async fn sqlite_observer_retention_waits_out_its_interval() {
     observer_retention_waits_out_its_interval(IngressFixture::sqlite().await).await;
 }
 
-#[tokio::test]
-async fn postgres_observer_retention_waits_out_its_interval() {
-    if let Some(fixture) = IngressFixture::postgres("observer_retention_interval").await {
-        observer_retention_waits_out_its_interval(fixture).await;
-    }
-}
-
 async fn partial_observer_retention_retries_on_the_next_pass(fixture: IngressFixture) {
     let metrics = waddle_xmpp::telemetry::test_support::acquire().await;
     let cursor = MaintenanceCursor::default();
@@ -136,11 +129,4 @@ async fn partial_observer_retention_retries_on_the_next_pass(fixture: IngressFix
 #[tokio::test]
 async fn sqlite_partial_observer_retention_retries_on_the_next_pass() {
     partial_observer_retention_retries_on_the_next_pass(IngressFixture::sqlite().await).await;
-}
-
-#[tokio::test]
-async fn postgres_partial_observer_retention_retries_on_the_next_pass() {
-    if let Some(fixture) = IngressFixture::postgres("observer_retention_partial").await {
-        partial_observer_retention_retries_on_the_next_pass(fixture).await;
-    }
 }

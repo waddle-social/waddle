@@ -468,30 +468,6 @@ pub async fn verify_restore_fence_with(
     Err(RestoreFenceRefusal::AuthorityMoved.into())
 }
 
-/// Read every marker and witness SpiceDB holds and the store's scopes, and
-/// publish the rooms of lifecycles only SpiceDB holds into `memory`. For a
-/// replica that cannot run the fence (its runtime role does not match the
-/// profile) and still has to refuse those rooms.
-pub(crate) async fn refresh_refused_rooms(
-    store: &HostGrantStore,
-    permissions: &ActorRef<PermissionActor>,
-    memory: &FenceMemory,
-) -> Result<(), HostGrantError> {
-    let listed = permissions
-        .ask(ListHostGrantWitnesses)
-        .await
-        .map_err(projection_store_error)?;
-    let Some(listed) = listed else {
-        memory.publish_rooms(BTreeSet::new());
-        return Ok(());
-    };
-    let witnesses = Witnesses::from_listing(&listed);
-    let mut budget = PostgresBudget::new(HOST_GRANT_RESTORE_FENCE_DEADLINE);
-    let scopes = budget.bounded(store.scopes()).await?;
-    memory.publish_rooms(witnesses.orphaned(&scopes).1);
-    Ok(())
-}
-
 /// Most scopes whose markers [`projection_absent`] reads.
 const ABSENT_PROBE_SCOPES: i64 = 16;
 

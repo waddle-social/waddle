@@ -1,6 +1,5 @@
 //! SQL boundary for immutable ingress allocations and their durable payload custody.
 
-use crate::db::DatabaseDriver;
 use chrono::{DateTime, Utc};
 use waddle_xmpp::pending_delivery::SmSessionId;
 use waddle_xmpp::stream_management::persistence::{
@@ -16,23 +15,16 @@ pub(crate) enum NewDeliveryAuthorization {
     AlreadyResolved,
 }
 
-/// Serialize new detached allocation with live claims and transitions. This
-/// canonical row lock must stay held until the snapshot and custody commit.
-/// SQLite callers begin IMMEDIATE before reaching this read, avoiding deferred
+/// Serialize new detached allocation with live claims and transitions. The
+/// caller begins IMMEDIATE before reaching this read, avoiding deferred
 /// read-to-write upgrades while competing with a live sender.
 pub(crate) async fn authorize_new_delivery(
     tx: &mut Transaction<'_>,
     key: &SmIngressAppendKey,
 ) -> Result<NewDeliveryAuthorization, SmPersistenceError> {
-    let postgres = tx.driver() == DatabaseDriver::Postgres;
-    let lock_sql = if postgres {
-        "SELECT 1 FROM ingress_messages WHERE message_key = ?::uuid FOR UPDATE"
-    } else {
-        "SELECT 1 FROM ingress_messages WHERE message_key = ?"
-    };
     let mut rows = tx
         .query(
-            lock_sql,
+            "SELECT 1 FROM ingress_messages WHERE message_key = ?",
             crate::db_params![key.message_key.to_storage().to_string()],
         )
         .await
@@ -43,15 +35,12 @@ pub(crate) async fn authorize_new_delivery(
         ));
     }
     drop(rows);
-    let key_placeholder = if postgres { "?::uuid" } else { "?" };
     // A completed offline handoff retires its live attempt. Absence of that
-    // lease is therefore not permission to allocate another replay copy. All
-    // completion proofs must be rechecked under the same canonical lock, before
-    // touching the speculative SM snapshot (including unrelated queue rows).
-    let resolved_sql = format!("SELECT 1 WHERE EXISTS (SELECT 1 FROM ingress_effect_receipts WHERE message_key = {key_placeholder} AND kind = ? AND semantic_identity_hash = ?) OR EXISTS (SELECT 1 FROM ingress_delivery_receipts WHERE message_key = {key_placeholder} AND kind = ? AND semantic_identity_hash = ? AND resource = ?) OR EXISTS (SELECT 1 FROM ingress_carbon_receipts WHERE message_key = {key_placeholder} AND kind = ? AND semantic_identity_hash = ? AND recipient = ?)");
+    // lease is therefore not permission to allocate another replay copy.
+    let resolved_sql = "SELECT 1 WHERE EXISTS (SELECT 1 FROM ingress_effect_receipts WHERE message_key = ? AND kind = ? AND semantic_identity_hash = ?) OR EXISTS (SELECT 1 FROM ingress_delivery_receipts WHERE message_key = ? AND kind = ? AND semantic_identity_hash = ? AND resource = ?) OR EXISTS (SELECT 1 FROM ingress_carbon_receipts WHERE message_key = ? AND kind = ? AND semantic_identity_hash = ? AND recipient = ?)";
     let mut rows = tx
         .query(
-            &resolved_sql,
+            resolved_sql,
             crate::db_params![
                 key.message_key.to_storage().to_string(),
                 i64::from(key.kind.to_storage()),
@@ -73,7 +62,7 @@ pub(crate) async fn authorize_new_delivery(
     }
     drop(rows);
     let blocks = crate::ingress_uow::send_attempt_blocks_delivery(tx.driver());
-    let sql = format!("SELECT 1 FROM ingress_send_attempts WHERE message_key = {key_placeholder} AND kind = ? AND semantic_identity_hash = ? AND recipient = ? AND {blocks}");
+    let sql = format!("SELECT 1 FROM ingress_send_attempts WHERE message_key = ? AND kind = ? AND semantic_identity_hash = ? AND recipient = ? AND {blocks}");
     let mut rows = tx
         .query(
             &sql,
@@ -90,6 +79,23 @@ pub(crate) async fn authorize_new_delivery(
         return Err(SmPersistenceError::IngressDeliveryBlocked);
     }
     Ok(NewDeliveryAuthorization::Proceed)
+}
+
+/// Match the ledger's primary key, never an unrelated uniqueness/check failure.
+/// Inspect the extended code and failing columns before flattening the driver error.
+pub(crate) fn is_ledger_conflict(error: &DatabaseError) -> bool {
+    let DatabaseError::Internal(sqlx::Error::Database(error)) = error else {
+        return false;
+    };
+    if let Some(error) = error.try_downcast_ref::<sqlx::sqlite::SqliteError>() {
+        use sqlx::error::DatabaseError as _;
+        // SQLITE_CONSTRAINT_PRIMARYKEY / SQLITE_CONSTRAINT_UNIQUE, narrowed to this table.
+        return matches!(error.code().as_deref(), Some("1555" | "2067"))
+            && error
+                .message()
+                .starts_with("UNIQUE constraint failed: sm_ingress_appends.");
+    }
+    false
 }
 
 /// Allocate once; a duplicate primary key is handled by the snapshot caller.
@@ -147,33 +153,6 @@ pub(crate) async fn insert_or_withhold(
         }
     }
     Ok(withheld)
-}
-
-/// Match the ledger's primary key, never an unrelated uniqueness/check failure.
-/// SQLite exposes the extended code and failing columns, whereas Postgres exposes
-/// the constraint and table names. Inspect these before flattening the driver error.
-pub(crate) fn is_ledger_conflict(error: &DatabaseError) -> bool {
-    let DatabaseError::Internal(sqlx::Error::Database(error)) = error else {
-        return false;
-    };
-    if let Some(error) = error.try_downcast_ref::<sqlx::postgres::PgDatabaseError>() {
-        return error.code() == "23505"
-            && error.table() == Some("sm_ingress_appends")
-            && error.constraint() == Some("sm_ingress_appends_pkey");
-    }
-    if let Some(error) = error.try_downcast_ref::<sqlx::sqlite::SqliteError>() {
-        use sqlx::error::DatabaseError as _;
-        // SQLITE_CONSTRAINT_PRIMARYKEY / SQLITE_CONSTRAINT_UNIQUE, narrowed to this table.
-        // Matching the table prefix rather than the exact column list keeps a real
-        // conflict from being misread as a hard error if SQLite ever reorders or
-        // reformats the failing-column list — that misreading would leave the
-        // obligation permanently unresolvable instead of reporting it as allocated.
-        return matches!(error.code().as_deref(), Some("1555" | "2067"))
-            && error
-                .message()
-                .starts_with("UNIQUE constraint failed: sm_ingress_appends.");
-    }
-    false
 }
 
 pub(crate) async fn get(

@@ -98,13 +98,6 @@ async fn sqlite_accepted_alias_denial_retry_repairs_recorded_unpin() {
     accepted_alias_precedes_denial(IngressFixture::sqlite().await).await;
 }
 
-#[tokio::test]
-async fn postgres_accepted_alias_denial_retry_repairs_recorded_unpin() {
-    if let Some(fixture) = IngressFixture::postgres("accepted_alias_denial").await {
-        accepted_alias_precedes_denial(fixture).await;
-    }
-}
-
 /// RFC 0018 §3: a committed denial owns its origin id. A retransmission on a
 /// new wire position after the account is created must re-emit the recorded
 /// bounce, never plan the delivery today's policy would now allow.
@@ -406,20 +399,6 @@ async fn sqlite_nonexistent_account_bounce_replay_keeps_recorded_denial() {
 }
 
 #[tokio::test]
-async fn postgres_nonexistent_account_bounce_replay_keeps_recorded_denial() {
-    if let Some(fixture) = IngressFixture::postgres("nonexistent_account_bounce").await {
-        account_bounce_replay(fixture, false).await;
-    }
-}
-
-#[tokio::test]
 async fn sqlite_account_lookup_failure_replay_keeps_temporary_rejection() {
     account_bounce_replay(IngressFixture::sqlite().await, true).await;
-}
-
-#[tokio::test]
-async fn postgres_account_lookup_failure_replay_keeps_temporary_rejection() {
-    if let Some(fixture) = IngressFixture::postgres("account_lookup_failure").await {
-        account_bounce_replay(fixture, true).await;
-    }
 }

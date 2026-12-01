@@ -18,7 +18,7 @@ REPORT = """<?xml version="1.0" encoding="UTF-8"?>
         <testcase name="clustering_cluster_e2e::muc_join_routes_to_foreign_room_owner" classname="waddle-server::it" time="9.1">{failure}</testcase>
     </testsuite>
     <testsuite name="waddle-server" tests="1">
-        <testcase name="ingress::tests::postgres_case" classname="waddle-server" time="0.4"/>
+        <testcase name="ingress::tests::lib_case" classname="waddle-server" time="0.4"/>
     </testsuite>
 </testsuites>
 """
@@ -59,11 +59,11 @@ class RequiredTestTests(unittest.TestCase):
             "# two-process harness\n"
             "waddle-server::it clustering_cluster_e2e::lone_survivor_and_isolation_fencing\n"
             "\n"
-            "waddle-server ingress::tests::postgres_case  # lib unit test\n")
+            "waddle-server ingress::tests::lib_case  # lib unit test\n")
         result = self.run_check()
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(self.executed.read_text().splitlines(), [
-            "waddle-server ingress::tests::postgres_case",
+            "waddle-server ingress::tests::lib_case",
             "waddle-server::it clustering_cluster_e2e::lone_survivor_and_isolation_fencing",
             "waddle-server::it clustering_cluster_e2e::muc_join_routes_to_foreign_room_owner",
         ])
@@ -86,7 +86,7 @@ class RequiredTestTests(unittest.TestCase):
         self.assertIn("executed in waddle-server::it: 2 tests", result.stderr)
         self.assertIn("  waddle-server::it clustering_cluster_e2e::lone_survivor_and_isolation_fencing",
                       result.stderr)
-        self.assertNotIn("ingress::tests::postgres_case", result.stderr,
+        self.assertNotIn("ingress::tests::lib_case", result.stderr,
                          "binaries without a missing test are not dumped")
 
     def test_same_name_in_another_binary_does_not_count(self):
@@ -163,7 +163,7 @@ class RequiredTestTests(unittest.TestCase):
         self.assertIn("required test did not run", result.stderr)
 
     def test_standalone_checker_cannot_write_evidence(self):
-        self.required.write_text("waddle-server ingress::tests::postgres_case\n")
+        self.required.write_text("waddle-server ingress::tests::lib_case\n")
         sidecar = self.root / "qualification-evidence.json"
         result = subprocess.run(
             [sys.executable, str(SCRIPT), "--required", str(self.required),
@@ -174,7 +174,7 @@ class RequiredTestTests(unittest.TestCase):
         self.assertFalse(sidecar.exists())
 
     def test_nested_failure_and_invalid_hierarchy_are_rejected(self):
-        self.required.write_text("waddle-server ingress::tests::postgres_case\n")
+        self.required.write_text("waddle-server ingress::tests::lib_case\n")
         for report in (
             '<testsuites><testcase classname="waddle-server" name="x"/></testsuites>',
             '<testsuites><extra><testsuites/></extra></testsuites>',
