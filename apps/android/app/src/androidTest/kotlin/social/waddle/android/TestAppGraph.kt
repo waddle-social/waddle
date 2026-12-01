@@ -94,7 +94,13 @@ class TestAppGraph {
         callMediaControllerFactory = { callMedia },
         // No process lifecycle drives these sessions: always connect.
         connectionWanted = MutableStateFlow(true),
-    )
+    ).also { graph ->
+        // appState stays Loading until the account registry is read.
+        // Production does that in AppGraph.start(), which also starts the
+        // foreground service and process-lifecycle observers a test must
+        // not drive; the registry read alone is what the shell waits on.
+        runBlocking { graph.restoreAll() }
+    }
 
     /** Flip the shell to SignedOut without touching the network. */
     fun signOut() {

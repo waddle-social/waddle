@@ -497,7 +497,7 @@ class AppGraph(
     // ---- account lifecycle ----------------------------------------------
 
     /** Load the registry (moving a pre-accounts session in first) and restore every account. */
-    private suspend fun restoreAll() {
+    internal suspend fun restoreAll() {
         try {
             // A failed migration leaves the pre-accounts session where it was;
             // it must not keep the registry's accounts from starting.
