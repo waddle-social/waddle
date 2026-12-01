@@ -26,30 +26,32 @@ extension SessionCoordinator {
         // A room the account left takes nothing from this device until it
         // is joined again; the room would refuse the message.
         if conversation.isRoom, directory.hasLeft(conversation.jid) { return nil }
-        noteActivity()
-        var options = composed.options
-        options.chatStateActive = sendsChatStates
-        // A sticker's text is its pack's description, not something the
-        // sender typed, so nothing in it is taken as a mention.
-        if options.sticker == nil {
-            options.mentionDirectory = mentionDirectory(for: conversation)
+        return await performanceSignposts.withAsyncInterval(.sendMessage) {
+            noteActivity()
+            var options = composed.options
+            options.chatStateActive = sendsChatStates
+            // A sticker's text is its pack's description, not something the
+            // sender typed, so nothing in it is taken as a mention.
+            if options.sticker == nil {
+                options.mentionDirectory = mentionDirectory(for: conversation)
+            }
+            let message = withThreadParent(OutboundMessage(
+                clientID: Self.makeClientID(),
+                conversation: conversation,
+                body: composed.body,
+                options: options
+            ))
+            timelines.insertLocalEcho(localEcho(of: message), in: conversation)
+            if conversation.kind == .direct {
+                let action = MeAction.presentation(ofBody: preview, actor: names.name(of: account.jid))
+                directory.touchDirect(conversation.jid, at: Date(), preview: action ?? preview)
+            }
+            stopTyping(in: conversation)
+            enqueue(message)
+            onQueued()
+            await flushOutboundQueue()
+            return message.clientID
         }
-        let message = withThreadParent(OutboundMessage(
-            clientID: Self.makeClientID(),
-            conversation: conversation,
-            body: composed.body,
-            options: options
-        ))
-        timelines.insertLocalEcho(localEcho(of: message), in: conversation)
-        if conversation.kind == .direct {
-            let action = MeAction.presentation(ofBody: preview, actor: names.name(of: account.jid))
-            directory.touchDirect(conversation.jid, at: Date(), preview: action ?? preview)
-        }
-        stopTyping(in: conversation)
-        enqueue(message)
-        onQueued()
-        await flushOutboundQueue()
-        return message.clientID
     }
 
     /// Re-sends a failed own message under its original id.

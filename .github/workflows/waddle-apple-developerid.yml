@@ -87,8 +87,11 @@ jobs:
           printf '%s\n' "$ASC_KEY_P8" > "$ASC_KEY_PATH"
 
           dmg="$(bash apps/apple/scripts/developer-id-dmg.sh "$RUNNER_TEMP/dmg")"
-          echo "path=$dmg" >> "$GITHUB_OUTPUT"
-          echo "name=$(basename "$dmg" .dmg)" >> "$GITHUB_OUTPUT"
+          {
+            echo "path=$dmg"
+            echo "name=$(basename "$dmg" .dmg)"
+            echo "symbols=${dmg%.dmg}.dSYM.zip"
+          } >> "$GITHUB_OUTPUT"
       - name: Upload disk image
         uses: actions/upload-artifact@v4
         with:
@@ -96,6 +99,13 @@ jobs:
           path: ${{ steps.package.outputs.path }}
           if-no-files-found: error
           # A disk image is already compressed.
+          compression-level: 0
+      - name: Upload debug symbols
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ steps.package.outputs.name }}-dSYM
+          path: ${{ steps.package.outputs.symbols }}
+          if-no-files-found: error
           compression-level: 0
       # The Android app's convention: one release per build, tagged
       # <platform>-b<build>-<commit>, with a fixed asset name and the newest 10

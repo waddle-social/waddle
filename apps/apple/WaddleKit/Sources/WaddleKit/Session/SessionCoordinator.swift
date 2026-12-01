@@ -82,6 +82,7 @@ public final class SessionCoordinator {
     @ObservationIgnored public var sendsChatStates = true
 
     @ObservationIgnored let port: any XmppPort
+    @ObservationIgnored let performanceSignposts: PerformanceSignposts
     @ObservationIgnored private let reconnectPolicy: ReconnectPolicy
     @ObservationIgnored private let handlesCalls: Bool
     @ObservationIgnored private let callLifecycleOutbox: CallLifecycleOutbox?
@@ -236,9 +237,11 @@ public final class SessionCoordinator {
         outboxStore: any OutboxStore = InMemoryOutboxStore(),
         timelineCapacity: Int = 500,
         handlesCalls: Bool = false,
-        callMedia: (any CallMediaController)? = nil
+        callMedia: (any CallMediaController)? = nil,
+        performanceSignposts: PerformanceSignposts = PerformanceSignposts()
     ) {
         self.account = account
+        self.performanceSignposts = performanceSignposts
         self.mediaAccess = SessionMediaAccess(policy: RemoteMediaPolicy(account: account.jid))
         self.port = port
         self.handlesCalls = handlesCalls
@@ -265,7 +268,7 @@ public final class SessionCoordinator {
         )
         self.remoteNames = remoteNames
         names.onUnknown = { [weak remoteNames] in remoteNames?.resolve($0) }
-        let timelines = TimelineStore(maxItemsPerConversation: timelineCapacity)
+        let timelines = TimelineStore(maxItemsPerConversation: timelineCapacity, performanceSignposts: performanceSignposts)
         self.timelines = timelines
         self.presence = PresenceStore(isRoom: { directory.isRoom($0) })
         self.roomBots = RoomBotStore()
@@ -313,7 +316,7 @@ public final class SessionCoordinator {
         eventTask = Task { [weak self] in
             for await event in events {
                 guard let self else { return }
-                self.handle(event)
+                self.performanceSignposts.withInterval(.handleLiveEvent) { self.handle(event) }
             }
         }
         connectNow()

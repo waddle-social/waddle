@@ -23,7 +23,8 @@
 #
 # Prerequisite: scripts/build-xcframework.sh --platform macos
 #
-# Output: <output-directory>/Waddle-<version>-<commit>.dmg, path on stdout.
+# Output: <output-directory>/Waddle-<version>-<commit>.dmg, path on stdout,
+# and a matching .dSYM.zip for symbolication.
 
 set -euo pipefail
 
@@ -121,5 +122,8 @@ hdiutil create -volname Waddle -srcfolder "$WORK/dmg" -format UDZO -ov "$DMG" >&
 codesign --sign "$IDENTITY" --timestamp "$DMG"
 notarize "$DMG" "$DMG"
 [[ "$NOTARIZE" == 0 ]] || spctl --assess --type open --context context:primary-signature --verbose=2 "$DMG" >&2
+
+# Keep the archive's matching symbols after the temporary archive is removed.
+ditto -c -k --keepParent "$WORK/Waddle.xcarchive/dSYMs/Waddle-macOS.app.dSYM" "${DMG%.dmg}.dSYM.zip"
 
 echo "$DMG"

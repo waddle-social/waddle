@@ -8,38 +8,40 @@ extension SessionCoordinator {
     /// the newest page once, and marks it read. `screen` names the screen
     /// showing it, which passes the same value to `close`.
     public func open(_ conversation: ConversationID, screen: ConversationScreenID) async {
-        // Read before the badge is cleared below. Opening the conversation
-        // again finds nothing unread and keeps the divider placed before.
-        let unreadAtOpen = unread.count(for: conversation)
-        if lastOpenedConversation != conversation {
-            lastOpenedConversation = conversation
-            if !unreadAnchors.isEmpty { unreadAnchors.removeAll() }
-        }
-        if visibleConversation != conversation { visibleScreens.removeAll() }
-        visibleConversation = conversation
-        visibleScreens.insert(screen)
-        unread.setActive(isAppActive ? conversation : nil)
-        inbox.markRead(conversation.jid)
-        switch conversation.kind {
-        case .direct: _ = directConversation(with: conversation.jid)
-        case .room: await ensureJoined(conversation.jid)
-        }
-        if !history.state(of: conversation).hasLoadedLatest {
-            await loadLatest(conversation)
-        }
-        // Placed by the open that saw the messages unread, even when its own
-        // screen has gone meanwhile, unless another conversation was opened.
-        if unreadAtOpen > 0, lastOpenedConversation == conversation {
-            unreadAnchors[conversation] = TimelineUnreadAnchor.firstUnreadID(
-                in: timelines.timeline(for: conversation).feedItems, unreadCount: unreadAtOpen)
-        }
-        await markDisplayedIfVisible(conversation)
-        // A room's pins, or those of a conversation of two: one query, to the room or to the other person.
-        if keepsPins(conversation) {
-            await refreshPins(in: conversation.jid)
-        }
-        if conversation.isRoom {
-            await refreshRoomBots(in: conversation.jid)
+        await performanceSignposts.withAsyncInterval(.openConversation) {
+            // Read before the badge is cleared below. Opening the conversation
+            // again finds nothing unread and keeps the divider placed before.
+            let unreadAtOpen = unread.count(for: conversation)
+            if lastOpenedConversation != conversation {
+                lastOpenedConversation = conversation
+                if !unreadAnchors.isEmpty { unreadAnchors.removeAll() }
+            }
+            if visibleConversation != conversation { visibleScreens.removeAll() }
+            visibleConversation = conversation
+            visibleScreens.insert(screen)
+            unread.setActive(isAppActive ? conversation : nil)
+            inbox.markRead(conversation.jid)
+            switch conversation.kind {
+            case .direct: _ = directConversation(with: conversation.jid)
+            case .room: await ensureJoined(conversation.jid)
+            }
+            if !history.state(of: conversation).hasLoadedLatest {
+                await loadLatest(conversation)
+            }
+            // Placed by the open that saw the messages unread, even when its own
+            // screen has gone meanwhile, unless another conversation was opened.
+            if unreadAtOpen > 0, lastOpenedConversation == conversation {
+                unreadAnchors[conversation] = TimelineUnreadAnchor.firstUnreadID(
+                    in: timelines.timeline(for: conversation).feedItems, unreadCount: unreadAtOpen)
+            }
+            await markDisplayedIfVisible(conversation)
+            // A room's pins, or those of a conversation of two: one query, to the room or to the other person.
+            if keepsPins(conversation) {
+                await refreshPins(in: conversation.jid)
+            }
+            if conversation.isRoom {
+                await refreshRoomBots(in: conversation.jid)
+            }
         }
     }
 
