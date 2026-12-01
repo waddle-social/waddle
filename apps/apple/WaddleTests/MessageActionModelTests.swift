@@ -68,11 +68,15 @@ final class MessageTimelineKeyboardTests: XCTestCase {
         let host = NSHostingView(rootView: sample.host(VStack {
             ScrollView {
                 ForEach(feed.entries) { entry in
-                    MessageRow(entry: entry) { _ in }
+                    MessageRow(entry: entry) { _ in
+                        // The gallery is not under test.
+                    }
                 }
             }
             .scrollIndicators(.hidden)
-            .modifier(MessageTimelineKeyboard(feed: feed) { _ in })
+            .modifier(MessageTimelineKeyboard(feed: feed) { _ in
+                // Nothing scrolls in this fixture.
+            })
             ConversationComposer(model: composer, conversation: conversation, thread: nil, placeholder: "Message")
         }
         .environment(actions)

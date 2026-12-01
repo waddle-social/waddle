@@ -1,4 +1,5 @@
 import Foundation
+import Observation
 import Testing
 @testable import WaddleKit
 @testable import WaddleKitTestSupport
@@ -259,6 +260,35 @@ struct ThreadArchivePagingTests {
         #expect(timeline.revision == itemRevision)
         #expect(timeline.archivedRepliesRevision == archivedRepliesRevision + 1)
         #expect(timeline.threadSummary(for: root)?.latestReply?.snippet == .text("New archive reply"))
+    }
+
+    /// The call card's message count and the stage's unread badge read the
+    /// thread through these queries and nothing else.
+    @Test func replacingAnArchivedReplyInvalidatesAThreadQueryThatReadsNothingElse() async throws {
+        let (session, port) = online()
+        await reconnectWithReplyOutsideTheRoomPage(session, port)
+        let timeline = session.timelines.timeline(for: roomConversation)
+        let root = try #require(timeline.item(withID: "root"))
+        let itemRevision = timeline.revision
+
+        let queries: [(name: String, read: () -> Void)] = [
+            ("threadReplies", { _ = timeline.threadReplies(threadID: self.thread.threadID) }),
+            ("threadDescendants", { _ = timeline.threadDescendants(of: root) }),
+            ("threadSummary", { _ = timeline.threadSummary(for: root) }),
+        ]
+        let invalidated = Invalidations()
+        for query in queries {
+            let name = query.name
+            withObservationTracking(query.read) { invalidated.record(name) }
+        }
+
+        var newer = reply(1)
+        newer.body = "New archive reply"
+        port.threadPages[thread.threadID] = page([newer], complete: true)
+        await session.loadThreadHistory(thread)
+
+        #expect(timeline.revision == itemRevision)
+        #expect(invalidated.names == Set(queries.map(\.name)))
     }
 
     @Test(arguments: [false, true])
@@ -718,4 +748,14 @@ struct ThreadArchivePagingTests {
         }
         return ArchivePage(messages: messages, first: first, isComplete: complete)
     }
+}
+
+/// Which tracked reads were invalidated. Written from an observation callback.
+private final class Invalidations: @unchecked Sendable {
+    private let lock = NSLock()
+    private var recorded: Set<String> = []
+
+    var names: Set<String> { lock.withLock { recorded } }
+
+    func record(_ name: String) { lock.withLock { _ = recorded.insert(name) } }
 }

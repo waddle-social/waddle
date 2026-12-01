@@ -137,8 +137,8 @@ final class TimelineFeedTests: XCTestCase {
             let previous = index == 0 ? nil : ordered[index - 1]
             let sameDay = previous.map { calendar.isDate($0.sentAt, inSameDayAs: item.sentAt) } ?? false
             let separator = sameDay ? nil : calendar.startOfDay(for: item.sentAt)
-            let divider: TimelineUnreadDivider.Edge? = item.presentationID == dividerID
-                ? (newestFirst ? .unreadAbove : .unreadBelow) : nil
+            let edge: TimelineUnreadDivider.Edge = newestFirst ? .unreadAbove : .unreadBelow
+            let divider = item.presentationID == dividerID ? edge : nil
             let grouped = previous.map {
                 item.authorKey == $0.authorKey && !item.authorKey.isEmpty
                     && (item.tombstone == nil) == ($0.tombstone == nil)

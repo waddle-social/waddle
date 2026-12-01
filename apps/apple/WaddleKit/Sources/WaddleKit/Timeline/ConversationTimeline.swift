@@ -47,7 +47,15 @@ public final class ConversationTimeline {
     /// unverified room copy. A suppressed copy cannot supply membership
     /// or content by itself.
     func threadItem(withID id: String) -> TimelineItem? {
-        indexByAnyID[id].flatMap { threadItem(at: $0) }
+        observeArchivedReplies()
+        return indexByAnyID[id].flatMap { threadItem(at: $0) }
+    }
+
+    /// A thread query's answer can change when only the archive copies do,
+    /// which publishes no new rows. Reading the revision here makes every
+    /// such query observe that change, whatever else its caller reads.
+    private func observeArchivedReplies() {
+        _ = archivedRepliesRevision
     }
 
     private func threadItem(at index: Int) -> TimelineItem? {
@@ -67,12 +75,14 @@ public final class ConversationTimeline {
 
     /// Replies inside the thread rooted at `threadID`, oldest first.
     public func threadReplies(threadID: String) -> [TimelineItem] {
-        (repliesByThread[threadID] ?? []).compactMap { threadItem(at: $0) }
+        observeArchivedReplies()
+        return (repliesByThread[threadID] ?? []).compactMap { threadItem(at: $0) }
     }
 
     /// Every message in the thread rooted at `item` and in the sub-threads
     /// under it, each once, oldest first.
     public func threadDescendants(of item: TimelineItem) -> [TimelineItem] {
+        observeArchivedReplies()
         guard !repliesByThread.isEmpty, hasThread(for: item) else { return [] }
         var ids = item.targetableIDs
         ids.insert(item.id)
