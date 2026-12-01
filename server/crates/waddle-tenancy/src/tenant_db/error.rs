@@ -50,6 +50,22 @@ pub enum TenantDbError {
     /// The closure committed or rolled back the transaction itself.
     #[error("transaction ended inside the closure")]
     TransactionEnded,
+    /// The interactive transaction sat idle past the tenant's idle timeout and
+    /// was rolled back. Nothing it wrote is durable.
+    #[error("transaction timed out and was rolled back")]
+    TransactionTimedOut,
+    /// A statement future of this transaction was cancelled, so its state is
+    /// unknown; the transaction was rolled back.
+    #[error("transaction cancelled mid-statement and rolled back")]
+    TransactionCancelled,
+    /// The caller's task already holds a write transaction on this tenant;
+    /// waiting for the writer would deadlock on itself.
+    #[error("re-entrant transaction: this task already holds a write transaction on this tenant")]
+    ReentrantTransaction,
+    /// `COMMIT` was sent but its outcome was never reported (the owner thread
+    /// died or lost the reply). The data may or may not be durable.
+    #[error("commit outcome unknown: the commit was sent but no reply arrived")]
+    CommitOutcomeUnknown,
     /// A column read as the wrong type or out of range.
     #[error("row access: {0}")]
     RowAccess(String),

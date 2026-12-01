@@ -7,8 +7,8 @@ use std::time::{Duration, Instant};
 use tempfile::TempDir;
 use tokio::time::{interval, sleep, timeout, MissedTickBehavior};
 use waddle_tenancy::tenant_db::{
-    build_template, provision_from_template, OpenLimit, TenantDb, TenantDbError, TenantDbOptions,
-    Value,
+    build_template, provision_from_template, reentrancy_scope, OpenLimit, TenantDb, TenantDbError,
+    TenantDbOptions, TxMode, Value,
 };
 use waddle_tenancy::tenant_params;
 
@@ -364,8 +364,10 @@ async fn dropping_a_running_transaction_future_never_leaves_a_transaction_open()
     assert!(res.is_err(), "caller timed out");
     assert!(started.load(Ordering::SeqCst), "closure had started");
 
-    // The next user queues behind the running transaction and sees a clean,
+    // The next transaction queues behind the running one and sees a clean,
     // fully committed state: both rows or neither, never a half transaction.
+    // (Autocommit reads go to read connections and are not ordered behind it.)
+    settled_count(&db, "t").await;
     let rows = db
         .query("SELECT v FROM t ORDER BY id", tenant_params![])
         .await
@@ -773,5 +775,473 @@ async fn big_commit_does_not_stall_the_async_runtime() {
     assert!(
         worst < Duration::from_millis(100),
         "runtime stalled: worst tick gap {worst:?} during a {elapsed:?} commit"
+    );
+}
+
+// ---------------------------------------------------------------------------
+// Interactive transactions (PR T1)
+// ---------------------------------------------------------------------------
+
+async fn open_with(dir: &TempDir, name: &str, opts: TenantDbOptions) -> TenantDb {
+    let db = TenantDb::open(dir.path().join(name), opts)
+        .await
+        .expect("open");
+    db.execute(
+        "CREATE TABLE IF NOT EXISTS t (id INTEGER PRIMARY KEY, v TEXT)",
+        tenant_params![],
+    )
+    .await
+    .expect("create");
+    db
+}
+
+/// Row count as seen by a fresh write transaction: queued behind any prior
+/// transaction on the owner thread, so it observes the settled state.
+async fn settled_count(db: &TenantDb, table: &str) -> i64 {
+    let mut tx = db.begin(TxMode::Write).await.expect("begin");
+    let rows = tx
+        .query(format!("SELECT count(*) FROM {table}"), tenant_params![])
+        .await
+        .expect("count");
+    tx.rollback().await.expect("rollback");
+    rows[0].i64(0).expect("int")
+}
+
+#[tokio::test]
+async fn interactive_commit_and_rollback_round_trip() {
+    let dir = TempDir::new().expect("tmp");
+    let db = open_plain(&dir, "a.db").await;
+
+    let mut tx = db.begin(TxMode::Write).await.expect("begin");
+    assert_eq!(tx.mode(), TxMode::Write);
+    assert_eq!(
+        tx.execute("INSERT INTO t (v) VALUES ('a')", tenant_params![])
+            .await
+            .expect("insert"),
+        1
+    );
+    let rows = tx
+        .query(
+            "INSERT INTO t (v) VALUES ('b') RETURNING id",
+            tenant_params![],
+        )
+        .await
+        .expect("returning");
+    assert_eq!(rows[0].i64(0).expect("id"), 2);
+    tx.execute_batch("INSERT INTO t (v) VALUES ('c'); INSERT INTO t (v) VALUES ('d')")
+        .await
+        .expect("batch");
+    // Read-your-writes inside the transaction.
+    let seen = tx
+        .query("SELECT count(*) FROM t", tenant_params![])
+        .await
+        .expect("count");
+    assert_eq!(seen[0].i64(0).expect("n"), 4);
+    tx.commit().await.expect("commit");
+    assert_eq!(count(&db, "t").await, 4);
+
+    let mut tx = db.begin(TxMode::Write).await.expect("begin");
+    tx.execute("INSERT INTO t (v) VALUES ('gone')", tenant_params![])
+        .await
+        .expect("insert");
+    tx.rollback().await.expect("rollback");
+    assert_eq!(count(&db, "t").await, 4);
+
+    // A failing statement leaves the transaction usable; the caller decides.
+    let mut tx = db.begin(TxMode::Write).await.expect("begin");
+    tx.execute("INSERT INTO t (v) VALUES ('kept')", tenant_params![])
+        .await
+        .expect("insert");
+    let err = tx
+        .execute("INSERT INTO nope VALUES (1)", tenant_params![])
+        .await
+        .expect_err("bad sql");
+    assert!(matches!(err, TenantDbError::Sql(_)), "{err:?}");
+    tx.commit().await.expect("commit");
+    assert_eq!(count(&db, "t").await, 5);
+}
+
+#[tokio::test]
+async fn dropping_the_handle_rolls_back() {
+    let dir = TempDir::new().expect("tmp");
+    let db = open_plain(&dir, "a.db").await;
+    {
+        let mut tx = db.begin(TxMode::Write).await.expect("begin");
+        tx.execute("INSERT INTO t (v) VALUES ('x')", tenant_params![])
+            .await
+            .expect("insert");
+    }
+    assert_eq!(settled_count(&db, "t").await, 0);
+}
+
+#[tokio::test]
+async fn cancelling_a_statement_mid_flight_rolls_the_transaction_back() {
+    let dir = TempDir::new().expect("tmp");
+    let db = open_plain(&dir, "a.db").await;
+
+    let mut batch = String::new();
+    for _ in 0..20_000 {
+        batch.push_str("INSERT INTO t (v) VALUES ('slow');");
+    }
+    let mut tx = db.begin(TxMode::Write).await.expect("begin");
+    let res = timeout(Duration::from_millis(5), tx.execute_batch(batch)).await;
+    assert!(res.is_err(), "the batch outlives the caller's timeout");
+
+    // The handle survived but its transaction state is unknown, so it refuses
+    // further work and rolls back instead of committing a half result.
+    let err = tx
+        .execute("INSERT INTO t (v) VALUES ('after')", tenant_params![])
+        .await
+        .expect_err("tainted");
+    assert!(
+        matches!(err, TenantDbError::TransactionCancelled),
+        "{err:?}"
+    );
+    let err = tx.commit().await.expect_err("commit of a dead tx");
+    assert!(
+        matches!(
+            err,
+            TenantDbError::TransactionEnded | TenantDbError::TransactionCancelled
+        ),
+        "{err:?}"
+    );
+    assert_eq!(settled_count(&db, "t").await, 0);
+}
+
+#[tokio::test]
+async fn cancelling_before_and_after_commit_is_all_or_nothing() {
+    let dir = TempDir::new().expect("tmp");
+    let db = open_plain(&dir, "a.db").await;
+
+    // Before the commit is sent: dropping the unpolled commit future (and so
+    // the handle) rolls back.
+    let mut tx = db.begin(TxMode::Write).await.expect("begin");
+    tx.execute("INSERT INTO t (v) VALUES ('before')", tenant_params![])
+        .await
+        .expect("insert");
+    drop(tx.commit());
+    assert_eq!(settled_count(&db, "t").await, 0);
+
+    // After the commit command is sent: it commits even though the caller's
+    // future is dropped right away.
+    let mut tx = db.begin(TxMode::Write).await.expect("begin");
+    tx.execute("INSERT INTO t (v) VALUES ('after')", tenant_params![])
+        .await
+        .expect("insert");
+    tokio::select! {
+        biased;
+        _ = tx.commit() => {}
+        () = tokio::task::yield_now() => {}
+    }
+    assert_eq!(settled_count(&db, "t").await, 1);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn sixteen_contending_writers_never_interleave() {
+    let dir = TempDir::new().expect("tmp");
+    let db = open_plain(&dir, "a.db").await;
+    db.execute(
+        "CREATE TABLE log (id INTEGER PRIMARY KEY AUTOINCREMENT, who INTEGER NOT NULL)",
+        tenant_params![],
+    )
+    .await
+    .expect("create log");
+
+    const WRITERS: i64 = 16;
+    const ROWS: usize = 6;
+    let mut tasks = Vec::new();
+    for who in 0..WRITERS {
+        let db = db.clone();
+        tasks.push(tokio::spawn(async move {
+            let mut tx = db.begin(TxMode::Write).await?;
+            for _ in 0..ROWS {
+                tx.execute("INSERT INTO log (who) VALUES (?1)", tenant_params![who])
+                    .await?;
+                // Non-database await between statements; others must wait.
+                sleep(Duration::from_millis(2)).await;
+            }
+            tx.commit().await
+        }));
+    }
+    for task in tasks {
+        task.await.expect("join").expect("writer");
+    }
+    let rows = db
+        .query("SELECT who FROM log ORDER BY id", tenant_params![])
+        .await
+        .expect("log");
+    let order: Vec<i64> = rows.iter().map(|r| r.i64(0).expect("who")).collect();
+    assert_eq!(order.len(), WRITERS as usize * ROWS);
+    for chunk in order.chunks(ROWS) {
+        assert!(
+            chunk.iter().all(|w| *w == chunk[0]),
+            "interleaved statements: {order:?}"
+        );
+    }
+    let mut who: Vec<i64> = order.chunks(ROWS).map(|c| c[0]).collect();
+    who.sort_unstable();
+    who.dedup();
+    assert_eq!(who.len(), WRITERS as usize);
+}
+
+#[tokio::test]
+async fn idle_transaction_times_out_and_rolls_back() {
+    let dir = TempDir::new().expect("tmp");
+    let db = open_with(
+        &dir,
+        "a.db",
+        TenantDbOptions::default().with_tx_idle_timeout(Duration::from_millis(100)),
+    )
+    .await;
+
+    let mut tx = db.begin(TxMode::Write).await.expect("begin");
+    tx.execute("INSERT INTO t (v) VALUES ('abandoned')", tenant_params![])
+        .await
+        .expect("insert");
+    sleep(Duration::from_millis(400)).await;
+    let err = tx
+        .execute("INSERT INTO t (v) VALUES ('late')", tenant_params![])
+        .await
+        .expect_err("timed out");
+    assert!(matches!(err, TenantDbError::TransactionTimedOut), "{err:?}");
+    let err = tx.commit().await.expect_err("commit after timeout");
+    assert!(matches!(err, TenantDbError::TransactionTimedOut), "{err:?}");
+    assert_eq!(db.tx_stats().idle_timeouts, 1);
+    assert_eq!(settled_count(&db, "t").await, 0);
+}
+
+#[tokio::test]
+async fn slow_gap_between_statements_is_counted() {
+    let dir = TempDir::new().expect("tmp");
+    let db = open_with(
+        &dir,
+        "a.db",
+        TenantDbOptions::default().with_tx_gap_warn(Duration::from_millis(30)),
+    )
+    .await;
+    let mut tx = db.begin(TxMode::Write).await.expect("begin");
+    tx.execute("INSERT INTO t (v) VALUES ('a')", tenant_params![])
+        .await
+        .expect("fast");
+    assert_eq!(db.tx_stats().slow_gaps, 0);
+    sleep(Duration::from_millis(100)).await;
+    tx.execute("INSERT INTO t (v) VALUES ('b')", tenant_params![])
+        .await
+        .expect("after gap");
+    tx.commit().await.expect("commit");
+    assert_eq!(db.tx_stats().slow_gaps, 1);
+    assert_eq!(db.tx_stats().idle_timeouts, 0);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn readers_see_a_snapshot_while_a_writer_is_mid_transaction() {
+    let dir = TempDir::new().expect("tmp");
+    let db = open_plain(&dir, "a.db").await;
+    db.execute("INSERT INTO t (v) VALUES ('old')", tenant_params![])
+        .await
+        .expect("seed");
+
+    let mut writer = db.begin(TxMode::Write).await.expect("begin write");
+    writer
+        .execute("INSERT INTO t (v) VALUES ('new')", tenant_params![])
+        .await
+        .expect("insert");
+
+    // Autocommit reads are not blocked behind the open write transaction.
+    let during = timeout(
+        Duration::from_secs(2),
+        db.query("SELECT count(*) FROM t", tenant_params![]),
+    )
+    .await
+    .expect("read must not queue behind the writer")
+    .expect("query");
+    assert_eq!(during[0].i64(0).expect("n"), 1);
+
+    let mut reader = timeout(Duration::from_secs(2), db.begin(TxMode::Read))
+        .await
+        .expect("read begin must not queue behind the writer")
+        .expect("begin read");
+    let first = reader
+        .query("SELECT count(*) FROM t", tenant_params![])
+        .await
+        .expect("first");
+    assert_eq!(first[0].i64(0).expect("n"), 1);
+
+    // Read transactions cannot write.
+    let err = reader
+        .execute("INSERT INTO t (v) VALUES ('nope')", tenant_params![])
+        .await;
+    assert!(err.is_err(), "read tx must reject writes");
+
+    writer.commit().await.expect("commit");
+    assert_eq!(count(&db, "t").await, 2);
+    let again = reader
+        .query("SELECT count(*) FROM t", tenant_params![])
+        .await
+        .expect("again");
+    assert_eq!(again[0].i64(0).expect("n"), 1, "snapshot is stable");
+    reader.commit().await.expect("end read");
+}
+
+#[tokio::test]
+async fn read_connections_can_be_disabled() {
+    let dir = TempDir::new().expect("tmp");
+    let db = open_with(
+        &dir,
+        "a.db",
+        TenantDbOptions::default().with_read_connections(0),
+    )
+    .await;
+    db.execute("INSERT INTO t (v) VALUES ('x')", tenant_params![])
+        .await
+        .expect("seed");
+    let mut tx = db.begin(TxMode::Read).await.expect("begin read");
+    let rows = tx
+        .query("SELECT count(*) FROM t", tenant_params![])
+        .await
+        .expect("read");
+    assert_eq!(rows[0].i64(0).expect("n"), 1);
+    tx.commit().await.expect("end");
+}
+
+#[tokio::test]
+async fn reentrant_write_begin_fails_fast() {
+    let dir = TempDir::new().expect("tmp");
+    let db = open_plain(&dir, "a.db").await;
+    let db2 = db.clone();
+    reentrancy_scope(async move {
+        let tx = db2.begin(TxMode::Write).await.expect("first");
+        let err = timeout(Duration::from_secs(1), db2.begin(TxMode::Write))
+            .await
+            .expect("must not queue behind itself")
+            .expect_err("re-entrant");
+        assert!(
+            matches!(err, TenantDbError::ReentrantTransaction),
+            "{err:?}"
+        );
+        let err = timeout(
+            Duration::from_secs(1),
+            db2.execute("CREATE TABLE z (a INTEGER)", tenant_params![]),
+        )
+        .await
+        .expect("no deadlock")
+        .expect_err("re-entrant execute");
+        assert!(
+            matches!(err, TenantDbError::ReentrantTransaction),
+            "{err:?}"
+        );
+        let err = db2
+            .transaction(|_| Ok::<_, TenantDbError>(()))
+            .await
+            .expect_err("re-entrant closure tx");
+        assert!(
+            matches!(err, TenantDbError::ReentrantTransaction),
+            "{err:?}"
+        );
+        tx.commit().await.expect("commit");
+        // Released: the same task can begin again.
+        db2.begin(TxMode::Write)
+            .await
+            .expect("second")
+            .rollback()
+            .await
+            .expect("rollback");
+    })
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn reentrancy_is_per_task_and_spawned_tasks_do_not_inherit_it() {
+    let dir = TempDir::new().expect("tmp");
+    let db = open_plain(&dir, "a.db").await;
+    let parent_db = db.clone();
+    tokio::spawn(async move {
+        let tx = parent_db.begin(TxMode::Write).await.expect("parent begin");
+        let err = parent_db.begin(TxMode::Write).await.expect_err("same task");
+        assert!(
+            matches!(err, TenantDbError::ReentrantTransaction),
+            "{err:?}"
+        );
+
+        // A spawned child is a different task: it queues (not re-entrant) and
+        // proceeds once the parent commits.
+        let child_db = parent_db.clone();
+        let child = tokio::spawn(async move {
+            child_db
+                .begin(TxMode::Write)
+                .await
+                .map(|_| ())
+                .map_err(|e| e.to_string())
+        });
+        sleep(Duration::from_millis(50)).await;
+        assert!(!child.is_finished(), "child waits for the writer");
+        tx.commit().await.expect("commit");
+        child.await.expect("join").expect("child begin");
+    })
+    .await
+    .expect("parent");
+}
+
+#[tokio::test]
+async fn commit_whose_reply_is_lost_reports_outcome_unknown() {
+    let dir = TempDir::new().expect("tmp");
+    let db = open_plain(&dir, "a.db").await;
+    let mut tx = db.begin(TxMode::Write).await.expect("begin");
+    tx.execute("INSERT INTO t (v) VALUES ('maybe')", tenant_params![])
+        .await
+        .expect("insert");
+    db.inject_drop_next_commit_reply();
+    let err = tx.commit().await.expect_err("reply lost");
+    assert!(
+        matches!(err, TenantDbError::CommitOutcomeUnknown),
+        "{err:?}"
+    );
+    assert!(!err.is_retryable());
+    // The data did commit; a retrying caller must verify, not assume.
+    assert_eq!(count(&db, "t").await, 1);
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn interactive_transactions_do_not_stall_the_async_runtime() {
+    let dir = TempDir::new().expect("tmp");
+    let db = open_plain(&dir, "big.db").await;
+
+    let stop = Arc::new(AtomicBool::new(false));
+    let stop_in = Arc::clone(&stop);
+    let ticker = tokio::spawn(async move {
+        let mut tick = interval(Duration::from_millis(1));
+        tick.set_missed_tick_behavior(MissedTickBehavior::Delay);
+        let mut last = Instant::now();
+        let mut worst = Duration::ZERO;
+        let mut ticks = 0_u32;
+        while !stop_in.load(Ordering::Acquire) {
+            tick.tick().await;
+            let now = Instant::now();
+            worst = worst.max(now - last);
+            last = now;
+            ticks += 1;
+        }
+        (worst, ticks)
+    });
+    sleep(Duration::from_millis(20)).await;
+
+    let mut tx = db.begin(TxMode::Write).await.expect("begin");
+    for i in 0..5_000_i64 {
+        tx.execute(
+            "INSERT INTO t (v) VALUES (?1)",
+            tenant_params![format!("payload-{i:0>200}")],
+        )
+        .await
+        .expect("insert");
+    }
+    tx.commit().await.expect("commit");
+    stop.store(true, Ordering::Release);
+    let (worst, ticks) = ticker.await.expect("ticker");
+
+    assert_eq!(count(&db, "t").await, 5_000);
+    assert!(ticks > 10, "ticker ran ({ticks} ticks)");
+    assert!(
+        worst < Duration::from_millis(100),
+        "runtime stalled: worst tick gap {worst:?}"
     );
 }

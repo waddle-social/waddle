@@ -2,9 +2,11 @@
 
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::Ordering;
+use std::sync::mpsc::{Receiver, RecvTimeoutError};
 use std::sync::Arc;
 use std::thread;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use tokio::sync::mpsc::UnboundedReceiver;
 use tokio::sync::oneshot;
@@ -12,12 +14,14 @@ use tokio::sync::oneshot;
 use crate::tenant_db::blocking::block_on;
 use crate::tenant_db::error::TenantDbError;
 use crate::tenant_db::options::{LimitSlot, TenantDbOptions};
+use crate::tenant_db::tx::{BeginReq, Faults, Reply, Stats, TxCmd, TxMode, TxShared};
 use crate::tenant_db::value::{Row, Value};
 
 pub(crate) type Job = Box<dyn FnOnce(&mut Worker) + Send>;
 
 pub(crate) enum Msg {
     Job(Job),
+    Begin(BeginReq),
     Shutdown(oneshot::Sender<Result<(), TenantDbError>>),
 }
 
@@ -35,6 +39,17 @@ pub(crate) struct Worker {
     retry: RetryConfig,
     poisoned: Option<String>,
     rng: u64,
+    read_only: bool,
+    idle_timeout: Duration,
+    gap_warn: Duration,
+    stats: Arc<Stats>,
+    faults: Arc<Faults>,
+}
+
+/// Shared inputs for building any worker of one tenant.
+pub(crate) struct WorkerShared {
+    pub(crate) stats: Arc<Stats>,
+    pub(crate) faults: Arc<Faults>,
 }
 
 /// Synchronous statement access inside a transaction closure. It runs on the
@@ -81,6 +96,10 @@ fn path_str(path: &Path) -> Result<&str, TenantDbError> {
     })
 }
 
+fn millis(d: Duration) -> u64 {
+    u64::try_from(d.as_millis()).unwrap_or(u64::MAX)
+}
+
 fn panic_message(payload: &(dyn std::any::Any + Send)) -> String {
     if let Some(s) = payload.downcast_ref::<&str>() {
         (*s).to_owned()
@@ -93,16 +112,56 @@ fn panic_message(payload: &(dyn std::any::Any + Send)) -> String {
 
 impl Worker {
     /// Open the file, configure the connection and verify it is in autocommit.
-    pub(crate) fn open(path: &Path, opts: &TenantDbOptions) -> Result<Self, TenantDbError> {
+    pub(crate) fn open(
+        path: &Path,
+        opts: &TenantDbOptions,
+        shared: &WorkerShared,
+    ) -> Result<Self, TenantDbError> {
         let db = block_on(turso::Builder::new_local(path_str(path)?).build())
             .map_err(|e| TenantDbError::from_turso(&e))?;
+        let mut worker = Self::from_db(db, path, opts, shared, false)?;
+        worker.pragma("journal_mode", "WAL")?;
+        worker.pragma("foreign_keys", if opts.foreign_keys { "ON" } else { "OFF" })?;
+        worker.pragma("cache_size", format!("-{}", opts.cache_size_kib))?;
+        worker.ensure_autocommit()?;
+        if let Some(expected) = opts.expected_schema_version {
+            worker.check_schema_version(expected)?;
+        }
+        Ok(worker)
+    }
+
+    /// A read-only worker with its own connection to an already open database.
+    pub(crate) fn open_reader(
+        db: turso::Database,
+        path: &Path,
+        opts: &TenantDbOptions,
+        shared: &WorkerShared,
+    ) -> Result<Self, TenantDbError> {
+        let mut worker = Self::from_db(db, path, opts, shared, true)?;
+        worker.pragma("query_only", 1)?;
+        worker.pragma("cache_size", format!("-{}", opts.cache_size_kib))?;
+        worker.ensure_autocommit()?;
+        Ok(worker)
+    }
+
+    pub(crate) fn database(&self) -> turso::Database {
+        self._db.clone()
+    }
+
+    fn from_db(
+        db: turso::Database,
+        path: &Path,
+        opts: &TenantDbOptions,
+        shared: &WorkerShared,
+        read_only: bool,
+    ) -> Result<Self, TenantDbError> {
         let conn = db.connect().map_err(|e| TenantDbError::from_turso(&e))?;
         conn.busy_timeout(opts.busy_timeout)
             .map_err(|e| TenantDbError::from_turso(&e))?;
         let seed = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .map_or(0x9E37_79B9_7F4A_7C15, |d| d.as_nanos() as u64);
-        let mut worker = Self {
+        Ok(Self {
             conn,
             _db: db,
             path: path.to_path_buf(),
@@ -113,15 +172,170 @@ impl Worker {
             },
             poisoned: None,
             rng: seed | 1,
-        };
-        worker.pragma("journal_mode", "WAL")?;
-        worker.pragma("foreign_keys", if opts.foreign_keys { "ON" } else { "OFF" })?;
-        worker.pragma("cache_size", format!("-{}", opts.cache_size_kib))?;
-        worker.ensure_autocommit()?;
-        if let Some(expected) = opts.expected_schema_version {
-            worker.check_schema_version(expected)?;
+            read_only,
+            idle_timeout: opts.tx_idle_timeout,
+            gap_warn: opts.tx_gap_warn,
+            stats: Arc::clone(&shared.stats),
+            faults: Arc::clone(&shared.faults),
+        })
+    }
+
+    /// Roll back whatever is open and verify autocommit; poison on failure.
+    fn rollback(&mut self) {
+        if matches!(self.conn.is_autocommit(), Ok(true)) {
+            return;
         }
-        Ok(worker)
+        if let Err(e) = block_on(self.conn.execute("ROLLBACK", ())) {
+            self.poison(format!("rollback failed: {e}"));
+            return;
+        }
+        if !matches!(self.conn.is_autocommit(), Ok(true)) {
+            self.poison("connection still in a transaction after rollback");
+        }
+    }
+
+    fn begin_tx(&mut self, mode: TxMode) -> Result<(), TenantDbError> {
+        self.check_poisoned()?;
+        self.ensure_autocommit()?;
+        match mode {
+            TxMode::Write => self.retrying("BEGIN IMMEDIATE"),
+            TxMode::Read => self.retrying("BEGIN DEFERRED"),
+        }
+    }
+
+    /// Start an interactive transaction and serve only its command channel
+    /// until it commits, rolls back, is abandoned or goes idle.
+    pub(crate) fn serve_begin(&mut self, req: BeginReq) {
+        let BeginReq {
+            mode,
+            shared,
+            cmds,
+            reply,
+        } = req;
+        if reply.is_closed() {
+            shared.ended();
+            return;
+        }
+        if let Err(e) = self.begin_tx(mode) {
+            shared.ended();
+            let _ = reply.send(Err(e));
+            return;
+        }
+        if reply.send(Ok(())).is_err() {
+            self.rollback();
+            shared.ended();
+            return;
+        }
+        self.drive_tx(&shared, &cmds);
+    }
+
+    fn drive_tx(&mut self, shared: &TxShared, cmds: &Receiver<TxCmd>) {
+        let mut last = Instant::now();
+        loop {
+            let remaining = self.idle_timeout.saturating_sub(last.elapsed());
+            let cmd = match cmds.recv_timeout(remaining) {
+                Ok(cmd) => cmd,
+                Err(RecvTimeoutError::Timeout) => {
+                    self.rollback();
+                    shared.timed_out();
+                    self.stats.idle_timeout();
+                    tracing::warn!(
+                        path = %self.path.display(),
+                        idle_ms = millis(self.idle_timeout),
+                        "tenant db transaction idle timeout; rolled back"
+                    );
+                    return;
+                }
+                Err(RecvTimeoutError::Disconnected) => {
+                    self.rollback();
+                    shared.ended();
+                    return;
+                }
+            };
+            let gap = last.elapsed();
+            if gap > self.gap_warn {
+                self.stats.slow_gap();
+                tracing::warn!(
+                    path = %self.path.display(),
+                    gap_ms = millis(gap),
+                    threshold_ms = millis(self.gap_warn),
+                    "tenant db transaction idle between statements; non-database await inside the transaction?"
+                );
+            }
+            if !self.run_cmd(cmd, shared) {
+                return;
+            }
+            last = Instant::now();
+        }
+    }
+
+    /// Run one command; false when the transaction has ended.
+    fn run_cmd(&mut self, cmd: TxCmd, shared: &TxShared) -> bool {
+        match cmd {
+            TxCmd::Execute { sql, params, reply } => {
+                if reply.is_closed() {
+                    return true;
+                }
+                let result = self.raw_execute(&sql, &params);
+                self.finish_statement(result, reply, shared)
+            }
+            TxCmd::Query { sql, params, reply } => {
+                if reply.is_closed() {
+                    return true;
+                }
+                let result = self.raw_query(&sql, &params);
+                self.finish_statement(result, reply, shared)
+            }
+            TxCmd::Batch { sql, reply } => {
+                if reply.is_closed() {
+                    return true;
+                }
+                let result = self.raw_batch(&sql);
+                self.finish_statement(result, reply, shared)
+            }
+            TxCmd::Commit { reply } => {
+                let result = self.retrying("COMMIT");
+                if result.is_err() {
+                    self.rollback();
+                }
+                shared.ended();
+                if self
+                    .faults
+                    .drop_next_commit_reply
+                    .swap(false, Ordering::AcqRel)
+                {
+                    drop(reply);
+                } else {
+                    let _ = reply.send(result);
+                }
+                false
+            }
+            TxCmd::Rollback { reply } => {
+                self.rollback();
+                shared.ended();
+                let _ = reply.send(Ok(()));
+                false
+            }
+        }
+    }
+
+    /// Reply to a statement. If the engine ended the transaction on its own
+    /// (so later statements would autocommit), stop serving it.
+    fn finish_statement<T>(
+        &mut self,
+        mut result: Result<T, TenantDbError>,
+        reply: Reply<T>,
+        shared: &TxShared,
+    ) -> bool {
+        let ended = matches!(self.conn.is_autocommit(), Ok(true));
+        if ended {
+            if result.is_ok() {
+                result = Err(TenantDbError::TransactionEnded);
+            }
+            shared.ended();
+        }
+        let _ = reply.send(result);
+        !ended
     }
 
     fn pragma(&self, name: &str, value: impl std::fmt::Display) -> Result<(), TenantDbError> {
@@ -317,16 +531,24 @@ impl Worker {
 
 /// Thread body: serve requests until the channel closes or a shutdown arrives,
 /// then checkpoint.
-pub(crate) fn serve(mut worker: Worker, mut rx: UnboundedReceiver<Msg>, _slot: LimitSlot) {
+pub(crate) fn serve(mut worker: Worker, mut rx: UnboundedReceiver<Msg>, _slot: Option<LimitSlot>) {
     while let Some(msg) = rx.blocking_recv() {
         match msg {
             Msg::Job(job) => job(&mut worker),
+            Msg::Begin(req) => worker.serve_begin(req),
             Msg::Shutdown(reply) => {
-                let result = worker.checkpoint();
+                let result = if worker.read_only {
+                    Ok(())
+                } else {
+                    worker.checkpoint()
+                };
                 let _ = reply.send(result);
                 return;
             }
         }
+    }
+    if worker.read_only {
+        return;
     }
     if let Err(e) = worker.checkpoint() {
         tracing::warn!(path = %worker.path.display(), error = %e, "tenant db checkpoint on shutdown failed");
