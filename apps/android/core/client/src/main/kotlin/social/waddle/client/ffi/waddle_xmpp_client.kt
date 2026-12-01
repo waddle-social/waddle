@@ -931,6 +931,8 @@ external fun uniffi_waddle_xmpp_client_ffi_checksum_method_waddleclient_fetch_ow
 ): Int
 external fun uniffi_waddle_xmpp_client_ffi_checksum_method_waddleclient_fetch_own_vcard4(
 ): Int
+external fun uniffi_waddle_xmpp_client_ffi_checksum_method_waddleclient_fetch_remote_vcard4(
+): Int
 external fun uniffi_waddle_xmpp_client_ffi_checksum_method_waddleclient_fetch_user_pep_profile(
 ): Int
 external fun uniffi_waddle_xmpp_client_ffi_checksum_method_waddleclient_fetch_vcard4(
@@ -1295,6 +1297,8 @@ external fun uniffi_waddle_xmpp_client_ffi_fn_method_waddleclient_disable_avatar
 external fun uniffi_waddle_xmpp_client_ffi_fn_method_waddleclient_fetch_own_activity(`ptr`: Long,
 ): Long
 external fun uniffi_waddle_xmpp_client_ffi_fn_method_waddleclient_fetch_own_vcard4(`ptr`: Long,
+): Long
+external fun uniffi_waddle_xmpp_client_ffi_fn_method_waddleclient_fetch_remote_vcard4(`ptr`: Long,`jid`: RustBuffer.ByValue,
 ): Long
 external fun uniffi_waddle_xmpp_client_ffi_fn_method_waddleclient_fetch_user_pep_profile(`ptr`: Long,`jid`: RustBuffer.ByValue,
 ): Long
@@ -1870,6 +1874,9 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_waddle_xmpp_client_ffi_checksum_method_waddleclient_fetch_own_vcard4() != 59774) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_waddle_xmpp_client_ffi_checksum_method_waddleclient_fetch_remote_vcard4() != 11927) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_waddle_xmpp_client_ffi_checksum_method_waddleclient_fetch_user_pep_profile() != 55127) {
@@ -3343,6 +3350,17 @@ public interface WaddleClientInterface {
      * vCard, so an editor must not open empty on a failed lookup.
      */
     suspend fun `fetchOwnVcard4`(): WaddleVCard4?
+
+    /**
+     * XEP-0292: fetch `jid`'s vCard4 like [`Self::fetch_vcard4`], but
+     * keep the lookup's outcome typed: `Ok(None)` only when the node or
+     * item is confirmed absent (`item-not-found`, or an empty reply);
+     * any other stanza error (`forbidden`, `service-unavailable`, ...)
+     * surfaces as [`WaddleError::Stanza`] and a transport failure as
+     * `Timeout` / `Transport` / `NotConnected`. For callers that back
+     * off differently per outcome, such as remote-name resolution.
+     */
+    suspend fun `fetchRemoteVcard4`(`jid`: kotlin.String): WaddleVCard4?
 
     /**
      * Fetch `jid`'s mood/activity/tune PEP nodes in one call (wasm
@@ -6481,6 +6499,36 @@ open class WaddleClient: Disposable, AutoCloseable, WaddleClientInterface
             UniffiLib.uniffi_waddle_xmpp_client_ffi_fn_method_waddleclient_fetch_own_vcard4(
                 uniffiHandle,
 
+            )
+        },
+        { future, callback, continuation -> UniffiLib.ffi_waddle_xmpp_client_ffi_rust_future_poll_rust_buffer(future, callback, continuation) },
+        { future, continuation -> UniffiLib.ffi_waddle_xmpp_client_ffi_rust_future_complete_rust_buffer(future, continuation) },
+        { future -> UniffiLib.ffi_waddle_xmpp_client_ffi_rust_future_free_rust_buffer(future) },
+        // lift function
+        { FfiConverterOptionalTypeWaddleVCard4.lift(it) },
+        // Error FFI converter
+        WaddleException.ErrorHandler,
+    )
+    }
+
+
+    /**
+     * XEP-0292: fetch `jid`'s vCard4 like [`Self::fetch_vcard4`], but
+     * keep the lookup's outcome typed: `Ok(None)` only when the node or
+     * item is confirmed absent (`item-not-found`, or an empty reply);
+     * any other stanza error (`forbidden`, `service-unavailable`, ...)
+     * surfaces as [`WaddleError::Stanza`] and a transport failure as
+     * `Timeout` / `Transport` / `NotConnected`. For callers that back
+     * off differently per outcome, such as remote-name resolution.
+     */
+    @Throws(WaddleException::class)
+    @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
+    override suspend fun `fetchRemoteVcard4`(`jid`: kotlin.String) : WaddleVCard4? {
+        return uniffiRustCallAsync(
+        callWithHandle { uniffiHandle ->
+            UniffiLib.uniffi_waddle_xmpp_client_ffi_fn_method_waddleclient_fetch_remote_vcard4(
+                uniffiHandle,
+                FfiConverterString.lower(`jid`),
             )
         },
         { future, callback, continuation -> UniffiLib.ffi_waddle_xmpp_client_ffi_rust_future_poll_rust_buffer(future, callback, continuation) },

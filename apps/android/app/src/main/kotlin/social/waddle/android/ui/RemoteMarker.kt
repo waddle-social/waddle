@@ -14,7 +14,7 @@ import androidx.compose.material3.TooltipBox
 import androidx.compose.material3.TooltipDefaults
 import androidx.compose.material3.rememberTooltipState
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
@@ -38,15 +38,21 @@ val LocalRemoteNames = compositionLocalOf<RemoteNameSource?> { null }
  * A small globe after the name of a person on another server. Tap (or
  * long-press, or hover with a pointer) shows their full JID and home
  * server. Nothing for local people, anonymous occupants ([jid] `null`)
- * or room addresses ([isRoom]). Showing it also asks the session to
- * look up the person's name when it is not yet known.
+ * or room addresses ([isRoom]). While it is shown the session keeps
+ * trying to look up the person's name when it is not yet known.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun RemoteMarker(jid: String?, modifier: Modifier = Modifier, isRoom: (String) -> Boolean = { false }) {
     val user = remoteUserOf(jid, LocalSelfJid.current, isRoom) ?: return
     LocalRemoteNames.current?.let { source ->
-        LaunchedEffect(source, user.bareJid) { source.ensure(user.bareJid) }
+        // Watching, not a one-shot ensure: a lookup dropped by the rate
+        // limit or run before the session was live is retried while the
+        // marker stays on screen.
+        DisposableEffect(source, user.bareJid) {
+            val release = source.watch(user.bareJid)
+            onDispose(release)
+        }
     }
     val state = rememberTooltipState(isPersistent = true)
     val scope = rememberCoroutineScope()

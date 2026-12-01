@@ -1311,6 +1311,17 @@ public protocol WaddleClientProtocol: AnyObject, Sendable {
     func fetchOwnVcard4() async throws  -> WaddleVCard4?
 
     /**
+     * XEP-0292: fetch `jid`'s vCard4 like [`Self::fetch_vcard4`], but
+     * keep the lookup's outcome typed: `Ok(None)` only when the node or
+     * item is confirmed absent (`item-not-found`, or an empty reply);
+     * any other stanza error (`forbidden`, `service-unavailable`, ...)
+     * surfaces as [`WaddleError::Stanza`] and a transport failure as
+     * `Timeout` / `Transport` / `NotConnected`. For callers that back
+     * off differently per outcome, such as remote-name resolution.
+     */
+    func fetchRemoteVcard4(jid: String) async throws  -> WaddleVCard4?
+
+    /**
      * Fetch `jid`'s mood/activity/tune PEP nodes in one call (wasm
      * `fetch_user_pep_profile` parity): each node is queried with a
      * XEP-0060 items request, and per-node failures (absent node,
@@ -4055,6 +4066,32 @@ open func fetchOwnVcard4()async throws  -> WaddleVCard4?  {
                 uniffi_waddle_xmpp_client_ffi_fn_method_waddleclient_fetch_own_vcard4(
                     self.uniffiCloneHandle()
 
+                )
+            },
+            pollFunc: ffi_waddle_xmpp_client_ffi_rust_future_poll_rust_buffer,
+            completeFunc: ffi_waddle_xmpp_client_ffi_rust_future_complete_rust_buffer,
+            freeFunc: ffi_waddle_xmpp_client_ffi_rust_future_free_rust_buffer,
+            liftFunc: FfiConverterOptionTypeWaddleVCard4.lift,
+            errorHandler: FfiConverterTypeWaddleError_lift
+        )
+}
+
+    /**
+     * XEP-0292: fetch `jid`'s vCard4 like [`Self::fetch_vcard4`], but
+     * keep the lookup's outcome typed: `Ok(None)` only when the node or
+     * item is confirmed absent (`item-not-found`, or an empty reply);
+     * any other stanza error (`forbidden`, `service-unavailable`, ...)
+     * surfaces as [`WaddleError::Stanza`] and a transport failure as
+     * `Timeout` / `Transport` / `NotConnected`. For callers that back
+     * off differently per outcome, such as remote-name resolution.
+     */
+open func fetchRemoteVcard4(jid: String)async throws  -> WaddleVCard4?  {
+    return
+        try  await uniffiRustCallAsync(
+            rustFutureFunc: {
+                uniffi_waddle_xmpp_client_ffi_fn_method_waddleclient_fetch_remote_vcard4(
+                    self.uniffiCloneHandle(),
+                    FfiConverterString.lower(jid)
                 )
             },
             pollFunc: ffi_waddle_xmpp_client_ffi_rust_future_poll_rust_buffer,
@@ -25952,6 +25989,9 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_waddle_xmpp_client_ffi_checksum_method_waddleclient_fetch_own_vcard4() != 59774) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_waddle_xmpp_client_ffi_checksum_method_waddleclient_fetch_remote_vcard4() != 11927) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_waddle_xmpp_client_ffi_checksum_method_waddleclient_fetch_user_pep_profile() != 55127) {

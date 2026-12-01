@@ -29,4 +29,12 @@ fun remoteUserOf(jid: String?, selfJid: String?, isRoom: (String) -> Boolean = {
 interface RemoteNameSource {
     /** Look up [jid]'s name if it is a remote person with no known name. */
     fun ensure(jid: String?)
+
+    /**
+     * Keep [jid]'s name lookup going while a surface shows it: ensures
+     * now, then re-ensures on a coarse timer so a lookup that was
+     * rate-limited or could not run (no session yet) is retried. Returns
+     * the release; call it when the surface leaves.
+     */
+    fun watch(jid: String?): () -> Unit
 }

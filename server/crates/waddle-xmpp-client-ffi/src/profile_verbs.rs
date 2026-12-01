@@ -488,6 +488,29 @@ impl WaddleClient {
         }
     }
 
+    /// XEP-0292: fetch `jid`'s vCard4 like [`Self::fetch_vcard4`], but
+    /// keep the lookup's outcome typed: `Ok(None)` only when the node or
+    /// item is confirmed absent (`item-not-found`, or an empty reply);
+    /// any other stanza error (`forbidden`, `service-unavailable`, ...)
+    /// surfaces as [`WaddleError::Stanza`] and a transport failure as
+    /// `Timeout` / `Transport` / `NotConnected`. For callers that back
+    /// off differently per outcome, such as remote-name resolution.
+    pub async fn fetch_remote_vcard4(
+        &self,
+        jid: String,
+    ) -> Result<Option<WaddleVCard4>, WaddleError> {
+        let jid = self.require_bare_jid(&jid)?;
+        let handle = self.clone_handle().await.ok_or(WaddleError::NotConnected)?;
+        let iq = build_fetch_vcard4_iq(jid.as_str(), &Uuid::new_v4().to_string());
+        let reply = send_iq_with_timeout(&handle, iq).await;
+        if let Ok(result) = &reply {
+            if let Some(vcard) = parse_pep_vcard4(result) {
+                self.display_names().observe_vcard(&jid, &vcard);
+            }
+        }
+        own_vcard4_from_lookup(reply)
+    }
+
     /// XEP-0292: the account's own vCard4, for editing. `Ok(None)` only
     /// when there is confirmed to be none; unlike [`Self::fetch_vcard4`],
     /// a lookup that fails (not connected, timeout, any stanza error but

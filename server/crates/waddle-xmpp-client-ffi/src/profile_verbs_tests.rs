@@ -949,6 +949,45 @@ mod validation {
         ));
     }
 
+    /// Remote-name resolution backs off longer after a refusal than
+    /// after a miss, so the lookup must tell them apart.
+    #[test]
+    fn remote_vcard4_refusals_stay_typed_while_absence_is_none() {
+        for condition in ["forbidden", "service-unavailable"] {
+            assert_eq!(
+                own_vcard4_from_lookup(Err(stanza_error(condition))).unwrap_err(),
+                WaddleError::Stanza {
+                    condition: condition.to_string(),
+                    text: None,
+                }
+            );
+        }
+        assert!(
+            own_vcard4_from_lookup(Err(stanza_error(STANZA_CONDITION_ITEM_NOT_FOUND)))
+                .unwrap()
+                .is_none()
+        );
+    }
+
+    #[tokio::test]
+    async fn fetch_remote_vcard4_validates_and_requires_connection() {
+        let client = offline_client();
+        assert_eq!(
+            client
+                .fetch_remote_vcard4("not a jid".to_string())
+                .await
+                .unwrap_err(),
+            WaddleError::InvalidJid
+        );
+        assert_eq!(
+            client
+                .fetch_remote_vcard4("juliet@waddle.test".to_string())
+                .await
+                .unwrap_err(),
+            WaddleError::NotConnected
+        );
+    }
+
     #[tokio::test]
     async fn fetch_own_vcard4_requires_connection() {
         assert_eq!(

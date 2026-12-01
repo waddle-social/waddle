@@ -101,12 +101,14 @@ internal class ProfileVerbs(
      * logout or relogin records nothing.
      */
     suspend fun resolveRemoteName(jid: String): RemoteNameLookup {
-        val lease = activeSession.captureOwnerLease() ?: return RemoteNameLookup.Failed
+        val lease = activeSession.captureOwnerLease() ?: return RemoteNameLookup.NotReady
         val vcard = try {
-            when (val result = activeSession.invokeIfCurrent(lease) { it.fetchVcard4(jid) }) {
-                ActiveSession.LeaseInvocation.Stale,
-                ActiveSession.LeaseInvocation.NotConnected,
-                -> return RemoteNameLookup.Failed
+            // fetchRemoteVcard4, not fetchVcard4: only the former keeps a
+            // stanza error (forbidden, service-unavailable, ...) typed
+            // instead of folding it into "no vCard".
+            when (val result = activeSession.invokeIfCurrent(lease) { it.fetchRemoteVcard4(jid) }) {
+                ActiveSession.LeaseInvocation.Stale -> return RemoteNameLookup.Failed
+                ActiveSession.LeaseInvocation.NotConnected -> return RemoteNameLookup.NotReady
                 is ActiveSession.LeaseInvocation.Completed -> result.value
             }
         } catch (cancellation: CancellationException) {
