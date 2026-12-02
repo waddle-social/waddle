@@ -1,7 +1,8 @@
 name: waddle-apple-developerid
 
 # Builds the Mac app signed for Developer ID distribution and notarized, and
-# publishes it as a release and a workflow artifact. It holds the Developer ID signing key and
+# publishes it as a release, a workflow artifact and the update feed's
+# unstable build (waddle-apple-promote.yml makes a build the release). It holds the Developer ID signing key and
 # an App Store Connect key, so it runs only on main: never add a pull_request
 # or merge_group trigger, and keep it out of scripts/integration-ci.ts.
 on:
@@ -40,11 +41,15 @@ jobs:
     # Holds the signing secrets; the environment admits main only.
     environment: apple-signing
     permissions:
-      # Publishes the disk image as a release.
+      # Publishes the disk image as a release and the feed to the appcast branch.
       contents: write
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+      - name: Set up Bun
+        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
+        with:
+          bun-version: 1.4.4
       - name: Install pinned Rust toolchain
         working-directory: server
         run: rustup toolchain install
@@ -59,6 +64,7 @@ jobs:
           DEVELOPER_ID_P12_BASE64: ${{ secrets.DEVELOPER_ID_P12_BASE64 }}
           DEVELOPER_ID_P12_PASSWORD: ${{ secrets.DEVELOPER_ID_P12_PASSWORD }}
           DEVELOPER_ID_PROFILE_BASE64: ${{ secrets.DEVELOPER_ID_PROFILE_BASE64 }}
+          UPDATE_SIGNING_KEY: ${{ secrets.UPDATE_SIGNING_KEY }}
           COMMIT: ${{ github.sha }}
         run: |
           # Commit-timestamp minutes, as the Android build numbers its builds:
@@ -86,9 +92,15 @@ jobs:
           export ASC_KEY_PATH="$secrets/AuthKey_${ASC_KEY_ID}.p8"
           printf '%s\n' "$ASC_KEY_P8" > "$ASC_KEY_PATH"
 
+          # An installed app only accepts a build signed with this key.
+          : "${UPDATE_SIGNING_KEY:?}"
+          export UPDATE_SIGNING_KEY_PATH="$secrets/update-signing-key"
+          printf '%s\n' "$UPDATE_SIGNING_KEY" > "$UPDATE_SIGNING_KEY_PATH"
+
           dmg="$(bash apps/apple/scripts/developer-id-dmg.sh "$RUNNER_TEMP/dmg")"
           {
             echo "path=$dmg"
+            echo "update=${dmg%.dmg}.update.json"
             echo "name=$(basename "$dmg" .dmg)"
             echo "symbols=${dmg%.dmg}.dSYM.zip"
           } >> "$GITHUB_OUTPUT"
@@ -116,15 +128,25 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           DMG: ${{ steps.package.outputs.path }}
+          UPDATE: ${{ steps.package.outputs.update }}
           BUILD: ${{ steps.package.outputs.build }}
         run: |
           sha="$(git rev-parse --short HEAD)"
+          tag="macos-b${BUILD}-${sha}"
           asset="$RUNNER_TEMP/waddle-macos.dmg"
           cp "$DMG" "$asset"
-          gh release create "macos-b${BUILD}-${sha}" --target "$GITHUB_SHA" --latest=false \
+          # The update signature travels with the image, so promoting this
+          # build later needs neither the key nor a rebuild.
+          update="$RUNNER_TEMP/waddle-macos.update.json"
+          cp "$UPDATE" "$update"
+          gh release create "$tag" --target "$GITHUB_SHA" --latest=false \
             --title "macOS ${sha}" \
             --notes "commit ${sha} — Waddle for Mac (macOS 14 or later, Apple silicon and Intel), signed with Developer ID and notarized. Install: open waddle-macos.dmg and drag Waddle to Applications." \
-            "$asset"
+            "$asset" "$update"
+          # Offer it to installs on the unstable channel.
+          bash apps/apple/scripts/publish-update-feed.sh unstable "$update" \
+            "https://github.com/${GITHUB_REPOSITORY}/releases/download/${tag}/waddle-macos.dmg" \
+            "$(git show -s --format=%s HEAD)"
           # Keep the newest 10. A failure here must not fail a published build.
           {
             gh release list --limit 100 --json tagName,createdAt \
