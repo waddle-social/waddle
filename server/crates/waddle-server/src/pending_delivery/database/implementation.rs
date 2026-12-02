@@ -194,6 +194,26 @@ impl DatabasePendingDeliveryStorage {
         Self::from_database(db, quota).await
     }
 
+    /// Wrap a tenant database whose schema is the consolidated baseline
+    /// (ADR-0022): no schema bootstrap runs.
+    pub(crate) fn from_baseline_database(
+        db: Database,
+        quota: QuotaPolicy,
+    ) -> Result<Self, PendingStorageError> {
+        if !db.schema_is_baseline() {
+            return Err(PendingStorageError::Other(
+                "pending delivery needs a baseline-schema tenant database".to_string(),
+            ));
+        }
+        Ok(Self {
+            db,
+            quota,
+            fencing: None,
+            ack_windows: Default::default(),
+            retired_ledger: Default::default(),
+        })
+    }
+
     pub(crate) async fn from_database(
         db: Database,
         quota: QuotaPolicy,
