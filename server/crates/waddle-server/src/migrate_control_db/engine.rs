@@ -6,7 +6,11 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use futures::TryStreamExt;
 use serde_json::Value as Json;
+use waddle_broker_core::identity::TenantId;
 use waddle_tenancy::tenant_db::Value;
+
+use crate::config::LineageConfig;
+use crate::db::lineage::{DeploymentUuid, LineageAction, LineageUuid};
 
 use super::catalog::{spec_of, Rule, TableSpec, Treatment, CATALOG};
 use super::destination::{self, Destination};
@@ -31,6 +35,9 @@ pub struct MigrateOptions {
     pub assume_server_stopped: bool,
     /// Place every row and count, but write nothing.
     pub dry_run: bool,
+    /// The deployment's `WADDLE_DEPLOYMENT_UUID`, which every migrated tenant
+    /// file is enrolled under.
+    pub deployment_uuid: DeploymentUuid,
 }
 
 /// What happened to one table.
@@ -52,6 +59,9 @@ pub struct TableReport {
 pub struct Report {
     pub dry_run: bool,
     pub tenants: Vec<String>,
+    /// The lineage UUID each tenant file was enrolled under and verified
+    /// with (empty on a dry run).
+    pub lineage: BTreeMap<String, String>,
     pub tables: Vec<TableReport>,
 }
 
@@ -341,6 +351,10 @@ pub async fn migrate(options: &MigrateOptions) -> Result<Report, MigrateError> {
         indexes: &indexes,
     };
 
+    let lineage_config = LineageConfig {
+        deployment_uuid: Some(options.deployment_uuid),
+        action: Some(LineageAction::Enroll),
+    };
     let destinations = if options.dry_run {
         Vec::new()
     } else {
@@ -349,6 +363,7 @@ pub async fn migrate(options: &MigrateOptions) -> Result<Report, MigrateError> {
             map.tenants(),
             &order,
             options.force_empty_check,
+            &lineage_config,
         )
         .await?
     };
@@ -364,6 +379,7 @@ pub async fn migrate(options: &MigrateOptions) -> Result<Report, MigrateError> {
         fallback,
         dry_run: options.dry_run,
     };
+    let mut enrolled: Vec<(TenantId, LineageUuid)> = Vec::new();
     let tables = match run.run_tables(&order, &present).await {
         Ok(tables) => tables,
         Err(error) => {
@@ -376,7 +392,19 @@ pub async fn migrate(options: &MigrateOptions) -> Result<Report, MigrateError> {
             destination::abandon(run.copier.destinations).await;
             return Err(error);
         }
+        enrolled = run
+            .copier
+            .destinations
+            .iter()
+            .map(|d| (d.tenant.clone(), d.lineage))
+            .collect();
         destination::commit(run.copier.destinations).await?;
+        // Startup verifies without an action; so does this.
+        let verify_only = LineageConfig {
+            deployment_uuid: Some(options.deployment_uuid),
+            action: None,
+        };
+        destination::verify_enrolled(&options.data_dir, &enrolled, &verify_only).await?;
     }
     Ok(Report {
         dry_run: options.dry_run,
@@ -384,6 +412,10 @@ pub async fn migrate(options: &MigrateOptions) -> Result<Report, MigrateError> {
             .tenants()
             .iter()
             .map(|t| t.as_str().to_owned())
+            .collect(),
+        lineage: enrolled
+            .iter()
+            .map(|(tenant, lineage)| (tenant.as_str().to_owned(), lineage.to_string()))
             .collect(),
         tables,
     })

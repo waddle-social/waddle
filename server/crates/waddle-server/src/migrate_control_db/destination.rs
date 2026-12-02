@@ -11,6 +11,9 @@ use waddle_tenancy::tenant_schema::{TENANT_BASELINE_SQL, TENANT_SCHEMA_VERSION};
 
 use super::catalog::{TableSpec, Treatment};
 use super::error::MigrateError;
+use crate::config::LineageConfig;
+use crate::db::lineage::{self, LineageUuid};
+use crate::db::Database;
 
 /// An idle gap between statements of the one long transaction per tenant is
 /// normal here: the other tenants' tables are being copied meanwhile.
@@ -85,6 +88,8 @@ pub struct Destination {
     created: bool,
     db: TenantDb,
     tx: Option<TenantTxHandle>,
+    /// The lineage this file was enrolled under.
+    pub lineage: LineageUuid,
 }
 
 impl Destination {
@@ -127,6 +132,7 @@ pub async fn prepare(
     tenants: &[TenantId],
     copied: &[&'static TableSpec],
     force: bool,
+    lineage: &LineageConfig,
 ) -> Result<Vec<Destination>, MigrateError> {
     std::fs::create_dir_all(data_dir).map_err(|error| MigrateError::io(data_dir, error))?;
     let probed: Vec<&'static TableSpec> = copied
@@ -198,7 +204,7 @@ pub async fn prepare(
     let template = data_dir.join("template.db");
     let mut opened: Vec<Destination> = Vec::new();
     for tenant in tenants {
-        match open_one(data_dir, &template, tenant).await {
+        match open_one(data_dir, &template, tenant, lineage).await {
             Ok(destination) => opened.push(destination),
             Err(error) => {
                 abandon(opened).await;
@@ -213,6 +219,7 @@ async fn open_one(
     data_dir: &Path,
     template: &Path,
     tenant: &TenantId,
+    lineage: &LineageConfig,
 ) -> Result<Destination, MigrateError> {
     let path = tenant_path(data_dir, tenant);
     let created = !path.exists();
@@ -223,6 +230,29 @@ async fn open_one(
         provision_from_template(template, &path).await?;
     }
     let db = TenantDb::open(&path, options()).await?;
+    // The lineage API opens its own transactions, so the file is enrolled
+    // before the long copy transaction begins. A file enrolled but never
+    // copied into holds no data (the occupied check looks at data tables
+    // only); a later run enrolls it again idempotently.
+    let enrolled = {
+        let database = Database::from_tenant_db(tenant.as_str(), db.clone());
+        match lineage::ensure_table(&database).await {
+            Ok(()) => lineage::enroll(&database, lineage).await,
+            Err(error) => Err(error),
+        }
+    };
+    let lineage_uuid = match enrolled {
+        Ok(attested) => attested.lineage_uuid,
+        Err(error) => {
+            let _ = db.close().await;
+            if created {
+                remove_files(&path);
+            }
+            return Err(MigrateError::Refused(format!(
+                "enrolling lineage of {tenant}: {error}"
+            )));
+        }
+    };
     let tx = match db.begin(TxMode::Write).await {
         Ok(tx) => tx,
         Err(error) => {
@@ -239,6 +269,7 @@ async fn open_one(
         created,
         db,
         tx: Some(tx),
+        lineage: lineage_uuid,
     })
 }
 
@@ -293,6 +324,41 @@ pub async fn commit(destinations: Vec<Destination>) -> Result<(), MigrateError> 
         }
         destination.db.close().await?;
         committed.push(name);
+    }
+    Ok(())
+}
+
+/// Reopen every committed tenant file and run the server's tenant lineage
+/// verification against it, as startup does. A file that fails, or that
+/// attests a different lineage than the one enrolled, fails the run.
+pub async fn verify_enrolled(
+    data_dir: &Path,
+    enrolled: &[(TenantId, LineageUuid)],
+    lineage: &LineageConfig,
+) -> Result<(), MigrateError> {
+    for (tenant, expected) in enrolled {
+        let path = tenant_path(data_dir, tenant);
+        let db = TenantDb::open(&path, options()).await?;
+        let outcome = {
+            let database = Database::from_tenant_db(tenant.as_str(), db.clone());
+            lineage::verify_tenant(&database, lineage).await
+        };
+        let _ = db.close().await;
+        match outcome {
+            Ok(attested) if attested.lineage_uuid == *expected => {}
+            Ok(attested) => {
+                return Err(MigrateError::Internal(format!(
+                    "{tenant} attests lineage {} but was enrolled as {expected}",
+                    attested.lineage_uuid
+                )));
+            }
+            Err(error) => {
+                return Err(MigrateError::Internal(format!(
+                    "{} failed tenant lineage verification after migration: {error}",
+                    path.display()
+                )));
+            }
+        }
     }
     Ok(())
 }
