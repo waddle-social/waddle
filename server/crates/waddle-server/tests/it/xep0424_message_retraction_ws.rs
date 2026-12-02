@@ -5,7 +5,7 @@ use waddle_ws_test_support as ws_common;
 use tokio::sync::Mutex;
 use waddle_xmpp::xep::xep0424::build_retraction_message;
 use ws_common::iq::send_stanza;
-use ws_common::{extract_attr_after, TestServer, WsXmppClient};
+use ws_common::{extract_attr_after, sql_params, TestServer, WsXmppClient};
 use xmpp_parsers::message::{Id, Lang, Message, MessageType};
 
 const DOMAIN: &str = "localhost";
@@ -300,27 +300,27 @@ async fn offline_dm_retraction_is_archived_without_push() {
         "the retraction must be accepted and archived: {frames:?}"
     );
 
-    let pool = sqlx::SqlitePool::connect(&database_url)
+    let candidate_bodies: Vec<Option<String>> = server
+        .sql_query(
+            "SELECT last_message_body FROM notification_candidates WHERE recipient_bare_jid = ?",
+            &sql_params![bob.as_str()],
+        )
         .await
-        .expect("open notification database");
-    let candidate_bodies: Vec<Option<String>> = sqlx::query_scalar(
-        "SELECT last_message_body FROM notification_candidates WHERE recipient_bare_jid = ?",
-    )
-    .bind(bob.as_str())
-    .fetch_all(&pool)
-    .await
-    .expect("read Bob's notification candidates");
+        .iter()
+        .map(|row| row.get_str_opt(0).map(str::to_owned))
+        .collect();
     assert_eq!(
         candidate_bodies,
         [Some("retract this offline message".to_owned())],
         "only the original offline message should create a candidate"
     );
-    let outbox_rows: i64 =
-        sqlx::query_scalar("SELECT COUNT(*) FROM notification_outbox WHERE recipient_bare_jid = ?")
-            .bind(bob.as_str())
-            .fetch_one(&pool)
-            .await
-            .expect("count Bob's outbox rows");
+    let outbox_rows: i64 = server
+        .sql_query(
+            "SELECT COUNT(*) FROM notification_outbox WHERE recipient_bare_jid = ?",
+            &sql_params![bob.as_str()],
+        )
+        .await[0]
+        .get_i64(0);
     assert_eq!(outbox_rows, 0, "the retraction must leave no push job");
 
     let mut bob_client = WsXmppClient::connect_and_auth(

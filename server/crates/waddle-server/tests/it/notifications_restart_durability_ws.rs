@@ -50,8 +50,7 @@ use waddle_ws_test_support as ws_common;
 use std::str::FromStr;
 use std::time::{Duration, Instant};
 
-use sqlx::Row;
-use ws_common::{TestServer, WsXmppClient};
+use ws_common::{sql_params, TestServer, WsXmppClient};
 use xmpp_parsers::minidom::Element;
 
 const CLIENT_NS: &str = "jabber:client";
@@ -212,41 +211,18 @@ async fn register_web_push_device_via_xep0050(
     xdata_field_value_in(completed_command, "node").expect("stage 4 result form carries `node`")
 }
 
-/// Opens a `SqlitePool` against the persistent test database with a
-/// `busy_timeout` set so concurrent writes from the server side
-/// don't return `SQLITE_BUSY` to the test's polling SELECT. The
-/// production server uses WAL mode (configured at runtime), so
-/// readers don't normally block writers; the explicit
-/// `busy_timeout` is defence-in-depth against any future shift in
-/// journal mode or any race where the test pool opens before the
-/// server has set WAL pragmas (review on PR #758).
-async fn open_test_pool(database_url: &str) -> sqlx::SqlitePool {
-    use sqlx::sqlite::{SqliteConnectOptions, SqlitePoolOptions};
-    use std::str::FromStr;
-    let options = SqliteConnectOptions::from_str(database_url)
-        .expect("parse sqlite url")
-        .busy_timeout(Duration::from_secs(5));
-    SqlitePoolOptions::new()
-        .max_connections(1)
-        .connect_with(options)
-        .await
-        .expect("open sqlite db with busy_timeout")
-}
-
-async fn wait_for_candidate_row(database_url: &str, recipient: &str) {
-    let pool = open_test_pool(database_url).await;
+async fn wait_for_candidate_row(server: &TestServer, recipient: &str) {
     let deadline = Instant::now() + Duration::from_secs(20);
     loop {
-        let row = sqlx::query(
-            "SELECT COUNT(*) AS count \
-             FROM notification_candidates \
-             WHERE recipient_bare_jid = ?",
-        )
-        .bind(recipient)
-        .fetch_one(&pool)
-        .await
-        .expect("query notification_candidates");
-        let count: i64 = row.get("count");
+        let count = server
+            .sql_query(
+                "SELECT COUNT(*) AS count \
+                 FROM notification_candidates \
+                 WHERE recipient_bare_jid = ?",
+                &sql_params![recipient],
+            )
+            .await[0]
+            .get_i64(0);
         if count > 0 {
             return;
         }
@@ -258,14 +234,8 @@ async fn wait_for_candidate_row(database_url: &str, recipient: &str) {
     }
 }
 
-async fn count(database_url: &str, sql: &str, bind: &str) -> i64 {
-    let pool = open_test_pool(database_url).await;
-    let row = sqlx::query(sql)
-        .bind(bind)
-        .fetch_one(&pool)
-        .await
-        .expect("count query");
-    row.get(0)
+async fn count(server: &TestServer, sql: &str, bind: &str) -> i64 {
+    server.sql_query(sql, &sql_params![bind]).await[0].get_i64(0)
 }
 
 /// #531 acceptance criterion: "Restart tests prove durable
@@ -362,28 +332,28 @@ async fn push_pipeline_durable_rows_survive_server_restart() {
     // Wait for the durable T0 candidate row to land. This is the
     // load-bearing wait: after this returns, the restart MUST
     // preserve the row.
-    wait_for_candidate_row(&database_url, "bob@localhost").await;
+    wait_for_candidate_row(&first, "bob@localhost").await;
 
     let candidates_before_restart = count(
-        &database_url,
+        &first,
         "SELECT COUNT(*) FROM notification_candidates WHERE recipient_bare_jid = ?",
         "bob@localhost",
     )
     .await;
     let registrations_before_restart = count(
-        &database_url,
+        &first,
         "SELECT COUNT(*) FROM push_registrations WHERE owner_bare_jid = ?",
         "bob@localhost",
     )
     .await;
     let devices_before_restart = count(
-        &database_url,
+        &first,
         "SELECT COUNT(*) FROM push_devices WHERE node = ?",
         node.as_str(),
     )
     .await;
     let nodes_before_restart = count(
-        &database_url,
+        &first,
         "SELECT COUNT(*) FROM push_nodes WHERE node = ?",
         node.as_str(),
     )
@@ -427,13 +397,13 @@ async fn push_pipeline_durable_rows_survive_server_restart() {
     // visible OR the drain that consumed it both prove durability —
     // a zero count would mean the row never existed post-restart).
     let candidates_after_restart = count(
-        &database_url,
+        &second,
         "SELECT COUNT(*) FROM notification_candidates WHERE recipient_bare_jid = ?",
         "bob@localhost",
     )
     .await;
     let outboxed_after_restart = count(
-        &database_url,
+        &second,
         "SELECT COUNT(*) FROM notification_outbox WHERE recipient_bare_jid = ?",
         "bob@localhost",
     )
@@ -455,7 +425,7 @@ async fn push_pipeline_durable_rows_survive_server_restart() {
          after={candidates_after_restart}"
     );
     let registrations_after_restart = count(
-        &database_url,
+        &second,
         "SELECT COUNT(*) FROM push_registrations WHERE owner_bare_jid = ?",
         "bob@localhost",
     )
@@ -465,7 +435,7 @@ async fn push_pipeline_durable_rows_survive_server_restart() {
         "push_registrations rows MUST NOT disappear on restart"
     );
     let devices_after_restart = count(
-        &database_url,
+        &second,
         "SELECT COUNT(*) FROM push_devices WHERE node = ?",
         node.as_str(),
     )
@@ -475,7 +445,7 @@ async fn push_pipeline_durable_rows_survive_server_restart() {
         "push_devices rows MUST NOT disappear on restart"
     );
     let nodes_after_restart = count(
-        &database_url,
+        &second,
         "SELECT COUNT(*) FROM push_nodes WHERE node = ?",
         node.as_str(),
     )
@@ -503,7 +473,7 @@ async fn push_pipeline_durable_rows_survive_server_restart() {
     let _ = bob.close().await;
 
     let candidates_after_phase2_warmup = count(
-        &database_url,
+        &second,
         "SELECT COUNT(*) FROM notification_candidates WHERE recipient_bare_jid = ?",
         "bob@localhost",
     )
