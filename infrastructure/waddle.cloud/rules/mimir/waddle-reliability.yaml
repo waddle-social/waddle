@@ -11,26 +11,6 @@ groups:
           annotations:
             runbook: Check pod status in the waddle namespace and the grafana-alloy scrape pipeline. 2 replicas are expected; the alloy scrape generates the `up` series. The `or vector(0)` keeps this firing even when every series vanishes (Alloy down, discovery empty) — total outage must not be the silent case.
             summary: Fewer than 2 waddle-server replicas are being scraped — a pod stopped reporting or the Alloy scrape is broken.
-    - name: waddle-clustering
-      rules:
-        - alert: ClusterHeartbeatStale
-          expr: max(waddle_clustering_node_heartbeat_age_milliseconds or waddle_clustering_node_heartbeat_age) > 60000
-          for: 5m
-          labels:
-            severity: critical
-            team: waddle
-          annotations:
-            runbook: Identify the stale node via the per-pod series, check its pod and Postgres lease writes. Node-death scenarios (claim leaks, orphaned sessions) follow if this persists. The instrument is `waddle.clustering.node_heartbeat_age` (unit ms, no unit in the name — #1437); the expression ORs the two plausible OTLP-exported spellings (with and without the translated `_milliseconds` suffix) — after verifying the live series name in Grafana, prune to the real one. Caveat - the gauge is self-reported, so a fully dead node goes stale rather than large; ScrapeAbsent is the backstop for that case.
-            summary: A cluster node heartbeat is older than 60s (healthy steady-state is ~10s) — node death or lease-write stall.
-        - alert: ClusterHeartbeatMissing
-          expr: absent(waddle_clustering_node_heartbeat_age_milliseconds) and absent(waddle_clustering_node_heartbeat_age)
-          for: 15m
-          labels:
-            severity: warning
-            team: waddle
-          annotations:
-            runbook: ClusterHeartbeatStale can only evaluate while its series exists - this companion fires when every plausible spelling of the heartbeat series is absent, which means the metric was renamed, the clustering exporter broke, or rules synced before a server deploy. Verify the live series name in Grafana and prune the or-chain plus this rule's absent() list to the real one.
-            summary: The cluster heartbeat series is missing entirely - the staleness alert has silently stopped evaluating.
     - name: waddle-pending-delivery
       rules:
         - alert: PendingDeliveryPoisonPill

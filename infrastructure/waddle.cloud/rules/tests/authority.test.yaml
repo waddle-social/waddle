@@ -22,8 +22,6 @@ tests:
         values: '0+100x60'
       - series: 'waddle_io_pump_exits_total{instance="a",pump="writer",cause="panicked"}'
         values: '0x60'
-      - series: 'waddle_clustering_keypair_lease_outcomes_total{instance="a",outcome="fencing_lost"}'
-        values: '0x60'
       - series: 'waddle_relay_ordered_outcomes_total{instance="a",outcome="uncertain"}'
         values: '0x60'
       - series: 'waddle_restricted_runtime_startup_refusals_total{instance="a",stage="startup"}'
