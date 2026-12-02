@@ -297,6 +297,25 @@ impl TenantRuntimes {
         self.shared_ingress.set(stores).is_ok()
     }
 
+    /// A registry on `shared`, serving `inputs`, that keeps this one's ingress
+    /// binding: for a test that replaced a deployment object after
+    /// construction.
+    #[cfg(any(test, feature = "test-support"))]
+    pub(crate) fn rebased(
+        &self,
+        shared: SharedTenantServices,
+        inputs: &[TenantRuntimeInput],
+    ) -> Self {
+        let runtimes = Self {
+            shared,
+            shared_ingress: Arc::clone(&self.shared_ingress),
+            default_tenant: self.default_tenant.clone(),
+            runtimes: RwLock::new(Arc::new(HashMap::new())),
+        };
+        runtimes.reconcile(inputs);
+        runtimes
+    }
+
     /// The runtime of `tenant_id`, or `None` when no served tenant has it.
     pub fn get(&self, tenant_id: &TenantId) -> Option<Arc<TenantRuntime>> {
         self.snapshot().get(tenant_id).cloned()
@@ -409,6 +428,26 @@ impl AppState {
         Ok(self.reconcile_tenant_runtimes())
     }
 
+    /// Rebuild every runtime from the deployment objects the state holds now,
+    /// for a test that replaced one (a store, the room registry, the
+    /// permission actor) after construction, as runtimes copy them when built.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn rebind_tenant_runtimes(&mut self) {
+        let shared = SharedTenantServices {
+            db: Arc::clone(&self.db_pool),
+            inbox_storage: Arc::clone(&self.inbox_storage),
+            pubsub_storage: Arc::clone(&self.pubsub_storage),
+            spaces_metadata_store: Arc::clone(&self.spaces_metadata_store),
+            channel_space_link_store: Arc::clone(&self.channel_space_link_store),
+            room_registry: self.room_registry.clone(),
+            permission_actor: self.permission_actor.clone(),
+        };
+        let rebased = self
+            .tenant_runtimes
+            .rebased(shared, &self.tenant_runtime_inputs());
+        self.tenant_runtimes = Arc::new(rebased);
+    }
+
     /// Bring [`Self::tenant_runtimes`] in line with the routing table now.
     pub(crate) fn reconcile_tenant_runtimes(&self) -> TenantRuntimeChanges {
         self.tenant_runtimes
@@ -426,6 +465,39 @@ impl AppState {
         scope: &TenantScope,
     ) -> Option<Arc<TenantRuntime>> {
         self.tenant_runtime(scope.tenant.tenant_id())
+    }
+
+    /// The runtime of the tenant running the Spaces service `spaces_jid`.
+    pub(crate) fn tenant_runtime_for_spaces_service(
+        &self,
+        spaces_jid: &BareJid,
+    ) -> Option<Arc<TenantRuntime>> {
+        let key = self.tenant_key_for_spaces_service(spaces_jid)?;
+        self.tenant_runtime(key.tenant_id())
+    }
+
+    /// The runtime of the tenant whose account domain is `domain`.
+    pub(crate) fn tenant_runtime_for_account_domain(
+        &self,
+        domain: &str,
+    ) -> Option<Arc<TenantRuntime>> {
+        let tenant = self.tenant_resolver.tenant_for_account_domain(domain)?;
+        self.tenant_runtime(&tenant.tenant_id)
+    }
+
+    /// The runtime of the tenant whose accounts include `account`.
+    pub(crate) fn tenant_runtime_for_account(
+        &self,
+        account: &BareJid,
+    ) -> Option<Arc<TenantRuntime>> {
+        let scope = self.tenant_scope_for_account(account)?;
+        self.tenant_runtime_for_scope(&scope)
+    }
+
+    /// The runtime of the tenant running the MUC service of `room_jid`.
+    pub(crate) fn tenant_runtime_for_room(&self, room_jid: &BareJid) -> Option<Arc<TenantRuntime>> {
+        let key = self.tenant_key_for_room(room_jid)?;
+        self.tenant_runtime(key.tenant_id())
     }
 }
 

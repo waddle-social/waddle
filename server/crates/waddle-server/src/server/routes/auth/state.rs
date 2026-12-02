@@ -49,7 +49,9 @@ pub struct AuthState {
     pub auth_handshake: AuthHandshakeStore,
     pub dynamic_oidc_clients: Arc<DashMap<String, oidc::DynamicClientRegistration>>,
     pub dynamic_oidc_client_locks: Arc<DashMap<String, Arc<Mutex<()>>>>,
-    pub permission_actor: ActorRef<PermissionActor>,
+    /// The deployment's application state, from which a request's tenant
+    /// reaches its own runtime ([`Self::permission_actor_for`]).
+    app_state: Arc<AppState>,
     pub bootstrap_membership: BootstrapMembershipConfig,
     pub tenant_resolver: Arc<TenantHostResolver>,
     /// Set once at startup after `WebSocketState` exists. The callback
@@ -122,11 +124,22 @@ impl AuthState {
             auth_handshake: AuthHandshakeStore::new(app_state.db_pool.global_actor().clone()),
             dynamic_oidc_clients: Arc::new(DashMap::new()),
             dynamic_oidc_client_locks: Arc::new(DashMap::new()),
-            permission_actor: app_state.permission_actor.clone(),
+            app_state: Arc::clone(&app_state),
             bootstrap_membership,
             tenant_resolver,
             profile_publish_hook: OnceLock::new(),
         }
+    }
+
+    /// The permission actor of `tenant`'s runtime: the tenant is the
+    /// request's resolved one, never request data.
+    pub fn permission_actor_for(
+        &self,
+        tenant: &ResolvedTenant,
+    ) -> Option<ActorRef<PermissionActor>> {
+        self.app_state
+            .tenant_runtime(&tenant.tenant_id)
+            .map(|runtime| runtime.permission_actor.clone())
     }
 
     /// Resolve the request's tenant from the middleware extension. A

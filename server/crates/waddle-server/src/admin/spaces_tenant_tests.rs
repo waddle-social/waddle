@@ -201,3 +201,117 @@ async fn the_same_node_on_two_spaces_services_is_two_spaces() {
         "a Space's service is the Spaces service of its address"
     );
 }
+
+/// A tenant with its own database-backed services is administered in its own
+/// database: its Spaces are created, listed, updated and deleted there and
+/// the deployment's shared stores never see them.
+#[tokio::test]
+async fn a_tenant_with_its_own_services_is_administered_in_its_own_database() {
+    use super::{run_create, SpacesCreateArgs};
+    use crate::server::tenant_services::TenantServicesFactory;
+
+    let dir = tempfile::tempdir().expect("tempdir");
+    let state = two_tenants().await;
+    let (_, tenant) = scopes(&state);
+    let factory = TenantServicesFactory::new(dir.path());
+    state
+        .open_tenant_services(&factory, tenant.tenant.tenant_id())
+        .await
+        .expect("open the tenant's services");
+    let runtime = state
+        .tenant_runtime_for_scope(&tenant)
+        .expect("tenant runtime");
+    assert!(runtime.has_own_services());
+
+    let created = run_create(
+        &state,
+        &tenant,
+        &SpacesCreateArgs {
+            name: "Own".to_owned(),
+            description: None,
+            icon_url: None,
+        },
+        "rawkode.chat",
+    )
+    .await
+    .unwrap_or_else(|_| panic!("spaces:create"));
+    let node = created.space_node.to_string();
+
+    // The Space is in the tenant's own storage, not the deployment's.
+    assert!(runtime
+        .pubsub_storage
+        .get_node(&tenant.spaces_jid, &node)
+        .await
+        .expect("own pubsub")
+        .is_some());
+    assert!(state
+        .pubsub_storage
+        .get_node(&tenant.spaces_jid, &node)
+        .await
+        .expect("shared pubsub")
+        .is_none());
+    assert!(runtime
+        .spaces_metadata_store
+        .get_by_node(&tenant.spaces_jid, &created.space_node)
+        .await
+        .expect("own metadata")
+        .is_some());
+    assert!(state
+        .spaces_metadata_store
+        .get_by_node(&tenant.spaces_jid, &created.space_node)
+        .await
+        .expect("shared metadata")
+        .is_none());
+    assert!(listed_names(&state, &tenant)
+        .await
+        .contains(&"Own".to_owned()));
+
+    run_update(
+        &state,
+        &tenant,
+        &SpacesUpdateArgs {
+            space_jid: created.space_jid.clone(),
+            space_node: None,
+            name: Some("Renamed".to_owned()),
+            description: None,
+            icon_url: None,
+        },
+    )
+    .await
+    .unwrap_or_else(|_| panic!("spaces:update"));
+    assert_eq!(
+        runtime
+            .spaces_metadata_store
+            .get_by_node(&tenant.spaces_jid, &created.space_node)
+            .await
+            .expect("own metadata")
+            .map(|row| row.name)
+            .as_deref(),
+        Some("Renamed")
+    );
+
+    run_delete(
+        &state,
+        &tenant,
+        &SpacesDeleteArgs {
+            space_jid: created.space_jid.clone(),
+            space_node: None,
+            confirm: "yes".to_owned(),
+        },
+        "rawkode.chat",
+    )
+    .await
+    .unwrap_or_else(|error| match *error {
+        CommandResult::Error(error) => panic!("spaces:delete: {error:?}"),
+        _ => panic!("spaces:delete did not complete"),
+    });
+    assert!(runtime
+        .pubsub_storage
+        .get_node(&tenant.spaces_jid, &node)
+        .await
+        .expect("own pubsub")
+        .is_none());
+    assert!(!listed_names(&state, &tenant)
+        .await
+        .contains(&"Renamed".to_owned()));
+}

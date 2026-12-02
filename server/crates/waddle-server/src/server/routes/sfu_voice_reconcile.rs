@@ -71,20 +71,34 @@ pub(super) async fn reconcile_voice_grants(
     // inside the interval loop, so an unbounded wait here would stall
     // every future pass on this node — including the pre-existing ghost
     // sweep, not just voice convergence.
-    let rooms = match state
-        .deps
-        .protocol
-        .room_registry
-        .ask(waddle_xmpp::muc::room_registry_actor::LocalRoomJids)
-        .reply_timeout(ROOM_ACTOR_ASK_TIMEOUT)
-        .await
-    {
-        Ok(rooms) => rooms,
-        Err(error) => {
-            warn!(error = ?error, "could not list locally-claimed rooms for voice reconciliation");
-            return;
+    // Every tenant's registry is asked; tenants sharing one registry are
+    // asked once.
+    let mut registries = Vec::new();
+    for tenant_id in state.deps.app_state.tenant_runtimes.tenant_ids() {
+        let Some(runtime) = state.deps.app_state.tenant_runtime(&tenant_id) else {
+            continue;
+        };
+        if registries
+            .iter()
+            .all(|known: &kameo::actor::ActorRef<_>| known.id() != runtime.room_registry.id())
+        {
+            registries.push(runtime.room_registry.clone());
         }
-    };
+    }
+    let mut rooms = Vec::new();
+    for registry in &registries {
+        match registry
+            .ask(waddle_xmpp::muc::room_registry_actor::LocalRoomJids)
+            .reply_timeout(ROOM_ACTOR_ASK_TIMEOUT)
+            .await
+        {
+            Ok(listed) => rooms.extend(listed),
+            Err(error) => {
+                warn!(error = ?error, "could not list locally-claimed rooms for voice reconciliation");
+                return;
+            }
+        }
+    }
     for room_jid in rooms {
         let Ok(call_id) = CallId::try_new(room_jid.to_string()) else {
             continue;

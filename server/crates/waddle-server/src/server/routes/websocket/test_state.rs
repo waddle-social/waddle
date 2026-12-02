@@ -319,6 +319,9 @@ where
                 state.websocket_admission_test_barriers = config.barriers;
             }
             state.s2s_federation = s2s_federation;
+            // Ingress and the tenant runtimes read one inbox, as at startup.
+            state.inbox_storage = Arc::clone(&test_inbox_storage);
+            state.rebind_tenant_runtimes();
             Arc::new(state)
         }
     };

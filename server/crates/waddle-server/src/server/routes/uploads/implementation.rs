@@ -41,10 +41,27 @@ impl UploadState {
         self.app_state.db_pool.global()
     }
 
+    /// The deployment's database actor, for tests that seed the default
+    /// tenant's slots.
+    #[cfg(test)]
     pub(in crate::server::routes::uploads) fn global_actor(
         &self,
     ) -> kameo::actor::ActorRef<DbActor> {
         self.app_state.db_pool.global_actor().clone()
+    }
+
+    /// The database actor of `tenant`, where its upload slots are. The
+    /// tenant is the request's resolved one, never request data.
+    pub(in crate::server::routes::uploads) fn tenant_actor(
+        &self,
+        tenant: &ResolvedTenant,
+    ) -> Result<kameo::actor::ActorRef<DbActor>, UploadError> {
+        self.app_state
+            .tenant_runtime(&tenant.tenant_id)
+            .map(|runtime| runtime.db.global_actor().clone())
+            .ok_or_else(|| {
+                UploadError::Database(format!("no runtime for tenant {}", tenant.tenant_id))
+            })
     }
 }
 
@@ -389,7 +406,11 @@ pub async fn upload_handler(
     };
 
     // Get upload slot from database
-    let slot = match get_upload_slot(state.global_actor(), &slot_id).await {
+    let actor = match state.tenant_actor(&tenant) {
+        Ok(actor) => actor,
+        Err(err) => return upload_error_to_response(err).into_response(),
+    };
+    let slot = match get_upload_slot(actor.clone(), &slot_id).await {
         Ok(Some(slot)) => slot,
         Ok(None) => {
             warn!("Upload slot not found: {}", slot_id);
@@ -514,7 +535,7 @@ pub async fn upload_handler(
     }
 
     // Update slot status in database
-    if let Err(err) = mark_slot_uploaded(state.global_actor(), &slot_id, &storage_key).await {
+    if let Err(err) = mark_slot_uploaded(actor, &slot_id, &storage_key).await {
         error!("Failed to update slot status: {}", err);
         warn!("File uploaded but database status update failed");
     }
