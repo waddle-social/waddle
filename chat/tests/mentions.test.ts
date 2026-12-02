@@ -292,4 +292,19 @@ describe("mention candidates by display name", () => {
     expect(mentionInsertionLabel(alice, [everyone, alice, bob])).toBe("alice");
     expect(mentionInsertionLabel(everyone, [everyone, alice])).toBe("everyone");
   });
+
+  test("folds letters NFD leaves whole, such as Ø", () => {
+    displayNameDirectory.record("alice@example.com", "Øyvind Randa");
+    expect(mentionCandidateMatches(alice, "oyv")).toBe(true);
+    // Names that fold alike resolve to nobody on the wire, so the username goes in.
+    displayNameDirectory.record("bob@example.com", "Oyvind Randa");
+    expect(mentionInsertionLabel(alice, [alice, bob])).toBe("alice");
+  });
+
+  test("directory display names that fold alike are not mapped", () => {
+    expect(withDirectoryMentionJids({}, [
+      { username: "soren1", jid: "soren1@example.com", displayName: "Søren" },
+      { username: "soren2", jid: "soren2@example.com", displayName: "Soren" },
+    ])).toEqual({ soren1: "soren1@example.com", soren2: "soren2@example.com" });
+  });
 });

@@ -34,9 +34,21 @@ export function mentionCandidateLabel(candidate: MentionCandidate): string {
   return displayNameFor(candidate.jid) ?? (candidate.displayName?.trim() || candidate.username);
 }
 
-/** Case- and diacritic-insensitive comparison form of a typed label. */
+/** Letters with a stroke or dotless form, which NFD does not decompose. */
+const UNDECOMPOSED_LETTERS: Readonly<Record<string, string>> = { ø: "o", ł: "l", đ: "d", ħ: "h", ı: "i", ŧ: "t" };
+
+/**
+ * Case- and diacritic-insensitive comparison form of a typed label:
+ * `Øyvind` folds to `oyvind`. The Rust send path's `fold_char` folds alike.
+ */
 function foldLabel(value: string): string {
-  return value.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase();
+  return value.normalize("NFD").replace(/\p{M}/gu, "").toLowerCase()
+    .replace(/[øłđħıŧ]/g, (letter) => UNDECOMPOSED_LETTERS[letter] ?? letter);
+}
+
+/** The key a typed label resolves by at send time; labels sharing it collide. */
+function labelKey(value: string): string {
+  return foldLabel(canonicalMentionIdentifier(value));
 }
 
 /** A candidate matches the typed `@query` by display name or username. */
@@ -56,12 +68,12 @@ export function mentionCandidateMatches(candidate: MentionCandidate, query: stri
 export function mentionInsertionLabel(candidate: MentionCandidate, candidates: readonly MentionCandidate[]): string {
   const label = mentionCandidateLabel(candidate);
   if (label === candidate.username) return label;
-  const folded = canonicalMentionIdentifier(label);
+  const folded = labelKey(label);
   const shared = candidates.some((other) =>
     other !== candidate
     && (other.jid ?? "").toLowerCase() !== (candidate.jid ?? "").toLowerCase()
-    && (canonicalMentionIdentifier(mentionCandidateLabel(other)) === folded
-      || canonicalMentionIdentifier(other.username) === folded)
+    && (labelKey(mentionCandidateLabel(other)) === folded
+      || labelKey(other.username) === folded)
   );
   return shared ? candidate.username : label;
 }
@@ -173,9 +185,9 @@ export function withDirectoryMentionJids(
   directoryUsers: readonly MentionDirectoryUser[],
 ): Record<string, string> {
   const result: Record<string, string> = { ...memberJidsByNick };
-  const taken = new Set(Object.keys(memberJidsByNick).map(canonicalMentionIdentifier));
+  const taken = new Set(Object.keys(memberJidsByNick).map(labelKey));
   for (const user of directoryUsers) {
-    const canonical = canonicalMentionIdentifier(user.username);
+    const canonical = labelKey(user.username);
     const jid = bareJidKey(user.jid);
     if (!canonical || !jid || taken.has(canonical) || BROADCAST_MENTION_SET.has(canonical)) continue;
     result[user.username] = jid;
@@ -186,14 +198,14 @@ export function withDirectoryMentionJids(
   // label owns it or two directory users share it.
   const jidsByName = new Map<string, Set<string>>();
   for (const user of directoryUsers) {
-    const canonical = canonicalMentionIdentifier(user.displayName ?? "");
+    const canonical = labelKey(user.displayName ?? "");
     const jid = bareJidKey(user.jid);
     if (!canonical || !jid || result[user.username] !== jid) continue;
     jidsByName.set(canonical, (jidsByName.get(canonical) ?? new Set()).add(jid));
   }
   for (const user of directoryUsers) {
     const name = user.displayName?.trim() ?? "";
-    const canonical = canonicalMentionIdentifier(name);
+    const canonical = labelKey(name);
     if (taken.has(canonical) || BROADCAST_MENTION_SET.has(canonical) || jidsByName.get(canonical)?.size !== 1) continue;
     result[name] = bareJidKey(user.jid);
     taken.add(canonical);
