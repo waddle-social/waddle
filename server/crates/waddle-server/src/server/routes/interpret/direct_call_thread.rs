@@ -15,7 +15,7 @@ pub(super) async fn project_direct_call_thread_anchor(
     media: CallThreadMedia,
     last_updated: i64,
 ) {
-    let Some(_) = deps.inbox_storage else {
+    let Some(_) = deps.inbox_of(&owner) else {
         debug!(
             owner = %owner,
             peer = %peer,
@@ -60,7 +60,7 @@ pub(super) async fn mark_direct_call_thread_ended(
     ended: chrono::DateTime<chrono::Utc>,
     duration: CallThreadDuration,
 ) {
-    let Some(_) = deps.inbox_storage else {
+    let Some(_) = deps.inbox_of(&peer_a) else {
         debug!(
             peer_a = %peer_a,
             peer_b = %peer_b,

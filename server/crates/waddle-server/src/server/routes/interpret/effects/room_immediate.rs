@@ -16,7 +16,7 @@ pub(super) async fn execute_durable(effect: DurableRoomEffect, deps: &Deps<'_>) 
         } => {
             // Immediate callers retain the current MAM store contract. Ingress
             // ArchiveExpectation is applied by the transaction repository in Phase B.
-            let Some(storage) = deps.mam_storage else {
+            let Some(storage) = deps.mam_of(&room) else {
                 return EffectOutcome::Unavailable;
             };
             let outcome = match fence {
@@ -36,7 +36,7 @@ pub(super) async fn execute_durable(effect: DurableRoomEffect, deps: &Deps<'_>) 
             is_recipient,
             ..
         } => {
-            let Some(storage) = deps.inbox_storage else {
+            let Some(storage) = deps.inbox_of(&owner) else {
                 return EffectOutcome::Unavailable;
             };
             EffectOutcome::Inbox(storage.upsert(&owner, *entry, is_recipient).await)
@@ -79,7 +79,7 @@ async fn mutate_room(
     room: jid::BareJid,
     mutation: RoomActorMutation,
 ) -> EffectOutcome {
-    let Some(registry) = deps.room_registry else {
+    let Some(registry) = deps.rooms_of(&room) else {
         return EffectOutcome::Unavailable;
     };
     let Ok(Some(actor)) = registry

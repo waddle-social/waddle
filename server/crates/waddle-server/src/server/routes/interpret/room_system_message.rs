@@ -41,7 +41,7 @@ pub(super) async fn broadcast_room_system_message_with_identity(
     recursion_depth: u8,
     identity: Option<StanzaId>,
 ) -> Option<String> {
-    let Some(room_registry) = deps.room_registry else {
+    let Some(room_registry) = deps.rooms_of(&room) else {
         debug!(
             room = %room,
             "BroadcastRoomSystemMessage: no room_registry in Deps; skipping"
@@ -172,7 +172,7 @@ pub(super) async fn broadcast_room_system_message_with_identity(
     // (there is no separate batch to suppress, unlike the interpreter's
     // `ArchiveGroupchat` event arm), so an early return here is the exact
     // "not archived, not fanned out" contract.
-    if let Some(mam_storage) = deps.mam_storage {
+    if let Some(mam_storage) = deps.mam_of(&room) {
         let fence = resolve_room_claim_fence(deps, &room).await;
 
         if deps.effects.is_planning()
@@ -199,7 +199,7 @@ pub(super) async fn broadcast_room_system_message_with_identity(
         let outcome = if deps.effects.is_planning() {
             super::groupchat_archive::archive_groupchat_message_with_effects(
                 Some(deps),
-                mam_storage,
+                &mam_storage,
                 &room,
                 &message,
                 0,
@@ -208,7 +208,7 @@ pub(super) async fn broadcast_room_system_message_with_identity(
             )
             .await
         } else {
-            archive_groupchat_message(mam_storage, &room, &message, 0, &fence, None).await
+            archive_groupchat_message(&mam_storage, &room, &message, 0, &fence, None).await
         };
         match outcome {
             ArchiveGroupchatOutcome::Stored(result) => {

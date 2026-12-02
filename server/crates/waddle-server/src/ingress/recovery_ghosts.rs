@@ -224,7 +224,7 @@ pub(super) async fn repair_stalled_row(
     // The leave sweep is the only place §7.14 presence, SFU teardown, empty-
     // room eviction and failure retention live; without it there is no
     // eviction to make.
-    let (Some(state), Some(rooms)) = (deps.web_socket_state, deps.room_registry) else {
+    let Some(state) = deps.web_socket_state else {
         return Ok(false);
     };
     let (routes, manifest) = pending_groupchat_routes(uow, key).await?;
@@ -238,8 +238,11 @@ pub(super) async fn repair_stalled_row(
         // another node hosting the room runs its own maintenance for it, and a
         // room nobody hosts (`Unhosted`) seats nobody, so there is no ghost to
         // evict — the departed-copy settlement discharges those copies.
+        let Some(rooms) = deps.rooms_of(room) else {
+            continue;
+        };
         let RoomAuthority::Local { actor, fence } =
-            recovery_departed::resolve_authority(rooms, deps, room).await
+            recovery_departed::resolve_authority(&rooms, deps, room).await
         else {
             continue;
         };
@@ -300,7 +303,7 @@ pub(super) async fn repair_stalled_row(
                         if let Some(settled) = super::room_manifest_replay::settle_superseded(
                             uow,
                             manifest,
-                            Some(rooms),
+                            Some(&rooms),
                             &context,
                             &occupant,
                         )

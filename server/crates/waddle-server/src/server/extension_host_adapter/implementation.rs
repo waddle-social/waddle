@@ -234,6 +234,8 @@ impl ExtensionHostAdapter {
             dispatch_probe_budget: None,
             ingress_delivery_uow: None,
             ingress_delivery_stop: None,
+            #[cfg(test)]
+            unwired: &[],
             delivery_execution_context: DeliveryExecutionContext::Live,
             effects: &ImmediateSink,
             connection_registry: &self.state.deps.protocol.connection_registry,

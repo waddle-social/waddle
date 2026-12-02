@@ -315,6 +315,7 @@ async fn blocked_direct_recovery(f: IngressFixture, read_fails: bool) {
     } else {
         blocking.clone()
     };
+    state.rebind_test_stores();
     let submission = direct_submission(&f, "blocked-recovery", std::slice::from_ref(&resource));
     let key = commit_submission(&f.uow, &submission, 5)
         .await
@@ -538,6 +539,7 @@ mod family_tests {
             .await
             .expect("pending storage"),
         );
+        state.rebind_test_stores();
         NotificationOutboxStore::try_new(fixture.db.clone())
             .await
             .expect("notification schema");
@@ -1206,6 +1208,7 @@ mod pin_tests {
                 .await
                 .expect("MAM"),
         );
+        state.rebind_test_stores();
         state
     }
     async fn seed_target(state: &WebSocketState, submission: &IngressSubmission) -> StanzaId {
@@ -1958,6 +1961,7 @@ async fn groupchat_inbox_push_expires_without_replaying_stale_projection(fixture
         .deps
         .protocol
         .blocking_storage = blocking.clone();
+    state.rebind_test_stores();
     let resource: jid::FullJid = "juliet@example.com/phone".parse().expect("member");
     let room: jid::BareJid = "room@muc.example.com".parse().expect("room");
     let (tx, mut rx) = tokio::sync::mpsc::channel(8);

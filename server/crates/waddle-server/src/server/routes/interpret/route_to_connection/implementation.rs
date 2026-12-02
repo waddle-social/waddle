@@ -1495,8 +1495,9 @@ pub(crate) async fn deliver_ordered_local_copy(
         .map(|obligation| obligation.into_relayed_for(target.clone()));
     // The generation of the connection this copy is written to. A sealed
     // room child is proven against it where the sealing actor is elsewhere.
+    let rooms = deps.rooms_of(&target.to_bare());
     let proof = crate::ingress::live_delivery::RoomChildProof {
-        registry: deps.room_registry,
+        registry: rooms.as_ref(),
         endpoint: entry.occupancy_session(),
     };
     let socket_enqueue = deps.connection_registry.capture_owned_enqueue_if_owner(

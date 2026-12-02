@@ -43,6 +43,7 @@ async fn blocked_adapter(f: &IngressFixture) -> ExtensionHostAdapter {
         .deps
         .protocol
         .blocking_storage = blocking;
+    adapter.state.rebind_test_stores();
     adapter
 }
 
@@ -267,6 +268,7 @@ async fn direct_plan_failure_stays_typed(f: IngressFixture) {
         .deps
         .protocol
         .blocking_storage = Arc::new(UnavailableRecipientBlocklist);
+    adapter.state.rebind_test_stores();
     let result = adapter
         .send_message(&invocation(), request("typed-plan-error"))
         .await;

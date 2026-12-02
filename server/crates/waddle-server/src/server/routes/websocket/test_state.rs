@@ -65,10 +65,6 @@ pub(crate) struct TestStateOverrides {
         Option<Arc<dyn waddle_xmpp::pending_delivery::storage::PendingDeliveryStorage>>,
     pub(crate) ingress: Option<Arc<IngressAuthority>>,
     pub(crate) notification_settings_projection: Option<Arc<NotificationSettingsProjectionStore>>,
-    /// Wire `deps.protocol.room_registry` to the app-state registry, as
-    /// production does, for tests that drive admin commands and janitors
-    /// against the same rooms.
-    pub(crate) share_app_room_registry: bool,
     /// Leave the stream-management authority unselected, as on a state that
     /// never ran startup's selection, instead of selecting the durable store
     /// on the fixture's database.
@@ -245,7 +241,6 @@ where
         pending_delivery_storage: pending_delivery_storage_override,
         ingress: ingress_override,
         notification_settings_projection: notification_settings_projection_override,
-        share_app_room_registry,
         without_durable_sm,
         s2s_federation,
         remote_route,
@@ -321,6 +316,14 @@ where
             state.s2s_federation = s2s_federation;
             // Ingress and the tenant runtimes read one inbox, as at startup.
             state.inbox_storage = Arc::clone(&test_inbox_storage);
+            // ... and one room registry, whose domain is the fixture's MUC.
+            state.room_registry = RoomRegistryActor::spawn(
+                RoomRegistryActor::new(
+                    "muc.example.com".to_string(),
+                    crate::config::test_occupant_id_secret(),
+                )
+                .with_server_hats(state.server_hats.clone()),
+            );
             state.rebind_tenant_runtimes();
             Arc::new(state)
         }
@@ -485,6 +488,37 @@ where
         Arc::clone(&app_state.tenant_resolver),
     );
 
+    // The default tenant's runtime and the protocol services are one set of
+    // objects, as at startup: the registry and the ingress-side stores below
+    // are what both read.
+    let test_blocking_storage: Arc<dyn waddle_xmpp::xep::xep0191::BlockingStorage> =
+        blocking_storage_override
+            .unwrap_or_else(|| Arc::new(waddle_xmpp::xep::xep0191::InMemoryBlockingStorage::new()));
+    let test_pending_storage: Arc<
+        dyn waddle_xmpp::pending_delivery::storage::PendingDeliveryStorage,
+    > = pending_delivery_storage_override.unwrap_or_else(|| {
+        Arc::new(
+            waddle_xmpp::pending_delivery::storage::InMemoryPendingDeliveryStorage::with_default_quota(),
+        )
+    });
+    let test_threads_storage: Arc<dyn crate::threads::storage::ThreadsStorage> = Arc::new(
+        InboxBackedThreadsStorage::new(Arc::clone(&test_inbox_storage)),
+    );
+    let test_push_store: Arc<dyn waddle_xmpp::push::PushSubscriptionStore> = Arc::new(
+        DatabasePushRegistrationStore::try_new(app_state.db_pool.global().clone())
+            .await
+            .expect("push registration store"),
+    );
+    app_state.tenant_runtimes.bind_shared_ingress(
+        crate::server::tenant_runtime::SharedIngressStores {
+            mam_storage: Arc::clone(&mam_storage),
+            pending_delivery_storage: Arc::clone(&test_pending_storage),
+            blocking_storage: Arc::clone(&test_blocking_storage),
+            threads_storage: Arc::clone(&test_threads_storage),
+            push_store: Arc::clone(&test_push_store),
+        },
+    );
+
     let state = Arc::new(WebSocketState {
             #[cfg(feature = "test-support")]
             sasl2_test_capability,
@@ -503,32 +537,12 @@ where
                     user_registry: waddle_xmpp::registry::UserRegistryActor::spawn(
                         waddle_xmpp::registry::UserRegistryActor::new(),
                     ),
-                    room_registry: if share_app_room_registry {
-                        app_state.room_registry.clone()
-                    } else {
-                        RoomRegistryActor::spawn(
-                            RoomRegistryActor::new(
-                                "muc.example.com".to_string(),
-                                crate::config::test_occupant_id_secret(),
-                            )
-                            .with_server_hats(app_state.server_hats.clone()),
-                        )
-                    },
+                    room_registry: app_state.room_registry.clone(),
                     mam_storage,
                     inbox_storage: Arc::clone(&test_inbox_storage),
-                    threads_storage: Arc::new(
-                        InboxBackedThreadsStorage::new(Arc::clone(
-                            &test_inbox_storage,
-                        )),
-                    ),
-                    blocking_storage: blocking_storage_override.unwrap_or_else(|| {
-                        Arc::new(waddle_xmpp::xep::xep0191::InMemoryBlockingStorage::new())
-                    }),
-                    pending_delivery_storage: pending_delivery_storage_override.unwrap_or_else(|| {
-                        Arc::new(
-                            waddle_xmpp::pending_delivery::storage::InMemoryPendingDeliveryStorage::with_default_quota(),
-                        )
-                    }),
+                    threads_storage: test_threads_storage,
+                    blocking_storage: test_blocking_storage,
+                    pending_delivery_storage: test_pending_storage,
                     command_registry: {
                         // The XEP-0050 push commands (`register-device`,
                         // `disable-device`) are registered here so the
@@ -557,13 +571,7 @@ where
                         waddle_xmpp::protocol::handlers::session_initiate_rate_limit::MujiActionRateLimit::with_defaults(),
                     ),
                     pubsub_storage,
-                    push_store: Arc::new(
-                        DatabasePushRegistrationStore::try_new(
-                            app_state.db_pool.global().clone(),
-                        )
-                        .await
-                        .expect("push registration store"),
-                    ),
+                    push_store: test_push_store,
                     push_service,
                     notification_outbox,
                     call_teardown_outbox,

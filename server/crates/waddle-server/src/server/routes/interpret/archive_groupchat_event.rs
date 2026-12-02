@@ -37,7 +37,7 @@ pub(super) async fn archive_groupchat_event(
     sender_nickname_generation: u64,
     sender_item: Option<waddle_xmpp_core::mam::ArchivedMucSender>,
 ) -> ArchiveGroupchatEventOutcome {
-    let Some(mam_storage) = deps.mam_storage else {
+    let Some(mam_storage) = deps.mam_of(&room) else {
         debug!(
             room = %room,
             sender = %sender,
@@ -62,7 +62,7 @@ pub(super) async fn archive_groupchat_event(
     let fence = resolve_room_claim_fence(deps, &room).await;
     let archive_id = match super::groupchat_archive::archive_groupchat_message_with_effects(
         Some(deps),
-        mam_storage,
+        &mam_storage,
         &room,
         &message,
         sender_nickname_generation,

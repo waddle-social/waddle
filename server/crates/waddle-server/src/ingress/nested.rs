@@ -327,6 +327,7 @@ async fn consume_host_frames(
             let owned_consumer = consumer.clone();
             let owned_target = target.clone();
             let owned_stanza = stanza.clone();
+            let rooms = continuation.state.room_registry_of(&target.to_bare());
             let outcome = super::live_delivery::accept_live_delivery_guarded(
                 &authority.uow,
                 Some(&authority.force_stop),
@@ -334,7 +335,7 @@ async fn consume_host_frames(
                 target,
                 stanza,
                 super::live_delivery::RoomChildProof {
-                    registry: Some(&continuation.state.deps.protocol.room_registry),
+                    registry: Some(&rooms),
                     endpoint: None,
                 },
                 move || owned_consumer.consume(&owned_target, &owned_stanza),

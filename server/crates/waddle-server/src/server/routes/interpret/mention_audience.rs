@@ -361,7 +361,12 @@ impl TargetChecks<'_> {
     /// the MUC service must not receive the mention as an inbox row or
     /// notification.
     async fn has_blocked_author(&self, target: &BareJid) -> Result<bool, ()> {
-        let Some(storage) = self.scope.blocking_storage else {
+        let Some(storage) = self
+            .scope
+            .blocking_storage
+            .map(Arc::clone)
+            .or_else(|| Some(self.scope.state.blocking_storage_of(target)))
+        else {
             warn!("Mention audience: no blocking storage wired");
             return Err(());
         };

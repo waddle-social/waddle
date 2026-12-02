@@ -1251,7 +1251,7 @@ mod tests {
             })) = &effect.effect
             {
                 assert!(
-                    deps.mam_storage
+                    deps.mam_of(&message.to.to_bare())
                         .expect("MAM storage")
                         .get_message(&message.id)
                         .await

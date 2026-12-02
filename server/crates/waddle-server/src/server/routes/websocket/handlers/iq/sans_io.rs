@@ -447,6 +447,8 @@ async fn handle_sans_io_iq_with_relay_override(
             dispatch_probe_budget: None,
             ingress_delivery_uow: None,
             ingress_delivery_stop: None,
+            #[cfg(test)]
+            unwired: &[],
             delivery_execution_context: DeliveryExecutionContext::Live,
             connection_registry: &state.deps.protocol.connection_registry,
             user_registry: Some(&state.deps.protocol.user_registry),

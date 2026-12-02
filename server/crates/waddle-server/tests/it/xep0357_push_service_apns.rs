@@ -2139,6 +2139,7 @@ async fn call_wake_during_outbox_sweep_is_not_lost() {
         .deps
         .protocol
         .blocking_storage = blocking.clone();
+    state.rebind_test_stores();
     let loops = spawn_notification_loops(&state, Duration::from_secs(3_600));
     let first = offline_submission(&fixture, "first-outbox-wake", Some(CallOffer::audio_only()));
     execute_offline_notification(

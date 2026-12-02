@@ -62,9 +62,7 @@ pub(crate) async fn execute(route: MucUserRoute, deps: &Deps<'_>) -> super::Effe
     let proof = if accepted.is_empty() {
         let row_id = route.fallback.id.clone();
         let result = state
-            .deps
-            .protocol
-            .pending_delivery_storage
+            .pending_delivery_storage_of(&route.fallback.recipient)
             .insert(route.fallback)
             .await;
         let error = match result {

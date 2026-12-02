@@ -84,6 +84,7 @@ impl Server {
             .deps
             .protocol
             .pending_delivery_storage = Arc::new(pending);
+        state.rebind_test_stores();
         Self::serve(state).await
     }
 

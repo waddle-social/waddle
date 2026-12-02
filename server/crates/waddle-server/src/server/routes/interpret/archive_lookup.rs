@@ -27,7 +27,7 @@ pub(super) async fn lookup_archived_message(
     archive_kind: waddle_xmpp::mam::MamArchiveKind,
     reference: &MessageRef,
 ) -> Option<Box<ProtocolArchivedMessage>> {
-    let Some(mam_storage) = deps.mam_storage else {
+    let Some(mam_storage) = deps.mam_of(archive) else {
         debug!(
             archive = %archive,
             "LookupArchivedMessage: no mam_storage in Deps; treating as not-found"

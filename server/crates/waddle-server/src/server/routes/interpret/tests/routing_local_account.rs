@@ -202,6 +202,7 @@ async fn route_bare_jid_message_to_existing_oidc_user_persists_offline() {
     let dispatcher = pipelined_dispatcher();
     let deps = Deps {
         web_socket_state: Some(&state),
+        unwired: &[super::super::deps_tenancy::UnwiredStore::Pending],
         ..offline_pass_deps(&registry, &mam, &inbox, &blocking, &dispatcher)
     };
 
