@@ -11,14 +11,19 @@ import XCTest
 /// one of the stores they read changed (#3084).
 @MainActor
 final class MessageRowRedrawTests: XCTestCase {
-    /// What the rows did, from their signposts.
-    final class Work: @unchecked Sendable {
+    /// How many rows read the stores again, and how many of them were drawn again.
+    struct Work: Equatable {
         var resolved = 0
         var drawn = 0
+    }
 
-        func take() -> [Int] {
-            defer { (resolved, drawn) = (0, 0) }
-            return [resolved, drawn]
+    /// What the rows did since last asked, from their signposts.
+    final class Recorder: @unchecked Sendable {
+        var work = Work()
+
+        func take() -> Work {
+            defer { work = Work() }
+            return work
         }
     }
 
@@ -41,11 +46,11 @@ final class MessageRowRedrawTests: XCTestCase {
     }
 
     func testAChangeCostsOnlyTheRowsItShowsIn() async throws {
-        let work = Work()
+        let recorder = Recorder()
         let sample = SampleSession(performanceSignposts: PerformanceSignposts { event in
             switch event {
-            case .point(.resolveMessageRow): work.resolved += 1
-            case .point(.drawMessageRow): work.drawn += 1
+            case .point(.resolveMessageRow): recorder.work.resolved += 1
+            case .point(.drawMessageRow): recorder.work.drawn += 1
             default: break
             }
         })
@@ -60,13 +65,13 @@ final class MessageRowRedrawTests: XCTestCase {
         // mika's two, jo's, priya's and our own.
         let rows = sample.coordinator.timelines.timeline(for: conversation).feedItems.map(\.presentationID)
         XCTAssertEqual(rows.count, 5)
-        XCTAssertEqual(work.take(), [5, 5], "every row is drawn once to begin with")
+        XCTAssertEqual(recorder.take(), Work(resolved: 5, drawn: 5), "every row is drawn once to begin with")
         actions.keyboard.update(rows: rows, newestFirst: false)
 
         // Someone who wrote none of the rows changes in the room, then the
         // keyboard focus goes to the newest row and leaves it again.
         var isAway = false
-        func round() async throws -> [Int] {
+        func round() async throws -> Work {
             isAway.toggle()
             sample.occupy(general, nick: "theo", jid: SampleSession.theo, affiliation: .member, show: isAway ? "away" : nil)
             try await settle()
@@ -74,11 +79,11 @@ final class MessageRowRedrawTests: XCTestCase {
             try await settle()
             actions.keyboard.clear()
             try await settle()
-            return work.take()
+            return recorder.take()
         }
         // Every row reads the room's occupants again and none is drawn; then
         // the one row that gains and loses the focus is read and drawn twice.
-        let quiet = [rows.count + 2, 2]
+        let quiet = Work(resolved: rows.count + 2, drawn: 2)
         // SwiftUI works out how to compare a kind of view in the background,
         // and until it has, every update of one counts as a change (#2701).
         // It is done once, so the rounds go on until one is quiet, and from
@@ -93,11 +98,11 @@ final class MessageRowRedrawTests: XCTestCase {
 
         sample.occupy(SampleSession.design, nick: "mika", jid: SampleSession.mika, affiliation: .owner)
         try await settle()
-        XCTAssertEqual(work.take(), [0, 0], "presence in another room reaches no row")
+        XCTAssertEqual(recorder.take(), Work(), "presence in another room reaches no row")
 
         sample.occupy(general, nick: "mika", jid: SampleSession.mika, affiliation: .owner)
         try await settle()
-        XCTAssertEqual(work.take(), [rows.count, 2], "an author's new standing draws that author's rows")
+        XCTAssertEqual(recorder.take(), Work(resolved: rows.count, drawn: 2), "an author's new standing draws that author's rows")
 
         sample.coordinator.timelines.ingest(WireMessage(
             source: .live, type: .groupchat, from: general.with(resource: "theo"),
@@ -106,7 +111,7 @@ final class MessageRowRedrawTests: XCTestCase {
             timestamp: date(60), body: "Tagged."
         ))
         try await settle()
-        XCTAssertEqual(work.take(), [1, 1], "a new message draws its own row")
+        XCTAssertEqual(recorder.take(), Work(resolved: 1, drawn: 1), "a new message draws its own row")
     }
 
     /// Far more than a busy machine has needed.

@@ -147,12 +147,12 @@ private struct MessageRowContent: View, Equatable {
         let media = MessageMedia(item: item, decision: inputs.mediaDecision)
         let loadMedia = { session.loadRemoteMedia(for: item) }
         let author = inputs.author
-        let available = MessageActions.available(for: item, in: inputs.context)
+        let available = MessageActions.available(for: item, in: inputs.actionContext)
         let menu = MessageContextMenu(
             item: item, media: media, available: available, session: session, actions: actions, perform: perform,
             openURL: openURL, openEncryptedAttachment: openEncryptedAttachment
         )
-        let presentation = bodyLayout.presentation(for: item, in: inputs.body)
+        let presentation = bodyLayout.presentation(for: item, in: inputs.bodyContext)
         let openRoom: (BareJID) -> Void = { MessageRoomLinks.open($0, using: navigation, channels: session.directory.channels) }
         HStack(alignment: .top, spacing: isCompact ? Theme.Spacing.s : Theme.Spacing.m) {
             gutter(author: author)
@@ -191,7 +191,7 @@ private struct MessageRowContent: View, Equatable {
         .padding(.horizontal, Theme.Spacing.s)
         .overlay(alignment: .topTrailing) {
             MessageRowToolbar(
-                item: item, context: inputs.context, isRowHovered: isHovering,
+                item: item, context: inputs.actionContext, isRowHovered: isHovering,
                 isKeyboardFocused: isKeyboardFocused, perform: perform
             )
         }

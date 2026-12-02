@@ -83,7 +83,7 @@ final class MessageRowInputsTests: XCTestCase {
     func testAPinChangesItsRowOnly() throws {
         let first = try inputs("m1")
         let second = try inputs("m2")
-        XCTAssertFalse(first.context.isPinned)
+        XCTAssertFalse(first.actionContext.isPinned)
 
         let pins = sample.coordinator.pins
         pins.seed(
@@ -91,17 +91,17 @@ final class MessageRowInputsTests: XCTestCase {
             in: SampleSession.general, fetchedAt: pins.versionBeforeFetch(SampleSession.general)
         )
 
-        XCTAssertTrue(try inputs("m1").context.isPinned)
+        XCTAssertTrue(try inputs("m1").actionContext.isPinned)
         XCTAssertEqual(try inputs("m2"), second)
     }
 
     /// Owners may pin; members wait for what the room allows.
     func testOurStandingInTheRoomDecidesWhetherARowCanBePinned() throws {
-        XCTAssertEqual(try inputs("m1").context.pinning, .unknown)
+        XCTAssertEqual(try inputs("m1").actionContext.pinning, .unknown)
 
         sample.join(SampleSession.general, as: .owner, role: .moderator)
 
-        XCTAssertEqual(try inputs("m1").context.pinning, .allowed)
+        XCTAssertEqual(try inputs("m1").actionContext.pinning, .allowed)
     }
 
     func testARowKnowsWhenItMentionsUs() throws {
@@ -124,7 +124,7 @@ final class MessageRowInputsTests: XCTestCase {
 
         sample.coordinator.names.record("Theo Varga", for: SampleSession.theo)
 
-        XCTAssertEqual(try inputs("m6").body.mentionNames, [SampleSession.theo: "Theo Varga"])
+        XCTAssertEqual(try inputs("m6").bodyContext.mentionNames, [SampleSession.theo: "Theo Varga"])
         XCTAssertNotEqual(try inputs("m6"), mentioning)
         XCTAssertEqual(try inputs("m1"), other)
     }

@@ -14,11 +14,11 @@ struct MessageRowInputs: Equatable {
     let author: MessageAuthor
     let mediaDecision: RemoteMediaDecision
     /// What the row's actions depend on: its thread, pin and pin access.
-    let context: MessageActionContext
+    let actionContext: MessageActionContext
     let mentionsMe: Bool
     let focus: MessageRowFocus
     let isCompact: Bool
-    let body: MessageBodyPresentation.Context
+    let bodyContext: MessageBodyPresentation.Context
 
     var item: TimelineItem { entry.item }
 
@@ -50,11 +50,11 @@ struct MessageRowInputs: Equatable {
             showsThreadChip: showsThreadChip,
             author: author,
             mediaDecision: session.remoteMediaDecision(for: item),
-            context: actions.context(for: entry, session: session),
+            actionContext: actions.context(for: entry, session: session),
             mentionsMe: session.mentionsMe(item),
             focus: focus,
             isCompact: isCompact,
-            body: .resolve(item, authorName: author.name, in: session)
+            bodyContext: .resolve(item, authorName: author.name, in: session)
         )
     }
 }
