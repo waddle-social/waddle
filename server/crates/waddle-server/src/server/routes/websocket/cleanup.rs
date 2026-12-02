@@ -3983,7 +3983,9 @@ mod destroy_completion_tests {
 
 #[cfg(test)]
 mod eviction_tests {
-    use super::super::tests::create_test_websocket_state;
+    use super::super::tests::{
+        create_test_websocket_state, create_test_websocket_state_sharing_app_room_registry,
+    };
     use super::*;
     use waddle_xmpp::muc::room_actor::{Join, LeaveByRealJid};
     use waddle_xmpp::muc::room_registry_actor::{CreateInstantRoom, CreateRoom, RoomCount};
@@ -4002,7 +4004,9 @@ mod eviction_tests {
 
     #[tokio::test]
     async fn evicts_empty_instant_room_after_last_leave() {
-        let state = create_test_websocket_state().await;
+        // The eviction reaches the tenant's registry, which production wires
+        // as the protocol's.
+        let state = create_test_websocket_state_sharing_app_room_registry().await;
         let room_jid = room_bare_jid("evict-me");
         let room_actor = state
             .deps
