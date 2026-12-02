@@ -97,6 +97,20 @@ impl DatabaseSmPersistence {
         Self::from_database(db).await
     }
 
+    /// Wrap a tenant database whose schema is the consolidated baseline
+    /// (ADR-0022): no schema bootstrap runs.
+    pub(crate) fn from_baseline_database(db: Database) -> Result<Self, SmPersistenceError> {
+        if !db.schema_is_baseline() {
+            return Err(SmPersistenceError::Other(
+                "SM persistence needs a baseline-schema tenant database".to_string(),
+            ));
+        }
+        Ok(Self {
+            db,
+            stream_locks: Arc::new(StreamLockMap::new()),
+        })
+    }
+
     pub(crate) async fn from_database(db: Database) -> Result<Self, SmPersistenceError> {
         let storage = Self {
             db,

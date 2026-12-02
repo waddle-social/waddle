@@ -8,9 +8,13 @@
 //! is provisioned from the consolidated baseline schema, so no store runs
 //! schema DDL.
 //!
-//! Still on the deployment's shared objects after this slice: the room
-//! registry, the permission actor, the ingress-side stores (MAM, SM, pending
-//! delivery, ingress UoW), lineage, and every consumer that reads `AppState`
+//! The ingress-side stores that sit on the same database (stream-management
+//! persistence, pending delivery, threads, push registrations) are here too,
+//! so one ingress transaction stays inside one tenant file.
+//!
+//! Still on the deployment's shared objects: the room registry, the
+//! permission actor, MAM (separate slice), VAPID keys, the notification and
+//! push-job stores, lineage, and every consumer that reads `AppState`
 //! instead of its tenant's runtime. The default tenant keeps the shared pool
 //! until the storage switch.
 
@@ -24,9 +28,16 @@ use waddle_tenancy::{build_template, provision_from_template, TenantDb, TenantDb
 use crate::channel_space_links::{ChannelSpaceLinkError, DatabaseChannelSpaceLinkStore};
 use crate::db::{Database, DatabasePool};
 use crate::inbox::DatabaseInboxStorage;
+use crate::pending_delivery::DatabasePendingDeliveryStorage;
 use crate::pubsub::DatabasePubSubStorage;
+use crate::push_registrations::DatabasePushRegistrationStore;
+use crate::sm_persistence::DatabaseSmPersistence;
 use crate::spaces_metadata::{DatabaseSpacesMetadataStore, SpacesMetadataError};
+use crate::threads::storage::InboxBackedThreadsStorage;
 use waddle_xmpp::inbox::storage::InboxStorageError;
+use waddle_xmpp::pending_delivery::storage::PendingStorageError;
+use waddle_xmpp::push::PushError;
+use waddle_xmpp::stream_management::persistence::SmPersistenceError;
 
 /// Why a tenant's services could not be built.
 #[derive(Debug, thiserror::Error)]
@@ -41,6 +52,12 @@ pub enum TenantServicesError {
     SpacesMetadata(#[from] SpacesMetadataError),
     #[error("channel-space link storage: {0}")]
     ChannelSpaceLinks(#[from] ChannelSpaceLinkError),
+    #[error("stream-management persistence: {0}")]
+    StreamManagement(#[from] SmPersistenceError),
+    #[error("pending delivery storage: {0}")]
+    PendingDelivery(#[from] PendingStorageError),
+    #[error("push registration storage: {0}")]
+    PushRegistrations(#[from] PushError),
 }
 
 /// One tenant's DB-backed services, all on the tenant's own database.
@@ -50,6 +67,14 @@ pub struct TenantServices {
     pub pubsub_storage: Arc<DatabasePubSubStorage>,
     pub spaces_metadata_store: Arc<DatabaseSpacesMetadataStore>,
     pub channel_space_link_store: Arc<DatabaseChannelSpaceLinkStore>,
+    /// XEP-0198 durable session persistence on the tenant database.
+    pub sm_persistence: Arc<DatabaseSmPersistence>,
+    /// XEP-0160 pending delivery on the tenant database.
+    pub pending_delivery_storage: Arc<DatabasePendingDeliveryStorage>,
+    /// Threads storage over the tenant's own inbox.
+    pub threads_storage: Arc<InboxBackedThreadsStorage>,
+    /// XEP-0357 push registrations on the tenant database.
+    pub push_registration_store: Arc<DatabasePushRegistrationStore>,
 }
 
 impl TenantServices {
@@ -67,8 +92,24 @@ impl TenantServices {
         let channel_space_link_store = Arc::new(
             DatabaseChannelSpaceLinkStore::from_baseline_database(db.clone())?,
         );
+        let threads_storage = Arc::new(InboxBackedThreadsStorage::new(
+            Arc::clone(&inbox_storage) as Arc<dyn waddle_xmpp::inbox::storage::InboxStorage>
+        ));
+        let sm_persistence = Arc::new(DatabaseSmPersistence::from_baseline_database(db.clone())?);
+        let pending_delivery_storage =
+            Arc::new(DatabasePendingDeliveryStorage::from_baseline_database(
+                db.clone(),
+                waddle_xmpp::pending_delivery::QuotaPolicy::default_policy(),
+            )?);
+        let push_registration_store = Arc::new(
+            DatabasePushRegistrationStore::from_baseline_database(db.clone())?,
+        );
         Ok(Self {
             db: Arc::new(DatabasePool::from_database(db)),
+            sm_persistence,
+            pending_delivery_storage,
+            threads_storage,
+            push_registration_store,
             inbox_storage,
             pubsub_storage,
             spaces_metadata_store,
@@ -158,6 +199,37 @@ mod tests {
             .expect("node in b");
         assert!(created, "b must not see a's node");
         assert!(a.db.global().schema_is_baseline());
+    }
+
+    #[tokio::test]
+    async fn the_ingress_side_stores_run_on_the_tenant_database() {
+        use waddle_xmpp::pending_delivery::storage::PendingDeliveryStorage;
+        use waddle_xmpp::stream_management::persistence::SmPersistenceStorage;
+        let dir = tempfile::tempdir().expect("tempdir");
+        let services = TenantServicesFactory::new(dir.path())
+            .open(&id("a.example"))
+            .await
+            .expect("open");
+        // Each store reads its baseline table without any schema DDL.
+        let jid: jid::BareJid = "u@a.example".parse().expect("jid");
+        assert!(services
+            .sm_persistence
+            .list_all_sessions()
+            .await
+            .expect("sm")
+            .is_empty());
+        assert!(services
+            .pending_delivery_storage
+            .list(&jid)
+            .await
+            .expect("pending")
+            .is_empty());
+        let conn = services.db.global().guard().await.expect("guard");
+        let mut rows = conn
+            .query("SELECT COUNT(*) FROM push_registrations", ())
+            .await
+            .expect("push table");
+        assert!(rows.next().await.expect("next").is_some());
     }
 
     #[tokio::test]
