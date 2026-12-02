@@ -2,6 +2,7 @@
 
 use super::bootstrap_membership;
 use super::durable_membership;
+#[cfg(feature = "test-support")]
 use super::http;
 use super::info;
 use super::room_registry_gauge;
@@ -10,6 +11,7 @@ use super::start_acme_runtime;
 use super::tenant_storage::TenantStorage;
 use super::Arc;
 use super::PermissionActor;
+#[cfg(feature = "test-support")]
 use super::ResolvedXmppDatabaseUrl;
 use super::Result;
 use super::ServerConfig;
@@ -622,6 +624,7 @@ pub(super) fn validate_node_shutdown(
     Ok(())
 }
 
+#[cfg(feature = "test-support")]
 pub(crate) async fn register_inbox_lineage(
     state: &AppState,
     startup: &http::InboxStartup,
@@ -667,6 +670,7 @@ pub(crate) async fn bootstrap_store_lineage(
     Ok(())
 }
 
+#[cfg(feature = "test-support")]
 pub(in crate::server) async fn bootstrap_and_register_store_lineage(
     state: &AppState,
     store: crate::db::lineage::DurableStore,
@@ -830,6 +834,7 @@ pub(in crate::server) fn register_tenant_lineage(state: &AppState, database: cra
     }
 }
 
+#[cfg(feature = "test-support")]
 /// Open PubSub storage at the configured location.
 pub async fn create_pubsub_storage(
     _global: &crate::db::Database,

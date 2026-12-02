@@ -13,6 +13,7 @@ use crate::db::DatabaseDriver;
 use crate::destination::FederationDisabled;
 use crate::dnd_projection::DndProjectionStore;
 use crate::dnd_reader::PepDndReader;
+#[cfg(any(test, feature = "test-support"))]
 use crate::inbox::DatabaseInboxStorage;
 use crate::ingress::IngressAuthority;
 use crate::notification_activity::NotificationActivityStore;
@@ -65,8 +66,10 @@ use crate::server::session_janitors::{
 use crate::server::tenant_extensions::TenantExtensionsInput;
 use crate::server::topology::bootstrap_fresh_xmpp_topology;
 use crate::server::trace::{attach_http_route_template, make_request_span, observe_http_response};
+use crate::server::AppState;
+#[cfg(any(test, feature = "test-support"))]
+use crate::server::ResolvedXmppDatabaseUrl;
 use crate::server::XmppConfig;
-use crate::server::{AppState, ResolvedXmppDatabaseUrl};
 use crate::threads::storage::InboxBackedThreadsStorage;
 use crate::vcard::VCardStore;
 use anyhow::{Context, Result};
@@ -258,17 +261,20 @@ pub(crate) async fn start_http_server(deps: HttpServerDeps) -> Result<()> {
     Ok(())
 }
 
+#[cfg(any(test, feature = "test-support"))]
 /// Inbox reads share the database used by ingress projection writes.
 pub(crate) struct InboxStartup {
     storage: Arc<DatabaseInboxStorage>,
 }
 
+#[cfg(any(test, feature = "test-support"))]
 impl InboxStartup {
     pub(crate) fn storage(&self) -> &Arc<DatabaseInboxStorage> {
         &self.storage
     }
 }
 
+#[cfg(any(test, feature = "test-support"))]
 pub(crate) async fn create_ingress_inbox_storage(
     selection: &ResolvedXmppDatabaseUrl,
     global: &Database,
