@@ -8,8 +8,19 @@ import Observation
 public final class ConversationTimeline {
     public let conversation: ConversationID
     private struct PublishedItems {
-        let items: [TimelineItem]
-        let revision: UInt64
+        private(set) var items: [TimelineItem]
+        private(set) var revision: UInt64
+
+        init(items: [TimelineItem], revision: UInt64) {
+            self.items = items
+            self.revision = revision
+        }
+
+        /// One change, so that whoever follows the rows is told once.
+        mutating func replace(at index: Int, with item: TimelineItem) {
+            items[index] = item
+            revision += 1
+        }
     }
 
     private var published = PublishedItems(items: [], revision: 0)
@@ -27,6 +38,9 @@ public final class ConversationTimeline {
     @ObservationIgnored private var repliesByThread: [String: [Int]] = [:]
     /// XEP-0201 sub-threads by the thread their root is a reply in.
     @ObservationIgnored private var childThreads: [String: [String]] = [:]
+    /// Some row is a room copy of a thread reply that the thread's archive
+    /// may stand in for. Which copy stands in is worked out across rows.
+    @ObservationIgnored private var hasSuppressedRows = false
 
     init(conversation: ConversationID) {
         self.conversation = conversation
@@ -147,6 +161,26 @@ public final class ConversationTimeline {
         items.last(where: { $0.isFeedVisible && $0.tombstone == nil })
     }
 
+    /// Publishes a change to the row at `index` alone: a reaction, an
+    /// edit, a deletion. Nothing else is looked at, so a change costs the
+    /// same however many rows are loaded. False when the change could
+    /// reach beyond the row, and everything has to be published: the row
+    /// is not the one at `index`, an id it is found by or its thread
+    /// changed, or archive copies are in play.
+    func publish(_ item: TimelineItem, at index: Int) -> Bool {
+        guard !hasSuppressedRows, item.threadCopySuppression == nil, published.items.indices.contains(index) else {
+            return false
+        }
+        let current = published.items[index]
+        guard current.presentationID == item.presentationID, current.id == item.id,
+              current.targetableIDs == item.targetableIDs, current.containingThreadID == item.containingThreadID
+        else { return false }
+        if current != item {
+            published.replace(at: index, with: item)
+        }
+        return true
+    }
+
     func publish(
         _ items: [TimelineItem], retainedReplies: [String: TimelineItem] = [:],
         archivedReplies: (String) -> [TimelineItem] = { _ in [] }
@@ -155,8 +189,18 @@ public final class ConversationTimeline {
             published = PublishedItems(items: items, revision: published.revision + 1)
         }
         var archiveCopies: [Int: TimelineItem] = [:]
-        let threads = Set(items.lazy.filter { $0.threadCopySuppression?.prefersArchiveCopy(isEdited: true) == true }
-            .compactMap(\.wireContainingThreadID))
+        // Read through the index, here and below: taking a row out of the
+        // array copies all of it, and there is a row for every message.
+        var threads = Set<String>()
+        var hasSuppressedRows = false
+        for index in items.indices {
+            guard let suppression = items[index].threadCopySuppression else { continue }
+            hasSuppressedRows = true
+            if suppression.prefersArchiveCopy(isEdited: true), let thread = items[index].wireContainingThreadID {
+                threads.insert(thread)
+            }
+        }
+        self.hasSuppressedRows = hasSuppressedRows
         for thread in threads {
             let matches = archiveMatches(for: thread, replies: archivedReplies(thread))
             for index in items.indices where items[index].wireContainingThreadID == thread {
@@ -182,19 +226,28 @@ public final class ConversationTimeline {
         var roomOwners: [String: [Int]] = [:]
         var aliasOwners: [String: [Int]] = [:]
         var replies: [String: [Int]] = [:]
-        for (index, item) in items.enumerated() {
-            if conversation.isRoom {
-                primaryOwners[item.id, default: []].append(index)
-                if let roomID = item.roomStanzaID ?? archiveCopies[index]?.roomStanzaID {
+        let isRoom = conversation.isRoom
+        for index in items.indices {
+            let id = items[index].id
+            if isRoom {
+                primaryOwners[id, default: []].append(index)
+                // In a room the room's id is the one id a row is found by.
+                let ownRoomID = items[index].roomStanzaID
+                if let ownRoomID, ownRoomID != id {
+                    aliasOwners[ownRoomID, default: []].append(index)
+                }
+                if let roomID = ownRoomID ?? archiveCopies[index]?.roomStanzaID {
                     roomOwners[roomID, default: []].append(index)
                 }
             } else {
-                byID[item.id] = index
+                byID[id] = index
+                for alias in items[index].targetableIDs where alias != id {
+                    aliasOwners[alias, default: []].append(index)
+                }
             }
-            for alias in item.targetableIDs where alias != item.id {
-                aliasOwners[alias, default: []].append(index)
-            }
-            if let thread = threadItem(at: index)?.containingThreadID {
+            let thread = items[index].threadCopySuppression == nil
+                ? items[index].containingThreadID : threadItem(at: index)?.containingThreadID
+            if let thread {
                 replies[thread, default: []].append(index)
             }
         }
