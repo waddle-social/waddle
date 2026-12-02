@@ -28,7 +28,7 @@ pub(in crate::server::routes::interpret) async fn archive_direct(
     message: Box<Message>,
 ) -> Option<ArchiveIdRewrite> {
     let mut message = *message;
-    let Some(_) = deps.mam_storage else {
+    let Some(_) = deps.mam_of(&archive_jid) else {
         debug!(
             archive_jid = %archive_jid,
             from = %from,
@@ -679,7 +679,7 @@ async fn correction_target_or_own_message(
     {
         return Ok(Some(target));
     }
-    let Some(mam_storage) = deps.mam_storage else {
+    let Some(mam_storage) = deps.mam_of(archive_jid) else {
         return Ok(None);
     };
     let authored = mam_storage
@@ -697,7 +697,7 @@ pub(in crate::server::routes::interpret) async fn resolve_direct_correction_targ
     sender: &BareJid,
     replaces_id: &str,
 ) -> Result<Option<waddle_xmpp::mam::RichMessageId>, waddle_xmpp::mam::MamStorageError> {
-    let Some(mam_storage) = deps.mam_storage else {
+    let Some(mam_storage) = deps.mam_of(archive_jid) else {
         return Ok(None);
     };
     let origin_id = waddle_xmpp_core::xep0359::OriginId::new(replaces_id);
@@ -736,7 +736,7 @@ pub(in crate::server::routes::interpret::direct_archive) async fn apply_direct_r
     if let Some(waddle_xmpp::xep::xep0424::RetractionKind::Request(retraction)) =
         waddle_xmpp::xep::xep0424::extract_retraction_from_message(message)
     {
-        if deps.mam_storage.is_some() {
+        if deps.mam_of(archive_jid).is_some() {
             let target_stanza_id =
                 apply_retraction_tombstone(deps, archive_jid, &retraction.retracts_id, message)
                     .await;

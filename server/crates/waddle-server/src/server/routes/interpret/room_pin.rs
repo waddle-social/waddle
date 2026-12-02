@@ -309,7 +309,7 @@ async fn lookup_room_actor(
     room: &BareJid,
     op: &'static str,
 ) -> Option<kameo::actor::ActorRef<RoomActor>> {
-    let Some(room_registry) = deps.room_registry else {
+    let Some(room_registry) = deps.rooms_of(room) else {
         debug!(
             room = %room,
             op,
@@ -369,7 +369,7 @@ async fn resolve_preview_from_mam(
     target_stanza_id: &StanzaId,
     occupants: &[waddle_xmpp::muc::room_actor::RoomChainOccupant],
 ) -> Result<Option<PinPreview>, waddle_xmpp::mam::MamStorageError> {
-    let Some(mam_storage) = deps.mam_storage else {
+    let Some(mam_storage) = deps.mam_of(room) else {
         return Ok(None);
     };
     let row = match mam_storage

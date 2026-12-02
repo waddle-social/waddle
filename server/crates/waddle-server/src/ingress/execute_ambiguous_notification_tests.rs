@@ -592,7 +592,7 @@ async fn add_late_parent_to_marked_pending(
     );
     if unknown_history {
         assert_eq!(
-            deps.pending_delivery_storage
+            deps.pending_of(&recipient.to_bare())
                 .expect("strict pending storage")
                 .delete_row(&physical.id)
                 .await
@@ -648,7 +648,7 @@ async fn add_late_parent_to_marked_pending(
             2
         );
         assert_eq!(
-            deps.pending_delivery_storage
+            deps.pending_of(&recipient.to_bare())
                 .expect("pending storage")
                 .delete_row(&pending_id(key, &progress.receipt))
                 .await

@@ -8,9 +8,11 @@ pub(super) async fn apply_retraction_tombstone(
     target_wire_id: &str,
     retraction_message: &Message,
 ) -> Option<StanzaId> {
-    let mam_storage = deps.mam_storage?;
+    let mam_storage = deps.mam_of(archive)?;
+    let mam_storage = &mam_storage;
     let sm_session_registry = deps.sm_session_registry;
-    let pending_storage = deps.pending_delivery_storage;
+    let pending_storage = deps.pending_of(archive);
+    let pending_storage = pending_storage.as_ref();
     let effects = deps.effects;
     let original = match mam_storage
         .get_message_by_message_id(archive, target_wire_id)

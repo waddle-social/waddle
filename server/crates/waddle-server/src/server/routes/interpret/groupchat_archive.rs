@@ -326,7 +326,7 @@ pub(super) async fn plan_groupchat_retraction_tombstone(
     target: &str,
     message: &Message,
 ) -> GroupchatRetractionTombstoneOutcome {
-    let Some(storage) = deps.mam_storage else {
+    let Some(storage) = deps.mam_of(room) else {
         return GroupchatRetractionTombstoneOutcome::NotFound;
     };
     let original = match storage.get_message(target).await {
@@ -341,7 +341,7 @@ pub(super) async fn plan_groupchat_retraction_tombstone(
     // XEP-0424 §Business rules: a retraction naming a correction retracts the
     // original message and all of its corrections.
     let Ok(original) =
-        super::correction_target::resolve_correction_original(storage, room, original).await
+        super::correction_target::resolve_correction_original(&storage, room, original).await
     else {
         deps.effects
             .fail_plan(super::effects::PlanFailure::RetractionTargetRead);
@@ -688,7 +688,8 @@ pub(super) async fn plan_tombstone_replay(
             }
         }
     }
-    let pending_rows = if let Some(pending) = deps.pending_delivery_storage {
+    let target_account = target.archive_jid().clone();
+    let pending_rows = if let Some(pending) = deps.pending_of(&target_account) {
         match pending.snapshot_for_tombstone(&target).await {
             Ok(rows) => rows,
             Err(error) => {

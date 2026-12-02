@@ -1909,6 +1909,7 @@ async fn create_websocket_state(
         .bind_shared_ingress(crate::server::tenant_runtime::SharedIngressStores {
             mam_storage: Arc::clone(&mam_storage),
             pending_delivery_storage: Arc::clone(&pending_delivery_storage),
+            blocking_storage: Arc::clone(&blocking_storage),
             threads_storage: Arc::clone(&threads_storage),
             push_store: Arc::clone(&push_store),
         });

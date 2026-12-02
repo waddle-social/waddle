@@ -396,7 +396,7 @@ pub(crate) async fn plan_extension_bot_groupchat(
         );
         return Err(ExtensionBotDispatchError::MissingWebSocketState);
     };
-    let Some(room_registry) = deps.room_registry else {
+    let Some(room_registry) = deps.rooms_of(&room_jid) else {
         warn!(
             room = %room_jid,
             "Extension bot groupchat dispatch has no room registry; dropping"
@@ -694,7 +694,7 @@ async fn room_gone<M>(
         kameo::error::SendError::HandlerError(
             waddle_xmpp::muc::room_actor::RoomActorError::RoomSealed,
         ) => {
-            let _ = waddle_xmpp::muc::RoomRegistry::wrap(state.deps.protocol.room_registry.clone())
+            let _ = waddle_xmpp::muc::RoomRegistry::wrap(state.room_registry_of(room))
                 .reap_sealed_room(room.clone())
                 .await;
             true

@@ -152,6 +152,7 @@ pub(crate) use bound_delivery::{deliver_to_bound_resource, BoundReach};
 pub(crate) use bound_delivery::deliver_to_local_binding;
 pub(crate) mod carbons;
 mod deps;
+mod deps_tenancy;
 pub mod effects;
 mod message_plan;
 pub(crate) mod preview_plan;

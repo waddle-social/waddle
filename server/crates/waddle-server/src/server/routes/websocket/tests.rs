@@ -259,14 +259,13 @@ pub(crate) async fn create_test_websocket_state() -> Arc<WebSocketState> {
     .await
 }
 
-/// Like [`create_test_websocket_state`], but the protocol room registry IS the
-/// app-state registry (production wiring), so admin commands and janitor
-/// sweeps observe the same room actors.
+/// The protocol room registry IS the app-state registry and the default
+/// tenant's runtime registry (production wiring) in every test state, so admin
+/// commands and janitor sweeps observe the same room actors.
 pub(crate) async fn create_test_websocket_state_sharing_app_room_registry() -> Arc<WebSocketState> {
     create_test_websocket_state_with_extension_manager(
         empty_extension_manager().await,
         TestStateOverrides {
-            share_app_room_registry: true,
             ..Default::default()
         },
     )

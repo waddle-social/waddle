@@ -195,10 +195,11 @@ pub(super) async fn execute(
             let Some(context) = resource_deps.ingress_append_context.as_ref() else {
                 return EffectOutcome::Unavailable;
             };
+            let rooms = resource_deps.rooms_of(&resource.to_bare());
             match crate::ingress::room_manifest_replay::settle_superseded(
                 uow,
                 manifest,
-                resource_deps.room_registry,
+                rooms.as_ref(),
                 context,
                 resource,
             )
@@ -376,6 +377,7 @@ async fn append_resource(
             ) {
                 let target = resource.clone();
                 let stanza = effect_stanza(effect).clone();
+                let rooms = deps.rooms_of(&resource.to_bare());
                 let outcome = crate::ingress::live_delivery::accept_live_delivery_guarded(
                     uow,
                     deps.ingress_delivery_stop.as_ref(),
@@ -383,7 +385,7 @@ async fn append_resource(
                     resource,
                     effect_stanza(effect),
                     crate::ingress::live_delivery::RoomChildProof {
-                        registry: deps.room_registry,
+                        registry: rooms.as_ref(),
                         endpoint: None,
                     },
                     move || consumer.consume(&target, &stanza),

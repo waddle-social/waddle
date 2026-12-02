@@ -98,7 +98,7 @@ async fn revision_written_by(
     revision: &StanzaId,
     author: &BareJid,
 ) -> bool {
-    let Some(mam_storage) = deps.mam_storage else {
+    let Some(mam_storage) = deps.mam_of(archive) else {
         return false;
     };
     match mam_storage

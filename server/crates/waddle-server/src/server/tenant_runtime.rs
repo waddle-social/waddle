@@ -25,7 +25,7 @@
 //! lookup is one hash probe with no domain scan.
 
 use std::collections::HashMap;
-use std::sync::{Arc, OnceLock, RwLock};
+use std::sync::{Arc, RwLock};
 
 use jid::{BareJid, DomainPart};
 use kameo::actor::ActorRef;
@@ -74,7 +74,7 @@ pub struct TenantRuntime {
     services: Option<Arc<TenantServices>>,
     /// The deployment's ingress-side stores, bound at startup; read when the
     /// tenant has no services of its own.
-    shared_ingress: Arc<OnceLock<SharedIngressStores>>,
+    shared_ingress: Arc<SharedIngressCell>,
 }
 
 impl TenantRuntime {
@@ -130,8 +130,13 @@ impl TenantRuntime {
     }
 
     /// The tenant's XEP-0191 blocking storage.
+    /// A tenant on the deployment's shared objects answers with the
+    /// blocking storage startup bound, else its database's.
     pub fn blocking_storage(&self) -> Arc<dyn BlockingStorage> {
-        Arc::new(self.db.blocking_storage().clone())
+        match (&self.services, self.shared_ingress.get()) {
+            (None, Some(shared)) => Arc::clone(&shared.blocking_storage),
+            _ => Arc::new(self.db.blocking_storage().clone()),
+        }
     }
 
     /// True when this tenant has its own database-backed services rather than
@@ -158,8 +163,37 @@ impl std::fmt::Debug for TenantRuntime {
 pub(crate) struct SharedIngressStores {
     pub(crate) mam_storage: Arc<dyn MamStorage>,
     pub(crate) pending_delivery_storage: Arc<dyn PendingDeliveryStorage>,
+    pub(crate) blocking_storage: Arc<dyn BlockingStorage>,
     pub(crate) threads_storage: Arc<dyn ThreadsStorage>,
     pub(crate) push_store: Arc<dyn PushSubscriptionStore>,
+}
+
+/// The deployment's ingress-side stores, bound once at startup.
+#[derive(Default)]
+pub(crate) struct SharedIngressCell(RwLock<Option<Arc<SharedIngressStores>>>);
+
+impl SharedIngressCell {
+    fn get(&self) -> Option<Arc<SharedIngressStores>> {
+        self.0.read().ok().and_then(|guard| guard.clone())
+    }
+
+    /// Bind the stores unless already bound; the first stay.
+    fn bind(&self, stores: SharedIngressStores) -> bool {
+        match self.0.write() {
+            Ok(mut guard) if guard.is_none() => {
+                *guard = Some(Arc::new(stores));
+                true
+            }
+            _ => false,
+        }
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    fn replace(&self, stores: SharedIngressStores) {
+        if let Ok(mut guard) = self.0.write() {
+            *guard = Some(Arc::new(stores));
+        }
+    }
 }
 
 /// The deployment's objects every runtime is cloned from, until a later PR
@@ -221,7 +255,7 @@ type RuntimeMap = HashMap<TenantId, Arc<TenantRuntime>>;
 /// clones the current map's `Arc` and a reconcile swaps in a new one.
 pub struct TenantRuntimes {
     shared: SharedTenantServices,
-    shared_ingress: Arc<OnceLock<SharedIngressStores>>,
+    shared_ingress: Arc<SharedIngressCell>,
     default_tenant: TenantId,
     runtimes: RwLock<Arc<RuntimeMap>>,
 }
@@ -246,7 +280,7 @@ impl TenantRuntimes {
     ) -> Self {
         let runtimes = Self {
             shared,
-            shared_ingress: Arc::new(OnceLock::new()),
+            shared_ingress: Arc::new(SharedIngressCell::default()),
             default_tenant,
             runtimes: RwLock::new(Arc::new(HashMap::new())),
         };
@@ -294,7 +328,14 @@ impl TenantRuntimes {
     /// Publish the deployment's ingress-side stores for the tenants that share
     /// them. Returns false if they were already bound; the first stay.
     pub(crate) fn bind_shared_ingress(&self, stores: SharedIngressStores) -> bool {
-        self.shared_ingress.set(stores).is_ok()
+        self.shared_ingress.bind(stores)
+    }
+
+    /// Replace the bound ingress-side stores, for a test that swapped a
+    /// deployment store after construction.
+    #[cfg(any(test, feature = "test-support"))]
+    pub(crate) fn rebind_shared_ingress(&self, stores: SharedIngressStores) {
+        self.shared_ingress.replace(stores);
     }
 
     /// A registry on `shared`, serving `inputs`, that keeps this one's ingress

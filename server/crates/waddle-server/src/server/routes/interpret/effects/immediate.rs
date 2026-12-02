@@ -136,7 +136,11 @@ async fn execute_recovery(
     deps: &super::super::Deps<'_>,
 ) -> EffectOutcome {
     use waddle_xmpp::muc::room_registry_actor::{DemoteRoomIfExactActor, GetOrCreateRoom};
-    let Some(registry) = deps.room_registry else {
+    let room_of = match &action {
+        super::ImmediateAction::DemoteRoomIfExactActor { room, .. }
+        | super::ImmediateAction::GetOrCreateRoom { room, .. } => room.clone(),
+    };
+    let Some(registry) = deps.rooms_of(&room_of) else {
         return EffectOutcome::Unavailable;
     };
     match action {

@@ -613,10 +613,11 @@ pub(super) async fn release_transient_reflection(
         deps.web_socket_state
             .map(|state| state.deps.protocol.ingress.delivery_stop_token())
     });
+    let rooms = deps.rooms_of(&target.to_bare());
     let outcome = enqueue(
         manifest,
         uow,
-        deps.room_registry,
+        rooms.as_ref(),
         &receipt,
         target,
         None,
@@ -744,22 +745,25 @@ pub(super) async fn queue_detached(
         .ok_or(IngressUowError::EffectIntentConflict)?;
     let sealed_seat = child.seat;
     let key = detached_append_key(context, target);
-    let (actor, fence) = match current_actor(manifest, deps.room_registry, target).await {
-        Ok(current) => current,
-        Err(IngressUowError::RoomGenerationStale) if durable_occupancy_applies(uow, manifest) => {
-            return queue_detached_at_durable_seat(
-                manifest,
-                uow,
-                &sm,
-                context,
-                target,
-                stanza,
-                sealed_seat,
-            )
-            .await;
-        }
-        Err(error) => return Err(error),
-    };
+    let (actor, fence) =
+        match current_actor(manifest, deps.rooms_of(&target.to_bare()).as_ref(), target).await {
+            Ok(current) => current,
+            Err(IngressUowError::RoomGenerationStale)
+                if durable_occupancy_applies(uow, manifest) =>
+            {
+                return queue_detached_at_durable_seat(
+                    manifest,
+                    uow,
+                    &sm,
+                    context,
+                    target,
+                    stanza,
+                    sealed_seat,
+                )
+                .await;
+            }
+            Err(error) => return Err(error),
+        };
     let uow = uow.clone();
     let room = manifest.room.clone();
     let target_owned = target.clone();

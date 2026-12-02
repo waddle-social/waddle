@@ -681,6 +681,7 @@ async fn decline_delivery_failure_retains_winner(fixture: IngressFixture) {
         .await
         .expect("quota storage"),
     );
+    state.rebind_test_stores();
     let mut winner = submission(&fixture, true).await;
     let mut other = winner.clone();
     other
@@ -765,6 +766,7 @@ async fn decline_delivery_failure_retains_winner(fixture: IngressFixture) {
         .deps
         .protocol
         .pending_delivery_storage = recovered_storage;
+    state.rebind_test_stores();
     plan(&mut winner, &state).await;
     let replay = commit_submission(&fixture.uow, &winner, 3)
         .await

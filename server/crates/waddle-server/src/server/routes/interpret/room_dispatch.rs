@@ -88,7 +88,7 @@ pub(super) async fn dispatch_to_room(
         );
         return outcome;
     };
-    let Some(room_registry) = deps.room_registry else {
+    let Some(room_registry) = deps.rooms_of(&room_jid) else {
         warn!(
             variant = "DispatchToRoom",
             room = %room_jid,
@@ -875,7 +875,7 @@ async fn revised_archive_target(
     message: &Message,
     correction_target: Option<&Xep0359StanzaId>,
 ) -> Option<Box<MamArchivedMessage>> {
-    let mam_storage = deps.mam_storage?;
+    let mam_storage = deps.mam_of(room)?;
     let lookup = if let Some(target) = correction_target {
         mam_storage
             .get_message(&target.id)
@@ -885,7 +885,7 @@ async fn revised_archive_target(
         extract_retraction_from_message(message)
     {
         super::groupchat_validation::lookup_groupchat_retraction_target(
-            mam_storage,
+            &mam_storage,
             room,
             &retraction.retracts_id,
         )

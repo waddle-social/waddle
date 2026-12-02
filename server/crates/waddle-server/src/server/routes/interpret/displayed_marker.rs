@@ -93,7 +93,7 @@ pub(super) async fn mark_inbox_read_from_marker(
         super::notification_activity_ingest::record_read_marker_activity(deps, &owner, room).await;
     }
 
-    let Some(inbox_storage) = deps.inbox_storage else {
+    let Some(inbox_storage) = deps.inbox_of(&owner) else {
         debug!(
             %owner,
             ?conversation,
@@ -140,7 +140,7 @@ async fn resolve_marked_message(
     conversation: &MarkerConversation,
     marked_message_id: &str,
 ) -> Result<Option<MarkedMessage>, MamStorageError> {
-    let Some(mam_storage) = deps.mam_storage else {
+    let Some(mam_storage) = deps.mam_of(owner) else {
         return Ok(None);
     };
     let archived = match conversation {
@@ -293,7 +293,7 @@ async fn plan_read_through(
             "MarkInboxReadFromMarker: marker is not ahead of the read position; ignoring");
         return None;
     }
-    let mam_storage = deps.mam_storage?;
+    let mam_storage = deps.mam_of(owner)?;
     let unread_after =
         match count_incoming_after(mam_storage.as_ref(), owner, conversation, marked, thread).await
         {

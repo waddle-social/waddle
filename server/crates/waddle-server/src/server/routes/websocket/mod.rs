@@ -98,6 +98,8 @@ pub(crate) mod tenancy;
 #[cfg(any(test, feature = "test-support"))]
 pub(crate) mod test_bindings;
 #[cfg(any(test, feature = "test-support"))]
+mod test_rebind;
+#[cfg(any(test, feature = "test-support"))]
 pub(crate) mod test_state;
 mod timers;
 mod transport_xml;

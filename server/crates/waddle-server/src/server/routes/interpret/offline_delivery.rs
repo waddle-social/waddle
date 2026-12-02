@@ -129,7 +129,7 @@ pub(super) async fn apply_offline_delivery_row(
     // The classifier and OfflineDeliveryHandler have already
     // applied XEP-0160 §4 type rules and the XEP-0334 hint
     // matrix; here we capture the row for transactional execution.
-    let Some(_) = deps.pending_delivery_storage else {
+    let Some(_) = deps.pending_of(&recipient) else {
         warn!(
             recipient = %recipient,
             "QueueOfflineDelivery emitted but pending_delivery_storage is not wired; \

@@ -186,6 +186,10 @@ pub struct Deps<'a> {
     pub(crate) ingress_delivery_uow: Option<IngressUnitOfWork>,
     /// Forced shutdown fence retained from the execution admission.
     pub(crate) ingress_delivery_stop: Option<tokio_util::sync::CancellationToken>,
+    /// Stores a fixture declares not wired even though a WebSocket state
+    /// could resolve them, for tests of the unwired paths.
+    #[cfg(test)]
+    pub(crate) unwired: &'a [super::deps_tenancy::UnwiredStore],
     /// Resources whose planned frames are consumed by an extension host.
     pub host_sender: Option<HostOwnedResources>,
     /// Actual nested consumer, available only in its authority-owned host continuation.
@@ -389,6 +393,8 @@ impl<'a> Deps<'a> {
             ingress_append_context: None,
             ingress_delivery_uow: None,
             ingress_delivery_stop: None,
+            #[cfg(test)]
+            unwired: &[],
         }
     }
 
@@ -435,6 +441,8 @@ impl<'a> Deps<'a> {
             ingress_append_context: None,
             ingress_delivery_uow: None,
             ingress_delivery_stop: None,
+            #[cfg(test)]
+            unwired: &[],
         }
     }
 
@@ -473,6 +481,8 @@ impl<'a> Deps<'a> {
             ingress_append_context: None,
             ingress_delivery_uow: None,
             ingress_delivery_stop: None,
+            #[cfg(test)]
+            unwired: &[],
         }
     }
 
@@ -509,6 +519,8 @@ impl<'a> Deps<'a> {
             ingress_append_context: None,
             ingress_delivery_uow: None,
             ingress_delivery_stop: None,
+            #[cfg(test)]
+            unwired: &[],
         }
     }
 }
