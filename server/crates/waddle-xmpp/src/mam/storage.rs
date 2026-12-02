@@ -20,6 +20,7 @@ mod tests;
 pub use error::MamStorageError;
 pub use executor::{MamRow, MamSql, MamSqlError, MamSqlExecutor, MamValue};
 pub use in_memory::InMemoryMamStorage;
+pub use sqlx_store::executor_ops;
 pub use sqlx_store::{
     lock_archive_sequence, lock_archive_sequence_on_sqlite_connection, query_archive,
     store_archived_message, store_archived_message_on_sqlite_connection, ArchiveExpectation,

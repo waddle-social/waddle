@@ -16,6 +16,7 @@
 pub mod projection;
 pub mod storage;
 
+pub use storage::executor_ops;
 pub use storage::{
     lock_archive_sequence, lock_archive_sequence_on_sqlite_connection, query_archive,
     store_archived_message, store_archived_message_on_sqlite_connection, ArchiveExpectation,

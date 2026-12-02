@@ -1,5 +1,6 @@
 mod allocation;
 mod decode;
+pub mod executor_ops;
 mod impls;
 mod lookup;
 mod query;
