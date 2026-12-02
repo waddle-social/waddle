@@ -517,8 +517,9 @@ pub(in crate::server::routes::interpret) async fn interpret_with_depth(
                 }
                 if tombstone_outcome.tombstoned() && !deps.effects.is_planning() {
                     if let Some(state) = deps.web_socket_state {
+                        let tenant_db = state.db_of(&room);
                         for intent in crate::server::routes::websocket::link_preview_refs::clear_current_message_preview_refs(
-                            state.deps.app_state.db_pool.global_actor(),
+                            tenant_db.global_actor(),
                             &room,
                             &target_message_id,
                         )

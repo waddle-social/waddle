@@ -507,7 +507,7 @@ pub(crate) async fn plan_extension_bot_groupchat(
         // Room joins commit only for the full JID's current generation (#1869).
         // A bot has no bind, so it keeps one stable published generation.
         let session = crate::occupancy_authority::ensure(
-            state.deps.app_state.db_pool.global(),
+            state.db_of(&room_jid).global(),
             &bot_full,
             waddle_xmpp_core::OccupancySessionGeneration::mint(),
         )
@@ -580,7 +580,7 @@ pub(crate) async fn plan_extension_bot_groupchat(
         // Before anyone sees the join: a client that refetches the room's bot
         // listing on the hatted join must find this bot.
         if let Err(error) = crate::server::extension_bot_rooms::record(
-            state.deps.app_state.db_pool.global(),
+            state.db_of(&room_jid).global(),
             state.tenant_of(&room_jid).domain(),
             &room_jid,
             &plugin,

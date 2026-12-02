@@ -287,15 +287,12 @@ pub(crate) async fn send_carbons_to_registry_with_capture(
         // One durable obligation per resource, regardless of the resource's
         // current transport. The shared gateway preserves live proof, remote
         // authority, and keyed detached custody across a lost fanout reply.
+        let owner_db = delivery.web_socket_state.map(|state| state.db_of(&owner));
         let database = delivery
             .ingress_delivery_uow
             .as_ref()
             .map(|uow| uow.database())
-            .or_else(|| {
-                delivery
-                    .web_socket_state
-                    .map(|state| state.deps.app_state.db_pool.global())
-            });
+            .or_else(|| owner_db.as_ref().map(|pool| pool.global()));
         if let (Some(database), Some(context)) =
             (database, delivery.ingress_append_context.as_ref())
         {

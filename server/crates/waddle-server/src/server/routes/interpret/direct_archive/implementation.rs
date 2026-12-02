@@ -609,7 +609,8 @@ pub(in crate::server::routes::interpret::direct_archive) async fn update_direct_
     if !deps.serves(sender) {
         return;
     }
-    let global_db_actor = state.deps.app_state.db_pool.global_actor();
+    let tenant_db = state.db_of(archive_jid);
+    let global_db_actor = tenant_db.global_actor();
     let correction_target_message_id = if let Some(correction) =
         waddle_xmpp::xep::extract_correction_from_message(message)
     {
@@ -770,8 +771,9 @@ pub(in crate::server::routes::interpret::direct_archive) async fn apply_direct_r
                     return;
                 }
                 if let Some(state) = deps.web_socket_state {
+                    let tenant_db = state.db_of(archive_jid);
                     for intent in crate::server::routes::websocket::link_preview_refs::clear_resolved_message_preview_refs(
-                        state.deps.app_state.db_pool.global_actor(),
+                        tenant_db.global_actor(),
                         archive_jid,
                         &retraction.retracts_id,
                         &target_stanza_id.id,
