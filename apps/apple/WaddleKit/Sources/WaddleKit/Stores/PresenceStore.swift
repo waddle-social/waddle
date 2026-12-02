@@ -71,8 +71,9 @@ public final class PresenceStore {
     /// Who is in each room, observed room by room: there is a message row
     /// for every loaded message, and each reads its author's occupant, so
     /// a change in one room must not reach the readers of another. A
-    /// room's roster is made when first read or written, and is emptied
-    /// before it is dropped so that its readers hear of it.
+    /// room's roster is made when first read or written and then kept,
+    /// emptied when we leave: whoever read it while it was empty is still
+    /// reading that one when the room fills again.
     @ObservationIgnored private var rosters: [BareJID: Roster] = [:]
     @ObservationIgnored private var resources: [BareJID: [String: ContactPresence]] = [:]
     @ObservationIgnored private var roomJoinWaiters: [BareJID: GroupCallWaiter<Bool>] = [:]
@@ -175,7 +176,7 @@ public final class PresenceStore {
     public func markLeft(_ room: BareJID) {
         roomJoinWaiters.removeValue(forKey: room)?.cancel()
         joinedRooms.remove(room)
-        rosters.removeValue(forKey: room)?.empty()
+        rosters[room]?.empty()
         selfNicks[room] = nil
     }
 
@@ -184,7 +185,6 @@ public final class PresenceStore {
         roomJoinWaiters.removeAll()
         contacts.removeAll()
         rosters.values.forEach { $0.empty() }
-        rosters.removeAll()
         joinedRooms.removeAll()
         selfNicks.removeAll()
         resources.removeAll()

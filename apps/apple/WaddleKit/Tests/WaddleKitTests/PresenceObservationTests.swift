@@ -60,4 +60,19 @@ struct PresenceObservationTests {
         // A reader that began after the room was emptied still hears the next occupant.
         #expect(notifies({ _ = presence.occupants(in: room) }, when: { enter(presence, room, nick: "bob") }))
     }
+
+    /// A join that failed leaves the room empty, as it was. Whoever read
+    /// it then is still reading it when the next join brings occupants.
+    @Test func aReaderOfAnEmptyRoomHearsItsFirstOccupantAfterLeaving() {
+        let presence = PresenceStore(isRoom: { _ in true })
+        #expect(notifies({ _ = presence.occupants(in: room) }, when: {
+            presence.markLeft(room)
+            enter(presence, room, nick: "alice")
+        }))
+        presence.clear()
+        #expect(notifies({ _ = presence.occupant(named: "alice", in: room) }, when: {
+            presence.clear()
+            enter(presence, room, nick: "alice")
+        }))
+    }
 }

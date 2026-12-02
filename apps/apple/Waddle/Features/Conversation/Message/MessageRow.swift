@@ -3,6 +3,10 @@ import WaddleKit
 
 /// A feed row: optional day separator and unread divider, then the
 /// message itself.
+///
+/// `openImage` has to do the same thing each time the row is made: a
+/// message whose feed entry did not change keeps the one it was first
+/// given.
 struct MessageRow: View {
     let entry: TimelineFeedEntry
     var showsThreadChip = true
@@ -31,17 +35,81 @@ struct MessageRow: View {
             // The room's announcement of a call is a card, not a message from anyone.
             CallAnchorRow(item: entry.item)
         } else {
-            MessageRowContent(entry: entry, showsThreadChip: showsThreadChip) { source in
+            MessageRowFocusReader(entry: entry, showsThreadChip: showsThreadChip) { source in
                 openImage(.init(row: entry.id, source: source))
             }
         }
     }
 }
 
-/// The message: avatar gutter, header, content, and its actions.
-private struct MessageRowContent: View {
+/// A message is drawn in three steps, so that a change costs a loaded row
+/// as little as it can (#3084): this view follows the keyboard focus and
+/// the highlight, `MessageRowResolver` follows the stores, and
+/// `MessageRowContent` draws. Each of the last two is skipped when what it
+/// is given is equal to what it had.
+private struct MessageRowFocusReader: View {
+    @Environment(MessageActionModel.self) private var actions
+
+    let entry: TimelineFeedEntry
+    let showsThreadChip: Bool
+    let openImage: (MediaGallery.Source) -> Void
+
+    var body: some View {
+        MessageRowResolver(
+            entry: entry, showsThreadChip: showsThreadChip, focus: MessageRowFocus(of: entry, in: actions),
+            openImage: openImage
+        )
+        .equatable()
+    }
+}
+
+/// Reads the stores for one row. Its body is all that runs when presence,
+/// a name or a pin changes somewhere; the row is drawn again only if its
+/// own inputs came out different.
+private struct MessageRowResolver: View, Equatable {
     @Environment(SessionCoordinator.self) private var session
     @Environment(AppState.self) private var app
+    @Environment(MessageActionModel.self) private var actions
+
+    let entry: TimelineFeedEntry
+    let showsThreadChip: Bool
+    let focus: MessageRowFocus
+    let openImage: (MediaGallery.Source) -> Void
+
+    // Spelled out: the private environment above would make the synthesized
+    // memberwise initializer private.
+    init(
+        entry: TimelineFeedEntry, showsThreadChip: Bool, focus: MessageRowFocus,
+        openImage: @escaping (MediaGallery.Source) -> Void
+    ) {
+        self.entry = entry
+        self.showsThreadChip = showsThreadChip
+        self.focus = focus
+        self.openImage = openImage
+    }
+
+    nonisolated static func == (lhs: MessageRowResolver, rhs: MessageRowResolver) -> Bool {
+        lhs.entry == rhs.entry && lhs.showsThreadChip == rhs.showsThreadChip && lhs.focus == rhs.focus
+    }
+
+    var body: some View {
+        let _ = session.performanceSignposts.emit(.resolveMessageRow)
+        MessageRowContent(
+            inputs: .resolve(
+                entry, showsThreadChip: showsThreadChip, focus: focus, session: session, actions: actions,
+                isCompact: app.preferences.compactMessages
+            ),
+            openImage: openImage
+        )
+        .equatable()
+    }
+}
+
+/// The message: avatar gutter, header, content, and its actions. Drawn
+/// from `inputs` alone: its body reads no store, and uses the session and
+/// the action model only to act.
+private struct MessageRowContent: View, Equatable {
+    @Environment(SessionCoordinator.self) private var session
     @Environment(NavigationModel.self) private var navigation
     @Environment(MessageActionModel.self) private var actions
     @Environment(\.openURL) private var openURL
@@ -53,45 +121,38 @@ private struct MessageRowContent: View {
     @State private var attachmentToOpen: MessageMedia.Attachment.ID?
     private var placement = ConversationInspectorPlacement()
 
-    let entry: TimelineFeedEntry
-    let showsThreadChip: Bool
+    let inputs: MessageRowInputs
     let openImage: (MediaGallery.Source) -> Void
 
     // Spelled out: the private stored state above would make the synthesized
-    // memberwise initializer private, out of reach of `MessageRow`.
-    init(
-        entry: TimelineFeedEntry,
-        showsThreadChip: Bool,
-        openImage: @escaping (MediaGallery.Source) -> Void
-    ) {
-        self.entry = entry
-        self.showsThreadChip = showsThreadChip
+    // memberwise initializer private, out of reach of `MessageRowResolver`.
+    init(inputs: MessageRowInputs, openImage: @escaping (MediaGallery.Source) -> Void) {
+        self.inputs = inputs
         self.openImage = openImage
     }
 
-    private var item: TimelineItem { entry.item }
-    private var isKeyboardFocused: Bool { actions.keyboardFocusedMessageID == item.presentationID }
-    private var isCompact: Bool { app.preferences.compactMessages }
+    nonisolated static func == (lhs: MessageRowContent, rhs: MessageRowContent) -> Bool {
+        lhs.inputs == rhs.inputs
+    }
+
+    private var entry: TimelineFeedEntry { inputs.entry }
+    private var item: TimelineItem { inputs.item }
+    private var showsThreadChip: Bool { inputs.showsThreadChip }
+    private var isKeyboardFocused: Bool { inputs.focus.isKeyboardFocused }
+    private var isCompact: Bool { inputs.isCompact }
     private var avatarSize: CGFloat { isCompact ? Theme.Size.rowAvatar : Theme.Size.avatar }
 
     var body: some View {
-        let authorJID = session.authorJID(of: item)
-        let media = MessageMedia(item: item, decision: session.remoteMediaDecision(for: item))
+        let _ = session.performanceSignposts.emit(.drawMessageRow)
+        let media = MessageMedia(item: item, decision: inputs.mediaDecision)
         let loadMedia = { session.loadRemoteMedia(for: item) }
-        let author = MessageAuthor.resolve(
-            item,
-            occupant: occupant,
-            authorJID: authorJID,
-            isBot: authorJID.map { session.roomBots.isDeclared($0, in: item.conversation.jid) } ?? false,
-            name: session.names.authorName(of: item),
-            remote: session.names.remoteMarker(of: authorJID)
-        )
-        let available = MessageActions.available(for: item, in: actionContext)
+        let author = inputs.author
+        let available = MessageActions.available(for: item, in: inputs.context)
         let menu = MessageContextMenu(
             item: item, media: media, available: available, session: session, actions: actions, perform: perform,
             openURL: openURL, openEncryptedAttachment: openEncryptedAttachment
         )
-        let presentation = bodyLayout.presentation(for: item, authorName: author.name, in: session)
+        let presentation = bodyLayout.presentation(for: item, in: inputs.body)
         let openRoom: (BareJID) -> Void = { MessageRoomLinks.open($0, using: navigation, channels: session.directory.channels) }
         HStack(alignment: .top, spacing: isCompact ? Theme.Spacing.s : Theme.Spacing.m) {
             gutter(author: author)
@@ -130,11 +191,11 @@ private struct MessageRowContent: View {
         .padding(.horizontal, Theme.Spacing.s)
         .overlay(alignment: .topTrailing) {
             MessageRowToolbar(
-                item: item, context: actionContext, isRowHovered: isHovering,
+                item: item, context: inputs.context, isRowHovered: isHovering,
                 isKeyboardFocused: isKeyboardFocused, perform: perform
             )
         }
-        .animation(reduceMotion ? nil : .easeOut(duration: 0.3), value: actions.highlightedID == item.presentationID)
+        .animation(reduceMotion ? nil : .easeOut(duration: 0.3), value: inputs.focus.isHighlighted)
         .contentShape(Rectangle())
         #if os(iOS)
         .contentShape(.contextMenuPreview, RoundedRectangle(cornerRadius: Theme.Radius.medium, style: .continuous))
@@ -169,17 +230,8 @@ private struct MessageRowContent: View {
         attachmentToOpen = id
     }
 
-    private var actionContext: MessageActionContext {
-        actions.context(for: entry, session: session)
-    }
-
     private func perform(_ action: MessageAction) {
         actions.perform(action, on: item, session: session, openThread: openThread)
-    }
-
-    private var occupant: Occupant? {
-        guard item.conversation.isRoom, let nick = item.from?.resource else { return nil }
-        return session.presence.occupant(named: nick, in: item.conversation.jid)
     }
 
     /// Touch only, and never inside the thread view, where a reply's
@@ -234,7 +286,7 @@ private struct MessageRowContent: View {
     /// rail on the leading edge, then the scroll target, then hover.
     private var rowSurface: some View {
         let shape = RoundedRectangle(cornerRadius: Theme.Radius.medium, style: .continuous)
-        let mentionsMe = session.mentionsMe(item)
+        let mentionsMe = inputs.mentionsMe
         return shape
             .fill(mentionsMe ? Theme.Colors.goldSubtle : Color.clear)
             .overlay(shape.fill(stateTint))
@@ -252,7 +304,7 @@ private struct MessageRowContent: View {
     }
 
     private var stateTint: Color {
-        if isKeyboardFocused || actions.highlightedID == item.presentationID { return Theme.State.selected }
+        if isKeyboardFocused || inputs.focus.isHighlighted { return Theme.State.selected }
         return isHovering ? Theme.State.hover : .clear
     }
 

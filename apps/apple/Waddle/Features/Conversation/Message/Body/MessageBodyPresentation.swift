@@ -22,35 +22,42 @@ struct MessageBodyPresentation {
     }
 }
 
-/// Laying a body out (blocks, detected links, room links) is the costly part of a row. A row's
-/// own view is evaluated again for a hover or for a highlight elsewhere, and must not lay the
-/// body out again then: the layout is kept until one of its inputs changes.
-final class MessageBodyPresentationMemo {
-    private struct Inputs: Equatable {
-        let item: TimelineItem
+extension MessageBodyPresentation {
+    /// What a body's layout depends on besides the message.
+    struct Context: Equatable {
         let account: AccountIdentity
         let channels: [Channel]
+        /// The author's name, for a `/me` line.
         let actor: String
+        /// Display names of the people the body mentions.
         let mentionNames: [BareJID: String]
-    }
 
-    private var inputs: Inputs?
+        @MainActor
+        static func resolve(_ item: TimelineItem, authorName: String, in session: SessionCoordinator) -> Context {
+            var mentionNames: [BareJID: String] = [:]
+            for jid in RichTextLayout.mentionedAccounts(in: item) {
+                mentionNames[jid] = session.names.displayName(of: jid)
+            }
+            return Context(
+                account: session.account, channels: session.directory.channels, actor: authorName, mentionNames: mentionNames
+            )
+        }
+    }
+}
+
+/// Laying a body out (blocks, detected links, room links) is the costly part of a row. A row's
+/// own view is evaluated again for a hover or for a highlight, and must not lay the body out
+/// again then: the layout is kept until one of its inputs changes.
+final class MessageBodyPresentationMemo {
+    private var inputs: (item: TimelineItem, context: MessageBodyPresentation.Context)?
     private var presentation: MessageBodyPresentation?
 
-    @MainActor
-    func presentation(for item: TimelineItem, authorName: String, in session: SessionCoordinator) -> MessageBodyPresentation? {
-        var mentionNames: [BareJID: String] = [:]
-        for jid in RichTextLayout.mentionedAccounts(in: item) {
-            mentionNames[jid] = session.names.displayName(of: jid)
-        }
-        let inputs = Inputs(
-            item: item, account: session.account, channels: session.directory.channels,
-            actor: authorName, mentionNames: mentionNames
-        )
-        if inputs != self.inputs {
-            self.inputs = inputs
+    func presentation(for item: TimelineItem, in context: MessageBodyPresentation.Context) -> MessageBodyPresentation? {
+        if inputs?.item != item || inputs?.context != context {
+            inputs = (item, context)
             presentation = MessageBodyPresentation(
-                item: item, account: inputs.account, channels: inputs.channels, actor: authorName, mentionNames: mentionNames
+                item: item, account: context.account, channels: context.channels, actor: context.actor,
+                mentionNames: context.mentionNames
             )
         }
         return presentation

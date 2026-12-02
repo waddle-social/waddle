@@ -22,9 +22,27 @@ public struct PerformanceSignposts: Sendable {
         #endif
     }
 
+    /// Work too short and too frequent to time, counted instead.
+    public enum Point: Equatable, Sendable {
+        /// A message row read the stores to see whether it has to be drawn again.
+        case resolveMessageRow
+        /// A message row was drawn.
+        case drawMessageRow
+
+        #if canImport(os)
+        fileprivate var name: StaticString {
+            switch self {
+            case .resolveMessageRow: "Resolve Message Row"
+            case .drawMessageRow: "Draw Message Row"
+            }
+        }
+        #endif
+    }
+
     public enum Event: Equatable, Sendable {
         case begin(Interval)
         case end(Interval)
+        case point(Point)
     }
 
     #if canImport(os)
@@ -51,6 +69,18 @@ public struct PerformanceSignposts: Sendable {
         let end = begin(interval)
         defer { end?() }
         return try await body()
+    }
+
+    public func emit(_ point: Point) {
+        if let recorder {
+            recorder(.point(point))
+            return
+        }
+        #if canImport(os)
+        let signposter = Self.signposter
+        guard signposter.isEnabled else { return }
+        signposter.emitEvent(point.name)
+        #endif
     }
 
     private func begin(_ interval: Interval) -> (() -> Void)? {
