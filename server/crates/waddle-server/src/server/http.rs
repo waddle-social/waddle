@@ -545,6 +545,21 @@ pub(crate) async fn create_router(deps: RouterDeps) -> Result<Router> {
         ));
     }
 
+    // Test-only SQL observer route: the same fixed-account gate, plus its
+    // own non-empty `WADDLE_TEST_SQL_TOKEN`.
+    if crate::server::fixed_account::fixed_test_account_enabled() {
+        if let Some(token) = std::env::var("WADDLE_TEST_SQL_TOKEN")
+            .ok()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+        {
+            app_router = app_router.merge(crate::server::test_sql_route::router(
+                websocket_state.clone(),
+                crate::server::test_sql_route::TestSqlAuth { token },
+            ));
+        }
+    }
+
     // Debug state-inventory route. Mounted only when
     // `WADDLE_DEBUG_STATE_TOKEN` is set; production canary opts in by
     // setting the env var. Returns per-map `.len()` counts so a

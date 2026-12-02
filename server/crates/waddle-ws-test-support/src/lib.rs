@@ -13,6 +13,7 @@
 //! warnings cannot fire and no lint suppressions are needed.
 
 pub mod iq;
+pub mod sql;
 pub mod stanza;
 
 use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
@@ -120,6 +121,7 @@ pub struct TestServer {
     seam_dir: Option<std::path::PathBuf>,
     fixed_account_password: String,
     test_profile_publish_token: String,
+    test_sql_token: String,
 }
 
 /// File-backed rendezvous for one server process's failed-resume lifecycle
@@ -251,6 +253,7 @@ impl TestServer {
         let bin = waddle_server_binary();
         let fixed_account_password = format!("ws-test-password-{}", uuid::Uuid::new_v4());
         let test_profile_publish_token = uuid::Uuid::new_v4().to_string();
+        let test_sql_token = uuid::Uuid::new_v4().to_string();
         let extra_accounts_env = extra_accounts
             .iter()
             .map(|(username, password)| format!("{username}:{password}"))
@@ -306,6 +309,7 @@ impl TestServer {
             // The fixed test account ("admin") is always provisioned as a
             // server owner so integration tests can exercise owner-gated
             // operations (MUC creation, Space node creation, etc.)
+            .env("WADDLE_TEST_SQL_TOKEN", &test_sql_token)
             .env("WADDLE_SERVER_OWNER_LOCALPARTS", "admin")
             .env("WADDLE_HTTP_ADDR", "127.0.0.1:0")
             .env("WADDLE_XMPP_DOMAIN", "localhost")
@@ -408,6 +412,7 @@ impl TestServer {
             seam_dir: None,
             fixed_account_password,
             test_profile_publish_token,
+            test_sql_token,
         }
     }
 

@@ -38,6 +38,7 @@ pub(crate) mod tenant_scope;
 pub mod tenant_services;
 pub mod tenant_storage;
 pub(crate) mod tenant_sweeps;
+pub(crate) mod test_sql_route;
 pub(crate) mod topology;
 mod trace;
 #[cfg(test)]
