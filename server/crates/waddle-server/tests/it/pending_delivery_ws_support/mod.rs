@@ -3,10 +3,8 @@
 use jid::BareJid;
 use minidom::Element;
 use std::time::Duration;
-use waddle_server::pending_delivery::DatabasePendingDeliveryStorage;
-use waddle_ws_test_support::{TestServer, WsXmppClient};
-use waddle_xmpp::pending_delivery::storage::PendingDeliveryStorage;
-use waddle_xmpp::pending_delivery::{PendingRow, QuotaPolicy, SmSessionId};
+use waddle_ws_test_support::{sql_params, TestServer, WsXmppClient};
+use waddle_xmpp::pending_delivery::SmSessionId;
 use waddle_xmpp::stream_management::{SmAck, SmRequest, SM_NS};
 use xmpp_parsers::message::{Id, Lang, Message, MessageType};
 
@@ -15,31 +13,27 @@ const ACCOUNTS: &[(&str, &str)] = &[
     ("bob", "pending-delivery-password"),
 ];
 
+/// One `pending_delivery` row, read through the server's live database.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PendingRow {
+    pub id: String,
+    /// The payload is an archive reference rather than inline XML.
+    pub archived: bool,
+    pub flushed_in_session: Option<SmSessionId>,
+    pub outbound_sequence: Option<u32>,
+}
+
 pub struct PendingFixture {
     pub server: TestServer,
-    pub storage: DatabasePendingDeliveryStorage,
     pub recipient: BareJid,
-    // Keep the database directory alive until the server and storage drop.
-    pub directory: tempfile::TempDir,
 }
 
 impl PendingFixture {
     pub async fn start() -> Self {
-        let directory = tempfile::tempdir().expect("pending database directory");
-        let database_url = format!(
-            "sqlite://{}?mode=rwc",
-            directory.path().join("pending.db").display()
-        );
-        let server = TestServer::start_persistent_with_extra_accounts(&database_url, ACCOUNTS);
-        let storage =
-            DatabasePendingDeliveryStorage::open(Some(&database_url), QuotaPolicy::Unlimited)
-                .await
-                .expect("pending inspection storage");
+        let server = TestServer::start_with_extra_accounts(ACCOUNTS);
         Self {
             server,
-            storage,
             recipient: "bob@localhost".parse().expect("recipient JID"),
-            directory,
         }
     }
 
@@ -56,10 +50,23 @@ impl PendingFixture {
     }
 
     pub async fn rows(&self) -> Vec<PendingRow> {
-        self.storage
-            .list(&self.recipient)
+        self.server
+            .sql_query(
+                "SELECT row_id, payload_kind, flushed_in_session, outbound_sequence \
+                 FROM pending_delivery WHERE recipient_jid = ? ORDER BY row_id ASC",
+                &sql_params![self.recipient.to_string()],
+            )
             .await
-            .expect("pending rows")
+            .iter()
+            .map(|row| PendingRow {
+                id: row.get_str(0).to_owned(),
+                archived: row.get_str(1) == "archived",
+                flushed_in_session: row.get_str_opt(2).map(SmSessionId::new),
+                outbound_sequence: row.get_i64_opt(3).map(|value| {
+                    u32::try_from(value).expect("outbound sequence is an unsigned counter")
+                }),
+            })
+            .collect()
     }
 
     pub async fn wait_rows(&self, ready: impl Fn(&[PendingRow]) -> bool) -> Vec<PendingRow> {

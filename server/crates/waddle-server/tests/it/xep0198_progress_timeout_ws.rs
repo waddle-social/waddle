@@ -6,9 +6,7 @@ mod sm_resume_token_support;
 use minidom::Element;
 use std::collections::VecDeque;
 use std::time::Duration;
-use waddle_server::sm_persistence::DatabaseSmPersistence;
 use waddle_ws_test_support::{TestServer, WsXmppClient};
-use waddle_xmpp::stream_management::persistence::SmPersistenceStorage;
 use waddle_xmpp_client::stream_management::{SmState, SM_PROGRESS_TIMEOUT_MS};
 use waddle_xmpp_client::{
     AccessToken, ClientConfig, ClientEvent, ClientRequest, ClientResource, ConnectionConfig,
@@ -140,15 +138,7 @@ async fn recv(client: &mut WsXmppClient) -> Element {
 
 #[tokio::test]
 async fn progress_timeout_resumes_retained_state_but_logout_ends_the_session() {
-    let directory = tempfile::tempdir().expect("database directory");
-    let database_url = format!(
-        "sqlite://{}?mode=rwc",
-        directory.path().join("progress-timeout.db").display()
-    );
-    let server = TestServer::start_persistent_with_extra_accounts(&database_url, ACCOUNTS);
-    let storage = DatabaseSmPersistence::open(Some(&database_url))
-        .await
-        .expect("session inspection storage");
+    let server = TestServer::start_with_extra_accounts(ACCOUNTS);
     let mut client = Some(
         WsXmppClient::connect_and_auth(
             &server.ws_url(),
@@ -235,16 +225,17 @@ async fn progress_timeout_resumes_retained_state_but_logout_ends_the_session() {
         .is_empty());
 
     let session_id =
-        sm_resume_token_support::session_stream(&storage.database(), retained.previd().as_str())
-            .await;
+        sm_resume_token_support::session_stream(&server, retained.previd().as_str()).await;
     tokio::time::timeout(Duration::from_secs(10), async {
         loop {
-            if let Some(session) = storage
-                .get_session(&session_id)
-                .await
-                .expect("inspect detached session")
-            {
-                assert_eq!(session.inbound_count, 1);
+            let rows = server
+                .sql_query(
+                    "SELECT inbound_count FROM sm_sessions WHERE stream_id = ?",
+                    &waddle_ws_test_support::sql_params![session_id.as_str()],
+                )
+                .await;
+            if let Some(row) = rows.first() {
+                assert_eq!(row.get_i64(0), 1);
                 break;
             }
             tokio::time::sleep(Duration::from_millis(20)).await;

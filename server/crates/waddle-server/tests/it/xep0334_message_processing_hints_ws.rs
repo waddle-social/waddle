@@ -48,47 +48,30 @@ async fn expect_headline(client: &mut WsXmppClient, id: &str) -> Message {
 }
 
 async fn archive_count(fixture: &PendingFixture) -> i64 {
-    let db = fixture.storage.database();
-    let guard = db.guard().await.expect("archive inspection database");
-    let mut rows = guard
-        .query(
+    fixture
+        .server
+        .sql_query(
             "SELECT COUNT(*) FROM mam_messages WHERE room_jid = ?",
-            waddle_server::db_params![fixture.recipient.to_string()],
+            &waddle_ws_test_support::sql_params![fixture.recipient.to_string()],
         )
-        .await
-        .expect("recipient archive count");
-    rows.next()
-        .await
-        .expect("count row")
-        .expect("archive count")
-        .get(0)
-        .expect("integer count")
+        .await[0]
+        .get_i64(0)
 }
 
 async fn wait_for_terminal_messages(fixture: &PendingFixture, expected: i64) {
     tokio::time::timeout(Duration::from_secs(10), async {
         loop {
-            let db = fixture.storage.database();
-            let guard = db.guard().await.expect("ingress inspection database");
-            let mut rows = guard
-                .query(
+            let count = fixture
+                .server
+                .sql_query(
                     "SELECT COUNT(*) FROM ingress_messages WHERE terminal_at IS NOT NULL",
-                    (),
+                    &[],
                 )
-                .await
-                .expect("settled ingress count");
-            let count: i64 = rows
-                .next()
-                .await
-                .expect("count row")
-                .expect("count")
-                .get(0)
-                .expect("integer count");
+                .await[0]
+                .get_i64(0);
             if count >= expected {
                 return;
             }
-            drop(rows);
-            drop(guard);
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
     })
