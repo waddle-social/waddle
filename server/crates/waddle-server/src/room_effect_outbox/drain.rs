@@ -213,10 +213,12 @@ pub async fn drain_due_effects_from(
                 store,
                 claimed,
                 now_ms,
-                local_rooms.as_ref(),
-                None,
-                false,
-                None,
+                ClaimContext {
+                    local_rooms: local_rooms.as_ref(),
+                    initiator: None,
+                    committed_locally: false,
+                    aggregate_deadline: None,
+                },
             )
             .await?
             {
@@ -297,10 +299,12 @@ async fn drain_reservation(
             &state.deps.protocol.room_effect_outbox,
             claimed,
             now_ms,
-            inline_owned_rooms.as_ref(),
-            initiator,
-            committed_locally,
-            Some(aggregate_deadline),
+            ClaimContext {
+                local_rooms: inline_owned_rooms.as_ref(),
+                initiator,
+                committed_locally,
+                aggregate_deadline: Some(aggregate_deadline),
+            },
         )
         .await?
         {
@@ -385,17 +389,28 @@ enum LocalQueueResult {
     Retryable,
 }
 
-#[allow(clippy::too_many_arguments)]
+/// How one claimed effect is drained: which rooms this node owns, who
+/// initiated the drain, and the deadline of an inline drain.
+struct ClaimContext<'a> {
+    local_rooms: Result<&'a HashSet<jid::BareJid>, &'a ()>,
+    initiator: Option<&'a FullJid>,
+    committed_locally: bool,
+    aggregate_deadline: Option<tokio::time::Instant>,
+}
+
 async fn drain_claimed(
     state: &WebSocketState,
     store: &RoomEffectOutboxStore,
     claimed: ClaimedRoomEffect,
     now_ms: i64,
-    local_rooms: Result<&HashSet<jid::BareJid>, &()>,
-    initiator: Option<&FullJid>,
-    committed_locally: bool,
-    aggregate_deadline: Option<tokio::time::Instant>,
+    context: ClaimContext<'_>,
 ) -> Result<ClaimDisposition, RoomEffectOutboxError> {
+    let ClaimContext {
+        local_rooms,
+        initiator,
+        committed_locally,
+        aggregate_deadline,
+    } = context;
     if !store.lifecycle_is_executable(&claimed.row).await? {
         let _ = store
             .complete(&claimed.row.key, &claimed.lease_token)
