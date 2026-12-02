@@ -21,6 +21,7 @@ async fn quota_refusal(f: IngressFixture) {
         .await
         .expect("zero quota storage"),
     );
+    adapter.state.rebind_test_stores();
     let (socket_tx, mut socket_rx) = tokio::sync::mpsc::channel(8);
     crate::server::routes::websocket::tests::register_test_connection(
         &adapter.state,

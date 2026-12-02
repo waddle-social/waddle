@@ -40,7 +40,7 @@ pub(super) async fn persist_room_subject_event(
         setter_nick,
         set_at,
     } = request;
-    let Some(room_registry) = deps.room_registry else {
+    let Some(room_registry) = deps.rooms_of(&room) else {
         warn!(
             room = %room,
             "PersistRoomSubject: no room_registry in Deps; rejecting subject change"
@@ -193,7 +193,7 @@ pub(super) async fn persist_room_subject_event(
                 "PersistRoomSubject: exact room subject commit was ambiguous; reconciling exact durable subject before replying"
             );
             if reconcile_ambiguous_subject_commit(
-                room_registry,
+                &room_registry,
                 &room,
                 &room_actor,
                 durable_recovery_snapshot.as_ref(),

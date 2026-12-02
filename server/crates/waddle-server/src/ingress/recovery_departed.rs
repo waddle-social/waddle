@@ -228,9 +228,9 @@ async fn settle_proven_departures(
         classification: AttemptClassification::Evaluable,
         still_owed: false,
     };
-    let Some(registry) = deps.room_registry else {
+    if deps.room_registry.is_none() && deps.web_socket_state.is_none() {
         return Ok(settlement);
-    };
+    }
     // One authority decision per room per attempt: the roster answer is only
     // as good as the incarnation that gave it, and re-resolving it for every
     // occupant would spend the row deadline on the registry mailbox.
@@ -243,8 +243,12 @@ async fn settle_proven_departures(
         if owed.is_empty() {
             continue;
         }
+        // The registry of the tenant the room is at.
+        let Some(registry) = deps.rooms_of(room) else {
+            continue;
+        };
         if !probed.iter().any(|(candidate, _)| candidate == room) {
-            let authority = resolve_authority(registry, deps, room).await;
+            let authority = resolve_authority(&registry, deps, room).await;
             probed.push((room.clone(), authority));
         }
         let Some((_, authority)) = probed.iter().find(|(candidate, _)| candidate == room) else {
@@ -282,7 +286,7 @@ async fn settle_proven_departures(
             // on the local path, so a resource that rejoined inside that
             // window keeps its copy; the hosting state on the unhosted path,
             // so a room that came back decides its own roster instead.
-            let rechecked = recheck_departed(registry, deps, room, roster, probed.departed).await;
+            let rechecked = recheck_departed(&registry, deps, room, roster, probed.departed).await;
             if matches!(
                 rechecked.classification,
                 AttemptClassification::Inconclusive

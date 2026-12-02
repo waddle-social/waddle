@@ -73,7 +73,7 @@ pub(super) async fn project_groupchat_inbox_event(input: ProjectGroupchatInboxEv
     // sender's own copy and a mentioned non-member's revision row only
     // replace the row's content.
     let is_recipient = audience.notifies();
-    let Some(_) = deps.inbox_storage else {
+    let Some(_) = deps.inbox_of(&owner) else {
         debug!(
             owner = %owner,
             room = %room,

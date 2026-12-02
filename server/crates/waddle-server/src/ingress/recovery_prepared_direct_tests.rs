@@ -56,6 +56,7 @@ async fn prepared_no_store_recovery(fixture: IngressFixture, recipient_state: Re
         .await
         .expect("pending storage"),
     );
+    state.rebind_test_stores();
     socket_tests::create_test_session(&state, "juliet").await;
     let mut submission = fixture.submission(Some("prepared-no-store"), "frozen transient copy");
     retarget(
@@ -570,6 +571,7 @@ async fn transient_live_carbons_or_offline(fixture: IngressFixture, initial: Ini
         .await
         .expect("pending storage"),
     );
+    state.rebind_test_stores();
     socket_tests::create_test_session(&state, "juliet").await;
     let target: jid::FullJid = "juliet@example.com/phone".parse().expect("target");
     let mut submission = fixture.submission(Some("transient-copies"), "one transient live copy");

@@ -371,6 +371,7 @@ async fn ack_deletion_failure_case(mut state: Arc<WebSocketState>) {
         .deps
         .protocol
         .pending_delivery_storage = pending.clone();
+    state.rebind_test_stores();
     let mut conn = connection(&state).await;
     let lifecycle = crate::node_lifecycle::NodeLifecycle::new();
     let permit = lifecycle.admit().expect("permit");

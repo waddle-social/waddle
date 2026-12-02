@@ -116,6 +116,8 @@ async fn dispatch_to_room_fanout_span_and_latency_cover_recipient_enqueues() {
         dispatch_probe_budget: None,
         ingress_delivery_uow: None,
         ingress_delivery_stop: None,
+        #[cfg(test)]
+        unwired: &[],
         delivery_execution_context: super::super::DeliveryExecutionContext::Live,
         effects: &crate::server::routes::interpret::effects::ImmediateSink,
         connection_registry: &state.deps.protocol.connection_registry,
@@ -251,6 +253,8 @@ fn successful_room_error_reply_records_error_intent() {
         dispatch_probe_budget: None,
         ingress_delivery_uow: None,
         ingress_delivery_stop: None,
+        #[cfg(test)]
+        unwired: &[],
         delivery_execution_context: super::super::DeliveryExecutionContext::Live,
         effects: &crate::server::routes::interpret::effects::ImmediateSink,
         connection_registry: &registry,
@@ -780,7 +784,9 @@ async fn assert_room_observer_message_planning(
     deps.web_socket_state = Some(state.as_ref());
     deps.room_registry = Some(&state.deps.protocol.room_registry);
     deps.extensions = Some(&state.deps.protocol.extensions);
-    deps.mam_storage = archive_available.then_some(&state.deps.protocol.mam_storage);
+    if !archive_available {
+        deps.unwired = &[super::super::deps_tenancy::UnwiredStore::Mam];
+    }
     deps.inbox_storage = Some(&state.deps.protocol.inbox_storage);
     message.to = Some(room_jid.clone().into());
     message.from = Some(sender.clone().into());

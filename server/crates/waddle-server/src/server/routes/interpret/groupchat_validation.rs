@@ -170,7 +170,7 @@ async fn validate_groupchat_rich_targets_inner(
         )
         .into());
     }
-    let Some(mam_storage) = deps.mam_storage else {
+    let Some(mam_storage) = deps.mam_of(room) else {
         // No archive available — nothing to validate against. Mirrors
         // the legacy bridge's `state.deps.protocol.mam_storage` use:
         // production always supplies it; in test fixtures without
@@ -242,7 +242,7 @@ async fn validate_groupchat_rich_targets_inner(
 
     if let Some(RetractionKind::Request(retraction)) = extract_retraction_from_message(message) {
         let original =
-            match lookup_groupchat_retraction_target(mam_storage, room, &retraction.retracts_id)
+            match lookup_groupchat_retraction_target(&mam_storage, room, &retraction.retracts_id)
                 .await
             {
                 Ok(Some(original)) => original,

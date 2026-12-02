@@ -8096,7 +8096,7 @@ mod group_dm_durable_reconciliation_tests {
             .deps
             .protocol
             .room_registry
-            .ask(waddle_xmpp::muc::room_registry_actor::CreateRoom {
+            .ask(waddle_xmpp::muc::room_registry_actor::GetOrCreateRoom {
                 room_jid: room_jid.clone(),
                 waddle_id: "group-dm-lookup-fail".to_owned(),
                 channel_id: "group-dm-lookup-fail".to_owned(),
@@ -8255,7 +8255,7 @@ mod group_dm_durable_reconciliation_tests {
             .deps
             .protocol
             .room_registry
-            .ask(waddle_xmpp::muc::room_registry_actor::CreateRoom {
+            .ask(waddle_xmpp::muc::room_registry_actor::GetOrCreateRoom {
                 room_jid: room_jid.clone(),
                 waddle_id: "group-dm-recovery".to_owned(),
                 channel_id: "group-dm-recovery".to_owned(),
@@ -10187,7 +10187,7 @@ mod group_dm_durable_reconciliation_tests {
             .deps
             .protocol
             .room_registry
-            .ask(waddle_xmpp::muc::room_registry_actor::CreateRoom {
+            .ask(waddle_xmpp::muc::room_registry_actor::GetOrCreateRoom {
                 room_jid: room_jid.clone(),
                 waddle_id: "admin-success".to_owned(),
                 channel_id: "admin-success".to_owned(),

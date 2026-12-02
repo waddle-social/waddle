@@ -13,7 +13,7 @@ pub(super) async fn execute_durable(effect: DurableDirectEffect, deps: &Deps<'_>
         DurableDirectEffect::ArchiveDirect {
             archive, message, ..
         } => {
-            let Some(storage) = deps.mam_storage else {
+            let Some(storage) = deps.mam_of(&archive) else {
                 return EffectOutcome::Unavailable;
             };
             EffectOutcome::Archive(storage.store_message(&archive, &message).await)
@@ -23,7 +23,7 @@ pub(super) async fn execute_durable(effect: DurableDirectEffect, deps: &Deps<'_>
             entry,
             increment_unread,
         } => {
-            let Some(storage) = deps.inbox_storage else {
+            let Some(storage) = deps.inbox_of(&owner) else {
                 return EffectOutcome::Unavailable;
             };
             EffectOutcome::Inbox(storage.upsert(&owner, *entry, increment_unread).await)
@@ -34,7 +34,7 @@ pub(super) async fn execute_durable(effect: DurableDirectEffect, deps: &Deps<'_>
             thread,
             through,
         } => {
-            let Some(storage) = deps.inbox_storage else {
+            let Some(storage) = deps.inbox_of(&owner) else {
                 return EffectOutcome::Unavailable;
             };
             match storage
@@ -52,9 +52,11 @@ pub(super) async fn execute_durable(effect: DurableDirectEffect, deps: &Deps<'_>
             }
         }
         DurableDirectEffect::RetractionTombstone {
-            target, tombstone, ..
+            archive,
+            target,
+            tombstone,
         } => {
-            let Some(storage) = deps.mam_storage else {
+            let Some(storage) = deps.mam_of(&archive) else {
                 return EffectOutcome::Unavailable;
             };
             if let Err(error) = storage.replace_with_tombstone(&target.id, tombstone).await {
@@ -64,7 +66,7 @@ pub(super) async fn execute_durable(effect: DurableDirectEffect, deps: &Deps<'_>
             EffectOutcome::Completed
         }
         DurableDirectEffect::DmCallThreadProjection { owner, mutation } => {
-            let Some(storage) = deps.inbox_storage else {
+            let Some(storage) = deps.inbox_of(&owner) else {
                 return EffectOutcome::Unavailable;
             };
             match *mutation {
@@ -155,7 +157,7 @@ pub(super) async fn execute_external(
         ExternalDirectEffect::ScrubReplayForTombstone { target } => {
             if super::super::groupchat_archive::scrub_unacked_for_tombstone(
                 deps.sm_session_registry,
-                deps.pending_delivery_storage,
+                deps.pending_of(target.archive_jid()).as_ref(),
                 &target,
                 "PlannedRetraction",
             )

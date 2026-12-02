@@ -475,6 +475,8 @@ async fn xep_0045_persist_room_subject_writes_state_via_room_actor() {
         dispatch_probe_budget: None,
         ingress_delivery_uow: None,
         ingress_delivery_stop: None,
+        #[cfg(test)]
+        unwired: &[],
         delivery_execution_context: super::super::DeliveryExecutionContext::Live,
         connection_registry: &registry,
         user_registry: None,
@@ -570,6 +572,8 @@ async fn xep_0045_persist_room_subject_committed_records_subject_mutation_intent
         dispatch_probe_budget: None,
         ingress_delivery_uow: None,
         ingress_delivery_stop: None,
+        #[cfg(test)]
+        unwired: &[],
         delivery_execution_context: super::super::DeliveryExecutionContext::Live,
         effects: &crate::server::routes::interpret::effects::ImmediateSink,
         connection_registry: &registry,

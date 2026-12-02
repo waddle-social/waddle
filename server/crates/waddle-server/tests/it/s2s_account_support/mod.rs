@@ -186,6 +186,7 @@ pub async fn federated_with(pki: &Pki, adjust: Adjust) -> Federated {
         .deps;
     deps.remote_route = route;
     deps.protocol.pending_delivery_storage = Arc::new(pending);
+    state.rebind_test_stores();
     let loopback = ws::Loopback::serve(state).await;
     assert!(router.attach_local(Arc::new(WebSocketLocalDelivery::new(&loopback.state))));
     assert!(router.attach_accounts(Arc::new(WebSocketLocalAccounts::new(&loopback.state))));

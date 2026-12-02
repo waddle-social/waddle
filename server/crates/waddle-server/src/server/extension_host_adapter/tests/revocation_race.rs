@@ -60,6 +60,7 @@ async fn revoked_during_planning(f: IngressFixture) {
         .deps
         .protocol
         .blocking_storage = gate.clone();
+    adapter.state.rebind_test_stores();
     let adapter = Arc::new(adapter);
     let sending_adapter = Arc::clone(&adapter);
     let sending = tokio::spawn(async move {

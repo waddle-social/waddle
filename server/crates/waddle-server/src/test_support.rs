@@ -1420,7 +1420,6 @@ async fn host_grant_fence_state(
             database_pubsub_storage: Some(pubsub),
             pending_delivery_storage: Some(pending_delivery_storage),
             notification_settings_projection: Some(notification_settings_projection),
-            share_app_room_registry: true,
             ..Default::default()
         },
         move || std::future::ready(Some(ingress)),

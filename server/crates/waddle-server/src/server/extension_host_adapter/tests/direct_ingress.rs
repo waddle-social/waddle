@@ -60,6 +60,7 @@ pub(super) async fn node(f: &IngressFixture) -> ExtensionHostAdapter {
             f.db.clone(),
         ),
     );
+    state.rebind_test_stores();
     NotificationOutboxStore::try_new(f.db.clone())
         .await
         .expect("outbox schema");
@@ -303,6 +304,7 @@ async fn blocked_requester(f: IngressFixture) {
         .deps
         .protocol
         .blocking_storage = Arc::new(blocking);
+    adapter.state.rebind_test_stores();
     let result = adapter
         .send_message(&invocation(), request("blocked-requester"))
         .await;
