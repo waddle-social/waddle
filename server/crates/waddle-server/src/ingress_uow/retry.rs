@@ -19,10 +19,13 @@ pub enum DbRetryClass {
 
 impl DbRetryClass {
     pub fn from_database_error(error: &DatabaseError) -> Self {
-        let DatabaseError::Internal(error) = error else {
-            return Self::NotRetryable;
-        };
-        Self::from_sqlx_error(error)
+        match error {
+            DatabaseError::Internal(error) => Self::from_sqlx_error(error),
+            // A tenant database reports lock contention and snapshot conflicts
+            // as typed errors; both are re-runnable like SQLite BUSY/LOCKED.
+            DatabaseError::Tenant(error) if error.is_retryable() => Self::SqliteContention,
+            _ => Self::NotRetryable,
+        }
     }
 
     pub(crate) fn from_sqlx_error(error: &sqlx::Error) -> Self {
@@ -262,6 +265,25 @@ mod tests {
             DbRetryClass::from_sqlx_error(&error),
             DbRetryClass::NotRetryable
         );
+    }
+
+    #[test]
+    fn tenant_busy_and_conflict_are_retryable() {
+        use waddle_tenancy::TenantDbError as T;
+        for (error, expected) in [
+            (T::Busy("locked".into()), DbRetryClass::SqliteContention),
+            (
+                T::Conflict("snapshot".into()),
+                DbRetryClass::SqliteContention,
+            ),
+            (T::Constraint("unique".into()), DbRetryClass::NotRetryable),
+            (T::Sql("syntax".into()), DbRetryClass::NotRetryable),
+        ] {
+            assert_eq!(
+                DbRetryClass::from_database_error(&DatabaseError::Tenant(error)),
+                expected
+            );
+        }
     }
 
     #[derive(Debug, thiserror::Error)]
