@@ -307,6 +307,9 @@ impl DatabasePubSubStorage {
             .await
             .map_err(|error| XmppError::internal(error.to_string()))?;
 
+        let next_seq = Self::next_item_seq_tx(&mut tx)
+            .await
+            .map_err(|error| XmppError::internal(error.to_string()))?;
         let rows_affected = if require_same_publisher {
             tx.execute(
                 r#"
@@ -315,7 +318,7 @@ impl DatabasePubSubStorage {
                 )
                 VALUES (?, ?, ?, ?, ?, ?)
                 ON CONFLICT(owner_jid, node_name, item_id) DO UPDATE SET
-                    seq = excluded.seq,
+                    seq = ?,
                     payload_xml = excluded.payload_xml,
                     publisher_jid = excluded.publisher_jid,
                     published_at_ms = excluded.published_at_ms
@@ -328,6 +331,7 @@ impl DatabasePubSubStorage {
                     payload_xml,
                     publisher_jid,
                     published_at_ms,
+                    next_seq,
                 ],
             )
             .await
@@ -713,6 +717,7 @@ impl DatabasePubSubStorage {
         publisher_jid: Option<String>,
         published_at_ms: i64,
     ) -> Result<u64, crate::db::DatabaseError> {
+        let next_seq = Self::next_item_seq_tx(tx).await?;
         tx.execute(
             r#"
             INSERT INTO pubsub_items (
@@ -720,7 +725,7 @@ impl DatabasePubSubStorage {
             )
             VALUES (?, ?, ?, ?, ?, ?)
             ON CONFLICT(owner_jid, node_name, item_id) DO UPDATE SET
-                seq = excluded.seq,
+                seq = ?,
                 payload_xml = excluded.payload_xml,
                 publisher_jid = excluded.publisher_jid,
                 published_at_ms = excluded.published_at_ms
@@ -732,9 +737,27 @@ impl DatabasePubSubStorage {
                 payload_xml,
                 publisher_jid,
                 published_at_ms,
+                next_seq,
             ],
         )
         .await
+    }
+
+    /// The `seq` a republished item takes so it sorts as the newest. The
+    /// writer holds the database's one write transaction, so nothing else
+    /// takes it first. (`excluded.seq` is NULL for the auto-assigned key on
+    /// Turso, and a subquery is not allowed in `DO UPDATE SET`.)
+    pub(crate) async fn next_item_seq_tx(
+        tx: &mut Transaction<'_>,
+    ) -> Result<i64, crate::db::DatabaseError> {
+        let mut rows = tx
+            .query("SELECT COALESCE(MAX(seq), 0) + 1 FROM pubsub_items", ())
+            .await?;
+        let seq = match rows.next().await? {
+            Some(row) => row.get::<i64>(0)?,
+            None => 1,
+        };
+        Ok(seq)
     }
 
     pub(crate) async fn delete_item_tx(
