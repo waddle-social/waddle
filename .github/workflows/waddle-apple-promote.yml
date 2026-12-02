@@ -59,19 +59,29 @@ jobs:
           mkdir -p "$work"
           gh release download "$source_tag" --dir "$work" --pattern waddle-macos.dmg --pattern waddle-macos.update.json
           update="$work/waddle-macos.update.json"
-          version="$(jq -r .version "$update")"
+          version="$(jq -er '.version | strings | select(test("^[0-9]+(\\.[0-9]+)*$"))' "$update")" \
+            || { echo "::error::${source_tag} carries no usable waddle-macos.update.json"; exit 1; }
           tag="macos-v${version}"
           url="https://github.com/${GITHUB_REPOSITORY}/releases/download/${tag}/waddle-macos.dmg"
-          if gh release view "$tag" >/dev/null 2>&1; then
-            echo "::error::${tag} exists: raise MARKETING_VERSION in apps/apple/project.yml and promote a build made after that"
-            exit 1
-          fi
           # Refuse before anything is published, not after.
           DRY_RUN=1 bash apps/apple/scripts/publish-update-feed.sh promote "$update" "$url" "$NOTES"
 
+          if gh release view "$tag" >/dev/null 2>&1; then
+            # A release cannot be changed or its tag reused. If an earlier run
+            # published this same build and then failed, only the feed is left to do.
+            released="$(gh release download "$tag" --pattern waddle-macos.update.json --output - | jq -r .build)"
+            if [[ "$released" != "$BUILD" ]]; then
+              echo "::error::${tag} is build ${released}: raise MARKETING_VERSION in apps/apple/project.yml and promote a build made after that"
+              exit 1
+            fi
+            bash apps/apple/scripts/publish-update-feed.sh promote "$update" "$url" "$NOTES"
+            echo "Finished the release of ${version} (build ${BUILD}): ${url}" >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+
           commit="$(git rev-list -n 1 "refs/tags/${source_tag}" 2>/dev/null || gh api "repos/${GITHUB_REPOSITORY}/git/ref/tags/${source_tag}" --jq .object.sha)"
-          run="$(gh run list --workflow waddle-apple-developerid.yml --commit "$commit" --status success --limit 1 --json databaseId --jq '.[0].databaseId // empty')"
-          [[ -n "$run" ]] || { echo "::error::no successful Developer ID run for ${commit}"; exit 1; }
+          run="$(gh run list --workflow waddle-apple-developerid.yml --commit "$commit" --limit 1 --json databaseId --jq '.[0].databaseId // empty')"
+          [[ -n "$run" ]] || { echo "::error::no Developer ID run for ${commit} to take the debug symbols from"; exit 1; }
           gh run download "$run" --dir "$work/symbols" --pattern '*-dSYM'
           symbols="$work/waddle-macos.dSYM.zip"
           cp "$(find "$work/symbols" -name '*.dSYM.zip' | head -1)" "$symbols"

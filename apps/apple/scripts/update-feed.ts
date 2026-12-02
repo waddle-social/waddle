@@ -9,7 +9,7 @@
 //
 // Usage:
 //   bun apps/apple/scripts/update-feed.ts unstable|promote \
-//     --feed <directory> --build <developer-id-dmg.sh's .update.json> \
+//     --feed <directory> --signed-build <developer-id-dmg.sh's .update.json> \
 //     --url <download URL of the disk image> --notes <text>
 
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
@@ -47,6 +47,9 @@ export function publishUnstable(feed: Feed, item: FeedItem): Feed {
 }
 
 export function promote(feed: Feed, item: FeedItem): Feed {
+  // Promoting the release again changes nothing, so a promotion that failed
+  // halfway can be run again.
+  if (feed.release?.build === item.build && feed.release.version === item.version) return feed;
   if (feed.release?.version === item.version) {
     throw new Error(`${item.version} is already the release (build ${feed.release.build}); bump MARKETING_VERSION in apps/apple/project.yml first`);
   }
@@ -88,21 +91,38 @@ ${release}${unstable}  </channel>
 `;
 }
 
+/** A signature or size that is missing or mistyped would break the update for every install. */
+export function parseSignedBuild(json: string): SignedBuild {
+  const value: unknown = JSON.parse(json);
+  if (typeof value !== "object" || value === null) throw new Error("the signed build is not an object");
+  const { build, version, length, edSignature, minimumSystemVersion } = value as Record<string, unknown>;
+  if (
+    typeof build !== "number" || !Number.isInteger(build) || build <= 0 ||
+    typeof length !== "number" || !Number.isInteger(length) || length <= 0 ||
+    typeof version !== "string" || version === "" ||
+    typeof edSignature !== "string" || edSignature === "" ||
+    typeof minimumSystemVersion !== "string" || minimumSystemVersion === ""
+  ) {
+    throw new Error(`the signed build is incomplete: ${json.trim()}`);
+  }
+  return { build, version, length, edSignature, minimumSystemVersion };
+}
+
 function main(): void {
   const { positionals, values } = parseArgs({
     allowPositionals: true,
-    options: { feed: { type: "string" }, build: { type: "string" }, url: { type: "string" }, notes: { type: "string" } },
+    options: { feed: { type: "string" }, "signed-build": { type: "string" }, url: { type: "string" }, notes: { type: "string" } },
   });
   const [command] = positionals;
-  const { feed: directory, build, url, notes } = values;
-  if ((command !== "unstable" && command !== "promote") || !directory || !build || !url || notes === undefined) {
-    console.error("usage: update-feed.ts unstable|promote --feed <directory> --build <.update.json> --url <url> --notes <text>");
+  const { feed: directory, "signed-build": signedBuildPath, url, notes } = values;
+  if ((command !== "unstable" && command !== "promote") || !directory || !signedBuildPath || !url || notes === undefined) {
+    console.error("usage: update-feed.ts unstable|promote --feed <directory> --signed-build <.update.json> --url <url> --notes <text>");
     process.exit(64);
   }
 
   const statePath = join(directory, "macos.json");
   const feed: Feed = existsSync(statePath) ? JSON.parse(readFileSync(statePath, "utf8")) : { release: null, unstable: null };
-  const signed: SignedBuild = JSON.parse(readFileSync(build, "utf8"));
+  const signed = parseSignedBuild(readFileSync(signedBuildPath, "utf8"));
   const item: FeedItem = { ...signed, url, notes, publishedAt: new Date().toISOString() };
   const next = command === "promote" ? promote(feed, item) : publishUnstable(feed, item);
 

@@ -147,15 +147,23 @@ if [[ -n "${UPDATE_SIGNING_KEY_PATH:-}" ]]; then
   echo "==> Signing as an update" >&2
   BUILD_DIR="$(xcodebuild -project "$APPLE/Waddle.xcodeproj" -scheme Waddle-macOS-Direct -showBuildSettings 2>/dev/null \
     | sed -n 's/^ *BUILD_DIR = //p' | head -1)"
-  SIGN_UPDATE="$BUILD_DIR/../../SourcePackages/artifacts/sparkle/Sparkle/bin/sign_update"
-  INFO="$APP/Contents/Info.plist"
+  # An archive leaves no Build/Products to walk up from, so cut the path instead.
+  SIGN_UPDATE="${BUILD_DIR%/Build/Products}/SourcePackages/artifacts/sparkle/Sparkle/bin/sign_update"
+  [[ -x "$SIGN_UPDATE" ]] || { echo "no sign_update at $SIGN_UPDATE" >&2; exit 1; }
+  # Each value on its own line: a command that fails inside a here-document
+  # does not stop the script, and an unsigned feed entry breaks every update.
+  SIGNATURE="$("$SIGN_UPDATE" -p --ed-key-file "$UPDATE_SIGNING_KEY_PATH" "$DMG")"
+  BUILD="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$APP/Contents/Info.plist")"
+  MINIMUM_SYSTEM="$(/usr/libexec/PlistBuddy -c 'Print :LSMinimumSystemVersion' "$APP/Contents/Info.plist")"
+  LENGTH="$(stat -f %z "$DMG")"
+  [[ -n "$SIGNATURE" && "$BUILD" =~ ^[0-9]+$ && -n "$MINIMUM_SYSTEM" ]] || { echo "could not sign $DMG as an update" >&2; exit 1; }
   cat > "${DMG%.dmg}.update.json" <<EOF
 {
-  "build": $(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$INFO"),
+  "build": $BUILD,
   "version": "$VERSION",
-  "length": $(stat -f %z "$DMG"),
-  "edSignature": "$("$SIGN_UPDATE" -p --ed-key-file "$UPDATE_SIGNING_KEY_PATH" "$DMG")",
-  "minimumSystemVersion": "$(/usr/libexec/PlistBuddy -c 'Print :LSMinimumSystemVersion' "$INFO")"
+  "length": $LENGTH,
+  "edSignature": "$SIGNATURE",
+  "minimumSystemVersion": "$MINIMUM_SYSTEM"
 }
 EOF
 fi

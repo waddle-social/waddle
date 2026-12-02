@@ -5,12 +5,18 @@
 
 const FEED_SOURCE = "https://raw.githubusercontent.com/waddle-social/waddle/appcast";
 
-// GitHub serves a branch file a few minutes stale already.
-const CACHE = { "cache-control": "public, max-age=300" };
+// GitHub serves a branch file a few minutes stale already, and throttles a
+// client that asks too often: the edge keeps its copy for as long, so app
+// launches do not each become a request to GitHub.
+const CACHE_SECONDS = 300;
+const CACHE = { "cache-control": `public, max-age=${CACHE_SECONDS}` };
+
+const fetchFeedFile = (name: string) =>
+	fetch(`${FEED_SOURCE}/${name}`, { cf: { cacheTtl: CACHE_SECONDS, cacheEverything: true } });
 
 /** The appcast Sparkle reads. Sparkle verifies each update's signature, not this response. */
 export async function macAppcastResponse(): Promise<Response> {
-	const upstream = await fetch(`${FEED_SOURCE}/macos.xml`);
+	const upstream = await fetchFeedFile("macos.xml");
 	if (!upstream.ok) return new Response("update feed unavailable", { status: 502 });
 	return new Response(upstream.body, {
 		headers: { ...CACHE, "content-type": "application/xml; charset=utf-8" },
@@ -19,7 +25,7 @@ export async function macAppcastResponse(): Promise<Response> {
 
 /** Redirects to the current release's disk image. */
 export async function macDownloadResponse(): Promise<Response> {
-	const upstream = await fetch(`${FEED_SOURCE}/macos.json`);
+	const upstream = await fetchFeedFile("macos.json");
 	if (!upstream.ok) return new Response("download unavailable", { status: 502 });
 	const feed = (await upstream.json()) as { release?: { url?: unknown } | null };
 	const url = feed.release?.url;

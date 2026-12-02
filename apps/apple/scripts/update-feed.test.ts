@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 
-import { type Feed, type FeedItem, promote, publishUnstable, renderAppcast } from "./update-feed";
+import { type Feed, type FeedItem, parseSignedBuild, promote, publishUnstable, renderAppcast } from "./update-feed";
 
 const item = (build: number, version = "0.2.0"): FeedItem => ({
   build,
@@ -37,9 +37,29 @@ describe("promote", () => {
     expect(() => promote({ release: item(100), unstable: null }, item(200))).toThrow(/0\.2\.0 is already the release/);
   });
 
+  test("promoting the release again changes nothing", () => {
+    const feed: Feed = { release: item(200), unstable: null };
+    expect(promote(feed, { ...item(200), notes: "second run" })).toBe(feed);
+  });
+
   test("a release is never older than the one before it", () => {
     expect(() => promote({ release: item(200, "0.2.0"), unstable: null }, item(100, "0.3.0"))).toThrow(/not newer/);
   });
+});
+
+describe("parseSignedBuild", () => {
+  const signed = { build: 200, version: "0.2.0", length: 5, edSignature: "sig", minimumSystemVersion: "14.0" };
+
+  test("a complete build is accepted", () => {
+    expect(parseSignedBuild(JSON.stringify(signed))).toEqual(signed);
+  });
+
+  test.each([{ edSignature: "" }, { length: 0 }, { build: "200" }, { version: undefined }, { minimumSystemVersion: "" }])(
+    "a build with %j is refused",
+    (broken) => {
+      expect(() => parseSignedBuild(JSON.stringify({ ...signed, ...broken }))).toThrow(/incomplete/);
+    },
+  );
 });
 
 describe("renderAppcast", () => {
