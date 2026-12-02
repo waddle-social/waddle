@@ -11,6 +11,7 @@
 //! exclusive), the same unit the reply fallback and markup offsets use.
 
 use jid::BareJid;
+use unicode_normalization::UnicodeNormalization;
 
 use super::types::{MarkupSpanData, ReferenceData, SendMessageOptions};
 use crate::display_names::DisplayNameDirectory;
@@ -265,7 +266,7 @@ fn match_at<'a>(
         let matches = typed
             .iter()
             .zip(&candidate.label)
-            .all(|(typed, label)| typed.to_lowercase().eq(label.to_lowercase()));
+            .all(|(typed, label)| fold_char(*typed) == *label);
         (matches && boundary_after(chars, end)).then_some((end, &candidate.target))
     })
 }
@@ -315,10 +316,34 @@ fn excluded_ranges(options: &SendMessageOptions) -> Vec<(u32, u32)> {
     ranges
 }
 
-/// Web `canonicalMentionIdentifier` parity for labels: trim, drop leading
-/// `@`s, lowercase.
+/// Web `labelKey` parity for labels: trim, drop leading `@`s, then fold
+/// each character, so `@oyvind` matches `Øyvind` and two labels that fold
+/// alike are one (ambiguous when they name different accounts).
 fn canonical_label(label: &str) -> String {
-    label.trim().trim_start_matches('@').to_lowercase()
+    label
+        .trim()
+        .trim_start_matches('@')
+        .chars()
+        .map(fold_char)
+        .collect()
+}
+
+/// One character, lowercased and stripped of accents: `É` → `e`,
+/// `Ø` → `o`. Always one character, so body offsets stay put. Web
+/// `foldLabel` parity.
+fn fold_char(c: char) -> char {
+    let lower = c.to_lowercase().next().unwrap_or(c);
+    match lower {
+        // Letters with a stroke or dotless form have no canonical
+        // decomposition.
+        'ø' => 'o',
+        'ł' => 'l',
+        'đ' => 'd',
+        'ħ' => 'h',
+        'ı' => 'i',
+        'ŧ' => 't',
+        _ => std::iter::once(lower).nfd().next().unwrap_or(lower),
+    }
 }
 
 #[cfg(test)]
@@ -408,6 +433,35 @@ mod tests {
                 (20, 26, "xmpp:alice@example.com".to_string()),
             ]
         );
+    }
+
+    #[test]
+    fn matches_accent_insensitively_including_letters_without_decomposition() {
+        let directory = room(&[
+            ("Øyvind Randa", "randax@waddle.chat"),
+            ("José", "jose@example.com"),
+        ]);
+        assert_eq!(
+            spans(
+                "@Oyvind Randa and @jose, @ØYVIND RANDA",
+                &directory,
+                &SendMessageOptions::default()
+            ),
+            vec![
+                (0, 13, "xmpp:randax@waddle.chat".to_string()),
+                (18, 23, "xmpp:jose@example.com".to_string()),
+                (25, 38, "xmpp:randax@waddle.chat".to_string()),
+            ]
+        );
+    }
+
+    #[test]
+    fn labels_that_fold_alike_for_different_accounts_are_ambiguous() {
+        let directory = room(&[
+            ("Søren", "soren1@example.com"),
+            ("Soren", "soren2@example.com"),
+        ]);
+        assert!(spans("@Søren hi", &directory, &SendMessageOptions::default()).is_empty());
     }
 
     #[test]

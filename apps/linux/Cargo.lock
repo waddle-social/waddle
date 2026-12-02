@@ -4430,6 +4430,7 @@ dependencies = [
  "tokio",
  "tokio-tungstenite",
  "tracing",
+ "unicode-normalization",
  "url",
  "urlencoding",
  "uuid",
