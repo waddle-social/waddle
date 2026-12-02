@@ -53,7 +53,8 @@ pub(crate) async fn replay_last_published_items(
     }
 
     let recipient_bare = recipient.to_bare();
-    let roster = state.deps.app_state.db_pool.roster_storage();
+    let roster =
+        crate::server::routes::websocket::handlers::tenant_stores::roster(state, &recipient_bare);
     let contacts = match roster.get_presence_subscription_jids(&recipient_bare).await {
         Ok(contacts) => contacts,
         Err(error) => {
@@ -66,7 +67,8 @@ pub(crate) async fn replay_last_published_items(
         }
     };
 
-    let blocking = state.deps.app_state.db_pool.blocking_storage();
+    let blocking =
+        crate::server::routes::websocket::handlers::tenant_stores::blocking(state, &recipient_bare);
     let recipient_blocklist = match blocking.load_blocklist(&recipient_bare).await {
         Ok(list) => Some(list),
         Err(error) => {
@@ -117,7 +119,7 @@ async fn replay_owner_nodes(
     features: &HashSet<String>,
     already_notified: &HashSet<String>,
 ) {
-    let storage = &state.deps.protocol.pubsub_storage;
+    let storage = &crate::server::routes::websocket::handlers::tenant_stores::pubsub(state, owner);
     let nodes = match storage.list_nodes(owner).await {
         Ok(nodes) => nodes,
         Err(error) => {
@@ -223,7 +225,7 @@ pub(crate) async fn last_item_for_new_subscription(
     node: &str,
     subscriber: &Jid,
 ) -> Option<xmpp_parsers::message::Message> {
-    let storage = &state.deps.protocol.pubsub_storage;
+    let storage = &crate::server::routes::websocket::handlers::tenant_stores::pubsub(state, owner);
     let record = match storage.get_node(owner, node).await {
         Ok(Some(record)) => record,
         Ok(None) => return None,
@@ -261,7 +263,7 @@ async fn recipient_may_read(
 ) -> bool {
     if reader == owner {
         return match crate::pubsub_authz::effective_affiliation(
-            &state.deps.protocol.pubsub_storage,
+            &crate::server::routes::websocket::handlers::tenant_stores::pubsub(state, owner),
             owner,
             node,
             reader,
@@ -295,8 +297,14 @@ async fn recipient_may_read(
         waddle_xmpp::pubsub::AccessModel::Presence | waddle_xmpp::pubsub::AccessModel::Roster => {
             matches!(
                 crate::pubsub_authz::pep_read_decision(
-                    &state.deps.protocol.pubsub_storage,
-                    &crate::pubsub_authz::ContactDirectory::new(&state.deps.app_state.db_pool),
+                    &crate::server::routes::websocket::handlers::tenant_stores::pubsub(
+                        state, owner
+                    ),
+                    &crate::pubsub_authz::ContactDirectory::new(
+                        &crate::server::routes::websocket::handlers::tenant_stores::db(
+                            state, owner
+                        )
+                    ),
                     owner,
                     node,
                     reader,

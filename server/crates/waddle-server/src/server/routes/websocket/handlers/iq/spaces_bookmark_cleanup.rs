@@ -36,12 +36,11 @@ pub(super) async fn cleanup_stale_space_bookmarks(
             return Err("could not authorize cleanup of a prior Space bookmark".to_owned());
         }
         let item_filter = [item_id.to_string()];
-        let previous_item = match state
-            .deps
-            .protocol
-            .pubsub_storage
-            .get_items(spaces_jid, stale, Some(1), &item_filter)
-            .await
+        let previous_item = match crate::server::routes::websocket::handlers::tenant_stores::pubsub(
+            state, spaces_jid,
+        )
+        .get_items(spaces_jid, stale, Some(1), &item_filter)
+        .await
         {
             Ok(items) => items
                 .into_iter()
@@ -76,10 +75,7 @@ pub(super) async fn cleanup_stale_space_bookmarks(
                     return Err(error);
                 }
             };
-        match state
-            .deps
-            .protocol
-            .pubsub_storage
+        match crate::server::routes::websocket::handlers::tenant_stores::pubsub(state, spaces_jid)
             .retract_item(spaces_jid, stale, item_id)
             .await
         {
@@ -206,10 +202,7 @@ async fn restore_stale_space_bookmarks(
             }
             continue;
         };
-        match state
-            .deps
-            .protocol
-            .pubsub_storage
+        match crate::server::routes::websocket::handlers::tenant_stores::pubsub(state, spaces_jid)
             .publish_item(spaces_jid, &removed.node, item, None, false)
             .await
         {

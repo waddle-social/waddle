@@ -112,13 +112,13 @@ async fn local_bare_block_gate(
     if *target == sender.to_bare() {
         return None;
     }
-    let blocking = state.deps.app_state.db_pool.blocking_storage();
+    let blocking = super::super::tenant_stores::blocking(state, &sender.to_bare());
     let outgoing = blocking
         .is_blocked_jid(&sender.to_bare(), &jid::Jid::from(target.clone()))
         .await;
     let incoming = match outgoing {
         Ok(false) => {
-            blocking
+            super::super::tenant_stores::blocking(state, target)
                 .is_blocked_jid(target, &jid::Jid::from(sender.clone()))
                 .await
         }

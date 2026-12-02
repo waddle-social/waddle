@@ -226,7 +226,11 @@ pub(in crate::server::routes::websocket::handlers::presence) async fn handle_pre
             // rest, and never reaches a roster, the pending queue or another
             // node (RFC 6121 §8.5.1).
             match crate::auth::local_account_jid_exists(
-                context.state.deps.app_state.db_pool.global_actor(),
+                crate::server::routes::websocket::handlers::tenant_stores::db(
+                    context.state,
+                    &sender_jid.to_bare(),
+                )
+                .global_actor(),
                 &request.to,
                 request.from.domain().as_str(),
             )

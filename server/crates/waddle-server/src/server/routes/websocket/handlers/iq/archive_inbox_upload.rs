@@ -166,20 +166,20 @@ pub(super) async fn handle_archive_inbox_upload_iq(
             }
         };
         if is_mam_metadata_query(request_iq) {
-            let bounds = match state
-                .deps
-                .protocol
-                .mam_storage
-                .archive_bounds(
-                    &target_bare,
-                    if is_personal {
-                        waddle_xmpp::mam::MamArchiveKind::Personal
-                    } else {
-                        waddle_xmpp::mam::MamArchiveKind::Room
-                    },
-                    visibility_boundary,
-                )
-                .await
+            let bounds = match crate::server::routes::websocket::handlers::tenant_stores::mam(
+                state,
+                &target_bare,
+            )
+            .archive_bounds(
+                &target_bare,
+                if is_personal {
+                    waddle_xmpp::mam::MamArchiveKind::Personal
+                } else {
+                    waddle_xmpp::mam::MamArchiveKind::Room
+                },
+                visibility_boundary,
+            )
+            .await
             {
                 Ok(bounds) => bounds,
                 Err(err) => {
@@ -233,20 +233,20 @@ pub(super) async fn handle_archive_inbox_upload_iq(
             query.start = Some(query.start.map_or(boundary, |start| start.max(boundary)));
         }
 
-        let mut result = match state
-            .deps
-            .protocol
-            .mam_storage
-            .query_messages(
-                &target_bare,
-                if is_personal {
-                    waddle_xmpp::mam::MamArchiveKind::Personal
-                } else {
-                    waddle_xmpp::mam::MamArchiveKind::Room
-                },
-                &query,
-            )
-            .await
+        let mut result = match crate::server::routes::websocket::handlers::tenant_stores::mam(
+            state,
+            &target_bare,
+        )
+        .query_messages(
+            &target_bare,
+            if is_personal {
+                waddle_xmpp::mam::MamArchiveKind::Personal
+            } else {
+                waddle_xmpp::mam::MamArchiveKind::Room
+            },
+            &query,
+        )
+        .await
         {
             Ok(result) => result,
             Err(waddle_xmpp::mam::MamStorageError::NotFound(_)) => {
@@ -269,13 +269,11 @@ pub(super) async fn handle_archive_inbox_upload_iq(
         };
 
         if result.count.is_none() {
-            result.count = state
-                .deps
-                .protocol
-                .mam_storage
-                .count_messages(&target_bare)
-                .await
-                .ok();
+            result.count =
+                crate::server::routes::websocket::handlers::tenant_stores::mam(state, &target_bare)
+                    .count_messages(&target_bare)
+                    .await
+                    .ok();
         }
 
         // XEP-0313 §5.1: result `<message/>` envelopes are addressed to
@@ -352,7 +350,8 @@ pub(super) async fn handle_archive_inbox_upload_iq(
         };
 
         let outcome = handle_threads_iq(
-            state.deps.protocol.threads_storage.as_ref(),
+            crate::server::routes::websocket::handlers::tenant_stores::threads(state, &user_jid)
+                .as_ref(),
             request_iq,
             Some(&user_jid),
         )
@@ -482,10 +481,7 @@ pub(super) async fn handle_archive_inbox_upload_iq(
             let get_url =
                 waddle_xmpp::xep::xep0363::slot_get_url(base_url, &slot_id, &safe_filename);
 
-            if let Err(e) = state
-                .deps
-                .app_state
-                .db_pool
+            if let Err(e) = crate::server::routes::websocket::handlers::tenant_stores::db(state, &sender_jid.to_bare())
                 .global_actor()
                 .clone()
                 .ask(DbExecute {
@@ -580,7 +576,9 @@ async fn group_dm_archive_visibility(
         }
     }
 
-    let actor = state.deps.app_state.db_pool.global_actor().clone();
+    let actor = crate::server::routes::websocket::handlers::tenant_stores::db(state, room_jid)
+        .global_actor()
+        .clone();
     let row = match actor
         .ask(DbQueryOne {
             sql: "SELECT visible_after FROM group_dm_archive_boundaries WHERE room_jid = ? AND member_jid = ?".to_string(),
@@ -650,35 +648,43 @@ async fn handle_inbox_query_iq(
         }
     };
 
-    let entries = match state.deps.protocol.inbox_storage.list(&user_jid).await {
-        Ok(entries) => entries,
-        Err(error) => {
-            warn!(error = %error, jid = %user_jid, "Failed to list inbox");
-            return vec![build_iq_error_xml_typed(
-                id,
-                None,
-                None,
-                internal_server_error_iq_error("Internal server error."),
-            )];
-        }
-    };
+    let entries =
+        match crate::server::routes::websocket::handlers::tenant_stores::inbox(state, &user_jid)
+            .list(&user_jid)
+            .await
+        {
+            Ok(entries) => entries,
+            Err(error) => {
+                warn!(error = %error, jid = %user_jid, "Failed to list inbox");
+                return vec![build_iq_error_xml_typed(
+                    id,
+                    None,
+                    None,
+                    internal_server_error_iq_error("Internal server error."),
+                )];
+            }
+        };
 
     // XEP-0430 `<fin/>` counts are inbox-wide ("a total count of
     // conversation entries within the inbox, a count of conversations with
     // unread messages, and a total count of unread messages"), independent
     // of `unread-only` and of the requested RSM page. Aggregate in storage.
-    let inbox_counts = match state.deps.protocol.inbox_storage.counts(&user_jid).await {
-        Ok(counts) => counts,
-        Err(error) => {
-            warn!(error = %error, jid = %user_jid, "Failed to count inbox");
-            return vec![build_iq_error_xml_typed(
-                id,
-                None,
-                None,
-                internal_server_error_iq_error("Internal server error."),
-            )];
-        }
-    };
+    let inbox_counts =
+        match crate::server::routes::websocket::handlers::tenant_stores::inbox(state, &user_jid)
+            .counts(&user_jid)
+            .await
+        {
+            Ok(counts) => counts,
+            Err(error) => {
+                warn!(error = %error, jid = %user_jid, "Failed to count inbox");
+                return vec![build_iq_error_xml_typed(
+                    id,
+                    None,
+                    None,
+                    internal_server_error_iq_error("Internal server error."),
+                )];
+            }
+        };
 
     // XEP-0430 filtering: drop read conversations when `unread-only`.
     let mut filtered: Vec<_> = entries
@@ -777,25 +783,23 @@ async fn inbox_last_message_for_entry(
         waddle_xmpp::inbox::ConversationKind::MucRoom => &entry.partner,
     };
 
-    let archived = match state
-        .deps
-        .protocol
-        .mam_storage
-        .get_message_by_archive_or_stanza_id(archive_jid, entry.last_stanza_id.as_str())
-        .await
-    {
-        Ok(Some(archived)) => archived,
-        Ok(None) => return None,
-        Err(error) => {
-            warn!(
-                error = %error,
-                archive = %archive_jid,
-                stanza_id = %entry.last_stanza_id,
-                "Inbox: MAM lookup for last message failed"
-            );
-            return None;
-        }
-    };
+    let archived =
+        match crate::server::routes::websocket::handlers::tenant_stores::mam(state, archive_jid)
+            .get_message_by_archive_or_stanza_id(archive_jid, entry.last_stanza_id.as_str())
+            .await
+        {
+            Ok(Some(archived)) => archived,
+            Ok(None) => return None,
+            Err(error) => {
+                warn!(
+                    error = %error,
+                    archive = %archive_jid,
+                    stanza_id = %entry.last_stanza_id,
+                    "Inbox: MAM lookup for last message failed"
+                );
+                return None;
+            }
+        };
 
     let inner = waddle_xmpp::mam::archived_inner_message(&archived);
     Some(OwnedLastMessage {
@@ -937,16 +941,15 @@ async fn handle_inbox_mark_read_iq(
         }
     };
 
-    let updated = match state
-        .deps
-        .protocol
-        .inbox_storage
-        .mark_read(
-            &user_jid,
-            &mark_read.partner,
-            mark_read.thread_id.as_deref(),
-        )
-        .await
+    let updated = match crate::server::routes::websocket::handlers::tenant_stores::inbox(
+        state, &user_jid,
+    )
+    .mark_read(
+        &user_jid,
+        &mark_read.partner,
+        mark_read.thread_id.as_deref(),
+    )
+    .await
     {
         Ok(updated) => updated,
         Err(error) => {

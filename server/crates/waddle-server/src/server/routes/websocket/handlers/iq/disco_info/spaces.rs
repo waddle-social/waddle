@@ -40,15 +40,13 @@ pub(in crate::server::routes::websocket::handlers::iq) async fn local_protected_
     }
     let key = ScopeKey::new(service.clone(), &node).ok()?;
     let grant = gate.space_reply_local(&key, requester, iq).await?;
-    let title = state
-        .deps
-        .app_state
-        .spaces_metadata_store
-        .get_by_node(&service, &SpaceNode::from(node.as_str()))
-        .await
-        .ok()
-        .flatten()
-        .map_or_else(|| node.clone(), |metadata| metadata.name);
+    let title =
+        crate::server::routes::websocket::handlers::tenant_stores::spaces_metadata(state, &service)
+            .get_by_node(&service, &SpaceNode::from(node.as_str()))
+            .await
+            .ok()
+            .flatten()
+            .map_or_else(|| node.clone(), |metadata| metadata.name);
     let mut info = xmpp_parsers::minidom::Element::from(DiscoInfoResult {
         node: Some(node),
         identities: vec![xmpp_parsers::disco::Identity {
@@ -163,12 +161,12 @@ pub(super) async fn handle_spaces_disco_info<'a>(
                 item_not_found_iq_error("Requested item not found."),
             ));
         }
-        let space_node = match state
-            .deps
-            .protocol
-            .pubsub_storage
-            .get_node(&spaces_jid, node)
-            .await
+        let space_node = match crate::server::routes::websocket::handlers::tenant_stores::pubsub(
+            state,
+            &spaces_jid,
+        )
+        .get_node(&spaces_jid, node)
+        .await
         {
             Ok(Some(node)) => node,
             Ok(None) => {
@@ -203,10 +201,11 @@ pub(super) async fn handle_spaces_disco_info<'a>(
                 internal_server_error_iq_error("Internal server error."),
             ));
         };
-        if let Ok(Some(metadata)) = state
-            .deps
-            .app_state
-            .spaces_metadata_store
+        if let Ok(Some(metadata)) =
+            crate::server::routes::websocket::handlers::tenant_stores::spaces_metadata(
+                state,
+                &spaces_jid,
+            )
             .get_by_node(&spaces_jid, &SpaceNode::from(node))
             .await
         {
@@ -220,21 +219,19 @@ pub(super) async fn handle_spaces_disco_info<'a>(
             }
         }
         let requester_affiliation = space_affiliation_for_requester(state, principal, node).await;
-        let owner_jids = state
-            .deps
-            .protocol
-            .pubsub_storage
-            .list_node_affiliations(&spaces_jid, node)
-            .await
-            .map(|rows| {
-                rows.into_iter()
-                    .filter_map(|(jid, affiliation)| {
-                        (affiliation == waddle_xmpp::pubsub::Affiliation::Owner)
-                            .then(|| jid.to_string())
-                    })
-                    .collect::<Vec<_>>()
-            })
-            .unwrap_or_default();
+        let owner_jids =
+            crate::server::routes::websocket::handlers::tenant_stores::pubsub(state, &spaces_jid)
+                .list_node_affiliations(&spaces_jid, node)
+                .await
+                .map(|rows| {
+                    rows.into_iter()
+                        .filter_map(|(jid, affiliation)| {
+                            (affiliation == waddle_xmpp::pubsub::Affiliation::Owner)
+                                .then(|| jid.to_string())
+                        })
+                        .collect::<Vec<_>>()
+                })
+                .unwrap_or_default();
         let identities = vec![Identity::pubsub_leaf(Some(&space.name))];
         let features = vec![
             Feature::disco_info(),

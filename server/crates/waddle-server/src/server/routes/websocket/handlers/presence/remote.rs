@@ -195,7 +195,7 @@ pub(crate) async fn receive_remote_presence(
         return Vec::new();
     }
     let contact = principal.account().as_bare_jid().clone();
-    let Some(storage) = roster_storage(state).await else {
+    let Some(storage) = roster_storage(state, &account).await else {
         return Vec::new();
     };
     match presence.type_ {
@@ -611,7 +611,7 @@ pub(crate) async fn route_remote_subscription(
     presence.from = Some(Jid::from(account.clone()));
     presence.to = Some(Jid::from(contact.clone()));
     let _lock = lock_account(&account).await;
-    let Some(storage) = roster_storage(state).await else {
+    let Some(storage) = roster_storage(state, &account).await else {
         return lookup_failed(&presence, sender);
     };
     let Some(item) = read_item(&storage, &account, &contact).await else {

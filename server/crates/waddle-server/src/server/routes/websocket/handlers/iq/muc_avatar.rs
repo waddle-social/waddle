@@ -38,7 +38,11 @@ pub(in crate::server::routes::websocket::handlers) async fn room_avatar_hashes(
     state: &WebSocketState,
     room_jid: &BareJid,
 ) -> Vec<String> {
-    let store = VCardStore::new(Arc::new(state.deps.app_state.db_pool.global().clone()));
+    let store = VCardStore::new(Arc::new(
+        crate::server::routes::websocket::handlers::tenant_stores::db(state, room_jid)
+            .global()
+            .clone(),
+    ));
     match store.get(room_jid).await {
         Ok(Some(vcard)) => {
             waddle_xmpp::xep::xep0486::avatar_hashes(&vcard).unwrap_or_else(|error| {
@@ -59,10 +63,14 @@ pub(in crate::server::routes::websocket::handlers) async fn delete_room_avatar(
     state: &WebSocketState,
     room_jid: &BareJid,
 ) -> Result<(), crate::vcard::VCardError> {
-    VCardStore::new(Arc::new(state.deps.app_state.db_pool.global().clone()))
-        .delete(room_jid)
-        .await
-        .map(|_| ())
+    VCardStore::new(Arc::new(
+        crate::server::routes::websocket::handlers::tenant_stores::db(state, room_jid)
+            .global()
+            .clone(),
+    ))
+    .delete(room_jid)
+    .await
+    .map(|_| ())
 }
 
 pub(super) async fn handle_room_vcard_iq(
@@ -103,7 +111,11 @@ pub(super) async fn handle_room_vcard_iq(
         None => return error(item_not_found_iq_error("Requested item not found.")),
     }
 
-    let store = VCardStore::new(Arc::new(state.deps.app_state.db_pool.global().clone()));
+    let store = VCardStore::new(Arc::new(
+        crate::server::routes::websocket::handlers::tenant_stores::db(state, room_jid)
+            .global()
+            .clone(),
+    ));
 
     let xmpp_parsers::iq::Iq::Set { payload: vcard, .. } = iq else {
         return match store.get(room_jid).await {

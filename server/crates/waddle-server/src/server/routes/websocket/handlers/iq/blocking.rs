@@ -23,7 +23,7 @@ pub(super) async fn handle_blocking_iq(
         )];
     };
     let user_bare = sender_jid.to_bare();
-    let storage = state.deps.app_state.db_pool.blocking_storage();
+    let storage = super::super::tenant_stores::blocking(state, &user_bare);
     let request = match waddle_xmpp::xep::xep0191::parse_blocking_request(iq) {
         Ok(request) => request,
         Err(error) => {

@@ -91,12 +91,12 @@ pub(super) async fn handle_spaces_retract(
         return vec![build_pubsub_error(iq, PubSubError::InvalidJid)];
     };
     let item_filter = [item_id.to_string()];
-    let previous_item = match state
-        .deps
-        .protocol
-        .pubsub_storage
-        .get_items(&spaces_jid, node, Some(1), &item_filter)
-        .await
+    let previous_item = match crate::server::routes::websocket::handlers::tenant_stores::pubsub(
+        state,
+        &spaces_jid,
+    )
+    .get_items(&spaces_jid, node, Some(1), &item_filter)
+    .await
     {
         Ok(items) => match items.into_iter().next() {
             Some(item) => item.to_pubsub_item(),
@@ -125,20 +125,22 @@ pub(super) async fn handle_spaces_retract(
     };
 
     let link_to_restore = match grant.as_ref() {
-        Some(grant) => match state
-            .deps
-            .app_state
-            .channel_space_link_store
+        Some(grant) => {
+            match crate::server::routes::websocket::handlers::tenant_stores::channel_space_links(
+                state,
+                &spaces_jid,
+            )
             .get(&grant.room_jid)
             .await
-        {
-            Ok(Some(link)) if link.space_node == node => Some(link),
-            Ok(_) => None,
-            Err(error) => {
-                warn!(item_id, node, error = %error, "Failed to read channel-space link before Spaces retract");
-                return vec![build_pubsub_error(iq, PubSubError::InternalServerError)];
+            {
+                Ok(Some(link)) if link.space_node == node => Some(link),
+                Ok(_) => None,
+                Err(error) => {
+                    warn!(item_id, node, error = %error, "Failed to read channel-space link before Spaces retract");
+                    return vec![build_pubsub_error(iq, PubSubError::InternalServerError)];
+                }
             }
-        },
+        }
         None => None,
     };
     let parent_tuple_deleted = match grant.as_ref() {
@@ -155,10 +157,11 @@ pub(super) async fn handle_spaces_retract(
         None => false,
     };
     if let (Some(grant), Some(_)) = (grant.as_ref(), link_to_restore.as_ref()) {
-        if let Err(error) = state
-            .deps
-            .app_state
-            .channel_space_link_store
+        if let Err(error) =
+            crate::server::routes::websocket::handlers::tenant_stores::channel_space_links(
+                state,
+                &spaces_jid,
+            )
             .clear(&grant.room_jid)
             .await
         {
@@ -178,10 +181,7 @@ pub(super) async fn handle_spaces_retract(
         parent_tuple_deleted,
         link: link_to_restore.as_ref(),
     };
-    match state
-        .deps
-        .protocol
-        .pubsub_storage
+    match crate::server::routes::websocket::handlers::tenant_stores::pubsub(state, &spaces_jid)
         .retract_item(&spaces_jid, node, item_id)
         .await
     {
@@ -213,10 +213,11 @@ pub(super) async fn handle_spaces_retract(
                     vec![build_pubsub_success(iq)]
                 }
                 Err(error) => {
-                    if let Err(restore_error) = state
-                        .deps
-                        .protocol
-                        .pubsub_storage
+                    if let Err(restore_error) =
+                        crate::server::routes::websocket::handlers::tenant_stores::pubsub(
+                            state,
+                            &spaces_jid,
+                        )
                         .publish_item(&spaces_jid, node, &previous_item, None, false)
                         .await
                     {
@@ -280,12 +281,10 @@ async fn folded_parent_grant(
         return Ok(None);
     };
     let canonical_item = [room_jid.to_string()];
-    let remaining = state
-        .deps
-        .protocol
-        .pubsub_storage
-        .get_items(spaces_jid, node, Some(1), &canonical_item)
-        .await?;
+    let remaining =
+        crate::server::routes::websocket::handlers::tenant_stores::pubsub(state, spaces_jid)
+            .get_items(spaces_jid, node, Some(1), &canonical_item)
+            .await?;
     if !remaining.is_empty() {
         return Ok(None);
     }
@@ -324,10 +323,11 @@ impl SpacesRetractRestore<'_> {
             }
         }
         if let Some(link) = self.link {
-            if let Err(restore_error) = state
-                .deps
-                .app_state
-                .channel_space_link_store
+            if let Err(restore_error) =
+                crate::server::routes::websocket::handlers::tenant_stores::channel_space_links(
+                    state,
+                    &link.channel_jid,
+                )
                 .set(link)
                 .await
             {

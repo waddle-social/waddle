@@ -47,10 +47,7 @@ async fn pep_node_disco_info<'a>(
             item_not_found_iq_error("Requested item not found."),
         )
     };
-    match state
-        .deps
-        .protocol
-        .pubsub_storage
+    match crate::server::routes::websocket::handlers::tenant_stores::pubsub(state, owner)
         .get_node(owner, node)
         .await
     {

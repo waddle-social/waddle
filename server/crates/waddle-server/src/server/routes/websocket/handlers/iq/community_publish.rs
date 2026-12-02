@@ -67,7 +67,7 @@ pub(super) async fn community_member_publisher(
     let entity = session_bare_jid(session)
         .map_err(|_| "invalid session JID for community publish".to_string())?;
     let allowed = crate::pubsub_authz::can_publish(
-        &state.deps.protocol.pubsub_storage,
+        &crate::server::routes::websocket::handlers::tenant_stores::pubsub(state, community_jid),
         community_jid,
         node,
         &entity,
@@ -101,10 +101,7 @@ async fn handle_community_non_bookmark_publish(
     // are bootstrapped at startup; checking existence first keeps the
     // error semantics correct (NodeNotFound, not a misleading Forbidden)
     // for the deleted-node edge case.
-    match state
-        .deps
-        .protocol
-        .pubsub_storage
+    match crate::server::routes::websocket::handlers::tenant_stores::pubsub(state, &community_jid)
         .get_node(&community_jid, node)
         .await
     {
@@ -193,17 +190,11 @@ async fn handle_community_non_bookmark_publish(
     }
 
     let publish_result = if let Some(entity) = publisher.as_ref() {
-        state
-            .deps
-            .protocol
-            .pubsub_storage
+        crate::server::routes::websocket::handlers::tenant_stores::pubsub(state, &community_jid)
             .publish_item_if_missing_or_publisher(&community_jid, node, &item, entity, false)
             .await
     } else {
-        state
-            .deps
-            .protocol
-            .pubsub_storage
+        crate::server::routes::websocket::handlers::tenant_stores::pubsub(state, &community_jid)
             .publish_item(&community_jid, node, &item, None, false)
             .await
     };

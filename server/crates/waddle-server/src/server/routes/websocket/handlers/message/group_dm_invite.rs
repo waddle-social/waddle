@@ -52,7 +52,9 @@ pub(super) async fn handle_group_dm_mediated_invite(
     let channel_id = waddle_xmpp::parse_managed_room_jid(&room_jid)?;
     let catalog = state.deps.app_state.tenant_key_for_room(&room_jid)?;
     let channel = crate::server::xmpp_state::get_xmpp_channel(
-        state.deps.app_state.db_pool.global_actor().clone(),
+        crate::server::routes::websocket::handlers::tenant_stores::db(state, &room_jid)
+            .global_actor()
+            .clone(),
         &catalog,
         &channel_id,
     )
@@ -62,15 +64,14 @@ pub(super) async fn handle_group_dm_mediated_invite(
     if channel.channel_type != waddle_xmpp::admin::CHANNEL_TYPE_GROUP_DM {
         return None;
     }
-    let room_actor = match state
-        .deps
-        .protocol
-        .room_registry
-        .ask(GetRoom {
-            room_jid: room_jid.clone(),
-        })
-        .reply_timeout(std::time::Duration::from_secs(5))
-        .await
+    let room_actor = match crate::server::routes::websocket::handlers::tenant_stores::room_registry(
+        state, &room_jid,
+    )
+    .ask(GetRoom {
+        room_jid: room_jid.clone(),
+    })
+    .reply_timeout(std::time::Duration::from_secs(5))
+    .await
     {
         Ok(Some(actor)) => actor,
         Err(_) => {
@@ -107,24 +108,24 @@ pub(super) async fn handle_group_dm_mediated_invite(
             "Only group-DM members may invite people.",
         )]);
     }
-    let invitee_blocklist = match state
-        .deps
-        .protocol
-        .blocking_storage
+    let invitee_blocklist =
+        match crate::server::routes::websocket::handlers::tenant_stores::blocking_dyn(
+            state, &invitee,
+        )
         .list_blocked_jid_entries(&invitee)
         .await
-    {
-        Ok(entries) => waddle_xmpp::protocol::Blocklist::new(entries),
-        Err(error) => {
-            warn!(
-                invitee = %invitee,
-                error = %error,
-                "Suppressing group-DM invite because blocklist lookup failed"
-            );
-            deps.effects.fail_plan(PlanFailure::InvitePrerequisiteRead);
-            return Some(vec![]);
-        }
-    };
+        {
+            Ok(entries) => waddle_xmpp::protocol::Blocklist::new(entries),
+            Err(error) => {
+                warn!(
+                    invitee = %invitee,
+                    error = %error,
+                    "Suppressing group-DM invite because blocklist lookup failed"
+                );
+                deps.effects.fail_plan(PlanFailure::InvitePrerequisiteRead);
+                return Some(vec![]);
+            }
+        };
     if invitee_blocklist.contains_jid(&jid::Jid::from(bound_jid.clone())) {
         retain_group_dm_replay_actor(incoming, bound_jid, &room_jid, &invitee, &room_actor, deps);
         return Some(vec![]);
@@ -794,15 +795,15 @@ pub(crate) async fn rollback_group_dm_membership(
     {
         return;
     }
-    let Ok(Some(actor)) = state
-        .deps
-        .protocol
-        .room_registry
-        .ask(GetRoom {
-            room_jid: grant.grant.room.clone(),
-        })
-        .reply_timeout(std::time::Duration::from_secs(5))
-        .await
+    let Ok(Some(actor)) = crate::server::routes::websocket::handlers::tenant_stores::room_registry(
+        state,
+        &grant.grant.room,
+    )
+    .ask(GetRoom {
+        room_jid: grant.grant.room.clone(),
+    })
+    .reply_timeout(std::time::Duration::from_secs(5))
+    .await
     else {
         return;
     };
@@ -856,7 +857,9 @@ async fn rollback_group_dm_invite_grant(
     // failed before recording it); another inviter's outstanding
     // invitation is left alone.
     let _ = crate::server::routes::websocket::muc_invites::claim_invite(
-        state.deps.app_state.db_pool.global_actor().clone(),
+        crate::server::routes::websocket::handlers::tenant_stores::db(state, room_jid)
+            .global_actor()
+            .clone(),
         &OutstandingInvite {
             room: room_jid.clone(),
             invitee: invitee.clone(),
@@ -881,7 +884,9 @@ async fn record_group_dm_archive_boundary(
     member_jid: &jid::BareJid,
     visible_after: Option<chrono::DateTime<chrono::Utc>>,
 ) -> Result<(), String> {
-    let actor = state.deps.app_state.db_pool.global_actor().clone();
+    let actor = crate::server::routes::websocket::handlers::tenant_stores::db(state, room_jid)
+        .global_actor()
+        .clone();
     actor
         .ask(DbExecute {
             sql: "INSERT INTO group_dm_archive_boundaries (room_jid, member_jid, visible_after, updated_at) VALUES (?, ?, ?, ?) ON CONFLICT(room_jid, member_jid) DO UPDATE SET visible_after = excluded.visible_after, updated_at = excluded.updated_at".to_string(),

@@ -132,10 +132,7 @@ pub(super) async fn handle_community_rsvp_publish(
     let Ok(community_jid) = community_domain.parse::<BareJid>() else {
         return vec![iq_to_xml(build_pubsub_error(iq, PubSubError::InvalidJid))];
     };
-    match state
-        .deps
-        .protocol
-        .pubsub_storage
+    match crate::server::routes::websocket::handlers::tenant_stores::pubsub(state, &community_jid)
         .get_node(&community_jid, node)
         .await
     {
@@ -146,10 +143,7 @@ pub(super) async fn handle_community_rsvp_publish(
             return vec![iq_to_xml(build_pubsub_error(iq, PubSubError::NodeNotFound))];
         }
     }
-    match state
-        .deps
-        .protocol
-        .pubsub_storage
+    match crate::server::routes::websocket::handlers::tenant_stores::pubsub(state, &community_jid)
         .publish_item(&community_jid, node, &item, None, false)
         .await
     {
@@ -176,7 +170,10 @@ pub(super) async fn handle_community_rsvp_publish(
                     .protocol
                     .pep_feed_bridge
                     .observe_rsvp(
-                        &state.deps.protocol.pubsub_storage,
+                        &crate::server::routes::websocket::handlers::tenant_stores::pubsub(
+                            state,
+                            &community_jid,
+                        ),
                         &community_jid,
                         &author_jid,
                         &master_uid,
