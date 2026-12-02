@@ -385,6 +385,7 @@ enum LocalQueueResult {
     Retryable,
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn drain_claimed(
     state: &WebSocketState,
     store: &RoomEffectOutboxStore,
