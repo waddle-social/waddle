@@ -78,7 +78,7 @@ use std::sync::Arc;
 use tower_http::compression::CompressionLayer;
 use tower_http::trace::TraceLayer;
 use tracing::{info, warn};
-use waddle_xmpp::mam::{MamStorage, SqlxMamStorage};
+use waddle_xmpp::mam::MamStorage;
 use waddle_xmpp::registry::ConnectionRegistry;
 
 pub(crate) struct HttpServerDeps {
@@ -281,34 +281,6 @@ pub(crate) async fn create_ingress_inbox_storage(
     Ok(InboxStartup {
         storage: Arc::new(storage),
     })
-}
-
-/// Selected MAM attachment for startup.
-pub(crate) enum MamStartupStorage {
-    Legacy(Arc<SqlxMamStorage>),
-}
-
-impl MamStartupStorage {
-    pub(crate) fn as_mam_storage(&self) -> Arc<dyn MamStorage> {
-        match self {
-            Self::Legacy(storage) => storage.clone(),
-        }
-    }
-
-    pub(crate) fn lineage_alias_target(&self) -> Option<crate::db::lineage::DurableStore> {
-        match self {
-            Self::Legacy(_) => None,
-        }
-    }
-}
-
-/// Select MAM storage for the websocket server.
-pub(crate) async fn select_websocket_mam_storage(
-    selection: &ResolvedXmppDatabaseUrl,
-    global_db: &Database,
-) -> Result<MamStartupStorage> {
-    let storage = create_websocket_mam_storage(selection.clone_resolved_url(), global_db).await?;
-    Ok(MamStartupStorage::Legacy(storage))
 }
 
 /// Explicit dependency bundle for [`create_router`]. Grouped into a
@@ -935,18 +907,28 @@ async fn create_sm_session_registry(
     global_db: &Database,
     state: &Arc<AppState>,
     pending: Arc<dyn waddle_xmpp::pending_delivery::storage::PendingDeliveryStorage>,
+    tenant_services: Option<&Arc<crate::server::tenant_services::TenantServices>>,
 ) -> Result<Arc<waddle_xmpp::stream_management::InMemorySmSessionRegistry>> {
-    let sm_database_url = xmpp_config.sm_database_url.clone();
-    if sm_database_url.is_ephemeral_fallback() {
-        warn!(
-            "Neither WADDLE_XMPP_SM_DATABASE_URL nor WADDLE_DATABASE_URL is set; \
-             falling back to in-memory SQLite for SM session persistence. \
-             Detached XEP-0198 sessions will NOT survive restart. Set one of \
-             these env vars for durable session resumption (issue #209)."
-        );
-    }
-    let sm_persistence = create_ingress_sm_storage(sm_database_url.as_deref(), global_db).await?;
-    state.register_lineage_alias(DurableStore::Sm, DurableStore::Global);
+    let sm_persistence: Arc<dyn waddle_xmpp::stream_management::persistence::SmPersistenceStorage> =
+        match tenant_services {
+            // The tenant boundary's lineage already covers this store.
+            Some(services) => services.sm_persistence.clone(),
+            None => {
+                let sm_database_url = xmpp_config.sm_database_url.clone();
+                if sm_database_url.is_ephemeral_fallback() {
+                    warn!(
+                        "Neither WADDLE_XMPP_SM_DATABASE_URL nor WADDLE_DATABASE_URL is set; \
+                         falling back to in-memory SQLite for SM session persistence. \
+                         Detached XEP-0198 sessions will NOT survive restart. Set one of \
+                         these env vars for durable session resumption (issue #209)."
+                    );
+                }
+                let persistence =
+                    create_ingress_sm_storage(sm_database_url.as_deref(), global_db).await?;
+                state.register_lineage_alias(DurableStore::Sm, DurableStore::Global);
+                persistence
+            }
+        };
     // The durable session authority shares the ingress database with the
     // portable relations it writes.
     crate::sm_authority::check_durable_sm_mode_env()?;
@@ -1114,119 +1096,6 @@ mod admin_failure_observer_tests {
 #[cfg(test)]
 mod ingress_colocation_tests {
     use super::*;
-
-    #[tokio::test]
-    async fn readme_sqlite_launch_passes_ingress_colocation() {
-        let readme = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../README.md"));
-        let directory = tempfile::tempdir().expect("temporary deployment volume");
-        let configured = |name: &str| {
-            let prefix = format!("-e {name}=");
-            let value = readme
-                .lines()
-                .find_map(|line| line.trim().strip_prefix(&prefix))
-                .expect("documented environment variable")
-                .split_whitespace()
-                .next()
-                .expect("URL");
-            value.replace("/var/lib/waddle", directory.path().to_str().expect("path"))
-        };
-        let global_url = configured("WADDLE_DATABASE_URL");
-        let global = crate::db::Database::from_config(
-            "readme",
-            &crate::db::DatabaseConfig::new(crate::db::DatabaseDriver::Sqlite, &global_url),
-        )
-        .await
-        .expect("global");
-        create_websocket_mam_storage(Some(configured("WADDLE_XMPP_MAM_DATABASE_URL")), &global)
-            .await
-            .expect("documented MAM boots");
-        create_ingress_inbox_storage(
-            &ResolvedXmppDatabaseUrl::Explicit(configured("WADDLE_XMPP_INBOX_DATABASE_URL")),
-            &global,
-        )
-        .await
-        .expect("documented inbox boots");
-    }
-
-    const LEGACY_MAM_OBJECTS: &[&str] = &[
-        "ALTER TABLE mam_messages ADD COLUMN origin_dedup_sender_scope TEXT",
-        "ALTER TABLE mam_messages ADD COLUMN origin_dedup_fingerprint TEXT",
-        "CREATE UNIQUE INDEX idx_mam_origin_groupchat_sender_content_unique ON mam_messages(room_jid, origin_id, origin_dedup_sender_scope, origin_dedup_fingerprint) WHERE origin_id IS NOT NULL AND message_type = 'groupchat'",
-        "CREATE UNIQUE INDEX idx_mam_origin_direct_content_unique ON mam_messages(room_jid, origin_id, origin_dedup_fingerprint) WHERE origin_id IS NOT NULL AND message_type <> 'groupchat'",
-    ];
-
-    #[tokio::test]
-    async fn private_memory_router_fixture_shares_the_ingress_pool() {
-        let global = crate::db::Database::in_memory("router-ingress")
-            .await
-            .expect("global");
-        global
-            .execute("CREATE TABLE shared_pool_marker (id INTEGER)")
-            .await
-            .expect("marker");
-        let mam = create_websocket_mam_storage(None, &global)
-            .await
-            .expect("shared fixture MAM");
-        let count: i64 = sqlx::query_scalar(
-            "SELECT COUNT(*) FROM sqlite_master WHERE name = 'shared_pool_marker'",
-        )
-        .fetch_one(mam.sqlite_pool().expect("SQLite pool"))
-        .await
-        .expect("shared marker");
-        assert_eq!(count, 1);
-    }
-
-    #[tokio::test]
-    async fn sqlite_requires_the_same_durable_file_without_clustering() {
-        let directory = tempfile::tempdir().expect("temporary directory");
-        let global = crate::db::Database::open_local(
-            "ingress-colocation",
-            directory.path().join("global.db"),
-        )
-        .await
-        .expect("global database");
-        let colocated =
-            create_websocket_mam_storage(Some(global.database_url().to_owned()), &global).await;
-        assert!(colocated.is_ok());
-        let separate =
-            crate::db::Database::open_local("separate-mam", directory.path().join("mam.db"))
-                .await
-                .expect("separate database");
-        let split_mam = SqlxMamStorage::from_sqlite_pool(
-            separate.sqlite_pool().expect("split SQLite pool").clone(),
-        )
-        .await
-        .expect("seed split MAM schema");
-        let split_pool = split_mam.sqlite_pool().expect("split SQLite pool");
-        for statement in LEGACY_MAM_OBJECTS {
-            sqlx::query(statement)
-                .execute(split_pool)
-                .await
-                .expect("seed legacy MAM object");
-        }
-        let error = create_websocket_mam_storage(Some(separate.database_url().to_owned()), &global)
-            .await
-            .err()
-            .expect("reject separate file");
-        assert!(error.downcast_ref::<IngressColocationError>().is_some());
-        let columns: Vec<String> = sqlx::query_scalar(
-            "SELECT name FROM pragma_table_info('mam_messages') WHERE name LIKE 'origin_dedup_%' ORDER BY name",
-        )
-        .fetch_all(split_pool)
-        .await
-        .expect("legacy columns survive rejection");
-        assert_eq!(
-            columns,
-            ["origin_dedup_fingerprint", "origin_dedup_sender_scope"]
-        );
-        let indexes: i64 = sqlx::query_scalar(
-            "SELECT COUNT(*) FROM sqlite_master WHERE type = 'index' AND name IN ('idx_mam_origin_groupchat_sender_content_unique', 'idx_mam_origin_direct_content_unique')",
-        )
-        .fetch_one(split_pool)
-        .await
-        .expect("legacy indexes survive rejection");
-        assert_eq!(indexes, 2);
-    }
 
     #[tokio::test]
     async fn sqlite_inbox_requires_the_same_file_without_clustering() {
@@ -1423,29 +1292,41 @@ async fn create_websocket_state(
 
     let websocket_command_registry = Arc::new(waddle_xmpp::commands::CommandRegistry::new());
 
-    let call_teardown_node_identity = waddle_xmpp::ownership::SharedNodeIdentity::new(
-        waddle_xmpp::ownership::NodeIdentity::local(),
-    );
-    let call_teardown_db = state.db_pool.global().clone();
-    let call_teardown_outbox = Arc::new(
-        {
-            CallTeardownOutboxStore::new_with_node_identity(
-                call_teardown_db,
-                call_teardown_node_identity,
+    // On a tenant database (production) the outbox and every other
+    // ingress-side store come from the default tenant's own services; the
+    // legacy shared-database stores below exist for the in-process test
+    // harness, which runs on one SQLite database.
+    let tenant_services = state.default_tenant_services();
+    let call_teardown_outbox = match &tenant_services {
+        Some(services) => Arc::clone(&services.call_teardown_outbox),
+        None => {
+            let call_teardown_node_identity = waddle_xmpp::ownership::SharedNodeIdentity::new(
+                waddle_xmpp::ownership::NodeIdentity::local(),
+            );
+            Arc::new(
+                CallTeardownOutboxStore::new_with_node_identity(
+                    state.db_pool.global().clone(),
+                    call_teardown_node_identity,
+                )
+                .await
+                .map_err(|error| anyhow::anyhow!("failed to open call teardown outbox: {error}"))?,
             )
-            .await
         }
-        .map_err(|error| anyhow::anyhow!("failed to open call teardown outbox: {error}"))?,
-    );
+    };
     let call_teardown_persistence = CallTeardownPersistenceSupervisor::new(
         Arc::clone(&call_teardown_outbox),
         tokio::runtime::Handle::current(),
     );
-    let room_effect_outbox = Arc::new(
-        RoomEffectOutboxStore::try_new(state.db_pool.global().clone())
-            .await
-            .map_err(|error| anyhow::anyhow!("failed to initialize room effect outbox: {error}"))?,
-    );
+    let room_effect_outbox = match &tenant_services {
+        Some(services) => Arc::clone(&services.room_effect_outbox),
+        None => Arc::new(
+            RoomEffectOutboxStore::try_new(state.db_pool.global().clone())
+                .await
+                .map_err(|error| {
+                    anyhow::anyhow!("failed to initialize room effect outbox: {error}")
+                })?,
+        ),
+    };
     let room_effect_arm_supervisor = RoomEffectArmSupervisor::new(
         Arc::clone(&room_effect_outbox),
         tokio::runtime::Handle::current(),
@@ -1547,13 +1428,20 @@ async fn create_websocket_state(
     // Open pending delivery before SM recovery so poison-source quarantine can
     // settle durable ACK windows through the same store used by live delivery.
     // Both stores register their pools before the startup attestation gate.
-    let pending_delivery_storage =
-        create_pending_delivery_storage(xmpp_config, state.db_pool.global(), &state).await?;
+    let pending_delivery_storage: Arc<
+        dyn waddle_xmpp::pending_delivery::storage::PendingDeliveryStorage,
+    > = match &tenant_services {
+        Some(services) => services.pending_delivery_storage.clone(),
+        None => {
+            create_pending_delivery_storage(xmpp_config, state.db_pool.global(), &state).await?
+        }
+    };
     let sm_session_registry = create_sm_session_registry(
         xmpp_config,
         state.db_pool.global(),
         &state,
         Arc::clone(&pending_delivery_storage),
+        tenant_services.as_ref(),
     )
     .await?;
     // ---- Startup lineage attestation gate (#1652) ----
@@ -1744,11 +1632,16 @@ async fn create_websocket_state(
     // Under the restricted runtime role the owner phase has already prepared
     // every Push and notification store. Attach to them read-only; the owner
     // constructors below run DDL and provisioning the runtime role may not.
-    let push_store: Arc<dyn waddle_xmpp::push::PushSubscriptionStore> = Arc::new(
-        DatabasePushRegistrationStore::try_new(state.db_pool.global().clone())
-            .await
-            .map_err(|error| anyhow::anyhow!("failed to initialize XEP-0357 storage: {error}"))?,
-    );
+    let push_store: Arc<dyn waddle_xmpp::push::PushSubscriptionStore> = match &tenant_services {
+        Some(services) => services.push_registration_store.clone(),
+        None => Arc::new(
+            DatabasePushRegistrationStore::try_new(state.db_pool.global().clone())
+                .await
+                .map_err(|error| {
+                    anyhow::anyhow!("failed to initialize XEP-0357 storage: {error}")
+                })?,
+        ),
+    };
     // Provision (or load) the VAPID signing key once at boot. The
     // signer is `Arc<dyn VapidSigner>` so the publish-job worker can
     // sign once per (kid, aud, sub) and share the JWT across the device
@@ -1871,13 +1764,16 @@ async fn create_websocket_state(
         xmpp_domain.parse()?,
     )
     .await;
-    let notification_outbox = Arc::new(
-        NotificationOutboxStore::try_new(state.db_pool.global().clone())
-            .await
-            .map_err(|error| {
-                anyhow::anyhow!("failed to initialize notification candidate outbox: {error}")
-            })?,
-    );
+    let notification_outbox = match &tenant_services {
+        Some(services) => Arc::clone(&services.notification_outbox),
+        None => Arc::new(
+            NotificationOutboxStore::try_new(state.db_pool.global().clone())
+                .await
+                .map_err(|error| {
+                    anyhow::anyhow!("failed to initialize notification candidate outbox: {error}")
+                })?,
+        ),
+    };
     // Push initialization precedes outbox schema/adoption. Rebind only exact
     // accepted target tuples once canonical ancestry is available.
     push_service
@@ -2130,8 +2026,6 @@ async fn create_ingress_pending_storage(
 
 #[derive(Debug, thiserror::Error)]
 enum IngressColocationError {
-    #[error("Storage and ingress must use the same database backend")]
-    Backend,
     #[error("Storage and ingress must share one durable SQLite database")]
     SqliteDatabase,
 }
@@ -2149,26 +2043,4 @@ async fn ensure_ingress_storage_colocation(
         }
     }
     Ok(())
-}
-
-/// Open MAM on the ingress database so archive writes participate in Phase B.
-///
-/// MAM always lives in the global database (one pool, one file or one
-/// in-memory database); a different `WADDLE_XMPP_MAM_DATABASE_URL` is a typed
-/// configuration error.
-pub(crate) async fn create_websocket_mam_storage(
-    database_url: Option<String>,
-    global_db: &Database,
-) -> Result<Arc<SqlxMamStorage>> {
-    if database_url
-        .as_deref()
-        .is_some_and(|url| url != global_db.database_url())
-    {
-        return Err(IngressColocationError::SqliteDatabase.into());
-    }
-    let pool = global_db
-        .sqlite_pool()
-        .ok_or(IngressColocationError::Backend)?;
-    let storage = SqlxMamStorage::from_sqlite_pool(pool.clone()).await?;
-    Ok(Arc::new(storage))
 }

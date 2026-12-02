@@ -36,6 +36,7 @@ pub mod tenant_routing;
 pub mod tenant_runtime;
 pub(crate) mod tenant_scope;
 pub mod tenant_services;
+pub mod tenant_storage;
 pub(crate) mod tenant_sweeps;
 pub(crate) mod topology;
 mod trace;
@@ -78,13 +79,11 @@ pub use config::{ResolvedXmppDatabaseUrl, XmppAcmeConfig};
 pub use state::{resolve_server_owner_jids, AppState, AppStateDeps};
 
 use crate::config::ServerConfig;
-use crate::db::DatabasePool;
 use crate::permissions::PermissionActor;
-use crate::spaces_metadata::DatabaseSpacesMetadataStore;
 use acme::start_acme_runtime;
 use anyhow::Result;
 use fixed_account::{ensure_fixed_test_account, fixed_test_account_enabled};
-use http::{select_websocket_mam_storage, start_http_server, HttpServerDeps, MamStartupStorage};
+use http::{start_http_server, HttpServerDeps};
 use kameo::actor::Spawn;
 use std::net::SocketAddr;
 use std::sync::Arc;
@@ -105,7 +104,6 @@ pub(crate) use http::{
 };
 #[cfg(feature = "test-support")]
 pub(crate) use http::{create_ingress_inbox_storage, InboxStartup};
-use lifecycle::bootstrap_and_register_store_lineage;
 pub(crate) use lifecycle::bootstrap_store_lineage;
 #[cfg(feature = "test-support")]
 pub use lifecycle::create_pubsub_storage;

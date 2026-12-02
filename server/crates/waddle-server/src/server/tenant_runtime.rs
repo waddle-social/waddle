@@ -469,10 +469,41 @@ impl AppState {
         tenant_id: &TenantId,
     ) -> Result<TenantRuntimeChanges, crate::server::tenant_services::TenantServicesError> {
         let services = Arc::new(factory.open(tenant_id).await?);
+        Ok(self.install_tenant_services(tenant_id, services))
+    }
+
+    /// Give `tenant_id`'s runtime the already opened `services`.
+    pub(crate) fn install_tenant_services(
+        &self,
+        tenant_id: &TenantId,
+        services: Arc<TenantServices>,
+    ) -> TenantRuntimeChanges {
         if let Ok(mut guard) = self.tenant_services.write() {
             guard.insert(tenant_id.clone(), services);
         }
-        Ok(self.reconcile_tenant_runtimes())
+        self.reconcile_tenant_runtimes()
+    }
+
+    /// The default tenant's own services: `None` on a state that runs on one
+    /// shared database (the in-process test harness).
+    pub(crate) fn default_tenant_services(&self) -> Option<Arc<TenantServices>> {
+        let default_tenant = self.tenant_resolver.fallback_tenant().tenant_id;
+        self.tenant_own_services().get(&default_tenant).cloned()
+    }
+
+    /// True when `tenant_id` already has its own opened services.
+    pub(crate) fn has_tenant_services(&self, tenant_id: &TenantId) -> bool {
+        self.tenant_services
+            .read()
+            .is_ok_and(|guard| guard.contains_key(tenant_id))
+    }
+
+    /// Drop `tenant_id`'s services (the database file stays); its runtime
+    /// follows the next reconcile.
+    pub(crate) fn release_tenant_services(&self, tenant_id: &TenantId) {
+        if let Ok(mut guard) = self.tenant_services.write() {
+            guard.remove(tenant_id);
+        }
     }
 
     /// Rebuild every runtime from the deployment objects the state holds now,

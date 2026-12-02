@@ -1326,11 +1326,48 @@ impl TenantHostResolver {
     }
 }
 
+/// Provisions and releases a tenant's storage as the routing table gains and
+/// loses tenants.
+#[async_trait::async_trait]
+pub trait TenantStorageProvisioner: Send + Sync {
+    /// Make `tenant_id`'s storage ready; idempotent.
+    async fn ensure_tenant(&self, tenant_id: &TenantId) -> anyhow::Result<()>;
+    /// Release the storage of a tenant no longer served. Never deletes data.
+    async fn evict_tenant(&self, tenant_id: &TenantId) -> anyhow::Result<()>;
+}
+
+#[async_trait::async_trait]
+impl<T: TenantStorageProvisioner + ?Sized> TenantStorageProvisioner for Arc<T> {
+    async fn ensure_tenant(&self, tenant_id: &TenantId) -> anyhow::Result<()> {
+        (**self).ensure_tenant(tenant_id).await
+    }
+
+    async fn evict_tenant(&self, tenant_id: &TenantId) -> anyhow::Result<()> {
+        (**self).evict_tenant(tenant_id).await
+    }
+}
+
+#[async_trait::async_trait]
+impl TenantStorageProvisioner for ServerTenantRegistry {
+    async fn ensure_tenant(&self, tenant_id: &TenantId) -> anyhow::Result<()> {
+        ServerTenantRegistry::ensure_tenant(self, tenant_id)
+            .await
+            .map(|_| ())
+            .map_err(Into::into)
+    }
+
+    async fn evict_tenant(&self, tenant_id: &TenantId) -> anyhow::Result<()> {
+        ServerTenantRegistry::evict_tenant(self, tenant_id)
+            .await
+            .map_err(Into::into)
+    }
+}
+
 /// Register `spec`'s OpenFGA store reference and provision its tenant store.
 async fn provision_manifest_tenant(
     spec: &TenantManifestSpec,
     tenant_id: &TenantId,
-    tenant_registry: Option<&ServerTenantRegistry>,
+    tenant_storage: Option<&dyn TenantStorageProvisioner>,
     permission_backend: Option<&Arc<dyn PermissionBackend>>,
 ) -> anyhow::Result<()> {
     if let Some(backend) = permission_backend {
@@ -1340,8 +1377,8 @@ async fn provision_manifest_tenant(
                 .map_err(|err| anyhow::anyhow!("failed to register OpenFGA store ref: {err}"))?;
         }
     }
-    if let Some(registry) = tenant_registry {
-        registry
+    if let Some(storage) = tenant_storage {
+        storage
             .ensure_tenant(tenant_id)
             .await
             .map_err(|err| anyhow::anyhow!("failed to ensure tenant store: {err}"))?;
@@ -1359,7 +1396,7 @@ async fn provision_manifest_tenant(
 ///    `xmpp.tenancy.manifest.rejected`). The default tenant is the
 ///    exception: if its manifest is unusable nothing is published and the
 ///    previous table stays active.
-/// 2. Register OpenFGA store refs and call `tenant_registry.ensure_tenant`
+/// 2. Register OpenFGA store refs and call `tenant_storage.ensure_tenant`
 ///    for every tenant **accepted into the table**, and only those, before
 ///    publishing it. A tenant that cannot be provisioned leaves the table
 ///    (a tenant that is already serving keeps its previous manifest
@@ -1376,7 +1413,7 @@ pub async fn reconcile_tenants_dir_once(
     tenants_dir: &Path,
     last_digest: &mut Option<[u8; 32]>,
     resolver: &TenantHostResolver,
-    tenant_registry: Option<&ServerTenantRegistry>,
+    tenant_storage: Option<&dyn TenantStorageProvisioner>,
     permission_backend: Option<&Arc<dyn PermissionBackend>>,
 ) -> anyhow::Result<TenantsReloadOutcome> {
     let current_digest = hash_tenants_dir(tenants_dir).await?;
@@ -1393,7 +1430,7 @@ pub async fn reconcile_tenants_dir_once(
     match reload_manifest_set(
         &set,
         resolver,
-        tenant_registry,
+        tenant_storage,
         permission_backend,
         tenants_dir,
     )
@@ -1420,7 +1457,7 @@ pub async fn reconcile_tenants_dir_once(
 async fn reload_manifest_set(
     set: &ManifestSet,
     resolver: &TenantHostResolver,
-    tenant_registry: Option<&ServerTenantRegistry>,
+    tenant_storage: Option<&dyn TenantStorageProvisioner>,
     permission_backend: Option<&Arc<dyn PermissionBackend>>,
     tenants_dir: &Path,
 ) -> anyhow::Result<(TenantsReloadOutcome, bool)> {
@@ -1451,8 +1488,8 @@ async fn reload_manifest_set(
         }
     }
 
-    if let Some(registry) = tenant_registry {
-        registry.ensure_tenant(&default_id).await.map_err(|err| {
+    if let Some(storage) = tenant_storage {
+        storage.ensure_tenant(&default_id).await.map_err(|err| {
             anyhow::anyhow!(
                 "failed to ensure Turso/OpenFGA store for the default tenant '{default_id}' during reload: {err}"
             )
@@ -1477,7 +1514,7 @@ async fn reload_manifest_set(
             if done.contains(&tenant_id) {
                 continue;
             }
-            match provision_manifest_tenant(&spec, &tenant_id, tenant_registry, permission_backend)
+            match provision_manifest_tenant(&spec, &tenant_id, tenant_storage, permission_backend)
                 .await
             {
                 Ok(()) => {
@@ -1528,12 +1565,12 @@ async fn reload_manifest_set(
 
     resolver.replace_table(next_table);
 
-    if let Some(registry) = tenant_registry {
+    if let Some(storage) = tenant_storage {
         for removed in previous_tenants.difference(&next_tenants) {
             if *removed == resolver.fallback.tenant_id {
                 continue;
             }
-            if let Err(err) = registry.evict_tenant(removed).await {
+            if let Err(err) = storage.evict_tenant(removed).await {
                 warn!(tenant_id = %removed, %err, "failed to evict removed tenant during hot-reload");
             }
         }
@@ -1559,7 +1596,7 @@ pub fn spawn_tenants_dir_reloader(
     tenants_dir: PathBuf,
     initial_digest: Option<[u8; 32]>,
     resolver: Arc<TenantHostResolver>,
-    tenant_registry: Option<Arc<ServerTenantRegistry>>,
+    tenant_storage: Option<Arc<dyn TenantStorageProvisioner>>,
     permission_backend: Option<Arc<dyn PermissionBackend>>,
     stop_token: CancellationToken,
 ) {
@@ -1580,7 +1617,7 @@ pub fn spawn_tenants_dir_reloader(
                         &tenants_dir,
                         &mut last_digest,
                         &resolver,
-                        tenant_registry.as_deref(),
+                        tenant_storage.as_deref(),
                         permission_backend.as_ref(),
                     )
                     .await

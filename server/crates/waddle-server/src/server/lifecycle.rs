@@ -7,9 +7,8 @@ use super::info;
 use super::room_registry_gauge;
 use super::session_janitors;
 use super::start_acme_runtime;
+use super::tenant_storage::TenantStorage;
 use super::Arc;
-use super::DatabasePool;
-use super::DatabaseSpacesMetadataStore;
 use super::PermissionActor;
 use super::ResolvedXmppDatabaseUrl;
 use super::Result;
@@ -19,28 +18,26 @@ use super::Spawn;
 use super::XmppConfig;
 use super::{ensure_fixed_test_account, fixed_test_account_enabled};
 use super::{resolve_server_owner_jids, AppState, AppStateDeps};
-use super::{select_websocket_mam_storage, start_http_server, HttpServerDeps, MamStartupStorage};
+use super::{start_http_server, HttpServerDeps};
 
 /// Start HTTP and XMPP services with inherited listeners and graceful shutdown.
 ///
 /// On SIGTERM: graceful drain and exit.
 /// On SIGQUIT: record restart intent, then drain and exit.
 pub async fn start(
-    db_pool: DatabasePool,
+    storage: TenantStorage,
     server_config: ServerConfig,
     lineage_config: crate::config::LineageConfig,
-    global_adopt_matched: Option<crate::db::lineage::LineageUuid>,
     inherited: Option<waddle_ecdysis::ListenerSet>,
 ) -> Result<crate::telemetry::MetricsFlush> {
     let xmpp_config = XmppConfig::from_env()
         .map_err(|error| anyhow::anyhow!("Failed to load XMPP configuration: {}", error))?;
 
     start_with_config(
-        db_pool,
+        storage,
         xmpp_config,
         server_config,
         lineage_config,
-        global_adopt_matched,
         inherited,
     )
     .await
@@ -51,11 +48,10 @@ pub async fn start(
 /// On graceful exit, returns the outcome of the pre-exit metrics flush
 /// so `main` can pass it to `telemetry::shutdown`.
 pub async fn start_with_config(
-    db_pool: DatabasePool,
+    storage: TenantStorage,
     xmpp_config: XmppConfig,
     server_config: ServerConfig,
     lineage_config: crate::config::LineageConfig,
-    global_adopt_matched: Option<crate::db::lineage::LineageUuid>,
     mut inherited: Option<waddle_ecdysis::ListenerSet>,
 ) -> Result<crate::telemetry::MetricsFlush> {
     // Set up Ecdysis graceful shutdown coordinator
@@ -128,8 +124,11 @@ pub async fn start_with_config(
         set.assert_empty();
     }
 
-    // Wrap db_pool in Arc for shared ownership between HTTP and XMPP states
-    let db_pool = Arc::new(db_pool);
+    // The deployment-wide database is the default tenant's own (ADR-0022):
+    // every consumer that has not moved to its tenant's runtime keeps
+    // working on the default tenant's file.
+    let default_services = Arc::clone(storage.default_services());
+    let db_pool = Arc::clone(&default_services.db);
     crate::muc_destroy_completion_outbox::MucDestroyCompletionOutboxStore::try_new(
         db_pool.global().clone(),
     )
@@ -151,6 +150,12 @@ pub async fn start_with_config(
         .tenancy
         .resolved_default_tenant_id(&xmpp_config.domain)
         .map_err(|err| anyhow::anyhow!("{err}"))?;
+    if default_tenant != *storage.default_tenant() {
+        return Err(anyhow::anyhow!(
+            "storage was opened for tenant '{}' but the default tenant is '{default_tenant}'",
+            storage.default_tenant()
+        ));
+    }
     let fallback_xmpp_domain: jid::DomainPart = xmpp_config.domain.parse().map_err(|err| {
         anyhow::anyhow!("invalid WADDLE_XMPP_DOMAIN {:?}: {err}", xmpp_config.domain)
     })?;
@@ -218,27 +223,26 @@ pub async fn start_with_config(
             )
             .await?
         };
-    let tenant_registry = match server_config.turso.as_ref() {
-        Some(turso_cfg) => {
-            let bootstrap = super::tenancy_bootstrap::bootstrap_turso_tenant_registry(
-                turso_cfg,
-                &default_tenant,
-                &tenant_manifests,
-                broker_permission_backend.clone(),
-            )
-            .await?;
-            // A tenant whose store cannot be provisioned is disabled alone.
-            tenant_manifests.retain(|manifest| {
-                !bootstrap
-                    .unprovisioned
-                    .iter()
-                    .any(|tenant_id| tenant_id.as_str() == manifest.tenant_id)
-            });
-            Some(bootstrap.registry)
-        }
-        None => None,
-    };
-    // SQLite holds no enrolled host-grant scope, so nothing is managed.
+    // Every accepted manifest tenant gets its own database; one whose file
+    // cannot be provisioned or verified is disabled alone.
+    let wanted_tenants: Vec<waddle_broker_core::identity::TenantId> = tenant_manifests
+        .iter()
+        .filter_map(|manifest| {
+            waddle_broker_core::identity::TenantId::parse(&manifest.tenant_id).ok()
+        })
+        .collect();
+    let opened_tenants = storage.open_tenants(wanted_tenants).await;
+    tenant_manifests.retain(|manifest| {
+        let Ok(tenant_id) = waddle_broker_core::identity::TenantId::parse(&manifest.tenant_id)
+        else {
+            return true;
+        };
+        tenant_id == default_tenant
+            || opened_tenants
+                .iter()
+                .any(|(opened, _, _)| *opened == tenant_id)
+    });
+    // No host-grant scope is enrolled, so nothing is managed.
     let host_grants = crate::permissions::host_grant::HostGrantGate::default();
     // The resolver is built before the permission actor so the actor holds it
     // from its first message: its legacy host-grant refusals resolve a tenant's
@@ -321,27 +325,14 @@ pub async fn start_with_config(
     // permission tuples) moved behind the startup lineage attestation gate
     // in `create_websocket_state` — it mutates application state and must
     // not run against a database this node cannot vouch for.
-    // The inbox projection is written inside the ingress transaction, so its
-    // rows must live in the global database: SQLite shares the global pool
-    // outright; PostgreSQL must be pointed at the same database.
-    let inbox_startup =
-        http::create_ingress_inbox_storage(&xmpp_config.inbox_database_url, &global_db).await?;
-    let inbox_database_storage = inbox_startup.storage().clone();
+    // The inbox, Spaces, link and PubSub stores are the default tenant's, on
+    // its own database.
     let inbox_storage: Arc<dyn waddle_xmpp::inbox::storage::InboxStorage> =
-        inbox_database_storage.clone();
-    let (spaces_metadata_database_store, channel_space_link_database_store, space_stores_attached) =
-        create_space_stores(
-            db_pool.global(),
-            &xmpp_config.spaces_metadata_database_url,
-            &xmpp_config.channel_space_links_database_url,
-        )
-        .await?;
-    let spaces_metadata_database_store = Arc::new(spaces_metadata_database_store);
+        default_services.inbox_storage.clone();
     let spaces_metadata_store: Arc<dyn crate::spaces_metadata::SpacesMetadataStore> =
-        spaces_metadata_database_store.clone();
-    let channel_space_link_database_store = Arc::new(channel_space_link_database_store);
+        default_services.spaces_metadata_store.clone();
     let channel_space_link_store: Arc<dyn crate::channel_space_links::ChannelSpaceLinkStore> =
-        channel_space_link_database_store.clone();
+        default_services.channel_space_link_store.clone();
     // Build the shared XEP-0060 PubSub/PEP storage and the MUC
     // (XEP-0045) room registry here so the resulting handles live on
     // `AppState`. Admin V2 handlers reach them via `state.*` instead of
@@ -350,8 +341,7 @@ pub async fn start_with_config(
     // `DatabasePubSubStorage` handle is also passed onward into the
     // HTTP server so the notification-settings projection can read the
     // same database without re-opening it.
-    let (pubsub_database_storage, pubsub_attached_global) =
-        create_pubsub_storage(db_pool.global(), &xmpp_config.pubsub_database_url).await?;
+    let pubsub_database_storage = Arc::clone(&default_services.pubsub_storage);
     let pubsub_storage: Arc<dyn waddle_xmpp::pubsub::PubSubStorage> =
         pubsub_database_storage.clone();
     // #807: spawn the registry behind the instrumented, explicitly-bounded
@@ -419,86 +409,50 @@ pub async fn start_with_config(
     });
     state.host_grants = host_grants;
     state.broker_permission_backend = broker_permission_backend.clone();
-    state.tenant_registry = tenant_registry.clone();
     state.tenant_resolver = Arc::clone(&tenant_resolver);
+    // Each tenant runtime is built on its own database from the start.
+    if let Ok(mut own) = state.tenant_services.write() {
+        own.insert(default_tenant.clone(), Arc::clone(&default_services));
+        for (tenant_id, services, _) in &opened_tenants {
+            own.insert(tenant_id.clone(), Arc::clone(services));
+        }
+    }
     state.reconcile_tenant_runtimes();
     tenant_membership_source.attach_tenant_resolver(Arc::clone(&tenant_resolver));
-    if let Some(tenants_dir) = server_config.tenancy.tenants_dir.clone() {
-        super::tenant_routing::spawn_tenants_dir_reloader(
-            tenants_dir,
-            initial_tenants_digest,
-            Arc::clone(&tenant_resolver),
-            tenant_registry,
-            broker_permission_backend,
-            stop_token.clone(),
-        );
-    }
     // Host-grant decisions about remote principals read the snapshot this
     // replica runs; while S2S is off they admit no remote domain.
     state.s2s_federation = s2s_config
         .as_deref()
         .map(crate::permissions::host_grant::FederationSnapshot::of);
     let state = Arc::new(state);
+    if let Some(tenants_dir) = server_config.tenancy.tenants_dir.clone() {
+        super::tenant_routing::spawn_tenants_dir_reloader(
+            tenants_dir,
+            initial_tenants_digest,
+            Arc::clone(&tenant_resolver),
+            Some(storage.provisioner(Arc::clone(&state))),
+            broker_permission_backend,
+            stop_token.clone(),
+        );
+    }
     super::tenant_runtime::spawn_tenant_runtime_reconciler(Arc::clone(&state), stop_token.clone());
-    if let Some(matched) = global_adopt_matched {
+    for matched in storage
+        .adopt_matched()
+        .into_iter()
+        .chain(opened_tenants.iter().filter_map(|(_, _, matched)| *matched))
+    {
         state.note_lineage_adopt_match(matched);
     }
-    // The global store follows the same ephemeral classification as every
-    // other boundary: an in-memory SQLite global (bare dev runs, the WS
-    // integration harness) is non-durable and exempt from attestation.
-    let global = db_pool.global();
-    super::bootstrap_and_register_store_lineage(
-        &state,
-        crate::db::lineage::DurableStore::Global,
-        global.clone(),
-    )
-    .await?;
-    register_inbox_lineage(&state, &inbox_startup).await?;
-    if space_stores_attached {
-        state.register_lineage_alias(
-            crate::db::lineage::DurableStore::SpacesMetadata,
-            crate::db::lineage::DurableStore::Global,
-        );
-        state.register_lineage_alias(
-            crate::db::lineage::DurableStore::ChannelSpaceLinks,
-            crate::db::lineage::DurableStore::Global,
-        );
-    } else {
-        bootstrap_and_register_store_lineage(
-            &state,
-            crate::db::lineage::DurableStore::SpacesMetadata,
-            spaces_metadata_database_store.database(),
-        )
-        .await?;
-        bootstrap_and_register_store_lineage(
-            &state,
-            crate::db::lineage::DurableStore::ChannelSpaceLinks,
-            channel_space_link_database_store.database(),
-        )
-        .await?;
-    }
-    if pubsub_attached_global {
-        state.register_lineage_alias(
-            crate::db::lineage::DurableStore::Pubsub,
-            crate::db::lineage::DurableStore::Global,
-        );
-    } else {
-        bootstrap_and_register_store_lineage(
-            &state,
-            crate::db::lineage::DurableStore::Pubsub,
-            pubsub_database_storage.database(),
-        )
-        .await?;
-    }
-    // Co-location-check MAM storage against the global database.
-    let websocket_mam_startup =
-        select_websocket_mam_storage(&xmpp_config.mam_database_url, db_pool.global()).await?;
-    bootstrap_mam_lineage(&state, &websocket_mam_startup).await?;
+    // The default tenant's database is the one durable boundary: every store
+    // of the deployment-wide state lives in it.
+    register_tenant_lineage(&state, default_services.db.global().clone());
+    let websocket_mam_storage: Arc<dyn waddle_xmpp::mam::MamStorage> =
+        default_services.mam_storage.clone();
     let acme_runtime = start_acme_runtime(&xmpp_config, stop_token.clone());
 
     // Start HTTP server
     let http_state = state.clone();
-    let http_mam_storage = websocket_mam_startup.as_mam_storage();
+    let http_mam_storage = websocket_mam_storage;
     let http_server_config = server_config.clone();
     let http_xmpp_config = xmpp_config.clone();
     let http_shutdown_handle = shutdown.handle();
@@ -852,40 +806,28 @@ fn start_s2s_router(
     ))
 }
 
-pub(in crate::server) async fn bootstrap_mam_lineage(
-    state: &AppState,
-    storage: &MamStartupStorage,
-) -> Result<()> {
-    if let Some(alias_target) = storage.lineage_alias_target() {
-        state.register_lineage_alias(crate::db::lineage::DurableStore::Mam, alias_target);
-        return Ok(());
-    }
-    let MamStartupStorage::Legacy(storage) = storage;
-    let Some(pool) = storage.sqlite_pool() else {
-        anyhow::bail!("MAM storage did not expose a lineage backend")
-    };
-    let in_memory = crate::db::lineage::sqlite_pool_is_in_memory(pool).await?;
-    let database = crate::db::Database::from_sqlite_pool(
-        "mam",
-        pool.clone(),
-        if in_memory {
-            crate::db::SqlitePoolStorage::InMemory
-        } else {
-            crate::db::SqlitePoolStorage::Persistent
-        },
+/// Register the default tenant's database as the deployment's one durable
+/// boundary: its `_lineage` row attests the whole tenant, and every other
+/// store boundary aliases it (ADR-0022).
+pub(in crate::server) fn register_tenant_lineage(state: &AppState, database: crate::db::Database) {
+    use crate::db::lineage::DurableStore;
+
+    state.register_lineage_probe(
+        DurableStore::Tenant,
+        Arc::new(crate::db::lineage::TenantLineageAttestor::new(database)),
     );
-    if in_memory {
-        state.register_lineage_ephemeral(crate::db::lineage::DurableStore::Mam);
-    } else {
-        bootstrap_store_lineage(state, crate::db::lineage::DurableStore::Mam, database).await?;
-        state.register_lineage_probe(
-            crate::db::lineage::DurableStore::Mam,
-            Arc::new(crate::db::lineage::SqlxLineageAttestor::from_sqlite(
-                pool.clone(),
-            )),
-        );
+    for store in [
+        DurableStore::Global,
+        DurableStore::Mam,
+        DurableStore::Sm,
+        DurableStore::PendingDelivery,
+        DurableStore::Inbox,
+        DurableStore::Pubsub,
+        DurableStore::SpacesMetadata,
+        DurableStore::ChannelSpaceLinks,
+    ] {
+        state.register_lineage_alias(store, DurableStore::Tenant);
     }
-    Ok(())
 }
 
 /// Open PubSub storage at the configured location.
@@ -897,28 +839,4 @@ pub async fn create_pubsub_storage(
         .await
         .map_err(|error| anyhow::anyhow!("failed to initialize PubSub storage: {error}"))?;
     Ok((storage, false))
-}
-
-/// Open both space stores at their configured locations.
-pub(crate) async fn create_space_stores(
-    _global: &crate::db::Database,
-    spaces_location: &ResolvedXmppDatabaseUrl,
-    links_location: &ResolvedXmppDatabaseUrl,
-) -> Result<(
-    DatabaseSpacesMetadataStore,
-    crate::channel_space_links::DatabaseChannelSpaceLinkStore,
-    bool,
-)> {
-    let spaces = DatabaseSpacesMetadataStore::open(spaces_location.as_deref())
-        .await
-        .map_err(|error| {
-            anyhow::anyhow!("failed to initialize spaces metadata storage: {error}")
-        })?;
-    let links =
-        crate::channel_space_links::DatabaseChannelSpaceLinkStore::open(links_location.as_deref())
-            .await
-            .map_err(|error| {
-                anyhow::anyhow!("failed to initialize channel-space link storage: {error}")
-            })?;
-    Ok((spaces, links, false))
 }

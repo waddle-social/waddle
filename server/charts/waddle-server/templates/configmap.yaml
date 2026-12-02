@@ -7,6 +7,7 @@ metadata:
 data:
   WADDLE_MODE: {{ .Values.config.mode | quote }}
   WADDLE_BASE_URL: {{ .Values.config.baseUrl | quote }}
+  WADDLE_STORAGE: "tenant-turso"
   WADDLE_DB_DRIVER: {{ .Values.database.driver | quote }}
   {{- if .Values.deployment.uuid }}
   WADDLE_DEPLOYMENT_UUID: {{ .Values.deployment.uuid | quote }}
