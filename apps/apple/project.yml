@@ -15,6 +15,10 @@ packages:
   LiveKit:
     url: https://github.com/livekit/client-sdk-swift
     exactVersion: 2.19.0
+  # Self-update for the Developer ID build only; see Waddle-macOS-Direct.
+  Sparkle:
+    url: https://github.com/sparkle-project/Sparkle
+    from: 2.10.1
 settings:
   base:
     SWIFT_VERSION: 5.0
@@ -29,6 +33,49 @@ settings:
     FRAMEWORK_SEARCH_PATHS:
       - $(inherited)
       - $(SRCROOT)/Generated
+targetTemplates:
+  # What the two Mac apps share: the App Store build and the Developer ID
+  # build, which adds the updater.
+  MacApp:
+    type: application
+    platform: macOS
+    deploymentTarget: "14.0"
+    sources:
+      - path: Waddle
+        excludes:
+          - "**/*.md"
+          - LaunchScreen.storyboard
+          - Platform/Waddle-iOS-Info.plist
+          - Platform/Waddle-macOS-Direct-Info.plist
+    dependencies:
+      - framework: $(SRCROOT)/Generated/WaddleXmppClientFFI.xcframework
+        embed: false
+        link: true
+      - package: WaddleKit
+      - package: LiveKit
+    preBuildScripts:
+      - name: Sync Waddle Brand Assets
+        script: |
+          set -euo pipefail
+          env -u SDKROOT -u SDK_NAME -u EFFECTIVE_PLATFORM_NAME -u PLATFORM_NAME -u ARCHS -u CURRENT_ARCH xcrun --sdk macosx swift "$SRCROOT/scripts/sync_brand_assets.swift"
+    settings:
+      base:
+        PRODUCT_MODULE_NAME: Waddle
+        PRODUCT_BUNDLE_IDENTIFIER: social.waddle.app
+        INFOPLIST_KEY_CFBundleDisplayName: Waddle
+        INFOPLIST_KEY_CFBundleIconName: AppIcon
+        INFOPLIST_KEY_LSApplicationCategoryType: public.app-category.social-networking
+        # Notarization of the Developer ID build requires it; the App Store
+        # build is unaffected.
+        ENABLE_HARDENED_RUNTIME: YES
+        # Empty under automatic signing. developer-id-dmg.sh signs manually
+        # and names the Developer ID profile here.
+        PROVISIONING_PROFILE_SPECIFIER: $(WADDLE_DEVELOPER_ID_PROFILE)
+        INFOPLIST_KEY_NSMicrophoneUsageDescription: "Waddle uses the microphone so people on a call can hear you."
+        INFOPLIST_KEY_NSCameraUsageDescription: "Waddle uses the camera so people on a video call can see you."
+        SWIFT_OBJC_BRIDGING_HEADER: "Waddle/Waddle-Bridging-Header.h"
+        HEADER_SEARCH_PATHS: "$(inherited) $(SRCROOT)/Generated/WaddleXmppClientFFI.xcframework/*/Headers $(SRCROOT)/Waddle/RustClient"
+        MODULEMAP_FILE: "$(SRCROOT)/Waddle/RustClient/module.modulemap"
 targets:
   Waddle-iOS:
     type: application
@@ -38,6 +85,7 @@ targets:
       - path: Waddle
         excludes:
           - "**/*.md"
+          - Platform/Waddle-macOS-Direct-Info.plist
     dependencies:
       - framework: $(SRCROOT)/Generated/WaddleXmppClientFFI.xcframework
         embed: false
@@ -84,26 +132,7 @@ targets:
         HEADER_SEARCH_PATHS: "$(inherited) $(SRCROOT)/Generated/WaddleXmppClientFFI.xcframework/*/Headers $(SRCROOT)/Waddle/RustClient"
         MODULEMAP_FILE: "$(SRCROOT)/Waddle/RustClient/module.modulemap"
   Waddle-macOS:
-    type: application
-    platform: macOS
-    deploymentTarget: "14.0"
-    sources:
-      - path: Waddle
-        excludes:
-          - "**/*.md"
-          - LaunchScreen.storyboard
-          - Platform/Waddle-iOS-Info.plist
-    dependencies:
-      - framework: $(SRCROOT)/Generated/WaddleXmppClientFFI.xcframework
-        embed: false
-        link: true
-      - package: WaddleKit
-      - package: LiveKit
-    preBuildScripts:
-      - name: Sync Waddle Brand Assets
-        script: |
-          set -euo pipefail
-          env -u SDKROOT -u SDK_NAME -u EFFECTIVE_PLATFORM_NAME -u PLATFORM_NAME -u ARCHS -u CURRENT_ARCH xcrun --sdk macosx swift "$SRCROOT/scripts/sync_brand_assets.swift"
+    templates: [MacApp]
     entitlements:
       path: Waddle/Platform/Waddle-macOS.entitlements
       properties:
@@ -123,22 +152,56 @@ targets:
     settings:
       base:
         PRODUCT_NAME: Waddle-macOS
-        PRODUCT_MODULE_NAME: Waddle
-        PRODUCT_BUNDLE_IDENTIFIER: social.waddle.app
-        INFOPLIST_KEY_CFBundleDisplayName: Waddle
-        INFOPLIST_KEY_CFBundleIconName: AppIcon
-        INFOPLIST_KEY_LSApplicationCategoryType: public.app-category.social-networking
-        # Notarization of the Developer ID build requires it; the App Store
-        # build is unaffected.
-        ENABLE_HARDENED_RUNTIME: YES
-        # Empty under automatic signing. developer-id-dmg.sh signs manually
-        # and names the Developer ID profile here.
-        PROVISIONING_PROFILE_SPECIFIER: $(WADDLE_DEVELOPER_ID_PROFILE)
-        INFOPLIST_KEY_NSMicrophoneUsageDescription: "Waddle uses the microphone so people on a call can hear you."
-        INFOPLIST_KEY_NSCameraUsageDescription: "Waddle uses the camera so people on a video call can see you."
-        SWIFT_OBJC_BRIDGING_HEADER: "Waddle/Waddle-Bridging-Header.h"
-        HEADER_SEARCH_PATHS: "$(inherited) $(SRCROOT)/Generated/WaddleXmppClientFFI.xcframework/*/Headers $(SRCROOT)/Waddle/RustClient"
-        MODULEMAP_FILE: "$(SRCROOT)/Waddle/RustClient/module.modulemap"
+  # The Developer ID build (developer-id-dmg.sh): Waddle-macOS plus Sparkle.
+  # The App Store rejects an app that updates itself, so Sparkle, its
+  # entitlements and the code behind WADDLE_UPDATER exist only here.
+  Waddle-macOS-Direct:
+    templates: [MacApp]
+    dependencies:
+      - package: Sparkle
+    info:
+      path: Waddle/Platform/Waddle-macOS-Direct-Info.plist
+      properties:
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        SUFeedURL: $(WADDLE_UPDATE_FEED_URL)
+        SUPublicEDKey: $(WADDLE_UPDATE_PUBLIC_KEY)
+        # The app checks once at launch itself (AppUpdater), so Sparkle's
+        # timer and its "check automatically?" question stay off.
+        SUEnableAutomaticChecks: false
+        # Every update is asked for.
+        SUAllowsAutomaticUpdates: false
+        # A sandboxed app installs through Sparkle's launcher service.
+        SUEnableInstallerLauncherService: true
+    entitlements:
+      path: Waddle/Platform/Waddle-macOS-Direct.entitlements
+      properties:
+        com.apple.developer.aps-environment: development
+        # The Mac App Store and TestFlight reject builds without the sandbox.
+        com.apple.security.app-sandbox: true
+        # XMPP connection, device-authorization sign-in, XEP-0363 uploads.
+        com.apple.security.network.client: true
+        # Composer file importer and gallery Save panel.
+        com.apple.security.files.user-selected.read-write: true
+        # Call media: publishing the microphone and camera.
+        com.apple.security.device.audio-input: true
+        com.apple.security.device.camera: true
+        # WebRTC media binds UDP sockets and receives on them; not yet
+        # confirmed necessary with a signed build (#2480).
+        com.apple.security.network.server: true
+        # Sparkle's installer runs outside the sandbox; the app reaches it
+        # through these two services.
+        com.apple.security.temporary-exception.mach-lookup.global-name:
+          - $(PRODUCT_BUNDLE_IDENTIFIER)-spks
+          - $(PRODUCT_BUNDLE_IDENTIFIER)-spki
+    settings:
+      base:
+        PRODUCT_NAME: Waddle
+        SWIFT_ACTIVE_COMPILATION_CONDITIONS: $(inherited) WADDLE_UPDATER
+        WADDLE_UPDATE_FEED_URL: https://waddle.social/appcast/macos.xml
+        # Public half of the Ed25519 key that signs updates. The private half
+        # is UPDATE_SIGNING_KEY in the apple-signing GitHub environment.
+        WADDLE_UPDATE_PUBLIC_KEY: ""
   # Unit tests hosted by each app: design-system snapshots in Night and
   # Daylight. Goldens live in WaddleTests/__Snapshots__, one set per platform.
   WaddleTests-iOS:
@@ -200,3 +263,7 @@ schemes:
     test:
       targets:
         - WaddleTests-macOS
+  Waddle-macOS-Direct:
+    build:
+      targets:
+        Waddle-macOS-Direct: all

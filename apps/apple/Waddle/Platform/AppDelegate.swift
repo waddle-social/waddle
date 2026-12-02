@@ -295,6 +295,13 @@ extension AppDelegate: UIApplicationDelegate {
 extension AppDelegate: NSApplicationDelegate {
     func applicationDidFinishLaunching(_ notification: Notification) {
         launched()
+        #if WADDLE_UPDATER
+        guard !AppState.isHostingTests else { return }
+        AppUpdater.shared.start(
+            channel: { AppState.shared.preferences.updateChannel },
+            isCallLive: { AppState.shared.session?.coordinator.calls.state.isLive ?? false }
+        )
+        #endif
     }
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {

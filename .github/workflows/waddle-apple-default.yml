@@ -53,6 +53,9 @@ jobs:
         run: bash scripts/build-xcframework.sh --debug
       - name: Build and test macOS app
         run: xcodebuild -project apps/apple/Waddle.xcodeproj -scheme Waddle-macOS -destination 'platform=macOS' CODE_SIGNING_ALLOWED=NO test
+      # The Developer ID app is only archived on main; build its updater code here.
+      - name: Build macOS app with updater
+        run: xcodebuild -project apps/apple/Waddle.xcodeproj -scheme Waddle-macOS-Direct -destination 'platform=macOS' CODE_SIGNING_ALLOWED=NO build
       - name: Build and test iOS app
         run: |
           device="$(python3 apps/apple/scripts/newest-iphone-simulator.py)"

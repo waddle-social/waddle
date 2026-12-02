@@ -1,6 +1,7 @@
 # Waddle for iPhone, iPad and Mac
 
-One SwiftUI codebase, two targets (`Waddle-iOS`, `Waddle-macOS`), on top of
+One SwiftUI codebase, two apps (`Waddle-iOS`, `Waddle-macOS`, and
+`Waddle-macOS-Direct`, the Mac app with its updater), on top of
 the same Rust XMPP core the web and Android clients use.
 
 ## Architecture
@@ -341,7 +342,8 @@ API on Apple's required-reason list.
 
 ## Developer ID build
 
-`.github/workflows/waddle-apple-developerid.yml` builds the Mac app for
+`.github/workflows/waddle-apple-developerid.yml` builds the Mac app
+(the `Waddle-macOS-Direct` target) for
 download outside the App Store on pushes to `main`: signed with the team's
 Developer ID certificate, notarized, and packed into a signed disk image. Each
 build is published as a release titled "macOS <commit>" with the asset
@@ -349,6 +351,29 @@ build is published as a release titled "macOS <commit>" with the asset
 same convention as the Android app's, and kept as an artifact of the run. The
 build number is the commit's timestamp in minutes. `scripts/developer-id-dmg.sh` does the work and
 also runs locally; `NOTARIZE=0` skips notarization to try the signing alone.
+
+### Updates
+
+`Waddle-macOS-Direct` is `Waddle-macOS` plus [Sparkle](https://sparkle-project.org):
+the App Store rejects an app that updates itself, so Sparkle, its two sandbox
+exception entitlements and the code behind `WADDLE_UPDATER` exist only in
+that target. `project.yml` builds both from the `MacApp` template.
+
+- The app reads the feed at `SUFeedURL` once at launch (`AppUpdater`) and
+  from *Waddle → Check for Updates…*. A found update opens Sparkle's window:
+  Install Update, Skip This Version or Remind Me Later. A launch prompt
+  waits for a live call to end.
+- *Settings → General → Updates* picks the channel. `release` reads the
+  feed's default channel; `unstable` adds the items marked
+  `<sparkle:channel>unstable</sparkle:channel>`. The build number decides
+  what is newer, and Sparkle never downgrades.
+- Sparkle only installs an update signed with the private half of
+  `WADDLE_UPDATE_PUBLIC_KEY` (`project.yml`). The packaging script fails if
+  the exported app has no Sparkle, feed URL or public key.
+- To try an update locally, package two builds with `NOTARIZE=0`, differing
+  `BUILD_NUMBER`s, `UPDATE_PUBLIC_KEY` set to a throwaway key from Sparkle's
+  `generate_keys` and `UPDATE_FEED_URL` set to a feed on `localhost`;
+  sign the newer disk image with `sign_update`.
 
 This build signs manually, with the "Waddle Developer ID" provisioning
 profile (the app uses push, so it needs one). Everything else, Xcode Cloud
