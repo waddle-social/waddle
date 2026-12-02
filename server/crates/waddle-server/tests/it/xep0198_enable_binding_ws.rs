@@ -3,7 +3,7 @@
 use minidom::Element;
 use std::path::Path;
 use std::time::Duration;
-use waddle_ws_test_support::{TestServer, WsXmppClient};
+use waddle_ws_test_support::{sql_params, TestServer, WsXmppClient};
 use waddle_xmpp::stream_management::SM_NS;
 
 const ACCOUNTS: &[(&str, &str)] = &[("alice", "enable-binding-alice")];
@@ -72,12 +72,14 @@ async fn assert_no_enabled_before_close(client: &mut WsXmppClient) {
     .expect("old connection closed");
 }
 
-async fn stream_row_count(pool: &sqlx::SqlitePool, stream: &str) -> i64 {
-    sqlx::query_scalar("SELECT COUNT(*) FROM ingress_sm_streams WHERE stream_id = ?")
-        .bind(stream)
-        .fetch_one(pool)
-        .await
-        .expect("read exact enrollment")
+async fn stream_row_count(server: &TestServer, stream: &str) -> i64 {
+    server
+        .sql_query(
+            "SELECT COUNT(*) FROM ingress_sm_streams WHERE stream_id = ?",
+            &sql_params![stream],
+        )
+        .await[0]
+        .get_i64(0)
 }
 
 #[tokio::test]
@@ -104,11 +106,8 @@ async fn replacement_revokes_before_enable_start_and_orphan_is_eventually_retire
     )
     .await;
     let stream = wait_for_file(&dir.path().join("held")).await;
-    let pool = sqlx::SqlitePool::connect(&db_url)
-        .await
-        .expect("observe SQLite");
     assert_eq!(
-        stream_row_count(&pool, &stream).await,
+        stream_row_count(&server, &stream).await,
         1,
         "real enrollment committed before the hold of {stream:?}"
     );
@@ -143,7 +142,7 @@ async fn replacement_revokes_before_enable_start_and_orphan_is_eventually_retire
     assert_ne!(enabled.attr("id"), Some(stream.as_str()));
 
     tokio::time::timeout(Duration::from_secs(80), async {
-        while stream_row_count(&pool, &stream).await != 0 {
+        while stream_row_count(&server, &stream).await != 0 {
             tokio::time::sleep(Duration::from_millis(250)).await;
         }
     })

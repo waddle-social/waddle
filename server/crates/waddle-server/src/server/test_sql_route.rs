@@ -21,6 +21,13 @@
 //! the same shape as a param; `execute` answers `{"rowsAffected": n}`. A
 //! failing statement answers 400 with the database error, and its
 //! transaction is rolled back.
+//!
+//! The same module also serves `POST /api/test/sweep-unanswered-calls`
+//! (`{"nowMs": 1, "batchSize": 128}`), which runs the production
+//! unanswered-call scan on every served outbox at the supplied clock and
+//! answers `{"succeeded": bool}`. The scan's memory of settled calls lives in
+//! the route and is shared by its requests, as one process's janitor shares
+//! its own.
 
 use std::sync::Arc;
 
@@ -33,6 +40,7 @@ use base64::Engine;
 use serde::{Deserialize, Serialize};
 
 use crate::db::{Database, Value};
+use crate::notification_outbox::UnansweredCallScan;
 use crate::server::routes::websocket::WebSocketState;
 
 /// Header name carrying the per-process auth token.
@@ -47,6 +55,7 @@ pub struct TestSqlAuth {
 struct RouteState {
     websocket: Arc<WebSocketState>,
     auth: Arc<TestSqlAuth>,
+    scan: Arc<tokio::sync::Mutex<UnansweredCallScan>>,
 }
 
 #[derive(Debug, Clone, Copy, Deserialize)]
@@ -89,9 +98,11 @@ struct SqlResponse {
 pub fn router(websocket: Arc<WebSocketState>, auth: TestSqlAuth) -> Router {
     Router::new()
         .route("/api/test/sql", post(handler))
+        .route("/api/test/sweep-unanswered-calls", post(sweep_handler))
         .with_state(RouteState {
             websocket,
             auth: Arc::new(auth),
+            scan: Arc::default(),
         })
 }
 
@@ -139,11 +150,7 @@ fn default_database(state: &WebSocketState) -> Database {
         .clone()
 }
 
-async fn handler(
-    State(state): State<RouteState>,
-    headers: HeaderMap,
-    Json(req): Json<SqlRequest>,
-) -> Result<Json<SqlResponse>, (StatusCode, String)> {
+fn authorize(state: &RouteState, headers: &HeaderMap) -> Result<(), (StatusCode, String)> {
     let provided = headers
         .get(AUTH_HEADER)
         .and_then(|h| h.to_str().ok())
@@ -154,6 +161,56 @@ async fn handler(
             "missing or invalid X-Waddle-Test-Token".to_string(),
         ));
     }
+    Ok(())
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct SweepRequest {
+    now_ms: i64,
+    batch_size: usize,
+}
+
+#[derive(Debug, Serialize)]
+struct SweepResponse {
+    succeeded: bool,
+}
+
+async fn sweep_handler(
+    State(state): State<RouteState>,
+    headers: HeaderMap,
+    Json(req): Json<SweepRequest>,
+) -> Result<Json<SweepResponse>, (StatusCode, String)> {
+    authorize(&state, &headers)?;
+    let now = chrono::DateTime::<chrono::Utc>::from_timestamp_millis(req.now_ms)
+        .ok_or_else(|| bad_request("nowMs is out of range"))?;
+    let mut scan = state.scan.lock().await;
+    let mut succeeded = true;
+    for outbox in crate::server::tenant_outboxes::served_outboxes(&state.websocket) {
+        succeeded &= crate::notification_outbox::sweep_unanswered_calls(
+            &outbox.notification_outbox,
+            outbox.mam_storage.as_ref(),
+            state
+                .websocket
+                .deps
+                .protocol
+                .notification_settings_projection
+                .as_ref(),
+            &mut scan,
+            now,
+            req.batch_size,
+        )
+        .await;
+    }
+    Ok(Json(SweepResponse { succeeded }))
+}
+
+async fn handler(
+    State(state): State<RouteState>,
+    headers: HeaderMap,
+    Json(req): Json<SqlRequest>,
+) -> Result<Json<SqlResponse>, (StatusCode, String)> {
+    authorize(&state, &headers)?;
 
     let params = req
         .params

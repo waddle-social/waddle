@@ -5,15 +5,10 @@
 use std::path::PathBuf;
 use std::time::Duration;
 
-use chrono::{DateTime, Utc};
 use jid::{BareJid, Jid};
 use minidom::Element;
-use waddle_server::db::{Database, DatabaseConfig, DatabaseDriver};
-use waddle_server::notification_outbox::{NotificationOutboxStore, UnansweredCallScan};
-use waddle_server::notification_settings_projection::NotificationSettingsProjectionStore;
-use waddle_ws_test_support::{TestServer, WsXmppClient};
+use waddle_ws_test_support::{sql_params, TestServer, WsXmppClient};
 use waddle_xmpp::ingress::IngressEffectKind;
-use waddle_xmpp::mam::SqlxMamStorage;
 use waddle_xmpp::stream_management::SM_NS;
 use waddle_xmpp::xep::xep0191::NS_BLOCKING;
 use waddle_xmpp::xep::xep0334::{add_hint, remove_hint, Hint};
@@ -45,13 +40,11 @@ const CONTROL_CALL_ID: &str = "positive-control-session";
 
 struct Fixture {
     server: TestServer,
-    pool: sqlx::SqlitePool,
     effects_file: PathBuf,
-    database_url: String,
     _directory: tempfile::TempDir,
 }
 
-#[derive(Debug, PartialEq, Eq, sqlx::FromRow)]
+#[derive(Debug, PartialEq, Eq)]
 struct CandidateRow {
     class: String,
     reason: String,
@@ -81,64 +74,33 @@ impl Fixture {
                 ),
             ],
         );
-        let pool = sqlx::SqlitePool::connect(&database_url)
-            .await
-            .expect("inspect call database");
         Self {
             server,
-            pool,
             effects_file,
-            database_url,
             _directory: directory,
         }
     }
 
     async fn call_created_at_ms(&self) -> i64 {
-        sqlx::query_scalar(
-            "SELECT created_at_ms FROM notification_candidates WHERE class = 'call' AND call_sid = ?",
-        )
-        .bind(CALL_ID)
-        .fetch_one(&self.pool)
-        .await
-        .expect("invitation receipt time")
+        let rows = self
+            .server
+            .sql_query(
+                "SELECT created_at_ms FROM notification_candidates \
+                 WHERE class = 'call' AND call_sid = ?",
+                &sql_params![CALL_ID],
+            )
+            .await;
+        assert_eq!(rows.len(), 1, "invitation receipt time");
+        rows[0].get_i64(0)
     }
 
     async fn sweep_unanswered(&self) {
         let created_at_ms = self.call_created_at_ms().await;
-        self.sweep_unanswered_at(
-            &mut UnansweredCallScan::default(),
-            created_at_ms + 55_000,
-            128,
-        )
-        .await;
+        self.sweep_unanswered_at(created_at_ms + 55_000, 128).await;
     }
 
-    async fn sweep_unanswered_at(
-        &self,
-        scan: &mut UnansweredCallScan,
-        now_ms: i64,
-        batch_size: usize,
-    ) {
-        let now = DateTime::<Utc>::from_timestamp_millis(now_ms).expect("deadline timestamp");
-        let database = Database::from_config(
-            "unanswered-live-sweep",
-            &DatabaseConfig::new(DatabaseDriver::Sqlite, &self.database_url),
-        )
-        .await
-        .expect("open live database for timed sweep");
-        let outbox = NotificationOutboxStore::try_new(database.clone())
-            .await
-            .expect("attach existing outbox");
-        let mam = SqlxMamStorage::from_sqlite_pool(self.pool.clone())
-            .await
-            .expect("attach live archive");
-        let settings = NotificationSettingsProjectionStore::new(database);
-        assert!(
-            waddle_server::test_support::sweep_unanswered_calls_for_test(
-                &outbox, &mam, &settings, scan, now, batch_size,
-            )
-            .await
-        );
+    async fn sweep_unanswered_at(&self, now_ms: i64, batch_size: usize) {
+        assert!(self.server.sweep_unanswered_calls(now_ms, batch_size).await);
     }
 
     async fn missed_calls(&self) -> Vec<CandidateRow> {
@@ -199,13 +161,14 @@ impl Fixture {
         drop(client);
         tokio::time::timeout(Duration::from_secs(15), async {
             loop {
-                let detached: i64 = sqlx::query_scalar(
-                    "SELECT COUNT(*) FROM sm_durable_sessions WHERE full_jid = ? AND state = 2",
-                )
-                .bind(jid.to_string())
-                .fetch_one(&self.pool)
-                .await
-                .expect("detached session state");
+                let detached: i64 = self
+                    .server
+                    .sql_query(
+                        "SELECT COUNT(*) FROM sm_durable_sessions WHERE full_jid = ? AND state = 2",
+                        &sql_params![jid.to_string()],
+                    )
+                    .await[0]
+                    .get_i64(0);
                 if detached == 1 {
                     return;
                 }
@@ -218,13 +181,24 @@ impl Fixture {
     }
 
     async fn candidates(&self) -> Vec<CandidateRow> {
-        sqlx::query_as(
-            "SELECT class, reason, stanza_id_by, stanza_id, call_sid, call_video, delivery_id \
-             FROM notification_candidates ORDER BY stanza_id",
-        )
-        .fetch_all(&self.pool)
-        .await
-        .expect("call candidates")
+        self.server
+            .sql_query(
+                "SELECT class, reason, stanza_id_by, stanza_id, call_sid, call_video, delivery_id \
+                 FROM notification_candidates ORDER BY stanza_id",
+                &[],
+            )
+            .await
+            .iter()
+            .map(|row| CandidateRow {
+                class: row.get_str(0).to_owned(),
+                reason: row.get_str(1).to_owned(),
+                stanza_id_by: row.get_str(2).to_owned(),
+                stanza_id: row.get_str(3).to_owned(),
+                call_sid: row.get_str_opt(4).map(str::to_owned),
+                call_video: row.get_i64_opt(5),
+                delivery_id: row.get_str_opt(6).map(str::to_owned),
+            })
+            .collect()
     }
 
     async fn call_with_sid(&self, sid: &str) -> CandidateRow {
@@ -400,12 +374,16 @@ impl Fixture {
     async fn notification_effects_settled(&self) {
         tokio::time::timeout(Duration::from_secs(10), async {
             loop {
-                let pending: i64 = sqlx::query_scalar(
-                    "SELECT COUNT(*) FROM ingress_effect_intents i WHERE i.kind = ? AND NOT EXISTS \
-                     (SELECT 1 FROM ingress_effect_receipts r WHERE r.message_key = i.message_key \
-                      AND r.kind = i.kind AND r.semantic_identity_hash = i.semantic_identity_hash)",
-                ).bind(IngressEffectKind::NotificationActivityPreview.storage_tag())
-                    .fetch_one(&self.pool).await.expect("notification effect receipts");
+                let pending: i64 = self
+                    .server
+                    .sql_query(
+                        "SELECT COUNT(*) FROM ingress_effect_intents i WHERE i.kind = ? AND NOT EXISTS \
+                         (SELECT 1 FROM ingress_effect_receipts r WHERE r.message_key = i.message_key \
+                          AND r.kind = i.kind AND r.semantic_identity_hash = i.semantic_identity_hash)",
+                        &sql_params![IngressEffectKind::NotificationActivityPreview.storage_tag()],
+                    )
+                    .await[0]
+                    .get_i64(0);
                 if pending == 0 {
                     return;
                 }
@@ -417,11 +395,13 @@ impl Fixture {
     }
 
     async fn pending_count(&self) -> i64 {
-        sqlx::query_scalar("SELECT COUNT(*) FROM pending_delivery WHERE recipient_jid = ?")
-            .bind(recipient().as_str())
-            .fetch_one(&self.pool)
-            .await
-            .expect("pending delivery count")
+        self.server
+            .sql_query(
+                "SELECT COUNT(*) FROM pending_delivery WHERE recipient_jid = ?",
+                &sql_params![recipient().as_str()],
+            )
+            .await[0]
+            .get_i64(0)
     }
 }
 
@@ -1011,8 +991,13 @@ async fn retract_more_than_sixty_seconds_after_call_candidate_gets_no_missed_cal
     barrier(&mut alice).await;
     fixture.one_call(false).await;
     // Move only the durable invitation's receipt time; avoid a minute-long sleep.
-    sqlx::query("UPDATE notification_candidates SET created_at_ms = created_at_ms - 61000 WHERE class = 'call'")
-        .execute(&fixture.pool).await.expect("age the invitation");
+    fixture
+        .server
+        .sql_execute(
+            "UPDATE notification_candidates SET created_at_ms = created_at_ms - 61000 WHERE class = 'call'",
+            &[],
+        )
+        .await;
     send(&mut alice, retract("late-retract").into()).await;
     fixture.no_missed_call(&mut alice).await;
 }
@@ -1196,13 +1181,14 @@ async fn unanswered_call_yields_exactly_one_lineage_free_missed_call() {
         .delivery_id
         .as_ref()
         .expect("timer scheduler identity");
-    let descendants: i64 = sqlx::query_scalar(
-        "SELECT COUNT(*) FROM ingress_effect_descendants WHERE descendant_key = ?",
-    )
-    .bind(delivery_id)
-    .fetch_one(&fixture.pool)
-    .await
-    .expect("timer ingress ancestry");
+    let descendants: i64 = fixture
+        .server
+        .sql_query(
+            "SELECT COUNT(*) FROM ingress_effect_descendants WHERE descendant_key = ?",
+            &sql_params![delivery_id.as_str()],
+        )
+        .await[0]
+        .get_i64(0);
     assert_eq!(descendants, 0, "timer work has no ingress lineage");
 }
 
@@ -1282,14 +1268,9 @@ async fn unanswered_sweep_waits_for_the_deadline() {
     let fixture = Fixture::start().await;
     let (_alice, _bob) = live_invitation(&fixture).await;
     let created = fixture.call_created_at_ms().await;
-    let mut scan = UnansweredCallScan::default();
-    fixture
-        .sweep_unanswered_at(&mut scan, created + 54_999, 128)
-        .await;
+    fixture.sweep_unanswered_at(created + 54_999, 128).await;
     assert!(fixture.missed_calls().await.is_empty());
-    fixture
-        .sweep_unanswered_at(&mut scan, created + 55_000, 128)
-        .await;
+    fixture.sweep_unanswered_at(created + 55_000, 128).await;
     assert_eq!(fixture.missed_calls().await.len(), 1);
 }
 
@@ -1299,14 +1280,14 @@ async fn one_sweep_pages_through_tied_timestamps_at_batch_size_one() {
     let (mut alice, _bob) = live_invitation(&fixture).await;
     fixture.control_after_retract(&mut alice).await;
     let created = fixture.call_created_at_ms().await;
-    sqlx::query("UPDATE notification_candidates SET created_at_ms = ? WHERE class = 'call'")
-        .bind(created)
-        .execute(&fixture.pool)
-        .await
-        .expect("tie invitation timestamps");
     fixture
-        .sweep_unanswered_at(&mut UnansweredCallScan::default(), created + 55_000, 1)
+        .server
+        .sql_execute(
+            "UPDATE notification_candidates SET created_at_ms = ? WHERE class = 'call'",
+            &sql_params![created],
+        )
         .await;
+    fixture.sweep_unanswered_at(created + 55_000, 1).await;
     assert_eq!(
         fixture
             .candidates()

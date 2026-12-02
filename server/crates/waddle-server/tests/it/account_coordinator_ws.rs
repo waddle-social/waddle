@@ -11,7 +11,7 @@
 use std::time::Duration;
 
 use minidom::Element;
-use waddle_ws_test_support::{TestServer, WsXmppClient};
+use waddle_ws_test_support::{sql_params, TestServer, WsXmppClient};
 use waddle_xmpp::stream_management::SM_NS;
 
 const ACCOUNTS: &[(&str, &str)] = &[("alice", "coordinator-alice"), ("bob", "coordinator-bob")];
@@ -24,7 +24,6 @@ const STATE_DETACHED: i64 = 4;
 
 struct Fixture {
     server: TestServer,
-    pool: sqlx::SqlitePool,
     _dir: tempfile::TempDir,
 }
 
@@ -35,14 +34,7 @@ async fn fixture() -> Fixture {
         dir.path().join("database.sqlite").display()
     );
     let server = TestServer::start_persistent_with_extra_envs(&db_url, ACCOUNTS, SELECTORS);
-    let pool = sqlx::SqlitePool::connect(&db_url)
-        .await
-        .expect("observe SQLite");
-    Fixture {
-        server,
-        pool,
-        _dir: dir,
-    }
+    Fixture { server, _dir: dir }
 }
 
 async fn authenticate(server: &TestServer, account: usize) -> WsXmppClient {
@@ -120,7 +112,7 @@ async fn expect_no_message(client: &mut WsXmppClient, id: &str) {
     assert!(arrived.is_err(), "message {id} must not be delivered here");
 }
 
-#[derive(Debug, sqlx::FromRow)]
+#[derive(Debug)]
 struct BindingRow {
     full_jid: String,
     state: i64,
@@ -134,27 +126,39 @@ struct BindingRow {
     roster_interested: i64,
 }
 
-async fn binding(pool: &sqlx::SqlitePool, full_jid: &str) -> Option<BindingRow> {
-    sqlx::query_as(
-        "SELECT full_jid, state, binding_ref, presence_available, presence_priority, \
-         sm_session_id, offline_flushed, subscriptions_flushed, carbons_enabled, \
-         roster_interested \
-         FROM account_resource_bindings WHERE full_jid = ?",
-    )
-    .bind(full_jid)
-    .fetch_optional(pool)
-    .await
-    .expect("read account bindings")
+async fn binding(server: &TestServer, full_jid: &str) -> Option<BindingRow> {
+    server
+        .sql_query(
+            "SELECT full_jid, state, binding_ref, presence_available, presence_priority, \
+             sm_session_id, offline_flushed, subscriptions_flushed, carbons_enabled, \
+             roster_interested \
+             FROM account_resource_bindings WHERE full_jid = ?",
+            &sql_params![full_jid],
+        )
+        .await
+        .first()
+        .map(|row| BindingRow {
+            full_jid: row.get_str(0).to_owned(),
+            state: row.get_i64(1),
+            binding_ref: row.get_str_opt(2).map(str::to_owned),
+            presence_available: row.get_i64(3),
+            presence_priority: row.get_i64(4),
+            sm_session_id: row.get_str_opt(5).map(str::to_owned),
+            offline_flushed: row.get_i64(6),
+            subscriptions_flushed: row.get_i64(7),
+            carbons_enabled: row.get_i64(8),
+            roster_interested: row.get_i64(9),
+        })
 }
 
 async fn wait_for_binding<F: Fn(Option<&BindingRow>) -> bool>(
-    pool: &sqlx::SqlitePool,
+    server: &TestServer,
     full_jid: &str,
     accept: F,
 ) -> Option<BindingRow> {
     tokio::time::timeout(Duration::from_secs(15), async {
         loop {
-            let row = binding(pool, full_jid).await;
+            let row = binding(server, full_jid).await;
             if accept(row.as_ref()) {
                 return row;
             }
@@ -175,12 +179,12 @@ fn is_free(row: Option<&BindingRow>) -> bool {
 
 async fn go_available(
     client: &mut WsXmppClient,
-    pool: &sqlx::SqlitePool,
+    server: &TestServer,
     full_jid: &str,
     priority: i8,
 ) {
     send_element(client, available(priority, "here")).await;
-    wait_for_binding(pool, full_jid, |row| {
+    wait_for_binding(server, full_jid, |row| {
         row.is_some_and(|row| {
             row.presence_available == 1 && row.presence_priority == i64::from(priority)
         })
@@ -192,13 +196,13 @@ async fn go_available(
 async fn bind_records_the_binding_and_a_bare_jid_message_follows_the_coordinator() {
     let fixture = fixture().await;
     let mut alice = bound(&fixture.server, 0, "laptop").await;
-    let row = wait_for_binding(&fixture.pool, "alice@localhost/laptop", |row| {
+    let row = wait_for_binding(&fixture.server, "alice@localhost/laptop", |row| {
         holds_binding(row, STATE_ACTIVE)
     })
     .await
     .expect("binding row");
     assert_eq!(row.full_jid, "alice@localhost/laptop");
-    go_available(&mut alice, &fixture.pool, "alice@localhost/laptop", 0).await;
+    go_available(&mut alice, &fixture.server, "alice@localhost/laptop", 0).await;
 
     let mut bob = bound(&fixture.server, 1, "desk").await;
     send_element(&mut bob, chat("alice@localhost", "bare-1", "hello")).await;
@@ -221,16 +225,13 @@ async fn the_removed_registry_selector_is_ignored() {
         ("WADDLE_XMPP_DURABLE_SM", "durable"),
     ];
     let server = TestServer::start_persistent_with_extra_envs(&db_url, ACCOUNTS, &envs);
-    let pool = sqlx::SqlitePool::connect(&db_url)
-        .await
-        .expect("observe SQLite");
     let mut alice = bound(&server, 0, "laptop").await;
-    wait_for_binding(&pool, "alice@localhost/laptop", |row| {
+    wait_for_binding(&server, "alice@localhost/laptop", |row| {
         holds_binding(row, STATE_ACTIVE)
     })
     .await
     .expect("binding row");
-    go_available(&mut alice, &pool, "alice@localhost/laptop", 0).await;
+    go_available(&mut alice, &server, "alice@localhost/laptop", 0).await;
 
     let mut bob = bound(&server, 1, "desk").await;
     send_element(&mut bob, chat("alice@localhost", "ignored-1", "hello")).await;
@@ -243,15 +244,15 @@ async fn a_priority_change_moves_bare_jid_delivery_to_the_higher_resource() {
     let fixture = fixture().await;
     let mut laptop = bound(&fixture.server, 0, "laptop").await;
     let mut phone = bound(&fixture.server, 0, "phone").await;
-    go_available(&mut laptop, &fixture.pool, "alice@localhost/laptop", 5).await;
-    go_available(&mut phone, &fixture.pool, "alice@localhost/phone", 1).await;
+    go_available(&mut laptop, &fixture.server, "alice@localhost/laptop", 5).await;
+    go_available(&mut phone, &fixture.server, "alice@localhost/phone", 1).await;
 
     let mut bob = bound(&fixture.server, 1, "desk").await;
     send_element(&mut bob, chat("alice@localhost", "prio-1", "to the laptop")).await;
     recv_message(&mut laptop, "prio-1").await;
     expect_no_message(&mut phone, "prio-1").await;
 
-    go_available(&mut phone, &fixture.pool, "alice@localhost/phone", 9).await;
+    go_available(&mut phone, &fixture.server, "alice@localhost/phone", 9).await;
     send_element(&mut bob, chat("alice@localhost", "prio-2", "to the phone")).await;
     recv_message(&mut phone, "prio-2").await;
     expect_no_message(&mut laptop, "prio-2").await;
@@ -262,12 +263,12 @@ async fn a_second_resource_holds_its_own_slot() {
     let fixture = fixture().await;
     let _laptop = bound(&fixture.server, 0, "laptop").await;
     let _phone = bound(&fixture.server, 0, "phone").await;
-    let laptop = wait_for_binding(&fixture.pool, "alice@localhost/laptop", |row| {
+    let laptop = wait_for_binding(&fixture.server, "alice@localhost/laptop", |row| {
         holds_binding(row, STATE_ACTIVE)
     })
     .await
     .expect("laptop row");
-    let phone = wait_for_binding(&fixture.pool, "alice@localhost/phone", |row| {
+    let phone = wait_for_binding(&fixture.server, "alice@localhost/phone", |row| {
         holds_binding(row, STATE_ACTIVE)
     })
     .await
@@ -279,7 +280,7 @@ async fn a_second_resource_holds_its_own_slot() {
 async fn binding_the_same_full_jid_retires_the_old_binding_and_closes_its_stream() {
     let fixture = fixture().await;
     let mut old = bound(&fixture.server, 0, "laptop").await;
-    let first = wait_for_binding(&fixture.pool, "alice@localhost/laptop", |row| {
+    let first = wait_for_binding(&fixture.server, "alice@localhost/laptop", |row| {
         holds_binding(row, STATE_ACTIVE)
     })
     .await
@@ -289,7 +290,7 @@ async fn binding_the_same_full_jid_retires_the_old_binding_and_closes_its_stream
     old.recv_matching_within(Duration::from_secs(10), |frame| frame.contains("conflict"))
         .await
         .expect("the replaced connection is closed with a conflict");
-    let second = wait_for_binding(&fixture.pool, "alice@localhost/laptop", |row| {
+    let second = wait_for_binding(&fixture.server, "alice@localhost/laptop", |row| {
         row.is_some_and(|row| row.state == STATE_ACTIVE && row.binding_ref != first.binding_ref)
     })
     .await
@@ -319,15 +320,15 @@ async fn detach_and_resume_keep_the_slot_and_do_not_flush_offline_messages_again
         .parse()
         .expect("server XML");
     let previd = enabled.attr("id").expect("resume token").to_owned();
-    go_available(&mut alice, &fixture.pool, "alice@localhost/laptop", 0).await;
-    let attached = wait_for_binding(&fixture.pool, "alice@localhost/laptop", |row| {
+    go_available(&mut alice, &fixture.server, "alice@localhost/laptop", 0).await;
+    let attached = wait_for_binding(&fixture.server, "alice@localhost/laptop", |row| {
         row.is_some_and(|row| row.sm_session_id.is_some() && row.offline_flushed == 1)
     })
     .await
     .expect("attached row");
 
     drop(alice);
-    let detached = wait_for_binding(&fixture.pool, "alice@localhost/laptop", |row| {
+    let detached = wait_for_binding(&fixture.server, "alice@localhost/laptop", |row| {
         holds_binding(row, STATE_DETACHED)
     })
     .await
@@ -352,7 +353,7 @@ async fn detach_and_resume_keep_the_slot_and_do_not_flush_offline_messages_again
         })
         .await
         .expect("resumed");
-    let active = wait_for_binding(&fixture.pool, "alice@localhost/laptop", |row| {
+    let active = wait_for_binding(&fixture.server, "alice@localhost/laptop", |row| {
         holds_binding(row, STATE_ACTIVE)
     })
     .await
@@ -365,7 +366,7 @@ async fn detach_and_resume_keep_the_slot_and_do_not_flush_offline_messages_again
     // A message stored while nobody was routable must not be flushed a
     // second time by a presence the resumed session sends.
     send_element(&mut resumed, available(0, "back")).await;
-    let after = wait_for_binding(&fixture.pool, "alice@localhost/laptop", |row| {
+    let after = wait_for_binding(&fixture.server, "alice@localhost/laptop", |row| {
         holds_binding(row, STATE_ACTIVE)
     })
     .await
@@ -392,8 +393,8 @@ async fn closing_a_stream_releases_the_session_and_then_the_binding() {
         })
         .await
         .expect("enabled");
-    go_available(&mut alice, &fixture.pool, "alice@localhost/laptop", 0).await;
-    let attached = wait_for_binding(&fixture.pool, "alice@localhost/laptop", |row| {
+    go_available(&mut alice, &fixture.server, "alice@localhost/laptop", 0).await;
+    let attached = wait_for_binding(&fixture.server, "alice@localhost/laptop", |row| {
         row.is_some_and(|row| row.sm_session_id.is_some())
     })
     .await
@@ -401,21 +402,29 @@ async fn closing_a_stream_releases_the_session_and_then_the_binding() {
     let session = attached.sm_session_id.expect("session reference");
 
     alice.close().await.expect("close the stream");
-    wait_for_binding(&fixture.pool, "alice@localhost/laptop", is_free).await;
-    let referencing: i64 = sqlx::query_scalar(
-        "SELECT COUNT(*) FROM account_resource_bindings WHERE sm_session_id = ?",
-    )
-    .bind(&session)
-    .fetch_one(&fixture.pool)
-    .await
-    .expect("count references");
+    wait_for_binding(&fixture.server, "alice@localhost/laptop", is_free).await;
+    let referencing: i64 = fixture
+        .server
+        .sql_query(
+            "SELECT COUNT(*) FROM account_resource_bindings WHERE sm_session_id = ?",
+            &sql_params![session.as_str()],
+        )
+        .await[0]
+        .get_i64(0);
     assert_eq!(referencing, 0, "no resource row names the closed session");
-    let state: i64 =
-        sqlx::query_scalar("SELECT state FROM sm_durable_sessions WHERE session_id = ?")
-            .bind(&session)
-            .fetch_one(&fixture.pool)
-            .await
-            .expect("the session row outlives the binding");
+    let session_rows = fixture
+        .server
+        .sql_query(
+            "SELECT state FROM sm_durable_sessions WHERE session_id = ?",
+            &sql_params![session.as_str()],
+        )
+        .await;
+    assert_eq!(
+        session_rows.len(),
+        1,
+        "the session row outlives the binding"
+    );
+    let state = session_rows[0].get_i64(0);
     assert_eq!(state, 4, "the session is terminal");
 }
 
@@ -437,9 +446,6 @@ async fn closing_a_stream_leaves_its_session_to_the_durable_authority_alone() {
         events_path.as_str(),
     ));
     let server = TestServer::start_persistent_with_extra_envs(&db_url, ACCOUNTS, &envs);
-    let pool = sqlx::SqlitePool::connect(&db_url)
-        .await
-        .expect("observe SQLite");
     let mut alice = bound(&server, 0, "laptop").await;
     send_element(
         &mut alice,
@@ -456,8 +462,8 @@ async fn closing_a_stream_leaves_its_session_to_the_durable_authority_alone() {
         })
         .await
         .expect("enabled");
-    go_available(&mut alice, &pool, "alice@localhost/laptop", 0).await;
-    let attached = wait_for_binding(&pool, "alice@localhost/laptop", |row| {
+    go_available(&mut alice, &server, "alice@localhost/laptop", 0).await;
+    let attached = wait_for_binding(&server, "alice@localhost/laptop", |row| {
         row.is_some_and(|row| row.sm_session_id.is_some())
     })
     .await
@@ -485,12 +491,14 @@ async fn closing_a_stream_leaves_its_session_to_the_durable_authority_alone() {
         vec![format!("durable-end {session} terminal=true")],
         "the durable authority alone ends the session; the connection starts no promotion"
     );
-    let state: i64 =
-        sqlx::query_scalar("SELECT state FROM sm_durable_sessions WHERE session_id = ?")
-            .bind(&session)
-            .fetch_one(&pool)
-            .await
-            .expect("the session row");
+    let session_rows = server
+        .sql_query(
+            "SELECT state FROM sm_durable_sessions WHERE session_id = ?",
+            &sql_params![session.as_str()],
+        )
+        .await;
+    assert_eq!(session_rows.len(), 1, "the session row");
+    let state = session_rows[0].get_i64(0);
     assert_eq!(state, 4, "the session is terminal");
 }
 
@@ -499,7 +507,7 @@ async fn a_probe_is_answered_from_the_coordinator_state() {
     let fixture = fixture().await;
     let mut laptop = bound(&fixture.server, 0, "laptop").await;
     send_element(&mut laptop, available(3, "at the desk")).await;
-    wait_for_binding(&fixture.pool, "alice@localhost/laptop", |row| {
+    wait_for_binding(&fixture.server, "alice@localhost/laptop", |row| {
         row.is_some_and(|row| row.presence_available == 1 && row.presence_priority == 3)
     })
     .await;
@@ -592,11 +600,11 @@ async fn an_unavailable_resource_no_longer_receives_bare_jid_messages() {
     let fixture = fixture().await;
     let mut laptop = bound(&fixture.server, 0, "laptop").await;
     let mut phone = bound(&fixture.server, 0, "phone").await;
-    go_available(&mut laptop, &fixture.pool, "alice@localhost/laptop", 5).await;
-    go_available(&mut phone, &fixture.pool, "alice@localhost/phone", 1).await;
+    go_available(&mut laptop, &fixture.server, "alice@localhost/laptop", 5).await;
+    go_available(&mut phone, &fixture.server, "alice@localhost/phone", 1).await;
 
     send_element(&mut laptop, unavailable()).await;
-    let row = wait_for_binding(&fixture.pool, "alice@localhost/laptop", |row| {
+    let row = wait_for_binding(&fixture.server, "alice@localhost/laptop", |row| {
         row.is_some_and(|row| row.presence_available == 0)
     })
     .await
@@ -613,19 +621,19 @@ async fn an_unavailable_resource_no_longer_receives_bare_jid_messages() {
 async fn a_negative_priority_resource_gets_the_message_once_it_turns_non_negative() {
     let fixture = fixture().await;
     let mut alice = bound(&fixture.server, 0, "laptop").await;
-    go_available(&mut alice, &fixture.pool, "alice@localhost/laptop", -1).await;
+    go_available(&mut alice, &fixture.server, "alice@localhost/laptop", -1).await;
 
     let mut bob = bound(&fixture.server, 1, "desk").await;
     send_element(&mut bob, chat("alice@localhost", "neg-1", "stored")).await;
     expect_no_message(&mut alice, "neg-1").await;
-    let before = binding(&fixture.pool, "alice@localhost/laptop")
+    let before = binding(&fixture.server, "alice@localhost/laptop")
         .await
         .expect("row");
     assert_eq!(before.offline_flushed, 0);
 
-    go_available(&mut alice, &fixture.pool, "alice@localhost/laptop", 0).await;
+    go_available(&mut alice, &fixture.server, "alice@localhost/laptop", 0).await;
     recv_message(&mut alice, "neg-1").await;
-    let after = wait_for_binding(&fixture.pool, "alice@localhost/laptop", |row| {
+    let after = wait_for_binding(&fixture.server, "alice@localhost/laptop", |row| {
         row.is_some_and(|row| row.offline_flushed == 1)
     })
     .await
@@ -638,8 +646,8 @@ async fn carbons_follow_the_coordinator_snapshot() {
     let fixture = fixture().await;
     let mut laptop = bound(&fixture.server, 0, "laptop").await;
     let mut phone = bound(&fixture.server, 0, "phone").await;
-    go_available(&mut laptop, &fixture.pool, "alice@localhost/laptop", 0).await;
-    go_available(&mut phone, &fixture.pool, "alice@localhost/phone", 0).await;
+    go_available(&mut laptop, &fixture.server, "alice@localhost/laptop", 0).await;
+    go_available(&mut phone, &fixture.server, "alice@localhost/phone", 0).await;
     send_element(
         &mut phone,
         iq(
@@ -653,7 +661,7 @@ async fn carbons_follow_the_coordinator_snapshot() {
         element.is("iq", CLIENT_NS) && element.attr("id") == Some("carbons-1")
     })
     .await;
-    wait_for_binding(&fixture.pool, "alice@localhost/phone", |row| {
+    wait_for_binding(&fixture.server, "alice@localhost/phone", |row| {
         row.is_some_and(|row| row.carbons_enabled == 1)
     })
     .await;
@@ -683,9 +691,9 @@ async fn carbons_follow_the_coordinator_snapshot() {
 async fn a_closed_resource_is_freed_and_its_next_binding_receives_the_offline_message() {
     let fixture = fixture().await;
     let mut alice = bound(&fixture.server, 0, "laptop").await;
-    go_available(&mut alice, &fixture.pool, "alice@localhost/laptop", 0).await;
+    go_available(&mut alice, &fixture.server, "alice@localhost/laptop", 0).await;
     alice.close().await.expect("close the stream");
-    wait_for_binding(&fixture.pool, "alice@localhost/laptop", is_free).await;
+    wait_for_binding(&fixture.server, "alice@localhost/laptop", is_free).await;
 
     let mut bob = bound(&fixture.server, 1, "desk").await;
     send_element(&mut bob, chat("alice@localhost", "offline-1", "later")).await;
@@ -705,9 +713,9 @@ async fn a_closed_resource_is_freed_and_its_next_binding_receives_the_offline_me
     .await;
 
     let mut again = bound(&fixture.server, 0, "laptop").await;
-    go_available(&mut again, &fixture.pool, "alice@localhost/laptop", 0).await;
+    go_available(&mut again, &fixture.server, "alice@localhost/laptop", 0).await;
     recv_message(&mut again, "offline-1").await;
-    let row = wait_for_binding(&fixture.pool, "alice@localhost/laptop", |row| {
+    let row = wait_for_binding(&fixture.server, "alice@localhost/laptop", |row| {
         row.is_some_and(|row| row.offline_flushed == 1)
     })
     .await
@@ -720,13 +728,13 @@ async fn a_resumed_session_is_routable_on_the_snapshot_it_inherited() {
     let fixture = fixture().await;
     let mut alice = bound(&fixture.server, 0, "laptop").await;
     let previd = enable_stream_management(&mut alice).await;
-    go_available(&mut alice, &fixture.pool, "alice@localhost/laptop", 2).await;
-    wait_for_binding(&fixture.pool, "alice@localhost/laptop", |row| {
+    go_available(&mut alice, &fixture.server, "alice@localhost/laptop", 2).await;
+    wait_for_binding(&fixture.server, "alice@localhost/laptop", |row| {
         row.is_some_and(|row| row.sm_session_id.is_some())
     })
     .await;
     drop(alice);
-    wait_for_binding(&fixture.pool, "alice@localhost/laptop", |row| {
+    wait_for_binding(&fixture.server, "alice@localhost/laptop", |row| {
         holds_binding(row, STATE_DETACHED)
     })
     .await;
@@ -745,7 +753,7 @@ async fn a_resumed_session_is_routable_on_the_snapshot_it_inherited() {
         element.is("resumed", SM_NS)
     })
     .await;
-    let row = wait_for_binding(&fixture.pool, "alice@localhost/laptop", |row| {
+    let row = wait_for_binding(&fixture.server, "alice@localhost/laptop", |row| {
         holds_binding(row, STATE_ACTIVE)
     })
     .await
@@ -781,7 +789,7 @@ async fn a_roster_push_reaches_the_interested_resource() {
         element.is("iq", CLIENT_NS) && element.attr("id") == Some("roster-1")
     })
     .await;
-    wait_for_binding(&fixture.pool, "alice@localhost/laptop", |row| {
+    wait_for_binding(&fixture.server, "alice@localhost/laptop", |row| {
         row.is_some_and(|row| row.roster_interested == 1)
     })
     .await;
@@ -813,7 +821,7 @@ async fn a_roster_push_reaches_the_interested_resource() {
         .and_then(|query| query.get_child("item", ROSTER_NS))
         .expect("pushed item");
     assert_eq!(item.attr("jid"), Some("bob@localhost"));
-    let phone_row = binding(&fixture.pool, "alice@localhost/phone")
+    let phone_row = binding(&fixture.server, "alice@localhost/phone")
         .await
         .expect("phone row");
     assert_eq!(phone_row.roster_interested, 0);
@@ -827,27 +835,28 @@ async fn a_binding_of_a_previous_process_is_retired_when_its_resource_binds_agai
         dir.path().join("database.sqlite").display()
     );
     let first_server = TestServer::start_persistent_with_extra_envs(&db_url, ACCOUNTS, SELECTORS);
-    let pool = sqlx::SqlitePool::connect(&db_url)
-        .await
-        .expect("observe SQLite");
     let mut laptop = bound(&first_server, 0, "laptop").await;
     let mut phone = bound(&first_server, 0, "phone").await;
-    go_available(&mut laptop, &pool, "alice@localhost/laptop", 1).await;
-    go_available(&mut phone, &pool, "alice@localhost/phone", 9).await;
-    let before = binding(&pool, "alice@localhost/laptop")
+    go_available(&mut laptop, &first_server, "alice@localhost/laptop", 1).await;
+    go_available(&mut phone, &first_server, "alice@localhost/phone", 9).await;
+    let before = binding(&first_server, "alice@localhost/laptop")
         .await
         .expect("laptop row");
     // The process ends without running any connection's teardown, so both
     // rows still hold an active binding.
-    drop(first_server);
+    // (The harness kills the process, and a stopped server's database is not
+    // observable, so the phone's active row is read just before the kill.)
     assert!(holds_binding(
-        binding(&pool, "alice@localhost/phone").await.as_ref(),
+        binding(&first_server, "alice@localhost/phone")
+            .await
+            .as_ref(),
         STATE_ACTIVE
     ));
+    drop(first_server);
 
     let server = TestServer::start_persistent_with_extra_envs(&db_url, ACCOUNTS, SELECTORS);
     let mut again = bound(&server, 0, "laptop").await;
-    let after = wait_for_binding(&pool, "alice@localhost/laptop", |row| {
+    let after = wait_for_binding(&server, "alice@localhost/laptop", |row| {
         row.is_some_and(|row| row.state == STATE_ACTIVE && row.binding_ref != before.binding_ref)
     })
     .await
@@ -856,7 +865,7 @@ async fn a_binding_of_a_previous_process_is_retired_when_its_resource_binds_agai
         after.presence_available, 0,
         "the new binding starts without the previous binding's presence"
     );
-    go_available(&mut again, &pool, "alice@localhost/laptop", 0).await;
+    go_available(&mut again, &server, "alice@localhost/laptop", 0).await;
 
     // The phone's binding belongs to the previous process: it has no
     // connection and is not a destination, whatever priority it recorded.
@@ -886,7 +895,7 @@ fn is_presence_from(element: &Element, from: &str, kind: Option<&str>) -> bool {
 async fn a_subscription_request_is_presented_once_and_presence_reaches_the_subscriber() {
     let fixture = fixture().await;
     let mut alice = bound(&fixture.server, 0, "laptop").await;
-    go_available(&mut alice, &fixture.pool, "alice@localhost/laptop", 0).await;
+    go_available(&mut alice, &fixture.server, "alice@localhost/laptop", 0).await;
     send_element(
         &mut alice,
         iq(
@@ -896,7 +905,7 @@ async fn a_subscription_request_is_presented_once_and_presence_reaches_the_subsc
         ),
     )
     .await;
-    wait_for_binding(&fixture.pool, "alice@localhost/laptop", |row| {
+    wait_for_binding(&fixture.server, "alice@localhost/laptop", |row| {
         row.is_some_and(|row| row.roster_interested == 1)
     })
     .await;
@@ -917,12 +926,12 @@ async fn a_subscription_request_is_presented_once_and_presence_reaches_the_subsc
     .await;
 
     let mut bob = bound(&fixture.server, 1, "desk").await;
-    go_available(&mut bob, &fixture.pool, "bob@localhost/desk", 4).await;
+    go_available(&mut bob, &fixture.server, "bob@localhost/desk", 4).await;
     recv_element(&mut bob, "queued subscription request", |element| {
         is_presence_from(element, "alice@localhost", Some("subscribe"))
     })
     .await;
-    let row = wait_for_binding(&fixture.pool, "bob@localhost/desk", |row| {
+    let row = wait_for_binding(&fixture.server, "bob@localhost/desk", |row| {
         row.is_some_and(|row| row.subscriptions_flushed == 1)
     })
     .await
@@ -964,7 +973,7 @@ async fn a_subscription_request_is_presented_once_and_presence_reaches_the_subsc
     })
     .await;
     assert_eq!(update.attr("to"), Some("alice@localhost"));
-    wait_for_binding(&fixture.pool, "bob@localhost/desk", |row| {
+    wait_for_binding(&fixture.server, "bob@localhost/desk", |row| {
         row.is_some_and(|row| row.presence_priority == 6)
     })
     .await;
@@ -992,7 +1001,7 @@ async fn a_subscription_request_is_presented_once_and_presence_reaches_the_subsc
 async fn a_lost_transport_without_stream_management_frees_the_resource() {
     let fixture = fixture().await;
     let mut alice = bound(&fixture.server, 0, "laptop").await;
-    go_available(&mut alice, &fixture.pool, "alice@localhost/laptop", 0).await;
+    go_available(&mut alice, &fixture.server, "alice@localhost/laptop", 0).await;
     drop(alice);
-    wait_for_binding(&fixture.pool, "alice@localhost/laptop", is_free).await;
+    wait_for_binding(&fixture.server, "alice@localhost/laptop", is_free).await;
 }

@@ -12,7 +12,7 @@
 use std::time::Duration;
 
 use minidom::Element;
-use waddle_ws_test_support::{TestServer, WsXmppClient};
+use waddle_ws_test_support::{sql_params, TestServer, WsXmppClient};
 use waddle_xmpp::stream_management::SM_NS;
 
 const ACCOUNTS: &[(&str, &str)] = &[
@@ -33,7 +33,6 @@ macro_rules! nc {
 
 struct Fixture {
     server: TestServer,
-    pool: sqlx::SqlitePool,
     _dir: tempfile::TempDir,
 }
 
@@ -44,14 +43,7 @@ async fn fixture() -> Fixture {
         dir.path().join("database.sqlite").display()
     );
     let server = TestServer::start_persistent_with_extra_envs(&db_url, ACCOUNTS, &[DURABLE]);
-    let pool = sqlx::SqlitePool::connect(&db_url)
-        .await
-        .expect("observe SQLite");
-    Fixture {
-        server,
-        pool,
-        _dir: dir,
-    }
+    Fixture { server, _dir: dir }
 }
 
 async fn authenticate(server: &TestServer, account: usize) -> WsXmppClient {
@@ -144,7 +136,7 @@ async fn drain_counted(client: &mut WsXmppClient, wait: Duration) -> (u32, Vec<S
     }
 }
 
-#[derive(Debug, sqlx::FromRow)]
+#[derive(Debug)]
 struct SessionRow {
     session_id: String,
     state: i64,
@@ -153,21 +145,28 @@ struct SessionRow {
 }
 
 async fn wait_for_session<F: Fn(&SessionRow) -> bool>(
-    pool: &sqlx::SqlitePool,
+    server: &TestServer,
     full_jid: &str,
     wait: Duration,
     accept: F,
 ) -> SessionRow {
     tokio::time::timeout(wait, async {
         loop {
-            let rows: Vec<SessionRow> = sqlx::query_as(
-                "SELECT session_id, state, outbound_acked, outbound_appended \
-                 FROM sm_durable_sessions WHERE full_jid = ? ORDER BY updated_at_ms",
-            )
-            .bind(full_jid)
-            .fetch_all(pool)
-            .await
-            .expect("read durable sessions");
+            let rows: Vec<SessionRow> = server
+                .sql_query(
+                    "SELECT session_id, state, outbound_acked, outbound_appended \
+                     FROM sm_durable_sessions WHERE full_jid = ? ORDER BY updated_at_ms",
+                    &sql_params![full_jid],
+                )
+                .await
+                .iter()
+                .map(|row| SessionRow {
+                    session_id: row.get_str(0).to_owned(),
+                    state: row.get_i64(1),
+                    outbound_acked: row.get_i64(2),
+                    outbound_appended: row.get_i64(3),
+                })
+                .collect();
             if let Some(row) = rows.into_iter().find(&accept) {
                 return row;
             }
@@ -178,12 +177,14 @@ async fn wait_for_session<F: Fn(&SessionRow) -> bool>(
     .expect("durable session reached the expected state")
 }
 
-async fn retained_frames(pool: &sqlx::SqlitePool, session_id: &str) -> i64 {
-    sqlx::query_scalar("SELECT COUNT(*) FROM sm_unacked WHERE stream_id = ?")
-        .bind(session_id)
-        .fetch_one(pool)
-        .await
-        .expect("read retained frames")
+async fn retained_frames(server: &TestServer, session_id: &str) -> i64 {
+    server
+        .sql_query(
+            "SELECT COUNT(*) FROM sm_unacked WHERE stream_id = ?",
+            &sql_params![session_id],
+        )
+        .await[0]
+        .get_i64(0)
 }
 
 /// Alice's phone with resumable stream management, then its transport lost
@@ -201,7 +202,7 @@ async fn detached_phone(fixture: &Fixture) -> (String, u32, String) {
     send_element(&mut alice, presence()).await;
     let (handled, _) = drain_counted(&mut alice, Duration::from_secs(2)).await;
     drop(alice);
-    let detached = wait_for_session(&fixture.pool, PHONE, Duration::from_secs(15), |row| {
+    let detached = wait_for_session(&fixture.server, PHONE, Duration::from_secs(15), |row| {
         row.state == STATE_DETACHED
     })
     .await;
@@ -214,9 +215,9 @@ async fn bob(server: &TestServer) -> WsXmppClient {
     bob
 }
 
-async fn wait_for_retained(pool: &sqlx::SqlitePool, session_id: &str, count: i64) {
+async fn wait_for_retained(server: &TestServer, session_id: &str, count: i64) {
     tokio::time::timeout(Duration::from_secs(15), async {
-        while retained_frames(pool, session_id).await < count {
+        while retained_frames(server, session_id).await < count {
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
     })
@@ -236,7 +237,7 @@ async fn messages_to_a_detached_durable_session_replay_once_in_order_on_resume()
     for id in ["d1", "d2", "d3"] {
         send_element(&mut bob, chat(PHONE, id)).await;
     }
-    wait_for_retained(&fixture.pool, &session_id, 3).await;
+    wait_for_retained(&fixture.server, &session_id, 3).await;
 
     let mut alice = authenticate(&fixture.server, 0).await;
     send_element(&mut alice, resume(&token, handled)).await;
@@ -259,24 +260,27 @@ async fn a_message_retained_by_an_expired_detached_session_is_delivered_offline_
 
     let mut bob = bob(&fixture.server).await;
     send_element(&mut bob, chat(PHONE, "x1")).await;
-    wait_for_retained(&fixture.pool, &session_id, 1).await;
+    wait_for_retained(&fixture.server, &session_id, 1).await;
 
     // The window is moved into the past; the janitor's next sweep expires
     // the session and transfers what it retained.
-    sqlx::query(
-        "UPDATE sm_durable_sessions \
-         SET detached_at_ms = detached_at_ms - (max_resume_secs + 1) * 1000 \
-         WHERE session_id = ?",
-    )
-    .bind(&session_id)
-    .execute(&fixture.pool)
-    .await
-    .expect("elapse the resume window");
-    let expired = wait_for_session(&fixture.pool, PHONE, Duration::from_secs(150), |row| {
+    fixture
+        .server
+        .sql_execute(
+            "UPDATE sm_durable_sessions \
+             SET detached_at_ms = detached_at_ms - (max_resume_secs + 1) * 1000 \
+             WHERE session_id = ?",
+            &sql_params![session_id.as_str()],
+        )
+        .await;
+    let expired = wait_for_session(&fixture.server, PHONE, Duration::from_secs(150), |row| {
         row.state == STATE_TERMINAL && row.outbound_acked == row.outbound_appended
     })
     .await;
-    assert_eq!(retained_frames(&fixture.pool, &expired.session_id).await, 0);
+    assert_eq!(
+        retained_frames(&fixture.server, &expired.session_id).await,
+        0
+    );
 
     let mut alice = authenticate(&fixture.server, 0).await;
     alice.bind("desk").await.expect("bind desk");
@@ -311,7 +315,7 @@ async fn a_bare_jid_message_reaches_the_live_resource_and_the_detached_session()
         ["b1"],
         "the live resource receives the message once"
     );
-    wait_for_retained(&fixture.pool, &session_id, 1).await;
+    wait_for_retained(&fixture.server, &session_id, 1).await;
 
     let mut phone = authenticate(&fixture.server, 0).await;
     send_element(&mut phone, resume(&token, handled)).await;

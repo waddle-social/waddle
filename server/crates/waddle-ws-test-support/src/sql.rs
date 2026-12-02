@@ -220,4 +220,41 @@ impl TestServer {
             .rows_affected
             .unwrap_or_default()
     }
+
+    /// Run the production unanswered-call scan on the server's outboxes as
+    /// if the clock read `now_ms` (Unix milliseconds), reading at most
+    /// `batch_size` calls per page. The scan's memory of settled calls is
+    /// kept by the server across calls. Returns whether the scan succeeded.
+    pub async fn sweep_unanswered_calls(&self, now_ms: i64, batch_size: usize) -> bool {
+        #[derive(Serialize)]
+        #[serde(rename_all = "camelCase")]
+        struct Request {
+            now_ms: i64,
+            batch_size: usize,
+        }
+        #[derive(Deserialize)]
+        struct Response {
+            succeeded: bool,
+        }
+        let response = reqwest::Client::new()
+            .post(format!(
+                "{}/api/test/sweep-unanswered-calls",
+                self.http_base_url()
+            ))
+            .header("X-Waddle-Test-Token", &self.test_sql_token)
+            .json(&Request { now_ms, batch_size })
+            .send()
+            .await
+            .unwrap_or_else(|e| panic!("unanswered-call sweep request failed: {e}"));
+        let status = response.status();
+        if !status.is_success() {
+            let body = response.text().await.unwrap_or_default();
+            panic!("unanswered-call sweep failed with {status}: {body}");
+        }
+        response
+            .json::<Response>()
+            .await
+            .unwrap_or_else(|e| panic!("unanswered-call sweep response was not JSON: {e}"))
+            .succeeded
+    }
 }
