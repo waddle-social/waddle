@@ -169,9 +169,11 @@ targets:
         CFBundleVersion: $(CURRENT_PROJECT_VERSION)
         SUFeedURL: $(WADDLE_UPDATE_FEED_URL)
         SUPublicEDKey: $(WADDLE_UPDATE_PUBLIC_KEY)
-        # The app checks once at launch itself (AppUpdater), so Sparkle's
-        # timer and its "check automatically?" question stay off.
-        SUEnableAutomaticChecks: false
+        # On, or Sparkle's window has no "Remind Me Later"; set here, so
+        # Sparkle never asks "check automatically?". The check itself runs
+        # once per launch (AppUpdater): a year keeps Sparkle's timer out of it.
+        SUEnableAutomaticChecks: true
+        SUScheduledCheckInterval: 31536000
         # Every update is asked for.
         SUAllowsAutomaticUpdates: false
         # A sandboxed app installs through Sparkle's launcher service.

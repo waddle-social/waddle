@@ -359,7 +359,8 @@ the App Store rejects an app that updates itself, so Sparkle, its two sandbox
 exception entitlements and the code behind `WADDLE_UPDATER` exist only in
 that target. `project.yml` builds both from the `MacApp` template.
 
-- The app reads the feed at `SUFeedURL` once at launch (`AppUpdater`) and
+- The app reads the feed at `SUFeedURL` once at each launch (`AppUpdater`
+  clears Sparkle's record of the last check, so Sparkle finds one due) and
   from *Waddle → Check for Updates…*. A found update opens Sparkle's window:
   Install Update, Skip This Version or Remind Me Later. A launch prompt
   waits for a live call to end.
