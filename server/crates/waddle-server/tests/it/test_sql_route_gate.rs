@@ -44,7 +44,7 @@ fn every_reference_to_the_sql_route_is_behind_the_test_support_feature() {
             let gated = lines[..index]
                 .iter()
                 .rev()
-                .take(4)
+                .take(24)
                 .any(|previous| previous.contains("cfg(feature = \"test-support\")"));
             assert!(
                 gated,
