@@ -232,6 +232,28 @@ describe("mention helpers", () => {
     expect(map).toEqual({ Alice: "alice@example.com", dave: "dave@example.com" });
   });
 
+  test("a directory user's searched display name resolves at send time", () => {
+    const map = withDirectoryMentionJids(
+      { Alice: "alice@example.com" },
+      [
+        { username: "randax", jid: "randax@waddle.chat", displayName: "Oyvind Randa" },
+        // A name another label owns stays with that label.
+        { username: "alice2", jid: "alice2@example.com", displayName: "alice" },
+        // A name two directory users share resolves to neither.
+        { username: "sam1", jid: "sam1@example.com", displayName: "Sam" },
+        { username: "sam2", jid: "sam2@example.com", displayName: "Sam" },
+      ],
+    );
+    expect(map).toEqual({
+      Alice: "alice@example.com",
+      randax: "randax@waddle.chat",
+      alice2: "alice2@example.com",
+      sam1: "sam1@example.com",
+      sam2: "sam2@example.com",
+      "Oyvind Randa": "randax@waddle.chat",
+    });
+  });
+
   test("directory candidates keep the display name the search returned", () => {
     const candidates = mentionAutocompleteCandidates(
       [],
@@ -269,5 +291,36 @@ describe("mention candidates by display name", () => {
     // Ambiguous on the wire (it would resolve to nobody): the unique username goes in.
     expect(mentionInsertionLabel(alice, [everyone, alice, bob])).toBe("alice");
     expect(mentionInsertionLabel(everyone, [everyone, alice])).toBe("everyone");
+  });
+
+  test("folds letters NFD leaves whole, such as Ø", () => {
+    displayNameDirectory.record("alice@example.com", "Øyvind Randa");
+    expect(mentionCandidateMatches(alice, "oyv")).toBe(true);
+    // Names that fold alike resolve to nobody on the wire, so the username goes in.
+    displayNameDirectory.record("bob@example.com", "Oyvind Randa");
+    expect(mentionInsertionLabel(alice, [alice, bob])).toBe("alice");
+  });
+
+  test("a display name shared with a user from an earlier search inserts the username", () => {
+    const sam1 = { username: "sam1", jid: "sam1@example.com", displayName: "Sam" };
+    const sam2 = { username: "sam2", jid: "sam2@example.com", displayName: "Sam" };
+    // The current results hold only sam1; sam2 was seen in an earlier search,
+    // so the send map leaves "Sam" unmapped.
+    const candidates = mentionAutocompleteCandidates([], [sam1], null, [sam1, sam2]);
+    const picked = candidates.at(-1)!;
+    expect(mentionCandidateLabel(picked)).toBe("Sam");
+    expect(mentionInsertionLabel(picked, candidates)).toBe("sam1");
+    expect(withDirectoryMentionJids({}, [sam1, sam2])).not.toHaveProperty("Sam");
+    // Alone, the display name goes in and is mapped.
+    const alone = mentionAutocompleteCandidates([], [sam1], null, [sam1]);
+    expect(mentionInsertionLabel(alone.at(-1)!, alone)).toBe("Sam");
+    expect(withDirectoryMentionJids({}, [sam1])).toHaveProperty("Sam", "sam1@example.com");
+  });
+
+  test("directory display names that fold alike are not mapped", () => {
+    expect(withDirectoryMentionJids({}, [
+      { username: "soren1", jid: "soren1@example.com", displayName: "Søren" },
+      { username: "soren2", jid: "soren2@example.com", displayName: "Soren" },
+    ])).toEqual({ soren1: "soren1@example.com", soren2: "soren2@example.com" });
   });
 });

@@ -731,7 +731,8 @@ async fn a_tenant_reaches_nothing_of_another_tenant() {
 }
 
 /// A personal mention of an account of the room's tenant that is not in an
-/// open room gives that account an inbox row, read at its own tenant.
+/// open room gives that account an inbox row, read at its own tenant, and
+/// the reflected message keeps the XEP-0372 reference to its address.
 #[tokio::test]
 async fn a_mention_reaches_a_non_member_of_the_rooms_tenant() {
     let server = Server::start().await;
@@ -759,9 +760,18 @@ async fn a_mention_reaches_a_non_member_of_the_rooms_tenant() {
             .build(),
     )
     .await;
-    bob.receives_body("@carol look")
+    let reflected = bob
+        .receives_body("@carol look")
         .await
         .expect("the message is reflected");
+    // Clients highlight a mention from its reference, so the tenant
+    // account's address must survive reflection unchanged.
+    let mentions: Vec<_> = reflected
+        .children()
+        .filter(|child| child.is("reference", "urn:xmpp:reference:0"))
+        .filter_map(|reference| reference.attr("uri"))
+        .collect();
+    assert_eq!(mentions, ["xmpp:carol@rawkode.chat"], "{reflected:?}");
 
     let mut carol = server.tenant_client("carol", "phone").await;
     let mut row = None;

@@ -16,6 +16,9 @@ export interface MentionCandidate {
   kind: "broadcast" | "member" | "directory";
   /** Display name the directory search returned (members resolve theirs by JID). */
   displayName?: string;
+  /** Its display name is shared with someone outside the current list, so
+   * it would resolve to nobody at send: insert the username instead. */
+  labelShared?: true;
 }
 
 /** A XEP-0055 user-directory hit offered as a mention target. */
@@ -34,9 +37,21 @@ export function mentionCandidateLabel(candidate: MentionCandidate): string {
   return displayNameFor(candidate.jid) ?? (candidate.displayName?.trim() || candidate.username);
 }
 
-/** Case- and diacritic-insensitive comparison form of a typed label. */
+/** Letters with a stroke or dotless form, which NFD does not decompose. */
+const UNDECOMPOSED_LETTERS: Readonly<Record<string, string>> = { ø: "o", ł: "l", đ: "d", ħ: "h", ı: "i", ŧ: "t" };
+
+/**
+ * Case- and diacritic-insensitive comparison form of a typed label:
+ * `Øyvind` folds to `oyvind`. The Rust send path's `fold_char` folds alike.
+ */
 function foldLabel(value: string): string {
-  return value.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase();
+  return value.normalize("NFD").replace(/\p{M}/gu, "").toLowerCase()
+    .replace(/[øłđħıŧ]/g, (letter) => UNDECOMPOSED_LETTERS[letter] ?? letter);
+}
+
+/** The key a typed label resolves by at send time; labels sharing it collide. */
+function labelKey(value: string): string {
+  return foldLabel(canonicalMentionIdentifier(value));
 }
 
 /** A candidate matches the typed `@query` by display name or username. */
@@ -55,13 +70,13 @@ export function mentionCandidateMatches(candidate: MentionCandidate, query: stri
  */
 export function mentionInsertionLabel(candidate: MentionCandidate, candidates: readonly MentionCandidate[]): string {
   const label = mentionCandidateLabel(candidate);
-  if (label === candidate.username) return label;
-  const folded = canonicalMentionIdentifier(label);
+  if (label === candidate.username || candidate.labelShared) return candidate.username;
+  const folded = labelKey(label);
   const shared = candidates.some((other) =>
     other !== candidate
     && (other.jid ?? "").toLowerCase() !== (candidate.jid ?? "").toLowerCase()
-    && (canonicalMentionIdentifier(mentionCandidateLabel(other)) === folded
-      || canonicalMentionIdentifier(other.username) === folded)
+    && (labelKey(mentionCandidateLabel(other)) === folded
+      || labelKey(other.username) === folded)
   );
   return shared ? candidate.username : label;
 }
@@ -122,6 +137,7 @@ export function mentionAutocompleteCandidates(
   members: readonly MemberSummary[],
   directoryUsers: readonly MentionDirectoryUser[] = [],
   selfJid?: string | null,
+  seenDirectoryUsers: readonly MentionDirectoryUser[] = directoryUsers,
 ): MentionCandidate[] {
   const candidates: MentionCandidate[] = BROADCAST_MENTIONS.map((username) => ({
     username,
@@ -145,7 +161,28 @@ export function mentionAutocompleteCandidates(
 
   const listedJids = new Set(candidates.flatMap((candidate) => candidate.jid ? [bareJidKey(candidate.jid)] : []));
   if (selfJid) listedJids.add(bareJidKey(selfJid));
-  for (const user of directoryUsers) {
+  const listed = [...candidates, ...directoryCandidates(directoryUsers, seen, listedJids)];
+  // The send path resolves labels against every directory user seen in
+  // this room's searches (`withDirectoryMentionJids`), not only the current
+  // results: a display name one of them shares inserts the username.
+  const pool = [...listed, ...directoryCandidates(seenDirectoryUsers, seen, listedJids)];
+  return listed.map((candidate) =>
+    candidate.kind !== "broadcast"
+      && mentionCandidateLabel(candidate) !== candidate.username
+      && mentionInsertionLabel(candidate, pool) === candidate.username
+      ? { ...candidate, labelShared: true }
+      : candidate,
+  );
+}
+
+/** Directory users as candidates, skipping labels and JIDs already listed. */
+function directoryCandidates(
+  users: readonly MentionDirectoryUser[],
+  seen: Set<string>,
+  listedJids: Set<string>,
+): MentionCandidate[] {
+  const candidates: MentionCandidate[] = [];
+  for (const user of users) {
     const canonical = canonicalMentionIdentifier(user.username);
     const jidKey = bareJidKey(user.jid);
     if (!canonical || !jidKey || seen.has(canonical) || listedJids.has(jidKey)) continue;
@@ -158,7 +195,6 @@ export function mentionAutocompleteCandidates(
     seen.add(canonical);
     listedJids.add(jidKey);
   }
-
   return candidates;
 }
 
@@ -173,12 +209,29 @@ export function withDirectoryMentionJids(
   directoryUsers: readonly MentionDirectoryUser[],
 ): Record<string, string> {
   const result: Record<string, string> = { ...memberJidsByNick };
-  const taken = new Set(Object.keys(memberJidsByNick).map(canonicalMentionIdentifier));
+  const taken = new Set(Object.keys(memberJidsByNick).map(labelKey));
   for (const user of directoryUsers) {
-    const canonical = canonicalMentionIdentifier(user.username);
+    const canonical = labelKey(user.username);
     const jid = bareJidKey(user.jid);
     if (!canonical || !jid || taken.has(canonical) || BROADCAST_MENTION_SET.has(canonical)) continue;
     result[user.username] = jid;
+    taken.add(canonical);
+  }
+  // The composer inserts a directory user's searched display name, which
+  // the send path may not have learned yet: map it too, unless another
+  // label owns it or two directory users share it.
+  const jidsByName = new Map<string, Set<string>>();
+  for (const user of directoryUsers) {
+    const canonical = labelKey(user.displayName ?? "");
+    const jid = bareJidKey(user.jid);
+    if (!canonical || !jid || result[user.username] !== jid) continue;
+    jidsByName.set(canonical, (jidsByName.get(canonical) ?? new Set()).add(jid));
+  }
+  for (const user of directoryUsers) {
+    const name = user.displayName?.trim() ?? "";
+    const canonical = labelKey(name);
+    if (taken.has(canonical) || BROADCAST_MENTION_SET.has(canonical) || jidsByName.get(canonical)?.size !== 1) continue;
+    result[name] = bareJidKey(user.jid);
     taken.add(canonical);
   }
   return result;

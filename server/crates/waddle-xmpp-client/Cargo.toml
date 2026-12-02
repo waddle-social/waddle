@@ -33,6 +33,7 @@ js-sys = { version = "0.3", optional = true }
 minidom = { workspace = true }
 thiserror = { workspace = true }
 tracing = { workspace = true }
+unicode-normalization = "0.1"
 url = { workspace = true }
 urlencoding = "2.1"
 wasm-bindgen = { version = "0.2", optional = true }
