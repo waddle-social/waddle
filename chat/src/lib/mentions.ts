@@ -181,6 +181,23 @@ export function withDirectoryMentionJids(
     result[user.username] = jid;
     taken.add(canonical);
   }
+  // The composer inserts a directory user's searched display name, which
+  // the send path may not have learned yet: map it too, unless another
+  // label owns it or two directory users share it.
+  const jidsByName = new Map<string, Set<string>>();
+  for (const user of directoryUsers) {
+    const canonical = canonicalMentionIdentifier(user.displayName ?? "");
+    const jid = bareJidKey(user.jid);
+    if (!canonical || !jid || result[user.username] !== jid) continue;
+    jidsByName.set(canonical, (jidsByName.get(canonical) ?? new Set()).add(jid));
+  }
+  for (const user of directoryUsers) {
+    const name = user.displayName?.trim() ?? "";
+    const canonical = canonicalMentionIdentifier(name);
+    if (taken.has(canonical) || BROADCAST_MENTION_SET.has(canonical) || jidsByName.get(canonical)?.size !== 1) continue;
+    result[name] = bareJidKey(user.jid);
+    taken.add(canonical);
+  }
   return result;
 }
 

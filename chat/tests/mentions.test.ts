@@ -232,6 +232,28 @@ describe("mention helpers", () => {
     expect(map).toEqual({ Alice: "alice@example.com", dave: "dave@example.com" });
   });
 
+  test("a directory user's searched display name resolves at send time", () => {
+    const map = withDirectoryMentionJids(
+      { Alice: "alice@example.com" },
+      [
+        { username: "randax", jid: "randax@waddle.chat", displayName: "Oyvind Randa" },
+        // A name another label owns stays with that label.
+        { username: "alice2", jid: "alice2@example.com", displayName: "alice" },
+        // A name two directory users share resolves to neither.
+        { username: "sam1", jid: "sam1@example.com", displayName: "Sam" },
+        { username: "sam2", jid: "sam2@example.com", displayName: "Sam" },
+      ],
+    );
+    expect(map).toEqual({
+      Alice: "alice@example.com",
+      randax: "randax@waddle.chat",
+      alice2: "alice2@example.com",
+      sam1: "sam1@example.com",
+      sam2: "sam2@example.com",
+      "Oyvind Randa": "randax@waddle.chat",
+    });
+  });
+
   test("directory candidates keep the display name the search returned", () => {
     const candidates = mentionAutocompleteCandidates(
       [],
