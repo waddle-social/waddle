@@ -290,6 +290,38 @@ impl WebSocketState {
             .unwrap_or_else(|| self.default_tenant())
     }
 
+    /// The runtime of `tenant`: its storage handles and services. The tenant
+    /// comes from the authenticated session or an address's domain, never
+    /// from request data. A tenant with no runtime (none is served for it)
+    /// has none; nothing falls back to another tenant's.
+    pub(crate) fn runtime_for(
+        &self,
+        tenant: &TenantContext,
+    ) -> Option<Arc<crate::server::tenant_runtime::TenantRuntime>> {
+        self.deps.app_state.tenant_runtime(tenant.tenant_id())
+    }
+
+    /// The runtime of the tenant `address` is at (the default tenant's for
+    /// an address at none, like [`Self::tenant_of`]).
+    pub(crate) fn runtime_of(
+        &self,
+        address: &BareJid,
+    ) -> Option<Arc<crate::server::tenant_runtime::TenantRuntime>> {
+        self.runtime_for(&self.tenant_of(address))
+    }
+
+    /// The archive of the tenant `account` is at. Until the storage switch a
+    /// tenant without its own services answers with the deployment's archive,
+    /// so a caller converted to this accessor behaves as before.
+    pub(crate) fn mam_storage_of(
+        &self,
+        account: &BareJid,
+    ) -> Arc<dyn waddle_xmpp::mam::MamStorage> {
+        self.runtime_of(account)
+            .and_then(|runtime| runtime.mam_storage())
+            .unwrap_or_else(|| Arc::clone(&self.deps.protocol.mam_storage))
+    }
+
     /// The tenant of the session bound as `session`, or the default tenant
     /// for a request no session made.
     pub(crate) fn session_tenant(&self, session: Option<&jid::FullJid>) -> TenantContext {

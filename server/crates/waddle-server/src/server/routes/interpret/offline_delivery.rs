@@ -532,7 +532,7 @@ async fn prepare_notification_candidate_for_message(
             }
         }
         match crate::notification_outbox::call_outcome_recorded(
-            state.deps.protocol.mam_storage.as_ref(),
+            state.mam_storage_of(recipient).as_ref(),
             recipient,
             sender,
             &sid,
