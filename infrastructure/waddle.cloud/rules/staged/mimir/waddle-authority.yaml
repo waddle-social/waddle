@@ -13,27 +13,6 @@ groups:
             summary: The oldest message in connection actor mailboxes is more than 30 seconds old at the 99th percentile.
     - name: waddle-authority-uncertainty
       rules:
-        # KeypairLeaseFencingLost and FencingRejectionSpike read waddle_clustering_*
-        # series that exist in production, but tests/alert_metric_contract.py
-        # requires a clustering metric contract entry for each before a live
-        # rule may read them.
-        - alert: KeypairLeaseFencingLost
-          expr: sum(increase(waddle_clustering_keypair_lease_outcomes_total{outcome="fencing_lost"}[15m])) > 0
-          labels:
-            severity: critical
-            team: waddle
-          annotations:
-            runbook: docs/runbooks/node-recovery-and-drain.md, "Node loss and slot steal". The node must stop using that identity; confirm it restarted and leased a slot again.
-            summary: A node's keypair-slot renewal found its slot stolen or lapsed.
-        - alert: FencingRejectionSpike
-          expr: sum(increase(waddle_clustering_fence_results_total{result="rejected"}[15m])) > 20
-          for: 15m
-          labels:
-            severity: warning
-            team: waddle
-          annotations:
-            runbook: docs/runbooks/node-recovery-and-drain.md, "Node loss and slot steal". Rejections follow every takeover; a sustained rate means a node keeps writing after it lost its claims. Production recorded no rejections in the week before 2026-11-15.
-            summary: Ownership fences are rejecting writers at an unusual rate.
         - alert: RelayOutcomeUncertain
           expr: sum(increase(waddle_relay_ordered_outcomes_total{outcome="uncertain"}[15m])) > 0
           for: 5m
