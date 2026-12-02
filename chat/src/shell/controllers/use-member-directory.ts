@@ -53,6 +53,7 @@ export function useMemberDirectory(deps: MemberDirectoryDeps) {
       mergedMentionMembers.value.members,
       mentionDirectory.results.value,
       deps.selfJid.value,
+      mentionDirectory.seenUsers.value,
     ),
   );
   const mentionSourceDiagnostic = computed(() =>

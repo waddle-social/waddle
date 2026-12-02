@@ -16,6 +16,9 @@ export interface MentionCandidate {
   kind: "broadcast" | "member" | "directory";
   /** Display name the directory search returned (members resolve theirs by JID). */
   displayName?: string;
+  /** Its display name is shared with someone outside the current list, so
+   * it would resolve to nobody at send: insert the username instead. */
+  labelShared?: true;
 }
 
 /** A XEP-0055 user-directory hit offered as a mention target. */
@@ -67,7 +70,7 @@ export function mentionCandidateMatches(candidate: MentionCandidate, query: stri
  */
 export function mentionInsertionLabel(candidate: MentionCandidate, candidates: readonly MentionCandidate[]): string {
   const label = mentionCandidateLabel(candidate);
-  if (label === candidate.username) return label;
+  if (label === candidate.username || candidate.labelShared) return candidate.username;
   const folded = labelKey(label);
   const shared = candidates.some((other) =>
     other !== candidate
@@ -134,6 +137,7 @@ export function mentionAutocompleteCandidates(
   members: readonly MemberSummary[],
   directoryUsers: readonly MentionDirectoryUser[] = [],
   selfJid?: string | null,
+  seenDirectoryUsers: readonly MentionDirectoryUser[] = directoryUsers,
 ): MentionCandidate[] {
   const candidates: MentionCandidate[] = BROADCAST_MENTIONS.map((username) => ({
     username,
@@ -157,7 +161,28 @@ export function mentionAutocompleteCandidates(
 
   const listedJids = new Set(candidates.flatMap((candidate) => candidate.jid ? [bareJidKey(candidate.jid)] : []));
   if (selfJid) listedJids.add(bareJidKey(selfJid));
-  for (const user of directoryUsers) {
+  const listed = [...candidates, ...directoryCandidates(directoryUsers, seen, listedJids)];
+  // The send path resolves labels against every directory user seen in
+  // this room's searches (`withDirectoryMentionJids`), not only the current
+  // results: a display name one of them shares inserts the username.
+  const pool = [...listed, ...directoryCandidates(seenDirectoryUsers, seen, listedJids)];
+  return listed.map((candidate) =>
+    candidate.kind !== "broadcast"
+      && mentionCandidateLabel(candidate) !== candidate.username
+      && mentionInsertionLabel(candidate, pool) === candidate.username
+      ? { ...candidate, labelShared: true }
+      : candidate,
+  );
+}
+
+/** Directory users as candidates, skipping labels and JIDs already listed. */
+function directoryCandidates(
+  users: readonly MentionDirectoryUser[],
+  seen: Set<string>,
+  listedJids: Set<string>,
+): MentionCandidate[] {
+  const candidates: MentionCandidate[] = [];
+  for (const user of users) {
     const canonical = canonicalMentionIdentifier(user.username);
     const jidKey = bareJidKey(user.jid);
     if (!canonical || !jidKey || seen.has(canonical) || listedJids.has(jidKey)) continue;
@@ -170,7 +195,6 @@ export function mentionAutocompleteCandidates(
     seen.add(canonical);
     listedJids.add(jidKey);
   }
-
   return candidates;
 }
 

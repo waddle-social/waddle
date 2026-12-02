@@ -301,6 +301,22 @@ describe("mention candidates by display name", () => {
     expect(mentionInsertionLabel(alice, [alice, bob])).toBe("alice");
   });
 
+  test("a display name shared with a user from an earlier search inserts the username", () => {
+    const sam1 = { username: "sam1", jid: "sam1@example.com", displayName: "Sam" };
+    const sam2 = { username: "sam2", jid: "sam2@example.com", displayName: "Sam" };
+    // The current results hold only sam1; sam2 was seen in an earlier search,
+    // so the send map leaves "Sam" unmapped.
+    const candidates = mentionAutocompleteCandidates([], [sam1], null, [sam1, sam2]);
+    const picked = candidates.at(-1)!;
+    expect(mentionCandidateLabel(picked)).toBe("Sam");
+    expect(mentionInsertionLabel(picked, candidates)).toBe("sam1");
+    expect(withDirectoryMentionJids({}, [sam1, sam2])).not.toHaveProperty("Sam");
+    // Alone, the display name goes in and is mapped.
+    const alone = mentionAutocompleteCandidates([], [sam1], null, [sam1]);
+    expect(mentionInsertionLabel(alone.at(-1)!, alone)).toBe("Sam");
+    expect(withDirectoryMentionJids({}, [sam1])).toHaveProperty("Sam", "sam1@example.com");
+  });
+
   test("directory display names that fold alike are not mapped", () => {
     expect(withDirectoryMentionJids({}, [
       { username: "soren1", jid: "soren1@example.com", displayName: "Søren" },
