@@ -4,11 +4,11 @@ import XCTest
 
 final class UpdateChannelTests: XCTestCase {
     func testReleaseSeesOnlyTheDefaultFeedChannel() {
-        XCTAssertEqual(UpdateChannel.release.feedChannels, [])
+        XCTAssertEqual(UpdateChannel.release.additionalFeedChannels, [])
     }
 
     func testUnstableAddsTheUnstableFeedChannel() {
-        XCTAssertEqual(UpdateChannel.unstable.feedChannels, ["unstable"])
+        XCTAssertEqual(UpdateChannel.unstable.additionalFeedChannels, ["unstable"])
     }
 
     @MainActor

@@ -16,9 +16,11 @@ packages:
     url: https://github.com/livekit/client-sdk-swift
     exactVersion: 2.19.0
   # Self-update for the Developer ID build only; see Waddle-macOS-Direct.
+  # Pinned exactly: it installs code, and developer-id-dmg.sh runs its
+  # sign_update tool.
   Sparkle:
     url: https://github.com/sparkle-project/Sparkle
-    from: 2.10.1
+    exactVersion: 2.10.1
 settings:
   base:
     SWIFT_VERSION: 5.0
@@ -58,6 +60,21 @@ targetTemplates:
         script: |
           set -euo pipefail
           env -u SDKROOT -u SDK_NAME -u EFFECTIVE_PLATFORM_NAME -u PLATFORM_NAME -u ARCHS -u CURRENT_ARCH xcrun --sdk macosx swift "$SRCROOT/scripts/sync_brand_assets.swift"
+    entitlements:
+      properties:
+        com.apple.developer.aps-environment: development
+        # The Mac App Store and TestFlight reject builds without the sandbox.
+        com.apple.security.app-sandbox: true
+        # XMPP connection, device-authorization sign-in, XEP-0363 uploads.
+        com.apple.security.network.client: true
+        # Composer file importer and gallery Save panel.
+        com.apple.security.files.user-selected.read-write: true
+        # Call media: publishing the microphone and camera.
+        com.apple.security.device.audio-input: true
+        com.apple.security.device.camera: true
+        # WebRTC media binds UDP sockets and receives on them; not yet
+        # confirmed necessary with a signed build (#2480).
+        com.apple.security.network.server: true
     settings:
       base:
         PRODUCT_MODULE_NAME: Waddle
@@ -135,20 +152,6 @@ targets:
     templates: [MacApp]
     entitlements:
       path: Waddle/Platform/Waddle-macOS.entitlements
-      properties:
-        com.apple.developer.aps-environment: development
-        # The Mac App Store and TestFlight reject builds without the sandbox.
-        com.apple.security.app-sandbox: true
-        # XMPP connection, device-authorization sign-in, XEP-0363 uploads.
-        com.apple.security.network.client: true
-        # Composer file importer and gallery Save panel.
-        com.apple.security.files.user-selected.read-write: true
-        # Call media: publishing the microphone and camera.
-        com.apple.security.device.audio-input: true
-        com.apple.security.device.camera: true
-        # WebRTC media binds UDP sockets and receives on them; not yet
-        # confirmed necessary with a signed build (#2480).
-        com.apple.security.network.server: true
     settings:
       base:
         PRODUCT_NAME: Waddle-macOS
@@ -176,19 +179,6 @@ targets:
     entitlements:
       path: Waddle/Platform/Waddle-macOS-Direct.entitlements
       properties:
-        com.apple.developer.aps-environment: development
-        # The Mac App Store and TestFlight reject builds without the sandbox.
-        com.apple.security.app-sandbox: true
-        # XMPP connection, device-authorization sign-in, XEP-0363 uploads.
-        com.apple.security.network.client: true
-        # Composer file importer and gallery Save panel.
-        com.apple.security.files.user-selected.read-write: true
-        # Call media: publishing the microphone and camera.
-        com.apple.security.device.audio-input: true
-        com.apple.security.device.camera: true
-        # WebRTC media binds UDP sockets and receives on them; not yet
-        # confirmed necessary with a signed build (#2480).
-        com.apple.security.network.server: true
         # Sparkle's installer runs outside the sandbox; the app reaches it
         # through these two services.
         com.apple.security.temporary-exception.mach-lookup.global-name:

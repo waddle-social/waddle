@@ -55,7 +55,7 @@ final class AppUpdater: NSObject {
 
 extension AppUpdater: SPUUpdaterDelegate {
     func allowedChannels(for updater: SPUUpdater) -> Set<String> {
-        channel().feedChannels
+        channel().additionalFeedChannels
     }
 }
 
@@ -68,9 +68,14 @@ extension AppUpdater: @preconcurrency SPUStandardUserDriverDelegate {
     }
 
     func standardUserDriverWillHandleShowingUpdate(_ handleShowingUpdate: Bool, forUpdate update: SUAppcastItem, state: SPUUserUpdateState) {
-        guard !handleShowingUpdate else { return }
-        isHoldingPrompt = true
+        // A manual check during the call shows the update itself.
+        isHoldingPrompt = !handleShowingUpdate
         showHeldPromptAfterCall()
+    }
+
+    /// Skipped, postponed or installed: nothing is left to bring forward.
+    func standardUserDriverWillFinishUpdateSession() {
+        isHoldingPrompt = false
     }
 }
 #endif
