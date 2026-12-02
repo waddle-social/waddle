@@ -86,6 +86,17 @@ impl DatabaseChannelSpaceLinkStore {
         self.db.clone()
     }
 
+    /// Wrap a tenant database whose schema is the consolidated baseline
+    /// (ADR-0022): no schema initialisation runs.
+    pub fn from_baseline_database(db: Database) -> Result<Self, ChannelSpaceLinkError> {
+        if !db.schema_is_baseline() {
+            return Err(ChannelSpaceLinkError::Storage(
+                "channel-space links need a baseline-schema tenant database".to_string(),
+            ));
+        }
+        Ok(Self { db })
+    }
+
     /// Open (or create) the link storage at `database_url`. When `None`,
     /// an ephemeral in-memory SQLite database is used. PostgreSQL uses the
     /// legacy raw initializer and invalidates the paired-store preparation

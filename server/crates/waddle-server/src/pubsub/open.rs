@@ -22,6 +22,17 @@ impl DatabasePubSubStorage {
         Ok(storage)
     }
 
+    /// Wrap a tenant database whose schema is the consolidated baseline
+    /// (ADR-0022): no schema initialisation runs.
+    pub fn from_baseline_database(db: Database) -> Result<Self, XmppError> {
+        if !db.schema_is_baseline() {
+            return Err(XmppError::internal(
+                "PubSub storage needs a baseline-schema tenant database".to_string(),
+            ));
+        }
+        Ok(Self { db })
+    }
+
     pub fn database(&self) -> Database {
         self.db.clone()
     }
