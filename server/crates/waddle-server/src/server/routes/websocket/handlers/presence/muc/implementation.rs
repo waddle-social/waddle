@@ -2005,7 +2005,7 @@ pub(in crate::server::routes::websocket::handlers::presence::muc) async fn handl
             .deps
             .app_state
             .account_display_names
-            .resolve_many(&named_accounts)
+            .resolve_many(&named_accounts, |account| state.db_of(account))
             .await;
         let display_name_of = |jid: &FullJid| display_names.get(&jid.to_bare()).map(String::as_str);
         let joiner_display_name = if remote {

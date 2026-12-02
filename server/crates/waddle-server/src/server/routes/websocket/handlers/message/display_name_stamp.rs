@@ -22,11 +22,12 @@ pub(super) async fn stamp_sender_display_name(
 ) {
     let name = match deps.web_socket_state {
         Some(state) if message.type_ != MessageType::Error => {
+            let account = sender.to_bare();
             state
                 .deps
                 .app_state
                 .account_display_names
-                .resolve(&sender.to_bare())
+                .resolve(&state.db_of(&account), &account)
                 .await
         }
         _ => None,

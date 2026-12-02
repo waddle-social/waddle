@@ -69,16 +69,21 @@ impl ExtensionHostAdapter {
             (*self.state.deps.protocol.dispatcher).clone(),
         );
         machine.transition_to_ready(sender.clone(), false);
-        let blocklist = self
-            .state
-            .deps
-            .protocol
-            .blocking_storage
+        let stores = crate::server::tenant_background::TenantInterpretStores::of_tenant(
+            &self.state,
+            &invoking_tenant,
+        );
+        let blocklist = stores
+            .blocking
             .list_blocked_jid_entries(&requester)
             .await
             .map_err(|error| ExtensionHostAdapterError::Storage(error.to_string()))?;
         machine.set_blocklist(Blocklist::new(blocklist));
-        let mut deps = self.interpret_deps(invocation.session.as_ref(), invoking_tenant.domain());
+        let mut deps = self.interpret_deps(
+            &stores,
+            invocation.session.as_ref(),
+            invoking_tenant.domain(),
+        );
         deps.host_sender = Some(interpret::HostOwnedResources::Sender(sender.clone()));
         let plan = interpret::plan_message_dispatch(&mut machine, message, &deps).await;
         if let Some(failure) = plan.failure {
