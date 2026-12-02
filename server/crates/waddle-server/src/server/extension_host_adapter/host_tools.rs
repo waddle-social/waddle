@@ -279,11 +279,10 @@ impl ext_host::ExtensionHostTools for ExtensionHostAdapter {
             .iter()
             .map(|id| id.as_str().to_string())
             .collect::<Vec<_>>();
-        let stored = self
-            .state
-            .deps
-            .protocol
-            .pubsub_storage
+        let pubsub = crate::server::tenant_sweeps::runtime_of_tenant(&self.state, tenant_id)
+            .map(|runtime| self.tenant_pubsub(&runtime))
+            .ok_or_else(|| host_tool_error(ExtensionHostAdapterError::NotAuthorized))?;
+        let stored = pubsub
             .get_items(&owner, node_name, request.max_items, &id_filter)
             .await
             .map_err(|error| {
@@ -424,11 +423,11 @@ impl ExtensionHostAdapter {
         localpart: &NodeRef,
         domain: &DomainRef,
     ) -> Result<Session, ext_host::HostToolError> {
-        let row = self
-            .state
-            .deps
-            .app_state
-            .db_pool
+        let db = crate::server::tenant_sweeps::db_of(
+            &self.state,
+            &BareJid::from_parts(Some(localpart), domain),
+        );
+        let row = db
             .global_actor()
             .ask(DbQueryOne {
                 // `localpart` is canonical, the form account keys are stored
@@ -470,10 +469,7 @@ impl ExtensionHostAdapter {
         domain: &DomainRef,
     ) -> Result<Session, ext_host::HostToolError> {
         let user_jid = BareJid::from_parts(Some(localpart), domain);
-        self.state
-            .deps
-            .app_state
-            .db_pool
+        crate::server::tenant_sweeps::db_of(&self.state, &user_jid)
             .global_actor()
             .ask(DbQueryOne {
                 sql: "SELECT 1 FROM native_users WHERE jid_key = ?".to_string(),

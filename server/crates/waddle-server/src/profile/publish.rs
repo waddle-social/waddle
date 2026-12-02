@@ -392,11 +392,7 @@ async fn avatar_metadata_present(
     deps: &ProfilePublishDeps,
     jid: &BareJid,
 ) -> Result<bool, ProfileSyncError> {
-    let items = deps
-        .state
-        .deps
-        .protocol
-        .pubsub_storage
+    let items = crate::server::tenant_sweeps::pubsub_storage_of(&deps.state, jid)
         .get_items(jid, NODE_AVATAR_METADATA, Some(1), &[])
         .await?;
     let Some(item) = items.into_iter().next() else {
@@ -440,11 +436,7 @@ async fn read_existing_vcard4(
     deps: &ProfilePublishDeps,
     jid: &BareJid,
 ) -> Result<Option<Element>, ProfileSyncError> {
-    let items = deps
-        .state
-        .deps
-        .protocol
-        .pubsub_storage
+    let items = crate::server::tenant_sweeps::pubsub_storage_of(&deps.state, jid)
         .get_items(jid, PEP_NODE_VCARD4, Some(1), &[VCARD4_ITEM_ID.to_string()])
         .await?;
     let Some(item) = items.into_iter().next() else {
@@ -476,7 +468,7 @@ async fn ensure_canonical_pep_node(
     jid: &BareJid,
     node: &str,
 ) -> Result<(), ProfileSyncError> {
-    let storage = &state.deps.protocol.pubsub_storage;
+    let storage = &crate::server::tenant_sweeps::pubsub_storage_of(state, jid);
     let (existing, _) = storage.get_or_create_node(jid, node).await?;
     if node == NODE_AVATAR_DATA || node == NODE_AVATAR_METADATA {
         storage.repair_legacy_avatar_node(jid, node).await?;
@@ -501,10 +493,7 @@ async fn publish_and_fan_out(
     item: &PubSubItem,
     item_id: &str,
 ) -> Result<(), ProfileSyncError> {
-    state
-        .deps
-        .protocol
-        .pubsub_storage
+    crate::server::tenant_sweeps::pubsub_storage_of(state, jid)
         .publish_item(jid, node, item, Some(jid), false)
         .await?;
 

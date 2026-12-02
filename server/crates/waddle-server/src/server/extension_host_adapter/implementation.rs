@@ -170,6 +170,31 @@ impl ExtensionHostAdapter {
 
     /// The tenant the invocation acts for, while this process still serves
     /// it.
+    /// The PubSub storage of the tenant that invoked the host.
+    pub(in crate::server::extension_host_adapter) fn invocation_pubsub(
+        &self,
+        invocation: &ExtensionInvocation,
+    ) -> Result<std::sync::Arc<dyn waddle_xmpp::pubsub::PubSubStorage>, ExtensionHostAdapterError>
+    {
+        let runtime =
+            crate::server::tenant_sweeps::runtime_of_tenant(&self.state, &invocation.tenant_id)
+                .ok_or(ExtensionHostAdapterError::NotAuthorized)?;
+        Ok(self.tenant_pubsub(&runtime))
+    }
+
+    /// `runtime`'s PubSub storage; a tenant still on the deployment's
+    /// objects answers with the deployment's.
+    pub(in crate::server::extension_host_adapter) fn tenant_pubsub(
+        &self,
+        runtime: &crate::server::tenant_runtime::TenantRuntime,
+    ) -> std::sync::Arc<dyn waddle_xmpp::pubsub::PubSubStorage> {
+        if runtime.has_own_services() {
+            std::sync::Arc::clone(&runtime.pubsub_storage)
+        } else {
+            std::sync::Arc::clone(&self.state.deps.protocol.pubsub_storage)
+        }
+    }
+
     pub(in crate::server) fn invocation_tenant(
         &self,
         invocation: &ExtensionInvocation,
@@ -233,10 +258,14 @@ impl ExtensionHostAdapter {
         }
     }
 
+    /// The roster storage of the tenant `owner` is at.
     pub(in crate::server::extension_host_adapter) async fn roster_storage(
         &self,
+        owner: &BareJid,
     ) -> Result<DatabaseRosterStorage, ExtensionHostAdapterError> {
-        Ok(self.state.deps.app_state.db_pool.roster_storage().clone())
+        Ok(crate::server::tenant_sweeps::db_of(&self.state, owner)
+            .roster_storage()
+            .clone())
     }
 
     pub(in crate::server::extension_host_adapter) async fn roster_item(
@@ -244,7 +273,7 @@ impl ExtensionHostAdapter {
         owner: &BareJid,
         contact: &BareJid,
     ) -> Result<Option<RosterItem>, ExtensionHostAdapterError> {
-        let storage = self.roster_storage().await?;
+        let storage = self.roster_storage(owner).await?;
         let row = storage
             .get_roster_item(owner, contact)
             .await
