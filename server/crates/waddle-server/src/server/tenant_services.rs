@@ -1,0 +1,185 @@
+//! Per-tenant storage services built on one tenant's Turso database
+//! (ADR-0022 "Design" item 1, slice 1).
+//!
+//! [`TenantServices`] is the DB-backed subset of a
+//! [`TenantRuntime`](crate::server::tenant_runtime::TenantRuntime): a
+//! [`DatabasePool`] over the tenant's database plus the inbox, PubSub, Spaces
+//! metadata and channel-link stores built on that same handle. The database
+//! is provisioned from the consolidated baseline schema, so no store runs
+//! schema DDL.
+//!
+//! Still on the deployment's shared objects after this slice: the room
+//! registry, the permission actor, the ingress-side stores (MAM, SM, pending
+//! delivery, ingress UoW), lineage, and every consumer that reads `AppState`
+//! instead of its tenant's runtime. The default tenant keeps the shared pool
+//! until the storage switch.
+
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use waddle_broker_core::identity::TenantId;
+use waddle_tenancy::tenant_schema::{TENANT_BASELINE_SQL, TENANT_SCHEMA_VERSION};
+use waddle_tenancy::{build_template, provision_from_template, TenantDb, TenantDbOptions};
+
+use crate::channel_space_links::{ChannelSpaceLinkError, DatabaseChannelSpaceLinkStore};
+use crate::db::{Database, DatabasePool};
+use crate::inbox::DatabaseInboxStorage;
+use crate::pubsub::DatabasePubSubStorage;
+use crate::spaces_metadata::{DatabaseSpacesMetadataStore, SpacesMetadataError};
+use waddle_xmpp::inbox::storage::InboxStorageError;
+
+/// Why a tenant's services could not be built.
+#[derive(Debug, thiserror::Error)]
+pub enum TenantServicesError {
+    #[error("tenant database: {0}")]
+    Database(#[from] waddle_tenancy::TenantDbError),
+    #[error("inbox storage: {0}")]
+    Inbox(#[from] InboxStorageError),
+    #[error("pubsub storage: {0}")]
+    PubSub(#[from] waddle_xmpp::XmppError),
+    #[error("spaces metadata storage: {0}")]
+    SpacesMetadata(#[from] SpacesMetadataError),
+    #[error("channel-space link storage: {0}")]
+    ChannelSpaceLinks(#[from] ChannelSpaceLinkError),
+}
+
+/// One tenant's DB-backed services, all on the tenant's own database.
+pub struct TenantServices {
+    pub db: Arc<DatabasePool>,
+    pub inbox_storage: Arc<DatabaseInboxStorage>,
+    pub pubsub_storage: Arc<DatabasePubSubStorage>,
+    pub spaces_metadata_store: Arc<DatabaseSpacesMetadataStore>,
+    pub channel_space_link_store: Arc<DatabaseChannelSpaceLinkStore>,
+}
+
+impl TenantServices {
+    /// Build the services over an opened baseline-schema tenant database.
+    pub fn from_tenant_db(name: &str, tenant_db: TenantDb) -> Result<Self, TenantServicesError> {
+        Self::from_database(Database::from_tenant_db(name, tenant_db))
+    }
+
+    pub(crate) fn from_database(db: Database) -> Result<Self, TenantServicesError> {
+        let inbox_storage = Arc::new(DatabaseInboxStorage::from_baseline_database(db.clone())?);
+        let pubsub_storage = Arc::new(DatabasePubSubStorage::from_baseline_database(db.clone())?);
+        let spaces_metadata_store = Arc::new(DatabaseSpacesMetadataStore::from_baseline_database(
+            db.clone(),
+        )?);
+        let channel_space_link_store = Arc::new(
+            DatabaseChannelSpaceLinkStore::from_baseline_database(db.clone())?,
+        );
+        Ok(Self {
+            db: Arc::new(DatabasePool::from_database(db)),
+            inbox_storage,
+            pubsub_storage,
+            spaces_metadata_store,
+            channel_space_link_store,
+        })
+    }
+}
+
+impl std::fmt::Debug for TenantServices {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("TenantServices").finish_non_exhaustive()
+    }
+}
+
+/// Opens each tenant's database under one data directory, provisioning a new
+/// file from the baseline template, and builds its [`TenantServices`].
+#[derive(Debug, Clone)]
+pub struct TenantServicesFactory {
+    data_dir: PathBuf,
+    options: TenantDbOptions,
+}
+
+impl TenantServicesFactory {
+    /// A factory storing `<data_dir>/<tenant>.db`. The baseline template is
+    /// built once under `data_dir` if absent.
+    pub fn new(data_dir: impl Into<PathBuf>) -> Self {
+        Self {
+            data_dir: data_dir.into(),
+            options: TenantDbOptions::default().with_expected_schema_version(TENANT_SCHEMA_VERSION),
+        }
+    }
+
+    /// `TenantId` is a validated lowercase DNS name, so it is a safe file name.
+    fn tenant_path(&self, tenant_id: &TenantId) -> PathBuf {
+        self.data_dir.join(format!("{}.db", tenant_id.as_str()))
+    }
+
+    async fn template(&self) -> Result<PathBuf, TenantServicesError> {
+        let template = self.data_dir.join("template.db");
+        if !Path::new(&template).exists() {
+            build_template(&template, TENANT_BASELINE_SQL, TENANT_SCHEMA_VERSION).await?;
+        }
+        Ok(template)
+    }
+
+    /// Open `tenant_id`'s services, creating its database from the template
+    /// when the file does not exist.
+    pub async fn open(&self, tenant_id: &TenantId) -> Result<TenantServices, TenantServicesError> {
+        let path = self.tenant_path(tenant_id);
+        if !path.exists() {
+            let template = self.template().await?;
+            provision_from_template(&template, &path).await?;
+        }
+        let tenant_db = TenantDb::open(&path, self.options.clone()).await?;
+        TenantServices::from_tenant_db(tenant_id.as_str(), tenant_db)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use waddle_xmpp::pubsub::PubSubStorage;
+
+    fn id(raw: &str) -> TenantId {
+        TenantId::parse(raw).expect("tenant id")
+    }
+
+    #[tokio::test]
+    async fn each_tenant_gets_its_own_database_and_stores() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let factory = TenantServicesFactory::new(dir.path());
+        let a = factory.open(&id("a.example")).await.expect("a");
+        let b = factory.open(&id("b.example")).await.expect("b");
+
+        let owner: jid::BareJid = "owner@a.example".parse().expect("jid");
+        a.pubsub_storage
+            .get_or_create_node(&owner, "node")
+            .await
+            .expect("node in a");
+        assert!(dir.path().join("a.example.db").exists());
+        assert!(dir.path().join("b.example.db").exists());
+        // b's PubSub store sees none of a's nodes.
+        let (_, created) = b
+            .pubsub_storage
+            .get_or_create_node(&owner, "node")
+            .await
+            .expect("node in b");
+        assert!(created, "b must not see a's node");
+        assert!(a.db.global().schema_is_baseline());
+    }
+
+    #[tokio::test]
+    async fn reopening_keeps_the_tenants_data() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let owner: jid::BareJid = "owner@a.example".parse().expect("jid");
+        {
+            let factory = TenantServicesFactory::new(dir.path());
+            let services = factory.open(&id("a.example")).await.expect("open");
+            services
+                .pubsub_storage
+                .get_or_create_node(&owner, "node")
+                .await
+                .expect("create");
+        }
+        let factory = TenantServicesFactory::new(dir.path());
+        let services = factory.open(&id("a.example")).await.expect("reopen");
+        let (_, created) = services
+            .pubsub_storage
+            .get_or_create_node(&owner, "node")
+            .await
+            .expect("lookup");
+        assert!(!created);
+    }
+}
