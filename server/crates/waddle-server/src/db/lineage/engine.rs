@@ -197,7 +197,9 @@ pub async fn sqlite_pool_is_in_memory(pool: &SqlitePool) -> Result<bool, Databas
     Ok(matches!(filename.as_str(), "" | ":memory:"))
 }
 
-async fn ensure_table_in_transaction(tx: &mut Transaction<'_>) -> Result<(), DatabaseError> {
+pub(super) async fn ensure_table_in_transaction(
+    tx: &mut Transaction<'_>,
+) -> Result<(), DatabaseError> {
     tx.execute(lineage_table_sql(), ()).await?;
     validate_column_set(tx).await
 }
@@ -242,7 +244,7 @@ pub(crate) async fn verify_in_transaction(
 }
 
 #[async_trait::async_trait]
-trait LineageQuery {
+pub(super) trait LineageQuery {
     async fn lineage_query(&mut self, sql: &str, params: Vec<Value>)
         -> Result<Rows, DatabaseError>;
 }
@@ -274,7 +276,7 @@ impl LineageQuery for ConnectionGuard {
 /// `WHERE id = 1` reads would miss the latter and enrollment would then
 /// write a SECOND row into a table already deemed singleton. Both shapes
 /// are typed malformed-table refusals.
-async fn ensure_single_row(query: &mut impl LineageQuery) -> Result<(), DatabaseError> {
+pub(super) async fn ensure_single_row(query: &mut impl LineageQuery) -> Result<(), DatabaseError> {
     let mut rows = query
         .lineage_query(
             "SELECT COUNT(*), COALESCE(SUM(CASE WHEN id = 1 THEN 0 ELSE 1 END), 0) \
@@ -338,13 +340,15 @@ fn verify_deployment_uuid(
     }
 }
 
-fn required_deployment_uuid(config: &LineageConfig) -> Result<DeploymentUuid, DatabaseError> {
+pub(super) fn required_deployment_uuid(
+    config: &LineageConfig,
+) -> Result<DeploymentUuid, DatabaseError> {
     config
         .deployment_uuid
         .ok_or(LineageError::DeploymentUuidRequired.into())
 }
 
-async fn read_record(
+pub(super) async fn read_record(
     query: &mut impl LineageQuery,
 ) -> Result<Option<LineageRecord>, DatabaseError> {
     let sql = read_row_sql("_lineage");
@@ -385,7 +389,7 @@ async fn insert_record(
     Ok(())
 }
 
-async fn update_record(
+pub(super) async fn update_record(
     tx: &mut Transaction<'_>,
     record: LineageRecord,
 ) -> Result<(), DatabaseError> {

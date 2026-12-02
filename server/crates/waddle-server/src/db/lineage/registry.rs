@@ -14,6 +14,9 @@ use super::{verify, verify_via_sqlite_pool, AttestedLineage};
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum DurableStore {
     Global,
+    /// One tenant's whole database (ADR-0022): every store of the tenant
+    /// lives in it, so the other boundaries alias this one.
+    Tenant,
     Mam,
     Sm,
     PendingDelivery,
@@ -27,6 +30,7 @@ impl fmt::Display for DurableStore {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter.write_str(match self {
             Self::Global => "global",
+            Self::Tenant => "tenant",
             Self::Mam => "mam",
             Self::Sm => "sm",
             Self::PendingDelivery => "pending_delivery",
@@ -47,6 +51,9 @@ pub enum LineageStatus {
     /// The lineage table or row is structurally unusable (unknown format,
     /// invalid UUIDs, multiple rows, missing columns).
     MalformedLineage,
+    /// The ingress protocol epoch is bound to a different lineage than the
+    /// database holds (a restore or copy that kept the epoch row).
+    EpochLineageMismatch,
     /// A transport-level failure (connection loss, pool exhaustion) kept the
     /// probe from reaching the database at all. Transient by construction.
     ProbeError,
@@ -61,6 +68,7 @@ impl LineageStatus {
             Self::MissingLineage => "missing_lineage",
             Self::DeploymentUuidMismatch => "deployment_uuid_mismatch",
             Self::MalformedLineage => "malformed_lineage",
+            Self::EpochLineageMismatch => "epoch_lineage_mismatch",
             Self::ProbeError => "probe_error",
             Self::ProbeTimeout => "probe_timeout",
             Self::VerificationFailed => "verification_failed",
@@ -295,6 +303,9 @@ fn status_for_error(error: &DatabaseError) -> LineageStatus {
             | super::LineageError::MalformedTable { .. }
             | super::LineageError::InvalidUuid { .. },
         ) => LineageStatus::MalformedLineage,
+        DatabaseError::Lineage(super::LineageError::EpochLineageMismatch { .. }) => {
+            LineageStatus::EpochLineageMismatch
+        }
         error if is_transport_error(error) => LineageStatus::ProbeError,
         _ => LineageStatus::VerificationFailed,
     }
@@ -317,6 +328,20 @@ fn is_transport_error(error: &DatabaseError) -> bool {
                 | sqlx::Error::PoolClosed
                 | sqlx::Error::WorkerCrashed
         ),
+        // A tenant database that is closed, busy or whose file cannot be read
+        // did not answer; a schema or SQL error did.
+        DatabaseError::Tenant(source) => {
+            use waddle_tenancy::TenantDbError as T;
+            matches!(
+                source,
+                T::Busy(_)
+                    | T::Conflict(_)
+                    | T::Io { .. }
+                    | T::Closed
+                    | T::TooManyOpen { .. }
+                    | T::TransactionTimedOut
+            )
+        }
         _ => false,
     }
 }
