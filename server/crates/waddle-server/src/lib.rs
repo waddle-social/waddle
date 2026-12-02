@@ -30,6 +30,7 @@ pub mod ingress_substrate;
 /// Atomic PostgreSQL ingress transaction seam (#1654).
 pub mod ingress_uow;
 pub mod metrics;
+pub mod migrate_control_db;
 pub mod muc_destroy_completion_outbox;
 /// File-armed seam on the owner-IQ room destroy reply, for the cluster
 /// suite. Absent from every build without the `test-support` feature.

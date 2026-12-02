@@ -65,6 +65,7 @@ pub mod ingress_receipt_custody;
 pub mod ingress_relation_uow_lab;
 pub mod ingress_support;
 pub mod isr_conformance_ws;
+pub mod migrate_control_db;
 pub mod multi_tenant_domain_routing;
 #[path = "notification_outbox/main.rs"]
 pub mod notification_outbox;
