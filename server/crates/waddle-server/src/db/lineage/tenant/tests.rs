@@ -4,8 +4,13 @@ use std::time::Duration;
 use waddle_tenancy::tenant_schema::{TENANT_BASELINE_SQL, TENANT_SCHEMA_VERSION};
 use waddle_tenancy::{build_template, provision_from_template, TenantDb, TenantDbOptions};
 
-use super::*;
-use crate::db::lineage::{DeploymentUuid, LineageStatus};
+use super::{adopt_tenant_if_matched, bootstrap_tenant, tenant_lineage_registry, verify_tenant};
+use crate::config::LineageConfig;
+use crate::db::lineage::{
+    AdoptOutcome, DeploymentUuid, DurableStore, LineageAction, LineageError, LineageStatus,
+    LineageUuid,
+};
+use crate::db::{Database, DatabaseError};
 
 const DEPLOYMENT: &str = "018f47b2-4b2e-7a3a-9a4c-52a5a6a90001";
 
