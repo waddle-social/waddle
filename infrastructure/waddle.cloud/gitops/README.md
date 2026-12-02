@@ -38,7 +38,7 @@ artifact from `main`:
 
 | Artifact | Published by | Contents | Applied by |
 | --- | --- | --- | --- |
-| `gitops-waddle-server` | `server/env.cue` `publishContainerImage` | `waddle-server/` with the server and extension digests | `infra-waddle-server` |
+| `gitops-waddle-server` | `server/env.cue` `publishContainerImage` | `waddle-server/` (the SpiceDB cluster and its CNPG database only; the old Postgres-backed server release is removed) | `infra-waddle-server` |
 | `gitops-waddle-operator` | `operator/env.cue` `publishGitops` | `waddle-operator/` (CRDs included) with the operator digest | `infra-waddle-operator` |
 | `gitops-waddle-next-server-image` | `server/env.cue` `publishWaddleNextServerImage` | `waddle-next-server-image/` with the server digest | `infra-waddle-next-server-image` |
 
