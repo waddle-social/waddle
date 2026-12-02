@@ -676,7 +676,7 @@ public final class TimelineStore {
             updated = drainParked(into: updated, conversation: conversation)
         }
         entries[conversation]?[index] = updated
-        publish(conversation)
+        publish(conversation, changedAt: index)
         return true
     }
 
@@ -803,13 +803,22 @@ public final class TimelineStore {
 
     // MARK: - Publishing
 
-    private func publish(_ conversation: ConversationID) {
+    /// Publishes `conversation`'s rows. `changedAt` names the one entry
+    /// that changed when nothing else did: no entry was added, removed or
+    /// moved, and no evidence about threads changed. A change to an
+    /// entry's mutations leaves how every other entry is shown as it was,
+    /// so that row is then published alone when the timeline can take it.
+    private func publish(_ conversation: ConversationID, changedAt index: Int? = nil) {
         if conversationsChangedInBatch != nil {
             conversationsChangedInBatch?.insert(conversation)
             return
         }
         performanceSignposts.withInterval(.timelinePublish) {
             let list = entries[conversation] ?? []
+            if let index, residentThreadEvidence[conversation] == nil,
+               timeline(for: conversation).publishAlone(enriched(list[index], among: list), at: index) {
+                return
+            }
             let items = list.map { enriched($0, among: list) }
             var retained: [String: TimelineItem] = [:]
             if let evidence = residentThreadEvidence[conversation] {
