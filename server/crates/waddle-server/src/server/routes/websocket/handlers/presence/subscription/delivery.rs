@@ -310,7 +310,7 @@ pub async fn broadcast_unavailable_for_terminated_session(
     state: &WebSocketState,
     from: &FullJid,
 ) -> TerminatedPresenceBroadcastOutcome {
-    let Some(storage) = roster_storage(state).await else {
+    let Some(storage) = roster_storage(state, &from.to_bare()).await else {
         return TerminatedPresenceBroadcastOutcome::Failed;
     };
     let from_bare = from.to_bare();

@@ -304,12 +304,12 @@ pub(super) async fn handle_extension_route_items(
             return vec![iq_to_xml(build_pubsub_error(iq, PubSubError::Forbidden))];
         }
     }
-    match state
-        .deps
-        .protocol
-        .pubsub_storage
-        .get_node(request.target_jid, request.node)
-        .await
+    match crate::server::routes::websocket::handlers::tenant_stores::pubsub(
+        state,
+        request.target_jid,
+    )
+    .get_node(request.target_jid, request.node)
+    .await
     {
         Ok(Some(_)) => {}
         Ok(None) => return vec![iq_to_xml(build_pubsub_items_result(iq, node, &[]))],
@@ -318,23 +318,24 @@ pub(super) async fn handle_extension_route_items(
             return vec![iq_to_xml(build_pubsub_error(iq, PubSubError::NodeNotFound))];
         }
     }
-    if let Err(error) = state
-        .deps
-        .protocol
-        .pubsub_storage
-        .set_affiliation(
-            request.target_jid,
-            request.node,
-            request.requester_jid,
-            waddle_xmpp::pubsub::Affiliation::Member,
-        )
-        .await
+    if let Err(error) =
+        crate::server::routes::websocket::handlers::tenant_stores::pubsub(state, request.target_jid)
+            .set_affiliation(
+                request.target_jid,
+                request.node,
+                request.requester_jid,
+                waddle_xmpp::pubsub::Affiliation::Member,
+            )
+            .await
     {
         warn!(node, error = %error, "Failed to sync extension route PubSub affiliation");
         return vec![iq_to_xml(build_pubsub_error(iq, PubSubError::Forbidden))];
     }
     match crate::pubsub_authz::can_subscribe(
-        &state.deps.protocol.pubsub_storage,
+        &crate::server::routes::websocket::handlers::tenant_stores::pubsub(
+            state,
+            request.target_jid,
+        ),
         request.target_jid,
         request.node,
         request.requester_jid,
@@ -349,17 +350,17 @@ pub(super) async fn handle_extension_route_items(
             return vec![iq_to_xml(build_pubsub_error(iq, PubSubError::Forbidden))];
         }
     }
-    match state
-        .deps
-        .protocol
-        .pubsub_storage
-        .get_items(
-            request.target_jid,
-            request.node,
-            request.max_items,
-            request.item_ids,
-        )
-        .await
+    match crate::server::routes::websocket::handlers::tenant_stores::pubsub(
+        state,
+        request.target_jid,
+    )
+    .get_items(
+        request.target_jid,
+        request.node,
+        request.max_items,
+        request.item_ids,
+    )
+    .await
     {
         Ok(stored_items) => {
             let items: Vec<_> = stored_items

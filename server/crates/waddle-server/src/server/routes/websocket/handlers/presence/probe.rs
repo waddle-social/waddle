@@ -15,7 +15,7 @@ pub(super) async fn handle_presence_probe(
     suppress_unavailable: bool,
     ordered_relay_origin: Option<&OrderedRelayRouteOrigin>,
 ) {
-    let blocking = blocking_storage(state);
+    let blocking = blocking_storage(state, &to);
     let target_blocklist = match blocking.load_blocklist(&to).await {
         Ok(blocklist) => blocklist,
         Err(error) => {
@@ -323,7 +323,7 @@ async fn presence_probe_authorized(state: &WebSocketState, from: &BareJid, to: &
     if from == to {
         return true;
     }
-    let Some(storage) = roster_storage(state).await else {
+    let Some(storage) = roster_storage(state, from).await else {
         return false;
     };
     match storage.get_roster_item(from, to).await {

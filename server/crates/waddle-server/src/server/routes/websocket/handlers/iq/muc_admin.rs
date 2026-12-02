@@ -816,8 +816,10 @@ async fn recover_admin_result_after_actor_failure(
     items: &[AdminItem],
     sender_jid: &FullJid,
 ) -> (AdminReconciliationOutcome, bool) {
-    let room_registry =
-        waddle_xmpp::muc::RoomRegistry::wrap(state.deps.protocol.room_registry.clone());
+    let room_registry = waddle_xmpp::muc::RoomRegistry::wrap(
+        crate::server::routes::websocket::handlers::tenant_stores::room_registry(state, room_jid)
+            .clone(),
+    );
     for attempt in 0..ADMIN_ROOM_RECOVERY_ATTEMPTS {
         if attempt > 0 {
             let _ = room_registry.retry_pending_room_releases(8).await;
@@ -826,7 +828,7 @@ async fn recover_admin_result_after_actor_failure(
         // Recovery snapshots the sealed predecessor and installs that final
         // roster and departure ledger before publishing an exact successor.
         match reacquire_config_actor(
-            &state.deps.protocol.room_registry,
+            &crate::server::routes::websocket::handlers::tenant_stores::room_registry(state, room_jid),
             room_jid,
             pre_apply_snapshot,
             stale_actor,
@@ -858,7 +860,7 @@ async fn recover_admin_result_after_actor_failure(
             ) => {}
             Err(error) => {
                 if matches!(error, waddle_xmpp::muc::room_registry_actor::RoomRegistryError::Timeout) {
-                    let _ = state.deps.protocol.room_registry.ask(
+                    let _ = crate::server::routes::websocket::handlers::tenant_stores::room_registry(state, room_jid).ask(
                         waddle_xmpp::muc::room_registry_actor::RetireUnresponsiveRoomIfExactActor {
                             room_jid: room_jid.clone(), actor_ref: stale_actor.clone(),
                         },
@@ -2148,17 +2150,16 @@ pub(in crate::server::routes::websocket::handlers) async fn handle_muc_admin_iq(
                 &affiliation_updates,
             )
             .await;
-            let _ = state
-                .deps
-                .protocol
-                .room_registry
-                .ask(
-                    waddle_xmpp::muc::room_registry_actor::DemoteRoomIfExactActor {
-                        room_jid: room_jid.clone(),
-                        actor_ref: room_actor.clone(),
-                    },
-                )
-                .await;
+            let _ = crate::server::routes::websocket::handlers::tenant_stores::room_registry(
+                state, &room_jid,
+            )
+            .ask(
+                waddle_xmpp::muc::room_registry_actor::DemoteRoomIfExactActor {
+                    room_jid: room_jid.clone(),
+                    actor_ref: room_actor.clone(),
+                },
+            )
+            .await;
             return vec![build_iq_error_xml_typed(
                 iq.id(),
                 response_from,

@@ -55,10 +55,7 @@ pub(super) async fn room_space_link(
         return None;
     };
     let room_item_id = room_jid.to_string();
-    match state
-        .deps
-        .protocol
-        .pubsub_storage
+    match crate::server::routes::websocket::handlers::tenant_stores::pubsub(state, room_jid)
         .find_node_for_item(&spaces_jid, &room_item_id)
         .await
     {

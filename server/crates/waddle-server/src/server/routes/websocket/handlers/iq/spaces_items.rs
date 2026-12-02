@@ -20,7 +20,7 @@ pub(super) async fn handle_spaces_items(
         return vec![iq_to_xml(build_pubsub_error(iq, PubSubError::InvalidJid))];
     };
     match crate::pubsub_authz::can_subscribe(
-        &state.deps.protocol.pubsub_storage,
+        &crate::server::routes::websocket::handlers::tenant_stores::pubsub(state, &spaces_jid),
         &spaces_jid,
         node,
         requester_jid,
@@ -30,16 +30,19 @@ pub(super) async fn handle_spaces_items(
     {
         Ok(true) => {}
         Ok(false) => {
-            let node_meta = state
-                .deps
-                .protocol
-                .pubsub_storage
-                .get_node(&spaces_jid, node)
-                .await
-                .ok()
-                .flatten();
+            let node_meta = crate::server::routes::websocket::handlers::tenant_stores::pubsub(
+                state,
+                &spaces_jid,
+            )
+            .get_node(&spaces_jid, node)
+            .await
+            .ok()
+            .flatten();
             let is_outcast = crate::pubsub_authz::effective_affiliation(
-                &state.deps.protocol.pubsub_storage,
+                &crate::server::routes::websocket::handlers::tenant_stores::pubsub(
+                    state,
+                    &spaces_jid,
+                ),
                 &spaces_jid,
                 node,
                 requester_jid,
@@ -78,10 +81,7 @@ pub(super) async fn handle_spaces_items(
     let stored_items = match preloaded {
         Some(items) => Ok(items),
         None => {
-            state
-                .deps
-                .protocol
-                .pubsub_storage
+            crate::server::routes::websocket::handlers::tenant_stores::pubsub(state, &spaces_jid)
                 .get_items(&spaces_jid, node, max_items, item_ids)
                 .await
         }
@@ -109,19 +109,19 @@ async fn backfill_missing_space_bookmarks(
     item_ids: &[String],
 ) -> Option<Vec<waddle_xmpp::pubsub::StoredItem>> {
     let space_node = SpaceNode::from(node);
-    let links = match state
-        .deps
-        .app_state
-        .channel_space_link_store
+    let links =
+        match crate::server::routes::websocket::handlers::tenant_stores::channel_space_links(
+            state, spaces_jid,
+        )
         .list_channels_in_space_node(&space_node)
         .await
-    {
-        Ok(links) => links,
-        Err(error) => {
-            warn!(node, error = %error, "Failed to list channel-space links for Spaces bookmark backfill");
-            return None;
-        }
-    };
+        {
+            Ok(links) => links,
+            Err(error) => {
+                warn!(node, error = %error, "Failed to list channel-space links for Spaces bookmark backfill");
+                return None;
+            }
+        };
     if links.is_empty() {
         return None;
     }
@@ -133,12 +133,11 @@ async fn backfill_missing_space_bookmarks(
         .app_state
         .tenant_key_for_spaces_service(spaces_jid)?;
 
-    let existing_items = match state
-        .deps
-        .protocol
-        .pubsub_storage
-        .get_items(spaces_jid, node, None, &[])
-        .await
+    let existing_items = match crate::server::routes::websocket::handlers::tenant_stores::pubsub(
+        state, spaces_jid,
+    )
+    .get_items(spaces_jid, node, None, &[])
+    .await
     {
         Ok(items) => items,
         Err(error) => {
@@ -195,14 +194,14 @@ async fn backfill_missing_space_bookmarks(
                 continue;
             }
         }
-        let room = match state
-            .deps
-            .protocol
-            .room_registry
-            .ask(waddle_xmpp::muc::room_registry_actor::GetRoom {
-                room_jid: channel_jid.clone(),
-            })
-            .await
+        let room = match crate::server::routes::websocket::handlers::tenant_stores::room_registry(
+            state,
+            &channel_jid,
+        )
+        .ask(waddle_xmpp::muc::room_registry_actor::GetRoom {
+            room_jid: channel_jid.clone(),
+        })
+        .await
         {
             Ok(Some(room)) => room,
             Ok(None) => {
@@ -241,31 +240,30 @@ async fn backfill_missing_space_bookmarks(
                 continue;
             }
         };
-        let publish_result = match state
-            .deps
-            .protocol
-            .pubsub_storage
+        let publish_result =
+            match crate::server::routes::websocket::handlers::tenant_stores::pubsub(
+                state, spaces_jid,
+            )
             .publish_item(spaces_jid, node, &item, None, false)
             .await
-        {
-            Ok(result) => {
-                mutated = true;
-                result
-            }
-            Err(error) => {
-                warn!(channel = %channel_jid, node, error = %error, "Failed to backfill Spaces bookmark item");
-                continue;
-            }
-        };
+            {
+                Ok(result) => {
+                    mutated = true;
+                    result
+                }
+                Err(error) => {
+                    warn!(channel = %channel_jid, node, error = %error, "Failed to backfill Spaces bookmark item");
+                    continue;
+                }
+            };
         if let Err(error) =
             write_channel_parent_tuple_if_absent(state, &catalog, &channel_id, node).await
         {
-            let _ = state
-                .deps
-                .protocol
-                .pubsub_storage
-                .retract_item(spaces_jid, node, &publish_result.item_id)
-                .await;
+            let _ = crate::server::routes::websocket::handlers::tenant_stores::pubsub(
+                state, spaces_jid,
+            )
+            .retract_item(spaces_jid, node, &publish_result.item_id)
+            .await;
             warn!(channel = %channel_jid, node, error = %error, "Backfilled Spaces bookmark but failed to repair channel parent tuple; retracted backfill item");
         }
     }
@@ -281,7 +279,9 @@ async fn channel_type_for_space_bookmark(
     config: &waddle_xmpp::muc::RoomConfig,
 ) -> Option<String> {
     match get_xmpp_channel(
-        state.deps.app_state.db_pool.global_actor().clone(),
+        crate::server::routes::websocket::handlers::tenant_stores::db(state, channel_jid)
+            .global_actor()
+            .clone(),
         catalog,
         channel_id,
     )

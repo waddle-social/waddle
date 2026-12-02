@@ -80,7 +80,9 @@ pub(super) async fn managed_channel_type_for_room(
     let Some(catalog) = state.deps.app_state.tenant_key_for_room(room_jid) else {
         return Ok(None);
     };
-    let actor = state.deps.app_state.db_pool.global_actor().clone();
+    let actor = crate::server::routes::websocket::handlers::tenant_stores::db(state, room_jid)
+        .global_actor()
+        .clone();
     get_xmpp_channel(actor, &catalog, &channel_id)
         .await
         .map_err(|error| format!("channel lookup failed: {error}"))
@@ -102,7 +104,7 @@ async fn recover_exact_room_after_ambiguous_config_commit(
     String,
 > {
     let actor = crate::admin::channels::reacquire_config_actor(
-        &state.deps.protocol.room_registry,
+        &crate::server::routes::websocket::handlers::tenant_stores::room_registry(state, room_jid),
         room_jid,
         previous_snapshot,
         stale_actor,
@@ -241,7 +243,10 @@ impl CancelledOwnerConfigAskRecoveryGuard {
             room_jid: room_jid.clone(),
             intended_config: intended_config.clone(),
             previous_snapshot: previous_snapshot.clone(),
-            registry: state.deps.protocol.room_registry.clone(),
+            registry: crate::server::routes::websocket::handlers::tenant_stores::room_registry(
+                state, room_jid,
+            )
+            .clone(),
             outbox: std::sync::Arc::clone(&state.deps.protocol.room_effect_outbox),
             action: CancelledOwnerConfigAskRecoveryAction::ArmReservation {
                 arm_supervisor: state.deps.protocol.room_effect_arm_supervisor.clone(),
@@ -263,7 +268,10 @@ impl CancelledOwnerConfigAskRecoveryGuard {
             room_jid: room_jid.clone(),
             intended_config: intended_config.clone(),
             previous_snapshot: previous_snapshot.clone(),
-            registry: state.deps.protocol.room_registry.clone(),
+            registry: crate::server::routes::websocket::handlers::tenant_stores::room_registry(
+                state, room_jid,
+            )
+            .clone(),
             outbox: std::sync::Arc::clone(&state.deps.protocol.room_effect_outbox),
             action: CancelledOwnerConfigAskRecoveryAction::DeferMembersOnly(seed),
             disarmed: false,

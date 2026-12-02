@@ -30,7 +30,8 @@ pub(in crate::server::routes::websocket::handlers::iq) async fn handle_roster_iq
         return vec![build_xmpp_error_response(iq, XmppError::forbidden(None))];
     }
 
-    let storage = state.deps.app_state.db_pool.roster_storage();
+    let storage =
+        &crate::server::routes::websocket::handlers::tenant_stores::roster(state, &user_jid);
 
     if waddle_xmpp::roster::is_roster_get(iq) {
         return handle_roster_get(

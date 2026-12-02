@@ -17,7 +17,7 @@ use xmpp_parsers::iq::Iq;
 use super::{
     build_iq_error_xml_typed, handle_caps_disco_info_result, internal_server_error_iq_error,
     not_authorized_iq_error, outgoing_block_frames, route_full_jid_iq, stanza_to_xml,
-    ConnectionPhase, DatabaseBlockingStorage, ResponseBatch, WebSocketState,
+    ConnectionPhase, ResponseBatch, WebSocketState,
 };
 use crate::destination::{
     offer_iq, unroutable_iq_reply, Destination, IqOffer, RemoteDestination, UnroutableReason,
@@ -124,7 +124,7 @@ pub(super) async fn route_unserved_request(
     state: &WebSocketState,
 ) -> ResponseBatch {
     if let Some(to) = iq.to().cloned() {
-        let blocking = DatabaseBlockingStorage::new(state.deps.app_state.db_pool.global().clone());
+        let blocking = super::super::tenant_stores::blocking(state, &sender.to_bare());
         match blocking.is_blocked_jid(&sender.to_bare(), &to).await {
             Ok(true) => return outgoing_block_frames(&iq, sender, &to).into(),
             Ok(false) => {}

@@ -246,7 +246,9 @@ pub(super) async fn handle_pubsub_iq(
 
                 let is_pep = is_pep_self_or_to(iq, &target_jid, &user_jid);
                 match crate::pubsub_authz::can_publish(
-                    &state.deps.protocol.pubsub_storage,
+                    &crate::server::routes::websocket::handlers::tenant_stores::pubsub(
+                        state, &user_jid,
+                    ),
                     &target_jid,
                     &node,
                     &user_jid,
@@ -264,10 +266,10 @@ pub(super) async fn handle_pubsub_iq(
                         } else {
                             // For non-PEP nodes, distinguish missing node (NodeNotFound,
                             // XEP-0060 §7.1) from an existing node with access denied (Forbidden).
-                            let node_exists = state
-                                .deps
-                                .protocol
-                                .pubsub_storage
+                            let node_exists =
+                                crate::server::routes::websocket::handlers::tenant_stores::pubsub(
+                                    state, &user_jid,
+                                )
                                 .get_node(&target_jid, &node)
                                 .await
                                 .ok()
@@ -345,12 +347,11 @@ pub(super) async fn handle_pubsub_iq(
                     }
                 }
 
-                let result = state
-                    .deps
-                    .protocol
-                    .pubsub_storage
-                    .publish_item(&target_jid, &node, &item, Some(&user_jid), true)
-                    .await;
+                let result = crate::server::routes::websocket::handlers::tenant_stores::pubsub(
+                    state, &user_jid,
+                )
+                .publish_item(&target_jid, &node, &item, Some(&user_jid), true)
+                .await;
 
                 match result {
                     Ok(publish_result) => {
@@ -392,7 +393,7 @@ pub(super) async fn handle_pubsub_iq(
                                     .protocol
                                     .pep_feed_bridge
                                     .observe(
-                                        &state.deps.protocol.pubsub_storage,
+                                        &crate::server::routes::websocket::handlers::tenant_stores::pubsub(state, &user_jid),
                                         &community_jid,
                                         &user_jid,
                                         &node,
@@ -490,7 +491,10 @@ pub(super) async fn handle_pubsub_iq(
                     && (node == waddle_xmpp_core::pubsub::PEP_NODE_AVATAR_DATA
                         || node == waddle_xmpp_core::pubsub::PEP_NODE_AVATAR_METADATA)
                 {
-                    let storage = &state.deps.protocol.pubsub_storage;
+                    let storage =
+                        &crate::server::routes::websocket::handlers::tenant_stores::pubsub(
+                            state, &user_jid,
+                        );
                     let is_presence = matches!(
                         storage.get_node(&target_jid, &node).await,
                         Ok(Some(existing))
@@ -506,8 +510,14 @@ pub(super) async fn handle_pubsub_iq(
                 }
                 let decision = if is_pep {
                     crate::pubsub_authz::pep_read_decision(
-                        &state.deps.protocol.pubsub_storage,
-                        &crate::pubsub_authz::ContactDirectory::new(&state.deps.app_state.db_pool),
+                        &crate::server::routes::websocket::handlers::tenant_stores::pubsub(
+                            state, &user_jid,
+                        ),
+                        &crate::pubsub_authz::ContactDirectory::new(
+                            &crate::server::routes::websocket::handlers::tenant_stores::db(
+                                state, &user_jid,
+                            ),
+                        ),
                         &target_jid,
                         &node,
                         &user_jid,
@@ -515,7 +525,9 @@ pub(super) async fn handle_pubsub_iq(
                     .await
                 } else {
                     crate::pubsub_authz::can_subscribe(
-                        &state.deps.protocol.pubsub_storage,
+                        &crate::server::routes::websocket::handlers::tenant_stores::pubsub(
+                            state, &user_jid,
+                        ),
                         &target_jid,
                         &node,
                         &user_jid,
@@ -546,7 +558,9 @@ pub(super) async fn handle_pubsub_iq(
                     }
                     Ok(crate::pubsub_authz::ReadDecision::Denied) => {
                         let error = crate::pubsub_authz::denied_read_error(
-                            &state.deps.protocol.pubsub_storage,
+                            &crate::server::routes::websocket::handlers::tenant_stores::pubsub(
+                                state, &user_jid,
+                            ),
                             &target_jid,
                             &node,
                             &user_jid,
@@ -566,12 +580,11 @@ pub(super) async fn handle_pubsub_iq(
                     }
                 }
 
-                let result = state
-                    .deps
-                    .protocol
-                    .pubsub_storage
-                    .get_items(&target_jid, &node, max_items, &item_ids)
-                    .await;
+                let result = crate::server::routes::websocket::handlers::tenant_stores::pubsub(
+                    state, &user_jid,
+                )
+                .get_items(&target_jid, &node, max_items, &item_ids)
+                .await;
 
                 match result {
                     Ok(stored_items) => {
@@ -674,12 +687,11 @@ pub(super) async fn handle_pubsub_iq(
                     // its exact id so its owner can remove it; any other
                     // non-canonical id is refused.
                     let item_filter = [item_id.clone()];
-                    match state
-                        .deps
-                        .protocol
-                        .pubsub_storage
-                        .get_items(&target_jid, &node, Some(1), &item_filter)
-                        .await
+                    match crate::server::routes::websocket::handlers::tenant_stores::pubsub(
+                        state, &user_jid,
+                    )
+                    .get_items(&target_jid, &node, Some(1), &item_filter)
+                    .await
                     {
                         Ok(items) if !items.is_empty() => {}
                         Ok(_) => {
@@ -694,12 +706,11 @@ pub(super) async fn handle_pubsub_iq(
                     }
                 }
 
-                let result = state
-                    .deps
-                    .protocol
-                    .pubsub_storage
-                    .retract_item(&target_jid, &node, &item_id)
-                    .await;
+                let result = crate::server::routes::websocket::handlers::tenant_stores::pubsub(
+                    state, &user_jid,
+                )
+                .retract_item(&target_jid, &node, &item_id)
+                .await;
 
                 match result {
                     Ok(retracted) => {
@@ -943,22 +954,20 @@ async fn reconcile_own_vcard4_publish(
             PubSubError::InvalidPayload,
         )));
     }
-    let stored = match state
-        .deps
-        .protocol
-        .pubsub_storage
-        .get_items(owner, PEP_NODE_VCARD4, Some(1), &[])
-        .await
-    {
-        Ok(items) => items,
-        Err(error) => {
-            warn!(%error, "Failed to read the stored vCard4 before a client publish");
-            return Err(iq_to_xml(build_pubsub_error(
-                iq,
-                PubSubError::InternalServerError,
-            )));
-        }
-    };
+    let stored =
+        match crate::server::routes::websocket::handlers::tenant_stores::pubsub(state, owner)
+            .get_items(owner, PEP_NODE_VCARD4, Some(1), &[])
+            .await
+        {
+            Ok(items) => items,
+            Err(error) => {
+                warn!(%error, "Failed to read the stored vCard4 before a client publish");
+                return Err(iq_to_xml(build_pubsub_error(
+                    iq,
+                    PubSubError::InternalServerError,
+                )));
+            }
+        };
     // An unparsable stored item holds no owned values, so a publish
     // that carries a name or picture is refused rather than adopted.
     let stored = stored
@@ -1088,7 +1097,7 @@ async fn enforce_publish_options(
     node: &str,
     preconditions: &waddle_xmpp_core::pubsub::NodeConfigPatch,
 ) -> Result<(), PubSubError> {
-    let storage = &state.deps.protocol.pubsub_storage;
+    let storage = &crate::server::routes::websocket::handlers::tenant_stores::pubsub(state, owner);
     let internal = |error: waddle_xmpp::XmppError| {
         warn!(node, %error, "Failed to evaluate publish-options preconditions");
         PubSubError::InternalServerError
@@ -1138,7 +1147,7 @@ async fn reconcile_well_known_pep_node_config(state: &WebSocketState, owner: &Ba
     {
         return;
     }
-    let storage = &state.deps.protocol.pubsub_storage;
+    let storage = &crate::server::routes::websocket::handlers::tenant_stores::pubsub(state, owner);
     if node == waddle_xmpp_core::pubsub::PEP_NODE_AVATAR_DATA
         || node == waddle_xmpp_core::pubsub::PEP_NODE_AVATAR_METADATA
     {

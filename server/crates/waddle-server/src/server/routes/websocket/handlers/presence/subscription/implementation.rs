@@ -47,7 +47,7 @@ pub(in crate::server::routes::websocket::handlers::presence) async fn handle_sub
             .remove_pending_subscribe(&request.from, &request.to);
     }
 
-    let Some(storage) = roster_storage(state).await else {
+    let Some(storage) = roster_storage(state, &request.to).await else {
         return;
     };
     let update = match update_subscription_roster_state(

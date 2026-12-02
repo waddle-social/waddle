@@ -113,7 +113,7 @@ async fn ensure_story_attachment_node(
     author: &BareJid,
     attachment_node: &str,
 ) -> Result<(), PubSubError> {
-    let storage = &state.deps.protocol.pubsub_storage;
+    let storage = &crate::server::routes::websocket::handlers::tenant_stores::pubsub(state, author);
     let Some(target) = parse_story_attachment_target(attachment_node, author) else {
         return Err(PubSubError::BadRequest);
     };
@@ -159,7 +159,7 @@ pub(super) async fn ensure_story_attachment_summary_node(
     state: &WebSocketState,
     author: &BareJid,
 ) -> Result<(), PubSubError> {
-    let storage = &state.deps.protocol.pubsub_storage;
+    let storage = &crate::server::routes::websocket::handlers::tenant_stores::pubsub(state, author);
     let stories_node = storage
         .get_node(author, waddle_xmpp_core::xep0501::PUBSUB_NODE_STORIES)
         .await
@@ -197,7 +197,7 @@ async fn update_story_attachment_summary(
     };
     ensure_story_attachment_summary_node(state, author).await?;
 
-    let storage = &state.deps.protocol.pubsub_storage;
+    let storage = &crate::server::routes::websocket::handlers::tenant_stores::pubsub(state, author);
     let attachment_items = storage
         .get_items(author, attachment_node, None, &[])
         .await
@@ -252,8 +252,10 @@ async fn require_story_read_access(
     requester: &BareJid,
 ) -> Result<(), PubSubError> {
     let decision = crate::pubsub_authz::pep_read_decision(
-        &state.deps.protocol.pubsub_storage,
-        &crate::pubsub_authz::ContactDirectory::new(&state.deps.app_state.db_pool),
+        &crate::server::routes::websocket::handlers::tenant_stores::pubsub(state, author),
+        &crate::pubsub_authz::ContactDirectory::new(
+            &crate::server::routes::websocket::handlers::tenant_stores::db(state, author),
+        ),
         author,
         waddle_xmpp_core::xep0501::PUBSUB_NODE_STORIES,
         requester,
@@ -291,10 +293,7 @@ pub(super) async fn handle_story_attachment_publish(
     if let Err(error) = ensure_story_attachment_node(state, author, node).await {
         return vec![iq_to_xml(build_pubsub_error(iq, error))];
     }
-    match state
-        .deps
-        .protocol
-        .pubsub_storage
+    match crate::server::routes::websocket::handlers::tenant_stores::pubsub(state, author)
         .publish_item(author, node, &item, Some(&publisher), false)
         .await
     {
@@ -341,7 +340,7 @@ pub(crate) async fn cleanup_story_attachment_state(
     author: &BareJid,
     story_id: &str,
 ) -> Result<(), PubSubError> {
-    let storage = &state.deps.protocol.pubsub_storage;
+    let storage = &crate::server::routes::websocket::handlers::tenant_stores::pubsub(state, author);
     let attachment_node = story_attachment_node_for_item(author, story_id);
     storage
         .delete_node(author, &attachment_node)
@@ -390,10 +389,7 @@ pub(super) async fn handle_story_attachment_retract(
     if requested_publisher != publisher {
         return vec![iq_to_xml(build_pubsub_error(iq, PubSubError::BadRequest))];
     }
-    match state
-        .deps
-        .protocol
-        .pubsub_storage
+    match crate::server::routes::websocket::handlers::tenant_stores::pubsub(state, author)
         .retract_item(author, node, publisher.as_str())
         .await
     {

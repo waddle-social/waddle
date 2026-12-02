@@ -70,10 +70,7 @@ pub(super) async fn reply(
     let deadline = tokio::time::Instant::now() + LISTING_LIMIT;
     let stored = tokio::time::timeout_at(
         deadline,
-        state
-            .deps
-            .protocol
-            .pubsub_storage
+        crate::server::routes::websocket::handlers::tenant_stores::pubsub(state, &service)
             .get_items(&service, &node, Some(limit), &ids),
     )
     .await

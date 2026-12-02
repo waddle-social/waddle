@@ -89,7 +89,7 @@ pub(super) async fn route_full_jid_iq(
         &iq,
         xmpp_parsers::iq::Iq::Get { .. } | xmpp_parsers::iq::Iq::Set { .. }
     );
-    let blocking = DatabaseBlockingStorage::new(state.deps.app_state.db_pool.global().clone());
+    let blocking = super::super::tenant_stores::blocking(state, &sender_jid.to_bare());
     match blocked_direction(&blocking, sender_jid, &target).await {
         Ok(Some(BlockDirection::Outgoing)) => {
             return outgoing_block_frames(&iq, sender_jid, &Jid::from(target.clone()))
