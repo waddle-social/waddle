@@ -84,6 +84,10 @@ pub(crate) async fn authorize_new_delivery(
 /// Match the ledger's primary key, never an unrelated uniqueness/check failure.
 /// Inspect the extended code and failing columns before flattening the driver error.
 pub(crate) fn is_ledger_conflict(error: &DatabaseError) -> bool {
+    if let DatabaseError::Tenant(waddle_tenancy::TenantDbError::Constraint(message)) = error {
+        // The tenant engine reports the failing columns in the message.
+        return message.contains("UNIQUE constraint failed: sm_ingress_appends.");
+    }
     let DatabaseError::Internal(sqlx::Error::Database(error)) = error else {
         return false;
     };
@@ -399,4 +403,22 @@ fn decode_key(row: &Row) -> Result<SmIngressAppendKey, SmPersistenceError> {
             .parse()
             .map_err(|error: jid::Error| SmPersistenceError::Other(error.to_string()))?,
     })
+}
+
+#[cfg(test)]
+mod tenant_conflict_tests {
+    use super::*;
+    use waddle_tenancy::TenantDbError;
+
+    #[test]
+    fn tenant_ledger_conflict_matches_only_the_ledger_key() {
+        let ledger = DatabaseError::Tenant(TenantDbError::Constraint(
+            "UNIQUE constraint failed: sm_ingress_appends.a, sm_ingress_appends.b".into(),
+        ));
+        let other = DatabaseError::Tenant(TenantDbError::Constraint(
+            "UNIQUE constraint failed: other_table.id".into(),
+        ));
+        assert!(is_ledger_conflict(&ledger));
+        assert!(!is_ledger_conflict(&other));
+    }
 }
