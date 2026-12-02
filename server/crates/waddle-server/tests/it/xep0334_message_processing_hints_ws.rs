@@ -1,4 +1,5 @@
 //! XEP-0334 §4: <store/> enables archival without changing headline routing.
+#![cfg(feature = "test-support")]
 
 #[path = "pending_delivery_ws_support/mod.rs"]
 pub mod pending_delivery_ws_support;

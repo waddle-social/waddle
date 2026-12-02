@@ -1,6 +1,7 @@
 //! XEP-0503 Spaces wire-conformance integration tests over WebSocket,
 //! including the identity profile for XEP-0402 room item ids and the
 //! avatar and banner items of version 0.3.0 ("Spaces images").
+#![cfg(feature = "test-support")]
 
 use waddle_ws_test_support as ws_common;
 

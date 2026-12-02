@@ -1,4 +1,5 @@
 //! XEP-0237: Roster Versioning over WebSocket C2S.
+#![cfg(feature = "test-support")]
 
 use waddle_ws_test_support as ws_common;
 

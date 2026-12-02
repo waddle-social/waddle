@@ -21,6 +21,7 @@
 //! through the spawned server's environment, and the hold tests assert from
 //! the seam's events file that the hold actually engaged. Everything else
 //! runs on default features.
+#![cfg(feature = "test-support")]
 
 #[path = "sm_resume_token_support/mod.rs"]
 mod sm_resume_token_support;

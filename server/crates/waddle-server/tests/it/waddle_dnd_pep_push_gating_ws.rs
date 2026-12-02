@@ -17,6 +17,7 @@
 //!    and no `push_publish_jobs` row appears. The janitor tick is
 //!    accelerated via `WADDLE_NOTIFICATION_OUTBOX_JANITOR_INTERVAL=1`
 //!    so the test stays within a reasonable wall-clock budget.
+#![cfg(feature = "test-support")]
 
 use waddle_ws_test_support as ws_common;
 

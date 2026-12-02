@@ -1,4 +1,5 @@
 //! XEP-0357 Push Service wire-conformance tests over WebSocket.
+#![cfg(feature = "test-support")]
 
 use waddle_ws_test_support as ws_common;
 

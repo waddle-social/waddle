@@ -3,6 +3,7 @@
 //! A live negative-priority phone retains A's SM custody. A tablet's first
 //! available presence must defer B, then retry after A is acknowledged without
 //! requiring another presence stanza.
+#![cfg(feature = "test-support")]
 
 #[path = "pending_delivery_ws_support/mod.rs"]
 pub mod pending_delivery_ws_support;

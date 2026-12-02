@@ -545,8 +545,11 @@ pub(crate) async fn create_router(deps: RouterDeps) -> Result<Router> {
         ));
     }
 
-    // Test-only SQL observer route: the same fixed-account gate, plus its
-    // own non-empty `WADDLE_TEST_SQL_TOKEN`.
+    // Test-only SQL observer route. It is compiled only with the
+    // `test-support` feature, so a production binary has no such route; on
+    // top of that it needs the fixed-account gate and its own non-empty
+    // `WADDLE_TEST_SQL_TOKEN`.
+    #[cfg(feature = "test-support")]
     if crate::server::fixed_account::fixed_test_account_enabled() {
         if let Some(token) = std::env::var("WADDLE_TEST_SQL_TOKEN")
             .ok()

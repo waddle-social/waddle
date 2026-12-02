@@ -1,4 +1,5 @@
 //! Stateful legacy C2S IQs over the active WebSocket transport.
+#![cfg(feature = "test-support")]
 
 use waddle_ws_test_support as ws_common;
 

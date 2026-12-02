@@ -44,6 +44,7 @@
 //! `xep0357_offline_dm_emits_durable_summary_pubsub_publish_job` on a
 //! single server; this test deliberately stays focused on durability
 //! so the assertion is insensitive to second-server warmup timing.
+#![cfg(feature = "test-support")]
 
 use waddle_ws_test_support as ws_common;
 

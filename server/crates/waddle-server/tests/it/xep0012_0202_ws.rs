@@ -1,4 +1,5 @@
 //! XEP-0012 last activity and XEP-0202 entity time over WebSocket C2S.
+#![cfg(feature = "test-support")]
 
 use waddle_ws_test_support as ws_common;
 

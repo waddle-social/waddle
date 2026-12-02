@@ -1,6 +1,7 @@
 //! XEP-0433 channel search through the production WebSocket handler: only
 //! public group chats are ever returned (XEP-0433 Glossary, "Channel": "A
 //! public group chat hosted on a Group Chat Service").
+#![cfg(feature = "test-support")]
 
 use minidom::Element;
 use waddle_ws_test_support::{sql_params, TestServer, WsXmppClient};

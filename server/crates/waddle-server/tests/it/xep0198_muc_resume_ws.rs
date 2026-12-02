@@ -2,6 +2,7 @@
 //!
 //! A real authenticated WebSocket resume must retain the original occupancy
 //! generation and deliver room messages without a MUC rejoin or departure.
+#![cfg(feature = "test-support")]
 
 #[path = "sm_resume_token_support/mod.rs"]
 mod sm_resume_token_support;

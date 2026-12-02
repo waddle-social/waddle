@@ -1,4 +1,5 @@
 //! XEP-0424 message retraction integration tests over WebSocket.
+#![cfg(feature = "test-support")]
 
 use waddle_ws_test_support as ws_common;
 

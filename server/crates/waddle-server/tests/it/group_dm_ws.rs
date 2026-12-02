@@ -1,4 +1,5 @@
 //! Integration suite for Waddle group-DM provisioning over XEP-0050.
+#![cfg(feature = "test-support")]
 
 use waddle_ws_test_support as ws_common;
 

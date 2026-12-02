@@ -3,6 +3,7 @@
 //! Receipt storage fails during the original write. Restarting after detach
 //! discards the old authority's background retry proofs, so only the durable
 //! replay carrier can settle the canonical row on the new connection.
+#![cfg(feature = "test-support")]
 
 #[path = "sm_resume_token_support/mod.rs"]
 mod sm_resume_token_support;

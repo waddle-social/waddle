@@ -1,4 +1,5 @@
 //! XEP-0198 §5: the runtime's no-progress reconnect preserves the server session.
+#![cfg(feature = "test-support")]
 
 #[path = "sm_resume_token_support/mod.rs"]
 mod sm_resume_token_support;

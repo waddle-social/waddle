@@ -1,4 +1,5 @@
 //! XEP-0055 local directory search through the production WebSocket handler.
+#![cfg(feature = "test-support")]
 
 use minidom::Element;
 use waddle_ws_test_support::{sql_params, TestServer, WsXmppClient};

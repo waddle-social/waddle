@@ -2,6 +2,7 @@
 //! login and resource binding with non-canonical input, stanza addresses
 //! the frame parser refuses or canonicalizes, XEP-0402 bookmark item ids,
 //! and directory search that never folds a name onto another account.
+#![cfg(feature = "test-support")]
 
 use minidom::Element;
 use waddle_ws_test_support::{sql_params, TestServer, WsXmppClient};
