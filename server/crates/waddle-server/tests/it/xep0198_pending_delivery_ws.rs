@@ -1,4 +1,5 @@
 //! XEP-0198 §4: even a single pending delivery prompts its durable custody ACK.
+#![cfg(feature = "test-support")]
 
 #[path = "pending_delivery_ws_support/mod.rs"]
 pub mod pending_delivery_ws_support;
