@@ -83,7 +83,7 @@ public struct BrowseRooms: Sendable {
         if !people.isEmpty {
             metadata = "\(call.media[room]?.video == true ? "Video" : "Voice") huddle · \(people.count) in"
         } else if room == currentRoom {
-            let here = session.presence.occupants[room]?.values.count(where: { $0.availability.isOnline }) ?? 0
+            let here = session.presence.occupants(in: room).values.count(where: { $0.availability.isOnline })
             metadata = "\(place) · \(here) here"
         } else if activity.mentions > 0 {
             metadata = "\(place) · \(activity.mentions) \(activity.mentions == 1 ? "mention" : "mentions")"

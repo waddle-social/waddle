@@ -17,7 +17,7 @@ struct InboxMessageRow: View {
             item, occupant: nil, authorJID: session.authorJID(of: item), name: session.names.authorName(of: item),
             remote: session.names.remoteMarker(of: session.authorJID(of: item))
         )
-        let presentation = bodyLayout.presentation(for: item, authorName: author.name, in: session)
+        let presentation = bodyLayout.presentation(for: item, in: .resolve(item, authorName: author.name, in: session))
         let media = MessageMedia(item: item, decision: session.remoteMediaDecision(for: item))
         HStack(alignment: .top, spacing: Theme.Spacing.m) {
             MessageAvatar(author: author, size: Theme.Size.rowAvatar)

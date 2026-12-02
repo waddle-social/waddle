@@ -395,7 +395,7 @@ extension SessionCoordinator {
                 displayName: { names.displayName(of: $0) }
             )
         }
-        let occupants = presence.occupants[jid].map { Array($0.values) } ?? []
+        let occupants = Array(presence.occupants(in: jid).values)
         return .room(
             occupants: occupants,
             ownNick: presence.selfNicks[jid],

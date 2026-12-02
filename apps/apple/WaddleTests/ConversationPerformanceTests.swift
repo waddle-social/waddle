@@ -43,7 +43,24 @@ final class ConversationPerformanceTests: XCTestCase {
                 iteration += 1
                 rooms.sample.occupy(other, nick: nick, jid: SampleSession.mika, affiliation: .member)
                 XCTAssertTrue(HostedSplitShell.settleLayout(of: rooms.content) {
-                    rooms.renderedSelection() == first && rooms.sample.coordinator.presence.occupants[other]?[nick] != nil
+                    rooms.renderedSelection() == first && rooms.sample.coordinator.presence.occupant(named: nick, in: other) != nil
+                })
+            }
+        }
+    }
+
+    /// Someone who wrote none of the loaded messages: every row on screen
+    /// reads the room's occupants, and none has anything new to show.
+    func testPresenceChangingInTheVisibleRoom() throws {
+        try withLoadedRooms { rooms in
+            let first = SampleSession.performanceRooms[0]
+            var iteration = 0
+            measure(metrics: [XCTClockMetric()], options: Self.layoutOptions()) {
+                let nick = "theo-\(iteration)"
+                iteration += 1
+                rooms.sample.occupy(first, nick: nick, jid: SampleSession.theo, affiliation: .member)
+                XCTAssertTrue(HostedSplitShell.settleLayout(of: rooms.content) {
+                    rooms.renderedSelection() == .room(first) && rooms.sample.coordinator.presence.occupant(named: nick, in: first) != nil
                 })
             }
         }

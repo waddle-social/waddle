@@ -67,7 +67,7 @@ struct RoomManagementTests {
         #expect(!coordinator.directory.isRoom(room))
         #expect(coordinator.directory.notifyModes[roomConversation] == nil)
         #expect(!coordinator.presence.joinedRooms.contains(room))
-        #expect(coordinator.presence.occupants[room] == nil)
+        #expect(coordinator.presence.occupants(in: room).isEmpty)
     }
 
     @Test func openingADeletedRoomOrThreadNeverJoinsIt() async throws {

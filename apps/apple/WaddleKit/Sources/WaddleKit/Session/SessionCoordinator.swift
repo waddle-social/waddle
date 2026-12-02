@@ -82,7 +82,7 @@ public final class SessionCoordinator {
     @ObservationIgnored public var sendsChatStates = true
 
     @ObservationIgnored let port: any XmppPort
-    @ObservationIgnored let performanceSignposts: PerformanceSignposts
+    @ObservationIgnored public let performanceSignposts: PerformanceSignposts
     @ObservationIgnored private let reconnectPolicy: ReconnectPolicy
     @ObservationIgnored private let handlesCalls: Bool
     @ObservationIgnored private let callLifecycleOutbox: CallLifecycleOutbox?

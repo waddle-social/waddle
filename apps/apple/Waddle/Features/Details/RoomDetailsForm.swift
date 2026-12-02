@@ -71,14 +71,14 @@ struct RoomDetailsForm: View {
 
     /// People in the room now, as Members counts them.
     private var hereCount: Int {
-        let present = Array((session.presence.occupants[room] ?? [:]).values)
+        let present = Array(session.presence.occupants(in: room).values)
         return MemberRoster.cards(present: present, members: nil, contacts: [:]).count
     }
 
     /// Us, the people here and, once loaded, every member. Not the banned,
     /// which owners and admins load with the members.
     private func groupMembers() -> Set<BareJID> {
-        let present = (session.presence.occupants[room] ?? [:]).values.compactMap(\.realJID)
+        let present = session.presence.occupants(in: room).values.compactMap(\.realJID)
         return Self.groupMemberJIDs(present: present, members: model.members, account: session.account.jid)
     }
 
