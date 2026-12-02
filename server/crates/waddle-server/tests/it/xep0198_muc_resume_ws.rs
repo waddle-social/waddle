@@ -9,10 +9,8 @@ mod sm_resume_token_support;
 use jid::{BareJid, FullJid};
 use minidom::Element;
 use std::time::Duration;
-use waddle_server::sm_persistence::DatabaseSmPersistence;
-use waddle_ws_test_support::{TestServer, WsXmppClient};
+use waddle_ws_test_support::{sql_params, TestServer, WsXmppClient};
 use waddle_xmpp::pending_delivery::SmSessionId;
-use waddle_xmpp::stream_management::persistence::{PersistedSession, SmPersistenceStorage};
 use waddle_xmpp::stream_management::SM_NS;
 use xmpp_parsers::message::{Id, Lang, Message, MessageType};
 use xmpp_parsers::presence::{Presence, Type as PresenceType};
@@ -49,20 +47,34 @@ async fn join(client: &mut WsXmppClient, occupant: &FullJid) -> u32 {
     u32::try_from(handled).expect("bounded join stanza count")
 }
 
+/// The detached session row the server persisted for a lost transport.
+struct DetachedSession {
+    inbound_count: u32,
+    /// The room-occupancy generation the session owns.
+    occupancy_session: Option<String>,
+}
+
 async fn wait_for_detached(
-    storage: &DatabaseSmPersistence,
+    server: &TestServer,
     stream: &SmSessionId,
     minimum_inbound: u32,
-) -> PersistedSession {
+) -> DetachedSession {
     tokio::time::timeout(Duration::from_secs(10), async {
         loop {
-            if let Some(session) = storage
-                .get_session(stream)
-                .await
-                .expect("persisted session")
-            {
-                if session.inbound_count >= minimum_inbound {
-                    return session;
+            let rows = server
+                .sql_query(
+                    "SELECT inbound_count, occupancy_session FROM sm_sessions WHERE stream_id = ?",
+                    &sql_params![stream.as_str()],
+                )
+                .await;
+            if let Some(row) = rows.first() {
+                let inbound_count =
+                    u32::try_from(row.get_i64(0)).expect("inbound count is unsigned");
+                if inbound_count >= minimum_inbound {
+                    return DetachedSession {
+                        inbound_count,
+                        occupancy_session: row.get_str_opt(1).map(str::to_owned),
+                    };
                 }
             }
             tokio::time::sleep(Duration::from_millis(20)).await;
@@ -116,18 +128,7 @@ async fn observe_message_without_departure(
 
 #[tokio::test]
 async fn successful_resume_preserves_room_generation_without_leave_or_rejoin() {
-    let directory = tempfile::tempdir().expect("database directory");
-    let database_url = format!(
-        "sqlite://{}?mode=rwc",
-        directory.path().join("resume.db").display()
-    );
-    let server = TestServer::start_persistent_with_extra_accounts(
-        &database_url,
-        &[("alice", "muc-resume-password")],
-    );
-    let storage = DatabaseSmPersistence::open(Some(&database_url))
-        .await
-        .expect("inspection storage");
+    let server = TestServer::start_with_extra_accounts(&[("alice", "muc-resume-password")]);
     let mut observer = WsXmppClient::connect_and_auth(
         &server.ws_url(),
         "localhost",
@@ -172,7 +173,7 @@ async fn successful_resume_preserves_room_generation_without_leave_or_rejoin() {
     assert!(enabled.is("enabled", SM_NS));
     assert!(matches!(enabled.attr("resume"), Some("true" | "1")));
     let token = enabled.attr("id").expect("resume token").to_owned();
-    let stream = sm_resume_token_support::session_stream(&storage.database(), &token).await;
+    let stream = sm_resume_token_support::session_stream(&server, &token).await;
     let handled = join(&mut original, &alice_occupant).await;
     // Drain the original join from the observer before testing continuity.
     let initial: Element = observer
@@ -185,7 +186,7 @@ async fn successful_resume_preserves_room_generation_without_leave_or_rejoin() {
     assert_eq!(initial.from, Some(alice_occupant.clone().into()));
     assert_eq!(initial.type_, PresenceType::None);
     drop(original);
-    let detached = wait_for_detached(&storage, &stream, 1).await;
+    let detached = wait_for_detached(&server, &stream, 1).await;
 
     let mut resumed = WsXmppClient::connect(&server.ws_url())
         .await
@@ -247,7 +248,7 @@ async fn successful_resume_preserves_room_generation_without_leave_or_rejoin() {
     // Persist again after actual resumed traffic to inspect the generation
     // used by the new connection, rather than rereading its predecessor's row.
     drop(resumed);
-    let detached_again = wait_for_detached(&storage, &stream, detached.inbound_count + 1).await;
+    let detached_again = wait_for_detached(&server, &stream, detached.inbound_count + 1).await;
     assert_eq!(detached_again.occupancy_session, detached.occupancy_session);
     send_room_message(&mut observer, &room, "after-resumed-detach").await;
     observe_message_without_departure(&mut observer, &alice_occupant, "after-resumed-detach").await;
@@ -255,15 +256,7 @@ async fn successful_resume_preserves_room_generation_without_leave_or_rejoin() {
 }
 
 async fn fresh_bind_retires_previous_room_generation(detach_for_resume: bool) {
-    let directory = tempfile::tempdir().expect("database directory");
-    let database_url = format!(
-        "sqlite://{}?mode=rwc",
-        directory.path().join("replacement.db").display()
-    );
-    let server = TestServer::start_persistent_with_extra_accounts(
-        &database_url,
-        &[("alice", "muc-replacement-password")],
-    );
+    let server = TestServer::start_with_extra_accounts(&[("alice", "muc-replacement-password")]);
     let mut observer = WsXmppClient::connect_and_auth(
         &server.ws_url(),
         "localhost",
@@ -308,11 +301,8 @@ async fn fresh_bind_retires_previous_room_generation(detach_for_resume: bool) {
     let mut original = Some(original);
     if let Some(stream) = &stream {
         drop(original.take());
-        let storage = DatabaseSmPersistence::open(Some(&database_url))
-            .await
-            .unwrap();
-        let stream = sm_resume_token_support::session_stream(&storage.database(), stream).await;
-        wait_for_detached(&storage, &stream, 1).await;
+        let stream = sm_resume_token_support::session_stream(&server, stream).await;
+        wait_for_detached(&server, &stream, 1).await;
     }
 
     // A fresh bind of the same full JID is a new occupancy, even if the old
