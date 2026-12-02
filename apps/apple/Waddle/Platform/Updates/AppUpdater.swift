@@ -32,9 +32,15 @@ final class AppUpdater: NSObject {
             let canCheck = updater.canCheckForUpdates
             MainActor.assumeIsolated { self?.canCheckForUpdates = canCheck }
         }
+        // Sparkle checks as it starts when a check is overdue, and one is
+        // overdue whenever it has no record of the last: so every launch
+        // checks, whatever the interval.
+        UserDefaults.standard.removeObject(forKey: Self.lastCheckTimeKey)
         controller.startUpdater()
-        controller.updater.checkForUpdatesInBackground()
     }
+
+    /// Sparkle's `SULastCheckTimeKey`.
+    private static let lastCheckTimeKey = "SULastCheckTime"
 
     /// The menu's check: always answers, with the update, "up to date" or the error.
     func checkForUpdates() {
