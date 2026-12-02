@@ -8,6 +8,7 @@ mod error;
 mod record;
 mod registry;
 mod sql;
+mod tenant;
 
 pub(crate) use engine::verify_in_transaction;
 pub use engine::{
@@ -20,6 +21,10 @@ pub use registry::{
     DatabaseLineageAttestor, DurableStore, LineageAttestor, LineageRegistry,
     LineageRegistryBuilder, LineageRegistryEntry, LineageReport, LineageStatus, LineageTopology,
     SqlxLineageAttestor,
+};
+pub use tenant::{
+    adopt_tenant_if_matched, bootstrap_tenant, tenant_lineage_registry, verify_tenant,
+    TenantLineageAttestor,
 };
 
 #[cfg(test)]
