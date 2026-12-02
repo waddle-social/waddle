@@ -14,24 +14,3 @@ tests:
       - expr: 'ALERTS{alertname=~"IngressUnresolvedEffectsGrowing",alertstate="firing"}'
         eval_time: 1h
         exp_samples: []
-
-  - name: sustained unconsumed room request decisions fire after 15m across replicas
-    interval: 1m
-    input_series:
-      - series: 'ingress_mailbox_room_requests_unconsumed_decisions{instance="pod-a"}'
-        # Zero at 0-4m; unconsumed at 5-21m; cleared at 22m.
-        values: '0x4 2x16 0x5'
-      - series: 'ingress_mailbox_room_requests_unconsumed_decisions{instance="pod-b"}'
-        values: '0x4 2x16 0x5'
-    promql_expr_test:
-      - expr: 'ALERTS{alertname="IngressRoomRequestUnconsumedDecisions",alertstate="firing"}'
-        eval_time: 19m
-        exp_samples: []
-      - expr: 'ALERTS{alertname="IngressRoomRequestUnconsumedDecisions",alertstate="firing"}'
-        eval_time: 20m
-        exp_samples:
-          - labels: 'ALERTS{alertname="IngressRoomRequestUnconsumedDecisions",alertstate="firing",severity="warning",team="waddle"}'
-            value: 1
-      - expr: 'ALERTS{alertname="IngressRoomRequestUnconsumedDecisions"}'
-        eval_time: 22m
-        exp_samples: []

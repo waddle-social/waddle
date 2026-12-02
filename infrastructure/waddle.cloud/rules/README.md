@@ -63,21 +63,20 @@ vault named **`Grafana-Cloud-Alerting`** with these fields:
 2. Every rule carries `severity` (`critical` | `warning`) and
    `team: waddle` labels, a `summary` annotation, and a `runbook`
    annotation (link the tracking issue when the rule fires on a known
-   bug — see SmUnackedEvictions and ClaimStorm).
+   bug — see SmUnackedEvictions).
 3. Derive the threshold from measured data and say so in the runbook:
    the P0 set's numbers come from the 2026-07-11/12 production audits
    (heartbeat >60s vs ~10s healthy; error-log rate >25/15m ≈ 10×
-   baseline; ClaimStorm >30/30m vs 0 healthy; evictions >100/h
+   baseline; evictions >100/h
    sustained 2h; zero-tolerance for poison pills, dead-letters, and
    pause timeouts).
 4. Open a PR — lint runs automatically; sync happens on merge.
 
 ## Known-firing rules
 
-`SmUnackedEvictions` (until #1316) and `ClaimStorm` (until
-#1294/#1295) fire on known-open bugs by design — an honest pager
-over a silent one. Their runbook annotations link the issues; tighten
-or quiet them when the fixes land.
+`SmUnackedEvictions` (until #1316) fires on a known-open bug by
+design — an honest pager over a silent one. Its runbook annotation
+links the issue; tighten or quiet it when the fix lands.
 
 ## Legacy-name aliases (#1330 contract phase)
 
