@@ -55,6 +55,18 @@ impl RemotePublisherSlot {
 }
 
 impl NotificationOutboxStore {
+    /// Publish through the remote publisher `other` has attached, if it has
+    /// one: a tenant's outbox reaches remote Push Services as the
+    /// deployment's does.
+    pub fn adopt_remote_publisher_from(&self, other: &Self) -> bool {
+        other.remote_publisher.0.get().is_some_and(|publisher| {
+            self.remote_publisher
+                .0
+                .set(std::sync::Arc::clone(publisher))
+                .is_ok()
+        })
+    }
+
     /// Let the store publish to remote Push Services. Without a publisher,
     /// only registrations of this server's own Push Service are notified.
     /// `false` when one was already attached.
