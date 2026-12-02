@@ -1401,103 +1401,35 @@ pub(crate) async fn run_pending_delivery_claim_sweep(
         // pre-#1124 binary during a rolling deploy) so they age
         // into release-eligibility instead of being skipped
         // forever — `list_orphaned_claims` ignores unstamped rows.
-        match state
-            .deps
-            .protocol
-            .pending_delivery_storage
-            .stamp_unstamped_claims(now_ms)
-            .await
-        {
-            Ok(adopted) if adopted > 0 => {
-                debug!(
-                    adopted,
-                    "claim-expiry janitor: adopted unstamped pending_delivery claims"
-                );
-            }
-            Ok(_) => {}
-            Err(error) => {
-                sweep_failed = true;
-                warn!(error = %error, "claim-expiry janitor: stamp_unstamped_claims failed");
-            }
-        }
-        match state
-            .deps
-            .protocol
-            .pending_delivery_storage
-            .list_orphaned_claims(&live_sessions, claimed_before_ms)
-            .await
-        {
-            Ok(orphans) if !orphans.is_empty() => {
-                let candidate_count = orphans.len();
-                let mut released = 0u64;
-                let mut skipped_reclaimed = 0u64;
-                for (row_id, session) in orphans {
-                    match state
-                        .deps
-                        .protocol
-                        .pending_delivery_storage
-                        .release_row_if_session(&row_id, &session)
-                        .await
-                    {
-                        Ok(0) => skipped_reclaimed += 1,
-                        Ok(_) => released += 1,
-                        Err(error) => {
-                            sweep_failed = true;
-                            warn!(
-                                row_id = %row_id,
-                                session = %session,
-                                error = %error,
-                                "claim-expiry janitor: release_row_if_session failed; row stays \
-                                 claimed and will be retried next sweep"
-                            );
-                        }
-                    }
-                }
-                info!(
-                    candidate_count,
-                    released,
-                    skipped_reclaimed,
-                    "claim-expiry janitor: released orphaned pending_delivery claims"
-                );
-                waddle_xmpp::telemetry::reliability::add_pending_delivery_orphan_claims_released(
-                    released,
-                );
-            }
-            Ok(_) => {}
-            Err(error) => {
-                sweep_failed = true;
-                warn!(error = %error, "claim-expiry janitor: list_orphaned_claims failed");
-            }
-        }
-
-        let swept = state
-            .deps
-            .protocol
-            .pending_delivery_storage
-            .sweep_internal_bookkeeping();
-        if swept > 0 {
-            debug!(
-                swept,
-                "claim-expiry janitor: pruned idle per-recipient insert locks"
-            );
-        }
-
+        // Each served tenant's own pending rows are swept; tenants on the
+        // deployment's storage share one pass.
         let max_age_days = i64::from(pending_delivery_max_age_days_from_env());
         let cutoff = chrono::Utc::now() - chrono::Duration::days(max_age_days);
-        if let Err(error) = run_pending_ageout_sweep(state, cutoff).await {
-            sweep_failed = true;
-            warn!(
-                %error,
-                "pending_delivery aging janitor: delete_older_than failed; \
-                 will retry on next sweep"
-            );
+        for (tenant_id, storage) in crate::server::tenant_sweeps::served_pending_storages(state) {
+            sweep_failed |=
+                sweep_tenant_pending_claims(&storage, &live_sessions, now_ms, claimed_before_ms)
+                    .await;
+            if let Err(error) = run_pending_ageout_sweep_on(&storage, cutoff).await {
+                sweep_failed = true;
+                warn!(
+                    %error,
+                    tenant = %tenant_id.as_str(),
+                    "pending_delivery aging janitor: delete_older_than failed; \
+                     will retry on next sweep"
+                );
+            }
+            let mut cursor = recovery.promotion_receipt_cursors.remove(&tenant_id);
+            sweep_failed |= run_pending_promotion_receipt_sweep_on(
+                state,
+                &storage,
+                claimed_before_ms,
+                &mut cursor,
+            )
+            .await;
+            if let Some(cursor) = cursor {
+                recovery.promotion_receipt_cursors.insert(tenant_id, cursor);
+            }
         }
-        sweep_failed |= run_pending_promotion_receipt_sweep(
-            state,
-            claimed_before_ms,
-            &mut recovery.promotion_receipt_cursor,
-        )
-        .await;
         waddle_xmpp::telemetry::reliability::record_janitor_sweep(
             Janitor::PendingDeliveryClaim,
             if sweep_failed {
@@ -1511,17 +1443,86 @@ pub(crate) async fn run_pending_delivery_claim_sweep(
     .await;
 }
 
+/// One tenant's claim recovery: adopt unstamped claims, release orphans and
+/// prune idle insert locks. Returns whether any step failed.
+async fn sweep_tenant_pending_claims(
+    storage: &Arc<dyn waddle_xmpp::pending_delivery::storage::PendingDeliveryStorage>,
+    live_sessions: &[waddle_xmpp::pending_delivery::SmSessionId],
+    now_ms: i64,
+    claimed_before_ms: i64,
+) -> bool {
+    let mut sweep_failed = false;
+    match storage.stamp_unstamped_claims(now_ms).await {
+        Ok(adopted) if adopted > 0 => {
+            debug!(
+                adopted,
+                "claim-expiry janitor: adopted unstamped pending_delivery claims"
+            );
+        }
+        Ok(_) => {}
+        Err(error) => {
+            sweep_failed = true;
+            warn!(error = %error, "claim-expiry janitor: stamp_unstamped_claims failed");
+        }
+    }
+    match storage
+        .list_orphaned_claims(live_sessions, claimed_before_ms)
+        .await
+    {
+        Ok(orphans) if !orphans.is_empty() => {
+            let candidate_count = orphans.len();
+            let mut released = 0u64;
+            let mut skipped_reclaimed = 0u64;
+            for (row_id, session) in orphans {
+                match storage.release_row_if_session(&row_id, &session).await {
+                    Ok(0) => skipped_reclaimed += 1,
+                    Ok(_) => released += 1,
+                    Err(error) => {
+                        sweep_failed = true;
+                        warn!(
+                            row_id = %row_id,
+                            session = %session,
+                            error = %error,
+                            "claim-expiry janitor: release_row_if_session failed; row stays \
+                             claimed and will be retried next sweep"
+                        );
+                    }
+                }
+            }
+            info!(
+                candidate_count,
+                released,
+                skipped_reclaimed,
+                "claim-expiry janitor: released orphaned pending_delivery claims"
+            );
+            waddle_xmpp::telemetry::reliability::add_pending_delivery_orphan_claims_released(
+                released,
+            );
+        }
+        Ok(_) => {}
+        Err(error) => {
+            sweep_failed = true;
+            warn!(error = %error, "claim-expiry janitor: list_orphaned_claims failed");
+        }
+    }
+
+    let swept = storage.sweep_internal_bookkeeping();
+    if swept > 0 {
+        debug!(
+            swept,
+            "claim-expiry janitor: pruned idle per-recipient insert locks"
+        );
+    }
+
+    sweep_failed
+}
+
 /// Run the same retention policy used by the periodic pending-delivery janitor.
-pub(in crate::server::session_janitors) async fn run_pending_ageout_sweep(
-    state: &WebSocketState,
+pub(in crate::server::session_janitors) async fn run_pending_ageout_sweep_on(
+    storage: &Arc<dyn waddle_xmpp::pending_delivery::storage::PendingDeliveryStorage>,
     cutoff: chrono::DateTime<chrono::Utc>,
 ) -> Result<u64, waddle_xmpp::pending_delivery::storage::PendingStorageError> {
-    let removed = state
-        .deps
-        .protocol
-        .pending_delivery_storage
-        .delete_older_than(cutoff)
-        .await?;
+    let removed = storage.delete_older_than(cutoff).await?;
     if removed > 0 {
         waddle_xmpp::telemetry::reliability::add_pending_delivery_aged_out(removed);
         info!(removed, %cutoff, "pending_delivery aging janitor: dropped expired rows");
@@ -1531,13 +1532,13 @@ pub(in crate::server::session_janitors) async fn run_pending_ageout_sweep(
 
 /// Receipt age schedules a bounded scan; only proven source absence permits deletion.
 /// Advance past live sources and individual failures so they cannot starve later IDs.
-pub(in crate::server::session_janitors) async fn run_pending_promotion_receipt_sweep(
+pub(in crate::server::session_janitors) async fn run_pending_promotion_receipt_sweep_on(
     state: &WebSocketState,
+    storage: &Arc<dyn waddle_xmpp::pending_delivery::storage::PendingDeliveryStorage>,
     created_before_ms: i64,
     cursor: &mut Option<waddle_xmpp::pending_delivery::SmSessionId>,
 ) -> bool {
     const PAGE_SIZE: u32 = 128;
-    let storage = &state.deps.protocol.pending_delivery_storage;
     let sources = match storage
         .promotion_receipt_sources_before(created_before_ms, cursor.as_ref(), PAGE_SIZE)
         .await

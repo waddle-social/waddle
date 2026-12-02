@@ -116,12 +116,12 @@ async fn drain_page(
                 continue;
             }
         };
-        let blocklist = match state
-            .deps
-            .protocol
-            .blocking_storage
-            .list_blocked_jid_entries(&append.key.resource.to_bare())
-            .await
+        let blocklist = match crate::server::tenant_sweeps::blocking_storage_of(
+            state,
+            &append.key.resource.to_bare(),
+        )
+        .list_blocked_jid_entries(&append.key.resource.to_bare())
+        .await
         {
             Ok(jids) => waddle_xmpp::protocol::session_state::Blocklist::new(jids),
             Err(error) => {
@@ -141,13 +141,15 @@ async fn drain_page(
         // store: the promotion reads the ledger before any sink
         // (ADR-0020 D8), and its custody ends without delivery below.
         let tenant = state.tenant_of(&append.key.resource.to_bare());
+        let pending_storage =
+            crate::server::tenant_sweeps::pending_storage_of(state, &append.key.resource.to_bare());
         let outcome = promote_ingress_custody(
             &append,
             TerminalOverflowPromotionDeps {
                 sm_registry: registry,
                 registry: &state.deps.protocol.connection_registry,
                 user_registry: &state.deps.protocol.user_registry,
-                pending_storage: &state.deps.protocol.pending_delivery_storage,
+                pending_storage: &pending_storage,
                 blocklist: &blocklist,
                 server_domain: tenant.domain(),
                 recent_tombstones: &tombstones,
@@ -166,7 +168,7 @@ async fn drain_page(
         }
         if scrub_pending_for_tombstones_recorded_during_promotion(
             registry,
-            &state.deps.protocol.pending_delivery_storage,
+            &pending_storage,
             &tombstones,
             "ingress custody",
         )
