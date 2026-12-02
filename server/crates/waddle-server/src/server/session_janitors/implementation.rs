@@ -2602,19 +2602,17 @@ pub(crate) async fn run_graceful_shutdown_drain(
                 {
                     return;
                 }
+                // The session's own tenant holds its pending rows and blocklist.
+                let session_account = promotion_guard.session().jid.to_bare();
+                let pending_storage = websocket_state.pending_delivery_storage_of(&session_account);
                 let row_release = crate::sm_promotion::release_row_backed_replay_copies(
                     &websocket_state.deps.protocol.sm_session_registry,
-                    &websocket_state.deps.protocol.pending_delivery_storage,
+                    &pending_storage,
                     promotion_guard.session_mut(),
                 )
                 .await;
                 let session = promotion_guard.session().clone();
-                let has_unflushed_backlog = match websocket_state
-                    .deps
-                    .protocol
-                    .pending_delivery_storage
-                    .list(&session.jid.to_bare())
-                    .await
+                let has_unflushed_backlog = match pending_storage.list(&session.jid.to_bare()).await
                 {
                     Ok(rows) => rows.iter().any(|row| row.outbound_sequence.is_none()),
                     Err(_) => true,
@@ -2656,9 +2654,7 @@ pub(crate) async fn run_graceful_shutdown_drain(
                     return;
                 }
                 let blocklist = match websocket_state
-                    .deps
-                    .protocol
-                    .blocking_storage
+                    .blocking_storage_of(&session_account)
                     .list_blocked_jid_entries(&session.jid.to_bare())
                     .await
                 {
@@ -2700,7 +2696,7 @@ pub(crate) async fn run_graceful_shutdown_drain(
                         sm_registry: &websocket_state.deps.protocol.sm_session_registry,
                         registry: &websocket_state.deps.protocol.connection_registry,
                         user_registry: &websocket_state.deps.protocol.user_registry,
-                        pending_storage: &websocket_state.deps.protocol.pending_delivery_storage,
+                        pending_storage: &pending_storage,
                         blocklist: &blocklist,
                         server_domain: tenant.domain(),
                         recent_tombstones: &recent_tombstones,
@@ -2714,7 +2710,7 @@ pub(crate) async fn run_graceful_shutdown_drain(
                 let _ =
                     crate::sm_promotion::scrub_pending_for_tombstones_recorded_during_promotion(
                         &websocket_state.deps.protocol.sm_session_registry,
-                        &websocket_state.deps.protocol.pending_delivery_storage,
+                        &pending_storage,
                         &recent_tombstones,
                         "Graceful shutdown",
                     )
@@ -2836,11 +2832,7 @@ pub(crate) async fn run_graceful_shutdown_drain(
                 remaining_outcomes.account(&metric_stream_id);
                 let session_id =
                     waddle_xmpp::pending_delivery::SmSessionId::new(session.stream_id.clone());
-                crate::sm_promotion::confirm_pending_promotion(
-                    &websocket_state.deps.protocol.pending_delivery_storage,
-                    &session_id,
-                )
-                .await;
+                crate::sm_promotion::confirm_pending_promotion(&pending_storage, &session_id).await;
                 if let Err(error) = websocket_state
                     .deps
                     .protocol
@@ -2850,13 +2842,7 @@ pub(crate) async fn run_graceful_shutdown_drain(
                 {
                     warn!(%error, "Graceful shutdown: ingress stream retirement failed");
                 }
-                if let Err(error) = websocket_state
-                    .deps
-                    .protocol
-                    .pending_delivery_storage
-                    .release_claim(&session_id)
-                    .await
-                {
+                if let Err(error) = pending_storage.release_claim(&session_id).await {
                     warn!(
                         jid = %session.jid,
                         stream_id = %session.stream_id,

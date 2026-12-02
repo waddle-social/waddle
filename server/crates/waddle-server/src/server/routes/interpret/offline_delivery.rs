@@ -337,9 +337,7 @@ async fn enqueue_xep0357_notification_candidate_from_committed_archive(
 ) -> NotificationCandidateQueueOutcome {
     let archive_bare = archive_stanza_id.by.to_bare();
     let archived = match state
-        .deps
-        .protocol
-        .mam_storage
+        .mam_storage_of(&archive_bare)
         .get_message_by_archive_or_stanza_id(&archive_bare, archive_stanza_id.as_str())
         .await
     {
@@ -816,12 +814,21 @@ pub(crate) async fn reconcile_xep0357_notification_candidates(
     .completed
 }
 
-/// Progress through one finite inventory lap. Failures retain custody and are
-/// retried on the next lap; new arrivals cannot extend the current ceiling.
+/// Progress through one finite inventory lap of one tenant's pending rows.
+/// Failures retain custody and are retried on the next lap; new arrivals
+/// cannot extend the current ceiling.
 #[derive(Debug, Default)]
-pub(crate) struct PendingNotificationRecoveryCursor {
+struct StoragePendingCursor {
     after: Option<waddle_xmpp::pending_delivery::storage::PendingNotificationRecoveryOrdinal>,
     through: Option<waddle_xmpp::pending_delivery::storage::PendingNotificationRecoveryOrdinal>,
+}
+
+/// One lap cursor per served tenant: ordinals belong to a storage, so each
+/// tenant's pending rows keep their own.
+#[derive(Debug, Default)]
+pub(crate) struct PendingNotificationRecoveryCursor {
+    tenants:
+        std::collections::HashMap<waddle_broker_core::identity::TenantId, StoragePendingCursor>,
 }
 
 pub(crate) async fn reconcile_xep0357_notification_candidates_for_sweep(
@@ -829,8 +836,30 @@ pub(crate) async fn reconcile_xep0357_notification_candidates_for_sweep(
     batch_size: usize,
     cursor: &mut PendingNotificationRecoveryCursor,
 ) -> super::NotificationRecoverySweepOutcome {
+    let mut total = super::NotificationRecoverySweepOutcome::default();
+    for (tenant_id, storage) in crate::server::tenant_sweeps::served_pending_storages(state) {
+        let mut tenant_cursor = cursor.tenants.remove(&tenant_id).unwrap_or_default();
+        let outcome = reconcile_xep0357_pending_storage(
+            state,
+            storage.as_ref(),
+            batch_size,
+            &mut tenant_cursor,
+        )
+        .await;
+        cursor.tenants.insert(tenant_id, tenant_cursor);
+        total.completed += outcome.completed;
+        total.had_failure |= outcome.had_failure;
+    }
+    total
+}
+
+async fn reconcile_xep0357_pending_storage(
+    state: &WebSocketState,
+    pending_storage: &dyn waddle_xmpp::pending_delivery::storage::PendingDeliveryStorage,
+    batch_size: usize,
+    cursor: &mut StoragePendingCursor,
+) -> super::NotificationRecoverySweepOutcome {
     let batch_size = batch_size.clamp(1, 1_000);
-    let pending_storage = state.deps.protocol.pending_delivery_storage.as_ref();
     if cursor.through.is_none() {
         match pending_storage.notification_recovery_high_water().await {
             Ok(Some(through)) => cursor.through = Some(through),
@@ -896,7 +925,7 @@ pub(crate) async fn reconcile_xep0357_notification_candidates_for_sweep(
         }
     }
     if at_end {
-        *cursor = PendingNotificationRecoveryCursor::default();
+        *cursor = StoragePendingCursor::default();
     }
     super::NotificationRecoverySweepOutcome {
         completed,

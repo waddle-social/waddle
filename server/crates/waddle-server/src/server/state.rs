@@ -281,9 +281,7 @@ impl AppState {
         } = deps;
         let host_grants =
             crate::permissions::host_grant::HostGrantGate::new(db_pool.global().clone());
-        let account_display_names = Arc::new(crate::profile::AccountDisplayNames::new(
-            db_pool.global_actor().clone(),
-        ));
+        let account_display_names = Arc::new(crate::profile::AccountDisplayNames::new());
         let fallback_domain = muc_domain
             .as_str()
             .strip_prefix("muc.")

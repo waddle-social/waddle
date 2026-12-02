@@ -127,7 +127,7 @@ pub async fn websocket_state() -> Arc<WebSocketState> {
 
 /// Build the production push display-name resolver over a test server's state.
 pub fn published_push_display_name_resolver(
-    state: &WebSocketState,
+    state: &Arc<WebSocketState>,
 ) -> impl crate::notification_outbox::PushDisplayNameResolver {
     crate::push_display_names::PublishedPushDisplayNameResolver::new(state)
 }

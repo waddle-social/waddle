@@ -10,16 +10,15 @@
 
 use std::collections::{HashMap, HashSet};
 use std::num::NonZeroUsize;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use jid::BareJid;
-use kameo::actor::ActorRef;
 use lru::LruCache;
 use tracing::warn;
 
-use crate::db::actor::{DbActor, DbQuery};
-use crate::db::{row_value, Value, ValueExt};
+use crate::db::actor::DbQuery;
+use crate::db::{row_value, DatabasePool, Value, ValueExt};
 
 /// Accounts whose names stay cached. A miss costs one read.
 const CACHE_CAPACITY: NonZeroUsize = NonZeroUsize::new(16_384).expect("non-zero capacity");
@@ -39,29 +38,29 @@ struct CachedName {
 }
 
 /// Process-wide cache of local accounts' display names, keyed by bare JID.
+/// A read goes to the database of the tenant the account is at, which the
+/// caller names; the JID carries the tenant, so one cache serves them all.
 ///
 /// An account without a `users` row (a native account, a remote JID, a
 /// room) caches as having no name, so it costs one read per
 /// [`ENTRY_TTL`] like any other.
 pub struct AccountDisplayNames {
-    db: ActorRef<DbActor>,
     entries: Mutex<LruCache<BareJid, CachedName>>,
 }
 
 impl AccountDisplayNames {
-    pub fn new(db: ActorRef<DbActor>) -> Self {
+    pub fn new() -> Self {
         Self {
-            db,
             entries: Mutex::new(LruCache::new(CACHE_CAPACITY)),
         }
     }
 
     /// The display name of `account`, if it has one.
-    pub async fn resolve(&self, account: &BareJid) -> Option<String> {
+    pub async fn resolve(&self, db: &DatabasePool, account: &BareJid) -> Option<String> {
         if let Some(cached) = self.cached(account) {
             return cached;
         }
-        self.read_and_cache(std::slice::from_ref(account))
+        self.read_and_cache(db, std::slice::from_ref(account))
             .await
             .remove(account)
             .flatten()
@@ -69,13 +68,17 @@ impl AccountDisplayNames {
 
     /// The display names of those `accounts` that have one, with at most one
     /// read per [`LOOKUP_CHUNK`] uncached accounts.
+    ///
+    /// `db_of` names the database of the tenant an account is at; accounts
+    /// of tenants sharing a database are read together.
     pub async fn resolve_many<'a>(
         &self,
         accounts: impl IntoIterator<Item = &'a BareJid>,
+        db_of: impl Fn(&BareJid) -> Arc<DatabasePool>,
     ) -> HashMap<BareJid, String> {
         let mut names = HashMap::new();
         let mut seen = HashSet::new();
-        let mut missing = Vec::new();
+        let mut missing: Vec<(Arc<DatabasePool>, Vec<BareJid>)> = Vec::new();
         for account in accounts {
             if !seen.insert(account) {
                 continue;
@@ -85,16 +88,27 @@ impl AccountDisplayNames {
                     names.insert(account.clone(), name);
                 }
                 Some(None) => {}
-                None => missing.push(account.clone()),
+                None => {
+                    let db = db_of(account);
+                    match missing
+                        .iter_mut()
+                        .find(|(known, _)| Arc::ptr_eq(known, &db))
+                    {
+                        Some((_, group)) => group.push(account.clone()),
+                        None => missing.push((db, vec![account.clone()])),
+                    }
+                }
             }
         }
-        for chunk in missing.chunks(LOOKUP_CHUNK) {
-            names.extend(
-                self.read_and_cache(chunk)
-                    .await
-                    .into_iter()
-                    .filter_map(|(account, name)| Some((account, name?))),
-            );
+        for (db, group) in &missing {
+            for chunk in group.chunks(LOOKUP_CHUNK) {
+                names.extend(
+                    self.read_and_cache(db, chunk)
+                        .await
+                        .into_iter()
+                        .filter_map(|(account, name)| Some((account, name?))),
+                );
+            }
         }
         names
     }
@@ -125,8 +139,12 @@ impl AccountDisplayNames {
 
     /// Read `accounts` from the database and cache what was read, including
     /// that an account has no name. A failed read is not cached.
-    async fn read_and_cache(&self, accounts: &[BareJid]) -> HashMap<BareJid, Option<String>> {
-        let Some(rows) = self.read(accounts).await else {
+    async fn read_and_cache(
+        &self,
+        db: &DatabasePool,
+        accounts: &[BareJid],
+    ) -> HashMap<BareJid, Option<String>> {
+        let Some(rows) = self.read(db, accounts).await else {
             return HashMap::new();
         };
         let mut names: HashMap<BareJid, Option<String>> = accounts
@@ -144,13 +162,17 @@ impl AccountDisplayNames {
         names
     }
 
-    async fn read(&self, accounts: &[BareJid]) -> Option<Vec<(BareJid, Option<String>)>> {
+    async fn read(
+        &self,
+        db: &DatabasePool,
+        accounts: &[BareJid],
+    ) -> Option<Vec<(BareJid, Option<String>)>> {
         if accounts.is_empty() {
             return Some(Vec::new());
         }
         let placeholders = vec!["?"; accounts.len()].join(", ");
-        let rows = self
-            .db
+        let rows = db
+            .global_actor()
             .ask(DbQuery {
                 sql: format!("SELECT jid, display_name FROM users WHERE jid IN ({placeholders})"),
                 params: accounts
@@ -194,6 +216,12 @@ impl AccountDisplayNames {
         self.entries
             .lock()
             .expect("account display name cache lock poisoned")
+    }
+}
+
+impl Default for AccountDisplayNames {
+    fn default() -> Self {
+        Self::new()
     }
 }
 
@@ -282,32 +310,50 @@ mod tests {
         let pool = pool().await;
         insert_user(&pool, "ada@example.com", Some(" Ada Lovelace ")).await;
         insert_user(&pool, "nameless@example.com", None).await;
-        let names = AccountDisplayNames::new(pool.global_actor().clone());
+        let names = AccountDisplayNames::new();
 
         assert_eq!(
-            names.resolve(&jid("ada@example.com")).await.as_deref(),
+            names
+                .resolve(&pool, &jid("ada@example.com"))
+                .await
+                .as_deref(),
             Some("Ada Lovelace")
         );
-        assert_eq!(names.resolve(&jid("nameless@example.com")).await, None);
-        assert_eq!(names.resolve(&jid("remote@elsewhere.example")).await, None);
+        assert_eq!(
+            names.resolve(&pool, &jid("nameless@example.com")).await,
+            None
+        );
+        assert_eq!(
+            names.resolve(&pool, &jid("remote@elsewhere.example")).await,
+            None
+        );
 
         // A changed row is not read again while the entry is fresh: stamping
         // costs no read per stanza.
         set_name(&pool, "ada@example.com", "Countess of Lovelace").await;
         assert_eq!(
-            names.resolve(&jid("ada@example.com")).await.as_deref(),
+            names
+                .resolve(&pool, &jid("ada@example.com"))
+                .await
+                .as_deref(),
             Some("Ada Lovelace")
         );
 
         // A sign-in records the new name; forgetting forces a read.
         names.record(&jid("ada@example.com"), Some("Augusta Ada King"));
         assert_eq!(
-            names.resolve(&jid("ada@example.com")).await.as_deref(),
+            names
+                .resolve(&pool, &jid("ada@example.com"))
+                .await
+                .as_deref(),
             Some("Augusta Ada King")
         );
         names.forget(&jid("ada@example.com"));
         assert_eq!(
-            names.resolve(&jid("ada@example.com")).await.as_deref(),
+            names
+                .resolve(&pool, &jid("ada@example.com"))
+                .await
+                .as_deref(),
             Some("Countess of Lovelace")
         );
     }
@@ -318,9 +364,12 @@ mod tests {
         insert_user(&pool, "ada@example.com", Some("Ada Lovelace")).await;
         insert_user(&pool, "grace@example.com", Some("Grace Hopper")).await;
         insert_user(&pool, "nameless@example.com", None).await;
-        let names = AccountDisplayNames::new(pool.global_actor().clone());
+        let names = AccountDisplayNames::new();
         // One cached, the rest read in one go.
-        assert!(names.resolve(&jid("ada@example.com")).await.is_some());
+        assert!(names
+            .resolve(&pool, &jid("ada@example.com"))
+            .await
+            .is_some());
 
         let accounts = [
             jid("ada@example.com"),
@@ -329,7 +378,7 @@ mod tests {
             jid("remote@elsewhere.example"),
             jid("grace@example.com"),
         ];
-        let resolved = names.resolve_many(&accounts).await;
+        let resolved = names.resolve_many(&accounts, |_| Arc::clone(&pool)).await;
 
         assert_eq!(resolved.len(), 2, "{resolved:?}");
         assert_eq!(

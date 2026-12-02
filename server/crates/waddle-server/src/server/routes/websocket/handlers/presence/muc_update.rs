@@ -436,14 +436,17 @@ pub(crate) async fn try_handle_muc_presence_update(
     // XEP-0172: one name for every reflection; sibling sessions in the
     // entries below belong to the same account as the sender.
     let stamped_nick = match nick_authority {
-        PresenceNickAuthority::LocalAccount => Some(
-            state
-                .deps
-                .app_state
-                .account_display_names
-                .resolve(&sender_jid.to_bare())
-                .await,
-        ),
+        PresenceNickAuthority::LocalAccount => {
+            let account = sender_jid.to_bare();
+            Some(
+                state
+                    .deps
+                    .app_state
+                    .account_display_names
+                    .resolve(&state.db_of(&account), &account)
+                    .await,
+            )
+        }
         PresenceNickAuthority::Remote => None,
     };
 

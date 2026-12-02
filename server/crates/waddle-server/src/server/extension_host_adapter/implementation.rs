@@ -188,11 +188,11 @@ impl ExtensionHostAdapter {
         &self,
         runtime: &crate::server::tenant_runtime::TenantRuntime,
     ) -> std::sync::Arc<dyn waddle_xmpp::pubsub::PubSubStorage> {
-        if runtime.has_own_services() {
-            std::sync::Arc::clone(&runtime.pubsub_storage)
-        } else {
-            std::sync::Arc::clone(&self.state.deps.protocol.pubsub_storage)
-        }
+        crate::server::tenant_background::pubsub_storage_for_tenant(
+            &self.state.deps.app_state,
+            runtime.tenant_id(),
+            &self.state.deps.protocol.pubsub_storage,
+        )
     }
 
     pub(in crate::server) fn invocation_tenant(
@@ -226,6 +226,7 @@ impl ExtensionHostAdapter {
     /// `local_domain`.
     pub(in crate::server::extension_host_adapter) fn interpret_deps<'a>(
         &'a self,
+        stores: &'a crate::server::tenant_background::TenantInterpretStores,
         session: Option<&'a Session>,
         local_domain: &'a str,
     ) -> Deps<'a> {
@@ -238,16 +239,16 @@ impl ExtensionHostAdapter {
             connection_registry: &self.state.deps.protocol.connection_registry,
             user_registry: Some(&self.state.deps.protocol.user_registry),
             sm_session_registry: Some(&self.state.deps.protocol.sm_session_registry),
-            mam_storage: Some(&self.state.deps.protocol.mam_storage),
-            inbox_storage: Some(&self.state.deps.protocol.inbox_storage),
+            mam_storage: Some(&stores.mam),
+            inbox_storage: Some(&stores.inbox),
             extensions: Some(&self.state.deps.protocol.extensions),
             room_registry: Some(&self.state.deps.protocol.room_registry),
             web_socket_state: Some(&self.state),
             authenticated_principal: session.map(ResolvedPrincipal::from_authenticated_session),
             local_domain,
-            blocking_storage: Some(&self.state.deps.protocol.blocking_storage),
+            blocking_storage: Some(&stores.blocking),
             message_dispatcher: Some(&self.state.deps.protocol.dispatcher),
-            pending_delivery_storage: Some(&self.state.deps.protocol.pending_delivery_storage),
+            pending_delivery_storage: Some(&stores.pending),
             ordered_relay_origin: None,
             sfu: self.state.deps.protocol.sfu.as_deref(),
             ingress_effect_capture: None,

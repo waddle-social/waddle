@@ -627,22 +627,26 @@ pub(crate) async fn reconcile_groupchat_notification_candidates_for_sweep(
     batch_size: usize,
 ) -> super::NotificationRecoverySweepOutcome {
     let batch_size = batch_size.clamp(1, 1_000);
-    let storage = &state.deps.protocol.inbox_storage;
-    let pending = storage
-        .list_pending_groupchat_notification_recoveries(batch_size)
-        .await;
-    let orphans = storage
-        .list_completed_unreceipted_groupchat_notification_recoveries(batch_size)
-        .await;
-    let (Ok(mut recoveries), Ok(orphans)) = (pending, orphans) else {
-        return super::NotificationRecoverySweepOutcome {
-            completed: 0,
-            had_failure: true,
-        };
-    };
-    recoveries.extend(orphans);
-    let mut completed = 0;
+    // Each served tenant's own inbox holds its recoveries; tenants on the
+    // deployment's storage share one pass.
+    let mut recoveries = Vec::new();
     let mut had_failure = false;
+    for storage in crate::server::tenant_background::served_inbox_storages(state) {
+        let pending = storage
+            .list_pending_groupchat_notification_recoveries(batch_size)
+            .await;
+        let orphans = storage
+            .list_completed_unreceipted_groupchat_notification_recoveries(batch_size)
+            .await;
+        match (pending, orphans) {
+            (Ok(pending), Ok(orphans)) => {
+                recoveries.extend(pending);
+                recoveries.extend(orphans);
+            }
+            _ => had_failure = true,
+        }
+    }
+    let mut completed = 0;
     for recovery in recoveries {
         match reconcile_groupchat_notification_recovery(state, &recovery).await {
             Ok(RecoverySweepOutcome::Completed | RecoverySweepOutcome::CanonicalGone) => {
