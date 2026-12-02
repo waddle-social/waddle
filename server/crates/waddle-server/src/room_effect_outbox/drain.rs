@@ -26,7 +26,7 @@ use waddle_xmpp::Stanza;
 use super::render::{effect_removed_sessions, effect_voice_changes, rebuild_effect};
 use super::{
     ClaimedRoomEffect, RoomEffectKey, RoomEffectLastError, RoomEffectLeaseToken,
-    RoomEffectOutboxError,
+    RoomEffectOutboxError, RoomEffectOutboxStore,
 };
 use crate::server::routes::websocket::handlers::presence::registered_remote_resource_write_accepted_delivery;
 use crate::server::routes::websocket::handlers::presence::RegisteredRemoteDelivery;
@@ -154,7 +154,23 @@ pub async fn drain_due_effects(
     now_ms: i64,
     batch: usize,
 ) -> Result<RoomEffectDrainSummary, RoomEffectOutboxError> {
-    let store = &state.deps.protocol.room_effect_outbox;
+    drain_due_effects_from(
+        state,
+        &state.deps.protocol.room_effect_outbox,
+        now_ms,
+        batch,
+    )
+    .await
+}
+
+/// Drain the due rows of one tenant's outbox `store`; the sweep walks each
+/// served tenant's store (ADR-0022).
+pub async fn drain_due_effects_from(
+    state: &WebSocketState,
+    store: &RoomEffectOutboxStore,
+    now_ms: i64,
+    batch: usize,
+) -> Result<RoomEffectDrainSummary, RoomEffectOutboxError> {
     let mut summary = RoomEffectDrainSummary::default();
     let mut remaining = batch;
     // Chunk lease freshness stays on the CALLER's clock: `now_ms` plus the
@@ -194,12 +210,15 @@ pub async fn drain_due_effects(
         for claimed in claimed {
             match drain_claimed(
                 state,
+                store,
                 claimed,
                 now_ms,
-                local_rooms.as_ref(),
-                None,
-                false,
-                None,
+                ClaimContext {
+                    local_rooms: local_rooms.as_ref(),
+                    initiator: None,
+                    committed_locally: false,
+                    aggregate_deadline: None,
+                },
             )
             .await?
             {
@@ -277,12 +296,15 @@ async fn drain_reservation(
         };
         match drain_claimed(
             state,
+            &state.deps.protocol.room_effect_outbox,
             claimed,
             now_ms,
-            inline_owned_rooms.as_ref(),
-            initiator,
-            committed_locally,
-            Some(aggregate_deadline),
+            ClaimContext {
+                local_rooms: inline_owned_rooms.as_ref(),
+                initiator,
+                committed_locally,
+                aggregate_deadline: Some(aggregate_deadline),
+            },
         )
         .await?
         {
@@ -367,16 +389,28 @@ enum LocalQueueResult {
     Retryable,
 }
 
-async fn drain_claimed(
-    state: &WebSocketState,
-    claimed: ClaimedRoomEffect,
-    now_ms: i64,
-    local_rooms: Result<&HashSet<jid::BareJid>, &()>,
-    initiator: Option<&FullJid>,
+/// How one claimed effect is drained: which rooms this node owns, who
+/// initiated the drain, and the deadline of an inline drain.
+struct ClaimContext<'a> {
+    local_rooms: Result<&'a HashSet<jid::BareJid>, &'a ()>,
+    initiator: Option<&'a FullJid>,
     committed_locally: bool,
     aggregate_deadline: Option<tokio::time::Instant>,
+}
+
+async fn drain_claimed(
+    state: &WebSocketState,
+    store: &RoomEffectOutboxStore,
+    claimed: ClaimedRoomEffect,
+    now_ms: i64,
+    context: ClaimContext<'_>,
 ) -> Result<ClaimDisposition, RoomEffectOutboxError> {
-    let store = &state.deps.protocol.room_effect_outbox;
+    let ClaimContext {
+        local_rooms,
+        initiator,
+        committed_locally,
+        aggregate_deadline,
+    } = context;
     if !store.lifecycle_is_executable(&claimed.row).await? {
         let _ = store
             .complete(&claimed.row.key, &claimed.lease_token)
@@ -434,7 +468,7 @@ async fn drain_claimed(
     } else if !claimed.row.effect.is_terminal() {
         store.clear_unowned_since(&claimed.row.key).await?;
     }
-    if !renew_claim_lease(state, &claimed.row.key, &claimed.lease_token).await? {
+    if !renew_claim_lease(store, &claimed.row.key, &claimed.lease_token).await? {
         // A stale, stolen, or destroy-superseded preclaimed row must not
         // execute; complete() only deletes the still-owned superseded case.
         let _ = store
@@ -467,7 +501,7 @@ async fn drain_claimed(
     let mut remote = Vec::new();
     let mut local_retry_needed = false;
     for (recipient, stanza) in rendered {
-        if !renew_claim_lease(state, &claimed.row.key, &claimed.lease_token).await? {
+        if !renew_claim_lease(store, &claimed.row.key, &claimed.lease_token).await? {
             tracing::warn!(
                 room = %claimed.row.room_jid,
                 lifecycle = %claimed.row.key.lifecycle,
@@ -512,6 +546,7 @@ async fn drain_claimed(
     let (accepted_acks, remote_retry_needed, local_retry, lease_lost) =
         deliver_recipients_concurrently(
             state,
+            store,
             &claimed.row.key,
             &claimed.lease_token,
             remote,
@@ -667,6 +702,7 @@ const BACKGROUND_FANOUT_BUDGET: Duration = Duration::from_secs(120);
 
 async fn deliver_recipients_concurrently(
     state: &WebSocketState,
+    store: &RoomEffectOutboxStore,
     key: &RoomEffectKey,
     lease: &RoomEffectLeaseToken,
     recipients: Vec<(FullJid, Stanza)>,
@@ -765,7 +801,7 @@ async fn deliver_recipients_concurrently(
             // exactly like the sequential mid-roster checkpoint).
             if !lease_lost && !renewal_errored {
                 if let Some(entry) = queued.next() {
-                    match renew_claim_lease(state, key, lease).await {
+                    match renew_claim_lease(store, key, lease).await {
                         Ok(true) => pending.push(make_future(entry)),
                         // A definitive renewal refusal means another holder
                         // owns delivery — the caller's Stale path.
@@ -831,16 +867,11 @@ enum RecipientDeliveryOutcome {
 }
 
 async fn renew_claim_lease(
-    state: &WebSocketState,
+    store: &RoomEffectOutboxStore,
     key: &RoomEffectKey,
     token: &RoomEffectLeaseToken,
 ) -> Result<bool, RoomEffectOutboxError> {
-    state
-        .deps
-        .protocol
-        .room_effect_outbox
-        .renew_lease(key, token, crate::time::now_ms())
-        .await
+    store.renew_lease(key, token, crate::time::now_ms()).await
 }
 
 fn actual_release_base_ms(claimed_at_ms: i64) -> i64 {

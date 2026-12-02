@@ -14,7 +14,9 @@ mod store_jobs;
 mod store_rows;
 mod types;
 
+#[cfg(test)]
 pub(crate) use drain::drain_due;
+pub(crate) use drain::drain_due_from;
 pub(crate) use producer::CallTeardownPersistenceSupervisor;
 
 pub use store::{

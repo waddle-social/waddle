@@ -139,6 +139,12 @@ impl TenantRuntime {
         }
     }
 
+    /// The tenant's own database-backed services, `None` while it shares the
+    /// deployment's.
+    pub(crate) fn own_services(&self) -> Option<&Arc<TenantServices>> {
+        self.services.as_ref()
+    }
+
     /// True when this tenant has its own database-backed services rather than
     /// the deployment's shared ones.
     pub fn has_own_services(&self) -> bool {

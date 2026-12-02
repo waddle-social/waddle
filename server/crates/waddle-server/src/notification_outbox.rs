@@ -114,6 +114,23 @@ impl NotificationOutboxStore {
         Ok(store)
     }
 
+    /// Wrap a tenant database whose schema is the consolidated baseline
+    /// (ADR-0022): no schema DDL or legacy adoption runs.
+    pub fn from_baseline_database(db: Database) -> Result<Self, NotificationOutboxError> {
+        if !db.schema_is_baseline() {
+            return Err(NotificationOutboxError::Push(
+                "the notification outbox needs a baseline-schema tenant database".to_string(),
+            ));
+        }
+        let store = Self {
+            db,
+            remote_publisher: Default::default(),
+            push_display_names: Default::default(),
+        };
+        store.validate_typed_schema_contract()?;
+        Ok(store)
+    }
+
     async fn execute(
         &self,
         sql: &str,

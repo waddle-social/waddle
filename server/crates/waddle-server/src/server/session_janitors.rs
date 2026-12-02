@@ -1390,6 +1390,8 @@ pub(crate) use implementation::sweep_empty_user_actors_once;
 #[cfg(test)]
 use implementation::CriticalRegistryArm;
 pub(crate) use implementation::DormancySweepCounts;
+#[cfg(test)]
+pub(crate) use implementation::{run_call_teardown_outbox_sweep, run_room_effect_outbox_sweep};
 
 pub(crate) use implementation::UserReaperSweepCounts;
 
