@@ -6,7 +6,7 @@ Kubernetes operator and `WaddleServer` / `WaddleTenant` (`waddle.social/v1alpha1
 
 - **Pluggable storage & authorization backends**:
   - **Storage (`spec.storage`)**:
-    - **`Turso`**: Local per-tenant Turso/libSQL databases on PVC/emptyDir (`WADDLE_DB_DRIVER=turso`, single-writer `replicas <= 1` and `updateStrategy: Recreate` enforced by CEL; zero CNPG cluster required).
+    - **`Turso`**: Local per-tenant Turso/libSQL databases on PVC/emptyDir (`WADDLE_STORAGE=tenant-turso`, single-writer `replicas <= 1` and `updateStrategy: Recreate` enforced by CEL; zero CNPG cluster required).
     - **`Postgres`**: CloudNativePG (`postgresql.cnpg.io/v1` `Cluster`) or `External` `Secret` (+ optional `Service`), including Waddle's `restrictedRuntime` (`sslmode=verify-full` + `handoff.json`).
   - **Authorization (`spec.authz`)**:
     - **`OpenFga`**: Observes a same-namespace OpenFGA `Service` + `EndpointSlice` and optional `authSecretRef` (`WADDLE_AUTHZ_BACKEND=openfga`).

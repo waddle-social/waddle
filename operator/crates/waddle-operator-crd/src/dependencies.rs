@@ -35,7 +35,7 @@ pub enum StorageBackendKind {
 }
 
 impl StorageBackendKind {
-    /// Returns the lowercase wire value expected by `WADDLE_DB_DRIVER`.
+    /// Returns the lowercase wire value of the storage backend.
     #[must_use]
     pub const fn as_env_value(self) -> &'static str {
         match self {
