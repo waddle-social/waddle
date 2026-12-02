@@ -5,9 +5,8 @@ use waddle_ws_test_support as ws_common;
 use std::str::FromStr;
 use std::time::{Duration, Instant};
 
-use sqlx::Row;
 use tokio::sync::Mutex;
-use ws_common::{TestServer, WsXmppClient};
+use ws_common::{sql_params, TestServer, WsXmppClient};
 use xmpp_parsers::minidom::Element;
 
 const DOMAIN: &str = "localhost";
@@ -471,38 +470,25 @@ async fn assert_no_frame_matching_for<F>(
 }
 
 async fn wait_for_push_publish_job(
-    pool: &sqlx::SqlitePool,
+    server: &TestServer,
     owner: &str,
     node: &str,
     after_count: i64,
 ) -> String {
     let deadline = Instant::now() + Duration::from_secs(20);
     loop {
-        let count: i64 = sqlx::query(
-            "SELECT COUNT(*) AS count \
-             FROM push_publish_jobs \
-             WHERE owner_bare_jid = ? AND node = ?",
-        )
-        .bind(owner)
-        .bind(node)
-        .fetch_one(pool)
-        .await
-        .expect("count push publish jobs")
-        .get("count");
-        if count > after_count {
-            let row = sqlx::query(
-                "SELECT payload_xml \
-             FROM push_publish_jobs \
-             WHERE owner_bare_jid = ? AND node = ? \
-             ORDER BY created_at_ms DESC \
-             LIMIT 1",
-            )
-            .bind(owner)
-            .bind(node)
-            .fetch_one(pool)
-            .await
-            .expect("query push publish job");
-            return row.get("payload_xml");
+        if push_publish_job_count(server, owner, node).await > after_count {
+            let rows = server
+                .sql_query(
+                    "SELECT payload_xml \
+                     FROM push_publish_jobs \
+                     WHERE owner_bare_jid = ? AND node = ? \
+                     ORDER BY created_at_ms DESC \
+                     LIMIT 1",
+                    &sql_params![owner, node],
+                )
+                .await;
+            return rows[0].get_str(0).to_owned();
         }
         assert!(
             Instant::now() < deadline,
@@ -512,31 +498,16 @@ async fn wait_for_push_publish_job(
     }
 }
 
-async fn open_push_publish_job_pool(database_url: &str) -> sqlx::SqlitePool {
-    use sqlx::sqlite::{SqliteConnectOptions, SqlitePoolOptions};
-
-    let options = SqliteConnectOptions::from_str(database_url)
-        .expect("parse sqlite url")
-        .busy_timeout(Duration::from_secs(5));
-    SqlitePoolOptions::new()
-        .max_connections(1)
-        .connect_with(options)
-        .await
-        .expect("open sqlite db with busy_timeout")
-}
-
-async fn push_publish_job_count(pool: &sqlx::SqlitePool, owner: &str, node: &str) -> i64 {
-    let row = sqlx::query(
-        "SELECT COUNT(*) AS count \
-         FROM push_publish_jobs \
-         WHERE owner_bare_jid = ? AND node = ?",
-    )
-    .bind(owner)
-    .bind(node)
-    .fetch_one(pool)
-    .await
-    .expect("count push publish jobs");
-    row.get("count")
+async fn push_publish_job_count(server: &TestServer, owner: &str, node: &str) -> i64 {
+    server
+        .sql_query(
+            "SELECT COUNT(*) \
+             FROM push_publish_jobs \
+             WHERE owner_bare_jid = ? AND node = ?",
+            &sql_params![owner, node],
+        )
+        .await[0]
+        .get_i64(0)
 }
 
 fn assert_group_dm_push_context(payload: &str, room_jid: &str) {
@@ -762,33 +733,23 @@ async fn group_dm_create_provisions_hidden_members_only_room_with_disco_feature(
 /// `auth/identity.rs::create_user`. The ws harness only provisions native
 /// (`WADDLE_TEST_EXTRA_FIXED_ACCOUNTS`) accounts, so this is the only way to
 /// exercise the OIDC member path end to end.
-async fn seed_oidc_user(database_url: &str, localpart: &str) {
-    use sqlx::sqlite::{SqliteConnectOptions, SqlitePoolOptions};
-
-    let options = SqliteConnectOptions::from_str(database_url)
-        .expect("parse sqlite url")
-        .busy_timeout(Duration::from_secs(5));
-    let pool = SqlitePoolOptions::new()
-        .max_connections(1)
-        .connect_with(options)
-        .await
-        .expect("open sqlite db for oidc seed");
-    sqlx::query(
-        "INSERT INTO users \
-         (jid, username, xmpp_localpart, localpart_key, display_name, avatar_url, primary_email, tenant_id, created_at, updated_at) \
-         VALUES (?, ?, ?, ?, ?, NULL, NULL, 'localhost', ?, ?)",
-    )
-    .bind(format!("{localpart}@localhost"))
-    .bind(localpart)
-    .bind(localpart)
-    .bind(localpart)
-    .bind("OIDC Member")
-    .bind("2026-01-01T00:00:00Z")
-    .bind("2026-01-01T00:00:00Z")
-    .execute(&pool)
-    .await
-    .expect("seed oidc user row");
-    pool.close().await;
+async fn seed_oidc_user(server: &TestServer, localpart: &str) {
+    server
+        .sql_execute(
+            "INSERT INTO users \
+             (jid, username, xmpp_localpart, localpart_key, display_name, avatar_url, primary_email, tenant_id, created_at, updated_at) \
+             VALUES (?, ?, ?, ?, ?, NULL, NULL, 'localhost', ?, ?)",
+            &sql_params![
+                format!("{localpart}@localhost"),
+                localpart,
+                localpart,
+                localpart,
+                "OIDC Member",
+                "2026-01-01T00:00:00Z",
+                "2026-01-01T00:00:00Z"
+            ],
+        )
+        .await;
 }
 
 /// Regression: group-DM creation must accept members provisioned through the
@@ -808,7 +769,7 @@ async fn group_dm_create_accepts_oidc_registered_member() {
     // Connecting alice guarantees the server is up and migrations have run
     // before we write the OIDC row directly into `users`.
     let mut alice = user_client(&server, "alice", "alice-pass", "group-dm-oidc-1").await;
-    seed_oidc_user(&database_url, "carol").await;
+    seed_oidc_user(&server, "carol").await;
 
     // A member present in neither `users` nor `native_users` is still rejected.
     let missing = send_command(
@@ -1674,9 +1635,8 @@ async fn fresh_group_dm_plain_message_pushes_offline_member_by_default() {
     )
     .await;
     join_room(&mut alice, &room_jid, "alice").await;
-    let push_jobs = open_push_publish_job_pool(&database_url).await;
     let before_message_job_count =
-        push_publish_job_count(&push_jobs, "bob@localhost", &push_node).await;
+        push_publish_job_count(&server, "bob@localhost", &push_node).await;
 
     send_groupchat(
         &mut alice,
@@ -1687,7 +1647,7 @@ async fn fresh_group_dm_plain_message_pushes_offline_member_by_default() {
     .await;
 
     let payload = wait_for_push_publish_job(
-        &push_jobs,
+        &server,
         "bob@localhost",
         &push_node,
         before_message_job_count,

@@ -4,8 +4,7 @@
 //! and directory search that never folds a name onto another account.
 
 use minidom::Element;
-use sqlx::SqlitePool;
-use waddle_ws_test_support::{TestServer, WsXmppClient};
+use waddle_ws_test_support::{sql_params, TestServer, WsXmppClient};
 use xmpp_parsers::iq::Iq;
 use xmpp_parsers::stanza_error::{DefinedCondition, ErrorType, StanzaError};
 
@@ -299,46 +298,42 @@ fn bookmarks_iq(id: &str, operation: &str, item_id: &str, payload: Option<Elemen
 }
 
 /// Store a bookmark under `item_id` exactly as written, bypassing publish.
-async fn seed_bookmark(pool: &SqlitePool, item_id: &str, mode: &str) {
-    sqlx::query(
-        "INSERT INTO pubsub_items \
-         (owner_jid, node_name, item_id, payload_xml, publisher_jid, published_at_ms) \
-         VALUES ('admin@localhost', 'urn:xmpp:bookmarks:1', ?, ?, 'admin@localhost', 0)",
-    )
-    .bind(item_id)
-    .bind(String::from(&bookmarks_payload(mode)))
-    .execute(pool)
-    .await
-    .expect("seed bookmark item");
+async fn seed_bookmark(server: &TestServer, item_id: &str, mode: &str) {
+    server
+        .sql_execute(
+            "INSERT INTO pubsub_items \
+             (owner_jid, node_name, item_id, payload_xml, publisher_jid, published_at_ms) \
+             VALUES ('admin@localhost', 'urn:xmpp:bookmarks:1', ?, ?, 'admin@localhost', 0)",
+            &sql_params![item_id, String::from(&bookmarks_payload(mode))],
+        )
+        .await;
 }
 
 /// Write the notification-settings row a publish of `mode` for
 /// `conversation` writes.
-async fn seed_projection(pool: &SqlitePool, conversation: &str, mode: &str) {
-    sqlx::query(
-        "INSERT OR REPLACE INTO notification_settings_projection \
-         (owner_bare_jid, conversation_jid, conversation_kind, mode, rich_payload_opt_in, \
-          source_version, updated_at_ms, source_node, source_item_id) \
-         VALUES ('admin@localhost', ?, 'private_group', ?, 0, 1000000, 0, \
-                 'urn:xmpp:bookmarks:1', ?)",
-    )
-    .bind(conversation)
-    .bind(mode)
-    .bind(conversation)
-    .execute(pool)
-    .await
-    .expect("seed projection row");
+async fn seed_projection(server: &TestServer, conversation: &str, mode: &str) {
+    server
+        .sql_execute(
+            "INSERT OR REPLACE INTO notification_settings_projection \
+             (owner_bare_jid, conversation_jid, conversation_kind, mode, rich_payload_opt_in, \
+              source_version, updated_at_ms, source_node, source_item_id) \
+             VALUES ('admin@localhost', ?, 'private_group', ?, 0, 1000000, 0, \
+                     'urn:xmpp:bookmarks:1', ?)",
+            &sql_params![conversation, mode, conversation],
+        )
+        .await;
 }
 
-async fn projection_mode(pool: &SqlitePool, conversation: &str) -> Option<String> {
-    sqlx::query_scalar(
-        "SELECT mode FROM notification_settings_projection \
-         WHERE owner_bare_jid = 'admin@localhost' AND conversation_jid = ?",
-    )
-    .bind(conversation)
-    .fetch_optional(pool)
-    .await
-    .expect("read projection row")
+async fn projection_mode(server: &TestServer, conversation: &str) -> Option<String> {
+    server
+        .sql_query(
+            "SELECT mode FROM notification_settings_projection \
+             WHERE owner_bare_jid = 'admin@localhost' AND conversation_jid = ?",
+            &sql_params![conversation],
+        )
+        .await
+        .first()
+        .map(|row| row.get_str(0).to_owned())
 }
 
 async fn bookmark_ids(client: &mut WsXmppClient, id: &str) -> Vec<String> {
@@ -387,7 +382,6 @@ async fn pep_bookmark_retract_removes_a_stored_non_canonical_bookmark() {
     )
     .await
     .expect("authenticated client");
-    let pool = SqlitePool::connect(&url).await.expect("seed database");
 
     let published = round_trip(
         &mut client,
@@ -408,18 +402,18 @@ async fn pep_bookmark_retract_removes_a_stored_non_canonical_bookmark() {
         "the canonical bookmark is published"
     );
     assert_eq!(
-        projection_mode(&pool, "room@muc.localhost")
+        projection_mode(&server, "room@muc.localhost")
             .await
             .as_deref(),
         Some("never")
     );
 
     // A stray bookmark for another room, with the row it fed.
-    seed_bookmark(&pool, "Other@muc.localhost", "never").await;
-    seed_projection(&pool, "other@muc.localhost", "never").await;
+    seed_bookmark(&server, "Other@muc.localhost", "never").await;
+    seed_projection(&server, "other@muc.localhost", "never").await;
     // A stray spelling of the published room, published after it.
-    seed_bookmark(&pool, "Room@muc.localhost", "on-mention").await;
-    seed_projection(&pool, "room@muc.localhost", "on-mention").await;
+    seed_bookmark(&server, "Room@muc.localhost", "on-mention").await;
+    seed_projection(&server, "room@muc.localhost", "on-mention").await;
 
     for (item_id, id) in [
         ("Other@muc.localhost", "retract-other"),
@@ -437,12 +431,12 @@ async fn pep_bookmark_retract_removes_a_stored_non_canonical_bookmark() {
         vec!["room@muc.localhost".to_owned()]
     );
     assert_eq!(
-        projection_mode(&pool, "other@muc.localhost").await,
+        projection_mode(&server, "other@muc.localhost").await,
         None,
         "the stray bookmark's setting is cleared"
     );
     assert_eq!(
-        projection_mode(&pool, "room@muc.localhost")
+        projection_mode(&server, "room@muc.localhost")
             .await
             .as_deref(),
         Some("never"),
@@ -461,7 +455,6 @@ async fn pep_bookmark_retract_removes_a_stored_non_canonical_bookmark() {
     };
     assert_eq!(error.defined_condition, DefinedCondition::BadRequest);
     client.close().await.expect("close");
-    pool.close().await;
 }
 
 #[tokio::test]
@@ -535,17 +528,20 @@ async fn search(client: &mut WsXmppClient, id: &str, term: &str) -> Vec<jid::Bar
         .collect()
 }
 
-async fn seed_oidc(pool: &SqlitePool, localpart: &str) {
-    sqlx::query("INSERT INTO users (jid, username, xmpp_localpart, display_name, tenant_id, created_at, updated_at) VALUES (?, ?, ?, ?, 'localhost', ?, ?)")
-        .bind(format!("{localpart}@localhost"))
-        .bind(localpart)
-        .bind(localpart)
-        .bind(localpart)
-        .bind("2026-01-01T00:00:00Z")
-        .bind("2026-01-01T00:00:00Z")
-        .execute(pool)
-        .await
-        .expect("seed OIDC account");
+async fn seed_oidc(server: &TestServer, localpart: &str) {
+    server
+        .sql_execute(
+            "INSERT INTO users (jid, username, xmpp_localpart, display_name, tenant_id, created_at, updated_at) VALUES (?, ?, ?, ?, 'localhost', ?, ?)",
+            &sql_params![
+                format!("{localpart}@localhost"),
+                localpart,
+                localpart,
+                localpart,
+                "2026-01-01T00:00:00Z",
+                "2026-01-01T00:00:00Z"
+            ],
+        )
+        .await;
 }
 
 #[tokio::test]
@@ -566,12 +562,11 @@ async fn directory_search_never_presents_a_folded_address() {
     )
     .await
     .expect("authenticated client");
-    let pool = SqlitePool::connect(&url).await.expect("seed database");
     // `Bob` was written before the profile; preparation would fold it onto
     // `bob@localhost`, the native account `bob`, which it is not. It is
     // left out, and it does not hide the canonical `bob`.
-    seed_oidc(&pool, "Bob").await;
-    seed_oidc(&pool, "bob.member").await;
+    seed_oidc(&server, "Bob").await;
+    seed_oidc(&server, "bob.member").await;
 
     let bob = "bob@localhost"
         .parse::<jid::BareJid>()
@@ -596,5 +591,4 @@ async fn directory_search_never_presents_a_folded_address() {
         .await
         .is_empty());
     client.close().await.expect("close");
-    pool.close().await;
 }

@@ -4,16 +4,13 @@
 
 use waddle_ws_test_support as ws_common;
 
-use std::str::FromStr;
 use std::time::Duration;
 
-use sqlx::sqlite::{SqliteConnectOptions, SqlitePoolOptions};
-use sqlx::{Row, SqlitePool};
 use tokio::sync::Mutex;
 use waddle_xmpp::xep::xep0004::{DataForm, Field, FormType, ToElement};
 use waddle_xmpp::xep::xep0503::{ITEM_SPACE_AVATAR_METADATA, ITEM_SPACE_BANNER_METADATA};
 use waddle_xmpp::Stanza;
-use ws_common::{TestServer, WsXmppClient};
+use ws_common::{sql_params, TestServer, WsXmppClient};
 use xmpp_parsers::iq::Iq;
 use xmpp_parsers::minidom::Element;
 
@@ -444,106 +441,92 @@ async fn spaces_retract_refuses_a_non_canonical_room_item_id() {
 // and PubSub stores.
 // ---------------------------------------------------------------------------
 
-/// A server whose global and PubSub stores are one SQLite file the test
-/// can seed, and a pool on that file.
-async fn persistent_server(directory: &tempfile::TempDir) -> (TestServer, SqlitePool) {
+/// A server whose global and PubSub stores are one persistent database
+/// the test can seed and observe through the server's SQL helpers.
+fn persistent_server(directory: &tempfile::TempDir) -> TestServer {
     let url = format!(
         "sqlite://{}?mode=rwc",
         directory.path().join("spaces.sqlite3").display()
     );
-    let server = TestServer::start_persistent_with_extra_envs(
+    TestServer::start_persistent_with_extra_envs(
         &url,
         &[],
         &[("WADDLE_XMPP_PUBSUB_DATABASE_URL", &url)],
-    );
-    let options = SqliteConnectOptions::from_str(&url)
-        .expect("SQLite URL")
-        .busy_timeout(Duration::from_secs(5));
-    let pool = SqlitePoolOptions::new()
-        .max_connections(1)
-        .connect_with(options)
-        .await
-        .expect("seed pool");
-    (server, pool)
+    )
 }
 
 /// Store `item_id` on Space `node` as written, bypassing publish.
-async fn seed_space_item(pool: &SqlitePool, node: &str, item_id: &str) {
-    sqlx::query(
-        "INSERT INTO pubsub_items \
-         (owner_jid, node_name, item_id, payload_xml, publisher_jid, published_at_ms) \
-         VALUES ('spaces.localhost', ?, ?, ?, NULL, 0)",
-    )
-    .bind(node)
-    .bind(item_id)
-    .bind(String::from(
-        &Element::builder("conference", "urn:xmpp:bookmarks:1")
-            .attr(minidom::rxml::xml_ncname!("name").to_owned(), "Chat")
-            .build(),
-    ))
-    .execute(pool)
-    .await
-    .expect("seed Space item");
+async fn seed_space_item(server: &TestServer, node: &str, item_id: &str) {
+    server
+        .sql_execute(
+            "INSERT INTO pubsub_items \
+             (owner_jid, node_name, item_id, payload_xml, publisher_jid, published_at_ms) \
+             VALUES ('spaces.localhost', ?, ?, ?, NULL, 0)",
+            &sql_params![
+                node,
+                item_id,
+                String::from(
+                    &Element::builder("conference", "urn:xmpp:bookmarks:1")
+                        .attr(minidom::rxml::xml_ncname!("name").to_owned(), "Chat")
+                        .build(),
+                )
+            ],
+        )
+        .await;
 }
 
 /// Give channel `chat` a parent tuple on Space `node`, as publishing a
 /// bookmark for it there did, by copying its seeded `general` tuple.
-async fn seed_chat_parent_tuple(pool: &SqlitePool, node: &str) {
-    let inserted = sqlx::query(
-        "INSERT INTO permission_tuples \
-         (id, tenant_id, object_type, object_id, relation, subject_type, subject_id, subject_relation) \
-         SELECT ?, tenant_id, object_type, object_id, relation, subject_type, ?, subject_relation \
-         FROM permission_tuples \
-         WHERE object_type = 'channel' AND object_id = 'chat' AND relation = 'parent' \
-           AND subject_type = 'space' AND subject_id = 'general'",
-    )
-    .bind(format!("seeded-chat-parent-{node}"))
-    .bind(node)
-    .execute(pool)
-    .await
-    .expect("seed parent tuple")
-    .rows_affected();
+async fn seed_chat_parent_tuple(server: &TestServer, node: &str) {
+    let inserted = server
+        .sql_execute(
+            "INSERT INTO permission_tuples \
+             (id, tenant_id, object_type, object_id, relation, subject_type, subject_id, subject_relation) \
+             SELECT ?, tenant_id, object_type, object_id, relation, subject_type, ?, subject_relation \
+             FROM permission_tuples \
+             WHERE object_type = 'channel' AND object_id = 'chat' AND relation = 'parent' \
+               AND subject_type = 'space' AND subject_id = 'general'",
+            &sql_params![format!("seeded-chat-parent-{node}"), node],
+        )
+        .await;
     assert_eq!(
         inserted, 1,
         "chat must have its seeded general parent tuple"
     );
 }
 
-async fn chat_parent_tuples(pool: &SqlitePool, node: &str) -> i64 {
-    sqlx::query(
-        "SELECT COUNT(*) FROM permission_tuples \
-         WHERE object_type = 'channel' AND object_id = 'chat' AND relation = 'parent' \
-           AND subject_type = 'space' AND subject_id = ?",
-    )
-    .bind(node)
-    .fetch_one(pool)
-    .await
-    .expect("count parent tuples")
-    .get(0)
+async fn chat_parent_tuples(server: &TestServer, node: &str) -> i64 {
+    server
+        .sql_query(
+            "SELECT COUNT(*) FROM permission_tuples \
+             WHERE object_type = 'channel' AND object_id = 'chat' AND relation = 'parent' \
+               AND subject_type = 'space' AND subject_id = ?",
+            &sql_params![node],
+        )
+        .await[0]
+        .get_i64(0)
 }
 
-async fn stored_space_items(pool: &SqlitePool, node: &str, item_id: &str) -> i64 {
-    sqlx::query(
-        "SELECT COUNT(*) FROM pubsub_items \
-         WHERE owner_jid = 'spaces.localhost' AND node_name = ? AND item_id = ?",
-    )
-    .bind(node)
-    .bind(item_id)
-    .fetch_one(pool)
-    .await
-    .expect("count Space items")
-    .get(0)
+async fn stored_space_items(server: &TestServer, node: &str, item_id: &str) -> i64 {
+    server
+        .sql_query(
+            "SELECT COUNT(*) FROM pubsub_items \
+             WHERE owner_jid = 'spaces.localhost' AND node_name = ? AND item_id = ?",
+            &sql_params![node, item_id],
+        )
+        .await[0]
+        .get_i64(0)
 }
 
 #[tokio::test]
 async fn spaces_retract_removes_a_stored_non_canonical_item_and_its_parent_grant() {
     let _serial = TEST_SERIAL.lock().await;
     let directory = tempfile::tempdir().expect("database directory");
-    let (server, pool) = persistent_server(&directory).await;
+    let server = persistent_server(&directory);
     let mut admin = admin_client(&server, "xep0503-retract-stored-non-canonical").await;
     create_space_node(&mut admin, "second").await;
-    seed_space_item(&pool, "second", "Chat@muc.localhost").await;
-    seed_chat_parent_tuple(&pool, "second").await;
+    seed_space_item(&server, "second", "Chat@muc.localhost").await;
+    seed_chat_parent_tuple(&server, "second").await;
 
     let response = iq_set_to(
         &mut admin,
@@ -557,16 +540,16 @@ async fn spaces_retract_removes_a_stored_non_canonical_item_and_its_parent_grant
         "the stored non-canonical item must be retracted by its exact id: {response}"
     );
     assert_eq!(
-        stored_space_items(&pool, "second", "Chat@muc.localhost").await,
+        stored_space_items(&server, "second", "Chat@muc.localhost").await,
         0
     );
     assert_eq!(
-        chat_parent_tuples(&pool, "second").await,
+        chat_parent_tuples(&server, "second").await,
         0,
         "the parent grant the item held on the second Space is revoked"
     );
     assert_eq!(
-        chat_parent_tuples(&pool, "general").await,
+        chat_parent_tuples(&server, "general").await,
         1,
         "the canonical parent grant on general remains"
     );
@@ -589,17 +572,16 @@ async fn spaces_retract_removes_a_stored_non_canonical_item_and_its_parent_grant
         "a non-canonical id that names no stored item is refused: {response}"
     );
     let _ = admin.close().await;
-    pool.close().await;
 }
 
 #[tokio::test]
 async fn spaces_retract_of_a_non_canonical_item_keeps_the_grant_a_canonical_item_holds() {
     let _serial = TEST_SERIAL.lock().await;
     let directory = tempfile::tempdir().expect("database directory");
-    let (server, pool) = persistent_server(&directory).await;
+    let server = persistent_server(&directory);
     let mut admin = admin_client(&server, "xep0503-retract-beside-canonical").await;
     // `general` holds `chat@muc.localhost` and its parent tuple already.
-    seed_space_item(&pool, "general", "Chat@muc.localhost").await;
+    seed_space_item(&server, "general", "Chat@muc.localhost").await;
 
     let response = iq_set_to(
         &mut admin,
@@ -613,42 +595,41 @@ async fn spaces_retract_of_a_non_canonical_item_keeps_the_grant_a_canonical_item
         "the stored non-canonical item must be retracted by its exact id: {response}"
     );
     assert_eq!(
-        stored_space_items(&pool, "general", "Chat@muc.localhost").await,
+        stored_space_items(&server, "general", "Chat@muc.localhost").await,
         0
     );
     assert_eq!(
-        stored_space_items(&pool, "general", "chat@muc.localhost").await,
+        stored_space_items(&server, "general", "chat@muc.localhost").await,
         1
     );
     assert_eq!(
-        chat_parent_tuples(&pool, "general").await,
+        chat_parent_tuples(&server, "general").await,
         1,
         "the canonical item still names chat, so its parent grant remains"
     );
     let _ = admin.close().await;
-    pool.close().await;
 }
 
 #[tokio::test]
 async fn spaces_delete_does_not_destroy_a_room_only_a_non_canonical_item_names() {
     let _serial = TEST_SERIAL.lock().await;
     let directory = tempfile::tempdir().expect("database directory");
-    let (server, pool) = persistent_server(&directory).await;
+    let server = persistent_server(&directory);
     let mut admin = admin_client(&server, "xep0503-delete-non-canonical").await;
     create_space_node(&mut admin, "second").await;
     // The state publishing `Chat@muc.localhost` into `second` left: the
     // item, a parent tuple for `chat` on `second`, and `chat`'s link moved
     // to `second`.
-    seed_space_item(&pool, "second", "Chat@muc.localhost").await;
-    seed_chat_parent_tuple(&pool, "second").await;
-    sqlx::query(
-        "INSERT OR REPLACE INTO channel_space_links \
-         (channel_jid, space_jid, space_node, created_at) \
-         VALUES ('chat@muc.localhost', 'second@spaces.localhost', 'second', 0)",
-    )
-    .execute(&pool)
-    .await
-    .expect("seed channel-space link");
+    seed_space_item(&server, "second", "Chat@muc.localhost").await;
+    seed_chat_parent_tuple(&server, "second").await;
+    server
+        .sql_execute(
+            "INSERT OR REPLACE INTO channel_space_links \
+             (channel_jid, space_jid, space_node, created_at) \
+             VALUES ('chat@muc.localhost', 'second@spaces.localhost', 'second', 0)",
+            &[],
+        )
+        .await;
 
     let delete = Element::builder("command", NS_COMMANDS)
         .attr(
@@ -671,16 +652,15 @@ async fn spaces_delete_does_not_destroy_a_room_only_a_non_canonical_item_names()
     );
 
     assert_eq!(
-        chat_parent_tuples(&pool, "second").await,
+        chat_parent_tuples(&server, "second").await,
         0,
         "the parent grant on the deleted Space is gone"
     );
-    assert_eq!(chat_parent_tuples(&pool, "general").await, 1);
-    let channels: i64 = sqlx::query("SELECT COUNT(*) FROM channels WHERE id = 'chat'")
-        .fetch_one(&pool)
-        .await
-        .expect("count channels")
-        .get(0);
+    assert_eq!(chat_parent_tuples(&server, "general").await, 1);
+    let channels: i64 = server
+        .sql_query("SELECT COUNT(*) FROM channels WHERE id = 'chat'", &[])
+        .await[0]
+        .get_i64(0);
     assert_eq!(channels, 1, "the chat channel must not be destroyed");
     let info = iq_get_to(
         &mut admin,
@@ -699,7 +679,6 @@ async fn spaces_delete_does_not_destroy_a_room_only_a_non_canonical_item_names()
         "chat stays bookmarked in general: {general}"
     );
     let _ = admin.close().await;
-    pool.close().await;
 }
 
 // ---------------------------------------------------------------------------
@@ -720,34 +699,30 @@ const NS_XDATA: &str = "jabber:x:data";
 /// How many relationships `object_type:object_id#relation@subject_type:subject_id`
 /// the deployment's store holds.
 async fn relationships(
-    pool: &SqlitePool,
+    server: &TestServer,
     object: (&str, &str),
     relation: &str,
     subject: (&str, &str),
 ) -> i64 {
-    sqlx::query(
-        "SELECT COUNT(*) FROM permission_tuples \
-         WHERE object_type = ? AND object_id = ? AND relation = ? \
-           AND subject_type = ? AND subject_id = ?",
-    )
-    .bind(object.0)
-    .bind(object.1)
-    .bind(relation)
-    .bind(subject.0)
-    .bind(subject.1)
-    .fetch_one(pool)
-    .await
-    .expect("count relationships")
-    .get(0)
+    server
+        .sql_query(
+            "SELECT COUNT(*) FROM permission_tuples \
+             WHERE object_type = ? AND object_id = ? AND relation = ? \
+               AND subject_type = ? AND subject_id = ?",
+            &sql_params![object.0, object.1, relation, subject.0, subject.1],
+        )
+        .await[0]
+        .get_i64(0)
 }
 
-async fn catalog_channels(pool: &SqlitePool, id: &str) -> i64 {
-    sqlx::query("SELECT COUNT(*) FROM channels WHERE id = ?")
-        .bind(id)
-        .fetch_one(pool)
-        .await
-        .expect("count channels")
-        .get(0)
+async fn catalog_channels(server: &TestServer, id: &str) -> i64 {
+    server
+        .sql_query(
+            "SELECT COUNT(*) FROM channels WHERE id = ?",
+            &sql_params![id],
+        )
+        .await[0]
+        .get_i64(0)
 }
 
 /// The admin creates the room `id` by joining it, and configures it, which
@@ -822,32 +797,31 @@ async fn space_holding_a_new_room(admin: &mut WsXmppClient, node: &str, id: &str
 async fn a_session_creates_a_space_and_a_channel_under_the_startup_issuance_policy() {
     let _serial = TEST_SERIAL.lock().await;
     let directory = tempfile::tempdir().expect("database directory");
-    let (server, pool) = persistent_server(&directory).await;
+    let server = persistent_server(&directory);
     let mut admin = admin_client(&server, "xep0503-startup-issuance").await;
     let creator = format!("{USERNAME}@{DOMAIN}");
 
     space_holding_a_new_room(&mut admin, "made", "lab").await;
 
     assert_eq!(
-        relationships(&pool, ("space", "made"), "owner", ("user", &creator)).await,
+        relationships(&server, ("space", "made"), "owner", ("user", &creator)).await,
         1,
         "the Space's creator owns it"
     );
     assert_eq!(
-        relationships(&pool, ("channel", "lab"), "owner", ("user", &creator)).await,
+        relationships(&server, ("channel", "lab"), "owner", ("user", &creator)).await,
         1,
         "the channel's creator owns it"
     );
     assert_eq!(
-        relationships(&pool, ("channel", "lab"), "parent", ("space", "made")).await,
+        relationships(&server, ("channel", "lab"), "parent", ("space", "made")).await,
         1,
         "the channel's parent is the Space"
     );
-    assert_eq!(catalog_channels(&pool, "lab").await, 1);
+    assert_eq!(catalog_channels(&server, "lab").await, 1);
     let items = space_items(&mut admin, "made-items", "made").await;
     assert_eq!(item_ids(&items), vec![format!("lab@muc.{DOMAIN}")]);
     let _ = admin.close().await;
-    pool.close().await;
 }
 
 /// `spaces:delete` destroys the rooms the Space was the parent of, and only
@@ -858,17 +832,19 @@ async fn a_session_creates_a_space_and_a_channel_under_the_startup_issuance_poli
 async fn spaces_delete_destroys_only_the_rooms_whose_parent_the_space_is() {
     let _serial = TEST_SERIAL.lock().await;
     let directory = tempfile::tempdir().expect("database directory");
-    let (server, pool) = persistent_server(&directory).await;
+    let server = persistent_server(&directory);
     let mut admin = admin_client(&server, "xep0503-delete-parented").await;
     space_holding_a_new_room(&mut admin, "made", "lab").await;
     // `chat` is the seeded `general` Space's room. An item under its
     // canonical id is stored on `made` without a publish, so `made` is not
     // its parent, and no link places it anywhere.
-    seed_space_item(&pool, "made", "chat@muc.localhost").await;
-    sqlx::query("DELETE FROM channel_space_links WHERE channel_jid = 'chat@muc.localhost'")
-        .execute(&pool)
-        .await
-        .expect("remove chat's link");
+    seed_space_item(&server, "made", "chat@muc.localhost").await;
+    server
+        .sql_execute(
+            "DELETE FROM channel_space_links WHERE channel_jid = 'chat@muc.localhost'",
+            &[],
+        )
+        .await;
 
     let delete = Element::builder("command", NS_COMMANDS)
         .attr(
@@ -891,18 +867,18 @@ async fn spaces_delete_destroys_only_the_rooms_whose_parent_the_space_is() {
     );
 
     assert_eq!(
-        catalog_channels(&pool, "lab").await,
+        catalog_channels(&server, "lab").await,
         0,
         "the room the Space was the parent of is destroyed"
     );
     assert_eq!(
-        catalog_channels(&pool, "chat").await,
+        catalog_channels(&server, "chat").await,
         1,
         "a room only an item named is not destroyed"
     );
-    assert_eq!(chat_parent_tuples(&pool, "general").await, 1);
+    assert_eq!(chat_parent_tuples(&server, "general").await, 1);
     assert_eq!(
-        stored_space_items(&pool, "made", "chat@muc.localhost").await,
+        stored_space_items(&server, "made", "chat@muc.localhost").await,
         0
     );
     let general = space_items(&mut admin, "general-after-made", "general").await;
@@ -911,7 +887,6 @@ async fn spaces_delete_destroys_only_the_rooms_whose_parent_the_space_is() {
         "chat stays bookmarked in general: {general}"
     );
     let _ = admin.close().await;
-    pool.close().await;
 }
 
 const NS_DISCO_ITEMS: &str = "http://jabber.org/protocol/disco#items";
@@ -1609,14 +1584,13 @@ async fn a_malformed_space_image_is_refused_and_any_other_id_stays_a_room() {
 async fn retracting_a_spaces_image_leaves_its_rooms_in_place() {
     let _serial = TEST_SERIAL.lock().await;
     let directory = tempfile::tempdir().expect("database directory");
-    let (server, pool) = persistent_server(&directory).await;
+    let server = persistent_server(&directory);
     let mut admin = admin_client(&server, "xep0503-space-image-retract").await;
     let links = || async {
-        sqlx::query("SELECT COUNT(*) FROM channel_space_links")
-            .fetch_one(&pool)
-            .await
-            .expect("count links")
-            .get::<i64, _>(0)
+        server
+            .sql_query("SELECT COUNT(*) FROM channel_space_links", &[])
+            .await[0]
+            .get_i64(0)
     };
     let (host, url) = image_host("/avatar.png").await;
 
@@ -1633,7 +1607,7 @@ async fn retracting_a_spaces_image_leaves_its_rooms_in_place() {
     .await;
     assert!(is_result(&published), "{published}");
     let links_before = links().await;
-    assert_eq!(chat_parent_tuples(&pool, "general").await, 1);
+    assert_eq!(chat_parent_tuples(&server, "general").await, 1);
 
     let retracted = iq_set_to(
         &mut admin,
@@ -1644,14 +1618,14 @@ async fn retracting_a_spaces_image_leaves_its_rooms_in_place() {
     .await;
     assert!(is_result(&retracted), "{retracted}");
     assert_eq!(
-        stored_space_items(&pool, "general", ITEM_SPACE_AVATAR_METADATA).await,
+        stored_space_items(&server, "general", ITEM_SPACE_AVATAR_METADATA).await,
         0
     );
     assert_eq!(
-        stored_space_items(&pool, "general", "chat@muc.localhost").await,
+        stored_space_items(&server, "general", "chat@muc.localhost").await,
         1
     );
-    assert_eq!(chat_parent_tuples(&pool, "general").await, 1);
+    assert_eq!(chat_parent_tuples(&server, "general").await, 1);
     assert_eq!(links().await, links_before);
     let items = space_items(&mut admin, "general-after-image-retract", "general").await;
     let ids = item_ids(&items);
@@ -1671,7 +1645,6 @@ async fn retracting_a_spaces_image_leaves_its_rooms_in_place() {
     assert!(is_item_not_found(&again), "{again}");
     assert!(!connected_within_quiet_period(&host).await);
     let _ = admin.close().await;
-    pool.close().await;
 }
 
 /// `spaces:delete` of a Space holding an image takes the image with the
@@ -1680,7 +1653,7 @@ async fn retracting_a_spaces_image_leaves_its_rooms_in_place() {
 async fn spaces_delete_takes_a_spaces_image_with_it() {
     let _serial = TEST_SERIAL.lock().await;
     let directory = tempfile::tempdir().expect("database directory");
-    let (server, pool) = persistent_server(&directory).await;
+    let server = persistent_server(&directory);
     let mut admin = admin_client(&server, "xep0503-space-image-delete").await;
     space_holding_a_new_room(&mut admin, "pictured", "gallery").await;
     let published = iq_set_to(
@@ -1712,14 +1685,13 @@ async fn spaces_delete_takes_a_spaces_image_with_it() {
         .build();
     let response = iq_set_to(&mut admin, "delete-pictured", DOMAIN, delete).await;
     assert!(is_result(&response), "spaces:delete succeeds: {response}");
-    assert_eq!(catalog_channels(&pool, "gallery").await, 0);
+    assert_eq!(catalog_channels(&server, "gallery").await, 0);
     assert_eq!(
-        stored_space_items(&pool, "pictured", ITEM_SPACE_BANNER_METADATA).await,
+        stored_space_items(&server, "pictured", ITEM_SPACE_BANNER_METADATA).await,
         0
     );
-    assert_eq!(catalog_channels(&pool, "chat").await, 1);
+    assert_eq!(catalog_channels(&server, "chat").await, 1);
     let _ = admin.close().await;
-    pool.close().await;
 }
 
 const NS_XDATA_FORM: &str = "jabber:x:data";
