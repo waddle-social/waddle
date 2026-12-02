@@ -90,6 +90,7 @@ pub(crate) mod s2s_spaces;
 mod sasl;
 mod send;
 mod session_init;
+mod session_tenancy;
 mod state;
 mod stream_management;
 pub mod supervised_io;

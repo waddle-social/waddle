@@ -82,8 +82,9 @@ impl DrainAuthority {
             Ok(()) if exhausted => Err(AppendAuthorityRejection::ServicesUnavailable),
             Ok(()) if stanza.is_some() => {
                 let reference = IngressAppendObligationRef::from_relayed(obligation.clone());
+                let canonical_db = state.db_of(&obligation.sender_bare);
                 let read = check_canonical_obligation(
-                    state.deps.app_state.db_pool.global(),
+                    canonical_db.global(),
                     stanza.expect("matched typed stanza"),
                     &reference,
                     Some(&state.deps.occupant_id_secret),
@@ -104,8 +105,9 @@ impl DrainAuthority {
                 Err(AppendAuthorityRejection::CarbonObligationMismatch)
             }
             Ok(()) => {
+                let canonical_db = state.db_of(&obligation.sender_bare);
                 let read = check_canonical_sender(
-                    state.deps.app_state.db_pool.global(),
+                    canonical_db.global(),
                     obligation.key.message_key,
                     &obligation.sender_bare,
                 );

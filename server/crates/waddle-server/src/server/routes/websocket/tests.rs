@@ -73,6 +73,7 @@ mod rfc3921_session_destination;
 mod rfc6121_iq_reply;
 mod send;
 mod stream_features;
+mod tenant_session_stores;
 mod xep0030_discovery_destination;
 mod xep0045_reconnect_contract;
 mod xep0199_ping;

@@ -221,7 +221,7 @@ pub(crate) async fn end_account_sessions(state: &WebSocketState, account: &BareJ
 /// disposable test store) is emptied here. Returns whether the store could
 /// be read and every row removed.
 async fn discard_offline_messages(state: &WebSocketState, account: &BareJid) -> bool {
-    let storage = &state.deps.protocol.pending_delivery_storage;
+    let storage = state.pending_delivery_storage_of(account);
     let rows = match storage.list(account).await {
         Ok(rows) => rows,
         Err(error) => {
@@ -374,14 +374,16 @@ async fn end_detached_sessions(state: &WebSocketState, account: &BareJid) -> (u6
                 // next poll. Then each session leaves its rooms and its
                 // presence ends.
                 let tenant = state.tenant_of(account);
+                let pending_storage = state.pending_delivery_storage_of(account);
+                let blocking_storage = state.blocking_storage_of(account);
                 crate::sm_promotion::promote_displaced_sessions(
                     removed.clone(),
                     crate::sm_promotion::DisplacedPromotionDeps {
                         sm_registry: registry,
                         connection_registry: &state.deps.protocol.connection_registry,
                         user_registry: &state.deps.protocol.user_registry,
-                        pending_storage: &state.deps.protocol.pending_delivery_storage,
-                        blocking_storage: state.deps.protocol.blocking_storage.as_ref(),
+                        pending_storage: &pending_storage,
+                        blocking_storage: blocking_storage.as_ref(),
                         server_domain: tenant.domain(),
                     },
                 )

@@ -585,7 +585,7 @@ pub(crate) fn evict_empty_room_detached(
     if !(outcome.removed_last_session && outcome.occupant_count == 0 && !outcome.is_persistent) {
         return;
     }
-    let registry = state.deps.protocol.room_registry.clone();
+    let registry = state.room_registry_of(room_jid);
     let pending = Arc::clone(&state.deps.protocol.pending_local_muc_departures);
     let room_jid = room_jid.clone();
     let occupancy_revision = outcome.occupancy_revision;
@@ -650,7 +650,7 @@ pub(crate) async fn maybe_evict_empty_room(
     // is reaped by the registry's inactivity sweep.
     let destroyed = match tokio::time::timeout(
         2 * super::LEAVE_ASK_TIMEOUT,
-        RoomRegistry::wrap(state.deps.protocol.room_registry.clone()).destroy_room_if_inactive(
+        RoomRegistry::wrap(state.room_registry_of(room_jid)).destroy_room_if_inactive(
             room_jid.clone(),
             outcome.occupancy_revision,
             SealGuard::EmptyNonPersistent,
@@ -1119,14 +1119,16 @@ async fn cleanup_connection_shutdown_inner(
                     // else in this arm — the early-return below must not
                     // skip it.
                     if !displaced.is_empty() {
+                        let pending_storage = state.pending_delivery_storage_of(&jid.to_bare());
+                        let blocking_storage = state.blocking_storage_of(&jid.to_bare());
                         crate::sm_promotion::promote_displaced_sessions(
                             displaced.clone(),
                             DisplacedPromotionDeps {
                                 sm_registry: &state.deps.protocol.sm_session_registry,
                                 connection_registry: &state.deps.protocol.connection_registry,
                                 user_registry: &state.deps.protocol.user_registry,
-                                pending_storage: &state.deps.protocol.pending_delivery_storage,
-                                blocking_storage: state.deps.protocol.blocking_storage.as_ref(),
+                                pending_storage: &pending_storage,
+                                blocking_storage: blocking_storage.as_ref(),
                                 server_domain: shutdown_tenant.domain(),
                             },
                         )
@@ -1158,6 +1160,9 @@ async fn cleanup_connection_shutdown_inner(
                             .await
                         {
                             Ok(Some(displaced)) => {
+                                let pending_storage =
+                                    state.pending_delivery_storage_of(&jid.to_bare());
+                                let blocking_storage = state.blocking_storage_of(&jid.to_bare());
                                 let outcome = crate::sm_promotion::promote_displaced_sessions(
                                     vec![displaced],
                                     DisplacedPromotionDeps {
@@ -1167,15 +1172,8 @@ async fn cleanup_connection_shutdown_inner(
                                             .protocol
                                             .connection_registry,
                                         user_registry: &state.deps.protocol.user_registry,
-                                        pending_storage: &state
-                                            .deps
-                                            .protocol
-                                            .pending_delivery_storage,
-                                        blocking_storage: state
-                                            .deps
-                                            .protocol
-                                            .blocking_storage
-                                            .as_ref(),
+                                        pending_storage: &pending_storage,
+                                        blocking_storage: blocking_storage.as_ref(),
                                         server_domain: shutdown_tenant.domain(),
                                     },
                                 )
@@ -1251,6 +1249,8 @@ async fn cleanup_connection_shutdown_inner(
                     {
                         Ok(stranded) if !stranded.is_empty() => {
                             recovered_any = true;
+                            let pending_storage = state.pending_delivery_storage_of(&jid.to_bare());
+                            let blocking_storage = state.blocking_storage_of(&jid.to_bare());
                             let promotion_outcome =
                                 crate::sm_promotion::promote_displaced_sessions(
                                     stranded.clone(),
@@ -1261,15 +1261,8 @@ async fn cleanup_connection_shutdown_inner(
                                             .protocol
                                             .connection_registry,
                                         user_registry: &state.deps.protocol.user_registry,
-                                        pending_storage: &state
-                                            .deps
-                                            .protocol
-                                            .pending_delivery_storage,
-                                        blocking_storage: state
-                                            .deps
-                                            .protocol
-                                            .blocking_storage
-                                            .as_ref(),
+                                        pending_storage: &pending_storage,
+                                        blocking_storage: blocking_storage.as_ref(),
                                         server_domain: shutdown_tenant.domain(),
                                     },
                                 )
@@ -1851,7 +1844,7 @@ async fn promote_terminal_recovery_inner(
         let _ = forget_terminal_ingress_stream_and_wait(state, &conn.sm_state).await;
         crate::sm_promotion::release_row_backed_replay_copies(
             &state.deps.protocol.sm_session_registry,
-            &state.deps.protocol.pending_delivery_storage,
+            &state.pending_delivery_storage_of(&jid.to_bare()),
             custody.session_mut(),
         )
         .await
@@ -2019,8 +2012,7 @@ pub(crate) async fn redrive_terminal_pending_rows_to_live_resource_with_cancel(
     recipient: &BareJid,
     cancel: tokio_util::sync::CancellationToken,
 ) -> TerminalRedriveOutcome {
-    let blocking_storage: &std::sync::Arc<dyn waddle_xmpp::xep::xep0191::BlockingStorage> =
-        &state.deps.protocol.blocking_storage;
+    let blocking_storage = state.blocking_storage_of(recipient);
     // A same-FullJID replacement can race the owner-gated send below. Retry
     // one fresh target selection in that case: the successor may already have
     // consumed its initial offline-flush CAS, which is exactly why terminal
@@ -2085,30 +2077,32 @@ pub(crate) async fn redrive_terminal_pending_rows_to_live_resource_with_cancel(
         };
         // Remote senders' messages are delivered only while their domain
         // is still admitted (ADR-0020 D1; gate G18).
+        let pending_storage = state.pending_delivery_storage_of(recipient);
+        let mam_storage = state.mam_storage_of(recipient);
         super::s2s_accounts::forget_unadmitted_remote_messages(
             &state.deps.app_state,
             &state.hosted(),
-            &state.deps.protocol.pending_delivery_storage,
-            &state.deps.protocol.mam_storage,
+            &pending_storage,
+            &mam_storage,
             recipient,
         )
         .await;
         let resolver = MamArchiveResolver {
-            mam_storage: std::sync::Arc::clone(&state.deps.protocol.mam_storage),
+            mam_storage: std::sync::Arc::clone(&mam_storage),
         };
         let recipient_tenant = state.tenant_of(recipient);
         let outcome = tokio::select! {
             biased;
             _ = cancel.cancelled() => return TerminalRedriveOutcome::Aborted,
             outcome = crate::pending_delivery::flush_for_resource(
-                &state.deps.protocol.pending_delivery_storage,
+                &pending_storage,
                 &state.deps.protocol.connection_registry,
                 recipient,
                 &target.resource,
                 crate::pending_delivery::FlushContext {
                     server_domain: recipient_tenant.domain(),
                     sm_session: target.sm_session.as_ref(),
-                    blocking_storage: Some(blocking_storage),
+                    blocking_storage: Some(&blocking_storage),
                     owner: Some(&target.owner),
                     archive_resolver: &resolver,
                     dispatch_gate: Some(state.deps.protocol.ingress.as_ref()),
@@ -2192,12 +2186,12 @@ fn spawn_terminal_pending_ordering_retry(
     retry_lease: waddle_xmpp::registry::TerminalOrderingRetryLease,
     cancel: tokio_util::sync::CancellationToken,
 ) {
-    let storage = state.deps.protocol.pending_delivery_storage.clone();
-    let registry = state.deps.protocol.connection_registry.clone();
-    let blocking = state.deps.protocol.blocking_storage.clone();
-    let ingress = state.deps.protocol.ingress.clone();
-    let mam_storage = state.deps.protocol.mam_storage.clone();
     let recipient = target.resource.to_bare();
+    let storage = state.pending_delivery_storage_of(&recipient);
+    let registry = state.deps.protocol.connection_registry.clone();
+    let blocking = state.blocking_storage_of(&recipient);
+    let ingress = state.deps.protocol.ingress.clone();
+    let mam_storage = state.mam_storage_of(&recipient);
     // The recipient's own tenant stamps the messages it is handed.
     let domain = state.tenant_of(&recipient).domain().to_owned();
     tokio::spawn(async move {
@@ -2536,6 +2530,7 @@ async fn promote_terminal_recovery_prefix(
             "terminal recovery prefix promotion",
         )
         .unwrap_or_else(|_| recent_tombstones.to_vec());
+        let pending_storage = state.pending_delivery_storage_of(&detached.jid.to_bare());
         let summary = crate::sm_promotion::promote_terminal_overflow_entry(
             detached,
             entry.clone(),
@@ -2543,7 +2538,7 @@ async fn promote_terminal_recovery_prefix(
                 sm_registry: &state.deps.protocol.sm_session_registry,
                 registry: &state.deps.protocol.connection_registry,
                 user_registry: &state.deps.protocol.user_registry,
-                pending_storage: &state.deps.protocol.pending_delivery_storage,
+                pending_storage: &pending_storage,
                 blocklist: &blocklist,
                 server_domain: recipient_tenant.domain(),
                 recent_tombstones: &item_tombstones,
@@ -2558,7 +2553,7 @@ async fn promote_terminal_recovery_prefix(
         }
         crate::sm_promotion::scrub_pending_for_tombstones_recorded_during_promotion(
             &state.deps.protocol.sm_session_registry,
-            &state.deps.protocol.pending_delivery_storage,
+            &pending_storage,
             &item_tombstones,
             "terminal recovery prefix promotion",
         )
@@ -2635,6 +2630,8 @@ async fn refuse_detach_without_principal(
     terminal_route_removal: TerminalRouteRemoval,
 ) -> ConnectionShutdownOutcome {
     let account_tenant = state.tenant_of(&jid.to_bare());
+    let account_pending_storage = state.pending_delivery_storage_of(&jid.to_bare());
+    let account_blocking_storage = state.blocking_storage_of(&jid.to_bare());
     let mut inventory_failed = false;
     for custody in &mut detached_sessions {
         if let Err(error) = custody.register_inventory().await {
@@ -2717,8 +2714,8 @@ async fn refuse_detach_without_principal(
                 sm_registry: &state.deps.protocol.sm_session_registry,
                 connection_registry: &state.deps.protocol.connection_registry,
                 user_registry: &state.deps.protocol.user_registry,
-                pending_storage: &state.deps.protocol.pending_delivery_storage,
-                blocking_storage: state.deps.protocol.blocking_storage.as_ref(),
+                pending_storage: &account_pending_storage,
+                blocking_storage: account_blocking_storage.as_ref(),
                 server_domain: account_tenant.domain(),
             },
         )
