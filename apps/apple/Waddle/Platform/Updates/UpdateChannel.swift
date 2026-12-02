@@ -16,7 +16,7 @@ enum UpdateChannel: String, CaseIterable, Identifiable {
 
     /// The feed channels to read besides the default one, which carries the
     /// releases and which no install can leave.
-    var feedChannels: Set<String> {
+    var additionalFeedChannels: Set<String> {
         switch self {
         case .release: []
         case .unstable: ["unstable"]
