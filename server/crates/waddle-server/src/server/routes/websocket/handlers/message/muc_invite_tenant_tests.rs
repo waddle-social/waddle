@@ -95,6 +95,7 @@ async fn tenant_stores_state() -> Arc<WebSocketState> {
         PermissionActor::from_permission_backend(tenant_id("example.com"), broker)
             .with_tenant_resolver(resolver),
     );
+    app_state.rebind_tenant_runtimes();
     create_test_websocket_state_with_ingress_factory(
         empty_extension_manager().await,
         TestStateOverrides {

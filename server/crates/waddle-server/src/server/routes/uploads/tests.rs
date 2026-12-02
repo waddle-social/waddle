@@ -93,6 +93,7 @@ async fn create_test_upload_state_with(
         )
         .expect("tenant resolver");
         app_state.tenant_resolver = Arc::new(resolver);
+        app_state.reconcile_tenant_runtimes();
     }
     let app_state = Arc::new(app_state);
 
@@ -782,4 +783,82 @@ async fn unknown_host_is_refused_before_any_slot_lookup() {
         .unwrap();
     assert_eq!(response.status(), StatusCode::MISDIRECTED_REQUEST);
     std::fs::remove_dir_all(upload_dir).ok();
+}
+
+/// A tenant with its own services keeps its upload slots in its own
+/// database: the slot is read and marked uploaded there, not in the
+/// deployment's shared one.
+#[tokio::test]
+async fn upload_slot_is_served_from_the_tenants_own_database() {
+    use crate::server::tenant_services::TenantServicesFactory;
+
+    let (state, upload_dir) = create_test_upload_state().await;
+    let tenant_dir = tempfile::tempdir().unwrap();
+    let tenant_id = state.app_state.tenant_resolver.fallback_tenant().tenant_id;
+    state
+        .app_state
+        .open_tenant_services(&TenantServicesFactory::new(tenant_dir.path()), &tenant_id)
+        .await
+        .unwrap();
+    let runtime = state.app_state.tenant_runtime(&tenant_id).unwrap();
+    assert!(runtime.has_own_services());
+
+    let slot_id = uuid::Uuid::new_v4().to_string();
+    let file_content = b"Hello, own database!";
+    let expires_at = (chrono::Utc::now() + chrono::Duration::minutes(15)).to_rfc3339();
+    runtime
+        .db
+        .global()
+        .guard()
+        .await
+        .unwrap()
+        .execute(
+            "INSERT INTO upload_slots (id, requester_jid, filename, size_bytes, content_type, status, expires_at) \
+             VALUES (?, 'test@example.com', 'own.txt', ?, 'text/plain', 'pending', ?)",
+            crate::db_params![slot_id.as_str(), file_content.len() as i64, expires_at],
+        )
+        .await
+        .unwrap();
+    // The deployment's database has no such slot.
+    assert!(get_upload_slot(state.global_actor(), &slot_id)
+        .await
+        .unwrap()
+        .is_none());
+
+    let response = router(state.clone())
+        .oneshot(
+            Request::builder()
+                .method("PUT")
+                .uri(format!("/api/upload/{}", slot_id))
+                .header("Content-Type", "text/plain")
+                .header("Content-Length", file_content.len().to_string())
+                .body(Body::from(file_content.to_vec()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::CREATED);
+
+    let slot = get_upload_slot(runtime.db.global_actor().clone(), &slot_id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(slot.status, "uploaded");
+    assert!(get_upload_slot(state.global_actor(), &slot_id)
+        .await
+        .unwrap()
+        .is_none());
+
+    let download = router(state.clone())
+        .oneshot(
+            Request::builder()
+                .uri(format!("/api/files/{}/own.txt", slot_id))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(download.status(), StatusCode::OK);
+
+    std::fs::remove_dir_all(&upload_dir).ok();
 }

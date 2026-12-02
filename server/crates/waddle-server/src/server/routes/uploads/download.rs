@@ -27,7 +27,11 @@ pub(super) async fn download_handler(
     };
 
     // Get upload slot from database
-    let slot = match get_upload_slot(state.global_actor(), &slot_id).await {
+    let actor = match state.tenant_actor(&tenant) {
+        Ok(actor) => actor,
+        Err(err) => return upload_error_to_response(err).into_response(),
+    };
+    let slot = match get_upload_slot(actor, &slot_id).await {
         Ok(Some(slot)) => slot,
         Ok(None) => {
             warn!("Download slot not found: {}", slot_id);

@@ -500,7 +500,7 @@ pub(crate) async fn create_router(deps: RouterDeps) -> Result<Router> {
     let calendar_feed_router =
         routes::calendar_feed::router(Arc::new(routes::calendar_feed::CalendarFeedState::new(
             Arc::clone(&auth_state),
-            Arc::clone(&websocket_state.deps.protocol.pubsub_storage),
+            state.clone(),
             server_config.session_key.as_bytes(),
         )));
 

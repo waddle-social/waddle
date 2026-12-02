@@ -132,8 +132,13 @@ async fn handle(ctx: CommandContext, app_state: Arc<AppState>) -> CommandResult 
         }
     };
 
+    let Some(runtime) = app_state.tenant_runtime_for_scope(&scope) else {
+        return CommandResult::Error(XmppError::internal_server_error(Some(
+            "no runtime for the tenant of the caller".to_string(),
+        )));
+    };
     let page = match run_users_list_query(
-        app_state.db_pool.global_actor(),
+        runtime.db.global_actor(),
         &scope.owners,
         tenant_domain.as_str(),
         &args,

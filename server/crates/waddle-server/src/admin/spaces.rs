@@ -51,6 +51,7 @@ use crate::permissions::{
     DeleteTuple, ListSubjects, Object, ObjectType, PermissionError, Relation, Subject, SubjectType,
     Tuple, WriteTuple,
 };
+use crate::server::tenant_runtime::TenantRuntime;
 use crate::server::tenant_scope::{TenantKey, TenantScope};
 use crate::server::xmpp_state::{delete_xmpp_channel, get_xmpp_channel};
 use crate::server::AppState;
@@ -673,9 +674,7 @@ async fn run_list(
 ) -> Result<SpacesListResult, AdminErr> {
     // The worked example of reading tenant-scoped storage through the
     // tenant's runtime (ADR-0022) rather than the deployment's `AppState`.
-    let runtime = state
-        .tenant_runtime_for_scope(scope)
-        .ok_or_else(|| internal_err("no runtime for the administered tenant"))?;
+    let runtime = scope_runtime(state, scope)?;
     let metadata_by_node: HashMap<SpaceNode, SpaceMetadata> = runtime
         .spaces_metadata_store
         .list(&scope.spaces_jid)
@@ -748,7 +747,8 @@ async fn run_list(
     let mut entries = Vec::with_capacity(limit.min(total));
 
     for mut row in rows.into_iter().take(limit) {
-        let (channel_count, member_count) = counts_for_space(state, scope, &row.space_node).await?;
+        let (channel_count, member_count) =
+            counts_for_space(&runtime, scope, &row.space_node).await?;
         row.channel_count = channel_count;
         row.member_count = member_count;
         entries.push(row);
@@ -766,16 +766,16 @@ async fn run_list(
 }
 
 async fn counts_for_space(
-    state: &AppState,
+    runtime: &TenantRuntime,
     scope: &TenantScope,
     node: &SpaceNode,
 ) -> Result<(u32, u32), AdminErr> {
-    let items = state
+    let items = runtime
         .pubsub_storage
         .get_items(&scope.spaces_jid, node, None, &[])
         .await
         .map_err(|e| internal_err(format!("pubsub get_items failed: {e}")))?;
-    let affiliations = state
+    let affiliations = runtime
         .pubsub_storage
         .list_node_affiliations(&scope.spaces_jid, node)
         .await
@@ -936,7 +936,15 @@ async fn rollback_space_delete_cleanups(
             }
         }
         if let Some(link) = cleanup.removed_link.as_ref() {
-            if let Err(error) = state.channel_space_link_store.set(link).await {
+            let restored = match service_runtime(state, service) {
+                Ok(runtime) => runtime
+                    .channel_space_link_store
+                    .set(link)
+                    .await
+                    .map_err(|error| error.to_string()),
+                Err(_) => Err("no runtime for the Spaces service".to_string()),
+            };
+            if let Err(error) = restored {
                 tracing::warn!(
                     error = %error,
                     room = %cleanup.room_jid,
@@ -981,6 +989,28 @@ async fn restore_space_node_items(
     failed_rooms
 }
 
+/// The runtime of the tenant `scope` administers.
+fn scope_runtime(state: &AppState, scope: &TenantScope) -> Result<Arc<TenantRuntime>, AdminErr> {
+    state
+        .tenant_runtime_for_scope(scope)
+        .ok_or_else(|| internal_err("no runtime for the administered tenant"))
+}
+
+/// The runtime of the tenant running the Spaces service `service`.
+fn service_runtime(
+    state: &AppState,
+    service: SpaceService<'_>,
+) -> Result<Arc<TenantRuntime>, AdminErr> {
+    state
+        .tenant_runtime_for_spaces_service(service.spaces_jid)
+        .ok_or_else(|| {
+            internal_err(format!(
+                "no active tenant runs the Spaces service {}",
+                service.spaces_jid
+            ))
+        })
+}
+
 /// The tenant whose channel catalog holds the rooms of the Spaces service
 /// `service`: the tenant running it.
 fn catalog_tenant(state: &AppState, service: SpaceService<'_>) -> Result<TenantKey, AdminErr> {
@@ -1004,8 +1034,12 @@ async fn rollback_channel_bookmark_item(
         tracing::warn!(%room_jid, "spaces:delete rollback found no tenant for the Spaces service");
         return None;
     };
+    let Ok(runtime) = service_runtime(state, service) else {
+        tracing::warn!(%room_jid, "spaces:delete rollback found no runtime for the Spaces service");
+        return None;
+    };
     let catalog_snapshot = match get_xmpp_channel(
-        state.db_pool.global_actor().clone(),
+        runtime.db.global_actor().clone(),
         &catalog_tenant,
         channel_id,
     )
@@ -1022,7 +1056,7 @@ async fn rollback_channel_bookmark_item(
     let config = if let Some(record) = catalog_snapshot.as_ref() {
         record.room_config()
     } else {
-        let actor = state
+        let actor = runtime
             .room_registry
             .ask(GetRoom {
                 room_jid: room_jid.clone(),
@@ -1094,6 +1128,7 @@ async fn run_create(
     // anything is written.
     let issuance = crate::spaces_pubsub_seed::replica_seed_issuance(state, account_domain)
         .ok_or_else(|| internal_err("the account domain yields no owner seed issuance policy"))?;
+    let runtime = scope_runtime(state, scope)?;
     let localpart = mint_space_localpart(&args.name);
     let domain = scope.spaces_jid.domain();
     let space_jid: BareJid = format!("{localpart}@{domain}")
@@ -1103,12 +1138,12 @@ async fn run_create(
 
     let now = now_unix_seconds();
     // Create the pubsub node that backs the space's channel list.
-    let (_, created_node) = state
+    let (_, created_node) = runtime
         .pubsub_storage
         .get_or_create_node(&scope.spaces_jid, &localpart)
         .await
         .map_err(|e| internal_err(format!("pubsub create node failed: {e}")))?;
-    if let Err(error) = state
+    if let Err(error) = runtime
         .pubsub_storage
         .update_node_config(
             &scope.spaces_jid,
@@ -1118,7 +1153,7 @@ async fn run_create(
         .await
     {
         if created_node {
-            let _ = state
+            let _ = runtime
                 .pubsub_storage
                 .delete_node(&scope.spaces_jid, &localpart)
                 .await;
@@ -1131,7 +1166,7 @@ async fn run_create(
     // Seed server-owners as PubSub owners on the new node so they can
     // administer it. Mirrors `spaces_pubsub_seed::seed_owners_on_node`.
     crate::spaces_pubsub_seed::seed_owners_on_node(
-        &state.pubsub_storage,
+        &runtime.pubsub_storage,
         &scope.spaces_jid,
         &localpart,
         &scope.owners,
@@ -1152,8 +1187,8 @@ async fn run_create(
         created_at: now,
         updated_at: now,
     };
-    if let Err(error) = state.spaces_metadata_store.upsert(&metadata).await {
-        let _ = state
+    if let Err(error) = runtime.spaces_metadata_store.upsert(&metadata).await {
+        let _ = runtime
             .pubsub_storage
             .delete_node(&scope.spaces_jid, &localpart)
             .await;
@@ -1195,7 +1230,8 @@ async fn run_update(
     let (node_name, space_jid) =
         canonical_space_jid(&scope.spaces_jid, &args.space_jid, args.space_node.as_ref())?;
     super::refuse_host_grant_space(state, &scope.spaces_jid, &node_name).await?;
-    let space_node = state
+    let runtime = scope_runtime(state, scope)?;
+    let space_node = runtime
         .pubsub_storage
         .get_node(&scope.spaces_jid, &node_name)
         .await
@@ -1205,7 +1241,7 @@ async fn run_update(
                 format!("no space '{}'", args.space_jid),
             ))))
         })?;
-    let existing = state
+    let existing = runtime
         .spaces_metadata_store
         .get_by_node(&scope.spaces_jid, &node_name)
         .await
@@ -1238,7 +1274,7 @@ async fn run_update(
             .unwrap_or_else(|| space_node.created_at.timestamp()),
         updated_at: now_unix_seconds(),
     };
-    state
+    runtime
         .spaces_metadata_store
         .upsert(&metadata)
         .await
@@ -1266,7 +1302,8 @@ async fn run_delete(
     let (node_name, space_jid) =
         canonical_space_jid(&scope.spaces_jid, &args.space_jid, args.space_node.as_ref())?;
     super::refuse_host_grant_space(state, &scope.spaces_jid, &node_name).await?;
-    let service = SpaceService::of(state, scope, account_domain);
+    let runtime = scope_runtime(state, scope)?;
+    let service = SpaceService::of(&runtime, scope, account_domain);
     let lock = lock_deletion(state, service, &node_name).await?;
     let deleted = cascade_delete(
         state,
@@ -1289,7 +1326,8 @@ async fn lock_deletion(
     service: SpaceService<'_>,
     node: &str,
 ) -> Result<crate::db::s2s_spaces::SpaceDeletionLock, AdminErr> {
-    crate::db::s2s_spaces::lock_space_deletion(state.db_pool.global(), service.spaces_jid, node)
+    let runtime = service_runtime(state, service)?;
+    crate::db::s2s_spaces::lock_space_deletion(runtime.db.global(), service.spaces_jid, node)
         .await
         .map_err(|e| internal_err(format!("the Space's deletion lock was not taken: {e}")))
 }
@@ -1308,11 +1346,15 @@ pub(crate) struct SpaceService<'a> {
 }
 
 impl<'a> SpaceService<'a> {
-    /// The Spaces service of the tenant `scope` on the admin state `state`,
+    /// The Spaces service of the tenant `scope`, stored in its `runtime`,
     /// for a deployment whose accounts are of `account_domain`.
-    pub(crate) fn of(state: &'a AppState, scope: &'a TenantScope, account_domain: &'a str) -> Self {
+    pub(crate) fn of(
+        runtime: &'a TenantRuntime,
+        scope: &'a TenantScope,
+        account_domain: &'a str,
+    ) -> Self {
         Self {
-            storage: &state.pubsub_storage,
+            storage: &runtime.pubsub_storage,
             spaces_jid: &scope.spaces_jid,
             muc_domain: scope.muc_domain.as_str(),
             account_domain,
@@ -1452,6 +1494,7 @@ pub(crate) async fn unlink_space_rooms(
 ) -> SpaceUnlink {
     let unlinked = async {
         super::refuse_host_grant_space(state, service.spaces_jid, node).await?;
+        let runtime = service_runtime(state, service)?;
         let items = service
             .storage
             .get_items(service.spaces_jid, node, None, &[])
@@ -1470,13 +1513,13 @@ pub(crate) async fn unlink_space_rooms(
             if let Some(channel_id) = waddle_xmpp::parse_managed_room_jid(room_jid) {
                 delete_channel_parent_tuple(state, room_jid, &channel_id, node).await?;
             }
-            let link = state
+            let link = runtime
                 .channel_space_link_store
                 .get(room_jid)
                 .await
                 .map_err(|e| internal_err(format!("channel-space link storage: {e}")))?;
             if link.is_some_and(|link| link.space_node == node) {
-                state
+                runtime
                     .channel_space_link_store
                     .clear(room_jid)
                     .await
@@ -1568,11 +1611,12 @@ async fn cascade_delete(
     // but is destroyed only when an item under its canonical id is on this
     // node too.
     let node_name = node_name.clone();
+    let runtime = service_runtime(state, service)?;
 
     // Collect the rooms the Space names from both sources.
     let mut targets: BTreeSet<BareJid> = BTreeSet::new();
 
-    let linked = state
+    let linked = runtime
         .channel_space_link_store
         .list_channels_in_space_node(&node_name)
         .await
@@ -1643,7 +1687,7 @@ async fn cascade_delete(
     // go, as when its owner closes it. A deletion that fails later leaves
     // it closed, which is the safe side, and with none of those records.
     crate::server::routes::websocket::s2s_spaces::close_space(
-        state.db_pool.global(),
+        runtime.db.global(),
         service.spaces_jid,
         &node_name,
     )
@@ -1740,7 +1784,7 @@ async fn cascade_delete(
             }
         }
 
-        let existing_link = match state.channel_space_link_store.get(room_jid).await {
+        let existing_link = match runtime.channel_space_link_store.get(room_jid).await {
             Ok(link) => link,
             Err(error) => {
                 cleanups.push(cleanup);
@@ -1767,7 +1811,7 @@ async fn cascade_delete(
 
         // Drop the link row only after the parent tuple is gone. If this
         // fails, the link remains so a retry can still find the target.
-        match state.channel_space_link_store.clear(room_jid).await {
+        match runtime.channel_space_link_store.clear(room_jid).await {
             Ok(true) => {
                 cleanup.removed_link = existing_link.or_else(|| {
                     space_jid.map(|space_jid| ChannelSpaceLink {
@@ -1899,7 +1943,7 @@ async fn cascade_delete(
         .await
         .map_err(|e| internal_err(format!("pubsub delete_node failed: {e}")))?;
 
-    let _existed = state
+    let _existed = runtime
         .spaces_metadata_store
         .delete_by_node(service.spaces_jid, &node_name)
         .await
@@ -1924,9 +1968,10 @@ async fn destroy_space_channel(
         None
     };
     let catalog_tenant = catalog_tenant(state, service)?;
+    let runtime = service_runtime(state, service)?;
     let catalog_snapshot = match channel_id.as_deref() {
         Some(channel_id) => get_xmpp_channel(
-            state.db_pool.global_actor().clone(),
+            runtime.db.global_actor().clone(),
             &catalog_tenant,
             channel_id,
         )
@@ -1936,14 +1981,14 @@ async fn destroy_space_channel(
     };
     if let Some(channel_id) = channel_id.as_deref() {
         delete_xmpp_channel(
-            state.db_pool.global_actor().clone(),
+            runtime.db.global_actor().clone(),
             &catalog_tenant,
             channel_id,
         )
         .await
         .map_err(|error| internal_err(format!("cascade channel catalog delete failed: {error}")))?;
     }
-    let failure = match state
+    let failure = match runtime
             .room_registry
             .ask(waddle_xmpp::muc::room_registry_actor::DestroyRoom {
                 room_jid: room_jid.clone(),
@@ -1985,8 +2030,9 @@ async fn run_members(
     let (node, _) =
         canonical_space_jid(&scope.spaces_jid, &args.space_jid, args.space_node.as_ref())?;
     super::refuse_host_grant_space(state, &scope.spaces_jid, &node).await?;
+    let runtime = scope_runtime(state, scope)?;
 
-    let mut affiliations = state
+    let mut affiliations = runtime
         .pubsub_storage
         .list_node_affiliations(&scope.spaces_jid, &node)
         .await
@@ -2050,7 +2096,8 @@ async fn run_set_role(
             ))));
         }
     }
-    let exists = state
+    let runtime = scope_runtime(state, scope)?;
+    let exists = runtime
         .pubsub_storage
         .get_node(&scope.spaces_jid, &node)
         .await
@@ -2062,7 +2109,7 @@ async fn run_set_role(
         ))));
     }
     let target_aff = args.role.to_pubsub();
-    state
+    runtime
         .pubsub_storage
         .set_affiliation(&scope.spaces_jid, &node, &args.member_jid, target_aff)
         .await
