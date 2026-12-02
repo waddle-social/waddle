@@ -14,6 +14,7 @@ use waddle_xmpp::muc::room_actor::GetActiveMujiSessions;
 use waddle_xmpp::muc::room_registry_actor::{LocalRoomJids, RoomRegistryActor};
 
 use super::CallTeardownOutboxError;
+use super::CallTeardownOutboxStore;
 use super::{
     CallTeardownIntent, CallTeardownLastError, CallTeardownRetryOutcome, CallTeardownRetryReason,
     TeardownTarget,
@@ -36,19 +37,45 @@ pub(crate) struct CallTeardownDrainSummary {
 /// Drain a bounded batch. Ordinary Muji effects require the room owner and
 /// raw 1:1 effects require their producing process. Authorized retirement
 /// receipts travel across owners and execute under exact provider fences.
+#[cfg(test)]
 pub(crate) async fn drain_due(
     state: &WebSocketState,
     batch_size: usize,
 ) -> Result<CallTeardownDrainSummary, CallTeardownOutboxError> {
-    drain_due_at(state, batch_size, crate::time::now_ms()).await
+    drain_due_from(state, &state.deps.protocol.call_teardown_outbox, batch_size).await
 }
 
+/// Drain one tenant's teardown outbox `store`; the sweep walks each served
+/// tenant's store (ADR-0022).
+pub(crate) async fn drain_due_from(
+    state: &WebSocketState,
+    store: &CallTeardownOutboxStore,
+    batch_size: usize,
+) -> Result<CallTeardownDrainSummary, CallTeardownOutboxError> {
+    drain_store_at(state, store, batch_size, crate::time::now_ms()).await
+}
+
+#[cfg(test)]
 pub(super) async fn drain_due_at(
     state: &WebSocketState,
     batch_size: usize,
     now_ms: i64,
 ) -> Result<CallTeardownDrainSummary, CallTeardownOutboxError> {
-    let store = &state.deps.protocol.call_teardown_outbox;
+    drain_store_at(
+        state,
+        &state.deps.protocol.call_teardown_outbox,
+        batch_size,
+        now_ms,
+    )
+    .await
+}
+
+async fn drain_store_at(
+    state: &WebSocketState,
+    store: &CallTeardownOutboxStore,
+    batch_size: usize,
+    now_ms: i64,
+) -> Result<CallTeardownDrainSummary, CallTeardownOutboxError> {
     let jobs = store.claim_due_at(batch_size, now_ms).await?;
     let needs_room_ownership = jobs.iter().any(|job| {
         !matches!(

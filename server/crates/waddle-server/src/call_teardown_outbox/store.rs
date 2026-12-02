@@ -337,6 +337,22 @@ impl CallTeardownOutboxStore {
         rows.next().await?.map(|row| decode_job(&row)).transpose()
     }
 
+    /// Wrap a tenant database whose schema is the consolidated baseline
+    /// (ADR-0022): no schema DDL runs.
+    pub fn from_baseline_database(
+        db: Database,
+        node_identity: SharedNodeIdentity,
+    ) -> Result<Self, CallTeardownOutboxError> {
+        if !db.schema_is_baseline() {
+            return Err(CallTeardownOutboxError::Database(
+                crate::db::DatabaseError::QueryFailed(
+                    "the call teardown outbox needs a baseline-schema tenant database".to_string(),
+                ),
+            ));
+        }
+        Ok(Self { db, node_identity })
+    }
+
     pub async fn new_with_node_identity(
         db: Database,
         node_identity: SharedNodeIdentity,

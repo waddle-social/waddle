@@ -12,10 +12,13 @@
 //! persistence, pending delivery, threads, push registrations) are here too,
 //! so one ingress transaction stays inside one tenant file.
 //!
+//! The deployment-database outbox stores (notification candidates and
+//! outbox, call teardown, room effects) are here as well, drained per tenant.
+//!
 //! Still on the deployment's shared objects: the room registry, the
-//! permission actor, VAPID keys, the notification and
-//! push-job stores, lineage, and every consumer that reads `AppState`
-//! instead of its tenant's runtime. The default tenant keeps the shared pool
+//! permission actor, VAPID keys, the Push Service store and its publish
+//! jobs, lineage, and every consumer that reads `AppState` instead of its
+//! tenant's runtime. The default tenant keeps the shared pool
 //! until the storage switch.
 
 use std::path::{Path, PathBuf};
@@ -25,16 +28,20 @@ use waddle_broker_core::identity::TenantId;
 use waddle_tenancy::tenant_schema::{TENANT_BASELINE_SQL, TENANT_SCHEMA_VERSION};
 use waddle_tenancy::{build_template, provision_from_template, TenantDb, TenantDbOptions};
 
+use crate::call_teardown_outbox::{CallTeardownOutboxError, CallTeardownOutboxStore};
 use crate::channel_space_links::{ChannelSpaceLinkError, DatabaseChannelSpaceLinkStore};
 use crate::db::{Database, DatabaseMamStorage, DatabasePool};
 use crate::inbox::DatabaseInboxStorage;
+use crate::notification_outbox::{NotificationOutboxError, NotificationOutboxStore};
 use crate::pending_delivery::DatabasePendingDeliveryStorage;
 use crate::pubsub::DatabasePubSubStorage;
 use crate::push_registrations::DatabasePushRegistrationStore;
+use crate::room_effect_outbox::{RoomEffectOutboxError, RoomEffectOutboxStore};
 use crate::sm_persistence::DatabaseSmPersistence;
 use crate::spaces_metadata::{DatabaseSpacesMetadataStore, SpacesMetadataError};
 use crate::threads::storage::InboxBackedThreadsStorage;
 use waddle_xmpp::inbox::storage::InboxStorageError;
+use waddle_xmpp::ownership::{NodeIdentity, SharedNodeIdentity};
 use waddle_xmpp::pending_delivery::storage::PendingStorageError;
 use waddle_xmpp::push::PushError;
 use waddle_xmpp::stream_management::persistence::SmPersistenceError;
@@ -60,6 +67,12 @@ pub enum TenantServicesError {
     PushRegistrations(#[from] PushError),
     #[error("MAM storage: {0}")]
     Mam(#[from] waddle_xmpp::mam::MamStorageError),
+    #[error("notification outbox: {0}")]
+    NotificationOutbox(#[from] NotificationOutboxError),
+    #[error("call teardown outbox: {0}")]
+    CallTeardownOutbox(#[from] CallTeardownOutboxError),
+    #[error("room effect outbox: {0}")]
+    RoomEffectOutbox(#[from] RoomEffectOutboxError),
 }
 
 /// One tenant's DB-backed services, all on the tenant's own database.
@@ -79,15 +92,27 @@ pub struct TenantServices {
     pub push_registration_store: Arc<DatabasePushRegistrationStore>,
     /// XEP-0313 archive on the tenant database.
     pub mam_storage: Arc<DatabaseMamStorage>,
+    /// Notification candidates and the XEP-0357 outbox on the tenant database.
+    pub notification_outbox: Arc<NotificationOutboxStore>,
+    /// Durable LiveKit and Muji teardown intents on the tenant database.
+    pub call_teardown_outbox: Arc<CallTeardownOutboxStore>,
+    /// Durable per-room mutation effects on the tenant database.
+    pub room_effect_outbox: Arc<RoomEffectOutboxStore>,
 }
 
 impl TenantServices {
     /// Build the services over an opened baseline-schema tenant database.
     pub fn from_tenant_db(name: &str, tenant_db: TenantDb) -> Result<Self, TenantServicesError> {
-        Self::from_database(Database::from_tenant_db(name, tenant_db))
+        Self::from_database(
+            Database::from_tenant_db(name, tenant_db),
+            SharedNodeIdentity::new(NodeIdentity::local()),
+        )
     }
 
-    pub(crate) fn from_database(db: Database) -> Result<Self, TenantServicesError> {
+    pub(crate) fn from_database(
+        db: Database,
+        node_identity: SharedNodeIdentity,
+    ) -> Result<Self, TenantServicesError> {
         let inbox_storage = Arc::new(DatabaseInboxStorage::from_baseline_database(db.clone())?);
         let pubsub_storage = Arc::new(DatabasePubSubStorage::from_baseline_database(db.clone())?);
         let spaces_metadata_store = Arc::new(DatabaseSpacesMetadataStore::from_baseline_database(
@@ -109,7 +134,18 @@ impl TenantServices {
             DatabasePushRegistrationStore::from_baseline_database(db.clone())?,
         );
         let mam_storage = Arc::new(DatabaseMamStorage::from_baseline_database(db.clone())?);
+        let notification_outbox =
+            Arc::new(NotificationOutboxStore::from_baseline_database(db.clone())?);
+        let call_teardown_outbox = Arc::new(CallTeardownOutboxStore::from_baseline_database(
+            db.clone(),
+            node_identity,
+        )?);
+        let room_effect_outbox =
+            Arc::new(RoomEffectOutboxStore::from_baseline_database(db.clone())?);
         Ok(Self {
+            notification_outbox,
+            call_teardown_outbox,
+            room_effect_outbox,
             mam_storage,
             db: Arc::new(DatabasePool::from_database(db)),
             sm_persistence,
@@ -136,6 +172,7 @@ impl std::fmt::Debug for TenantServices {
 pub struct TenantServicesFactory {
     data_dir: PathBuf,
     options: TenantDbOptions,
+    node_identity: SharedNodeIdentity,
 }
 
 impl TenantServicesFactory {
@@ -145,7 +182,15 @@ impl TenantServicesFactory {
         Self {
             data_dir: data_dir.into(),
             options: TenantDbOptions::default().with_expected_schema_version(TENANT_SCHEMA_VERSION),
+            node_identity: SharedNodeIdentity::new(NodeIdentity::local()),
         }
+    }
+
+    /// Stamp each tenant's call-teardown producers with `node_identity`, the
+    /// one the deployment's own producers use.
+    pub fn with_node_identity(mut self, node_identity: SharedNodeIdentity) -> Self {
+        self.node_identity = node_identity;
+        self
     }
 
     /// `TenantId` is a validated lowercase DNS name, so it is a safe file name.
@@ -170,7 +215,10 @@ impl TenantServicesFactory {
             provision_from_template(&template, &path).await?;
         }
         let tenant_db = TenantDb::open(&path, self.options.clone()).await?;
-        TenantServices::from_tenant_db(tenant_id.as_str(), tenant_db)
+        TenantServices::from_database(
+            Database::from_tenant_db(tenant_id.as_str(), tenant_db),
+            self.node_identity.clone(),
+        )
     }
 }
 

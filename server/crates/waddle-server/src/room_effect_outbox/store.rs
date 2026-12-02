@@ -971,6 +971,19 @@ impl RoomEffectOutboxStore {
         Ok(r.next().await?.is_some())
     }
 
+    /// Wrap a tenant database whose schema is the consolidated baseline
+    /// (ADR-0022): no schema DDL runs.
+    pub fn from_baseline_database(db: Database) -> Result<Self, RoomEffectOutboxError> {
+        if !db.schema_is_baseline() {
+            return Err(RoomEffectOutboxError::Database(
+                crate::db::DatabaseError::QueryFailed(
+                    "the room effect outbox needs a baseline-schema tenant database".to_string(),
+                ),
+            ));
+        }
+        Ok(Self { db })
+    }
+
     pub async fn try_new(db: Database) -> Result<Self, RoomEffectOutboxError> {
         schema::initialize(&db).await?;
         Ok(Self { db })
