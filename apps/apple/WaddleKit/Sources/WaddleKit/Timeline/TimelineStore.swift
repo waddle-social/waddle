@@ -816,7 +816,7 @@ public final class TimelineStore {
         performanceSignposts.withInterval(.timelinePublish) {
             let list = entries[conversation] ?? []
             if let index, residentThreadEvidence[conversation] == nil,
-               timeline(for: conversation).publish(enriched(list[index], among: list), at: index) {
+               timeline(for: conversation).publishAlone(enriched(list[index], among: list), at: index) {
                 return
             }
             let items = list.map { enriched($0, among: list) }

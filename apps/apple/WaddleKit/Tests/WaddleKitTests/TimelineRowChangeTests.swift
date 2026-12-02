@@ -99,17 +99,30 @@ struct TimelineRowChangeTests {
 
     private let roomIDs = ["s1", "s2", "s3", "s4", "s5", "o1", "o2", "o3", "c1", "c4", "nowhere"]
 
-    @Test func eachChangeLeavesTheRoomAsAFullLoadHasIt() {
+    /// Applies `changes` one at a time to a store holding `history`, and
+    /// after each holds its answers against a store given everything so
+    /// far as one page. `prepare` runs on every store once it is loaded.
+    private func applyingOneByOne(
+        _ changes: [WireMessage], to history: [WireMessage], in conversation: ConversationID, ids: [String],
+        prepare: (TimelineStore) -> Void = { _ in }
+    ) -> TimelineStore {
         let live = store()
-        live.ingest(contentsOf: roomHistory(), receivedAt: receivedAt)
-        var applied = roomHistory()
-        for change in roomChanges() {
+        live.ingest(contentsOf: history, receivedAt: receivedAt)
+        prepare(live)
+        var applied = history
+        for change in changes {
             live.ingest(change, receivedAt: receivedAt)
             applied.append(change)
             let loaded = store()
             loaded.ingest(contentsOf: applied, receivedAt: receivedAt)
-            #expect(answers(live, roomConversation, ids: roomIDs) == answers(loaded, roomConversation, ids: roomIDs))
+            prepare(loaded)
+            #expect(answers(live, conversation, ids: ids) == answers(loaded, conversation, ids: ids))
         }
+        return live
+    }
+
+    @Test func eachChangeLeavesTheRoomAsAFullLoadHasIt() {
+        let live = applyingOneByOne(roomChanges(), to: roomHistory(), in: roomConversation, ids: roomIDs)
         let rows = live.timeline(for: roomConversation).items
         #expect(rows.map(\.body) == ["root", "plain, fixed", "in the thread, fixed", "under the reply", "newest"])
         #expect(rows.map { $0.tombstone != nil } == [true, false, false, false, true])
@@ -128,21 +141,50 @@ struct TimelineRowChangeTests {
         liked.reaction = WireMessage.Reaction(targetID: "a1", emojis: ["👍"])
         var edit = directMessage("hello there", from: ours, to: theirs, id: "d4", at: date(4))
         edit.replacesID = "d2"
-        let ids = ["d1", "d2", "a1", "a2", "d3", "d4"]
 
-        let live = store()
-        live.ingest(contentsOf: history, receivedAt: receivedAt)
-        var applied = history
-        for change in [liked, edit] {
-            live.ingest(change, receivedAt: receivedAt)
-            applied.append(change)
-            let loaded = store()
-            loaded.ingest(contentsOf: applied, receivedAt: receivedAt)
-            #expect(answers(live, bobConversation, ids: ids) == answers(loaded, bobConversation, ids: ids))
-        }
+        let live = applyingOneByOne(
+            [liked, edit], to: history, in: bobConversation, ids: ["d1", "d2", "a1", "a2", "d3", "d4"]
+        )
         let rows = live.timeline(for: bobConversation).items
         #expect(rows.map(\.body) == ["hi", "hello there"])
         #expect(rows[0].reactions.map(\.emoji) == ["👍"])
+    }
+
+    /// An older page and a new message move every row along. A change
+    /// after that still lands on the row it names.
+    @Test func aChangeAfterRowsMovedLandsOnItsRow() {
+        let live = store()
+        live.ingest(contentsOf: roomHistory(), receivedAt: receivedAt)
+        let older = [
+            roomMessage("older", from: "bob", stanzaID: "p1", at: date(-2), source: .archive(mamID: "p1")),
+            roomMessage("oldest", from: "carol", stanzaID: "p0", at: date(-3), source: .archive(mamID: "p0")),
+        ]
+        live.ingest(contentsOf: older, receivedAt: receivedAt)
+        live.ingest(roomMessage("after", from: "bob", stanzaID: "s6", at: date(6)), receivedAt: receivedAt)
+        live.ingest(reaction(["👍"], to: "s2", from: "bob", at: date(7)), receivedAt: receivedAt)
+        live.ingest(reaction(["🎉"], to: "p0", from: "dave", at: date(8)), receivedAt: receivedAt)
+
+        let rows = live.timeline(for: roomConversation).items
+        #expect(rows.map(\.id) == ["p0", "p1", "s1", "s2", "s3", "s4", "s5", "s6"])
+        #expect(rows.map { $0.reactions.map(\.emoji) } == [["🎉"], [], [], ["👍"], [], [], [], []])
+        #expect(live.timeline(for: roomConversation).item(withID: "s2")?.reactions.map(\.emoji) == ["👍"])
+    }
+
+    /// After a gap the room's copy of a thread reply cannot be trusted
+    /// until the thread's archive confirms it, and which copy shows is
+    /// worked out across rows. A change is then published with everything
+    /// else, whether it is to that copy or to another row.
+    @Test func eachChangeLeavesARoomWithAnUnverifiedReplyAsAFullLoadHasIt() {
+        let thread = ThreadKey(room: room, threadID: "s1")
+        let live = applyingOneByOne(roomChanges(), to: roomHistory(), in: roomConversation, ids: roomIDs) { store in
+            let replies = store.timeline(for: roomConversation).items.filter { $0.wireContainingThreadID == "s1" }
+            store.unverifyThreadReplies(replies, in: thread)
+        }
+        let timeline = live.timeline(for: roomConversation)
+        #expect(timeline.items.map(\.threadCopySuppression) == [nil, nil, .unverified, nil, nil])
+        #expect(timeline.threadReplies(threadID: "s1").isEmpty)
+        #expect(timeline.items[1].reactions.map(\.emoji) == ["👍", "👀"])
+        #expect(timeline.items[2].body == "in the thread, fixed")
     }
 
     /// Counts what someone reading the rows is told.

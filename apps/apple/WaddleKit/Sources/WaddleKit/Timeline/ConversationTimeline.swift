@@ -161,13 +161,13 @@ public final class ConversationTimeline {
         items.last(where: { $0.isFeedVisible && $0.tombstone == nil })
     }
 
-    /// Publishes a change to the row at `index` alone: a reaction, an
-    /// edit, a deletion. Nothing else is looked at, so a change costs the
-    /// same however many rows are loaded. False when the change could
-    /// reach beyond the row, and everything has to be published: the row
-    /// is not the one at `index`, an id it is found by or its thread
+    /// Publishes a change to the row at `index` alone, when it can: a
+    /// reaction, an edit, a deletion. No other row is compared and no
+    /// index is rebuilt. False, with nothing published, when the change
+    /// could reach beyond the row and everything has to be published: the
+    /// row is not the one at `index`, an id it is found by or its thread
     /// changed, or archive copies are in play.
-    func publish(_ item: TimelineItem, at index: Int) -> Bool {
+    func publishAlone(_ item: TimelineItem, at index: Int) -> Bool {
         guard !hasSuppressedRows, item.threadCopySuppression == nil, published.items.indices.contains(index) else {
             return false
         }
@@ -192,15 +192,15 @@ public final class ConversationTimeline {
         // Read through the index, here and below: taking a row out of the
         // array copies all of it, and there is a row for every message.
         var threads = Set<String>()
-        var hasSuppressedRows = false
+        var suppressesARow = false
         for index in items.indices {
             guard let suppression = items[index].threadCopySuppression else { continue }
-            hasSuppressedRows = true
+            suppressesARow = true
             if suppression.prefersArchiveCopy(isEdited: true), let thread = items[index].wireContainingThreadID {
                 threads.insert(thread)
             }
         }
-        self.hasSuppressedRows = hasSuppressedRows
+        hasSuppressedRows = suppressesARow
         for thread in threads {
             let matches = archiveMatches(for: thread, replies: archivedReplies(thread))
             for index in items.indices where items[index].wireContainingThreadID == thread {
