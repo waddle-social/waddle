@@ -12,6 +12,11 @@
 //! The run reads `control.db` read-only from one snapshot and writes each
 //! tenant file in one transaction, commits them only after every destination
 //! table was counted against what was written, and fails on any difference.
+//! Each tenant file is enrolled in lineage under `--deployment-uuid` before
+//! its copy transaction begins, and after the commits every file is reopened
+//! and passed through `verify_tenant`, as startup does; the report carries
+//! each tenant's lineage UUID.
+//!
 //! It never opens a live tenant file: opening a file a server owns fails, and
 //! `control.db` is refused while it holds an unexpired serving lease. Once a
 //! tenant file takes writes, `control.db` is stale for it: there is no way
@@ -28,6 +33,8 @@ mod tenants;
 use std::path::PathBuf;
 
 use clap::Args;
+
+use crate::db::lineage::DeploymentUuid;
 
 pub use engine::{migrate, MigrateOptions, Report, TableReport};
 pub use error::MigrateError;
@@ -77,6 +84,17 @@ pub struct MigrateArgs {
     /// Place and count every row, write nothing.
     #[arg(long)]
     dry_run: bool,
+    /// The deployment's `WADDLE_DEPLOYMENT_UUID`. Every tenant file is
+    /// enrolled in lineage under it, so the server starts on the migrated
+    /// files without `WADDLE_DB_LINEAGE_ACTION`.
+    #[arg(long, value_name = "UUID", value_parser = parse_deployment_uuid)]
+    deployment_uuid: DeploymentUuid,
+}
+
+fn parse_deployment_uuid(value: &str) -> Result<DeploymentUuid, String> {
+    value
+        .parse::<DeploymentUuid>()
+        .map_err(|error| error.to_string())
 }
 
 fn parse_alias(value: &str) -> Result<(String, String), String> {
@@ -104,6 +122,7 @@ impl From<MigrateArgs> for MigrateOptions {
             force_empty_check: args.force_empty_check,
             assume_server_stopped: args.assume_server_stopped,
             dry_run: args.dry_run,
+            deployment_uuid: args.deployment_uuid,
         }
     }
 }

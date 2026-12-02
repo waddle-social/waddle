@@ -193,6 +193,8 @@ async fn control_db(path: &Path) {
     .await;
 }
 
+const DEPLOYMENT: &str = "6f1c2a52-0f43-4b52-9d8a-5d1f0a1b7c11";
+
 fn options(dir: &Path) -> MigrateOptions {
     MigrateOptions {
         control_db: dir.join("control.db"),
@@ -206,6 +208,7 @@ fn options(dir: &Path) -> MigrateOptions {
         force_empty_check: false,
         assume_server_stopped: false,
         dry_run: false,
+        deployment_uuid: DEPLOYMENT.parse().expect("deployment uuid"),
     }
 }
 
@@ -433,4 +436,77 @@ async fn refuses_a_control_db_a_server_still_leases() {
     assert!(matches!(refused, MigrateError::Refused(_)), "{refused}");
     options.assume_server_stopped = true;
     migrate(&options).await.expect("assumed stopped");
+}
+
+fn verify_only() -> waddle_server::config::LineageConfig {
+    waddle_server::config::LineageConfig {
+        deployment_uuid: Some(DEPLOYMENT.parse().expect("deployment uuid")),
+        action: None,
+    }
+}
+
+#[tokio::test]
+async fn migrated_tenant_files_are_enrolled_and_pass_startup_verification() {
+    use waddle_server::db::lineage::{bootstrap_tenant, verify_tenant};
+    use waddle_server::db::Database;
+
+    let (_dir, options) = fixture().await;
+    let report = migrate(&options).await.expect("migrate");
+    assert_eq!(report.lineage.len(), 2);
+
+    // A second start: the startup bootstrap with no lineage action, then the
+    // verify, succeeds on every file and attests the reported lineage.
+    for tenant in ["a.example", "b.example"] {
+        let db = open_tenant(&options, tenant).await;
+        let database = Database::from_tenant_db(tenant, db.clone());
+        bootstrap_tenant(&database, &verify_only())
+            .await
+            .expect("bootstrap without an action");
+        let attested = verify_tenant(&database, &verify_only())
+            .await
+            .expect("verify");
+        assert_eq!(
+            Some(&attested.lineage_uuid.to_string()),
+            report.lineage.get(tenant)
+        );
+        assert_eq!(attested.deployment_uuid.to_string(), DEPLOYMENT);
+        drop(database);
+        db.close().await.expect("close");
+    }
+    assert_ne!(
+        report.lineage.get("a.example"),
+        report.lineage.get("b.example")
+    );
+}
+
+#[tokio::test]
+async fn another_deployment_uuid_does_not_verify() {
+    use waddle_server::db::lineage::verify_tenant;
+    use waddle_server::db::Database;
+
+    let (_dir, options) = fixture().await;
+    migrate(&options).await.expect("migrate");
+    let db = open_tenant(&options, "a.example").await;
+    let database = Database::from_tenant_db("a.example", db.clone());
+    let other = waddle_server::config::LineageConfig {
+        deployment_uuid: Some(
+            "00000000-0000-4000-8000-000000000001"
+                .parse()
+                .expect("uuid"),
+        ),
+        action: None,
+    };
+    verify_tenant(&database, &other)
+        .await
+        .expect_err("a different deployment");
+    drop(database);
+    db.close().await.expect("close");
+}
+
+#[tokio::test]
+async fn dry_run_reports_no_lineage() {
+    let (_dir, mut options) = fixture().await;
+    options.dry_run = true;
+    let report = migrate(&options).await.expect("dry run");
+    assert!(report.lineage.is_empty());
 }
