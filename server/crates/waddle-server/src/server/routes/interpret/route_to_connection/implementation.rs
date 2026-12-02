@@ -1060,7 +1060,8 @@ pub(in crate::server::routes::interpret::route_to_connection) async fn reject_un
 ) -> Option<Vec<Stanza>> {
     let state = deps.web_socket_state?;
     let node = bare.node()?;
-    let actor = state.deps.app_state.db_pool.global_actor();
+    let tenant_db = state.db_of(bare);
+    let actor = tenant_db.global_actor();
     match crate::auth::local_account_exists(actor, node.as_str(), bare.domain().as_str()).await {
         Ok(true) => None,
         Ok(false) => Some(plan::bounce_nonexistent_with_carbons(deps, stanza).await),

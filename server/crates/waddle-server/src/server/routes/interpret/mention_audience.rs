@@ -275,9 +275,12 @@ pub(crate) async fn project_moderation_to_mentioned_non_members(
         room_tenant.domain(),
     );
     deps.user_registry = Some(&state.deps.protocol.user_registry);
-    deps.mam_storage = Some(&state.deps.protocol.mam_storage);
-    deps.inbox_storage = Some(&state.deps.protocol.inbox_storage);
-    deps.blocking_storage = Some(&state.deps.protocol.blocking_storage);
+    let mam_storage = state.mam_storage_of(room);
+    let inbox_storage = state.inbox_storage_of(room);
+    let blocking_storage = state.blocking_storage_of(room);
+    deps.mam_storage = Some(&mam_storage);
+    deps.inbox_storage = Some(&inbox_storage);
+    deps.blocking_storage = Some(&blocking_storage);
     deps.web_socket_state = Some(state);
     let scope = AudienceScope {
         state,
@@ -344,7 +347,7 @@ impl TargetChecks<'_> {
 
     async fn is_local_account(&self, target: &BareJid) -> Result<bool, ()> {
         crate::auth::local_account_jid_exists(
-            self.scope.state.deps.app_state.db_pool.global_actor(),
+            self.scope.state.db_of(target).global_actor(),
             target,
             self.scope.local_domain,
         )

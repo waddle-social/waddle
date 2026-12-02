@@ -322,6 +322,47 @@ impl WebSocketState {
             .unwrap_or_else(|| Arc::clone(&self.deps.protocol.mam_storage))
     }
 
+    /// The database of the tenant `account` is at. Until the storage switch
+    /// a tenant without its own services answers with the deployment's pool.
+    pub(crate) fn db_of(&self, account: &BareJid) -> Arc<crate::db::DatabasePool> {
+        self.runtime_of(account).map_or_else(
+            || Arc::clone(&self.deps.app_state.db_pool),
+            |runtime| Arc::clone(&runtime.db),
+        )
+    }
+
+    /// The inbox storage of the tenant `account` is at.
+    pub(crate) fn inbox_storage_of(
+        &self,
+        account: &BareJid,
+    ) -> Arc<dyn waddle_xmpp::inbox::storage::InboxStorage> {
+        self.runtime_of(account).map_or_else(
+            || Arc::clone(&self.deps.protocol.inbox_storage),
+            |runtime| Arc::clone(&runtime.inbox_storage),
+        )
+    }
+
+    /// The XEP-0191 blocking storage of the tenant `account` is at.
+    pub(crate) fn blocking_storage_of(
+        &self,
+        account: &BareJid,
+    ) -> Arc<dyn waddle_xmpp::xep::xep0191::BlockingStorage> {
+        self.runtime_of(account).map_or_else(
+            || Arc::clone(&self.deps.protocol.blocking_storage),
+            |runtime| runtime.blocking_storage(),
+        )
+    }
+
+    /// The XEP-0160 pending-delivery storage of the tenant `account` is at.
+    pub(crate) fn pending_delivery_storage_of(
+        &self,
+        account: &BareJid,
+    ) -> Arc<dyn waddle_xmpp::pending_delivery::storage::PendingDeliveryStorage> {
+        self.runtime_of(account)
+            .and_then(|runtime| runtime.pending_delivery_storage())
+            .unwrap_or_else(|| Arc::clone(&self.deps.protocol.pending_delivery_storage))
+    }
+
     /// The tenant of the session bound as `session`, or the default tenant
     /// for a request no session made.
     pub(crate) fn session_tenant(&self, session: Option<&jid::FullJid>) -> TenantContext {
@@ -506,4 +547,54 @@ pub(crate) fn hosted_tenants(
         );
     }
     tenants
+}
+
+#[cfg(test)]
+mod own_services_tests {
+    use std::sync::Arc;
+
+    use jid::BareJid;
+
+    use crate::server::tenant_services::TenantServicesFactory;
+
+    /// A tenant given its own services is served from its own database by
+    /// every per-account accessor the ingress and interpret paths read.
+    #[tokio::test]
+    async fn a_tenant_with_own_services_is_served_from_its_own_database() {
+        let state = crate::server::routes::websocket::tests::create_test_websocket_state().await;
+        let account =
+            BareJid::new(&format!("alice@{}", state.default_tenant().domain())).expect("account");
+        let shared_db = Arc::clone(&state.deps.app_state.db_pool);
+        assert!(Arc::ptr_eq(&state.db_of(&account), &shared_db));
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let factory = TenantServicesFactory::new(dir.path());
+        let tenant_id = state.default_tenant().tenant_id().clone();
+        state
+            .deps
+            .app_state
+            .open_tenant_services(&factory, &tenant_id)
+            .await
+            .expect("open services");
+
+        let own = state.runtime_of(&account).expect("runtime");
+        assert!(own.has_own_services());
+        assert!(!Arc::ptr_eq(&state.db_of(&account), &shared_db));
+        assert!(Arc::ptr_eq(&state.db_of(&account), &own.db));
+        assert!(Arc::ptr_eq(
+            &state.inbox_storage_of(&account),
+            &own.inbox_storage
+        ));
+        assert!(!Arc::ptr_eq(
+            &state.inbox_storage_of(&account),
+            &state.deps.protocol.inbox_storage
+        ));
+        assert!(!Arc::ptr_eq(
+            &state.pending_delivery_storage_of(&account),
+            &state.deps.protocol.pending_delivery_storage
+        ));
+        // An address at no tenant is the default tenant's, explicitly.
+        let stranger = BareJid::new("bob@elsewhere.example").expect("stranger");
+        assert!(Arc::ptr_eq(&state.db_of(&stranger), &own.db));
+    }
 }

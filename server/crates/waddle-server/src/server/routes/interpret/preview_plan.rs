@@ -182,7 +182,8 @@ async fn stored_references(
     let Some(state) = deps.web_socket_state else {
         return BTreeMap::new();
     };
-    let rows = match state.deps.app_state.db_pool.global_actor().ask(DbQuery {
+    let tenant_db = state.db_of(archive);
+    let rows = match tenant_db.global_actor().ask(DbQuery {
         sql: "SELECT upload_slot_id, current_archive_id FROM link_preview_media_refs WHERE archive_jid = ? AND message_id = ? AND state = ?".to_owned(),
         params: vec![Value::from(archive.to_string()), Value::from(message_id.as_str().to_owned()), Value::from("current".to_owned())],
     }).await {
@@ -215,20 +216,10 @@ pub(super) async fn execute(
         return super::effects::EffectOutcome::Unavailable;
     };
     for mutation in mutations {
-        let query = mutation_write(
-            &mutation,
-            chrono::Utc::now(),
-            state.deps.app_state.db_pool.global().driver(),
-        );
-        if state
-            .deps
-            .app_state
-            .db_pool
-            .global_actor()
-            .ask(query)
-            .await
-            .is_err()
-        {
+        // The archive's own tenant holds its preview references.
+        let tenant_db = state.db_of(&mutation.archive);
+        let query = mutation_write(&mutation, chrono::Utc::now(), tenant_db.global().driver());
+        if tenant_db.global_actor().ask(query).await.is_err() {
             warn!("planned preview reference write failed");
             return super::effects::EffectOutcome::Unavailable;
         }

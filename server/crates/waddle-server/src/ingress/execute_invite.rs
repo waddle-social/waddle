@@ -59,10 +59,22 @@ pub(super) async fn execute(
     route: &MucUserRoute,
     deps: &Deps<'_>,
 ) -> EffectOutcome {
-    let Some(storage) = deps.pending_delivery_storage.or_else(|| {
-        deps.web_socket_state
-            .map(|state| &state.deps.protocol.pending_delivery_storage)
-    }) else {
+    // A tenant with its own services is served from its own storage; one on
+    // the deployment's shared objects keeps the dependency-supplied storage.
+    let own_storage = deps.web_socket_state.and_then(|state| {
+        state
+            .runtime_of(&route.recipient)
+            .filter(|runtime| runtime.has_own_services())
+            .and_then(|runtime| runtime.pending_delivery_storage())
+    });
+    let shared_storage = deps
+        .web_socket_state
+        .map(|state| state.pending_delivery_storage_of(&route.recipient));
+    let Some(storage) = own_storage
+        .as_ref()
+        .or(deps.pending_delivery_storage)
+        .or(shared_storage.as_ref())
+    else {
         return EffectOutcome::Unavailable;
     };
     let result = execute_inner(uow, decision, index, route, deps, storage.quota_policy()).await;

@@ -148,7 +148,8 @@ async fn update_groupchat_link_preview_refs(
         .await;
         return;
     }
-    let global_db_actor = state.deps.app_state.db_pool.global_actor();
+    let tenant_db = state.db_of(room);
+    let global_db_actor = tenant_db.global_actor();
     for intent in crate::server::routes::websocket::link_preview_refs::record_current_message_preview_refs_with_effects(
         global_db_actor,
         state.deps.auth_state.base_url.as_str(),
