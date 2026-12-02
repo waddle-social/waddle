@@ -25,7 +25,7 @@
 //! lookup is one hash probe with no domain scan.
 
 use std::collections::HashMap;
-use std::sync::{Arc, RwLock};
+use std::sync::{Arc, OnceLock, RwLock};
 
 use jid::{BareJid, DomainPart};
 use kameo::actor::ActorRef;
@@ -42,6 +42,11 @@ use crate::server::state::AppState;
 use crate::server::tenant_scope::TenantScope;
 use crate::server::tenant_services::TenantServices;
 use crate::spaces_metadata::SpacesMetadataStore;
+use crate::threads::storage::ThreadsStorage;
+use waddle_xmpp::mam::MamStorage;
+use waddle_xmpp::pending_delivery::storage::PendingDeliveryStorage;
+use waddle_xmpp::push::PushSubscriptionStore;
+use waddle_xmpp::xep::xep0191::BlockingStorage;
 
 /// One tenant's storage handles, room registry and service addresses.
 pub struct TenantRuntime {
@@ -67,12 +72,66 @@ pub struct TenantRuntime {
     pub permission_actor: ActorRef<PermissionActor>,
     /// The tenant's own services; `None` while it shares the deployment's.
     services: Option<Arc<TenantServices>>,
+    /// The deployment's ingress-side stores, bound at startup; read when the
+    /// tenant has no services of its own.
+    shared_ingress: Arc<OnceLock<SharedIngressStores>>,
 }
 
 impl TenantRuntime {
     /// The tenant this runtime serves.
     pub fn tenant_id(&self) -> &TenantId {
         &self.tenant_id
+    }
+
+    /// The tenant's XEP-0313 archive. `None` only before startup has bound
+    /// the deployment's ingress stores.
+    pub fn mam_storage(&self) -> Option<Arc<dyn MamStorage>> {
+        match &self.services {
+            Some(own) => Some(Arc::clone(&own.mam_storage) as Arc<dyn MamStorage>),
+            None => self
+                .shared_ingress
+                .get()
+                .map(|s| Arc::clone(&s.mam_storage)),
+        }
+    }
+
+    /// The tenant's XEP-0160 pending-delivery storage.
+    pub fn pending_delivery_storage(&self) -> Option<Arc<dyn PendingDeliveryStorage>> {
+        match &self.services {
+            Some(own) => {
+                Some(Arc::clone(&own.pending_delivery_storage) as Arc<dyn PendingDeliveryStorage>)
+            }
+            None => self
+                .shared_ingress
+                .get()
+                .map(|s| Arc::clone(&s.pending_delivery_storage)),
+        }
+    }
+
+    /// The tenant's threads storage.
+    pub fn threads_storage(&self) -> Option<Arc<dyn ThreadsStorage>> {
+        match &self.services {
+            Some(own) => Some(Arc::clone(&own.threads_storage) as Arc<dyn ThreadsStorage>),
+            None => self
+                .shared_ingress
+                .get()
+                .map(|s| Arc::clone(&s.threads_storage)),
+        }
+    }
+
+    /// The tenant's XEP-0357 registration store.
+    pub fn push_store(&self) -> Option<Arc<dyn PushSubscriptionStore>> {
+        match &self.services {
+            Some(own) => {
+                Some(Arc::clone(&own.push_registration_store) as Arc<dyn PushSubscriptionStore>)
+            }
+            None => self.shared_ingress.get().map(|s| Arc::clone(&s.push_store)),
+        }
+    }
+
+    /// The tenant's XEP-0191 blocking storage.
+    pub fn blocking_storage(&self) -> Arc<dyn BlockingStorage> {
+        Arc::new(self.db.blocking_storage().clone())
     }
 
     /// True when this tenant has its own database-backed services rather than
@@ -90,6 +149,17 @@ impl std::fmt::Debug for TenantRuntime {
             .field("muc_domain", &self.muc_domain)
             .finish_non_exhaustive()
     }
+}
+
+/// The ingress-side stores the deployment builds at startup, after
+/// [`AppState`], and the tenants that have no [`TenantServices`] of their own
+/// share. Bound once through [`TenantRuntimes::bind_shared_ingress`].
+#[derive(Clone)]
+pub(crate) struct SharedIngressStores {
+    pub(crate) mam_storage: Arc<dyn MamStorage>,
+    pub(crate) pending_delivery_storage: Arc<dyn PendingDeliveryStorage>,
+    pub(crate) threads_storage: Arc<dyn ThreadsStorage>,
+    pub(crate) push_store: Arc<dyn PushSubscriptionStore>,
 }
 
 /// The deployment's objects every runtime is cloned from, until a later PR
@@ -151,6 +221,7 @@ type RuntimeMap = HashMap<TenantId, Arc<TenantRuntime>>;
 /// clones the current map's `Arc` and a reconcile swaps in a new one.
 pub struct TenantRuntimes {
     shared: SharedTenantServices,
+    shared_ingress: Arc<OnceLock<SharedIngressStores>>,
     default_tenant: TenantId,
     runtimes: RwLock<Arc<RuntimeMap>>,
 }
@@ -175,6 +246,7 @@ impl TenantRuntimes {
     ) -> Self {
         let runtimes = Self {
             shared,
+            shared_ingress: Arc::new(OnceLock::new()),
             default_tenant,
             runtimes: RwLock::new(Arc::new(HashMap::new())),
         };
@@ -215,7 +287,14 @@ impl TenantRuntimes {
             muc_domain: input.muc_domain.clone(),
             permission_actor: shared.permission_actor.clone(),
             services: input.services.clone(),
+            shared_ingress: Arc::clone(&self.shared_ingress),
         })
+    }
+
+    /// Publish the deployment's ingress-side stores for the tenants that share
+    /// them. Returns false if they were already bound; the first stay.
+    pub(crate) fn bind_shared_ingress(&self, stores: SharedIngressStores) -> bool {
+        self.shared_ingress.set(stores).is_ok()
     }
 
     /// The runtime of `tenant_id`, or `None` when no served tenant has it.
@@ -481,6 +560,19 @@ mod tests {
         let after = state.tenant_runtime(&id("localhost")).expect("runtime");
         assert!(after.has_own_services());
         assert!(!Arc::ptr_eq(&after.db, &state.db_pool));
+        // The ingress-side stores come from its own services, MAM included.
+        assert!(after.mam_storage().is_some());
+        assert!(after.pending_delivery_storage().is_some());
+        assert!(after.threads_storage().is_some());
+        assert!(after.push_store().is_some());
+        // A tenant on the shared objects has none until startup binds them.
+        let shared_only = TenantRuntimes::new(
+            shared_of(&state),
+            id("b.example"),
+            &[input("b.example", "spaces.b.example", "muc.b.example")],
+        );
+        let unbound = shared_only.get(&id("b.example")).expect("b");
+        assert!(unbound.mam_storage().is_none());
         assert!(after.db.global().schema_is_baseline());
         // The room registry and permission actor are still the shared ones.
         assert_eq!(after.room_registry.id(), state.room_registry.id());

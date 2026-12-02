@@ -13,7 +13,7 @@
 //! so one ingress transaction stays inside one tenant file.
 //!
 //! Still on the deployment's shared objects: the room registry, the
-//! permission actor, MAM (separate slice), VAPID keys, the notification and
+//! permission actor, VAPID keys, the notification and
 //! push-job stores, lineage, and every consumer that reads `AppState`
 //! instead of its tenant's runtime. The default tenant keeps the shared pool
 //! until the storage switch.
@@ -26,7 +26,7 @@ use waddle_tenancy::tenant_schema::{TENANT_BASELINE_SQL, TENANT_SCHEMA_VERSION};
 use waddle_tenancy::{build_template, provision_from_template, TenantDb, TenantDbOptions};
 
 use crate::channel_space_links::{ChannelSpaceLinkError, DatabaseChannelSpaceLinkStore};
-use crate::db::{Database, DatabasePool};
+use crate::db::{Database, DatabaseMamStorage, DatabasePool};
 use crate::inbox::DatabaseInboxStorage;
 use crate::pending_delivery::DatabasePendingDeliveryStorage;
 use crate::pubsub::DatabasePubSubStorage;
@@ -58,6 +58,8 @@ pub enum TenantServicesError {
     PendingDelivery(#[from] PendingStorageError),
     #[error("push registration storage: {0}")]
     PushRegistrations(#[from] PushError),
+    #[error("MAM storage: {0}")]
+    Mam(#[from] waddle_xmpp::mam::MamStorageError),
 }
 
 /// One tenant's DB-backed services, all on the tenant's own database.
@@ -75,6 +77,8 @@ pub struct TenantServices {
     pub threads_storage: Arc<InboxBackedThreadsStorage>,
     /// XEP-0357 push registrations on the tenant database.
     pub push_registration_store: Arc<DatabasePushRegistrationStore>,
+    /// XEP-0313 archive on the tenant database.
+    pub mam_storage: Arc<DatabaseMamStorage>,
 }
 
 impl TenantServices {
@@ -104,7 +108,9 @@ impl TenantServices {
         let push_registration_store = Arc::new(
             DatabasePushRegistrationStore::from_baseline_database(db.clone())?,
         );
+        let mam_storage = Arc::new(DatabaseMamStorage::from_baseline_database(db.clone())?);
         Ok(Self {
+            mam_storage,
             db: Arc::new(DatabasePool::from_database(db)),
             sm_persistence,
             pending_delivery_storage,
