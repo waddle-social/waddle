@@ -5,8 +5,7 @@ use waddle_ws_test_support as ws_common;
 use std::str::FromStr;
 use std::time::{Duration, Instant};
 
-use sqlx::Row;
-use ws_common::{TestServer, WsXmppClient};
+use ws_common::{sql_params, TestServer, WsXmppClient};
 use xmpp_parsers::minidom::Element;
 
 const CLIENT_NS: &str = "jabber:client";
@@ -141,25 +140,21 @@ fn assert_iq_error_condition(xml: &str, id: &str, condition: &str) {
     );
 }
 
-async fn wait_for_push_publish_payload(database_url: &str, node: &str) -> String {
-    let pool = sqlx::SqlitePool::connect(database_url)
-        .await
-        .expect("open sqlite db");
+async fn wait_for_push_publish_payload(server: &TestServer, node: &str) -> String {
     let deadline = Instant::now() + Duration::from_secs(20);
     loop {
-        if let Some(row) = sqlx::query(
-            "SELECT payload_xml \
-             FROM push_publish_jobs \
-             WHERE node = ? \
-             ORDER BY created_at_ms DESC \
-             LIMIT 1",
-        )
-        .bind(node)
-        .fetch_optional(&pool)
-        .await
-        .expect("query push publish job")
-        {
-            return row.get("payload_xml");
+        let rows = server
+            .sql_query(
+                "SELECT payload_xml \
+                 FROM push_publish_jobs \
+                 WHERE node = ? \
+                 ORDER BY created_at_ms DESC \
+                 LIMIT 1",
+                &sql_params![node],
+            )
+            .await;
+        if let Some(row) = rows.first() {
+            return row.get_str(0).to_owned();
         }
         assert!(
             Instant::now() < deadline,
@@ -169,20 +164,16 @@ async fn wait_for_push_publish_payload(database_url: &str, node: &str) -> String
     }
 }
 
-async fn notification_candidate_count(database_url: &str, recipient: &str) -> i64 {
-    let pool = sqlx::SqlitePool::connect(database_url)
-        .await
-        .expect("open sqlite db");
-    let row = sqlx::query(
-        "SELECT COUNT(*) AS count \
-         FROM notification_candidates \
-         WHERE recipient_bare_jid = ?",
-    )
-    .bind(recipient)
-    .fetch_one(&pool)
-    .await
-    .expect("query notification candidates");
-    row.get("count")
+async fn notification_candidate_count(server: &TestServer, recipient: &str) -> i64 {
+    server
+        .sql_query(
+            "SELECT COUNT(*) AS count \
+             FROM notification_candidates \
+             WHERE recipient_bare_jid = ?",
+            &sql_params![recipient],
+        )
+        .await[0]
+        .get_i64(0)
 }
 
 /// Build a XEP-0050 `<command/>` Element targeting the push service.
@@ -635,7 +626,7 @@ async fn xep0357_offline_dm_emits_durable_summary_pubsub_publish_job() {
     );
     admin.send(&offline_message).await.expect("send offline dm");
 
-    let payload_xml = wait_for_push_publish_payload(&database_url, node.as_str()).await;
+    let payload_xml = wait_for_push_publish_payload(&server, node.as_str()).await;
     let payload = Element::from_str(&payload_xml).expect("valid notification payload XML");
     assert!(payload.is("notification", NS_PUSH));
     let summary = payload
@@ -680,7 +671,7 @@ async fn xep0357_offline_dm_emits_durable_summary_pubsub_publish_job() {
         "minimal XEP-0357 payload must not leak the message body"
     );
     assert_eq!(
-        notification_candidate_count(&database_url, "bob@localhost").await,
+        notification_candidate_count(&server, "bob@localhost").await,
         1
     );
 
@@ -689,28 +680,17 @@ async fn xep0357_offline_dm_emits_durable_summary_pubsub_publish_job() {
 
 /// Poll until the recipient's candidate row records a
 /// `suppressed_reason`, returning it. Panics after ~10s.
-async fn wait_for_candidate_suppressed_reason(database_url: &str, recipient: &str) -> String {
+async fn wait_for_candidate_suppressed_reason(server: &TestServer, recipient: &str) -> String {
     for _ in 0..100 {
-        let db = waddle_server::db::Database::from_config(
-            "xep0357-test-observer",
-            &waddle_server::db::DatabaseConfig::new(
-                waddle_server::db::DatabaseDriver::Sqlite,
-                database_url.to_string(),
-            ),
-        )
-        .await
-        .expect("observer db");
-        let conn = db.guard().await.expect("db guard");
-        let mut rows = conn
-            .query(
+        let rows = server
+            .sql_query(
                 "SELECT suppressed_reason FROM notification_candidates \
                  WHERE recipient_bare_jid = ? AND suppressed_reason IS NOT NULL",
-                waddle_server::db_params![recipient],
+                &sql_params![recipient],
             )
-            .await
-            .expect("query");
-        if let Some(row) = rows.next().await.expect("row") {
-            return row.get::<String>(0).expect("reason");
+            .await;
+        if let Some(row) = rows.first() {
+            return row.get_str(0).to_owned();
         }
         tokio::time::sleep(std::time::Duration::from_millis(100)).await;
     }
@@ -791,31 +771,19 @@ async fn xep0444_reaction_only_dm_is_suppressed_not_published() {
         .await
         .expect("send reaction-only dm");
 
-    let reason = wait_for_candidate_suppressed_reason(&database_url, "bob@localhost").await;
+    let reason = wait_for_candidate_suppressed_reason(&server, "bob@localhost").await;
     assert_eq!(reason, "xep0444_reaction");
     // The suppression is terminal at T1: no durable publish job for
     // the node may exist.
-    let db = waddle_server::db::Database::from_config(
-        "xep0357-test-observer-jobs",
-        &waddle_server::db::DatabaseConfig::new(
-            waddle_server::db::DatabaseDriver::Sqlite,
-            database_url.clone(),
-        ),
-    )
-    .await
-    .expect("observer db");
-    let conn = db.guard().await.expect("db guard");
-    let mut rows = conn
-        .query(
+    let job_count = server
+        .sql_query(
             "SELECT COUNT(*) FROM push_publish_jobs WHERE node = ?",
-            waddle_server::db_params![node.as_str()],
+            &sql_params![node.as_str()],
         )
-        .await
-        .expect("job count query");
-    let row = rows.next().await.expect("row").expect("count row");
+        .await[0]
+        .get_i64(0);
     assert_eq!(
-        row.get::<i64>(0).expect("count"),
-        0,
+        job_count, 0,
         "a reaction-only message must not enqueue a push publish job"
     );
 
@@ -840,19 +808,24 @@ async fn xep0357_disable_recovers_legacy_targets_without_provider_authority() {
     )
     .await
     .expect("connection");
-    let pool = sqlx::SqlitePool::connect(&database_url)
-        .await
-        .expect("legacy fixture database");
-    sqlx::query("INSERT INTO push_nodes (node, owner_bare_jid, app_id, status, created_at_ms, updated_at_ms) VALUES ('other-owner-node', 'bob@localhost', 'other-owner-app', 'active', 1, 1)")
-        .execute(&pool).await.expect("other owner's provider node");
+    server
+        .sql_execute(
+            "INSERT INTO push_nodes (node, owner_bare_jid, app_id, status, created_at_ms, updated_at_ms) VALUES ('other-owner-node', 'bob@localhost', 'other-owner-app', 'active', 1, 1)",
+            &[],
+        )
+        .await;
     for (service, node) in [
         (PUSH_SERVICE_JID, "legacy-exact-node"),
         (PUSH_SERVICE_JID, "legacy-service-wide-node"),
         (PUSH_SERVICE_JID, "other-owner-node"),
         ("foreign-push.example.com", "legacy-exact-node"),
     ] {
-        sqlx::query("INSERT INTO push_registrations (owner_bare_jid, push_service_jid, node, status, created_at_ms, updated_at_ms) VALUES ('admin@localhost', ?, ?, 'enabled', 1, 1)")
-            .bind(service).bind(node).execute(&pool).await.expect("legacy registration");
+        server
+            .sql_execute(
+                "INSERT INTO push_registrations (owner_bare_jid, push_service_jid, node, status, created_at_ms, updated_at_ms) VALUES ('admin@localhost', ?, ?, 'enabled', 1, 1)",
+                &sql_params![service, node],
+            )
+            .await;
     }
 
     // XEP-0357 §5: an exact disable removes only the JID/node pair;
@@ -876,17 +849,32 @@ async fn xep0357_disable_recovers_legacy_targets_without_provider_authority() {
         .await;
         let result = parse_iq_element(&response, id, "result");
         assert!(result.children().next().is_none());
-        let remaining: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM push_registrations WHERE owner_bare_jid = 'admin@localhost' AND push_service_jid = ?")
-            .bind(PUSH_SERVICE_JID).fetch_one(&pool).await.expect("remaining local registrations");
+        let remaining = server
+            .sql_query(
+                "SELECT COUNT(*) FROM push_registrations WHERE owner_bare_jid = 'admin@localhost' AND push_service_jid = ?",
+                &sql_params![PUSH_SERVICE_JID],
+            )
+            .await[0]
+            .get_i64(0);
         assert_eq!(remaining, if node.is_some() { 2 } else { 0 });
     }
-    let foreign: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM push_registrations WHERE owner_bare_jid = 'admin@localhost' AND push_service_jid = 'foreign-push.example.com' AND status = 'enabled'")
-        .fetch_one(&pool).await.expect("foreign registration");
+    let foreign = server
+        .sql_query(
+            "SELECT COUNT(*) FROM push_registrations WHERE owner_bare_jid = 'admin@localhost' AND push_service_jid = 'foreign-push.example.com' AND status = 'enabled'",
+            &[],
+        )
+        .await[0]
+        .get_i64(0);
     assert_eq!(foreign, 1);
-    let other_status: String = sqlx::query_scalar("SELECT status FROM push_nodes WHERE node = 'other-owner-node' AND owner_bare_jid = 'bob@localhost'")
-        .fetch_one(&pool).await.expect("other owner's preserved provider node");
+    let other_status = server
+        .sql_query(
+            "SELECT status FROM push_nodes WHERE node = 'other-owner-node' AND owner_bare_jid = 'bob@localhost'",
+            &[],
+        )
+        .await[0]
+        .get_str(0)
+        .to_owned();
     assert_eq!(other_status, "active");
-    pool.close().await;
     let _ = client.close().await;
 }
 
@@ -1181,8 +1169,6 @@ async fn xep0050_register_device_completes_and_persists_device_row() {
     // commands feature; disco#items lists the two registered commands;
     // the multi-step `register-device` dance round-trips through to
     // typed storage; `disable-device` retires the node.
-    use sqlx::Row;
-
     let temp_dir = tempfile::tempdir().expect("temp dir");
     let db_path = temp_dir.path().join("xep0050-register-device.sqlite3");
     let database_url = format!("sqlite://{}?mode=rwc", db_path.display());
@@ -1274,30 +1260,26 @@ async fn xep0050_register_device_completes_and_persists_device_row() {
     // Web Push provider credentials so a field-shuffle regression in
     // `build_registration` can't silently land garbage. Round-2
     // test-rigor adversarial finding.
-    let pool = sqlx::SqlitePool::connect(&database_url)
-        .await
-        .expect("open sqlite db");
-    let row = sqlx::query(
-        "SELECT d.platform, d.environment, d.provider_endpoint, d.provider_token, \
-                d.provider_key_material, d.device_id, n.app_id, n.owner_bare_jid \
-         FROM push_devices d \
-         JOIN push_nodes n ON n.node = d.node \
-         WHERE d.node = ? AND n.owner_bare_jid = ? AND d.status = 'active' \
-         LIMIT 1",
-    )
-    .bind(&outcome.node)
-    .bind(format!("{USERNAME}@{DOMAIN}"))
-    .fetch_one(&pool)
-    .await
-    .expect("active device row exists");
-    let platform: String = row.get("platform");
-    let environment: String = row.get("environment");
-    let provider_endpoint: String = row.get("provider_endpoint");
-    let provider_token: String = row.get("provider_token");
-    let provider_key_material: String = row.get("provider_key_material");
-    let row_device_id: String = row.get("device_id");
-    let row_app_id: String = row.get("app_id");
-    let row_owner: String = row.get("owner_bare_jid");
+    let rows = server
+        .sql_query(
+            "SELECT d.platform, d.environment, d.provider_endpoint, d.provider_token, \
+                    d.provider_key_material, d.device_id, n.app_id, n.owner_bare_jid \
+             FROM push_devices d \
+             JOIN push_nodes n ON n.node = d.node \
+             WHERE d.node = ? AND n.owner_bare_jid = ? AND d.status = 'active' \
+             LIMIT 1",
+            &sql_params![outcome.node.as_str(), format!("{USERNAME}@{DOMAIN}")],
+        )
+        .await;
+    let row = rows.first().expect("active device row exists");
+    let platform = row.get_str(0).to_owned();
+    let environment = row.get_str(1).to_owned();
+    let provider_endpoint = row.get_str(2).to_owned();
+    let provider_token = row.get_str(3).to_owned();
+    let provider_key_material = row.get_str(4).to_owned();
+    let row_device_id = row.get_str(5).to_owned();
+    let row_app_id = row.get_str(6).to_owned();
+    let row_owner = row.get_str(7).to_owned();
     assert_eq!(platform, "web");
     assert_eq!(environment, "prod");
     assert_eq!(row_device_id, outcome.device_id);
@@ -1356,28 +1338,27 @@ async fn xep0050_register_device_completes_and_persists_device_row() {
 
     // The targeted device row flips to `disabled`; the node + node
     // record stays alive so a re-register can resurrect it.
-    let row_status: String =
-        sqlx::query("SELECT status FROM push_devices WHERE node = ? AND device_id = ?")
-            .bind(&outcome.node)
-            .bind(&outcome.device_id)
-            .fetch_one(&pool)
-            .await
-            .expect("query device row status")
-            .get("status");
+    let row_status = server
+        .sql_query(
+            "SELECT status FROM push_devices WHERE node = ? AND device_id = ?",
+            &sql_params![outcome.node.as_str(), outcome.device_id.as_str()],
+        )
+        .await[0]
+        .get_str(0)
+        .to_owned();
     assert_eq!(
         row_status, "disabled",
         "disable-device must flip the targeted row to 'disabled'"
     );
-    let post_disable: i64 = sqlx::query(
-        "SELECT COUNT(*) AS count \
-         FROM push_devices \
-         WHERE node = ? AND status = 'active'",
-    )
-    .bind(&outcome.node)
-    .fetch_one(&pool)
-    .await
-    .expect("query active devices count")
-    .get("count");
+    let post_disable = server
+        .sql_query(
+            "SELECT COUNT(*) AS count \
+             FROM push_devices \
+             WHERE node = ? AND status = 'active'",
+            &sql_params![outcome.node.as_str()],
+        )
+        .await[0]
+        .get_i64(0);
     // After the per-device disable, the single web-push row is the
     // only device on the node, so the active count drops to 0.
     // Multi-device coverage (a second sibling device on the same
@@ -1474,31 +1455,26 @@ async fn xep0050_fcm_registration_seals_credentials_and_xep0357_stays_provider_f
     )
     .await;
 
-    let pool = sqlx::SqlitePool::connect(&database_url)
-        .await
-        .expect("open sqlite db");
-    let row = sqlx::query(
-        "SELECT d.platform, d.provider_endpoint, d.provider_token, \
-                d.provider_key_material, d.provider_auth, n.app_id \
-         FROM push_devices d \
-         JOIN push_nodes n ON n.node = d.node \
-         WHERE d.node = ? AND d.device_id = ? AND d.status = 'active'",
-    )
-    .bind(&outcome.node)
-    .bind(&outcome.device_id)
-    .fetch_one(&pool)
-    .await
-    .expect("active FCM device row");
-    assert_eq!(row.get::<String, _>("platform"), "fcm");
-    assert_eq!(row.get::<String, _>("app_id"), "social.waddle.android");
-    assert_eq!(
-        row.get::<Option<String>, _>("provider_endpoint"),
-        None,
-        "FCM devices have no endpoint"
-    );
+    let rows = server
+        .sql_query(
+            "SELECT d.platform, d.provider_endpoint, d.provider_token, \
+                    d.provider_key_material, d.provider_auth, n.app_id \
+             FROM push_devices d \
+             JOIN push_nodes n ON n.node = d.node \
+             WHERE d.node = ? AND d.device_id = ? AND d.status = 'active'",
+            &sql_params![outcome.node.as_str(), outcome.device_id.as_str()],
+        )
+        .await;
+    let row = rows.first().expect("active FCM device row");
+    assert_eq!(row.get_str(0), "fcm");
+    assert_eq!(row.get_str(5), "social.waddle.android");
+    assert_eq!(row.get_str_opt(1), None, "FCM devices have no endpoint");
     const ENCRYPTED_ENVELOPE_PREFIX: &str = "waddle-push-secret-v1:";
-    let sealed = ["provider_token", "provider_key_material", "provider_auth"]
-        .map(|column| (column, row.get::<String, _>(column)));
+    let sealed = [
+        ("provider_token", row.get_str(2).to_owned()),
+        ("provider_key_material", row.get_str(3).to_owned()),
+        ("provider_auth", row.get_str(4).to_owned()),
+    ];
     for (column, value) in &sealed {
         assert!(
             value.starts_with(ENCRYPTED_ENVELOPE_PREFIX),
@@ -1531,31 +1507,27 @@ async fn xep0050_fcm_registration_seals_credentials_and_xep0357_stays_provider_f
     .await;
     parse_iq_element(&enable_response, "xep0357-fcm-enable", "result");
 
-    let registration = sqlx::query(
-        "SELECT push_service_jid, node, publish_options_xml \
-         FROM push_registrations WHERE owner_bare_jid = ? AND status = 'enabled'",
-    )
-    .bind(format!("{USERNAME}@{DOMAIN}"))
-    .fetch_one(&pool)
-    .await
-    .expect("XEP-0357 registration row");
-    assert_eq!(
-        registration.get::<String, _>("push_service_jid"),
-        PUSH_SERVICE_JID
-    );
-    assert_eq!(registration.get::<String, _>("node"), outcome.node);
-    assert_eq!(
-        registration.get::<Option<String>, _>("publish_options_xml"),
-        None
-    );
-    let registration_columns: Vec<String> =
-        sqlx::query("SELECT name FROM pragma_table_info('push_registrations')")
-            .fetch_all(&pool)
-            .await
-            .expect("registration schema")
-            .iter()
-            .map(|row| row.get::<String, _>("name"))
-            .collect();
+    let registration_rows = server
+        .sql_query(
+            "SELECT push_service_jid, node, publish_options_xml \
+             FROM push_registrations WHERE owner_bare_jid = ? AND status = 'enabled'",
+            &sql_params![format!("{USERNAME}@{DOMAIN}")],
+        )
+        .await;
+    assert_eq!(registration_rows.len(), 1, "one XEP-0357 registration row");
+    let registration = &registration_rows[0];
+    assert_eq!(registration.get_str(0), PUSH_SERVICE_JID);
+    assert_eq!(registration.get_str(1), outcome.node);
+    assert_eq!(registration.get_str_opt(2), None);
+    let registration_columns: Vec<String> = server
+        .sql_query(
+            "SELECT name FROM pragma_table_info('push_registrations')",
+            &[],
+        )
+        .await
+        .iter()
+        .map(|row| row.get_str(0).to_owned())
+        .collect();
     for forbidden in ["token", "p256dh", "auth", "endpoint", "key"] {
         assert!(
             registration_columns
