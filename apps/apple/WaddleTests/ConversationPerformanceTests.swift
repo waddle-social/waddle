@@ -43,7 +43,7 @@ final class ConversationPerformanceTests: XCTestCase {
                 iteration += 1
                 rooms.sample.occupy(other, nick: nick, jid: SampleSession.mika, affiliation: .member)
                 XCTAssertTrue(HostedSplitShell.settleLayout(of: rooms.content) {
-                    rooms.renderedSelection() == first && rooms.sample.coordinator.presence.occupants[other]?[nick] != nil
+                    rooms.renderedSelection() == first && rooms.sample.coordinator.presence.occupant(named: nick, in: other) != nil
                 })
             }
         }

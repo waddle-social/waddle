@@ -204,7 +204,7 @@ struct ConversationComposer: View {
                 isEditing: model.isEditing, roomLinks: model.references.roomLinks
             ),
             place: .init(conversation: conversation, inChannel: isChannel, account: session.account),
-            occupants: Array((session.presence.occupants[conversation.jid] ?? [:]).values),
+            occupants: Array(session.presence.occupants(in: conversation.jid).values),
             extensions: session.extensionCommands, directory: suggestionDirectory.results,
             navigation: suggestionNavigation, rooms: session.directory.channels,
             displayName: { session.names.displayName(of: $0) }

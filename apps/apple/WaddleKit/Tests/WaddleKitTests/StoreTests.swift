@@ -123,7 +123,7 @@ struct StoreTests {
             occupant: .init(affiliation: RoomAffiliation.none, role: RoomRole.none, realJID: nil, statusCodes: [], roomDestroyed: true))
         #expect(presence.apply(destroyed) == .destroyed(room: room))
         #expect(!presence.joinedRooms.contains(room))
-        #expect(presence.occupants[room] == nil)
+        #expect(presence.occupants(in: room).isEmpty)
     }
 
     @Test func anotherOccupantLeavingIsNotADestruction() {

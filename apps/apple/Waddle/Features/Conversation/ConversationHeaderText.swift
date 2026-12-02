@@ -41,7 +41,7 @@ struct ConversationHeaderText: Hashable {
     ) -> Subtitle? {
         if conversation.isRoom {
             return roomSubtitle(
-                occupantCount: session.presence.occupants[conversation.jid]?.values.filter { !$0.isBot }.count,
+                occupantCount: session.presence.occupants(in: conversation.jid).values.count { !$0.isBot },
                 summary: session.directory.channel(for: conversation.jid)?.summary
             ).map { Subtitle(text: $0) }
         }

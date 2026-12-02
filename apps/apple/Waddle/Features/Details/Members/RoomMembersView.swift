@@ -22,7 +22,7 @@ struct RoomMembersView: View {
     }
 
     var body: some View {
-        let present = Array((session.presence.occupants[room] ?? [:]).values)
+        let present = Array(session.presence.occupants(in: room).values)
         let cards = MemberRoster.cards(
             present: present, members: model.members, contacts: session.presence.contacts,
             displayName: { session.names.displayName(of: $0) }

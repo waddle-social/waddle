@@ -56,8 +56,6 @@ public struct Occupant: Hashable, Sendable, Identifiable {
 public final class PresenceStore {
     /// Bare JID → best-known availability across resources.
     public private(set) var contacts: [BareJID: ContactPresence] = [:]
-    /// Room → nick → occupant.
-    public private(set) var occupants: [BareJID: [String: Occupant]] = [:]
     /// Rooms whose self-presence (status 110) has arrived.
     public private(set) var joinedRooms: Set<BareJID> = []
     /// Room → the nick our self-presence (status 110) carries: the one the
@@ -70,6 +68,12 @@ public final class PresenceStore {
     /// the stream was down sends nothing on the next one.
     public private(set) var activities: [BareJID: UserActivity] = [:]
 
+    /// Who is in each room, observed room by room: there is a message row
+    /// for every loaded message, and each reads its author's occupant, so
+    /// a change in one room must not reach the readers of another. A
+    /// room's roster is made when first read or written, and is emptied
+    /// before it is dropped so that its readers hear of it.
+    @ObservationIgnored private var rosters: [BareJID: Roster] = [:]
     @ObservationIgnored private var resources: [BareJID: [String: ContactPresence]] = [:]
     @ObservationIgnored private var roomJoinWaiters: [BareJID: GroupCallWaiter<Bool>] = [:]
     /// Counts changes to `activities`, so a lookup can tell whether one
@@ -121,8 +125,13 @@ public final class PresenceStore {
         return applyContact(presence, bare: bare)
     }
 
+    /// The occupants of `room` by nick; empty for a room we are not in.
+    public func occupants(in room: BareJID) -> [String: Occupant] {
+        roster(of: room).occupants
+    }
+
     public func occupant(named nick: String, in room: BareJID) -> Occupant? {
-        occupants[room]?[nick]
+        roster(of: room).occupants[nick]
     }
 
     public func availability(of jid: BareJID) -> Availability {
@@ -166,7 +175,7 @@ public final class PresenceStore {
     public func markLeft(_ room: BareJID) {
         roomJoinWaiters.removeValue(forKey: room)?.cancel()
         joinedRooms.remove(room)
-        occupants[room] = nil
+        rosters.removeValue(forKey: room)?.empty()
         selfNicks[room] = nil
     }
 
@@ -174,7 +183,8 @@ public final class PresenceStore {
         roomJoinWaiters.values.forEach { $0.cancel() }
         roomJoinWaiters.removeAll()
         contacts.removeAll()
-        occupants.removeAll()
+        rosters.values.forEach { $0.empty() }
+        rosters.removeAll()
         joinedRooms.removeAll()
         selfNicks.removeAll()
         resources.removeAll()
@@ -191,6 +201,13 @@ public final class PresenceStore {
         let joined = await waiter.wait(timeout: .seconds(10)) == true
         if roomJoinWaiters[room] === waiter { roomJoinWaiters[room] = nil }
         return joined && !Task.isCancelled
+    }
+
+    private func roster(of room: BareJID) -> Roster {
+        if let roster = rosters[room] { return roster }
+        let roster = Roster()
+        rosters[room] = roster
+        return roster
     }
 
     private func applyOccupant(_ presence: WirePresence, room: BareJID) -> Update {
@@ -213,8 +230,9 @@ public final class PresenceStore {
                 hats: presence.hats,
                 displayName: presence.displayName
             )
-            if occupants[room]?[nick] != occupant {
-                occupants[room, default: [:]][nick] = occupant
+            let roster = roster(of: room)
+            if roster.occupants[nick] != occupant {
+                roster.occupants[nick] = occupant
             }
             if isSelf, selfNicks[room] != nick {
                 selfNicks[room] = nick
@@ -226,8 +244,8 @@ public final class PresenceStore {
             }
             return .occupant(room: room)
         case .unavailable:
-            if occupants[room]?[nick] != nil {
-                occupants[room]?[nick] = nil
+            if let roster = rosters[room], roster.occupants[nick] != nil {
+                roster.occupants[nick] = nil
             }
             // A destruction is sent only to the occupant it removes, so it
             // is our own departure even without status 110. Only a room we
@@ -274,5 +292,16 @@ public final class PresenceStore {
             activityChanged(activities[bare].flatMap { $0.showsACall ? nil : $0 }, of: bare)
         }
         return .contact
+    }
+}
+
+/// One room's occupants by nick.
+@MainActor
+@Observable
+private final class Roster {
+    var occupants: [String: Occupant] = [:]
+
+    func empty() {
+        if !occupants.isEmpty { occupants = [:] }
     }
 }
