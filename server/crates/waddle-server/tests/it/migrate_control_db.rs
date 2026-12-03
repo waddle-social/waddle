@@ -510,3 +510,60 @@ async fn dry_run_reports_no_lineage() {
     let report = migrate(&options).await.expect("dry run");
     assert!(report.lineage.is_empty());
 }
+
+/// A file of the retired per-tenant store, with one row when `rows` is set.
+async fn legacy_store_file(path: &Path, rows: bool) {
+    let db = TenantDb::open(path, TenantDbOptions::default())
+        .await
+        .expect("open legacy");
+    for sql in [
+        "CREATE TABLE users (id TEXT PRIMARY KEY)",
+        "CREATE TABLE tenant_jobs (id TEXT PRIMARY KEY)",
+        "CREATE TABLE tenant_placement_fence (id TEXT PRIMARY KEY)",
+    ] {
+        db.execute(sql.to_owned(), Vec::<Value>::new())
+            .await
+            .expect("legacy schema");
+    }
+    if rows {
+        db.execute(
+            "INSERT INTO users (id) VALUES ('x')".to_owned(),
+            Vec::<Value>::new(),
+        )
+        .await
+        .expect("legacy row");
+    }
+    db.close().await.expect("close legacy");
+}
+
+#[tokio::test]
+async fn moves_aside_empty_files_of_the_retired_tenant_store() {
+    let (_dir, options) = fixture().await;
+    std::fs::create_dir_all(&options.data_dir).expect("data dir");
+    for tenant in ["a.example", "b.example"] {
+        legacy_store_file(&options.data_dir.join(format!("{tenant}.db")), false).await;
+    }
+    migrate(&options)
+        .await
+        .expect("migrate over empty legacy files");
+
+    let aside = std::fs::read_dir(&options.data_dir)
+        .expect("dir")
+        .filter_map(Result::ok)
+        .filter(|entry| entry.file_name().to_string_lossy().contains(".replaced-"))
+        .count();
+    assert_eq!(aside, 2, "the old files are moved aside, never deleted");
+    let a = open_tenant(&options, "a.example").await;
+    assert_eq!(count(&a, "users").await, 1);
+}
+
+#[tokio::test]
+async fn refuses_a_retired_tenant_store_file_that_holds_rows() {
+    let (_dir, options) = fixture().await;
+    std::fs::create_dir_all(&options.data_dir).expect("data dir");
+    legacy_store_file(&options.data_dir.join("a.example.db"), true).await;
+
+    let refused = migrate(&options).await.expect_err("refused");
+    assert!(matches!(refused, MigrateError::Refused(_)), "{refused}");
+    assert!(options.data_dir.join("a.example.db").exists());
+}

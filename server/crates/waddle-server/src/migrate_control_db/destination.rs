@@ -120,6 +120,39 @@ async fn tables_with_rows(
     Ok(found)
 }
 
+/// Whether `db` is a file of the retired `TursoTenantStore` (it carries its
+/// `tenant_placement_fence` table), and which of its tables hold rows.
+///
+/// Such a file sits where the per-tenant database goes but has another
+/// schema, so it can be neither probed with the baseline's table names nor
+/// opened as a baseline.
+async fn legacy_store_rows(db: &TenantDb) -> Result<Option<Vec<String>>, MigrateError> {
+    let names = db
+        .query(
+            "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'"
+                .to_owned(),
+            Vec::new(),
+        )
+        .await?;
+    let names = names
+        .iter()
+        .map(|row| row.text(0).map(str::to_owned))
+        .collect::<Result<Vec<String>, _>>()?;
+    if !names.iter().any(|name| name == "tenant_placement_fence") {
+        return Ok(None);
+    }
+    let mut holding = Vec::new();
+    for name in &names {
+        let rows = db
+            .query(format!("SELECT 1 FROM {} LIMIT 1", quote(name)), Vec::new())
+            .await?;
+        if !rows.is_empty() {
+            holding.push(name.clone());
+        }
+    }
+    Ok(Some(holding))
+}
+
 /// Open every tenant's file, creating the missing ones from the baseline
 /// template, and begin one write transaction on each.
 ///
@@ -142,6 +175,7 @@ pub async fn prepare(
         .collect();
     // Look at every existing file before touching any of them.
     let mut occupied: Vec<(PathBuf, Vec<&'static str>)> = Vec::new();
+    let mut legacy_empty: Vec<PathBuf> = Vec::new();
     for tenant in tenants {
         let path = tenant_path(data_dir, tenant);
         if !path.exists() {
@@ -155,17 +189,52 @@ pub async fn prepare(
                 path.display()
             )));
         }
-        let db = TenantDb::open(&path, options()).await.map_err(|error| {
-            MigrateError::Refused(format!(
-                "{} cannot be opened ({error}); stop the server that serves it and run again",
-                path.display()
-            ))
-        })?;
-        let tables = tables_with_rows(&db, &probed).await;
-        db.close().await?;
-        let tables = tables?;
-        if !tables.is_empty() {
-            occupied.push((path, tables));
+        // A retired-store file carries no schema version, so it is classified
+        // through an unversioned open before the baseline's version is required.
+        let unversioned = TenantDb::open(&path, TenantDbOptions::default())
+            .await
+            .map_err(|error| {
+                MigrateError::Refused(format!(
+                    "{} cannot be opened ({error}); stop the server that serves it and run again",
+                    path.display()
+                ))
+            })?;
+        let legacy = legacy_store_rows(&unversioned).await;
+        unversioned.close().await?;
+        let db = if matches!(legacy, Ok(Some(_))) {
+            None
+        } else {
+            Some(TenantDb::open(&path, options()).await.map_err(|error| {
+                MigrateError::Refused(format!(
+                    "{} cannot be opened ({error}); stop the server that serves it and run again",
+                    path.display()
+                ))
+            })?)
+        };
+        let tables = match &db {
+            Some(db) => {
+                let tables = tables_with_rows(db, &probed).await;
+                db.clone().close().await?;
+                tables
+            }
+            None => Ok(Vec::new()),
+        };
+        match legacy? {
+            Some(holding) if !holding.is_empty() => {
+                return Err(MigrateError::Refused(format!(
+                    "{} is a file of the retired per-tenant store and holds rows in {}; \
+                     migrate it by hand",
+                    path.display(),
+                    holding.join(", ")
+                )));
+            }
+            Some(_) => legacy_empty.push(path),
+            None => {
+                let tables = tables?;
+                if !tables.is_empty() {
+                    occupied.push((path, tables));
+                }
+            }
         }
     }
     if !occupied.is_empty() && !force {
@@ -194,7 +263,11 @@ pub async fn prepare(
     let stamp = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |elapsed| elapsed.as_secs());
-    for (path, _) in &occupied {
+    let displaced = occupied
+        .iter()
+        .map(|(path, _)| path)
+        .chain(legacy_empty.iter());
+    for path in displaced {
         let aside = sidecar(path, &format!(".replaced-{stamp}"));
         std::fs::rename(path, &aside).map_err(|error| MigrateError::io(path, error))?;
         for suffix in ["-wal", "-shm"] {
