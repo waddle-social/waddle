@@ -193,7 +193,7 @@ targets:
         WADDLE_UPDATE_FEED_URL: https://waddle.social/appcast/macos.xml
         # Public half of the Ed25519 key that signs updates. The private half
         # is UPDATE_SIGNING_KEY in the apple-signing GitHub environment.
-        WADDLE_UPDATE_PUBLIC_KEY: ""
+        WADDLE_UPDATE_PUBLIC_KEY: "FhWlQsylk5IhAqehTu8j1Bc8uvVkybd2LHDbYknpfv0="
   # Unit tests hosted by each app: design-system snapshots in Night and
   # Daylight. Goldens live in WaddleTests/__Snapshots__, one set per platform.
   WaddleTests-iOS:

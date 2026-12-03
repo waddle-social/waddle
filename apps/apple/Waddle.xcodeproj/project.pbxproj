@@ -5330,7 +5330,7 @@
 				SWIFT_ACTIVE_COMPILATION_CONDITIONS = "$(inherited) WADDLE_UPDATER";
 				SWIFT_OBJC_BRIDGING_HEADER = "Waddle/Waddle-Bridging-Header.h";
 				WADDLE_UPDATE_FEED_URL = "https://waddle.social/appcast/macos.xml";
-				WADDLE_UPDATE_PUBLIC_KEY = "";
+				WADDLE_UPDATE_PUBLIC_KEY = "FhWlQsylk5IhAqehTu8j1Bc8uvVkybd2LHDbYknpfv0=";
 			};
 			name = Debug;
 		};
@@ -5538,7 +5538,7 @@
 				SWIFT_ACTIVE_COMPILATION_CONDITIONS = "$(inherited) WADDLE_UPDATER";
 				SWIFT_OBJC_BRIDGING_HEADER = "Waddle/Waddle-Bridging-Header.h";
 				WADDLE_UPDATE_FEED_URL = "https://waddle.social/appcast/macos.xml";
-				WADDLE_UPDATE_PUBLIC_KEY = "";
+				WADDLE_UPDATE_PUBLIC_KEY = "FhWlQsylk5IhAqehTu8j1Bc8uvVkybd2LHDbYknpfv0=";
 			};
 			name = Release;
 		};
