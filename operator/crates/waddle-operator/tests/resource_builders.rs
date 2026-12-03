@@ -169,6 +169,15 @@ fn deployment_and_companion_manifests_match_waddle_server_contracts() {
     let cm = build_config_map(&ws, &bindings).expect("configmap");
     let cm_data = cm.data.as_ref().expect("cm data");
     assert_eq!(
+        cm_data.get("WADDLE_STORAGE").map(String::as_str),
+        Some("tenant-turso")
+    );
+    assert_eq!(
+        cm_data.get("WADDLE_TURSO_DATA_DIR").map(String::as_str),
+        Some("/var/lib/waddle/tenants")
+    );
+    assert!(!cm_data.contains_key("WADDLE_DB_DRIVER"));
+    assert_eq!(
         cm_data.get("WADDLE_SPICEDB_INSECURE").map(String::as_str),
         Some("true")
     );
@@ -569,17 +578,15 @@ fn turso_openfga_broker_extensions_builder_emits_exact_server_contract() {
     let cm = build_config_map(&ws, &bindings).expect("configmap");
     let data = cm.data.as_ref().expect("cm data");
     assert_eq!(
-        data.get("WADDLE_DB_DRIVER").map(String::as_str),
-        Some("turso")
+        data.get("WADDLE_STORAGE").map(String::as_str),
+        Some("tenant-turso")
     );
+    assert!(!data.contains_key("WADDLE_DB_DRIVER"));
     assert_eq!(
         data.get("WADDLE_TURSO_DATA_DIR").map(String::as_str),
         Some("/var/lib/waddle/tenants")
     );
-    assert_eq!(
-        data.get("WADDLE_DATABASE_URL").map(String::as_str),
-        Some("sqlite:///var/lib/waddle/tenants/control.db?mode=rwc")
-    );
+    assert!(!data.contains_key("WADDLE_DATABASE_URL"));
     assert_eq!(
         data.get("WADDLE_TURSO_RESERVED_FDS").map(String::as_str),
         Some("256")
@@ -675,7 +682,7 @@ fn turso_openfga_broker_extensions_builder_emits_exact_server_contract() {
 
     assert!(
         !env_map.contains_key("WADDLE_DATABASE_URL"),
-        "Turso mode emits WADDLE_DATABASE_URL via ConfigMap, not Deployment env"
+        "Turso mode emits no WADDLE_DATABASE_URL"
     );
     assert!(
         !env_map.contains_key("WADDLE_SPICEDB_PRESHARED_KEY"),

@@ -193,21 +193,14 @@ fn insert_storage_env(
     ws: &WaddleServer,
     storage: &StorageBinding,
 ) {
+    data.insert("WADDLE_STORAGE".to_owned(), "tenant-turso".to_owned());
     match storage {
         StorageBinding::Turso {
             data_dir,
             reserved_fds,
             rlimit_nofile,
         } => {
-            data.insert("WADDLE_DB_DRIVER".to_owned(), "turso".to_owned());
             data.insert("WADDLE_TURSO_DATA_DIR".to_owned(), data_dir.clone());
-            data.insert(
-                "WADDLE_DATABASE_URL".to_owned(),
-                format!(
-                    "sqlite://{}/control.db?mode=rwc",
-                    data_dir.trim_end_matches('/')
-                ),
-            );
             data.insert(
                 "WADDLE_TURSO_RESERVED_FDS".to_owned(),
                 reserved_fds.to_string(),
@@ -217,7 +210,16 @@ fn insert_storage_env(
             }
         }
         StorageBinding::Postgres(_) => {
-            data.insert("WADDLE_DB_DRIVER".to_owned(), "postgres".to_owned());
+            // The server only supports per-tenant Turso storage; the data
+            // directory lives on the persistence volume. The Postgres
+            // binding is retained in the CRD until it is removed separately.
+            data.insert(
+                "WADDLE_TURSO_DATA_DIR".to_owned(),
+                format!(
+                    "{}/tenants",
+                    ws.spec.persistence.mount_path.trim_end_matches('/')
+                ),
+            );
             if let Some(pg) = &ws.spec.storage.postgres {
                 data.insert("WADDLE_DB_POOL_SIZE".to_owned(), pg.pool_size.to_string());
                 data.insert(
