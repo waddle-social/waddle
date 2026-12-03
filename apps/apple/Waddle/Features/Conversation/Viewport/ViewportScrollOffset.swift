@@ -20,85 +20,114 @@ final class ViewportScrollOffset {
             .accessibilityHidden(true)
     }
 
-    /// Puts the viewport at an end of the content and keeps it there for a few frames. A
-    /// scroll to the newest row lands on estimated heights; as the lazy rows around it
-    /// are built the content grows and the end moves away.
-    func pin(to edge: VerticalEdge) {
-        let apply: @MainActor () -> Void = { [weak self] in
-            #if os(macOS)
-            guard let scrollView = self?.view?.enclosingScrollView else { return }
-            let clip = scrollView.contentView
-            let document = clip.documentRect
-            let maximum = max(document.minY, document.maxY - clip.bounds.height)
-            let y = (edge == .top) == clip.isFlipped ? document.minY : maximum
-            guard clip.bounds.minY != y else { return }
-            clip.scroll(to: NSPoint(x: clip.bounds.minX, y: y))
-            scrollView.reflectScrolledClipView(clip)
-            #else
-            var ancestor = self?.view?.superview
-            while let view = ancestor, !(view is UIScrollView) { ancestor = view.superview }
-            guard let scrollView = ancestor as? UIScrollView, !scrollView.isTracking else { return }
-            let insets = scrollView.adjustedContentInset
-            let minimum = -insets.top
-            let maximum = max(minimum, scrollView.contentSize.height + insets.bottom - scrollView.bounds.height)
-            let y = edge == .top ? minimum : maximum
-            guard scrollView.contentOffset.y != y else { return }
-            scrollView.setContentOffset(CGPoint(x: scrollView.contentOffset.x, y: y), animated: false)
-            #endif
-        }
-        apply()
-        keep(apply)
-    }
-
+    /// Moves the content by `delta` points. False when there is no scroll view or it
+    /// could not move.
     func move(by delta: CGFloat) -> Bool {
-        #if os(macOS)
-        guard let scrollView = view?.enclosingScrollView else { return false }
-        let clip = scrollView.contentView
-        let before = clip.bounds
-        let proposed = before.offsetBy(dx: 0, dy: clip.isFlipped ? delta : -delta)
-        let y = clip.constrainBoundsRect(proposed).minY
-        clip.scroll(to: NSPoint(x: before.minX, y: y))
-        scrollView.reflectScrolledClipView(clip)
-        keep { [weak scrollView] in
-            guard let scrollView else { return }
-            let clip = scrollView.contentView
-            guard clip.bounds.minY != y else { return }
-            clip.scroll(to: NSPoint(x: clip.bounds.minX, y: y))
-            scrollView.reflectScrolledClipView(clip)
+        guard let scroller = NativeScroller(view) else { return false }
+        let before = scroller.offset
+        let target = min(scroller.maximum, max(scroller.minimum, before + delta))
+        scroller.offset = target
+        // SwiftUI can still be carrying out the scroll that brought the row on screen, and
+        // then puts the offset back where it was on a later layout pass. Write it again
+        // when that happens; any other change is someone scrolling, and theirs to keep.
+        keep { scroller in
+            let now = scroller.offset
+            if abs(now - target) < 0.5 { return true }
+            guard abs(now - before) < 0.5 else { return false }
+            scroller.offset = target
+            return true
         }
-        return clip.bounds.minY != before.minY
-        #else
-        var ancestor = view?.superview
-        while let view = ancestor, !(view is UIScrollView) { ancestor = view.superview }
-        guard let scrollView = ancestor as? UIScrollView else { return false }
-        let before = scrollView.contentOffset
-        let insets = scrollView.adjustedContentInset
-        let minimum = -insets.top
-        let maximum = max(minimum, scrollView.contentSize.height + insets.bottom - scrollView.bounds.height)
-        let offset = CGPoint(x: before.x, y: min(maximum, max(minimum, before.y + delta)))
-        scrollView.setContentOffset(offset, animated: false)
-        keep { [weak scrollView] in
-            guard let scrollView, scrollView.contentOffset.y != offset.y, !scrollView.isTracking else { return }
-            scrollView.setContentOffset(CGPoint(x: scrollView.contentOffset.x, y: offset.y), animated: false)
-        }
-        return scrollView.contentOffset.y != before.y
-        #endif
+        return scroller.offset != before
     }
-}
 
-extension ViewportScrollOffset {
-    /// SwiftUI can still be carrying out the scroll that brought the row on screen, and
-    /// puts the offset back on its next layout passes. Write it again for a few frames.
-    fileprivate func keep(_ reassert: @escaping @MainActor () -> Void) {
+    /// Puts the viewport at an end of the content. A scroll to the newest row lands on
+    /// estimated heights; as the lazy rows around it are built the content grows and
+    /// the end moves away, so follow it for a few frames unless someone scrolls.
+    func pin(to edge: VerticalEdge) {
+        guard let scroller = NativeScroller(view) else { return }
+        var last = scroller.end(edge)
+        scroller.offset = last
+        keep { scroller in
+            guard abs(scroller.offset - last) < 0.5 else { return false }
+            last = scroller.end(edge)
+            scroller.offset = last
+            return true
+        }
+    }
+
+    /// Runs `step` on the next few frames, until it returns false.
+    private func keep(_ step: @escaping @MainActor (NativeScroller) -> Bool) {
         hold?.cancel()
-        hold = Task { @MainActor in
+        hold = Task { @MainActor [weak self] in
             for _ in 0..<6 {
                 try? await Task.sleep(for: .milliseconds(16))
-                guard !Task.isCancelled else { return }
-                reassert()
+                guard !Task.isCancelled, let scroller = NativeScroller(self?.view), step(scroller) else { return }
             }
         }
     }
+}
+
+/// The platform scroll view around the probe, as one vertical offset that grows downwards.
+@MainActor
+private struct NativeScroller {
+    #if os(macOS)
+    private let scrollView: NSScrollView
+
+    init?(_ probe: ScrollProbeView?) {
+        guard let scrollView = probe?.enclosingScrollView else { return nil }
+        self.scrollView = scrollView
+    }
+
+    private var clip: NSClipView { scrollView.contentView }
+    private var isFlipped: Bool { clip.isFlipped }
+
+    // The ends lie beyond the document by the insets: the toolbar and the composer cover them.
+    var minimum: CGFloat {
+        let insets = scrollView.contentInsets
+        return isFlipped ? clip.documentRect.minY - insets.top : -(clip.documentRect.maxY + insets.top - clip.bounds.height)
+    }
+
+    var maximum: CGFloat {
+        let insets = scrollView.contentInsets
+        let end = isFlipped
+            ? clip.documentRect.maxY + insets.bottom - clip.bounds.height : -(clip.documentRect.minY - insets.bottom)
+        return max(minimum, end)
+    }
+
+    var offset: CGFloat {
+        get { isFlipped ? clip.bounds.minY : -clip.bounds.minY }
+        nonmutating set {
+            clip.scroll(to: NSPoint(x: clip.bounds.minX, y: isFlipped ? newValue : -newValue))
+            scrollView.reflectScrolledClipView(clip)
+        }
+    }
+    #else
+    private let scrollView: UIScrollView
+
+    init?(_ probe: ScrollProbeView?) {
+        var ancestor = probe?.superview
+        while let view = ancestor, !(view is UIScrollView) { ancestor = view.superview }
+        guard let scrollView = ancestor as? UIScrollView else { return nil }
+        self.scrollView = scrollView
+    }
+
+    var minimum: CGFloat { -scrollView.adjustedContentInset.top }
+
+    var maximum: CGFloat {
+        max(minimum, scrollView.contentSize.height + scrollView.adjustedContentInset.bottom - scrollView.bounds.height)
+    }
+
+    var offset: CGFloat {
+        get { scrollView.contentOffset.y }
+        nonmutating set {
+            // A finger on the content owns the offset.
+            guard !scrollView.isTracking else { return }
+            scrollView.setContentOffset(CGPoint(x: scrollView.contentOffset.x, y: newValue), animated: false)
+        }
+    }
+    #endif
+
+    func end(_ edge: VerticalEdge) -> CGFloat { edge == .top ? minimum : maximum }
 }
 
 private struct ScrollOffsetProbe {

@@ -168,7 +168,10 @@ final class TimelineWindowModel {
                 jump(in: index, animated: oldNewest != nil)
             } else {
                 unseenCount = 0
-                schedule(.latest(animated: oldNewest != nil))
+                // Already at the end: the scroll view keeps its end as the content grows, so
+                // this only has to settle there. An animated scroll to a row that is not
+                // built yet lands short of it.
+                schedule(.latest(animated: false))
             }
             return
         }

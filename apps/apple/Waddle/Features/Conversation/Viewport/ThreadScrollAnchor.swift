@@ -13,25 +13,18 @@ struct ThreadScrollAnchor: ViewModifier {
     let newestFirst: Bool
     let request: ThreadViewportRequest?
     let liveEdgeID: String
-    /// Stay at the latest end when the content's size changes there. The conversation
-    /// does; a thread places itself after each change.
-    let followsSizeChanges: Bool
 
     static let liveEdgeID = "thread-live-edge"
 
-    init(
-        newestFirst: Bool, request: ThreadViewportRequest?, liveEdgeID: String = ThreadScrollAnchor.liveEdgeID,
-        followsSizeChanges: Bool = false
-    ) {
+    init(newestFirst: Bool, request: ThreadViewportRequest?, liveEdgeID: String = ThreadScrollAnchor.liveEdgeID) {
         self.newestFirst = newestFirst
         self.request = request
         self.liveEdgeID = liveEdgeID
-        self.followsSizeChanges = followsSizeChanges
     }
 
     func body(content: Content) -> some View {
         if #available(iOS 18.0, macOS 15.0, *) {
-            content.modifier(ThreadEdgeScroll(newestFirst: newestFirst, request: request, followsSizeChanges: followsSizeChanges))
+            content.modifier(ThreadEdgeScroll(newestFirst: newestFirst, request: request))
         } else {
             content.modifier(LegacyThreadEdgeScroll(newestFirst: newestFirst, request: request, liveEdgeID: liveEdgeID))
         }
@@ -67,13 +60,11 @@ struct LegacyThreadEdgeScroll: ViewModifier {
 private struct ThreadEdgeScroll: ViewModifier {
     let newestFirst: Bool
     let request: ThreadViewportRequest?
-    let followsSizeChanges: Bool
     @State private var position = ScrollPosition(idType: String.self)
 
-    init(newestFirst: Bool, request: ThreadViewportRequest?, followsSizeChanges: Bool) {
+    init(newestFirst: Bool, request: ThreadViewportRequest?) {
         self.newestFirst = newestFirst
         self.request = request
-        self.followsSizeChanges = followsSizeChanges
     }
 
     func body(content: Content) -> some View {
@@ -81,7 +72,6 @@ private struct ThreadEdgeScroll: ViewModifier {
         content
             .defaultScrollAnchor(anchor, for: .initialOffset)
             .defaultScrollAnchor(anchor, for: .alignment)
-            .defaultScrollAnchor(followsSizeChanges ? anchor : nil, for: .sizeChanges)
             .scrollPosition($position, anchor: .top)
             .onChange(of: request) {
                 guard let request else { return }

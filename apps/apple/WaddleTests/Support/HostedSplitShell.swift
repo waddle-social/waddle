@@ -65,8 +65,10 @@ enum HostedSplitShell {
     static func scrollTimeline(_ scrollView: NSScrollView, to edge: VerticalEdge, inset: CGFloat = 0) {
         let clip = scrollView.contentView
         let document = clip.documentRect
-        let minimum = document.minY
-        let maximum = max(minimum, document.maxY - clip.bounds.height)
+        // The ends lie beyond the document by the insets: the toolbar and the composer cover them.
+        let insets = scrollView.contentInsets
+        let minimum = document.minY - (clip.isFlipped ? insets.top : insets.bottom)
+        let maximum = max(minimum, document.maxY + (clip.isFlipped ? insets.bottom : insets.top) - clip.bounds.height)
         let towardMinimum = (edge == .top) == clip.isFlipped
         let target = towardMinimum ? min(minimum + inset, maximum) : max(maximum - inset, minimum)
         clip.scroll(to: NSPoint(x: clip.bounds.minX, y: target))

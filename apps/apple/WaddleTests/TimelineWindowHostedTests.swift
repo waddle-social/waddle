@@ -11,7 +11,7 @@ final class TimelineWindowHostedTests: XCTestCase {
         try withRoom(order: .chat) { room in
             let size = TimelineWindow.Sizes.standard.size
             XCTAssertEqual(room.state?.range, (2_000 - size)..<2_000)
-            XCTAssertNil(room.accessibilityElement("timeline-history-header"))
+            XCTAssertEqual(room.state?.reachesOldest, false)
 
             var sawClippedAnchor = false
             while let state = room.state, !state.reachesOldest {
@@ -24,8 +24,13 @@ final class TimelineWindowHostedTests: XCTestCase {
             XCTAssertTrue(sawClippedAnchor, "No older slide began with a partly clipped top row")
             XCTAssertEqual(room.state?.range, 0..<size)
             HostedSplitShell.scrollTimeline(room.scrollView, to: .top)
-            XCTAssertTrue(room.settle { room.accessibilityElement("timeline-history-header") != nil },
-                          "The history header did not appear at the oldest loaded row: range \(String(describing: room.state?.range)), reaches oldest \(String(describing: room.state?.reachesOldest)), restoring \(String(describing: room.state?.isRestoring)), clip \(room.scrollView.contentView.bounds.minY)")
+            // The off-screen window leaves the header out of its accessibility tree, so check
+            // what puts it in the list: the window starts at the oldest loaded row, and the
+            // scroll to the very top held.
+            XCTAssertTrue(room.settle { room.state?.reachesOldest == true }, "The window did not settle at the oldest loaded row")
+            let clip = room.scrollView.contentView
+            XCTAssertEqual(clip.bounds.minY, clip.documentRect.minY - room.scrollView.contentInsets.top, accuracy: 1,
+                           "The scroll to the oldest loaded row did not hold")
 
             while room.state?.isFollowingLatest == false { _ = try room.slide(.newer) }
             XCTAssertEqual(room.state?.range, (2_000 - size)..<2_000)
@@ -37,7 +42,7 @@ final class TimelineWindowHostedTests: XCTestCase {
 
     func testSocialOrderKeepsAClippedRowInPlaceDuringSlides() throws {
         try withRoom(order: .social) { room in
-            XCTAssertNil(room.accessibilityElement("timeline-history-header"))
+            XCTAssertEqual(room.state?.reachesOldest, false)
             let older = try room.slide(.older)
             let secondOlder = try room.slide(.older)
             let newer = try room.slide(.newer)

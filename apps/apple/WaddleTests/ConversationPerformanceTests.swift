@@ -89,7 +89,15 @@ final class ConversationPerformanceTests: XCTestCase {
                 expectedRange = start..<(start + sizes.size)
 
                 startMeasuring()
-                HostedSplitShell.scrollTimeline(scroll, to: olderEdge)
+                // Just inside the end, as a reader arrives there, with the top row partly out of
+                // view. After a slide the reader is left where they were, so the same offset
+                // shows no new row: move a little further until the window slides.
+                let third = scroll.contentView.bounds.height / 3
+                let before = rooms.renderedTimeline(timeline.conversation)?.state.range
+                for inset in [third, third + 13, 0] where rooms.renderedTimeline(timeline.conversation)?.state.range == before {
+                    HostedSplitShell.scrollTimeline(scroll, to: olderEdge, inset: inset)
+                    _ = HostedSplitShell.settleLayout(of: rooms.content) { true }
+                }
                 let settled = rooms.settleTimeline(timeline, range: expectedRange, count: count)
                 stopMeasuring()
 
@@ -181,7 +189,9 @@ final class ConversationPerformanceTests: XCTestCase {
                 )
                 stopMeasuring()
 
-                let actual = rooms.renderedTimeline(timeline.conversation)?.state.range.description ?? "no range"
+                let rendered = rooms.renderedTimeline(timeline.conversation)
+                let frames = rendered.map { HostedSplitShell.timelineRowFrames(in: $0.measurements) } ?? []
+                let actual = "\(rendered?.state.range.description ?? "no range"), at live edge \(String(describing: rendered?.state.isAtLiveEdge)), restoring \(String(describing: rendered?.state.isRestoring)), newest on screen \(frames.contains { $0.id == timeline.feedIndex.ids.last }), \(frames.count) rows on screen, revision \(String(describing: rendered?.state.revision)) of \(timeline.revision)"
                 XCTAssertTrue(
                     settled,
                     "Expected \(expectedRange) of \(expectedCount) rows, got \(actual) of \(timeline.feedIndex.count)"

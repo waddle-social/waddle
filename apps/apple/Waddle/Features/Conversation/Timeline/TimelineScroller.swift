@@ -79,7 +79,7 @@ struct TimelineScroller: View {
                 .padding(newestFirst ? .top : .bottom, newestFirst ? Theme.Spacing.l : Theme.Spacing.s)
                 .background(measurements.scrollOffset.probe)
             }
-            .modifier(ThreadScrollAnchor(newestFirst: newestFirst, request: nil, followsSizeChanges: true))
+            .modifier(ConversationScrollAnchor(newestFirst: newestFirst))
             .scrollDismissesKeyboard(.interactively)
             .messageTimelineKeyboard(feed: feed, moveBeyondWindow: keyboardMove(in: timeline)) { id in
                 guard restoration == nil else { return }

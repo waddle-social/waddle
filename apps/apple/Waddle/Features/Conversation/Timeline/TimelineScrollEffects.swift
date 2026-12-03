@@ -71,6 +71,11 @@ struct TimelineScrollEffects: ViewModifier {
             ThreadViewportRestoration.restore(rows.filter { contains($0.id) }, pending: $restoration, proxy: proxy)
         case .latest(let animated):
             restoration = nil
+            guard animated else {
+                // Already at the end: the scroll view holds on to it as the new row is laid
+                // out (`ConversationScrollAnchor`). Nothing to scroll.
+                return
+            }
             scrollExplicitly(scroll, animation: animated ? .easeOut(duration: 0.25) : nil, then: pinToLatest) {
                 // The newest row first: the lazy stack finds an unbuilt row by its id, and
                 // the live-edge marker beside it can only be scrolled to once it is built.
