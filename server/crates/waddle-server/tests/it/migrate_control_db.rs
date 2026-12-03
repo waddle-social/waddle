@@ -387,6 +387,8 @@ async fn refuses_a_destination_that_holds_data_unless_forced() {
     assert_eq!(count(&a, "users").await, 1);
 }
 
+// Open files are found through `/proc`, so only Linux can see a live holder.
+#[cfg(target_os = "linux")]
 #[tokio::test]
 async fn refuses_a_destination_file_a_server_has_open() {
     let (_dir, options) = fixture().await;
