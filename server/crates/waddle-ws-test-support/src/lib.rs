@@ -321,7 +321,6 @@ impl TestServer {
             )
             .env("WADDLE_DB_LINEAGE_ACTION", "enroll");
         command
-            .env("WADDLE_XMPP_PUSH_SERVICE_ALLOW_IN_MEMORY", "true")
             // MAM, inbox, SM, and pending delivery share the global database (the server
             // falls back to WADDLE_DATABASE_URL when these are unset).
             .env("WADDLE_UPLOAD_DIR", &upload_dir)
