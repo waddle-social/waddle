@@ -4,10 +4,12 @@ import WaddleKit
 extension View {
     @ViewBuilder
     func messageTimelineKeyboard(
-        feed: TimelineFeed, reveal: @escaping (String) -> Void
+        feed: TimelineFeed,
+        moveBeyondWindow: MessageFocus.WindowMove? = nil,
+        reveal: @escaping (String) -> Void
     ) -> some View {
         #if os(macOS)
-        modifier(MessageTimelineKeyboard(feed: feed, reveal: reveal))
+        modifier(MessageTimelineKeyboard(feed: feed, moveBeyondWindow: moveBeyondWindow, reveal: reveal))
         #else
         self
         #endif
@@ -24,17 +26,21 @@ struct MessageTimelineKeyboard: ViewModifier {
     private var placement = ConversationInspectorPlacement()
 
     let feed: TimelineFeed
+    let moveBeyondWindow: MessageFocus.WindowMove?
     let reveal: (String) -> Void
 
-    init(feed: TimelineFeed, reveal: @escaping (String) -> Void) {
+    init(feed: TimelineFeed, moveBeyondWindow: MessageFocus.WindowMove? = nil, reveal: @escaping (String) -> Void) {
         self.feed = feed
+        self.moveBeyondWindow = moveBeyondWindow
         self.reveal = reveal
     }
 
     func body(content: Content) -> some View {
         keyboardSurface(content)
             .onChange(of: feed, initial: true) { _, feed in
-                actions.keyboard.update(rows: feed.keyboardRowIDs, newestFirst: feed.newestFirst)
+                actions.keyboard.update(
+                    rows: feed.keyboardRowIDs, newestFirst: feed.newestFirst, moveBeyondWindow: moveBeyondWindow
+                )
             }
             .onChange(of: actions.keyboard.id, initial: true) { _, id in
                 if let id {
@@ -109,18 +115,20 @@ struct MessageTimelineKeyboard: ViewModifier {
 @Observable
 final class MessageKeyboardFocus {
     @ObservationIgnored private var cursor = MessageFocus()
+    @ObservationIgnored private var moveBeyondWindow: MessageFocus.WindowMove?
     private(set) var id: String?
 
-    func update(rows: [String], newestFirst: Bool) {
+    func update(rows: [String], newestFirst: Bool, moveBeyondWindow: MessageFocus.WindowMove? = nil) {
+        self.moveBeyondWindow = moveBeyondWindow
         cursor.update(rows: rows, newestFirst: newestFirst)
         publish()
     }
 
     @discardableResult
     func move(_ direction: MessageFocus.Direction) -> Bool {
-        cursor.move(direction)
+        let handled = cursor.move(direction, beyondWindow: moveBeyondWindow)
         publish()
-        return id != nil
+        return handled
     }
 
     func clear() {

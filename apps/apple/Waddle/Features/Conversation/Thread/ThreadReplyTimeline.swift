@@ -29,10 +29,6 @@ struct ThreadReplyTimeline: View {
         let olderControl: ThreadHistoryStore.State?
     }
 
-    private struct RestoreTarget: Hashable {
-        let rowID: String
-    }
-
     let feed: TimelineFeed
     let replies: [TimelineItem]
     let root: Root
@@ -142,7 +138,7 @@ struct ThreadReplyTimeline: View {
                     guard actions.keyboardFocusedMessageID == nil else { return }
                     scrollToLatest(animated: animated)
                 case .restore(let rows):
-                    restore(rows, proxy: proxy)
+                    ThreadViewportRestoration.restore(rows, pending: $restoration, proxy: proxy)
                 }
             }
             .onChange(of: actions.scrollRequest) { _, target in
@@ -162,30 +158,9 @@ struct ThreadReplyTimeline: View {
         return VStack(alignment: .leading, spacing: 0) {
             // A new page can move the day separator to another row.
             row.separators
-            measurements.measure(row.message, id: entry.id, restoration: restoration) { request, destination in
-                guard restoration == request else { return }
-                restoration = nil
-                if let anchor = request.row.anchorFraction(in: destination) {
-                    scrollTo(destination.id, anchor: anchor, proxy: proxy)
-                } else {
-                    restore(request.fallback, proxy: proxy)
-                }
-            }
-            .id(RestoreTarget(rowID: entry.id))
+            measurements.measure(row.message, id: entry.id, restoration: $restoration, proxy: proxy)
         }
         .id(entry.id)
-    }
-
-    private func restore(_ rows: [ThreadViewport.Row], proxy: ScrollViewProxy) {
-        guard let row = rows.first else { return }
-        restoration = ThreadViewportRestoration(row: row, fallback: Array(rows.dropFirst()))
-        // Keep the target in the lazy stack until its new layout is measured.
-        let anchor = min(1, max(0, row.anchorFraction(in: row) ?? 0))
-        scrollTo(row.id, anchor: anchor, proxy: proxy)
-    }
-
-    private func scrollTo(_ rowID: String, anchor: CGFloat, proxy: ScrollViewProxy) {
-        proxy.scrollTo(RestoreTarget(rowID: rowID), anchor: UnitPoint(x: 0.5, y: anchor))
     }
 
     @ViewBuilder

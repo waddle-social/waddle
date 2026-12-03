@@ -9,11 +9,13 @@ import WaddleKit
 enum HostedSplitShell {
     static func makeWindow(
         for sample: SampleSession, imageStore: RemoteImageStore = .shared,
+        timelineDidRender: ((ConversationID, TimelineRenderState, ThreadViewportMeasurements) -> Void)? = nil,
         didRender: @escaping (ConversationID?) -> Void
     ) -> NSWindow {
         let size = CGSize.desktop
         let view = sample.host(ObservedSplitShell(didRender: didRender))
             .environment(\.remoteImageStore, imageStore)
+            .environment(\.timelineDidRender, timelineDidRender)
             .frame(width: size.width, height: size.height)
         let window = NSWindow(
             contentRect: CGRect(origin: .zero, size: size), styleMask: [.titled, .fullSizeContentView],
@@ -51,11 +53,51 @@ enum HostedSplitShell {
     }
 
     /// A loaded timeline extends farther than the sidebar or composer.
-    static func timelineDocument(in view: NSView) -> NSView? {
-        if let document = (view as? NSScrollView)?.documentView {
-            return document
+    static func timelineScrollView(in view: NSView) -> NSScrollView? {
+        if let scrollView = view as? NSScrollView, scrollView.documentView != nil {
+            return scrollView
         }
-        return view.subviews.compactMap { timelineDocument(in: $0) }.max { $0.bounds.height < $1.bounds.height }
+        return view.subviews.compactMap { timelineScrollView(in: $0) }.max {
+            ($0.documentView?.bounds.height ?? 0) < ($1.documentView?.bounds.height ?? 0)
+        }
+    }
+
+    static func scrollTimeline(_ scrollView: NSScrollView, to edge: VerticalEdge, inset: CGFloat = 0) {
+        let clip = scrollView.contentView
+        let document = clip.documentRect
+        let minimum = document.minY
+        let maximum = max(minimum, document.maxY - clip.bounds.height)
+        let towardMinimum = (edge == .top) == clip.isFlipped
+        let target = towardMinimum ? min(minimum + inset, maximum) : max(maximum - inset, minimum)
+        clip.scroll(to: NSPoint(x: clip.bounds.minX, y: target))
+        scrollView.reflectScrolledClipView(clip)
+    }
+
+    static func scrollTimeline(_ scrollView: NSScrollView, toward edge: VerticalEdge, by distance: CGFloat) {
+        let clip = scrollView.contentView
+        let towardMinimum = (edge == .top) == clip.isFlipped
+        let offset = towardMinimum ? -distance : distance
+        let target = NSPoint(x: clip.bounds.minX, y: clip.bounds.minY + offset)
+        clip.scroll(to: target)
+        scrollView.reflectScrolledClipView(clip)
+    }
+
+    static func timelineRowFrames(in measurements: ThreadViewportMeasurements) -> [ThreadViewport.Row] {
+        measurements.rows.sorted { $0.top == $1.top ? $0.id < $1.id : $0.top < $1.top }
+    }
+
+    static func accessibilityElement(_ identifier: String, in root: NSView) -> (any NSAccessibilityProtocol)? {
+        var visited = Set<ObjectIdentifier>()
+        func find(_ node: Any) -> (any NSAccessibilityProtocol)? {
+            guard let node = node as? any NSAccessibilityProtocol,
+                  visited.insert(ObjectIdentifier(node)).inserted else { return nil }
+            if node.accessibilityIdentifier() == identifier { return node }
+            for child in node.accessibilityChildren() ?? [] {
+                if let found = find(child) { return found }
+            }
+            return nil
+        }
+        return find(root)
     }
 
     static func hasPendingLayout(_ view: NSView) -> Bool {

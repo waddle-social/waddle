@@ -13,11 +13,12 @@ struct TimelineFeed: Equatable {
     private let token: UUID
     let items: [TimelineItem]
     let entries: [TimelineFeedEntry]
-    let galleryItems: [TimelineItem]
     let newestFirst: Bool
     #if os(macOS)
     let keyboardRowIDs: [String]
     #endif
+
+    var galleryItems: [TimelineItem] { newestFirst ? items.reversed() : items }
 
     init(
         items: [TimelineItem], layout: Layout, visibleRange: Range<Int>? = nil,
@@ -34,11 +35,8 @@ struct TimelineFeed: Equatable {
             thread: thread, replyParent: replyParent
         )
         self.entries = entries
-        galleryItems = layout.newestFirst ? self.items.reversed() : self.items
         #if os(macOS)
-        keyboardRowIDs = entries.compactMap { entry in
-            entry.item.callAnchor == nil || entry.item.tombstone != nil ? entry.id : nil
-        }
+        keyboardRowIDs = entries.compactMap { MessageFocus.rowID(for: $0.item) }
         #endif
     }
 
