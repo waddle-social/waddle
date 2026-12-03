@@ -67,6 +67,8 @@ pub enum OperatorCliError {
     Configuration(String),
     #[error("could not open the database")]
     Connect(#[source] DatabaseError),
+    #[error("control.db was not migrated")]
+    Migration(#[source] crate::migrate_control_db::MigrateError),
     #[error("the account was not retired")]
     Retirement(#[source] RetireAccountError),
     /// The account is retired; the messages its offline store keeps under
@@ -95,10 +97,11 @@ pub enum OperatorCliError {
 impl OperatorCliError {
     pub fn exit_status(&self) -> ExitStatus {
         match self {
-            Self::Configuration(_) | Self::Retirement(RetireAccountError::NotAnAccountJid) => {
-                ExitStatus::Usage
-            }
+            Self::Configuration(_)
+            | Self::Migration(crate::migrate_control_db::MigrateError::Usage(_))
+            | Self::Retirement(RetireAccountError::NotAnAccountJid) => ExitStatus::Usage,
             Self::Connect(_)
+            | Self::Migration(_)
             | Self::Retirement(
                 RetireAccountError::Database(_) | RetireAccountError::BoundsUnproven,
             )
@@ -138,6 +141,9 @@ struct Cli {
 enum Command {
     /// Act on an account of this deployment
     Account(AccountArgs),
+    /// Copy a stopped deployment's control.db into one Turso file per tenant
+    /// (ADR-0022)
+    MigrateControlDb(crate::migrate_control_db::MigrateArgs),
 }
 
 #[derive(Debug, Args)]
@@ -222,6 +228,9 @@ pub fn run_from_args() -> i32 {
     let outcome = runtime.block_on(async {
         match cli.command {
             Command::Account(args) => run_account(args).await,
+            Command::MigrateControlDb(args) => crate::migrate_control_db::run(args)
+                .await
+                .map_err(OperatorCliError::Migration),
         }
     });
     match outcome {

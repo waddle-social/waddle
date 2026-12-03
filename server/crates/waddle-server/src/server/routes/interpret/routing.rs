@@ -49,7 +49,7 @@ pub(super) async fn run_selected_headless_recipient_pass(
     let synthetic_full = recipient_bare.with_resource(&synthetic_resource);
 
     // A missing policy snapshot cannot produce a complete recipient plan.
-    let blocklist = match deps.blocking_storage {
+    let blocklist = match deps.blocking_of(recipient_bare) {
         Some(storage) => match storage.list_blocked_jid_entries(recipient_bare).await {
             Ok(jids) => Blocklist::new(jids),
             Err(error) => {
@@ -257,7 +257,7 @@ pub(super) async fn run_selected_recipient_pass(
     // Fail-closed on blocklist load error, mirroring
     // [`run_headless_recipient_pass`]: a transient storage error must
     // not disable XEP-0191 incoming-block enforcement.
-    let blocklist = match deps.blocking_storage {
+    let blocklist = match deps.blocking_of(recipient_bare) {
         Some(storage) => match storage.list_blocked_jid_entries(recipient_bare).await {
             Ok(jids) => Blocklist::new(jids),
             Err(error) => {

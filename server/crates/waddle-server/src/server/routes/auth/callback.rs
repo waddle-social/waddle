@@ -328,8 +328,15 @@ pub(super) async fn callback_handler(
     }
 
     let membership_config = state.membership_config_for(&tenant);
+    let Some(permission_actor) = state.permission_actor_for(&tenant) else {
+        return auth_error_response(
+            &provider.id,
+            AuthStage::OidcCallback,
+            AuthError::DatabaseError("no runtime for the tenant of the login".to_string()),
+        );
+    };
     if let Err(err) = reconcile_user_membership_for_tenant(
-        &state.permission_actor,
+        &permission_actor,
         &tenant.tenant_id,
         &membership_config,
         &linked.user.jid,

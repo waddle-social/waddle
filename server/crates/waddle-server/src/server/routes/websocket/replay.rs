@@ -788,6 +788,7 @@ async fn record_drained_terminal_xml(
     )
     .unwrap_or_else(|_| terminal.recent_tombstones.to_vec());
     let tenant = state.tenant_of(&terminal.session.jid.to_bare());
+    let pending_storage = state.pending_delivery_storage_of(&terminal.session.jid.to_bare());
     let summary = crate::sm_promotion::promote_terminal_overflow_entry(
         terminal.session,
         entry.clone(),
@@ -795,7 +796,7 @@ async fn record_drained_terminal_xml(
             sm_registry: &state.deps.protocol.sm_session_registry,
             registry: &state.deps.protocol.connection_registry,
             user_registry: &state.deps.protocol.user_registry,
-            pending_storage: &state.deps.protocol.pending_delivery_storage,
+            pending_storage: &pending_storage,
             blocklist: &refreshed_blocklist,
             server_domain: tenant.domain(),
             recent_tombstones: &recent_tombstones,
@@ -805,7 +806,7 @@ async fn record_drained_terminal_xml(
     .await;
     crate::sm_promotion::scrub_pending_for_tombstones_recorded_during_promotion(
         &state.deps.protocol.sm_session_registry,
-        &state.deps.protocol.pending_delivery_storage,
+        &pending_storage,
         &recent_tombstones,
         "terminal recovery overflow promotion",
     )

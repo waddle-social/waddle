@@ -28,11 +28,15 @@ pub(crate) mod state_inventory;
 pub(crate) mod state_inventory_metrics;
 pub(crate) mod state_inventory_route;
 pub mod tenancy_bootstrap;
+pub(crate) mod tenant_background;
 pub mod tenant_extensions;
 pub mod tenant_inference_policy;
+pub(crate) mod tenant_outboxes;
 pub mod tenant_routing;
 pub mod tenant_runtime;
 pub(crate) mod tenant_scope;
+pub mod tenant_services;
+pub(crate) mod tenant_sweeps;
 pub(crate) mod topology;
 mod trace;
 #[cfg(test)]

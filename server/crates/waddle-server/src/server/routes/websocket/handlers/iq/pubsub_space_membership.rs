@@ -79,12 +79,12 @@ pub(super) async fn read_space_owner_state(
         let Some(grant) = gate.space_reply_local(&key, requester, iq).await else {
             return error(PubSubError::Forbidden);
         };
-        let config = match state
-            .deps
-            .protocol
-            .pubsub_storage
-            .get_node(key.service(), node)
-            .await
+        let config = match crate::server::routes::websocket::handlers::tenant_stores::pubsub(
+            state,
+            key.service(),
+        )
+        .get_node(key.service(), node)
+        .await
         {
             Ok(Some(record)) => record.config,
             Ok(None) => return error(PubSubError::NodeNotFound),
@@ -216,12 +216,12 @@ pub(super) async fn configure_enrolled_space(
         Ok(None) => return None,
         Err(error) => return ordinary(*error),
     };
-    let current = match state
-        .deps
-        .protocol
-        .pubsub_storage
-        .get_node(owner.key.service(), node)
-        .await
+    let current = match crate::server::routes::websocket::handlers::tenant_stores::pubsub(
+        state,
+        owner.key.service(),
+    )
+    .get_node(owner.key.service(), node)
+    .await
     {
         Ok(Some(record)) => record.config,
         Ok(None) => return failure(PubSubError::NodeNotFound),

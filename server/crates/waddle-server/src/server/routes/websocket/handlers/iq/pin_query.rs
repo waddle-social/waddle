@@ -84,14 +84,13 @@ pub(super) async fn handle_pin_query_iq(
     }
     let room_jid = target.to_bare();
 
-    let room_actor = match state
-        .deps
-        .protocol
-        .room_registry
-        .ask(GetRoom {
-            room_jid: room_jid.clone(),
-        })
-        .await
+    let room_actor = match crate::server::routes::websocket::handlers::tenant_stores::room_registry(
+        state, &room_jid,
+    )
+    .ask(GetRoom {
+        room_jid: room_jid.clone(),
+    })
+    .await
     {
         Ok(Some(actor)) => actor,
         Ok(None) => {

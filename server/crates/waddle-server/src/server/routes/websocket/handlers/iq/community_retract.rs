@@ -80,10 +80,7 @@ pub(super) async fn handle_community_retract(
             }
         }
     }
-    match state
-        .deps
-        .protocol
-        .pubsub_storage
+    match crate::server::routes::websocket::handlers::tenant_stores::pubsub(state, &community_jid)
         .retract_item(&community_jid, node, item_id)
         .await
     {
@@ -111,10 +108,7 @@ async fn community_item_retract_error(
     item_id: &str,
     entity: &BareJid,
 ) -> Option<PubSubError> {
-    match state
-        .deps
-        .protocol
-        .pubsub_storage
+    match crate::server::routes::websocket::handlers::tenant_stores::pubsub(state, community_jid)
         .get_items(community_jid, node, None, &[item_id.to_owned()])
         .await
     {

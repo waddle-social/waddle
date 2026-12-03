@@ -1,31 +1,7 @@
 apiVersion: kustomize.config.k8s.io/v1beta1
 kind: Kustomization
 resources:
-  - postgresql-cluster.yaml
-  - postgresql-monitoring-ingress.yaml
   - spicedb-postgres-app-user-external-secret.yaml
   - spicedb-config-external-secret.yaml
   - spicedb-postgres-cluster.yaml
   - spicedb-cluster.yaml
-  - xmpp-certificate.yaml
-  - s2s-configmap.yaml
-  - s2s-service.yaml
-  - s2s-networkpolicy.yaml
-  - s2s-dns-endpoint.yaml
-  - runtime-external-secret.yaml
-  - apns-external-secret.yaml
-  - openrouter-external-secret.yaml
-  - livekit-external-secret.yaml
-  - helmrepository.yaml
-  - helmrelease.yaml
-  - httproute.yaml
-  - httproute-http-redirect.yaml
-  - reference-grant.yaml
-# The server runs under the restricted PostgreSQL runtime (#2116): `prepare`
-# declares the roles and renders the owner CronJob, `serve` connects the
-# server as the runtime login from the owner Job's handoff. See
-# docs/runbooks/fresh-production-install.md and
-# docs/runbooks/restricted-runtime-cutover.md.
-components:
-  - restricted-runtime/prepare
-  - restricted-runtime/serve

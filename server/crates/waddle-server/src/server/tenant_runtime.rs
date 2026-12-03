@@ -40,13 +40,19 @@ use crate::db::DatabasePool;
 use crate::permissions::PermissionActor;
 use crate::server::state::AppState;
 use crate::server::tenant_scope::TenantScope;
+use crate::server::tenant_services::TenantServices;
 use crate::spaces_metadata::SpacesMetadataStore;
+use crate::threads::storage::ThreadsStorage;
+use waddle_xmpp::mam::MamStorage;
+use waddle_xmpp::pending_delivery::storage::PendingDeliveryStorage;
+use waddle_xmpp::push::PushSubscriptionStore;
+use waddle_xmpp::xep::xep0191::BlockingStorage;
 
 /// One tenant's storage handles, room registry and service addresses.
 pub struct TenantRuntime {
     tenant_id: TenantId,
-    /// The tenant's database. For now the deployment's shared pool; a later
-    /// PR swaps it for a per-tenant handle.
+    /// The tenant's database: its own pool when built with
+    /// [`TenantServices`], else the deployment's shared pool.
     pub db: Arc<DatabasePool>,
     /// The tenant's inbox projection storage.
     pub inbox_storage: Arc<dyn InboxStorage>,
@@ -64,12 +70,85 @@ pub struct TenantRuntime {
     pub muc_domain: DomainPart,
     /// The tenant's permission actor handle.
     pub permission_actor: ActorRef<PermissionActor>,
+    /// The tenant's own services; `None` while it shares the deployment's.
+    services: Option<Arc<TenantServices>>,
+    /// The deployment's ingress-side stores, bound at startup; read when the
+    /// tenant has no services of its own.
+    shared_ingress: Arc<SharedIngressCell>,
 }
 
 impl TenantRuntime {
     /// The tenant this runtime serves.
     pub fn tenant_id(&self) -> &TenantId {
         &self.tenant_id
+    }
+
+    /// The tenant's XEP-0313 archive. `None` only before startup has bound
+    /// the deployment's ingress stores.
+    pub fn mam_storage(&self) -> Option<Arc<dyn MamStorage>> {
+        match &self.services {
+            Some(own) => Some(Arc::clone(&own.mam_storage) as Arc<dyn MamStorage>),
+            None => self
+                .shared_ingress
+                .get()
+                .map(|s| Arc::clone(&s.mam_storage)),
+        }
+    }
+
+    /// The tenant's XEP-0160 pending-delivery storage.
+    pub fn pending_delivery_storage(&self) -> Option<Arc<dyn PendingDeliveryStorage>> {
+        match &self.services {
+            Some(own) => {
+                Some(Arc::clone(&own.pending_delivery_storage) as Arc<dyn PendingDeliveryStorage>)
+            }
+            None => self
+                .shared_ingress
+                .get()
+                .map(|s| Arc::clone(&s.pending_delivery_storage)),
+        }
+    }
+
+    /// The tenant's threads storage.
+    pub fn threads_storage(&self) -> Option<Arc<dyn ThreadsStorage>> {
+        match &self.services {
+            Some(own) => Some(Arc::clone(&own.threads_storage) as Arc<dyn ThreadsStorage>),
+            None => self
+                .shared_ingress
+                .get()
+                .map(|s| Arc::clone(&s.threads_storage)),
+        }
+    }
+
+    /// The tenant's XEP-0357 registration store.
+    pub fn push_store(&self) -> Option<Arc<dyn PushSubscriptionStore>> {
+        match &self.services {
+            Some(own) => {
+                Some(Arc::clone(&own.push_registration_store) as Arc<dyn PushSubscriptionStore>)
+            }
+            None => self.shared_ingress.get().map(|s| Arc::clone(&s.push_store)),
+        }
+    }
+
+    /// The tenant's XEP-0191 blocking storage.
+    /// A tenant on the deployment's shared objects answers with the
+    /// blocking storage startup bound, else its database's.
+    pub fn blocking_storage(&self) -> Arc<dyn BlockingStorage> {
+        match (&self.services, self.shared_ingress.get()) {
+            (None, Some(shared)) => Arc::clone(&shared.blocking_storage),
+            _ => Arc::new(self.db.blocking_storage().clone()),
+        }
+    }
+
+    /// The tenant's own database-backed services, `None` while it shares the
+    /// deployment's.
+    pub(crate) fn own_services(&self) -> Option<&Arc<TenantServices>> {
+        self.services.as_ref()
+    }
+
+    /// True when this tenant has its own database-backed services rather than
+    /// the deployment's shared ones.
+    pub fn has_own_services(&self) -> bool {
+        self.services.is_some()
     }
 }
 
@@ -80,6 +159,46 @@ impl std::fmt::Debug for TenantRuntime {
             .field("spaces_jid", &self.spaces_jid)
             .field("muc_domain", &self.muc_domain)
             .finish_non_exhaustive()
+    }
+}
+
+/// The ingress-side stores the deployment builds at startup, after
+/// [`AppState`], and the tenants that have no [`TenantServices`] of their own
+/// share. Bound once through [`TenantRuntimes::bind_shared_ingress`].
+#[derive(Clone)]
+pub(crate) struct SharedIngressStores {
+    pub(crate) mam_storage: Arc<dyn MamStorage>,
+    pub(crate) pending_delivery_storage: Arc<dyn PendingDeliveryStorage>,
+    pub(crate) blocking_storage: Arc<dyn BlockingStorage>,
+    pub(crate) threads_storage: Arc<dyn ThreadsStorage>,
+    pub(crate) push_store: Arc<dyn PushSubscriptionStore>,
+}
+
+/// The deployment's ingress-side stores, bound once at startup.
+#[derive(Default)]
+pub(crate) struct SharedIngressCell(RwLock<Option<Arc<SharedIngressStores>>>);
+
+impl SharedIngressCell {
+    fn get(&self) -> Option<Arc<SharedIngressStores>> {
+        self.0.read().ok().and_then(|guard| guard.clone())
+    }
+
+    /// Bind the stores unless already bound; the first stay.
+    fn bind(&self, stores: SharedIngressStores) -> bool {
+        match self.0.write() {
+            Ok(mut guard) if guard.is_none() => {
+                *guard = Some(Arc::new(stores));
+                true
+            }
+            _ => false,
+        }
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    fn replace(&self, stores: SharedIngressStores) {
+        if let Ok(mut guard) = self.0.write() {
+            *guard = Some(Arc::new(stores));
+        }
     }
 }
 
@@ -98,11 +217,31 @@ pub(crate) struct SharedTenantServices {
 
 /// What differs between tenants today: the service addresses of one served
 /// tenant.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone)]
 pub(crate) struct TenantRuntimeInput {
     pub(crate) tenant_id: TenantId,
     pub(crate) spaces_jid: BareJid,
     pub(crate) muc_domain: DomainPart,
+    /// The tenant's own database-backed services, or `None` to share the
+    /// deployment's (the default tenant, until the storage switch).
+    pub(crate) services: Option<Arc<TenantServices>>,
+}
+
+impl PartialEq for TenantRuntimeInput {
+    fn eq(&self, other: &Self) -> bool {
+        self.tenant_id == other.tenant_id
+            && self.spaces_jid == other.spaces_jid
+            && self.muc_domain == other.muc_domain
+            && same_services(self.services.as_ref(), other.services.as_ref())
+    }
+}
+
+fn same_services(a: Option<&Arc<TenantServices>>, b: Option<&Arc<TenantServices>>) -> bool {
+    match (a, b) {
+        (None, None) => true,
+        (Some(a), Some(b)) => Arc::ptr_eq(a, b),
+        _ => false,
+    }
 }
 
 /// The tenants a [`TenantRuntimes::reconcile`] pass added, rebuilt or removed.
@@ -122,6 +261,7 @@ type RuntimeMap = HashMap<TenantId, Arc<TenantRuntime>>;
 /// clones the current map's `Arc` and a reconcile swaps in a new one.
 pub struct TenantRuntimes {
     shared: SharedTenantServices,
+    shared_ingress: Arc<SharedIngressCell>,
     default_tenant: TenantId,
     runtimes: RwLock<Arc<RuntimeMap>>,
 }
@@ -146,6 +286,7 @@ impl TenantRuntimes {
     ) -> Self {
         let runtimes = Self {
             shared,
+            shared_ingress: Arc::new(SharedIngressCell::default()),
             default_tenant,
             runtimes: RwLock::new(Arc::new(HashMap::new())),
         };
@@ -161,18 +302,65 @@ impl TenantRuntimes {
 
     fn build(&self, input: &TenantRuntimeInput) -> Arc<TenantRuntime> {
         let shared = &self.shared;
+        let own = input.services.as_deref();
         Arc::new(TenantRuntime {
             tenant_id: input.tenant_id.clone(),
-            db: Arc::clone(&shared.db),
-            inbox_storage: Arc::clone(&shared.inbox_storage),
-            pubsub_storage: Arc::clone(&shared.pubsub_storage),
-            spaces_metadata_store: Arc::clone(&shared.spaces_metadata_store),
-            channel_space_link_store: Arc::clone(&shared.channel_space_link_store),
+            db: own.map_or_else(|| Arc::clone(&shared.db), |s| Arc::clone(&s.db)),
+            inbox_storage: own.map_or_else(
+                || Arc::clone(&shared.inbox_storage),
+                |s| Arc::clone(&s.inbox_storage) as Arc<dyn InboxStorage>,
+            ),
+            pubsub_storage: own.map_or_else(
+                || Arc::clone(&shared.pubsub_storage),
+                |s| Arc::clone(&s.pubsub_storage) as Arc<dyn PubSubStorage>,
+            ),
+            spaces_metadata_store: own.map_or_else(
+                || Arc::clone(&shared.spaces_metadata_store),
+                |s| Arc::clone(&s.spaces_metadata_store) as Arc<dyn SpacesMetadataStore>,
+            ),
+            channel_space_link_store: own.map_or_else(
+                || Arc::clone(&shared.channel_space_link_store),
+                |s| Arc::clone(&s.channel_space_link_store) as Arc<dyn ChannelSpaceLinkStore>,
+            ),
             room_registry: shared.room_registry.clone(),
             spaces_jid: input.spaces_jid.clone(),
             muc_domain: input.muc_domain.clone(),
             permission_actor: shared.permission_actor.clone(),
+            services: input.services.clone(),
+            shared_ingress: Arc::clone(&self.shared_ingress),
         })
+    }
+
+    /// Publish the deployment's ingress-side stores for the tenants that share
+    /// them. Returns false if they were already bound; the first stay.
+    pub(crate) fn bind_shared_ingress(&self, stores: SharedIngressStores) -> bool {
+        self.shared_ingress.bind(stores)
+    }
+
+    /// Replace the bound ingress-side stores, for a test that swapped a
+    /// deployment store after construction.
+    #[cfg(any(test, feature = "test-support"))]
+    pub(crate) fn rebind_shared_ingress(&self, stores: SharedIngressStores) {
+        self.shared_ingress.replace(stores);
+    }
+
+    /// A registry on `shared`, serving `inputs`, that keeps this one's ingress
+    /// binding: for a test that replaced a deployment object after
+    /// construction.
+    #[cfg(any(test, feature = "test-support"))]
+    pub(crate) fn rebased(
+        &self,
+        shared: SharedTenantServices,
+        inputs: &[TenantRuntimeInput],
+    ) -> Self {
+        let runtimes = Self {
+            shared,
+            shared_ingress: Arc::clone(&self.shared_ingress),
+            default_tenant: self.default_tenant.clone(),
+            runtimes: RwLock::new(Arc::new(HashMap::new())),
+        };
+        runtimes.reconcile(inputs);
+        runtimes
     }
 
     /// The runtime of `tenant_id`, or `None` when no served tenant has it.
@@ -202,7 +390,8 @@ impl TenantRuntimes {
             match current.get(&input.tenant_id) {
                 Some(existing)
                     if existing.spaces_jid == input.spaces_jid
-                        && existing.muc_domain == input.muc_domain =>
+                        && existing.muc_domain == input.muc_domain
+                        && same_services(existing.services.as_ref(), input.services.as_ref()) =>
                 {
                     next.insert(input.tenant_id.clone(), Arc::clone(existing));
                 }
@@ -242,10 +431,12 @@ impl AppState {
     /// routing table with its own.
     pub(crate) fn tenant_runtime_inputs(&self) -> Vec<TenantRuntimeInput> {
         let default_tenant = self.tenant_resolver.fallback_tenant().tenant_id;
+        let own = self.tenant_own_services();
         let mut inputs = vec![TenantRuntimeInput {
             tenant_id: default_tenant.clone(),
             spaces_jid: self.spaces_jid.clone(),
             muc_domain: self.muc_domain.clone(),
+            services: own.get(&default_tenant).cloned(),
         }];
         inputs.extend(
             self.tenant_resolver
@@ -253,12 +444,55 @@ impl AppState {
                 .into_iter()
                 .filter(|tenant| tenant.tenant_id != default_tenant)
                 .map(|tenant| TenantRuntimeInput {
+                    services: own.get(&tenant.tenant_id).cloned(),
                     tenant_id: tenant.tenant_id,
                     spaces_jid: tenant.spaces_jid,
                     muc_domain: tenant.muc_domain,
                 }),
         );
         inputs
+    }
+
+    fn tenant_own_services(&self) -> HashMap<TenantId, Arc<TenantServices>> {
+        self.tenant_services
+            .read()
+            .map_or_else(|_| HashMap::new(), |guard| guard.clone())
+    }
+
+    /// Open `tenant_id`'s own database-backed services through `factory` and
+    /// give them to its runtime. The tenant must be served (the default tenant
+    /// or one of the routing table); the runtime is rebuilt on the new
+    /// services, so a consumer holding the old `Arc` keeps the shared ones.
+    pub async fn open_tenant_services(
+        &self,
+        factory: &crate::server::tenant_services::TenantServicesFactory,
+        tenant_id: &TenantId,
+    ) -> Result<TenantRuntimeChanges, crate::server::tenant_services::TenantServicesError> {
+        let services = Arc::new(factory.open(tenant_id).await?);
+        if let Ok(mut guard) = self.tenant_services.write() {
+            guard.insert(tenant_id.clone(), services);
+        }
+        Ok(self.reconcile_tenant_runtimes())
+    }
+
+    /// Rebuild every runtime from the deployment objects the state holds now,
+    /// for a test that replaced one (a store, the room registry, the
+    /// permission actor) after construction, as runtimes copy them when built.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn rebind_tenant_runtimes(&mut self) {
+        let shared = SharedTenantServices {
+            db: Arc::clone(&self.db_pool),
+            inbox_storage: Arc::clone(&self.inbox_storage),
+            pubsub_storage: Arc::clone(&self.pubsub_storage),
+            spaces_metadata_store: Arc::clone(&self.spaces_metadata_store),
+            channel_space_link_store: Arc::clone(&self.channel_space_link_store),
+            room_registry: self.room_registry.clone(),
+            permission_actor: self.permission_actor.clone(),
+        };
+        let rebased = self
+            .tenant_runtimes
+            .rebased(shared, &self.tenant_runtime_inputs());
+        self.tenant_runtimes = Arc::new(rebased);
     }
 
     /// Bring [`Self::tenant_runtimes`] in line with the routing table now.
@@ -278,6 +512,39 @@ impl AppState {
         scope: &TenantScope,
     ) -> Option<Arc<TenantRuntime>> {
         self.tenant_runtime(scope.tenant.tenant_id())
+    }
+
+    /// The runtime of the tenant running the Spaces service `spaces_jid`.
+    pub(crate) fn tenant_runtime_for_spaces_service(
+        &self,
+        spaces_jid: &BareJid,
+    ) -> Option<Arc<TenantRuntime>> {
+        let key = self.tenant_key_for_spaces_service(spaces_jid)?;
+        self.tenant_runtime(key.tenant_id())
+    }
+
+    /// The runtime of the tenant whose account domain is `domain`.
+    pub(crate) fn tenant_runtime_for_account_domain(
+        &self,
+        domain: &str,
+    ) -> Option<Arc<TenantRuntime>> {
+        let tenant = self.tenant_resolver.tenant_for_account_domain(domain)?;
+        self.tenant_runtime(&tenant.tenant_id)
+    }
+
+    /// The runtime of the tenant whose accounts include `account`.
+    pub(crate) fn tenant_runtime_for_account(
+        &self,
+        account: &BareJid,
+    ) -> Option<Arc<TenantRuntime>> {
+        let scope = self.tenant_scope_for_account(account)?;
+        self.tenant_runtime_for_scope(&scope)
+    }
+
+    /// The runtime of the tenant running the MUC service of `room_jid`.
+    pub(crate) fn tenant_runtime_for_room(&self, room_jid: &BareJid) -> Option<Arc<TenantRuntime>> {
+        let key = self.tenant_key_for_room(room_jid)?;
+        self.tenant_runtime(key.tenant_id())
     }
 }
 
@@ -325,6 +592,7 @@ mod tests {
             tenant_id: id(tenant),
             spaces_jid: spaces.parse().expect("spaces jid"),
             muc_domain: muc.parse().expect("muc domain"),
+            services: None,
         }
     }
 
@@ -391,6 +659,42 @@ mod tests {
         let rebuilt = runtimes.get(&id("a.example")).expect("a");
         assert!(!Arc::ptr_eq(&kept, &rebuilt));
         assert_eq!(rebuilt.spaces_jid.to_string(), "spaces2.a.example");
+    }
+
+    #[tokio::test]
+    async fn a_tenant_opened_through_the_factory_gets_its_own_database() {
+        use crate::server::tenant_services::TenantServicesFactory;
+        let dir = tempfile::tempdir().expect("tempdir");
+        let state = multi_tenant_state(&[], Vec::new()).await;
+        let factory = TenantServicesFactory::new(dir.path());
+        let before = state.tenant_runtime(&id("localhost")).expect("runtime");
+        assert!(!before.has_own_services());
+        assert!(Arc::ptr_eq(&before.db, &state.db_pool));
+
+        let changes = state
+            .open_tenant_services(&factory, &id("localhost"))
+            .await
+            .expect("open services");
+        assert_eq!(changes.rebuilt, vec![id("localhost")]);
+        let after = state.tenant_runtime(&id("localhost")).expect("runtime");
+        assert!(after.has_own_services());
+        assert!(!Arc::ptr_eq(&after.db, &state.db_pool));
+        // The ingress-side stores come from its own services, MAM included.
+        assert!(after.mam_storage().is_some());
+        assert!(after.pending_delivery_storage().is_some());
+        assert!(after.threads_storage().is_some());
+        assert!(after.push_store().is_some());
+        // A tenant on the shared objects has none until startup binds them.
+        let shared_only = TenantRuntimes::new(
+            shared_of(&state),
+            id("b.example"),
+            &[input("b.example", "spaces.b.example", "muc.b.example")],
+        );
+        let unbound = shared_only.get(&id("b.example")).expect("b");
+        assert!(unbound.mam_storage().is_none());
+        assert!(after.db.global().schema_is_baseline());
+        // The room registry and permission actor are still the shared ones.
+        assert_eq!(after.room_registry.id(), state.room_registry.id());
     }
 
     #[tokio::test]

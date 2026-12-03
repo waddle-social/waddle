@@ -147,16 +147,15 @@ pub(super) async fn recover_actor_after_ambiguous_invite_grant(
         // behind an unretryable "already a member" conflict (#1647, codex
         // round 27).
         _ => {
-            let current = state
-                .deps
-                .protocol
-                .room_registry
-                .ask(waddle_xmpp::muc::room_registry_actor::GetRoom {
-                    room_jid: room_jid.clone(),
-                })
-                .await
-                .ok()
-                .flatten()?;
+            let current = crate::server::routes::websocket::handlers::tenant_stores::room_registry(
+                state, room_jid,
+            )
+            .ask(waddle_xmpp::muc::room_registry_actor::GetRoom {
+                room_jid: room_jid.clone(),
+            })
+            .await
+            .ok()
+            .flatten()?;
             if current.id() == stale_actor.id() {
                 return None;
             }
@@ -169,32 +168,30 @@ pub(super) async fn recover_actor_after_ambiguous_invite_grant(
     // `RestoreLiveRoster` would erase joins/leaves that already projected on a
     // live successor; if the stale actor was already replaced, the live
     // successor is authoritative and gets no transplant.
-    let handoff = state
-        .deps
-        .protocol
-        .room_registry
-        .ask(
-            waddle_xmpp::muc::room_registry_actor::GetOrCreateRoomWithLiveRoster {
-                room_jid: room_jid.clone(),
-                waddle_id: waddle_xmpp::muc::durable::WaddleId::new(
-                    snapshot.room.waddle_id.clone(),
-                ),
-                channel_id: waddle_xmpp::muc::durable::ChannelId::new(
-                    snapshot.room.channel_id.clone(),
-                ),
-                config: snapshot.room.config.clone(),
-                live_room_restore: snapshot.room.clone(),
-                occupancy_revision: snapshot.occupancy_revision,
-                departures: snapshot.departures.clone(),
-                live_roster_restore_attempt: snapshot.live_roster_restore_attempt,
-                occupancy_incarnation: snapshot.occupancy_incarnation,
-                pending_affiliation_departures: snapshot.pending_affiliation_departures.clone(),
-                pending_admin_projection: snapshot.pending_admin_projection.clone(),
-                admin_mutation_resolutions: snapshot.admin_mutation_resolutions.clone(),
-                demote_first: Some(stale_actor.clone()),
-            },
-        )
-        .await;
+    let handoff =
+        crate::server::routes::websocket::handlers::tenant_stores::room_registry(state, room_jid)
+            .ask(
+                waddle_xmpp::muc::room_registry_actor::GetOrCreateRoomWithLiveRoster {
+                    room_jid: room_jid.clone(),
+                    waddle_id: waddle_xmpp::muc::durable::WaddleId::new(
+                        snapshot.room.waddle_id.clone(),
+                    ),
+                    channel_id: waddle_xmpp::muc::durable::ChannelId::new(
+                        snapshot.room.channel_id.clone(),
+                    ),
+                    config: snapshot.room.config.clone(),
+                    live_room_restore: snapshot.room.clone(),
+                    occupancy_revision: snapshot.occupancy_revision,
+                    departures: snapshot.departures.clone(),
+                    live_roster_restore_attempt: snapshot.live_roster_restore_attempt,
+                    occupancy_incarnation: snapshot.occupancy_incarnation,
+                    pending_affiliation_departures: snapshot.pending_affiliation_departures.clone(),
+                    pending_admin_projection: snapshot.pending_admin_projection.clone(),
+                    admin_mutation_resolutions: snapshot.admin_mutation_resolutions.clone(),
+                    demote_first: Some(stale_actor.clone()),
+                },
+            )
+            .await;
     let stale_not_current = matches!(
         handoff,
         Err(kameo::error::SendError::HandlerError(
@@ -210,10 +207,7 @@ pub(super) async fn recover_actor_after_ambiguous_invite_grant(
         // after a definitive ownership loss (the durable restore rehydrates
         // config/subject/affiliations and occupants re-join, exactly as for
         // any retired actor). Neither case transplants.
-        state
-            .deps
-            .protocol
-            .room_registry
+        crate::server::routes::websocket::handlers::tenant_stores::room_registry(state, room_jid)
             .ask(GetOrCreateRoom {
                 room_jid: room_jid.clone(),
                 waddle_id: snapshot.room.waddle_id.clone(),
@@ -293,15 +287,14 @@ pub(super) async fn handle_muc_mediated_invite(
         )]);
     }
 
-    let room_actor = match state
-        .deps
-        .protocol
-        .room_registry
-        .ask(GetRoom {
-            room_jid: room_jid.clone(),
-        })
-        .reply_timeout(std::time::Duration::from_secs(5))
-        .await
+    let room_actor = match crate::server::routes::websocket::handlers::tenant_stores::room_registry(
+        state, &room_jid,
+    )
+    .ask(GetRoom {
+        room_jid: room_jid.clone(),
+    })
+    .reply_timeout(std::time::Duration::from_secs(5))
+    .await
     {
         Ok(Some(actor)) => actor,
         Err(_) => {
@@ -411,24 +404,24 @@ pub(super) async fn handle_muc_mediated_invite(
     // XEP-0191: an invitee who blocks the inviter must not receive the
     // invitation, and the inviter must not learn about the block —
     // silent success, mirroring the group-DM flow.
-    let invitee_blocklist = match state
-        .deps
-        .protocol
-        .blocking_storage
+    let invitee_blocklist =
+        match crate::server::routes::websocket::handlers::tenant_stores::blocking_dyn(
+            state, &invitee,
+        )
         .list_blocked_jid_entries(&invitee)
         .await
-    {
-        Ok(entries) => waddle_xmpp::protocol::Blocklist::new(entries),
-        Err(error) => {
-            warn!(
-                invitee = %invitee,
-                error = %error,
-                "Suppressing mediated invite because blocklist lookup failed"
-            );
-            deps.effects.fail_plan(PlanFailure::InvitePrerequisiteRead);
-            return Some(vec![]);
-        }
-    };
+        {
+            Ok(entries) => waddle_xmpp::protocol::Blocklist::new(entries),
+            Err(error) => {
+                warn!(
+                    invitee = %invitee,
+                    error = %error,
+                    "Suppressing mediated invite because blocklist lookup failed"
+                );
+                deps.effects.fail_plan(PlanFailure::InvitePrerequisiteRead);
+                return Some(vec![]);
+            }
+        };
     if invitee_blocklist.contains_jid(&jid::Jid::from(bound_jid.clone())) {
         return Some(vec![]);
     }

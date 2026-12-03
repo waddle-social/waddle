@@ -1401,103 +1401,35 @@ pub(crate) async fn run_pending_delivery_claim_sweep(
         // pre-#1124 binary during a rolling deploy) so they age
         // into release-eligibility instead of being skipped
         // forever — `list_orphaned_claims` ignores unstamped rows.
-        match state
-            .deps
-            .protocol
-            .pending_delivery_storage
-            .stamp_unstamped_claims(now_ms)
-            .await
-        {
-            Ok(adopted) if adopted > 0 => {
-                debug!(
-                    adopted,
-                    "claim-expiry janitor: adopted unstamped pending_delivery claims"
-                );
-            }
-            Ok(_) => {}
-            Err(error) => {
-                sweep_failed = true;
-                warn!(error = %error, "claim-expiry janitor: stamp_unstamped_claims failed");
-            }
-        }
-        match state
-            .deps
-            .protocol
-            .pending_delivery_storage
-            .list_orphaned_claims(&live_sessions, claimed_before_ms)
-            .await
-        {
-            Ok(orphans) if !orphans.is_empty() => {
-                let candidate_count = orphans.len();
-                let mut released = 0u64;
-                let mut skipped_reclaimed = 0u64;
-                for (row_id, session) in orphans {
-                    match state
-                        .deps
-                        .protocol
-                        .pending_delivery_storage
-                        .release_row_if_session(&row_id, &session)
-                        .await
-                    {
-                        Ok(0) => skipped_reclaimed += 1,
-                        Ok(_) => released += 1,
-                        Err(error) => {
-                            sweep_failed = true;
-                            warn!(
-                                row_id = %row_id,
-                                session = %session,
-                                error = %error,
-                                "claim-expiry janitor: release_row_if_session failed; row stays \
-                                 claimed and will be retried next sweep"
-                            );
-                        }
-                    }
-                }
-                info!(
-                    candidate_count,
-                    released,
-                    skipped_reclaimed,
-                    "claim-expiry janitor: released orphaned pending_delivery claims"
-                );
-                waddle_xmpp::telemetry::reliability::add_pending_delivery_orphan_claims_released(
-                    released,
-                );
-            }
-            Ok(_) => {}
-            Err(error) => {
-                sweep_failed = true;
-                warn!(error = %error, "claim-expiry janitor: list_orphaned_claims failed");
-            }
-        }
-
-        let swept = state
-            .deps
-            .protocol
-            .pending_delivery_storage
-            .sweep_internal_bookkeeping();
-        if swept > 0 {
-            debug!(
-                swept,
-                "claim-expiry janitor: pruned idle per-recipient insert locks"
-            );
-        }
-
+        // Each served tenant's own pending rows are swept; tenants on the
+        // deployment's storage share one pass.
         let max_age_days = i64::from(pending_delivery_max_age_days_from_env());
         let cutoff = chrono::Utc::now() - chrono::Duration::days(max_age_days);
-        if let Err(error) = run_pending_ageout_sweep(state, cutoff).await {
-            sweep_failed = true;
-            warn!(
-                %error,
-                "pending_delivery aging janitor: delete_older_than failed; \
-                 will retry on next sweep"
-            );
+        for (tenant_id, storage) in crate::server::tenant_sweeps::served_pending_storages(state) {
+            sweep_failed |=
+                sweep_tenant_pending_claims(&storage, &live_sessions, now_ms, claimed_before_ms)
+                    .await;
+            if let Err(error) = run_pending_ageout_sweep_on(&storage, cutoff).await {
+                sweep_failed = true;
+                warn!(
+                    %error,
+                    tenant = %tenant_id.as_str(),
+                    "pending_delivery aging janitor: delete_older_than failed; \
+                     will retry on next sweep"
+                );
+            }
+            let mut cursor = recovery.promotion_receipt_cursors.remove(&tenant_id);
+            sweep_failed |= run_pending_promotion_receipt_sweep_on(
+                state,
+                &storage,
+                claimed_before_ms,
+                &mut cursor,
+            )
+            .await;
+            if let Some(cursor) = cursor {
+                recovery.promotion_receipt_cursors.insert(tenant_id, cursor);
+            }
         }
-        sweep_failed |= run_pending_promotion_receipt_sweep(
-            state,
-            claimed_before_ms,
-            &mut recovery.promotion_receipt_cursor,
-        )
-        .await;
         waddle_xmpp::telemetry::reliability::record_janitor_sweep(
             Janitor::PendingDeliveryClaim,
             if sweep_failed {
@@ -1511,17 +1443,86 @@ pub(crate) async fn run_pending_delivery_claim_sweep(
     .await;
 }
 
+/// One tenant's claim recovery: adopt unstamped claims, release orphans and
+/// prune idle insert locks. Returns whether any step failed.
+async fn sweep_tenant_pending_claims(
+    storage: &Arc<dyn waddle_xmpp::pending_delivery::storage::PendingDeliveryStorage>,
+    live_sessions: &[waddle_xmpp::pending_delivery::SmSessionId],
+    now_ms: i64,
+    claimed_before_ms: i64,
+) -> bool {
+    let mut sweep_failed = false;
+    match storage.stamp_unstamped_claims(now_ms).await {
+        Ok(adopted) if adopted > 0 => {
+            debug!(
+                adopted,
+                "claim-expiry janitor: adopted unstamped pending_delivery claims"
+            );
+        }
+        Ok(_) => {}
+        Err(error) => {
+            sweep_failed = true;
+            warn!(error = %error, "claim-expiry janitor: stamp_unstamped_claims failed");
+        }
+    }
+    match storage
+        .list_orphaned_claims(live_sessions, claimed_before_ms)
+        .await
+    {
+        Ok(orphans) if !orphans.is_empty() => {
+            let candidate_count = orphans.len();
+            let mut released = 0u64;
+            let mut skipped_reclaimed = 0u64;
+            for (row_id, session) in orphans {
+                match storage.release_row_if_session(&row_id, &session).await {
+                    Ok(0) => skipped_reclaimed += 1,
+                    Ok(_) => released += 1,
+                    Err(error) => {
+                        sweep_failed = true;
+                        warn!(
+                            row_id = %row_id,
+                            session = %session,
+                            error = %error,
+                            "claim-expiry janitor: release_row_if_session failed; row stays \
+                             claimed and will be retried next sweep"
+                        );
+                    }
+                }
+            }
+            info!(
+                candidate_count,
+                released,
+                skipped_reclaimed,
+                "claim-expiry janitor: released orphaned pending_delivery claims"
+            );
+            waddle_xmpp::telemetry::reliability::add_pending_delivery_orphan_claims_released(
+                released,
+            );
+        }
+        Ok(_) => {}
+        Err(error) => {
+            sweep_failed = true;
+            warn!(error = %error, "claim-expiry janitor: list_orphaned_claims failed");
+        }
+    }
+
+    let swept = storage.sweep_internal_bookkeeping();
+    if swept > 0 {
+        debug!(
+            swept,
+            "claim-expiry janitor: pruned idle per-recipient insert locks"
+        );
+    }
+
+    sweep_failed
+}
+
 /// Run the same retention policy used by the periodic pending-delivery janitor.
-pub(in crate::server::session_janitors) async fn run_pending_ageout_sweep(
-    state: &WebSocketState,
+pub(in crate::server::session_janitors) async fn run_pending_ageout_sweep_on(
+    storage: &Arc<dyn waddle_xmpp::pending_delivery::storage::PendingDeliveryStorage>,
     cutoff: chrono::DateTime<chrono::Utc>,
 ) -> Result<u64, waddle_xmpp::pending_delivery::storage::PendingStorageError> {
-    let removed = state
-        .deps
-        .protocol
-        .pending_delivery_storage
-        .delete_older_than(cutoff)
-        .await?;
+    let removed = storage.delete_older_than(cutoff).await?;
     if removed > 0 {
         waddle_xmpp::telemetry::reliability::add_pending_delivery_aged_out(removed);
         info!(removed, %cutoff, "pending_delivery aging janitor: dropped expired rows");
@@ -1531,13 +1532,13 @@ pub(in crate::server::session_janitors) async fn run_pending_ageout_sweep(
 
 /// Receipt age schedules a bounded scan; only proven source absence permits deletion.
 /// Advance past live sources and individual failures so they cannot starve later IDs.
-pub(in crate::server::session_janitors) async fn run_pending_promotion_receipt_sweep(
+pub(in crate::server::session_janitors) async fn run_pending_promotion_receipt_sweep_on(
     state: &WebSocketState,
+    storage: &Arc<dyn waddle_xmpp::pending_delivery::storage::PendingDeliveryStorage>,
     created_before_ms: i64,
     cursor: &mut Option<waddle_xmpp::pending_delivery::SmSessionId>,
 ) -> bool {
     const PAGE_SIZE: u32 = 128;
-    let storage = &state.deps.protocol.pending_delivery_storage;
     let sources = match storage
         .promotion_receipt_sources_before(created_before_ms, cursor.as_ref(), PAGE_SIZE)
         .await
@@ -1732,6 +1733,7 @@ pub(crate) async fn run_notification_outbox_loop(
         let Some(state) = weak_state.upgrade() else {
             break;
         };
+        crate::server::tenant_outboxes::attach_tenant_display_names(&state);
         if timed {
             super::run_notification_outbox_sweep(
                 &state,
@@ -1810,81 +1812,95 @@ pub(crate) fn spawn_room_effect_outbox_janitor(websocket_state: &Arc<WebSocketSt
     });
 }
 
-pub(in crate::server::session_janitors) async fn run_room_effect_outbox_sweep(
-    state: &WebSocketState,
-    batch_size: usize,
-) {
+pub(crate) async fn run_room_effect_outbox_sweep(state: &WebSocketState, batch_size: usize) {
     async {
-        let store = &state.deps.protocol.room_effect_outbox;
         let mut failed = false;
-        match crate::room_effect_outbox::drain::drain_due_effects(
-            state,
-            crate::time::now_ms(),
-            batch_size,
-        )
-        .await
-        {
-            Ok(summary) => {
-                waddle_xmpp::counter_add!(
-                    "waddle.room_effect_outbox.drained",
-                    "1",
-                    "Completed room-effect outbox deliveries.",
-                    summary.drained,
-                    Janitor::RoomEffectOutbox,
-                );
-                waddle_xmpp::counter_add!(
-                    "waddle.room_effect_outbox.requeued",
-                    "1",
-                    "Room-effect outbox rows released for retry during a sweep.",
-                    summary.requeued,
-                    Janitor::RoomEffectOutbox,
-                );
-                waddle_xmpp::counter_add!(
-                    "waddle.room_effect_outbox.stale",
-                    "1",
-                    "Room-effect outbox rows discarded as stale during a sweep.",
-                    summary.stale,
-                    Janitor::RoomEffectOutbox,
-                );
-                waddle_xmpp::counter_add!(
-                    "waddle.room_effect_outbox.dead_lettered",
-                    "1",
-                    "Room-effect outbox rows dead-lettered after remaining globally unowned for 24h.",
-                    summary.dead_lettered,
-                    Janitor::RoomEffectOutbox,
-                );
-            }
-            Err(error) => {
-                failed = true;
-                warn!(%error, "room effect outbox drain failed; rows remain leased or retryable");
-            }
-        }
-        if let Err(error) = store.reap_superseded(crate::time::now_ms()).await {
-            failed = true;
-            warn!(%error, "room effect outbox superseded-row reaper failed");
-        }
-        if let Err(error) = store
-            .arm_predecessor_inert(
-                &crate::room_effect_outbox::room_effect_origin_instance_id(),
+        let mut depth_total = 0u64;
+        let mut depth_complete = true;
+        // Each served tenant's own outbox, then the deployment's.
+        for outbox in crate::server::tenant_outboxes::served_outboxes(state) {
+            let store = &outbox.room_effect_outbox;
+            match crate::room_effect_outbox::drain::drain_due_effects_from(
+                state,
+                store,
                 crate::time::now_ms(),
+                batch_size,
             )
             .await
-        {
-            failed = true;
-            warn!(%error, "room effect outbox standalone predecessor arming failed");
+            {
+                Ok(summary) => {
+                    waddle_xmpp::counter_add!(
+                        "waddle.room_effect_outbox.drained",
+                        "1",
+                        "Completed room-effect outbox deliveries.",
+                        summary.drained,
+                        Janitor::RoomEffectOutbox,
+                    );
+                    waddle_xmpp::counter_add!(
+                        "waddle.room_effect_outbox.requeued",
+                        "1",
+                        "Room-effect outbox rows released for retry during a sweep.",
+                        summary.requeued,
+                        Janitor::RoomEffectOutbox,
+                    );
+                    waddle_xmpp::counter_add!(
+                        "waddle.room_effect_outbox.stale",
+                        "1",
+                        "Room-effect outbox rows discarded as stale during a sweep.",
+                        summary.stale,
+                        Janitor::RoomEffectOutbox,
+                    );
+                    waddle_xmpp::counter_add!(
+                        "waddle.room_effect_outbox.dead_lettered",
+                        "1",
+                        "Room-effect outbox rows dead-lettered after remaining globally unowned for 24h.",
+                        summary.dead_lettered,
+                        Janitor::RoomEffectOutbox,
+                    );
+                }
+                Err(error) => {
+                    failed = true;
+                    warn!(
+                        tenant = %outbox.tenant_id,
+                        %error,
+                        "room effect outbox drain failed; rows remain leased or retryable"
+                    );
+                }
+            }
+            if let Err(error) = store.reap_superseded(crate::time::now_ms()).await {
+                failed = true;
+                warn!(tenant = %outbox.tenant_id, %error, "room effect outbox superseded-row reaper failed");
+            }
+            if let Err(error) = store
+                .arm_predecessor_inert(
+                    &crate::room_effect_outbox::room_effect_origin_instance_id(),
+                    crate::time::now_ms(),
+                )
+                .await
+            {
+                failed = true;
+                warn!(tenant = %outbox.tenant_id, %error, "room effect outbox standalone predecessor arming failed");
+            }
+            match store.queue_depth().await {
+                Ok(depth) => {
+                    depth_total = depth_total.saturating_add(depth as u64);
+                }
+                Err(error) => {
+                    failed = true;
+                    depth_complete = false;
+                    warn!(tenant = %outbox.tenant_id, %error, "room effect outbox depth query failed");
+                }
+            }
         }
-        match store.queue_depth().await {
-            Ok(depth) => waddle_xmpp::histogram_record!(
+        // A failed reading records nothing, so the previous depth stands.
+        if depth_complete {
+            waddle_xmpp::histogram_record!(
                 "waddle.room_effect_outbox.depth",
                 "1",
                 "Rows currently retained by the room-effect outbox at sweep time.",
-                depth as f64,
+                depth_total as f64,
                 Janitor::RoomEffectOutbox,
-            ),
-            Err(error) => {
-                failed = true;
-                warn!(%error, "room effect outbox depth query failed");
-            }
+            );
         }
         waddle_xmpp::telemetry::reliability::record_janitor_sweep(
             Janitor::RoomEffectOutbox,
@@ -1899,42 +1915,53 @@ pub(in crate::server::session_janitors) async fn run_room_effect_outbox_sweep(
     .await;
 }
 
-pub(in crate::server::session_janitors) async fn run_call_teardown_outbox_sweep(
-    state: &WebSocketState,
-    batch_size: usize,
-) {
+pub(crate) async fn run_call_teardown_outbox_sweep(state: &WebSocketState, batch_size: usize) {
     async {
-        let store = &state.deps.protocol.call_teardown_outbox;
         let mut sweep_failed = false;
-        match crate::call_teardown_outbox::drain_due(state, batch_size).await {
-            Ok(summary) => {
-                waddle_xmpp::telemetry::call::add_call_teardown_outbox_drained(summary.drained);
-                waddle_xmpp::telemetry::call::add_call_teardown_outbox_requeued(summary.requeued);
-                waddle_xmpp::telemetry::call::add_call_teardown_outbox_failed(summary.failed);
+        let mut queued_total = 0u64;
+        let mut oldest_ms = 0u64;
+        let mut stats_complete = true;
+        // Each served tenant's own outbox, then the deployment's.
+        for outbox in crate::server::tenant_outboxes::served_outboxes(state) {
+            let store = &outbox.call_teardown_outbox;
+            match crate::call_teardown_outbox::drain_due_from(state, store, batch_size).await {
+                Ok(summary) => {
+                    waddle_xmpp::telemetry::call::add_call_teardown_outbox_drained(summary.drained);
+                    waddle_xmpp::telemetry::call::add_call_teardown_outbox_requeued(
+                        summary.requeued,
+                    );
+                    waddle_xmpp::telemetry::call::add_call_teardown_outbox_failed(summary.failed);
+                }
+                Err(error) => {
+                    sweep_failed = true;
+                    warn!(
+                        tenant = %outbox.tenant_id,
+                        %error,
+                        "call teardown outbox drain failed; durable intents remain retryable"
+                    );
+                }
             }
-            Err(error) => {
+            match store.queue_stats().await {
+                Ok(stats) => {
+                    queued_total = queued_total.saturating_add(stats.queued_count);
+                    oldest_ms = oldest_ms.max(stats.oldest_queued_age_ms);
+                }
+                Err(error) => {
+                    sweep_failed = true;
+                    stats_complete = false;
+                    warn!(tenant = %outbox.tenant_id, %error, "call teardown outbox queue metrics query failed");
+                }
+            }
+            if let Err(error) = store.prune_failed().await {
                 sweep_failed = true;
-                warn!(
-                    %error,
-                    "call teardown outbox drain failed; durable intents remain retryable"
-                );
+                warn!(tenant = %outbox.tenant_id, %error, "call teardown outbox failed-row pruning failed");
             }
         }
-        match store.queue_stats().await {
-            Ok(stats) => {
-                waddle_xmpp::telemetry::call::record_call_teardown_outbox_depth(stats.queued_count);
-                waddle_xmpp::telemetry::call::record_call_teardown_outbox_oldest_age(
-                    stats.oldest_queued_age_ms as f64 / 1_000.0,
-                );
-            }
-            Err(error) => {
-                sweep_failed = true;
-                warn!(%error, "call teardown outbox queue metrics query failed");
-            }
-        }
-        if let Err(error) = store.prune_failed().await {
-            sweep_failed = true;
-            warn!(%error, "call teardown outbox failed-row pruning failed");
+        if stats_complete {
+            waddle_xmpp::telemetry::call::record_call_teardown_outbox_depth(queued_total);
+            waddle_xmpp::telemetry::call::record_call_teardown_outbox_oldest_age(
+                oldest_ms as f64 / 1_000.0,
+            );
         }
         waddle_xmpp::telemetry::reliability::record_janitor_sweep(
             Janitor::CallTeardownOutbox,
@@ -1980,13 +2007,32 @@ async fn run_notification_outbox_sweep_inner(
 ) {
     async {
         let mut sweep_failed = false;
+        // Each served tenant's own outbox, then the deployment's.
+        let outboxes = crate::server::tenant_outboxes::served_outboxes(state);
         if timed {
-            match state.deps.protocol.notification_outbox.queue_observation().await {
-                Ok(snapshot) => snapshot.record(),
-                Err(error) => {
-                    sweep_failed = true;
-                    warn!(%error, "Push outbox queue snapshot failed");
+            let mut parked = 0u64;
+            let mut unresolved_failed = 0u64;
+            let mut complete = true;
+            for outbox in &outboxes {
+                match outbox.notification_outbox.queue_observation().await {
+                    Ok(snapshot) => {
+                        parked = parked.saturating_add(snapshot.parked);
+                        unresolved_failed =
+                            unresolved_failed.saturating_add(snapshot.unresolved_failed);
+                    }
+                    Err(error) => {
+                        sweep_failed = true;
+                        complete = false;
+                        warn!(tenant = %outbox.tenant_id, %error, "Push outbox queue snapshot failed");
+                    }
                 }
+            }
+            if complete {
+                crate::notification_outbox::PushOutboxQueueObservation {
+                    parked,
+                    unresolved_failed,
+                }
+                .record();
             }
         }
         // Each recipient is notified through its own tenant's first-party
@@ -2027,15 +2073,17 @@ async fn run_notification_outbox_sweep_inner(
             }
         }
         if timed {
-            sweep_failed |= !crate::notification_outbox::sweep_unanswered_calls(
-                &state.deps.protocol.notification_outbox,
-                state.deps.protocol.mam_storage.as_ref(),
-                state.deps.protocol.notification_settings_projection.as_ref(),
-                unanswered_call_scan,
-                chrono::Utc::now(),
-                batch_size,
-            )
-            .await;
+            for outbox in &outboxes {
+                sweep_failed |= !crate::notification_outbox::sweep_unanswered_calls(
+                    &outbox.notification_outbox,
+                    outbox.mam_storage.as_ref(),
+                    state.deps.protocol.notification_settings_projection.as_ref(),
+                    unanswered_call_scan,
+                    chrono::Utc::now(),
+                    batch_size,
+                )
+                .await;
+            }
         }
         let scope = if timed {
             DrainScope::All
@@ -2050,114 +2098,116 @@ async fn run_notification_outbox_sweep_inner(
             dnd_reader,
             activity_reader,
         );
-        match state
-            .deps
-            .protocol
-            .notification_outbox
-            .drain_pending_candidates_into_outbox(
-                state.deps.protocol.push_store.as_ref(),
-                state.deps.protocol.blocking_storage.as_ref(),
-                state
-                    .deps
-                    .protocol
-                    .notification_settings_projection
-                    .as_ref(),
-                deps,
-                &first_party_services,
-                DrainBatch { scope, batch_size },
-            )
-            .await
-        {
-            Ok(processed) if processed > 0 => {
-                debug!(
-                    processed,
-                    "Notification outbox janitor expanded XEP-0357 candidates into outbox jobs"
-                );
-            }
-            Ok(_) => {}
-            Err(error) => {
-                sweep_failed = true;
-                warn!(
-                    error = %error,
-                    "Notification outbox janitor failed to process candidates; candidates remain durable"
-                );
-            }
-        }
-        match state
-            .deps
-            .protocol
-            .notification_outbox
-            .drain_due_outbox_jobs(
-                state.deps.protocol.push_service.as_ref(),
-                state.deps.protocol.push_store.as_ref(),
-                state.deps.protocol.inbox_storage.as_ref(),
-                state.deps.protocol.blocking_storage.as_ref(),
-                &first_party_services,
-                DrainBatch { scope, batch_size },
-            )
-            .await
-        {
-            Ok(results) if !results.is_empty() => {
-                debug!(
-                    drained = results.len(),
-                    "Notification outbox janitor emitted durable XEP-0357 PubSub publish jobs"
-                );
-            }
-            Ok(_) => {}
-            Err(error) => {
-                sweep_failed = true;
-                warn!(
-                    error = %error,
-                    "Notification outbox janitor failed; outbox jobs remain durable"
-                );
-            }
-        }
-        if timed {
-            let cutoff_ms = crate::time::now_ms()
-                .saturating_sub(i64::from(retention_days) * 24 * 60 * 60 * 1_000);
-            match state
-                .deps
-                .protocol
+        for outbox in &outboxes {
+            match outbox
                 .notification_outbox
-                .prune_completed_before(cutoff_ms, prune_batch_size)
+                .drain_pending_candidates_into_outbox(
+                    outbox.push_store.as_ref(),
+                    outbox.blocking_storage.as_ref(),
+                    state
+                        .deps
+                        .protocol
+                        .notification_settings_projection
+                        .as_ref(),
+                    deps,
+                    &first_party_services,
+                    DrainBatch { scope, batch_size },
+                )
                 .await
             {
-                Ok(outcome) if outcome.total_deleted() > 0 => {
+                Ok(processed) if processed > 0 => {
                     debug!(
-                        candidates_deleted = outcome.candidates_deleted,
-                        jobs_deleted = outcome.jobs_deleted,
-                        "Notification outbox janitor pruned completed rows"
+                        tenant = %outbox.tenant_id,
+                        processed,
+                        "Notification outbox janitor expanded XEP-0357 candidates into outbox jobs"
                     );
                 }
                 Ok(_) => {}
                 Err(error) => {
                     sweep_failed = true;
                     warn!(
+                        tenant = %outbox.tenant_id,
                         error = %error,
-                        "Notification outbox janitor prune failed; completed rows remain durable"
+                        "Notification outbox janitor failed to process candidates; candidates remain durable"
                     );
                 }
             }
-            match state
-                .deps
-                .protocol
-                .inbox_storage
-                .prune_completed_groupchat_notification_recoveries(cutoff_ms, prune_batch_size)
+            match outbox
+                .notification_outbox
+                .drain_due_outbox_jobs(
+                    state.deps.protocol.push_service.as_ref(),
+                    outbox.push_store.as_ref(),
+                    outbox.inbox_storage.as_ref(),
+                    outbox.blocking_storage.as_ref(),
+                    &first_party_services,
+                    DrainBatch { scope, batch_size },
+                )
                 .await
             {
-                Ok(deleted) if deleted > 0 => {
+                Ok(results) if !results.is_empty() => {
                     debug!(
-                        deleted,
-                        "Notification outbox janitor pruned completed groupchat notification recovery rows"
+                        tenant = %outbox.tenant_id,
+                        drained = results.len(),
+                        "Notification outbox janitor emitted durable XEP-0357 PubSub publish jobs"
                     );
                 }
                 Ok(_) => {}
                 Err(error) => {
                     sweep_failed = true;
                     warn!(
+                        tenant = %outbox.tenant_id,
                         error = %error,
-                        "Notification outbox janitor failed to prune completed groupchat notification recovery rows"
+                        "Notification outbox janitor failed; outbox jobs remain durable"
                     );
+                }
+            }
+            if timed {
+                let cutoff_ms = crate::time::now_ms()
+                    .saturating_sub(i64::from(retention_days) * 24 * 60 * 60 * 1_000);
+                match outbox
+                    .notification_outbox
+                    .prune_completed_before(cutoff_ms, prune_batch_size)
+                    .await
+                {
+                    Ok(outcome) if outcome.total_deleted() > 0 => {
+                        debug!(
+                            tenant = %outbox.tenant_id,
+                            candidates_deleted = outcome.candidates_deleted,
+                            jobs_deleted = outcome.jobs_deleted,
+                            "Notification outbox janitor pruned completed rows"
+                        );
+                    }
+                    Ok(_) => {}
+                    Err(error) => {
+                        sweep_failed = true;
+                        warn!(
+                            tenant = %outbox.tenant_id,
+                            error = %error,
+                            "Notification outbox janitor prune failed; completed rows remain durable"
+                        );
+                    }
+                }
+                match outbox
+                    .inbox_storage
+                    .prune_completed_groupchat_notification_recoveries(cutoff_ms, prune_batch_size)
+                    .await
+                {
+                    Ok(deleted) if deleted > 0 => {
+                        debug!(
+                            tenant = %outbox.tenant_id,
+                            deleted,
+                            "Notification outbox janitor pruned completed groupchat notification recovery rows"
+                        );
+                    }
+                    Ok(_) => {}
+                    Err(error) => {
+                        sweep_failed = true;
+                        warn!(
+                            tenant = %outbox.tenant_id,
+                            error = %error,
+                            "Notification outbox janitor failed to prune completed groupchat notification recovery rows"
+                        );
+                    }
                 }
             }
         }
@@ -2601,19 +2651,17 @@ pub(crate) async fn run_graceful_shutdown_drain(
                 {
                     return;
                 }
+                // The session's own tenant holds its pending rows and blocklist.
+                let session_account = promotion_guard.session().jid.to_bare();
+                let pending_storage = websocket_state.pending_delivery_storage_of(&session_account);
                 let row_release = crate::sm_promotion::release_row_backed_replay_copies(
                     &websocket_state.deps.protocol.sm_session_registry,
-                    &websocket_state.deps.protocol.pending_delivery_storage,
+                    &pending_storage,
                     promotion_guard.session_mut(),
                 )
                 .await;
                 let session = promotion_guard.session().clone();
-                let has_unflushed_backlog = match websocket_state
-                    .deps
-                    .protocol
-                    .pending_delivery_storage
-                    .list(&session.jid.to_bare())
-                    .await
+                let has_unflushed_backlog = match pending_storage.list(&session.jid.to_bare()).await
                 {
                     Ok(rows) => rows.iter().any(|row| row.outbound_sequence.is_none()),
                     Err(_) => true,
@@ -2655,9 +2703,7 @@ pub(crate) async fn run_graceful_shutdown_drain(
                     return;
                 }
                 let blocklist = match websocket_state
-                    .deps
-                    .protocol
-                    .blocking_storage
+                    .blocking_storage_of(&session_account)
                     .list_blocked_jid_entries(&session.jid.to_bare())
                     .await
                 {
@@ -2699,7 +2745,7 @@ pub(crate) async fn run_graceful_shutdown_drain(
                         sm_registry: &websocket_state.deps.protocol.sm_session_registry,
                         registry: &websocket_state.deps.protocol.connection_registry,
                         user_registry: &websocket_state.deps.protocol.user_registry,
-                        pending_storage: &websocket_state.deps.protocol.pending_delivery_storage,
+                        pending_storage: &pending_storage,
                         blocklist: &blocklist,
                         server_domain: tenant.domain(),
                         recent_tombstones: &recent_tombstones,
@@ -2713,7 +2759,7 @@ pub(crate) async fn run_graceful_shutdown_drain(
                 let _ =
                     crate::sm_promotion::scrub_pending_for_tombstones_recorded_during_promotion(
                         &websocket_state.deps.protocol.sm_session_registry,
-                        &websocket_state.deps.protocol.pending_delivery_storage,
+                        &pending_storage,
                         &recent_tombstones,
                         "Graceful shutdown",
                     )
@@ -2835,11 +2881,7 @@ pub(crate) async fn run_graceful_shutdown_drain(
                 remaining_outcomes.account(&metric_stream_id);
                 let session_id =
                     waddle_xmpp::pending_delivery::SmSessionId::new(session.stream_id.clone());
-                crate::sm_promotion::confirm_pending_promotion(
-                    &websocket_state.deps.protocol.pending_delivery_storage,
-                    &session_id,
-                )
-                .await;
+                crate::sm_promotion::confirm_pending_promotion(&pending_storage, &session_id).await;
                 if let Err(error) = websocket_state
                     .deps
                     .protocol
@@ -2849,13 +2891,7 @@ pub(crate) async fn run_graceful_shutdown_drain(
                 {
                     warn!(%error, "Graceful shutdown: ingress stream retirement failed");
                 }
-                if let Err(error) = websocket_state
-                    .deps
-                    .protocol
-                    .pending_delivery_storage
-                    .release_claim(&session_id)
-                    .await
-                {
+                if let Err(error) = pending_storage.release_claim(&session_id).await {
                     warn!(
                         jid = %session.jid,
                         stream_id = %session.stream_id,
@@ -3269,15 +3305,29 @@ pub(crate) fn spawn_destroy_completion_janitor(websocket_state: &Arc<WebSocketSt
             let _ = crate::server::routes::websocket::drain_destroy_completions(&state, None).await;
             // A failed reading records nothing, so the previous depth and
             // age stand instead of a fabricated zero.
-            if let Ok((waiting, oldest)) =
-                crate::muc_destroy_completion_outbox::destroy_completion_backlog(
-                    state.deps.app_state.db_pool.global(),
-                    crate::time::now_ms(),
-                )
-                .await
-            {
+            // The backlog is the sum over the deployment's database and each
+            // served tenant's own, with the age of the oldest waiting row.
+            let mut waiting_total = 0u64;
+            let mut oldest_age = Duration::ZERO;
+            let mut complete = true;
+            for db in crate::server::tenant_outboxes::backlog_dbs(&state) {
+                if let Ok((waiting, oldest)) =
+                    crate::muc_destroy_completion_outbox::destroy_completion_backlog(
+                        db.global(),
+                        crate::time::now_ms(),
+                    )
+                    .await
+                {
+                    waiting_total = waiting_total.saturating_add(waiting);
+                    oldest_age = oldest_age.max(oldest);
+                } else {
+                    complete = false;
+                }
+            }
+            if complete {
                 waddle_xmpp::telemetry::authority::record_destroy_completion_backlog(
-                    waiting, oldest,
+                    waiting_total,
+                    oldest_age,
                 );
             }
             // A heartbeat: the drain reports no outcome, so this proves

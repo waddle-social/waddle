@@ -72,7 +72,7 @@ pub(super) async fn execute(
     else {
         return EffectOutcome::Unavailable;
     };
-    let Some(storage) = deps.pending_delivery_storage else {
+    let Some(storage) = deps.pending_of(&row.recipient) else {
         return EffectOutcome::Unavailable;
     };
     // Each failed store drops its transaction before the next attempt. Only

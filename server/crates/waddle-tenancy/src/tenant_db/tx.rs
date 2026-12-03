@@ -9,7 +9,7 @@ use std::collections::HashSet;
 use std::future::Future;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, Ordering};
 use std::sync::mpsc::{Receiver, Sender};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex};
 
 use tokio::sync::oneshot;
 use tokio::task::{self, Id};
@@ -176,7 +176,11 @@ fn current_key() -> Option<TaskKey> {
 
 impl WriteRegistry {
     fn holders(&self) -> std::sync::MutexGuard<'_, HashSet<TaskKey>> {
-        self.holders.lock().unwrap_or_else(PoisonError::into_inner)
+        // A poisoned registry may misreport reentrancy; fail-stop rather than
+        // inspect the poisoned guard.
+        self.holders
+            .lock()
+            .unwrap_or_else(|_poisoned| std::process::abort())
     }
 
     /// Fail if the current task already holds a write transaction here.

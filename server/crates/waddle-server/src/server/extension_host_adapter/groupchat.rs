@@ -159,7 +159,11 @@ impl ExtensionHostAdapter {
             if expired() {
                 return Err(ExtensionHostAdapterError::DeadlineExceeded);
             }
-            let deps = self.interpret_deps(invocation.session.as_ref(), tenant.domain());
+            let stores = crate::server::tenant_background::TenantInterpretStores::of_tenant(
+                &self.state,
+                &tenant,
+            );
+            let deps = self.interpret_deps(&stores, invocation.session.as_ref(), tenant.domain());
             let planned = interpret::plan_extension_bot_groupchat(
                 &deps,
                 room.clone(),

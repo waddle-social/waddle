@@ -237,16 +237,14 @@ async fn room_snapshot(
     state: &WebSocketState,
     room_jid: &BareJid,
 ) -> Result<Option<RoomSnapshot>, ()> {
-    let room = state
-        .deps
-        .protocol
-        .room_registry
-        .ask(GetRoom {
-            room_jid: room_jid.clone(),
-        })
-        .reply_timeout(ROOM_ASK_TIMEOUT)
-        .await
-        .map_err(|_| ())?;
+    let room =
+        crate::server::routes::websocket::handlers::tenant_stores::room_registry(state, room_jid)
+            .ask(GetRoom {
+                room_jid: room_jid.clone(),
+            })
+            .reply_timeout(ROOM_ASK_TIMEOUT)
+            .await
+            .map_err(|_| ())?;
     let Some(room_actor) = room else {
         return Ok(None);
     };

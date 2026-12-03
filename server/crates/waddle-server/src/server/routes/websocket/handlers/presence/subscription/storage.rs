@@ -2,14 +2,16 @@ use super::{warn, BareJid, DatabaseBlockingStorage, DatabaseRosterStorage, WebSo
 
 pub(in crate::server::routes::websocket::handlers::presence) async fn roster_storage(
     state: &WebSocketState,
+    account: &BareJid,
 ) -> Option<DatabaseRosterStorage> {
-    Some(state.deps.app_state.db_pool.roster_storage().clone())
+    Some(crate::server::routes::websocket::handlers::tenant_stores::roster(state, account))
 }
 
 pub(in crate::server::routes::websocket::handlers::presence) fn blocking_storage(
     state: &WebSocketState,
-) -> &DatabaseBlockingStorage {
-    state.deps.app_state.db_pool.blocking_storage()
+    account: &BareJid,
+) -> DatabaseBlockingStorage {
+    crate::server::routes::websocket::handlers::tenant_stores::blocking(state, account)
 }
 
 pub(in crate::server::routes::websocket::handlers::presence) async fn recipient_blocks_sender(
@@ -17,7 +19,10 @@ pub(in crate::server::routes::websocket::handlers::presence) async fn recipient_
     recipient: &BareJid,
     sender: &BareJid,
 ) -> bool {
-    match blocking_storage(state).is_blocked(recipient, sender).await {
+    match blocking_storage(state, recipient)
+        .is_blocked(recipient, sender)
+        .await
+    {
         Ok(blocked) => blocked,
         Err(error) => {
             warn!(error = %error, recipient = %recipient, sender = %sender, "Failed to check blocking state");

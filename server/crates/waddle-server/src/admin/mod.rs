@@ -172,7 +172,15 @@ pub(crate) async fn is_tenant_community_owner(
     if is_owner_in(&scope.owners, jid) {
         return true;
     }
-    match state
+    let Some(runtime) = state.tenant_runtime_for_scope(scope) else {
+        warn!(
+            jid = %jid,
+            spaces_jid = %scope.spaces_jid,
+            "no runtime for the administered tenant; denying admin access",
+        );
+        return false;
+    };
+    match runtime
         .pubsub_storage
         .list_entity_affiliations(&scope.spaces_jid, jid)
         .await
@@ -209,7 +217,13 @@ async fn dynamic_owner_signal(
     state: &AppState,
     jid: &BareJid,
 ) -> Result<bool, waddle_xmpp::XmppError> {
-    let rows = state
+    // The default tenant's owners: its runtime, named explicitly.
+    let runtime = state.tenant_runtimes.default().ok_or_else(|| {
+        waddle_xmpp::XmppError::internal_server_error(Some(
+            "no runtime for the default tenant".to_string(),
+        ))
+    })?;
+    let rows = runtime
         .pubsub_storage
         .list_entity_affiliations(&state.spaces_jid, jid)
         .await?;
@@ -362,6 +376,7 @@ mod tests {
         // env-listed JID still gets admin.
         let mut state = fresh_state().await;
         state.pubsub_storage = Arc::new(failing_storage::FailingStorage);
+        state.rebind_tenant_runtimes();
         set_owners(&mut state, vec![jid("admin@localhost")]);
 
         assert!(is_community_owner(&state, &jid("admin@localhost")).await);
@@ -373,6 +388,7 @@ mod tests {
         // lookup must NOT grant admin.
         let mut state = fresh_state().await;
         state.pubsub_storage = Arc::new(failing_storage::FailingStorage);
+        state.rebind_tenant_runtimes();
         // No bootstrap owners — so the dynamic path is the only chance.
 
         assert!(!is_community_owner(&state, &jid("alice@localhost")).await);

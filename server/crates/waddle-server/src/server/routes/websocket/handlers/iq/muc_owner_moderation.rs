@@ -462,10 +462,7 @@ async fn complete_destroy_snapshot(
     } else {
         // Nondurable actors use a random occupancy incarnation. The local
         // destroy barrier still prevents replacement while cleanup runs.
-        state
-            .deps
-            .protocol
-            .pubsub_storage
+        crate::server::routes::websocket::handlers::tenant_stores::pubsub(state, &room_jid)
             .list_nodes(&room_jid)
             .await
             .map_err(|error| {
@@ -479,7 +476,7 @@ async fn complete_destroy_snapshot(
             .collect()
     };
     for node in planning_nodes {
-        state.deps.protocol.pubsub_storage.delete_node(&room_jid, &node).await
+        crate::server::routes::websocket::handlers::tenant_stores::pubsub(state, &room_jid).delete_node(&room_jid, &node).await
             .map_err(|error| { warn!(room = %room_jid, %error, "Failed to remove destroyed event workspace planning data"); })?;
     }
     if let Some(lifecycle) = snapshot.lifecycle {
@@ -1440,9 +1437,14 @@ pub(super) async fn handle_muc_owner_and_moderation_iq_as(
             // occupant the terminal destroy removes is notified.
             let destroy_request = parse_destroy_request(iq).unwrap_or_default();
             let attempt = waddle_xmpp::muc::DestroyAttemptId::generate();
-            let snapshot = match RoomRegistry::wrap(state.deps.protocol.room_registry.clone())
-                .seal_room_for_destroy_snapshot(room_jid.clone(), attempt)
-                .await
+            let snapshot = match RoomRegistry::wrap(
+                crate::server::routes::websocket::handlers::tenant_stores::room_registry(
+                    state, &room_jid,
+                )
+                .clone(),
+            )
+            .seal_room_for_destroy_snapshot(room_jid.clone(), attempt)
+            .await
             {
                 Ok(room) => room,
                 Err(error) => {
@@ -1452,9 +1454,14 @@ pub(super) async fn handle_muc_owner_and_moderation_iq_as(
                     // retained SnapshotPreseal phase reconciles itself on a
                     // later registry touch and never commits a destroy
                     // without a persisted completion.
-                    match RoomRegistry::wrap(state.deps.protocol.room_registry.clone())
-                        .abort_destroy_room_attempt(room_jid.clone(), attempt)
-                        .await
+                    match RoomRegistry::wrap(
+                        crate::server::routes::websocket::handlers::tenant_stores::room_registry(
+                            state, &room_jid,
+                        )
+                        .clone(),
+                    )
+                    .abort_destroy_room_attempt(room_jid.clone(), attempt)
+                    .await
                     {
                         Ok(true) | Ok(false) => {}
                         Err(abort_error) => {
@@ -1482,9 +1489,14 @@ pub(super) async fn handle_muc_owner_and_moderation_iq_as(
                 .await
                 .is_err()
             {
-                match RoomRegistry::wrap(state.deps.protocol.room_registry.clone())
-                    .abort_destroy_room_attempt(room_jid.clone(), attempt)
-                    .await
+                match RoomRegistry::wrap(
+                    crate::server::routes::websocket::handlers::tenant_stores::room_registry(
+                        state, &room_jid,
+                    )
+                    .clone(),
+                )
+                .abort_destroy_room_attempt(room_jid.clone(), attempt)
+                .await
                 {
                     Ok(true) => discard_persisted_destroy_completion(state, attempt).await,
                     Ok(false) => {}
@@ -1504,9 +1516,14 @@ pub(super) async fn handle_muc_owner_and_moderation_iq_as(
                 warn!(room = %room_jid, %error, "Failed to retain MUC destroy completion");
                 cancel_destroy_completion_attempt(state, attempt).await;
                 discard_persisted_destroy_completion(state, attempt).await;
-                if let Err(error) = RoomRegistry::wrap(state.deps.protocol.room_registry.clone())
-                    .abort_destroy_room_attempt(room_jid.clone(), attempt)
-                    .await
+                if let Err(error) = RoomRegistry::wrap(
+                    crate::server::routes::websocket::handlers::tenant_stores::room_registry(
+                        state, &room_jid,
+                    )
+                    .clone(),
+                )
+                .abort_destroy_room_attempt(room_jid.clone(), attempt)
+                .await
                 {
                     warn!(room = %room_jid, %error, "Failed to reopen MUC room after destroy completion registration failure");
                 }
@@ -1531,9 +1548,14 @@ pub(super) async fn handle_muc_owner_and_moderation_iq_as(
             // app-level rows (catalog row, group-DM tuples/bookmarks,
             // archive boundaries, invite ledger) are wiped afterwards,
             // strictly AFTER this commit.
-            match RoomRegistry::wrap(state.deps.protocol.room_registry.clone())
-                .destroy_room_with_attempt(room_jid.clone(), attempt)
-                .await
+            match RoomRegistry::wrap(
+                crate::server::routes::websocket::handlers::tenant_stores::room_registry(
+                    state, &room_jid,
+                )
+                .clone(),
+            )
+            .destroy_room_with_attempt(room_jid.clone(), attempt)
+            .await
             {
                 Ok(waddle_xmpp::muc::room_registry_actor::DestroyRoomOutcome::Destroyed) => {
                     let clustered = false;
@@ -1596,9 +1618,14 @@ pub(super) async fn handle_muc_owner_and_moderation_iq_as(
                 Err(waddle_xmpp::muc::room_registry_actor::RoomRegistryError::Unavailable) => {
                     cancel_destroy_completion_attempt(state, attempt).await;
                     discard_persisted_destroy_completion(state, attempt).await;
-                    match RoomRegistry::wrap(state.deps.protocol.room_registry.clone())
-                        .abort_destroy_room_attempt(room_jid.clone(), attempt)
-                        .await
+                    match RoomRegistry::wrap(
+                        crate::server::routes::websocket::handlers::tenant_stores::room_registry(
+                            state, &room_jid,
+                        )
+                        .clone(),
+                    )
+                    .abort_destroy_room_attempt(room_jid.clone(), attempt)
+                    .await
                     {
                         Ok(true) => {}
                         Ok(false) => {
@@ -1860,12 +1887,11 @@ pub(super) async fn handle_muc_owner_and_moderation_iq_as(
             )]
             .into();
         }
-        let moderated_target = match state
-            .deps
-            .protocol
-            .mam_storage
-            .get_message(&request.target_id)
-            .await
+        let moderated_target = match crate::server::routes::websocket::handlers::tenant_stores::mam(
+            state, &room_jid,
+        )
+        .get_message(&request.target_id)
+        .await
         {
             Ok(Some(message)) if message.to.to_string() == room_jid.to_string() => message,
             Ok(Some(_)) => {
@@ -1903,7 +1929,7 @@ pub(super) async fn handle_muc_owner_and_moderation_iq_as(
         // archived event and the tombstone all name that original.
         let moderated_target =
             match crate::server::routes::interpret::correction_target::resolve_correction_original(
-                &state.deps.protocol.mam_storage,
+                &crate::server::routes::websocket::handlers::tenant_stores::mam(state, &room_jid),
                 &room_jid,
                 moderated_target,
             )
@@ -2003,12 +2029,10 @@ pub(super) async fn handle_muc_owner_and_moderation_iq_as(
                 }),
                 nickname_generation: None,
             };
-            if let Err(error) = state
-                .deps
-                .protocol
-                .mam_storage
-                .store_message(&room_jid, &archived)
-                .await
+            if let Err(error) =
+                crate::server::routes::websocket::handlers::tenant_stores::mam(state, &room_jid)
+                    .store_message(&room_jid, &archived)
+                    .await
             {
                 warn!(room = %room_jid, target = %target_message_id, error = %error, "Failed to archive moderation event");
             }
@@ -2018,12 +2042,10 @@ pub(super) async fn handle_muc_owner_and_moderation_iq_as(
             // original room archive row with a moderation tombstone
             // whose `<retracted/>` carries `<moderated by/>` and the
             // optional reason.
-            let original_lookup = state
-                .deps
-                .protocol
-                .mam_storage
-                .get_message(&target_message_id)
-                .await;
+            let original_lookup =
+                crate::server::routes::websocket::handlers::tenant_stores::mam(state, &room_jid)
+                    .get_message(&target_message_id)
+                    .await;
             match original_lookup {
                 Ok(Some(original)) if original.to.to_string() == room_jid.to_string() => {
                     // Use the moderation message's server-assigned
@@ -2063,12 +2085,11 @@ pub(super) async fn handle_muc_owner_and_moderation_iq_as(
                             .and_then(|rich| rich.muc_sender.as_ref())
                             .map(|sender| sender.jid.to_bare()),
                     };
-                    match state
-                        .deps
-                        .protocol
-                        .mam_storage
-                        .replace_with_tombstone(&original.id, tombstone)
-                        .await
+                    match crate::server::routes::websocket::handlers::tenant_stores::mam(
+                        state, &room_jid,
+                    )
+                    .replace_with_tombstone(&original.id, tombstone)
+                    .await
                     {
                         Ok(true) => {
                             if let Some(stanza_id) = original.stanza_id.as_ref() {
@@ -2141,10 +2162,7 @@ pub(super) async fn handle_muc_owner_and_moderation_iq_as(
                     // in pending_delivery — scrub that layer with the
                     // same keys or the moderated content delivers
                     // verbatim at the recipient's next login.
-                    match state
-                        .deps
-                        .protocol
-                        .pending_delivery_storage
+                    match crate::server::routes::websocket::handlers::tenant_stores::pending_delivery(state, &room_jid)
                         .scrub_for_tombstone(&scrub_target)
                         .await
                     {

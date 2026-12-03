@@ -225,9 +225,10 @@ pub(crate) async fn maybe_broadcast_call_thread_ended_for(
         // this persists the same `ended` + `duration` onto the durable rows
         // keyed by the anchor's `urn:waddle:threads:0` thread id so the
         // threads view can surface the ended summary without replaying MAM.
-        if let Err(error) = state
-            .deps
-            .protocol
+        let Some(tenant_runtime) = state.runtime_of(room_jid) else {
+            return WebhookEffectOutcome::Retryable("tenant_runtime_missing");
+        };
+        if let Err(error) = tenant_runtime
             .inbox_storage
             .mark_call_thread_ended(room_jid, &active.thread_id, ended, &duration)
             .await
@@ -322,9 +323,10 @@ async fn complete_call_thread_from_fence(
             duration: duration.clone(),
         },
     );
-    if let Err(error) = state
-        .deps
-        .protocol
+    let Some(tenant_runtime) = state.runtime_of(room_jid) else {
+        return WebhookEffectOutcome::Retryable("tenant_runtime_missing");
+    };
+    if let Err(error) = tenant_runtime
         .inbox_storage
         .mark_call_thread_ended(room_jid, fence.thread_id.as_str(), ended, &duration)
         .await

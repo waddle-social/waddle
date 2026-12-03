@@ -62,9 +62,7 @@ pub(crate) async fn execute(route: MucUserRoute, deps: &Deps<'_>) -> super::Effe
     let proof = if accepted.is_empty() {
         let row_id = route.fallback.id.clone();
         let result = state
-            .deps
-            .protocol
-            .pending_delivery_storage
+            .pending_delivery_storage_of(&route.fallback.recipient)
             .insert(route.fallback)
             .await;
         let error = match result {
@@ -116,11 +114,9 @@ pub(crate) async fn compensate(failure: InviteDeliveryFailure, deps: &Deps<'_>) 
     };
     match failure {
         InviteDeliveryFailure::RemoveLedger(invite) => {
-            if let Err(error) = muc_invites::claim_invite(
-                state.deps.app_state.db_pool.global_actor().clone(),
-                &invite,
-            )
-            .await
+            if let Err(error) =
+                muc_invites::claim_invite(state.db_of(&invite.room).global_actor().clone(), &invite)
+                    .await
             {
                 tracing::warn!(%error, "Failed to remove undeliverable invitation");
             }
@@ -129,11 +125,9 @@ pub(crate) async fn compensate(failure: InviteDeliveryFailure, deps: &Deps<'_>) 
             muc_invite::rollback_muc_membership(&grant, deps).await;
         }
         InviteDeliveryFailure::RollbackMuc { grant, invite } => {
-            if let Err(error) = muc_invites::claim_invite(
-                state.deps.app_state.db_pool.global_actor().clone(),
-                &invite,
-            )
-            .await
+            if let Err(error) =
+                muc_invites::claim_invite(state.db_of(&invite.room).global_actor().clone(), &invite)
+                    .await
             {
                 tracing::warn!(%error, "Failed to remove undeliverable invitation");
             }

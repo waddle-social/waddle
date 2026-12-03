@@ -81,13 +81,20 @@ pub(crate) async fn register_extension_commands(
     let muc_domain = runtime.muc_domain().clone();
     let launch_manager = Arc::clone(&extension_manager);
     let launch_storage = Arc::clone(&pubsub_storage);
+    let launch_tenant = runtime.tenant_id().clone();
     let launch_owner = extension_pubsub_owner.clone();
     let launch_app_state = Arc::clone(&app_state);
     let launch_muc_domain = muc_domain.clone();
     command_registry
         .register(INVOKE_COMMAND_NODE, "Invoke extension action", move |ctx| {
             let manager = Arc::clone(&launch_manager);
-            let storage = Arc::clone(&launch_storage);
+            // The tenant's own PubSub store when it has one, read when the
+            // command runs: the tenant may open its services after install.
+            let storage = crate::server::tenant_background::pubsub_storage_for_tenant(
+                &launch_app_state,
+                &launch_tenant,
+                &launch_storage,
+            );
             let owner = launch_owner.clone();
             let app_state = Arc::clone(&launch_app_state);
             let muc_domain = launch_muc_domain.clone();
@@ -194,7 +201,8 @@ pub(crate) async fn register_extension_commands(
 
     for (plugin_id, descriptor) in extension_manager.command_descriptors() {
         let manager = Arc::clone(&extension_manager);
-        let storage = Arc::clone(&pubsub_storage);
+        let fallback_storage = Arc::clone(&pubsub_storage);
+        let tenant_id = runtime.tenant_id().clone();
         let owner = extension_pubsub_owner.clone();
         let app_state = Arc::clone(&app_state);
         let muc_domain = muc_domain.clone();
@@ -204,7 +212,11 @@ pub(crate) async fn register_extension_commands(
         command_registry
             .register(registered_node.clone(), registered_name, move |ctx| {
                 let manager = Arc::clone(&manager);
-                let storage = Arc::clone(&storage);
+                let storage = crate::server::tenant_background::pubsub_storage_for_tenant(
+                    &app_state,
+                    &tenant_id,
+                    &fallback_storage,
+                );
                 let owner = owner.clone();
                 let app_state = Arc::clone(&app_state);
                 let muc_domain = muc_domain.clone();

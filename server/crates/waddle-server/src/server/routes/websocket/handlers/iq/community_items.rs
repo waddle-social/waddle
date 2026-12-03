@@ -25,10 +25,7 @@ pub(super) async fn handle_community_items(
     // introduction in an older prod DB), surface an empty result
     // rather than `item-not-found` so the chat lands on its empty
     // state instead of an error banner.
-    match state
-        .deps
-        .protocol
-        .pubsub_storage
+    match crate::server::routes::websocket::handlers::tenant_stores::pubsub(state, &community_jid)
         .get_node(&community_jid, node)
         .await
     {
@@ -39,10 +36,7 @@ pub(super) async fn handle_community_items(
             return vec![iq_to_xml(build_pubsub_error(iq, PubSubError::NodeNotFound))];
         }
     }
-    match state
-        .deps
-        .protocol
-        .pubsub_storage
+    match crate::server::routes::websocket::handlers::tenant_stores::pubsub(state, &community_jid)
         .get_items(&community_jid, node, max_items, item_ids)
         .await
     {

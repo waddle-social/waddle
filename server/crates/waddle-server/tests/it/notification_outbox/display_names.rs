@@ -1,5 +1,6 @@
 use jid::{BareJid, Jid};
 use kameo::actor::ActorRef;
+use std::sync::Arc;
 use waddle_server::notification_outbox::{PushDisplayNameRequest, PushDisplayNameResolver};
 use waddle_server::test_support::{
     published_push_display_name_resolver, seed_local_account, websocket_state, WebSocketState,
@@ -45,7 +46,7 @@ async fn publish_vcard(
         .expect("publish vCard");
 }
 
-async fn resolve_direct(state: &WebSocketState, sender: &Jid) -> PushNames {
+async fn resolve_direct(state: &Arc<WebSocketState>, sender: &Jid) -> PushNames {
     published_push_display_name_resolver(state)
         .resolve(PushDisplayNameRequest {
             recipient: &bare(RECIPIENT),
@@ -196,7 +197,7 @@ async fn archive_room_message(state: &WebSocketState, sender: Jid, id: &StanzaId
 }
 
 async fn resolve_room(
-    state: &WebSocketState,
+    state: &Arc<WebSocketState>,
     sender: &Jid,
     archive_stanza_id: StanzaId,
 ) -> PushNames {

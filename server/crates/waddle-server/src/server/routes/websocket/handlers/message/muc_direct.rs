@@ -484,7 +484,9 @@ async fn handle_muc_mediated_decline(
     }
     let inbound_decline = mediated_decline(incoming)?;
     let decliner = bound_jid.to_bare();
-    let db_actor = state.deps.app_state.db_pool.global_actor().clone();
+    let db_actor = crate::server::routes::websocket::handlers::tenant_stores::db(state, &room_jid)
+        .global_actor()
+        .clone();
     let outstanding = match crate::server::routes::websocket::muc_invites::list_invites(
         db_actor.clone(),
         &room_jid,
@@ -1249,7 +1251,7 @@ mod tests {
             })) = &effect.effect
             {
                 assert!(
-                    deps.mam_storage
+                    deps.mam_of(&message.to.to_bare())
                         .expect("MAM storage")
                         .get_message(&message.id)
                         .await

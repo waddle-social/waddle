@@ -63,21 +63,20 @@ vault named **`Grafana-Cloud-Alerting`** with these fields:
 2. Every rule carries `severity` (`critical` | `warning`) and
    `team: waddle` labels, a `summary` annotation, and a `runbook`
    annotation (link the tracking issue when the rule fires on a known
-   bug — see SmUnackedEvictions and ClaimStorm).
+   bug — see SmUnackedEvictions).
 3. Derive the threshold from measured data and say so in the runbook:
    the P0 set's numbers come from the 2026-07-11/12 production audits
    (heartbeat >60s vs ~10s healthy; error-log rate >25/15m ≈ 10×
-   baseline; ClaimStorm >30/30m vs 0 healthy; evictions >100/h
+   baseline; evictions >100/h
    sustained 2h; zero-tolerance for poison pills, dead-letters, and
    pause timeouts).
 4. Open a PR — lint runs automatically; sync happens on merge.
 
 ## Known-firing rules
 
-`SmUnackedEvictions` (until #1316) and `ClaimStorm` (until
-#1294/#1295) fire on known-open bugs by design — an honest pager
-over a silent one. Their runbook annotations link the issues; tighten
-or quiet them when the fixes land.
+`SmUnackedEvictions` (until #1316) fires on a known-open bug by
+design — an honest pager over a silent one. Its runbook annotation
+links the issue; tighten or quiet it when the fix lands.
 
 ## Legacy-name aliases (#1330 contract phase)
 
@@ -101,8 +100,7 @@ keep answering after the text renderer's deletion. Notes:
   `xmpp_muc_rooms_active` gauge.
 - The source names assume Grafana Cloud's OTLP→Prometheus name
   normalization (unit annotations dropped, `_total` on monotonic
-  sums). Verify against live series before relying on a new alias;
-  see the ClusterHeartbeat runbook for the same caveat.
+  sums). Verify against live series before relying on a new alias.
 
 ## Ingress alert regression tests
 
@@ -136,15 +134,3 @@ This contract uses annotation count units and checks the translated series and
 recording aliases. A dimensionless-unit control must produce `_ratio`, which
 guards against bypassing translation. No tools are downloaded or cloud writes
 performed. Check the actual Grafana/Mimir series again after deployment.
-
-The same contract covers the clustering instruments the alert rules read,
-from `server/crates/waddle-server/src/clustering/alert_metric_contract.json`:
-each `(name, unit)` must translate to exactly its `prometheus_name`, and no
-spelling listed in `unexported_rule_spellings` may appear. A unit test in
-`clustering/metrics.rs` binds that fixture to the exported instruments, and
-`tests/push_otlp_contract.py` checks the Prometheus-parsed selectors of every
-loaded Mimir rule against the fixture, and requires each contracted alert to
-read its exported series. Broad or regex metric-name selectors fail this check:
-all rules must use exact metric names so an uncontracted clustering series
-cannot be hidden inside a selector. Renaming an instrument or changing its
-unit breaks a CI check before the alert goes silent.

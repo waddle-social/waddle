@@ -148,12 +148,10 @@ pub(super) async fn write(
         }
     };
 
-    if let Ok(Some(record)) = state
-        .deps
-        .protocol
-        .pubsub_storage
-        .get_node(service, &node)
-        .await
+    if let Ok(Some(record)) =
+        crate::server::routes::websocket::handlers::tenant_stores::pubsub(state, service)
+            .get_node(service, &node)
+            .await
     {
         let sender = Jid::from(service.clone());
         let local_audience: Arc<[_]> = written.local_audience.into();

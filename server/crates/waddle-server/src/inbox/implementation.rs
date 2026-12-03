@@ -90,6 +90,17 @@ impl DatabaseInboxStorage {
         Ok(storage)
     }
 
+    /// Wrap a tenant database whose schema is the consolidated baseline
+    /// (ADR-0022): no bootstrap DDL runs.
+    pub fn from_baseline_database(db: Database) -> Result<Self, InboxStorageError> {
+        if !db.schema_is_baseline() {
+            return Err(InboxStorageError::Other(
+                "inbox storage needs a baseline-schema tenant database".to_string(),
+            ));
+        }
+        Ok(Self { db })
+    }
+
     pub fn database(&self) -> Database {
         self.db.clone()
     }

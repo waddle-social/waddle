@@ -177,7 +177,13 @@ async fn external_bookmark_destruction_preserves_same_named_local_catalog_channe
     catalog_channel(&state).await;
     destroy_space_channel(
         &state,
-        super::SpaceService::of(&state, &state.default_tenant_scope(), "localhost"),
+        super::SpaceService::of(
+            &state
+                .tenant_runtime_for_scope(&state.default_tenant_scope())
+                .expect("default tenant runtime"),
+            &state.default_tenant_scope(),
+            "localhost",
+        ),
         &"dormant@remote.example".parse().expect("remote room"),
     )
     .await

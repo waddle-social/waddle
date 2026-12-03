@@ -150,15 +150,17 @@ pub async fn run_startup_backfill(
     deps: &ProfilePublishDeps,
     cancel: CancellationToken,
 ) -> BackfillReport {
-    let db_actor = deps.state.deps.app_state.db_pool.global_actor();
-
-    let rows = match load_users(db_actor).await {
-        Ok(rows) => rows,
-        Err(error) => {
-            warn!(error = %error, "Profile backfill aborted at user load");
-            return BackfillReport::default();
+    // Each served tenant's accounts are in its own database.
+    let mut rows = Vec::new();
+    for db in crate::server::tenant_sweeps::served_dbs(&deps.state) {
+        match load_users(db.global_actor()).await {
+            Ok(loaded) => rows.extend(loaded),
+            Err(error) => {
+                warn!(error = %error, "Profile backfill aborted at user load");
+                return BackfillReport::default();
+            }
         }
-    };
+    }
     let mut report = BackfillReport {
         total: rows.len(),
         ..BackfillReport::default()
@@ -253,7 +255,8 @@ async fn process_row(
         }
     };
 
-    let db_actor = deps.state.deps.app_state.db_pool.global_actor();
+    let db = crate::server::tenant_sweeps::db_of(&deps.state, &bare);
+    let db_actor = db.global_actor();
 
     // Track whether the malformed-URL persist needs to fire later —
     // we don't want to abort the whole row just because the PHOTO

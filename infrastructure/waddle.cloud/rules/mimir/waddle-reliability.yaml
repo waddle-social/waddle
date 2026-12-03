@@ -3,34 +3,14 @@ groups:
     - name: waddle-scrape
       rules:
         - alert: ScrapeAbsent
-          expr: (count(up{job="waddle-server"} == 1) or vector(0)) < 2
+          expr: (count(up{job="waddle-next-server"} == 1) or vector(0)) < 1
           for: 5m
           labels:
             severity: critical
             team: waddle
           annotations:
-            runbook: Check pod status in the waddle namespace and the grafana-alloy scrape pipeline. 2 replicas are expected; the alloy scrape generates the `up` series. The `or vector(0)` keeps this firing even when every series vanishes (Alloy down, discovery empty) — total outage must not be the silent case.
-            summary: Fewer than 2 waddle-server replicas are being scraped — a pod stopped reporting or the Alloy scrape is broken.
-    - name: waddle-clustering
-      rules:
-        - alert: ClusterHeartbeatStale
-          expr: max(waddle_clustering_node_heartbeat_age_milliseconds or waddle_clustering_node_heartbeat_age) > 60000
-          for: 5m
-          labels:
-            severity: critical
-            team: waddle
-          annotations:
-            runbook: Identify the stale node via the per-pod series, check its pod and Postgres lease writes. Node-death scenarios (claim leaks, orphaned sessions) follow if this persists. The instrument is `waddle.clustering.node_heartbeat_age` (unit ms, no unit in the name — #1437); the expression ORs the two plausible OTLP-exported spellings (with and without the translated `_milliseconds` suffix) — after verifying the live series name in Grafana, prune to the real one. Caveat - the gauge is self-reported, so a fully dead node goes stale rather than large; ScrapeAbsent is the backstop for that case.
-            summary: A cluster node heartbeat is older than 60s (healthy steady-state is ~10s) — node death or lease-write stall.
-        - alert: ClusterHeartbeatMissing
-          expr: absent(waddle_clustering_node_heartbeat_age_milliseconds) and absent(waddle_clustering_node_heartbeat_age)
-          for: 15m
-          labels:
-            severity: warning
-            team: waddle
-          annotations:
-            runbook: ClusterHeartbeatStale can only evaluate while its series exists - this companion fires when every plausible spelling of the heartbeat series is absent, which means the metric was renamed, the clustering exporter broke, or rules synced before a server deploy. Verify the live series name in Grafana and prune the or-chain plus this rule's absent() list to the real one.
-            summary: The cluster heartbeat series is missing entirely - the staleness alert has silently stopped evaluating.
+            runbook: Check pod status in the waddle-next namespace and the grafana-alloy scrape pipeline. 1 replica is expected (WaddleServer spec.replicas); the alloy scrape generates the `up` series. The `or vector(0)` keeps this firing even when every series vanishes (Alloy down, discovery empty) — total outage must not be the silent case.
+            summary: No waddle-next server replica is being scraped — a pod stopped reporting or the Alloy scrape is broken.
     - name: waddle-pending-delivery
       rules:
         - alert: PendingDeliveryPoisonPill
@@ -290,23 +270,6 @@ groups:
           annotations:
             runbook: https://github.com/waddle-social/waddle/blob/main/server/docs/operations/ingress-authority.md
             summary: "Ingress maintenance failed or timed out in the last hour; inspect phase outcomes, lineage attestation and database contention."
-        - alert: IngressGcBacklog
-          expr: max(cnpg_waddle_ingress_gc_eligible_messages) > 0
-          for: 6h
-          labels:
-            severity: warning
-            team: waddle
-          annotations:
-            runbook: https://github.com/waddle-social/waddle/blob/main/server/docs/operations/ingress-authority.md
-            summary: "GC-eligible ingress messages persisted for 6h; periodic maintenance should drain retention work even without committed decisions."
-        - alert: IngressGcAge
-          expr: max(cnpg_waddle_ingress_gc_oldest_eligible_age_seconds) > 777600
-          labels:
-            severity: warning
-            team: waddle
-          annotations:
-            runbook: https://github.com/waddle-social/waddle/blob/main/server/docs/operations/ingress-authority.md
-            summary: "The oldest GC-eligible ingress message is older than 9 days."
         - alert: IngressTxSlow
           expr: histogram_quantile(0.99, sum by (le) (rate(ingress_tx_duration_seconds_bucket[10m]))) > 2
           for: 30m
@@ -316,136 +279,6 @@ groups:
           annotations:
             runbook: https://github.com/waddle-social/waddle/blob/main/server/docs/operations/ingress-authority.md
             summary: "The ingress transaction p99 exceeded 2 seconds for 30m."
-        - alert: IngressNonTerminalAge
-          expr: max(cnpg_waddle_ingress_nonterminal_age_oldest_seconds) > 600
-          for: 10m
-          labels:
-            severity: warning
-            team: waddle
-          annotations:
-            runbook: https://github.com/waddle-social/waddle/blob/main/server/docs/operations/ingress-authority.md
-            summary: "A canonical ingress obligation stayed older than the 10-minute completion budget for 10m. This includes a flat backlog that the growth alert cannot detect. Inspect pending intent pairs and maintenance recovery classifications; normal offline custody can settle ingress without waiting for recipient return. Legacy route_direct residue requires reviewed operator repair, not blanket completion receipts."
-        - alert: IngressNonTerminalBacklog
-          expr: max by (kind) (cnpg_waddle_ingress_nonterminal_messages{kind!="none"}) > (max by (kind) (cnpg_waddle_ingress_nonterminal_messages offset 1h) or max by (kind) (cnpg_waddle_ingress_nonterminal_messages) * 0)
-          for: 10m
-          labels:
-            severity: warning
-            team: waddle
-          annotations:
-            runbook: https://github.com/waddle-social/waddle/blob/main/server/docs/operations/ingress-authority.md
-            summary: "The count of canonical ingress rows that stayed non-terminal for more than 10 minutes grew over the last hour (#1803: growth, not a standing floor, is the signal; read the gauge itself for the absolute backlog); kind is the unreceipted intent kind family, or terminalization when only terminalization is missing. Maintenance recovery re-executes recoverable recorded families; deferred and unrecoverable work stays pending. Check ingress_maintenance_unrecoverable_obligations_total alongside ingress_maintenance_runs_total with outcome!=complete; a complete recovery sweep can still leave unsupported backlog. GC cannot reclaim these rows."
-        - alert: IngressMailboxDeadLetters
-          expr: max(cnpg_waddle_ingress_mailbox_dead_letters_pending_entries) > 0
-          for: 5m
-          labels:
-            severity: warning
-            team: waddle
-          annotations:
-            runbook: https://github.com/waddle-social/waddle/blob/main/docs/runbooks/node-recovery-and-drain.md#dead-lettered-mailbox-lanes
-            summary: "One or more durable-mailbox entries are parked as dead letters and blocking their lane. Inspect with `waddle-server mailbox-dead-letters list` and repair once the underlying cause is resolved."
-        - alert: IngressRoomRequestUnconsumedDecisions
-          expr: max(ingress_mailbox_room_requests_unconsumed_decisions) > 0
-          for: 15m
-          labels:
-            severity: warning
-            team: waddle
-          annotations:
-            runbook: https://github.com/waddle-social/waddle/blob/main/docs/runbooks/node-recovery-and-drain.md#dead-lettered-mailbox-lanes
-            summary: "Decided room requests stayed unconsumed past the consumption grace for 15m. Every replica reports the same database count (aggregated with max); inspect unsettled rows in `ingress_room_requests` and pending dead-lettered mailbox lanes."
-        - alert: IngressCnpgQueriesMissing
-          expr: absent(cnpg_waddle_ingress_gc_eligible_messages) or absent(cnpg_waddle_ingress_gc_oldest_eligible_age_seconds) or absent(cnpg_waddle_ingress_nonterminal_age_oldest_seconds) or absent(cnpg_waddle_ingress_nonterminal_messages{kind="none"}) or absent(cnpg_waddle_ingress_mailbox_dead_letters_pending_entries)
-          for: 15m
-          labels:
-            severity: warning
-            team: waddle
-          annotations:
-            runbook: https://github.com/waddle-social/waddle/blob/main/server/docs/operations/ingress-authority.md
-            summary: "Primary-only ingress custom-query series are absent, including the always-present non-terminal oldest-age query, the dead-letter mailbox query, and the backlog query's kind=none sentinel; IngressGcBacklog, IngressGcAge, IngressNonTerminalAge, IngressNonTerminalBacklog or IngressMailboxDeadLetters may be blind. Check the CNPG collector and monitoring query configuration."
-    # Grafana Cloud Mimir caps each rule group at 20 rules.
-    # Keep ingress and PostgreSQL capacity rules in separate groups.
-    - name: waddle-postgres
-      rules:
-        - alert: PostgresCnpgSeriesMissing
-          expr: ((count(up{job="cloudnative-pg"} == 1) or vector(0)) < 2) or absent(cnpg_last_error)
-          for: 15m
-          labels:
-            severity: warning
-            team: waddle
-          annotations:
-            runbook: https://github.com/waddle-social/waddle/blob/main/server/docs/operations/ingress-authority.md ; https://github.com/waddle-social/waddle/issues/1695
-            summary: Fewer than 2 CloudNativePG instances are being scraped (2 expected), or the core `cnpg_last_error` family is absent although the scrapes succeed — a standby or the primary stopped exporting, the Alloy cnpg scrape broke, or the exporter renamed/dropped its families; the backend/WAL/collector rules are evaluating against a partial cluster. The `or vector(0)` keeps this firing when every target vanishes.
-        - alert: PostgresBackendsHigh
-          expr: max by (instance) (sum by (instance) (cnpg_backends_total) / on (instance) group_left() cnpg_pg_settings_setting{name="max_connections"}) > 0.8
-          for: 10m
-          labels:
-            severity: warning
-            team: waddle
-          annotations:
-            runbook: https://github.com/waddle-social/waddle/blob/main/server/docs/operations/ingress-authority.md ; https://github.com/waddle-social/waddle/issues/1695
-            summary: PostgreSQL backend utilization exceeded 80% of max_connections for 10m. Derivation (2026-08-20 preflight) - max_connections=100, 44 in use; the dedicated ingress authority pool is bounded at 4 connections per pod; including the existing pools on the surge pod, the 3-pod rollout peaks at approximately 77 connections, so 80% leaves headroom above the worst rollout case.
-        - alert: PostgresWalVolumeHigh
-          expr: max by (instance) (cnpg_collector_pg_wal{value="size"} / on (instance) group_left() cnpg_collector_pg_wal{value="volume_size"}) > 0.7
-          for: 10m
-          labels:
-            severity: warning
-            team: waddle
-          annotations:
-            runbook: https://github.com/waddle-social/waddle/blob/main/server/docs/operations/ingress-authority.md ; https://github.com/waddle-social/waddle/issues/1695
-            summary: PostgreSQL WAL volume utilization exceeded 70% for 10m. Derivation - 620 MB of 2 GiB (29%) measured 2026-08-20; 70% is the standard volume guard.
-        - alert: PostgresWalRateHigh
-          expr: max by (instance) (rate(cnpg_collector_wal_bytes[10m])) > 1048576
-          for: 30m
-          labels:
-            severity: warning
-            team: waddle
-          annotations:
-            runbook: https://github.com/waddle-social/waddle/blob/main/server/docs/operations/ingress-authority.md ; https://github.com/waddle-social/waddle/issues/1695
-            summary: PostgreSQL WAL generation exceeded 1 MiB/s for 30m. Derivation - measured 5.6 KB/s live and ≈10 KB/s long-run average on 2026-08-20; 1 MiB/s is ≈100-180x that.
-        - alert: PostgresCollectorError
-          expr: max(cnpg_collector_last_collection_error) > 0
-          for: 15m
-          labels:
-            severity: warning
-            team: waddle
-          annotations:
-            runbook: https://github.com/waddle-social/waddle/blob/main/server/docs/operations/ingress-authority.md ; https://github.com/waddle-social/waddle/issues/1695
-            summary: The CNPG metrics collector reported an error for 15m. Uses `cnpg_collector_last_collection_error`, which reflects the latest collection; observed 2026-08-21 that `cnpg_last_error` stays at 1 after user-query errors stop (sticky until the instance manager restarts), so it is only used as a presence guard.
-        - alert: PostgresDataPvcHigh
-          expr: max by (persistentvolumeclaim) (kubelet_volume_stats_used_bytes{namespace="waddle",persistentvolumeclaim=~"postgresql-[0-9]+"}) / on (persistentvolumeclaim) max by (persistentvolumeclaim) (kubelet_volume_stats_capacity_bytes{namespace="waddle",persistentvolumeclaim=~"postgresql-[0-9]+"}) > 0.7
-          for: 10m
-          labels:
-            severity: warning
-            team: waddle
-          annotations:
-            runbook: https://github.com/waddle-social/waddle/blob/main/server/docs/operations/ingress-authority.md ; https://github.com/waddle-social/waddle/issues/1695
-            summary: A PostgreSQL data PVC exceeded 70% utilization for 10m. Derivation - 281 MB of 10.67 GB used on 2026-08-20; 70% is the standard volume guard.
-        - alert: PostgresWalPvcHigh
-          expr: max by (persistentvolumeclaim) (kubelet_volume_stats_used_bytes{namespace="waddle",persistentvolumeclaim=~"postgresql-[0-9]+-wal"}) / on (persistentvolumeclaim) max by (persistentvolumeclaim) (kubelet_volume_stats_capacity_bytes{namespace="waddle",persistentvolumeclaim=~"postgresql-[0-9]+-wal"}) > 0.7
-          for: 10m
-          labels:
-            severity: warning
-            team: waddle
-          annotations:
-            runbook: https://github.com/waddle-social/waddle/blob/main/server/docs/operations/ingress-authority.md ; https://github.com/waddle-social/waddle/issues/1695
-            summary: A PostgreSQL WAL PVC exceeded 70% utilization for 10m. Derivation - 669 MB of 2.08 GB used on 2026-08-20; 70% is the standard volume guard.
-        - alert: PostgresDataPvcSeriesMissing
-          expr: (count(max by (persistentvolumeclaim) (kubelet_volume_stats_used_bytes{namespace="waddle",persistentvolumeclaim=~"postgresql-[0-9]+"}) / on (persistentvolumeclaim) max by (persistentvolumeclaim) (kubelet_volume_stats_capacity_bytes{namespace="waddle",persistentvolumeclaim=~"postgresql-[0-9]+"})) or vector(0)) < 2
-          for: 10m
-          labels:
-            severity: warning
-            team: waddle
-          annotations:
-            runbook: https://github.com/waddle-social/waddle/blob/main/server/docs/operations/ingress-authority.md ; https://github.com/waddle-social/waddle/issues/1695
-            summary: Fewer than two PostgreSQL data PVC utilization series are available after the used/capacity join.
-        - alert: PostgresWalPvcSeriesMissing
-          expr: (count(max by (persistentvolumeclaim) (kubelet_volume_stats_used_bytes{namespace="waddle",persistentvolumeclaim=~"postgresql-[0-9]+-wal"}) / on (persistentvolumeclaim) max by (persistentvolumeclaim) (kubelet_volume_stats_capacity_bytes{namespace="waddle",persistentvolumeclaim=~"postgresql-[0-9]+-wal"})) or vector(0)) < 2
-          for: 10m
-          labels:
-            severity: warning
-            team: waddle
-          annotations:
-            runbook: https://github.com/waddle-social/waddle/blob/main/server/docs/operations/ingress-authority.md ; https://github.com/waddle-social/waddle/issues/1695
-            summary: Fewer than two PostgreSQL WAL PVC utilization series are available after the used/capacity join.
     # Authority and transport invariants (#2046), promoted from
     # ../staged/ on 2026-11-15 once every series they read was
     # confirmed in production.
@@ -507,37 +340,6 @@ groups:
           annotations:
             runbook: docs/runbooks/node-recovery-and-drain.md, "Relay uncertainty backlog".
             summary: Submissions to a remote room owner ended without a known outcome.
-    - name: waddle-authority-restricted-runtime
-      rules:
-        # A process that refuses or fails an attachment exits after flushing
-        # its count, so its first exported sample is already non-zero and
-        # `increase()` has no baseline to rise from. Any non-zero sample is
-        # a refusal: a serving pod only ever exports the registered zero.
-        - alert: RestrictedStartupRefusing
-          expr: sum by (stage) (max_over_time(waddle_restricted_runtime_startup_refusals_total[15m])) > 0
-          labels:
-            severity: critical
-            team: waddle
-          annotations:
-            runbook: docs/runbooks/node-recovery-and-drain.md, "Restricted attach refusal at startup". The `stage` label says where. The pod exits after flushing this count, so the series comes from pods that have since restarted.
-            summary: A server pod refused to start under the restricted database role.
-        - alert: RestrictedAttachFailing
-          expr: sum by (store) (max_over_time(waddle_restricted_runtime_attach_failures_total[15m])) > 0
-          labels:
-            severity: critical
-            team: waddle
-          annotations:
-            runbook: docs/runbooks/node-recovery-and-drain.md, "Restricted attach refusal at startup". The `store` label names the store.
-            summary: A store failed its attachment verification under the restricted database role.
-        - alert: KeypoolActivationPendingTooLong
-          expr: sum(max_over_time(waddle_restricted_runtime_startup_refusals_total{stage="startup"}[10m])) > 0
-          for: 30m
-          labels:
-            severity: critical
-            team: waddle
-          annotations:
-            runbook: docs/runbooks/node-recovery-and-drain.md, "Stuck keypool activation". Read `SELECT state, activation_after FROM clustering_keypool` as the schema owner; a pending generation needs the owner phase run again after its activation time. The 10-minute window outlasts the restart back-off, so the condition holds for 30 minutes only while starts keep being refused. In the week before 2026-11-15 production refused starts for about two hours on 2026-11-14 while pods restarted in a loop, and at no other time.
-            summary: Pods have refused to start for 30 minutes at the store attachment stage.
     - name: waddle-authority-stream-management
       rules:
         - alert: SmResumeFailureRate
@@ -579,7 +381,7 @@ groups:
             runbook: The gauge is recorded only after a successful read. Check the destroy-completion janitor heartbeat (`waddle_janitor_sweeps_total{janitor="destroy_completion"}`) and database reads.
             summary: No pod has a successful reading of the room-destroy completion queue.
         - alert: OtlpPipelineSilent
-          expr: ((count(up{job="waddle-server"} == 1) or vector(0)) > 0) unless on () (count(target_info{job="waddle-server"}) > 0)
+          expr: ((count(up{job="waddle-next-server"} == 1) or vector(0)) > 0) unless on () (count(target_info{job="waddle-server"}) > 0)
           for: 10m
           labels:
             severity: critical

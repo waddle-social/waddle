@@ -38,7 +38,9 @@ impl ExtensionHostAdapter {
             return Err(ExtensionHostAdapterError::NotAuthorized);
         };
         let rows = super::super::xmpp_state::list_xmpp_channels(
-            self.state.deps.app_state.db_pool.global_actor().clone(),
+            crate::server::tenant_sweeps::db_of(&self.state, &account)
+                .global_actor()
+                .clone(),
             &scope.tenant,
             limit,
             offset,
@@ -73,11 +75,8 @@ impl ExtensionHostAdapter {
         invocation: &ExtensionInvocation,
     ) -> Result<Vec<HostSpace>, ExtensionHostAdapterError> {
         let spaces_jid = self.spaces_jid(invocation)?;
-        let nodes = self
-            .state
-            .deps
-            .protocol
-            .pubsub_storage
+        let pubsub = self.invocation_pubsub(invocation)?;
+        let nodes = pubsub
             .list_nodes(&spaces_jid)
             .await
             .map_err(|error| ExtensionHostAdapterError::Storage(error.to_string()))?;
@@ -105,11 +104,7 @@ impl ExtensionHostAdapter {
             {
                 continue;
             }
-            if self
-                .state
-                .deps
-                .protocol
-                .pubsub_storage
+            if pubsub
                 .get_node(&spaces_jid, &node)
                 .await
                 .map_err(|error| ExtensionHostAdapterError::Storage(error.to_string()))?
@@ -160,8 +155,11 @@ impl ExtensionHostAdapter {
             if !subscribed {
                 return Err(ExtensionHostAdapterError::NotAuthorized);
             }
-            let blocking =
-                DatabaseBlockingStorage::new(self.state.deps.app_state.db_pool.global().clone());
+            let blocking = DatabaseBlockingStorage::new(
+                crate::server::tenant_sweeps::db_of(&self.state, &invocation.actor_jid.to_bare())
+                    .global()
+                    .clone(),
+            );
             let actor_jid = jid::Jid::from(invocation.actor_jid.clone());
             let requester_blocks_target = blocking
                 .is_blocked(&invocation.actor_jid.to_bare(), target)
@@ -230,7 +228,7 @@ impl ExtensionHostAdapter {
         if invocation.actor_jid.to_bare() != *owner {
             return Err(ExtensionHostAdapterError::NotAuthorized);
         }
-        let storage = self.roster_storage().await?;
+        let storage = self.roster_storage(owner).await?;
         storage
             .get_roster(owner)
             .await

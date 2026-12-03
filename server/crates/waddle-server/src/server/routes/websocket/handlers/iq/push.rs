@@ -91,7 +91,7 @@ pub(super) async fn handle_push_iq(
             iq,
             state,
             tenant,
-            &bare_jid_s,
+            &bare_jid,
             enable,
             response_from,
             response_to,
@@ -127,10 +127,7 @@ pub(super) async fn handle_push_iq(
         return vec![iq_to_xml(build_push_disable_result(iq))];
     }
 
-    if let Err(error) = state
-        .deps
-        .protocol
-        .push_store
+    if let Err(error) = super::super::tenant_stores::push(state, &bare_jid)
         .remove(&bare_jid_s, &service_jid, disable.node.as_deref())
         .await
     {
@@ -152,7 +149,7 @@ async fn enable_remote_service(
     iq: &xmpp_parsers::iq::Iq,
     state: &WebSocketState,
     tenant: &TenantContext,
-    user: &str,
+    account: &jid::BareJid,
     enable: waddle_xmpp::xep::xep0357::PushEnable,
     response_from: Option<&str>,
     response_to: Option<&str>,
@@ -189,10 +186,14 @@ async fn enable_remote_service(
         ));
     };
     let service_jid = enable.jid.to_string();
-    let existing = match state.deps.protocol.push_store.get_for_user(user).await {
+    let user = account.to_string();
+    let existing = match super::super::tenant_stores::push(state, account)
+        .get_for_user(&user)
+        .await
+    {
         Ok(existing) => existing,
         Err(error) => {
-            warn!(user = %user, error = %error, "Failed to read push registrations");
+            warn!(user = %account, error = %error, "Failed to read push registrations");
             return refuse(internal_server_error_iq_error("Internal server error."));
         }
     };
@@ -211,12 +212,9 @@ async fn enable_remote_service(
     // "If the combination of JID and node has already been enabled, then
     // the server SHOULD use the last received request for any publish
     // options": the registration replaces the earlier one.
-    if let Err(error) = state
-        .deps
-        .protocol
-        .push_store
+    if let Err(error) = super::super::tenant_stores::push(state, account)
         .register(PushSubscription {
-            user_jid: user.to_owned(),
+            user_jid: user.clone(),
             service_jid,
             node: Some(node.as_str().to_owned()),
             publish_options: enable.publish_options.as_element().cloned(),
@@ -226,7 +224,7 @@ async fn enable_remote_service(
         })
         .await
     {
-        warn!(user = %user, error = %error, "Failed to store push registration");
+        warn!(user = %account, error = %error, "Failed to store push registration");
         return refuse(internal_server_error_iq_error("Internal server error."));
     }
     vec![iq_to_xml(build_push_enable_result(iq))]

@@ -1348,25 +1348,6 @@ mod tests {
     }
 
     #[test]
-    fn ingress_gc_backlog_rule_covers_idle_maintenance() {
-        let rules_path = std::path::Path::new(
-            &std::env::var_os("CARGO_MANIFEST_DIR").expect("test runner sets CARGO_MANIFEST_DIR"),
-        )
-        .join("../../../infrastructure/waddle.cloud/rules/mimir/waddle-reliability.yaml");
-        let rules = std::fs::read_to_string(&rules_path)
-            .unwrap_or_else(|error| panic!("read {}: {error}", rules_path.display()));
-        let expression = rules
-            .lines()
-            .skip_while(|line| !line.contains("alert: IngressGcBacklog"))
-            .nth(1)
-            .expect("IngressGcBacklog expression");
-        assert_eq!(
-            expression.trim(),
-            "expr: max(cnpg_waddle_ingress_gc_eligible_messages) > 0"
-        );
-    }
-
-    #[test]
     fn ingress_rules_cover_every_non_advancing_decision() {
         let rules_path = std::path::Path::new(
             &std::env::var_os("CARGO_MANIFEST_DIR").expect("test runner sets CARGO_MANIFEST_DIR"),

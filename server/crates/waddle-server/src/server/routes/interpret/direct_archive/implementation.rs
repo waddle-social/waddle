@@ -28,7 +28,7 @@ pub(in crate::server::routes::interpret) async fn archive_direct(
     message: Box<Message>,
 ) -> Option<ArchiveIdRewrite> {
     let mut message = *message;
-    let Some(_) = deps.mam_storage else {
+    let Some(_) = deps.mam_of(&archive_jid) else {
         debug!(
             archive_jid = %archive_jid,
             from = %from,
@@ -609,7 +609,8 @@ pub(in crate::server::routes::interpret::direct_archive) async fn update_direct_
     if !deps.serves(sender) {
         return;
     }
-    let global_db_actor = state.deps.app_state.db_pool.global_actor();
+    let tenant_db = state.db_of(archive_jid);
+    let global_db_actor = tenant_db.global_actor();
     let correction_target_message_id = if let Some(correction) =
         waddle_xmpp::xep::extract_correction_from_message(message)
     {
@@ -678,7 +679,7 @@ async fn correction_target_or_own_message(
     {
         return Ok(Some(target));
     }
-    let Some(mam_storage) = deps.mam_storage else {
+    let Some(mam_storage) = deps.mam_of(archive_jid) else {
         return Ok(None);
     };
     let authored = mam_storage
@@ -696,7 +697,7 @@ pub(in crate::server::routes::interpret) async fn resolve_direct_correction_targ
     sender: &BareJid,
     replaces_id: &str,
 ) -> Result<Option<waddle_xmpp::mam::RichMessageId>, waddle_xmpp::mam::MamStorageError> {
-    let Some(mam_storage) = deps.mam_storage else {
+    let Some(mam_storage) = deps.mam_of(archive_jid) else {
         return Ok(None);
     };
     let origin_id = waddle_xmpp_core::xep0359::OriginId::new(replaces_id);
@@ -735,7 +736,7 @@ pub(in crate::server::routes::interpret::direct_archive) async fn apply_direct_r
     if let Some(waddle_xmpp::xep::xep0424::RetractionKind::Request(retraction)) =
         waddle_xmpp::xep::xep0424::extract_retraction_from_message(message)
     {
-        if deps.mam_storage.is_some() {
+        if deps.mam_of(archive_jid).is_some() {
             let target_stanza_id =
                 apply_retraction_tombstone(deps, archive_jid, &retraction.retracts_id, message)
                     .await;
@@ -770,8 +771,9 @@ pub(in crate::server::routes::interpret::direct_archive) async fn apply_direct_r
                     return;
                 }
                 if let Some(state) = deps.web_socket_state {
+                    let tenant_db = state.db_of(archive_jid);
                     for intent in crate::server::routes::websocket::link_preview_refs::clear_resolved_message_preview_refs(
-                        state.deps.app_state.db_pool.global_actor(),
+                        tenant_db.global_actor(),
                         archive_jid,
                         &retraction.retracts_id,
                         &target_stanza_id.id,

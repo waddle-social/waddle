@@ -207,10 +207,7 @@ async fn lookup_dm_pin_target<'a>(
 ) -> Result<Option<DmPinTarget>, PlanFailure> {
     let mut failure = None;
     for archive in archives {
-        match state
-            .deps
-            .protocol
-            .mam_storage
+        match crate::server::routes::websocket::handlers::tenant_stores::mam(state, archive)
             .get_message_by_archive_or_stanza_id(archive, target)
             .await
         {
@@ -436,10 +433,7 @@ async fn dm_pin_delivery_blocked(
     }
     let sender_jid = jid::Jid::from(sender.clone());
     let recipient_jid = jid::Jid::from(recipient.clone());
-    match state
-        .deps
-        .protocol
-        .blocking_storage
+    match crate::server::routes::websocket::handlers::tenant_stores::blocking_dyn(state, recipient)
         .list_blocked_jid_entries(recipient)
         .await
     {
@@ -458,10 +452,7 @@ async fn dm_pin_delivery_blocked(
             return true;
         }
     }
-    match state
-        .deps
-        .protocol
-        .blocking_storage
+    match crate::server::routes::websocket::handlers::tenant_stores::blocking_dyn(state, sender)
         .list_blocked_jid_entries(sender)
         .await
     {

@@ -240,6 +240,8 @@ fn offline_pass_deps<'a>(
         dispatch_probe_budget: None,
         ingress_delivery_uow: None,
         ingress_delivery_stop: None,
+        #[cfg(test)]
+        unwired: &[],
         delivery_execution_context: super::DeliveryExecutionContext::Live,
         connection_registry: registry,
         user_registry: None,

@@ -1060,7 +1060,8 @@ pub(in crate::server::routes::interpret::route_to_connection) async fn reject_un
 ) -> Option<Vec<Stanza>> {
     let state = deps.web_socket_state?;
     let node = bare.node()?;
-    let actor = state.deps.app_state.db_pool.global_actor();
+    let tenant_db = state.db_of(bare);
+    let actor = tenant_db.global_actor();
     match crate::auth::local_account_exists(actor, node.as_str(), bare.domain().as_str()).await {
         Ok(true) => None,
         Ok(false) => Some(plan::bounce_nonexistent_with_carbons(deps, stanza).await),
@@ -1494,8 +1495,9 @@ pub(crate) async fn deliver_ordered_local_copy(
         .map(|obligation| obligation.into_relayed_for(target.clone()));
     // The generation of the connection this copy is written to. A sealed
     // room child is proven against it where the sealing actor is elsewhere.
+    let rooms = deps.rooms_of(&target.to_bare());
     let proof = crate::ingress::live_delivery::RoomChildProof {
-        registry: deps.room_registry,
+        registry: rooms.as_ref(),
         endpoint: entry.occupancy_session(),
     };
     let socket_enqueue = deps.connection_registry.capture_owned_enqueue_if_owner(

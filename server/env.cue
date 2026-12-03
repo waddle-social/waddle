@@ -48,7 +48,6 @@ let _namespaceRustTaskInputs = list.Concat([_rustInputs, [
 		"ci/contributors/cuenv.cue",
 		"ci/contributors/nix.cue",
 		"infrastructure/waddle.cloud/env.cue",
-		"infrastructure/waddle.cloud/gitops/waddle-server/postgresql-monitoring-ingress.yaml",
 		"infrastructure/waddle.cloud/rules/mimir/waddle-reliability.yaml",
 	]},
 ]])
@@ -1042,14 +1041,8 @@ schema.#Project & {
 
 					placeholder_digest="sha256:0000000000000000000000000000000000000000000000000000000000000000"
 					sample_digest="sha256:1111111111111111111111111111111111111111111111111111111111111111"
-					sample_git_sha="1111111111111111111111111111111111111111"
 					chart_render="$(mktemp)"
-					gitops_values="$(mktemp).yaml"
-					gitops_render="$(mktemp)"
-					gitops_kustomize="$(mktemp)"
 					modules_yaml="$(mktemp)"
-					published_values="$(mktemp).yaml"
-					published_render="$(mktemp)"
 					telemetry_render="$(mktemp)"
 					telemetry_empty_render="$(mktemp)"
 					lineage_default_render="$(mktemp)"
@@ -1065,8 +1058,6 @@ schema.#Project & {
 					)
 
 					cue vet .
-					cue vet . ../infrastructure/waddle.cloud/gitops/waddle-server/runtime-external-secret.yaml -d '#RuntimeExternalSecret'
-					cue vet deployment.cue ../infrastructure/waddle.cloud/gitops/waddle-server/apns-external-secret.yaml -d '#ApnsExternalSecret'
 					cue vet . ../infrastructure/waddle.cloud/gitops/waddle-server/spicedb-config-external-secret.yaml -d '#SpiceDbExternalSecret'
 					for manifest in ../infrastructure/waddle.cloud/gitops/waddle-server/*external-secret.yaml; do
 					  cue vet . "${manifest}" -d '#ExternalSecretNoDefaultPassword'
@@ -1269,67 +1260,6 @@ schema.#Project & {
 					  exit 1
 					fi
 
-					yq -o=yaml '.spec.values' ../infrastructure/waddle.cloud/gitops/waddle-server/helmrelease.yaml > "${gitops_values}"
-					yq -e '.spec.valuesFrom[] | select(.kind == "Secret" and .name == "waddle-apns-production" and .valuesKey == "WADDLE_APNS_SECRETS_CHECKSUM" and .targetPath == "apnsSecretChecksum" and .optional == false)' ../infrastructure/waddle.cloud/gitops/waddle-server/helmrelease.yaml > /dev/null
-					if grep -R "${placeholder_digest}" ../infrastructure/waddle.cloud/gitops/waddle-server; then
-					  echo "checked-in GitOps must not contain all-zero digest placeholders" >&2
-					  exit 1
-					fi
-					if grep -R "github-enricher" ../infrastructure/waddle.cloud/gitops/waddle-server; then
-					  echo "checked-in GitOps must not ship github-enricher" >&2
-					  exit 1
-					fi
-					for forbidden in "helm.sh/hook" "secret-bootstrap" "bootstrap-secrets" "bitnami/kubectl"; do
-					  if grep -R "${forbidden}" charts/waddle-server ../infrastructure/waddle.cloud/gitops/waddle-server; then
-					    echo "chart/GitOps must not contain removed bootstrap hook token: ${forbidden}" >&2
-					    exit 1
-					  fi
-					  if grep -q "${forbidden}" "${chart_render}"; then
-					    echo "rendered chart must not contain removed bootstrap hook token: ${forbidden}" >&2
-					    exit 1
-					  fi
-					done
-					cue vet . "${gitops_values}" -d '#CheckedInGitOpsValues'
-					helm lint charts/waddle-server \
-					  --set-string deployment.uuid=018f47b2-4b2e-7a3a-9a4c-52a5a6a9c1c1 \
-					  -f "${gitops_values}"
-					# CI-only stand-in: chart 0.4.4 hard-requires
-					# deployment.uuid — the REAL value must land in the infrastructure
-					# repo's helmrelease values before this chart version rolls out
-					# (see docs/operations/db-lineage.md). Without this stand-in the
-					# render gate would be blocked on a change outside this repo.
-					helm template waddle-server charts/waddle-server \
-					  --namespace waddle \
-					  --set-string deployment.uuid=018f47b2-4b2e-7a3a-9a4c-52a5a6a9c1c1 \
-					  --set-string apnsSecretChecksum=ci-apns-secret-checksum \
-					  -f "${gitops_values}" > "${gitops_render}"
-					for env_name in WADDLE_SESSION_KEY WADDLE_OCCUPANT_ID_SECRET; do
-					  yq -e "select(.kind == \"Deployment\") | .spec.template.spec.containers[] | select(.name == \"waddle-server\") | (.env // [])[] | select(.name == \"${env_name}\" and .valueFrom.secretKeyRef.name == \"waddle-runtime-secrets\" and .valueFrom.secretKeyRef.optional == false)" "${gitops_render}" > /dev/null
-					done
-					for apns_env in 'WADDLE_APNS_KEY_PATH|/var/run/secrets/waddle-apns/AuthKey.p8' 'WADDLE_APNS_TEAM_ID|F469T889XJ' 'WADDLE_APNS_KEY_ID|URPG5K3MR4' 'WADDLE_APNS_BUNDLE_ID|social.waddle.app'; do
-					  env_name="${apns_env%%|*}"
-					  env_value="${apns_env#*|}"
-					  yq -e "select(.kind == \"Deployment\") | .spec.template.spec.containers[] | select(.name == \"waddle-server\") | (.env // [])[] | select(.name == \"${env_name}\" and .value == \"${env_value}\")" "${gitops_render}" > /dev/null
-					done
-					yq -e 'select(.kind == "Deployment") | .spec.template.spec.volumes[] | select(.name == "apns-auth-key" and .secret.secretName == "waddle-apns-production" and .secret.defaultMode == 288 and .secret.items[0].key == "WADDLE_APNS_KEY_PEM" and .secret.items[0].path == "AuthKey.p8")' "${gitops_render}" > /dev/null
-					yq -e 'select(.kind == "Deployment") | .spec.template.spec.containers[] | select(.name == "waddle-server") | .volumeMounts[] | select(.name == "apns-auth-key" and .mountPath == "/var/run/secrets/waddle-apns" and .readOnly == true)' "${gitops_render}" > /dev/null
-					yq -e 'select(.kind == "Deployment") | .spec.template.metadata.annotations."checksum/apns-secret-value" == "ci-apns-secret-checksum"' "${gitops_render}" > /dev/null
-					kubectl kustomize ../infrastructure/waddle.cloud/gitops/waddle-server > "${gitops_kustomize}"
-					if grep -q "${placeholder_digest}" "${gitops_kustomize}"; then
-					  echo "rendered GitOps must not contain all-zero digest placeholders" >&2
-					  exit 1
-					fi
-					if grep -q "github-enricher" "${gitops_kustomize}"; then
-					  echo "rendered GitOps must not contain github-enricher" >&2
-					  exit 1
-					fi
-					for forbidden in "helm.sh/hook" "secret-bootstrap" "bootstrap-secrets" "bitnami/kubectl"; do
-					  if grep -q "${forbidden}" "${gitops_render}" || grep -q "${forbidden}" "${gitops_kustomize}"; then
-					    echo "rendered GitOps must not contain removed bootstrap hook token: ${forbidden}" >&2
-					    exit 1
-					  fi
-					done
-
 					jev_judgments_digest="$(python3 scripts/observer_release.py digest)"
 					cue export . -e '#PublishedExtensionModules' --out json \
 					  -t linkBoardDigest="${sample_digest}" \
@@ -1338,59 +1268,6 @@ schema.#Project & {
 					  -t githubDigest="${sample_digest}" \
 					  -t jevJudgmentsDigest="${jev_judgments_digest}" > "${modules_yaml}"
 					python3 scripts/observer_release.py validate < "${modules_yaml}"
-					cp "${gitops_values}" "${published_values}"
-					MODULES_YAML="${modules_yaml}" SAMPLE_DIGEST="${sample_digest}" SAMPLE_GIT_SHA="${sample_git_sha}" yq -i '
-					  .image.digest = strenv(SAMPLE_DIGEST) |
-					  .cutoverGuard = {"enabled": true, "allowedRevisions": [strenv(SAMPLE_GIT_SHA)]} |
-					  .containerExtraEnv = ((.containerExtraEnv // []) | map(select(.name != "WADDLE_GIT_SHA"))) + [{"name": "WADDLE_GIT_SHA", "value": strenv(SAMPLE_GIT_SHA)}] |
-					  .restrictedRuntime.releaseGitSha = strenv(SAMPLE_GIT_SHA) |
-					  .extensions.enabled = true |
-					  .extensions.modules = load(strenv(MODULES_YAML))
-					' "${published_values}"
-					cue vet . "${published_values}" -d '#PublishedValues' \
-					  -t serverImageDigest="${sample_digest}" \
-					  -t linkBoardDigest="${sample_digest}" \
-					  -t aiChatbotDigest="${sample_digest}" \
-					  -t decisionPollsDigest="${sample_digest}" \
-					  -t githubDigest="${sample_digest}" \
-					  -t jevJudgmentsDigest="${jev_judgments_digest}"
-					helm lint charts/waddle-server \
-					  --set-string deployment.uuid=018f47b2-4b2e-7a3a-9a4c-52a5a6a9c1c1 \
-					  -f "${published_values}"
-					helm template waddle-server charts/waddle-server \
-					  --namespace waddle \
-					  --set-string deployment.uuid=018f47b2-4b2e-7a3a-9a4c-52a5a6a9c1c1 \
-					  -f "${published_values}" > "${published_render}"
-
-					yq -e 'select(.kind == "ConfigMap") | .data.WADDLE_EXTENSIONS_JSON | from_json |
-					  .modules[] | select(.name == "jev-judgments") |
-					  (.config.provider == "openrouter" and
-					  .config.deployment == "default" and
-					  .config.model == "typesafe/jev-1.13" and
-					  .config.credential_name == "default" and
-					  (.capabilityGrants | sort | join(",")) == "message.observe,room.result.publish" and
-					  .roomObservation.generation == 3 and
-					  .roomObservation.scope.kind == "rooms" and
-					  .roomObservation.max_concurrent == 8 and
-					  .runtimeLimits.invocation_timeout_ms == 10000 and
-					  .runtimeLimits.http_timeout_ms == 4000 and
-					  .runtimeLimits.http_max_response_bytes == 65536 and
-					  .runtimeLimits.http_max_requests == 1)' "${published_render}" > /dev/null
-					if grep -q 'WADDLE_MESSAGE_JUDGMENT_OUTBOX_' "${published_render}"; then
-					  echo "published configuration must use the Jev extension actor" >&2
-					  exit 1
-					fi
-
-					rendered_image="$(yq -r 'select(.kind == "Deployment") | .spec.template.spec.containers[] | select(.name == "waddle-server") | .image' "${published_render}")"
-					case "${rendered_image}" in
-					  ghcr.io/waddle-social/waddle@sha256:1111111111111111111111111111111111111111111111111111111111111111) ;;
-					  *) echo "published GitOps render must pin the server image by digest, got: ${rendered_image}" >&2; exit 1 ;;
-					esac
-					rendered_git_sha="$(yq -r 'select(.kind == "Deployment") | .spec.template.spec.containers[] | select(.name == "waddle-server") | (.env // [])[] | select(.name == "WADDLE_GIT_SHA") | .value' "${published_render}")"
-					case "${rendered_git_sha}" in
-					  "${sample_git_sha}") ;;
-					  *) echo "published GitOps render must set WADDLE_GIT_SHA, got: ${rendered_git_sha:-<missing>}" >&2; exit 1 ;;
-					esac
 				"""#]
 			inputs: list.Concat([_chartInputs, _gitopsWaddleServerInputs, _deploymentInputs, ["scripts/*cutover*.py", "scripts/*publish_chart.py", "scripts/test_chart_shutdown_budget.py", "scripts/*operator_rollout_gate.py", "crates/waddle-server/src/shutdown_deadline.rs"]])
 		}
@@ -1541,71 +1418,6 @@ schema.#Project & {
 					  -t jevJudgmentsDigest="${jev_judgments_digest:?missing jev-judgments digest}" > "${modules_yaml}"
 					python3 scripts/observer_release.py validate < "${modules_yaml}"
 
-					# The complete source history identifies the last Recreate window,
-					# even when its build was canceled before publishing any artifact.
-					if [ "$(git rev-parse --is-shallow-repository)" = true ]; then
-					  git fetch --unshallow origin
-					fi
-					cutover_revisions="$(mktemp)"
-					python3 scripts/cutover_revisions.py > "${cutover_revisions}"
-					CUTOVER_REVISIONS="${cutover_revisions}" yq -i '.spec.values.cutoverGuard = {"enabled": true, "allowedRevisions": load(strenv(CUTOVER_REVISIONS))}' ../infrastructure/waddle.cloud/gitops/waddle-server/helmrelease.yaml
-
-					FULL_SHA="${FULL_SHA}" yq -i ".spec.values.image.tag = \"sha-${SHORT_SHA}\" | .spec.values.image.digest = \"${digest}\" | .spec.values.containerExtraEnv = ((.spec.values.containerExtraEnv // []) | map(select(.name != \"WADDLE_GIT_SHA\"))) + [{\"name\": \"WADDLE_GIT_SHA\", \"value\": strenv(FULL_SHA)}] | .spec.values.restrictedRuntime.releaseGitSha = strenv(FULL_SHA) | .spec.values.extensions.enabled = true" ../infrastructure/waddle.cloud/gitops/waddle-server/helmrelease.yaml
-					yq -e ".spec.values.image.tag == \"sha-${SHORT_SHA}\"" ../infrastructure/waddle.cloud/gitops/waddle-server/helmrelease.yaml > /dev/null
-					yq -e ".spec.values.image.digest == \"${digest}\"" ../infrastructure/waddle.cloud/gitops/waddle-server/helmrelease.yaml > /dev/null
-					yq -e ".spec.values.containerExtraEnv[] | select(.name == \"WADDLE_GIT_SHA\") | .value == \"${FULL_SHA}\"" ../infrastructure/waddle.cloud/gitops/waddle-server/helmrelease.yaml > /dev/null
-					# The restricted runtime's handoff is composed with the same SHA
-					# the pod reports; the two are published together.
-					yq -e ".spec.values.restrictedRuntime.releaseGitSha == \"${FULL_SHA}\"" ../infrastructure/waddle.cloud/gitops/waddle-server/helmrelease.yaml > /dev/null
-					yq -i ".spec.values.extensions.modules = load(\"${modules_yaml}\")" ../infrastructure/waddle.cloud/gitops/waddle-server/helmrelease.yaml
-					yq -e ".spec.values.extensions.enabled == true" ../infrastructure/waddle.cloud/gitops/waddle-server/helmrelease.yaml > /dev/null
-					if grep -R "${placeholder_digest}" ../infrastructure/waddle.cloud/gitops/waddle-server; then
-					  echo "refusing to publish GitOps with all-zero digest placeholders" >&2
-					  exit 1
-					fi
-					if grep -R "github-enricher" ../infrastructure/waddle.cloud/gitops/waddle-server; then
-					  echo "refusing to publish GitOps with github-enricher" >&2
-					  exit 1
-					fi
-					gitops_values="$(mktemp).yaml"
-					gitops_render="$(mktemp)"
-					yq -o=yaml '.spec.values' ../infrastructure/waddle.cloud/gitops/waddle-server/helmrelease.yaml > "${gitops_values}"
-					# Chart >= 0.4.4 hard-requires deployment.uuid for the
-					# prod values (#1652). Refuse to PUBLISH until the infrastructure
-					# repo's HelmRelease carries the real value: publishing without it
-					# would leave Flux unable to render the chart, silently stalling
-					# every rollout. See docs/operations/db-lineage.md.
-					if ! yq -r '.spec.values.deployment.uuid // ""' ../infrastructure/waddle.cloud/gitops/waddle-server/helmrelease.yaml \
-					  | grep -Eq '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'; then
-					  echo "refusing to publish: infrastructure helmrelease.yaml must set deployment.uuid to a lower-case RFC-4122 UUID (see docs/operations/db-lineage.md)" >&2
-					  exit 1
-					fi
-					cue vet . "${gitops_values}" -d '#PublishedValues' \
-					  -t serverImageDigest="${digest}" \
-					  -t linkBoardDigest="${link_board_digest}" \
-					  -t aiChatbotDigest="${ai_chatbot_digest}" \
-					  -t decisionPollsDigest="${decision_polls_digest}" \
-					  -t githubDigest="${github_digest}" \
-					  -t jevJudgmentsDigest="${jev_judgments_digest}"
-					# CI-only stand-in: chart 0.4.4 hard-requires
-					# deployment.uuid — the REAL value must land in the infrastructure
-					# repo's helmrelease values before this chart version rolls out
-					# (see docs/operations/db-lineage.md). Without this stand-in the
-					# render gate would be blocked on a change outside this repo.
-					helm template waddle-server charts/waddle-server \
-					  --namespace waddle \
-					  --set-string deployment.uuid=018f47b2-4b2e-7a3a-9a4c-52a5a6a9c1c1 \
-					  -f "${gitops_values}" > "${gitops_render}"
-					rendered_image="$(yq -r 'select(.kind == "Deployment") | .spec.template.spec.containers[] | select(.name == "waddle-server") | .image' "${gitops_render}")"
-					case "${rendered_image}" in
-					  ghcr.io/waddle-social/waddle@"${digest}") ;;
-					  *) echo "published GitOps render must pin the server image digest ${digest}, got: ${rendered_image}" >&2; exit 1 ;;
-					esac
-					rendered_git_sha="$(yq -r 'select(.kind == "Deployment") | .spec.template.spec.containers[] | select(.name == "waddle-server") | (.env // [])[] | select(.name == "WADDLE_GIT_SHA") | .value' "${gitops_render}")"
-					case "${rendered_git_sha}" in
-					  "${FULL_SHA}") ;;
-					  *) echo "published GitOps render must set WADDLE_GIT_SHA=${FULL_SHA}, got: ${rendered_git_sha:-<missing>}" >&2; exit 1 ;;
-					esac
 					flux push artifact oci://ghcr.io/waddle-social/waddle/gitops-waddle-server:latest \
 					  --path=../infrastructure/waddle.cloud/gitops/waddle-server \
 					  --source="$(git config --get remote.origin.url)" \
@@ -1725,7 +1537,6 @@ schema.#Project & {
 					set -euo pipefail
 					flux reconcile source oci waddle-server -n flux-system
 					flux reconcile kustomization infra-waddle-server -n flux-system --with-source
-					flux reconcile helmrelease waddle-server -n waddle --with-source
 				"""#]
 		}
 

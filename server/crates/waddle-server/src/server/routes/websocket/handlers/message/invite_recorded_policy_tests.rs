@@ -14,6 +14,7 @@ async fn policy_replay(fixture: IngressFixture, blocked: bool) {
         .deps
         .protocol
         .blocking_storage = blocking.clone();
+    state.rebind_test_stores();
     let (message, actor) = invite_room(&state, true).await;
     let recipient: jid::BareJid = "juliet@example.com".parse().expect("recipient");
     let resource: jid::FullJid = "juliet@example.com/phone".parse().expect("resource");
@@ -115,6 +116,7 @@ async fn empty_blocked_authority(fixture: IngressFixture) {
         .deps
         .protocol
         .blocking_storage = blocking.clone();
+    state.rebind_test_stores();
     let (message, actor) = invite_room(&state, true).await;
     let recipient = "juliet@example.com".parse().expect("invitee");
     blocking.set_blocklist(

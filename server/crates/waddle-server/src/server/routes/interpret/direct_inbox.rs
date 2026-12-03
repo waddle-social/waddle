@@ -9,7 +9,7 @@ pub(super) async fn project_direct_inbox(
     archive_ref: ArchiveStanzaId,
     increment_unread: bool,
 ) {
-    let Some(_) = deps.inbox_storage else {
+    let Some(_) = deps.inbox_of(&owner) else {
         debug!(
             owner = %owner,
             peer = %peer,

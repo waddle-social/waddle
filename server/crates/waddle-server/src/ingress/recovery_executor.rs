@@ -239,10 +239,11 @@ async fn discharge_departed_copies(
                 .cloned()
                 .collect();
             for target in owed {
+                let rooms = deps.rooms_of(&target.to_bare());
                 match super::room_manifest_replay::settle_superseded(
                     uow,
                     &manifest,
-                    deps.room_registry,
+                    rooms.as_ref(),
                     &context,
                     &target,
                 )
@@ -332,9 +333,9 @@ async fn blocked_recipients(
     deps: &Deps<'_>,
     frozen: &FrozenRecovery,
 ) -> Result<Vec<BareJid>, IngressUowError> {
-    let Some(storage) = deps.blocking_storage else {
+    if deps.blocking_storage.is_none() && deps.web_socket_state.is_none() {
         return Ok(Vec::new());
-    };
+    }
     // Policy I/O only for routes some rebuild path can produce: a lost
     // groupchat row records one inbox-push route per occupant, none of which
     // any path rebuilds, and one blocklist read per occupant would spend the
@@ -367,6 +368,10 @@ async fn blocked_recipients(
         .collect();
     let mut blocked = Vec::new();
     for recipient in recipients {
+        // The recipient's own tenant's blocklist.
+        let Some(storage) = deps.blocking_of(&recipient) else {
+            continue;
+        };
         let entries = storage
             .list_blocked_jid_entries(&recipient)
             .await

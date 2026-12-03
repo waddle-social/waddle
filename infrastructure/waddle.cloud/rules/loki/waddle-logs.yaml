@@ -1,16 +1,5 @@
 namespace: waddle
 groups:
-    - name: waddle-claims
-      rules:
-        - alert: ClaimStorm
-          expr: (sum(count_over_time({service_name="waddle-server"} |= "ClaimHeldByAnotherNode"[30m])) > 30)
-          for: 1h
-          labels:
-            severity: warning
-            team: waddle
-          annotations:
-            runbook: 'Healthy = 0; storm plateau measured 120-150/30m. KNOWN-FIRING until issues #1294/#1295 land. https://github.com/waddle-social/waddle/issues/1294 https://github.com/waddle-social/waddle/issues/1295'
-            summary: Cross-node claim contention storm — nodes are fighting over entity ownership.
     - name: waddle-server-errors
       rules:
         - alert: ServerErrorLogRate

@@ -33,8 +33,9 @@ pub(super) async fn roster_caps_fan_out(
 ) -> FanOutMetrics {
     let mut metrics = FanOutMetrics::default();
 
-    let roster = state.deps.app_state.db_pool.roster_storage();
-    let blocking = state.deps.app_state.db_pool.blocking_storage();
+    let roster = crate::server::routes::websocket::handlers::tenant_stores::roster(state, owner);
+    let blocking =
+        crate::server::routes::websocket::handlers::tenant_stores::blocking(state, owner);
 
     let presence_subscribers = match roster.get_presence_subscribers(owner).await {
         Ok(subs) => subs,
@@ -71,9 +72,11 @@ pub(super) async fn roster_caps_fan_out(
 
     let roster_allowed = match ctx.roster_model {
         Some(node_cfg) => {
-            match crate::pubsub_authz::ContactDirectory::new(&state.deps.app_state.db_pool)
-                .allowed_contacts(owner, node_cfg)
-                .await
+            match crate::pubsub_authz::ContactDirectory::new(
+                &crate::server::routes::websocket::handlers::tenant_stores::db(state, owner),
+            )
+            .allowed_contacts(owner, node_cfg)
+            .await
             {
                 Ok(allowed) => Some(allowed),
                 Err(error) => {
@@ -218,7 +221,8 @@ async fn deliver_to_user_resources(
             .protocol
             .caps_resolver
             .info_for_presence(
-                state.deps.app_state.db_pool.entity_caps(),
+                crate::server::routes::websocket::handlers::tenant_stores::db(state, target)
+                    .entity_caps(),
                 &resource,
                 payloads,
             )

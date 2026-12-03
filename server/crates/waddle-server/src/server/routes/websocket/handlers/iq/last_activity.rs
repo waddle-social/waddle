@@ -75,13 +75,13 @@ pub(super) async fn handle_last_activity_iq(
                 return vec![iq_to_xml(build_last_activity_response(iq, 0, None))];
             }
 
-            let record = match state
-                .deps
-                .app_state
-                .db_pool
-                .global_actor()
-                .ask(crate::db::last_activity::lookup(&target_bare))
-                .await
+            let record = match crate::server::routes::websocket::handlers::tenant_stores::db(
+                state,
+                &target_bare,
+            )
+            .global_actor()
+            .ask(crate::db::last_activity::lookup(&target_bare))
+            .await
             {
                 Ok(row) => row
                     .map(|row| crate::db::last_activity::decode(&row))
@@ -129,7 +129,11 @@ pub(super) async fn handle_last_activity_iq(
             )];
         };
         match local_account_exists(
-            state.deps.app_state.db_pool.global_actor(),
+            crate::server::routes::websocket::handlers::tenant_stores::db(
+                state,
+                &sender_jid.to_bare(),
+            )
+            .global_actor(),
             node.as_str(),
             domain,
         )

@@ -37,7 +37,7 @@ pub(super) async fn archive_groupchat_event(
     sender_nickname_generation: u64,
     sender_item: Option<waddle_xmpp_core::mam::ArchivedMucSender>,
 ) -> ArchiveGroupchatEventOutcome {
-    let Some(mam_storage) = deps.mam_storage else {
+    let Some(mam_storage) = deps.mam_of(&room) else {
         debug!(
             room = %room,
             sender = %sender,
@@ -62,7 +62,7 @@ pub(super) async fn archive_groupchat_event(
     let fence = resolve_room_claim_fence(deps, &room).await;
     let archive_id = match super::groupchat_archive::archive_groupchat_message_with_effects(
         Some(deps),
-        mam_storage,
+        &mam_storage,
         &room,
         &message,
         sender_nickname_generation,
@@ -148,7 +148,8 @@ async fn update_groupchat_link_preview_refs(
         .await;
         return;
     }
-    let global_db_actor = state.deps.app_state.db_pool.global_actor();
+    let tenant_db = state.db_of(room);
+    let global_db_actor = tenant_db.global_actor();
     for intent in crate::server::routes::websocket::link_preview_refs::record_current_message_preview_refs_with_effects(
         global_db_actor,
         state.deps.auth_state.base_url.as_str(),

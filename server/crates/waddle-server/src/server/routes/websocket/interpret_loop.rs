@@ -9,6 +9,11 @@ impl crate::ingress::RecoveryEnvironment for WebSocketState {
     }
 }
 
+/// The per-tenant stores (archive, inbox, blocklist, pending delivery, room
+/// registry) are left unset: a path resolves the store of the tenant its
+/// account or room is at through [`Deps::mam_of`] and its siblings, never
+/// one deployment-wide handle (ADR-0022).
+///
 /// Build the [`crate::server::routes::interpret::Deps`] view a
 /// per-connection main loop needs to resolve recipient-pass outbound
 /// events. Centralized so the deps shape stays in sync with the IQ
@@ -28,20 +33,22 @@ pub(crate) fn build_interpret_deps<'a>(
         dispatch_probe_budget: None,
         ingress_delivery_uow: None,
         ingress_delivery_stop: None,
+        #[cfg(test)]
+        unwired: &[],
         delivery_execution_context: DeliveryExecutionContext::Live,
         connection_registry: &state.deps.protocol.connection_registry,
         user_registry: Some(&state.deps.protocol.user_registry),
         sm_session_registry: Some(&state.deps.protocol.sm_session_registry),
-        mam_storage: Some(&state.deps.protocol.mam_storage),
-        inbox_storage: Some(&state.deps.protocol.inbox_storage),
+        mam_storage: None,
+        inbox_storage: None,
         extensions: Some(&state.deps.protocol.extensions),
-        room_registry: Some(&state.deps.protocol.room_registry),
+        room_registry: None,
         web_socket_state: Some(state),
         authenticated_principal,
         local_domain: state.deps.auth_state.xmpp_domain.as_str(),
-        blocking_storage: Some(&state.deps.protocol.blocking_storage),
+        blocking_storage: None,
         message_dispatcher: Some(&state.deps.protocol.dispatcher),
-        pending_delivery_storage: Some(&state.deps.protocol.pending_delivery_storage),
+        pending_delivery_storage: None,
         ordered_relay_origin: None,
         sfu: state.deps.protocol.sfu.as_deref(),
         ingress_effect_capture: None,

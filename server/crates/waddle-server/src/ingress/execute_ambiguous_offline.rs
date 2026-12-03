@@ -39,13 +39,13 @@ pub(super) async fn handoff(
     progress: &RouteProgress,
     resource: &FullJid,
 ) -> Result<Option<Vec<IngressEffectIntent>>, HandoffError> {
-    let Some(storage) = deps.pending_delivery_storage else {
+    let recipient = resource.to_bare();
+    let Some(storage) = deps.pending_of(&recipient) else {
         return Ok(None);
     };
-    let recipient = resource.to_bare();
     // Policy I/O must precede the canonical write lock. A storage failure is
     // uncertainty, never permission to bypass the recipient's blocklist.
-    let blocklist = match deps.blocking_storage {
+    let blocklist = match deps.blocking_of(&recipient) {
         Some(storage) => Blocklist::new(
             storage
                 .list_blocked_jid_entries(&recipient)

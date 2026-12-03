@@ -61,7 +61,8 @@ async fn prepare_socket_bind(
     use waddle_xmpp::registry::{ForceDetachOrigin, ForceDetachRequest, SocketCleanupState};
     let registry = &state.deps.protocol.connection_registry;
     let mut guard = registry.lock_bind(jid).await;
-    let db = state.deps.app_state.db_pool.global();
+    let tenant_db = state.db_of(&jid.to_bare());
+    let db = tenant_db.global();
     if resumed {
         if !crate::occupancy_authority::is_current(db, jid, generation).await? {
             return Err(BindPreparationError::ResumeAuthorityRevoked);
@@ -163,14 +164,16 @@ pub(crate) async fn complete_bind_retirements(
             // generation's storage operation.
             // The account's own tenant stamps what its sessions held.
             let tenant = state.tenant_of(&jid.to_bare());
+            let pending_storage = state.pending_delivery_storage_of(&jid.to_bare());
+            let blocking_storage = state.blocking_storage_of(&jid.to_bare());
             crate::sm_promotion::promote_displaced_sessions(
                 removed.clone(),
                 DisplacedPromotionDeps {
                     sm_registry: &state.deps.protocol.sm_session_registry,
                     connection_registry: registry,
                     user_registry: &state.deps.protocol.user_registry,
-                    pending_storage: &state.deps.protocol.pending_delivery_storage,
-                    blocking_storage: state.deps.protocol.blocking_storage.as_ref(),
+                    pending_storage: &pending_storage,
+                    blocking_storage: blocking_storage.as_ref(),
                     server_domain: tenant.domain(),
                 },
             )
@@ -1232,7 +1235,7 @@ where
         // blocklist mutators.
         Blocklist::empty()
     } else {
-        match load_blocklist_for_bind(&state.deps.app_state.db_pool, &jid).await {
+        match load_blocklist_for_bind(&state.db_of(&jid.to_bare()), &jid).await {
             Ok(blocklist) => blocklist,
             Err(error) => {
                 if !registration_authoritative(permit, shutdown) {
@@ -1320,12 +1323,13 @@ where
         }
     }
 
+    let tenant_db = state.db_of(&jid.to_bare());
     let publication = tokio::select! {
         _ = shutdown.cancelled() => return RegistrationAfterFrame::AuthorityRevoked,
         result = tokio::time::timeout(
             BIND_RETIREMENT_TIMEOUT,
             crate::occupancy_authority::acquire_current(
-                state.deps.app_state.db_pool.global(), &jid, conn.occupancy_session,
+                tenant_db.global(), &jid, conn.occupancy_session,
             ),
         ) => result,
     };
@@ -1581,7 +1585,7 @@ where
     }
     let generation_current = conn.phase.bound_jid().is_none()
         || crate::occupancy_authority::is_current(
-            state.deps.app_state.db_pool.global(),
+            state.db_of(&jid.to_bare()).global(),
             &jid,
             conn.occupancy_session,
         )

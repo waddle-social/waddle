@@ -396,7 +396,7 @@ pub(crate) async fn plan_extension_bot_groupchat(
         );
         return Err(ExtensionBotDispatchError::MissingWebSocketState);
     };
-    let Some(room_registry) = deps.room_registry else {
+    let Some(room_registry) = deps.rooms_of(&room_jid) else {
         warn!(
             room = %room_jid,
             "Extension bot groupchat dispatch has no room registry; dropping"
@@ -507,7 +507,7 @@ pub(crate) async fn plan_extension_bot_groupchat(
         // Room joins commit only for the full JID's current generation (#1869).
         // A bot has no bind, so it keeps one stable published generation.
         let session = crate::occupancy_authority::ensure(
-            state.deps.app_state.db_pool.global(),
+            state.db_of(&room_jid).global(),
             &bot_full,
             waddle_xmpp_core::OccupancySessionGeneration::mint(),
         )
@@ -580,7 +580,7 @@ pub(crate) async fn plan_extension_bot_groupchat(
         // Before anyone sees the join: a client that refetches the room's bot
         // listing on the hatted join must find this bot.
         if let Err(error) = crate::server::extension_bot_rooms::record(
-            state.deps.app_state.db_pool.global(),
+            state.db_of(&room_jid).global(),
             state.tenant_of(&room_jid).domain(),
             &room_jid,
             &plugin,
@@ -694,7 +694,7 @@ async fn room_gone<M>(
         kameo::error::SendError::HandlerError(
             waddle_xmpp::muc::room_actor::RoomActorError::RoomSealed,
         ) => {
-            let _ = waddle_xmpp::muc::RoomRegistry::wrap(state.deps.protocol.room_registry.clone())
+            let _ = waddle_xmpp::muc::RoomRegistry::wrap(state.room_registry_of(room))
                 .reap_sealed_room(room.clone())
                 .await;
             true

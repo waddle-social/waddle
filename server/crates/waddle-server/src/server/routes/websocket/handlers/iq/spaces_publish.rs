@@ -38,10 +38,7 @@ pub(super) async fn handle_spaces_publish(
     let Ok(spaces_jid) = spaces_service_bare_jid(spaces_domain) else {
         return vec![build_pubsub_error(iq, PubSubError::InvalidJid)];
     };
-    match state
-        .deps
-        .protocol
-        .pubsub_storage
+    match crate::server::routes::websocket::handlers::tenant_stores::pubsub(state, &spaces_jid)
         .get_node(&spaces_jid, node)
         .await
     {
@@ -78,7 +75,10 @@ pub(super) async fn handle_spaces_publish(
     let Some(catalog) = state.deps.app_state.tenant_key_for_room(&bookmark.jid) else {
         return vec![build_pubsub_error(iq, PubSubError::ItemNotFound)];
     };
-    let db_actor = state.deps.app_state.db_pool.global_actor().clone();
+    let db_actor =
+        crate::server::routes::websocket::handlers::tenant_stores::db(state, &spaces_jid)
+            .global_actor()
+            .clone();
     match get_xmpp_channel(db_actor, &catalog, &channel_id).await {
         Ok(Some(_)) => {}
         Ok(None) => return vec![build_pubsub_error(iq, PubSubError::ItemNotFound)],
@@ -106,45 +106,44 @@ pub(super) async fn handle_spaces_publish(
         }
     }
 
-    let stale_nodes = match state
-        .deps
-        .protocol
-        .pubsub_storage
-        .list_node_names_for_item(&spaces_jid, item_id)
-        .await
-    {
-        Ok(stale_nodes) => stale_nodes,
-        Err(error) => {
-            warn!(
-                channel_id = %channel_id,
-                node,
-                item_id,
-                error = %error,
-                "Failed to enumerate prior Space nodes for room bookmark"
-            );
-            return vec![build_pubsub_error(iq, PubSubError::InternalServerError)];
-        }
-    };
-    let previous_link = match state
-        .deps
-        .app_state
-        .channel_space_link_store
+    let stale_nodes =
+        match crate::server::routes::websocket::handlers::tenant_stores::pubsub(state, &spaces_jid)
+            .list_node_names_for_item(&spaces_jid, item_id)
+            .await
+        {
+            Ok(stale_nodes) => stale_nodes,
+            Err(error) => {
+                warn!(
+                    channel_id = %channel_id,
+                    node,
+                    item_id,
+                    error = %error,
+                    "Failed to enumerate prior Space nodes for room bookmark"
+                );
+                return vec![build_pubsub_error(iq, PubSubError::InternalServerError)];
+            }
+        };
+    let previous_link =
+        match crate::server::routes::websocket::handlers::tenant_stores::channel_space_links(
+            state,
+            &spaces_jid,
+        )
         .get(&bookmark.jid)
         .await
-    {
-        Ok(link) => link,
-        Err(error) => {
-            warn!(item_id, node, error = %error, "Failed to read channel-space link before Spaces publish");
-            return vec![build_pubsub_error(iq, PubSubError::InternalServerError)];
-        }
-    };
+        {
+            Ok(link) => link,
+            Err(error) => {
+                warn!(item_id, node, error = %error, "Failed to read channel-space link before Spaces publish");
+                return vec![build_pubsub_error(iq, PubSubError::InternalServerError)];
+            }
+        };
     let current_item_filter = [item_id.to_string()];
-    let previous_item = match state
-        .deps
-        .protocol
-        .pubsub_storage
-        .get_items(&spaces_jid, node, Some(1), &current_item_filter)
-        .await
+    let previous_item = match crate::server::routes::websocket::handlers::tenant_stores::pubsub(
+        state,
+        &spaces_jid,
+    )
+    .get_items(&spaces_jid, node, Some(1), &current_item_filter)
+    .await
     {
         Ok(items) => items
             .into_iter()
@@ -156,10 +155,7 @@ pub(super) async fn handle_spaces_publish(
         }
     };
 
-    match state
-        .deps
-        .protocol
-        .pubsub_storage
+    match crate::server::routes::websocket::handlers::tenant_stores::pubsub(state, &spaces_jid)
         .publish_item(&spaces_jid, node, &item, None, false)
         .await
     {
@@ -167,10 +163,11 @@ pub(super) async fn handle_spaces_publish(
             let space_node = SpaceNode::from(node);
             let projected_space_jid = space_jid_for_node(&spaces_jid, &space_node);
             if let Some(space_jid) = projected_space_jid.as_ref() {
-                if let Err(error) = state
-                    .deps
-                    .app_state
-                    .channel_space_link_store
+                if let Err(error) =
+                    crate::server::routes::websocket::handlers::tenant_stores::channel_space_links(
+                        state,
+                        &spaces_jid,
+                    )
                     .set(&ChannelSpaceLink {
                         channel_jid: bookmark.jid.clone(),
                         space_jid: space_jid.clone(),
@@ -217,10 +214,11 @@ pub(super) async fn handle_spaces_publish(
                     spaces = %spaces_jid,
                     "Clearing channel-space link projection for non-JID Space node"
                 );
-                if let Err(error) = state
-                    .deps
-                    .app_state
-                    .channel_space_link_store
+                if let Err(error) =
+                    crate::server::routes::websocket::handlers::tenant_stores::channel_space_links(
+                        state,
+                        &spaces_jid,
+                    )
                     .clear(&bookmark.jid)
                     .await
                 {
@@ -425,10 +423,7 @@ async fn publish_space_image(
         }
     };
     let item = PubSubItem::new(Some(image.item_id().to_owned()), Some(payload));
-    match state
-        .deps
-        .protocol
-        .pubsub_storage
+    match crate::server::routes::websocket::handlers::tenant_stores::pubsub(state, spaces_jid)
         .publish_item(spaces_jid, node, &item, None, false)
         .await
     {
@@ -509,13 +504,12 @@ async fn channel_placement_allowed(
     {
         return Ok(false);
     }
-    let link = state
-        .deps
-        .app_state
-        .channel_space_link_store
-        .get(channel_jid)
-        .await
-        .map_err(|error| format!("channel-space link lookup failed: {error}"))?;
+    let link = crate::server::routes::websocket::handlers::tenant_stores::channel_space_links(
+        state, spaces_jid,
+    )
+    .get(channel_jid)
+    .await
+    .map_err(|error| format!("channel-space link lookup failed: {error}"))?;
     let parents = channel_parent_spaces(state, catalog, channel_id).await?;
     let link_here = link.as_ref().is_some_and(|link| {
         link.space_node.as_str() == node && link.space_jid.domain() == spaces_jid.domain()
@@ -546,22 +540,22 @@ async fn channel_authority(
         return Ok(false);
     };
     let relations = |object: Object| async move {
-        state
-            .deps
-            .app_state
-            .permission_actor
-            .ask(ListRelations {
-                subject: Subject::user(&principal.user_jid),
-                object,
-            })
-            .await
-            .map(|relations| {
-                relations
-                    .into_iter()
-                    .map(|relation| relation.name)
-                    .collect::<Vec<_>>()
-            })
-            .map_err(|error| format!("relationship lookup failed: {error}"))
+        crate::server::routes::websocket::handlers::tenant_stores::permission_actor(
+            state,
+            channel_jid,
+        )
+        .ask(ListRelations {
+            subject: Subject::user(&principal.user_jid),
+            object,
+        })
+        .await
+        .map(|relations| {
+            relations
+                .into_iter()
+                .map(|relation| relation.name)
+                .collect::<Vec<_>>()
+        })
+        .map_err(|error| format!("relationship lookup failed: {error}"))
     };
     // The channel's relations are the store of the room's tenant's.
     let on_channel = state
@@ -608,21 +602,21 @@ async fn restore_channel_space_link_projection(
     previous_link: Option<&ChannelSpaceLink>,
 ) -> Result<(), String> {
     if let Some(link) = previous_link {
-        state
-            .deps
-            .app_state
-            .channel_space_link_store
-            .set(link)
-            .await
-            .map_err(|error| format!("channel-space link restore failed: {error}"))?;
+        crate::server::routes::websocket::handlers::tenant_stores::channel_space_links(
+            state,
+            channel_jid,
+        )
+        .set(link)
+        .await
+        .map_err(|error| format!("channel-space link restore failed: {error}"))?;
     } else {
-        state
-            .deps
-            .app_state
-            .channel_space_link_store
-            .clear(channel_jid)
-            .await
-            .map_err(|error| format!("channel-space link clear failed: {error}"))?;
+        crate::server::routes::websocket::handlers::tenant_stores::channel_space_links(
+            state,
+            channel_jid,
+        )
+        .clear(channel_jid)
+        .await
+        .map_err(|error| format!("channel-space link clear failed: {error}"))?;
     }
     Ok(())
 }
@@ -649,12 +643,12 @@ async fn rollback_spaces_publish(
             .map_err(|error| format!("parent tuple rollback failed: {error}"))?;
     }
     if let Some(item) = rollback.previous_item {
-        if let Err(error) = state
-            .deps
-            .protocol
-            .pubsub_storage
-            .publish_item(rollback.spaces_jid, rollback.node, item, None, false)
-            .await
+        if let Err(error) = crate::server::routes::websocket::handlers::tenant_stores::pubsub(
+            state,
+            rollback.spaces_jid,
+        )
+        .publish_item(rollback.spaces_jid, rollback.node, item, None, false)
+        .await
         {
             if rollback.parent_tuple_created {
                 let _ = write_channel_parent_tuple(
@@ -668,12 +662,12 @@ async fn rollback_spaces_publish(
             return Err(format!("pubsub restore Spaces item failed: {error}"));
         }
     } else {
-        if let Err(error) = state
-            .deps
-            .protocol
-            .pubsub_storage
-            .retract_item(rollback.spaces_jid, rollback.node, rollback.item_id)
-            .await
+        if let Err(error) = crate::server::routes::websocket::handlers::tenant_stores::pubsub(
+            state,
+            rollback.spaces_jid,
+        )
+        .retract_item(rollback.spaces_jid, rollback.node, rollback.item_id)
+        .await
         {
             if rollback.parent_tuple_created {
                 let _ = write_channel_parent_tuple(

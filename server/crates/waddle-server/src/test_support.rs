@@ -127,7 +127,7 @@ pub async fn websocket_state() -> Arc<WebSocketState> {
 
 /// Build the production push display-name resolver over a test server's state.
 pub fn published_push_display_name_resolver(
-    state: &WebSocketState,
+    state: &Arc<WebSocketState>,
 ) -> impl crate::notification_outbox::PushDisplayNameResolver {
     crate::push_display_names::PublishedPushDisplayNameResolver::new(state)
 }
@@ -469,6 +469,7 @@ pub async fn websocket_state_with_federation(
     app_state.s2s_federation = Some(crate::permissions::host_grant::FederationSnapshot::of(
         config,
     ));
+    app_state.rebind_tenant_runtimes();
     create_test_websocket_state_with_ingress_factory(
         empty_extension_manager().await,
         TestStateOverrides {
@@ -822,6 +823,7 @@ pub async fn websocket_state_with_federation_and_database_pubsub(
     app_state.spaces_jid = "spaces.example.com"
         .parse()
         .expect("the Spaces service JID");
+    app_state.rebind_tenant_runtimes();
     create_test_websocket_state_with_ingress_factory(
         empty_extension_manager().await,
         TestStateOverrides {
@@ -852,6 +854,7 @@ pub async fn websocket_state_with_test_spaces_service() -> Arc<WebSocketState> {
     app_state.spaces_jid = "spaces.example.com"
         .parse()
         .expect("test Spaces service parses as BareJid");
+    app_state.rebind_tenant_runtimes();
     create_test_websocket_state_with_ingress_factory(
         empty_extension_manager().await,
         TestStateOverrides {
@@ -1408,6 +1411,7 @@ async fn host_grant_fence_state(
     NotificationOutboxStore::try_new(database)
         .await
         .expect("notification outbox test schema");
+    app_state.rebind_tenant_runtimes();
     create_test_websocket_state_with_ingress_factory(
         empty_extension_manager().await,
         TestStateOverrides {
@@ -1416,7 +1420,6 @@ async fn host_grant_fence_state(
             database_pubsub_storage: Some(pubsub),
             pending_delivery_storage: Some(pending_delivery_storage),
             notification_settings_projection: Some(notification_settings_projection),
-            share_app_room_registry: true,
             ..Default::default()
         },
         move || std::future::ready(Some(ingress)),

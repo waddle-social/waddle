@@ -20,11 +20,12 @@ use minidom::Element;
 use serde::{Deserialize, Serialize};
 use sha2::Sha256;
 use tracing::{debug, warn};
-use waddle_xmpp::pubsub::{AccessModel, PubSubStorage, StoredItem};
+use waddle_xmpp::pubsub::{AccessModel, StoredItem};
 use waddle_xmpp_core::xcal::{CalendarDateValue, CalendarItem, Rrule, RruleEnd, VEvent};
 
 use super::auth::AuthState;
 use crate::server::tenant_routing::ResolvedTenant;
+use crate::server::AppState;
 
 type HmacSha256 = Hmac<Sha256>;
 
@@ -41,19 +42,19 @@ const NO_STORE: &str = "no-store";
 #[derive(Clone)]
 pub struct CalendarFeedState {
     auth_state: Arc<AuthState>,
-    pubsub_storage: Arc<dyn PubSubStorage>,
+    app_state: Arc<AppState>,
     token_key: Arc<[u8]>,
 }
 
 impl CalendarFeedState {
     pub fn new(
         auth_state: Arc<AuthState>,
-        pubsub_storage: Arc<dyn PubSubStorage>,
+        app_state: Arc<AppState>,
         token_key: impl AsRef<[u8]>,
     ) -> Self {
         Self {
             auth_state,
-            pubsub_storage,
+            app_state,
             token_key: Arc::from(token_key.as_ref()),
         }
     }
@@ -206,7 +207,7 @@ async fn community_feed_handler(
         return text_response(StatusCode::NOT_FOUND, "Not found");
     }
 
-    let items = match load_calendar_items(&state, &community_jid).await {
+    let items = match load_calendar_items(&state, &tenant, &community_jid).await {
         Ok(Some(items)) => items,
         Ok(None) => {
             return text_response(StatusCode::NOT_FOUND, "Not found");
@@ -233,10 +234,20 @@ async fn community_feed_handler(
 
 async fn load_calendar_items(
     state: &CalendarFeedState,
+    tenant: &ResolvedTenant,
     community_jid: &BareJid,
 ) -> Result<Option<Vec<StoredCalendarItem>>, waddle_xmpp::XmppError> {
+    // The feed is the resolved tenant's: its storage, not the deployment's.
+    let runtime = state
+        .app_state
+        .tenant_runtime(&tenant.tenant_id)
+        .ok_or_else(|| {
+            waddle_xmpp::XmppError::internal_server_error(Some(
+                "no runtime for the tenant of the calendar feed".to_string(),
+            ))
+        })?;
     let node = waddle_xmpp_core::xcal::PUBSUB_NODE_EVENTS;
-    let Some(node_meta) = state.pubsub_storage.get_node(community_jid, node).await? else {
+    let Some(node_meta) = runtime.pubsub_storage.get_node(community_jid, node).await? else {
         return Ok(Some(Vec::new()));
     };
     if node_meta.config.access_model != AccessModel::Open {
@@ -248,7 +259,7 @@ async fn load_calendar_items(
         );
         return Ok(None);
     }
-    let stored_items = state
+    let stored_items = runtime
         .pubsub_storage
         .get_items(
             community_jid,
@@ -691,7 +702,7 @@ mod tests {
     use chrono::TimeZone;
     use http_body_util::BodyExt;
     use tower::ServiceExt;
-    use waddle_xmpp::pubsub::{InMemoryPubSubStorage, NodeConfig, PubSubItem};
+    use waddle_xmpp::pubsub::{NodeConfig, PubSubItem, PubSubStorage};
     use waddle_xmpp_core::xcal::{Freq, Rrule, Weekday};
 
     fn feed_secret() -> &'static [u8; 32] {
@@ -709,7 +720,7 @@ mod tests {
         chrono::NaiveDate::from_ymd_opt(y, mo, d).expect("valid date")
     }
 
-    async fn test_auth_state() -> Arc<AuthState> {
+    async fn test_auth_state() -> (Arc<AuthState>, Arc<AppState>) {
         let config = DatabaseConfig::default();
         let pool_config = PoolConfig;
         let db_pool = DatabasePool::try_new(config, pool_config).await.unwrap();
@@ -719,12 +730,14 @@ mod tests {
             .unwrap();
         let mut server_config = ServerConfig::test_homeserver();
         server_config.base_url = "https://server.example.com".to_string();
-        Arc::new(AuthState::new(
-            Arc::new(AppState::new(Arc::new(db_pool))),
+        let app_state = Arc::new(AppState::new(Arc::new(db_pool)));
+        let auth_state = Arc::new(AuthState::new(
+            Arc::clone(&app_state),
             &server_config,
             &url::Url::parse("wss://xmpp.example.com/ws").expect("test WebSocket URL"),
             Some(b"test-session-key"),
-        ))
+        ));
+        (auth_state, app_state)
     }
 
     #[test]
@@ -816,8 +829,8 @@ mod tests {
 
     #[tokio::test]
     async fn signed_feed_route_serves_pubsub_xcal_as_ics() {
-        let auth_state = test_auth_state().await;
-        let storage: Arc<dyn PubSubStorage> = Arc::new(InMemoryPubSubStorage::new());
+        let (auth_state, app_state) = test_auth_state().await;
+        let storage: Arc<dyn PubSubStorage> = Arc::clone(&app_state.pubsub_storage);
         let community = expected_community_jid(&auth_state.xmpp_domain).unwrap();
         storage
             .get_or_create_node(&community, waddle_xmpp_core::xcal::PUBSUB_NODE_EVENTS)
@@ -853,7 +866,7 @@ mod tests {
 
         let state = Arc::new(CalendarFeedState::new(
             auth_state.clone(),
-            storage,
+            Arc::clone(&app_state),
             feed_secret(),
         ));
         let token = sign_feed_token(feed_secret(), &community);
@@ -882,10 +895,85 @@ mod tests {
         assert!(ics.contains("DTSTART:20260605T190000Z\r\n"));
     }
 
+    /// A tenant with its own services is served its feed from its own
+    /// database, not the deployment's shared PubSub storage.
+    #[tokio::test]
+    async fn signed_feed_route_reads_the_tenants_own_database() {
+        use crate::server::tenant_services::TenantServicesFactory;
+
+        let dir = tempfile::tempdir().unwrap();
+        let (auth_state, app_state) = test_auth_state().await;
+        let tenant_id = app_state.tenant_resolver.fallback_tenant().tenant_id;
+        app_state
+            .open_tenant_services(&TenantServicesFactory::new(dir.path()), &tenant_id)
+            .await
+            .unwrap();
+        let runtime = app_state.tenant_runtime(&tenant_id).unwrap();
+        assert!(runtime.has_own_services());
+        let storage = Arc::clone(&runtime.pubsub_storage);
+        let community = expected_community_jid(&auth_state.xmpp_domain).unwrap();
+        storage
+            .get_or_create_node(&community, waddle_xmpp_core::xcal::PUBSUB_NODE_EVENTS)
+            .await
+            .unwrap();
+        storage
+            .update_node_config(
+                &community,
+                waddle_xmpp_core::xcal::PUBSUB_NODE_EVENTS,
+                &NodeConfig::spaces_public(),
+            )
+            .await
+            .unwrap();
+        storage
+            .publish_item(
+                &community,
+                waddle_xmpp_core::xcal::PUBSUB_NODE_EVENTS,
+                &PubSubItem {
+                    id: Some("evt-1".to_string()),
+                    publisher: None,
+                    payload: Some(waddle_xmpp_core::xcal::build_vcalendar_with_event(
+                        &VEvent::new("evt-1", "Own Night")
+                            .with_dtstamp(ts(2026, 6, 1, 12, 0))
+                            .with_dtstart(ts(2026, 6, 5, 19, 0)),
+                    )),
+                },
+                None,
+                false,
+            )
+            .await
+            .unwrap();
+        assert!(app_state
+            .pubsub_storage
+            .get_node(&community, waddle_xmpp_core::xcal::PUBSUB_NODE_EVENTS)
+            .await
+            .unwrap()
+            .is_none());
+
+        let state = Arc::new(CalendarFeedState::new(
+            auth_state.clone(),
+            Arc::clone(&app_state),
+            feed_secret(),
+        ));
+        let token = sign_feed_token(feed_secret(), &community);
+        let response = router(state)
+            .oneshot(
+                Request::builder()
+                    .uri(format!("/api/calendar/community/{token}/events.ics"))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let body = response.into_body().collect().await.unwrap().to_bytes();
+        let ics = String::from_utf8(body.to_vec()).unwrap();
+        assert!(ics.contains("SUMMARY:Own Night\r\n"));
+    }
+
     #[tokio::test]
     async fn signed_feed_route_refuses_non_open_pubsub_node() {
-        let auth_state = test_auth_state().await;
-        let storage: Arc<dyn PubSubStorage> = Arc::new(InMemoryPubSubStorage::new());
+        let (auth_state, app_state) = test_auth_state().await;
+        let storage: Arc<dyn PubSubStorage> = Arc::clone(&app_state.pubsub_storage);
         let community = expected_community_jid(&auth_state.xmpp_domain).unwrap();
         storage
             .get_or_create_node(&community, waddle_xmpp_core::xcal::PUBSUB_NODE_EVENTS)
@@ -904,7 +992,7 @@ mod tests {
 
         let state = Arc::new(CalendarFeedState::new(
             auth_state.clone(),
-            storage,
+            Arc::clone(&app_state),
             feed_secret(),
         ));
         let token = sign_feed_token(feed_secret(), &community);
@@ -923,8 +1011,8 @@ mod tests {
 
     #[tokio::test]
     async fn signed_feed_route_caps_pubsub_items() {
-        let auth_state = test_auth_state().await;
-        let storage: Arc<dyn PubSubStorage> = Arc::new(InMemoryPubSubStorage::new());
+        let (auth_state, app_state) = test_auth_state().await;
+        let storage: Arc<dyn PubSubStorage> = Arc::clone(&app_state.pubsub_storage);
         let community = expected_community_jid(&auth_state.xmpp_domain).unwrap();
         storage
             .get_or_create_node(&community, waddle_xmpp_core::xcal::PUBSUB_NODE_EVENTS)
@@ -969,7 +1057,7 @@ mod tests {
 
         let state = Arc::new(CalendarFeedState::new(
             auth_state.clone(),
-            storage,
+            Arc::clone(&app_state),
             feed_secret(),
         ));
         let token = sign_feed_token(feed_secret(), &community);
@@ -992,8 +1080,8 @@ mod tests {
 
     #[tokio::test]
     async fn signed_feed_route_caps_after_filtering_rsvp_items() {
-        let auth_state = test_auth_state().await;
-        let storage: Arc<dyn PubSubStorage> = Arc::new(InMemoryPubSubStorage::new());
+        let (auth_state, app_state) = test_auth_state().await;
+        let storage: Arc<dyn PubSubStorage> = Arc::clone(&app_state.pubsub_storage);
         let community = expected_community_jid(&auth_state.xmpp_domain).unwrap();
         storage
             .get_or_create_node(&community, waddle_xmpp_core::xcal::PUBSUB_NODE_EVENTS)
@@ -1052,7 +1140,7 @@ mod tests {
 
         let state = Arc::new(CalendarFeedState::new(
             auth_state.clone(),
-            storage,
+            Arc::clone(&app_state),
             feed_secret(),
         ));
         let token = sign_feed_token(feed_secret(), &community);
@@ -1075,8 +1163,8 @@ mod tests {
 
     #[tokio::test]
     async fn signed_feed_route_honors_raw_scan_bound() {
-        let auth_state = test_auth_state().await;
-        let storage: Arc<dyn PubSubStorage> = Arc::new(InMemoryPubSubStorage::new());
+        let (auth_state, app_state) = test_auth_state().await;
+        let storage: Arc<dyn PubSubStorage> = Arc::clone(&app_state.pubsub_storage);
         let community = expected_community_jid(&auth_state.xmpp_domain).unwrap();
         storage
             .get_or_create_node(&community, waddle_xmpp_core::xcal::PUBSUB_NODE_EVENTS)
@@ -1135,7 +1223,7 @@ mod tests {
 
         let state = Arc::new(CalendarFeedState::new(
             auth_state.clone(),
-            storage,
+            Arc::clone(&app_state),
             feed_secret(),
         ));
         let token = sign_feed_token(feed_secret(), &community);
@@ -1158,8 +1246,8 @@ mod tests {
 
     #[tokio::test]
     async fn signed_feed_route_keeps_master_item_ids_containing_rsvp_separator() {
-        let auth_state = test_auth_state().await;
-        let storage: Arc<dyn PubSubStorage> = Arc::new(InMemoryPubSubStorage::new());
+        let (auth_state, app_state) = test_auth_state().await;
+        let storage: Arc<dyn PubSubStorage> = Arc::clone(&app_state.pubsub_storage);
         let community = expected_community_jid(&auth_state.xmpp_domain).unwrap();
         storage
             .get_or_create_node(&community, waddle_xmpp_core::xcal::PUBSUB_NODE_EVENTS)
@@ -1195,7 +1283,7 @@ mod tests {
 
         let state = Arc::new(CalendarFeedState::new(
             auth_state.clone(),
-            storage,
+            Arc::clone(&app_state),
             feed_secret(),
         ));
         let token = sign_feed_token(feed_secret(), &community);
@@ -1218,7 +1306,7 @@ mod tests {
 
     #[tokio::test]
     async fn feed_url_endpoint_requires_session_and_returns_signed_url() {
-        let auth_state = test_auth_state().await;
+        let (auth_state, app_state) = test_auth_state().await;
         let session = Session::new("alice@localhost", "alice", "alice");
         auth_state
             .session_manager
@@ -1228,7 +1316,7 @@ mod tests {
         let community = expected_community_jid(&auth_state.xmpp_domain).unwrap();
         let state = Arc::new(CalendarFeedState::new(
             auth_state.clone(),
-            Arc::new(InMemoryPubSubStorage::new()),
+            Arc::clone(&app_state),
             feed_secret(),
         ));
 
@@ -1260,7 +1348,7 @@ mod tests {
 
     #[tokio::test]
     async fn feed_url_endpoint_accepts_fragment_session_id_header() {
-        let auth_state = test_auth_state().await;
+        let (auth_state, app_state) = test_auth_state().await;
         let session = Session::new("alice@localhost", "alice", "alice");
         auth_state
             .session_manager
@@ -1270,7 +1358,7 @@ mod tests {
         let community = expected_community_jid(&auth_state.xmpp_domain).unwrap();
         let state = Arc::new(CalendarFeedState::new(
             auth_state.clone(),
-            Arc::new(InMemoryPubSubStorage::new()),
+            Arc::clone(&app_state),
             feed_secret(),
         ));
 

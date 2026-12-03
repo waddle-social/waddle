@@ -57,6 +57,17 @@ pub enum PushRegistrationOwnerError {
 }
 
 impl DatabasePushRegistrationStore {
+    /// Wrap a tenant database whose schema is the consolidated baseline
+    /// (ADR-0022): no schema initialisation runs.
+    pub fn from_baseline_database(db: Database) -> Result<Self, PushError> {
+        if !db.schema_is_baseline() {
+            return Err(PushError::StorageError(
+                "push registrations need a baseline-schema tenant database".to_string(),
+            ));
+        }
+        Ok(Self { db })
+    }
+
     pub async fn try_new(db: Database) -> Result<Self, PushRegistrationOwnerError> {
         Self::initialize_owner(db).await
     }

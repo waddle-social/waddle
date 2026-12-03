@@ -51,7 +51,13 @@ struct RecoveryWork {
 impl RecoveryWork {
     async fn run(mut self, claimed_before_ms: i64) -> Self {
         let protocol = &self.state.deps.protocol;
-        let storage = &protocol.pending_delivery_storage;
+        // The recipient's own tenant holds its rows and its blocklist.
+        let pending =
+            crate::server::tenant_sweeps::pending_storage_of(&self.state, &self.recipient);
+        let storage = &pending;
+        let mam_storage = self.state.mam_storage_of(&self.recipient);
+        let blocking_storage =
+            crate::server::tenant_sweeps::blocking_storage_of(&self.state, &self.recipient);
         if !self.outcome.has_retry_work() {
             if !self.target.is_current(&protocol.connection_registry) {
                 return self;
@@ -109,14 +115,14 @@ impl RecoveryWork {
             &self.state.deps.app_state,
             &self.state.hosted(),
             storage,
-            &protocol.mam_storage,
+            &mam_storage,
             &self.recipient,
         )
         .await;
         // The recipient's own tenant stamps what it is handed.
         let recipient_tenant = self.state.tenant_of(&self.recipient);
         let resolver = MamArchiveResolver {
-            mam_storage: protocol.mam_storage.clone(),
+            mam_storage: mam_storage.clone(),
         };
         self.outcome = super::flush::flush_recovery_pass(
             storage,
@@ -126,7 +132,7 @@ impl RecoveryWork {
             FlushContext {
                 server_domain: recipient_tenant.domain(),
                 sm_session: self.target.session.as_ref(),
-                blocking_storage: Some(&protocol.blocking_storage),
+                blocking_storage: Some(&blocking_storage),
                 owner: Some(&self.target.owner),
                 archive_resolver: &resolver,
                 dispatch_gate: Some(protocol.ingress.as_ref()),
@@ -145,7 +151,8 @@ impl RecoveryWork {
 #[derive(Default)]
 pub(crate) struct PendingRecovery {
     /// Round-robin scan position, independent of recipient delivery recovery.
-    pub(crate) promotion_receipt_cursor: Option<SmSessionId>,
+    pub(crate) promotion_receipt_cursors:
+        std::collections::HashMap<waddle_broker_core::identity::TenantId, SmSessionId>,
     recipient_cursor: Option<BareJid>,
     row_cursors: BTreeMap<BareJid, PendingRowId>,
     running: BTreeMap<BareJid, JoinHandle<RecoveryWork>>,

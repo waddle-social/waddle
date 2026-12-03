@@ -87,7 +87,14 @@ pub(super) async fn handle_caps_disco_info_result(
                 // that filters a publication for this resource finds it
                 // without holding the socket.
                 resolver
-                    .publish(state.deps.app_state.db_pool.entity_caps(), &advertised)
+                    .publish(
+                        crate::server::routes::websocket::handlers::tenant_stores::db(
+                            state,
+                            &sender.to_bare(),
+                        )
+                        .entity_caps(),
+                        &advertised,
+                    )
                     .await;
             }
             debug!(id = %iq.id(), jid = %sender, ?outcome, "Recorded XEP-0115 caps for resource");

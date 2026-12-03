@@ -68,6 +68,7 @@ use crate::permissions::{
     Relation, Subject, SubjectType, Tuple, WriteTuple,
 };
 use crate::server::routes::websocket::WebSocketState;
+use crate::server::tenant_runtime::TenantRuntime;
 use crate::server::tenant_scope::TenantScope;
 use crate::server::xmpp_state::TenantKey;
 use crate::server::xmpp_state::{
@@ -607,7 +608,10 @@ async fn destroy_room_for_rollback(
     room_jid: &BareJid,
     rollback_context: &str,
 ) -> Result<(), AdminErr> {
-    let mut outcome = state
+    let runtime = state
+        .tenant_runtime_for_room(room_jid)
+        .ok_or_else(|| internal_err("no runtime for the tenant of the request"))?;
+    let mut outcome = runtime
         .room_registry
         .ask(DestroyRoom {
             room_jid: room_jid.clone(),
@@ -616,14 +620,14 @@ async fn destroy_room_for_rollback(
         .await
         .map_err(send_err("room_registry ask DestroyRoom during rollback"))?;
     if outcome == DestroyRoomOutcome::ReleaseBacklogFull {
-        state
+        runtime
             .room_registry
             .ask(RetryPendingRoomReleases { limit: 1 })
             .await
             .map_err(send_err(
                 "room_registry ask RetryPendingRoomReleases during rollback",
             ))?;
-        outcome = state
+        outcome = runtime
             .room_registry
             .ask(DestroyRoom {
                 room_jid: room_jid.clone(),
@@ -1277,6 +1281,9 @@ async fn run_list(
     args: &ChannelsListArgs,
     caller: &BareJid,
 ) -> Result<ChannelsListResult, AdminErr> {
+    let runtime = state
+        .tenant_runtime_for_scope(scope)
+        .ok_or_else(|| internal_err("no runtime for the tenant of the request"))?;
     // Inventory is durable; room actor residency is only used for enrichment.
     // Preserve instant rooms too, using serialized JIDs for sorting and cursors.
     let mut rooms = BTreeMap::new();
@@ -1284,7 +1291,7 @@ async fn run_list(
     let mut offset = 0;
     loop {
         let channels = list_xmpp_channels(
-            state.db_pool.global_actor().clone(),
+            runtime.db.global_actor().clone(),
             &scope.tenant,
             CATALOG_BATCH_SIZE,
             offset,
@@ -1305,7 +1312,7 @@ async fn run_list(
         }
     }
 
-    match state
+    match runtime
         .room_registry
         .ask(ListRooms)
         .reply_timeout(ADMIN_ROOM_ASK_TIMEOUT)
@@ -1343,7 +1350,7 @@ async fn run_list(
     };
     let in_space = match space_node.as_ref() {
         Some(space_node) => Some(
-            state
+            runtime
                 .channel_space_link_store
                 .list_channels_in_space_node(space_node)
                 .await
@@ -1486,8 +1493,9 @@ async fn local_channel_snapshot(
     state: &AppState,
     room_jid: &BareJid,
 ) -> Option<waddle_xmpp::muc::room_actor::RoomSnapshot> {
+    let runtime = state.tenant_runtime_for_room(room_jid)?;
     let result = tokio::time::timeout(ADMIN_ROOM_ASK_TIMEOUT, async {
-        let actor = state
+        let actor = runtime
             .room_registry
             .ask(GetRoom {
                 room_jid: room_jid.clone(),
@@ -1561,9 +1569,12 @@ async fn existing_space_node(
     space_jid: &BareJid,
     space_node: Option<&SpaceNode>,
 ) -> Result<(SpaceNode, BareJid), AdminErr> {
+    let runtime = state
+        .tenant_runtime_for_scope(scope)
+        .ok_or_else(|| internal_err("no runtime for the tenant of the request"))?;
     let (node, canonical_jid) = canonical_space_jid(&scope.spaces_jid, space_jid, space_node)?;
     super::refuse_host_grant_space(state, &scope.spaces_jid, &node).await?;
-    let exists = state
+    let exists = runtime
         .pubsub_storage
         .get_node(&scope.spaces_jid, &node)
         .await
@@ -1584,9 +1595,12 @@ async fn publish_channel_space_bookmark(
     name: &str,
     channel_type: &str,
 ) -> Result<bool, AdminErr> {
+    let runtime = state
+        .tenant_runtime_for_scope(scope)
+        .ok_or_else(|| internal_err("no runtime for the tenant of the request"))?;
     let item_id = format!("{}@{}", channel_id, scope.muc_domain);
     let item_filter = [item_id.clone()];
-    let previous_item = state
+    let previous_item = runtime
         .pubsub_storage
         .get_items(&scope.spaces_jid, node, Some(1), &item_filter)
         .await
@@ -1603,7 +1617,7 @@ async fn publish_channel_space_bookmark(
         &scope.muc_domain.to_string(),
     )
     .map_err(|e| internal_err(format!("failed to build XEP-0503 channel bookmark: {e}")))?;
-    state
+    runtime
         .pubsub_storage
         .publish_item(&scope.spaces_jid, node, &item, None, false)
         .await
@@ -1612,12 +1626,12 @@ async fn publish_channel_space_bookmark(
         Ok(created) => Ok(created),
         Err(error) => {
             if let Some(previous_item) = previous_item.as_ref() {
-                let _ = state
+                let _ = runtime
                     .pubsub_storage
                     .publish_item(&scope.spaces_jid, node, previous_item, None, false)
                     .await;
             } else {
-                let _ = state
+                let _ = runtime
                     .pubsub_storage
                     .retract_item(&scope.spaces_jid, node, &item_id)
                     .await;
@@ -1636,6 +1650,10 @@ async fn restore_channel_space_bookmark(
     previous_item: Option<&PubSubItem>,
     parent_tuple_created: bool,
 ) {
+    let Some(runtime) = state.tenant_runtime_for_scope(scope) else {
+        tracing::warn!("no runtime for the tenant of the request");
+        return;
+    };
     if let Some(previous_item) = previous_item {
         if parent_tuple_created {
             match delete_channel_parent_tuple(state, scope, channel_id, node).await {
@@ -1650,7 +1668,7 @@ async fn restore_channel_space_bookmark(
                 }
             }
         }
-        match state
+        match runtime
             .pubsub_storage
             .publish_item(&scope.spaces_jid, node, previous_item, None, false)
             .await
@@ -1682,7 +1700,7 @@ async fn restore_channel_space_bookmark(
                 }
             }
         }
-        if let Err(error) = state
+        if let Err(error) = runtime
             .pubsub_storage
             .retract_item(&scope.spaces_jid, node, item_id)
             .await
@@ -1717,6 +1735,9 @@ async fn write_channel_parent_tuple_if_absent(
     channel_id: &str,
     space_node: &str,
 ) -> Result<bool, AdminErr> {
+    let runtime = state
+        .tenant_runtime_for_scope(scope)
+        .ok_or_else(|| internal_err("no runtime for the tenant of the request"))?;
     let tuple = Tuple::new(
         Object::new(ObjectType::Channel, channel_id),
         Relation::new("parent"),
@@ -1724,7 +1745,7 @@ async fn write_channel_parent_tuple_if_absent(
     );
     match scope
         .tenant
-        .write_tuple(&state.permission_actor, tuple)
+        .write_tuple(&runtime.permission_actor, tuple)
         .await
     {
         Ok(()) => Ok(true),
@@ -1743,6 +1764,9 @@ async fn delete_channel_parent_tuple(
     channel_id: &str,
     space_node: &str,
 ) -> Result<bool, AdminErr> {
+    let runtime = state
+        .tenant_runtime_for_scope(scope)
+        .ok_or_else(|| internal_err("no runtime for the tenant of the request"))?;
     let tuple = Tuple::new(
         Object::new(ObjectType::Channel, channel_id),
         Relation::new("parent"),
@@ -1750,7 +1774,7 @@ async fn delete_channel_parent_tuple(
     );
     match scope
         .tenant
-        .delete_tuple(&state.permission_actor, tuple)
+        .delete_tuple(&runtime.permission_actor, tuple)
         .await
     {
         Ok(()) => Ok(true),
@@ -1979,8 +2003,11 @@ async fn retract_duplicate_channel_bookmarks(
     channel_id: &str,
     channel_jid: &BareJid,
 ) -> Result<Vec<String>, AdminErr> {
+    let runtime = state
+        .tenant_runtime_for_scope(scope)
+        .ok_or_else(|| internal_err("no runtime for the tenant of the request"))?;
     let item_id = channel_jid.to_string();
-    let nodes = state
+    let nodes = runtime
         .pubsub_storage
         .list_node_names_for_item(&scope.spaces_jid, &item_id)
         .await
@@ -2086,7 +2113,10 @@ async fn upsert_channel_catalog(
     config: &RoomConfig,
     channel_type: ChannelType,
 ) -> Result<(), AdminErr> {
-    let db_actor = state.db_pool.global_actor().clone();
+    let runtime = state
+        .tenant_runtime_for_scope(scope)
+        .ok_or_else(|| internal_err("no runtime for the tenant of the request"))?;
+    let db_actor = runtime.db.global_actor().clone();
     let existing = get_xmpp_channel(db_actor.clone(), &scope.tenant, channel_id)
         .await
         .map_err(|error| internal_err(format!("channel catalog lookup failed: {error}")))?;
@@ -2117,6 +2147,9 @@ async fn upsert_group_dm_catalog(
     group_dm_id: &str,
     config: &RoomConfig,
 ) -> Result<(), AdminErr> {
+    let runtime = state
+        .tenant_runtime(catalog.tenant_id())
+        .ok_or_else(|| internal_err("no runtime for the tenant of the request"))?;
     let record = XmppChannelUpsert {
         id: group_dm_id.to_string(),
         name: config.name.clone(),
@@ -2128,7 +2161,7 @@ async fn upsert_group_dm_catalog(
         members_only: config.members_only,
         public_room: config.public_room,
     };
-    upsert_xmpp_channel(state.db_pool.global_actor().clone(), catalog, &record)
+    upsert_xmpp_channel(runtime.db.global_actor().clone(), catalog, &record)
         .await
         .map_err(|error| internal_err(format!("group-DM catalog upsert failed: {error}")))
 }
@@ -2138,7 +2171,11 @@ pub(super) async fn restore_channel_catalog_record(
     tenant: &TenantKey,
     record: &XmppChannelRecord,
 ) {
-    let db_actor = state.db_pool.global_actor().clone();
+    let Some(runtime) = state.tenant_runtime(tenant.tenant_id()) else {
+        tracing::warn!("no runtime for the tenant of the request");
+        return;
+    };
+    let db_actor = runtime.db.global_actor().clone();
     let upsert = XmppChannelUpsert {
         id: record.id.clone(),
         name: record.name.clone(),
@@ -2169,14 +2206,14 @@ async fn restore_channel_catalog_snapshot(
     channel_id: &str,
     snapshot: Option<&XmppChannelRecord>,
 ) {
+    let Some(runtime) = state.tenant_runtime_for_scope(scope) else {
+        tracing::warn!("no runtime for the tenant of the request");
+        return;
+    };
     if let Some(record) = snapshot {
         restore_channel_catalog_record(state, &scope.tenant, record).await;
-    } else if let Err(error) = delete_xmpp_channel(
-        state.db_pool.global_actor().clone(),
-        &scope.tenant,
-        channel_id,
-    )
-    .await
+    } else if let Err(error) =
+        delete_xmpp_channel(runtime.db.global_actor().clone(), &scope.tenant, channel_id).await
     {
         tracing::warn!(
             channel = %channel_id,
@@ -2192,7 +2229,8 @@ async fn rollback_channel_bookmark_item(
     room_jid: &BareJid,
     channel_id: &str,
 ) -> Option<PubSubItem> {
-    let actor = match state
+    let runtime = state.tenant_runtime_for_scope(scope)?;
+    let actor = match runtime
         .room_registry
         .ask(GetRoom {
             room_jid: room_jid.clone(),
@@ -2222,7 +2260,7 @@ async fn rollback_channel_bookmark_item(
         }
     };
     let catalog_snapshot = match get_xmpp_channel(
-        state.db_pool.global_actor().clone(),
+        runtime.db.global_actor().clone(),
         &scope.tenant,
         channel_id,
     )
@@ -2263,6 +2301,9 @@ async fn run_create(
     scope: &TenantScope,
     args: &ChannelsCreateArgs,
 ) -> Result<ChannelRef, AdminErr> {
+    let runtime = state
+        .tenant_runtime_for_scope(scope)
+        .ok_or_else(|| internal_err("no runtime for the tenant of the request"))?;
     let localpart = mint_channel_localpart(&args.name);
     let muc_domain = scope.muc_domain.to_string();
     let channel_jid: BareJid = format!("{localpart}@{muc_domain}")
@@ -2295,7 +2336,7 @@ async fn run_create(
     config.federated = state.federates_new_rooms();
     let config = config.normalized();
 
-    state
+    runtime
         .room_registry
         .ask(CreateRoom {
             room_jid: channel_jid.clone(),
@@ -2332,7 +2373,7 @@ async fn run_create(
             Ok(created) => created,
             Err(error) => {
                 let _ = delete_xmpp_channel(
-                    state.db_pool.global_actor().clone(),
+                    runtime.db.global_actor().clone(),
                     &scope.tenant,
                     &localpart,
                 )
@@ -2346,7 +2387,7 @@ async fn run_create(
                 return Err(error);
             }
         };
-        if let Err(error) = state
+        if let Err(error) = runtime
             .channel_space_link_store
             .set(&ChannelSpaceLink {
                 channel_jid: channel_jid.clone(),
@@ -2372,14 +2413,14 @@ async fn run_create(
                 true
             };
             if tuple_ready_for_retract {
-                match state
+                match runtime
                     .pubsub_storage
                     .retract_item(&scope.spaces_jid, node, &channel_jid.to_string())
                     .await
                 {
                     Ok(_) => {
                         let _ = delete_xmpp_channel(
-                            state.db_pool.global_actor().clone(),
+                            runtime.db.global_actor().clone(),
                             &scope.tenant,
                             &localpart,
                         )
@@ -2425,6 +2466,9 @@ async fn run_group_dm_create(
     creator_jid: &BareJid,
     args: &GroupDmCreateArgs,
 ) -> Result<GroupDmRef, AdminErr> {
+    let runtime = state
+        .tenant_runtime_for_scope(scope)
+        .ok_or_else(|| internal_err("no runtime for the tenant of the request"))?;
     validate_group_dm_members(state, creator_jid, &args.member_jids).await?;
     let localpart = format!("group-dm-{}", mint_channel_localpart(&args.name));
     // The identifier is checked before anything is written: no room actor
@@ -2460,7 +2504,7 @@ async fn run_group_dm_create(
         .map(|jid| waddle_xmpp::muc::DurableAffiliationEntry::new(jid, Some(Affiliation::Member)))
         .collect();
 
-    state
+    runtime
         .room_registry
         .ask(CreateRoomWithInitialAffiliations {
             room_jid: room_jid.clone(),
@@ -2507,6 +2551,22 @@ async fn run_group_dm_create(
     })
 }
 
+/// The runtime of the tenant running the MUC service of `room_jid`.
+fn channel_runtime(state: &AppState, room_jid: &BareJid) -> Result<Arc<TenantRuntime>, AdminErr> {
+    state
+        .tenant_runtime_for_room(room_jid)
+        .ok_or_else(|| internal_err("no runtime for the tenant of the room"))
+}
+
+/// The runtime of the tenant of the group DM `room_jid`.
+fn group_dm_runtime(state: &AppState, room_jid: &BareJid) -> Result<Arc<TenantRuntime>, AdminErr> {
+    state.tenant_runtime_for_room(room_jid).ok_or_else(|| {
+        Box::new(CommandResult::Error(XmppError::item_not_found(Some(
+            format!("no group DM '{room_jid}'"),
+        ))))
+    })
+}
+
 async fn run_group_dm_leave(
     state: &AppState,
     pending_local_muc_departures: &Arc<PendingLocalMucDepartures>,
@@ -2525,7 +2585,8 @@ async fn run_group_dm_leave(
             format!("no group DM '{}'", args.room_jid),
         ))))
     })?;
-    let record = get_xmpp_channel(state.db_pool.global_actor().clone(), &catalog, &channel_id)
+    let runtime = group_dm_runtime(state, &args.room_jid)?;
+    let record = get_xmpp_channel(runtime.db.global_actor().clone(), &catalog, &channel_id)
         .await
         .map_err(|error| internal_err(format!("failed to load group-DM channel: {error}")))?
         .ok_or_else(|| {
@@ -2540,7 +2601,7 @@ async fn run_group_dm_leave(
     }
 
     let caller_bare = caller_full_jid.to_bare();
-    let mut actor = state
+    let mut actor = runtime
         .room_registry
         .ask(GetRoom {
             room_jid: args.room_jid.clone(),
@@ -2788,7 +2849,8 @@ async fn run_group_dm_rename(
             format!("no group DM '{}'", args.room_jid),
         ))))
     })?;
-    let record = get_xmpp_channel(state.db_pool.global_actor().clone(), &catalog, &channel_id)
+    let runtime = group_dm_runtime(state, &args.room_jid)?;
+    let record = get_xmpp_channel(runtime.db.global_actor().clone(), &catalog, &channel_id)
         .await
         .map_err(|error| internal_err(format!("channel lookup failed: {error}")))?
         .ok_or_else(|| {
@@ -2803,7 +2865,7 @@ async fn run_group_dm_rename(
         )));
     }
     let _config_guard = acquire_room_config_lock(&args.room_jid).await;
-    let mut actor = state
+    let mut actor = runtime
         .room_registry
         .ask(GetOrCreateRoom {
             room_jid: args.room_jid.clone(),
@@ -3104,12 +3166,15 @@ async fn list_durable_group_dm_members(
     state: &AppState,
     room_jid: &BareJid,
 ) -> Result<Vec<BareJid>, AdminErr> {
+    let runtime = state
+        .tenant_runtime_for_room(room_jid)
+        .ok_or_else(|| internal_err("no runtime for the tenant of the request"))?;
     let group_dm_id = group_dm_id_of_room(room_jid)
         .map_err(|error| internal_err(format!("group-DM member lookup failed: {error}")))?;
     let tenant_id = group_dm_mirror_tenant(state, room_jid)
         .map_err(|error| internal_err(format!("group-DM member lookup failed: {error}")))?;
-    let rows = state
-        .db_pool
+    let rows = runtime
+        .db
         .global_actor()
         .ask(DbQuery {
             sql: r#"
@@ -3517,7 +3582,10 @@ impl CancelledConfigAskRecoveryGuard {
             room_jid: room_jid.clone(),
             intended_config: intended_config.clone(),
             previous_snapshot: previous_snapshot.clone(),
-            registry: websocket_state.deps.app_state.room_registry.clone(),
+            registry: websocket_state.runtime_of(room_jid).map_or_else(
+                || websocket_state.deps.app_state.room_registry.clone(),
+                |runtime| runtime.room_registry.clone(),
+            ),
             outbox: Arc::clone(&websocket_state.deps.protocol.room_effect_outbox),
             action: CancelledConfigAskRecoveryAction::ArmReservation {
                 arm_supervisor: websocket_state
@@ -3543,7 +3611,10 @@ impl CancelledConfigAskRecoveryGuard {
             room_jid: room_jid.clone(),
             intended_config: intended_config.clone(),
             previous_snapshot: previous_snapshot.clone(),
-            registry: websocket_state.deps.app_state.room_registry.clone(),
+            registry: websocket_state.runtime_of(room_jid).map_or_else(
+                || websocket_state.deps.app_state.room_registry.clone(),
+                |runtime| runtime.room_registry.clone(),
+            ),
             outbox: Arc::clone(&websocket_state.deps.protocol.room_effect_outbox),
             action: CancelledConfigAskRecoveryAction::DeferMembersOnly(seed),
             disarmed: false,
@@ -3950,8 +4021,11 @@ async fn recover_actor_with_merged_live_roster(
     ),
     AdminErr,
 > {
+    let runtime = state
+        .tenant_runtime_for_room(room_jid)
+        .ok_or_else(|| internal_err("no runtime for the tenant of the request"))?;
     let actor = reacquire_config_actor(
-        &state.room_registry,
+        &runtime.room_registry,
         room_jid,
         previous_snapshot,
         stale_actor,
@@ -3974,13 +4048,16 @@ async fn recover_group_dm_actor_after_demote(
     record: &XmppChannelRecord,
     stale_actor: &ActorRef<RoomActor>,
 ) -> Result<ActorRef<RoomActor>, AdminErr> {
+    let runtime = state
+        .tenant_runtime_for_room(room_jid)
+        .ok_or_else(|| internal_err("no runtime for the tenant of the request"))?;
     // Same atomic demote-and-publish as the merged-roster recovery: the
     // sealed stale actor's final roster is transplanted (its occupancy is
     // the truth for the successor), affiliations are rehydrated below.
     let stale_snapshot = stale_actor.ask(GetSnapshot).await.map_err(send_err(
         "room actor GetSnapshot during group-DM reconciliation",
     ))?;
-    let actor = match state
+    let actor = match runtime
         .room_registry
         .ask(GetOrCreateRoomWithLiveRoster {
             room_jid: room_jid.clone(),
@@ -4011,7 +4088,7 @@ async fn recover_group_dm_actor_after_demote(
             // the affiliation truth the caller inspects, and failing here
             // would repersist a membership whose removal committed. Mirrors
             // the owner-config recovery's StaleActorNotCurrent fallback.
-            state
+            runtime
                 .room_registry
                 .ask(GetOrCreateRoom {
                     room_jid: room_jid.clone(),
@@ -4127,6 +4204,9 @@ async fn group_dm_rename_update_error(
         waddle_xmpp::muc::room_actor::UpdateGroupDmConfigByMemberError,
     >,
 ) -> AdminErr {
+    let Some(runtime) = state.tenant_runtime_for_room(room_jid) else {
+        return internal_err("no runtime for the tenant of the request");
+    };
     use waddle_xmpp::muc::room_actor::UpdateGroupDmConfigByMemberError;
 
     match error {
@@ -4145,7 +4225,7 @@ async fn group_dm_rename_update_error(
             // A definitive ownership loss rejects the rename before any
             // actor-memory projection, so exact-demote and let the caller retry.
             UpdateGroupDmConfigByMemberError::NotOwner => {
-                let _ = state
+                let _ = runtime
                     .room_registry
                     .ask(
                         waddle_xmpp::muc::room_registry_actor::DemoteRoomIfExactActor {
@@ -4176,11 +4256,14 @@ pub(crate) async fn publish_group_dm_bookmark(
     room_jid: &BareJid,
     name: Option<&str>,
 ) -> Result<(), AdminErr> {
+    let runtime = state
+        .tenant_runtime_for_account(member_jid)
+        .ok_or_else(|| internal_err("no runtime for the tenant of the request"))?;
     let mut bookmark = existing_group_dm_bookmark(state, member_jid, room_jid).await?;
     bookmark.name = name.map(str::to_string);
     bookmark.autojoin = true;
     let item = waddle_xmpp::xep::xep0402::build_bookmark_item(&bookmark);
-    state
+    runtime
         .pubsub_storage
         .publish_item(
             member_jid,
@@ -4199,9 +4282,12 @@ async fn existing_group_dm_bookmark(
     member_jid: &BareJid,
     room_jid: &BareJid,
 ) -> Result<waddle_xmpp::xep::xep0402::Bookmark, AdminErr> {
+    let runtime = state
+        .tenant_runtime_for_account(member_jid)
+        .ok_or_else(|| internal_err("no runtime for the tenant of the request"))?;
     let item_id = room_jid.to_string();
     let item_filter = [item_id.clone()];
-    let existing = state
+    let existing = runtime
         .pubsub_storage
         .get_items(
             member_jid,
@@ -4224,7 +4310,10 @@ pub(crate) async fn retract_group_dm_bookmark(
     member_jid: &BareJid,
     room_jid: &BareJid,
 ) -> Result<(), AdminErr> {
-    state
+    let runtime = state
+        .tenant_runtime_for_account(member_jid)
+        .ok_or_else(|| internal_err("no runtime for the tenant of the request"))?;
+    runtime
         .pubsub_storage
         .retract_item(
             member_jid,
@@ -4243,13 +4332,16 @@ async fn rollback_group_dm_create(
     room_jid: &BareJid,
     persisted_members: &[BareJid],
 ) -> Result<(), AdminErr> {
+    let runtime = state
+        .tenant_runtime_for_scope(scope)
+        .ok_or_else(|| internal_err("no runtime for the tenant of the request"))?;
     destroy_room_for_rollback(state, room_jid, "group-DM creation failed").await?;
     for persisted_member in persisted_members {
         let _ = retract_group_dm_bookmark(state, persisted_member, room_jid).await;
         let _ = delete_group_dm_member_tuple(state, room_jid, persisted_member).await;
     }
     let _ = delete_xmpp_channel(
-        state.db_pool.global_actor().clone(),
+        runtime.db.global_actor().clone(),
         &scope.tenant,
         group_dm_id,
     )
@@ -4334,8 +4426,13 @@ async fn persist_durable_group_dm_member_tuple(
 ) -> Result<(), XmppError> {
     let group_dm_id = group_dm_id_of_room(room_jid)?;
     let tenant_id = group_dm_mirror_tenant(state, room_jid)?;
-    state
-        .db_pool
+    let runtime = state.tenant_runtime_for_room(room_jid).ok_or_else(|| {
+        XmppError::internal_server_error(Some(
+            "no runtime for the tenant of the group DM".to_string(),
+        ))
+    })?;
+    runtime
+        .db
         .global_actor()
         .ask(DbExecute {
             sql: r#"
@@ -4420,8 +4517,13 @@ async fn delete_durable_group_dm_member_tuple(
 ) -> Result<(), XmppError> {
     let group_dm_id = group_dm_id_of_room(room_jid)?;
     let tenant_id = group_dm_mirror_tenant(state, room_jid)?;
-    state
-        .db_pool
+    let runtime = state.tenant_runtime_for_room(room_jid).ok_or_else(|| {
+        XmppError::internal_server_error(Some(
+            "no runtime for the tenant of the group DM".to_string(),
+        ))
+    })?;
+    runtime
+        .db
         .global_actor()
         .ask(DbExecute {
             sql: r#"
@@ -4456,14 +4558,17 @@ pub(crate) async fn has_durable_group_dm_membership(
     room_jid: &BareJid,
     member_jid: &BareJid,
 ) -> bool {
+    let Some(runtime) = state.tenant_runtime_for_room(room_jid) else {
+        return false;
+    };
     let Ok(group_dm_id) = group_dm_id_of_room(room_jid) else {
         return false;
     };
     let Ok(tenant_id) = group_dm_mirror_tenant(state, room_jid) else {
         return false;
     };
-    state
-        .db_pool
+    runtime
+        .db
         .global_actor()
         .ask(DbQueryOne {
             sql: r#"
@@ -4534,8 +4639,11 @@ pub(crate) async fn validate_group_dm_invitee(
         ))
         .into());
     };
+    let runtime = state
+        .tenant_runtime_for_account(inviter_jid)
+        .ok_or(GroupDmInviteeValidationError::DirectoryUnavailable)?;
     let exists = local_account_exists(
-        state.db_pool.global_actor(),
+        runtime.db.global_actor(),
         &localpart,
         invitee_jid.domain().as_str(),
     )
@@ -4555,6 +4663,9 @@ async fn validate_group_dm_members(
     creator_jid: &BareJid,
     member_jids: &[BareJid],
 ) -> Result<(), AdminErr> {
+    let runtime = state
+        .tenant_runtime_for_account(creator_jid)
+        .ok_or_else(|| internal_err("no runtime for the tenant of the creator"))?;
     for member_jid in member_jids {
         if member_jid.domain() != creator_jid.domain() {
             return Err(bad_request(format!(
@@ -4566,7 +4677,7 @@ async fn validate_group_dm_members(
             return Err(bad_request("member_jids must be user JIDs with localparts"));
         };
         let exists = local_account_exists(
-            state.db_pool.global_actor(),
+            runtime.db.global_actor(),
             &localpart,
             member_jid.domain().as_str(),
         )
@@ -4589,9 +4700,12 @@ async fn run_update(
     args: &ChannelsUpdateArgs,
     sfu: Option<&Arc<dyn waddle_sfu::SfuService>>,
 ) -> Result<ChannelRef, AdminErr> {
+    let runtime = state
+        .tenant_runtime_for_scope(scope)
+        .ok_or_else(|| internal_err("no runtime for the tenant of the request"))?;
     super::refuse_host_grant_room(state, &args.channel_jid).await?;
     super::refuse_declared_room(state, &args.channel_jid)?;
-    let mut actor = state
+    let mut actor = runtime
         .room_registry
         .ask(GetRoom {
             room_jid: args.channel_jid.clone(),
@@ -4621,7 +4735,7 @@ async fn run_update(
     let channel_id = waddle_xmpp::parse_managed_room_jid(&args.channel_jid)
         .ok_or_else(|| bad_request("channel_jid must be a managed MUC room JID"))?;
     let catalog_snapshot = get_xmpp_channel(
-        state.db_pool.global_actor().clone(),
+        runtime.db.global_actor().clone(),
         &scope.tenant,
         &channel_id,
     )
@@ -4639,7 +4753,7 @@ async fn run_update(
         ..existing.clone()
     };
     apply_channel_type(&mut updated, new_channel_type);
-    let linked_bookmark = if let Some(link) = state
+    let linked_bookmark = if let Some(link) = runtime
         .channel_space_link_store
         .get(&args.channel_jid)
         .await
@@ -4980,9 +5094,12 @@ async fn run_delete(
     scope: &TenantScope,
     args: &ChannelsDeleteArgs,
 ) -> Result<(), AdminErr> {
+    let runtime = state
+        .tenant_runtime_for_scope(scope)
+        .ok_or_else(|| internal_err("no runtime for the tenant of the request"))?;
     super::refuse_host_grant_room(state, &args.channel_jid).await?;
     super::refuse_declared_room(state, &args.channel_jid)?;
-    let link = state
+    let link = runtime
         .channel_space_link_store
         .get(&args.channel_jid)
         .await
@@ -4993,17 +5110,13 @@ async fn run_delete(
     let channel_id = waddle_xmpp::parse_managed_room_jid(&args.channel_jid);
     let catalog_snapshot = match channel_id.as_deref() {
         Some(channel_id) => Some(
-            get_xmpp_channel(
-                state.db_pool.global_actor().clone(),
-                &scope.tenant,
-                channel_id,
-            )
-            .await
-            .map_err(|error| internal_err(format!("channel catalog lookup failed: {error}")))?,
+            get_xmpp_channel(runtime.db.global_actor().clone(), &scope.tenant, channel_id)
+                .await
+                .map_err(|error| internal_err(format!("channel catalog lookup failed: {error}")))?,
         ),
         None => None,
     };
-    let mut bookmark_nodes: BTreeSet<String> = state
+    let mut bookmark_nodes: BTreeSet<String> = runtime
         .pubsub_storage
         .list_node_names_for_item(&scope.spaces_jid, &item_id)
         .await
@@ -5086,7 +5199,7 @@ async fn run_delete(
     }
 
     if link.is_some() {
-        if let Err(error) = state
+        if let Err(error) = runtime
             .channel_space_link_store
             .clear(&args.channel_jid)
             .await
@@ -5115,7 +5228,7 @@ async fn run_delete(
                     None => {
                         if let Some(link) = link.as_ref() {
                             if let Err(rollback_error) =
-                                state.channel_space_link_store.set(link).await
+                                runtime.channel_space_link_store.set(link).await
                             {
                                 tracing::warn!(
                                     error = %rollback_error,
@@ -5162,7 +5275,7 @@ async fn run_delete(
             }),
             Err(error) => {
                 if let Some(link) = link.as_ref() {
-                    if let Err(rollback_error) = state.channel_space_link_store.set(link).await {
+                    if let Err(rollback_error) = runtime.channel_space_link_store.set(link).await {
                         tracing::warn!(
                             error = %rollback_error,
                             channel = %args.channel_jid,
@@ -5185,15 +5298,11 @@ async fn run_delete(
     }
 
     if let Some(channel_id) = channel_id.as_deref() {
-        if let Err(error) = delete_xmpp_channel(
-            state.db_pool.global_actor().clone(),
-            &scope.tenant,
-            channel_id,
-        )
-        .await
+        if let Err(error) =
+            delete_xmpp_channel(runtime.db.global_actor().clone(), &scope.tenant, channel_id).await
         {
             if let Some(link) = link.as_ref() {
-                if let Err(rollback_error) = state.channel_space_link_store.set(link).await {
+                if let Err(rollback_error) = runtime.channel_space_link_store.set(link).await {
                     tracing::warn!(
                         error = %rollback_error,
                         channel = %args.channel_jid,
@@ -5221,7 +5330,7 @@ async fn run_delete(
     // because its fenced clustering wipe failed — the deletion must
     // fail and roll back rather than record a destruction that will
     // resurrect (#1261).
-    let destroy_result = state
+    let destroy_result = runtime
         .room_registry
         .ask(DestroyRoom {
             room_jid: args.channel_jid.clone(),
@@ -5262,7 +5371,7 @@ async fn run_delete(
             restore_channel_catalog_snapshot(state, scope, channel_id, snapshot.as_ref()).await;
         }
         if let Some(link) = link.as_ref() {
-            if let Err(rollback_error) = state.channel_space_link_store.set(link).await {
+            if let Err(rollback_error) = runtime.channel_space_link_store.set(link).await {
                 tracing::warn!(
                     error = %rollback_error,
                     channel = %args.channel_jid,
@@ -5288,12 +5397,12 @@ pub(crate) async fn forget_extension_bot_room(state: &AppState, room: &BareJid) 
     let Some(tenant) = state.tenant_key_for_room(room) else {
         return;
     };
-    if let Err(error) = crate::server::extension_bot_rooms::delete_room(
-        state.db_pool.global(),
-        tenant.as_str(),
-        room,
-    )
-    .await
+    let Some(runtime) = state.tenant_runtime(tenant.tenant_id()) else {
+        return;
+    };
+    if let Err(error) =
+        crate::server::extension_bot_rooms::delete_room(runtime.db.global(), tenant.as_str(), room)
+            .await
     {
         tracing::warn!(%error, %room, "Failed to delete extension bot rows of a destroyed room");
     }
@@ -5305,8 +5414,11 @@ async fn snapshot_channel_bookmark(
     node: &str,
     item_id: &str,
 ) -> Result<Option<PubSubItem>, AdminErr> {
+    let runtime = state
+        .tenant_runtime_for_scope(scope)
+        .ok_or_else(|| internal_err("no runtime for the tenant of the request"))?;
     let item_filter = [item_id.to_string()];
-    Ok(state
+    Ok(runtime
         .pubsub_storage
         .get_items(&scope.spaces_jid, node, Some(1), &item_filter)
         .await
@@ -5323,9 +5435,13 @@ async fn restore_removed_channel_bookmarks(
     item_id: &str,
     channel_id: Option<&str>,
 ) {
+    let Some(runtime) = state.tenant_runtime_for_scope(scope) else {
+        tracing::warn!("no runtime for the tenant of the request");
+        return;
+    };
     for removed in removed.iter().rev() {
         if let Some(item) = removed.item.as_ref() {
-            match state
+            match runtime
                 .pubsub_storage
                 .publish_item(&scope.spaces_jid, &removed.node, item, None, false)
                 .await
@@ -5350,7 +5466,7 @@ async fn restore_removed_channel_bookmarks(
             }
         } else if removed.parent_tuple_deleted {
             if let Some(item) = removed.fallback_item.as_ref() {
-                match state
+                match runtime
                     .pubsub_storage
                     .publish_item(&scope.spaces_jid, &removed.node, item, None, false)
                     .await
@@ -5395,12 +5511,15 @@ async fn retract_channel_bookmark_and_parent(
     item_id: &str,
     channel_id: Option<&str>,
 ) -> Result<bool, AdminErr> {
+    let runtime = state
+        .tenant_runtime_for_scope(scope)
+        .ok_or_else(|| internal_err("no runtime for the tenant of the request"))?;
     let parent_tuple_deleted = if let Some(channel_id) = channel_id {
         delete_channel_parent_tuple(state, scope, channel_id, node).await?
     } else {
         false
     };
-    if let Err(error) = state
+    if let Err(error) = runtime
         .pubsub_storage
         .retract_item(&scope.spaces_jid, node, item_id)
         .await
@@ -5428,7 +5547,8 @@ async fn run_occupants(
     args: &ChannelsOccupantsArgs,
 ) -> Result<ChannelsOccupantsResult, AdminErr> {
     super::refuse_host_grant_room(state, &args.channel_jid).await?;
-    let actor = state
+    let runtime = channel_runtime(state, &args.channel_jid)?;
+    let actor = runtime
         .room_registry
         .ask(GetRoom {
             room_jid: args.channel_jid.clone(),
@@ -5477,7 +5597,8 @@ async fn run_affiliations(
     args: &ChannelsAffiliationsArgs,
 ) -> Result<ChannelsAffiliationsResult, AdminErr> {
     super::refuse_host_grant_room(state, &args.channel_jid).await?;
-    let actor = state
+    let runtime = channel_runtime(state, &args.channel_jid)?;
+    let actor = runtime
         .room_registry
         .ask(GetRoom {
             room_jid: args.channel_jid.clone(),
@@ -5535,7 +5656,8 @@ async fn run_set_affiliation(
         return Err(bad_request("channel_jid must be a managed MUC room JID"));
     }
     let _config_guard = acquire_room_config_lock(&args.channel_jid).await;
-    let actor = state
+    let runtime = channel_runtime(state, &args.channel_jid)?;
+    let actor = runtime
         .room_registry
         .ask(GetRoom {
             room_jid: args.channel_jid.clone(),
@@ -5599,7 +5721,7 @@ async fn run_set_affiliation(
     {
         let honoured = crate::server::routes::websocket::handlers::iq::muc_admin_host_grant::seats_honour_privilege_anywhere(
             websocket_state,
-            state.db_pool.global(),
+            runtime.db.global(),
             &args.channel_jid,
             &args.member_jid,
         )
@@ -5797,7 +5919,8 @@ async fn run_kick(
         return Err(bad_request("channel_jid must be a managed MUC room JID"));
     }
     let _config_guard = acquire_room_config_lock(&args.channel_jid).await;
-    let actor = state
+    let runtime = channel_runtime(state, &args.channel_jid)?;
+    let actor = runtime
         .room_registry
         .ask(GetRoom {
             room_jid: args.channel_jid.clone(),
@@ -7325,6 +7448,7 @@ mod group_dm_durable_reconciliation_tests {
             })
             .await;
         state.room_registry = registry;
+        state.rebind_tenant_runtimes();
         (state, store)
     }
 
@@ -7972,7 +8096,7 @@ mod group_dm_durable_reconciliation_tests {
             .deps
             .protocol
             .room_registry
-            .ask(waddle_xmpp::muc::room_registry_actor::CreateRoom {
+            .ask(waddle_xmpp::muc::room_registry_actor::GetOrCreateRoom {
                 room_jid: room_jid.clone(),
                 waddle_id: "group-dm-lookup-fail".to_owned(),
                 channel_id: "group-dm-lookup-fail".to_owned(),
@@ -8131,7 +8255,7 @@ mod group_dm_durable_reconciliation_tests {
             .deps
             .protocol
             .room_registry
-            .ask(waddle_xmpp::muc::room_registry_actor::CreateRoom {
+            .ask(waddle_xmpp::muc::room_registry_actor::GetOrCreateRoom {
                 room_jid: room_jid.clone(),
                 waddle_id: "group-dm-recovery".to_owned(),
                 channel_id: "group-dm-recovery".to_owned(),
@@ -10063,7 +10187,7 @@ mod group_dm_durable_reconciliation_tests {
             .deps
             .protocol
             .room_registry
-            .ask(waddle_xmpp::muc::room_registry_actor::CreateRoom {
+            .ask(waddle_xmpp::muc::room_registry_actor::GetOrCreateRoom {
                 room_jid: room_jid.clone(),
                 waddle_id: "admin-success".to_owned(),
                 channel_id: "admin-success".to_owned(),

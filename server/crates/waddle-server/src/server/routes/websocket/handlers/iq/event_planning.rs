@@ -210,7 +210,7 @@ pub(super) async fn handle_room_pubsub(
         return error(iq, PubSubError::Forbidden);
     }
     let decided = managed.as_ref();
-    let storage = &state.deps.protocol.pubsub_storage;
+    let storage = &crate::server::routes::websocket::handlers::tenant_stores::pubsub(state, room);
     match request {
         PubSubRequest::Items {
             node,

@@ -11,6 +11,7 @@ pub(crate) mod last_activity;
 pub mod lineage;
 pub mod local_space_subscriptions;
 mod mam_executor;
+mod mam_storage;
 mod migrations;
 pub mod placement_fence;
 mod pool;
@@ -34,6 +35,7 @@ use tracing::{debug, info, instrument};
 pub use backend::MAIN_POOL_ACQUIRE_TIMEOUT;
 use backend::{connect_backend, DatabaseBackend};
 pub use backend::{ConnectionGuard, DatabaseDriver, Transaction};
+pub use mam_storage::DatabaseMamStorage;
 pub use migrations::{migration_checksum, Migration, MigrationLedgerError, MigrationRunner};
 pub use migrations::{
     select_schema_baseline_from_env, BaselineAction, BaselineActionError, BASELINE_ACTION_ENV,

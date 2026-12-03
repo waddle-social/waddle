@@ -31,6 +31,7 @@ async fn state_for(fixture: &IngressFixture) -> Arc<WebSocketState> {
             .await
             .expect("MAM"),
     );
+    state.rebind_test_stores();
     state
 }
 

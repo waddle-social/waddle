@@ -93,7 +93,7 @@ pub(in crate::server::routes::websocket::handlers::pubsub_fanout) async fn fan_o
     let owner = req.owner;
     let node = req.node;
     let is_pep = req.is_pep;
-    let storage = &state.deps.protocol.pubsub_storage;
+    let storage = &crate::server::routes::websocket::handlers::tenant_stores::pubsub(state, owner);
 
     // The Space node of an enrolled host-grant scope delivers no event:
     // a captured subscriber list is not an admission, and the scope's
@@ -269,10 +269,7 @@ pub(in crate::server::routes::websocket::handlers::pubsub_fanout) async fn fan_o
     // owed nothing either. Loaded once; failing closed withholds every
     // non-owner explicit subscriber rather than leak to a blocked one.
     let owner_blocklist = if is_pep {
-        match state
-            .deps
-            .app_state
-            .db_pool
+        match crate::server::routes::websocket::handlers::tenant_stores::db(state, owner)
             .blocking_storage()
             .load_blocklist(owner)
             .await
@@ -335,8 +332,14 @@ pub(in crate::server::routes::websocket::handlers::pubsub_fanout) async fn fan_o
         {
             let allowed = matches!(
                 crate::pubsub_authz::pep_read_decision(
-                    &state.deps.protocol.pubsub_storage,
-                    &crate::pubsub_authz::ContactDirectory::new(&state.deps.app_state.db_pool),
+                    &crate::server::routes::websocket::handlers::tenant_stores::pubsub(
+                        state, owner
+                    ),
+                    &crate::pubsub_authz::ContactDirectory::new(
+                        &crate::server::routes::websocket::handlers::tenant_stores::db(
+                            state, owner
+                        )
+                    ),
                     owner,
                     node,
                     &sub.subscriber.to_bare(),
@@ -356,13 +359,12 @@ pub(in crate::server::routes::websocket::handlers::pubsub_fanout) async fn fan_o
             if owner_blocklist.contains_jid(&sub.subscriber) {
                 continue;
             }
-            match state
-                .deps
-                .app_state
-                .db_pool
-                .blocking_storage()
-                .load_blocklist(&sub.subscriber.to_bare())
-                .await
+            match crate::server::routes::websocket::handlers::tenant_stores::blocking(
+                state,
+                &sub.subscriber.to_bare(),
+            )
+            .load_blocklist(&sub.subscriber.to_bare())
+            .await
             {
                 Ok(list) if !list.contains_jid(&from) => {}
                 Ok(_) => continue,
@@ -628,7 +630,7 @@ pub(in crate::server::routes::websocket::handlers::pubsub_fanout) async fn priva
         return true;
     }
     match crate::pubsub_authz::effective_affiliation(
-        &state.deps.protocol.pubsub_storage,
+        &crate::server::routes::websocket::handlers::tenant_stores::pubsub(state, owner),
         owner,
         node,
         subscriber,
@@ -744,7 +746,8 @@ pub async fn fan_out_subscription_change(
     subscription: waddle_xmpp::pubsub::SubscriptionState,
     subid: Option<&waddle_xmpp::pubsub::SubId>,
 ) {
-    let storage = &state.deps.protocol.pubsub_storage;
+    let storage =
+        &crate::server::routes::websocket::handlers::tenant_stores::pubsub(state, service);
     let rows = match storage.list_node_affiliations(service, node).await {
         Ok(rows) => rows,
         Err(error) => {

@@ -500,7 +500,7 @@ pub(crate) async fn create_router(deps: RouterDeps) -> Result<Router> {
     let calendar_feed_router =
         routes::calendar_feed::router(Arc::new(routes::calendar_feed::CalendarFeedState::new(
             Arc::clone(&auth_state),
-            Arc::clone(&websocket_state.deps.protocol.pubsub_storage),
+            state.clone(),
             server_config.session_key.as_bytes(),
         )));
 
@@ -1899,6 +1899,20 @@ async fn create_websocket_state(
 
     let blocking_storage: Arc<dyn waddle_xmpp::xep::xep0191::BlockingStorage> =
         Arc::new(DatabaseBlockingStorage::new(state.db_pool.global().clone()));
+    let threads_storage: Arc<dyn crate::threads::storage::ThreadsStorage> = Arc::new(
+        InboxBackedThreadsStorage::new(Arc::clone(&state.inbox_storage)),
+    );
+    // Tenants without their own services share these; each tenant reaches them
+    // through its runtime.
+    state
+        .tenant_runtimes
+        .bind_shared_ingress(crate::server::tenant_runtime::SharedIngressStores {
+            mam_storage: Arc::clone(&mam_storage),
+            pending_delivery_storage: Arc::clone(&pending_delivery_storage),
+            blocking_storage: Arc::clone(&blocking_storage),
+            threads_storage: Arc::clone(&threads_storage),
+            push_store: Arc::clone(&push_store),
+        });
     let caps_resolver = Arc::new(CapsResolver::default());
 
     let provider_ingress = Arc::new(
@@ -1932,9 +1946,7 @@ async fn create_websocket_state(
                 room_registry,
                 mam_storage,
                 inbox_storage: Arc::clone(&state.inbox_storage),
-                threads_storage: Arc::new(InboxBackedThreadsStorage::new(
-                    Arc::clone(&state.inbox_storage),
-                )),
+                threads_storage,
                 blocking_storage,
                 pending_delivery_storage,
                 command_registry: websocket_command_registry,

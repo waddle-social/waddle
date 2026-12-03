@@ -170,6 +170,31 @@ impl ExtensionHostAdapter {
 
     /// The tenant the invocation acts for, while this process still serves
     /// it.
+    /// The PubSub storage of the tenant that invoked the host.
+    pub(in crate::server::extension_host_adapter) fn invocation_pubsub(
+        &self,
+        invocation: &ExtensionInvocation,
+    ) -> Result<std::sync::Arc<dyn waddle_xmpp::pubsub::PubSubStorage>, ExtensionHostAdapterError>
+    {
+        let runtime =
+            crate::server::tenant_sweeps::runtime_of_tenant(&self.state, &invocation.tenant_id)
+                .ok_or(ExtensionHostAdapterError::NotAuthorized)?;
+        Ok(self.tenant_pubsub(&runtime))
+    }
+
+    /// `runtime`'s PubSub storage; a tenant still on the deployment's
+    /// objects answers with the deployment's.
+    pub(in crate::server::extension_host_adapter) fn tenant_pubsub(
+        &self,
+        runtime: &crate::server::tenant_runtime::TenantRuntime,
+    ) -> std::sync::Arc<dyn waddle_xmpp::pubsub::PubSubStorage> {
+        crate::server::tenant_background::pubsub_storage_for_tenant(
+            &self.state.deps.app_state,
+            runtime.tenant_id(),
+            &self.state.deps.protocol.pubsub_storage,
+        )
+    }
+
     pub(in crate::server) fn invocation_tenant(
         &self,
         invocation: &ExtensionInvocation,
@@ -201,6 +226,7 @@ impl ExtensionHostAdapter {
     /// `local_domain`.
     pub(in crate::server::extension_host_adapter) fn interpret_deps<'a>(
         &'a self,
+        stores: &'a crate::server::tenant_background::TenantInterpretStores,
         session: Option<&'a Session>,
         local_domain: &'a str,
     ) -> Deps<'a> {
@@ -208,21 +234,23 @@ impl ExtensionHostAdapter {
             dispatch_probe_budget: None,
             ingress_delivery_uow: None,
             ingress_delivery_stop: None,
+            #[cfg(test)]
+            unwired: &[],
             delivery_execution_context: DeliveryExecutionContext::Live,
             effects: &ImmediateSink,
             connection_registry: &self.state.deps.protocol.connection_registry,
             user_registry: Some(&self.state.deps.protocol.user_registry),
             sm_session_registry: Some(&self.state.deps.protocol.sm_session_registry),
-            mam_storage: Some(&self.state.deps.protocol.mam_storage),
-            inbox_storage: Some(&self.state.deps.protocol.inbox_storage),
+            mam_storage: Some(&stores.mam),
+            inbox_storage: Some(&stores.inbox),
             extensions: Some(&self.state.deps.protocol.extensions),
             room_registry: Some(&self.state.deps.protocol.room_registry),
             web_socket_state: Some(&self.state),
             authenticated_principal: session.map(ResolvedPrincipal::from_authenticated_session),
             local_domain,
-            blocking_storage: Some(&self.state.deps.protocol.blocking_storage),
+            blocking_storage: Some(&stores.blocking),
             message_dispatcher: Some(&self.state.deps.protocol.dispatcher),
-            pending_delivery_storage: Some(&self.state.deps.protocol.pending_delivery_storage),
+            pending_delivery_storage: Some(&stores.pending),
             ordered_relay_origin: None,
             sfu: self.state.deps.protocol.sfu.as_deref(),
             ingress_effect_capture: None,
@@ -233,10 +261,14 @@ impl ExtensionHostAdapter {
         }
     }
 
+    /// The roster storage of the tenant `owner` is at.
     pub(in crate::server::extension_host_adapter) async fn roster_storage(
         &self,
+        owner: &BareJid,
     ) -> Result<DatabaseRosterStorage, ExtensionHostAdapterError> {
-        Ok(self.state.deps.app_state.db_pool.roster_storage().clone())
+        Ok(crate::server::tenant_sweeps::db_of(&self.state, owner)
+            .roster_storage()
+            .clone())
     }
 
     pub(in crate::server::extension_host_adapter) async fn roster_item(
@@ -244,7 +276,7 @@ impl ExtensionHostAdapter {
         owner: &BareJid,
         contact: &BareJid,
     ) -> Result<Option<RosterItem>, ExtensionHostAdapterError> {
-        let storage = self.roster_storage().await?;
+        let storage = self.roster_storage(owner).await?;
         let row = storage
             .get_roster_item(owner, contact)
             .await

@@ -159,6 +159,15 @@ pub struct AppState {
     /// [`crate::server::tenant_runtime`]. Read it through
     /// [`Self::tenant_runtime`].
     pub tenant_runtimes: Arc<crate::server::tenant_runtime::TenantRuntimes>,
+    /// Tenants that run on their own database-backed services; the others
+    /// share this deployment's. Fed into [`Self::tenant_runtimes`] by
+    /// [`Self::open_tenant_services`].
+    pub(crate) tenant_services: std::sync::RwLock<
+        std::collections::HashMap<
+            waddle_broker_core::identity::TenantId,
+            Arc<crate::server::tenant_services::TenantServices>,
+        >,
+    >,
     /// Startup broker credential custody service, published once the
     /// extension inference host is wired.
     broker_custody: OnceLock<Arc<waddle_broker::custody::BrokerCustodyService>>,
@@ -272,9 +281,7 @@ impl AppState {
         } = deps;
         let host_grants =
             crate::permissions::host_grant::HostGrantGate::new(db_pool.global().clone());
-        let account_display_names = Arc::new(crate::profile::AccountDisplayNames::new(
-            db_pool.global_actor().clone(),
-        ));
+        let account_display_names = Arc::new(crate::profile::AccountDisplayNames::new());
         let fallback_domain = muc_domain
             .as_str()
             .strip_prefix("muc.")
@@ -317,6 +324,7 @@ impl AppState {
                 tenant_id: default_tenant.clone(),
                 spaces_jid: spaces_jid.clone(),
                 muc_domain: muc_domain.clone(),
+                services: None,
             }];
             Arc::new(TenantRuntimes::new(
                 SharedTenantServices {
@@ -368,6 +376,7 @@ impl AppState {
             tenant_registry: None,
             tenant_resolver,
             tenant_runtimes,
+            tenant_services: std::sync::RwLock::new(std::collections::HashMap::new()),
             broker_custody: OnceLock::new(),
         }
     }

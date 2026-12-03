@@ -314,7 +314,6 @@
     "flake.lock",
     "flake.nix",
     "infrastructure/waddle.cloud/env.cue",
-    "infrastructure/waddle.cloud/gitops/waddle-server/postgresql-monitoring-ingress.yaml",
     "infrastructure/waddle.cloud/rules/mimir/**",
     "infrastructure/waddle.cloud/rules/mimir/waddle-reliability.yaml",
     "namespace.cue",

@@ -430,13 +430,18 @@ async fn dispatch_provider_delivery(
     } else {
         None
     };
-    if let Err(error) = publish_provider_pubsub_effects(
-        websocket_state.deps.protocol.pubsub_storage.as_ref(),
-        runtime.extensions_service(),
-        &effects,
-    )
-    .await
-    {
+    let published = match provider_tenant_runtime(&websocket_state, runtime.account_domain()) {
+        Ok(tenant_runtime) => {
+            publish_provider_pubsub_effects(
+                tenant_runtime.pubsub_storage.as_ref(),
+                runtime.extensions_service(),
+                &effects,
+            )
+            .await
+        }
+        Err(error) => Err(error.to_string()),
+    };
+    if let Err(error) = published {
         error!(
             provider = %provider,
             delivery_id = %delivery_id,
@@ -493,6 +498,19 @@ async fn publish_provider_pubsub_effects(
     Ok(published)
 }
 
+/// The runtime of the tenant whose account domain is `tenant`: the tenant of
+/// the extension runtime a delivery was accepted for, never request data.
+fn provider_tenant_runtime(
+    websocket_state: &WebSocketState,
+    tenant: &jid::DomainPart,
+) -> Result<Arc<crate::server::tenant_runtime::TenantRuntime>, WebhookError> {
+    websocket_state
+        .deps
+        .app_state
+        .tenant_runtime_for_account_domain(tenant.as_str())
+        .ok_or_else(|| WebhookError::Ledger(format!("no runtime for tenant {tenant}")))
+}
+
 async fn record_provider_delivery(
     websocket_state: &WebSocketState,
     tenant: &jid::DomainPart,
@@ -500,10 +518,9 @@ async fn record_provider_delivery(
     event: &ProviderWebhook,
     payload_sha256: &str,
 ) -> Result<bool, WebhookError> {
-    let rows = websocket_state
-        .deps
-        .app_state
-        .db_pool
+    let runtime = provider_tenant_runtime(websocket_state, tenant)?;
+    let rows = runtime
+        .db
         .global_actor()
         .ask(DbExecute {
             sql: r#"
@@ -543,10 +560,9 @@ async fn mark_provider_delivery(
     status: &str,
     last_error: Option<&str>,
 ) -> Result<(), WebhookError> {
-    websocket_state
-        .deps
-        .app_state
-        .db_pool
+    let runtime = provider_tenant_runtime(websocket_state, tenant)?;
+    runtime
+        .db
         .global_actor()
         .ask(DbExecute {
             sql: r#"

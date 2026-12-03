@@ -157,17 +157,15 @@ pub(super) async fn handle_regular_presence_update(
         // XEP-0012: the last logout is durable, so every node answers the
         // same and a restart keeps it.
         let account = sender_jid.to_bare();
-        if let Err(error) = state
-            .deps
-            .app_state
-            .db_pool
-            .global_actor()
-            .ask(crate::db::last_activity::record(
-                &account,
-                chrono::Utc::now().timestamp_millis(),
-                presence.statuses.values().next().map(String::as_str),
-            ))
-            .await
+        if let Err(error) =
+            crate::server::routes::websocket::handlers::tenant_stores::db(state, &account)
+                .global_actor()
+                .ask(crate::db::last_activity::record(
+                    &account,
+                    chrono::Utc::now().timestamp_millis(),
+                    presence.statuses.values().next().map(String::as_str),
+                ))
+                .await
         {
             warn!(jid = %account, error = %error, "Failed to record last activity");
         }
@@ -341,12 +339,16 @@ fn spawn_session_recovery_delivery(
     if flush_plan.is_none() && subscribe_stanzas.is_empty() {
         return;
     }
-    let storage = std::sync::Arc::clone(&state.deps.protocol.pending_delivery_storage);
+    let recipient = resource.to_bare();
+    let storage = crate::server::routes::websocket::handlers::tenant_stores::pending_delivery(
+        state, &recipient,
+    );
     let ingress = std::sync::Arc::clone(&state.deps.protocol.ingress);
     let registry = std::sync::Arc::clone(&state.deps.protocol.connection_registry);
-    let blocking_storage = std::sync::Arc::clone(&state.deps.protocol.blocking_storage);
-    let mam_storage = std::sync::Arc::clone(&state.deps.protocol.mam_storage);
-    let recipient = resource.to_bare();
+    let blocking_storage =
+        crate::server::routes::websocket::handlers::tenant_stores::blocking_dyn(state, &recipient);
+    let mam_storage =
+        crate::server::routes::websocket::handlers::tenant_stores::mam(state, &recipient);
     // The recipient's own tenant stamps the messages it is handed.
     let server_domain = state.tenant_of(&recipient).domain().to_owned();
     let app_state = std::sync::Arc::clone(&state.deps.app_state);
@@ -715,7 +717,7 @@ async fn broadcast_presence_to_subscribers(
     presence: &xmpp_parsers::presence::Presence,
     ordered_relay_origin: Option<&OrderedRelayRouteOrigin>,
 ) {
-    let Some(storage) = roster_storage(state).await else {
+    let Some(storage) = roster_storage(state, &sender_jid.to_bare()).await else {
         return;
     };
     let sender_bare = sender_jid.to_bare();
@@ -730,7 +732,7 @@ async fn broadcast_presence_to_subscribers(
         return;
     }
 
-    let blocking = blocking_storage(state);
+    let blocking = blocking_storage(state, &sender_bare);
     let sender_blocklist = match blocking.load_blocklist(&sender_bare).await {
         Ok(blocklist) => blocklist,
         Err(error) => {

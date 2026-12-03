@@ -201,11 +201,7 @@ async fn handler(
         None => NameIntent::Skip,
     };
 
-    let db = state
-        .websocket
-        .deps
-        .app_state
-        .db_pool
+    let db = crate::server::tenant_sweeps::db_of(&state.websocket, &jid)
         .global_actor()
         .clone()
         .ask(GetDatabase)

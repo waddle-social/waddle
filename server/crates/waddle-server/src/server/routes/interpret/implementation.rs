@@ -467,7 +467,7 @@ pub(in crate::server::routes::interpret) async fn interpret_with_depth(
                 let mut retraction_deps = deps.clone();
                 retraction_deps.effects = &exempt_sink;
                 let deps = &retraction_deps;
-                let Some(mam_storage) = deps.mam_storage else {
+                let Some(mam_storage) = deps.mam_of(&room) else {
                     debug!(
                         room = %room,
                         target = %target_message_id,
@@ -485,9 +485,9 @@ pub(in crate::server::routes::interpret) async fn interpret_with_depth(
                     .await
                 } else {
                     apply_groupchat_retraction_tombstone_outcome(
-                        mam_storage,
+                        &mam_storage,
                         deps.sm_session_registry,
-                        deps.pending_delivery_storage,
+                        deps.pending_of(&room).as_ref(),
                         &room,
                         &target_message_id,
                         &retraction_message,
@@ -517,8 +517,9 @@ pub(in crate::server::routes::interpret) async fn interpret_with_depth(
                 }
                 if tombstone_outcome.tombstoned() && !deps.effects.is_planning() {
                     if let Some(state) = deps.web_socket_state {
+                        let tenant_db = state.db_of(&room);
                         for intent in crate::server::routes::websocket::link_preview_refs::clear_current_message_preview_refs(
-                            state.deps.app_state.db_pool.global_actor(),
+                            tenant_db.global_actor(),
                             &room,
                             &target_message_id,
                         )
