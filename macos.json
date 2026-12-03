@@ -1,13 +1,13 @@
 {
   "release": null,
   "unstable": {
-    "build": 29938458,
+    "build": 29938517,
     "version": "0.1.0",
-    "length": 53767738,
-    "edSignature": "Ce+uuFEFF/AlGFyC+0+7Yzwm4otU5YIzWQoFY4Xat45B2OfVIQfyXRxPcwQ0h3hlJ+XfJp8xx8ctTHlIkKz/BA==",
+    "length": 53767719,
+    "edSignature": "OGRdYadYY9oZPBaLXtV8cyzQ8F93p+Pa3dmogr5Cn2mC6GxoTsDA5uEpa6+Rj3IAjX9qHlvvNbP86Eye+FqfCg==",
     "minimumSystemVersion": "14.0",
-    "url": "https://github.com/waddle-social/waddle/releases/download/macos-b29938458-063748c/waddle-macos.dmg",
-    "notes": "fix(apple): take no file paths as update feed arguments (#3137)",
-    "publishedAt": "2026-12-03T14:58:14.884Z"
+    "url": "https://github.com/waddle-social/waddle/releases/download/macos-b29938517-f895b61/waddle-macos.dmg",
+    "notes": "feat(server): start on per-tenant turso storage only (#3136)",
+    "publishedAt": "2026-12-03T15:25:25.710Z"
   }
 }
