@@ -29,6 +29,9 @@ private struct SettingsTabs: View {
                 SettingsAppearanceSection(preferences: app.preferences)
                 SettingsMessagesSection(preferences: app.preferences)
                 SettingsPrivacySection(preferences: app.preferences)
+                #if WADDLE_UPDATER
+                SettingsUpdatesSection(preferences: app.preferences)
+                #endif
                 SettingsAboutSection()
             }
             .tabItem { Label("General", systemImage: "gearshape") }

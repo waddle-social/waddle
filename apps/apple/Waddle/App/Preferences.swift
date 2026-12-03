@@ -82,6 +82,13 @@ final class Preferences {
         didSet { defaults.set(messageOrder.rawValue, forKey: Keys.messageOrder) }
     }
 
+    #if os(macOS)
+    /// Read by the Developer ID build's updater; unused in the App Store build.
+    var updateChannel: UpdateChannel {
+        didSet { defaults.set(updateChannel.rawValue, forKey: Keys.updateChannel) }
+    }
+    #endif
+
     @ObservationIgnored private let defaults: UserDefaults
 
     init(defaults: UserDefaults = .standard) {
@@ -94,6 +101,9 @@ final class Preferences {
         notificationsEnabled = defaults.object(forKey: Keys.notificationsEnabled) as? Bool ?? true
         compactMessages = defaults.object(forKey: Keys.compact) as? Bool ?? false
         messageOrder = defaults.string(forKey: Keys.messageOrder).flatMap(MessageOrder.init(rawValue:)) ?? .chat
+        #if os(macOS)
+        updateChannel = defaults.string(forKey: Keys.updateChannel).flatMap(UpdateChannel.init(rawValue:)) ?? .release
+        #endif
     }
 
     private enum Keys {
@@ -104,6 +114,7 @@ final class Preferences {
         static let notificationsEnabled = "waddle.apple.notifications-enabled"
         static let compact = "waddle.apple.compact-messages"
         static let messageOrder = "waddle.apple.message-order"
+        static let updateChannel = "waddle.apple.update-channel"
     }
 }
 

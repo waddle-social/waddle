@@ -45,6 +45,13 @@ struct WaddleCommands: Commands {
             .disabled(navigation?.selection == nil)
         }
 
+        #if WADDLE_UPDATER
+        CommandGroup(after: .appInfo) {
+            Button("Check for Updates…") { AppUpdater.shared.checkForUpdates() }
+                .disabled(!AppUpdater.shared.canCheckForUpdates)
+        }
+        #endif
+
         CommandGroup(after: .appSettings) {
             Button("Profile & Status…") { navigation?.sheet = .profile }
                 .disabled(navigation == nil)

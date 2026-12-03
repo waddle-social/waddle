@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Archive Waddle-macOS, sign it for Developer ID distribution, notarize it and
+# Archive Waddle-macOS-Direct (the Mac app with its updater), sign it for Developer ID distribution, notarize it and
 # put it in a signed disk image anyone can open.
 #
 # Usage:
@@ -14,6 +14,9 @@
 #   NOTARIZE              0 skips notarization, to try the signing locally
 #   BUILD_NUMBER          CFBundleVersion for this build (default: project.yml's)
 #   COMMIT                commit named in the file name (default: HEAD)
+#   UPDATE_FEED_URL       update feed the app reads (default: project.yml's);
+#   UPDATE_PUBLIC_KEY     and the key its updates are signed with. Set both to
+#                         try an update locally against a throwaway key.
 #
 # The team's "Developer ID Application" certificate and its private key must be
 # in a keychain on the search list. Signing is manual here and automatic
@@ -64,13 +67,15 @@ notarize() {
 echo "==> Archiving (team $TEAM, profile $PROFILE_NAME)" >&2
 xcodebuild archive \
   -project "$APPLE/Waddle.xcodeproj" \
-  -scheme Waddle-macOS \
+  -scheme Waddle-macOS-Direct \
   -destination 'generic/platform=macOS' \
   -archivePath "$WORK/Waddle.xcarchive" \
   CODE_SIGN_STYLE=Manual \
   CODE_SIGN_IDENTITY="$IDENTITY" \
   DEVELOPMENT_TEAM="$TEAM" \
   WADDLE_DEVELOPER_ID_PROFILE="$PROFILE_NAME" \
+  ${UPDATE_FEED_URL:+WADDLE_UPDATE_FEED_URL="$UPDATE_FEED_URL"} \
+  ${UPDATE_PUBLIC_KEY:+WADDLE_UPDATE_PUBLIC_KEY="$UPDATE_PUBLIC_KEY"} \
   ${BUILD_NUMBER:+CURRENT_PROJECT_VERSION="$BUILD_NUMBER"} >&2
 
 echo "==> Exporting for Developer ID" >&2
@@ -94,12 +99,18 @@ xcodebuild -exportArchive \
   -exportPath "$WORK/export" \
   -exportOptionsPlist "$WORK/ExportOptions.plist" >&2
 
-# The product is Waddle-macOS.app so both apps can share a module name; people
-# install it as Waddle.app. The signature does not cover the bundle's name.
 mkdir "$WORK/dmg"
 APP="$WORK/dmg/Waddle.app"
-ditto "$WORK/export/Waddle-macOS.app" "$APP"
+ditto "$WORK/export/Waddle.app" "$APP"
 codesign --verify --deep --strict "$APP"
+
+# An app shipped without its updater, or with no key to check updates
+# against, can never be updated from the feed again.
+[[ -d "$APP/Contents/Frameworks/Sparkle.framework" ]] || { echo "exported app has no Sparkle.framework" >&2; exit 1; }
+for key in SUFeedURL SUPublicEDKey; do
+  [[ -n "$(/usr/libexec/PlistBuddy -c "Print :$key" "$APP/Contents/Info.plist" 2>/dev/null)" ]] \
+    || { echo "exported app has no $key (see WADDLE_UPDATE_* in project.yml)" >&2; exit 1; }
+done
 
 # Release builds register for production push, so the signature has to carry
 # the production APNs environment or the server's pushes never arrive.
@@ -124,6 +135,6 @@ notarize "$DMG" "$DMG"
 [[ "$NOTARIZE" == 0 ]] || spctl --assess --type open --context context:primary-signature --verbose=2 "$DMG" >&2
 
 # Keep the archive's matching symbols after the temporary archive is removed.
-ditto -c -k --keepParent "$WORK/Waddle.xcarchive/dSYMs/Waddle-macOS.app.dSYM" "${DMG%.dmg}.dSYM.zip"
+ditto -c -k --keepParent "$WORK/Waddle.xcarchive/dSYMs/Waddle.app.dSYM" "${DMG%.dmg}.dSYM.zip"
 
 echo "$DMG"
