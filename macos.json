@@ -1,0 +1,13 @@
+{
+  "release": null,
+  "unstable": {
+    "build": 29937732,
+    "version": "0.1.0",
+    "length": 53767587,
+    "edSignature": "9FwvaCXGEtKM6q0TYg1YIay6GvezQqmsXrNJZkHDPX8rhohkzs4+TOZmuxvov9pEqj6kN1e/KxVm7/RX3v35BA==",
+    "minimumSystemVersion": "14.0",
+    "url": "https://github.com/waddle-social/waddle/releases/download/macos-b29937732-4e03b1c/waddle-macos.dmg",
+    "notes": "feat(apple): publish the mac update feed and promote releases (#3115)",
+    "publishedAt": "2026-12-03T02:52:07.467Z"
+  }
+}
