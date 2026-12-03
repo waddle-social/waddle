@@ -13,6 +13,7 @@
 //! warnings cannot fire and no lint suppressions are needed.
 
 pub mod iq;
+pub mod sql;
 pub mod stanza;
 
 use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
@@ -43,6 +44,15 @@ pub const TEST_GIT_SHA: &str = "feedface1234567890abcdef";
 // CPU and one can miss a tight budget on slower CI runners. Use a longer
 // budget to reduce CI flake during full-workspace test runs.
 const SERVER_STARTUP_TIMEOUT: Duration = Duration::from_secs(120);
+
+/// The filesystem path of a `sqlite://<path>?mode=rwc` URL.
+fn sqlite_url_path(url: &str) -> std::path::PathBuf {
+    let path = url
+        .strip_prefix("sqlite://")
+        .or_else(|| url.strip_prefix("sqlite:"))
+        .unwrap_or(url);
+    std::path::PathBuf::from(path.split('?').next().unwrap_or(path))
+}
 
 /// Locate the `waddle-server` binary produced by the current build.
 ///
@@ -106,9 +116,12 @@ pub struct TestServer {
     http_port: u16,
     port_file: std::path::PathBuf,
     upload_dir: std::path::PathBuf,
+    /// Removed on drop when it belongs to this process alone.
+    temp_data_dir: Option<std::path::PathBuf>,
     seam_dir: Option<std::path::PathBuf>,
     fixed_account_password: String,
     test_profile_publish_token: String,
+    test_sql_token: String,
 }
 
 /// File-backed rendezvous for one server process's failed-resume lifecycle
@@ -240,20 +253,34 @@ impl TestServer {
         let bin = waddle_server_binary();
         let fixed_account_password = format!("ws-test-password-{}", uuid::Uuid::new_v4());
         let test_profile_publish_token = uuid::Uuid::new_v4().to_string();
+        let test_sql_token = uuid::Uuid::new_v4().to_string();
         let extra_accounts_env = extra_accounts
             .iter()
             .map(|(username, password)| format!("{username}:{password}"))
             .collect::<Vec<_>>()
             .join(",");
-        // A caller-supplied database URL (global OR MAM) means a DURABLE
-        // store (persistent SQLite file), which the lineage attestation gate
-        // (#1652) refuses to serve un-enrolled. The harness enrolls it under
-        // one fixed deployment UUID so restart-persistence tests re-verify
-        // the same identity across server generations. The in-memory
-        // defaults are classified ephemeral and need neither. Callers can
-        // override both via `extra_envs` (later `env()` calls win).
-        let durable_database = database_url.is_some() || mam_database_url.is_some();
-        let database_url = database_url.unwrap_or_else(|| "sqlite::memory:".to_string());
+        // Storage is per-tenant Turso (ADR-0022): every tenant's database is
+        // a file under one data directory, so every start enrolls it under
+        // one fixed deployment UUID and restart-persistence tests re-verify
+        // the same identity across server generations. A caller-supplied
+        // SQLite file (global OR MAM) names a persistent server: its data
+        // directory sits next to that path and survives restarts. Otherwise
+        // the directory is unique to this process.
+        let persistent_path = database_url
+            .as_deref()
+            .or(mam_database_url.as_deref())
+            .map(sqlite_url_path);
+        let temp_data_dir = persistent_path.is_none().then(|| {
+            std::env::temp_dir().join(format!("waddle-test-tenants-{}", uuid::Uuid::new_v4()))
+        });
+        let data_dir = match persistent_path {
+            Some(path) => {
+                let mut dir = path.into_os_string();
+                dir.push(".tenants");
+                std::path::PathBuf::from(dir)
+            }
+            None => temp_data_dir.clone().unwrap_or_default(),
+        };
 
         // Temp file where the server writes its bound HTTP port
         let port_file =
@@ -282,22 +309,17 @@ impl TestServer {
             // The fixed test account ("admin") is always provisioned as a
             // server owner so integration tests can exercise owner-gated
             // operations (MUC creation, Space node creation, etc.)
+            .env("WADDLE_TEST_SQL_TOKEN", &test_sql_token)
             .env("WADDLE_SERVER_OWNER_LOCALPARTS", "admin")
             .env("WADDLE_HTTP_ADDR", "127.0.0.1:0")
             .env("WADDLE_XMPP_DOMAIN", "localhost")
-            .env("WADDLE_DB_DRIVER", "sqlite")
-            .env("WADDLE_DATABASE_URL", &database_url);
-        if let Some(mam_database_url) = mam_database_url.as_deref() {
-            command.env("WADDLE_XMPP_MAM_DATABASE_URL", mam_database_url);
-        }
-        if durable_database {
-            command
-                .env(
-                    "WADDLE_DEPLOYMENT_UUID",
-                    "018f47b2-4b2e-7a3a-9a4c-52a5a6a97e57",
-                )
-                .env("WADDLE_DB_LINEAGE_ACTION", "enroll");
-        }
+            .env("WADDLE_STORAGE", "tenant-turso")
+            .env("WADDLE_TURSO_DATA_DIR", &data_dir)
+            .env(
+                "WADDLE_DEPLOYMENT_UUID",
+                "018f47b2-4b2e-7a3a-9a4c-52a5a6a97e57",
+            )
+            .env("WADDLE_DB_LINEAGE_ACTION", "enroll");
         command
             .env("WADDLE_XMPP_PUSH_SERVICE_ALLOW_IN_MEMORY", "true")
             // MAM, inbox, SM, and pending delivery share the global database (the server
@@ -386,9 +408,11 @@ impl TestServer {
             http_port,
             port_file,
             upload_dir,
+            temp_data_dir,
             seam_dir: None,
             fixed_account_password,
             test_profile_publish_token,
+            test_sql_token,
         }
     }
 
@@ -450,6 +474,9 @@ impl Drop for TestServer {
         let _ = self.process.wait();
         let _ = std::fs::remove_file(&self.port_file);
         let _ = std::fs::remove_dir_all(&self.upload_dir);
+        if let Some(directory) = &self.temp_data_dir {
+            let _ = std::fs::remove_dir_all(directory);
+        }
         if let Some(directory) = &self.seam_dir {
             let _ = std::fs::remove_dir_all(directory);
         }

@@ -152,6 +152,8 @@ pub mod tenant_runtime_context;
 pub mod tenant_scoped_accounts;
 pub mod tenant_scoped_room_listings;
 pub mod tenant_scoped_room_observers;
+pub mod tenant_storage_startup;
+pub mod test_sql_route_gate;
 pub mod waddle_dnd_pep_push_gating_ws;
 pub mod waddle_status_preference_pep_sync_ws;
 pub mod waddle_threads_query_ws;

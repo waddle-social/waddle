@@ -3,7 +3,7 @@ use tracing::info;
 use waddle_ecdysis::InheritedListeners;
 use waddle_server::config;
 use waddle_server::config::ServerConfig;
-use waddle_server::{db, server, telemetry};
+use waddle_server::{server, telemetry};
 
 /// Tokio's default 2 MiB worker stack is no longer enough for the deepest
 /// protocol futures (a debug/ci-test-profile session-initiate rewrite
@@ -62,45 +62,31 @@ async fn async_main(inherited: Option<InheritedListeners>) -> Result<()> {
     let xmpp_config = server::XmppConfig::from_env()
         .map_err(|error| anyhow::anyhow!("Failed to load XMPP configuration: {error}"))?;
 
-    // What migrations do with a database the retired migration history
-    // built (stamp it, or refuse it) is chosen once, before the database is
-    // opened, so every ledger reader in the process agrees.
-    db::select_schema_baseline_from_env().map_err(|error| anyhow::anyhow!(error))?;
-
-    // Initialize database (driver + DSN contract)
-    let db_runtime = config::DatabaseRuntimeConfig::from_env()
-        .map_err(|e| anyhow::anyhow!("Failed to load database runtime config: {}", e))?;
+    // Storage is per-tenant Turso only (ADR-0022): `WADDLE_STORAGE` must say
+    // so, and the default tenant's database is opened and attested before
+    // the server state exists.
+    let storage_config = config::StorageConfig::from_env()
+        .map_err(|error| anyhow::anyhow!("Failed to load storage configuration: {error}"))?;
     let lineage_config = config::LineageConfig::from_env()
         .map_err(|e| anyhow::anyhow!("Failed to load database lineage configuration: {}", e))?;
-    info!(
-        driver = ?db_runtime.driver,
-        "Using configured database runtime"
-    );
-    let mut db_config = db::DatabaseConfig::new(db_runtime.driver, db_runtime.database_url);
-    db_config.pool_size = db_runtime.pool_size;
-    db_config.acquire_timeout = db_runtime.acquire_timeout;
-    if let Some(ref turso_cfg) = db_runtime.turso {
-        tokio::fs::create_dir_all(&turso_cfg.data_dir)
-            .await
-            .with_context(|| {
-                format!(
-                    "failed to create Turso data directory {}",
-                    turso_cfg.data_dir.display()
-                )
-            })?;
-    }
-    let db_pool = db::DatabasePool::try_new(db_config, db::PoolConfig).await?;
-    let global_adopt_matched =
-        db::bootstrap::bootstrap_global_owner(db_pool.global(), &lineage_config).await?;
-    info!("Database initialized and migrations complete");
+    let default_tenant = server_config
+        .tenancy
+        .resolved_default_tenant_id(&xmpp_config.domain)
+        .map_err(|err| anyhow::anyhow!("{err}"))?;
+    let storage = server::tenant_storage::TenantStorage::open(
+        &storage_config,
+        &default_tenant,
+        &lineage_config,
+    )
+    .await?;
+    info!("Tenant storage initialized");
 
     // Start the server
     let metrics_flush = server::start_with_config(
-        db_pool,
+        storage,
         xmpp_config,
         server_config,
         lineage_config,
-        global_adopt_matched,
         inherited,
     )
     .await?;

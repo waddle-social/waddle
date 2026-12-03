@@ -1,4 +1,5 @@
 //! RFC 6121 roster behavior over the active WebSocket C2S transport.
+#![cfg(feature = "test-support")]
 
 use waddle_ws_test_support as ws_common;
 
@@ -734,14 +735,8 @@ async fn presence_subscription_state_is_reflected_in_roster_queries() {
 /// its key's spelling.
 #[tokio::test]
 async fn contacts_match_accounts_on_their_canonical_localpart() {
-    let directory = tempfile::tempdir().expect("database directory");
-    let url = format!(
-        "sqlite://{}?mode=rwc",
-        directory.path().join("roster.sqlite3").display()
-    );
     let alice_password = format!("alice-pass-{}", uuid::Uuid::new_v4());
-    let server =
-        TestServer::start_persistent_with_extra_accounts(&url, &[("alice", &alice_password)]);
+    let server = TestServer::start_with_extra_accounts(&[("alice", &alice_password)]);
     let mut alice = WsXmppClient::connect_and_auth(
         &server.ws_url(),
         DOMAIN,
@@ -753,14 +748,12 @@ async fn contacts_match_accounts_on_their_canonical_localpart() {
     .expect("alice connection");
     // Registration now refuses `Äda`; write the row as an older node did,
     // keyed and sharing alice's password material.
-    let pool = sqlx::SqlitePool::connect(&url)
-        .await
-        .expect("seed database");
-    sqlx::query("INSERT INTO native_users (username, domain, jid_key, password_hash, salt, iterations, stored_key, server_key) SELECT 'Äda', domain, 'äda@localhost', password_hash, salt, iterations, stored_key, server_key FROM native_users WHERE username = 'alice'")
-        .execute(&pool)
-        .await
-        .expect("legacy account");
-    pool.close().await;
+    server
+        .sql_execute(
+            "INSERT INTO native_users (username, domain, jid_key, password_hash, salt, iterations, stored_key, server_key) SELECT 'Äda', domain, 'äda@localhost', password_hash, salt, iterations, stored_key, server_key FROM native_users WHERE username = 'alice'",
+            &[],
+        )
+        .await;
 
     assert!(
         WsXmppClient::connect_and_auth(&server.ws_url(), DOMAIN, "Äda", &alice_password, "folded")

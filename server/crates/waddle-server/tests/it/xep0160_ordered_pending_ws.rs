@@ -3,6 +3,7 @@
 //! A live negative-priority phone retains A's SM custody. A tablet's first
 //! available presence must defer B, then retry after A is acknowledged without
 //! requiring another presence stanza.
+#![cfg(feature = "test-support")]
 
 #[path = "pending_delivery_ws_support/mod.rs"]
 pub mod pending_delivery_ws_support;
@@ -10,7 +11,7 @@ pub mod pending_delivery_ws_support;
 mod sm_resume_token_support;
 
 use pending_delivery_ws_support::{
-    ack, barrier_without_message, enable, message, presence, recv, PendingFixture,
+    ack, barrier_without_message, enable, message, presence, recv, PendingFixture, PendingRow,
 };
 use std::time::Duration;
 use waddle_xmpp::stream_management::SM_NS;
@@ -21,13 +22,12 @@ async fn unacknowledged_predecessor_defers_then_retries_offline_delivery_on_anot
     let mut sender = fixture.connect("alice", "sender").await;
     fixture.offer(&mut sender, "pending-a").await;
     let first = fixture.wait_rows(|rows| rows.len() == 1).await.remove(0);
-    assert!(first.payload.is_archived());
+    assert!(first.archived);
 
     let mut phone = fixture.connect("bob", "phone").await;
     let phone_token = enable(&mut phone).await;
     let phone_session =
-        sm_resume_token_support::session_stream(&fixture.storage.database(), phone_token.as_str())
-            .await;
+        sm_resume_token_support::session_stream(&fixture.server, phone_token.as_str()).await;
     presence(&mut phone, 0).await;
     let mut phone_handled = 0;
     message(&mut phone, &mut phone_handled, "pending-a").await;
@@ -43,57 +43,47 @@ async fn unacknowledged_predecessor_defers_then_retries_offline_delivery_on_anot
         .iter()
         .find(|row| row.id != first.id)
         .expect("pending B");
-    assert!(second.payload.is_archived());
+    assert!(second.archived);
     assert!(second.flushed_in_session.is_none());
     let second_id = second.id.clone();
 
     // An observation-only trigger provides a durable witness of the actual
     // claim/defer/release path, so a timer-based absence check cannot pass
     // merely because the tablet's flush has not started yet.
-    let db = fixture.storage.database();
-    {
-        let guard = db.guard().await.expect("inspection database");
-        guard
-            .execute(
-                "CREATE TABLE observed_pending_releases (row_id TEXT NOT NULL)",
-                (),
-            )
-            .await
-            .expect("release observation table");
-        guard.execute(
+    fixture
+        .server
+        .sql_execute(
+            "CREATE TABLE observed_pending_releases (row_id TEXT NOT NULL)",
+            &[],
+        )
+        .await;
+    fixture
+        .server
+        .sql_execute(
             "CREATE TRIGGER observe_pending_release AFTER UPDATE OF flushed_in_session ON pending_delivery \
              WHEN OLD.flushed_in_session IS NOT NULL AND NEW.flushed_in_session IS NULL \
-             BEGIN INSERT INTO observed_pending_releases (row_id) VALUES (NEW.row_id); END", (),
-        ).await.expect("release observation trigger");
-    }
+             BEGIN INSERT INTO observed_pending_releases (row_id) VALUES (NEW.row_id); END",
+            &[],
+        )
+        .await;
     let mut tablet = fixture.connect("bob", "tablet").await;
     let tablet_token = enable(&mut tablet).await;
     let tablet_session =
-        sm_resume_token_support::session_stream(&fixture.storage.database(), tablet_token.as_str())
-            .await;
+        sm_resume_token_support::session_stream(&fixture.server, tablet_token.as_str()).await;
     presence(&mut tablet, 0).await;
     tokio::time::timeout(Duration::from_secs(10), async {
         loop {
-            let guard = db.guard().await.expect("inspection database");
-            let mut result = guard
-                .query(
+            let count = fixture
+                .server
+                .sql_query(
                     "SELECT COUNT(*) FROM observed_pending_releases WHERE row_id = ?",
-                    waddle_server::db_params![second_id.as_str()],
+                    &waddle_ws_test_support::sql_params![second_id.as_str()],
                 )
-                .await
-                .expect("observed B deferrals");
-            let count: i64 = result
-                .next()
-                .await
-                .expect("count row")
-                .expect("count")
-                .get(0)
-                .expect("release count");
+                .await[0]
+                .get_i64(0);
             if count >= 2 {
                 break;
             }
-            drop(result);
-            drop(guard);
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
     })
@@ -129,7 +119,5 @@ async fn unacknowledged_predecessor_defers_then_retries_offline_delivery_on_anot
     );
     assert_eq!(delivered[0].outbound_sequence, Some(tablet_handled));
     ack(&mut tablet, tablet_handled).await;
-    fixture
-        .wait_rows(<[waddle_xmpp::pending_delivery::PendingRow]>::is_empty)
-        .await;
+    fixture.wait_rows(<[PendingRow]>::is_empty).await;
 }

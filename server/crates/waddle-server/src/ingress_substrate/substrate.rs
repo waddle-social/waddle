@@ -1567,7 +1567,9 @@ pub(in crate::ingress_substrate) async fn expired_candidates(
 /// catalog before mentioning it in SQL. All dedup evidence remains protected,
 /// and the candidate scan omits protected rows, so a
 /// full batch of pending copies cannot starve collectable later messages.
-/// Subqueries appended to a retention statement's SM-reference check: each
+/// Subqueries appended to a retention statement's SM-reference check (as
+/// further `NOT EXISTS` terms: Turso has no compound SELECT in a WHERE
+/// subquery): each
 /// names custody that keeps a canonical message, and its child in a rejection
 /// pair, out of collection.
 ///
@@ -1590,17 +1592,17 @@ pub(in crate::ingress_substrate) fn retained_child_unions(
     let mut unions = String::new();
     if has_mailbox {
         unions.push_str(&format!(
-            " UNION ALL SELECT 1 FROM ingress_mailbox_entries entry WHERE entry.message_key = {alias}.message_key AND entry.disposition < 3"
+            " ) AND NOT EXISTS ( SELECT 1 FROM ingress_mailbox_entries entry WHERE entry.message_key = {alias}.message_key AND entry.disposition < 3"
         ));
     }
     if has_mailbox && has_direct {
         unions.push_str(&format!(
-            " UNION ALL SELECT 1 FROM ingress_direct_requests request JOIN ingress_mailbox_entries entry ON entry.direct_key = request.request_key WHERE request.message_key = {alias}.message_key AND entry.disposition < 3"
+            " ) AND NOT EXISTS ( SELECT 1 FROM ingress_direct_requests request JOIN ingress_mailbox_entries entry ON entry.direct_key = request.request_key WHERE request.message_key = {alias}.message_key AND entry.disposition < 3"
         ));
     }
     if has_pending {
         unions.push_str(&format!(
-            " UNION ALL SELECT 1 FROM ingress_archive_dispatch dispatch JOIN pending_delivery pending ON pending.row_id = dispatch.pending_row_id WHERE dispatch.message_key = {alias}.message_key AND dispatch.pending_row_id <> ''"
+            " ) AND NOT EXISTS ( SELECT 1 FROM ingress_archive_dispatch dispatch JOIN pending_delivery pending ON pending.row_id = dispatch.pending_row_id WHERE dispatch.message_key = {alias}.message_key AND dispatch.pending_row_id <> ''"
         ));
     }
     unions

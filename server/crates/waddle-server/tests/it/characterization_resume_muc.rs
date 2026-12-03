@@ -21,6 +21,7 @@
 //! through the spawned server's environment, and the hold tests assert from
 //! the seam's events file that the hold actually engaged. Everything else
 //! runs on default features.
+#![cfg(feature = "test-support")]
 
 #[path = "sm_resume_token_support/mod.rs"]
 mod sm_resume_token_support;
@@ -29,16 +30,11 @@ use std::time::Duration;
 
 use jid::{BareJid, FullJid};
 use minidom::Element;
-use waddle_server::db::{Database, DatabaseConfig, DatabaseDriver};
-use waddle_server::sm_persistence::DatabaseSmPersistence;
-use waddle_ws_test_support::{TestServer, WsXmppClient};
+use waddle_ws_test_support::{sql_params, TestServer, WsXmppClient};
 use waddle_xmpp::ingress::IngressEffectKind;
 use waddle_xmpp::muc::presence::{NS_MUC, NS_MUC_USER};
 use waddle_xmpp::pending_delivery::SmSessionId;
-use waddle_xmpp::stream_management::persistence::{
-    PersistedIngressAppend, PersistedSession, PersistedUnackedStanza, SmPersistenceStorage,
-};
-use waddle_xmpp::stream_management::SM_NS;
+use waddle_xmpp::stream_management::{SmFrameProvenance, SM_NS};
 use waddle_xmpp::xep::xep0203::NS_DELAY;
 use xmpp_parsers::iq::Iq;
 use xmpp_parsers::message::{Id, Lang, Message, MessageType};
@@ -112,13 +108,6 @@ fn bound_jid(client: &WsXmppClient) -> FullJid {
         .expect("bound JID")
         .parse()
         .expect("full JID")
-}
-
-fn persistent_database_url(directory: &tempfile::TempDir) -> String {
-    format!(
-        "sqlite://{}?mode=rwc",
-        directory.path().join("characterization.db").display()
-    )
 }
 
 async fn send_chat(client: &mut WsXmppClient, to: &FullJid, id: &str) {
@@ -242,20 +231,46 @@ async fn authenticate_without_bind(server: &TestServer, account: (&str, &str)) -
 /// F1b adds an enable-time `EnablingLive` row and live checkpoints; it must
 /// change this barrier to wait for the detached lifecycle state, or the
 /// append assertions below could read before the detach commits.
-async fn wait_for_detached(
-    storage: &DatabaseSmPersistence,
-    stream: &SmSessionId,
-) -> PersistedSession {
+async fn wait_for_detached(server: &TestServer, stream: &SmSessionId) -> DetachedSession {
     tokio::time::timeout(Duration::from_secs(10), async {
         loop {
-            if let Some(session) = storage.get_session(stream).await.expect("read session") {
-                return session;
+            let rows = server
+                .sql_query(
+                    "SELECT inbound_count, outbound_count, last_acked, full_jid \
+                     FROM sm_sessions WHERE stream_id = ?",
+                    &sql_params![stream.as_str()],
+                )
+                .await;
+            if let Some(row) = rows.first() {
+                let counter = |index| u32::try_from(row.get_i64(index)).expect("SM counter");
+                return DetachedSession {
+                    inbound_count: counter(0),
+                    outbound_count: counter(1),
+                    last_acked: counter(2),
+                    jid: row.get_str(3).parse().expect("detached full JID"),
+                };
             }
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
     })
     .await
     .expect("transport loss persists the detached session")
+}
+
+/// The counters and bound resource of a detached `sm_sessions` row.
+struct DetachedSession {
+    inbound_count: u32,
+    outbound_count: u32,
+    last_acked: u32,
+    jid: FullJid,
+}
+
+/// One retained `sm_unacked` row.
+#[derive(Debug)]
+struct RetainedFrame {
+    sequence: u32,
+    wire: String,
+    provenance: SmFrameProvenance,
 }
 
 /// The XEP-0203 `from` of the server's replay stamp, if the frame has one.
@@ -428,12 +443,7 @@ async fn muc_join_burst_orders_presence_self_presence_subject_before_live_withou
 /// continue across the resume (ping → inbound 2; outbound 5–6 are accepted).
 #[tokio::test]
 async fn sm_resume_after_transport_loss_reports_inbound_h_and_replays_unacked_tail() {
-    let directory = tempfile::tempdir().expect("database directory");
-    let database_url = persistent_database_url(&directory);
-    let server = TestServer::start_persistent_with_extra_accounts(&database_url, ACCOUNTS);
-    let storage = DatabaseSmPersistence::open(Some(&database_url))
-        .await
-        .expect("inspection storage");
+    let server = TestServer::start_with_extra_accounts(ACCOUNTS);
     let mut bob = connect(&server, BOB, "phone").await;
     let bob_jid = bound_jid(&bob);
     let stream = enable_resumption(&mut bob).await;
@@ -449,9 +459,8 @@ async fn sm_resume_after_transport_loss_reports_inbound_h_and_replays_unacked_ta
     assert_eq!(server_handled(&mut bob).await, 1, "one inbound stanza (p1)");
     drop(bob);
 
-    let session =
-        sm_resume_token_support::session_stream(&storage.database(), stream.as_str()).await;
-    let detached = wait_for_detached(&storage, &session).await;
+    let session = sm_resume_token_support::session_stream(&server, stream.as_str()).await;
+    let detached = wait_for_detached(&server, &session).await;
     assert_eq!(
         (
             detached.inbound_count,
@@ -505,9 +514,9 @@ async fn sm_resume_after_transport_loss_reports_inbound_h_and_replays_unacked_ta
 
 struct DetachedIngressFrame {
     /// The session's retained frames (`sm_unacked`), read before resume.
-    frames: Vec<PersistedUnackedStanza>,
+    frames: Vec<RetainedFrame>,
     /// `sm_ingress_appends` rows at the frame's replay slot, read before resume.
-    appends: Vec<PersistedIngressAppend>,
+    append_count: i64,
     bob_jid: FullJid,
 }
 
@@ -518,13 +527,7 @@ struct DetachedIngressFrame {
 /// `2139-durable-sm-session-model.md`), so the detach stores the snapshot
 /// without reading canonical ingress state again. Resuming with h=0 must
 /// still replay the frame.
-async fn detach_with_unacked_ingress_frame(
-    server: &TestServer,
-    database_url: &str,
-) -> DetachedIngressFrame {
-    let storage = DatabaseSmPersistence::open(Some(database_url))
-        .await
-        .expect("inspection storage");
+async fn detach_with_unacked_ingress_frame(server: &TestServer) -> DetachedIngressFrame {
     let mut bob = connect(server, BOB, "phone").await;
     let bob_jid = bound_jid(&bob);
     let stream = enable_resumption(&mut bob).await;
@@ -532,18 +535,35 @@ async fn detach_with_unacked_ingress_frame(
     send_chat(&mut alice, &bob_jid, "unacked-ingress").await;
     receive_chat(&mut bob, "unacked-ingress").await;
     drop(bob);
-    let session =
-        sm_resume_token_support::session_stream(&storage.database(), stream.as_str()).await;
-    let detached = wait_for_detached(&storage, &session).await;
+    let session = sm_resume_token_support::session_stream(server, stream.as_str()).await;
+    let detached = wait_for_detached(server, &session).await;
     assert_eq!((detached.outbound_count, detached.last_acked), (1, 0));
-    let frames = storage
-        .list_unacked(&session)
+    let frames = server
+        .sql_query(
+            "SELECT sequence, stanza_xml, provenance FROM sm_unacked \
+             WHERE stream_id = ? ORDER BY sequence ASC",
+            &sql_params![session.as_str()],
+        )
         .await
-        .expect("read retained frames");
-    let appends = storage
-        .get_ingress_appends_for_sequence(&session, 1)
-        .await
-        .expect("read ingress appends");
+        .iter()
+        .map(|row| RetainedFrame {
+            sequence: u32::try_from(row.get_i64(0)).expect("frame sequence"),
+            wire: row.get_str(1).to_owned(),
+            provenance: if row.is_null(2) {
+                SmFrameProvenance::Unknown
+            } else {
+                SmFrameProvenance::decode(&row.get_blob(2))
+            },
+        })
+        .collect();
+    let append_count = server
+        .sql_query(
+            "SELECT COUNT(*) FROM sm_ingress_appends \
+             WHERE accepting_stream_id = ? AND sequence = 1",
+            &sql_params![session.as_str()],
+        )
+        .await[0]
+        .get_i64(0);
 
     let mut resumed = authenticate_without_bind(server, BOB).await;
     let response = resume(&mut resumed, &stream, 0).await;
@@ -565,7 +585,7 @@ async fn detach_with_unacked_ingress_frame(
     alice.close().await.expect("alice closes");
     DetachedIngressFrame {
         frames,
-        appends,
+        append_count,
         bob_jid,
     }
 }
@@ -576,14 +596,14 @@ async fn detach_with_unacked_ingress_frame(
 /// keeps that claim on the frame, so it writes no `sm_ingress_appends` proof
 /// for its own sessions.
 async fn assert_frame_keyed_by_its_ingress_claim(
+    server: &TestServer,
     detached: &DetachedIngressFrame,
-    database_url: &str,
 ) {
     let [frame] = detached.frames.as_slice() else {
         panic!("expected one retained frame, got {:#?}", detached.frames);
     };
     assert_eq!(frame.sequence, 1);
-    let payload: Element = frame.stanza.wire().parse().expect("retained frame XML");
+    let payload: Element = frame.wire.parse().expect("retained frame XML");
     assert_eq!(payload.attr("id"), Some("unacked-ingress"));
     let Some([claim]) = frame.provenance.claims() else {
         panic!("expected one ingress claim, got {:#?}", frame.provenance);
@@ -593,31 +613,16 @@ async fn assert_frame_keyed_by_its_ingress_claim(
         claim.kind.to_storage(),
         IngressEffectKind::RouteDirect.storage_tag()
     );
-    let db = Database::from_config(
-        "characterization inspection",
-        &DatabaseConfig::new(DatabaseDriver::Sqlite, database_url.to_owned()),
-    )
-    .await
-    .expect("inspection database");
-    let guard = db.guard().await.expect("inspection connection");
-    let mut rows = guard
-        .query(
+    let canonical = server
+        .sql_query(
             "SELECT COUNT(*) FROM ingress_messages WHERE message_key = ?",
-            waddle_server::db_params![claim.message_key.to_storage().to_string()],
+            &sql_params![claim.message_key.to_storage().to_string()],
         )
-        .await
-        .expect("canonical row by message key");
-    let canonical: i64 = rows
-        .next()
-        .await
-        .expect("canonical count row")
-        .expect("one row")
-        .get(0)
-        .expect("canonical count");
+        .await[0]
+        .get_i64(0);
     assert_eq!(canonical, 1, "the claim names the canonical ingress row");
     assert_eq!(
-        detached.appends,
-        Vec::new(),
+        detached.append_count, 0,
         "the durable authority keeps the claim on the frame, not in sm_ingress_appends"
     );
 }
@@ -626,11 +631,9 @@ async fn assert_frame_keyed_by_its_ingress_claim(
 /// keyed by the ingress claim it was written with.
 #[tokio::test]
 async fn sm_detach_keys_unacked_ingress_frame_when_canonical_read_succeeds() {
-    let directory = tempfile::tempdir().expect("database directory");
-    let database_url = persistent_database_url(&directory);
-    let server = TestServer::start_persistent_with_extra_accounts(&database_url, ACCOUNTS);
-    let detached = detach_with_unacked_ingress_frame(&server, &database_url).await;
-    assert_frame_keyed_by_its_ingress_claim(&detached, &database_url).await;
+    let server = TestServer::start_with_extra_accounts(ACCOUNTS);
+    let detached = detach_with_unacked_ingress_frame(&server).await;
+    assert_frame_keyed_by_its_ingress_claim(&server, &detached).await;
 }
 
 #[cfg(feature = "test-support")]
@@ -833,11 +836,9 @@ mod seams {
     /// lane, so all data frames before that sentinel belong to the assertion.
     #[tokio::test]
     async fn sm_replay_precedes_live_with_concurrently_delivering_peer() {
-        let directory = tempfile::tempdir().expect("database directory");
-        let database_url = persistent_database_url(&directory);
+        let directory = tempfile::tempdir().expect("seam events directory");
         let events = events_file(&directory);
-        let server = TestServer::start_persistent_with_extra_envs(
-            &database_url,
+        let server = TestServer::start_with_extra_envs(
             ACCOUNTS,
             &[
                 (HOLD_BATCH_KIND_ENV, "sm-resumed"),
@@ -845,9 +846,6 @@ mod seams {
                 (EVENTS_FILE_ENV, events.to_str().expect("UTF-8 temp path")),
             ],
         );
-        let storage = DatabaseSmPersistence::open(Some(&database_url))
-            .await
-            .expect("inspection storage");
         let mut bob = connect(&server, BOB, "phone").await;
         let bob_jid = bound_jid(&bob);
         let stream = enable_resumption(&mut bob).await;
@@ -858,9 +856,8 @@ mod seams {
             receive_chat(&mut bob, &id).await;
         }
         drop(bob);
-        let session =
-            sm_resume_token_support::session_stream(&storage.database(), stream.as_str()).await;
-        wait_for_detached(&storage, &session).await;
+        let session = sm_resume_token_support::session_stream(&server, stream.as_str()).await;
+        wait_for_detached(&server, &session).await;
 
         let (stop, stopped) = tokio::sync::watch::channel(false);
         let peer_target = bob_jid.clone();
@@ -917,14 +914,11 @@ mod seams {
     /// with canonical state readable.
     #[tokio::test]
     async fn sm_detach_canonical_read_outage_keeps_unacked_ingress_frame_keyed() {
-        let directory = tempfile::tempdir().expect("database directory");
-        let database_url = persistent_database_url(&directory);
-        let server = TestServer::start_persistent_with_extra_envs(
-            &database_url,
+        let server = TestServer::start_with_extra_envs(
             ACCOUNTS,
             &[(DETACH_CANONICAL_READ_ENV, "unavailable")],
         );
-        let detached = detach_with_unacked_ingress_frame(&server, &database_url).await;
-        assert_frame_keyed_by_its_ingress_claim(&detached, &database_url).await;
+        let detached = detach_with_unacked_ingress_frame(&server).await;
+        assert_frame_keyed_by_its_ingress_claim(&server, &detached).await;
     }
 }

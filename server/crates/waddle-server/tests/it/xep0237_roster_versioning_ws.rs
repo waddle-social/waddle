@@ -1,8 +1,9 @@
 //! XEP-0237: Roster Versioning over WebSocket C2S.
+#![cfg(feature = "test-support")]
 
 use waddle_ws_test_support as ws_common;
 
-use ws_common::{TestServer, WsXmppClient};
+use ws_common::{sql_params, TestServer, WsXmppClient};
 
 const DOMAIN: &str = "localhost";
 
@@ -304,21 +305,17 @@ async fn xep0237_startup_prune_of_non_account_contacts_invalidates_the_version()
         let mut alice = connect_named(&server, "alice", &alice_password, "r1").await;
         let _ = roster_set_add(&mut alice, "prune-add-ed", "ed@localhost", "Ed").await;
         let frame = roster_get(&mut alice, "prune-snapshot", None).await;
+        // Seed the non-account item through the live server's database.
+        let seeded = server
+            .sql_execute(
+                "INSERT INTO roster_items (user_jid, contact_jid) VALUES (?, ?)",
+                &sql_params!["alice@localhost", "chat@localhost"],
+            )
+            .await;
+        assert_eq!(seeded, 1, "the non-account roster item is seeded");
         let _ = alice.close().await;
         roster_version(&frame)
     };
-
-    let pool = sqlx::SqlitePool::connect(&database_url)
-        .await
-        .expect("open stopped server database");
-    sqlx::query(
-        "INSERT INTO roster_items (user_jid, contact_jid) \
-         VALUES ('alice@localhost', 'chat@localhost')",
-    )
-    .execute(&pool)
-    .await
-    .expect("seed a non-account roster item");
-    pool.close().await;
 
     let server = TestServer::start_persistent_with_extra_accounts(
         &database_url,

@@ -112,9 +112,8 @@ docker tag ghcr.io/waddle-social/waddle:nix waddle-server:local
 # Run the server container
 docker run --rm \
   -p 3000:3000 \
-  -e WADDLE_DATABASE_URL=sqlite:///var/lib/waddle/waddle.db \
-  -e WADDLE_XMPP_MAM_DATABASE_URL=sqlite:///var/lib/waddle/waddle.db \
-  -e WADDLE_XMPP_INBOX_DATABASE_URL=sqlite:///var/lib/waddle/waddle.db \
+  -e WADDLE_STORAGE=tenant-turso \
+  -e WADDLE_TURSO_DATA_DIR=/var/lib/waddle/tenants \
   -e WADDLE_SESSION_KEY="$(openssl rand -base64 48)" \
   -e WADDLE_OCCUPANT_ID_SECRET="$(openssl rand -base64 48)" \
   -e WADDLE_DEPLOYMENT_UUID="$(uuidgen | tr 'A-Z' 'a-z')" \
@@ -123,10 +122,11 @@ docker run --rm \
 ```
 
 `WADDLE_DEPLOYMENT_UUID` and the one-shot `WADDLE_DB_LINEAGE_ACTION=enroll`
-enroll the durable SQLite files' database lineage on first run (#1652);
-keep the UUID stable (store it next to your secrets) and drop the enroll
-action after the first successful start. Purely in-memory runs need
-neither. See `docs/operations/db-lineage.md`.
+enroll each tenant database's lineage on first run (#1652); keep the UUID
+stable (store it next to your secrets) and drop the enroll action after the
+first successful start. `WADDLE_STORAGE=tenant-turso` is required and is the
+only storage mode: every tenant's data lives in `<data dir>/<tenant>.db`
+(ADR-0022). See `docs/operations/db-lineage.md`.
 
 `WADDLE_SESSION_KEY` is required for session token HMAC and extension launch
 signing. Keep it stable across restarts so existing sessions and extension

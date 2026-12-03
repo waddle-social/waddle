@@ -1,8 +1,8 @@
 //! XEP-0055 local directory search through the production WebSocket handler.
+#![cfg(feature = "test-support")]
 
 use minidom::Element;
-use sqlx::SqlitePool;
-use waddle_ws_test_support::{TestServer, WsXmppClient};
+use waddle_ws_test_support::{sql_params, TestServer, WsXmppClient};
 use xmpp_parsers::iq::Iq;
 use xmpp_parsers::stanza_error::DefinedCondition;
 
@@ -54,15 +54,20 @@ fn result_jids(response: Iq) -> Vec<jid::BareJid> {
         .collect()
 }
 
-async fn seed_oidc(pool: &SqlitePool, username: &str, localpart: &str) {
-    sqlx::query("INSERT INTO users (jid, username, xmpp_localpart, display_name, tenant_id, created_at, updated_at) VALUES (?, ?, ?, ?, 'localhost', ?, ?)")
-        .bind(format!("{localpart}@localhost"))
-        .bind(username)
-        .bind(localpart)
-        .bind(username)
-        .bind("2026-01-01T00:00:00Z")
-        .bind("2026-01-01T00:00:00Z")
-        .execute(pool).await.expect("seed OIDC account");
+async fn seed_oidc(server: &TestServer, username: &str, localpart: &str) {
+    server
+        .sql_execute(
+            "INSERT INTO users (jid, username, xmpp_localpart, display_name, tenant_id, created_at, updated_at) VALUES (?, ?, ?, ?, 'localhost', ?, ?)",
+            &sql_params![
+                format!("{localpart}@localhost"),
+                username,
+                localpart,
+                username,
+                "2026-01-01T00:00:00Z",
+                "2026-01-01T00:00:00Z"
+            ],
+        )
+        .await;
 }
 
 #[tokio::test]
@@ -89,19 +94,19 @@ async fn websocket_xep0055_searches_both_stores_with_canonical_unique_exact_resu
     )
     .await
     .expect("authenticated client");
-    let pool = SqlitePool::connect(&url).await.expect("seed database");
-    seed_oidc(&pool, "visible.member", "immutable.member").await;
-    seed_oidc(&pool, "shared.profile", "shared.member").await;
+    seed_oidc(&server, "visible.member", "immutable.member").await;
+    seed_oidc(&server, "shared.profile", "shared.member").await;
     // More than a page sorts before the exact account by username.
     for index in 0..55 {
         let name = format!("aaa{index:02}.target");
-        seed_oidc(&pool, &name, &name).await;
+        seed_oidc(&server, &name, &name).await;
     }
-    seed_oidc(&pool, "target", "canonical.target").await;
-    seed_oidc(&pool, "target.profile", "target").await;
-    seed_oidc(&pool, "x", "x").await;
-    sqlx::query("INSERT INTO native_users (username, domain, password_hash, salt, stored_key, server_key) SELECT 'remote.member', 'elsewhere.test', password_hash, salt, stored_key, server_key FROM native_users LIMIT 1")
-        .execute(&pool).await.expect("foreign-domain account");
+    seed_oidc(&server, "target", "canonical.target").await;
+    seed_oidc(&server, "target.profile", "target").await;
+    seed_oidc(&server, "x", "x").await;
+    server
+        .sql_execute("INSERT INTO native_users (username, domain, password_hash, salt, stored_key, server_key) SELECT 'remote.member', 'elsewhere.test', password_hash, salt, stored_key, server_key FROM native_users LIMIT 1", &[])
+        .await;
 
     let members = result_jids(search(&mut client, "member").await);
     assert_eq!(
@@ -144,7 +149,7 @@ async fn websocket_xep0055_searches_both_stores_with_canonical_unique_exact_resu
     for query in ["no-such-account", "%%", "__", "chat"] {
         assert!(result_jids(search(&mut client, query).await).is_empty());
     }
-    seed_oidc(&pool, "chat", "chat").await;
+    seed_oidc(&server, "chat", "chat").await;
     assert_eq!(
         result_jids(search(&mut client, "chat").await),
         vec!["chat@localhost"
@@ -152,10 +157,9 @@ async fn websocket_xep0055_searches_both_stores_with_canonical_unique_exact_resu
             .expect("account JID")]
     );
     // A storage error must remain an IQ error, not an empty directory result.
-    sqlx::query("ALTER TABLE users RENAME TO unavailable_users")
-        .execute(&pool)
-        .await
-        .expect("fail lookup");
+    server
+        .sql_execute("ALTER TABLE users RENAME TO unavailable_users", &[])
+        .await;
     let Iq::Error { error, .. } = search(&mut client, "native.member").await else {
         panic!("directory failure must be visible");
     };
@@ -163,10 +167,8 @@ async fn websocket_xep0055_searches_both_stores_with_canonical_unique_exact_resu
         error.defined_condition,
         DefinedCondition::InternalServerError
     );
-    sqlx::query("ALTER TABLE unavailable_users RENAME TO users")
-        .execute(&pool)
-        .await
-        .expect("restore lookup");
+    server
+        .sql_execute("ALTER TABLE unavailable_users RENAME TO users", &[])
+        .await;
     client.close().await.expect("close connection");
-    pool.close().await;
 }

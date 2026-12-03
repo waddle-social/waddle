@@ -17,14 +17,14 @@
 //!    and no `push_publish_jobs` row appears. The janitor tick is
 //!    accelerated via `WADDLE_NOTIFICATION_OUTBOX_JANITOR_INTERVAL=1`
 //!    so the test stays within a reasonable wall-clock budget.
+#![cfg(feature = "test-support")]
 
 use waddle_ws_test_support as ws_common;
 
 use std::str::FromStr;
 use std::time::{Duration, Instant};
 
-use sqlx::Row;
-use ws_common::{TestServer, WsXmppClient};
+use ws_common::{sql_params, TestServer, WsXmppClient};
 use xmpp_parsers::minidom::Element;
 
 const CLIENT_NS: &str = "jabber:client";
@@ -246,30 +246,17 @@ fn build_publish_dnd(item_id: &str, payload: Element) -> Element {
         .build()
 }
 
-async fn open_test_pool(database_url: &str) -> sqlx::SqlitePool {
-    use sqlx::sqlite::{SqliteConnectOptions, SqlitePoolOptions};
-    let options = SqliteConnectOptions::from_str(database_url)
-        .expect("parse sqlite url")
-        .busy_timeout(Duration::from_secs(5));
-    SqlitePoolOptions::new()
-        .max_connections(1)
-        .connect_with(options)
-        .await
-        .expect("open sqlite db with busy_timeout")
-}
-
-async fn wait_for_dnd_projection_row(database_url: &str, owner: &str) -> String {
-    let pool = open_test_pool(database_url).await;
+async fn wait_for_dnd_projection_row(server: &TestServer, owner: &str) -> String {
     let deadline = Instant::now() + Duration::from_secs(15);
     loop {
-        if let Some(row) =
-            sqlx::query("SELECT payload_xml FROM dnd_projection WHERE owner_bare_jid = ?")
-                .bind(owner)
-                .fetch_optional(&pool)
-                .await
-                .expect("query dnd_projection")
-        {
-            return row.get("payload_xml");
+        let rows = server
+            .sql_query(
+                "SELECT payload_xml FROM dnd_projection WHERE owner_bare_jid = ?",
+                &sql_params![owner],
+            )
+            .await;
+        if let Some(row) = rows.first() {
+            return row.get_str(0).to_owned();
         }
         assert!(
             Instant::now() < deadline,
@@ -279,21 +266,18 @@ async fn wait_for_dnd_projection_row(database_url: &str, owner: &str) -> String 
     }
 }
 
-async fn wait_for_suppressed_reason(database_url: &str, recipient: &str, reason: &str) {
-    let pool = open_test_pool(database_url).await;
+async fn wait_for_suppressed_reason(server: &TestServer, recipient: &str, reason: &str) {
     let deadline = Instant::now() + Duration::from_secs(30);
     loop {
-        let row = sqlx::query(
-            "SELECT suppressed_reason FROM notification_candidates \
-             WHERE recipient_bare_jid = ? ORDER BY created_at_ms DESC LIMIT 1",
-        )
-        .bind(recipient)
-        .fetch_optional(&pool)
-        .await
-        .expect("query notification_candidates");
-        if let Some(row) = row {
-            let value: Option<String> = row.get("suppressed_reason");
-            if value.as_deref() == Some(reason) {
+        let rows = server
+            .sql_query(
+                "SELECT suppressed_reason FROM notification_candidates \
+                 WHERE recipient_bare_jid = ? ORDER BY created_at_ms DESC LIMIT 1",
+                &sql_params![recipient],
+            )
+            .await;
+        if let Some(row) = rows.first() {
+            if row.get_str_opt(0) == Some(reason) {
                 return;
             }
         }
@@ -305,25 +289,24 @@ async fn wait_for_suppressed_reason(database_url: &str, recipient: &str, reason:
     }
 }
 
-async fn count_push_publish_jobs(database_url: &str, owner: &str) -> i64 {
-    let pool = open_test_pool(database_url).await;
-    let row =
-        sqlx::query("SELECT COUNT(*) AS count FROM push_publish_jobs WHERE owner_bare_jid = ?")
-            .bind(owner)
-            .fetch_one(&pool)
-            .await
-            .expect("count push_publish_jobs");
-    row.get("count")
+async fn count_push_publish_jobs(server: &TestServer, owner: &str) -> i64 {
+    server
+        .sql_query(
+            "SELECT COUNT(*) AS count FROM push_publish_jobs WHERE owner_bare_jid = ?",
+            &sql_params![owner],
+        )
+        .await[0]
+        .get_i64(0)
 }
 
-async fn count_dnd_projection(database_url: &str, owner: &str) -> i64 {
-    let pool = open_test_pool(database_url).await;
-    let row = sqlx::query("SELECT COUNT(*) AS count FROM dnd_projection WHERE owner_bare_jid = ?")
-        .bind(owner)
-        .fetch_one(&pool)
-        .await
-        .expect("count dnd_projection");
-    row.get("count")
+async fn count_dnd_projection(server: &TestServer, owner: &str) -> i64 {
+    server
+        .sql_query(
+            "SELECT COUNT(*) AS count FROM dnd_projection WHERE owner_bare_jid = ?",
+            &sql_params![owner],
+        )
+        .await[0]
+        .get_i64(0)
 }
 
 /// Bob publishes `<dnd xmlns='urn:waddle:dnd:0' timezone='Europe/Oslo'>
@@ -365,7 +348,7 @@ async fn dnd_pep_publish_writes_projection_row() {
     let iq = parse_iq(&response, "dnd-publish", "result");
     assert_eq!(iq.attr("from"), Some("bob@localhost"));
 
-    let payload_xml = wait_for_dnd_projection_row(&database_url, "bob@localhost").await;
+    let payload_xml = wait_for_dnd_projection_row(&server, "bob@localhost").await;
     // Payload XML is the serialised `<dnd>` element produced by the
     // typed Element::builder path. Decode and assert structurally
     // (attribute ordering may differ; element identity must match).
@@ -421,7 +404,7 @@ async fn dnd_pep_publish_invalid_payload_returns_bad_request() {
     // Projection row MUST NOT exist for invalid publishes — the
     // validate-up-front gate in `pubsub/item.rs` rejects before the
     // transaction commits.
-    let count = count_dnd_projection(&database_url, "bob@localhost").await;
+    let count = count_dnd_projection(&server, "bob@localhost").await;
     assert_eq!(
         count, 0,
         "invalid DND publish must not write a projection row"
@@ -545,7 +528,7 @@ async fn dnd_projection_survives_server_restart() {
         )
         .await;
         parse_iq(&response, "dnd-restart-publish", "result");
-        let payload_xml = wait_for_dnd_projection_row(&database_url, "bob@localhost").await;
+        let payload_xml = wait_for_dnd_projection_row(&server, "bob@localhost").await;
         assert!(
             payload_xml.contains("Europe/Oslo"),
             "phase 1 projection must store Oslo timezone, got: {payload_xml}"
@@ -557,19 +540,12 @@ async fn dnd_projection_survives_server_restart() {
 
     // ── Phase 2: new server, projection row + payload survive. ───
     {
-        let _server = TestServer::start_persistent_with_extra_envs(
+        let server = TestServer::start_persistent_with_extra_envs(
             &database_url,
             &[("bob", "bob-dnd-restart-password")],
             &[("WADDLE_XMPP_PUBSUB_DATABASE_URL", &database_url)],
         );
-        let pool = open_test_pool(&database_url).await;
-        let row = sqlx::query("SELECT payload_xml FROM dnd_projection WHERE owner_bare_jid = ?")
-            .bind("bob@localhost")
-            .fetch_optional(&pool)
-            .await
-            .expect("query dnd_projection after restart");
-        let row = row.expect("projection row survives restart");
-        let payload_xml: String = row.get("payload_xml");
+        let payload_xml = wait_for_dnd_projection_row(&server, "bob@localhost").await;
         let stored: Element = payload_xml.parse().expect("payload xml parses");
         assert_eq!(stored.attr("timezone"), Some("Europe/Oslo"));
         let snooze = stored
@@ -650,7 +626,7 @@ async fn dnd_active_suppresses_offline_dm_push_at_t1() {
     )
     .await;
     parse_iq(&publish_response, "dnd-bob-publish", "result");
-    wait_for_dnd_projection_row(&database_url, "bob@localhost").await;
+    wait_for_dnd_projection_row(&server, "bob@localhost").await;
 
     let _ = bob.close().await;
 
@@ -683,11 +659,11 @@ async fn dnd_active_suppresses_offline_dm_push_at_t1() {
     );
     admin.send(&offline_message).await.expect("send offline dm");
 
-    wait_for_suppressed_reason(&database_url, "bob@localhost", "waddle_dnd").await;
+    wait_for_suppressed_reason(&server, "bob@localhost", "waddle_dnd").await;
 
     // No `push_publish_jobs` row should have landed for Bob during
     // the suppression window.
-    let push_jobs = count_push_publish_jobs(&database_url, "bob@localhost").await;
+    let push_jobs = count_push_publish_jobs(&server, "bob@localhost").await;
     assert_eq!(
         push_jobs, 0,
         "DND-suppressed candidate must not dispatch to push_publish_jobs"

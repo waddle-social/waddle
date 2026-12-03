@@ -1,39 +1,40 @@
 //! XEP-0433 channel search through the production WebSocket handler: only
 //! public group chats are ever returned (XEP-0433 Glossary, "Channel": "A
 //! public group chat hosted on a Group Chat Service").
+#![cfg(feature = "test-support")]
 
 use minidom::Element;
-use sqlx::SqlitePool;
-use waddle_ws_test_support::{TestServer, WsXmppClient};
+use waddle_ws_test_support::{sql_params, TestServer, WsXmppClient};
 
 const NS_SEARCH: &str = "urn:xmpp:channel-search:0:search";
 const NS_ERROR: &str = "urn:xmpp:channel-search:0:error";
 const NS_STANZAS: &str = "urn:ietf:params:xml:ns:xmpp-stanzas";
 
 async fn seed_channel(
-    pool: &SqlitePool,
+    server: &TestServer,
     id: &str,
     name: &str,
     channel_type: &str,
     members_only: bool,
     public_room: bool,
 ) {
-    sqlx::query(
-        "INSERT INTO channels (tenant_id, id, name, description, channel_type, position, is_default, \
-         pin_permission, members_only, public_room, federated, created_at, updated_at) \
-         VALUES (?, ?, ?, ?, ?, 0, 0, 'anyone', ?, ?, 0, '2000-01-01T00:00:00+00:00', \
-         '2000-01-01T00:00:00+00:00')",
-    )
-    .bind("localhost")
-    .bind(id)
-    .bind(name)
-    .bind(format!("description of {name}"))
-    .bind(channel_type)
-    .bind(members_only)
-    .bind(public_room)
-    .execute(pool)
-    .await
-    .expect("seed channel");
+    server
+        .sql_execute(
+            "INSERT INTO channels (tenant_id, id, name, description, channel_type, position, is_default, \
+             pin_permission, members_only, public_room, federated, created_at, updated_at) \
+             VALUES (?, ?, ?, ?, ?, 0, 0, 'anyone', ?, ?, 0, '2000-01-01T00:00:00+00:00', \
+             '2000-01-01T00:00:00+00:00')",
+            &sql_params![
+                "localhost",
+                id,
+                name,
+                format!("description of {name}"),
+                channel_type,
+                i64::from(members_only),
+                i64::from(public_room)
+            ],
+        )
+        .await;
 }
 
 async fn search(client: &mut WsXmppClient, id: &str, query: &str) -> Element {
@@ -94,12 +95,19 @@ async fn websocket_xep0433_search_returns_only_public_rooms() {
     )
     .await
     .expect("authenticated client");
-    let pool = SqlitePool::connect(&url).await.expect("seed database");
-    seed_channel(&pool, "pubroom", "Findable public", "text", false, true).await;
-    seed_channel(&pool, "pubmembers", "Findable members", "text", true, true).await;
-    seed_channel(&pool, "hidden", "Findable hidden", "text", false, false).await;
+    seed_channel(&server, "pubroom", "Findable public", "text", false, true).await;
     seed_channel(
-        &pool,
+        &server,
+        "pubmembers",
+        "Findable members",
+        "text",
+        true,
+        true,
+    )
+    .await;
+    seed_channel(&server, "hidden", "Findable hidden", "text", false, false).await;
+    seed_channel(
+        &server,
         "hiddenmembers",
         "Findable secret",
         "text",
@@ -107,7 +115,7 @@ async fn websocket_xep0433_search_returns_only_public_rooms() {
         false,
     )
     .await;
-    seed_channel(&pool, "groupdm", "Findable dm", "group-dm", true, true).await;
+    seed_channel(&server, "groupdm", "Findable dm", "group-dm", true, true).await;
 
     let found = addresses(&search(&mut client, "s1", "Findable").await);
     assert!(
@@ -161,15 +169,14 @@ async fn connect_with_rooms(
     )
     .await
     .expect("authenticated client");
-    let pool = SqlitePool::connect(&url).await.expect("seed database");
     for (id, name, description) in rooms {
-        seed_channel(&pool, id, name, "text", false, true).await;
-        sqlx::query("UPDATE channels SET description = ? WHERE id = ?")
-            .bind(description)
-            .bind(id)
-            .execute(&pool)
-            .await
-            .expect("set description");
+        seed_channel(&server, id, name, "text", false, true).await;
+        server
+            .sql_execute(
+                "UPDATE channels SET description = ? WHERE id = ?",
+                &sql_params![*description, *id],
+            )
+            .await;
     }
     (directory, server, client)
 }

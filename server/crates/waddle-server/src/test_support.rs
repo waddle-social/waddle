@@ -738,6 +738,9 @@ async fn multi_tenant_websocket_state_with(
         crate::server::tenant_routing::TenantHostResolver::multi_tenant(fallback, manifests)
             .expect("tenant manifests"),
     );
+    // Every tenant of the manifests runs its own runtime, as the startup
+    // reconciliation binds one for each served tenant.
+    app_state.rebind_tenant_runtimes();
     let extension_manager = match extension_manager {
         Some(manager) => manager,
         None => empty_extension_manager().await,

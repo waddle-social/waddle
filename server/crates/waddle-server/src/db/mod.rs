@@ -72,5 +72,4 @@ pub use database::Database;
 pub use database::DatabaseConfig;
 pub use database::DatabaseError;
 pub use database::DatabaseErrorKind;
-pub(crate) use database::SqlitePoolStorage;
 pub use database::DEFAULT_POOL_SIZE;

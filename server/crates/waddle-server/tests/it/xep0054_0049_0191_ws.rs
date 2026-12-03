@@ -1,10 +1,11 @@
 //! Stateful legacy C2S IQs over the active WebSocket transport.
+#![cfg(feature = "test-support")]
 
 use waddle_ws_test_support as ws_common;
 
 use std::time::Duration;
 use waddle_xmpp::xep::xep0199::NS_PING;
-use ws_common::{disco_info_query, TestServer, WsXmppClient};
+use ws_common::{disco_info_query, sql_params, TestServer, WsXmppClient};
 use xmpp_parsers::minidom::Element;
 
 const CLIENT_NS: &str = "jabber:client";
@@ -18,21 +19,6 @@ const NS_TEST_PRIVATE: &str = "urn:waddle:test";
 
 async fn setup() -> (TestServer, WsXmppClient) {
     let server = TestServer::start();
-    let password = server.fixed_account_password().to_string();
-    let client = WsXmppClient::connect_and_auth(
-        &server.ws_url(),
-        DOMAIN,
-        USERNAME,
-        &password,
-        &format!("stateful-{}", uuid::Uuid::new_v4()),
-    )
-    .await
-    .expect("websocket connection");
-    (server, client)
-}
-
-async fn setup_with_database_url(database_url: &str) -> (TestServer, WsXmppClient) {
-    let server = TestServer::start_persistent_with_extra_accounts(database_url, &[]);
     let password = server.fixed_account_password().to_string();
     let client = WsXmppClient::connect_and_auth(
         &server.ws_url(),
@@ -444,25 +430,18 @@ async fn websocket_private_xml_foreign_to_returns_forbidden() {
 
 #[tokio::test]
 async fn websocket_private_xml_malformed_stored_xml_returns_error() {
-    let tempdir = tempfile::tempdir().expect("tempdir");
-    let database_url = format!(
-        "sqlite://{}?mode=rwc",
-        tempdir.path().join("waddle.db").display()
-    );
-    let (_server, mut client) = setup_with_database_url(&database_url).await;
+    let (server, mut client) = setup().await;
 
-    let pool = sqlx::SqlitePool::connect(&database_url)
-        .await
-        .expect("connect sqlite");
-    sqlx::query(
-        "INSERT OR REPLACE INTO private_xml_storage (jid, namespace, xml_content) VALUES (?, ?, ?)",
-    )
-    .bind("admin@localhost")
-    .bind("urn:waddle:test:malformed")
-    .bind("<prefs xmlns='urn:waddle:test:malformed'>")
-    .execute(&pool)
-    .await
-    .expect("insert malformed private XML");
+    server
+        .sql_execute(
+            "INSERT OR REPLACE INTO private_xml_storage (jid, namespace, xml_content) VALUES (?, ?, ?)",
+            &sql_params![
+                "admin@localhost",
+                "urn:waddle:test:malformed",
+                "<prefs xmlns='urn:waddle:test:malformed'>"
+            ],
+        )
+        .await;
 
     let requested = Element::builder("prefs", "urn:waddle:test:malformed").build();
     let get_iq = private_storage_iq("ws-private-malformed", "get", None, [requested]);

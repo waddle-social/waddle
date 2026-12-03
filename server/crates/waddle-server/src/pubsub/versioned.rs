@@ -101,12 +101,15 @@ impl DatabasePubSubStorage {
             tx.commit().await.map_err(storage)?;
             return Ok(VersionedPublishResult::AlreadyApplied);
         }
+        let next_seq = DatabasePubSubStorage::next_item_seq_tx(&mut tx)
+            .await
+            .map_err(storage)?;
         tx.execute(
             "INSERT INTO pubsub_items \
              (owner_jid, node_name, item_id, payload_xml, publisher_jid, published_at_ms) \
              VALUES (?, ?, ?, ?, ?, ?) \
              ON CONFLICT(owner_jid, node_name, item_id) DO UPDATE SET \
-               seq = excluded.seq, payload_xml = excluded.payload_xml, \
+               seq = ?, payload_xml = excluded.payload_xml, \
                publisher_jid = excluded.publisher_jid, published_at_ms = excluded.published_at_ms",
             crate::db_params![
                 service_key.clone(),
@@ -114,7 +117,8 @@ impl DatabasePubSubStorage {
                 item_id.clone(),
                 payload_xml,
                 publisher,
-                crate::time::now_ms()
+                crate::time::now_ms(),
+                next_seq
             ],
         )
         .await

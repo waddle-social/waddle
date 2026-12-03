@@ -404,6 +404,68 @@ impl TursoRuntimeConfig {
     }
 }
 
+/// The one storage mode the server runs (ADR-0022): every durable table
+/// lives in the owning tenant's Turso database under one data directory.
+pub const STORAGE_MODE_TENANT_TURSO: &str = "tenant-turso";
+
+/// Storage selection (`WADDLE_STORAGE`, `WADDLE_TURSO_DATA_DIR`).
+///
+/// `WADDLE_STORAGE=tenant-turso` is the only accepted value and it is
+/// required: there is no global database to fall back to.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StorageConfig {
+    /// Directory holding `<tenant>.db` and the baseline `template.db`.
+    pub data_dir: PathBuf,
+}
+
+/// Why the storage selection was refused.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum StorageConfigError {
+    #[error(
+        "WADDLE_STORAGE is not set; the only supported storage mode is 'tenant-turso' (set WADDLE_STORAGE=tenant-turso)"
+    )]
+    Unset,
+    #[error(
+        "WADDLE_STORAGE='{value}' is not supported; the only supported storage mode is 'tenant-turso'"
+    )]
+    Unsupported { value: String },
+}
+
+impl StorageConfig {
+    pub fn from_env() -> Result<Self, StorageConfigError> {
+        Self::from_vars(std::env::vars())
+    }
+
+    pub fn from_vars<I, K, V>(vars: I) -> Result<Self, StorageConfigError>
+    where
+        I: IntoIterator<Item = (K, V)>,
+        K: AsRef<str>,
+        V: AsRef<str>,
+    {
+        let vars = vars
+            .into_iter()
+            .map(|(k, v)| (k.as_ref().to_string(), v.as_ref().to_string()))
+            .collect::<HashMap<_, _>>();
+        match vars.get("WADDLE_STORAGE").map(|value| value.trim()) {
+            None | Some("") => return Err(StorageConfigError::Unset),
+            Some(STORAGE_MODE_TENANT_TURSO) => {}
+            Some(other) => {
+                return Err(StorageConfigError::Unsupported {
+                    value: other.to_string(),
+                })
+            }
+        }
+        let data_dir = vars
+            .get("WADDLE_TURSO_DATA_DIR")
+            .map(|value| value.trim())
+            .filter(|value| !value.is_empty())
+            .unwrap_or(DEFAULT_TURSO_DATA_DIR);
+        Ok(Self {
+            data_dir: PathBuf::from(data_dir),
+        })
+    }
+}
+
 /// Broker KMS backend selection (`WADDLE_BROKER_KMS_PROVIDER`).
 #[derive(Debug, Clone)]
 pub enum BrokerKmsProviderConfig {
@@ -1492,6 +1554,38 @@ impl ServerConfig {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn storage_requires_the_tenant_turso_mode() {
+        assert_eq!(
+            StorageConfig::from_vars(std::iter::empty::<(&str, &str)>()),
+            Err(StorageConfigError::Unset)
+        );
+        assert_eq!(
+            StorageConfig::from_vars([("WADDLE_STORAGE", "  ")]),
+            Err(StorageConfigError::Unset)
+        );
+        assert_eq!(
+            StorageConfig::from_vars([("WADDLE_STORAGE", "sqlite")]),
+            Err(StorageConfigError::Unsupported {
+                value: "sqlite".to_string()
+            })
+        );
+        let message = StorageConfigError::Unset.to_string();
+        assert!(message.contains("WADDLE_STORAGE=tenant-turso"), "{message}");
+    }
+
+    #[test]
+    fn storage_data_dir_defaults_and_overrides() {
+        let default = StorageConfig::from_vars([("WADDLE_STORAGE", "tenant-turso")]).unwrap();
+        assert_eq!(default.data_dir, PathBuf::from(DEFAULT_TURSO_DATA_DIR));
+        let custom = StorageConfig::from_vars([
+            ("WADDLE_STORAGE", "tenant-turso"),
+            ("WADDLE_TURSO_DATA_DIR", "/data/tenants"),
+        ])
+        .unwrap();
+        assert_eq!(custom.data_dir, PathBuf::from("/data/tenants"));
+    }
 
     #[test]
     fn ws_keepalive_defaults_are_45s_2_misses() {

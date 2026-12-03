@@ -138,15 +138,6 @@ impl DatabaseConfig {
     }
 }
 
-/// Storage lifetime of a SQLite pool supplied by another store.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum SqlitePoolStorage {
-    /// Data exists only for the lifetime of the in-memory database.
-    InMemory,
-    /// Data is backed by a durable SQLite database.
-    Persistent,
-}
-
 /// Logical database handle.
 #[derive(Clone, kameo::Reply)]
 pub struct Database {
@@ -189,26 +180,6 @@ impl Database {
     /// `CREATE TABLE`/migration-ledger work instead of running it.
     pub fn schema_is_baseline(&self) -> bool {
         matches!(self.backend, DatabaseBackend::Tenant(_))
-    }
-
-    /// Wrap a physical external SQLx pool so shared database helpers can run
-    /// against that exact pool without opening a second connection set.
-    pub(crate) fn from_sqlite_pool(
-        name: &str,
-        pool: SqlitePool,
-        storage: SqlitePoolStorage,
-    ) -> Self {
-        Self {
-            admission: PoolAdmission::unbounded(pool.options().get_acquire_timeout()),
-            backend: DatabaseBackend::Sqlite(pool),
-            name: name.to_string(),
-            driver: DatabaseDriver::Sqlite,
-            database_url: if storage == SqlitePoolStorage::InMemory {
-                "sqlite::memory:".to_string()
-            } else {
-                "sqlite:external-pool".to_string()
-            },
-        }
     }
 
     pub async fn in_memory(name: &str) -> Result<Self, DatabaseError> {

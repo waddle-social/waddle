@@ -1,14 +1,13 @@
 //! XEP-0012 last activity and XEP-0202 entity time over WebSocket C2S.
+#![cfg(feature = "test-support")]
 
 use waddle_ws_test_support as ws_common;
 
-use sqlx::sqlite::{SqliteConnectOptions, SqlitePoolOptions};
-use std::str::FromStr;
 use std::time::Duration;
 
 use ws_common::{
-    disco_info_query, entity_time_query, extract_element_text, last_activity_query, TestServer,
-    WsXmppClient,
+    disco_info_query, entity_time_query, extract_element_text, last_activity_query, sql_params,
+    TestServer, WsXmppClient,
 };
 
 const DOMAIN: &str = "localhost";
@@ -154,33 +153,23 @@ async fn websocket_entity_time_rejects_non_server_target() {
 /// Insert an OIDC-provisioned identity straight into `users`, mirroring
 /// `auth/identity.rs::create_user`. The ws harness only provisions native
 /// accounts, so this is the only way to exercise the OIDC user path.
-async fn seed_oidc_user(database_url: &str, localpart: &str) {
-    use sqlx::sqlite::{SqliteConnectOptions, SqlitePoolOptions};
-
-    let options = SqliteConnectOptions::from_str(database_url)
-        .expect("parse sqlite url")
-        .busy_timeout(Duration::from_secs(5));
-    let pool = SqlitePoolOptions::new()
-        .max_connections(1)
-        .connect_with(options)
-        .await
-        .expect("open sqlite db for oidc seed");
-    sqlx::query(
-        "INSERT INTO users \
-         (jid, username, xmpp_localpart, localpart_key, display_name, avatar_url, primary_email, tenant_id, created_at, updated_at) \
-         VALUES (?, ?, ?, ?, ?, NULL, NULL, 'localhost', ?, ?)",
-    )
-    .bind(format!("{localpart}@localhost"))
-    .bind(localpart)
-    .bind(localpart)
-    .bind(localpart)
-    .bind("OIDC Member")
-    .bind("2026-01-01T00:00:00Z")
-    .bind("2026-01-01T00:00:00Z")
-    .execute(&pool)
-    .await
-    .expect("seed oidc user row");
-    pool.close().await;
+async fn seed_oidc_user(server: &TestServer, localpart: &str) {
+    server
+        .sql_execute(
+            "INSERT INTO users \
+             (jid, username, xmpp_localpart, localpart_key, display_name, avatar_url, primary_email, tenant_id, created_at, updated_at) \
+             VALUES (?, ?, ?, ?, ?, NULL, NULL, 'localhost', ?, ?)",
+            &sql_params![
+                format!("{localpart}@localhost"),
+                localpart,
+                localpart,
+                localpart,
+                "OIDC Member",
+                "2026-01-01T00:00:00Z",
+                "2026-01-01T00:00:00Z"
+            ],
+        )
+        .await;
 }
 
 /// Regression: a `jabber:iq:last` query for an offline **OIDC-registered** user
@@ -207,7 +196,7 @@ async fn websocket_last_activity_for_offline_oidc_user_is_forbidden() {
 
     // `carol` exists only via OIDC (a row in `users`), is offline, and has no
     // recorded activity — so the query falls through to the existence gate.
-    seed_oidc_user(&database_url, "carol").await;
+    seed_oidc_user(&server, "carol").await;
 
     let response = last_activity_query(&mut client, "carol@localhost", "ws-last-oidc")
         .await
@@ -468,21 +457,13 @@ async fn websocket_last_activity_authorized_without_record_is_not_forbidden() {
     let _ = alice.close().await;
     tokio::time::sleep(Duration::from_millis(300)).await;
 
-    let options = SqliteConnectOptions::from_str(&database_url)
-        .expect("parse sqlite url")
-        .busy_timeout(Duration::from_secs(5));
-    let pool = SqlitePoolOptions::new()
-        .max_connections(1)
-        .connect_with(options)
-        .await
-        .expect("open sqlite db");
-    let deleted = sqlx::query("DELETE FROM account_last_activity WHERE account_jid = ?")
-        .bind("alice@localhost")
-        .execute(&pool)
-        .await
-        .expect("delete last activity record");
-    assert_eq!(deleted.rows_affected(), 1, "logout must have been recorded");
-    pool.close().await;
+    let deleted = _server
+        .sql_execute(
+            "DELETE FROM account_last_activity WHERE account_jid = ?",
+            &sql_params!["alice@localhost"],
+        )
+        .await;
+    assert_eq!(deleted, 1, "logout must have been recorded");
 
     let response = last_activity_query(&mut bob, "alice@localhost", "ws-last-norecord")
         .await

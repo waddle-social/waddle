@@ -12,7 +12,7 @@
 use std::time::Duration;
 
 use minidom::Element;
-use waddle_ws_test_support::{TestServer, WsXmppClient};
+use waddle_ws_test_support::{sql_params, TestServer, WsXmppClient};
 use waddle_xmpp::stream_management::SM_NS;
 
 const ACCOUNTS: &[(&str, &str)] = &[("alice", "durable-sm-alice"), ("bob", "durable-sm-bob")];
@@ -28,7 +28,6 @@ const REASON_CLOSED: i64 = 4;
 
 struct Fixture {
     server: TestServer,
-    pool: sqlx::SqlitePool,
     _dir: tempfile::TempDir,
 }
 
@@ -41,14 +40,7 @@ async fn fixture(extra_envs: &[(&str, &str)]) -> Fixture {
     let mut envs = vec![DURABLE];
     envs.extend_from_slice(extra_envs);
     let server = TestServer::start_persistent_with_extra_envs(&db_url, ACCOUNTS, &envs);
-    let pool = sqlx::SqlitePool::connect(&db_url)
-        .await
-        .expect("observe SQLite");
-    Fixture {
-        server,
-        pool,
-        _dir: dir,
-    }
+    Fixture { server, _dir: dir }
 }
 
 async fn authenticate(server: &TestServer, account: usize) -> WsXmppClient {
@@ -102,7 +94,7 @@ async fn bind_and_enable(client: &mut WsXmppClient, resource: &str) -> Element {
     recv_sm(client, "enabled").await
 }
 
-#[derive(Debug, sqlx::FromRow)]
+#[derive(Debug)]
 struct SessionRow {
     session_id: String,
     state: i64,
@@ -114,26 +106,37 @@ struct SessionRow {
     outbound_appended: i64,
 }
 
-async fn sessions(pool: &sqlx::SqlitePool, full_jid: &str) -> Vec<SessionRow> {
-    sqlx::query_as(
-        "SELECT session_id, state, terminal_reason, generation, inbound_handled, outbound_acked, \
-         outbound_exposure_ceiling, outbound_appended FROM sm_durable_sessions \
-         WHERE full_jid = ? ORDER BY updated_at_ms",
-    )
-    .bind(full_jid)
-    .fetch_all(pool)
-    .await
-    .expect("read durable sessions")
+async fn sessions(server: &TestServer, full_jid: &str) -> Vec<SessionRow> {
+    server
+        .sql_query(
+            "SELECT session_id, state, terminal_reason, generation, inbound_handled, \
+             outbound_acked, outbound_exposure_ceiling, outbound_appended \
+             FROM sm_durable_sessions WHERE full_jid = ? ORDER BY updated_at_ms",
+            &sql_params![full_jid],
+        )
+        .await
+        .iter()
+        .map(|row| SessionRow {
+            session_id: row.get_str(0).to_owned(),
+            state: row.get_i64(1),
+            terminal_reason: row.get_i64_opt(2),
+            generation: row.get_i64(3),
+            inbound_handled: row.get_i64(4),
+            outbound_acked: row.get_i64(5),
+            outbound_exposure_ceiling: row.get_i64(6),
+            outbound_appended: row.get_i64(7),
+        })
+        .collect()
 }
 
 async fn wait_for_session<F: Fn(&SessionRow) -> bool>(
-    pool: &sqlx::SqlitePool,
+    server: &TestServer,
     full_jid: &str,
     accept: F,
 ) -> SessionRow {
     tokio::time::timeout(Duration::from_secs(15), async {
         loop {
-            if let Some(row) = sessions(pool, full_jid).await.into_iter().find(&accept) {
+            if let Some(row) = sessions(server, full_jid).await.into_iter().find(&accept) {
                 return row;
             }
             tokio::time::sleep(Duration::from_millis(20)).await;
@@ -143,12 +146,14 @@ async fn wait_for_session<F: Fn(&SessionRow) -> bool>(
     .expect("durable session reached the expected state")
 }
 
-async fn retained_frames(pool: &sqlx::SqlitePool, session_id: &str) -> i64 {
-    sqlx::query_scalar("SELECT COUNT(*) FROM sm_unacked WHERE stream_id = ?")
-        .bind(session_id)
-        .fetch_one(pool)
-        .await
-        .expect("read retained frames")
+async fn retained_frames(server: &TestServer, session_id: &str) -> i64 {
+    server
+        .sql_query(
+            "SELECT COUNT(*) FROM sm_unacked WHERE stream_id = ?",
+            &sql_params![session_id],
+        )
+        .await[0]
+        .get_i64(0)
 }
 
 fn chat(to: &str, id: &str, body: &str) -> Element {
@@ -206,7 +211,7 @@ async fn durable_enable_commits_the_session_before_enabled_and_hides_its_key() {
 
     assert_eq!(enabled.attr("resume"), Some("true"));
     let token = enabled.attr("id").expect("resume token").to_owned();
-    let rows = sessions(&fixture.pool, "alice@localhost/phone").await;
+    let rows = sessions(&fixture.server, "alice@localhost/phone").await;
     assert_eq!(rows.len(), 1, "one session row committed for the enable");
     assert_eq!(rows[0].state, STATE_LIVE);
     assert_eq!(rows[0].generation, 1);
@@ -218,14 +223,15 @@ async fn durable_enable_commits_the_session_before_enabled_and_hides_its_key() {
         uuid::Uuid::parse_str(&token).is_err(),
         "the client holds an opaque token, not a session key"
     );
-    let stored_plaintext: i64 = sqlx::query_scalar(
-        "SELECT COUNT(*) FROM sm_durable_sessions WHERE resume_token_sha256 = ? OR session_id = ?",
-    )
-    .bind(&token)
-    .bind(&token)
-    .fetch_one(&fixture.pool)
-    .await
-    .expect("search for the plaintext token");
+    let stored_plaintext: i64 = fixture
+        .server
+        .sql_query(
+            "SELECT COUNT(*) FROM sm_durable_sessions \
+             WHERE resume_token_sha256 = ? OR session_id = ?",
+            &sql_params![token.as_str(), token.as_str()],
+        )
+        .await[0]
+        .get_i64(0);
     assert_eq!(stored_plaintext, 0, "only the token digest is stored");
 
     send_element(&mut alice, sm("enable").attr(nc!("resume"), "true").build()).await;
@@ -242,7 +248,9 @@ async fn durable_enable_commits_the_session_before_enabled_and_hides_its_key() {
         .expect("stream error after the second enable");
     assert!(error.contains("<error "), "{error}");
     assert_eq!(
-        sessions(&fixture.pool, "alice@localhost/phone").await.len(),
+        sessions(&fixture.server, "alice@localhost/phone")
+            .await
+            .len(),
         1,
         "a refused enable commits no second session"
     );
@@ -257,7 +265,7 @@ async fn non_resumable_enable_creates_no_durable_session() {
     let enabled = recv_sm(&mut alice, "enabled").await;
 
     assert_eq!(enabled.attr("resume"), None);
-    assert!(sessions(&fixture.pool, "alice@localhost/tablet")
+    assert!(sessions(&fixture.server, "alice@localhost/tablet")
         .await
         .is_empty());
 }
@@ -274,7 +282,7 @@ async fn counted_stanzas_are_in_durable_custody_and_an_ack_releases_its_prefix()
     let written = recv_chats(&mut alice, &["m1", "m2"]).await;
     assert!(written >= 2);
 
-    let row = wait_for_session(&fixture.pool, "alice@localhost/phone", |row| {
+    let row = wait_for_session(&fixture.server, "alice@localhost/phone", |row| {
         row.outbound_appended >= i64::from(written)
     })
     .await;
@@ -284,18 +292,18 @@ async fn counted_stanzas_are_in_durable_custody_and_an_ack_releases_its_prefix()
     );
     assert_eq!(row.outbound_acked, 0);
     assert_eq!(
-        retained_frames(&fixture.pool, &row.session_id).await,
+        retained_frames(&fixture.server, &row.session_id).await,
         row.outbound_appended,
         "every counted stanza on the wire has a retained frame"
     );
 
     send_element(&mut alice, sm("a").attr(nc!("h"), "1").build()).await;
-    let acked = wait_for_session(&fixture.pool, "alice@localhost/phone", |row| {
+    let acked = wait_for_session(&fixture.server, "alice@localhost/phone", |row| {
         row.outbound_acked == 1
     })
     .await;
     assert_eq!(
-        retained_frames(&fixture.pool, &acked.session_id).await,
+        retained_frames(&fixture.server, &acked.session_id).await,
         acked.outbound_appended - 1,
         "the acknowledgement releases exactly the acknowledged frame"
     );
@@ -325,12 +333,15 @@ async fn acknowledging_a_stanza_that_was_never_exposed_is_a_stream_error() {
     // Waiting for that end state avoids reading the session mid hand-over.
     let kept = tokio::time::timeout(Duration::from_secs(15), async {
         loop {
-            let pending: i64 = sqlx::query_scalar(
-                "SELECT COUNT(*) FROM pending_delivery WHERE recipient_jid LIKE 'alice@localhost%'",
-            )
-            .fetch_one(&fixture.pool)
-            .await
-            .expect("read pending deliveries");
+            let pending: i64 = fixture
+                .server
+                .sql_query(
+                    "SELECT COUNT(*) FROM pending_delivery \
+                     WHERE recipient_jid LIKE 'alice@localhost%'",
+                    &[],
+                )
+                .await[0]
+                .get_i64(0);
             if pending > 0 {
                 return pending;
             }
@@ -363,7 +374,7 @@ async fn answering_a_request_reports_the_handled_count_to_the_authority() {
     let answer = recv_sm(&mut alice, "a").await;
     assert_eq!(answer.attr("h"), Some("2"));
 
-    wait_for_session(&fixture.pool, "alice@localhost/phone", |row| {
+    wait_for_session(&fixture.server, "alice@localhost/phone", |row| {
         row.inbound_handled == 2
     })
     .await;
@@ -401,7 +412,7 @@ async fn a_resume_token_that_names_no_session_fails_and_leaves_the_client_free_t
             .expect("fresh bind after rejection"),
         "alice@localhost/phone"
     );
-    assert!(sessions(&fixture.pool, "alice@localhost/phone")
+    assert!(sessions(&fixture.server, "alice@localhost/phone")
         .await
         .is_empty());
 }
@@ -419,7 +430,7 @@ async fn detached_session_holding(fixture: &Fixture, ids: &[&str]) -> (String, u
     }
     let written = recv_chats(&mut alice, ids).await;
     drop(alice);
-    wait_for_session(&fixture.pool, "alice@localhost/phone", |row| {
+    wait_for_session(&fixture.server, "alice@localhost/phone", |row| {
         row.state == STATE_DETACHED
     })
     .await;
@@ -430,13 +441,13 @@ async fn detached_session_holding(fixture: &Fixture, ids: &[&str]) -> (String, u
 async fn a_lost_transport_detaches_and_a_resume_replays_before_live_output() {
     let fixture = fixture(&[]).await;
     let (token, written) = detached_session_holding(&fixture, &["m1", "m2"]).await;
-    let detached = wait_for_session(&fixture.pool, "alice@localhost/phone", |row| {
+    let detached = wait_for_session(&fixture.server, "alice@localhost/phone", |row| {
         row.state == STATE_DETACHED
     })
     .await;
     assert_eq!(detached.generation, 1);
     assert_eq!(
-        retained_frames(&fixture.pool, &detached.session_id).await,
+        retained_frames(&fixture.server, &detached.session_id).await,
         i64::from(written),
         "the detached session retains every unacknowledged frame"
     );
@@ -452,7 +463,7 @@ async fn a_lost_transport_detaches_and_a_resume_replays_before_live_output() {
         "exactly the unhandled stanza is replayed"
     );
 
-    let live = wait_for_session(&fixture.pool, "alice@localhost/phone", |row| {
+    let live = wait_for_session(&fixture.server, "alice@localhost/phone", |row| {
         row.state == STATE_LIVE
     })
     .await;
@@ -469,7 +480,7 @@ async fn a_lost_transport_detaches_and_a_resume_replays_before_live_output() {
     let mut bob = bob(&fixture.server).await;
     send_element(&mut bob, chat("alice@localhost/phone", "m3", "live")).await;
     recv_chats(&mut alice, &["m3"]).await;
-    let after = wait_for_session(&fixture.pool, "alice@localhost/phone", |row| {
+    let after = wait_for_session(&fixture.server, "alice@localhost/phone", |row| {
         row.outbound_appended > i64::from(written)
     })
     .await;
@@ -491,7 +502,7 @@ async fn a_resume_by_another_account_is_refused_and_leaves_the_session_detached(
         .get_child("not-authorized", "urn:ietf:params:xml:ns:xmpp-stanzas")
         .is_some());
 
-    let rows = sessions(&fixture.pool, "alice@localhost/phone").await;
+    let rows = sessions(&fixture.server, "alice@localhost/phone").await;
     assert_eq!(rows.len(), 1);
     assert_eq!(rows[0].state, STATE_DETACHED);
     assert_eq!(rows[0].generation, 1);
@@ -511,7 +522,7 @@ async fn a_resume_count_above_the_exposure_ceiling_is_a_stream_error() {
         .await
         .expect("handled-count-too-high stream error");
 
-    let rows = sessions(&fixture.pool, "alice@localhost/phone").await;
+    let rows = sessions(&fixture.server, "alice@localhost/phone").await;
     assert_eq!(
         rows[0].state, STATE_DETACHED,
         "a refused resume changes nothing"
@@ -534,13 +545,13 @@ async fn closing_the_stream_ends_the_session_and_releases_its_custody() {
     )
     .await;
 
-    let closed = wait_for_session(&fixture.pool, "alice@localhost/phone", |row| {
+    let closed = wait_for_session(&fixture.server, "alice@localhost/phone", |row| {
         row.state == STATE_TERMINAL && row.outbound_acked == row.outbound_appended
     })
     .await;
     assert_eq!(closed.terminal_reason, Some(REASON_CLOSED));
     assert_eq!(
-        retained_frames(&fixture.pool, &closed.session_id).await,
+        retained_frames(&fixture.server, &closed.session_id).await,
         0,
         "the closed session's frames were transferred and released"
     );
@@ -554,13 +565,13 @@ async fn binding_the_resource_again_replaces_its_detached_session() {
     let mut alice = authenticate(&fixture.server, 0).await;
     alice.bind("phone").await.expect("fresh bind");
 
-    let replaced = wait_for_session(&fixture.pool, "alice@localhost/phone", |row| {
+    let replaced = wait_for_session(&fixture.server, "alice@localhost/phone", |row| {
         row.state == STATE_TERMINAL && row.outbound_acked == row.outbound_appended
     })
     .await;
     assert_eq!(replaced.terminal_reason, Some(REASON_REPLACED));
     assert_eq!(
-        retained_frames(&fixture.pool, &replaced.session_id).await,
+        retained_frames(&fixture.server, &replaced.session_id).await,
         0
     );
 
@@ -588,9 +599,6 @@ async fn a_session_live_when_the_process_died_resumes_after_a_restart() {
         dir.path().join("database.sqlite").display()
     );
     let server = TestServer::start_persistent_with_extra_envs(&db_url, ACCOUNTS, &[DURABLE]);
-    let pool = sqlx::SqlitePool::connect(&db_url)
-        .await
-        .expect("observe SQLite");
 
     let mut alice = authenticate(&server, 0).await;
     let enabled = bind_and_enable(&mut alice, "phone").await;
@@ -600,7 +608,7 @@ async fn a_session_live_when_the_process_died_resumes_after_a_restart() {
         send_element(&mut bob_on_first, chat("alice@localhost/phone", id, "held")).await;
     }
     let written = recv_chats(&mut alice, &["m1", "m2"]).await;
-    let live = wait_for_session(&pool, "alice@localhost/phone", |row| {
+    let live = wait_for_session(&server, "alice@localhost/phone", |row| {
         row.state == STATE_LIVE && row.outbound_appended >= i64::from(written)
     })
     .await;
@@ -612,14 +620,15 @@ async fn a_session_live_when_the_process_died_resumes_after_a_restart() {
     // recovery is not what this test covers, so let both deliveries settle.
     tokio::time::timeout(Duration::from_secs(15), async {
         loop {
-            let unrecorded: i64 = sqlx::query_scalar(
-                "SELECT COUNT(*) FROM ingress_effect_intents i WHERE i.kind = 1 AND NOT EXISTS \
-                 (SELECT 1 FROM ingress_effect_receipts r WHERE r.message_key = i.message_key \
-                  AND r.kind = i.kind AND r.semantic_identity_hash = i.semantic_identity_hash)",
-            )
-            .fetch_one(&pool)
-            .await
-            .expect("read direct deliveries");
+            let unrecorded: i64 = server
+                .sql_query(
+                    "SELECT COUNT(*) FROM ingress_effect_intents i WHERE i.kind = 1 AND NOT EXISTS \
+                     (SELECT 1 FROM ingress_effect_receipts r WHERE r.message_key = i.message_key \
+                      AND r.kind = i.kind AND r.semantic_identity_hash = i.semantic_identity_hash)",
+                    &[],
+                )
+                .await[0]
+                .get_i64(0);
             if unrecorded == 0 {
                 return;
             }
@@ -660,7 +669,7 @@ async fn a_session_live_when_the_process_died_resumes_after_a_restart() {
         ["m2", "m3"],
         "the unhandled stanza is replayed once, ahead of live output"
     );
-    let after = wait_for_session(&pool, "alice@localhost/phone", |row| {
+    let after = wait_for_session(&server, "alice@localhost/phone", |row| {
         row.state == STATE_LIVE && row.generation == live.generation + 1
     })
     .await;
@@ -674,21 +683,23 @@ async fn a_session_live_when_the_process_died_resumes_after_a_restart() {
 /// The durable authority keeps its resource snapshots and retained frames in
 /// these relations under its own session ids; anything else was written by
 /// the stream-management session registry's own persistence.
-async fn rows_outside_the_authority(pool: &sqlx::SqlitePool) -> (i64, i64) {
-    let sessions = sqlx::query_scalar(
-        "SELECT COUNT(*) FROM sm_sessions s WHERE NOT EXISTS \
-         (SELECT 1 FROM sm_durable_sessions d WHERE d.session_id = s.stream_id)",
-    )
-    .fetch_one(pool)
-    .await
-    .expect("read sm_sessions");
-    let frames = sqlx::query_scalar(
-        "SELECT COUNT(*) FROM sm_unacked u WHERE NOT EXISTS \
-         (SELECT 1 FROM sm_durable_sessions d WHERE d.session_id = u.stream_id)",
-    )
-    .fetch_one(pool)
-    .await
-    .expect("read sm_unacked");
+async fn rows_outside_the_authority(server: &TestServer) -> (i64, i64) {
+    let sessions = server
+        .sql_query(
+            "SELECT COUNT(*) FROM sm_sessions s WHERE NOT EXISTS \
+             (SELECT 1 FROM sm_durable_sessions d WHERE d.session_id = s.stream_id)",
+            &[],
+        )
+        .await[0]
+        .get_i64(0);
+    let frames = server
+        .sql_query(
+            "SELECT COUNT(*) FROM sm_unacked u WHERE NOT EXISTS \
+             (SELECT 1 FROM sm_durable_sessions d WHERE d.session_id = u.stream_id)",
+            &[],
+        )
+        .await[0]
+        .get_i64(0);
     (sessions, frames)
 }
 
@@ -705,18 +716,11 @@ async fn the_session_registry_writes_no_rows_of_its_own_beside_the_authority() {
         dir.path().join("database.sqlite").display()
     );
     let server = TestServer::start_persistent_with_extra_envs(&db_url, ACCOUNTS, &[DURABLE]);
-    let pool = sqlx::SqlitePool::connect(&db_url)
-        .await
-        .expect("observe SQLite");
-    let fixture = Fixture {
-        server,
-        pool,
-        _dir: dir,
-    };
+    let fixture = Fixture { server, _dir: dir };
 
     // Resumable session: delivery, acknowledgement, detach, resume.
     let (token, written) = detached_session_holding(&fixture, &["m1", "m2"]).await;
-    assert_eq!(rows_outside_the_authority(&fixture.pool).await, (0, 0));
+    assert_eq!(rows_outside_the_authority(&fixture.server).await, (0, 0));
     let mut alice = authenticate(&fixture.server, 0).await;
     send_element(&mut alice, resume(&token, written - 1)).await;
     recv_sm(&mut alice, "resumed").await;
@@ -729,18 +733,18 @@ async fn the_session_registry_writes_no_rows_of_its_own_beside_the_authority() {
     let mut bob = bob(&fixture.server).await;
     send_element(&mut bob, chat("alice@localhost/phone", "m3", "live")).await;
     recv_chats(&mut alice, &["m3"]).await;
-    assert_eq!(rows_outside_the_authority(&fixture.pool).await, (0, 0));
+    assert_eq!(rows_outside_the_authority(&fixture.server).await, (0, 0));
 
     // A second connection binding the same resource supersedes the first.
     let mut replacement = authenticate(&fixture.server, 0).await;
     bind_and_enable(&mut replacement, "phone").await;
-    wait_for_session(&fixture.pool, "alice@localhost/phone", |row| {
+    wait_for_session(&fixture.server, "alice@localhost/phone", |row| {
         row.state == STATE_TERMINAL
     })
     .await;
     drop(alice);
     drop(replacement);
-    assert_eq!(rows_outside_the_authority(&fixture.pool).await, (0, 0));
+    assert_eq!(rows_outside_the_authority(&fixture.server).await, (0, 0));
 
     // Closing the stream ends the session.
     let mut desk = authenticate(&fixture.server, 0).await;
@@ -750,11 +754,11 @@ async fn the_session_registry_writes_no_rows_of_its_own_beside_the_authority() {
         Element::builder("close", "urn:ietf:params:xml:ns:xmpp-framing").build(),
     )
     .await;
-    wait_for_session(&fixture.pool, "alice@localhost/desk", |row| {
+    wait_for_session(&fixture.server, "alice@localhost/desk", |row| {
         row.state == STATE_TERMINAL && row.terminal_reason == Some(REASON_CLOSED)
     })
     .await;
-    assert_eq!(rows_outside_the_authority(&fixture.pool).await, (0, 0));
+    assert_eq!(rows_outside_the_authority(&fixture.server).await, (0, 0));
 
     // A non-resumable stream whose transport is lost.
     let mut tablet = authenticate(&fixture.server, 0).await;
@@ -763,17 +767,17 @@ async fn the_session_registry_writes_no_rows_of_its_own_beside_the_authority() {
     recv_sm(&mut tablet, "enabled").await;
     drop(tablet);
     tokio::time::sleep(Duration::from_millis(500)).await;
-    assert_eq!(rows_outside_the_authority(&fixture.pool).await, (0, 0));
+    assert_eq!(rows_outside_the_authority(&fixture.server).await, (0, 0));
 
     // A live session survives the process; the restart writes nothing
     // beside the authority either.
     let mut watch = authenticate(&fixture.server, 0).await;
     bind_and_enable(&mut watch, "watch").await;
-    let Fixture { server, pool, _dir } = fixture;
+    let Fixture { server, _dir } = fixture;
     drop(server);
     drop(watch);
     let server = TestServer::start_persistent_with_extra_envs(&db_url, ACCOUNTS, &[DURABLE]);
     let mut alice = authenticate(&server, 0).await;
     alice.bind("phone").await.expect("bind after restart");
-    assert_eq!(rows_outside_the_authority(&pool).await, (0, 0));
+    assert_eq!(rows_outside_the_authority(&server).await, (0, 0));
 }
