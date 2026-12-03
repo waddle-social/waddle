@@ -45,7 +45,7 @@ checkout_feed() {
 # on top of the winner's.
 for attempt in 1 2 3 4 5; do
   checkout_feed
-  bun "$REPO_ROOT/apps/apple/scripts/update-feed.ts" "$1" --feed "$FEED" --signed-build "$2" --url "$3" --notes "$4"
+  (cd "$FEED" && bun "$REPO_ROOT/apps/apple/scripts/update-feed.ts" "$1" --url "$3" --notes "$4") < "$2"
   [[ "${DRY_RUN:-0}" != 1 ]] || exit 0
   git -C "$FEED" add macos.json macos.xml
   if git -C "$FEED" diff --cached --quiet; then

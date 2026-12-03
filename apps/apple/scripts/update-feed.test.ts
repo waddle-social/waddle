@@ -54,6 +54,11 @@ describe("parseSignedBuild", () => {
     expect(parseSignedBuild(JSON.stringify(signed))).toEqual(signed);
   });
 
+  test("a refusal names the fields and repeats none of their values", () => {
+    const broken = JSON.stringify({ ...signed, length: 0, edSignature: 7 });
+    expect(() => parseSignedBuild(broken)).toThrow("the signed build is incomplete: length, edSignature");
+  });
+
   test.each([{ edSignature: "" }, { length: 0 }, { build: "200" }, { version: undefined }, { minimumSystemVersion: "" }])(
     "a build with %j is refused",
     (broken) => {
