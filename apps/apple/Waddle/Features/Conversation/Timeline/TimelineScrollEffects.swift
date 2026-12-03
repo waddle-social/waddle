@@ -12,11 +12,12 @@ struct TimelineScrollEffects: ViewModifier {
     @Binding var restoration: ThreadViewportRestoration?
     let unseenCount: Int?
     let jump: () -> Void
+    let pinToLatest: () -> Void
 
     init(
         model: TimelineWindowModel, pending: TimelineWindowModel.Scroll?, feed: TimelineFeed,
         proxy: ScrollViewProxy, liveEdgeID: String, restoration: Binding<ThreadViewportRestoration?>,
-        unseenCount: Int?, jump: @escaping () -> Void
+        unseenCount: Int?, jump: @escaping () -> Void, pinToLatest: @escaping () -> Void
     ) {
         self.model = model
         self.pending = pending
@@ -26,6 +27,7 @@ struct TimelineScrollEffects: ViewModifier {
         _restoration = restoration
         self.unseenCount = unseenCount
         self.jump = jump
+        self.pinToLatest = pinToLatest
     }
 
     func body(content: Content) -> some View {
@@ -69,7 +71,12 @@ struct TimelineScrollEffects: ViewModifier {
             ThreadViewportRestoration.restore(rows.filter { contains($0.id) }, pending: $restoration, proxy: proxy)
         case .latest(let animated):
             restoration = nil
-            scrollExplicitly(scroll, animation: animated ? .easeOut(duration: 0.25) : nil) {
+            scrollExplicitly(scroll, animation: animated ? .easeOut(duration: 0.25) : nil, then: pinToLatest) {
+                // The newest row first: the lazy stack finds an unbuilt row by its id, and
+                // the live-edge marker beside it can only be scrolled to once it is built.
+                if let newest = feed.items.last?.presentationID {
+                    proxy.scrollTo(newest, anchor: feed.newestFirst ? .top : .bottom)
+                }
                 proxy.scrollTo(liveEdgeID, anchor: feed.newestFirst ? .top : .bottom)
             }
         case .reveal(let id, let loaded):
@@ -91,11 +98,17 @@ struct TimelineScrollEffects: ViewModifier {
         }
     }
 
-    private func scrollExplicitly(_ scroll: TimelineWindowModel.Scroll, animation: Animation?, action: () -> Void) {
+    private func scrollExplicitly(
+        _ scroll: TimelineWindowModel.Scroll, animation: Animation?, then finish: @escaping () -> Void = {},
+        action: () -> Void
+    ) {
         model.beginScrolling(scroll)
         withAnimation(reduceMotion ? nil : animation, completionCriteria: .removed, action) {
             // Intermediate geometry from the scroll can arrive before the next layout.
-            Task { @MainActor in model.endScrolling(scroll) }
+            Task { @MainActor in
+                finish()
+                model.endScrolling(scroll)
+            }
         }
     }
 }

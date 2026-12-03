@@ -25,7 +25,7 @@ final class TimelineWindowHostedTests: XCTestCase {
             XCTAssertEqual(room.state?.range, 0..<size)
             HostedSplitShell.scrollTimeline(room.scrollView, to: .top)
             XCTAssertTrue(room.settle { room.accessibilityElement("timeline-history-header") != nil },
-                          "The history header did not appear at the oldest loaded row")
+                          "The history header did not appear at the oldest loaded row: range \(String(describing: room.state?.range)), reaches oldest \(String(describing: room.state?.reachesOldest)), restoring \(String(describing: room.state?.isRestoring)), clip \(room.scrollView.contentView.bounds.minY)")
 
             while room.state?.isFollowingLatest == false { _ = try room.slide(.newer) }
             XCTAssertEqual(room.state?.range, (2_000 - size)..<2_000)
@@ -71,7 +71,7 @@ final class TimelineWindowHostedTests: XCTestCase {
             XCTAssertTrue(room.settle {
                 room.state?.isFollowingLatest == true && room.state?.isAtLiveEdge == true
                     && room.state?.showsJump == false && room.rowFrames.contains { $0.id == newest }
-            }, "Jump to latest did not reveal \(newest)")
+            }, "Jump to latest did not reveal \(newest): following \(String(describing: room.state?.isFollowingLatest)), at edge \(String(describing: room.state?.isAtLiveEdge)), pill \(String(describing: room.state?.showsJump)), restoring \(String(describing: room.state?.isRestoring)), range \(String(describing: room.state?.range)), newest on screen \(room.rowFrames.contains { $0.id == newest }), clip \(room.scrollView.contentView.bounds.minY) of \(room.scrollView.contentView.documentRect.height)")
             let size = TimelineWindow.Sizes.standard.size
             XCTAssertEqual(room.state?.range, (2_001 - size)..<2_001)
             XCTAssertEqual(room.state?.unseenCount, 0)

@@ -79,7 +79,7 @@ struct TimelineScroller: View {
                 .padding(newestFirst ? .top : .bottom, newestFirst ? Theme.Spacing.l : Theme.Spacing.s)
                 .background(measurements.scrollOffset.probe)
             }
-            .modifier(ThreadScrollAnchor(newestFirst: newestFirst, request: nil))
+            .modifier(ThreadScrollAnchor(newestFirst: newestFirst, request: nil, followsSizeChanges: true))
             .scrollDismissesKeyboard(.interactively)
             .messageTimelineKeyboard(feed: feed, moveBeyondWindow: keyboardMove(in: timeline)) { id in
                 guard restoration == nil else { return }
@@ -88,7 +88,8 @@ struct TimelineScroller: View {
             .modifier(TimelineScrollEffects(
                 model: model, pending: pendingScroll, feed: feed, proxy: proxy,
                 liveEdgeID: Self.liveEdgeID, restoration: $restoration,
-                unseenCount: jumpUnseenCount, jump: jump
+                unseenCount: jumpUnseenCount, jump: jump,
+                pinToLatest: { measurements.scrollOffset.pin(to: newestFirst ? .top : .bottom) }
             ))
             .onChange(of: renderState, initial: true) { _, state in
                 if let state { didRender?(conversation, state, measurements, jump) }
