@@ -30,9 +30,16 @@ final class SampleSession {
     let app = AppState()
 
     /// - Parameter account: Ana, unless the test needs her on a named device.
+    /// - Parameter timelineCapacity: lets performance tests keep their large room histories while hidden.
     /// - Parameter performanceSignposts: lets a timing test see when the session's work ends.
-    init(account: AccountIdentity? = nil, performanceSignposts: PerformanceSignposts = PerformanceSignposts()) {
-        coordinator = SessionCoordinator(account: account ?? Self.ana, port: port, performanceSignposts: performanceSignposts)
+    init(
+        account: AccountIdentity? = nil, timelineCapacity: Int = 500,
+        performanceSignposts: PerformanceSignposts = PerformanceSignposts()
+    ) {
+        coordinator = SessionCoordinator(
+            account: account ?? Self.ana, port: port, timelineCapacity: timelineCapacity,
+            performanceSignposts: performanceSignposts
+        )
         // A store of its own: a split dragged in the running app must not move a golden.
         callStage = CallStageModel(
             calls: coordinator.calls, media: nil, defaults: UserDefaults(suiteName: "SampleSession.\(UUID().uuidString)") ?? .standard

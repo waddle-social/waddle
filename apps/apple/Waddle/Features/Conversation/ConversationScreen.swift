@@ -106,6 +106,9 @@ private struct ConversationContent: View {
             #endif
             .environment(actions)
             .modifier(MessageActionDialogs(actions: actions))
+            .onAppear {
+                session.retainTimeline(of: conversation, for: screenID)
+            }
             .task(id: conversation) {
                 // A screen that went before this ran has already closed.
                 guard !Task.isCancelled else { return }
@@ -133,6 +136,7 @@ private struct ConversationContent: View {
             }
             .onDisappear {
                 session.close(conversation, screen: screenID)
+                session.releaseTimeline(of: conversation, for: screenID)
                 session.stopTyping(in: conversation, notify: true)
             }
 

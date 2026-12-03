@@ -119,8 +119,8 @@ struct RevealTests {
     }
 }
 
-/// A live insert over the cap trims the oldest rows; archived ones must
-/// stay reachable by paging, and a revealed row must survive it.
+/// Checks that live traffic leaves retained rows in place and that archives
+/// stay reachable by paging after an unretained timeline trims.
 @MainActor
 @Suite("Reveal and the live-trim cap")
 struct RevealTrimTests {
@@ -131,22 +131,29 @@ struct RevealTrimTests {
         return ArchivePage(messages: messages, first: "s\(ids.lowerBound)", isComplete: false)
     }
 
-    @Test func defaultBudgetStaysWellInsideTheCapacity() {
-        let coordinator = SessionCoordinator(account: me, port: FakePort())
-        #expect(coordinator.defaultRevealPageBudget == 6)
-        #expect(coordinator.defaultRevealPageBudget * SessionCoordinator.historyPageSize <= coordinator.timelines.capacity * 3 / 5)
+    @Test func revealStopsAfterSixPagesByDefaultAtSmallCapacity() async {
+        let port = FakePort()
+        let coordinator = SessionCoordinator(account: me, port: port, timelineCapacity: 2)
+        coordinator.status.connection = .online
+        port.historyPages = (1...7).reversed().map { number in page(number...number) }
+
+        #expect(await coordinator.reveal(messageID: "s1", in: roomConversation) == .gaveUp)
+        #expect(port.historyRequests.map(\.1) == [nil, "s7", "s6", "s5", "s4", "s3"])
     }
 
-    @Test func revealedRowSurvivesTheNextLiveMessage() async {
+    @Test func revealedRowSurvivesTheNextLiveMessageWhileRetained() async {
         let port = FakePort()
-        // Room for two pages: the default budget is one.
-        let coordinator = SessionCoordinator(account: me, port: port, timelineCapacity: 100)
+        let coordinator = SessionCoordinator(account: me, port: port, timelineCapacity: 2)
         coordinator.status.connection = .online
-        port.historyPages = [page(951...1000), page(901...950)]
-        #expect(await coordinator.reveal(messageID: "s951", in: roomConversation) == .found(itemID: "s951"))
+        coordinator.retainTimeline(of: roomConversation, for: ConversationScreenID())
+        port.historyPages = [page(9...10), page(7...8)]
+
+        #expect(await coordinator.reveal(messageID: "s7", in: roomConversation) == .found(itemID: "s7"))
         coordinator.route(roomMessage("live", from: "bob", stanzaID: "live-1"))
-        #expect(coordinator.timelines.timeline(for: roomConversation).item(withID: "s951") != nil)
-        #expect(port.historyRequests.count == 1)
+        #expect(coordinator.timelines.timeline(for: roomConversation).items.map(\.id) == [
+            "s7", "s8", "s9", "s10", "live-1",
+        ])
+        #expect(port.historyRequests.map(\.1) == [nil, "s9"])
     }
 
     @Test func trimmedArchiveRowsArePagedAgain() async {
@@ -205,14 +212,13 @@ struct RevealTrimTests {
         #expect(port.historyRequests.last?.1 == "s902")
     }
 
-    /// Live rows sort after every archived row, so one can be older than
-    /// archived rows a trim dropped: once no archived row is left the
-    /// history reloads its newest page rather than paging from a live row.
+    /// If an unretained timeline loses every archived row, the next load
+    /// starts with the newest page; live row IDs cannot serve as RSM cursors.
     @Test func noArchivedRowLeftReloadsInsteadOfPagingFromALiveRow() async {
         let port = FakePort()
         let coordinator = SessionCoordinator(account: me, port: port, timelineCapacity: 3)
         coordinator.status.connection = .online
-        port.historyPages = [page(9...10)]
+        port.historyPages = [page(9...10), page(20...21)]
         await coordinator.loadLatest(roomConversation)
         for index in 1...3 {
             coordinator.route(roomMessage("live", from: "bob", stanzaID: "live-\(index)"))
@@ -220,29 +226,38 @@ struct RevealTrimTests {
         let state = coordinator.history.state(of: roomConversation)
         #expect(!state.hasLoadedLatest)
         #expect(state.olderCursor == nil)
+        await coordinator.loadOlder(roomConversation)
+        #expect(port.historyRequests.map(\.1) == [nil, nil])
     }
 
-    /// With no archived row left, the conversation on screen reloads its
-    /// newest page instead of losing paging.
-    @Test func noPagingIDLeftReloadsTheVisibleConversation() async {
+    @Test func trafficDuringAWatchedOlderPagePreservesRowsAndCursor() async {
         let port = FakePort()
         let coordinator = SessionCoordinator(account: me, port: port, timelineCapacity: 2)
+        let reader = ConversationScreenID()
         coordinator.status.connection = .online
-        port.historyPages = [page(9...10), page(20...21)]
-        await coordinator.open(roomConversation)
-        for index in 1...2 {
-            coordinator.route(WireMessage(
-                source: .live,
-                type: .groupchat,
-                from: room.with(resource: "bob"),
-                to: JID(bare: me.jid, resource: "phone"),
-                identity: MessageIdentity(messageID: "o\(index)", originID: "o\(index)", stanzaID: nil, stanzaIDs: []),
-                timestamp: nil,
-                body: "unarchived"
-            ))
+        coordinator.retainTimeline(of: roomConversation, for: reader)
+        port.historyPages = [page(9...10), page(7...8), page(5...6)]
+        await coordinator.open(roomConversation, screen: reader)
+        let timeline = coordinator.timelines.timeline(for: roomConversation)
+
+        port.holdsHistory = true
+        let older = Task { await coordinator.loadOlder(roomConversation) }
+        await settle { !port.heldHistory.isEmpty }
+        #expect(port.historyRequests.map(\.1) == [nil, "s9"])
+        for index in 1...3 {
+            coordinator.route(roomMessage("live", from: "bob", stanzaID: "live-\(index)"))
         }
-        await settle { port.historyRequests.count == 2 }
-        #expect(port.historyRequests.map(\.1) == [nil, nil])
+        #expect(timeline.items.map(\.id) == ["s9", "s10", "live-1", "live-2", "live-3"])
+        #expect(coordinator.history.state(of: roomConversation).olderCursor == "s9")
+
+        port.holdsHistory = false
+        port.releaseHistory()
+        await older.value
+        #expect(timeline.items.map(\.id) == ["s7", "s8", "s9", "s10", "live-1", "live-2", "live-3"])
+        #expect(coordinator.history.state(of: roomConversation).olderCursor == "s7")
+        #expect(port.historyRequests.map(\.1) == [nil, "s9"])
+        await coordinator.loadOlder(roomConversation)
+        #expect(port.historyRequests.map(\.1) == [nil, "s9", "s7"])
     }
 
     /// A reset while the newest page loads off screen: that page still sets

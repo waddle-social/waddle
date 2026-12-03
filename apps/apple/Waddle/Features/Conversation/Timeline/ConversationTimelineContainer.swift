@@ -13,7 +13,7 @@ struct ConversationTimelineContainer: View {
     var body: some View {
         let timeline = session.timelines.timeline(for: conversation)
         let history = session.history.state(of: conversation)
-        if !timeline.items.contains(where: \.isFeedVisible) {
+        if !timeline.hasFeedItems {
             if history.hasLoadedLatest {
                 ConversationEmptyState(conversation: conversation, header: header)
             } else if history.failed, !history.isLoading {

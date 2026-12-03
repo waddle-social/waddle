@@ -493,15 +493,24 @@ struct TimelineStoreTests {
         #expect(timeline.replyCount(for: timeline.feedItems[0]) == 1)
     }
 
-    @Test func liveInsertsTrimOldestButHistoryDoesNot() {
+    @Test(arguments: [true, false])
+    func onlyUnretainedLiveInsertsTrimOldestAndReportTheArchiveCursor(retained: Bool) {
         let store = TimelineStore(maxItemsPerConversation: 3)
         store.account = me
-        for index in 0..<5 {
-            store.ingest(roomMessage("h\(index)", from: "bob", stanzaID: "h\(index)", at: date(Double(index)), source: .archive(mamID: "h\(index)")))
-        }
+        store.isRetained = { $0 == roomConversation && retained }
+        var cursors: [String?] = []
+        store.onArchiveTrimmed = { _, cursor in cursors.append(cursor) }
+        store.ingest(contentsOf: (0..<5).map { index in
+            let id = "h\(index)"
+            return roomMessage(id, from: "bob", stanzaID: id, at: date(Double(index)), source: .archive(mamID: id))
+        })
         #expect(items(store).count == 5)
+        #expect(cursors.isEmpty)
+
         store.ingest(roomMessage("live", from: "bob", stanzaID: "live"))
-        #expect(items(store).map(\.body) == ["h3", "h4", "live"])
+        let expected = retained ? ["h0", "h1", "h2", "h3", "h4", "live"] : ["h3", "h4", "live"]
+        #expect(items(store).map(\.body) == expected)
+        #expect(cursors == (retained ? [] : ["h3"]))
     }
 
     @Test func replyFallbackIsStrippedFromBody() {

@@ -10,10 +10,12 @@ public final class ConversationTimeline {
     private struct PublishedItems {
         private(set) var items: [TimelineItem]
         private(set) var revision: UInt64
+        let feedIndex: TimelineFeedIndex
 
         init(items: [TimelineItem], revision: UInt64) {
             self.items = items
             self.revision = revision
+            feedIndex = TimelineFeedIndex(items: items)
         }
 
         /// One change, so that whoever follows the rows is told once.
@@ -46,9 +48,21 @@ public final class ConversationTimeline {
         self.conversation = conversation
     }
 
+    public var feedIndex: TimelineFeedIndex { published.feedIndex }
+    public var hasFeedItems: Bool { !feedIndex.isEmpty }
+
     /// Rows rendered in the main feed (thread replies excluded).
     public var feedItems: [TimelineItem] {
-        items.filter(\.isFeedVisible)
+        feedItems(in: 0..<feedIndex.count)
+    }
+
+    public func feedItem(at position: Int) -> TimelineItem {
+        published.items[feedIndex.itemIndices[position]]
+    }
+
+    public func feedItems(in range: Range<Int>) -> [TimelineItem] {
+        let rows = published.items
+        return feedIndex.itemIndices[range].map { rows[$0] }
     }
 
     /// Resolves a row by any of its wire ids. Ambiguous aliases (two rows
@@ -165,7 +179,7 @@ public final class ConversationTimeline {
     /// reaction, an edit, a deletion. No other row is compared and no
     /// index is rebuilt. False, with nothing published, when the change
     /// could reach beyond the row and everything has to be published: the
-    /// row is not the one at `index`, an id it is found by or its thread
+    /// row is not the one at `index`, its IDs, thread or feed visibility
     /// changed, or archive copies are in play.
     func publishAlone(_ item: TimelineItem, at index: Int) -> Bool {
         guard !hasSuppressedRows, item.threadCopySuppression == nil, published.items.indices.contains(index) else {
@@ -173,7 +187,8 @@ public final class ConversationTimeline {
         }
         let current = published.items[index]
         guard current.presentationID == item.presentationID, current.id == item.id,
-              current.targetableIDs == item.targetableIDs, current.containingThreadID == item.containingThreadID
+              current.targetableIDs == item.targetableIDs, current.containingThreadID == item.containingThreadID,
+              current.isFeedVisible == item.isFeedVisible
         else { return false }
         if current != item {
             published.replace(at: index, with: item)

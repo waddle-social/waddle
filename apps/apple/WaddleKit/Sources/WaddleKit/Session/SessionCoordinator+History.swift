@@ -143,18 +143,11 @@ extension SessionCoordinator {
         }
     }
 
-    /// A live insert trimmed archived rows: page older from the oldest one
-    /// left, or, when none is left, reload the newest page of a
-    /// conversation on screen (after any load in flight) so paging works
-    /// again.
+    /// A live insert trimmed archived rows of a conversation nobody reads:
+    /// page older from the oldest archived row left, or from the newest
+    /// page again when none is left.
     func archiveTrimmed(_ conversation: ConversationID, cursor: String?) {
         history.rewind(conversation, toOlderCursor: cursor)
-        guard cursor == nil, visibleConversation == conversation else { return }
-        Task { [weak self] in
-            guard let self else { return }
-            await self.history.waitUntilIdle(conversation)
-            await self.loadLatest(conversation)
-        }
     }
 
     /// Full-text search over the conversation's archive. Throws when the

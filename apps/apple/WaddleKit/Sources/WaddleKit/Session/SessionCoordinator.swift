@@ -143,6 +143,7 @@ public final class SessionCoordinator {
     /// hold two for one conversation, and it stays visible until the last
     /// of them closes.
     @ObservationIgnored var visibleScreens: Set<ConversationScreenID> = []
+    @ObservationIgnored var timelineReaders: [ConversationID: Set<ConversationScreenID>] = [:]
     /// The conversation `open` was last called for. Screens open and close
     /// a conversation more than once while it stays the one being read:
     /// the split view builds its screen twice, and on a phone a thread or
@@ -290,6 +291,9 @@ public final class SessionCoordinator {
         }
         timelines.account = account
         timelines.names = names
+        timelines.isRetained = { [weak self] conversation in
+            self?.timelineReaders[conversation]?.isEmpty == false
+        }
         timelines.onArchiveTrimmed = { [weak self] conversation, cursor in
             self?.archiveTrimmed(conversation, cursor: cursor)
         }
