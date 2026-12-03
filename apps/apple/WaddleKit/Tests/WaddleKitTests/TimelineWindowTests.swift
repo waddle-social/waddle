@@ -264,4 +264,32 @@ struct TimelineWindowTests {
         #expect(window.range == 901..<1_051)
         #expect(window.isFollowingLatest)
     }
+
+    @Test func standardSizesHoldCentreAndJump() {
+        func feed(_ count: Int) -> TimelineFeedIndex { index(0..<count) }
+        var window = TimelineWindow(sizes: .standard)
+        _ = window.resolve(in: feed(1_000))
+        #expect(window.resolve(in: feed(1_050), protecting: ["row-850"]) == 850..<1_050)
+        for count in [1_051, 1_200, 2_000] {
+            #expect(window.resolve(in: feed(count), protecting: ["row-850"]) == 850..<1_050)
+            #expect(window.isHeld)
+        }
+        #expect(window.resolve(in: feed(2_000)) == 1_800..<2_000)
+        #expect(window.isFollowingLatest)
+
+        #expect(window.center(on: "row-500", in: feed(2_000)) == true)
+        #expect(window.range == 425..<575)
+        #expect(!window.isFollowingLatest)
+        #expect(window.resolve(in: feed(2_100)) == 425..<575)
+        #expect(window.center(on: "row-10", in: feed(2_100)) == true)
+        #expect(window.range == 0..<150)
+        #expect(window.center(on: "row-2090", in: feed(2_100)) == true)
+        #expect(window.range == 1_950..<2_100)
+        #expect(window.isFollowingLatest)
+
+        _ = window.center(on: "row-500", in: feed(2_100))
+        window.jumpToLatest(in: feed(2_100))
+        #expect(window.range == 1_950..<2_100)
+        #expect(window.isFollowingLatest)
+    }
 }

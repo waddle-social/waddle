@@ -4,8 +4,13 @@ public struct TimelineWindow: Equatable, Sendable {
     public struct Sizes: Equatable, Sendable {
         public static let standard = Sizes()
 
+        /// Rows the window holds after a slide or a jump.
         public let size: Int
+        /// Rows a slide moves by, and how far the window may grow past
+        /// `size` at the latest end before it drops that many old rows.
         public let step: Int
+        /// A row this close to an end of the window, with more rows loaded
+        /// beyond that end, calls for a slide.
         public let threshold: Int
 
         public init(size: Int = 150, step: Int = 50, threshold: Int = 20) {

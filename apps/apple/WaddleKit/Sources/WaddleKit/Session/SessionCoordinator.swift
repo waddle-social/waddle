@@ -143,6 +143,10 @@ public final class SessionCoordinator {
     /// hold two for one conversation, and it stays visible until the last
     /// of them closes.
     @ObservationIgnored var visibleScreens: Set<ConversationScreenID> = []
+    /// The screens reading each conversation's rows, a thread's screen
+    /// included. Kept apart from `visibleScreens`, which follows read state
+    /// and is emptied when another conversation opens: a timeline with a
+    /// reader is never trimmed, whichever conversation is being read.
     @ObservationIgnored var timelineReaders: [ConversationID: Set<ConversationScreenID>] = [:]
     /// The conversation `open` was last called for. Screens open and close
     /// a conversation more than once while it stays the one being read:
@@ -294,8 +298,10 @@ public final class SessionCoordinator {
         timelines.isRetained = { [weak self] conversation in
             self?.timelineReaders[conversation]?.isEmpty == false
         }
+        // Only a conversation nobody reads trims: page older from the oldest
+        // archived row left, or from the newest page again when none is.
         timelines.onArchiveTrimmed = { [weak self] conversation, cursor in
-            self?.archiveTrimmed(conversation, cursor: cursor)
+            self?.history.rewind(conversation, toOlderCursor: cursor)
         }
         if handlesCalls {
             calls.onStateChanged = { [weak self] previous, current in

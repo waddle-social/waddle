@@ -230,6 +230,22 @@ struct RevealTrimTests {
         #expect(port.historyRequests.map(\.1) == [nil, nil])
     }
 
+    @Test func openingAConversationTrimmedOfItsArchiveLoadsTheNewestPageAgain() async {
+        let port = FakePort()
+        let coordinator = SessionCoordinator(account: me, port: port, timelineCapacity: 3)
+        coordinator.status.connection = .online
+        port.historyPages = [page(9...10), page(20...21)]
+        await coordinator.loadLatest(roomConversation)
+        for index in 1...3 {
+            coordinator.route(roomMessage("live", from: "bob", stanzaID: "live-\(index)"))
+        }
+        let reader = ConversationScreenID()
+        coordinator.retainTimeline(of: roomConversation, for: reader)
+        await coordinator.open(roomConversation, screen: reader)
+        #expect(port.historyRequests.map(\.1) == [nil, nil])
+        #expect(coordinator.timelines.timeline(for: roomConversation).item(withID: "s20") != nil)
+    }
+
     @Test func trafficDuringAWatchedOlderPagePreservesRowsAndCursor() async {
         let port = FakePort()
         let coordinator = SessionCoordinator(account: me, port: port, timelineCapacity: 2)

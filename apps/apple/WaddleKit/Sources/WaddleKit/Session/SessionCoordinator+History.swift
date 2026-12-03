@@ -143,13 +143,6 @@ extension SessionCoordinator {
         }
     }
 
-    /// A live insert trimmed archived rows of a conversation nobody reads:
-    /// page older from the oldest archived row left, or from the newest
-    /// page again when none is left.
-    func archiveTrimmed(_ conversation: ConversationID, cursor: String?) {
-        history.rewind(conversation, toOlderCursor: cursor)
-    }
-
     /// Full-text search over the conversation's archive. Throws when the
     /// query failed, so the caller can tell failure from no matches.
     public func search(_ query: String, in conversation: ConversationID) async throws -> [TimelineItem] {

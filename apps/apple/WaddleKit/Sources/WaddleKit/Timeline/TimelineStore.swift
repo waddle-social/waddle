@@ -41,6 +41,8 @@ public final class TimelineStore {
     /// row's stanza-id is no cursor: live rows sort after all archived
     /// ones, so one can be older than archived rows that were trimmed.)
     var onArchiveTrimmed: (@MainActor (ConversationID, String?) -> Void)?
+    /// Whether someone is reading the conversation's rows. A live insert
+    /// never trims those: the rows dropped could be the ones on screen.
     var isRetained: (@MainActor (ConversationID) -> Bool)?
     var archivedThreadReplies: ((ThreadKey) -> [TimelineItem])?
 
@@ -427,7 +429,7 @@ public final class TimelineStore {
         let position = insertionPosition(of: entry, in: list)
         list.insert(entry, at: position)
         var trimmedArchive = false
-        if !entry.isArchived, isRetained?(conversation) != true {
+        if !entry.isArchived, !hasReader(conversation) {
             let overflow = list.count - maxItemsPerConversation
             if overflow > 0 {
                 trimmedArchive = list.prefix(overflow).contains(where: \.isArchived)
@@ -505,8 +507,12 @@ public final class TimelineStore {
             return false
         }
         let pending = pendingBatchEntries[conversation]?.count ?? 0
-        return entry.isArchived || isRetained?(conversation) == true
+        return entry.isArchived || hasReader(conversation)
             || (entries[conversation]?.count ?? 0) + pending < maxItemsPerConversation
+    }
+
+    private func hasReader(_ conversation: ConversationID) -> Bool {
+        isRetained?(conversation) == true
     }
 
     private func flushPendingBatchEntries(in conversation: ConversationID) {
