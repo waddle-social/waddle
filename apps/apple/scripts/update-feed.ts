@@ -7,14 +7,15 @@
 // promoted release, on Sparkle's default channel, and the newest build from
 // main, on the `unstable` channel.
 //
-// Usage:
-//   bun apps/apple/scripts/update-feed.ts unstable|promote \
-//     --feed <directory> --signed-build <developer-id-dmg.sh's .update.json> \
-//     --url <download URL of the disk image> --notes <text>
+// Usage, from the directory that holds the feed:
+//   bun update-feed.ts unstable|promote --url <download URL of the disk image> \
+//     --notes <text> < developer-id-dmg.sh's .update.json
 
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { parseArgs } from "node:util";
+
+const STATE_FILE = "macos.json";
+const APPCAST_FILE = "macos.xml";
 
 /** What developer-id-dmg.sh records beside a signed disk image. */
 export interface SignedBuild {
@@ -96,39 +97,36 @@ export function parseSignedBuild(json: string): SignedBuild {
   const value: unknown = JSON.parse(json);
   if (typeof value !== "object" || value === null) throw new Error("the signed build is not an object");
   const { build, version, length, edSignature, minimumSystemVersion } = value as Record<string, unknown>;
-  if (
-    typeof build !== "number" || !Number.isInteger(build) || build <= 0 ||
-    typeof length !== "number" || !Number.isInteger(length) || length <= 0 ||
-    typeof version !== "string" || version === "" ||
-    typeof edSignature !== "string" || edSignature === "" ||
-    typeof minimumSystemVersion !== "string" || minimumSystemVersion === ""
-  ) {
-    throw new Error(`the signed build is incomplete: ${json.trim()}`);
+  const isCount = (field: unknown): field is number => typeof field === "number" && Number.isInteger(field) && field > 0;
+  const isText = (field: unknown): field is string => typeof field === "string" && field !== "";
+  if (!isCount(build) || !isCount(length) || !isText(version) || !isText(edSignature) || !isText(minimumSystemVersion)) {
+    const expected = { build: isCount(build), length: isCount(length), version: isText(version), edSignature: isText(edSignature), minimumSystemVersion: isText(minimumSystemVersion) };
+    const invalid = Object.entries(expected).filter(([, valid]) => !valid).map(([name]) => name);
+    throw new Error(`the signed build is incomplete: ${invalid.join(", ")}`);
   }
   return { build, version, length, edSignature, minimumSystemVersion };
 }
 
+/** The feed is the working directory's, and the signed build arrives on stdin: no argument names a file. */
 function main(): void {
   const { positionals, values } = parseArgs({
     allowPositionals: true,
-    options: { feed: { type: "string" }, "signed-build": { type: "string" }, url: { type: "string" }, notes: { type: "string" } },
+    options: { url: { type: "string" }, notes: { type: "string" } },
   });
   const [command] = positionals;
-  const { feed: directory, "signed-build": signedBuildPath, url, notes } = values;
-  if ((command !== "unstable" && command !== "promote") || !directory || !signedBuildPath || !url || notes === undefined) {
-    console.error("usage: update-feed.ts unstable|promote --feed <directory> --signed-build <.update.json> --url <url> --notes <text>");
+  const { url, notes } = values;
+  if ((command !== "unstable" && command !== "promote") || !url || notes === undefined) {
+    console.error("usage: update-feed.ts unstable|promote --url <url> --notes <text> < .update.json");
     process.exit(64);
   }
 
-  const statePath = join(directory, "macos.json");
-  const feed: Feed = existsSync(statePath) ? JSON.parse(readFileSync(statePath, "utf8")) : { release: null, unstable: null };
-  const signed = parseSignedBuild(readFileSync(signedBuildPath, "utf8"));
+  const feed: Feed = existsSync(STATE_FILE) ? JSON.parse(readFileSync(STATE_FILE, "utf8")) : { release: null, unstable: null };
+  const signed = parseSignedBuild(readFileSync(0, "utf8"));
   const item: FeedItem = { ...signed, url, notes, publishedAt: new Date().toISOString() };
   const next = command === "promote" ? promote(feed, item) : publishUnstable(feed, item);
 
-  mkdirSync(directory, { recursive: true });
-  writeFileSync(statePath, `${JSON.stringify(next, null, 2)}\n`);
-  writeFileSync(join(directory, "macos.xml"), renderAppcast(next));
+  writeFileSync(STATE_FILE, `${JSON.stringify(next, null, 2)}\n`);
+  writeFileSync(APPCAST_FILE, renderAppcast(next));
 }
 
 if (import.meta.main) {
