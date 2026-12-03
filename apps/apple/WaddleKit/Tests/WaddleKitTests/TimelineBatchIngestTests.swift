@@ -96,12 +96,13 @@ struct TimelineBatchIngestTests {
         #expect(rendered(batched, bobConversation) == rendered(single, bobConversation))
     }
 
-    /// A live row inside a batch still trims the oldest rows, and reports
-    /// the oldest archived row left, as on its own.
-    @Test func aLiveRowInABatchTrimsAsOnItsOwn() {
+    /// A live row has the same retention and cursor effects in a batch as on its own.
+    @Test(arguments: [true, false])
+    func aLiveRowInABatchObeysRetentionAsOnItsOwn(retained: Bool) {
         func trimmingStore() -> (TimelineStore, () -> [String?]) {
             let store = TimelineStore(maxItemsPerConversation: 3)
             store.account = me
+            store.isRetained = { $0 == roomConversation && retained }
             var cursors: [String?] = []
             store.onArchiveTrimmed = { _, cursor in cursors.append(cursor) }
             return (store, { cursors })
@@ -119,10 +120,11 @@ struct TimelineBatchIngestTests {
         let (batched, batchedCursors) = trimmingStore()
         batched.ingest(contentsOf: page, receivedAt: receivedAt)
 
-        #expect(rendered(single, roomConversation).map(\.body) == ["a4", "live", "live 2"])
+        let expected = retained ? ["a1", "a2", "a3", "a4", "live", "live 2"] : ["a4", "live", "live 2"]
+        #expect(rendered(single, roomConversation).map(\.body) == expected)
         #expect(rendered(batched, roomConversation) == rendered(single, roomConversation))
         #expect(batchedCursors() == singleCursors())
-        #expect(singleCursors() == ["s4"])
+        #expect(singleCursors() == (retained ? [] : ["s4"]))
     }
 
     @Test func aPageChangesTheRenderedRowsOnce() {

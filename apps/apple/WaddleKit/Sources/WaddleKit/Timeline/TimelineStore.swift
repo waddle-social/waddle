@@ -27,10 +27,10 @@ public enum TimelineIngestResult: Equatable, Sendable {
 ///   arrive before their target (backwards MAM paging loads a reaction
 ///   before its message) are parked and applied on insert. The thread
 ///   archive retains all of its pending mutations until the window changes.
-/// - Only live inserts trim to `maxItemsPerConversation`, from the oldest
-///   end; explicitly requested history is never evicted as it merges. A
-///   trim that drops archived rows reports the oldest archived row left, so
-///   paging can refetch what was dropped instead of skipping past it.
+/// - Live inserts into a conversation without readers trim the oldest rows
+///   to `maxItemsPerConversation`. Archive pages merge without eviction.
+///   A trim that drops archived rows reports the oldest archived row left
+///   so paging can refetch what was dropped.
 @MainActor
 public final class TimelineStore {
     public var account: AccountIdentity?
@@ -41,6 +41,9 @@ public final class TimelineStore {
     /// row's stanza-id is no cursor: live rows sort after all archived
     /// ones, so one can be older than archived rows that were trimmed.)
     var onArchiveTrimmed: (@MainActor (ConversationID, String?) -> Void)?
+    /// Whether someone is reading the conversation's rows. A live insert
+    /// never trims those: the rows dropped could be the ones on screen.
+    var isRetained: (@MainActor (ConversationID) -> Bool)?
     var archivedThreadReplies: ((ThreadKey) -> [TimelineItem])?
 
     private let maxItemsPerConversation: Int
@@ -63,9 +66,6 @@ public final class TimelineStore {
     /// New rows can share one merge until a reader needs the resident entries.
     private var pendingBatchEntries: [ConversationID: [Entry]] = [:]
     private var conversationsWithUnorderedDates: Set<ConversationID> = []
-
-    /// Rows a conversation keeps once live inserts start trimming.
-    public var capacity: Int { maxItemsPerConversation }
 
     public init(
         maxItemsPerConversation: Int = 500, maxPendingMutations: Int = 200,
@@ -429,7 +429,7 @@ public final class TimelineStore {
         let position = insertionPosition(of: entry, in: list)
         list.insert(entry, at: position)
         var trimmedArchive = false
-        if !entry.isArchived {
+        if !entry.isArchived, !hasReader(conversation) {
             let overflow = list.count - maxItemsPerConversation
             if overflow > 0 {
                 trimmedArchive = list.prefix(overflow).contains(where: \.isArchived)
@@ -507,7 +507,12 @@ public final class TimelineStore {
             return false
         }
         let pending = pendingBatchEntries[conversation]?.count ?? 0
-        return entry.isArchived || (entries[conversation]?.count ?? 0) + pending < maxItemsPerConversation
+        return entry.isArchived || hasReader(conversation)
+            || (entries[conversation]?.count ?? 0) + pending < maxItemsPerConversation
+    }
+
+    private func hasReader(_ conversation: ConversationID) -> Bool {
+        isRetained?(conversation) == true
     }
 
     private func flushPendingBatchEntries(in conversation: ConversationID) {

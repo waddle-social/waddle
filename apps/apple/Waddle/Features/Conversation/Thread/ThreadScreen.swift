@@ -163,6 +163,9 @@ private struct ThreadContent: View {
         .modifier(ThreadNavigationChrome(isInspector: isInInspector, isSubThread: header.isSubThread))
         .environment(actions)
         .modifier(MessageActionDialogs(actions: actions))
+        .onAppear {
+            session.retainTimeline(of: conversation, for: screenID)
+        }
         .task(id: roomThread) {
             guard let roomThread else { return }
             await session.openThread(roomThread, screen: screenID)
@@ -171,6 +174,7 @@ private struct ThreadContent: View {
             if let roomThread {
                 session.closeThread(roomThread, screen: screenID)
             }
+            session.releaseTimeline(of: conversation, for: screenID)
         }
     }
 

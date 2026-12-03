@@ -368,11 +368,14 @@ struct OutboxReplayTests {
         await coordinator.stop()
     }
 
-    /// Live traffic can trim a failed send's local echo; the send is still
-    /// failed and must survive a relaunch.
-    @Test func failedSendSurvivesItsEchoBeingTrimmed() async throws {
+    /// A failed send persists even if live traffic trims its echo from an unretained timeline.
+    @Test(arguments: [true, false])
+    func failedSendPersistsWithOrWithoutTimelineRetention(retained: Bool) async throws {
         let store = InMemoryOutboxStore()
         let coordinator = SessionCoordinator(account: me, port: FakePort(), outboxStore: store, timelineCapacity: 3)
+        if retained {
+            coordinator.retainTimeline(of: roomConversation, for: ConversationScreenID())
+        }
         coordinator.start()
         coordinator.status.connection = .online
         coordinator.isSendReady = true
@@ -381,6 +384,8 @@ struct OutboxReplayTests {
         for index in 1...3 {
             coordinator.route(roomMessage("busy", from: "bob", stanzaID: "b\(index)"))
         }
+        let timeline = coordinator.timelines.timeline(for: roomConversation)
+        #expect(timeline.items.contains(where: \.isLocalEcho) == retained)
         coordinator.persistOutbox()
         #expect(store.entries.map(\.state) == [.failed])
         await coordinator.stop()

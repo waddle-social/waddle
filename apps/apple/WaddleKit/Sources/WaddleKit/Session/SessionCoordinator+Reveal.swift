@@ -13,18 +13,21 @@ public enum RevealOutcome: Hashable, Sendable {
 }
 
 extension SessionCoordinator {
+    /// Pages a reveal fetches before giving up: 300 messages back, far
+    /// enough for a reply or a pin in an active room without paging a
+    /// whole archive for an id that is not in it.
+    public static let revealPageBudget = 6
+
     /// Pages XEP-0313 history back until `messageID` (any id the row
     /// answers to, as `ConversationTimeline.item(withID:)` resolves it) is
     /// in the timeline: the newest page first if it is not loaded, then
     /// older pages. Shares the paging state with scroll-triggered loads, so
     /// it never runs a second request beside one already in flight; it
     /// waits for that one instead, and only its own requests count against
-    /// `pageBudget`. The default pages at most three fifths of the
-    /// timeline's live-trim capacity, so a revealed row survives the live
-    /// messages that follow instead of being trimmed from under the reader.
-    public func reveal(messageID: String, in conversation: ConversationID, pageBudget: Int? = nil) async -> RevealOutcome {
+    /// `pageBudget`.
+    public func reveal(messageID: String, in conversation: ConversationID, pageBudget: Int = revealPageBudget) async -> RevealOutcome {
         let generation = history.generation
-        var pagesLeft = pageBudget ?? defaultRevealPageBudget
+        var pagesLeft = pageBudget
         while true {
             if let item = timelines.timeline(for: conversation).item(withID: messageID) {
                 return .found(itemID: item.id)
@@ -54,9 +57,5 @@ extension SessionCoordinator {
             await loadLatest(conversation)
         }
         return !history.state(of: conversation).failed
-    }
-
-    var defaultRevealPageBudget: Int {
-        max(1, timelines.capacity * 3 / 5 / Self.historyPageSize)
     }
 }

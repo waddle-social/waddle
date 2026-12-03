@@ -8,6 +8,26 @@ import XCTest
 
 @MainActor
 final class ConversationPerformanceTests: XCTestCase {
+    func testHiddenPerformanceRoomsKeepTheirSeededRowsOnLiveInsert() throws {
+        let sample = loadedSample()
+        for room in SampleSession.performanceRooms {
+            let timeline = sample.coordinator.timelines.timeline(for: .room(room))
+            let originalIDs = timeline.feedItems.map(\.presentationID)
+            let messages = SampleSession.performanceMessages(
+                in: room, indices: 2_000..<2_001, image: PerformanceImageProtocol.file
+            )
+            var live = try XCTUnwrap(messages.first)
+            live.source = .live
+            live.timestamp = nil
+
+            sample.coordinator.timelines.ingest(live)
+
+            XCTAssertEqual(originalIDs.count, 2_000)
+            XCTAssertEqual(timeline.feedItems.count, 2_001)
+            XCTAssertEqual(timeline.feedItems.dropLast().map(\.presentationID), originalIDs)
+        }
+    }
+
     func testSwitchingBetweenLoadedRooms() throws {
         try withLoadedRooms { rooms in
             let first = ConversationID.room(SampleSession.performanceRooms[0])
@@ -101,12 +121,17 @@ final class ConversationPerformanceTests: XCTestCase {
         return options
     }
 
+    private func loadedSample(performanceSignposts: PerformanceSignposts = PerformanceSignposts()) -> SampleSession {
+        let sample = SampleSession(timelineCapacity: 4_000, performanceSignposts: performanceSignposts)
+        sample.seedPerformanceRooms(image: PerformanceImageProtocol.file)
+        return sample
+    }
+
     private func withLoadedRooms(_ body: (LoadedRooms) throws -> Void) throws {
         let opens = OpenCounter()
-        let sample = SampleSession(performanceSignposts: PerformanceSignposts { event in
+        let sample = loadedSample(performanceSignposts: PerformanceSignposts { event in
             if event == .end(.openConversation) { opens.count += 1 }
         })
-        sample.seedPerformanceRooms(image: PerformanceImageProtocol.file)
         let first = ConversationID.room(SampleSession.performanceRooms[0])
         let second = ConversationID.room(SampleSession.performanceRooms[1])
         for conversation in [first, second] {
