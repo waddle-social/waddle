@@ -294,7 +294,7 @@ pub const CATALOG: &[TableSpec] = &[
     )
     .indexed(&[MESSAGE_KEY]),
     copy("ingress_origin_aliases", &[jid(&["sender_bare_jid"])]).indexed(&[MESSAGE_KEY]),
-    copy("ingress_archive_dispatch", &[jid(&["archive_jid"])]),
+    copy("ingress_archive_dispatch", BY_MESSAGE),
     copy("ingress_carbon_receipts", BY_MESSAGE),
     copy("ingress_deliveries", BY_MESSAGE),
     copy("ingress_delivery_receipts", BY_MESSAGE),

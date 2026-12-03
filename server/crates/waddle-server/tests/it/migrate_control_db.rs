@@ -86,6 +86,39 @@ async fn every_rule_names_real_columns_and_owners() {
     baseline.insertion_order().expect("tables can be ordered");
 }
 
+/// A child of `ingress_effect_intents` placed by anything but its message can
+/// land in another tenant's file than its parent (a room archive of one
+/// tenant, a sender of another) and fail the foreign key on insert.
+#[tokio::test]
+async fn effect_intent_children_follow_their_message() {
+    let mut conn = SqliteConnectOptions::new()
+        .in_memory(true)
+        .connect()
+        .await
+        .expect("in-memory db");
+    exec(&mut conn, TENANT_BASELINE_SQL).await;
+    let children: Vec<String> = sqlx::query_scalar(
+        "SELECT DISTINCT m.name FROM sqlite_master m, pragma_foreign_key_list(m.name) f \
+         WHERE m.type = 'table' AND f.\"table\" = 'ingress_effect_intents'",
+    )
+    .fetch_all(&mut conn)
+    .await
+    .expect("foreign keys");
+    assert!(children.iter().any(|t| t == "ingress_archive_dispatch"));
+    let Treatment::Copy(parent_rules) = spec_of("ingress_effect_intents")
+        .expect("intents")
+        .treatment
+    else {
+        panic!("ingress_effect_intents is copied");
+    };
+    for child in &children {
+        let Treatment::Copy(rules) = spec_of(child).expect("catalogued").treatment else {
+            continue;
+        };
+        assert_eq!(rules, parent_rules, "{child} is not placed by its message");
+    }
+}
+
 #[test]
 fn domains_come_from_bare_full_and_domain_only_forms() {
     assert_eq!(domain_of("a@B.example/res").as_deref(), Some("b.example"));

@@ -66,7 +66,6 @@ mod tenant_backend_tests;
 mod tests;
 
 mod database;
-pub(crate) use database::sqlite_url_is_in_memory;
 use database::sqlite_url_query_requests_memory;
 pub use database::Database;
 pub use database::DatabaseConfig;

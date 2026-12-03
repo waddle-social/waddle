@@ -2,7 +2,6 @@ use crate::auth::directory::ACCOUNT_KEY_BACKFILL_INTERVAL;
 use crate::call_teardown_outbox::CallTeardownIntent;
 use crate::call_teardown_outbox::CallTeardownOutboxStore;
 use crate::call_teardown_outbox::CallTeardownPersistenceSupervisor;
-use crate::config::DatabaseRuntimeConfig;
 use crate::config::ServerConfig;
 use crate::db::actor::GetDatabase;
 use crate::db::blocking::DatabaseBlockingStorage;
@@ -1020,47 +1019,6 @@ pub(crate) async fn attach_pending_startup_for_test(
     create_ingress_pending_storage(selection.as_deref(), global).await
 }
 
-fn ensure_push_service_global_database_is_durable() -> Result<()> {
-    if cfg!(test) {
-        return Ok(());
-    }
-    let db_runtime = DatabaseRuntimeConfig::from_env()
-        .map_err(|error| anyhow::anyhow!("failed to load database runtime config: {error}"))?;
-    if push_service_database_is_restart_durable(&db_runtime) {
-        return Ok(());
-    }
-    if env_flag("WADDLE_XMPP_PUSH_SERVICE_ALLOW_IN_MEMORY") {
-        warn!(
-            "WADDLE_XMPP_PUSH_SERVICE_ALLOW_IN_MEMORY is set; XEP-0357 Push Service \
-             publish jobs are using in-memory SQLite and will NOT survive restart. \
-             Use only in tests."
-        );
-        return Ok(());
-    }
-    anyhow::bail!(
-        "XEP-0357 Push Service publish jobs require durable global storage. \
-         Set WADDLE_DATABASE_URL to a durable SQLite/Postgres DSN, or set \
-         WADDLE_XMPP_PUSH_SERVICE_ALLOW_IN_MEMORY=true only for tests."
-    );
-}
-
-pub(crate) fn push_service_database_is_restart_durable(db_runtime: &DatabaseRuntimeConfig) -> bool {
-    match db_runtime.driver {
-        DatabaseDriver::Sqlite => !crate::db::sqlite_url_is_in_memory(&db_runtime.database_url),
-    }
-}
-
-fn env_flag(key: &str) -> bool {
-    std::env::var(key)
-        .map(|value| {
-            matches!(
-                value.to_ascii_lowercase().as_str(),
-                "1" | "true" | "yes" | "on"
-            )
-        })
-        .unwrap_or(false)
-}
-
 #[cfg(test)]
 mod shutdown_bound_tests {
     use super::await_http_server_or_forced_exit;
@@ -1652,7 +1610,6 @@ async fn create_websocket_state(
             "skipping membership reconciliation and XMPP topology bootstrap: lineage attestation failed"
         );
     }
-    ensure_push_service_global_database_is_durable()?;
     // Under the restricted runtime role the owner phase has already prepared
     // every Push and notification store. Attach to them read-only; the owner
     // constructors below run DDL and provisioning the runtime role may not.
