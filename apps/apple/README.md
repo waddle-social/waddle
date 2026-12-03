@@ -371,6 +371,21 @@ that target. `project.yml` builds both from the `MacApp` template.
 - Sparkle only installs an update signed with the private half of
   `WADDLE_UPDATE_PUBLIC_KEY` (`project.yml`). The packaging script fails if
   the exported app has no Sparkle, feed URL or public key.
+- The feed is `macos.json` and the `macos.xml` rendered from it on the
+  `appcast` branch, written by `scripts/publish-update-feed.sh`
+  (`scripts/update-feed.ts` holds the rules) and served by the website at
+  `https://waddle.social/appcast/macos.xml`. It holds two builds: the
+  release and the newest build from `main`. `https://waddle.social/download/mac`
+  redirects to the release's disk image.
+- Every build from `main` is signed with `UPDATE_SIGNING_KEY` and becomes the
+  feed's unstable build. Its release also carries `waddle-macos.update.json`,
+  the signature and size the feed needs.
+- **To release:** run the `waddle-apple-promote` workflow with the build
+  number of a `macos-b<build>-<commit>` release and a few sentences of notes.
+  It republishes that disk image as `macos-v<version>` (kept forever; only
+  `macos-b*` releases are pruned) and makes it the feed's release. Then raise
+  `MARKETING_VERSION` in `project.yml`: a version is released once, and the
+  workflow refuses a second promotion of the same one.
 - To try an update locally, package two builds with `NOTARIZE=0`, differing
   `BUILD_NUMBER`s, `UPDATE_PUBLIC_KEY` set to a throwaway key from Sparkle's
   `generate_keys` and `UPDATE_FEED_URL` set to a feed on `localhost`;
@@ -386,5 +401,6 @@ included, signs automatically. The workflow's secrets live in the
 | `DEVELOPER_ID_P12_BASE64`, `DEVELOPER_ID_P12_PASSWORD` | The Developer ID Application certificate and private key, exported from Keychain Access |
 | `DEVELOPER_ID_PROFILE_BASE64` | The "Waddle Developer ID" profile from Certificates, Identifiers & Profiles |
 | `APP_STORE_CONNECT_KEY_ID`, `APP_STORE_CONNECT_ISSUER_ID`, `APP_STORE_CONNECT_KEY_P8` | An App Store Connect team key, used for notarization |
+| `UPDATE_SIGNING_KEY` | The private Ed25519 key that signs updates, as Sparkle's `generate_keys -x` exports it; its public half is `WADDLE_UPDATE_PUBLIC_KEY` in `project.yml`. Also kept in 1Password (`waddle-infra`, item `app-apple`): without it, installed apps accept no further update |
 
 The certificate and the profile expire together, on 2031-08-22.

@@ -14,6 +14,9 @@
 #   NOTARIZE              0 skips notarization, to try the signing locally
 #   BUILD_NUMBER          CFBundleVersion for this build (default: project.yml's)
 #   COMMIT                commit named in the file name (default: HEAD)
+#   UPDATE_SIGNING_KEY_PATH  file holding the private Ed25519 key, base64, that
+#                         signs the disk image as an update; without it the
+#                         image is built but cannot be offered in the feed
 #   UPDATE_FEED_URL       update feed the app reads (default: project.yml's);
 #   UPDATE_PUBLIC_KEY     and the key its updates are signed with. Set both to
 #                         try an update locally against a throwaway key.
@@ -27,7 +30,8 @@
 # Prerequisite: scripts/build-xcframework.sh --platform macos
 #
 # Output: <output-directory>/Waddle-<version>-<commit>.dmg, path on stdout,
-# and a matching .dSYM.zip for symbolication.
+# a matching .dSYM.zip for symbolication and, when signed as an update, a
+# matching .update.json for update-feed.ts.
 
 set -euo pipefail
 
@@ -136,5 +140,32 @@ notarize "$DMG" "$DMG"
 
 # Keep the archive's matching symbols after the temporary archive is removed.
 ditto -c -k --keepParent "$WORK/Waddle.xcarchive/dSYMs/Waddle.app.dSYM" "${DMG%.dmg}.dSYM.zip"
+
+# Sparkle installs an update only if this signature matches the public key in
+# the installed app. Signed last: stapling the ticket changes the file.
+if [[ -n "${UPDATE_SIGNING_KEY_PATH:-}" ]]; then
+  echo "==> Signing as an update" >&2
+  BUILD_DIR="$(xcodebuild -project "$APPLE/Waddle.xcodeproj" -scheme Waddle-macOS-Direct -showBuildSettings 2>/dev/null \
+    | sed -n 's/^ *BUILD_DIR = //p' | head -1)"
+  # An archive leaves no Build/Products to walk up from, so cut the path instead.
+  SIGN_UPDATE="${BUILD_DIR%/Build/Products}/SourcePackages/artifacts/sparkle/Sparkle/bin/sign_update"
+  [[ -x "$SIGN_UPDATE" ]] || { echo "no sign_update at $SIGN_UPDATE" >&2; exit 1; }
+  # Each value on its own line: a command that fails inside a here-document
+  # does not stop the script, and an unsigned feed entry breaks every update.
+  SIGNATURE="$("$SIGN_UPDATE" -p --ed-key-file "$UPDATE_SIGNING_KEY_PATH" "$DMG")"
+  BUILD="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$APP/Contents/Info.plist")"
+  MINIMUM_SYSTEM="$(/usr/libexec/PlistBuddy -c 'Print :LSMinimumSystemVersion' "$APP/Contents/Info.plist")"
+  LENGTH="$(stat -f %z "$DMG")"
+  [[ -n "$SIGNATURE" && "$BUILD" =~ ^[0-9]+$ && -n "$MINIMUM_SYSTEM" ]] || { echo "could not sign $DMG as an update" >&2; exit 1; }
+  cat > "${DMG%.dmg}.update.json" <<EOF
+{
+  "build": $BUILD,
+  "version": "$VERSION",
+  "length": $LENGTH,
+  "edSignature": "$SIGNATURE",
+  "minimumSystemVersion": "$MINIMUM_SYSTEM"
+}
+EOF
+fi
 
 echo "$DMG"

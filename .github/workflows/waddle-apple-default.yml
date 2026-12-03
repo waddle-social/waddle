@@ -44,6 +44,12 @@ jobs:
         uses: actions/setup-python@v5
         with:
           python-version: "3.11"
+      - name: Set up Bun
+        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
+        with:
+          bun-version: 1.4.4
+      - name: Test update feed script
+        run: bun test apps/apple/scripts
       - name: Check native telemetry contract
         run: bash scripts/check-native-remote-telemetry.sh --apple
       - name: Test WaddleKit
