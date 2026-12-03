@@ -67,10 +67,10 @@ private struct TimelineScroller: View {
 
     var body: some View {
         let timeline = session.timelines.timeline(for: conversation)
-        let feed = feedCache.feed(for: timeline, layout: TimelineFeed.Layout(
+        let feed = feedCache.feed(for: timeline, range: 0..<timeline.feedIndex.count, layout: TimelineFeed.Layout(
             unreadAnchorID: unreadAnchorID, groupingWindow: Theme.groupingWindow,
             newestFirst: newestFirst, calendar: displayCalendar
-        )) { timeline.feedItems }
+        ))
         let items = feed.items
         ScrollViewReader { proxy in
             ScrollView {

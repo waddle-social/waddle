@@ -31,9 +31,11 @@ struct TimelineFeedEntry: Identifiable, Hashable {
 /// heads its newest row, an author run's header sits on its newest row,
 /// and the unread divider goes under the oldest unread row, since the
 /// unread rows are the ones above it.
+/// When `visibleRange` is supplied, the other items provide layout context.
 enum TimelineFeedLayout {
     static func entries(
         for items: [TimelineItem],
+        visibleRange: Range<Int>? = nil,
         unreadAnchorID: String?,
         groupingWindow: TimeInterval,
         newestFirst: Bool = false,
@@ -41,13 +43,14 @@ enum TimelineFeedLayout {
         thread: (TimelineItem) -> ThreadSummary? = { _ in nil },
         replyParent: (String) -> TimelineItem? = { _ in nil }
     ) -> [TimelineFeedEntry] {
+        let visibleRange = visibleRange ?? items.indices
         let indices = newestFirst ? stride(from: items.count - 1, to: -1, by: -1) : stride(from: 0, to: items.count, by: 1)
         let dividerID = unreadAnchorID.flatMap { anchor in
             newestFirst ? readRow(before: anchor, in: items) : anchor
         }
         let edge: TimelineUnreadDivider.Edge = newestFirst ? .unreadAbove : .unreadBelow
         var entries: [TimelineFeedEntry] = []
-        entries.reserveCapacity(items.count)
+        entries.reserveCapacity(visibleRange.count)
         var previous: TimelineItem?
         var day: DateInterval?
         var dayHasTransition = false
@@ -75,6 +78,8 @@ enum TimelineFeedLayout {
             let unread = item.presentationID == dividerID
             let starts = separator != nil || unread
                 || !continuesGroup(item, after: previous, window: groupingWindow)
+            previous = item
+            guard visibleRange.contains(index) else { continue }
             entries.append(TimelineFeedEntry(
                 item: item,
                 daySeparator: separator,
@@ -83,7 +88,6 @@ enum TimelineFeedLayout {
                 thread: thread(item),
                 replyParent: item.message.reply.flatMap { replyParent($0.id) }
             ))
-            previous = item
         }
         return entries
     }
