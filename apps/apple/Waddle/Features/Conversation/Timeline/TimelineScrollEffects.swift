@@ -39,10 +39,9 @@ struct TimelineScrollEffects: ViewModifier {
             .overlay(alignment: feed.newestFirst ? .top : .bottom) {
                 ZStack {
                     if let unseenCount {
-                        JumpToLatestPill(unseenCount: unseenCount, edge: feed.newestFirst ? .top : .bottom) {
-                            restoration = nil
-                            jump()
-                        }
+                        JumpToLatestPill(
+                            unseenCount: unseenCount, edge: feed.newestFirst ? .top : .bottom, action: jump
+                        )
                         .accessibilityIdentifier("timeline-jump-to-latest")
                         .transition(.opacity.combined(with: .move(edge: feed.newestFirst ? .top : .bottom)))
                     }

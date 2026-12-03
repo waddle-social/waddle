@@ -223,7 +223,7 @@ final class ConversationPerformanceTests: XCTestCase {
         var renderedTimelines: [ConversationID: RenderedTimeline] = [:]
         let window = HostedSplitShell.makeWindow(
             for: sample, imageStore: RemoteImageStore(session: imageSession),
-            timelineDidRender: observeTimeline ? { conversation, state, measurements in
+            timelineDidRender: observeTimeline ? { conversation, state, measurements, _ in
                 renderedTimelines[conversation] = RenderedTimeline(state: state, measurements: measurements)
             } : nil
         ) {

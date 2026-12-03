@@ -37,12 +37,18 @@ struct TimelineScroller: View {
         )
         let feed = feedCache.feed(for: timeline, range: model.window.range, layout: layout)
         let pendingScroll = model.scroll
+        let pendingRestoration = restoration
         let window = model.window
+        let jumpUnseenCount = model.showsJump ? model.unseenCount : nil
+        let jump = {
+            restoration = nil
+            model.jumpToLatest(in: timeline.feedIndex)
+        }
         let renderState = didRender.map { _ in
             TimelineRenderState(
                 range: model.window.range, rowIDs: feed.entries.map(\.id), revision: revision,
                 isFollowingLatest: model.window.isFollowingLatest, reachesOldest: model.window.reachesOldest,
-                isAtLiveEdge: model.isAtLiveEdge, unseenCount: model.unseenCount,
+                isAtLiveEdge: model.isAtLiveEdge, unseenCount: model.unseenCount, showsJump: jumpUnseenCount != nil,
                 slideAnchor: model.slideAnchor, isRestoring: isRestoring
             )
         }
@@ -55,8 +61,8 @@ struct TimelineScroller: View {
                         VStack(alignment: .leading, spacing: 0) {
                             row.separators
                             measurements.measure(
-                                row.message, id: entry.id, restoration: $restoration, proxy: proxy,
-                                onVisible: { _ in
+                                row.message, id: entry.id, restoration: pendingRestoration, pending: $restoration,
+                                onVisible: {
                                     guard restoration == nil, timeline.revision == revision,
                                           model.window.range == window.range else { return }
                                     withoutViewportAnimation {
@@ -71,6 +77,7 @@ struct TimelineScroller: View {
                 }
                 .scrollTargetLayout()
                 .padding(newestFirst ? .top : .bottom, newestFirst ? Theme.Spacing.l : Theme.Spacing.s)
+                .background(measurements.scrollOffset.probe)
             }
             .modifier(ThreadScrollAnchor(newestFirst: newestFirst, request: nil))
             .scrollDismissesKeyboard(.interactively)
@@ -81,11 +88,10 @@ struct TimelineScroller: View {
             .modifier(TimelineScrollEffects(
                 model: model, pending: pendingScroll, feed: feed, proxy: proxy,
                 liveEdgeID: Self.liveEdgeID, restoration: $restoration,
-                unseenCount: model.showsJump ? model.unseenCount : nil,
-                jump: { model.jumpToLatest(in: timeline.feedIndex) }
+                unseenCount: jumpUnseenCount, jump: jump
             ))
             .onChange(of: renderState, initial: true) { _, state in
-                if let state { didRender?(conversation, state, measurements) }
+                if let state { didRender?(conversation, state, measurements, jump) }
             }
         }
         .modifier(MediaGalleryPresentation(
@@ -103,7 +109,7 @@ struct TimelineScroller: View {
     }
 
     private var anchorRows: [ThreadViewport.Row] {
-        restoration.map { [$0.row] + $0.fallback } ?? measurements.rows
+        restoration?.visibleRows ?? measurements.rows
     }
 
     private var isRestoring: Bool {

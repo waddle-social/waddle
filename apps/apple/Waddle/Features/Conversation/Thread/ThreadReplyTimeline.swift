@@ -55,6 +55,8 @@ struct ThreadReplyTimeline: View {
     private var newestFirst: Bool { feed.newestFirst }
 
     var body: some View {
+        let pendingRestoration = restoration
+        let isRestoring = pendingRestoration != nil
         let visibleBeforeUpdate = measurements.rows
         let wasAtLatest = measurements.isAtLatest
         let entries = feed.entries
@@ -66,37 +68,38 @@ struct ThreadReplyTimeline: View {
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 0) {
                     if newestFirst {
-                        latestEdge
+                        latestEdge(isRestoring: isRestoring)
                         replyStatus
                     } else {
                         if earlierPlacement == .start { earlierReplies }
                         rootPlaceholder
                         if let rootEntry {
-                            measuredRow(rootEntry, proxy: proxy)
+                            measuredRow(rootEntry, restoring: pendingRestoration)
                             divider
                         }
                     }
                     ForEach(replyEntries) { entry in
-                        measuredRow(entry, proxy: proxy)
+                        measuredRow(entry, restoring: pendingRestoration)
                     }
                     if newestFirst {
                         if let rootEntry {
                             if earlierPlacement == .beforeRoot { earlierReplies }
                             divider
-                            measuredRow(rootEntry, proxy: proxy)
+                            measuredRow(rootEntry, restoring: pendingRestoration)
                         } else {
                             rootPlaceholder
                             if earlierPlacement == .end { earlierReplies }
                         }
                     } else {
                         replyStatus
-                        latestEdge
+                        latestEdge(isRestoring: isRestoring)
                     }
                 }
                 .scrollTargetLayout()
                 // Room above the first row for its hover toolbar.
                 .padding(.top, newestFirst ? 0 : Theme.Spacing.l)
                 .padding(.bottom, newestFirst ? Theme.Spacing.s : 0)
+                .background(measurements.scrollOffset.probe)
             }
             .modifier(ThreadScrollAnchor(
                 newestFirst: newestFirst, request: viewportRequest
@@ -122,7 +125,7 @@ struct ThreadReplyTimeline: View {
             }
             .onChange(of: viewportContent) { previous, current in
                 let retainedIDs = Set(entries.map(\.id))
-                let savedRows = restoration.map { [$0.row] + $0.fallback } ?? []
+                let savedRows = restoration?.visibleRows ?? []
                 let retainedRows = savedRows.filter { retainedIDs.contains($0.id) }
                 if restoration != nil, retainedRows.isEmpty { restoration = nil }
                 if restoration == nil { viewport.setAtLatest(wasAtLatest) }
@@ -153,12 +156,12 @@ struct ThreadReplyTimeline: View {
         }
     }
 
-    private func measuredRow(_ entry: TimelineFeedEntry, proxy: ScrollViewProxy) -> some View {
+    private func measuredRow(_ entry: TimelineFeedEntry, restoring target: ThreadViewportRestoration?) -> some View {
         let row = MessageRow(entry: entry, showsThreadChip: false, openImage: openGallery)
         return VStack(alignment: .leading, spacing: 0) {
             // A new page can move the day separator to another row.
             row.separators
-            measurements.measure(row.message, id: entry.id, restoration: $restoration, proxy: proxy)
+            measurements.measure(row.message, id: entry.id, restoration: target, pending: $restoration)
         }
         .id(entry.id)
     }
@@ -248,11 +251,11 @@ struct ThreadReplyTimeline: View {
         loadOlder()
     }
 
-    private var latestEdge: some View {
+    private func latestEdge(isRestoring: Bool) -> some View {
         Color.clear
             .frame(height: newestFirst ? Theme.Spacing.l : Theme.Spacing.s)
             .id(ThreadScrollAnchor.liveEdgeID)
-            .modifier(ThreadLatestEdge(newestFirst: newestFirst, isRestoring: restoration != nil, report: updateLatestEdge))
+            .modifier(ThreadLatestEdge(newestFirst: newestFirst, isRestoring: isRestoring, report: updateLatestEdge))
             .accessibilityHidden(true)
     }
 

@@ -10,6 +10,7 @@ struct TimelineRenderState: Equatable {
     let reachesOldest: Bool
     let isAtLiveEdge: Bool
     let unseenCount: Int
+    let showsJump: Bool
     let slideAnchor: ThreadViewport.Row?
 
     let isRestoring: Bool
@@ -17,13 +18,17 @@ struct TimelineRenderState: Equatable {
     var entryCount: Int { rowIDs.count }
 }
 
+typealias TimelineRenderObserver = (
+    ConversationID, TimelineRenderState, ThreadViewportMeasurements, @escaping () -> Void
+) -> Void
+
 extension EnvironmentValues {
-    var timelineDidRender: ((ConversationID, TimelineRenderState, ThreadViewportMeasurements) -> Void)? {
+    var timelineDidRender: TimelineRenderObserver? {
         get { self[TimelineRenderObserverKey.self] }
         set { self[TimelineRenderObserverKey.self] = newValue }
     }
 }
 
 private enum TimelineRenderObserverKey: EnvironmentKey {
-    static let defaultValue: ((ConversationID, TimelineRenderState, ThreadViewportMeasurements) -> Void)? = nil
+    static let defaultValue: TimelineRenderObserver? = nil
 }

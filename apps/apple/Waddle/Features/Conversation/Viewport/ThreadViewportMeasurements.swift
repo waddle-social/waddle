@@ -6,18 +6,22 @@ import WaddleKit
 final class ThreadViewportMeasurements {
     private struct Measurement: Equatable, Sendable {
         let row: ThreadViewport.Row
+        // A native write can be overwritten before the next layout. Observe each attempt even at the same top.
         let restoration: ThreadViewportRestoration?
     }
 
+    let scrollOffset = ViewportScrollOffset()
     private var positions: [String: ThreadViewport.Row] = [:]
+    private var correctionTask: Task<Void, Never>?
+    private var visibilityCheck: (() -> Void)?
     var rows: [ThreadViewport.Row] { Array(positions.values) }
     var isAtLatest = true
 
     func measure(
-        _ row: some View, id: String, restoration: Binding<ThreadViewportRestoration?>,
-        proxy: ScrollViewProxy, onVisible: ((String) -> Void)? = nil, onRestoreComplete: (() -> Void)? = nil
+        _ row: some View, id: String, restoration: ThreadViewportRestoration?,
+        pending: Binding<ThreadViewportRestoration?>, onVisible: (() -> Void)? = nil
     ) -> some View {
-        let target = restoration.wrappedValue?.row.id == id ? restoration.wrappedValue : nil
+        let target = restoration.flatMap { $0.row.id == id ? $0 : nil }
         return row
             .onGeometryChange(for: Measurement?.self) { geometry in
                 guard let row = viewportRow(geometry, id: id) else { return nil }
@@ -31,20 +35,30 @@ final class ThreadViewportMeasurements {
                     self.positions[id] = nil
                 }
                 if let measurement, let target = measurement.restoration {
-                    Task { @MainActor in
-                        if target.correct(in: measurement.row, pending: restoration, proxy: proxy) {
-                            onRestoreComplete?()
-                        }
+                    guard pending.wrappedValue == target else { return }
+                    // Several samples can arrive before a native write. Apply only the latest delta.
+                    self.correctionTask?.cancel()
+                    self.correctionTask = Task { @MainActor in
+                        guard !Task.isCancelled else { return }
+                        target.correct(in: measurement.row, pending: pending, moveBy: self.scrollOffset.move)
                     }
                 } else if !wasVisible, self.positions[id] != nil, let onVisible {
-                    Task { @MainActor in
-                        guard self.positions[id] != nil else { return }
-                        onVisible(id)
-                    }
+                    self.checkVisibility(afterUpdating: onVisible)
                 }
             }
             .onDisappear { self.positions[id] = nil }
-            .id(RestoreTarget(rowID: id))
+    }
+
+    private func checkVisibility(afterUpdating action: @escaping () -> Void) {
+        // Rows becoming visible together should trigger one check of the whole viewport.
+        let isScheduled = visibilityCheck != nil
+        visibilityCheck = action
+        guard !isScheduled else { return }
+        Task { @MainActor in
+            let check = visibilityCheck
+            visibilityCheck = nil
+            check?()
+        }
     }
 }
 

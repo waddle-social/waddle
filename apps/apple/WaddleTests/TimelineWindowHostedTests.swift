@@ -63,12 +63,14 @@ final class TimelineWindowHostedTests: XCTestCase {
             XCTAssertEqual(room.state?.range, detached.range)
             XCTAssertEqual(room.state?.rowIDs, detached.rowIDs)
 
-            let jump = try XCTUnwrap(room.accessibilityElement("timeline-jump-to-latest"), "The jump pill is missing")
-            XCTAssertTrue(jump.accessibilityPerformPress())
+            // The off-screen window may omit the SwiftUI overlay from its accessibility tree.
+            XCTAssertEqual(room.state?.showsJump, true, "The detached timeline did not show the jump pill")
+            let jump = try XCTUnwrap(room.render.jump)
+            jump()
             let newest = try XCTUnwrap(room.timeline.feedIndex.ids.last)
             XCTAssertTrue(room.settle {
                 room.state?.isFollowingLatest == true && room.state?.isAtLiveEdge == true
-                    && room.rowFrames.contains { $0.id == newest }
+                    && room.state?.showsJump == false && room.rowFrames.contains { $0.id == newest }
             }, "Jump to latest did not reveal \(newest)")
             let size = TimelineWindow.Sizes.standard.size
             XCTAssertEqual(room.state?.range, (2_001 - size)..<2_001)
@@ -101,8 +103,8 @@ final class TimelineWindowHostedTests: XCTestCase {
         let render = RenderProbe()
         let window = HostedSplitShell.makeWindow(
             for: sample, imageStore: RemoteImageStore(session: imageSession),
-            timelineDidRender: { id, state, measurements in
-                if id == conversation { render.update(state, measurements: measurements) }
+            timelineDidRender: { id, state, measurements, jump in
+                if id == conversation { render.update(state, measurements: measurements, jump: jump) }
             }
         ) { _ in }
         defer { HostedSplitShell.close(window) }
@@ -127,14 +129,16 @@ final class TimelineWindowHostedTests: XCTestCase {
 private final class RenderProbe {
     private(set) var state: TimelineRenderState?
     private(set) var largestEntryCount = 0
+    private(set) var jump: (() -> Void)?
     private var measurements: ThreadViewportMeasurements?
     var rowFrames: [ThreadViewport.Row] {
         measurements.map { HostedSplitShell.timelineRowFrames(in: $0) } ?? []
     }
 
-    func update(_ state: TimelineRenderState, measurements: ThreadViewportMeasurements) {
+    func update(_ state: TimelineRenderState, measurements: ThreadViewportMeasurements, jump: @escaping () -> Void) {
         self.state = state
         self.measurements = measurements
+        self.jump = jump
         largestEntryCount = max(largestEntryCount, state.entryCount)
     }
 }

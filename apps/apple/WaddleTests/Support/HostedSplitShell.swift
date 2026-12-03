@@ -9,7 +9,7 @@ import WaddleKit
 enum HostedSplitShell {
     static func makeWindow(
         for sample: SampleSession, imageStore: RemoteImageStore = .shared,
-        timelineDidRender: ((ConversationID, TimelineRenderState, ThreadViewportMeasurements) -> Void)? = nil,
+        timelineDidRender: TimelineRenderObserver? = nil,
         didRender: @escaping (ConversationID?) -> Void
     ) -> NSWindow {
         let size = CGSize.desktop

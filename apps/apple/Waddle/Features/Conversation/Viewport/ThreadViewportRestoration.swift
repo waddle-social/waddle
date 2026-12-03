@@ -1,14 +1,19 @@
 import SwiftUI
 import WaddleKit
 
-struct RestoreTarget: Hashable {
-    let rowID: String
-}
-
 struct ThreadViewportRestoration: Equatable, Sendable {
     let id = UUID()
     let row: ThreadViewport.Row
-    let fallback: [ThreadViewport.Row]
+    private let otherRows: [ThreadViewport.Row]
+    private var corrections = 0
+
+    init(row: ThreadViewport.Row, otherRows: [ThreadViewport.Row] = []) {
+        self.row = row
+        self.otherRows = otherRows
+    }
+
+    // Keep the original positions in case another publication removes the anchor mid-restore.
+    var visibleRows: [ThreadViewport.Row] { [row] + otherRows }
 
     private var firstPassAnchor: CGFloat {
         min(1, max(0, row.anchorFraction(in: row) ?? 0))
@@ -19,7 +24,7 @@ struct ThreadViewportRestoration: Equatable, Sendable {
         _ rows: [ThreadViewport.Row], pending: Binding<Self?>, proxy: ScrollViewProxy
     ) {
         guard let row = rows.first else { return }
-        let restoration = Self(row: row, fallback: Array(rows.dropFirst()))
+        let restoration = Self(row: row, otherRows: Array(rows.dropFirst()))
         withoutViewportAnimation {
             pending.wrappedValue = restoration
             // By the row's own id: after rows are added above it the row may not be
@@ -27,26 +32,27 @@ struct ThreadViewportRestoration: Equatable, Sendable {
             // brings it on screen so that it is measured; the second pass places it.
             proxy.scrollTo(row.id, anchor: UnitPoint(x: 0.5, y: restoration.firstPassAnchor))
         }
-    }
-
-    @MainActor
-    func correct(in destination: ThreadViewport.Row, pending: Binding<Self?>, proxy: ScrollViewProxy) -> Bool {
-        guard pending.wrappedValue == self else { return false }
-        withoutViewportAnimation {
-            pending.wrappedValue = nil
-            if let anchor = row.anchorFraction(in: destination) {
-                // A signed offset can require an anchor outside the row's bounds.
-                Self.scrollTo(destination.id, anchor: anchor, proxy: proxy)
-            } else {
-                Self.restore(fallback, pending: pending, proxy: proxy)
-            }
+        // A lazy row may never report geometry, even if its ID is still in the feed.
+        Task { @MainActor in
+            try? await Task.sleep(for: .seconds(1))
+            if pending.wrappedValue?.id == restoration.id { pending.wrappedValue = nil }
         }
-        return pending.wrappedValue == nil
     }
 
     @MainActor
-    private static func scrollTo(_ rowID: String, anchor: CGFloat, proxy: ScrollViewProxy) {
-        proxy.scrollTo(RestoreTarget(rowID: rowID), anchor: UnitPoint(x: 0.5, y: anchor))
+    func correct(in destination: ThreadViewport.Row, pending: Binding<Self?>, moveBy: (CGFloat) -> Bool) {
+        guard pending.wrappedValue == self else { return }
+        withoutViewportAnimation {
+            let delta = destination.top - row.top
+            guard abs(delta) > 0.5, corrections < 4 else {
+                pending.wrappedValue = nil
+                return
+            }
+            var next = self
+            next.corrections += 1
+            pending.wrappedValue = next
+            if !moveBy(delta) { pending.wrappedValue = nil }
+        }
     }
 }
 

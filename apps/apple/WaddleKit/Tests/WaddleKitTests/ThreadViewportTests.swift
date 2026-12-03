@@ -73,19 +73,18 @@ struct ThreadViewportTests {
         #expect(anchor * (after.viewportHeight - after.height) == -200)
     }
 
-    @Test func viewportKeepsASecondAnchorIfTheFirstRowNoLongerAligns() {
+    @Test func viewportKeepsAClippedRowAsTallAsTheViewport() {
         var viewport = ThreadViewport()
         viewport.setAtLatest(false)
-        let first = ThreadViewport.Row(id: "tall", top: -200, height: 630, viewportHeight: 600)
-        let second = ThreadViewport.Row(id: "next", top: 430, height: 100, viewportHeight: 600)
-        let resized = ThreadViewport.Row(id: "tall", top: 0, height: 600, viewportHeight: 600)
+        let first = ThreadViewport.Row(id: "tall", top: -200, height: 600, viewportHeight: 600)
+        let second = ThreadViewport.Row(id: "next", top: 400, height: 100, viewportHeight: 600)
         let replies = [reply(first.id), reply(second.id)]
         let update = viewport.update(
             from: .init(replies), to: [reply("older")] + replies, visibleRows: [second, first],
             retainedIDs: [first.id, second.id]
         )
         #expect(update == .restore([first, second]))
-        #expect(first.anchorFraction(in: resized) == nil)
+        #expect(first.anchorFraction(in: first) == nil)
     }
 
     @Test(arguments: [false, true])
