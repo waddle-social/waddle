@@ -317,21 +317,16 @@ final class TimelineWindowHostedTests: XCTestCase {
             """)
         let room = Room(sample: sample, timeline: timeline, content: content, scrollView: scrollView, order: order, render: render, rows: rows)
         let isOpen = { room.state?.range == 1_850..<2_000 && room.newestIsVisible && room.state?.isAtLiveEdge == true }
-        var opened = room.settle(until: isOpen)
-        // With the older SDK on the runner the lazy stack can leave its last rows unbuilt in this
-        // host until the list is scrolled. The tests are about what happens after that.
-        for _ in 0..<3 where !opened {
-            room.scroll(to: room.liveEdge)
-            opened = room.settle(until: isOpen)
-        }
+        let opened = room.settle(until: isOpen)
         // Only the one state seen there: the right rows, nothing pending, rows on screen, newest missing.
         let lacksNewestRows = room.state?.range == 1_850..<2_000 && room.state?.isScrollPending == false
             && !rows.frames.isEmpty && !room.newestIsVisible
         if !opened, order == .chat, lacksNewestRows,
            ProcessInfo.processInfo.operatingSystemVersion.majorVersion < 27 {
-            // On the CI Mac (macOS 26, Xcode 26.1) this off-screen host leaves the last rows of a
-            // chat-order list unbuilt even after scrolling to its end, so nothing here can start.
-            // The performance fixture opens the same room there and does reach the live edge.
+            // On the CI Mac (Xcode 26.1 SDK) this off-screen host leaves the last rows of a
+            // chat-order list unbuilt, and scrolling to the end does not build them, so nothing
+            // here can start. The performance fixture, which installs no row probe, opens the
+            // same room there and is at the live edge.
             throw XCTSkip("The off-screen host does not lay out the newest rows on this macOS")
         }
         guard opened else {
