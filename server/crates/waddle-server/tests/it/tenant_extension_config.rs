@@ -103,6 +103,7 @@ fn module_spec(tenant: &str, secrets: &Secrets) -> TenantExtensionModuleSpec {
             "api_key".to_owned(),
             secrets.path(tenant, "api-key"),
         )]),
+        provider_room_grants: vec![format!("general@muc.{tenant}")],
         provider_webhooks: BTreeMap::from([(
             "acme".to_owned(),
             TenantProviderWebhookSpec {
@@ -171,7 +172,7 @@ fn catalog(cache: &tempfile::TempDir, secrets: &Secrets) -> ExtensionConfig {
             config: json!({ "catalog_marker": "catalog-config" }),
             capability_grants: vec![ExtensionCapability::MessageEnrich],
             allowed_http_origins: vec![],
-            provider_room_grants: vec![],
+            provider_room_grants: vec!["general@muc.waddle.social".into()],
             config_secret_files: BTreeMap::from([(
                 "catalog_token".to_owned(),
                 secrets.path("deployment", "catalog-token"),
@@ -266,6 +267,59 @@ fn each_tenants_plugin_instance_gets_only_its_own_config() {
     }
     assert!(!a_rendered.contains("b.test"), "{a_rendered}");
     assert!(!b_rendered.contains("a.test"), "{b_rendered}");
+}
+
+#[test]
+fn each_tenants_room_grants_are_its_own_and_never_the_catalogs() {
+    let cache = tempfile::tempdir().expect("cache");
+    let secrets = Secrets::new();
+    let grants = |tenant: &str| {
+        let modules = configs(
+            &cache,
+            &secrets,
+            tenant,
+            manifest(tenant, Some(module_spec(tenant, &secrets))),
+            true,
+        )
+        .expect("modules");
+        modules[0].provider_room_grants.clone()
+    };
+    assert_eq!(grants(A), ["general@muc.a.test"]);
+    assert_eq!(grants(B), ["general@muc.b.test"]);
+    // A tenant that names no grants gets none, not the catalog's.
+    let c = configs(&cache, &secrets, C, manifest(C, None), true).expect("C's modules");
+    assert!(c[0].provider_room_grants.is_empty());
+}
+
+#[test]
+fn the_default_tenant_without_a_manifest_keeps_the_catalogs_grants() {
+    let cache = tempfile::tempdir().expect("cache");
+    let secrets = Secrets::new();
+    let mut default = input(A, manifest(A, None));
+    default.manifest = None;
+    default.deployment_default = true;
+    let policy = effective_policy(&BTreeSet::from([plugin()]), &default).expect("policy");
+    let modules = tenant_module_configs(&catalog(&cache, &secrets), &default, &policy, None)
+        .expect("modules");
+    assert_eq!(modules[0].provider_room_grants, ["general@muc.waddle.social"]);
+}
+
+#[test]
+fn a_grant_naming_another_tenants_muc_domain_is_rejected() {
+    let cache = tempfile::tempdir().expect("cache");
+    let secrets = Secrets::new();
+    for room in [
+        "general@muc.a.test",
+        "general@muc.waddle.social",
+        "muc.b.test",
+        "not a jid",
+    ] {
+        let mut spec = module_spec(B, &secrets);
+        spec.provider_room_grants.push(room.to_owned());
+        let error = configs(&cache, &secrets, B, manifest(B, Some(spec)), true)
+            .expect_err(room);
+        assert!(error.to_string().contains("providerRoomGrants"), "{error}");
+    }
 }
 
 #[test]

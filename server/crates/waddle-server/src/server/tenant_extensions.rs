@@ -16,10 +16,11 @@
 //!   `xmpp.tenancy.extensions.disabled`; the manifest itself stays accepted.
 //!
 //! A tenant's plugin instance is configured from its own manifest only
-//! (`extensions.modules.<plugin>`): its `config`, its `configSecretFiles`
-//! and the secrets of its provider webhooks. The catalog supplies the
-//! artifact and the operator's grants, never a tenant's configuration or
-//! secrets. Secret files must lie under `<WADDLE_TENANT_SECRETS_DIR>/<tenant
+//! (`extensions.modules.<plugin>`): its `config`, its `configSecretFiles`,
+//! the secrets of its provider webhooks and the rooms (`providerRoomGrants`,
+//! each on the tenant's own MUC domain) its webhooks may post into. The
+//! catalog supplies the artifact and capability grants, never a tenant's
+//! configuration, secrets or rooms. Secret files must lie under `<WADDLE_TENANT_SECRETS_DIR>/<tenant
 //! id>/`, so one tenant's manifest cannot name another's. Only the default
 //! tenant without a manifest runs the catalog's own configuration and the
 //! deployment's `WADDLE_PROVIDER_*` webhook secrets.
@@ -406,6 +407,8 @@ fn build_tenant_modules(
                     .map(|resolved| (key.clone(), resolved.to_string_lossy().into_owned()))
             })
             .collect::<Result<_, _>>()?;
+        module.provider_room_grants =
+            tenant_room_grants(&input.muc_domain, &module.name, &spec.provider_room_grants)?;
         module.config = match spec.config {
             serde_json::Value::Null if !module.config_secret_files.is_empty() => {
                 serde_json::json!({})
@@ -434,6 +437,32 @@ fn build_tenant_modules(
         modules.push(module);
     }
     Ok((modules, RuntimeIngress::Tenant(Arc::new(ingress))))
+}
+
+/// The rooms a tenant's plugin instance may post into from provider
+/// webhooks: each must be a bare room JID on the tenant's own MUC domain, so
+/// a manifest can never grant another tenant's room.
+fn tenant_room_grants(
+    muc_domain: &DomainPart,
+    plugin: &str,
+    grants: &[String],
+) -> anyhow::Result<Vec<String>> {
+    grants
+        .iter()
+        .map(|room| {
+            let jid = room.parse::<BareJid>().map_err(|error| {
+                anyhow::anyhow!(
+                    "providerRoomGrants entry {room:?} of {plugin} is not a bare room JID: {error}"
+                )
+            })?;
+            if jid.node().is_none() || jid.domain().as_str() != muc_domain.as_str() {
+                anyhow::bail!(
+                    "providerRoomGrants entry {room:?} of {plugin} is not a room on this tenant's MUC domain {muc_domain}"
+                );
+            }
+            Ok(jid.to_string())
+        })
+        .collect()
 }
 
 impl RuntimeBuilder {
