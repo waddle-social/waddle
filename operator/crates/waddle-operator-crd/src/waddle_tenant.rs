@@ -180,21 +180,24 @@ pub enum TenantDeletionPolicy {
     Purge,
 }
 
-/// Optional resource and spend quotas for a `WaddleTenant`. The server does not enforce
-/// them yet; the tenant reports `QuotasEnforced=False` while they are set.
+/// Optional resource and spend quotas for a `WaddleTenant`, enforced by the server per
+/// tenant. A quota that is left unset limits nothing; `0` is a limit that admits nothing.
 #[derive(KubeSchema, Serialize, Deserialize, Debug, Clone, PartialEq, Eq, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct TenantQuotasSpec {
-    /// Maximum concurrent XMPP/WebSocket sessions for this tenant.
+    /// Maximum concurrent bound XMPP sessions for this tenant. A session over the limit is
+    /// refused with `resource-constraint`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_concurrent_connections: Option<u32>,
-    /// Maximum rooms/channels allowed in this tenant.
+    /// Maximum rooms (channels and ad-hoc rooms, not group conversations) in this tenant.
+    /// Creating a room over the limit is refused.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_rooms: Option<u32>,
-    /// Maximum aggregate tenant storage in bytes.
+    /// Maximum bytes of uploaded files (XEP-0363) the tenant may hold, counting upload slots
+    /// granted but not yet used. A slot request over the limit gets the XEP-0363 quota error.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_storage_bytes: Option<u64>,
-    /// Maximum inference spend budget in microcents.
+    /// Maximum brokered inference spend in microcents; inference over the budget is denied.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_inference_spend_microcents: Option<u64>,
 }
@@ -318,8 +321,9 @@ pub struct WaddleTenantSpec {
     #[schemars(length(max = 64))]
     pub rooms: Option<Vec<TenantRoomSpec>>,
 
-    /// Optional per-tenant connection, room, storage, and inference spend quotas. Projected
-    /// but not enforced by the server yet (`QuotasEnforced=False`).
+    /// Optional per-tenant connection, room, storage, and inference spend quotas, projected
+    /// to the server and enforced by it per tenant. Per-tenant rate limits are not
+    /// available.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub quotas: Option<TenantQuotasSpec>,
 

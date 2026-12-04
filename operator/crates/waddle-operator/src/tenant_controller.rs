@@ -603,18 +603,11 @@ const fn server_phase_label(phase: WaddleServerPhase) -> &'static str {
     }
 }
 
-/// `QuotasEnforced` / `ExtensionPolicyEnforced` conditions: the server projects but does
-/// not enforce quotas or the extension policy yet, so a tenant that sets them says so.
+/// `ExtensionPolicyEnforced` condition: the server projects but does not enforce the
+/// extension policy yet, so a tenant that sets it says so. Quotas carry no condition: the
+/// server enforces every `spec.quotas` limit (connections, rooms, storage, inference spend).
 fn enforcement_conditions(wt: &WaddleTenant, scope: &ConditionScope<'_>) -> Vec<ConditionDraft> {
     let mut conditions = Vec::new();
-    if wt.spec.quotas.is_some() {
-        conditions.push(scope.cond(
-            "QuotasEnforced",
-            "False",
-            "NotEnforcedByServer",
-            "spec.quotas is projected to the server, which does not enforce tenant quotas yet",
-        ));
-    }
     if wt.spec.extensions.is_some() {
         conditions.push(scope.cond(
             "ExtensionPolicyEnforced",
@@ -1180,5 +1173,57 @@ async fn publish_tenant_event(
             reason,
             "failed to publish Kubernetes Event for WaddleTenant"
         );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn tenant(spec_extra: serde_json::Value) -> WaddleTenant {
+        let mut spec = serde_json::json!({
+            "serverRef": { "name": "waddle" },
+            "tenantId": "waddle.social",
+            "owners": ["rawkode"],
+        });
+        spec.as_object_mut()
+            .expect("spec object")
+            .extend(spec_extra.as_object().expect("extra object").clone());
+        let spec = serde_json::from_value(spec).expect("tenant spec");
+        WaddleTenant::new("waddle-social", spec)
+    }
+
+    fn enforcement_types(wt: &WaddleTenant) -> Vec<&'static str> {
+        let scope = ConditionScope {
+            generation: 1,
+            now: "2026-01-01T00:00:00Z",
+            existing: None,
+        };
+        enforcement_conditions(wt, &scope)
+            .into_iter()
+            .map(|condition| condition.kind)
+            .collect()
+    }
+
+    #[test]
+    fn quotas_never_report_non_enforcement() {
+        let quotas = tenant(serde_json::json!({
+            "quotas": {
+                "maxConcurrentConnections": 1000,
+                "maxRooms": 200,
+                "maxStorageBytes": 1_073_741_824u64,
+                "maxInferenceSpendMicrocents": 50_000_000u64
+            }
+        }));
+        assert_eq!(enforcement_types(&quotas), Vec::<&str>::new());
+    }
+
+    #[test]
+    fn extension_policy_still_reports_non_enforcement() {
+        let both = tenant(serde_json::json!({
+            "quotas": { "maxRooms": 1 },
+            "extensions": { "enabledPlugins": ["ai"] }
+        }));
+        assert_eq!(enforcement_types(&both), vec!["ExtensionPolicyEnforced"]);
     }
 }

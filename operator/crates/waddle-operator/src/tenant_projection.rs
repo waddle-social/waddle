@@ -70,7 +70,7 @@ pub struct TenantProjectionSpec {
     /// (omitted: the server's built-in rooms).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rooms: Option<Vec<TenantRoomSpec>>,
-    /// Optional tenant quotas (not enforced by the server yet).
+    /// Optional tenant quotas (connections, rooms, storage and inference spend), enforced by the server.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub quotas: Option<TenantQuotasSpec>,
     /// Optional tenant extension policy (not enforced by the server yet).
