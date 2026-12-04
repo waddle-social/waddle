@@ -103,6 +103,13 @@ pub struct TenantExtensionModuleSpec {
     /// `WADDLE_TENANT_SECRETS_DIR`.
     #[serde(default)]
     pub config_secret_files: std::collections::BTreeMap<String, String>,
+    /// Bare room JIDs this tenant's instance may post into from provider
+    /// webhook deliveries. Every room must be on this tenant's own MUC
+    /// domain; a room of another domain keeps the tenant from getting an
+    /// extension runtime. The catalog's grants never reach a tenant with a
+    /// manifest.
+    #[serde(default)]
+    pub provider_room_grants: Vec<String>,
     /// Provider webhooks delivered to this tenant's instance, keyed by
     /// provider id. The secret is this tenant's: another tenant running the
     /// same plugin never accepts a delivery signed with it.
