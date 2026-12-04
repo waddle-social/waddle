@@ -13,10 +13,15 @@ use std::net::IpAddr;
 use std::path::{Path, PathBuf};
 
 use serde::Deserialize;
+use waddle_operator::bindings::{
+    AuthzBinding, OpenFgaBinding, ResolvedRuntimeBindings, StorageBinding,
+};
+use waddle_operator::external_crds::DiscoveredEsoVersion;
+use waddle_operator::resources::build_config_map;
 use waddle_operator::tenant_projection::TenantProjectionSpec;
 use waddle_operator_crd::{
     is_canonical_dns_name, is_canonical_localpart, validate_tenant_ingress_against_server,
-    validate_tenant_spec, GatewayRefSpec, IngressSpec, WaddleTenant,
+    validate_tenant_spec, GatewayRefSpec, IngressSpec, WaddleServer, WaddleTenant,
 };
 
 /// Mirror of the server's `TenantManifestSpec` (unknown top-level fields are ignored).
@@ -483,4 +488,248 @@ fn values_the_server_rejects_never_pass_operator_validation() {
             "{name}: the operator must reject what the server rejects"
         );
     }
+}
+
+/// Mirror of the server's `ExtensionConfig` (`waddle-extensions/src/config`), which reads
+/// `WADDLE_EXTENSIONS_JSON`. Unknown fields are denied here so a renamed or misspelled key
+/// the server would silently ignore fails the test instead.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ServerExtensionConfig {
+    enabled: bool,
+    #[serde(rename = "cacheDir")]
+    cache_dir: String,
+    modules: Vec<ServerExtensionModule>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ServerExtensionModule {
+    name: String,
+    registry: String,
+    digest: String,
+    namespace: String,
+    config: serde_json::Value,
+    #[serde(rename = "capabilityGrants")]
+    capability_grants: Vec<ServerCapability>,
+    #[serde(rename = "allowedHttpOrigins")]
+    allowed_http_origins: Vec<String>,
+    #[serde(rename = "providerRoomGrants")]
+    provider_room_grants: Vec<String>,
+    #[serde(rename = "roomObservation", default)]
+    room_observation: Option<ServerRoomObservation>,
+    #[serde(rename = "runtimeLimits", default)]
+    runtime_limits: Option<ServerRuntimeLimits>,
+}
+
+/// The server's `ExtensionCapability` wire tokens.
+#[derive(Debug, Deserialize)]
+enum ServerCapability {
+    #[serde(rename = "room.result.publish")]
+    RoomResultPublish,
+    #[serde(rename = "message.enrich")]
+    MessageEnrich,
+    #[serde(rename = "message.observe")]
+    MessageObserve,
+    #[serde(rename = "host.channels.read")]
+    HostChannelsRead,
+    #[serde(rename = "host.spaces.read")]
+    HostSpacesRead,
+    #[serde(rename = "host.members.read")]
+    HostMembersRead,
+    #[serde(rename = "host.presence.read")]
+    HostPresenceRead,
+    #[serde(rename = "host.mam.read")]
+    HostMamRead,
+    #[serde(rename = "host.roster.read")]
+    HostRosterRead,
+    #[serde(rename = "host.message.send")]
+    HostMessageSend,
+    #[serde(rename = "outbound.http.request")]
+    OutboundHttpRequest,
+    #[serde(rename = "commands")]
+    Commands,
+    #[serde(rename = "launch")]
+    Launch,
+    #[serde(rename = "pubsub.publish")]
+    PubSubPublish,
+    #[serde(rename = "artifact.reference")]
+    ArtifactReference,
+    #[serde(rename = "ui.declarative")]
+    UiDeclarative,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ServerRoomObservation {
+    generation: u64,
+    scope: ServerObservationScope,
+    #[serde(default)]
+    max_concurrent: Option<u32>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(tag = "kind", content = "rooms", rename_all = "kebab-case")]
+enum ServerObservationScope {
+    Rooms(Vec<String>),
+    AllHostedRooms,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ServerRuntimeLimits {
+    #[serde(default)]
+    invocation_timeout_ms: Option<u32>,
+    #[serde(default)]
+    wasm_fuel: Option<u64>,
+    #[serde(default)]
+    memory_bytes: Option<u64>,
+    #[serde(default)]
+    http_timeout_ms: Option<u32>,
+    #[serde(default)]
+    http_max_request_bytes: Option<u32>,
+    #[serde(default)]
+    http_max_response_bytes: Option<u32>,
+    #[serde(default)]
+    http_max_requests: Option<u32>,
+}
+
+/// The production extension set (`server/deployment.cue` `#PublishedExtensionModules`) as a
+/// `WaddleServer` extensions block must render a catalog the server's loader accepts.
+#[test]
+fn extension_catalog_parses_under_the_server_config_shape() {
+    let digest = |c: char| format!("sha256:{}", c.to_string().repeat(64));
+    let ws: WaddleServer = serde_json::from_value(serde_json::json!({
+        "apiVersion": "waddle.social/v1alpha1",
+        "kind": "WaddleServer",
+        "metadata": { "name": "waddle", "namespace": "waddle-next", "uid": "u-1" },
+        "spec": {
+            "baseUrl": "https://next.apps.waddle.chat",
+            "xmpp": { "domain": "waddle.social" },
+            "storage": { "backend": "Turso", "turso": { "dataDir": "/var/lib/waddle/tenants" } },
+            "authz": { "backend": "OpenFga", "openfga": {
+                "serviceName": "openfga", "port": 8080, "scheme": "http",
+                "authSecretRef": { "name": "openfga-auth", "key": "api-token" }
+            } },
+            "secrets": { "mode": "ExternalSecrets", "externalSecrets": {
+                "externalSecretName": "waddle-runtime-secrets"
+            } },
+            "extensions": { "modules": [
+                {
+                    "name": "ai-chatbot",
+                    "registry": "ghcr.io/waddle-social/waddle/extensions/ai-chatbot",
+                    "digest": digest('a'),
+                    "namespace": "urn:waddle:ai-chatbot:1",
+                    "config": { "provider": "openrouter", "deployment": "default", "model": "openrouter/free" },
+                    "capabilityGrants": [
+                        "message.enrich", "host.mam.read", "host.members.read",
+                        "host.channels.read", "host.spaces.read", "host.message.send", "commands"
+                    ]
+                },
+                {
+                    "name": "github",
+                    "registry": "ghcr.io/waddle-social/waddle/extensions/github",
+                    "digest": digest('b'),
+                    "namespace": "urn:waddle:web-integration:1",
+                    "config": { "admins": ["rawkode@waddle.social"] },
+                    "providerRoomGrants": ["github-actions@muc.waddle.social"],
+                    "capabilityGrants": ["message.enrich", "host.message.send", "commands", "pubsub.publish"]
+                },
+                {
+                    "name": "jev-judgments",
+                    "registry": "ghcr.io/waddle-social/waddle/extensions/jev-judgments",
+                    "digest": digest('c'),
+                    "namespace": "urn:waddle:safety-scores:1",
+                    "config": { "provider": "openrouter", "model": "typesafe/jev-1.13", "credential_name": "default" },
+                    "capabilityGrants": ["message.observe", "room.result.publish"],
+                    "roomObservation": {
+                        "generation": 3,
+                        "scope": { "kind": "rooms", "rooms": [] },
+                        "maxConcurrent": 8
+                    },
+                    "runtimeLimits": {
+                        "invocationTimeoutMs": 10000,
+                        "httpTimeoutMs": 4000,
+                        "httpMaxResponseBytes": 65536,
+                        "httpMaxRequests": 1
+                    }
+                }
+            ] }
+        }
+    }))
+    .expect("server parses");
+    let _validated = waddle_operator_crd::validate_spec(&ws.spec).expect("spec validates");
+    ws.validate_cel().expect("CEL validates");
+
+    let bindings = ResolvedRuntimeBindings {
+        storage: StorageBinding::Turso {
+            data_dir: "/var/lib/waddle/tenants".to_owned(),
+        },
+        authz: AuthzBinding::OpenFga(OpenFgaBinding {
+            endpoint: "http://openfga:8080".to_owned(),
+            consistency: "higher_consistency".to_owned(),
+            auth_secret_ref: None,
+        }),
+        runtime_secret_name: "waddle-runtime-secrets".to_owned(),
+        extra_secret_refs: Vec::new(),
+        clustering_keypool_secret_name: None,
+        deployment_uuid: None,
+        lineage_action: None,
+        secrets_checksum: None,
+        session_key_fingerprint: None,
+        occupant_id_fingerprint: None,
+        eso_api_version: Some(DiscoveredEsoVersion::V1),
+    };
+    let cm = build_config_map(&ws, &bindings).expect("configmap");
+    let raw = cm
+        .data
+        .as_ref()
+        .and_then(|data| data.get("WADDLE_EXTENSIONS_JSON"))
+        .expect("WADDLE_EXTENSIONS_JSON rendered");
+    let config: ServerExtensionConfig =
+        serde_json::from_str(raw).unwrap_or_else(|err| panic!("server rejects {raw}: {err}"));
+
+    assert!(config.enabled);
+    assert_eq!(config.cache_dir, "/var/lib/waddle/extensions");
+    assert_eq!(config.modules.len(), 3);
+    for module in &config.modules {
+        assert!(!module.name.is_empty() && !module.registry.is_empty());
+        assert!(module
+            .registry
+            .rsplit('/')
+            .next()
+            .is_some_and(|s| !s.contains(':')));
+        assert!(
+            module.digest.starts_with("sha256:") && module.namespace.starts_with("urn:waddle:")
+        );
+        assert!(module.config.is_object());
+        assert!(module.allowed_http_origins.is_empty());
+    }
+    assert_eq!(config.modules[0].capability_grants.len(), 7);
+    assert_eq!(
+        config.modules[1].provider_room_grants,
+        ["github-actions@muc.waddle.social"]
+    );
+    let jev = &config.modules[2];
+    let observation = jev.room_observation.as_ref().expect("observation");
+    assert_eq!(
+        (observation.generation, observation.max_concurrent),
+        (3, Some(8))
+    );
+    assert!(matches!(&observation.scope, ServerObservationScope::Rooms(rooms) if rooms.is_empty()));
+    let limits = jev.runtime_limits.as_ref().expect("limits");
+    assert_eq!(
+        (
+            limits.invocation_timeout_ms,
+            limits.http_timeout_ms,
+            limits.http_max_response_bytes,
+            limits.http_max_requests
+        ),
+        (Some(10_000), Some(4_000), Some(65_536), Some(1))
+    );
+    assert!(
+        limits.wasm_fuel.is_none()
+            && limits.memory_bytes.is_none()
+            && limits.http_max_request_bytes.is_none()
+    );
 }

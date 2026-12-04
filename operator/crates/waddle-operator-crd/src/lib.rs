@@ -16,7 +16,9 @@ pub use canonical::{
 };
 pub use dependencies::{
     AuthzBackendKind, AuthzSpec, BrokerKmsProviderKind, BrokerKmsSpec, BrokerSpec,
-    CloudNativePgSource, ExtensionsSpec, ExternalPostgresSource, ExternalSpiceDbSource,
+    CloudNativePgSource, ExtensionCapabilityGrant, ExtensionModuleSpec,
+    ExtensionObservationScopeKind, ExtensionObservationScopeSpec, ExtensionRoomObservationSpec,
+    ExtensionRuntimeLimitsSpec, ExtensionsSpec, ExternalPostgresSource, ExternalSpiceDbSource,
     LocalObjectRef, OpenFgaDependencySpec, PostgresDependencySpec, PostgresSourceMode,
     RestrictedRuntimeRolesSpec, RestrictedRuntimeSpec, ScalewayKmsSpec, SecretKeyRef,
     SpiceDbDependencySpec, SpiceDbOperatorSource, SpiceDbSourceMode, StorageBackendKind,

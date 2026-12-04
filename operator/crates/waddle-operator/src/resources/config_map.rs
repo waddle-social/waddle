@@ -3,7 +3,10 @@ use std::collections::BTreeMap;
 use k8s_openapi::api::core::v1::ConfigMap;
 use kube::api::ObjectMeta;
 use sha2::{Digest, Sha256};
-use waddle_operator_crd::{BrokerKmsProviderKind, ContentDigest, WaddleServer};
+use waddle_operator_crd::{
+    BrokerKmsProviderKind, ContentDigest, ExtensionModuleSpec, ExtensionObservationScopeKind,
+    WaddleServer,
+};
 
 use crate::bindings::{AuthzBinding, ResolvedRuntimeBindings, StorageBinding};
 use crate::error::OperatorError;
@@ -311,22 +314,112 @@ fn insert_broker_env(data: &mut BTreeMap<String, String>, ws: &WaddleServer) {
     }
 }
 
+/// Renders `spec.extensions` into `WADDLE_EXTENSIONS_JSON`, the catalog the server's
+/// `ExtensionConfig::from_env` reads. Modules are digest-pinned OCI artifacts the server
+/// pulls into `cacheDir` itself, so no volumes or mounts are involved.
 fn insert_extensions_env(data: &mut BTreeMap<String, String>, ws: &WaddleServer) {
     let Some(ext) = &ws.spec.extensions else {
         return;
     };
-    data.insert(
-        "WADDLE_EXTENSIONS_ENABLED".to_owned(),
-        ext.enabled.to_string(),
-    );
-    if let Some(dir) = ext
-        .plugins_dir
+    let cache_dir = ext
+        .cache_dir
         .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-    {
-        data.insert("WADDLE_EXTENSIONS_PLUGINS_DIR".to_owned(), dir.to_owned());
+        .map(str::to_owned)
+        .unwrap_or_else(|| default_extensions_cache_dir(&ws.spec.persistence.mount_path));
+    let modules: Vec<serde_json::Value> = ext.modules.iter().map(extension_module_json).collect();
+    data.insert(
+        "WADDLE_EXTENSIONS_JSON".to_owned(),
+        serde_json::json!({
+            "enabled": ext.enabled,
+            "cacheDir": cache_dir,
+            "modules": modules,
+        })
+        .to_string(),
+    );
+}
+
+/// Extension artifact cache directory when `spec.extensions.cacheDir` is unset.
+fn default_extensions_cache_dir(persistence_mount_path: &str) -> String {
+    format!(
+        "{}/extensions",
+        persistence_mount_path.trim_end_matches('/')
+    )
+}
+
+/// One catalog entry in the server's wire shape. The server accepts camelCase aliases only
+/// for the module's top-level keys; `roomObservation` and `runtimeLimits` members and the
+/// scope tag are snake_case/kebab-case there.
+fn extension_module_json(module: &ExtensionModuleSpec) -> serde_json::Value {
+    use serde_json::{json, Map, Value};
+
+    let mut out = Map::new();
+    out.insert("name".to_owned(), json!(module.name));
+    out.insert("registry".to_owned(), json!(module.registry));
+    out.insert("digest".to_owned(), json!(module.digest));
+    out.insert("namespace".to_owned(), json!(module.namespace));
+    out.insert(
+        "config".to_owned(),
+        module.config.clone().unwrap_or_else(|| json!({})),
+    );
+    out.insert(
+        "capabilityGrants".to_owned(),
+        json!(module
+            .capability_grants
+            .iter()
+            .map(|grant| grant.as_str())
+            .collect::<Vec<_>>()),
+    );
+    out.insert(
+        "allowedHttpOrigins".to_owned(),
+        json!(module.allowed_http_origins),
+    );
+    out.insert(
+        "providerRoomGrants".to_owned(),
+        json!(module.provider_room_grants),
+    );
+    if let Some(observation) = &module.room_observation {
+        let scope = match (&observation.scope.kind, &observation.scope.rooms) {
+            (ExtensionObservationScopeKind::Rooms, rooms) => {
+                json!({ "kind": "rooms", "rooms": rooms.clone().unwrap_or_default() })
+            }
+            (ExtensionObservationScopeKind::AllHostedRooms, _) => {
+                json!({ "kind": "all-hosted-rooms" })
+            }
+        };
+        let mut obs = Map::new();
+        obs.insert("generation".to_owned(), json!(observation.generation));
+        obs.insert("scope".to_owned(), scope);
+        if let Some(max) = observation.max_concurrent {
+            obs.insert("max_concurrent".to_owned(), json!(max));
+        }
+        out.insert("roomObservation".to_owned(), Value::Object(obs));
     }
+    if let Some(limits) = &module.runtime_limits {
+        let mut lim = Map::new();
+        let mut put = |key: &str, value: Option<u64>| {
+            if let Some(value) = value {
+                lim.insert(key.to_owned(), json!(value));
+            }
+        };
+        put(
+            "invocation_timeout_ms",
+            limits.invocation_timeout_ms.map(u64::from),
+        );
+        put("wasm_fuel", limits.wasm_fuel);
+        put("memory_bytes", limits.memory_bytes);
+        put("http_timeout_ms", limits.http_timeout_ms.map(u64::from));
+        put(
+            "http_max_request_bytes",
+            limits.http_max_request_bytes.map(u64::from),
+        );
+        put(
+            "http_max_response_bytes",
+            limits.http_max_response_bytes.map(u64::from),
+        );
+        put("http_max_requests", limits.http_max_requests.map(u64::from));
+        out.insert("runtimeLimits".to_owned(), Value::Object(lim));
+    }
+    Value::Object(out)
 }
 
 fn insert_telemetry_env(
