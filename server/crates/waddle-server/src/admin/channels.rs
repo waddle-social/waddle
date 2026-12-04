@@ -2315,18 +2315,13 @@ async fn run_create(
     // The tenant may hold only `maxRooms` rooms. The creation slot is held
     // until the channel exists, so the count includes every room admitted
     // before this one.
-    let tenant = state
+    let _room_admission = match state
         .tenant_resolver
         .active_tenant(scope.tenant.tenant_id())
-        .filter(|tenant| tenant.quotas.max_rooms.is_some());
-    let _room_admission = match &tenant {
-        Some(tenant) => {
-            let admission = state.tenant_room_admission.lock(&tenant.tenant_id).await;
-            crate::server::tenant_quotas::ensure_room_quota(state, tenant)
-                .await
-                .map_err(room_quota_err)?;
-            Some(admission)
-        }
+    {
+        Some(tenant) => crate::server::tenant_quotas::admit_room_creation(state, &tenant)
+            .await
+            .map_err(room_quota_err)?,
         None => None,
     };
     let localpart = mint_channel_localpart(&args.name);

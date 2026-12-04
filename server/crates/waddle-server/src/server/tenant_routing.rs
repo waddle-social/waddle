@@ -389,6 +389,16 @@ impl TenantRoutingTable {
             .is_some_and(|peers| peers.contains(to))
     }
 
+    /// `fallback`, the default tenant, with the quotas a manifest naming it
+    /// sets: the fallback is built before any manifest is read.
+    fn fallback_with_quotas(&self, fallback: &ResolvedTenant) -> ResolvedTenant {
+        let mut tenant = fallback.clone();
+        if let Some(spec) = self.spec_of(&fallback.tenant_id) {
+            tenant.quotas = TenantQuotas::from_spec(spec.quotas.as_ref());
+        }
+        tenant
+    }
+
     /// Every active tenant of this table once, ordered by tenant id: the
     /// default tenant as `fallback` describes it unless a manifest names its
     /// hosts.
@@ -402,7 +412,7 @@ impl TenantRoutingTable {
             .cloned()
             .collect();
         if seen.insert(fallback.tenant_id.clone()) {
-            tenants.push(fallback.clone());
+            tenants.push(self.fallback_with_quotas(fallback));
         }
         tenants.sort_by(|a, b| a.tenant_id.as_str().cmp(b.tenant_id.as_str()));
         tenants
@@ -618,8 +628,14 @@ impl TenantHostResolver {
         &self,
         matches: impl Fn(&ResolvedTenant) -> bool,
     ) -> Option<ResolvedTenant> {
-        if !self.multi_tenant || matches(&self.fallback) {
+        if !self.multi_tenant {
             return Some(self.fallback.clone());
+        }
+        if matches(&self.fallback) {
+            return Some(match self.snapshot() {
+                Ok(table) => table.fallback_with_quotas(&self.fallback),
+                Err(_) => self.fallback.clone(),
+            });
         }
         let table = self.snapshot().ok()?;
         table

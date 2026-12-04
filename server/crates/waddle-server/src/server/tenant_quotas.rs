@@ -295,3 +295,21 @@ pub(crate) async fn ensure_room_quota(
     }
     Ok(())
 }
+
+/// Admit the creation of a room of `tenant`: the creation slot, held until
+/// the room exists, when the tenant has a `maxRooms` and it is not reached.
+/// A tenant without the limit is not serialized (`Ok(None)`).
+pub(crate) async fn admit_room_creation(
+    app_state: &crate::server::AppState,
+    tenant: &crate::server::tenant_routing::ResolvedTenant,
+) -> Result<Option<tokio::sync::OwnedMutexGuard<()>>, RoomQuotaError> {
+    if tenant.quotas.max_rooms.is_none() {
+        return Ok(None);
+    }
+    let admission = app_state
+        .tenant_room_admission
+        .lock(&tenant.tenant_id)
+        .await;
+    ensure_room_quota(app_state, tenant).await?;
+    Ok(Some(admission))
+}

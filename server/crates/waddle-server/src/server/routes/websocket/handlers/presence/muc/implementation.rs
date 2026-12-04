@@ -1406,49 +1406,45 @@ pub(in crate::server::routes::websocket::handlers::presence::muc) async fn handl
                 // may hold only `maxRooms` of them. The creation slot is held
                 // until the room exists, so the count the check reads
                 // includes every room admitted before it.
-                let _room_admission = if managed_channel.is_none() {
+                let room_admission = if managed_channel.is_none() {
                     let app_state = &state.deps.app_state;
                     match app_state
                         .tenant_resolver
                         .tenant_for_muc_domain(room_jid.domain().as_str())
                     {
-                        Some(tenant) if tenant.quotas.max_rooms.is_some() => {
-                            let admission = app_state
-                                .tenant_room_admission
-                                .lock(&tenant.tenant_id)
-                                .await;
-                            if let Err(error) =
-                                crate::server::tenant_quotas::ensure_room_quota(app_state, &tenant)
-                                    .await
-                            {
-                                warn!(
-                                    tenant = %tenant.tenant_id,
-                                    room = %room_jid,
-                                    %error,
-                                    "MUC room creation refused by the tenant room quota"
-                                );
-                                return deny_join_admission(
-                                    room_jid,
-                                    sender_jid,
-                                    &nick,
-                                    false,
-                                    JoinAdmissionDenial {
-                                        condition:
-                                            waddle_xmpp::telemetry::attributes::StanzaErrorCondition::ResourceConstraint,
-                                        error_type: ErrorType::Wait,
-                                        deny_reason:
-                                            waddle_xmpp::telemetry::attributes::MucJoinDenyReason::RoomQuotaReached,
-                                        resolver_outcome,
-                                        message: "This community has reached its room limit.",
-                                    },
-                                );
-                            }
-                            Some(admission)
+                        Some(tenant) => {
+                            crate::server::tenant_quotas::admit_room_creation(app_state, &tenant)
+                                .await
+                                .map_err(|error| {
+                                    warn!(
+                                        tenant = %tenant.tenant_id,
+                                        room = %room_jid,
+                                        %error,
+                                        "MUC room creation refused by the tenant room quota"
+                                    );
+                                })
                         }
-                        _ => None,
+                        None => Ok(None),
                     }
                 } else {
-                    None
+                    Ok(None)
+                };
+                let Ok(_room_admission) = room_admission else {
+                    return deny_join_admission(
+                        room_jid,
+                        sender_jid,
+                        &nick,
+                        false,
+                        JoinAdmissionDenial {
+                            condition:
+                                waddle_xmpp::telemetry::attributes::StanzaErrorCondition::ResourceConstraint,
+                            error_type: ErrorType::Wait,
+                            deny_reason:
+                                waddle_xmpp::telemetry::attributes::MucJoinDenyReason::RoomQuotaReached,
+                            resolver_outcome,
+                            message: "This community has reached its room limit.",
+                        },
+                    );
                 };
 
                 let mut config = managed_channel
