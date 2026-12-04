@@ -255,3 +255,49 @@ async fn due_rooms_are_those_of_the_observers_own_tenant() {
     assert_eq!(due_a, vec![jid(ROOM_A)]);
     assert_eq!(due_b, vec![jid(ROOM_B)]);
 }
+
+/// A database provisioned when observers were keyed by plugin alone is
+/// upgraded in place, not refused: its tenant-less rows are dropped (the
+/// startup sync rebuilds them per tenant) and the table gains the tenant key.
+#[tokio::test]
+async fn a_database_with_the_plugin_keyed_table_is_upgraded_in_place() {
+    let (db, uow) = setup().await;
+    {
+        let conn = db.guard().await.expect("connection");
+        conn.execute("DROP TABLE extension_room_observers", ())
+            .await
+            .expect("drop");
+        conn.execute(
+            "CREATE TABLE extension_room_observers (plugin_id TEXT PRIMARY KEY, generation BIGINT NOT NULL, identity TEXT NOT NULL, scope_json TEXT NOT NULL, max_concurrent BIGINT NOT NULL)",
+            (),
+        )
+        .await
+        .expect("old table");
+        conn.execute(
+            "INSERT INTO extension_room_observers VALUES ('shared-observer', 1, 'x', '\"AllHostedRooms\"', 1)",
+            (),
+        )
+        .await
+        .expect("old row");
+    }
+    initialize_room_observations(&db).await.expect("upgrade");
+    assert_eq!(
+        integer(&db, "SELECT COUNT(*) FROM extension_room_observers").await,
+        0
+    );
+    sync(
+        &uow,
+        MUC_A,
+        &observer(1, 'a'),
+        Utc::now().timestamp_millis(),
+    )
+    .await;
+    assert_eq!(
+        integer(
+            &db,
+            "SELECT COUNT(*) FROM extension_room_observers WHERE muc_domain = 'muc.a.test'"
+        )
+        .await,
+        1
+    );
+}
