@@ -48,11 +48,9 @@ spec:
     maxStorageBytes: 10737418240
     maxInferenceSpendMicrocents: 100000000
   extensions:
-    # No plugins are enabled: this deployment's extension catalog
-    # (WADDLE_EXTENSIONS_JSON) is empty, because the operator does not render
-    # extension modules and the server image ships none. List a plugin here
-    # only once the WaddleServer catalog lists it, or the server logs
-    # "tenant enables a plugin this deployment's catalog does not list".
+    enabledPlugins:
+      - ai-chatbot
+      - jev-judgments
     approvedProviders:
       - openrouter
     approvedModels:

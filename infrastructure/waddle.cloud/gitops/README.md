@@ -45,7 +45,8 @@ artifact from `main`:
 Edits to `waddle-operator/` therefore ship with the next operator build (they
 trigger one), and the copies of `waddle-server/` and `waddle-operator/` in the
 bootstrap bundle are not applied. The rest of `waddle-next/` ships in this
-bundle; `infra-waddle-next` substitutes `${WADDLE_NEXT_SERVER_IMAGE_DIGEST}`
+bundle; `infra-waddle-next` substitutes `${WADDLE_NEXT_SERVER_IMAGE_DIGEST}` and the
+`${WADDLE_NEXT_EXT_*_DIGEST}` extension module digests
 from the `waddle-next-server-image` ConfigMap, so a literal `${` in
 `waddle-next/` must be written `$${`.
 

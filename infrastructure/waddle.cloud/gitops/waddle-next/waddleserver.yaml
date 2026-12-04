@@ -52,6 +52,49 @@ spec:
     cellSpiffeId: spiffe://waddle.social/ns/waddle-next/sa/waddle
   extensions:
     enabled: true
+    # Module digests are substituted by infra-waddle-next from the
+    # waddle-next-server-image ConfigMap. Module settings mirror the
+    # legacy chart's #PublishedExtensionModules (server/deployment.cue).
+    modules:
+      - name: ai-chatbot
+        registry: ghcr.io/waddle-social/waddle/extensions/ai-chatbot
+        digest: ${WADDLE_NEXT_EXT_AI_CHATBOT_DIGEST}
+        namespace: urn:waddle:ai-chatbot:1
+        config:
+          provider: openrouter
+          deployment: default
+          model: openrouter/free
+        capabilityGrants:
+          - message.enrich
+          - host.mam.read
+          - host.members.read
+          - host.channels.read
+          - host.spaces.read
+          - host.message.send
+          - commands
+      - name: jev-judgments
+        registry: ghcr.io/waddle-social/waddle/extensions/jev-judgments
+        digest: ${WADDLE_NEXT_EXT_JEV_JUDGMENTS_DIGEST}
+        namespace: urn:waddle:safety-scores:1
+        config:
+          provider: openrouter
+          deployment: default
+          model: typesafe/jev-1.13
+          credential_name: default
+        capabilityGrants:
+          - message.observe
+          - room.result.publish
+        roomObservation:
+          generation: 3
+          scope:
+            kind: rooms
+            rooms: []
+          maxConcurrent: 8
+        runtimeLimits:
+          invocationTimeoutMs: 10000
+          httpTimeoutMs: 4000
+          httpMaxResponseBytes: 65536
+          httpMaxRequests: 1
   secrets:
     mode: ExternalSecrets
     externalSecrets:

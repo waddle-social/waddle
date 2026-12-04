@@ -1490,12 +1490,26 @@ schema.#Project & {
 					  --artifact ghcr.io/waddle-social/waddle/gitops-waddle-operator:latest \
 					  -- \#(strings.Join(_operatorRolloutPaths, " "))
 
+					# Extension digests come from the same sources as the legacy
+					# gitops-waddle-server publish: publishContainerImage pushed
+					# ai-chatbot as extensions/ai-chatbot:sha-<short>, while the
+					# jev-judgments observer is the deliberately released artifact
+					# pinned in observer-release.json.
+					ai_chatbot_digest="$(oras resolve "ghcr.io/waddle-social/waddle/extensions/ai-chatbot:sha-${SHORT_SHA}")"
+					jev_judgments_digest="$(python3 scripts/observer_release.py digest)"
+					for ext_digest in "${ai_chatbot_digest}" "${jev_judgments_digest}"; do
+					  if ! [[ "${ext_digest}" =~ ^sha256:[a-f0-9]{64}$ ]] || [ "${ext_digest}" = "${placeholder_digest}" ]; then
+					    echo "Invalid extension digest: ${ext_digest}" >&2
+					    exit 1
+					  fi
+					done
+
 					stage="$(mktemp -d)"
 					cp ../infrastructure/waddle.cloud/gitops/waddle-next-server-image/*.yaml "${stage}/"
-					DIGEST="${digest}" FULL_SHA="${FULL_SHA}" yq -i '.data.WADDLE_NEXT_SERVER_IMAGE_DIGEST = strenv(DIGEST) | .data.WADDLE_NEXT_SERVER_GIT_SHA = strenv(FULL_SHA)' "${stage}/configmap.yaml"
+					DIGEST="${digest}" FULL_SHA="${FULL_SHA}" AI_CHATBOT_DIGEST="${ai_chatbot_digest}" JEV_JUDGMENTS_DIGEST="${jev_judgments_digest}" yq -i '.data.WADDLE_NEXT_SERVER_IMAGE_DIGEST = strenv(DIGEST) | .data.WADDLE_NEXT_SERVER_GIT_SHA = strenv(FULL_SHA) | .data.WADDLE_NEXT_EXT_AI_CHATBOT_DIGEST = strenv(AI_CHATBOT_DIGEST) | .data.WADDLE_NEXT_EXT_JEV_JUDGMENTS_DIGEST = strenv(JEV_JUDGMENTS_DIGEST)' "${stage}/configmap.yaml"
 					render="$(mktemp)"
 					kubectl kustomize "${stage}" > "${render}"
-					yq -e "select(.kind == \"ConfigMap\" and .metadata.name == \"waddle-next-server-image\" and .metadata.namespace == \"flux-system\") | .data.WADDLE_NEXT_SERVER_IMAGE_DIGEST == \"${digest}\" and .data.WADDLE_NEXT_SERVER_GIT_SHA == \"${FULL_SHA}\"" "${render}" > /dev/null
+					yq -e "select(.kind == \"ConfigMap\" and .metadata.name == \"waddle-next-server-image\" and .metadata.namespace == \"flux-system\") | .data.WADDLE_NEXT_SERVER_IMAGE_DIGEST == \"${digest}\" and .data.WADDLE_NEXT_SERVER_GIT_SHA == \"${FULL_SHA}\" and .data.WADDLE_NEXT_EXT_AI_CHATBOT_DIGEST == \"${ai_chatbot_digest}\" and .data.WADDLE_NEXT_EXT_JEV_JUDGMENTS_DIGEST == \"${jev_judgments_digest}\"" "${render}" > /dev/null
 					if grep -q "${placeholder_digest}" "${render}"; then
 					  echo "refusing to publish the all-zero digest placeholder" >&2
 					  exit 1
@@ -1508,6 +1522,8 @@ schema.#Project & {
 				"""#]
 			inputs: [
 				"scripts/operator_rollout_gate.py",
+				"scripts/observer_release.py",
+				"observer-release.json",
 				schema.#ModuleFiles & {paths: [
 					"infrastructure/waddle.cloud/gitops/waddle-next-server-image/**",
 				]},
