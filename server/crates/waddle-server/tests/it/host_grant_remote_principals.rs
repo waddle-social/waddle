@@ -368,3 +368,76 @@ async fn subdomains_and_served_accounts_on_streams_are_not_trusted_homes() {
         );
     }
 }
+
+/// Trusted homes are a tenant's own (ADR-0021): the snapshot lists the
+/// operator's homes, but a tenant with a manifest trusts exactly the homes
+/// its manifest lists, and another tenant's list never reaches it.
+#[tokio::test]
+async fn a_tenants_trusted_homes_are_its_manifests_and_no_other_tenants() {
+    use std::collections::BTreeSet;
+    use waddle_server::server::tenant_routing::TenantTrustedHomes;
+
+    let snapshot = Snapshot::trusting().load().await;
+    let principals = |homes: TenantTrustedHomes| {
+        PrincipalPolicy::new(served(), Some(snapshot.clone())).with_tenant_trusted_homes(homes)
+    };
+    let admin = bare(TRUSTED_ADMIN);
+    let evidence = pkix(TrustProfileKind::PrivateCa);
+    let services = [domain("muc.example.com"), domain("spaces.example.com")];
+
+    // A tenant whose manifest lists the home trusts it.
+    let lists = principals(TenantTrustedHomes::Listed(BTreeSet::from([domain(
+        TRUSTED_HOME,
+    )])));
+    let PrincipalWitness::Remote(witness) = lists.witness(&admin, &evidence) else {
+        panic!("a remote principal");
+    };
+    assert!(witness.trusted_home_listed() && witness.privilege_honoured());
+    let issuing = IssuancePolicy::for_principals(&lists, services.clone()).expect("policy");
+    assert_eq!(
+        issuing.check(&subject(TRUSTED_ADMIN), RoomAffiliation::Admin),
+        Ok(IssuanceBasis::TrustedHome)
+    );
+
+    // A tenant of the same server whose manifest lists none does not, though
+    // the snapshot the process runs lists the home for the operator.
+    for none in [
+        TenantTrustedHomes::Listed(BTreeSet::new()),
+        TenantTrustedHomes::NoTenant,
+    ] {
+        let unlisted = principals(none);
+        assert!(unlisted.trusted_homes().is_empty());
+        let PrincipalWitness::Remote(witness) = unlisted.witness(&admin, &evidence) else {
+            panic!("a remote principal");
+        };
+        assert!(!witness.trusted_home_listed());
+        assert!(!witness.trusted_home());
+        assert!(!witness.privilege_honoured());
+        let issuing = IssuancePolicy::for_principals(&unlisted, services.clone()).expect("policy");
+        assert_eq!(
+            issuing.check(&subject(TRUSTED_ADMIN), RoomAffiliation::Admin),
+            Err(IssuanceRefusal::UntrustedHome)
+        );
+        assert!(!issuing.admits_privileged_subject(&admin));
+    }
+
+    // A tenant served without a manifest reads the snapshot's list.
+    let snapshot_list = principals(TenantTrustedHomes::Snapshot);
+    assert_eq!(snapshot_list.trusted_homes(), vec![domain(TRUSTED_HOME)]);
+    let PrincipalWitness::Remote(witness) = snapshot_list.witness(&admin, &evidence) else {
+        panic!("a remote principal");
+    };
+    assert!(witness.privilege_honoured());
+
+    // A listed home the snapshot's peer admission refuses is not trusted.
+    let refused = principals(TenantTrustedHomes::Listed(BTreeSet::from([domain(
+        "unadmitted.example",
+    )])));
+    let PrincipalWitness::Remote(witness) =
+        refused.witness(&bare("admin@unadmitted.example"), &evidence)
+    else {
+        panic!("a remote principal");
+    };
+    assert!(witness.trusted_home_listed());
+    assert!(!witness.trusted_home());
+}

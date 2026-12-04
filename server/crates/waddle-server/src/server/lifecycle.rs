@@ -73,10 +73,9 @@ pub async fn start_with_config(
     // S2S is off unless configured. Its snapshot, with every credential,
     // trust profile and limit, is loaded and validated before any S2S
     // socket exists; while it is off nothing S2S is read, bound or dialled.
-    let s2s_config = crate::s2s::conn::load_enabled_config(&xmpp_config).await?;
-    if let Some(config) = &s2s_config {
-        check_trusted_homes(config, &xmpp_config)?;
-    }
+    // Its local domains and trusted homes are checked against the active
+    // tenants once the routing table that names them exists.
+    let s2s_config = crate::s2s::conn::load_enabled_config().await?;
 
     // Acquire listeners: inherited from parent process, or bind fresh.
     // Two explicit paths — no silent fallback.
@@ -291,10 +290,17 @@ pub async fn start_with_config(
     };
     let permission_actor_impl =
         permission_actor_impl.with_tenant_resolver(Arc::clone(&tenant_resolver));
+    let served_tenants =
+        crate::s2s::route::ServedTenants::of_resolver(Arc::clone(&tenant_resolver));
+    if let Some(config) = &s2s_config {
+        crate::s2s::conn::check_local_domains(config, &served_tenants)?;
+        check_trusted_homes(config, &tenant_resolver)?;
+    }
     let permission_actor_impl = with_replica_privileged_issuance(
         permission_actor_impl,
         &xmpp_config,
         s2s_config.as_deref(),
+        Some(&*tenant_resolver),
     );
     info!(
         backend = permission_actor_impl.backend_name(),
@@ -475,7 +481,7 @@ pub async fn start_with_config(
     let s2s_router = match s2s_config.as_ref() {
         Some(config) => Some(start_s2s_router(
             Arc::clone(config),
-            &xmpp_config,
+            served_tenants.clone(),
             db_pool.global().clone(),
             stop_token.clone(),
         )?),
@@ -688,42 +694,58 @@ pub(in crate::server) async fn bootstrap_and_register_store_lineage(
     Ok(())
 }
 
-/// Every trusted home of the S2S snapshot must be a remote domain host
-/// grants can be issued to (ADR-0020 D8): neither the account domain nor a
-/// domain of one of this deployment's services, the call mixer included.
-/// The snapshot's loader
-/// refuses the domains it names as local; this refuses the service domains
-/// it does not know, and a service domain that is not canonical, which no
-/// issuance policy can be built from. A deployment whose XMPP domain is not
-/// canonical is refused later in startup, with its own error.
+/// Every trusted home of every active tenant must be a remote domain host
+/// grants can be issued to (ADR-0020 D8): neither the tenant's account
+/// domain nor a domain of one of its services, the call mixer included. The
+/// snapshot's loader refuses the domains it names as local; this refuses the
+/// service domains it does not know, and a service domain that is not
+/// canonical, which no issuance policy can be built from. A tenant whose
+/// XMPP domain is not canonical is refused later in startup, with its own
+/// error.
 fn check_trusted_homes(
     config: &crate::s2s::config::S2sConfig,
-    xmpp_config: &XmppConfig,
+    resolver: &crate::server::tenant_routing::TenantHostResolver,
 ) -> anyhow::Result<()> {
-    use crate::permissions::host_grant::{
-        FederationSnapshot, PrincipalPolicy, ServedAccountDomains,
-    };
-    let Ok(account) = waddle_xmpp::identity::CanonicalDomain::parse_canonical(&xmpp_config.domain)
-    else {
-        return Ok(());
-    };
-    let principals = PrincipalPolicy::new(
-        ServedAccountDomains::new([account]),
-        Some(FederationSnapshot::of(config)),
-    );
-    crate::server::routes::websocket::XmppServiceDomains::new(
-        &xmpp_config.domain,
-        xmpp_config.muc_domain.as_str(),
-        xmpp_config.spaces_jid.domain().as_str(),
+    use crate::permissions::host_grant::FederationSnapshot;
+    for tenant in resolver.active_tenants() {
+        let Some(principals) = tenant_principals(
+            tenant.xmpp_domain.as_str(),
+            Some(FederationSnapshot::of(config)),
+            Some(resolver),
+        ) else {
+            continue;
+        };
+        tenant
+            .service_domains()
+            .host_grant_issuance_policy(&principals)
+            .ok_or_else(|| {
+                anyhow::anyhow!(
+                    "S2S configuration: a trusted home of tenant '{}' names a domain of one of \
+                     its services, or a service domain is not canonical",
+                    tenant.tenant_id
+                )
+            })?;
+    }
+    Ok(())
+}
+
+/// The principals the tenant whose accounts live at `account_domain` decides
+/// grants under: its own domain, `federation` and its own trusted homes.
+/// `None` when the domain is not canonical.
+fn tenant_principals(
+    account_domain: &str,
+    federation: Option<crate::permissions::host_grant::FederationSnapshot>,
+    resolver: Option<&crate::server::tenant_routing::TenantHostResolver>,
+) -> Option<crate::permissions::host_grant::PrincipalPolicy> {
+    use crate::permissions::host_grant::{PrincipalPolicy, ServedAccountDomains};
+    use crate::server::tenant_routing::TenantTrustedHomes;
+    let account = waddle_xmpp::identity::CanonicalDomain::parse_canonical(account_domain).ok()?;
+    Some(
+        PrincipalPolicy::new(ServedAccountDomains::new([account]), federation)
+            .with_tenant_trusted_homes(resolver.map_or(TenantTrustedHomes::Snapshot, |resolver| {
+                resolver.trusted_homes_of_account_domain(account_domain)
+            })),
     )
-    .host_grant_issuance_policy(&principals)
-    .map(|_| ())
-    .ok_or_else(|| {
-        anyhow::anyhow!(
-            "S2S configuration: admission.trusted_homes names a domain of one of this \
-             deployment's services, or a service domain is not canonical"
-        )
-    })
 }
 
 /// `actor` deciding issuance of the privileged relations as this replica
@@ -736,8 +758,13 @@ pub(crate) fn with_replica_privileged_issuance(
     actor: crate::permissions::PermissionActor,
     xmpp_config: &XmppConfig,
     s2s_config: Option<&crate::s2s::config::S2sConfig>,
+    resolver: Option<&crate::server::tenant_routing::TenantHostResolver>,
 ) -> crate::permissions::PermissionActor {
-    actor.with_privileged_issuance(replica_privileged_issuance(xmpp_config, s2s_config))
+    actor.with_privileged_issuance(replica_privileged_issuance(
+        xmpp_config,
+        s2s_config,
+        resolver,
+    ))
 }
 
 /// The accounts a privileged relation may be written for on this replica:
@@ -748,18 +775,16 @@ pub(crate) fn with_replica_privileged_issuance(
 fn replica_privileged_issuance(
     xmpp_config: &XmppConfig,
     s2s_config: Option<&crate::s2s::config::S2sConfig>,
+    resolver: Option<&crate::server::tenant_routing::TenantHostResolver>,
 ) -> crate::permissions::host_grant::IssuancePolicy {
-    use crate::permissions::host_grant::{
-        FederationSnapshot, IssuancePolicy, PrincipalPolicy, ServedAccountDomains,
-    };
-    let Ok(account) = waddle_xmpp::identity::CanonicalDomain::parse_canonical(&xmpp_config.domain)
-    else {
+    use crate::permissions::host_grant::{FederationSnapshot, IssuancePolicy};
+    let Some(principals) = tenant_principals(
+        &xmpp_config.domain,
+        s2s_config.map(FederationSnapshot::of),
+        resolver,
+    ) else {
         return IssuancePolicy::default();
     };
-    let principals = PrincipalPolicy::new(
-        ServedAccountDomains::new([account]),
-        s2s_config.map(FederationSnapshot::of),
-    );
     crate::server::routes::websocket::XmppServiceDomains::new(
         &xmpp_config.domain,
         xmpp_config.muc_domain.as_str(),
@@ -781,22 +806,15 @@ fn router_limits(config: &crate::s2s::config::S2sConfig) -> crate::s2s::route::R
     }
 }
 
-/// The S2S router for an enabled S2S configuration: the destinations this
-/// deployment serves, exactly as the WebSocket classifier sees them, and the
-/// shared correlation and remote room tables in the global database.
+/// The S2S router for an enabled S2S configuration: the destinations the
+/// active tenants serve, read from the live routing table, and the shared
+/// correlation and remote room tables in the global database.
 fn start_s2s_router(
     config: Arc<crate::s2s::config::S2sConfig>,
-    xmpp_config: &XmppConfig,
+    served: crate::s2s::route::ServedTenants,
     global: crate::db::Database,
     stop: tokio_util::sync::CancellationToken,
 ) -> anyhow::Result<crate::s2s::route::S2sRouter> {
-    let served = crate::server::routes::websocket::XmppServiceDomains::new(
-        &xmpp_config.domain,
-        xmpp_config.muc_domain.as_str(),
-        xmpp_config.spaces_jid.domain().as_str(),
-    )
-    .served_domains(&xmpp_config.domain)
-    .ok_or_else(|| anyhow::anyhow!("the XMPP domain is not a valid domain"))?;
     let limits = router_limits(&config);
     Ok(crate::s2s::route::S2sRouter::new(
         crate::s2s::route::RouterOptions {

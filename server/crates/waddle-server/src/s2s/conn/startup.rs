@@ -6,11 +6,10 @@ use std::net::SocketAddr;
 use std::sync::Arc;
 
 use thiserror::Error;
-use waddle_xmpp::identity::CanonicalDomain;
 
 use crate::s2s::config::{ConfigError, PeerScope, S2sActivation, S2sConfig};
+use crate::s2s::route::ServedTenants;
 use crate::s2s::verify::TlsSettings;
-use crate::server::XmppConfig;
 
 /// The inherited-listener name of the S2S socket.
 pub const S2S_LISTENER_NAME: &str = "s2s";
@@ -21,7 +20,7 @@ pub const S2S_LISTENER_NAME: &str = "s2s";
 pub enum StartupError {
     #[error("S2S configuration: {0}")]
     Config(#[from] ConfigError),
-    #[error("S2S local domain {index} is not the XMPP domain, the MUC domain or the Spaces domain this process serves")]
+    #[error("S2S local domain {index} is not a domain of any active tenant of this process")]
     UnservedLocalDomain { index: usize },
     #[error("the inherited `s2s` listener is not bound to the configured `listen` address")]
     InheritedListenerMismatch,
@@ -32,39 +31,34 @@ pub enum StartupError {
 /// While S2S is off this returns `None` without reading any S2S file. Its
 /// TLS configurations use the ring provider, pinned here rather than taken
 /// from the process default, so the verifier's algorithm set and the TLS
-/// stack's always agree.
-pub async fn load_enabled_config(
-    xmpp: &XmppConfig,
-) -> Result<Option<Arc<S2sConfig>>, StartupError> {
-    load_enabled_config_from(xmpp, |name| std::env::var_os(name)).await
+/// stack's always agree. The snapshot's local domains are checked against
+/// the tenants the process serves by [`check_local_domains`], once those are
+/// known.
+pub async fn load_enabled_config() -> Result<Option<Arc<S2sConfig>>, StartupError> {
+    load_enabled_config_from(|name| std::env::var_os(name)).await
 }
 
 /// [`load_enabled_config`] with the activation variables read through
 /// `variable` instead of the process environment.
 pub async fn load_enabled_config_from(
-    xmpp: &XmppConfig,
     variable: impl Fn(&str) -> Option<OsString>,
 ) -> Result<Option<Arc<S2sConfig>>, StartupError> {
     let settings = TlsSettings::new(Arc::new(rustls::crypto::ring::default_provider()));
-    load_config(S2sActivation::from_variables(variable)?, xmpp, settings).await
+    load_config(S2sActivation::from_variables(variable)?, settings).await
 }
 
 /// Load and validate the snapshot `activation` names, checking certificates
-/// and CRLs with `settings`, and check its local domains against the
-/// domains `xmpp` serves. `None`, without reading any file, when S2S is
+/// and CRLs with `settings`. `None`, without reading any file, when S2S is
 /// disabled.
 pub async fn load_config(
     activation: S2sActivation,
-    xmpp: &XmppConfig,
     settings: TlsSettings,
 ) -> Result<Option<Arc<S2sConfig>>, StartupError> {
     let path = match activation {
         S2sActivation::Disabled => return Ok(None),
         S2sActivation::Enabled(path) => path,
     };
-    let config = S2sConfig::load(&path, settings).await?;
-    check_local_domains(&config, xmpp)?;
-    Ok(Some(Arc::new(config)))
+    Ok(Some(Arc::new(S2sConfig::load(&path, settings).await?)))
 }
 
 /// Check the `s2s` listener inherited through `LISTEN_FDS` against the
@@ -104,22 +98,16 @@ pub fn check_inherited_listener_in(
     }
 }
 
-/// Every S2S local domain must be a domain this process serves to remote
-/// senders: the account domain, the MUC service or the Spaces service
-/// (ADR-0020 D10).
-fn check_local_domains(config: &S2sConfig, xmpp: &XmppConfig) -> Result<(), StartupError> {
-    let served: Vec<CanonicalDomain> = [
-        CanonicalDomain::prepare(&xmpp.domain).ok(),
-        CanonicalDomain::from_domain(&xmpp.muc_domain).ok(),
-        CanonicalDomain::from_domain(xmpp.spaces_jid.domain()).ok(),
-    ]
-    .into_iter()
-    .flatten()
-    .collect();
+/// Every S2S local domain must be a domain some active tenant serves to
+/// remote senders: its account domain or the domain of one of its services
+/// (ADR-0020 D10). A tenant's domain the snapshot does not list is simply
+/// not reachable over S2S; a local domain no tenant serves is refused, and
+/// never read as the default tenant's.
+pub fn check_local_domains(config: &S2sConfig, served: &ServedTenants) -> Result<(), StartupError> {
     match config
         .local_domains()
         .iter()
-        .position(|domain| !served.contains(domain))
+        .position(|domain| !served.serves(domain.as_domain_ref()))
     {
         Some(index) => Err(StartupError::UnservedLocalDomain { index }),
         None => Ok(()),

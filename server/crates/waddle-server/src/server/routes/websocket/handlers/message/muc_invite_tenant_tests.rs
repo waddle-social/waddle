@@ -37,6 +37,7 @@ fn manifest(tenant_id: &str, host: &str, peers: &[&str]) -> TenantManifestSpec {
         gif_proxy_origin: None,
         federation: TenantFederationSpec {
             peers: peers.iter().map(|peer| (*peer).to_owned()).collect(),
+            ..Default::default()
         },
         rooms: None,
         ..Default::default()

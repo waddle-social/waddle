@@ -56,6 +56,7 @@ mod room_delivery;
 mod rooms;
 mod router;
 mod seats;
+mod served;
 mod telemetry;
 
 pub use accounts::{
@@ -100,3 +101,4 @@ pub use seats::{
     Deferred, Holding, JoinAnswer, Seat, SeatIndex, SeatInsert, SeatLimits, SeatStore,
     SeatStoreError, SqlSeatStore, MAX_SEAT_ADDRESS_BYTES,
 };
+pub use served::ServedTenants;
