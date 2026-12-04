@@ -61,6 +61,7 @@ async fn callback_retries_after_cancel_and_lease_expiry(fixture: IngressFixture)
         .expect("intent");
     RoomObservationRepository::sync_configured(
         &mut tx,
+        &room.domain().to_owned(),
         std::slice::from_ref(&observer),
         crate::time::now_ms(),
     )
@@ -157,9 +158,16 @@ async fn callback_retries_after_cancel_and_lease_expiry(fixture: IngressFixture)
     let retry_at = now.timestamp_millis() + 180_000;
     let mut tx = fixture.uow.begin().await.expect("restart recovery");
     assert_eq!(
-        RoomObservationRepository::due_rooms(&mut tx, &observer, None, retry_at, 10)
-            .await
-            .expect("due"),
+        RoomObservationRepository::due_rooms(
+            &mut tx,
+            &room.domain().to_owned(),
+            &observer,
+            None,
+            retry_at,
+            10,
+        )
+        .await
+        .expect("due"),
         vec![room]
     );
     // Expired started callback quarantines immediately instead of re-invoking.

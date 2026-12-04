@@ -1295,11 +1295,13 @@ CREATE TABLE extension_room_observation_work (
 );
 
 CREATE TABLE extension_room_observers (
-    plugin_id TEXT PRIMARY KEY,
+    muc_domain TEXT NOT NULL,
+    plugin_id TEXT NOT NULL,
     generation BIGINT NOT NULL,
     identity TEXT NOT NULL,
     scope_json TEXT NOT NULL,
-    max_concurrent BIGINT NOT NULL
+    max_concurrent BIGINT NOT NULL,
+    PRIMARY KEY (muc_domain, plugin_id)
 );
 
 CREATE TABLE extension_room_publications (

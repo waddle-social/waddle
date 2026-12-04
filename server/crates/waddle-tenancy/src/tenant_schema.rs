@@ -13,4 +13,4 @@
 pub const TENANT_BASELINE_SQL: &str = include_str!("../sql/tenant_baseline.sql");
 
 /// Version stamped into a template's `schema_version` row.
-pub const TENANT_SCHEMA_VERSION: i64 = 1;
+pub const TENANT_SCHEMA_VERSION: i64 = 2;

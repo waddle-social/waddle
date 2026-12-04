@@ -21,6 +21,7 @@ async fn seed_with_stanza(fixture: &IngressFixture, stanza: &str) -> (Configured
     record_message(&mut tx, key).await;
     Repo::sync_configured(
         &mut tx,
+        &super::muc(),
         std::slice::from_ref(&observer),
         crate::time::now_ms(),
     )
@@ -198,15 +199,17 @@ async fn expired_started_work_retries_with_fenced_results(fixture: IngressFixtur
         .await
         .expect("claim")
         .is_none());
-    assert!(Repo::due_rooms(&mut tx, &observer, None, now + 179_999, 10)
-        .await
-        .expect("due")
-        .is_empty());
+    assert!(
+        Repo::due_rooms(&mut tx, &super::muc(), &observer, None, now + 179_999, 10)
+            .await
+            .expect("due")
+            .is_empty()
+    );
     tx.commit().await.expect("before expiry commit");
 
     let mut tx = fixture.uow.begin().await.expect("expired recovery");
     assert_eq!(
-        Repo::due_rooms(&mut tx, &observer, None, now + 180_000, 10)
+        Repo::due_rooms(&mut tx, &super::muc(), &observer, None, now + 180_000, 10)
             .await
             .expect("due"),
         vec![room()]
@@ -214,7 +217,7 @@ async fn expired_started_work_retries_with_fenced_results(fixture: IngressFixtur
     let mut all_rooms = observer.clone();
     all_rooms.scope = RoomObservationScope::AllHostedRooms;
     assert_eq!(
-        Repo::due_rooms(&mut tx, &all_rooms, None, now + 180_000, 10)
+        Repo::due_rooms(&mut tx, &super::muc(), &all_rooms, None, now + 180_000, 10)
             .await
             .expect("all hosted due"),
         vec![room()]
@@ -342,6 +345,7 @@ async fn not_invoked_retries_before_ambiguous_lease_expiry(fixture: IngressFixtu
     let mut tx = fixture.uow.begin().await.expect("revoke");
     Repo::sync_configured(
         &mut tx,
+        &super::muc(),
         &[configured_observer(2, 'b')],
         crate::time::now_ms(),
     )

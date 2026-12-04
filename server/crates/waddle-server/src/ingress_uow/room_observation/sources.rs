@@ -1,7 +1,7 @@
 use crate::db::Rows;
 use crate::ingress_uow::DbRetryClass;
 use chrono::{DateTime, Utc};
-use jid::BareJid;
+use jid::{BareJid, DomainPart};
 use sha2::{Digest, Sha256};
 use std::collections::HashSet;
 use uuid::Uuid;
@@ -148,8 +148,12 @@ async fn settle_publications(
     Ok(())
 }
 
+/// The sources whose work an older generation of `plugin` still holds, in the
+/// rooms of the tenant whose MUC service is `muc_domain`. Another tenant's
+/// observer of the same plugin keeps its own generations.
 async fn live_generation_roots(
     tx: &mut IngressUowTransaction<'_>,
+    muc_domain: &DomainPart,
     plugin: &PluginId,
     generation: i64,
 ) -> Result<Vec<MessageKey>, ObservationError> {
@@ -157,18 +161,33 @@ async fn live_generation_roots(
         "SELECT source_key FROM extension_room_observation_work WHERE plugin_id = ? AND generation < ? AND status IN ('pending', 'leased', 'started') UNION SELECT source_key FROM extension_room_publications WHERE plugin_id = ? AND generation < ? AND status = 'pending' ORDER BY source_key",
         crate::db_params![plugin.as_str(), generation, plugin.as_str(), generation],
     ).await?;
-    let mut roots = Vec::new();
+    let mut keys = Vec::new();
     while let Some(row) = rows.next().await? {
         let key: String = row.get(0)?;
-        roots.push(MessageKey::from_storage(
+        keys.push(MessageKey::from_storage(
             Uuid::parse_str(&key).map_err(|_| ObservationError::Codec)?,
         ));
+    }
+    drop(rows);
+    // A source belongs to the one room it was captured in, so the tenant of
+    // that room decides whether this generation change is its own.
+    let mut roots = Vec::new();
+    for key in keys {
+        if load_source(tx, key)
+            .await?
+            .is_some_and(|source| source.source.room.domain().as_str() == muc_domain.as_str())
+        {
+            roots.push(key);
+        }
     }
     Ok(roots)
 }
 
+/// Reconcile the observers of the tenant whose MUC service is `muc_domain`.
+/// Observers of other tenants are left as they are.
 pub(super) async fn sync_configured(
     tx: &mut IngressUowTransaction<'_>,
+    muc_domain: &DomainPart,
     configured: &[ConfiguredRoomObserver],
     now_ms: i64,
 ) -> Result<(), ObservationError> {
@@ -176,7 +195,7 @@ pub(super) async fn sync_configured(
     for observer in configured {
         let generation = i64::try_from(observer.generation.get())
             .map_err(|_| ObservationError::GenerationOutOfRange)?;
-        roots.extend(live_generation_roots(tx, &observer.plugin, generation).await?);
+        roots.extend(live_generation_roots(tx, muc_domain, &observer.plugin, generation).await?);
     }
     let canonical_locks = prelock_sources(tx, &roots, &[]).await?;
     let mut seen = HashSet::new();
@@ -190,17 +209,20 @@ pub(super) async fn sync_configured(
         let max_concurrent = i64::from(observer.max_concurrent);
         tx.transaction_mut()
             .execute(
-                "INSERT INTO extension_room_observers (plugin_id, generation, identity, scope_json, max_concurrent) VALUES (?, ?, ?, ?, ?) ON CONFLICT (plugin_id) DO NOTHING",
-                crate::db_params![observer.plugin.as_str(), generation, observer.identity.as_str(), &scope_json, max_concurrent],
+                "INSERT INTO extension_room_observers (muc_domain, plugin_id, generation, identity, scope_json, max_concurrent) VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT (muc_domain, plugin_id) DO NOTHING",
+                crate::db_params![muc_domain.as_str(), observer.plugin.as_str(), generation, observer.identity.as_str(), &scope_json, max_concurrent],
             )
             .await?;
         let sql = locked(
-            "SELECT generation, identity, scope_json, max_concurrent FROM extension_room_observers WHERE plugin_id = ?",
+            "SELECT generation, identity, scope_json, max_concurrent FROM extension_room_observers WHERE muc_domain = ? AND plugin_id = ?",
             tx.transaction_mut().driver(),
         );
         let mut rows = tx
             .transaction_mut()
-            .query(&sql, crate::db_params![observer.plugin.as_str()])
+            .query(
+                &sql,
+                crate::db_params![muc_domain.as_str(), observer.plugin.as_str()],
+            )
             .await?;
         let row = rows.next().await?.ok_or(ObservationError::Database)?;
         drop(rows);
@@ -222,11 +244,19 @@ pub(super) async fn sync_configured(
         }
         tx.transaction_mut()
             .execute(
-                "UPDATE extension_room_observers SET generation = ?, identity = ?, scope_json = ?, max_concurrent = ? WHERE plugin_id = ? AND generation < ?",
-                crate::db_params![generation, observer.identity.as_str(), &scope_json, max_concurrent, observer.plugin.as_str(), generation],
+                "UPDATE extension_room_observers SET generation = ?, identity = ?, scope_json = ?, max_concurrent = ? WHERE muc_domain = ? AND plugin_id = ? AND generation < ?",
+                crate::db_params![generation, observer.identity.as_str(), &scope_json, max_concurrent, muc_domain.as_str(), observer.plugin.as_str(), generation],
             )
             .await?;
-        stale_generation(tx, &observer.plugin, generation, now_ms, &canonical_locks).await?;
+        stale_generation(
+            tx,
+            muc_domain,
+            &observer.plugin,
+            generation,
+            now_ms,
+            &canonical_locks,
+        )
+        .await?;
     }
     Ok(())
 }
@@ -235,12 +265,20 @@ pub(super) async fn active_subscription(
     tx: &mut IngressUowTransaction<'_>,
     subscription: &RoomObservationSubscription,
 ) -> Result<bool, ObservationError> {
+    // The observer is the one of the tenant that runs the room: its MUC
+    // service is the room's domain.
     let sql = {
-        "SELECT generation, identity, scope_json FROM extension_room_observers WHERE plugin_id = ?"
+        "SELECT generation, identity, scope_json FROM extension_room_observers WHERE muc_domain = ? AND plugin_id = ?"
     };
     let mut rows = tx
         .transaction_mut()
-        .query(sql, crate::db_params![subscription.plugin.as_str()])
+        .query(
+            sql,
+            crate::db_params![
+                subscription.room.domain().as_str(),
+                subscription.plugin.as_str()
+            ],
+        )
         .await?;
     let Some(row) = rows.next().await? else {
         return Ok(false);
@@ -419,12 +457,13 @@ pub(super) async fn stale_source_work(
 
 async fn stale_generation(
     tx: &mut IngressUowTransaction<'_>,
+    muc_domain: &DomainPart,
     plugin: &PluginId,
     generation: i64,
     now_ms: i64,
     locked_keys: &[MessageKey],
 ) -> Result<(), ObservationError> {
-    for key in live_generation_roots(tx, plugin, generation).await? {
+    for key in live_generation_roots(tx, muc_domain, plugin, generation).await? {
         let source_key = key.to_storage().to_string();
         let Some(_) = load_source(tx, key).await? else {
             continue;

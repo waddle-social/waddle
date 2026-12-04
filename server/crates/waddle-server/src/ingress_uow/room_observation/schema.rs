@@ -13,13 +13,31 @@ pub async fn initialize_room_observations(db: &Database) -> Result<(), Observati
 }
 
 async fn apply_room_observation_schema(tx: &mut Transaction<'_>) -> Result<(), ObservationError> {
+    // A database provisioned before observers were keyed by tenant holds the
+    // table keyed by plugin alone. Its rows name no tenant and are rebuilt
+    // from each tenant's runtime by the startup sync, so the old table is
+    // replaced rather than the database refused.
+    let mut rows = tx
+        .query(
+            "SELECT 1 FROM pragma_table_info('extension_room_observers') WHERE name = 'muc_domain'",
+            (),
+        )
+        .await?;
+    let keyed_by_tenant = rows.next().await?.is_some();
+    drop(rows);
+    if !keyed_by_tenant {
+        tx.execute("DROP TABLE IF EXISTS extension_room_observers", ())
+            .await?;
+    }
     tx.execute(
         r#"CREATE TABLE IF NOT EXISTS extension_room_observers (
-    plugin_id TEXT PRIMARY KEY,
+    muc_domain TEXT NOT NULL,
+    plugin_id TEXT NOT NULL,
     generation BIGINT NOT NULL,
     identity TEXT NOT NULL,
     scope_json TEXT NOT NULL,
-    max_concurrent BIGINT NOT NULL
+    max_concurrent BIGINT NOT NULL,
+    PRIMARY KEY (muc_domain, plugin_id)
 )"#,
         (),
     )

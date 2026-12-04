@@ -44,6 +44,7 @@ async fn reply_inputs_preserve_raw_identity_and_correction_fences(fixture: Ingre
     record_message(&mut tx, root_key).await;
     Repo::sync_configured(
         &mut tx,
+        &super::muc(),
         std::slice::from_ref(&observer),
         crate::time::now_ms(),
     )
@@ -211,6 +212,7 @@ async fn invalid_reply_range_still_schedules_the_full_body(fixture: IngressFixtu
     record_message(&mut tx, key).await;
     Repo::sync_configured(
         &mut tx,
+        &super::muc(),
         std::slice::from_ref(&observer),
         crate::time::now_ms(),
     )
