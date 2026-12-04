@@ -208,6 +208,7 @@ pub mod xep0115_caps_ws;
 pub mod xep0115_entity_caps_store;
 pub mod xep0115_s2s_account_caps_ws;
 pub mod xep0115_s2s_inbound_caps;
+pub mod xep0133_delete_user_tenant;
 pub mod xep0133_delete_user_ws;
 pub mod xep0160_ingress_offline_recovery;
 pub mod xep0160_ordered_pending_ws;

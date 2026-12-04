@@ -100,8 +100,9 @@ It does not:
    enrolls through those rooms' own administration.
 
 2. **Retire the account** through the running server, with the XEP-0133
-   "Delete User" ad-hoc command (XEP-0050) as an owner of the account's
-   tenant. There is no offline command: Turso takes an exclusive lock on a
+   "Delete User" ad-hoc command (XEP-0050) as a configured owner of the
+   account's tenant (the server owners of the default tenant, the manifest
+   `owners` of another). An owner of a Space is not one. There is no offline command: Turso takes an exclusive lock on a
    tenant's database file, so a second process cannot open it while the
    server runs, and the retirement needs the servers running to end the
    account's sessions.
@@ -126,18 +127,26 @@ It does not:
    ```
 
    The command is discoverable through `disco#items` on the commands node.
-   A requester who is not an owner of the account's tenant receives
-   `forbidden`; a malformed submission, a JID with no localpart or a JID that
-   is not a local account receives `bad-request`; a failed statement
-   receives `internal-server-error`.
+   It answers with these errors, and retires nothing when it does:
+
+   - `forbidden`: the requester is not a configured owner of their tenant,
+     or a JID is at another domain than the requester's;
+   - `not-allowed`: a JID is the requester's own account or another
+     configured owner's, which this command never retires;
+   - `item-not-found`: a JID is neither a local account nor an already
+     retired one;
+   - `bad-request`: a malformed submission or a JID with no localpart;
+   - `internal-server-error`: a statement failed.
 
    The server answers `status='completed'` with notes:
 
    - an `info` note counts the accounts retired;
    - a `warn` note says that not every serving server confirmed ending the
-     account's sessions within 10 s: the account is retired, and a server
-     that did not confirm ends the sessions when it next polls (within about
-     a second when it is running). Submit the form again to wait again;
+     account's sessions within 20 s, or that no serving server holds a
+     lease: the account is retired, and a server that did not confirm ends
+     the sessions when it next polls (within about a second when it is
+     running). Submit the form again to wait again. Each account waits for
+     its own 20 s, all accounts at the same time;
    - a `warn` note says that the offline messages kept under other spellings
      of the JID were not all removed: submit the form again.
 
@@ -153,6 +162,11 @@ It does not:
    again. A request that finds no serving server stays recorded, and a
    server that starts within a day ends the account's remaining detached
    sessions and refuses its bindings.
+
+   An account of a tenant with a database of its own is retired in that
+   database. The servers read requests only in the deployment database, so
+   the command records the request, and the JID's ledger row, there as well
+   and waits there.
 
    The retirement locks the two account tables for its one transaction;
    the writers of those tables that arrive meanwhile (registrations, and

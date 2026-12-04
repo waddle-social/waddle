@@ -179,11 +179,24 @@ pub struct SessionEndingReport {
 
 impl SessionEndingReport {
     /// Whether no serving replica is left to complete the request: each
-    /// one completed it or stopped renewing its lease.
-    pub fn confirmed(&self) -> bool {
+    /// one completed it or stopped renewing its lease. A report of no
+    /// replica at all is settled.
+    pub fn settled(&self) -> bool {
         self.replicas
             .iter()
             .all(|replica| replica.ending != ReplicaEnding::Pending)
+    }
+
+    /// Whether the sessions were ended: the report is [settled](Self::settled)
+    /// and at least one replica completed the request. With no replica
+    /// holding a lease, or only lapsed ones, nobody ended anything, so the
+    /// request is not confirmed: it waits for a replica that serves.
+    pub fn confirmed(&self) -> bool {
+        self.settled()
+            && self
+                .replicas
+                .iter()
+                .any(|replica| matches!(replica.ending, ReplicaEnding::Completed(_)))
     }
 }
 
@@ -398,7 +411,7 @@ pub async fn await_session_endings(
         let report = report_of(request, &observed);
         let observed_long_enough = now.saturating_duration_since(started) >= MINIMUM_OBSERVATION;
         let expired = deadline.is_some_and(|deadline| now >= deadline);
-        if (report.confirmed() && observed_long_enough) || expired {
+        if (report.settled() && observed_long_enough) || expired {
             return Ok(report);
         }
         let left = deadline.map_or(AWAIT_POLL, |deadline| {

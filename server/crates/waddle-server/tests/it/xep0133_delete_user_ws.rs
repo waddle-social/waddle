@@ -241,10 +241,6 @@ async fn xep0133_delete_user_rejects_malformed_submissions() {
             "resource",
             submission(ADMIN_FORM_TYPE, &["alice@localhost/phone"]),
         ),
-        (
-            "remote-domain",
-            submission(ADMIN_FORM_TYPE, &["alice@remote.example"]),
-        ),
         ("too-many", submission(ADMIN_FORM_TYPE, &too_many)),
     ];
     for (id, form) in cases {
@@ -269,6 +265,158 @@ async fn xep0133_delete_user_rejects_malformed_submissions() {
 
     // Nothing above retired alice.
     let _alice = connect(&server, "alice", "alice-delete-password").await;
+}
+
+#[tokio::test]
+async fn xep0133_delete_user_refuses_accounts_of_another_domain_as_forbidden() {
+    let server = TestServer::start_with_extra_accounts(&[("alice", "alice-delete-password")]);
+    let mut admin = connect(&server, "admin", server.fixed_account_password()).await;
+    // XEP-0133's error table: the requester holds no authority there.
+    let response = delete(
+        &mut admin,
+        "remote-domain",
+        &["alice@localhost", "alice@remote.example"],
+    )
+    .await;
+    assert_error(&response, "forbidden");
+    let _alice = connect(&server, "alice", "alice-delete-password").await;
+}
+
+#[tokio::test]
+async fn xep0133_delete_user_answers_item_not_found_for_an_unknown_account() {
+    let server = TestServer::start_with_extra_accounts(&[("alice", "alice-delete-password")]);
+    let mut admin = connect(&server, "admin", server.fixed_account_password()).await;
+
+    let response = delete(&mut admin, "ghost", &["ghost@localhost"]).await;
+    assert_error(&response, "item-not-found");
+    // The same submission is refused the same way again: the first one
+    // retired nothing, so the JID did not become a retired one.
+    let again = delete(&mut admin, "ghost-again", &["ghost@localhost"]).await;
+    assert_error(&again, "item-not-found");
+
+    // One unknown account refuses the whole submission before any is retired.
+    let mixed = delete(&mut admin, "mixed", &["alice@localhost", "ghost@localhost"]).await;
+    assert_error(&mixed, "item-not-found");
+    let _alice = connect(&server, "alice", "alice-delete-password").await;
+}
+
+const NODE_SPACES_CREATE: &str = "urn:waddle:admin:spaces:create:0";
+const NODE_SPACES_SET_ROLE: &str = "urn:waddle:admin:spaces:set-role:0";
+
+/// Run a `urn:waddle:admin:*` command with plain text fields.
+async fn waddle_admin(
+    client: &mut WsXmppClient,
+    id: &str,
+    node: &str,
+    fields: &[(&str, &str)],
+) -> String {
+    let mut extra = String::new();
+    for (var, value) in fields {
+        extra.push_str(&format!(
+            r#"<field var="{var}" type="text-single"><value>{value}</value></field>"#
+        ));
+    }
+    client
+        .send(&format!(
+            r#"<iq type="set" id="{id}" to="{DOMAIN}"><command xmlns="{COMMANDS}" node="{node}" action="execute"><x xmlns="{DATA}" type="submit"><field var="FORM_TYPE" type="hidden"><value>{node}</value></field>{extra}</x></command></iq>"#
+        ))
+        .await
+        .expect("send command");
+    client
+        .recv_matching(|frame| frame.contains(&format!("id='{id}'")))
+        .await
+        .expect("command response")
+}
+
+#[tokio::test]
+async fn xep0133_delete_user_refuses_a_space_owner_who_is_not_a_configured_owner() {
+    let server = TestServer::start_with_extra_accounts(&[
+        ("alice", "alice-delete-password"),
+        ("bob", "bob-delete-password"),
+    ]);
+    let mut admin = connect(&server, "admin", server.fixed_account_password()).await;
+    let created = waddle_admin(
+        &mut admin,
+        "space-create",
+        NODE_SPACES_CREATE,
+        &[("name", "CoOwned")],
+    )
+    .await;
+    let marker = "var='space_jid'";
+    let at = created.find(marker).expect("space_jid in the response");
+    let tail = &created[at..];
+    let open = tail.find("<value>").expect("value") + "<value>".len();
+    let close = tail.find("</value>").expect("end of value");
+    let space_jid = tail[open..close].to_owned();
+    let promoted = waddle_admin(
+        &mut admin,
+        "space-promote",
+        NODE_SPACES_SET_ROLE,
+        &[
+            ("space_jid", &space_jid),
+            ("member_jid", "bob@localhost"),
+            ("role", "owner"),
+        ],
+    )
+    .await;
+    assert!(promoted.contains("type='result'"), "{promoted}");
+
+    // Bob owns a Space, which is not the authority this command needs.
+    let mut bob = connect(&server, "bob", "bob-delete-password").await;
+    let prompt = send(
+        &mut bob,
+        "bob-start",
+        DOMAIN,
+        NODE,
+        &[("action", "execute")],
+        None,
+        false,
+    )
+    .await;
+    assert_error(&prompt, "forbidden");
+    let submitted = send(
+        &mut bob,
+        "bob-submit",
+        DOMAIN,
+        NODE,
+        &[],
+        Some(submission(ADMIN_FORM_TYPE, &["alice@localhost"])),
+        false,
+    )
+    .await;
+    assert_error(&submitted, "forbidden");
+    let _alice = connect(&server, "alice", "alice-delete-password").await;
+}
+
+#[tokio::test]
+async fn xep0133_delete_user_does_not_retire_a_configured_owner_or_the_requester() {
+    let server = TestServer::start_with_extra_envs(
+        &[
+            ("boss", "boss-delete-password"),
+            ("alice", "alice-delete-password"),
+        ],
+        &[("WADDLE_SERVER_OWNER_LOCALPARTS", "admin,boss")],
+    );
+    let mut admin = connect(&server, "admin", server.fixed_account_password()).await;
+
+    // Another configured owner.
+    let other = delete(&mut admin, "owner-other", &["boss@localhost"]).await;
+    assert_error(&other, "not-allowed");
+    // The requester's own account, alone or among others.
+    let own = delete(&mut admin, "owner-self", &["admin@localhost"]).await;
+    assert_error(&own, "not-allowed");
+    let among = delete(
+        &mut admin,
+        "owner-among",
+        &["alice@localhost", "admin@localhost"],
+    )
+    .await;
+    assert_error(&among, "not-allowed");
+
+    // Nothing was retired: both owners and alice still sign in.
+    let _boss = connect(&server, "boss", "boss-delete-password").await;
+    let _alice = connect(&server, "alice", "alice-delete-password").await;
+    let _admin = connect(&server, "admin", server.fixed_account_password()).await;
 }
 
 /// The retirement is written to the tenant's own Turso file by the running
