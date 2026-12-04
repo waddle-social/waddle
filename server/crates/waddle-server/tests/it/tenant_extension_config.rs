@@ -301,7 +301,10 @@ fn the_default_tenant_without_a_manifest_keeps_the_catalogs_grants() {
     let policy = effective_policy(&BTreeSet::from([plugin()]), &default).expect("policy");
     let modules = tenant_module_configs(&catalog(&cache, &secrets), &default, &policy, None)
         .expect("modules");
-    assert_eq!(modules[0].provider_room_grants, ["general@muc.waddle.social"]);
+    assert_eq!(
+        modules[0].provider_room_grants,
+        ["general@muc.waddle.social"]
+    );
 }
 
 #[test]
@@ -316,8 +319,7 @@ fn a_grant_naming_another_tenants_muc_domain_is_rejected() {
     ] {
         let mut spec = module_spec(B, &secrets);
         spec.provider_room_grants.push(room.to_owned());
-        let error = configs(&cache, &secrets, B, manifest(B, Some(spec)), true)
-            .expect_err(room);
+        let error = configs(&cache, &secrets, B, manifest(B, Some(spec)), true).expect_err(room);
         assert!(error.to_string().contains("providerRoomGrants"), "{error}");
     }
 }
