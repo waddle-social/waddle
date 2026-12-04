@@ -162,8 +162,6 @@ impl HostGrantError {
     pub(crate) fn from_database(error: DatabaseError) -> Self {
         if crate::ingress_uow::is_database_timeout(&error) {
             Self::Busy
-        } else if insufficient_privilege(&error) {
-            Self::OwnerPhaseRequired
         } else {
             Self::Database(error)
         }
@@ -217,13 +215,4 @@ impl HostGrantError {
             Self::RelationsMissing => "relations_missing",
         }
     }
-}
-
-/// PostgreSQL refused the statement for the role that ran it.
-fn insufficient_privilege(error: &DatabaseError) -> bool {
-    matches!(
-        error,
-        DatabaseError::Internal(sqlx::Error::Database(error))
-            if error.code().as_deref() == Some("42501")
-    )
 }

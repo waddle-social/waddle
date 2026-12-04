@@ -2,7 +2,7 @@ use super::{
     claim_invite, list_invites, record_invite_at, row_value, ActorRef, DbActor, DbQuery,
     OutstandingInvite, RecordOutcome, ValueExt, INVITE_TTL,
 };
-use crate::db::{Database, DatabaseDriver, MigrationRunner};
+use crate::db::{Database, DatabaseDriver};
 use kameo::actor::Spawn;
 
 struct Fixture {
@@ -16,10 +16,6 @@ impl Fixture {
                 .await
                 .expect("open SQLite ledger"),
         };
-        MigrationRunner::single()
-            .run(&database)
-            .await
-            .expect("migrate invitation ledger");
         Some(Self {
             actor: DbActor::spawn(DbActor::new(database)),
         })

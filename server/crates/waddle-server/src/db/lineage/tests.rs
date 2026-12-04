@@ -315,7 +315,7 @@ mod sticky_success {
     }
 
     fn transport_error() -> DatabaseError {
-        DatabaseError::Internal(sqlx::Error::PoolTimedOut)
+        DatabaseError::Tenant(waddle_tenancy::TenantDbError::Closed)
     }
 
     fn registry_with(

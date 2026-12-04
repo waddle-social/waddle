@@ -322,14 +322,11 @@ async fn failed_lineage_placeholder_does_not_touch_storage_or_bootstrap_environm
     let _signer = VapidStorage::generate_ephemeral_signer().expect("stateless placeholder");
     let connection = db.guard().await.expect("inspect SQLite schema");
     let mut rows = connection
-        .query(
-            "SELECT count(*) FROM sqlite_master WHERE name = 'push_service_vapid_keys'",
-            (),
-        )
+        .query("SELECT count(*) FROM push_service_vapid_keys", ())
         .await
         .expect("inspect VAPID table");
     let row = rows.next().await.expect("read count").expect("count row");
-    assert_eq!(row.get::<i64>(0).expect("table count"), 0);
+    assert_eq!(row.get::<i64>(0).expect("stored key count"), 0);
     assert_eq!(
         env::var(VAPID_ENV_VAR).as_deref(),
         Ok("not-a-valid-vapid-key")
@@ -349,16 +346,6 @@ async fn env_var_persist_failure_retains_bootstrap_without_storing_key() {
     let db = fresh_db("vapid-env-persist-failure").await;
     {
         let connection = db.guard().await.expect("SQLite fixture connection");
-        connection
-            .execute(
-                "CREATE TABLE push_service_vapid_keys (\
-                   kid TEXT NOT NULL PRIMARY KEY, sealed_private_key TEXT NOT NULL, \
-                   public_key BLOB NOT NULL, root_key_version INTEGER NOT NULL, \
-                   created_at_ms INTEGER NOT NULL, retired_at_ms INTEGER)",
-                (),
-            )
-            .await
-            .expect("create VAPID fixture schema");
         connection
             .execute(
                 "CREATE TRIGGER reject_vapid_insert BEFORE INSERT ON push_service_vapid_keys \

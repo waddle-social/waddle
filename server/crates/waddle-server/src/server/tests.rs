@@ -3,7 +3,7 @@ use super::{
 };
 use crate::auth::{NativeUserStore, RegisterRequest};
 use crate::config::ServerConfig;
-use crate::db::{DatabaseConfig, DatabasePool, MigrationRunner, PoolConfig};
+use crate::db::{DatabaseConfig, DatabasePool};
 use crate::permissions::{Object, ObjectType, Permission, Relation, Subject, Tuple, WriteTuple};
 use axum::body::Body;
 use axum::http::{header, Request, StatusCode};
@@ -42,12 +42,9 @@ fn room(id: &str) -> jid::BareJid {
 
 async fn create_test_state() -> Arc<AppState> {
     let config = DatabaseConfig::default();
-    let pool_config = PoolConfig;
-    let db_pool = DatabasePool::try_new(config, pool_config).await.unwrap();
+    let db_pool = DatabasePool::try_new(config).await.unwrap();
 
     // Run migrations
-    let runner = MigrationRunner::global();
-    runner.run(db_pool.global()).await.unwrap();
 
     Arc::new(AppState::new(Arc::new(db_pool)))
 }
@@ -981,9 +978,6 @@ async fn test_database_in_app_state() {
     assert!(health.is_healthy());
 
     let db = state.db_pool.global();
-
-    let runner = MigrationRunner::single();
-    runner.run(db).await.unwrap();
 
     // Verify tables exist - use persistent connection for in-memory database
     let conn = db.guard().await.unwrap();

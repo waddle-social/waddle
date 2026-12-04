@@ -638,14 +638,6 @@ async fn ensure_intent_with_candidate_api(
 }
 
 pub(crate) fn canonical_nowait_error(error: DatabaseError) -> IngressUowError {
-    if let crate::db::DatabaseError::Internal(sqlx::Error::Database(database)) = &error {
-        if database.code().as_deref() == Some("55P03") {
-            return IngressUowError::Database {
-                retry_class: super::DbRetryClass::CanonicalLockContention,
-                cause: None,
-            };
-        }
-    }
     error.into()
 }
 

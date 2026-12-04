@@ -8,7 +8,6 @@ use super::{
     PostgresIngressSubstrate, SemanticDigest, Sha256, SmIngressAppendKey, SmIngressId,
     SmIngressReceiptKind, StdDuration, Uuid, WireHandledCount, ALIAS_RETENTION, FAIL_ORPHAN_SWEEP,
 };
-use crate::db::MigrationRunner;
 use crate::ingress_substrate::EnteredTransaction;
 use chrono::{TimeZone, Utc};
 use waddle_xmpp::ingress::{AliasOutcome, AliasResolution};
@@ -178,28 +177,24 @@ async fn orphan_gc_retains_pending_custody(db: &Database) {
 #[tokio::test]
 async fn sqlite_orphan_gc_retains_pending_custody() {
     let db = Database::in_memory("custody-gc").await.expect("SQLite");
-    MigrationRunner::single().run(&db).await.expect("migrate");
     orphan_gc_retains_pending_custody(&db).await;
 }
 
 #[tokio::test]
 async fn sqlite_orphan_gc_reclaims_bounded_batches() {
     let db = Database::in_memory("orphan-gc").await.expect("SQLite");
-    MigrationRunner::single().run(&db).await.expect("migrate");
     orphan_gc_reclaims_bounded_batches(&db).await;
 }
 
 #[tokio::test]
 async fn sqlite_orphan_gc_preserves_live_parent() {
     let db = Database::in_memory("orphan-gc").await.expect("SQLite");
-    MigrationRunner::single().run(&db).await.expect("migrate");
     orphan_gc_preserves_live_parent(&db).await;
 }
 
 #[tokio::test]
 async fn sqlite_orphan_gc_expired_budget_preserves_proofs() {
     let db = Database::in_memory("orphan-gc").await.expect("SQLite");
-    MigrationRunner::single().run(&db).await.expect("migrate");
     orphan_gc_expired_budget_preserves_proofs(&db).await;
 }
 
@@ -422,7 +417,6 @@ async fn orphan_gc_wraps_after_healthy_traversal(db: &Database) {
 #[tokio::test]
 async fn sqlite_orphan_gc_advances_across_healthy_windows() {
     let db = Database::in_memory("orphan-gc").await.expect("SQLite");
-    MigrationRunner::single().run(&db).await.expect("migrate");
     orphan_gc_advances_across_healthy_windows(&db).await;
 }
 
@@ -431,7 +425,6 @@ async fn sqlite_orphan_gc_expired_first_window_is_not_traversal_completion() {
     let db = Database::in_memory("orphan-gc-expired-first")
         .await
         .expect("SQLite");
-    MigrationRunner::single().run(&db).await.expect("migrate");
     orphan_gc_expired_first_window_is_not_traversal_completion(&db).await;
 }
 
@@ -440,7 +433,6 @@ async fn sqlite_orphan_sweep_is_skipped_when_it_cannot_find_anything() {
     let db = Database::in_memory("orphan-gate-skip")
         .await
         .expect("SQLite");
-    MigrationRunner::single().run(&db).await.expect("migrate");
     orphan_sweep_is_skipped_when_it_cannot_find_anything(&db).await;
 }
 
@@ -449,14 +441,12 @@ async fn sqlite_orphan_gc_failure_does_not_fail_the_pass() {
     let db = Database::in_memory("orphan-gc-failure")
         .await
         .expect("SQLite");
-    MigrationRunner::single().run(&db).await.expect("migrate");
     orphan_gc_failure_does_not_fail_the_pass(&db).await;
 }
 
 #[tokio::test]
 async fn sqlite_orphan_gc_wraps_after_healthy_traversal() {
     let db = Database::in_memory("orphan-gc").await.expect("SQLite");
-    MigrationRunner::single().run(&db).await.expect("migrate");
     orphan_gc_wraps_after_healthy_traversal(&db).await;
 }
 
@@ -643,7 +633,6 @@ async fn sqlite_descendants_hold_canonical_evidence_until_every_provider_settles
     let db = Database::in_memory("descendant-retention")
         .await
         .expect("SQLite");
-    MigrationRunner::single().run(&db).await.expect("migrate");
     descendants_hold_canonical_evidence_until_every_provider_settles(&db).await;
 }
 
@@ -711,7 +700,6 @@ async fn last_sm_reference_starts_a_fresh_full_retention_tail(db: &Database) {
 #[tokio::test]
 async fn sqlite_last_sm_reference_starts_a_fresh_full_retention_tail() {
     let db = Database::in_memory("sm-retention").await.expect("SQLite");
-    MigrationRunner::single().run(&db).await.expect("migrate");
     last_sm_reference_starts_a_fresh_full_retention_tail(&db).await;
 }
 
@@ -775,7 +763,6 @@ async fn sqlite_legacy_terminal_rows_start_the_tail_at_adoption_without_fake_pro
     let db = Database::in_memory("legacy-retention")
         .await
         .expect("SQLite");
-    MigrationRunner::single().run(&db).await.expect("migrate");
     legacy_terminal_rows_start_the_tail_at_adoption_without_fake_proof(&db).await;
 }
 

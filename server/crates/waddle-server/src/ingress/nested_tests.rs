@@ -71,10 +71,10 @@ async fn state(
     f: &IngressFixture,
     authority: Arc<IngressAuthority>,
 ) -> Arc<crate::server::routes::websocket::WebSocketState> {
-    let pool = crate::db::DatabasePool::try_new(
-        crate::db::DatabaseConfig::new(f.db.driver(), f.db.database_url()),
-        crate::db::PoolConfig,
-    )
+    let pool = crate::db::DatabasePool::try_new(crate::db::DatabaseConfig::new(
+        f.db.driver(),
+        f.db.database_url(),
+    ))
     .await
     .expect("database pool");
     crate::server::routes::websocket::tests::create_test_websocket_state_with_db_pool_and_ingress(

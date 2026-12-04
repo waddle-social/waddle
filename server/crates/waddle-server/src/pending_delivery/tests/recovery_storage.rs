@@ -10,12 +10,6 @@ async fn restart_preserves_recovery_and_offer_fences(database_url: &str) {
     let storage = DatabasePendingDeliveryStorage::open(Some(database_url), QuotaPolicy::Unlimited)
         .await
         .expect("open pending recovery storage");
-    // Ordered claiming resolves this schema even for transient rows. These
-    // tests exercise pending custody rather than archive materialization.
-    storage.database().guard().await.expect("schema connection").execute(
-        "CREATE TABLE mam_messages (id TEXT PRIMARY KEY, room_jid TEXT NOT NULL, stanza_id TEXT, archive_seq BIGINT NOT NULL)",
-        (),
-    ).await.expect("archive ordering schema");
     let recipient = bare("alice@example.com");
     let unoffered = transient_row("alice@example.com", "interrupted before offer");
     let offered = transient_row("alice@example.com", "already offered to writer");

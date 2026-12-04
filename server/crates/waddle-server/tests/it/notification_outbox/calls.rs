@@ -261,7 +261,7 @@ async fn offline_call_signals_preserve_pending_delivery_without_generic_alerts()
     use minidom::Element;
     use std::sync::Arc;
     use std::time::Duration;
-    use waddle_server::db::{DatabaseConfig, DatabasePool, PoolConfig};
+    use waddle_server::db::{DatabaseConfig, DatabasePool};
     use waddle_server::ingress::commit::commit_submission;
     use waddle_server::ingress::execute::execute_effects;
     use waddle_server::ingress::{
@@ -277,10 +277,10 @@ async fn offline_call_signals_preserve_pending_delivery_without_generic_alerts()
 
     let fixture = crate::notification_outbox::ingress_support::IngressFixture::sqlite().await;
     let pool = Arc::new(
-        DatabasePool::try_new(
-            DatabaseConfig::new(fixture.db.driver(), fixture.db.database_url()),
-            PoolConfig,
-        )
+        DatabasePool::try_new(DatabaseConfig::new(
+            fixture.db.driver(),
+            fixture.db.database_url(),
+        ))
         .await
         .expect("shared database pool"),
     );

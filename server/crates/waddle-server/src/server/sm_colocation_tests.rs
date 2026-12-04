@@ -25,6 +25,7 @@ async fn sqlite_sm_requires_the_same_file_without_clustering() {
     let separate = crate::db::Database::open_local("separate-sm", directory.path().join("sm.db"))
         .await
         .expect("separate");
+    let baseline_objects = separate.schema_object_count().await;
     let error = create_ingress_sm_storage(Some(separate.database_url()), &global)
         .await
         .err()
@@ -33,11 +34,11 @@ async fn sqlite_sm_requires_the_same_file_without_clustering() {
         error.downcast_ref::<IngressColocationError>(),
         Some(IngressColocationError::SqliteDatabase)
     ));
-    let objects: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM sqlite_master")
-        .fetch_one(separate.sqlite_pool().expect("split SQLite pool"))
-        .await
-        .expect("split sm database remains empty");
-    assert_eq!(objects, 0, "rejected sm URL must not create schema objects");
+    let objects = separate.schema_object_count().await;
+    assert_eq!(
+        objects, baseline_objects,
+        "rejected sm URL must not create schema objects"
+    );
 }
 
 #[tokio::test]

@@ -2,7 +2,7 @@ use super::{
     validate_username, AuthError, DbExecute, NativeUserStore, RegisterRequest,
     DEFAULT_SCRAM_ITERATIONS,
 };
-use crate::db::{Database, MigrationRunner};
+use crate::db::Database;
 use kameo::actor::Spawn;
 use std::sync::Arc;
 
@@ -17,8 +17,6 @@ async fn create_test_db() -> Arc<Database> {
     let db = Arc::new(db);
 
     // Run migrations
-    let runner = MigrationRunner::global();
-    runner.run(&db).await.expect("Failed to run migrations");
 
     db
 }

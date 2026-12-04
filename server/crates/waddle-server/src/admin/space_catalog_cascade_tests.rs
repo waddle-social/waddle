@@ -3,19 +3,15 @@ use super::{
     AppState, Arc, BareJid, ChannelInfo, ChannelSpaceLink, Object, ObjectType, Relation, SpaceRef,
     SpacesCreateArgs, SpacesDeleteArgs, Subject, SubjectType,
 };
-use crate::db::{DatabaseConfig, DatabasePool, MigrationRunner, PoolConfig};
+use crate::db::{DatabaseConfig, DatabasePool};
 use crate::permissions::ListSubjects;
 use crate::server::xmpp_state::{upsert_xmpp_channel, XmppChannelUpsert};
 use waddle_xmpp::muc::PinPermission;
 
 async fn fresh_state() -> AppState {
-    let pool = DatabasePool::try_new(DatabaseConfig::default(), PoolConfig)
+    let pool = DatabasePool::try_new(DatabaseConfig::default())
         .await
         .expect("pool");
-    MigrationRunner::global()
-        .run(pool.global())
-        .await
-        .expect("migrations");
     AppState::new(Arc::new(pool))
 }
 

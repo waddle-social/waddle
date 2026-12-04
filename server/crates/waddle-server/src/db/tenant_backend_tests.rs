@@ -44,7 +44,6 @@ async fn tenant_backend_runs_statements_and_decodes_rows() {
     let dir = tempfile::tempdir().expect("tempdir");
     let db = tenant_database(dir.path()).await;
     assert!(db.schema_is_baseline());
-    assert!(db.sqlite_pool().is_none());
 
     let conn = db.guard().await.expect("guard");
     let changed = conn
@@ -140,9 +139,9 @@ async fn tenant_constraint_error_is_classified() {
 }
 
 #[tokio::test]
-async fn sqlite_backend_is_not_baseline_and_classifies_constraints() {
+async fn in_memory_database_classifies_constraints() {
     let db = Database::in_memory("sqlite-kind").await.expect("open");
-    assert!(!db.schema_is_baseline());
+    assert!(db.schema_is_baseline());
     db.execute("CREATE TABLE t (id INTEGER PRIMARY KEY)")
         .await
         .expect("create");

@@ -18,7 +18,7 @@ use async_trait::async_trait;
 use jid::{DomainPart, FullJid, Jid};
 use minidom::Element;
 use tokio::net::TcpListener;
-use waddle_server::db::{Database, MigrationRunner};
+use waddle_server::db::Database;
 use waddle_server::destination::{
     offer_iq, Destination, IqOffer, RemoteDestination, ServedDomains, ServedService,
     REMOTE_ROUTE_OFFER_TIMEOUT,
@@ -86,10 +86,6 @@ pub async fn correlation_database(name: &str) -> Database {
     let database = Database::in_memory(name)
         .await
         .expect("an in-memory database");
-    MigrationRunner::single()
-        .run(&database)
-        .await
-        .expect("the deployment migrations");
     database
 }
 

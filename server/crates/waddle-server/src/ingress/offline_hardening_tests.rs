@@ -101,10 +101,10 @@ async fn deferred_policy(fixture: IngressFixture) {
         .await
         .expect("projection schema");
     let storage = pending_storage(&fixture).await;
-    let pool = crate::db::DatabasePool::try_new(
-        crate::db::DatabaseConfig::new(fixture.db.driver(), fixture.db.database_url()),
-        crate::db::PoolConfig,
-    )
+    let pool = crate::db::DatabasePool::try_new(crate::db::DatabaseConfig::new(
+        fixture.db.driver(),
+        fixture.db.database_url(),
+    ))
     .await
     .expect("shared pool");
     let standalone = crate::server::routes::websocket::tests::create_test_websocket_state().await;

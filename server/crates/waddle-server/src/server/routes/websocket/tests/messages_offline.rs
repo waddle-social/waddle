@@ -90,12 +90,9 @@ pub(super) async fn commit_offline_events(state: &WebSocketState, events: Vec<Ou
 }
 
 pub(super) async fn sqlite_state() -> Arc<WebSocketState> {
-    let pool = crate::db::DatabasePool::try_new(
-        crate::db::DatabaseConfig::default(),
-        crate::db::PoolConfig,
-    )
-    .await
-    .expect("SQLite pool");
+    let pool = crate::db::DatabasePool::try_new(crate::db::DatabaseConfig::default())
+        .await
+        .expect("SQLite pool");
     database_state(Arc::new(pool), None).await
 }
 
@@ -105,10 +102,6 @@ async fn database_state(
 ) -> Arc<WebSocketState> {
     // The schema baseline builds every table from an empty schema, so it runs
     // before the pending store's constructor.
-    crate::db::MigrationRunner::single()
-        .run(pool.global())
-        .await
-        .expect("migrations");
     let pending = crate::pending_delivery::DatabasePendingDeliveryStorage::from_database(
         pool.global().clone(),
         waddle_xmpp::pending_delivery::QuotaPolicy::Unlimited,

@@ -1,15 +1,11 @@
 //! Database pool for a single logical Waddle database.
 //!
-//! Persistence routes through `DbActor` over one shared SQLx-backed database.
+//! Persistence routes through `DbActor` over one shared tenant database.
 
 use super::actor::{DbActor, DbHealthCheck};
 use super::{Database, DatabaseConfig, DatabaseError};
 use kameo::actor::{ActorRef, Spawn};
 use tracing::{info, instrument};
-
-/// Configuration for the database pool.
-#[derive(Debug, Clone, Default)]
-pub struct PoolConfig;
 
 /// Database pool managing a single logical database.
 pub struct DatabasePool {
@@ -22,12 +18,8 @@ pub struct DatabasePool {
 
 impl DatabasePool {
     #[instrument(skip_all, err)]
-    pub async fn try_new(
-        config: DatabaseConfig,
-        _pool_config: PoolConfig,
-    ) -> Result<Self, DatabaseError> {
+    pub async fn try_new(config: DatabaseConfig) -> Result<Self, DatabaseError> {
         info!(driver = ?config.driver, "Initializing database pool");
-
         let global_db = Database::from_config("global", &config).await?;
         Ok(Self::from_database(global_db))
     }
@@ -124,8 +116,7 @@ mod tests {
     #[tokio::test]
     async fn test_pool_creation_in_memory() {
         let config = DatabaseConfig::default();
-        let pool_config = PoolConfig;
-        let pool = DatabasePool::try_new(config, pool_config).await.unwrap();
+        let pool = DatabasePool::try_new(config).await.unwrap();
 
         let health = pool.health_check().await.unwrap();
         assert!(health.global_healthy);
@@ -135,7 +126,7 @@ mod tests {
     #[tokio::test]
     async fn failed_health_check_increments_the_failure_counter() {
         let metrics = waddle_xmpp::telemetry::test_support::acquire().await;
-        let pool = DatabasePool::try_new(DatabaseConfig::default(), PoolConfig)
+        let pool = DatabasePool::try_new(DatabaseConfig::default())
             .await
             .expect("pool");
         pool.global_actor().kill();
@@ -154,7 +145,7 @@ mod tests {
     #[tokio::test]
     async fn test_single_database_accessors() {
         let config = DatabaseConfig::default();
-        let pool = DatabasePool::try_new(config, PoolConfig).await.unwrap();
+        let pool = DatabasePool::try_new(config).await.unwrap();
 
         assert_eq!(pool.global().name(), "global");
         let health = pool.health_check().await.unwrap();

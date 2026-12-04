@@ -235,7 +235,7 @@ async fn dynamic_owner_signal(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::db::{DatabaseConfig, DatabasePool, MigrationRunner, PoolConfig};
+    use crate::db::{DatabaseConfig, DatabasePool};
     use std::sync::Arc;
 
     fn jid(s: &str) -> BareJid {
@@ -269,13 +269,9 @@ mod tests {
     }
 
     async fn fresh_state() -> AppState {
-        let db_pool = DatabasePool::try_new(DatabaseConfig::default(), PoolConfig)
+        let db_pool = DatabasePool::try_new(DatabaseConfig::default())
             .await
             .expect("db pool");
-        MigrationRunner::global()
-            .run(db_pool.global())
-            .await
-            .expect("migrations");
         AppState::new(Arc::new(db_pool))
     }
 

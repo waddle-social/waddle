@@ -363,15 +363,11 @@ mod tests {
 
     use super::*;
     use crate::db::actor::DbActor;
-    use crate::db::{Database, MigrationRunner};
+    use crate::db::Database;
     use kameo::actor::Spawn;
 
     async fn create_store(db_name: &str) -> AuthHandshakeStore {
         let db = Database::in_memory(db_name).await.expect("in-memory db");
-        MigrationRunner::single()
-            .run(&db)
-            .await
-            .expect("migrations");
         AuthHandshakeStore::new(DbActor::spawn(DbActor::new(db)))
     }
 
@@ -669,10 +665,6 @@ mod tests {
         let db = Database::in_memory("handshake-two-pods")
             .await
             .expect("in-memory db");
-        MigrationRunner::single()
-            .run(&db)
-            .await
-            .expect("migrations");
         let pod_a = AuthHandshakeStore::new(DbActor::spawn(DbActor::new(db.clone())));
         let pod_b = AuthHandshakeStore::new(DbActor::spawn(DbActor::new(db)));
 

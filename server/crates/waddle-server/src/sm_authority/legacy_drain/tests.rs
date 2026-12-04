@@ -66,10 +66,6 @@ async fn database() -> Database {
     let db = Database::in_memory("sm-legacy-drain")
         .await
         .expect("in-memory database");
-    crate::db::MigrationRunner::global()
-        .run(&db)
-        .await
-        .expect("global migrations");
     let bounds =
         waddle_xmpp::stream_management::durable::ExposureBounds::new(8, 8192).expect("test bounds");
     crate::sm_authority::DurableSmStore::open(db.clone(), bounds)

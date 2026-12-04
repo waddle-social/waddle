@@ -1,19 +1,14 @@
 //! Implementation behind the parent module facade.
 
-use super::backend::PoolAdmission;
 use super::lineage;
-use super::migrations;
 use super::Error;
-use super::FromStr;
-#[cfg(test)]
-use super::Path;
-use super::SqliteConnectOptions;
-#[cfg(test)]
-use super::SqlitePool;
-use super::{connect_backend, DatabaseBackend, MAIN_POOL_ACQUIRE_TIMEOUT};
 use super::{debug, info, instrument};
 use super::{ConnectionGuard, DatabaseDriver, Transaction};
-use std::time::Duration;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, OnceLock};
+use waddle_tenancy::tenant_db::TxMode;
+use waddle_tenancy::tenant_schema::{TENANT_BASELINE_SQL, TENANT_SCHEMA_VERSION};
+use waddle_tenancy::{build_template, provision_from_template, TenantDb, TenantDbOptions};
 
 /// Database-specific errors.
 #[derive(Error, Debug)]
@@ -24,44 +19,18 @@ pub enum DatabaseError {
     #[error("Database query failed: {0}")]
     QueryFailed(String),
 
-    /// Fail-closed startup refusal for an append-only migration ledger
-    /// violation, rather than an environmental database failure.
-    #[error(transparent)]
-    MigrationLedger(#[from] migrations::MigrationLedgerError),
-
     /// Fail-closed readiness refusal for a database whose durable lineage
     /// attestation is missing, malformed, or does not describe this database.
     #[error(transparent)]
     Lineage(#[from] lineage::LineageError),
 
-    /// A migration statement batch (or its ledger record insert) failed while
-    /// applying. Carries which migration so a crash-looping pod's log names it.
-    #[error("migration v{version} ({description}) failed to apply")]
-    MigrationApply {
-        version: i64,
-        description: String,
-        #[source]
-        source: Box<DatabaseError>,
-    },
-
-    #[error("Internal database error: {0}")]
-    Internal(#[from] sqlx::Error),
-
     /// A per-tenant Turso database failed (ADR-0022).
     #[error("Tenant database error: {0}")]
     Tenant(#[from] waddle_tenancy::TenantDbError),
-
-    /// `DatabaseConfig::pool_size` was 0.
-    /// A zero-sized pool can never serve a connection: left unchecked, the
-    /// first query against it would instead hang for the pool's acquire
-    /// timeout before failing — this rejects the config at construction
-    /// time instead.
-    #[error("{which} pool size must be at least 1 (got 0)")]
-    PoolSizeZero { which: &'static str },
 }
 
 /// Driver-independent classification of a [`DatabaseError`], so callers need
-/// not match on sqlx or tenant-database error types.
+/// not match on tenant-database error types.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DatabaseErrorKind {
     /// A unique, foreign-key, check or trigger constraint rejected the write.
@@ -71,7 +40,7 @@ pub enum DatabaseErrorKind {
     Busy,
     /// Any other SQL or engine error.
     Sql,
-    /// Not a statement failure (connection, pool, ledger, lineage, ...).
+    /// Not a statement failure (connection, lineage, ...).
     Other,
 }
 
@@ -79,42 +48,21 @@ impl DatabaseError {
     pub fn kind(&self) -> DatabaseErrorKind {
         use waddle_tenancy::TenantDbError as T;
         match self {
-            Self::Internal(sqlx::Error::Database(error)) => {
-                if !matches!(error.kind(), sqlx::error::ErrorKind::Other) {
-                    return DatabaseErrorKind::Constraint;
-                }
-                // SQLite extended result codes keep the primary code in the
-                // low byte: 5 = BUSY, 6 = LOCKED.
-                match error.code().and_then(|code| code.parse::<u32>().ok()) {
-                    Some(code) if matches!(code & 0xff, 5 | 6) => DatabaseErrorKind::Busy,
-                    _ => DatabaseErrorKind::Sql,
-                }
-            }
             Self::Tenant(T::Constraint(_)) => DatabaseErrorKind::Constraint,
             Self::Tenant(T::Busy(_) | T::Conflict(_)) => DatabaseErrorKind::Busy,
             Self::Tenant(T::Sql(_)) => DatabaseErrorKind::Sql,
-            Self::MigrationApply { source, .. } => source.kind(),
             _ => DatabaseErrorKind::Other,
         }
     }
 }
 
-/// Default main-pool connection cap, preserving the behavior that was
-/// hardcoded at both adapters' `.max_connections(10)` before this field
-/// existed (ADR-0017 element 12).
-pub const DEFAULT_POOL_SIZE: u32 = 10;
-
-/// Configuration for database connections.
+/// Configuration for opening a database handle.
 #[derive(Debug, Clone)]
 pub struct DatabaseConfig {
     pub driver: DatabaseDriver,
+    /// `sqlite::memory:` for a private throwaway tenant database, or a
+    /// `sqlite://<path>` / filesystem path for a tenant database file.
     pub database_url: String,
-    /// Main/shared pool connection cap (ADR-0017 element 12). Default
-    /// [`DEFAULT_POOL_SIZE`], preserving today's hardcoded behavior.
-    pub pool_size: u32,
-    /// Main-pool acquire timeout. Default [`MAIN_POOL_ACQUIRE_TIMEOUT`]
-    /// (sqlx's 30 s).
-    pub acquire_timeout: Duration,
 }
 
 impl Default for DatabaseConfig {
@@ -122,8 +70,6 @@ impl Default for DatabaseConfig {
         Self {
             driver: DatabaseDriver::Sqlite,
             database_url: "sqlite::memory:".to_string(),
-            pool_size: DEFAULT_POOL_SIZE,
-            acquire_timeout: MAIN_POOL_ACQUIRE_TIMEOUT,
         }
     }
 }
@@ -133,57 +79,115 @@ impl DatabaseConfig {
         Self {
             driver,
             database_url: database_url.into(),
-            pool_size: DEFAULT_POOL_SIZE,
-            acquire_timeout: MAIN_POOL_ACQUIRE_TIMEOUT,
         }
     }
 }
 
-/// Logical database handle.
+/// Logical database handle over one per-tenant Turso database (ADR-0022).
 #[derive(Clone, kameo::Reply)]
 pub struct Database {
-    pub(in crate::db) backend: DatabaseBackend,
-    /// Admission for this logical lane over `backend`.
-    pub(in crate::db) admission: PoolAdmission,
+    pub(in crate::db) db: TenantDb,
     pub(in crate::db) name: String,
     pub(in crate::db) driver: DatabaseDriver,
-    /// The configured DSN for URL-backed handles. Callers that log or embed
-    /// this value in an error message MUST redact credentials first. Handles
-    /// wrapping an externally supplied pool store a synthetic label.
     pub(in crate::db) database_url: String,
+    /// Keeps a provisioned throwaway database's directory alive for as long
+    /// as any clone of this handle is.
+    _scratch: Option<Arc<tempfile::TempDir>>,
+}
+
+/// Baseline template shared by every database this process provisions.
+static TEMPLATE: tokio::sync::OnceCell<PathBuf> = tokio::sync::OnceCell::const_new();
+
+/// Files already opened by this process, so a second handle to the same file
+/// shares its owner thread instead of opening a second owner.
+static OPEN_FILES: OnceLock<Mutex<std::collections::HashMap<PathBuf, TenantDb>>> = OnceLock::new();
+
+/// Where throwaway databases live: memory-backed storage where the platform
+/// has it, so a "memory" database costs no disk writes or syncs.
+fn scratch_root() -> PathBuf {
+    let shm = Path::new("/dev/shm");
+    if shm.is_dir() {
+        shm.to_path_buf()
+    } else {
+        std::env::temp_dir()
+    }
+}
+
+fn connection_failed(context: &str, error: impl std::fmt::Display) -> DatabaseError {
+    DatabaseError::ConnectionFailed(format!("{context}: {error}"))
+}
+
+async fn baseline_template() -> Result<&'static Path, DatabaseError> {
+    let path = TEMPLATE
+        .get_or_try_init(|| async {
+            let dir = scratch_root().join(format!("waddle-tenant-template-{}", std::process::id()));
+            std::fs::create_dir_all(&dir)
+                .map_err(|e| connection_failed("create template directory", e))?;
+            let path = dir.join("template.db");
+            let _ = std::fs::remove_file(&path);
+            build_template(&path, TENANT_BASELINE_SQL, TENANT_SCHEMA_VERSION).await?;
+            Ok::<_, DatabaseError>(path)
+        })
+        .await?;
+    Ok(path.as_path())
+}
+
+fn tenant_options() -> TenantDbOptions {
+    TenantDbOptions::default().with_expected_schema_version(TENANT_SCHEMA_VERSION)
+}
+
+/// The filesystem path a `sqlite:` URL (or bare path) names.
+fn sqlite_url_path(database_url: &str) -> &str {
+    let trimmed = database_url.trim();
+    let base = trimmed.split_once('?').map_or(trimmed, |(base, _)| base);
+    base.strip_prefix("sqlite://")
+        .or_else(|| base.strip_prefix("sqlite:"))
+        .unwrap_or(base)
 }
 
 impl Database {
-    /// The SQLite pool behind this handle, so colocated stores (MAM, inbox)
-    /// share the ingress database instead of opening a second one.
-    #[cfg(test)]
-    pub(crate) fn sqlite_pool(&self) -> Option<&SqlitePool> {
-        match &self.backend {
-            DatabaseBackend::Sqlite(pool) => Some(pool),
-            DatabaseBackend::Tenant(_) => None,
-        }
-    }
-
     /// Wrap a per-tenant Turso database. The schema is the consolidated
-    /// tenant baseline, provisioned from a template, so migration runners
-    /// must be bypassed (see [`Database::schema_is_baseline`]).
-    pub fn from_tenant_db(name: &str, db: waddle_tenancy::TenantDb) -> Self {
+    /// tenant baseline, provisioned from a template.
+    pub fn from_tenant_db(name: &str, db: TenantDb) -> Self {
         Self {
-            admission: PoolAdmission::unbounded(MAIN_POOL_ACQUIRE_TIMEOUT),
             database_url: format!("tenant:{}", db.path().display()),
-            backend: DatabaseBackend::Tenant(db),
+            db,
             name: name.to_string(),
             driver: DatabaseDriver::Sqlite,
+            _scratch: None,
         }
     }
 
-    /// True when the schema is already the consolidated baseline (a tenant
-    /// database provisioned from the template), so callers must skip
-    /// `CREATE TABLE`/migration-ledger work instead of running it.
-    pub fn schema_is_baseline(&self) -> bool {
-        matches!(self.backend, DatabaseBackend::Tenant(_))
+    /// The tenant database behind this handle.
+    #[cfg(test)]
+    pub(crate) fn tenant_db(&self) -> &TenantDb {
+        &self.db
     }
 
+    /// Number of schema objects (tables, indexes, triggers) in the database.
+    #[cfg(test)]
+    pub(crate) async fn schema_object_count(&self) -> i64 {
+        let conn = self.guard().await.expect("guard");
+        let mut rows = conn
+            .query("SELECT COUNT(*) FROM sqlite_master", ())
+            .await
+            .expect("count schema objects");
+        rows.next()
+            .await
+            .expect("next")
+            .expect("count row")
+            .get::<i64>(0)
+            .expect("decode count")
+    }
+
+    /// True when the schema is the consolidated baseline. Every database is
+    /// provisioned from it, so callers skip `CREATE TABLE` work.
+    pub fn schema_is_baseline(&self) -> bool {
+        true
+    }
+
+    /// A private throwaway tenant database provisioned from the baseline
+    /// template in a temporary directory that lives as long as the handle.
     pub async fn in_memory(name: &str) -> Result<Self, DatabaseError> {
         Self::from_config(name, &DatabaseConfig::default()).await
     }
@@ -192,92 +196,100 @@ impl Database {
     #[instrument(skip_all, fields(path = %path.as_ref().display()))]
     pub async fn open_local(name: &str, path: impl AsRef<Path>) -> Result<Self, DatabaseError> {
         let path = path.as_ref();
-        if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent).map_err(|e| {
-                DatabaseError::ConnectionFailed(format!(
-                    "Failed to create database directory: {}",
-                    e
-                ))
-            })?;
-        }
-        let database_url = format!("sqlite://{}", path.to_string_lossy());
         Self::from_config(
             name,
-            &DatabaseConfig::new(DatabaseDriver::Sqlite, database_url),
+            &DatabaseConfig::new(
+                DatabaseDriver::Sqlite,
+                format!("sqlite://{}", path.to_string_lossy()),
+            ),
         )
         .await
     }
 
     #[instrument(skip_all, fields(name = %name), err)]
     pub async fn from_config(name: &str, config: &DatabaseConfig) -> Result<Self, DatabaseError> {
-        if config.pool_size == 0 {
-            return Err(DatabaseError::PoolSizeZero { which: "main" });
-        }
         debug!(driver = ?config.driver, "Opening database");
-        let backend = connect_backend(
-            config.driver,
-            &config.database_url,
-            config.pool_size,
-            config.acquire_timeout,
-        )
-        .await?;
+        let (db, scratch) = if sqlite_url_is_in_memory(&config.database_url) {
+            let template = baseline_template().await?;
+            let dir = tempfile::Builder::new()
+                .prefix("waddle-tenant-")
+                .tempdir_in(scratch_root())
+                .map_err(|e| connection_failed("create scratch directory", e))?;
+            let path = dir.path().join("tenant.db");
+            provision_from_template(template, &path).await?;
+            let db = TenantDb::open(&path, tenant_options()).await?;
+            (db, Some(Arc::new(dir)))
+        } else {
+            (
+                Self::open_file(sqlite_url_path(&config.database_url)).await?,
+                None,
+            )
+        };
 
-        info!(
-            name = %name,
-            driver = ?config.driver,
-            pool_size = config.pool_size,
-            "Opened database"
-        );
+        info!(name = %name, driver = ?config.driver, "Opened database");
 
         Ok(Self {
-            backend,
-            admission: PoolAdmission::unbounded(config.acquire_timeout),
+            db,
             name: name.to_string(),
             driver: config.driver,
             database_url: config.database_url.clone(),
+            _scratch: scratch,
         })
     }
 
+    /// Open (provisioning when absent) the tenant database file at `path`,
+    /// reusing the owner this process already holds for it.
+    async fn open_file(path: &str) -> Result<TenantDb, DatabaseError> {
+        let path = PathBuf::from(path);
+        if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
+            std::fs::create_dir_all(parent)
+                .map_err(|e| connection_failed("create database directory", e))?;
+        }
+        let key = std::path::absolute(&path).unwrap_or_else(|_| path.clone());
+        let registry = OPEN_FILES.get_or_init(Default::default);
+        if let Some(open) = registry
+            .lock()
+            .map_err(|_| connection_failed("open database registry", "poisoned"))?
+            .get(&key)
+        {
+            return Ok(open.clone());
+        }
+        if !path.exists() {
+            provision_from_template(baseline_template().await?, &path).await?;
+        }
+        let db = TenantDb::open(&path, tenant_options()).await?;
+        registry
+            .lock()
+            .map_err(|_| connection_failed("open database registry", "poisoned"))?
+            .insert(key, db.clone());
+        Ok(db)
+    }
+
     pub async fn guard(&self) -> Result<ConnectionGuard, DatabaseError> {
-        Ok(ConnectionGuard::new(
-            self.backend.clone(),
-            self.admission.clone(),
-        ))
+        Ok(ConnectionGuard::new(self.db.clone()))
     }
 
     /// Begin a database transaction.
     ///
-    /// Multiple statements executed against the returned [`Transaction`]
-    /// share a single connection and are committed atomically by
-    /// [`Transaction::commit`] (or rolled back on drop). Use this when you
-    /// need an invariant — like XEP-0237's "ver identifies the roster
-    /// state" — to hold across multiple writes that must commit together
-    /// or not at all.
+    /// Statements executed against the returned [`Transaction`] run on the
+    /// tenant's owner thread in order and are committed atomically by
+    /// [`Transaction::commit`] (or rolled back on drop). Use this when an
+    /// invariant, like XEP-0237's "ver identifies the roster state", must
+    /// hold across multiple writes that commit together or not at all.
     pub async fn begin(&self) -> Result<Transaction<'_>, DatabaseError> {
-        let acquisition_deadline = self.admission.acquisition_deadline();
-        let permit = self.admission.acquire_until(acquisition_deadline).await?;
-        Transaction::begin(&self.backend, permit, acquisition_deadline).await
+        Transaction::begin(&self.db, TxMode::Write).await
     }
 
-    /// Begin a read-only transaction. On a tenant database this is a snapshot
-    /// on a read connection and writes fail; on SQLite it is a plain `begin`.
+    /// Begin a read-only transaction: a snapshot on a read connection, where
+    /// writes fail.
     pub async fn begin_read(&self) -> Result<Transaction<'_>, DatabaseError> {
-        match &self.backend {
-            DatabaseBackend::Tenant(db) => {
-                Transaction::begin_tenant(db, waddle_tenancy::tenant_db::TxMode::Read).await
-            }
-            DatabaseBackend::Sqlite(_) => self.begin().await,
-        }
+        Transaction::begin(&self.db, TxMode::Read).await
     }
 
-    /// Begin a transaction that acquires the database write lock
-    /// immediately. Use this for transactions that perform writes after
-    /// a read, to avoid SQLite deadlocks when two connections both
-    /// start as readers and then try to upgrade to writers.
+    /// Begin a transaction that takes the write lock immediately. Use this
+    /// for transactions that write after a read.
     pub async fn begin_immediate(&self) -> Result<Transaction<'_>, DatabaseError> {
-        let acquisition_deadline = self.admission.acquisition_deadline();
-        let permit = self.admission.acquire_until(acquisition_deadline).await?;
-        Transaction::begin_immediate(&self.backend, permit, acquisition_deadline).await
+        Transaction::begin(&self.db, TxMode::Write).await
     }
 
     pub fn name(&self) -> &str {
@@ -356,49 +368,14 @@ impl Database {
 
 pub(crate) fn sqlite_url_is_in_memory(database_url: &str) -> bool {
     let trimmed = database_url.trim().to_ascii_lowercase();
-    let base = trimmed
-        .split_once('?')
-        .map_or(trimmed.as_str(), |(base, _)| base);
-    if matches!(
-        base,
-        ":memory:" | "sqlite::memory:" | "sqlite://{memory}:" | "sqlite:///{memory}:"
-    ) || base == "file::memory:"
-        || base.ends_with("://file::memory:")
-        || base.ends_with(":file::memory:")
-        || super::sqlite_url_query_requests_memory(&trimmed)
-    {
-        return true;
-    }
-    SqliteConnectOptions::from_str(database_url)
-        .map(|options| {
-            let filename = options
-                .get_filename()
-                .to_string_lossy()
-                .to_ascii_lowercase();
-            filename == ":memory:"
-                || filename == "file::memory:"
-                // sqlx names shared in-memory databases exactly
-                // `sqlx-in-memory-<digits>` with no directory component; a
-                // durable file that merely resembles the marker
-                // (`sqlx-in-memory-prod.db`, `/var/.../sqlx-in-memory-x`)
-                // must stay durable.
-                || (!filename.contains('/')
-                    && filename
-                        .strip_prefix("sqlx-in-memory-")
-                        .is_some_and(|rest| {
-                            !rest.is_empty() && rest.bytes().all(|b| b.is_ascii_digit())
-                        }))
-        })
-        .unwrap_or(false)
-}
-
-pub(in crate::db) fn sqlite_url_query_requests_memory(database_url: &str) -> bool {
-    let Some((_, query)) = database_url.split_once('?') else {
-        return false;
-    };
-    query.split('&').any(|param| {
-        param
-            .split_once('=')
-            .is_some_and(|(key, value)| key == "mode" && value == "memory")
-    })
+    let filename = sqlite_url_path(&trimmed);
+    filename == ":memory:"
+        || filename == "file::memory:"
+        || filename.ends_with("://file::memory:")
+        || filename.ends_with(":file::memory:")
+        || filename == "//{memory}:"
+        || filename == "///{memory}:"
+        || trimmed
+            .split_once('?')
+            .is_some_and(|(_, query)| query.split('&').any(|param| param == "mode=memory"))
 }

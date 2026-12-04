@@ -26,6 +26,7 @@ async fn sqlite_pending_requires_the_same_file_without_clustering() {
         crate::db::Database::open_local("separate-pending", directory.path().join("pending.db"))
             .await
             .expect("separate");
+    let baseline_objects = separate.schema_object_count().await;
     let error = create_ingress_pending_storage(Some(separate.database_url()), &global)
         .await
         .err()
@@ -34,12 +35,9 @@ async fn sqlite_pending_requires_the_same_file_without_clustering() {
         error.downcast_ref::<IngressColocationError>(),
         Some(IngressColocationError::SqliteDatabase)
     ));
-    let objects: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM sqlite_master")
-        .fetch_one(separate.sqlite_pool().expect("split SQLite pool"))
-        .await
-        .expect("split pending database remains empty");
+    let objects = separate.schema_object_count().await;
     assert_eq!(
-        objects, 0,
+        objects, baseline_objects,
         "rejected pending URL must not create schema objects"
     );
 }

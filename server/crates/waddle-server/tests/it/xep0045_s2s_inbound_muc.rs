@@ -62,7 +62,7 @@ use s2s_inbound_muc_support::{
     remote_set, room_with_remote_occupant, send, stanza_id, statuses, wait_for, Hosted, Wiring,
     ARRIVES, BOB, HOME_B, MUC, QUIET, ROOM,
 };
-use waddle_server::db::{Database, MigrationRunner};
+use waddle_server::db::Database;
 use waddle_server::permissions::host_grant::{SeatEvidence, StreamEvidence};
 use waddle_server::s2s::conn::{AuthenticationStrength, StreamDirection};
 use waddle_server::s2s::route::{
@@ -1759,10 +1759,6 @@ async fn seat_database(name: &str) -> Database {
     let database = Database::in_memory(name)
         .await
         .expect("an in-memory database");
-    MigrationRunner::single()
-        .run(&database)
-        .await
-        .expect("the deployment migrations");
     database
 }
 

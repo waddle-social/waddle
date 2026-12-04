@@ -516,10 +516,10 @@ async fn recovery_phase_completes_a_lost_detached_route(fixture: IngressFixture)
     );
     let sm = Arc::new(InMemorySmSessionRegistry::new().with_persistence(persistence));
     let resource: jid::FullJid = "juliet@example.com/phone".parse().expect("resource");
-    let pool = crate::db::DatabasePool::try_new(
-        crate::db::DatabaseConfig::new(fixture.db.driver(), fixture.db.database_url()),
-        crate::db::PoolConfig,
-    )
+    let pool = crate::db::DatabasePool::try_new(crate::db::DatabaseConfig::new(
+        fixture.db.driver(),
+        fixture.db.database_url(),
+    ))
     .await
     .expect("shared pool");
     let state = crate::server::routes::websocket::tests::create_test_websocket_state_with_db_pool_and_ingress(
@@ -1188,9 +1188,7 @@ async fn sqlite_replica_progress_rearms_parked_row_and_counts_a_new_episode() {
 async fn accounting_timeout_resets_streak_and_is_requeued_as_inconclusive() {
     let fixture = IngressFixture::sqlite().await;
     let key = stalled_route(&fixture).await;
-    let mut config =
-        crate::db::DatabaseConfig::new(DatabaseDriver::Sqlite, fixture.db.database_url());
-    config.pool_size = 1;
+    let config = crate::db::DatabaseConfig::new(DatabaseDriver::Sqlite, fixture.db.database_url());
     let accounting_db = crate::db::Database::from_config("accounting-timeout", &config)
         .await
         .expect("one-connection accounting pool");

@@ -1890,7 +1890,7 @@ fn end_tag_end_index_at(html: &[u8], start: usize, name: &[u8]) -> EndTagMatch {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::db::{DatabaseConfig, DatabasePool, MigrationRunner, PoolConfig};
+    use crate::db::{DatabaseConfig, DatabasePool};
     use crate::server::routes::websocket::link_preview_telemetry::recorded_events;
     use std::future::Future;
     use std::pin::Pin;
@@ -1945,13 +1945,9 @@ mod tests {
         storage: Arc<dyn crate::storage::BlobStorage>,
         base_url: &str,
     ) -> (LinkPreviewMediaCache, DatabasePool) {
-        let db_pool = DatabasePool::try_new(DatabaseConfig::default(), PoolConfig)
+        let db_pool = DatabasePool::try_new(DatabaseConfig::default())
             .await
             .expect("db pool");
-        MigrationRunner::global()
-            .run(db_pool.global())
-            .await
-            .expect("migrations");
         let cache = LinkPreviewMediaCache::new(
             storage,
             base_url,

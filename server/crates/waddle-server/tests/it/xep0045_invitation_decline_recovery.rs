@@ -9,7 +9,7 @@ use ingress_support::IngressFixture;
 use sha2::{Digest, Sha256};
 use std::sync::Arc;
 use std::time::Duration;
-use waddle_server::db::{DatabaseConfig, DatabasePool, PoolConfig};
+use waddle_server::db::{DatabaseConfig, DatabasePool};
 use waddle_server::ingress::commit::commit_submission;
 use waddle_server::ingress::RecoveryEnvironment;
 use waddle_server::ingress_substrate::EffectReceiptKind;
@@ -105,10 +105,10 @@ async fn muc_decline_recovery(
     reinvited: bool,
 ) {
     let pool = Arc::new(
-        DatabasePool::try_new(
-            DatabaseConfig::new(fixture.db.driver(), fixture.db.database_url()),
-            PoolConfig,
-        )
+        DatabasePool::try_new(DatabaseConfig::new(
+            fixture.db.driver(),
+            fixture.db.database_url(),
+        ))
         .await
         .expect("shared database pool"),
     );

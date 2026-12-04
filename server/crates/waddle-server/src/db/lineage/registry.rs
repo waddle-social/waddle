@@ -3,12 +3,11 @@ use std::sync::Arc;
 
 use async_trait::async_trait;
 use futures::future::join_all;
-use sqlx::sqlite::SqlitePool;
 
 use crate::config::LineageConfig;
 use crate::db::{Database, DatabaseDriver, DatabaseError};
 
-use super::{verify, verify_via_sqlite_pool, AttestedLineage};
+use super::{verify, AttestedLineage};
 
 /// A durable storage boundary whose readiness is attested by this process.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -89,27 +88,9 @@ pub struct DatabaseLineageAttestor {
     database: Database,
 }
 
-#[derive(Clone)]
-pub enum SqlxLineageBackend {
-    Sqlite(SqlitePool),
-}
-
-#[derive(Clone)]
-pub struct SqlxLineageAttestor {
-    backend: SqlxLineageBackend,
-}
-
 impl DatabaseLineageAttestor {
     pub fn new(database: Database) -> Self {
         Self { database }
-    }
-}
-
-impl SqlxLineageAttestor {
-    pub fn from_sqlite(pool: SqlitePool) -> Self {
-        Self {
-            backend: SqlxLineageBackend::Sqlite(pool),
-        }
     }
 }
 
@@ -121,21 +102,6 @@ impl LineageAttestor for DatabaseLineageAttestor {
 
     fn driver(&self) -> DatabaseDriver {
         self.database.driver()
-    }
-}
-
-#[async_trait]
-impl LineageAttestor for SqlxLineageAttestor {
-    async fn attest(&self, config: &LineageConfig) -> Result<AttestedLineage, DatabaseError> {
-        match &self.backend {
-            SqlxLineageBackend::Sqlite(pool) => verify_via_sqlite_pool(pool, config).await,
-        }
-    }
-
-    fn driver(&self) -> DatabaseDriver {
-        match &self.backend {
-            SqlxLineageBackend::Sqlite(_) => DatabaseDriver::Sqlite,
-        }
     }
 }
 
@@ -319,15 +285,6 @@ fn status_for_error(error: &DatabaseError) -> LineageStatus {
 fn is_transport_error(error: &DatabaseError) -> bool {
     match error {
         DatabaseError::ConnectionFailed(_) => true,
-        DatabaseError::Internal(source) => matches!(
-            source,
-            sqlx::Error::Io(_)
-                | sqlx::Error::Tls(_)
-                | sqlx::Error::Protocol(_)
-                | sqlx::Error::PoolTimedOut
-                | sqlx::Error::PoolClosed
-                | sqlx::Error::WorkerCrashed
-        ),
         // A tenant database that is closed, busy or whose file cannot be read
         // did not answer; a schema or SQL error did.
         DatabaseError::Tenant(source) => {
@@ -395,8 +352,8 @@ mod transport_classification_tests {
 
     #[test]
     fn pool_and_io_class_errors_are_transport() {
-        assert!(is_transport_error(&DatabaseError::Internal(
-            sqlx::Error::PoolTimedOut
+        assert!(is_transport_error(&DatabaseError::Tenant(
+            waddle_tenancy::TenantDbError::Closed
         )));
         assert!(is_transport_error(&DatabaseError::ConnectionFailed(
             "refused".to_string()

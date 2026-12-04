@@ -1223,8 +1223,7 @@ async fn file_sqlite_sm_owner_schema_bootstraps_before_live_storage() {
         "sqlite://{}?mode=rwc",
         directory.path().join("sm-owner.db").display()
     );
-    let mut config = crate::db::DatabaseConfig::new(crate::db::DatabaseDriver::Sqlite, url);
-    config.pool_size = 1;
+    let config = crate::db::DatabaseConfig::new(crate::db::DatabaseDriver::Sqlite, url);
     let db = crate::db::Database::from_config("sm-owner", &config)
         .await
         .expect("opened SQLite database");

@@ -40,10 +40,10 @@ async fn state_for(
     fixture: &IngressFixture,
     sm: Arc<InMemorySmSessionRegistry>,
 ) -> Arc<WebSocketState> {
-    let pool = crate::db::DatabasePool::try_new(
-        crate::db::DatabaseConfig::new(fixture.db.driver(), fixture.db.database_url()),
-        crate::db::PoolConfig,
-    )
+    let pool = crate::db::DatabasePool::try_new(crate::db::DatabaseConfig::new(
+        fixture.db.driver(),
+        fixture.db.database_url(),
+    ))
     .await
     .expect("shared database");
     let state = socket_tests::create_test_websocket_state_with_db_pool_and_ingress(
@@ -513,10 +513,10 @@ mod family_tests {
         }
     }
     pub(super) async fn family_state(fixture: &IngressFixture) -> Arc<WebSocketState> {
-        let pool = crate::db::DatabasePool::try_new(
-            crate::db::DatabaseConfig::new(fixture.db.driver(), fixture.db.database_url()),
-            crate::db::PoolConfig,
-        )
+        let pool = crate::db::DatabasePool::try_new(crate::db::DatabaseConfig::new(
+            fixture.db.driver(),
+            fixture.db.database_url(),
+        ))
         .await
         .expect("shared database pool");
         let mut state = crate::server::routes::websocket::tests::create_test_websocket_state_with_db_pool_and_ingress(
@@ -1188,10 +1188,10 @@ mod pin_tests {
         }
     }
     async fn state_for(f: &IngressFixture) -> Arc<WebSocketState> {
-        let pool = crate::db::DatabasePool::try_new(
-            crate::db::DatabaseConfig::new(f.db.driver(), f.db.database_url()),
-            crate::db::PoolConfig,
-        )
+        let pool = crate::db::DatabasePool::try_new(crate::db::DatabaseConfig::new(
+            f.db.driver(),
+            f.db.database_url(),
+        ))
         .await
         .expect("pool");
         let mut state = create_test_websocket_state_with_db_pool_and_ingress(

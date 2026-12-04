@@ -84,22 +84,12 @@ pub(crate) async fn authorize_new_delivery(
 /// Match the ledger's primary key, never an unrelated uniqueness/check failure.
 /// Inspect the extended code and failing columns before flattening the driver error.
 pub(crate) fn is_ledger_conflict(error: &DatabaseError) -> bool {
-    if let DatabaseError::Tenant(waddle_tenancy::TenantDbError::Constraint(message)) = error {
-        // The tenant engine reports the failing columns in the message.
-        return message.contains("UNIQUE constraint failed: sm_ingress_appends.");
-    }
-    let DatabaseError::Internal(sqlx::Error::Database(error)) = error else {
-        return false;
-    };
-    if let Some(error) = error.try_downcast_ref::<sqlx::sqlite::SqliteError>() {
-        use sqlx::error::DatabaseError as _;
-        // SQLITE_CONSTRAINT_PRIMARYKEY / SQLITE_CONSTRAINT_UNIQUE, narrowed to this table.
-        return matches!(error.code().as_deref(), Some("1555" | "2067"))
-            && error
-                .message()
-                .starts_with("UNIQUE constraint failed: sm_ingress_appends.");
-    }
-    false
+    // The tenant engine reports the failing columns in the message.
+    matches!(
+        error,
+        DatabaseError::Tenant(waddle_tenancy::TenantDbError::Constraint(message))
+            if message.contains("UNIQUE constraint failed: sm_ingress_appends.")
+    )
 }
 
 /// Allocate once; a duplicate primary key is handled by the snapshot caller.

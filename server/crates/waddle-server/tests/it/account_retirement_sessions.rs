@@ -36,7 +36,7 @@ use waddle_server::auth::session_endings::{
     ReplicaEnding, SessionEndingRequest, SESSION_ENDING_LAPSE_GRACE, SESSION_ENDING_LEASE_TTL,
 };
 use waddle_server::db::actor::{DbActor, DbExecute, DbQueryOne};
-use waddle_server::db::{Database, DatabaseConfig, DatabaseDriver, MigrationRunner, Value};
+use waddle_server::db::{Database, Value};
 use waddle_server::server::ResolvedXmppDatabaseUrl;
 use waddle_server::test_support::attach_pending_startup;
 use waddle_xmpp::pending_delivery::storage::PendingDeliveryStorage;
@@ -221,10 +221,6 @@ async fn a_replica_that_starts_later_completes_the_request_too() {
 /// A migrated SQLite database of its own.
 async fn store(name: &str) -> Database {
     let db = Database::in_memory(name).await.expect("in-memory database");
-    MigrationRunner::single()
-        .run(&db)
-        .await
-        .expect("migrations");
     db
 }
 
@@ -448,137 +444,4 @@ async fn the_owner_removes_old_leases_requests_and_acknowledgements() {
         count(&actor, "SELECT count(*) FROM account_session_ending_acks").await,
         0
     );
-}
-
-/// Run `waddle-server account retire` with `args`; its exit code and the
-/// object it printed.
-async fn account_retire(args: &[&str]) -> (i32, serde_json::Value, String) {
-    let mut command = tokio::process::Command::new(waddle_ws_test_support::waddle_server_binary());
-    for (key, _) in std::env::vars_os() {
-        let key = key.to_string_lossy().into_owned();
-        if key.starts_with("WADDLE_") || key.starts_with("OTEL_") || key.starts_with("PG") {
-            command.env_remove(key);
-        }
-    }
-    command
-        .args(["account", "retire"])
-        .args(args)
-        .kill_on_drop(true);
-    let output = tokio::time::timeout(Duration::from_secs(120), command.output())
-        .await
-        .expect("the subcommand exits")
-        .expect("the subcommand runs");
-    let stdout = String::from_utf8_lossy(&output.stdout).into_owned();
-    (
-        output.status.code().expect("exit code"),
-        serde_json::from_str(stdout.trim()).unwrap_or(serde_json::Value::Null),
-        String::from_utf8_lossy(&output.stderr).into_owned(),
-    )
-}
-
-/// A replica on `db` that renews its lease and, when `completes`, records
-/// every request it reads as completed with nothing ended.
-fn simulated_replica(db: &Database, replica: Uuid, completes: bool) -> tokio::task::JoinHandle<()> {
-    let db = db.clone();
-    tokio::spawn(async move {
-        loop {
-            let _ = renew_replica(&db, replica).await;
-            if completes {
-                if let Ok(requests) = requests_to_complete(&db, replica).await {
-                    for request in requests {
-                        let _ =
-                            record_completed(&db, request.id, replica, EndedSessions::default())
-                                .await;
-                    }
-                }
-            }
-            tokio::time::sleep(Duration::from_millis(100)).await;
-        }
-    })
-}
-
-#[tokio::test]
-async fn the_operator_subcommand_reports_each_serving_replica() {
-    let directory = tempfile::tempdir().expect("temporary directory");
-    let path = directory.path().join("waddle.db");
-    let file = path.to_string_lossy().into_owned();
-    let db = Database::from_config(
-        "retire-sessions-cli",
-        &DatabaseConfig::new(
-            DatabaseDriver::Sqlite,
-            ["sqlite://", &file, "?mode=rwc"].concat(),
-        ),
-    )
-    .await
-    .expect("SQLite database");
-    MigrationRunner::single()
-        .run(&db)
-        .await
-        .expect("migrations");
-
-    // No server holds a lease: the command reports that and succeeds.
-    let (code, printed, stderr) =
-        account_retire(&["--jid", "heidi@example.com", "--sqlite-database", &file]).await;
-    assert_eq!(code, 0, "{stderr}");
-    assert_eq!(printed["sessions"]["confirmed"], true);
-    assert_eq!(printed["sessions"]["replicas"], serde_json::json!([]));
-
-    // A serving replica that acknowledges is reported completed.
-    let acknowledging = Uuid::new_v4();
-    register_replica(&db, acknowledging, "node-f")
-        .await
-        .expect("a lease");
-    let replica = simulated_replica(&db, acknowledging, true);
-    let (code, printed, stderr) =
-        account_retire(&["--jid", "ivan@example.com", "--sqlite-database", &file]).await;
-    assert_eq!(code, 0, "{stderr}");
-    assert_eq!(printed["newly_retired"], true);
-    assert_eq!(printed["sessions"]["confirmed"], true);
-    let replicas = printed["sessions"]["replicas"]
-        .as_array()
-        .expect("replica lines");
-    assert_eq!(replicas.len(), 1, "{printed}");
-    assert_eq!(replicas[0]["replica"], acknowledging.simple().to_string());
-    assert_eq!(replicas[0]["node"], "node-f");
-    assert_eq!(replicas[0]["state"], "completed");
-    assert_eq!(replicas[0]["streams_closed"], 0);
-    replica.abort();
-    release_replica(&db, acknowledging).await.expect("released");
-
-    // A serving replica that does not acknowledge within the wait: the
-    // account is retired, and the command exits as pending (3).
-    let silent = Uuid::new_v4();
-    register_replica(&db, silent, "node-g")
-        .await
-        .expect("a lease");
-    let replica = simulated_replica(&db, silent, false);
-    let (code, printed, stderr) = account_retire(&[
-        "--jid",
-        "judy@example.com",
-        "--sqlite-database",
-        &file,
-        "--session-wait",
-        "2",
-    ])
-    .await;
-    assert_eq!(code, 3, "{stderr}");
-    assert_eq!(printed["newly_retired"], true);
-    assert_eq!(printed["sessions"]["confirmed"], false);
-    assert_eq!(printed["sessions"]["replicas"][0]["state"], "pending");
-    replica.abort();
-
-    // The wait is bounded: a longer one is refused before anything is
-    // retired.
-    let (code, printed, _) = account_retire(&[
-        "--jid",
-        "kim@example.com",
-        "--sqlite-database",
-        &file,
-        "--session-wait",
-        "601",
-    ])
-    .await;
-    assert_eq!(code, 2);
-    assert_eq!(printed, serde_json::Value::Null);
-    drop(db);
 }

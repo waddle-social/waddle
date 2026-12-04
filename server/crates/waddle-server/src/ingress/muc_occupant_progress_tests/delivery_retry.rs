@@ -7,7 +7,6 @@ use super::{
 use super::{effects, ExternalEffect, IngressEffectIntent};
 use crate::db::DatabaseConfig;
 use crate::db::DatabasePool;
-use crate::db::PoolConfig;
 use crate::ingress::DispatchProbeBudget;
 use crate::server::routes::interpret::effects::Effect;
 use crate::server::routes::websocket::tests as socket_tests;
@@ -48,10 +47,10 @@ fn body(outbound: waddle_xmpp::registry::OutboundStanza) -> String {
 }
 
 async fn shared_state(fixture: &IngressFixture) -> std::sync::Arc<WebSocketState> {
-    let pool = DatabasePool::try_new(
-        DatabaseConfig::new(fixture.db.driver(), fixture.db.database_url()),
-        PoolConfig,
-    )
+    let pool = DatabasePool::try_new(DatabaseConfig::new(
+        fixture.db.driver(),
+        fixture.db.database_url(),
+    ))
     .await
     .expect("shared database");
     socket_tests::create_test_websocket_state_with_db_pool_and_ingress(

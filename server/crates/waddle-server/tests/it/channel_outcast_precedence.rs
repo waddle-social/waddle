@@ -26,7 +26,7 @@ use kameo::actor::{ActorRef, Spawn};
 use prescience::{Client, RelationshipFilter};
 use tokio::sync::Mutex;
 use waddle_server::config::SpiceDbConfig;
-use waddle_server::db::{Database, MigrationRunner};
+use waddle_server::db::Database;
 use waddle_server::permissions::{
     builtin_authz_schema, guarded_resource_definitions, CheckPermission, ComputedPermission,
     DeleteTuple, EnsureSchema, Object, ObjectType, Permission, PermissionActor, PermissionSchema,
@@ -428,10 +428,6 @@ async fn local_backend() -> ActorRef<PermissionActor> {
     let db = Database::in_memory("channel-outcast-precedence")
         .await
         .expect("in-memory database");
-    MigrationRunner::single()
-        .run(&db)
-        .await
-        .expect("deployment migrations");
     let backend = PermissionActor::new_for_tests(Arc::new(db));
     assert_eq!(backend.backend_name(), "local");
     PermissionActor::spawn(backend)

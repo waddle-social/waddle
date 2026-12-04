@@ -1,6 +1,6 @@
 //! Database module for Waddle Server.
 //!
-//! Core infrastructure now uses SQLx adapters and a single logical database.
+//! Core infrastructure runs on per-tenant Turso databases (ADR-0022).
 
 pub mod actor;
 mod backend;
@@ -12,7 +12,6 @@ pub mod lineage;
 pub mod local_space_subscriptions;
 mod mam_executor;
 mod mam_storage;
-mod migrations;
 pub mod placement_fence;
 mod pool;
 pub(crate) mod private_xml;
@@ -22,26 +21,12 @@ pub mod s2s_spaces;
 mod schema;
 mod value;
 
-use sqlx::sqlite::SqliteConnectOptions;
-#[cfg(test)]
-use sqlx::sqlite::SqlitePool;
-#[cfg(test)]
-use std::path::Path;
-use std::str::FromStr;
 use thiserror::Error;
 use tracing::{debug, info, instrument};
 
-pub use backend::MAIN_POOL_ACQUIRE_TIMEOUT;
-use backend::{connect_backend, DatabaseBackend};
 pub use backend::{ConnectionGuard, DatabaseDriver, Transaction};
 pub use mam_storage::DatabaseMamStorage;
-pub use migrations::{migration_checksum, Migration, MigrationLedgerError, MigrationRunner};
-pub use migrations::{
-    select_schema_baseline_from_env, BaselineAction, BaselineActionError, BASELINE_ACTION_ENV,
-    BASELINE_VERSION, INITIAL_SCHEMA_VERSION, TENANT_SCOPED_CHANNELS_VERSION,
-    TENANT_SCOPED_EXTENSIONS_VERSION, TENANT_SCOPED_TUPLES_VERSION,
-};
-pub use pool::{DatabasePool, PoolConfig, PoolHealth};
+pub use pool::{DatabasePool, PoolHealth};
 pub use schema::{i64_sql_type, null_safe_eq};
 pub use value::{row_value, DbDecode, IntoParams, Row, Rows, Value, ValueExt};
 
@@ -65,9 +50,7 @@ mod tenant_backend_tests;
 mod tests;
 
 mod database;
-use database::sqlite_url_query_requests_memory;
 pub use database::Database;
 pub use database::DatabaseConfig;
 pub use database::DatabaseError;
 pub use database::DatabaseErrorKind;
-pub use database::DEFAULT_POOL_SIZE;

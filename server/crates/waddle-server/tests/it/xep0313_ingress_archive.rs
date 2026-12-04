@@ -726,17 +726,17 @@ async fn assert_inbox_wire(
     decision: &waddle_server::ingress::IngressDecision,
 ) {
     use std::sync::Arc;
-    use waddle_server::db::{DatabaseConfig, DatabasePool, PoolConfig};
+    use waddle_server::db::{DatabaseConfig, DatabasePool};
     use waddle_server::ingress::execute::execute_effects;
     use waddle_server::ingress::{ImmediateSink, RecoveryEnvironment};
     use waddle_server::test_support::{bind_live_resource, websocket_state_with_ingress};
     use waddle_xmpp::xep::xep0430::{parse_inbox_entry_with_metadata, NS_INBOX, NS_WADDLE_INBOX};
     use waddle_xmpp::Stanza;
     let pool = Arc::new(
-        DatabasePool::try_new(
-            DatabaseConfig::new(fixture.db.driver(), fixture.db.database_url()),
-            PoolConfig,
-        )
+        DatabasePool::try_new(DatabaseConfig::new(
+            fixture.db.driver(),
+            fixture.db.database_url(),
+        ))
         .await
         .expect("shared database pool"),
     );

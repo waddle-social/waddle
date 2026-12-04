@@ -35,10 +35,13 @@ pub(super) async fn install(database: &Database) {
             let sql = format!(
                 "CREATE TRIGGER plan_write_{index}_{operation} BEFORE {operation} ON \"{identifier}\" BEGIN INSERT INTO plan_write_attempts VALUES ('{literal}', '{operation}'); SELECT RAISE(IGNORE); END"
             );
-            connection
-                .execute(&sql, ())
-                .await
-                .expect("install tripwire");
+            match connection.execute(&sql, ()).await {
+                Ok(_) => {}
+                // The engine's own bookkeeping tables take no triggers and
+                // are not written by application code.
+                Err(error) if error.to_string().contains("system table") => {}
+                Err(error) => panic!("install tripwire: {error}"),
+            }
         }
     }
     // Calibrate against an existing seeded row: a successful SQL return must

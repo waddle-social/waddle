@@ -483,7 +483,7 @@ pub async fn reconcile_existing_accounts_or_warn(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::db::{Database, MigrationRunner};
+    use crate::db::Database;
     use crate::permissions::{CheckPermission, Permission};
     use kameo::actor::Spawn;
     use std::sync::Arc;
@@ -521,10 +521,6 @@ mod tests {
                 .await
                 .expect("database"),
         );
-        MigrationRunner::global()
-            .run(&db)
-            .await
-            .expect("migrations");
         let actor = PermissionActor::spawn(PermissionActor::new_for_tests(db));
         let config = BootstrapMembershipConfig::new(vec!["rawkode".to_string()]);
 
@@ -564,10 +560,6 @@ mod tests {
                 .await
                 .expect("database"),
         );
-        MigrationRunner::global()
-            .run(&db)
-            .await
-            .expect("migrations");
         let actor = PermissionActor::spawn(PermissionActor::new_for_tests(db));
         let config = BootstrapMembershipConfig::new(vec!["rawkode".to_string()]);
 

@@ -2,7 +2,7 @@ use super::{
     apply_recorded_intents, freeze_preview_intents, restore_pending_preview_effects, Effect,
     ExternalDirectEffect, ExternalEffect, IngressEffectIntent, IngressPlan,
 };
-use crate::db::{DatabaseConfig, DatabasePool, PoolConfig};
+use crate::db::{DatabaseConfig, DatabasePool};
 use crate::ingress::commit::commit_submission;
 use crate::ingress::execute::{execute_effects, terminalize_if_complete, ExternalOutcome};
 use crate::ingress::test_support::IngressFixture;
@@ -23,10 +23,10 @@ use waddle_xmpp_core::xep0359::StanzaId;
 
 async fn preview_reference_policy_drift(fixture: IngressFixture) {
     let pool = Arc::new(
-        DatabasePool::try_new(
-            DatabaseConfig::new(fixture.db.driver(), fixture.db.database_url()),
-            PoolConfig,
-        )
+        DatabasePool::try_new(DatabaseConfig::new(
+            fixture.db.driver(),
+            fixture.db.database_url(),
+        ))
         .await
         .expect("shared preview database"),
     );

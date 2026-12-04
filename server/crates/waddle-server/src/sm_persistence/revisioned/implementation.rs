@@ -207,7 +207,7 @@ impl RevisionedSmStorage {
     /// of rollback: the original backend may still commit after this read.
     pub async fn readback(&self, request: &Request<'_>) -> Result<Readback, RevisionError> {
         let hash = digest(request)?;
-        let mut tx = self.db.begin().await.map_err(storage)?;
+        let mut tx = self.db.begin_read().await.map_err(storage)?;
         let result = lookup(&mut tx, request, &hash).await?;
         tx.commit().await.map_err(storage)?;
         Ok(match result {
