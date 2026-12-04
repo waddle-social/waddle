@@ -5,13 +5,13 @@
     <title>Waddle for Mac</title>
     <item>
       <title>0.1.0</title>
-      <pubDate>Fri, 04 Dec 2026 07:39:16 GMT</pubDate>
-      <sparkle:version>29939491</sparkle:version>
+      <pubDate>Fri, 04 Dec 2026 08:42:32 GMT</pubDate>
+      <sparkle:version>29939554</sparkle:version>
       <sparkle:shortVersionString>0.1.0</sparkle:shortVersionString>
       <sparkle:minimumSystemVersion>14.0</sparkle:minimumSystemVersion>
       <sparkle:channel>unstable</sparkle:channel>
-      <description><![CDATA[refactor(server): retire turso tenant store for per-tenant files (#3147)]]></description>
-      <enclosure url="https://github.com/waddle-social/waddle/releases/download/macos-b29939491-befcad4/waddle-macos.dmg" length="53767992" type="application/octet-stream" sparkle:edSignature="kDHdRc37fzeq4RVmgeXO8X4baLM8UovPuIoDVuUMYbGuiSsX8g9vM9TSL+sJ8k4dENXqxbCapzT+CQ501JXTAQ=="/>
+      <description><![CDATA[refactor(server): move MAM storage off sqlx onto the tenant database (#3149)]]></description>
+      <enclosure url="https://github.com/waddle-social/waddle/releases/download/macos-b29939554-af08c0b/waddle-macos.dmg" length="53767954" type="application/octet-stream" sparkle:edSignature="reuTMXmoUsU7l6Q5Nowvdh0iWpdz44wMJPJSWQD8VIXi0shrzl1+N/pGXQN1cO3OHOXQ6xVKqZ/WKIauKg8lCw=="/>
     </item>
   </channel>
 </rss>
