@@ -51,6 +51,25 @@ pub fn is_canonical_dns_name(text: &str) -> bool {
     jid::DomainPart::new(text).is_ok_and(|part| part.as_str() == text)
 }
 
+/// Whether `text` is a domain the server accepts as a federation trusted home:
+/// a canonical DNS name (see [`is_canonical_dns_name`]) that is fully
+/// qualified (the server's `DomainKind::Dns`): at least two labels, and a
+/// final label that is not a number, which a resolver or URL parser would read
+/// as an IPv4 address (`127.1`, `0x7f.1`, `10.0.0.1`).
+#[must_use]
+pub fn is_canonical_federation_domain(text: &str) -> bool {
+    if !is_canonical_dns_name(text) || !text.contains('.') {
+        return false;
+    }
+    let last = text.rsplit('.').next().unwrap_or(text);
+    let decimal = !last.is_empty() && last.bytes().all(|byte| byte.is_ascii_digit());
+    let hex = last
+        .strip_prefix("0x")
+        .or_else(|| last.strip_prefix("0X"))
+        .is_some_and(|digits| digits.bytes().all(|byte| byte.is_ascii_hexdigit()));
+    !decimal && !hex
+}
+
 /// Whether `text` is an XMPP localpart in canonical form: Nodeprep accepts it
 /// and leaves it byte-for-byte unchanged (the server's `parse_localpart`).
 #[must_use]
@@ -86,6 +105,29 @@ mod tests {
             &format!("{}.example", "a".repeat(64)),
         ] {
             assert!(!is_canonical_dns_name(bad), "{bad} must be rejected");
+        }
+    }
+
+    #[test]
+    fn federation_domains_must_be_fully_qualified_dns_names() {
+        for good in ["remote.example", "xn--bcher-kva.example", "a.b.example"] {
+            assert!(is_canonical_federation_domain(good), "{good} must pass");
+        }
+        for bad in [
+            "localhost",
+            "remote",
+            "Remote.Example",
+            "remote.example.",
+            "127.0.0.1",
+            "127.1",
+            "0x7f.1",
+            "example.0x7f000001",
+            "example.123",
+            "bücher.example",
+            "[::1]",
+            "",
+        ] {
+            assert!(!is_canonical_federation_domain(bad), "{bad:?} must fail");
         }
     }
 

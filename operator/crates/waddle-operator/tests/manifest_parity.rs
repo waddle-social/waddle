@@ -48,6 +48,8 @@ struct ServerManifest {
 struct ServerFederation {
     #[serde(default)]
     peers: Vec<String>,
+    #[serde(default)]
+    trusted_homes: Vec<String>,
 }
 
 /// Mirror of the server's `TenantAuthProviderSpec`, which denies unknown fields.
@@ -112,6 +114,23 @@ fn server_tenant_id_ok(raw: &str) -> bool {
                     .bytes()
                     .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
         })
+}
+
+/// The server's `trusted_homes_of`: a canonical, fully qualified DNS name (`DomainKind::Dns`:
+/// two or more labels, final label not a number) that is none of the tenant's own domains.
+fn server_trusted_home_ok(raw: &str, tenant_id: &str) -> bool {
+    let last = raw.rsplit('.').next().unwrap_or(raw);
+    let ends_in_a_number = (!last.is_empty() && last.bytes().all(|b| b.is_ascii_digit()))
+        || last
+            .strip_prefix("0x")
+            .or_else(|| last.strip_prefix("0X"))
+            .is_some_and(|digits| digits.bytes().all(|b| b.is_ascii_hexdigit()));
+    is_canonical_dns_name(raw)
+        && raw.contains('.')
+        && !ends_in_a_number
+        && raw != tenant_id
+        && raw != format!("muc.{tenant_id}")
+        && raw != format!("spaces.{tenant_id}")
 }
 
 /// The server's `normalize_manifest_hostname`.
@@ -208,6 +227,11 @@ fn server_manifest_errors(raw: &str) -> Vec<String> {
     for peer in &manifest.federation.peers {
         if !server_tenant_id_ok(peer) || peer == &manifest.tenant_id {
             errors.push(format!("federation peer {peer}"));
+        }
+    }
+    for home in &manifest.federation.trusted_homes {
+        if !server_trusted_home_ok(home, &manifest.tenant_id) {
+            errors.push(format!("federation trusted home {home}"));
         }
     }
     let mut ids = HashSet::new();
@@ -346,6 +370,31 @@ fn production_gitops_tenants_match_the_fixtures() {
     }
 }
 
+fn set_trusted_homes(wt: &mut WaddleTenant, homes: &[&str]) {
+    let federation = wt.spec.federation.get_or_insert_with(Default::default);
+    federation.trusted_homes = homes.iter().map(|home| (*home).to_owned()).collect();
+}
+
+#[test]
+fn trusted_homes_are_projected_into_a_manifest_the_server_accepts() {
+    let (_, mut wt) = load_tenant_fixtures()
+        .into_iter()
+        .find(|(_, wt)| wt.spec.tenant_id == "rawkode.chat")
+        .expect("rawkode.chat fixture");
+    set_trusted_homes(&mut wt, &["home.example", "xn--bcher-kva.example"]);
+    wt.validate_cel().expect("CEL accepts the trusted homes");
+    validate_tenant_spec(&wt.spec).expect("operator validation accepts the trusted homes");
+    let manifest = projected_manifest(&wt);
+    let errors = server_manifest_errors(&manifest);
+    assert!(errors.is_empty(), "server would reject: {errors:?}");
+    let value: serde_json::Value = serde_json::from_str(&manifest).expect("manifest json");
+    assert_eq!(
+        value["federation"]["trustedHomes"],
+        serde_json::json!(["home.example", "xn--bcher-kva.example"]),
+        "the manifest must carry federation.trustedHomes: {manifest}"
+    );
+}
+
 #[test]
 fn values_the_server_rejects_never_pass_operator_validation() {
     let (_, base) = load_tenant_fixtures()
@@ -390,6 +439,24 @@ fn values_the_server_rejects_never_pass_operator_validation() {
             if let Some(federation) = wt.spec.federation.as_mut() {
                 federation.peers = vec!["rawkode.chat".to_owned()];
             }
+        }),
+        ("trusted home naming the tenant itself", |wt| {
+            set_trusted_homes(wt, &["rawkode.chat"]);
+        }),
+        ("trusted home naming the tenant's muc service", |wt| {
+            set_trusted_homes(wt, &["muc.rawkode.chat"]);
+        }),
+        ("trusted home that is a single label", |wt| {
+            set_trusted_homes(wt, &["localhost"]);
+        }),
+        ("trusted home that is an IPv4 address", |wt| {
+            set_trusted_homes(wt, &["127.0.0.1"]);
+        }),
+        ("trusted home that ends in a number", |wt| {
+            set_trusted_homes(wt, &["example.0x7f000001"]);
+        }),
+        ("trusted home not in canonical form", |wt| {
+            set_trusted_homes(wt, &["Home.Example"]);
         }),
         ("federation peer not in canonical form", |wt| {
             if let Some(federation) = wt.spec.federation.as_mut() {
