@@ -232,7 +232,6 @@ final class TimelineWindowModel {
             }
         } ?? []
         let hasLiveArrival = arrivals.contains { $0.message.isLive && $0.tombstone == nil }
-        let wasPinned = isMarkerOnScreen
         window.resolve(in: index, trimming: hasLiveArrival && isMarkerOnScreen && focus == nil && canScroll)
 
         if index.isEmpty { unseenCount = 0 }
@@ -242,8 +241,9 @@ final class TimelineWindowModel {
         let hasNewNewest = firstPublication ? !index.isEmpty : !arrivals.isEmpty
         if hasNewNewest, !wasAway, focus == nil, !hasIncomingScroll, followsOnly {
             unseenCount = 0
-            // Exactly at its end the scroll view keeps the end by itself, and a new list opens there.
-            if !wasPinned, !firstPublication { schedule(.follow(animated: false)) }
+            // Not left to the scroll view: with the macOS 26 SDK it does not keep its end when
+            // rows are added, and a list can open with its newest rows not yet laid out.
+            schedule(.follow(animated: false))
             return
         }
         if wasAway || focus != nil {

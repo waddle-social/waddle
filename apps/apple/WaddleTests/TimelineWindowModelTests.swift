@@ -14,8 +14,7 @@ final class TimelineWindowModelTests: XCTestCase {
 
         XCTAssertEqual(model.window.range, 6..<13)
         XCTAssertEqual(model.unseenCount, 0)
-        // Pinned at its end, the scroll view keeps the end by itself.
-        XCTAssertNil(model.scroll)
+        XCTAssertEqual(model.scroll?.destination, .follow(animated: false))
     }
 
     func testArrivalAwayFromTheMarkerKeepsTheGrownWindow() {
@@ -113,10 +112,10 @@ final class TimelineWindowModelTests: XCTestCase {
 
         XCTAssertEqual(model.window.range, 2..<13)
         XCTAssertEqual(model.unseenCount, 0)
-        XCTAssertNil(model.scroll)
+        XCTAssertEqual(model.scroll?.destination, .follow(animated: false))
     }
 
-    func testFirstNonemptyPublicationOpensAtTheLiveEdgeWithoutAScroll() {
+    func testFirstNonemptyPublicationScrollsToTheLiveEdge() {
         let timeline = ConversationTimeline(conversation: roomConversation)
         let model = TimelineWindowModel(sizes: sizes)
         XCTAssertTrue(model.isAtLiveEdge)
@@ -126,7 +125,7 @@ final class TimelineWindowModelTests: XCTestCase {
         timeline.publish([row(0)])
         model.synchronize(with: timeline)
 
-        XCTAssertNil(model.scroll)
+        XCTAssertEqual(model.scroll?.destination, .follow(animated: false))
         XCTAssertTrue(model.isAtLiveEdge)
         XCTAssertFalse(model.showsJump)
     }
@@ -425,7 +424,7 @@ final class TimelineWindowModelTests: XCTestCase {
             XCTAssertEqual(model.window.range, (reportsFreshGeometry ? 6 : 2)..<13)
             XCTAssertEqual(model.unseenCount, 0)
             XCTAssertFalse(model.showsJump)
-            XCTAssertEqual(model.scroll?.destination, reportsFreshGeometry ? nil : .follow(animated: false))
+            XCTAssertEqual(model.scroll?.destination, .follow(animated: false))
         }
     }
 
