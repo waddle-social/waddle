@@ -364,17 +364,14 @@ impl TestServer {
             if let Some(status) = child.try_wait().expect("poll server startup status") {
                 let stderr = std::fs::read_to_string(&stderr_file).unwrap_or_default();
                 let _ = std::fs::remove_file(&stderr_file);
-                // The startup error is at the end; keep the panic readable.
-                let tail: Vec<&str> = stderr.lines().rev().take(40).collect();
-                let tail: Vec<&str> = tail.into_iter().rev().collect();
-                if tail.is_empty() {
+                let report = startup_error_report(&stderr);
+                if report.is_empty() {
                     // Inherited stdio already printed the error above.
                     panic!("Server exited before writing its port file: {status}");
                 }
                 panic!(
                     "Server exited before writing its port file: {status}; \
-                     last lines of its stderr:\n{}",
-                    tail.join("\n")
+                     its stderr:\n{report}"
                 );
             }
             if Instant::now() > deadline {
@@ -1114,4 +1111,51 @@ pub fn extract_attr_after(xml: &str, marker: &str, attr: &str) -> Option<String>
         return rest.find('\'').map(|end| rest[..end].to_string());
     }
     None
+}
+
+/// The part of a server's stderr that says why it exited before it was ready.
+///
+/// `main` returns an `anyhow::Error`, printed as `Error: ...` with its causes
+/// and, when `RUST_BACKTRACE` is set (as in CI), a long backtrace after them.
+/// The error and its causes are kept, with the lines just before it, and the
+/// backtrace is dropped; without an `Error:` line the last lines are kept.
+fn startup_error_report(stderr: &str) -> String {
+    const CONTEXT: usize = 20;
+    let lines: Vec<&str> = stderr.lines().collect();
+    let Some(start) = lines.iter().rposition(|line| line.starts_with("Error: ")) else {
+        let from = lines.len().saturating_sub(40);
+        return lines[from..].join("\n");
+    };
+    let end = lines[start..]
+        .iter()
+        .position(|line| line.trim() == "Stack backtrace:")
+        .map_or(lines.len(), |offset| start + offset);
+    lines[start.saturating_sub(CONTEXT)..end].join("\n")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::startup_error_report;
+
+    #[test]
+    fn the_report_keeps_the_error_and_drops_the_backtrace() {
+        let stderr = "INFO starting\n\
+                      Error: provisioning alice@localhost failed\n\
+                      \n\
+                      Caused by:\n    the JID is retired\n\
+                      \n\
+                      Stack backtrace:\n   0: frame\n   1: frame\n";
+        let report = startup_error_report(stderr);
+        assert!(report.contains("INFO starting"));
+        assert!(report.contains("the JID is retired"));
+        assert!(!report.contains("frame"));
+    }
+
+    #[test]
+    fn without_an_error_line_the_report_is_the_tail() {
+        let stderr: String = (0..100).map(|n| format!("line {n}\n")).collect();
+        let report = startup_error_report(&stderr);
+        assert!(report.starts_with("line 60"));
+        assert!(report.ends_with("line 99"));
+    }
 }
