@@ -335,6 +335,10 @@ impl TestServer {
             )
             .env("WADDLE_HTTP_PORT_FILE", &port_file);
         command.env("WADDLE_XMPP_PUBSUB_DATABASE_URL", "sqlite::memory:");
+        // A startup failure is reported from the tail of the server's stderr.
+        // An inherited RUST_BACKTRACE (CI sets it) would fill that tail with
+        // frames and push the error message out of it.
+        command.env("RUST_BACKTRACE", "0");
         for (key, value) in extra_envs {
             command.env(*key, *value);
         }
