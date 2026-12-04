@@ -120,16 +120,45 @@ fn connection_failed(context: &str, error: impl std::fmt::Display) -> DatabaseEr
 async fn baseline_template() -> Result<&'static Path, DatabaseError> {
     let path = TEMPLATE
         .get_or_try_init(|| async {
-            let dir = scratch_root().join(format!("waddle-tenant-template-{}", std::process::id()));
+            // One template per baseline, shared by every process: a template
+            // per process id leaked one file per test process and filled
+            // memory-backed scratch storage under nextest.
+            let dir = scratch_root().join(format!(
+                "waddle-tenant-template-v{TENANT_SCHEMA_VERSION}-{:016x}",
+                baseline_fingerprint()
+            ));
+            let path = dir.join("template.db");
+            // Only ever published whole (below), so an existing file is complete.
+            if path.is_file() {
+                return Ok::<_, DatabaseError>(path);
+            }
             std::fs::create_dir_all(&dir)
                 .map_err(|e| connection_failed("create template directory", e))?;
-            let path = dir.join("template.db");
-            let _ = std::fs::remove_file(&path);
-            build_template(&path, TENANT_BASELINE_SQL, TENANT_SCHEMA_VERSION).await?;
-            Ok::<_, DatabaseError>(path)
+            let staging = dir.join(format!("template.db.{}", std::process::id()));
+            let _ = std::fs::remove_file(&staging);
+            build_template(&staging, TENANT_BASELINE_SQL, TENANT_SCHEMA_VERSION).await?;
+            // hard_link never replaces a template another process published
+            // first; both are built from the same baseline.
+            let published = match std::fs::hard_link(&staging, &path) {
+                Err(e) if e.kind() != std::io::ErrorKind::AlreadyExists => {
+                    Err(connection_failed("publish template", e))
+                }
+                _ => Ok(path),
+            };
+            let _ = std::fs::remove_file(&staging);
+            published
         })
         .await?;
     Ok(path.as_path())
+}
+
+/// Identifies the baseline DDL, so a changed baseline never reuses a stale
+/// shared template.
+fn baseline_fingerprint() -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut hasher = std::hash::DefaultHasher::new();
+    TENANT_BASELINE_SQL.hash(&mut hasher);
+    hasher.finish()
 }
 
 fn tenant_options() -> TenantDbOptions {
