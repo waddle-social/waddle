@@ -57,7 +57,7 @@ final class TimelineWindowModelTests: XCTestCase {
         XCTAssertTrue(model.isAtLiveEdge)
         XCTAssertFalse(model.showsJump)
         XCTAssertEqual(model.unseenCount, 0)
-        XCTAssertEqual(model.scroll?.destination, .follow(animated: true))
+        XCTAssertEqual(model.scroll?.destination, .follow(animated: false))
     }
 
     func testQueuedAndInFlightScrollsPreventTrimmingAndGrowing() throws {
@@ -150,7 +150,7 @@ final class TimelineWindowModelTests: XCTestCase {
         model.synchronize(with: timeline)
         let third = try XCTUnwrap(model.scroll)
         XCTAssertEqual([first.destination, second.destination, third.destination],
-                       Array(repeating: .follow(animated: true), count: 3))
+                       Array(repeating: .follow(animated: false), count: 3))
         XCTAssertGreaterThan(third.generation, second.generation)
         XCTAssertEqual(model.window.range, 2..<15)
         XCTAssertTrue(model.isAtLiveEdge)
@@ -158,7 +158,7 @@ final class TimelineWindowModelTests: XCTestCase {
         XCTAssertEqual(model.unseenCount, 0)
     }
 
-    func testArrivalStillFollowsIfTheMarkerDisappearsDuringAFollow() throws {
+    func testAnArrivalAfterTheReaderLeftDuringAFollowIsCountedNotFollowed() throws {
         let (timeline, model) = makeTimeline(newestFirst: true)
         reportMarker(false, to: model)
         timeline.publish(timeline.items + [row(12, live: true)])
@@ -170,16 +170,22 @@ final class TimelineWindowModelTests: XCTestCase {
         timeline.publish(timeline.items + [row(13, live: true)])
         model.synchronize(with: timeline)
 
-        XCTAssertEqual(model.scroll?.destination, .follow(animated: true))
-        XCTAssertEqual(model.unseenCount, 0)
-        XCTAssertFalse(model.isAtLiveEdge)
+        XCTAssertNil(model.scroll)
+        XCTAssertEqual(model.unseenCount, 1)
+        XCTAssertTrue(model.showsJump)
+    }
 
-        model.endScrolling(follow)
-        let nextFollow = try XCTUnwrap(model.scroll)
-        XCTAssertTrue(model.beginScrolling(nextFollow))
-        model.endScrolling(nextFollow)
-        model.grow(in: timeline.feedIndex)
-        XCTAssertEqual(model.window.range, 2..<14)
+    func testAnUnreadAnchorPublishedAfterARevealFinishedDoesNotScroll() throws {
+        let (timeline, model) = makeTimeline()
+        let target = timeline.feedIndex.id(at: 3)
+        model.synchronize(with: timeline, reveal: target)
+        let reveal = try XCTUnwrap(model.scroll)
+        XCTAssertTrue(model.beginScrolling(reveal))
+        model.endScrolling(reveal)
+
+        model.synchronize(with: timeline, unread: timeline.feedIndex.id(at: 8))
+
+        XCTAssertNil(model.scroll)
     }
 
     func testUnseenCountsOnlyNewUnreadRowsAfterThePreviousNewest() {
@@ -418,7 +424,7 @@ final class TimelineWindowModelTests: XCTestCase {
             XCTAssertEqual(model.window.range, (reportsFreshGeometry ? 6 : 2)..<13)
             XCTAssertEqual(model.unseenCount, 0)
             XCTAssertFalse(model.showsJump)
-            XCTAssertEqual(model.scroll?.destination, reportsFreshGeometry ? nil : .follow(animated: true))
+            XCTAssertEqual(model.scroll?.destination, reportsFreshGeometry ? nil : .follow(animated: false))
         }
     }
 

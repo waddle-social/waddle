@@ -119,9 +119,11 @@ struct TimelineScroller: View {
     private func olderEnd(_ timeline: ConversationTimeline) -> some View {
         if model.window.reachesOldest {
             // The last grow shows the header for a moment before the list is put back in place.
-            // It asks again once that scroll is over, if it is still laid out then.
             TimelineHistoryHeader(state: session.history.state(of: conversation), header: header, onLoadOlder: loadOlder)
-                .id(model.isScrollPending)
+                .onDisappear { model.historyHeaderDisappeared() }
+                .onChange(of: model.isScrollPending) {
+                    if model.takeWaitingHistoryLoad() { loadOlder() }
+                }
         } else {
             let range = model.window.range
             let revision = timeline.revision
@@ -138,7 +140,7 @@ struct TimelineScroller: View {
     }
 
     private func loadOlder() {
-        guard model.window.reachesOldest, !model.isScrollPending else { return }
+        guard model.window.reachesOldest, !model.historyLoadMustWait() else { return }
         let state = session.history.state(of: conversation)
         // A failed load retries through here too ("Try again").
         guard !state.isLoading, state.failed || (state.hasLoadedLatest && state.hasMoreOlder) else { return }

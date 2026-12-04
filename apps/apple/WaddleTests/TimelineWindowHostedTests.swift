@@ -126,7 +126,7 @@ final class TimelineWindowHostedTests: XCTestCase {
                 room.ingestArrival()
                 room.rest()
                 XCTAssertTrue(room.settle { room.state?.range == 1_850..<2_001 && room.newestIsVisible })
-                XCTAssertTrue(room.render.scrolls.dropFirst(firstScroll).contains(.follow(animated: true)))
+                XCTAssertTrue(room.render.scrolls.dropFirst(firstScroll).contains(.follow(animated: false)))
                 XCTAssertEqual(room.state?.showsJump, false)
                 XCTAssertEqual(room.state?.unseenCount, 0)
             }

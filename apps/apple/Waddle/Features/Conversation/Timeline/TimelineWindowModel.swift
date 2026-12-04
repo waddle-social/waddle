@@ -36,6 +36,8 @@ final class TimelineWindowModel {
     @ObservationIgnored private var revealRequest: String?
     @ObservationIgnored private var unreadAnchor: String?
     @ObservationIgnored private var deferredKeyboardTarget: String?
+    @ObservationIgnored private var hasRevealed = false
+    @ObservationIgnored private var historyLoadWaits = false
 
     private let newestFirst: Bool
     private var invalidation = 0
@@ -55,7 +57,8 @@ final class TimelineWindowModel {
         _ = invalidation
         let index = timeline.feedIndex
         let reveal = request != revealRequest ? request.flatMap { index.position(of: $0) == nil ? nil : $0 } : nil
-        let unread = request == nil && !isRevealing && !newestFirst && anchor != unreadAnchor
+        // A reveal is where the reader asked to be; an anchor that turns up later must not move them.
+        let unread = request == nil && !hasRevealed && !newestFirst && anchor != unreadAnchor
             ? anchor.flatMap { index.position(of: $0) == nil ? nil : $0 } : nil
         revealRequest = request
         unreadAnchor = anchor
@@ -64,6 +67,8 @@ final class TimelineWindowModel {
             updatePublication(timeline, protecting: focus, hasIncomingScroll: reveal != nil || unread != nil)
         }
         if let reveal, window.include(reveal, in: index) {
+            hasRevealed = true
+            deferredKeyboardTarget = nil
             schedule(.reveal(reveal))
         } else if let unread, window.include(unread, in: index) {
             schedule(.unread(unread))
@@ -132,6 +137,23 @@ final class TimelineWindowModel {
     }
     #endif
 
+    /// The history header appeared while the list was still being put in place. It loads when
+    /// that is over, if it is still laid out then.
+    func historyLoadMustWait() -> Bool {
+        historyLoadWaits = isScrollPending
+        return historyLoadWaits
+    }
+
+    func historyHeaderDisappeared() {
+        historyLoadWaits = false
+    }
+
+    func takeWaitingHistoryLoad() -> Bool {
+        guard historyLoadWaits, !isScrollPending else { return false }
+        historyLoadWaits = false
+        return true
+    }
+
     func beginScrolling(_ rendered: Scroll) -> Bool {
         guard scroll == rendered else { return false }
         scroll = nil
@@ -160,8 +182,9 @@ final class TimelineWindowModel {
         return inFlight.contains { matches($0.destination) }
     }
 
+    /// Only the newest request decides: a jump that a reveal replaced no longer does.
     private var isJumping: Bool {
-        hasScroll { $0 == .latest }
+        (scroll?.destination ?? inFlight.last?.destination) == .latest
     }
 
     private var isRevealing: Bool {
@@ -199,14 +222,13 @@ final class TimelineWindowModel {
 
         if index.isEmpty { unseenCount = 0 }
         let followsOnly = canFollow
-        // While following, an insertion can move the marker out before the scroll catches up.
-        let wasAway = !isAtLiveEdge && !(isScrollPending && followsOnly)
+        let wasAway = !isAtLiveEdge
         let firstPublication = previous?.isEmpty ?? true
         let hasNewNewest = firstPublication ? !index.isEmpty : !arrivals.isEmpty
         if hasNewNewest, !wasAway, focus == nil, !hasIncomingScroll, followsOnly {
             unseenCount = 0
             // Exactly at its end the scroll view keeps the end by itself, and a new list opens there.
-            if !wasPinned, !firstPublication { schedule(.follow(animated: true)) }
+            if !wasPinned, !firstPublication { schedule(.follow(animated: false)) }
             return
         }
         if wasAway || focus != nil {
