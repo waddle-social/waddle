@@ -461,7 +461,6 @@ spec:
               ingress:
                 default:
                   enabled: false
-                  poolSize: 4
                   retryAttempts: 5
                 description: Durable ingress authority transaction limits.
                 properties:
@@ -503,12 +502,6 @@ spec:
                     description: Static HTTPS wildcard listener `sectionName` on `gatewayRef` for managed subdomains.
                     nullable: true
                     type: string
-                  poolSize:
-                    default: 4
-                    description: Ingress DB pool size (`1..=32`, default `4`).
-                    format: uint32
-                    minimum: 0.0
-                    type: integer
                   reservedSubdomains:
                     description: |-
                       Additional reserved single-label subdomains under `managedBaseDomain` (merged with
@@ -1227,12 +1220,6 @@ spec:
                     description: External PostgreSQL dependency when `backend` is `Postgres`.
                     nullable: true
                     properties:
-                      acquireTimeoutSecs:
-                        description: Optional SQLx pool connection acquire timeout in seconds (`1..=300`).
-                        format: uint64
-                        minimum: 0.0
-                        nullable: true
-                        type: integer
                       cnpg:
                         description: CloudNativePG cluster source when `mode` is `CloudNativePg`.
                         nullable: true
@@ -1270,12 +1257,6 @@ spec:
                         required:
                         - clusterName
                         type: object
-                      controlPlanePoolSize:
-                        default: 4
-                        description: Dedicated control-plane pool size (`WADDLE_DB_CONTROL_PLANE_POOL_SIZE`).
-                        format: uint32
-                        minimum: 0.0
-                        type: integer
                       external:
                         description: External PostgreSQL secret source when `mode` is `External`.
                         nullable: true
@@ -1303,12 +1284,6 @@ spec:
                         - CloudNativePg
                         - External
                         type: string
-                      poolSize:
-                        default: 10
-                        description: Main/shared SQLx connection pool size (`WADDLE_DB_POOL_SIZE`).
-                        format: uint32
-                        minimum: 0.0
-                        type: integer
                       restrictedRuntime:
                         description: Restricted PostgreSQL runtime configuration matching `waddle-server` helm chart.
                         nullable: true

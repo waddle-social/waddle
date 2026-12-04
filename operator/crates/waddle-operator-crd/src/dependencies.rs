@@ -296,18 +296,6 @@ pub struct PostgresDependencySpec {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub external: Option<ExternalPostgresSource>,
 
-    /// Main/shared SQLx connection pool size (`WADDLE_DB_POOL_SIZE`).
-    #[serde(default = "default_pool_size")]
-    pub pool_size: u32,
-
-    /// Dedicated control-plane pool size (`WADDLE_DB_CONTROL_PLANE_POOL_SIZE`).
-    #[serde(default = "default_control_plane_pool_size")]
-    pub control_plane_pool_size: u32,
-
-    /// Optional SQLx pool connection acquire timeout in seconds (`1..=300`).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub acquire_timeout_secs: Option<u64>,
-
     /// Restricted PostgreSQL runtime configuration matching `waddle-server` helm chart.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub restricted_runtime: Option<RestrictedRuntimeSpec>,
@@ -542,14 +530,6 @@ fn default_vault_mount() -> String {
 
 fn default_broker_data_dir() -> String {
     "/var/lib/waddle/broker".to_owned()
-}
-
-const fn default_pool_size() -> u32 {
-    10
-}
-
-const fn default_control_plane_pool_size() -> u32 {
-    4
 }
 
 fn default_uri_key() -> String {
